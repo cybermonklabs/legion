@@ -1519,13 +1519,37 @@ func writeStoppedMoveOwner(ctx context.Context, w http.ResponseWriter, r *http.R
 	default:
 		owner.Unsupported = true
 	}
-	_, err = bucketSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout))
+	writeStoppedMoveView(ctx, w, d, sessionID, owner)
+}
+
+func writeStoppedMoveRegistration(ctx context.Context, w http.ResponseWriter, r *http.Request, d *listenerDeps, sessionID string) {
+	if d.dispatchPrincipal == "" || verifiedPrincipal(r) != d.dispatchPrincipal {
+		writeJSONError(w, http.StatusForbidden, "only Dispatch can read a stopped session's move registration")
+		return
+	}
+	known, found, err := d.known.ReadMoveRegistration(ctx, sessionID)
+	switch {
+	case err != nil:
+		writeBusUnavailable(w, err)
+	case !found || !known.PrincipalRecorded:
+		writeJSONError(w, http.StatusNotFound, "no stopped move registration is recorded")
+	case known.KeyThumbprint == "" && known.ProofHash != "":
+		writeBusUnavailable(w, errors.New("a registration proof hash has no recorded key"))
+	default:
+		writeStoppedMoveView(ctx, w, d, sessionID, listenerwire.StoppedMoveRegistration{
+			SessionID: sessionID, Principal: known.Principal, KeyThumbprint: known.KeyThumbprint,
+		})
+	}
+}
+
+func writeStoppedMoveView(ctx context.Context, w http.ResponseWriter, d *listenerDeps, sessionID string, view any) {
+	_, err := bucketSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout))
 	switch {
 	case errors.Is(err, bus.ErrRefused):
 		writeBusUnavailable(w, err)
 	case errors.Is(err, nats.ErrKeyNotFound):
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, owner)
+		writeJSON(w, http.StatusOK, view)
 	case err != nil:
 		writeBusUnavailable(w, err)
 	default:
@@ -1607,10 +1631,15 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			defer cancel()
 			writeStoppedMoveOwner(ctx, w, r, d, sessionID)
 			return
+		case listenerwire.StoppedMoveRegistrationView:
+			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
+			defer cancel()
+			writeStoppedMoveRegistration(ctx, w, r, d, sessionID)
+			return
 		case "":
 		default:
 			writeJSONError(w, http.StatusBadRequest, "view must be "+sessionRegistrationView+
-				", "+listenerwire.LiveMoveRegistrationView+" or "+listenerwire.StoppedMoveOwnerView, "view")
+				", "+listenerwire.LiveMoveRegistrationView+", "+listenerwire.StoppedMoveOwnerView+" or "+listenerwire.StoppedMoveRegistrationView, "view")
 			return
 		}
 		accept := sessionIsLive
@@ -1813,6 +1842,18 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 // store's own answers keep the answers they had: a held role is a 409, a refused key a 413 or 400,
 // and an unreadable claim the 503 or 500 it was.
 //
+// An uncontended hard claim of an unheld role takes seven NATS requests through its write:
+// three for the claimant's registration when its cache trails, one leader read for the role
+// (including any release marker), two for the claimant's interest record, and the claim write.
+// A claimant in the cache saves the first read. Writing a takeover record costs another request
+// when the role is held. The confirmation of the interest topic runs after the tries.
+//
+// At a network round-trip latency L, the stale-cache claim's tries end at the request budget
+// (3.5 s) minus the lesser of 1 s and one third of the time left after the first 3L
+// (store.Registry.claimTriesContext). Seven trips fit at roughly 389 ms or less; six fit at
+// roughly 438 ms when the cache holds the claimant. The two-pod tests count these trips because
+// the test links alone would not distinguish an extra request.
+//
 // A claim that carries if_claim_revision is conditional: it lands only while the role's claim
 // record is still at that revision, the one GET /v1/roles/<role> reported as claim_revision, and
 // 0 names a role with no record at all. A revision the bucket no longer holds - when the claim is
@@ -1906,14 +1947,16 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 // notice published once the claim is answered reaches the new holder alone. What stays open: a
 // notice published between the claim's write and that filter write still reaches the former
 // holder. Everything after the claim's write - the claimant's topic merged again, the old holder's
-// topic taken off its row, the record write, the wait for the former holder's session lock (which
-// a registration holds across its consumer call and its writes) and the fenced filter write - runs
-// inside this route's budget (sendRequestBudget), so that window ends, at the latest, 3.5 s after
-// the request arrived. A narrowing that did not land by then is logged at WARN naming the role,
-// the lane and both sessions, and the lane stays on the former holder's consumer until its next
-// registration (a heartbeat, at most 90 s) or its relay's restart. A stopped former holder has no
-// entry, so its record keeps the lane, which the publish count judges by the claim
-// (recipientCounts).
+// topic taken off its row, and the narrowing's round trips, up to seven in its first filter pass:
+// the row read and the record write (recordFollowedTopics), then, after the wait for the former
+// holder's session lock (which a registration holds across its consumer call and its writes), the
+// row read, a leader read of the lane's claim where the row still names the lane, the consumer's
+// read and its update, and the row read again (storedFilterWrite) - runs inside this route's
+// budget (sendRequestBudget), so that window ends, at the latest, 3.5 s after the request arrived.
+// A narrowing that did not land by then is logged at WARN naming the role, the lane and both
+// sessions, and the lane stays on the former holder's consumer until its next registration (a
+// heartbeat, at most 90 s) or its relay's restart. A stopped former holder has no entry, so its
+// record keeps the lane, which the publish count judges by the claim (recipientCounts).
 //
 // The refresh of the claimant's registration can make its session live again, as a registration
 // that returns a session does (subscribeHandler): a process that resumed a session claims its role
@@ -3169,6 +3212,17 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		keyThumbprint := caller.KeyThumbprint
 		presentedProof := body.RegistrationProof
 		body.RegistrationProof = ""
+		var moves []session.RegistrationMove
+		if prior := caller.PriorRegistration; brokerToken && prior != nil {
+			if !caller.PersonPod || caller.Person == "" || caller.SandboxUID == "" || caller.Session != body.SessionID ||
+				keyThumbprint == "" || keyThumbprint == prior.KeyThumbprint {
+				writeJSONError(w, http.StatusForbidden, "a registration move requires the attested destination Sandbox and session")
+				return
+			}
+			moves = []session.RegistrationMove{{
+				PriorPrincipal: prior.Principal, PriorKey: prior.KeyThumbprint, SandboxUID: caller.SandboxUID,
+			}}
+		}
 		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal,
 			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
 			func(held session.Admission) error {
@@ -3177,9 +3231,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				}
 				d.checkCounters.Registrations.Inc([2]string{"path", "full"})
 				return nil
-			})
-		if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
-			if errors.Is(err, errRegistrationContinuity) {
+			}, moves...)
+		if err != nil && (len(moves) != 0 || !errors.Is(err, session.ErrKnownSessionsUnavailable)) {
+			if errors.Is(err, errRegistrationContinuity) || errors.Is(err, session.ErrRegistrationMoveMismatch) {
 				writeJSONError(w, http.StatusForbidden, err.Error())
 				return
 			}
@@ -3527,6 +3581,9 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 				answer.RegistrationProofBucket = bucket
 			}
 		}
+	case errors.Is(err, session.ErrKnownSessionsUnavailable) && admission.Moving():
+		writeBusUnavailable(w, err)
+		return false
 	case errors.Is(err, session.ErrKnownSessionsUnavailable):
 		answer.Warnings = append(answer.Warnings, knownBucketNotOpenWarning)
 		warnKnownBucketNotOpen(logger, d.clk().Now(), record.SessionID)

@@ -1,17 +1,22 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,11 +30,19 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
-func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
+// During the first roll onto the delivery lease, the durable's push binding is a pre-lease build's
+// (nats.Bind) until that build stops, so the new pod that takes the lease waits it out; the load
+// balancer and the private DNS name already send the new pod traffic by then. Neither a webhook nor
+// /v1 reads the durable, so the new pod serves both, and runs its role lane, while it waits:
+// Dispatch delivery or a lost publish. /healthz answers it 200 degraded, a standby waiting for the
+// binding to end, and 200 healthy and active once the old build lets go.
+func TestTheV1APIIsServedWhileAPreLeaseBuildHoldsTheDurable(t *testing.T) {
 	t.Parallel()
 	const (
 		machineID = "v1-bind-window"
@@ -54,7 +67,7 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
 		}
 	})
-	listener.WaitForOutput(t, "subscribe failed, retrying")
+	listener.WaitForOutput(t, "durable is push-bound by a subscriber without the lease; waiting for its binding to end")
 
 	body := []byte(`{"ref":"refs/heads/main","after":"` + strings.Repeat("b", 40) + `","before":"` + strings.Repeat("a", 40) + `",` +
 		`"pusher":{"name":"example-author"},"sender":{"login":"example-author","type":"User"},` +
@@ -121,13 +134,15 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 	}
 
 	status, answer = do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/healthz"))
-	if status != http.StatusOK || !strings.Contains(answer, `"status":"starting"`) {
-		t.Fatalf("/healthz while another task holds the durable: status %d %q, want 200 starting", status, answer)
+	var health map[string]any
+	_ = json.Unmarshal([]byte(answer), &health)
+	if status != http.StatusOK || health["status"] != "degraded" || health["role"] != "standby" || health["receive"] != receiveAwaitingBinding.String() {
+		t.Fatalf("/healthz while the old build holds the durable: status %d %q, want 200 degraded, a standby waiting for the binding", status, answer)
 	}
 
 	old.Close()
 	listener.waitHealthy(t)
-	listener.WaitForOutput(t, "durable bound")
+	listener.WaitForOutput(t, "durable receiving")
 }
 
 func assertSessionsMatchTheirSample(t *testing.T, listener *listenerProcess, want int) {
@@ -143,6 +158,599 @@ func assertSessionsMatchTheirSample(t *testing.T, listener *listenerProcess, wan
 	}
 }
 
+// A listener started before its NATS answers waits for it, however long that takes: the process
+// stays up past the ten connect tries, /healthz answers 503 "starting"
+// and /v1 503 "service starting" meanwhile, and once NATS answers the listener is ready, 200 as
+// the machine's active pod, within 10 s. A second pod of the machine started then is ready too,
+// 200 as the standby naming the first.
+func TestAListenerStartedBeforeItsNATSWaitsForItThenServes(t *testing.T) {
+	t.Parallel()
+	server, uri := testnats.Start(t)
+	listenertest.Provision(t, uri, nil)
+	server.Stop(t)
+	binary := cmdtest.Build(t, "envoy-listener")
+	listener := startListenerProcessAsIs(t, binary, uri, "box-late", "ENVOY_INSTANCE_ID=pod-late")
+	listener.WaitForOutput(t, "NATS connect failed; retrying")
+	var status int
+	var body string
+	if testwait.Holds(3*time.Second, 250*time.Millisecond, func() bool {
+		status, body = callListener(t, listener.port, http.MethodGet, "/healthz", "")
+		return status != http.StatusServiceUnavailable || !strings.Contains(body, `"status":"starting"`)
+	}) {
+		t.Fatalf("/healthz while NATS is away = %d %s, want 503 starting", status, body)
+	}
+	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/sessions", ""); status != http.StatusServiceUnavailable || !strings.Contains(body, "refilling") {
+		t.Fatalf("/v1/sessions while NATS is away = %d %s, want the refilling 503", status, body)
+	}
+	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/roles/none", ""); status != http.StatusServiceUnavailable || !strings.Contains(body, "service starting") {
+		t.Fatalf("/v1 while NATS is away = %d %s, want 503 service starting", status, body)
+	}
+	select {
+	case <-listener.Exited:
+		t.Fatalf("the listener exited while NATS was away:\n%s", listener.Output.String())
+	default:
+	}
+
+	server.Start(t)
+	if !testwait.Holds(10*time.Second, 200*time.Millisecond, func() bool {
+		status, body = callListener(t, listener.port, http.MethodGet, "/healthz", "")
+		var health map[string]any
+		_ = json.Unmarshal([]byte(body), &health)
+		return status == http.StatusOK && health["status"] == "healthy" && health["role"] == "active"
+	}) {
+		t.Fatalf("/healthz 10 s after NATS answered = %d %s, want 200 healthy and active:\n%s", status, body, listener.Output.String())
+	}
+
+	standby := startListenerProcess(t, binary, uri, "box-late", "ENVOY_INSTANCE_ID=pod-standby")
+	standby.waitStandby(t, "pod-late")
+	status, body = callListener(t, standby.port, http.MethodGet, "/healthz", "")
+	var health map[string]any
+	_ = json.Unmarshal([]byte(body), &health)
+	if status != http.StatusOK || health["role"] != "standby" || health["active_instance"] != "pod-late" {
+		t.Fatalf("the standby's /healthz = %d %s, want 200, role standby, active_instance pod-late", status, body)
+	}
+}
+
+// A SIGTERM while the start waits for NATS ends the process at once: the start installs its own
+// handler only once it serves /v1, so until then the signal's default action ends it.
+func TestASIGTERMEndsAListenerWaitingForItsNATS(t *testing.T) {
+	t.Parallel()
+	server, uri := testnats.Start(t)
+	server.Stop(t)
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "box-signalled")
+	listener.WaitForOutput(t, "envoy-listener listening")
+	if status, body := callListener(t, listener.port, http.MethodGet, "/healthz", ""); status != http.StatusServiceUnavailable || !strings.Contains(body, `"status":"starting"`) {
+		t.Fatalf("/healthz while NATS is away = %d %s, want 503 starting", status, body)
+	}
+	listener.Terminate(t)
+	select {
+	case <-listener.Exited:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("the listener was still running 3 s after SIGTERM:\n%s", listener.Output.String())
+	}
+}
+
+// A listener whose NATS cluster has fewer members than the copies ENVOY_NATS_REPLICAS asks for
+// stays up and not ready until they join, then serves. On a hub of two servers that a third joins
+// later (testnats.StartClusterPart), the meta group has its leader and can place no stream of three
+// copies: the server answers the start's create of ENVOY_NOTIFICATIONS "no suitable peers for
+// placement" (JSClusterNoPeersErrF, 10005), an answer of the cluster's state and not of the
+// listener's settings (bus.ClusterStateAnswer). The listener logs clusterStateLine at ERROR at
+// each try, naming the stream, the setting and the server's text, after a wait of 1 s and then 2 s
+// (refusedBackoff), and answers /healthz 503 "starting" and /livez 204 throughout. Once the third
+// server joins, the fixture provisions the copied buckets at three copies, a later try creates
+// the notification stream at three copies, and the listener is ready.
+func TestAListenerWhoseClusterHasTooFewMembersForItsCopiesStaysUnreadyUntilTheyJoin(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartClusterPart(t, 3, 2)
+	urls := cluster.URLs()
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), urls[0]+","+urls[1], "box-cluster-forming",
+		"ENVOY_NATS_REPLICAS=3", "ENVOY_INSTANCE_ID=pod-cluster-forming")
+
+	const while = "its NATS cluster had two members for the three copies it asks"
+	refusals := func() []map[string]any {
+		return linesIn(listener.Output.String(), clusterStateLine,
+			map[string]any{"level": "ERROR", "stream": bus.Stream, "setting": bus.ReplicasEnvVar + "=3"})
+	}
+	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
+		requireLiveAndStarting(t, listener, while)
+		return len(refusals()) >= 2
+	}) {
+		t.Fatalf("the listener named the refused create of %s %d times at ERROR within 30 s, want it named at each try:\n%s",
+			bus.Stream, len(refusals()), listener.Output.String())
+	}
+	for index, wait := range []string{"1s", "2s"} {
+		record := refusals()[index]
+		text, _ := record["error"].(string)
+		if record["retry_in"] != wait || record["code"] != float64(10005) || !strings.Contains(text, "no suitable peers for placement") {
+			t.Fatalf("refusal %d = %v, want retry_in %s, code 10005 and the server's text", index+1, record, wait)
+		}
+	}
+	requireLiveAndStarting(t, listener, while)
+
+	cluster.Servers[2].Start(t)
+	cluster.AwaitReady(t)
+	bustest.ProvisionURL(t, urls[0], 3)
+	listener.waitHealthy(t)
+	if info := testnats.AwaitStreamCopies(t, cluster.JetStream(t), bus.Stream, 3); testnats.Copies(info.Cluster) != 3 {
+		t.Fatalf("the listener is ready and %s holds %d copies, want the 3 it asks for", bus.Stream, testnats.Copies(info.Cluster))
+	}
+}
+
+func bucketDeniedConfig(user, bucket string) string {
+	return publishDeniedConfig(user, "$JS.API.STREAM.*."+"KV_"+bucket, "$JS.API.CONSUMER.*."+"KV_"+bucket+".>", "$KV."+bucket+".>")
+}
+
+func publishDeniedConfig(user string, deny ...string) string {
+	quoted := make([]string, len(deny))
+	for i, subject := range deny {
+		quoted[i] = strconv.Quote(subject)
+	}
+	return "jetstream {}\nauthorization {\n  users = [ { nkey: " + strconv.Quote(user) + ", permissions: { publish: { allow: [\">\"], deny: [" +
+		strings.Join(quoted, ", ") + "] } } } ]\n}\n"
+}
+
+// A refused copied session bucket holds the start before any store opens: the listener stays
+// live and unready and names the bucket. Copied-bucket refusal logging and request backoff are
+// covered by TestAStartWaitsThroughARequiredBucketGrantBackoff. This build shortens that backoff
+// so restoring the grant also proves that this same process becomes ready.
+func TestAListenerWhoseGrantRefusesAStoreBucketNamesItAndStaysUnready(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	allowed := testnats.GrantedUsersConfig(testnats.StaticUser{
+		NKey: public, Publish: []string{">"}, Subscribe: []string{">"},
+	})
+	server, uri := testnats.StartConfig(t, allowed, []string{"-js"}, false)
+	env := []string{bus.NkeySeedEnvVar + "=" + seed}
+	listenertest.Provision(t, uri, env)
+	if err := server.Reload(t, bucketDeniedConfig(public, bus.SessionBucket)); err != nil {
+		t.Fatalf("refuse the session bucket after provisioning: %v", err)
+	}
+	listener := startListenerProcessAsIs(t, shortGrantBackoffListenerBinary(t), uri, "box-refused", env...)
+	const while = "the NATS grant refused its " + bus.SessionBucket + " bucket"
+	awaitRefusedBucketNamed(t, listener, bus.SessionBucket, while)
+	requireLiveAndStarting(t, listener, while)
+	if err := server.Reload(t, allowed); err != nil {
+		t.Fatalf("restore the session bucket's grant: %v", err)
+	}
+	listener.waitHealthy(t)
+}
+
+func awaitRefusedBucketNamed(t *testing.T, listener *listenerProcess, bucket, while string) {
+	t.Helper()
+	subject := "$JS.API.STREAM.INFO.KV_" + bucket
+	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
+		requireLiveAndStarting(t, listener, while)
+		for _, line := range strings.Split(listener.Output.String(), "\n") {
+			if strings.Contains(line, "envoy nats async error") && strings.Contains(line, subject) {
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatalf("the listener did not name the refused read of %s within 30 s:\n%s", subject, listener.Output.String())
+	}
+}
+
+// A notification stream the listener's NATS user may not read or create holds the start.
+// Its NATS user's grant lacks the stream's API subjects: its read
+// ($JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS) and create. The listener stays up and not
+// ready, /livez 204 and /healthz 503 "starting", and connects again (connectListener), naming the
+// refusal at ERROR at each try (streamRefusedLine) with the stream, the grant that lacks it, the
+// refused read and the server's text, after a wait of 1 s and then 2 s (refusedBackoff). Every pod
+// of a machine connects as the same NATS user, so each would be refused alike. Once the server
+// restarts with a grant that has them, a later try creates the stream and the listener is ready.
+func TestAListenerWhoseGrantRefusesTheNotificationStreamStaysUnreadyUntilTheGrantHasIt(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	read, create := "$JS.API.STREAM.INFO."+bus.Stream, "$JS.API.STREAM.CREATE."+bus.Stream
+	server, uri := testnats.StartConfig(t, publishDeniedConfig(public, read, create), []string{"-js"}, false)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "box-stream-refused",
+		"NATS_NKEY_SEED="+seed, "ENVOY_INSTANCE_ID=pod-stream-refused")
+	const while = "the NATS grant refused the read and create of " + bus.Stream
+	refusals := func() []map[string]any {
+		return linesIn(listener.Output.String(), streamRefusedLine,
+			map[string]any{"level": "ERROR", "stream": bus.Stream, "grant": listenerGrant, "subject": read})
+	}
+	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
+		requireLiveAndStarting(t, listener, while)
+		return len(refusals()) >= 2
+	}) {
+		t.Fatalf("the listener named the refused read of %s %d times at ERROR within 30 s, want it named at each try:\n%s",
+			bus.Stream, len(refusals()), listener.Output.String())
+	}
+	for index, wait := range []string{"1s", "2s"} {
+		if record := refusals()[index]; record["retry_in"] != wait || !strings.Contains(fmt.Sprint(record["error"]), `Permissions Violation for Publish to "`+read+`"`) {
+			t.Fatalf("refusal %d = %v, want retry_in %s and the server's violation of %s", index+1, record, wait, read)
+		}
+	}
+	requireLiveAndStarting(t, listener, while)
+
+	server.Restart(t, publishDeniedConfig(public))
+	listener.waitHealthy(t)
+}
+
+// A connection the start opens once its stores are open, the session consumers' and then the role
+// lane's, that no server lets through for longer than its ten dials (bus.Connect) is waited for,
+// as the start's own connect is (TestAListenerStartedBeforeItsNATSWaitsForItThenServes). A relay
+// (startGate) lets the listener's own connection and its lease's through and closes every dial of
+// the session consumers' connection, then of the role lane's, until the test lets each through:
+// the listener stays up and not ready, /livez 204 and /healthz 503 "starting", past the eleventh
+// refused dial of each, logs the failure at WARN after each ten dials with the 2 s wait
+// (startRetry), and is ready once both have connected.
+func TestAListenerWhoseLaterConnectionsCannotDialWaitsForThemThenServes(t *testing.T) {
+	t.Parallel()
+	gate := startStartGate(t, testnats.URL(t))
+	steps := []struct{ name, line string }{
+		{"envoy-session-consumers", "session consumer connection failed; retrying"},
+		{"envoy-role-lane", "role lane connection failed; retrying"},
+	}
+	gate.refuse(steps[0].name, steps[1].name)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), gate.url, "box-late-lanes", "ENVOY_INSTANCE_ID=pod-late-lanes")
+	for _, step := range steps {
+		while := "no dial of its " + step.name + " connection was let through"
+		failures := func(level string) []map[string]any {
+			return linesIn(listener.Output.String(), step.line, map[string]any{"level": level})
+		}
+		if !testwait.Holds(45*time.Second, 200*time.Millisecond, func() bool {
+			requireLiveAndStarting(t, listener, while)
+			return gate.refused(step.name) > 10 && len(failures("WARN")) > 0
+		}) {
+			t.Fatalf("within 45 s the relay refused %d dials of %s and the listener logged %d WARN %q, want past ten dials and a WARN:\n%s",
+				gate.refused(step.name), step.name, len(failures("WARN")), step.line, listener.Output.String())
+		}
+		if record := failures("WARN")[0]; record["retry_in"] != startRetry.String() {
+			t.Fatalf("the first failure of %s = %v, want retry_in %s", step.name, record, startRetry)
+		}
+		if erred := failures("ERROR"); len(erred) != 0 {
+			t.Fatalf("the listener logged %q at ERROR for dials no server let through, want WARN: %v", step.line, erred)
+		}
+		requireLiveAndStarting(t, listener, while)
+		gate.admit(step.name)
+	}
+	listener.waitHealthy(t)
+}
+
+// A nats-server release the listener refuses (natsversion's floor, asked as the session
+// consumers' connection opens) keeps the pod up and not ready, and the start tries again, serving
+// nothing meanwhile. A relay (startGate) reports the server as nats-server 2.10.29, a release
+// that can skip a message on a session consumer's filters: the listener logs
+// natsReleaseRefusedLine at ERROR at each try, naming the release and the floor
+// (natsversion.FixedReleases), after a wait of 1 s and then 2 s (refusedBackoff), while /livez
+// answers 204, /healthz 503 "starting" and /v1 503 "service starting"; no connection of it
+// subscribes the role lane or a relay's replies, and the stream holds no consumer, its durable's
+// or a session's, so nothing is delivered. Once the relay reports the server's own release, a later
+// try connects and the listener is ready.
+func TestAListenerWhoseNATSReleaseIsBelowItsFloorServesNothingUntilTheServerIsOneItTakes(t *testing.T) {
+	t.Parallel()
+	server, uri := testnats.Start(t)
+	listenertest.Provision(t, uri, nil)
+	gate := startStartGate(t, uri)
+	const release = "2.10.29"
+	gate.reportRelease(release)
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), gate.url, "box-below-floor", "ENVOY_INSTANCE_ID=pod-below-floor")
+	const while = "its NATS server reported a release below the floor"
+	refusals := func() []map[string]any {
+		return linesIn(listener.Output.String(), natsReleaseRefusedLine,
+			map[string]any{"level": "ERROR", "release": release, "floor": natsversion.FixedReleases})
+	}
+	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
+		requireLiveAndStarting(t, listener, while)
+		return len(refusals()) >= 2
+	}) {
+		t.Fatalf("the listener named the refused release %s %d times at ERROR within 30 s, want it named at each try:\n%s",
+			release, len(refusals()), listener.Output.String())
+	}
+	for index, wait := range []string{"1s", "2s"} {
+		if record := refusals()[index]; record["retry_in"] != wait || !strings.Contains(fmt.Sprint(record["error"]), "nats-server "+release) {
+			t.Fatalf("refusal %d = %v, want retry_in %s and the refusal's text naming nats-server %s", index+1, record, wait, release)
+		}
+	}
+	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/roles/none", ""); status != http.StatusServiceUnavailable || !strings.Contains(body, "service starting") {
+		t.Fatalf("/v1 while %s = %d %s, want 503 service starting", while, status, body)
+	}
+	for _, subject := range serverSubscriptions(t, server) {
+		if subject == contracts.RoleTopicPrefix+">" || strings.HasPrefix(subject, "_INBOX.") && strings.HasSuffix(subject, ".>") {
+			t.Fatalf("a connection subscribes %s while %s, want no role lane and no relay's replies", subject, while)
+		}
+	}
+	if info, err := connectPublisher(t, uri).JS().StreamInfo(bus.Stream); err != nil || info.State.Consumers != 0 {
+		t.Fatalf("%s while %s = %v, %v, want no consumer on it", bus.Stream, while, info, err)
+	}
+	requireLiveAndStarting(t, listener, while)
+	gate.reportRelease("")
+	listener.waitHealthy(t)
+}
+
+// JetStream's "temporarily unavailable" (JSClusterNotAvailErr, 10008), what a routine JetStream
+// leader change answers until its election ends, is an answer of the cluster's state: the start
+// keeps the pod up and not ready and tries again. Of a hub of three servers two stop, so the meta
+// group has no leader, and the one left answers the start's stream lookup 10008: the listener
+// logs clusterStateLine at WARN, with the code and the stream, at each of its first three tries,
+// after a wait of 1 s, 2 s and 4 s, and is live and starting throughout. Its first 30 s of such
+// answers are logged at WARN and every try after at ERROR; the fake clock of
+// TestAStartAnsweredTemporarilyUnavailableWarnsForThirtySecondsThenErrsAtEachTry shows that
+// window, which this row would need more than a minute of wall time to reach.
+func TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	cluster.Servers[1].Stop(t)
+	cluster.Servers[2].Stop(t)
+	left := cluster.Servers[0].URL()
+	probe, err := natsgo.Connect(left)
+	if err != nil {
+		t.Fatalf("connect to the member left: %v", err)
+	}
+	t.Cleanup(probe.Close)
+	js, err := probe.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream on the member left: %v", err)
+	}
+	waitFor(t, "the member left to answer 10008", func() bool {
+		_, err := js.AccountInfo()
+		code, ok := bus.ClusterStateAnswer(err)
+		return ok && code == int(natsgo.JSErrCodeJetStreamNotAvailable)
+	})
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), left, "box-unavailable", "ENVOY_INSTANCE_ID=pod-unavailable")
+	const while = "its JetStream had no meta leader"
+	waits := []string{"1s", "2s", "4s"}
+	answers := func() []map[string]any {
+		return linesIn(listener.Output.String(), clusterStateLine,
+			map[string]any{"level": "WARN", "stream": bus.Stream, "code": float64(natsgo.JSErrCodeJetStreamNotAvailable)})
+	}
+	testwait.WithinPolling(t, 30*time.Second, 200*time.Millisecond, fmt.Sprintf("the listener to log %d WARN answers of 10008", len(waits)), func() bool {
+		requireLiveAndStarting(t, listener, while)
+		return len(answers()) >= len(waits)
+	})
+	if all := linesIn(listener.Output.String(), clusterStateLine, nil); len(all) != len(answers()) {
+		t.Fatalf("the listener logged %d %q lines, %d of them WARN answers of 10008 on %s, want each such:\n%s",
+			len(all), clusterStateLine, len(answers()), bus.Stream, listener.Output.String())
+	}
+	for index, wait := range waits {
+		if record := answers()[index]; record["retry_in"] != wait {
+			t.Fatalf("WARN answer %d = %v, want retry_in %s", index+1, record, wait)
+		}
+	}
+	requireLiveAndStarting(t, listener, while)
+}
+
+func serverSubscriptions(t *testing.T, server *testnats.Server) []string {
+	t.Helper()
+	response, err := http.Get(server.MonitorURL() + "/connz?subs=1")
+	if err != nil {
+		t.Fatalf("read the server's /connz: %v", err)
+	}
+	defer response.Body.Close()
+	var connz struct {
+		Connections []struct {
+			Subscriptions []string `json:"subscriptions_list"`
+		} `json:"connections"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&connz); err != nil {
+		t.Fatalf("decode the server's /connz: %v", err)
+	}
+	var subjects []string
+	for _, connection := range connz.Connections {
+		subjects = append(subjects, connection.Subscriptions...)
+	}
+	return subjects
+}
+
+type startGate struct {
+	listener net.Listener
+	target   string
+	url      string
+
+	mu            sync.Mutex
+	refusing      map[string]bool
+	refusals      map[string]int
+	release       string
+	subscriptions map[string]func(subject string) bool
+	links         []net.Conn
+	closed        bool
+}
+
+var connectName = regexp.MustCompile(`"name":"([^"]*)"`)
+
+var infoVersion = regexp.MustCompile(`"version":"[^"]*"`)
+
+func startStartGate(t *testing.T, uri string) *startGate {
+	t.Helper()
+	server, err := url.Parse(uri)
+	if err != nil {
+		t.Fatalf("parse NATS URL %q: %v", uri, err)
+	}
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatalf("listen for the relay: %v", err)
+	}
+	relayed := *server
+	relayed.Host = listener.Addr().String()
+	gate := &startGate{listener: listener, target: server.Host, url: relayed.String(), refusing: map[string]bool{},
+		refusals: map[string]int{}, subscriptions: map[string]func(string) bool{}}
+	t.Cleanup(gate.close)
+	go gate.serve()
+	return gate
+}
+
+func (g *startGate) refuse(names ...string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, name := range names {
+		g.refusing[name] = true
+	}
+}
+
+func (g *startGate) admit(name string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.refusing, name)
+}
+
+func (g *startGate) refused(name string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.refusals[name]
+}
+
+func (g *startGate) reportRelease(release string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.release = release
+}
+
+func (g *startGate) refuseSubscriptions(name string, refused func(subject string) bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if refused == nil {
+		delete(g.subscriptions, name)
+		return
+	}
+	g.subscriptions[name] = refused
+}
+
+func (g *startGate) serve() {
+	for {
+		client, err := g.listener.Accept()
+		if err != nil {
+			return
+		}
+		go g.relay(client)
+	}
+}
+
+func (g *startGate) track(conn net.Conn) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return false
+	}
+	g.links = append(g.links, conn)
+	return true
+}
+
+func readProtocolUnit(r *bufio.Reader) (string, error) {
+	line, err := r.ReadString('\n')
+	if err != nil {
+		return "", err
+	}
+	fields := strings.Fields(line)
+	if len(fields) < 2 {
+		return line, nil
+	}
+	switch strings.ToUpper(fields[0]) {
+	case "MSG", "HMSG", "PUB", "HPUB":
+		size, err := strconv.Atoi(fields[len(fields)-1])
+		if err != nil {
+			return "", err
+		}
+		payload := make([]byte, size+2)
+		if _, err := io.ReadFull(r, payload); err != nil {
+			return "", err
+		}
+		return line + string(payload), nil
+	}
+	return line, nil
+}
+
+func (g *startGate) relay(client net.Conn) {
+	defer func() { _ = client.Close() }()
+	if !g.track(client) {
+		return
+	}
+	server, err := net.Dial("tcp", g.target)
+	if err != nil {
+		return
+	}
+	defer func() { _ = server.Close() }()
+	if !g.track(server) {
+		return
+	}
+	g.mu.Lock()
+	release := g.release
+	g.mu.Unlock()
+	fromServer, fromClient := bufio.NewReader(server), bufio.NewReader(client)
+	var toClient sync.Mutex
+	send := func(unit string) bool {
+		if release != "" && strings.HasPrefix(unit, "INFO ") {
+			unit = infoVersion.ReplaceAllLiteralString(unit, `"version":"`+release+`"`)
+		}
+		toClient.Lock()
+		defer toClient.Unlock()
+		_, err := io.WriteString(client, unit)
+		return err == nil
+	}
+	info, err := readProtocolUnit(fromServer)
+	if err != nil || !send(info) {
+		return
+	}
+	connect, err := readProtocolUnit(fromClient)
+	if err != nil {
+		return
+	}
+	name := ""
+	if match := connectName.FindStringSubmatch(connect); match != nil {
+		name = match[1]
+	}
+	g.mu.Lock()
+	refused, refusesSubscription := g.refusing[name], g.subscriptions[name]
+	if refused {
+		g.refusals[name]++
+	}
+	g.mu.Unlock()
+	if refused {
+		return
+	}
+	if _, err := io.WriteString(server, connect); err != nil {
+		return
+	}
+	go func() {
+		defer func() { _ = server.Close() }()
+		for {
+			unit, err := readProtocolUnit(fromClient)
+			if err != nil {
+				return
+			}
+			if fields := strings.Fields(unit); refusesSubscription != nil && len(fields) >= 3 && fields[0] == "SUB" && refusesSubscription(fields[1]) {
+				if !send(fmt.Sprintf("-ERR 'Permissions Violation for Subscription to %q'\r\n", fields[1])) {
+					return
+				}
+				continue
+			}
+			if _, err := io.WriteString(server, unit); err != nil {
+				return
+			}
+		}
+	}()
+	for {
+		unit, err := readProtocolUnit(fromServer)
+		if err != nil || !send(unit) {
+			return
+		}
+	}
+}
+
+func (g *startGate) close() {
+	g.mu.Lock()
+	g.closed = true
+	links := g.links
+	g.links = nil
+	g.mu.Unlock()
+	_ = g.listener.Close()
+	for _, link := range links {
+		_ = link.Close()
+	}
+}
+
+// Every pod of one machine id runs the role lane, the active pod and each standby alike, so both
+// subscribe notifications.role.> at once. They are members of one core-NATS queue group
+// (envoy-roles, which every listener shares, or this machine's group on a hub whose grant
+// predates it), and NATS hands each message to one member of a group, so a role message published
+// on the lane reaches its holder once whichever pod takes it: no publish is forwarded by both. A
+// re-publish under the same dedupe key can land on the other pod, whose dedupe cache has not seen
+// it, and is forwarded again; the holder's pump drops that copy by its dedupe key. The messages go
+// straight onto the lane, as an operator's or an earlier listener's do: the publish route forwards
+// a role message itself.
 func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T) {
 	t.Parallel()
 	const (
@@ -158,10 +766,10 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 	t.Cleanup(client.Close)
 	binary := promptListenerBinary(t)
 	uri := client.Conn.ConnectedUrl()
-	old := startListenerProcess(t, binary, uri, machineID)
+	old := startListenerProcess(t, binary, uri, machineID, "ENVOY_INSTANCE_ID=task-old")
 	old.waitHealthy(t)
-	replacement := startListenerProcess(t, binary, uri, machineID)
-	replacement.WaitForOutput(t, "subscribe failed, retrying")
+	replacement := startListenerProcess(t, binary, uri, machineID, "ENVOY_INSTANCE_ID=task-new")
+	replacement.waitStandby(t, "task-old")
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("old task:\n%s\nreplacement:\n%s", old.Output.String(), replacement.Output.String())
@@ -266,7 +874,7 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		t.Fatalf("the two tasks logged %d + %d role forwards, want %d in all: each forward past them is a frame past the %d published that the holder receives", byOld, byReplacement, messages, messages)
 	}
 	if byOld == 0 || byReplacement == 0 {
-		t.Fatalf("the old task forwarded %d and the replacement %d of %d: the replacement's role lane is not a member of the machine's queue group before its durable binds", byOld, byReplacement, messages)
+		t.Fatalf("the active pod forwarded %d and the standby %d of %d: the standby's role lane is not a member of the machine's queue group", byOld, byReplacement, messages)
 	}
 
 	const repeatKey = "two-tasks-repeat"
@@ -294,7 +902,7 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 	old.Terminate(t)
 	old.WaitExit(t, "SIGTERM")
 	replacement.waitHealthy(t)
-	replacement.WaitForOutput(t, "durable bound")
+	replacement.WaitForOutput(t, "durable receiving")
 }
 
 func receiveAsSession(t *testing.T, client *bus.Client, sessionID string) <-chan contracts.Envelope {
@@ -494,7 +1102,6 @@ func TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAListenerWithAGitHubRouteSettlesTheCIBucket(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
@@ -618,38 +1225,10 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	const machineID = "logger-split"
 	const instance = "logger-split-pod"
 	server, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect bus: %v", err)
-	}
-	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), bustest.Fixture(client.Conn), store.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("open the registry: %v", err)
-	}
-	if _, _, err := registry.SetRole("ses_"+machineID, machineID, "role-"+machineID, false); err != nil {
-		t.Fatalf("claim a role for the restart to restore: %v", err)
-	}
-	registry.StopWatch()
-	client.Close()
-
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, machineID,
 		append([]string{"ENVOY_INSTANCE_ID=" + instance}, githubWebhookEnv...)...)
 	listener.waitHealthy(t)
 
-	restored := listenerJSONRecord(t, listener, "restored role claims")
-	if restored == nil {
-		t.Fatalf("internal/store's role-restore line is not a JSON record in the listener's output:\n%s", listener.Output.String())
-	}
-	if restored["machine_id"] != machineID {
-		t.Fatalf("the role-restore record's machine_id = %v, want %q; a query keyed on it cannot find this restart", restored["machine_id"], machineID)
-	}
-	if _, ok := restored["restored"].(float64); !ok {
-		t.Fatalf("the role-restore record has no numeric restored field: %v", restored)
-	}
-	if _, ok := restored["delete_markers"].(float64); !ok {
-		t.Fatalf("the role-restore record has no numeric delete_markers field: %v", restored)
-	}
 	for _, cache := range []string{"interest registry", "session registry", "cistore"} {
 		msg := cache + " cache warm-up"
 		var warmUp map[string]any

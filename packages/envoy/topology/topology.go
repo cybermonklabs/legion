@@ -1,7 +1,6 @@
-// Package topology declares JetStream stores of Envoy's hub, each with its consumers and the
-// source of its settings (Declared). No serving program makes these stores for itself but the
-// webhook listener, which creates the CI events stream and ClickHouse's durable when the hub lacks
-// them. Each call to Declared returns fresh values that callers may change.
+// Package topology declares JetStream stores an operator can provision independently of serving
+// programs. The listener can also make its state bucket when the hub lacks it; the webhook
+// listener can make the CI events stream and its ClickHouse durable.
 //
 // The hub grant is built from this table; keep the stream declarations independent of bus and
 // natsgrant.

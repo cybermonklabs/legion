@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -40,7 +41,8 @@ func TestAKVPingARunningClientsCloseCutOffIsUnhealthy(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	bustest.Fixture(client.Conn)
-	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	receiver := receivingWithoutALease(t, client, consumer, &logtest.Buffer{})
+	awaitReceiving(t, receiver, "the receive loop to receive the durable")
 	ctx := testwait.Context(t)
 	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
 	if err != nil {
@@ -64,7 +66,7 @@ func TestAKVPingARunningClientsCloseCutOffIsUnhealthy(t *testing.T) {
 	}
 	pinged := checkedBucket{watcher: kvwatch.New("pinged", kv, discardingCache{})}
 	var state atomic.Pointer[listenerDeps]
-	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: []listenerCache{{name: "pinged", cache: pinged}}, consumer: consumer})
+	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: []listenerCache{{name: "pinged", cache: pinged}}, receiver: receiver})
 	handler := healthzHandler(&state, nil, nil, nil)
 	read := func(recorder *httptest.ResponseRecorder) (int, map[string]any) {
 		var body map[string]any
@@ -100,7 +102,9 @@ func TestADurableHealthReadLostWithItsConnectionIsUnhealthy(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	var state atomic.Pointer[listenerDeps]
-	state.Store(openHealthzDeps(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }))
+	receiver := receivingWithoutALease(t, client, consumer, &logtest.Buffer{})
+	awaitReceiving(t, receiver, "the receive loop to receive the durable")
+	state.Store(openHealthzDeps(t, client, receiver))
 	handler := healthzHandler(&state, nil, nil, nil)
 	read := func(recorder *httptest.ResponseRecorder) (int, map[string]any) {
 		var body map[string]any

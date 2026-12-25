@@ -26,6 +26,7 @@ const (
 	durableMessages        = 30
 	durableAcked           = 20
 	durableWindow          = 8 * time.Second
+	controlAckWait         = time.Minute
 	durableSubject         = "notifications.team.forced-durable"
 	durableSelectionStream = "KV_envoy_session_consumers"
 )
@@ -128,9 +129,10 @@ func (r *durableForcedRig) sameNameControl(t *testing.T) {
 	t.Helper()
 	js := r.js(t)
 	name := "listener-forced-control-" + id.New()
+	published := time.Now()
 	seqs := r.publish(t, durableMessages)
 	config := &natsgo.ConsumerConfig{Durable: name, DeliverSubject: natsgo.NewInbox(), FilterSubject: durableSubject,
-		AckPolicy: natsgo.AckExplicitPolicy, AckWait: consumerAckWait, DeliverPolicy: natsgo.DeliverByStartSequencePolicy, OptStartSeq: seqs[0]}
+		AckPolicy: natsgo.AckExplicitPolicy, AckWait: controlAckWait, DeliverPolicy: natsgo.DeliverByStartSequencePolicy, OptStartSeq: seqs[0]}
 	if _, err := js.AddConsumer(bus.Stream, config); err != nil {
 		t.Fatalf("control: create %s: %v", name, err)
 	}
@@ -155,17 +157,49 @@ func (r *durableForcedRig) sameNameControl(t *testing.T) {
 	r.AwaitNewerWrites(t, mark, bus.Stream, held.Stores)
 	r.ReleaseAndLand(t, held)
 	r.conn = r.Restart(t, bus.Stream)
+	js = r.js(t)
+	consumerInfo := func(ctx context.Context) (*natsgo.ConsumerInfo, error) {
+		return js.ConsumerInfo(bus.Stream, name, natsgo.Context(ctx))
+	}
+	reads := testnats.NewReadLimit()
+	bounded, cancel := context.WithTimeout(context.Background(), durableWindow)
+	loaded, loadedErr := testnats.ReadAgain(bounded, reads, consumerInfo)
+	cancel()
 	after := make(chan *natsgo.Msg, 4*durableMessages)
 	readSub, err := r.conn.ChanSubscribe(config.DeliverSubject, after)
 	if err != nil {
 		t.Fatalf("control: read %s: %v", name, err)
 	}
 	defer func() { _ = readSub.Unsubscribe() }()
-	got := collect(t, after, seqs[durableAcked+1:])
+	var sentAndRead func(received int, windowEnd time.Time) bool
+	if loadedErr == nil {
+		redelivery := published.Truncate(time.Second).Add(consumerAckWait)
+		sentAndRead = func(received int, windowEnd time.Time) bool {
+			if !windowEnd.Before(redelivery) {
+				return false
+			}
+			ctx, cancel := context.WithDeadline(context.Background(), windowEnd)
+			defer cancel()
+			info, err := testnats.ReadWithin(ctx, reads, consumerInfo)
+			return err == nil && r.durableLed(info) && sameLeader(loaded, info) && info.NumPending == 0 &&
+				info.Delivered.Stream >= seqs[durableMessages-1] && info.Delivered.Consumer == loaded.Delivered.Consumer+uint64(received)
+		}
+	}
+	got := collect(t, after, seqs[durableAcked+1:], sentAndRead)
 	if slices.Contains(got, seqs[durableAcked+1]) {
 		t.Fatalf("control: the same-name re-creation delivered %v after the restart: the held write did not reach it, so this topology does not reproduce the collision", got)
 	}
 	t.Logf("control: the same-name re-creation delivered %v after the restart, none of %d..%d", got, seqs[durableAcked+1], seqs[durableMessages-1])
+}
+
+func sameLeader(a, b *natsgo.ConsumerInfo) bool {
+	if a.Cluster == nil || b.Cluster == nil {
+		return a.Cluster == b.Cluster
+	}
+	if a.Cluster.LeaderSince == nil || b.Cluster.LeaderSince == nil {
+		return a.Cluster.Leader == b.Cluster.Leader && a.Cluster.LeaderSince == b.Cluster.LeaderSince
+	}
+	return a.Cluster.Leader == b.Cluster.Leader && a.Cluster.LeaderSince.Equal(*b.Cluster.LeaderSince)
 }
 
 func (r *durableForcedRig) heldDurable(t *testing.T) (string, forcedorder.Held, []uint64) {
@@ -252,7 +286,7 @@ func (r *durableForcedRig) requireCreatedAgainNew(t *testing.T, physical string,
 			what, again, info.Config.DeliverPolicy, info.NumAckPending, info.NumRedelivered, info.Delivered.Consumer, info.AckFloor.Consumer, info.Delivered.Stream, natsgo.DeliverNewPolicy, last, physical)
 	}
 	after := r.publish(t, durableMessages)
-	got := collect(t, received, after)
+	got := collect(t, received, after, nil)
 	requireListenerDelivered(t, got, after, what)
 	if slices.ContainsFunc(got, func(seq uint64) bool { return slices.Contains(seqs, seq) }) {
 		t.Fatalf("%s delivered %v within the window, among them messages of %v, stored before its create", what, got, seqs)
@@ -266,22 +300,7 @@ func (r *durableForcedRig) durableLed(info *natsgo.ConsumerInfo) bool {
 	return info.Cluster != nil && info.Cluster.Leader != ""
 }
 
-//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in forEachDurableTopology), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds writes at that hook's hold points (HoldWrites, HoldNewer).
-func TestForcedOrderARebuildAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMessage(t *testing.T) {
-	forEachDurableTopology(t, func(t *testing.T, r *durableForcedRig) {
-		r.sameNameControl(t)
-		physical, held, seqs := r.heldDurable(t)
-		r.RemoveFromOutside(t, r.conn, bus.Stream, physical, testnats.MaxWait(t))
-		received := make(chan *natsgo.Msg, 4*durableMessages)
-		probe := func() error { return durableProbe(context.Background(), r.client, r.durable) }
-		r.createAfterTheHeldWrite(t, held, func() error {
-			return rebuildListenerDependencies(context.Background(), r.client, nil, probe, r.durable, func(msg *natsgo.Msg) { received <- msg }, nil, nil)
-		})
-		r.requireCreatedAgainNew(t, physical, seqs, received, "the durable the rebuild created")
-	})
-}
-
-//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in forEachDurableTopology), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds writes at that hook's hold points (HoldWrites, HoldNewer).
+//nolint:paralleltest // The forced-order hook is process-wide and cannot be installed by two tests at once.
 func TestForcedOrderAStartAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMessage(t *testing.T) {
 	forEachDurableTopology(t, func(t *testing.T, r *durableForcedRig) {
 		r.sameNameControl(t)
@@ -292,11 +311,66 @@ func TestForcedOrderAStartAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMes
 			_, err := startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { received <- msg }, nil)
 			return err
 		})
-		r.requireCreatedAgainNew(t, physical, seqs, received, "the durable the start created")
+		r.requireCreatedAgainNew(t, physical, seqs, received, "the durable the lease holder created")
 	})
 }
 
-//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newDurableForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the meta leader at that hook's MetaApply.
+//nolint:paralleltest // The forced-order hook is process-wide and cannot be installed by two tests at once.
+func TestForcedOrderARebuildAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMessage(t *testing.T) {
+	forEachDurableTopology(t, func(t *testing.T, r *durableForcedRig) {
+		r.sameNameControl(t)
+		original := make(chan *natsgo.Msg, 4*durableMessages)
+		replacement := make(chan *natsgo.Msg, 4*durableMessages)
+		var physical string
+		named := make(chan struct{})
+		receiver := newDurableReceiver(durableReceiverOptions{
+			client:   r.client,
+			consumer: r.durable,
+			handle: func(ctx context.Context, msg *natsgo.Msg) {
+				meta, err := msg.Metadata()
+				if err != nil {
+					t.Errorf("read delivery metadata: %v", err)
+					return
+				}
+				select {
+				case <-named:
+				case <-ctx.Done():
+					return
+				}
+				received := replacement
+				if meta.Consumer == physical {
+					received = original
+				}
+				select {
+				case received <- msg:
+				case <-ctx.Done():
+				}
+			},
+			refused: func(err error) { t.Errorf("the receive loop refused the durable: %v", err) },
+			logger:  listenerRigLogger(t, "forced-order receiver"),
+			timing:  testReceiveTiming(),
+		})
+		receiver.Start(nil)
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			receiver.Stop(ctx)
+		})
+		awaitReceiving(t, receiver, "the receiver to bind the original durable")
+		physical = forcedDurableName(t, r.client, r.durable)
+		close(named)
+		seqs := r.publish(t, durableMessages)
+		held := r.ackHeld(t, physical, original, seqs)
+		r.RemoveFromOutside(t, r.conn, bus.Stream, physical, testnats.MaxWait(t))
+		ctx := t.Context()
+		r.createAfterTheHeldWrite(t, held, func() error {
+			return rebuildListenerDependencies(ctx, r.client, nil, func() error { return receiver.probe(ctx) }, receiver.resubscribe)
+		})
+		r.requireCreatedAgainNew(t, physical, seqs, replacement, "the durable the rebuild created")
+	})
+}
+
+//nolint:paralleltest // The forced-order hook is process-wide and cannot be installed by two tests at once.
 func TestForcedOrderAStartAfterAnOutsideRemovalReadsTheDurableOnceTheMetaLeaderAppliedTheRemoval(t *testing.T) {
 	skipOnARefusedListener(t)
 	r := newDurableForcedRig(t, forcedorder.Topologies[1])
@@ -323,9 +397,10 @@ func TestForcedOrderAStartAfterAnOutsideRemovalReadsTheDurableOnceTheMetaLeaderA
 	t.Logf("the meta leader's meta layer was let go at its API worker's second read of %s, of %d in all with the start's; the start created %s", physical, reads(), again)
 }
 
-func collect(t *testing.T, received chan *natsgo.Msg, until []uint64) []uint64 {
+func collect(t *testing.T, received chan *natsgo.Msg, until []uint64, ended func(read int, windowEnd time.Time) bool) []uint64 {
 	t.Helper()
 	var seqs []uint64
+	read := 0
 	complete := func() bool {
 		for _, seq := range until {
 			if !slices.Contains(seqs, seq) {
@@ -334,17 +409,29 @@ func collect(t *testing.T, received chan *natsgo.Msg, until []uint64) []uint64 {
 		}
 		return true
 	}
+	windowEnd := time.Now().Add(durableWindow)
 	deadline := time.After(durableWindow)
+	var poll <-chan time.Time
+	if ended != nil {
+		ticker := time.NewTicker(testwait.Poll)
+		defer ticker.Stop()
+		poll = ticker.C
+	}
+window:
 	for !complete() {
 		select {
 		case msg := <-received:
+			read++
 			if meta, err := msg.Metadata(); err == nil {
 				seqs = append(seqs, meta.Sequence.Stream)
 			}
 			_ = msg.Ack()
+		case <-poll:
+			if ended(read, windowEnd) {
+				break window
+			}
 		case <-deadline:
-			slices.Sort(seqs)
-			return slices.Compact(seqs)
+			break window
 		}
 	}
 	slices.Sort(seqs)

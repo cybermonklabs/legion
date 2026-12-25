@@ -337,7 +337,11 @@ func repairRewriteStop(t *testing.T) {
 	t.Cleanup(server.Close)
 	cancelled, stopped := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	loops := listenerLoops{stop: func() { cancelPass(); once.Do(func() { close(cancelled) }) }, kvLoopsDone: []<-chan struct{}{done}}
+	loops := listenerLoops{
+		stop:        func() { cancelPass(); once.Do(func() { close(cancelled) }) },
+		receiver:    &durableReceiver{},
+		kvLoopsDone: []<-chan struct{}{done},
+	}
 	fence.release()
 	r.awaitFirstRead(t, done, sentBefore)
 	go func() {

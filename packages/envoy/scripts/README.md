@@ -232,8 +232,8 @@ judge found a failure. A healthy tick's work can run late and is not itself logg
 after each list has answered ten times past the judge's settle window following the read; a missing
 post-settle answer cannot pass.
 
-- `reread`: registers 300 `old` and 300 `both` sessions. It then recreates the session bucket with
-  changed `both` records and 300 `new` records, then the interest bucket with the same changes.
+- `reread`: registers 300 `old` and 300 `both` sessions. It recreates the interest bucket with
+  changed `both` records and 300 `new` records, then the session bucket with the same changes.
   The last recreate keeps the session bucket's records unchanged. Eight delete markers in each
   new bucket must not appear in either list. Every `old` and `both` row must be listed until the
   read's completed `cache warm-up` line, a delivered row never goes back, and the list is exactly
@@ -1122,14 +1122,14 @@ Harm of Envoy's code is declared in one place, `internal/lastseqfault/asks`, a p
 `asks.Asks` holds, by that link, the record of each answered ask on a patched server, with the answer and the kinds of harm it covers, and the minimum record, keyed by its NATS release's page, which names that release's build and all three kinds; the pull request that first declares against a record copies it from Dispatch, whichever issue owns the harm.
 `lastseqfault.Run` adds a case's rows of `asks.Declared` to its controls' expectations and refuses a case whose own `Expect` names Envoy's code or a declaration whose writer is none of the listener, catch-up, fan-out and the role service; a harm whose kind the record does not name or whose link no record answers fails its trial, and so does one in a row a service writes declared against a patch unless `natsversion`'s hub rule holds that service on a listed patched build, or against a minimum record whose release the rule's own minimum does not pass (`packages/envoy/README.md`); a rule no release may carry fails every trial of Envoy's code, a varying trial's kinds meet each of these rules, and every declared harm fails once the run's own nats-server is a patched build the rule lists, by version and commit, or is at or above the rule's minimum or, with none set, a minimum record's release; each trial's line of the report carries its `ask` and `answer`.
 `lastseqfault_tests` (`lastseqfault.bzl`) makes their targets, `lastseqfault_<case>_<trial>_test` for `./internal/lastseqfault/` and `lastseqfault_listener_<case>_<trial>_test` for `./cmd/listener/`: each runs one trial of one case through `forced-order.sh -binaries -tests <case>/<trial>` on its package's test binary, which `hooked_test_binaries` (`hooked_binaries.bzl`) builds once with `-norace`, offline from `@go_module_proxy`, in an action Bazel caches.
-Every trial starts three servers of its own, and a target holds one trial because two of a listener case, or of the role claim, can pass the 30 s that `testwait` leaves on a loaded runner.
-Four role-claim trials limit the second writer's wait to 2 s in the test: the every-copy fault before reads in the after-landing case and after reads in the before-landing case. In the before-landing case, the wait starts when the harness observes the held publish. On Linux, their file-backed stores use `/dev/shm`, so they still make the same files unreadable and check the declared harms after every copy recovers.
-Each target is `small`, with go test's timeout at Bazel's own (`TEST_TIMEOUT`, which `checkout.sh` expands), as rules_go sets a Go test's, so `testwait` gives up with every goroutine's stack 30 s before it; it takes no deadline, since `forced-order.sh` keeps 60 s of one for a goroutine dump.
+Each trial runs three hooked servers inside its declared test binary, on loopback ports, with their file stores under `TEST_TMPDIR`. A target holds one trial because two of a listener case, or of the role claim, can pass the 30 s that `testwait` leaves on a loaded runner.
+Four role-claim trials limit the second writer's wait to 2 s in the test: the every-copy fault before reads in the after-landing case and after reads in the before-landing case. In the before-landing case, the wait starts when the harness observes the held publish.
+Each target is `small`. The runner gives the Go test Bazel's `TEST_TIMEOUT`, so `testwait` gives up with every goroutine's stack 30 s before that limit.
 Each package's `<name>_census_test` runs every case with `LASTSEQFAULT_SLICES` naming the trial targets. It fails unless exactly one target runs each trial; the census itself runs no trial.
-The targets are tagged `merge-group-placement`, which no route's selection reads, and `no-sandbox`, whose `external` tag keeps them off a pull request's run; as Bazel caches no external test, every merge group runs them side by side.
-They run in the checkout, where the report reads `HEAD`.
-The merge group requires them from the merge that adds them on.
-The cases make a block unreadable by its mode, which root ignores, so they skip as root and without a report; the slice targets set `LASTSEQFAULT_REQUIRE=1`, which makes each skip fail, and under Bazel each target's report goes to its test's outputs, `lastseqfault-report.jsonl`, with the checkout's `HEAD` as its commit.
+The targets run from declared runfiles with the network blocked except for the sandbox's loopback. Bazel can reuse their results.
+The cases make a block unreadable by its mode, which root ignores. Slice targets set `LASTSEQFAULT_REQUIRE=1` so they fail if a trial cannot run.
+Bazel writes `lastseqfault-report.jsonl` in each trial target's test outputs. Ordinary cacheable runs leave its `head` field empty; the invocation records the commit and cache status.
+To capture report lines for a varying-trial declaration, run the trial with `--nocache_test_results --test_env=LASTSEQFAULT_HEAD=<commit>` at that commit.
 Outside Bazel, run them as a user that is not root, with the report's file and the commit named:
 `LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -norace -timeout 60m -tests TestLastSeqFault ./internal/lastseqfault/ ./cmd/listener/`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
@@ -1336,8 +1336,10 @@ message that tick had already posted.
 ### Verdict and exit codes
 
 A target **fails** when `/v1/sessions` answers anything but 200 at any tick
-where its `/healthz` answered 200 (whatever its `status`, `starting` included),
-or when it never answers `/v1/sessions` 200 at all. A `/v1` request that times
+where its `/healthz` answered 200 (whatever its `status`: `healthy` or `degraded`,
+as the active task or a standby, and `starting` from a listener build without the delivery
+lease, which answered 200 while it bound its durable), or when it never answers
+`/v1/sessions` 200 at all. A `/v1` request that times
 out (the probe allows 3 s by default, less than Dispatch's 5 s client timeout), or whose
 connection closes or resets without an answer (what Go's `net/http` does after
 a handler panics), is a non-200 answer: `000:timeout`, `000:empty reply`,
@@ -1361,7 +1363,13 @@ bearer), and the verdict names each such outcome with its count.
 A listener from before LEGION-456 keeps `/v1` closed until its durable binds,
 so during a rolling deploy the replacement answers `/healthz` 200 `starting`
 and `/v1` 503 `service starting` for most of a minute and the run exits 1. A
-listener that opens `/v1` once its caches are warm passes.
+listener that opens `/v1` once its caches are warm passes. A listener with the delivery lease
+answers `/healthz` 503 `starting` until it can serve, its interest
+copy's first complete read of its bucket included, even after a warm-up that
+ran out has opened `/v1` before that read, so the probe judges none of its
+starting ticks, and a replacement that waits for the old task's deliveries
+answers 200 `standby` while it serves `/v1`, so it is judged like the task it
+replaces.
 
 The refilling answer is another cause. A listener answers `GET /v1/sessions`
 `503` with `Retry-After: 5` and code `refilling` (`503:envoy: the agent list is
@@ -1370,9 +1378,11 @@ its copy of the session or interest bucket: before its first complete read of
 the bucket (its closed `/v1` start gate gives this route the same answer, and a
 cache warm-up that timed out opens `/v1` on a copy still being read), or once a
 re-read has not completed for longer than its bound (2 minutes, or half the
-bucket's `MaxAge` when that is shorter). Its `/healthz` answers 200 all the
-while, so the target fails: a client that reached it then was refused the list
-(INFRA-261).
+bucket's `MaxAge` when that is shorter). Before the interest copy's first
+complete read its `/healthz` answers 503 `starting`, so the probe judges none
+of those ticks and a refilling answer then fails nothing. From that read on its
+`/healthz` answers 200, a later re-read included, so a refilling answer fails
+the target: a client that reached it then was refused the list.
 
 ## daemon-release-gate.sh
 

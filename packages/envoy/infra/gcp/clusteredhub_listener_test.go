@@ -37,7 +37,7 @@ func TestClusteredNatsHubListenerDeployment(t *testing.T) {
 	require.Equal(t, map[string]any{"name": clusteredListenerName, "namespace": "envoy"}, r.Inputs.Mappable()["metadata"])
 
 	spec := clusteredListenerSpec(t, m)
-	require.Equal(t, 1.0, spec["replicas"], "one listener: a second copy would wait the first's durable out for ever")
+	require.Equal(t, 1.0, spec["replicas"], "the component keeps one listener; raising the count is the deployment's change")
 	require.Equal(t, map[string]any{
 		"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxUnavailable": 0.0, "maxSurge": 1.0},
 	}, spec["strategy"])
@@ -157,16 +157,16 @@ func TestClusteredNatsHubListenerProbes(t *testing.T) {
 	listener := podContainer(t, template, "listener")
 
 	blind := []any{"curl", "-sS", "-o", "/dev/null", "--max-time", "8", "http://127.0.0.1:9020/livez"}
-	served := []any{"/bin/sh", "-c", "curl -fsS --max-time 5 http://127.0.0.1:9020/metrics | grep -q '^envoy_active_interests '"}
 	want := map[string]any{
 		"startupProbe": map[string]any{
-			"exec": map[string]any{"command": served}, "periodSeconds": 10.0, "timeoutSeconds": 6.0, "failureThreshold": 60.0,
+			"exec": map[string]any{"command": blind}, "periodSeconds": 5.0, "timeoutSeconds": 9.0, "failureThreshold": 24.0,
 		},
 		"livenessProbe": map[string]any{
 			"exec": map[string]any{"command": blind}, "periodSeconds": 10.0, "timeoutSeconds": 9.0, "failureThreshold": 6.0,
 		},
 		"readinessProbe": map[string]any{
-			"exec": map[string]any{"command": blind}, "periodSeconds": 10.0, "timeoutSeconds": 9.0, "failureThreshold": 3.0,
+			"exec":          map[string]any{"command": []any{"curl", "-fsS", "http://127.0.0.1:9020/healthz"}},
+			"periodSeconds": 5.0, "timeoutSeconds": 6.0, "failureThreshold": 2.0,
 		},
 	}
 	read := 0
@@ -191,7 +191,6 @@ func TestClusteredNatsHubListenerStopFitsItsGrace(t *testing.T) {
 	require.Equal(t, 5.0, wait, "the endpoint removal's reach")
 	require.Equal(t, 28, gcp.ClusteredHubListenerShutdownSeconds)
 	require.LessOrEqual(t, wait+float64(gcp.ClusteredHubListenerShutdownSeconds), grace, "the listener's wait and its shutdown")
-	require.Less(t, grace, listenerDurableBindDeadlineSeconds, "the grace stays under the deadline a starting listener waits the durable out for")
 }
 
 func TestClusteredNatsHubSelectorsSelectNoOtherWorkload(t *testing.T) {

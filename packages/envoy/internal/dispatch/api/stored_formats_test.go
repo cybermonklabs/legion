@@ -243,6 +243,7 @@ func (a storedFormatAnswer) member(name string) string {
 func storedFormatAnswerOf(t *testing.T, response *httptest.ResponseRecorder) storedFormatAnswer {
 	t.Helper()
 	answer := storedFormatAnswer{Status: response.Code, Header: response.Header().Clone()}
+	delete(answer.Header, "Dispatch-Caller")
 	if strings.HasPrefix(response.Header().Get("Content-Type"), "application/json") {
 		body, err := decodeAsOfBody(response.Body.Bytes())
 		if err != nil {

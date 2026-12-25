@@ -300,7 +300,7 @@ func runTakenRolePasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	for {
 		records, err := passRecords(ctx, cfg, role)
 		if lostConnection(err) == nil {
-			if err != nil {
+			if err != nil && ctx.Err() == nil {
 				cfg.logger.Warn("listener takeover copy could not read the role's takeover records",
 					slog.String("role", role),
 					slog.String("error", err.Error()))

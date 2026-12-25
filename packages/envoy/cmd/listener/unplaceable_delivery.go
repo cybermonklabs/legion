@@ -16,8 +16,10 @@ const unplaceableDeferralCap = consumerMaxAckPending / 4
 const defaultUnplaceableRetryWindow = 60 * time.Second
 
 func unplaceableDeferralExpiry(window time.Duration) time.Duration {
-	return max(window, 0) + 2*listenerConsumerAckWait()
+	return max(window, 0) + max(unplaceableDeferralSlack, 2*listenerConsumerAckWait())
 }
+
+const unplaceableDeferralSlack = 120 * time.Second
 
 type unplaceableDeferrals struct {
 	mu           sync.Mutex
@@ -154,7 +156,7 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	}
 	project := agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, read)
 	project.count(cfg.wakesWithoutProject, wakeKindAgent)
-	err := storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID, item.DedupeKey, project)
+	err := cfg.wakeStore.storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID, item.DedupeKey, project)
 	if err == nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
@@ -193,5 +195,5 @@ func unreadAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMess
 func sendAgentMessageBack(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
 	cfg.attemptCache.Clear(bus.MsgIDKey(item), sessionID)
 	cfg.messagesNAKed.Inc()
-	message.finalizeAfter(cfg.agentWait())
+	message.retryAfter(cfg.agentWait())
 }

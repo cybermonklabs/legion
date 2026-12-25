@@ -394,7 +394,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		pullEnded      = "session relay pull ended; restarting at the ack floor"
 		serverShutdown = "409 Server Shutdown"
 	)
-	_, handOverFailed := relayHandOverLines(relayCancelBindingLost)
+	_, handOverFailed := relayHandOverLines(relayCancelTermEnded)
 	server, uri := testnats.Start(t)
 	proxy := testnats.StartProxy(t, uri)
 	rig := newPromptSessionConsumerRig(t, proxy.URL(), proxy.URL())

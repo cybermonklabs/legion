@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -86,114 +87,92 @@ func listenerLostWhileCut(t *testing.T, hold *testnats.ReplyHold, client *bus.Cl
 	}
 }
 
+func receivingWithoutALease(t *testing.T, client *bus.Client, consumer string, logs *logtest.Buffer) *durableReceiver {
+	t.Helper()
+	receiver := newDurableReceiver(durableReceiverOptions{
+		client:   client,
+		consumer: consumer,
+		handle:   func(_ context.Context, msg *nats.Msg) { _ = msg.Ack() },
+		refused:  func(err error) { t.Errorf("the receive loop refused the durable %s: %v", consumer, err) },
+		logger:   logging.NewWithWriter("test", logs),
+		timing:   testReceiveTiming(),
+	})
+	client.AddReconnectHook(receiver.reconnected)
+	receiver.Start(nil)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		receiver.Stop(ctx)
+	})
+	return receiver
+}
+
+func awaitReceiving(t *testing.T, receiver *durableReceiver, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		report := receiver.report()
+		return fmt.Sprintf("state %s, subscription valid %v", report.State, report.SubscriptionValid),
+			report.State == receiveActive && report.SubscriptionValid
+	})
+}
+
+func loseThenReceive(t *testing.T, hold *testnats.ReplyHold, client *bus.Client, consumer, prefix string, logs *logtest.Buffer) *durableReceiver {
+	t.Helper()
+	held := hold.Hold(prefix)
+	receiver := receivingWithoutALease(t, client, consumer, logs)
+	listenerAwaitWithheld(t, "the receive loop's request on "+prefix, held, false, nil)
+	hold.Cut()
+	logtest.AwaitLogged(t, logs, "the receive loop to log the lost request and try again",
+		"durable consumer read failed; retrying", bus.ErrRequestLostWithConnection.Error())
+	if client.Connection().IsConnected() {
+		t.Fatal("the client read connected again while the hold still refused every reconnect, so the row cannot tell a loss answered at the drop from one answered after it")
+	}
+	if state := receiver.report().State; state != receivePreparing {
+		t.Fatalf("the receive loop whose request on %s the drop lost is %s while the connection is still down, want it still preparing the durable", prefix, state)
+	}
+	hold.Restore()
+	awaitReceiving(t, receiver, "the receive loop to receive the durable once the connection was back")
+	return receiver
+}
+
 func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T) {
 	t.Parallel()
-	noop := func(msg *nats.Msg) { _ = msg.Ack() }
 
-	t.Run("awaitDurableBound", func(t *testing.T) {
-		t.Parallel()
-		const consumer = "listener-loss-await-bound"
-		client, hold := heldListenerClient(t)
-		if _, err := startListenerSubscription(t.Context(), client, consumer, noop, nil); err != nil {
-			t.Fatalf("bind the durable before the hold: %v", err)
-		}
-		held := hold.Hold("$JS.API.CONSUMER.INFO." + bus.Stream + "." + consumer)
-		answers := make(chan error, 1)
-		go func() {
-			answers <- awaitDurableBound(testwait.Context(t), clock.Real(), client, consumer, 25*time.Millisecond, 10*time.Second)
-		}()
-		listenerAwaitWithheld(t, "awaitDurableBound's ConsumerInfo", held, false, answers)
-		hold.Cut()
-		testwait.Until(t, "nats.go to read the connection down through the cut", func() (bool, bool) {
-			connected := client.Connection().IsConnected()
-			return connected, !connected
-		})
-		select {
-		case err := <-answers:
-			t.Fatalf("awaitDurableBound answered %v while the connection was still cut, want it to retry until reconnected", err)
-		default:
-		}
-		hold.Restore()
-		if err := testwait.Receive(t, "awaitDurableBound once reconnected", answers); err != nil {
-			t.Fatalf("awaitDurableBound whose read the drop lost = %v, want nil once reconnected", err)
-		}
-	})
-
-	t.Run("durableProbe", func(t *testing.T) {
-		t.Parallel()
-		const consumer = "listener-loss-durable-probe"
-		client, hold := heldListenerClient(t)
-		if _, err := startListenerSubscription(t.Context(), client, consumer, noop, nil); err != nil {
-			t.Fatalf("bind the durable before the hold: %v", err)
-		}
-		if err := listenerLossAnswered(t, hold, client, "durableProbe", "$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer, false, func() error {
-			return durableProbe(testwait.Context(t), client, consumer)
-		}); err != nil {
-			t.Fatalf("durableProbe whose read the drop lost = %v, want nil (unclassified error counts as success)", err)
-		}
-		if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
-			t.Fatalf("delete the durable for the control read: %v", err)
-		}
-		if err := durableProbe(testwait.Context(t), client, consumer); !errors.Is(err, nats.ErrConsumerNotFound) {
-			t.Fatalf("durableProbe after deleting the durable = %v, want nats.ErrConsumerNotFound", err)
-		}
-	})
-
-	t.Run("listenerDurable under bindListenerDurable", func(t *testing.T) {
+	t.Run("listenerDurable under durableReceiver.prepare", func(t *testing.T) {
 		t.Parallel()
 		const consumer = "listener-loss-lookup"
 		client, hold := heldListenerClient(t)
-		logs := &logtest.Buffer{}
-		logger := logging.NewWithWriter("test", logs)
-		held := hold.Hold("$JS.API.CONSUMER.INFO." + bus.Stream + "." + consumer)
-		answers := make(chan error, 1)
-		var result durableBind
-		go func() {
-			var err error
-			result, err = bindListenerDurable(testwait.Context(t), clock.Real(), client, consumer, noop, logger, 25*time.Millisecond, 10*time.Second, nil)
-			answers <- err
-		}()
-		listenerAwaitWithheld(t, "listenerDurable's ConsumerInfo", held, false, answers)
-		hold.Cut()
-		logtest.AwaitLogged(t, logs, "bindListenerDurable to log the lost lookup and retry",
-			"subscribe failed, retrying", bus.ErrRequestLostWithConnection.Error())
-		hold.Restore()
-		if err := testwait.Receive(t, "bindListenerDurable once reconnected", answers); err != nil {
-			t.Fatalf("bindListenerDurable whose lookup the drop lost = %v, want nil once reconnected", err)
+		loseThenReceive(t, hold, client, consumer, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer, &logtest.Buffer{})
+	})
+
+	t.Run("durableReceiver.probe", func(t *testing.T) {
+		t.Parallel()
+		const consumer = "listener-loss-durable-probe"
+		client, hold := heldListenerClient(t)
+		receiver := receivingWithoutALease(t, client, consumer, &logtest.Buffer{})
+		awaitReceiving(t, receiver, "the receive loop to receive the durable before the hold")
+		if err := listenerLossAnswered(t, hold, client, "durableReceiver.probe", "$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer, false, func() error {
+			return receiver.probe(testwait.Context(t))
+		}); err != nil {
+			t.Fatalf("durableReceiver.probe whose read the drop lost = %v, want nil (unclassified error counts as success)", err)
 		}
-		if result.attempts < 2 || !client.SubOK() {
-			t.Fatalf("bindListenerDurable = %+v (SubOK=%v), want retry after the lost lookup and bound subscription", result, client.SubOK())
+		awaitReceiving(t, receiver, "the receive loop to receive the durable once the connection was back")
+		if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
+			t.Fatalf("delete the durable for the control read: %v", err)
+		}
+		if err := receiver.probe(testwait.Context(t)); !errors.Is(err, nats.ErrConsumerNotFound) {
+			t.Fatalf("durableReceiver.probe after deleting the durable = %v, want nats.ErrConsumerNotFound", err)
 		}
 	})
 
-	t.Run("startListenerSubscription's AddConsumer under bindListenerDurable", func(t *testing.T) {
+	t.Run("correctListenerDurable's AddConsumer under durableReceiver.prepare", func(t *testing.T) {
 		t.Parallel()
 		const consumer = "listener-loss-add-consumer"
 		client, hold := heldListenerClient(t)
-		logs := &logtest.Buffer{}
-		logger := logging.NewWithWriter("test", logs)
-		held := hold.Hold("$JS.API.CONSUMER.CREATE." + bus.Stream + "." + consumer)
-		answers := make(chan error, 1)
-		var result durableBind
-		go func() {
-			var err error
-			result, err = bindListenerDurable(testwait.Context(t), clock.Real(), client, consumer, noop, logger, 25*time.Millisecond, 10*time.Second, nil)
-			answers <- err
-		}()
-		listenerAwaitWithheld(t, "startListenerSubscription's AddConsumer", held, false, answers)
-		hold.Cut()
-		logtest.AwaitLogged(t, logs, "bindListenerDurable to log the lost create and retry",
-			"subscribe failed, retrying", bus.ErrRequestLostWithConnection.Error())
-		hold.Restore()
-		if err := testwait.Receive(t, "bindListenerDurable once reconnected", answers); err != nil {
-			t.Fatalf("bindListenerDurable whose create the drop lost = %v, want nil once reconnected", err)
-		}
-		if result.attempts < 2 || !client.SubOK() {
-			t.Fatalf("bindListenerDurable = %+v (SubOK=%v), want retry reading back the landed durable and binding", result, client.SubOK())
-		}
+		loseThenReceive(t, hold, client, consumer, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+consumer, &logtest.Buffer{})
 	})
 
-	t.Run("startListenerSubscription's UpdateConsumer under bindListenerDurable", func(t *testing.T) {
+	t.Run("correctListenerDurable's UpdateConsumer under durableReceiver.prepare", func(t *testing.T) {
 		t.Parallel()
 		const consumer = "listener-loss-update-consumer"
 		client, hold := heldListenerClient(t)
@@ -202,35 +181,15 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 			DeliverSubject: client.Connection().NewInbox(),
 			DeliverPolicy:  nats.DeliverNewPolicy,
 		}
-		applyListenerConsumerPolicy(&drifted, bus.StreamSubjects())
+		applyListenerConsumerPolicy(&drifted)
 		drifted.AckWait = consumerAckWait / 2
 		if _, err := client.JS().AddConsumer(bus.Stream, &drifted); err != nil {
 			t.Fatalf("create the drifted durable: %v", err)
 		}
-		logs := &logtest.Buffer{}
-		logger := logging.NewWithWriter("test", logs)
-		held := hold.Hold("$JS.API.CONSUMER.CREATE." + bus.Stream + "." + consumer)
-		answers := make(chan error, 1)
-		var result durableBind
-		go func() {
-			var err error
-			result, err = bindListenerDurable(testwait.Context(t), clock.Real(), client, consumer, noop, logger, 25*time.Millisecond, 10*time.Second, nil)
-			answers <- err
-		}()
-		listenerAwaitWithheld(t, "startListenerSubscription's UpdateConsumer", held, false, answers)
-		hold.Cut()
-		logtest.AwaitLogged(t, logs, "bindListenerDurable to log the lost update and retry",
-			"subscribe failed, retrying", bus.ErrRequestLostWithConnection.Error())
-		hold.Restore()
-		if err := testwait.Receive(t, "bindListenerDurable once reconnected", answers); err != nil {
-			t.Fatalf("bindListenerDurable whose drift update the drop lost = %v, want nil once reconnected", err)
-		}
-		if result.attempts < 2 || !client.SubOK() {
-			t.Fatalf("bindListenerDurable = %+v (SubOK=%v), want retry after the lost update and bound subscription", result, client.SubOK())
-		}
+		loseThenReceive(t, hold, client, consumer, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+consumer, &logtest.Buffer{})
 		info, err := client.JS().ConsumerInfo(bus.Stream, consumer)
 		if err != nil || info.Config.AckWait != consumerAckWait {
-			t.Fatalf("durable after bind = %+v (%v), want AckWait %s", info, err, consumerAckWait)
+			t.Fatalf("durable once received = %+v (%v), want AckWait %s", info, err, consumerAckWait)
 		}
 	})
 
@@ -585,57 +544,36 @@ func (r *freshLossRig) create(t *testing.T, config nats.ConsumerConfig) {
 	}
 }
 
-func (r *freshLossRig) loseThenBind(t *testing.T, prefix string) {
+func (r *freshLossRig) loseThenReceive(t *testing.T, prefix string) {
 	t.Helper()
-	held := r.hold.Hold(prefix)
-	answers := make(chan error, 1)
-	var result durableBind
-	go func() {
-		var err error
-		result, err = bindListenerDurable(testwait.Context(t), clock.Real(), r.client, r.durable, func(msg *nats.Msg) { _ = msg.Ack() }, logging.NewWithWriter("test", r.logs), 25*time.Millisecond, 10*time.Second, nil)
-		answers <- err
-	}()
-	listenerAwaitWithheld(t, "the bind's request on "+prefix, held, false, answers)
-	r.hold.Cut()
-	logtest.AwaitLogged(t, r.logs, "the bind to log the lost request and retry", "subscribe failed, retrying", bus.ErrRequestLostWithConnection.Error())
-	if r.client.Connection().IsConnected() {
-		t.Fatal("the client read connected again while the hold still refused every reconnect, so the row cannot tell a loss answered at the drop from one answered after it")
-	}
-	r.hold.Restore()
-	if err := testwait.Receive(t, "the bind once the connection was back", answers); err != nil {
-		t.Fatalf("the bind whose request on %s the drop lost = %v, want nil once the connection was back", prefix, err)
-	}
-	if result.attempts < 2 || !r.client.SubOK() {
-		t.Fatalf("the bind = %+v (SubOK=%v), want an attempt after the lost one and a bound subscription", result, r.client.SubOK())
-	}
+	loseThenReceive(t, r.hold, r.client, r.durable, prefix, r.logs)
 }
 
 func TestEveryFreshModeDurableCallLostWithItsConnectionRecovers(t *testing.T) {
 	t.Parallel()
-	subjects := bus.StreamSubjects()
 
 	t.Run("ensureFreshDurable's first stream read", func(t *testing.T) {
 		t.Parallel()
 		r := newFreshLossRig(t)
-		r.loseThenBind(t, "$JS.API.STREAM.INFO."+bus.Stream)
+		r.loseThenReceive(t, "$JS.API.STREAM.INFO."+bus.Stream)
 		if r.record(t).Current == "" {
-			t.Fatal("the bound durable's record names no current")
+			t.Fatal("the received durable's record names no current")
 		}
 	})
 
 	t.Run("clientRequester's write of the record", func(t *testing.T) {
 		t.Parallel()
 		r := newFreshLossRig(t)
-		r.loseThenBind(t, "$KV."+consumernames.SessionBucket+".")
+		r.loseThenReceive(t, "$KV."+consumernames.SessionBucket+".")
 		if record := r.record(t); record.Current == "" || record.Op != nil {
-			t.Fatalf("the bound durable's record = %+v, want a current and no open operation", record)
+			t.Fatalf("the received durable's record = %+v, want a current and no open operation", record)
 		}
 	})
 
 	t.Run("ensureFreshDurable's create", func(t *testing.T) {
 		t.Parallel()
 		r := newFreshLossRig(t)
-		r.loseThenBind(t, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+r.durable+"~")
+		r.loseThenReceive(t, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+r.durable+"~")
 		current := r.record(t).Current
 		var family []string
 		for name := range r.setup.JS().ConsumerNames(bus.Stream) {
@@ -652,27 +590,27 @@ func TestEveryFreshModeDurableCallLostWithItsConnectionRecovers(t *testing.T) {
 		t.Parallel()
 		r := newFreshLossRig(t)
 		current := consumernames.FreshName(r.durable)
-		r.create(t, durableCreateConfig(r.setup, current, r.durable, subjects))
+		r.create(t, durableCreateConfig(r.setup, current, r.durable))
 		r.seed(t, consumernames.Record{Current: current, Start: 1})
-		r.loseThenBind(t, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+current)
+		r.loseThenReceive(t, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+current)
 		if got := r.record(t).Current; got != current {
-			t.Fatalf("the bound durable's record names %s, want the current %s it named", got, current)
+			t.Fatalf("the received durable's record names %s, want the current %s it named", got, current)
 		}
 	})
 
 	t.Run("durableServer.Delete of a convert's fixed name", func(t *testing.T) {
 		t.Parallel()
 		r := newFreshLossRig(t)
-		r.create(t, listenerDurableConfig(r.setup, r.durable, subjects))
+		r.create(t, listenerDurableConfig(r.setup, r.durable))
 		candidate := consumernames.FreshName(r.durable)
-		r.create(t, durableCreateConfig(r.setup, candidate, r.durable, subjects))
+		r.create(t, durableCreateConfig(r.setup, candidate, r.durable))
 		r.seed(t, consumernames.Record{Current: candidate, Start: 1, Op: &consumernames.Op{Kind: consumernames.OpReplace, Owner: "test", Old: r.durable, Candidate: candidate, ReservedAt: time.Now()}})
-		r.loseThenBind(t, "$JS.API.CONSUMER.DELETE."+bus.Stream+"."+r.durable)
+		r.loseThenReceive(t, "$JS.API.CONSUMER.DELETE."+bus.Stream+"."+r.durable)
 		if _, err := r.setup.JS().ConsumerInfo(bus.Stream, r.durable); !errors.Is(err, nats.ErrConsumerNotFound) {
-			t.Fatalf("the fixed name after the bind = %v, want it deleted", err)
+			t.Fatalf("the fixed name once the durable was received = %v, want it deleted", err)
 		}
 		if record := r.record(t); record.Current != candidate || record.Op != nil {
-			t.Fatalf("the bound durable's record = %+v, want the current %s and the replace closed", record, candidate)
+			t.Fatalf("the received durable's record = %+v, want the current %s and the replace closed", record, candidate)
 		}
 	})
 
@@ -690,9 +628,9 @@ func TestEveryFreshModeDurableCallLostWithItsConnectionRecovers(t *testing.T) {
 		gone := consumernames.FreshName(r.durable)
 		r.seed(t, consumernames.Record{Current: gone, Start: 1, LastFloor: &consumernames.Floor{Floor: 1, Name: gone, StreamID: streamID},
 			Op: &consumernames.Op{Kind: consumernames.OpDelete, Owner: "test", Old: gone, ReservedAt: time.Now()}})
-		r.loseThenBind(t, "$JS.API.STREAM.INFO."+bus.Stream)
+		r.loseThenReceive(t, "$JS.API.STREAM.INFO."+bus.Stream)
 		if record := r.record(t); record.Current == "" || record.Current == gone || record.Op != nil {
-			t.Fatalf("the bound durable's record = %+v, want the delete of %s settled and a current created after it", record, gone)
+			t.Fatalf("the received durable's record = %+v, want the delete of %s settled and a current created after it", record, gone)
 		}
 	})
 }

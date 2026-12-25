@@ -150,7 +150,7 @@ SERVICES = {
         label = "//bazel/clickhouse:server_before_starting_state",
         env = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.native}",
-            "TELEMETRY_CLICKHOUSE_STATE": "before 20261224013000",
+            "TELEMETRY_CLICKHOUSE_STATE": "before starting state",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.http}",
         },
         data = [],

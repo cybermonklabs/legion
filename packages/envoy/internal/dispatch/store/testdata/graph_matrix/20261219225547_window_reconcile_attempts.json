@@ -1,0 +1,4 @@
+{
+  "basis": "Two create table statements, merge_window_reconcile_attempts and merge_window_mergeable_attempts, with no foreign key, index statement or write: no table is touched or first-locked.",
+  "mode": "transactional"
+}

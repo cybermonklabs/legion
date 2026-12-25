@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  envoy-listener: a graceful stop hands the message in hand back with the 2 s hand-back delay, as
+  it does every message it has not handled. Its handler's retry asked for no delay, and the server
+  could push that redelivery as the stopping pod's subscription went, reaching no subscriber; the
+  message then waited out the durable's 6 s ack wait, and the standby's settle hold held every
+  message behind it until it came back.
+time: 2026-12-19T13:47:59Z
+custom:
+  Issue: graceful-handback-in-hand

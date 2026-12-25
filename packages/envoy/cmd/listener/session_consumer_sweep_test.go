@@ -13,6 +13,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -199,12 +200,12 @@ func (rig *sweepRig) startRelays(t *testing.T, machineID string) *sessionRelays 
 	return relays
 }
 
-func (rig *sweepRig) awaitBindingList(t *testing.T) {
+func (rig *sweepRig) awaitTermList(t *testing.T) {
 	t.Helper()
-	testwait.Eventually(t, "the relays to hand the sweep the list of the binding they gained", func() bool {
+	testwait.Eventually(t, "the relays to hand the sweep the list of the term that started", func() bool {
 		rig.sweep.mu.Lock()
 		defer rig.sweep.mu.Unlock()
-		return !rig.sweep.owed && rig.sweep.bound != nil
+		return !rig.sweep.owed && rig.sweep.termList != nil
 	})
 }
 
@@ -370,7 +371,7 @@ func TestTheSweepListsNoConsumerWhileEverySessionLives(t *testing.T) {
 		relays := rig.startRelays(t, machineID)
 		loop := rig.startLoop(t, clk)
 		relays.setOwned(true)
-		rig.awaitBindingList(t)
+		rig.awaitTermList(t)
 		listeners = append(listeners, listener{rig: rig, loop: loop})
 	}
 	start := newSweepLoopClock().Now()
@@ -411,7 +412,7 @@ func TestTheSweepsFirstPassUsesTheListOfTheDurableBinding(t *testing.T) {
 	before := wire.through(rig.deps.consumers, rig.inbox)
 
 	relays.setOwned(true)
-	rig.awaitBindingList(t)
+	rig.awaitTermList(t)
 	loop.intervals(t, 1)
 
 	if sent := wire.through(rig.deps.consumers, rig.inbox).since(before); sent.lists != 1 || sent.pages != 1 {
@@ -422,6 +423,113 @@ func TestTheSweepsFirstPassUsesTheListOfTheDurableBinding(t *testing.T) {
 	loop.intervals(t, 1)
 	if sent := wire.through(rig.deps.consumers, rig.inbox).since(before); sent.pages != 1 {
 		t.Fatalf("the start and two intervals sent %s, want the start's one list", sent)
+	}
+}
+
+type sweepConsumerListPage struct {
+	Total     int                       `json:"total"`
+	Consumers []*jetstream.ConsumerInfo `json:"consumers"`
+	Missing   []string                  `json:"missing,omitempty"`
+	Offline   map[string]string         `json:"offline,omitempty"`
+}
+
+type sweepConsumerListServer struct {
+	page atomic.Pointer[sweepConsumerListPage]
+	sent atomic.Int32
+}
+
+func newSweepConsumerListServer(t *testing.T) (string, *sweepConsumerListServer) {
+	t.Helper()
+	_, uri := testnats.StartConfig(t, `mappings {
+		"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS": "test.sweep.consumer.list"
+	}`, []string{"-js"}, true)
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	server := &sweepConsumerListServer{}
+	server.page.Store(&sweepConsumerListPage{})
+	if _, err := conn.Subscribe("test.sweep.consumer.list", func(msg *natsgo.Msg) {
+		server.sent.Add(1)
+		data, err := json.Marshal(server.page.Load())
+		if err != nil {
+			t.Errorf("encode the consumer list page: %v", err)
+			return
+		}
+		if err := msg.Respond(data); err != nil {
+			t.Errorf("answer the consumer list: %v", err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	return uri, server
+}
+
+func TestTheSweepKeepsItsCauseAfterIncompleteStartupAndPassLists(t *testing.T) {
+	t.Parallel()
+	uri, server := newSweepConsumerListServer(t)
+	rig := newSweepRigVia(t, uri, uri, time.Hour, heldSweepClock())
+	ctx := testwait.Context(t)
+	const answered, offline = "ses_sweep_partial_answered", "ses_sweep_partial_offline"
+	var infos []*jetstream.ConsumerInfo
+	for _, sessionID := range []string{answered, offline} {
+		rig.register(t, sessionID)
+		info, err := rig.consumers.Info(ctx, sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		infos = append(infos, info)
+		if err := rig.harness.sessions.Delete(ctx, sessionID); err != nil {
+			t.Fatal(err)
+		}
+		rig.requireState(t, sessionID, session.Gone)
+	}
+	server.page.Store(&sweepConsumerListPage{
+		Total: 2, Consumers: infos, Missing: []string{infos[1].Name},
+		Offline: map[string]string{infos[1].Name: "consumer peers offline"},
+	})
+	relays := rig.startRelays(t, "test-machine")
+	relays.setOwned(true)
+	testwait.Eventually(t, "the relays to hand over their partial startup list", func() bool {
+		rig.sweep.mu.Lock()
+		defer rig.sweep.mu.Unlock()
+		return !rig.sweep.owed
+	})
+	rig.sweep.mu.Lock()
+	pending := rig.sweep.pendingLocked()
+	rig.sweep.mu.Unlock()
+	if !pending {
+		t.Fatal("the partial startup list settled the sweep's cause")
+	}
+
+	rig.sweep.pass(ctx)
+	rig.requireNoConsumer(t, answered)
+	rig.requireConsumer(t, offline)
+	rig.sweep.mu.Lock()
+	pending = rig.sweep.pendingLocked()
+	rig.sweep.mu.Unlock()
+	if !pending {
+		t.Fatal("the incomplete pass settled its cause while the offline consumer still stands")
+	}
+
+	server.page.Store(&sweepConsumerListPage{Total: 1, Consumers: infos[1:]})
+	rig.sweep.pass(ctx)
+	rig.requireNoConsumer(t, offline)
+	before := server.sent.Load()
+	rig.sweep.pass(ctx)
+	if got := server.sent.Load(); got != before {
+		t.Fatalf("a pass after complete cleanup sent %d new list requests, want none", got-before)
+	}
+
+	rig.sweep.lapsed("")
+	server.page.Store(&sweepConsumerListPage{})
+	rig.sweep.pass(ctx)
+	rig.sweep.mu.Lock()
+	pending = rig.sweep.pendingLocked()
+	rig.sweep.mu.Unlock()
+	if pending {
+		t.Fatal("a complete empty scan kept the sweep's cause")
 	}
 }
 
@@ -553,8 +661,8 @@ func TestTheSweepKeepsItsCauseUntilAPassFinishes(t *testing.T) {
 				t.Fatalf("seed consumer of %s: %v", sessionID, err)
 			}
 		}
-		if listed, err := rig.consumers.ListSessionConsumers(ctx); err != nil || len(listed) != sessions {
-			t.Fatalf("before the sweep the stream lists %d session consumers, %v; want %d", len(listed), err, sessions)
+		if listed, complete, err := rig.consumers.ListSessionConsumers(ctx); err != nil || !complete || len(listed) != sessions {
+			t.Fatalf("before the sweep the stream lists %d session consumers, complete=%t, err=%v; want all %d", len(listed), complete, err, sessions)
 		}
 		wire := watchConsumerLists(t, testnats.Connect(t, url))
 
@@ -562,14 +670,14 @@ func TestTheSweepKeepsItsCauseUntilAPassFinishes(t *testing.T) {
 			t.Fatalf("the first pass sent %s, want one list across two pages", sent)
 		}
 
-		if listed, err := rig.consumers.ListSessionConsumers(ctx); err != nil || len(listed) != wantRemaining {
-			t.Fatalf("after the first pass the stream lists %d session consumers, %v; want %d", len(listed), err, wantRemaining)
+		if listed, complete, err := rig.consumers.ListSessionConsumers(ctx); err != nil || !complete || len(listed) != wantRemaining {
+			t.Fatalf("after the first pass the stream lists %d session consumers, complete=%t, err=%v; want all %d", len(listed), complete, err, wantRemaining)
 		}
 		if sent := rig.passCounting(t, wire); sent.lists != 1 {
 			t.Fatalf("the pass after hitting the cap sent %s, want one list: the cause still stands", sent)
 		}
-		if listed, err := rig.consumers.ListSessionConsumers(ctx); err != nil || len(listed) != 0 {
-			t.Fatalf("after the second pass the stream lists %d session consumers, %v; want none", len(listed), err)
+		if listed, complete, err := rig.consumers.ListSessionConsumers(ctx); err != nil || !complete || len(listed) != 0 {
+			t.Fatalf("after the second pass the stream lists %d session consumers, complete=%t, err=%v; want a complete list with none", len(listed), complete, err)
 		}
 		if sent := rig.passCounting(t, wire); sent.pages != 0 {
 			t.Fatalf("the pass after the one that finished sent %s, want none: no cause stands", sent)
@@ -1017,10 +1125,10 @@ func checkSweepFromNoCause(t *testing.T) {
 			loop.intervals(t, 2)
 			settled := wire.through(rig.deps.consumers, rig.inbox)
 			rig.sweep.mu.Lock()
-			pending, bound := rig.sweep.pendingLocked(), rig.sweep.bound != nil
+			pending, held := rig.sweep.pendingLocked(), rig.sweep.termList != nil
 			rig.sweep.mu.Unlock()
-			if settled.lists != 1 || pending || bound {
-				t.Fatalf("precondition: lists %s, pending %v, binding list held %v; want one list and no cause or binding list", settled, pending, bound)
+			if settled.lists != 1 || pending || held {
+				t.Fatalf("precondition: lists %s, pending %v, term list held %v; want one list and no cause or term list", settled, pending, held)
 			}
 			if err := rig.harness.sessions.Delete(testwait.Context(t), ended); err != nil {
 				t.Fatalf("delete %s's record: %v", ended, err)

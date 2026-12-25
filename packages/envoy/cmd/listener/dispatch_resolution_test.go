@@ -362,6 +362,7 @@ func listenerRigLog(t *testing.T, name string) (*logging.Logger, *cmdtest.Locked
 
 func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func(*sessionRelays)) *cmdtest.LockedBuffer {
 	t.Helper()
+	machineID := "dispatch-" + id.New()
 	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
 	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)
 	t.Cleanup(dedupeCache.Stop)
@@ -412,13 +413,9 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	}
 	relays.setOwned(true)
 	d.consumers = delivery
-	durable := "listener-dispatch-" + id.New()
-	subscription, err := startListenerSubscription(t.Context(), d.client, durable, jetStreamDeliveryHandler(config), nil)
-	if err != nil {
-		t.Fatalf("bind the listener's durable consumer: %v", err)
-	}
-	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	d.consumer = durable
+	rig := startReceiverRig(t, d.client.Conn.ConnectedUrl(), machineID, "pod-a", jetStreamDeliveryHandler(config), testReceiveTiming(), testLeaseTiming())
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	d.receiver = rig.receiver
 	return logs
 }
 
@@ -1043,7 +1040,7 @@ func (rig *dispatchRig) agentWakesStored(t *testing.T, sessionID string) []bus.S
 }
 
 func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its test lease (testLeaseTiming) lapses if one renewal is 300 ms late.
 	rig := newDispatchRigOn(t, rigClock{fake: clocktest.New(time.Now())})
 
 	for _, tc := range []struct {
@@ -1093,7 +1090,7 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 		})
 		ctx := testwait.Context(t)
 		testwait.Until(t, "the listener's durable to acknowledge the copy queued for "+tc.session, func() (string, bool) {
-			info, err := rig.warm.client.JS().ConsumerInfo(bus.Stream, rig.warm.consumer, natsgo.Context(ctx))
+			info, err := rig.warm.client.JS().ConsumerInfo(bus.Stream, rig.warm.receiver.consumer, natsgo.Context(ctx))
 			if err != nil {
 				return "consumer info: " + err.Error(), false
 			}

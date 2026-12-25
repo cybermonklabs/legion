@@ -426,7 +426,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 		require.NoError(t, err)
 		return append(env, "ENVOY_API_ALLOW_UNAUTHENTICATED=1", "NATS_NKEY_SEED_FILE="+listenerSeedFile)
 	})
-	_, _, reads := awaitListenerStatus(t, listener, listenerPort, `"status":"healthy"`)
+	_, _, reads := awaitListenerStatus(t, listener, listenerPort, `"status":"healthy"`, `"role":"active"`)
 	require.NotZero(t, reads, "no /healthz answer was read while waiting for the roll listener")
 	stream := testnats.AwaitStreamCopies(t, js, bus.Stream, 3)
 	require.Equal(t, 3, stream.Config.Replicas)
@@ -653,7 +653,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 					name, ok := bus.SessionConsumerName(session.id)
 					require.True(t, ok)
 					testnats.AwaitConsumerCopies(t, js, bus.Stream, name, len(cluster.Servers))
-					require.NoError(t, session.conn.FlushWithContext(testwait.Context(t)))
+					require.NoError(t, session.conn.FlushWithContext(testnats.Context(t)))
 					require.NoError(t, registerRollSession(testwait.Context(t), listenerPort, session, measurements, streamID))
 				})
 			}

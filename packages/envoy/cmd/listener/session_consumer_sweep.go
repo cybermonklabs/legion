@@ -42,7 +42,7 @@ type sessionConsumerSweep struct {
 	settled   bool
 	settledAt uint64
 	owed      bool
-	bound     map[string]*jetstream.ConsumerInfo
+	termList  map[string]*jetstream.ConsumerInfo
 }
 
 func newSessionConsumerSweep(edge *edgeGrant, delivery *sessionDelivery, sessions sweptSessions, deps *listenerDeps, relays *sessionRelays, logger *logging.Logger) *sessionConsumerSweep {
@@ -81,47 +81,53 @@ func (s *sessionConsumerSweep) settleLocked(at uint64) {
 	s.settledAt = max(s.settledAt, at)
 }
 
-func (s *sessionConsumerSweep) bindingGained() {
+func (s *sessionConsumerSweep) termGained() {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.owed, s.bound = true, nil
+	s.owed, s.termList = true, nil
 }
 
-func (s *sessionConsumerSweep) bindingLost() {
+func (s *sessionConsumerSweep) termLost() {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.owed, s.bound = false, nil
+	s.owed, s.termList = false, nil
 }
 
-func (s *sessionConsumerSweep) bindingListed(listed map[string]*jetstream.ConsumerInfo) {
+func (s *sessionConsumerSweep) termListed(listed map[string]*jetstream.ConsumerInfo) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.owed = false
-	if listed == nil {
-		s.armLocked()
+	s.termList = listed
+	s.settleLocked(s.arms)
+}
+
+func (s *sessionConsumerSweep) termListFailed() {
+	if s == nil {
 		return
 	}
-	s.bound = listed
-	s.settleLocked(s.arms)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.owed = false
+	s.armLocked()
 }
 
 func (s *sessionConsumerSweep) pass(ctx context.Context) {
 	trusted := s.trusted()
 	if !trusted || s.delivery.grantRefused() {
 		s.mu.Lock()
-		if !trusted || s.bound != nil {
+		if !trusted || s.termList != nil {
 			s.armLocked()
 		}
-		s.bound = nil
+		s.termList = nil
 		s.mu.Unlock()
 		return
 	}
@@ -130,21 +136,22 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 		s.mu.Unlock()
 		return
 	}
-	list, armedAt, listed := s.pendingLocked() || s.delivery.consumers.Fresh(), s.arms, s.bound
-	s.bound = nil
+	list, armedAt, listed := s.pendingLocked() || s.delivery.consumers.Fresh(), s.arms, s.termList
+	s.termList = nil
 	s.mu.Unlock()
 	if !list && listed == nil {
 		return
 	}
 	started := time.Now()
-	fromBinding := !list
+	fromTerm := !list
 	var sets map[string][]*jetstream.ConsumerInfo
+	complete := true
 	if list {
 		listCtx, cancel := clock.WithShownTimeout(s.delivery.clk(), ctx, sessionConsumerCallTimeout)
 		var err error
-		sets, err = s.delivery.consumers.SessionConsumerSets(listCtx)
+		sets, complete, err = s.delivery.consumers.SessionConsumerSets(listCtx)
 		for bus.Reconnected(listCtx, err) {
-			sets, err = s.delivery.consumers.SessionConsumerSets(listCtx)
+			sets, complete, err = s.delivery.consumers.SessionConsumerSets(listCtx)
 		}
 		cancel()
 		if err != nil {
@@ -155,7 +162,9 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 			return
 		}
 		listed = bus.NewestOfEach(sets)
-		s.endReplay(ctx, sets)
+		if complete {
+			s.endReplay(ctx, sets)
+		}
 	}
 	gone, tried, deleted, retried, left := 0, 0, 0, 0, 0
 	for sessionID, info := range listed {
@@ -171,7 +180,7 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 			continue
 		}
 		tried++
-		if fromBinding {
+		if fromTerm {
 			info = nil
 		}
 		switch s.delivery.tryDelete(ctx, s.deps, sessionID, info) {
@@ -184,7 +193,7 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 		}
 	}
 	s.mu.Lock()
-	if left > 0 {
+	if left > 0 || !complete {
 		s.armLocked()
 	} else {
 		s.settleLocked(armedAt)
@@ -195,7 +204,7 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 	}
 	attrs := []slog.Attr{
 		slog.Int("listed", len(listed)),
-		slog.Bool("binding_list", fromBinding),
+		slog.Bool("term_list", fromTerm),
 		slog.Int("gone", gone),
 		slog.Int("deleted", deleted),
 		slog.Int("retried_by_name", retried),

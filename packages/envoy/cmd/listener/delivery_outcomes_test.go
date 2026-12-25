@@ -1366,7 +1366,7 @@ func TestARunEndsForTheCauseThatDecidedItFirst(t *testing.T) {
 			moveElsewhere(t, o.rig, o.sessionID)
 			o.stopped(t)
 			o.rig.relays.owned.Store(false)
-			o.requireLookup(t, relayCancelBindingLost)
+			o.requireLookup(t, relayCancelTermEnded)
 			o.probeGoes()
 			o.requireAnswer(t, relayCancelNotOurs)
 		}},
@@ -1554,7 +1554,7 @@ func forwardToSocket(t *testing.T, rig *relayRig, sessionID string, socket *rela
 	}); err != nil {
 		t.Fatalf("subscribe %s's relay subject: %v", sessionID, err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	return copies
@@ -1654,7 +1654,7 @@ func consumerInfoReads(t *testing.T, rig *outcomeRig, sessionID string) func() i
 	if err != nil {
 		t.Fatalf("subscribe the count's marker: %v", err)
 	}
-	if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watcher's subscriptions: %v", err)
 	}
 	return func() int {
@@ -2332,7 +2332,7 @@ func TestConnectionProbesAreNotCountedAsSent(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("subscribe %s's relay subject: %v", sessionID, err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	ctx := testwait.Context(t)
@@ -2793,7 +2793,7 @@ func (g *loopGate) holdLoop(t *testing.T, relays *sessionRelays) {
 }
 
 func ownershipLines(rig *outcomeRig, relaying bool) int {
-	return len(linesIn(rig.harness.logs.String(), "session relays follow the durable binding", map[string]any{"relaying": relaying}))
+	return len(linesIn(rig.harness.logs.String(), "session relays follow the receive-term election", map[string]any{"relaying": relaying}))
 }
 
 // A loss and a gain of the binding that reach the relay loop before one drain still end each relay

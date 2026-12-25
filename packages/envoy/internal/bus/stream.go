@@ -84,10 +84,11 @@ const (
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
 	// ListenerStateBucket is for a machine's delivery lease (ListenerLeaseKey), the clean-hand-back
 	// marks of its stopping pods (ListenerHandBackPrefix) and its delivery ledger
-	// (ListenerLedgerPrefix). No listener of this build opens it yet; the listener of
-	// dispatch://INFRA-557 and dispatch://INFRA-6344 will, so that every listener pod of a machine
-	// shares that state. Like LastSeenBucket it is in no ListenerBuckets list: its grant is
-	// narrower than KVWrite (natsgrant.ListenerState).
+	// (ListenerLedgerPrefix). The listener opens it for the lease (cmd/listener) and keeps its keys
+	// 20 minutes past their last write (cmd/listener's listenerStateMaxAge); no listener of this
+	// build writes the marks or the ledger yet. Like LastSeenBucket it is in no ListenerBuckets
+	// list: its grant is narrower than KVWrite (natsgrant.ListenerState). The topology table owns
+	// its name and declares the same retention policy.
 	ListenerStateBucket = topology.ListenerStateBucket
 	// LastSeenBucket is for each session's last-seen record (LastSeenPrefix). No listener of this
 	// build opens it yet; the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will, so
@@ -275,7 +276,8 @@ const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 // on: a message published to a role topic with no live holder, a message sent to the agent
 // subject of a session that is gone, a message published on a topic a gone session follows, and
 // the listener's own `listener_ready`. A report of a known project goes on that project's wake
-// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject). Each is a leaf
+// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject), except from a
+// listener under ENVOY_LISTENER_ROLE=host, which stores the shared copy alone. Each is a leaf
 // under notifications.legion.>, which the stream already carries, so it is retained with no stream
 // change and no new grant. Only the listener sees these, and it does not know which daemon owns a
 // session: every Legion daemon consumes the topic on a durable of its own and acts only on a
@@ -283,16 +285,21 @@ const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 // callers (IsLegionWakeSubject).
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 
-// IsLegionWakeSubject reports whether topic is a wake subject: LegionWakeTopic, or a project's,
-// notifications.legion.<token>.wake for exactly one token, which is not empty, whatever the token,
-// a wildcard included: a message stored on notifications.legion.*.wake reaches each consumer that
-// filters that place with a wildcard, as a daemon reading every project's wakes would. A Legion
-// daemon acts on a report it reads on either, waking the pod it names, so the listener's publish
-// route refuses each to every caller. A topic with a token after the wake
-// (notifications.legion.wake.more) is another subject.
+const PrivateLegionWakeSubjects = contracts.PrivateLegionWakeSubjects
+
+// IsLegionWakeSubject reports whether topic is the shared wake or a project wake,
+// with or without a private project prefix. A wildcard in a project token still
+// counts as a wake so the listener's publish route refuses it too.
 func IsLegionWakeSubject(topic string) bool {
 	if topic == LegionWakeTopic {
 		return true
+	}
+	if scoped, ok := strings.CutPrefix(topic, "private."); ok {
+		project, subject, ok := strings.Cut(scoped, ".")
+		if !ok || project == "" {
+			return false
+		}
+		topic = subject
 	}
 	rest, legion := strings.CutPrefix(topic, contracts.LegionNoticeTopicPrefix)
 	token, wake := strings.CutSuffix(rest, ".wake")
@@ -565,8 +572,9 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // deliver them and the drain cursors over them (cmd/listener/role_keep.go). The listener alone
 // publishes under it and reads it, no session may register a topic under it
 // (ReachesPrivateStreamSubject), and no consumer of the notification stream delivers one: the
-// stream carries the prefix (streamCarriedSubjects) where no consumer filter does
-// (StreamSubjects).
+// stream carries the prefix (streamCarriedSubjects) where no filter built from the stream's
+// subjects does (StreamSubjects), and the listener's durable, whose filter takes every subject the
+// stream stores, acknowledges a record under it undelivered (cmd/listener's durableNeedsDelivery).
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
 // KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
@@ -591,9 +599,9 @@ func KeptRoleCursorSubject(role string) string {
 }
 
 // KeptRoleForPrefix begins the keep-time lanes and their cursors. The notification stream already
-// carries them through notifications.envoy.kept.> (listenerOwnStreamLanes), which no consumer
-// filter takes. An earlier listener walks only the default role lanes and ends none of these
-// copies.
+// carries them through notifications.envoy.kept.> (listenerOwnStreamLanes), which no filter built
+// from the stream's subjects takes and whose records the listener's durable acknowledges
+// undelivered. An earlier listener walks only the default role lanes and ends none of these copies.
 const KeptRoleForPrefix = KeptTopicPrefix + "for."
 
 // KeptRoleForSubject names the lane for role and its whole-minute keep time. Every copy on that
@@ -709,13 +717,23 @@ func listenerOwnLanePrefix(lane string) string {
 	return strings.TrimSuffix(lane, ">")
 }
 
-var readerOwnStreamLanes = []string{contracts.GithubRateTopicPrefix + ">"}
+// The listener's fan-out must not consume the analytics reader's GitHub API reports or a
+// daemon's private wakes (consumerFilterSubjects, StreamSubjects).
+var readerOwnStreamLanes = []string{contracts.GithubRateTopicPrefix + ">", PrivateLegionWakeSubjects}
+
+// IsReaderOwnLane reports whether a subject belongs to a reader outside the listener.
+func IsReaderOwnLane(subject string) bool {
+	return slices.ContainsFunc(readerOwnStreamLanes, func(lane string) bool {
+		return SubjectContains(lane, subject)
+	})
+}
 
 var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes, readerOwnStreamLanes)
 
 var privateStreamSubjects = []string{
 	contracts.AgentTopicPrefix + ">",
 	contracts.LegionNoticeTopicPrefix + ">",
+	PrivateLegionWakeSubjects,
 	ExceptionTopicPrefix + contracts.AgentTopicPrefix + ">",
 	ExceptionTopicPrefix + "notifications.team.>",
 	KeptTopicPrefix + ">",
@@ -847,14 +865,16 @@ func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
 
-// StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
-// compiles into the stream matches it. Every such subject is a literal prefix followed by `.>`
-// (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), which matches a literal topic exactly when
-// the topic extends that prefix by at least one token, so no subject is split. A topic is read
-// literally: a `*` or `>` in it is a character of the topic, not a wildcard, which is what nats.go
-// publishes it as.
+// StreamCaptures reports whether the stream retains a publish to topic.
 func StreamCaptures(topic string) bool {
 	for _, subject := range streamCarriedSubjects {
+		if subject == PrivateLegionWakeSubjects {
+			if strings.HasPrefix(topic, "private.") && !strings.Contains(topic, "..") &&
+				subjectsCapture([]string{subject}, topic) {
+				return true
+			}
+			continue
+		}
 		prefix := strings.TrimSuffix(subject, ">")
 		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {
 			return true
@@ -887,7 +907,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-const streamConfigGeneration = 9
+const streamConfigGeneration = 10
 
 const streamGenerationKey = "dispatch.stream-generation"
 
@@ -997,14 +1017,6 @@ func consumerFilterSubjects(subjects []string) []string {
 	})
 }
 
-// migrateLegacyConsumerFilters rewrites the filter of each consumer of the stream whose one filter
-// is notifications.>, which took the role lanes, to subjects without the listener's own lanes
-// (consumerFilterSubjects). It lists the stream's consumers first, every page through pages within
-// ctx (listConsumerNames), and a page that fails fails the migration with that page's error before
-// any consumer is read or rewritten. Each listed consumer is then read and, when its filter is the
-// legacy one, updated through js, and the first read or update that fails, a refusal of a consumer
-// the grant does not reach among them (Dispatch's grant reads no consumer but its own durables'),
-// fails the migration with its error.
 func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, subjects []string) error {
 	names, err := listConsumerNames(ctx, pages)
 	if err != nil {
@@ -1028,9 +1040,6 @@ func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext,
 	return nil
 }
 
-// migrateRoleLanesOffStream moves the role lanes off a stream whose old subjects capture them and
-// whose new ones do not: the legacy filters of its consumers first (migrateLegacyConsumerFilters,
-// which lists them through pages within ctx), then the purge of the role lanes' messages.
 func migrateRoleLanesOffStream(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, oldConfig, newConfig *nats.StreamConfig) error {
 	if !streamCapturesRoleLanes(oldConfig.Subjects) || streamCapturesRoleLanes(newConfig.Subjects) {
 		return nil

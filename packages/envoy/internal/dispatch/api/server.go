@@ -25,6 +25,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -53,7 +54,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
@@ -255,6 +255,7 @@ type Deps struct {
 	// outage issue while IssueCreateScope is on (cmd/dispatch:
 	// DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS; outageIssueGranted). Empty grants no daemon.
 	OutageIssueProjects []string
+	DeployRecorderRows  DeployRecorderRows
 	// ProjectRepositoryReaders are the verified service-account tokens that may read
 	// GET /api/v2/access/projects/{key}/repositories, each a subject bound to its issuer
 	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; listsServiceAccount). Empty refuses
@@ -263,6 +264,7 @@ type Deps struct {
 	// SessionMoveConsumers are the service accounts that may consume or record a session move
 	// assignment, each a subject bound to its issuer. Empty refuses every caller.
 	SessionMoveConsumers   []ServiceSubject
+	SessionMoveLegacy      SessionMoveLegacy
 	ExclusionRosterReaders map[string]string
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
@@ -679,11 +681,13 @@ type DepsInput struct {
 	IssueCreateScope bool
 	// OutageIssueProjects is DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS. See Deps.OutageIssueProjects.
 	OutageIssueProjects []string
+	DeployRecorderRows  DeployRecorderRows
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// Deps.ProjectRepositoryReaders.
 	ProjectRepositoryReaders []ServiceSubject
 	// SessionMoveConsumers is DISPATCH_SESSION_MOVE_CONSUMERS. See Deps.SessionMoveConsumers.
 	SessionMoveConsumers   []ServiceSubject
+	SessionMoveLegacy      SessionMoveLegacy
 	ExclusionRosterReaders map[string]string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
@@ -896,8 +900,10 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentSecrets:                 agentSecretsClient,
 		IssueCreateScope:             input.IssueCreateScope,
 		OutageIssueProjects:          input.OutageIssueProjects,
+		DeployRecorderRows:           input.DeployRecorderRows,
 		ProjectRepositoryReaders:     input.ProjectRepositoryReaders,
 		SessionMoveConsumers:         input.SessionMoveConsumers,
+		SessionMoveLegacy:            input.SessionMoveLegacy,
 		ExclusionRosterReaders:       input.ExclusionRosterReaders,
 		SearchHedgeAfter:             input.SearchHedgeAfter,
 		SearchItemsWorkerRuns:        input.SearchItemsWorkerRuns,
@@ -1518,6 +1524,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	// The approve list was compiled into the rows as routes built them (applyApprovePolicy), which
 	// refused a table it does not map onto; the refusal's wording is read from those rows.
 	s.resultsRefusal = resultsOnlyRefusal(routes)
+	s.deploysRefusal = deploysOnlyRefusal(routes)
 	s.approveRefusal = approveOnlyRefusalFor(routes)
 	for _, version := range []apiVersion{apiV1, apiV2} {
 		going, err := buildGoingCatalogue(routes, version)
@@ -1599,17 +1606,17 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}
-	// The access-log line is outermost but for the authentication time (timeAuth), the mount and,
-	// on /api/v1, the Link writer (linkSuccessor), none of which answers anything itself, so it
-	// records what every layer answered - a keyed replay, a refused login, an early answer the
-	// drain held - and the caller the first of them resolved. Compression sits just inside it,
-	// with nothing between them but the conditional-read layer and the answers read's timing
-	// below, so every one of those answers is compressed for a caller that takes gzip and the line
-	// counts the bytes that went on the wire. The two websockets register mounts beside the table
-	// carry no compressed answer: the upgrade is not a body, and the frames after it are the
-	// socket's (compressAnswers). The route and its version are put on the request before any of
-	// them, so every layer that refuses answers for the version, and the code behind reads the
-	// route rather than the path (withMountedRoute).
+	// The access-log line is outermost but for the authentication time (timeAuth), the mount and
+	// the writers that answer nothing themselves - on /api/v1 the Link writer (linkSuccessor), and
+	// the caller's (NameCaller) - so it records what every layer answered - a keyed replay, a
+	// refused login, an early answer the drain held - and the caller the first of them resolved.
+	// Compression sits just inside it, with nothing between them but the conditional-read layer and
+	// the answers read's timing below, so every one of those answers is compressed for a caller that
+	// takes gzip and the line counts the bytes that went on the wire. The two websockets register
+	// mounts beside the table carry no compressed answer: the upgrade is not a body, and the frames
+	// after it are the socket's (compressAnswers). The route and its version are put on the request
+	// before any of them, so every layer that refuses answers for the version, and the code behind
+	// reads the route rather than the path (withMountedRoute).
 	served := compressAnswers(handler)
 	if route.tagsItsAnswers() {
 		// Just outside compression, so the ETag of a tagged read's JSON answer - each /api/v2
@@ -1631,12 +1638,15 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// its line is written, once, however many layers inside resolved its caller (timeAuth).
 	served = s.timeAuth(served)
 	if route.Version == apiV1 {
-		// Outermost of the writers, so the Link it sets when the status is written follows every
-		// layer's answer - a refusal before the handler, a keyed replay, the handler's own - and
-		// reads whatever value the handler resolved for it (v1_successor.go).
+		// Outermost of the writers but the caller's, so the Link it sets when the status is
+		// written follows every layer's answer - a refusal before the handler, a keyed replay, the
+		// handler's own - and reads whatever value the handler resolved for it (v1_successor.go).
 		served = linkSuccessor(route, served)
 	}
-	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, served)
+	// Outermost of the writers, so the Dispatch-Caller it sets when the status is written follows
+	// every layer's answer, as the Link does, and names the caller whichever layer resolved it
+	// (caller_header.go).
+	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, NameCaller(served))
 }
 
 // routeLayers is the part of routeHandler's chain that decides what one route answers: the
@@ -1743,7 +1753,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// service and no person as well, never reaches here except on a caller-introspection
 		// route: the limited-token gate further out has answered it on every other write
 		// (refuseLimitedToken).
-		handler = s.writeNeedsASignedInPerson(handler)
+		handler = s.writeNeedsASignedInPerson(route, handler)
 		handler = s.refuseChangedLogin(handler)
 	} else {
 		// The sight gate of a read, just inside the prefix layer, so the row it reads is the
@@ -1847,7 +1857,9 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // its check resolves that same credential again (callerStillResolves), and a broker-issued token
 // asks the broker as the document socket's check does (brokerTokenStillLive). What the socket
 // relays is held to no viewer yet, so the sight gate refuses it to a restricted member at the
-// upgrade and admits every full member (holdUntilPrivate).
+// upgrade and admits every full member (holdUntilPrivate). The caller's writer (NameCaller) is
+// outermost, as it is on a row, so a refusal and the upgrade's own answer each name the caller
+// the request resolved.
 //
 // The upgrade's time on authentication is marked just inside whileCallerResolves, so no check,
 // which resolves on a copy of the request taken outside it, adds to it, and is observed when the
@@ -1863,8 +1875,8 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	admitted := s.seedBrokerSocketKept(s.refuseLimitedToken(liveSocketRoute, apiRoute{},
 		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewerOf, s.writeAuthenticationError,
 			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
-	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
-		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger, s.deps.Shares)
+	return NameCaller(accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
+		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger, s.deps.Shares))
 }
 
 // liveUpgradeResolvedKey carries, on a live socket's request, the channel serveLiveSocket closes
@@ -2338,9 +2350,11 @@ func (s *server) pressesOnAPage(r *http.Request, page pageCaller) bool {
 // presentation is never retried as another kind. Which credential a request presents is
 // credentialOf's to say, which the read-only gate reads too (resolvePersonalToken). Each branch
 // names that caller on the request's access-log line (accesslog.Note), which costs the line what
-// the authentication already resolved and never a lookup of its own. Its time, the read of what
-// the request presents included, is the request's time on authentication, under the credential the
-// first resolution read (authTime); a caller already decided costs a context read and adds none.
+// the authentication already resolved and never a lookup of its own, and a caller that resolved
+// is held for the request's answer to name (holdCaller, caller_header.go), at no cost beyond that.
+// Its time, the read of what the request presents included, is the request's time on
+// authentication, under the credential the first resolution read (authTime); a caller already
+// decided costs a context read and adds none.
 func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 	// The caller may already be decided: a keyed write resolves before its handler
 	// (keyedWrites), and a DPoP presentation is decided once a request however many layers
@@ -2349,6 +2363,16 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 	if caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); ok {
 		return caller.actor, caller.human, caller.err
 	}
+	actor, human, err := s.resolveActor(r)
+	if err == nil {
+		holdCaller(r.Context(), actor, human)
+	}
+	return actor, human, err
+}
+
+// resolveActor is optionalActor's resolution of a caller nothing has decided yet, by the
+// credential r presents.
+func (s *server) resolveActor(r *http.Request) (model.Actor, bool, error) {
 	timed := authTimeOf(r.Context())
 	timed.start()
 	defer timed.stop()
@@ -2387,9 +2411,8 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 		return model.Actor{}, false, err
 	}
 	accesslog.Note(r.Context(), accesslog.KindUser, login)
-	// A person at a browser is the person, so their cookie holds every scope and names no agent
-	// that acted for them. The cookie proved the login, so the actor is Proven.
-	return model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, nil
+	// A person at a browser is the person (signedInPerson).
+	return signedInPerson(login), true, nil
 }
 
 // credentialKind is the credential a request presents, as credentialOf names it.
@@ -2680,8 +2703,8 @@ func actorWithOriginLineFeeds(supplied *model.Actor) *model.Actor {
 	}
 	origin := supplied.Origin
 	lined := *origin
-	lined.Host, lined.Machine, lined.Cwd = pmdoc.LineFeeds(origin.Host), pmdoc.LineFeeds(origin.Machine), pmdoc.LineFeeds(origin.Cwd)
-	lined.Tmux, lined.Pane, lined.SessionTitle = pmdoc.LineFeeds(origin.Tmux), pmdoc.LineFeeds(origin.Pane), pmdoc.LineFeeds(origin.SessionTitle)
+	lined.Host, lined.Machine, lined.Cwd = lineending.ToLF(origin.Host), lineending.ToLF(origin.Machine), lineending.ToLF(origin.Cwd)
+	lined.Tmux, lined.Pane, lined.SessionTitle = lineending.ToLF(origin.Tmux), lineending.ToLF(origin.Pane), lineending.ToLF(origin.SessionTitle)
 	if lined == *origin {
 		return supplied
 	}
@@ -2826,21 +2849,6 @@ func (s *server) gateRouteScopes(route apiRoute, handler http.HandlerFunc) http.
 //     the gate resolves none of them: a cookie request costs it a context read and a look at an
 //     Authorization header it does not carry, and the gate writes no people row.
 //
-// A route that states CallerIntrospection runs next for every caller once the personal token is
-// resolved, so its handler sees the caller as any route does and answers with no cut. On every
-// other route, a caller whose credential is results-only, which only a broker-issued token's is, is
-// answered 403 RESULTS_ONLY_TOKEN on every route that does not state ResultsScope
-// (apiRoute.ResultsScope), and one whose credential is approve-only, likewise a broker-issued
-// token's alone, 403 APPROVE_ONLY_TOKEN on every route the approve list does not name
-// (apiRoute.ApproveOnly), GET /ws/live and GET /ws/doc/{room} among them for both, and next does
-// not run. Then a caller whose credential is read-only (readOnlyCredential, which a results read
-// reads the caller by too) and carries a cut (model.Credential.Cut) is answered 403
-// AS_OF_TOKEN_NOT_SERVED, naming the cut and the row, on GET /ws/live, on GET /ws/doc/{room} and
-// on every read of kind asOfNoHistory, and next does not run: such a row holds no answer at a past
-// time, and it must not answer the token with the present. A socket is refused for its cut first,
-// since a socket delivers the present as it changes. The reads of several records
-// (asOfMemberReads) admit that token, so each single read they run answers it through its own
-// limited-token and as_of gates.
 // Every other read-only credential is refused with 403 READ_ONLY_TOKEN on every row that is
 // not a read (readWritesNothing), every live conversation read, and both sockets.
 // In each case next does not run. Other requests run next: whoami and GET /api/v2/me name the
@@ -2870,18 +2878,13 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 	// several records (asOfMemberReads) leave each single read to answer that token.
 	refusesACut := name == liveSocketRoute || name == documentSocketRoute || (read && route.Read.AsOf == asOfNoHistory)
 	noPastAnswer := "; " + name + " holds no past answer"
-	introspection, resultsScope, approveOnly := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly
+	introspection, resultsScope, approveOnly, deploysScope := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly, route.DeploysScope
 	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
 	delegationAdmitted := delegationAdmits(route)
-	// limitedTokenRefusal is the code and message the gate answers r with, and whether it refuses r
-	// at all, in the gate's order: none on a caller-introspection route, then a results token, an
-	// approve-only token, a delegation-only token on a route that does not admit delegation
-	// (delegationAdmits), a confirmed box sign-in's token on a route that creates a credential, then
-	// a read-only token's cut and its call of a row that is no read or that refuses it
-	// (Read.RefuseReadOnly). It is built once a mount, from the route's facts read above, so its
-	// closure holds no apiRoute (routeHandler), with read, refusesACut and noPastAnswer; a request
-	// it does not refuse answers the zero code.
 	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
+		if !deploysScope && deploysOnlyRequest(r) {
+			return apicode.DeploysOnlyToken, s.deploysRefusal, true
+		}
 		if isDispatchJudge(r) && !servesDispatchJudge(r, name) {
 			return apicode.Unauthorized, "invalid bearer token", true
 		}
@@ -2964,6 +2967,22 @@ func writeCredentialNeedsBrowser(w http.ResponseWriter, r *http.Request) {
 func resultsOnlyRequest(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.ResultsOnly
+}
+
+func deploysOnlyRequest(r *http.Request) bool {
+	credential := resolvedCredential(r.Context())
+	return credential != nil && credential.DeploysOnly
+}
+
+func deploysOnlyRefusal(routes []apiRoute) string {
+	var listed []string
+	for _, route := range routes {
+		if route.DeploysScope {
+			listed = append(listed, route.Method+" "+route.Pattern)
+		}
+	}
+	return "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (" +
+		strings.Join(listed, ", ") + ")"
 }
 
 // resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers:

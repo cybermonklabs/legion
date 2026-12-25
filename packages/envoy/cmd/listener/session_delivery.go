@@ -161,13 +161,9 @@ type sessionDelivery struct {
 	noGrantUntil  time.Time
 	noGrantLogged bool
 	grantedAt     time.Time
-	grantProbeMu  sync.Mutex
-	// createsMu guards the two maps below. creates holds each session whose consumer create is in
-	// flight (consumerCreate), from the moment a registration fixes its start under the session's
-	// lock until the create has landed or failed; kept holds the start of each session whose create
-	// failed after its registration was answered, which its next registration creates it at
-	// (keptCreate). Neither is a sessionLocks lock: a registration, a relay restart and a delete
-	// read them under the session's lock, and the create's own goroutine writes them without it.
+	grantProbe    chan struct{}
+	// createsMu protects consumer creates that outlive the session lock, and the
+	// starting positions that the next registration must reuse after a failed create.
 	createsMu sync.Mutex
 	creates   map[string]*consumerCreate
 	kept      map[string]keptCreate
@@ -226,7 +222,7 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	})
 	logger.Info("session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound",
 		slog.String("inactive_threshold", inactiveThreshold.String()))
-	return &sessionDelivery{consumers: consumers, stream: stream, logger: logger, now: time.Now}, nil
+	return &sessionDelivery{consumers: consumers, stream: stream, logger: logger, now: time.Now, grantProbe: make(chan struct{}, 1)}, nil
 }
 
 func (m *sessionDelivery) close() {
@@ -280,6 +276,18 @@ func (m *sessionDelivery) clk() clock.Clock {
 // for that budget's two gaps (subscribeHandler): each read of the connection's state made once ctx
 // has ended can add up to 100 ms (bus.ConnLockWait), and a send or subscribe that meets a handshake
 // begun just after its read waits for that attempt. The registration's answer waits for the repair.
+//
+// In the fixed naming mode, where a consumer is created again under the name it was deleted
+// under, one gap stays open. nats-server v2.15.1 can refuse the create of a one-copy consumer that
+// the delete of a same-name consumer just preceded, with code 500 and err_code 10012: a late state
+// write of the deleted consumer's flusher renames away the o.dat.tmp that the create wrote
+// (testnats.AwaitConsumerStored). The same race can also let the create succeed with the old
+// consumer's state. repairRegistered, which this call and deleteConsumer both run, does not retry
+// that create. The registration is answered 200 whatever the repair did. The session's relay
+// pauses until the session's next heartbeat creates the consumer again, which comes within one
+// heartbeat interval (contracts.SessionHeartbeat, 90 s, unless the client's ENVOY_HEARTBEAT_MS
+// sets another). The fresh naming mode creates each consumer under a new name, so it never meets
+// the race.
 //
 // unlock is the release of the session's lock the registration holds. A repair whose read or call
 // lost its connection (bus.ErrRequestLostWithConnection) is made again once the connection is
@@ -1325,8 +1333,12 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) (bool, error) 
 	if m == nil || m.consumers == nil {
 		return false, nil
 	}
-	m.grantProbeMu.Lock()
-	defer m.grantProbeMu.Unlock()
+	select {
+	case m.grantProbe <- struct{}{}:
+	case <-ctx.Done():
+		return false, fmt.Errorf("read the session consumers' grant: %w", ctx.Err())
+	}
+	defer func() { <-m.grantProbe }()
 	if holds, known := m.grantKnown(); known {
 		return holds, nil
 	}

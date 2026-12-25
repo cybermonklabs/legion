@@ -1,0 +1,41 @@
+package main
+
+import (
+	"encoding/json"
+	"reflect"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/store"
+)
+
+type leaseFields struct {
+	Holder         string    `json:"holder"`
+	Boot           string    `json:"boot"`
+	DeliverSubject string    `json:"deliver_subject"`
+	ServiceSince   time.Time `json:"service_since,omitzero"`
+	AcquiredAt     time.Time `json:"acquired_at,omitzero"`
+	Released       bool      `json:"released"`
+	StaleBinding   bool      `json:"stale_binding"`
+	Unsettled      bool      `json:"unsettled"`
+}
+
+var leaseRecordKeys = store.JSONKeys(reflect.TypeFor[leaseFields]())
+
+type leaseRecord struct {
+	leaseFields
+	unknown map[string]json.RawMessage
+}
+
+func decodeLeaseRecord(data []byte) (leaseRecord, error) {
+	var record leaseRecord
+	unknown, err := store.DecodeKeeping(data, &record.leaseFields, leaseRecordKeys)
+	if err != nil {
+		return leaseRecord{}, err
+	}
+	record.unknown = unknown
+	return record, nil
+}
+
+func (r leaseRecord) encode() ([]byte, error) {
+	return store.EncodeKeeping(r.leaseFields, r.unknown)
+}

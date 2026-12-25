@@ -4,10 +4,8 @@ import (
 	"errors"
 	"strconv"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -70,10 +68,11 @@ func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
 	first := listenerSettings(t, cluster.URLs(), nil)
 	client := startListenerStream(t, first)
 	durable := bus.ListenerDurable(first.MachineID)
-	if _, err := bindListenerDurable(testwait.Context(t), clock.Real(), client, durable, func(*natsgo.Msg) {},
-		listenerRigLogger(t, "durable bind"), 10*time.Millisecond, durableBindDeadline, nil); err != nil {
-		t.Fatalf("create and bind the listener's durable: %v", err)
-	}
+	ctx := testwait.Context(t)
+	testwait.Until(t, "the lease holder to create "+durable, func() (error, bool) {
+		_, err := ensureListenerDurable(ctx, client, durable)
+		return err, err == nil
+	})
 	if info := testnats.AwaitSettledStream(t, js, bus.Stream); info.Config.Replicas != 1 || testnats.Copies(info.Cluster) != 1 {
 		t.Fatalf("the default start's stream has replicas %d with %d copies, want 1", info.Config.Replicas, testnats.Copies(info.Cluster))
 	}
@@ -92,7 +91,7 @@ func TestADefaultListenerOnASingleServerCreatesEverythingAtOneCopyAndItsNextStar
 	uri := testnats.URL(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	listenertest.Provision(t, uri, nil)
-	streams := []string{bus.Stream, "KV_" + bus.LegionAgentBucket, "KV_" + bus.MergeStateBucket, "KV_" + bus.DPoPProofBucket}
+	streams := []string{bus.Stream, "KV_" + bus.LegionAgentBucket, "KV_" + bus.MergeStateBucket, "KV_" + bus.DPoPProofBucket, "KV_" + bus.ListenerStateBucket}
 
 	bustest.RequireFirstStartAtOneCopyAndNoSecondWrite(t, uri, streams, func() {
 		t.Helper()

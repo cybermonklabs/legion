@@ -41,7 +41,47 @@ func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// The grant probe (SessionConsumers.ProbeConsumerCalls) asks the notification stream's consumer
+// list ($JS.API.CONSUMER.LIST.<stream>) to learn whether the connection's user holds the session
+// consumers' calls, which Dispatch's and every host's user do not (natsgrant.Dispatch,
+// natsgrant.Host): their listener's probe draws the server's refusal, as the listener's sweep
+// list does on such a user, and each caller reads that refusal from its own answer
+// (ErrConsumerNotGranted) and logs its episode once (cmd/listener's grantRefusal). The async error
+// report of that refusal restated it as an ERROR, about six an hour on Dispatch's listener. It is
+// a DEBUG. Every other permissions violation stays an ERROR: the list of another stream, another
+// consumer call on the stream, a subject that only begins with the list's, and a refusal of a
+// subscription to the list's subject.
+func TestARefusedSessionConsumerListIsNoError(t *testing.T) {
+	t.Parallel()
+	logs := captureLogs()
+	lines := newCallbackLines(logs.logger, "consumer-list-refusal-test")
+	report := options(lines, "consumer-list-refusal-test", nil, connectCallbacks{}, nil).AsyncErrorCB
+	violation := func(text string) error { return fmt.Errorf("%w: %s", nats.ErrPermissionViolation, text) }
+	for _, text := range []string{
+		fmt.Sprintf("Permissions Violation for Publish to %q", "$JS.API.CONSUMER.LIST."+Stream),
+		fmt.Sprintf("Permissions Violation for Publish to %q", "$JS.API.CONSUMER.LIST.OTHER"),
+		fmt.Sprintf("Permissions Violation for Publish to %q", "$JS.API.CONSUMER.INFO."+Stream+".s-ses_a"),
+		fmt.Sprintf("Permissions Violation for Publish to %q", "$JS.API.CONSUMER.LIST."+Stream+"_OTHER"),
+		fmt.Sprintf("Permissions Violation for Subscription to %q", "$JS.API.CONSUMER.LIST."+Stream),
+	} {
+		report(nil, nil, violation(text))
+	}
+
+	var got []string
+	for _, record := range recordsHandedBefore(t, lines, logs, "consumer-list-refusal-test") {
+		got = append(got, fmt.Sprint(record["level"], " ", record["error"]))
+	}
+	want := []string{
+		`ERROR nats: permissions violation: Permissions Violation for Publish to "$JS.API.CONSUMER.LIST.OTHER"`,
+		`ERROR nats: permissions violation: Permissions Violation for Publish to "$JS.API.CONSUMER.INFO.` + Stream + `.s-ses_a"`,
+		`ERROR nats: permissions violation: Permissions Violation for Publish to "$JS.API.CONSUMER.LIST.` + Stream + `_OTHER"`,
+		`ERROR nats: permissions violation: Permissions Violation for Subscription to "$JS.API.CONSUMER.LIST.` + Stream + `"`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("async errors logged at INFO or above:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

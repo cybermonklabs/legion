@@ -196,7 +196,9 @@ func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *te
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// answers at its bound. SubOKForTest and a recovery's subscriptionsHealthy each read the
+// connection's status, which waits for nats.go's lock, and neither holds the client's lock across
+// that read.
 //
 //nolint:paralleltest // each answer has a wall-clock bound, heldBound and heldMargin.
 func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) {
@@ -211,7 +213,7 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 		what string
 		read func() bool
 	}{
-		{what: "SubOK", read: client.SubOK},
+		{what: "SubOKForTest", read: client.SubOKForTest},
 		{what: "subscriptionsHealthy", read: client.subscriptionsHealthy},
 	}
 	readAnswers := make(chan string, len(reads))

@@ -66,6 +66,7 @@ The template's build deletes the `duty_passes` rows its boot wrote, so a copy's 
 A build that fails fails its test and every later test that asks for the template, with its error, and no test falls back to an empty database.
 A scratch Dispatch of an archived checkout's binary still gets an empty database (`testdb.PlainDatabase`), since that binary migrates the schema of another build.
 The package's `TestMain` drops the template (`scratchDispatchTemplateMain`), and a drop that fails makes the run fail.
+A test process that a parent test starts, such as the Oh My Pi proof's supervised child, builds no template when `LEGION_TEST_SCRATCH_DISPATCH_TEMPLATE` names the parent's: it copies that one, and the parent's `TestMain` drops it.
 A killed run can leave `dispatch_scratch_template_<hex>` and `dispatch_scratch_test_<hex>` databases behind: drop each with `drop database <name> with (force)` when no run is going.
 
 Dispatch's store package cannot import `storetest`, which imports it, and its migration tests each need the schema as it stood at some earlier version.
@@ -176,17 +177,20 @@ A `Built` copies its `From`'s template, or Open's where `From` is nil, or `templ
 Two `Built` templates that share one `From` copy one template of it, made once.
 A package whose `TestMain` is `storetest.MainEagerBuilt(m, built...)` (or `storetest.RunEagerBuilt` around another harness's Main) makes each `Built` it names in `TestMain`, each `From` first, and writes the same line for each as `MainEager` does.
 
-Each store that `storetest` makes gives three bounds of the migration runner an end of its own in place of their durations (`pgmigrate.Locking.Deadline`, set through `store.Store.SetLockingDeadlineForTest`).
-These bounds are the one second in which a concurrent build or drop that failed, or a search index build, gives its session's settings back (pgmigrate's `diagnosisCleanupTimeout`), the five seconds of the reads of a lock holder's diagnosis (`pgmigrate.LockTimeout`), and the one second of that diagnosis's rollback and close (`diagnosisCleanupTimeout`).
+Each store that `storetest` makes gives four bounds of the migration runner an end of its own in place of their durations (`pgmigrate.Locking.Deadline`, set through `store.Store.SetLockingDeadlineForTest`).
+These bounds are the one second of the lock watch's cutting reading, the reading that cancels a wait at the run's budget cut (pgmigrate's `deadlineCancelTimeout`, read on the wall clock whatever the runner's clock), the one second in which a concurrent build or drop that failed, or a search index build, gives its session's settings back (pgmigrate's `diagnosisCleanupTimeout`), the five seconds of the reads of a lock holder's diagnosis (`pgmigrate.LockTimeout`), and the one second of that diagnosis's rollback and close (`diagnosisCleanupTimeout`).
 The same end also bounds the restore after a migration's build or drop that succeeded, which a store of a deployment runs with no bound.
 A store that a test gets ends them at the moment that test's waits give up (`testwait.GiveUpAt`).
 A store of a template's build has no test, so it ends them at the moment a wait in `TestMain` gives up (`testwait.MainGiveUpAt`), no later than any test's: the `-timeout` flag's deadline, counted from the process's start, less testwait's margin.
 Such a build that `TestMain` makes runs before testing arms its alarm, so a restore in it that never answers ends at that moment, rather than holding the binary until cmd/go's kill, and the build fails with an error that names the migration; each test that asks for that template then fails naming its key.
-Under `-timeout 0`, where the binary has no deadline, the runner arms none of the three.
+Under `-timeout 0`, where the binary has no deadline, a store that `storetest` opens for a test arms none of the four, and a template build's store keeps a deployment's bounds: `testwait.MainGiveUpAt` then reports no end, and nothing that takes the binary's give-up turns it into an unbounded `Deadline`.
 A loaded server only slows those statements, so a test that checks a schema or a recorded identity fails on what its migration did, not on how long the server took to answer the restore.
 No other bound or timer of the runner changes: the lock watch still ticks, the pause between two attempts and the pause between two tries of the migration key stay real, and the retry budget spends real time.
 Each store gets a deadline of its own, so setting it changes no other store, those of a test beside it included, and a test that takes such a store still runs beside the others.
-A store that another package opens itself keeps a deployment's bounds: a store on the URL that `Empty` or `CopyOf` answers, and a store that another package's `OpenFrom` migrate or `Build` opens.
+A store that another package's test opens itself, such as a store on the URL that `Empty` or `CopyOf` answers or a `&store.Store{Pool: …}` it builds, takes that test's give-up through `storetest.WithTestDeadline`, and keeps a deployment's bounds where the test has no deadline.
+A store that another package's `OpenFrom` migrate or `Build` opens takes the binary's through `storetest.WithBuildDeadline`.
+Code under test that opens a store of its own, as a command's `run` does, takes the binary's give-up where the package's `TestMain` calls `pgmigrate.DefaultDeadlineForTest(testwait.MainGiveUpAt())`, which fills each zero `Deadline` in that process; a binary with no deadline, such as a test binary run as a server, keeps a deployment's bounds.
+`pgmigrate`'s, `internal/dispatch/store`'s and `internal/cipher/store`'s `TestMain` call `pgmigrate.PanicOnZeroDeadlineCutsForTest(testwait.MainGiveUpAt())` instead, so a watch armed to cut with a zero `Deadline` panics there wherever the binary has a deadline; one binary cannot call both.
 
 `cmd/dispatch`'s supertag-node tests share one validated disk migration set per binary (`loadStoreMigrations`, `supertag_nodes_test.go`).
 Callers must treat the migrations and their `Replaces` slices as read-only.

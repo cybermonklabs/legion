@@ -160,6 +160,7 @@ import {
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import type {
+  IssueTreeRead,
   MeInbox,
   MergeBotShadowV2,
   MergeBotStagingsV2,
@@ -1964,6 +1965,13 @@ export class DispatchClient {
 
   async mergeBotShadow(repo: string, day: string): Promise<MergeBotShadowV2> {
     return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
+  }
+
+  async issuePlanPage(key: string, cursor: string | undefined): Promise<IssueTreeRead> {
+    return this.#json("GET", ["api", "v2", "issues", key, "tree"], undefined, {
+      view: "plan",
+      ...(cursor === undefined ? {} : { cursor }),
+    });
   }
 
   async mergeBotStaging(repo: string, day: string): Promise<MergeBotStagingsV2> {

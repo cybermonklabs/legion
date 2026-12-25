@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `listenerwire/native` gains the codecs of the role lease read. `EncodeRoleLeaseReadRequest` and
+  `DecodeRoleLeaseReadRequest` carry its request (`RoleLeaseReadRequest`: the role and the project,
+  whose `MailboxSubject` is the role mailbox they name), and `EncodeRoleLeaseRead` and
+  `DecodeRoleLeaseRead` its answer (`RoleLeaseRead`: `LeaseResultLease`, with a `RoleLeaseHolder`
+  of session, client instance id and `HolderState`, nil for a vacant lease, the epoch pair and the
+  `ServingSide`; or `LeaseResultNoLease`). Each decoder takes only the text its encoder writes, and
+  both run the vectors the TypeScript codec runs.
+time: 2026-12-13T06:30:00Z
+custom:
+    Issue: INFRA-9024

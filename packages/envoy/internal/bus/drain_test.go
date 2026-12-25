@@ -365,8 +365,8 @@ func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 	if err := testwait.Receive(t, "the bind in flight to end once Drain closed the connection", bound); !errors.Is(err, natsgo.ErrConnectionClosed) || errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the bind in flight at the drain ended with %v, want %v from the close, not a lookup that waited out its time", err, natsgo.ErrConnectionClosed)
 	}
-	if client.SubOK() {
-		t.Fatal("SubOK reports the durable bound after the drain")
+	if client.SubOKForTest() {
+		t.Fatal("SubOKForTest reports the durable bound after the drain")
 	}
 }
 

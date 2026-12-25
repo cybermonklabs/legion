@@ -349,7 +349,7 @@ func rewriteRowOrderedStop(t *testing.T) {
 	began := time.Now()
 	go func() {
 		defer close(stopped)
-		stopListener(r.writer.harness.config.logger, r.writer.parts(server.Config), listenerLoops{})
+		stopListener(r.writer.harness.config.logger, r.writer.parts(server.Config), listenerLoops{receiver: &durableReceiver{}})
 	}()
 	testwait.Until(t, "the stop to retry the pending rewrite or prematurely drain its client", func() (int, bool) {
 		n := warned()
@@ -424,6 +424,7 @@ func rewriteRowLateProducer(t *testing.T) {
 	var waiting sync.Once
 	loops := listenerLoops{
 		stop:              cancelPass,
+		receiver:          &durableReceiver{},
 		kvLoopsDone:       []<-chan struct{}{passDone},
 		beforeKVLoopsWait: func() { waiting.Do(func() { close(waits) }) },
 	}

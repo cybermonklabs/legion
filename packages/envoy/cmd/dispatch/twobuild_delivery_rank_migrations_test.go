@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -25,6 +24,8 @@ var deliveryRankForwardFiles = []string{
 	"migrations/20261207062052_project_rank_orders_one_board_order.up.sql",
 	"migrations/20261208135834_merge_window_stack_lending.up.sql",
 }
+
+const readRoleColumnsFile = "migrations/20261224052013_dispatch_reader_columns.up.sql"
 
 func deliveryRankMigrationFiles(t *testing.T) fstest.MapFS {
 	t.Helper()
@@ -55,7 +56,10 @@ func deliveryRankForwardMigrations(t *testing.T, all []pgmigrate.Migration) []pg
 func migrateAllButDeliveryRank(t *testing.T, url string) error {
 	t.Helper()
 	set := deliveryRankMigrationFiles(t)
-	for _, name := range deliveryRankForwardFiles {
+	for _, name := range append(slices.Clone(deliveryRankForwardFiles), readRoleColumnsFile) {
+		if set[name] == nil {
+			t.Fatalf("the embedded set holds no %s to leave out", name)
+		}
 		delete(set, name)
 	}
 	ctx := context.Background()
@@ -64,7 +68,7 @@ func migrateAllButDeliveryRank(t *testing.T, url string) error {
 		return err
 	}
 	defer database.Pool.Close()
-	database.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.MainGiveUpAt()))
+	storetest.WithBuildDeadline(database)
 	return database.MigrateSet(ctx, set)
 }
 

@@ -81,7 +81,30 @@ func withLastRefusal(err, refusal error) error {
 	if refusal == nil {
 		return err
 	}
-	return fmt.Errorf("%w (last refusal of the credential: %w)", err, refusal)
+	return lastRefusalError{err: err, refusal: refusal}
+}
+
+type lastRefusalError struct{ err, refusal error }
+
+func (e lastRefusalError) Error() string {
+	return e.err.Error() + " (last refusal of the credential: " + e.refusal.Error() + ")"
+}
+
+func (e lastRefusalError) Unwrap() []error { return []error{e.err, e.refusal} }
+
+// LastTryError is err, the error a connect ended with, without the earlier refusal it names beside
+// the error its last try failed with (withLastRefusal): that error alone, found along the
+// connect's last try's chain (FinalTryChain). A start that waited out a refusal and then failed by
+// another error is judged by that error, which says what the listener does next (cmd/listener's
+// startStep.classify), and the refusal stays in the error the listener logs, for the operator who
+// reads why the start waited. An error that names no earlier refusal is returned as it is.
+func LastTryError(err error) error {
+	for link := range FinalTryChain(err) {
+		if named, ok := link.(lastRefusalError); ok {
+			return named.err
+		}
+	}
+	return err
 }
 
 var CredentialName = natscred.CredentialName

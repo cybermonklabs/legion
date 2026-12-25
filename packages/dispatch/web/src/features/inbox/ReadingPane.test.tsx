@@ -2531,7 +2531,10 @@ test("a thread's subject line reads as deleted for a deleted root and marks an e
   }
 });
 
-test("an issue message conversation reads the issue's messages", async () => {
+test("an issue message conversation reads only its own conversation", async () => {
+  const getMessage = spyOn(api, "getMessage").mockRejectedValue(
+    new ApiError(404, { error: "no message seeded" })
+  );
   const listIssueMessages = spyOn(api, "listIssueMessages").mockResolvedValue([]);
   const { view } = renderThread(
     threadRow({
@@ -2544,10 +2547,17 @@ test("an issue message conversation reads the issue's messages", async () => {
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "issue");
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1?comment=comment-1");
     await waitFor(() =>
-      expect(listIssueMessages.mock.calls.map(([key]) => key)).toContain("CORE-1")
+      expect(getMessage).toHaveBeenCalledWith(
+        "CORE-1",
+        "message-1",
+        undefined,
+        expect.any(AbortSignal)
+      )
     );
+    expect(listIssueMessages).not.toHaveBeenCalled();
   } finally {
     view.unmount();
+    getMessage.mockRestore();
     listIssueMessages.mockRestore();
   }
 });

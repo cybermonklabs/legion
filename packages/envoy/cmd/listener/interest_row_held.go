@@ -65,12 +65,21 @@ var (
 )
 
 func serveInterestRowHeld(met *metrics.Registry, delivery *sessionDelivery) {
-	delivery.interestRowHeld = met.NewCounter(interestRowHeldMetric, "Rebuilds of a session consumer's filter held because the session's interest row was missing (cause: absent, or undecodable) while the session was not gone, each logged at ERROR, by the writer that held it (writer); a held relay restart counts again at each retry. envoy_listener_interest_rows_held is the sessions held now")
+	delivery.interestRowHeld = newInterestRowHeldCounter(met)
+	serveInterestRowsHeld(met, delivery)
+}
+
+func newInterestRowHeldCounter(met *metrics.Registry) *metrics.Counter {
+	counter := met.NewCounter(interestRowHeldMetric, "Rebuilds of a session consumer's filter held because the session's interest row was missing (cause: absent, or undecodable) while the session was not gone, each logged at ERROR, by the writer that held it (writer); a held relay restart counts again at each retry. envoy_listener_interest_rows_held is the sessions held now")
 	for _, writer := range interestRowHeldWriters {
 		for _, cause := range interestRowHeldCauses {
-			delivery.interestRowHeld.Declare([2]string{"writer", writer}, [2]string{"cause", cause})
+			counter.Declare([2]string{"writer", writer}, [2]string{"cause", cause})
 		}
 	}
+	return counter
+}
+
+func serveInterestRowsHeld(met *metrics.Registry, delivery *sessionDelivery) {
 	met.NewGaugeFunc(interestRowsHeldMetric, "Sessions this listener holds a rebuild of the consumer filter for because each one's interest row is missing while the session is not gone (envoy_listener_interest_row_held_total); a session leaves once a read from the buckets' leaders shows its hold ended: the re-check each minute, once its row is stored or it is gone, or a relay restart of the session, once its read of the row from the interest bucket's leader finds the row stored", delivery.rowsHeld.count)
 }
 

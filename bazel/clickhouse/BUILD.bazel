@@ -82,7 +82,7 @@ clickhouse_state(
 
 clickhouse_state(
     name = "state_before_starting_state",
-    before = "20261224013000",
+    before_migration = "//packages/envoy/internal/dispatch/telemetry:starting_state_migration",
 )
 
 clickhouse_state(

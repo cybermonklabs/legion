@@ -2,8 +2,15 @@ def _resources(_os, _inputs_size):
     return {"cpu": 2, "memory": 1500}
 
 def _clickhouse_state_impl(ctx):
-    if ctx.attr.before and not ctx.attr.before.isdigit():
-        fail("%s: before is a migration version, all digits, not %r" % (ctx.label, ctx.attr.before))
+    before = ctx.attr.before
+    if ctx.file.before_migration:
+        if before:
+            fail("%s: choose before or before_migration, not both" % ctx.label)
+        before = ctx.file.before_migration.basename.split("_", 1)[0]
+        if not before:
+            fail("%s: migration filename must start with a version" % ctx.label)
+    if before and not before.isdigit():
+        fail("%s: before is a migration version, all digits, not %r" % (ctx.label, before))
     out = ctx.actions.declare_directory(ctx.label.name)
     args = ctx.actions.args()
     args.add("-launcher", ctx.file._launcher)
@@ -12,8 +19,8 @@ def _clickhouse_state_impl(ctx):
     args.add("-users", ctx.file._users)
     args.add("-fixture-config", ctx.file._fixture_config)
     args.add("-fixture-users", ctx.file._fixture_users)
-    if ctx.attr.before:
-        args.add("-before", ctx.attr.before)
+    if before:
+        args.add("-before", before)
     if ctx.file.fill:
         args.add("-fill", ctx.file.fill)
     args.add("-out", out.path)
@@ -41,6 +48,7 @@ clickhouse_state = rule(
     implementation = _clickhouse_state_impl,
     attrs = {
         "before": attr.string(),
+        "before_migration": attr.label(allow_single_file = [".up.sql"]),
         "fill": attr.label(allow_single_file = True),
         "_clickhouse": attr.label(default = "//bazel/clickhouse:clickhouse", allow_single_file = True, cfg = "exec"),
         "_config": attr.label(default = "//bazel/clickhouse:config.xml", allow_single_file = True),

@@ -40,7 +40,7 @@ func observeTermBucketWrites(t *testing.T, writer *nats.Conn, natsURL string) *t
 			t.Fatal(err)
 		}
 	}
-	if err := writes.conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := writes.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	writes.snapshot(t)
@@ -53,7 +53,7 @@ func (w *termBucketWrites) snapshot(t *testing.T) [3]int64 {
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "the bucket-write observation's mark, published on the writer after the writes the snapshot counts", w.marks)
-	if err := w.conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := w.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
@@ -72,7 +72,7 @@ func termWriteTotal(writes [3]int64) int64 { return writes[0] + writes[1] + writ
 
 func termCounter(t *testing.T, met *metrics.Registry, name, labels string) int64 {
 	t.Helper()
-	value, err := readTermCounter(metricsScrape(t, met.Handler()), name, labels)
+	value, err := readTermCounter(registryBody(t, met), name, labels)
 	if err != nil {
 		t.Fatal(err)
 	}

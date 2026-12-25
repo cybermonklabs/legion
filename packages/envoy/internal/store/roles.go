@@ -1,7 +1,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,7 +11,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -34,6 +32,8 @@ type RoleClaim struct {
 	RenewedWithoutProcess bool   `json:"renewed_without_process,omitempty"`
 	HandedBack            bool   `json:"handed_back,omitempty"`
 	Revision              uint64 `json:"-"`
+
+	Created time.Time `json:"-"`
 
 	unknown map[string]json.RawMessage
 }
@@ -86,323 +86,6 @@ const (
 	ExpiredRoleClaimRetained
 )
 
-func roleRevisions(ctx context.Context, kv bus.KeyValue, idle time.Duration, idleClock clock.Clock, log *slog.Logger, handed func(claims int)) (map[string]uint64, kvwatch.KeyScan, error) {
-	revisions := map[string]uint64{}
-	claims := 0
-	scan, err := kvwatch.ScanExistingKeysOn(ctx, kv, jetstream.AllKeys, roleClaimScanName, idle, idleClock, log, func(entry kvwatch.Entry) error {
-		revisions[entry.Key] = entry.Revision
-		claims++
-		if handed != nil {
-			handed(claims)
-		}
-		return nil
-	}, kvwatch.ScanMetaOnly())
-	if err != nil {
-		if !strings.HasPrefix(err.Error(), roleClaimScanName+": ") {
-			err = fmt.Errorf("%s: the bucket's watch could not be made: %w", roleClaimScanName, err)
-		}
-		return nil, kvwatch.KeyScan{}, err
-	}
-	return revisions, scan, nil
-}
-
-const roleClaimScanName = "role claim scan"
-
-type roleScanSeams struct {
-	clock   clock.Clock
-	watch   func(bus.KeyValue) bus.KeyValue
-	run     func(n int, started time.Time)
-	handed  func(run, claims int)
-	noticed func(run int)
-}
-
-const (
-	roleClaimScanRuns     = 4
-	roleClaimScanDeadline = 70 * time.Second
-	roleClaimScanPoll     = 250 * time.Millisecond
-)
-
-var errRoleClaimScanDeadline = errors.New("the scan's deadline passed")
-
-var errRoleClaimScanLateReconnect = errors.New("the NATS connection reconnected, or began to, after the scan's deadline")
-
-func scanRoleClaims(conn *nats.Conn, kv bus.KeyValue, idle time.Duration, log *slog.Logger, seams roleScanSeams) (map[string]uint64, error) {
-	if seams.watch != nil {
-		kv = seams.watch(kv)
-	}
-	c := cmp.Or[clock.Clock](seams.clock, clock.Real())
-	changes, unfollow := followConn(conn)
-	defer unfollow()
-	stop := make(chan struct{})
-	defer close(stop)
-	scan := &roleClaimScan{kv: kv, idle: idle, clock: c, log: log, seams: seams, readings: readConn(conn, c, stop), changes: changes}
-	before := <-scan.readings
-	scan.started = c.Now()
-	scan.deadline = scan.started.Add(roleClaimScanDeadline)
-	for n := 1; ; n++ {
-		run, err := scan.run(n, before)
-		if err != nil {
-			return nil, err
-		}
-		var again string
-		switch {
-		case run.after.status == nats.CLOSED:
-			return nil, roleClaimScanClosed(n, run.err)
-		case run.after.status != nats.CONNECTED:
-			again = "the run ended while the NATS connection was not connected"
-		case !run.reconnected.IsZero():
-			again = "the NATS connection left its server or reconnected while the run was in progress"
-		case run.err != nil:
-			return nil, run.err
-		default:
-			log.Info("restored role claims", slog.Int("restored", len(run.revisions)), slog.Int("delete_markers", run.scan.Markers))
-			return run.revisions, nil
-		}
-		if n == roleClaimScanRuns {
-			if run.err != nil {
-				return nil, fmt.Errorf("role claim scan: none of its %d runs ended complete with no reconnect of the NATS connection; in the last, %s: %w", roleClaimScanRuns, again, run.err)
-			}
-			return nil, fmt.Errorf("role claim scan: none of its %d runs ended complete with no reconnect of the NATS connection; in the last, %s", roleClaimScanRuns, again)
-		}
-		if !run.reconnected.IsZero() && !run.reconnected.Before(scan.deadline) {
-			return nil, scan.lateReconnect(n)
-		}
-		before = run.after
-		if run.after.status != nats.CONNECTED {
-			if before, err = scan.awaitConnected(n); err != nil {
-				return nil, err
-			}
-		} else if !c.Now().Before(scan.deadline) {
-			return nil, scan.spannedPastDeadline(n)
-		}
-		attrs := []any{slog.Int("run", n), slog.String("reason", again)}
-		if run.err != nil {
-			attrs = append(attrs, slog.String("error", run.err.Error()))
-		}
-		log.Warn("the role claim scan runs again", attrs...)
-	}
-}
-
-type roleClaimScan struct {
-	kv       bus.KeyValue
-	idle     time.Duration
-	clock    clock.Clock
-	log      *slog.Logger
-	seams    roleScanSeams
-	readings <-chan connReading
-	changes  *connChanges
-	started  time.Time
-	deadline time.Time
-}
-
-type roleClaimRun struct {
-	revisions   map[string]uint64
-	scan        kvwatch.KeyScan
-	err         error
-	after       connReading
-	reconnected time.Time
-}
-
-func (s *roleClaimScan) run(n int, before connReading) (roleClaimRun, error) {
-	if s.seams.run != nil {
-		s.seams.run(n, s.started)
-	}
-	var handed func(int)
-	if s.seams.handed != nil {
-		handed = func(claims int) { s.seams.handed(n, claims) }
-	}
-	left, _ := s.changes.read()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ended := make(chan roleClaimRun, 1)
-	go func() {
-		revisions, scan, err := roleRevisions(ctx, s.kv, s.idle, s.clock, s.log, handed)
-		ended <- roleClaimRun{revisions: revisions, scan: scan, err: err}
-	}()
-	end := func(err error) (roleClaimRun, error) {
-		cancel()
-		return roleClaimRun{}, err
-	}
-	var reconnected time.Time
-	spanned := func() bool {
-		reconnected = s.clock.Now()
-		if s.seams.noticed != nil {
-			s.seams.noticed(n)
-		}
-		return !reconnected.Before(s.deadline)
-	}
-	if before.status != nats.CONNECTED {
-		spanned()
-	}
-	deadline := s.clock.NewTimer(s.deadline.Sub(s.clock.Now()))
-	defer deadline.Stop()
-	for {
-		select {
-		case run := <-ended:
-			run.reconnected = reconnected
-			return s.after(n, before, run)
-		case <-s.changes.changed:
-			now, closed := s.changes.read()
-			if closed {
-				return end(roleClaimScanClosed(n, nil))
-			}
-			if !reconnected.IsZero() || now == left {
-				continue
-			}
-			if spanned() {
-				return end(s.lateReconnect(n))
-			}
-		case reading := <-s.readings:
-			if reading.status == nats.CLOSED {
-				return end(roleClaimScanClosed(n, nil))
-			}
-			if !reconnected.IsZero() || reading.reconnects <= before.reconnects {
-				continue
-			}
-			if spanned() {
-				return end(s.lateReconnect(n))
-			}
-		case <-deadline.C():
-			if !reconnected.IsZero() {
-				return end(s.spannedPastDeadline(n))
-			}
-		}
-	}
-}
-
-func (s *roleClaimScan) after(n int, before connReading, run roleClaimRun) (roleClaimRun, error) {
-	endedAt := s.clock.Now()
-	var deadline <-chan time.Time
-	if !run.reconnected.IsZero() {
-		timer := s.clock.NewTimer(s.deadline.Sub(s.clock.Now()))
-		defer timer.Stop()
-		deadline = timer.C()
-	}
-	for {
-		select {
-		case reading := <-s.readings:
-			if run.reconnected.IsZero() && reading.reconnects > before.reconnects {
-				run.reconnected = s.clock.Now()
-			}
-			if reading.at.Before(endedAt) {
-				continue
-			}
-			run.after = reading
-			return run, nil
-		case <-s.changes.changed:
-			if _, closed := s.changes.read(); closed {
-				return roleClaimRun{}, roleClaimScanClosed(n, run.err)
-			}
-		case <-deadline:
-			return roleClaimRun{}, s.spannedPastDeadline(n)
-		}
-	}
-}
-
-func (s *roleClaimScan) awaitConnected(n int) (connReading, error) {
-	notConnected := fmt.Errorf("role claim scan: run %d ended while the NATS connection was not connected, and it was not connected again %s after the first run started: %w", n, roleClaimScanDeadline, errRoleClaimScanDeadline)
-	deadline := s.clock.NewTimer(s.deadline.Sub(s.clock.Now()))
-	defer deadline.Stop()
-	for {
-		select {
-		case reading := <-s.readings:
-			switch {
-			case reading.status == nats.CLOSED:
-				return connReading{}, roleClaimScanClosed(n, nil)
-			case !s.clock.Now().Before(s.deadline):
-				return connReading{}, notConnected
-			case reading.status == nats.CONNECTED:
-				return reading, nil
-			}
-		case <-s.changes.changed:
-			if _, closed := s.changes.read(); closed {
-				return connReading{}, roleClaimScanClosed(n, nil)
-			}
-		case <-deadline.C():
-			return connReading{}, notConnected
-		}
-	}
-}
-
-func (s *roleClaimScan) spannedPastDeadline(n int) error {
-	return fmt.Errorf("role claim scan: the NATS connection left its server or reconnected during run %d, and no run had read the whole bucket %s after the first run started: %w", n, roleClaimScanDeadline, errRoleClaimScanDeadline)
-}
-
-func (s *roleClaimScan) lateReconnect(n int) error {
-	return fmt.Errorf("role claim scan: the NATS connection left its server or reconnected during run %d, more than %s after the first run started, and no run may follow a reconnect past the deadline: %w", n, roleClaimScanDeadline, errRoleClaimScanLateReconnect)
-}
-
-func roleClaimScanClosed(n int, runErr error) error {
-	if runErr != nil {
-		return fmt.Errorf("role claim scan: run %d ended on a closed NATS connection, which never reconnects (the run: %v): %w", n, runErr, nats.ErrConnectionClosed)
-	}
-	return fmt.Errorf("role claim scan: run %d ended on a closed NATS connection, which never reconnects: %w", n, nats.ErrConnectionClosed)
-}
-
-type connReading struct {
-	status     nats.Status
-	reconnects uint64
-	at         time.Time
-}
-
-func readConn(conn *nats.Conn, c clock.Clock, stop <-chan struct{}) <-chan connReading {
-	readings := make(chan connReading)
-	go func() {
-		for {
-			at := c.Now()
-			status := conn.Status()
-			reading := connReading{status: status, reconnects: conn.Stats().Reconnects, at: at}
-			select {
-			case readings <- reading:
-			case <-stop:
-				return
-			}
-			poll := c.NewTimer(roleClaimScanPoll)
-			select {
-			case <-poll.C():
-			case <-stop:
-				poll.Stop()
-				return
-			}
-		}
-	}()
-	return readings
-}
-
-type connChanges struct {
-	mu      sync.Mutex
-	left    int
-	closed  bool
-	changed chan struct{}
-}
-
-func (c *connChanges) read() (left int, closed bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.left, c.closed
-}
-
-func followConn(conn *nats.Conn) (*connChanges, func()) {
-	notices := conn.StatusChanged(nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
-	c := &connChanges{changed: make(chan struct{}, 1)}
-	go func() {
-		for status := range notices {
-			c.mu.Lock()
-			if status == nats.CLOSED {
-				c.closed = true
-			} else {
-				c.left++
-			}
-			c.mu.Unlock()
-			select {
-			case c.changed <- struct{}{}:
-			default:
-			}
-		}
-	}()
-	return c, func() { go conn.RemoveStatusListener(notices) }
-}
-
 type scannedRoleClaim struct {
 	Role  string
 	Claim RoleClaim
@@ -419,7 +102,7 @@ func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, err
 			return nil
 		}
 		claim, decodeErr := DecodeRoleClaim(entry.Value)
-		claim.Revision = entry.Revision
+		claim.Revision, claim.Created = entry.Revision, entry.Created
 		claims[entry.Key] = scannedRoleClaim{Role: entry.Key, Claim: claim, Err: decodeErr}
 		return nil
 	})
@@ -748,7 +431,7 @@ func decodeReadRoleClaim(entry nats.KeyValueEntry) (RoleClaim, error) {
 	if err != nil {
 		return RoleClaim{}, err
 	}
-	claim.Revision = entry.Revision()
+	claim.Revision, claim.Created = entry.Revision(), entry.Created()
 	return claim, nil
 }
 

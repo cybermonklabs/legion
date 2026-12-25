@@ -1416,7 +1416,6 @@
 ["TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession"]	300
 ["TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage"]	300
 ["TestAStopUsesTheDatabasePressTimeDespiteHostClockSkew"]	300
-["TestAStopWithdrawsTheNewestAttemptAtThePressDespiteAnAcceptedRetry"]	300
 ["TestAStoppedEventsSubscriptionLeavesTheRelayWhileItsSocketStaysOpen"]	300
 ["TestAStoredSizeInEitherSpellingReadsAsOneNumber"]	300
 ["TestAStoredUnitFormSizeReadsAsTheCountItSpells"]	300
@@ -3306,7 +3305,7 @@
 ["TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries"]	300
 ["TestOneBoardAnswerReadsItsCardsAndItsTreesFromOneSnapshot"]	300
 ["TestOneBoardAnswerReadsItsHeaderAndItsCardsFromOneSnapshot"]	300
-["TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState"]	300
+["TestOneEventForEachChangeOfAStateOrResultReference"]	300
 ["TestOneExpressionDecidesWhoWaits"]	300
 ["TestOneJobsResultIsPublishedWhileAnotherJobRuns"]	300
 ["TestOnePassDrainsAQueueDeeperThanOneBatch"]	300
@@ -3860,8 +3859,6 @@
 ["TestTheAPIAdmitsAProofAtAnOriginTheVerifierLists"]	300
 ["TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken"]	300
 ["TestTheActivityFeedsETagChangesWithItsPagingQuery"]	300
-["TestTheAgentsLastActivityAnswersWhatMainsStatementDid"]	300
-["TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex"]	300
 ["TestTheAgentsListStillAnswersAsBefore"]	300
 ["TestTheAnswerCarryApprovesNoVersionThatBreaksTheFormForEachFixture"]	300
 ["TestTheAnswerCarryApprovesNoVersionThatDefinesATermTwice"]	300

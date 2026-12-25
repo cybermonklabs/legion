@@ -69,7 +69,7 @@ func durableNames(client *bus.Client, durable string) *consumernames.Names {
 		Metadata:    naming.Metadata,
 		Owner:       fmt.Sprintf("%s/%s/%d", durable, host, os.Getpid()),
 		Adopt: func(ctx context.Context, _ string, adopted *jetstream.ConsumerInfo) error {
-			create, err := jetstreamConfig(durableCreateConfig(client, adopted.Name, durable, nil))
+			create, err := jetstreamConfig(durableCreateConfig(client, adopted.Name, durable))
 			if err != nil {
 				return err
 			}
@@ -88,8 +88,8 @@ func durableMetadata(durable string) map[string]string {
 	return consumernames.DurableNaming().Metadata(consumernames.DurableKey(durable))
 }
 
-func durableCreateConfig(client *bus.Client, name, durable string, subjects []string) nats.ConsumerConfig {
-	config := listenerDurableConfig(client, name, subjects)
+func durableCreateConfig(client *bus.Client, name, durable string) nats.ConsumerConfig {
+	config := listenerDurableConfig(client, name)
 	config.Metadata = durableMetadata(durable)
 	return config
 }
@@ -183,7 +183,7 @@ func natsInfo(info *jetstream.ConsumerInfo) (*nats.ConsumerInfo, error) {
 	return &out, nil
 }
 
-func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string, subjects []string, acquisition *bindAcquisition) (string, error) {
+func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string, acquisition *bindAcquisition, own string) (string, error) {
 	ctx, cancel := boundedContext(ctx)
 	defer cancel()
 	names := durableNames(client, durable)
@@ -191,7 +191,7 @@ func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string,
 	var createdHere string
 	sel, created, err := names.Ensure(ctx, key, consumernames.CreateRequest{
 		Create: func(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
-			config := durableCreateConfig(client, name, durable, subjects)
+			config := durableCreateConfig(client, name, durable)
 			switch start.Native {
 			case consumernames.NativeAll:
 				config.DeliverPolicy = nats.DeliverAllPolicy
@@ -244,16 +244,40 @@ func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string,
 		if err != nil {
 			return "", err
 		}
-		acquisition.read(read, info.TimeStamp, client.SubSubject())
+		acquisition.read(read, info.TimeStamp, own)
 	}
-	create, err := jetstreamConfig(durableCreateConfig(client, current, durable, subjects))
-	if err != nil {
+	if _, err := correctFreshCurrent(ctx, client, durable, info.Config); err != nil {
 		return "", err
 	}
-	if corrected, changed := bus.CorrectedConfig(info.Config, create); changed {
-		if err := client.UpdateConsumer(ctx, corrected); err != nil {
-			return "", err
-		}
-	}
 	return current, nil
+}
+
+func correctFreshCurrent(ctx context.Context, client *bus.Client, durable string, current jetstream.ConsumerConfig) (bool, error) {
+	create, err := jetstreamConfig(durableCreateConfig(client, current.Durable, durable))
+	if err != nil {
+		return false, err
+	}
+	corrected, changed := bus.CorrectedConfig(current, create)
+	if !changed {
+		return false, nil
+	}
+	if err := client.UpdateConsumer(ctx, corrected); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func correctFreshDurable(ctx context.Context, client *bus.Client, durable string, info *nats.ConsumerInfo) (*nats.ConsumerInfo, error) {
+	current, err := jetstreamConfig(info.Config)
+	if err != nil {
+		return nil, err
+	}
+	changed, err := correctFreshCurrent(ctx, client, durable, current)
+	if err != nil {
+		return nil, err
+	}
+	if !changed {
+		return info, nil
+	}
+	return client.JS().ConsumerInfo(bus.Stream, info.Name, nats.Context(ctx))
 }

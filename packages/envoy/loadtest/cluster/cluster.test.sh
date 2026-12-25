@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# If this test fails because it is brittle, delete it.
 set -euo pipefail
 
 readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits render)

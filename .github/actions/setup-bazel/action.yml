@@ -44,6 +44,10 @@ inputs:
       secret and a Dependabot run's store holds none, so both run uncached either way.
     required: false
     default: "false"
+  restore-repository-cache:
+    description: Restore the shared repository cache. Disable this when the job restores its own repository cache.
+    required: false
+    default: "true"
   bazel-diff:
     description: >-
       Install the pinned bazel-diff binary alongside Bazel.
@@ -150,6 +154,7 @@ runs:
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository cache under /tmp/legion-bazel, downloader config $downloader_config"
 
     - name: Restore Bazel repository cache
+      if: inputs.restore-repository-cache == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/legion-bazel/repository-cache

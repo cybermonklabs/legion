@@ -1,7 +1,7 @@
 import { expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
-import { type ReactNode, StrictMode } from "react";
+import { memo, type ReactNode, StrictMode } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -33,11 +33,13 @@ import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
+  IndependentReadTogether,
   MarginReadTogether,
   PageReadTogether,
   ReadTogether,
   useHoldReadsTogether,
   usePageReadsPending,
+  useReadsTogether,
 } from "./reference-reads-together";
 import { askQuery, commentQuery, useReferenceQuery } from "./reference-target";
 import { WHOLE_TEXT } from "./task-comments";
@@ -121,6 +123,47 @@ for (const outcome of ["failed", "empty", "unmounted"] as const) {
     }
   });
 }
+
+test("an independent batch opens while the page loader still holds its document's reads", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const reads = answerReads();
+  const tree = (loading: boolean) => (
+    <QueryClientProvider client={client}>
+      <PageReadTogether page="/issues/CORE-1/spec">
+        {loading ? <LoadingDocument /> : null}
+        <MarginReadTogether gathered>
+          <Record id="document-comment" />
+        </MarginReadTogether>
+        <IndependentReadTogether>
+          <Record id="list-first" />
+          <Record id="list-second" />
+        </IndependentReadTogether>
+      </PageReadTogether>
+    </QueryClientProvider>
+  );
+  const view = render(tree(true));
+  try {
+    await waitFor(
+      () => expect(view.getByLabelText("list-second")).toHaveTextContent("list-second"),
+      { timeout: 1_000 }
+    );
+    expect(view.getByLabelText("list-first")).toHaveTextContent("list-first");
+    expect(view.getByLabelText("document-comment")).toHaveTextContent("waiting");
+    expect(reads.mock.calls).toEqual([
+      [["/api/v1/comments/list-first", "/api/v1/comments/list-second"]],
+    ]);
+    view.rerender(tree(false));
+    await waitFor(() =>
+      expect(view.getByLabelText("document-comment")).toHaveTextContent("document-comment")
+    );
+    expect(reads.mock.calls.at(-1)).toEqual([["/api/v1/comments/document-comment"]]);
+  } finally {
+    view.unmount();
+    await afterLoaderTurn();
+    client.clear();
+    reads.mockRestore();
+  }
+});
 
 test("a page with no document opens its margin reads at mount", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -256,6 +299,32 @@ test("a route change closes the old loader without opening the next document ear
     view.unmount();
     client.clear();
     reads.mockRestore();
+  }
+});
+
+test("a change of tab on one issue keeps that issue's reads together, so a margin card is not drawn again", () => {
+  let draws = 0;
+  const Card = memo(function Card(): ReactNode {
+    useReadsTogether();
+    draws += 1;
+    return null;
+  });
+  const tree = (page: string) => (
+    <PageReadTogether page={page}>
+      <MarginReadTogether gathered>
+        <Card />
+      </MarginReadTogether>
+    </PageReadTogether>
+  );
+  const view = render(tree("/issues/CORE-1"));
+  try {
+    view.rerender(tree("/issues/CORE-1/conversation"));
+    view.rerender(tree("/issues/CORE-1/spec"));
+    expect(draws).toBe(1);
+    view.rerender(tree("/issues/CORE-2/conversation"));
+    expect(draws).toBe(2);
+  } finally {
+    view.unmount();
   }
 });
 

@@ -1547,7 +1547,7 @@ func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
 	}
 	testwait.Returns(t, "ListSessionConsumers without the list grant to return the server's refusal", func() {
 		err = madeAgainOnceBack(day, func() error {
-			_, err := consumers.ListSessionConsumers(day)
+			_, _, err := consumers.ListSessionConsumers(day)
 			return err
 		})
 	})
@@ -1659,7 +1659,7 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 
 	var listed map[string]*jetstream.ConsumerInfo
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		listed, err = consumers.ListSessionConsumers(ctx)
+		listed, _, err = consumers.ListSessionConsumers(ctx)
 		return err
 	}); err != nil {
 		t.Fatalf("list: %v", err)
@@ -1702,6 +1702,7 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 	}
 	for _, tc := range []struct {
 		name        string
+		complete    bool
 		total, held int
 		at          func(t *testing.T, i int) listPosition
 		offsets     []int
@@ -1725,7 +1726,7 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 			}
 			return shapes.session(t, i)
 		}},
-		{name: "non_session_position", total: 258, held: 258, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
+		{name: "non_session_position", complete: true, total: 258, held: 258, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
 			if i == 0 {
 				return shapes.listener(t, i)
 			}
@@ -1743,19 +1744,35 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 			}
 			return shapes.session(t, i)
 		}},
-		{name: "repeated_record", total: 258, held: 258, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
+		{name: "repeated_record", complete: true, total: 258, held: 258, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
 			if i == 100 {
 				return shapes.answeredTwice(t, i)
 			}
 			return shapes.session(t, i)
 		}},
-		{name: "unnamed_create_sorted_first", total: 301, held: 301, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
+		{name: "unnamed_create_sorted_first", complete: true, total: 301, held: 301, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
 			if i == 0 {
 				return shapes.session(t, 999)
 			}
 			return shapes.session(t, i)
 		}},
 		{name: "empty_terminal", total: 300, held: 256, offsets: []int{0, 255, 0, 255, 0, 255}, at: shapes.session, unsettled: true},
+		{name: "empty_complete_list", complete: true, offsets: []int{0}, at: shapes.session},
+		{name: "unnamed_record", total: 260, held: 260, offsets: []int{0, 254, 0, 254, 0, 254}, unsettled: true, at: func(t *testing.T, i int) listPosition {
+			if i == 100 {
+				p := shapes.standIn(t, i)
+				p.missing = false
+				return p
+			}
+			return shapes.session(t, i)
+		}},
+		{name: "nil_record", total: 260, held: 260, offsets: []int{0, 254, 0, 254, 0, 254}, unsettled: true, at: func(t *testing.T, i int) listPosition {
+			p := shapes.session(t, i)
+			if i == 100 {
+				p.record, p.listed = json.RawMessage("null"), ""
+			}
+			return p
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1777,8 +1794,9 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 
 			ctx := testwait.Context(t)
 			var listed map[string]*jetstream.ConsumerInfo
+			var complete bool
 			err = madeAgainOnceBack(ctx, func() (err error) {
-				listed, err = consumers.ListSessionConsumers(ctx)
+				listed, complete, err = consumers.ListSessionConsumers(ctx)
 				return err
 			})
 			if tc.unsettled {
@@ -1794,6 +1812,9 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 			}
 			if err != nil {
 				t.Fatalf("list the session consumers: %v; the list asked for the pages at offsets %v", err, asked())
+			}
+			if complete != tc.complete {
+				t.Errorf("the scan is complete: %t, want %t", complete, tc.complete)
 			}
 			if got := asked(); !slices.Equal(got, tc.offsets) {
 				t.Errorf("the list asked for the pages at offsets %v, want %v", got, tc.offsets)
@@ -1895,7 +1916,8 @@ func TestTheConsumerListIsReadAgainFromItsStartUntilItsPagesAddUp(t *testing.T) 
 			var handed []string
 			err = madeAgainOnceBack(ctx, func() error {
 				handed = nil
-				return consumers.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) { handed = append(handed, info.Name) })
+				_, err := consumers.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) { handed = append(handed, info.Name) })
+				return err
 			})
 			if got := asked(); !slices.Equal(got, tc.offsets) {
 				t.Errorf("the list asked for the pages at offsets %v, want %v", got, tc.offsets)
@@ -2245,7 +2267,7 @@ func serveConsumerList(t *testing.T, uri string, shapes consumerListShapes, sing
 	}); err != nil {
 		t.Fatalf("subscribe the stand-in list: %v", err)
 	}
-	if err := stand.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := stand.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the stand-in list's subscription: %v", err)
 	}
 	return func() []int {
@@ -2662,7 +2684,7 @@ func TestADeleteFromListedInfoRecordsAndAnswersThatInfosFloor(t *testing.T) {
 
 	var listed map[string]*jetstream.ConsumerInfo
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		listed, err = consumers.ListSessionConsumers(ctx)
+		listed, _, err = consumers.ListSessionConsumers(ctx)
 		return err
 	}); err != nil {
 		t.Fatalf("list: %v", err)
@@ -3025,7 +3047,7 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 				if _, err := observer.ChanSubscribe("$JS.API.STREAM.INFO."+Stream, streamRequests); err != nil {
 					t.Fatal(err)
 				}
-				if err := observer.FlushWithContext(ctx); err != nil {
+				if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 					t.Fatal(err)
 				}
 				consumers.SetInfoFault(func(string) error {

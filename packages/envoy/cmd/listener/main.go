@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -12,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -21,7 +19,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/census"
@@ -58,8 +55,8 @@ type listenerDeps struct {
 	roleLane                     *bus.Client
 	consumers                    *sessionDelivery
 	caches                       []listenerCache
+	receiver                     *durableReceiver
 	wakes                        *wakeReporter
-	consumer                     string
 	streamName                   string
 	streamInfo                   streamInfoLookup
 	repositoryWarnings           *repositoryWarningCache
@@ -290,10 +287,7 @@ func rebuildListenerDependencies(
 	client *bus.Client,
 	caches []listenerCache,
 	durableProbe func() error,
-	consumer string,
-	handler nats.MsgHandler,
-	rebound func(),
-	bindings *bindEvidenceHolder,
+	resubscribe func(context.Context) error,
 ) error {
 	if !client.Connected() {
 		return nats.ErrConnectionClosed
@@ -306,17 +300,8 @@ func rebuildListenerDependencies(
 	if !errors.Is(probeErr, nats.ErrConsumerNotFound) && !errors.Is(probeErr, errDurableUnbound) {
 		return err
 	}
-	observeBeforeBind(ctx)
-	acquisition := bindings.acquire()
-	if durableErr := startListenerSubscriptionWithin(ctx, client, consumer, handler, acquisition); durableErr != nil {
-		return errors.Join(err, fmt.Errorf("recreate durable consumer: %w", durableErr))
-	}
-	if boundErr := awaitDurableBound(ctx, clock.Real(), client, consumer, durableRebindInterval, durableRebindDeadline); boundErr != nil {
-		return errors.Join(err, fmt.Errorf("rebind durable consumer: %w", boundErr))
-	}
-	acquisition.bound(client.SubSubject())
-	if rebound != nil {
-		rebound()
+	if durableErr := resubscribe(ctx); durableErr != nil {
+		return errors.Join(err, fmt.Errorf("resubscribe the durable consumer: %w", durableErr))
 	}
 	return err
 }
@@ -472,207 +457,6 @@ func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func(
 	return roleLaneErr
 }
 
-func sessionHealthFields(sessions *session.SessionRegistry) *listenerwire.SessionCache {
-	watchError := ""
-	if err := sessions.WatchErr(); err != nil {
-		watchError = err.Error()
-	}
-	_, goneHorizon := sessions.Windows()
-	return &listenerwire.SessionCache{
-		SessionCacheReady:  sessions.CacheReady(),
-		SessionCacheSize:   sessions.CacheSize(),
-		SessionWatchError:  watchError,
-		SessionMaxAge:      sessions.TTL().String(),
-		SessionGoneHorizon: goneHorizon.String(),
-	}
-}
-
-type healthAnswer struct {
-	code int
-	body listenerwire.Health
-}
-
-func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[bus.Client], issuers func(*listenerwire.Health)) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if d := deps.Load(); d != nil {
-			writeHealth(w, listenerHealth(r.Context(), d, missing), issuers)
-			return
-		}
-		if names := missing.required(); len(names) > 0 {
-			writeHealth(w, waitingForBuckets(names), issuers)
-			return
-		}
-		if starting != nil {
-			ctx, cancel := context.WithTimeout(r.Context(), healthzBudget)
-			defer cancel()
-			if body := startingSelectionHealth(ctx, starting.Load()); body != nil {
-				writeHealth(w, healthAnswer{http.StatusServiceUnavailable, *body}, issuers)
-				return
-			}
-		}
-		writeHealth(w, healthAnswer{http.StatusOK, listenerwire.Health{Status: listenerwire.HealthStarting}}, issuers)
-	}
-}
-
-func sessionSelectionHealth(ctx context.Context, d *listenerDeps) error {
-	if d.consumers == nil || d.consumers.consumers == nil {
-		return nil
-	}
-	return d.consumers.consumers.SelectionHealth(ctx)
-}
-
-func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBuckets) healthAnswer {
-	unhealthy := func(body listenerwire.Health) healthAnswer {
-		body.Status = listenerwire.HealthUnhealthy
-		return healthAnswer{http.StatusServiceUnavailable, body}
-	}
-	ctx, cancel := clock.WithShownTimeout(d.clk(), ctx, storeRequestWaitOr(healthzBudget))
-	defer cancel()
-	if err := busAnswers(ctx, d); err != nil {
-		return unhealthy(listenerwire.Health{Error: "nats unavailable"})
-	}
-	if !d.client.SubOK() {
-		return unhealthy(listenerwire.Health{Error: "subscription inactive"})
-	}
-	if roleLaneInactive(d.roleLane) {
-		return unhealthy(listenerwire.Health{Error: errRoleLaneInactive.Error()})
-	}
-	held := missing.list()
-	for _, c := range d.caches {
-		if c.readsAnyOf(held) {
-			continue
-		}
-		if err := c.cache.WatchErr(); err != nil {
-			if len(c.buckets) > 0 {
-				if gone := readBuckets(ctx, d.client.JS(), c.buckets).missing; len(gone) > 0 {
-					held = append(held, gone...)
-					continue
-				}
-			}
-			return dependencyHealth(c.name+" KV watcher", err, true)
-		}
-	}
-	for _, c := range d.caches {
-		if c.readsAnyOf(held) {
-			continue
-		}
-		if answered, err := healthzPing(ctx, d.client.Connection(), c.cache); err != nil {
-			if answered && errors.Is(err, nats.ErrStreamNotFound) && len(c.buckets) > 0 {
-				if gone := readBuckets(ctx, d.client.JS(), c.buckets).missing; len(gone) > 0 {
-					held = append(held, gone...)
-					continue
-				}
-			}
-			return dependencyHealth(c.name+" KV", err, !answered || c.cache.WatchErr() != nil ||
-				errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, bus.ErrRequestLostWithConnection))
-		}
-	}
-	consumerInfo, err := durableInfo(ctx, d.client, d.consumer)
-	if err != nil {
-		return dependencyHealthWith("durable consumer", err, ctx.Err() != nil || errors.Is(err, nats.ErrConsumerNotFound) ||
-			errors.Is(err, bus.ErrRequestLostWithConnection), listenerwire.Health{
-			ConsumerNames: "UNKNOWN",
-			ConsumerNamesUnknown: fmt.Sprintf("the durable consumer's read failed, so the %s naming mode this process runs is unconfirmed on the server: %v",
-				d.client.ConsumerNames(), err),
-		})
-	}
-	if durableUnbound(consumerInfo, d.client) {
-		return dependencyHealth("durable consumer", errDurableUnbound, true)
-	}
-	if len(held) > 0 {
-		slices.Sort(held)
-		return missingBucketHealth(held)
-	}
-	if stall, hookErr := d.client.HookStall(); stall >= bus.RepairGrace {
-		dependency, stalled, extra := hookStallHealth(stall, hookErr)
-		return dependencyHealthWith(dependency, stalled, false, extra)
-	}
-	response := listenerwire.Health{
-		Status:        listenerwire.HealthHealthy,
-		ConsumerNames: string(d.client.ConsumerNames()),
-		SessionCache:  sessionHealthFields(d.sessions),
-		DurableLag:    &listenerwire.DurableLag{NumAckPending: consumerInfo.NumAckPending, NumPending: consumerInfo.NumPending},
-	}
-	if d.ciStore == nil {
-		response.CICache = "not_applicable"
-	}
-	viewErr := d.registry.RoleViewErr()
-	repair := d.registry.RoleClaimRepair()
-	response.RoleClaimRepair = roleClaimRepairHealthOf(repair)
-	if viewErr != nil {
-		carryReport(&response, "role claim view", viewErr)
-	} else if err := repair.Err(); err != nil {
-		carryReport(&response, "role claim repair", err)
-	} else if err := sessionSelectionHealth(ctx, d); err != nil {
-		carryReport(&response, "session consumer selection bucket "+consumernames.SessionBucket, err)
-	}
-	return healthAnswer{http.StatusOK, response}
-}
-
-func roleClaimRepairHealthOf(report store.RoleClaimRepairReport) *listenerwire.RoleClaimRepair {
-	health := &listenerwire.RoleClaimRepair{
-		BoundSeconds: store.RoleClaimRepairBound.Seconds(),
-		PutBack:      report.PutBack,
-		TookOut:      report.TookOut,
-	}
-	if report.Completed > 0 {
-		completedAt := report.CompletedAt.UTC().Format(time.RFC3339Nano)
-		age := report.Age.Round(time.Millisecond).Seconds()
-		health.CompletedAt, health.AgeSeconds = &completedAt, &age
-	}
-	return health
-}
-
-const healthzBudget = 3 * time.Second
-
-func busAnswers(ctx context.Context, d *listenerDeps) error {
-	conn := d.client.Connection()
-	_, _, err := bus.Bounded(ctx, nil, func() (struct{}, error) { return struct{}{}, conn.FlushWithContext(ctx) })
-	return err
-}
-
-func healthzPing(ctx context.Context, conn *nats.Conn, cache kvCache) (answered bool, err error) {
-	_, answered, err = bus.Bounded(ctx, conn, func() (struct{}, error) { return struct{}{}, cache.Ping() })
-	return answered, err
-}
-
-func dependencyHealth(dependency string, err error, terminal bool) healthAnswer {
-	return dependencyHealthWith(dependency, err, terminal, listenerwire.Health{})
-}
-
-func dependencyHealthWith(dependency string, err error, terminal bool, extra listenerwire.Health) healthAnswer {
-	statusCode := http.StatusOK
-	status := listenerwire.HealthDegraded
-	if terminal {
-		statusCode = http.StatusServiceUnavailable
-		status = listenerwire.HealthUnhealthy
-	}
-	extra.Status, extra.Error = status, dependencyUnavailable(dependency, err)
-	return healthAnswer{statusCode, extra}
-}
-
-func carryReport(response *listenerwire.Health, dependency string, err error) {
-	reported := dependencyUnavailable(dependency, err)
-	if response.Error != "" {
-		reported = response.Error + "; " + reported
-	}
-	response.Status = listenerwire.HealthDegraded
-	response.Error = reported
-}
-
-func writeHealth(w http.ResponseWriter, answer healthAnswer, issuers func(*listenerwire.Health)) {
-	if issuers != nil {
-		issuers(&answer.body)
-	}
-	w.WriteHeader(answer.code)
-	_ = json.NewEncoder(w).Encode(answer.body)
-}
-
-func dependencyUnavailable(dependency string, err error) string {
-	return dependency + " unavailable: " + err.Error()
-}
-
 type webhookRoute struct {
 	path    string
 	handler func(webhook.Publisher, webhook.CILane, *cistore.Store, webhook.MergeStateObserver, func(context.Context, string) (bool, error), ...webhook.GitHubOption) http.Handler
@@ -772,8 +556,8 @@ var (
 	silentCutPingIntervalBuild string
 )
 
-func listenerDialOptions() []bus.ConnectOption {
-	var options []bus.ConnectOption
+func listenerBuildDialOptions() []bus.DialOption {
+	var options []bus.DialOption
 	switch promptReconnectBuild {
 	case "":
 	case "1":
@@ -783,6 +567,14 @@ func listenerDialOptions() []bus.ConnectOption {
 	}
 	if listenerSilentCutPingInterval > 0 {
 		options = append(options, bus.WithSilentCutPingInterval(listenerSilentCutPingInterval))
+	}
+	return options
+}
+
+func listenerDialOptions() []bus.ConnectOption {
+	var options []bus.ConnectOption
+	for _, option := range listenerBuildDialOptions() {
+		options = append(options, option)
 	}
 	return append(options, listenerRequestWaitOptions()...)
 }
@@ -1042,7 +834,7 @@ func main() {
 	checkCounters := newProductionCheckCounters(met)
 	startSample := []metrics.GaugeSample{{Labels: [][2]string{{"machine", cfg.MachineID}}, Value: processStart.Unix()}}
 	met.NewGaugeSetFunc(startTimeMetric, "When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment", func() []metrics.GaugeSample { return startSample })
-	fanoutUnresponsiveSkips := met.NewCounter("envoy_fanout_unresponsive_skipped_total", "Topic deliveries to a session past the live window that were not made: a push not sent, or an ad-hoc topic send's receipt not waited for; the message is stored for the session either way")
+	fanoutUnresponsiveSkips := met.NewCounter("envoy_fanout_unresponsive_skipped_total", "Topic fan-outs skipped for a session past the live window; the message is stored for the session either way")
 	wakesWithoutProject := newWakesWithoutProjectCounter(met)
 	roleKeptExpired := met.NewCounter("envoy_role_kept_expired_total", "Kept role copies a walk dropped at the end of their keep window, whether or not a session held the role, by who kept them (kept_by: listener, Dispatch's delivery of a post through the publish route and a Legion daemon's copy kept for its keep time among them, dispatch_outbox, or dispatch_keep_for for a copy Dispatch asked a keep time for) and whether the keep window had ended more than an hour before the drop with no walk's claim on the copy (stale)")
 	roleKeptExpiredUnaccounted := met.NewCounter("envoy_role_kept_expired_unaccounted_total", "Kept role copies with no sender session and no notice to Dispatch, each logged at ERROR when the walk drops it at the end of its hour, for a refused delivery mode, or at a terminal key conflict")
@@ -1107,19 +899,27 @@ func main() {
 		logger.Info("envoy-listener PROXY listening", slog.String("addr", proxyListener.Addr().String()))
 	}
 
-	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit)
+	client := connectListener(cfg, edge, instance, logger, start)
 	startingClient.Store(client)
 	starting := context.Background()
-	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(len(trustedProxies) > 0)); err != nil {
-		log.Fatalf("open the spent-proof bucket: %v", err)
-	}
+	openSpentProofBucket(starting, client, logger, grantName(edge), brokerTokenAuth, cfg.NATSReplicas, len(trustedProxies) > 0)
 	consumer := bus.ListenerDurable(cfg.MachineID)
-	if _, err := listenerDurable(starting, client, consumer, nil); durableRefused(err) {
+	if _, err := listenerDurable(starting, client, consumer); errors.Is(err, errListenerDurableRefused) {
 		logger.Error(durableRefusedLine, slog.String("error", err.Error()))
 		client.Conn.Close()
 		os.Exit(1)
 	} else if err != nil {
-		logger.Warn("durable consumer check failed; the subscribe retries it", slog.String("consumer", consumer), slog.String("error", err.Error()))
+		logger.Warn("durable consumer check failed; the receive loop retries it", slog.String("consumer", consumer), slog.String("error", err.Error()))
+	}
+	var deliveryLease *lease
+	if edge == nil {
+		deliveryLease = openDeliveryLease(starting, cfg.NATSURLs, cfg.NATSReplicas, cfg.MachineID, instance, logger, start)
+	} else {
+		logger.Info("delivery lease not opened: an edge listener's grant holds no listener state bucket; delivering without a lease",
+			slog.String("bucket", bus.ListenerStateBucket))
+	}
+	if deliveryLease != nil {
+		client.KeepBucket(bus.ListenerStateBucket)
 	}
 	copied := listenerCopiedBuckets(webhookCfg.GitHub != nil)
 	awaitBuckets := func() error {
@@ -1164,20 +964,21 @@ func main() {
 		} else {
 			logger.Info(webhook.MergeBotAppEnvVar + " unset: a merge-bot check run re-arms a head's CI record as any other run does")
 		}
-		ciStore, err = openExisting(awaitBuckets, func() (*cistore.Store, error) {
-			return cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge),
-				cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp),
-				cistore.WithVerdictApp(webhookCfg.GitHub.VerdictAppID))
+		ciStore = openStartStore(client, logger, grantName(edge), "CI store", []string{bus.CIStateBucket}, cfg.NATSReplicas, func(conn *nats.Conn) (*cistore.Store, error) {
+			return openExisting(awaitBuckets, func() (*cistore.Store, error) {
+				return cistore.Open(starting, conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge),
+					cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp),
+					cistore.WithVerdictApp(webhookCfg.GitHub.VerdictAppID))
+			})
 		})
-		if err != nil {
-			log.Fatalf("open the CI store: %v", err)
-		}
 		if webhookCfg.GitHub.CILane {
-			if err := ensureCIEventsStream(starting, client.APIRequester(), client.StartHangGuard(), logger); err != nil {
-				logger.Error(webhook.CILaneEnvVar+"=on: the CI events stream cannot be read or made: "+err.Error(), slog.String("error", err.Error()))
+			row, declared := ciLaneRow()
+			if !declared {
+				logger.Error(webhook.CILaneEnvVar+"=on: the topology table declares no "+topology.CIEventsStream+" stream", slog.String("stream", topology.CIEventsStream))
 				client.Conn.Close()
 				os.Exit(1)
 			}
+			openCIEventsStream(starting, client.APIRequester(), row, logger)
 			ciLane = client
 			logger.Info(webhook.CILaneEnvVar+"=on: each workflow_job and workflow_run delivery is stored on "+topology.CIEventsStream, slog.String("stream", topology.CIEventsStream))
 		} else {
@@ -1205,7 +1006,7 @@ func main() {
 			Publisher:   publisher,
 			Log:         logger.Slog(),
 		}
-		mergeStateReady = &mergeStateReadiness{}
+		mergeStateReady = newMergeStateReadiness()
 		mergeStateObserver = mergeStateReady
 	}
 	copiesEnabled := webhookCfg.GitHub != nil && webhookCfg.GitHub.CICopies
@@ -1214,13 +1015,21 @@ func main() {
 		logger.Info("envoy-listener webhooks open (NATS connected)")
 	}
 
-	registry, err := openExisting(awaitBuckets, func() (*store.Registry, error) {
-		return store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
-			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound))
+	registryOptions := []store.OpenOption{store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects),
+		store.WithRequestWait(storeRequestWait()),
+		store.WithReaperCounters(checkCounters.reaper()),
+		store.WithInterestStaleBound(listenerListStaleBound),
+		store.WithServiceSince(func() time.Time {
+			if deliveryLease != nil {
+				return deliveryLease.Status().ServiceSince
+			}
+			return time.Time{}
+		})}
+	registry := openStartStore(client, logger, grantName(edge), "interest registry", []string{bus.InterestBucket, bus.RoleClaimBucket}, cfg.NATSReplicas, func(conn *nats.Conn) (*store.Registry, error) {
+		return openExisting(awaitBuckets, func() (*store.Registry, error) {
+			return store.Open(starting, conn, registryOptions...)
+		})
 	})
-	if err != nil {
-		log.Fatal(err)
-	}
 	mergeStateSubs.set(registry)
 
 	cacheReadyCtx, cacheReadyCancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1257,24 +1066,22 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	sessions, err := openExisting(awaitBuckets, func() (*session.SessionRegistry, error) {
-		return session.OpenSessionRegistry(
-			starting,
-			client.Conn,
-			session.WithSessionReplicas(cfg.NATSReplicas),
-			session.WithSessionLogger(logger.Slog()),
-			session.WithSessionMaxAge(cfg.SessionMaxAge),
-			session.WithSessionLiveWindow(sessionLiveWindow),
-			session.WithSessionGoneHorizon(sessionGoneHorizon),
-			session.WithSessionRequestWait(storeRequestWait()),
-			session.WithSessionScanIdleTimeout(listenerSessionScanIdle),
-			session.WithSessionRereadDelay(listenerSessionRereadDelay),
-			session.WithSessionStaleBound(listenerListStaleBound),
-		)
-	})
-	if err != nil {
-		log.Fatal(err)
+	sessionOptions := []session.SessionRegistryOption{
+		session.WithSessionReplicas(cfg.NATSReplicas),
+		session.WithSessionLogger(logger.Slog()),
+		session.WithSessionMaxAge(cfg.SessionMaxAge),
+		session.WithSessionLiveWindow(sessionLiveWindow),
+		session.WithSessionGoneHorizon(sessionGoneHorizon),
+		session.WithSessionRequestWait(storeRequestWait()),
+		session.WithSessionScanIdleTimeout(listenerSessionScanIdle),
+		session.WithSessionRereadDelay(listenerSessionRereadDelay),
+		session.WithSessionStaleBound(listenerListStaleBound),
 	}
+	sessions := openStartStore(client, logger, grantName(edge), "session registry", []string{bus.SessionBucket}, cfg.NATSReplicas, func(conn *nats.Conn) (*session.SessionRegistry, error) {
+		return openExisting(awaitBuckets, func() (*session.SessionRegistry, error) {
+			return session.OpenSessionRegistry(starting, conn, sessionOptions...)
+		})
+	})
 
 	logger.Info("session record lifetime resolved; a session record is dropped this long after its last write",
 		slog.String("ttl", sessions.TTL().String()),
@@ -1343,9 +1150,11 @@ func main() {
 	unplaceableRetryWindow := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_UNPLACEABLE_RETRY_WINDOW", defaultUnplaceableRetryWindow)
 
 	wakesCtx, stopWakeReports := context.WithCancel(context.Background())
+	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
 	var wakes *wakeReporter
 	if edge == nil {
 		wakes = newWakeReporter(wakesCtx, client)
+		wakes.store = wakeStorage
 	}
 
 	var handoff *legionHandoff
@@ -1386,6 +1195,7 @@ func main() {
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
 		wakesWithoutProject:     wakesWithoutProject,
+		wakeStore:               wakeStorage,
 
 		unplaceableRetryWindow: unplaceableRetryWindow,
 		consumerHold:           consumerCopyHold,
@@ -1400,26 +1210,33 @@ func main() {
 	deliveryConfig = wireRoleForwarder(deliveryConfig)
 	roleForwards := deliveryConfig.roleForwards
 
-	lane, err := startRoleLane(cfg, edge, coreNATSDeliveryHandler(deliveryConfig), roleForwards, met, logger, start)
-	if err != nil {
-		start.stepFailed(logger, "core role subscription failed", err, os.LookupEnv)
-		client.Conn.Close()
-		os.Exit(1)
-	}
-	met.NewGaugeFunc("envoy_role_forwards_outstanding", "Role forwards queued behind their holder or waiting for their outcome", func() int64 {
-		return int64(roleForwards.outstanding())
-	})
-
 	inactiveThreshold := inactiveThresholdFor(sessions, sessionReapInterval, sessionConsumerSweepInterval)
-	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start, os.LookupEnv, os.Exit)
-	observeSessionConsumers(delivery.consumers)
-	delivery.checkCounters = checkCounters
+	var delivery *sessionDelivery
 	rewrites := newSessionRewrites(sessions, clock.Real(), checkCounters.SessionConsumerRepairRewrites, logger)
-	delivery.rewrites = rewrites
-	delivery.registrationCallBudget = storeRequestWait()
-	serveInterestRowHeld(met, delivery)
-	delivery.consumerCounts = deliverySeries.consumers
-	delivery.outcomes = deliverySeries.outcomes
+	interestRowHeld := newInterestRowHeldCounter(met)
+	relays := openStartConnection(logger, start, "session consumer connection failed; retrying",
+		"session consumer connection failed: every session is delivered through a consumer of its own", relayRepliesRefusedLine,
+		func() (*sessionRelays, error) {
+			var err error
+			if delivery, err = startSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start); err != nil {
+				return nil, err
+			}
+			delivery.checkCounters = checkCounters
+			delivery.rewrites = rewrites
+			delivery.registrationCallBudget = storeRequestWait()
+			delivery.interestRowHeld = interestRowHeld
+			delivery.consumerCounts = deliverySeries.consumers
+			delivery.outcomes = deliverySeries.outcomes
+			relays, err := startSessionRelays(delivery, deliveryConfig, bindings)
+			if err != nil {
+				delivery.close()
+				return nil, err
+			}
+			relays.setLog(relayLog)
+			return relays, nil
+		})
+	observeSessionConsumers(delivery.consumers)
+	serveInterestRowsHeld(met, delivery)
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
 	converted := func(err error) {
@@ -1438,25 +1255,11 @@ func main() {
 	if asked || unread {
 		client.HoldRetention()
 	}
-	relays, err := startSessionRelays(delivery, deliveryConfig, bindings)
-	if err != nil {
-		logger.Error("session relay reply subscription failed: no relayed frame could be answered", slog.String("error", err.Error()))
-		delivery.close()
-		client.Conn.Close()
-		os.Exit(1)
-	}
-	relays.setLog(relayLog)
 	var sockets *relaySockets
 	if edge != nil {
-		options := append(edge.connectOptions(), bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection())
-		socketsClient, err := bus.Connect(cfg.NATSURLs, append(options, dialOptions...)...)
-		if err != nil {
-			logger.Error("relay socket connection failed: an edge listener serves its sessions' sockets on it", slog.String("error", err.Error()))
-			relays.stop(context.Background())
-			delivery.close()
-			client.Conn.Close()
-			os.Exit(1)
-		}
+		socketsClient := openStartConnection(logger, start, "relay socket connection failed; retrying", "relay socket connection failed", relaySocketsRefusedLine, func() (*bus.Client, error) {
+			return bus.Connect(cfg.NATSURLs, append(append(edge.connectOptions(), bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection()), start.options()...)...)
+		})
 		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
 	}
 	var repositories *edgeRepositories
@@ -1467,6 +1270,12 @@ func main() {
 		sockets.repositories = repositories
 		repositories.refresh(context.Background())
 	}
+
+	lane := startRoleLane(cfg, edge, coreNATSDeliveryHandler(deliveryConfig), roleForwards, met, logger, start)
+	met.NewGaugeFunc("envoy_role_forwards_outstanding", "Role forwards queued behind their holder or waiting for their outcome", func() int64 {
+		return int64(roleForwards.outstanding())
+	})
+
 	var private *privateProjects
 	var stopPrivate func()
 	var privateDone chan struct{}
@@ -1513,6 +1322,24 @@ func main() {
 	observationStopsWith(stopping)
 
 	sessionLive, _ := sessions.Windows()
+
+	ciDebounce := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_CI_DEBOUNCE", 5*time.Second)
+	receiver := newDurableReceiver(durableReceiverOptions{
+		client:   client,
+		consumer: consumer,
+		lease:    deliveryLease,
+		handle:   jetStreamDeliveryHandler(deliveryConfig),
+		relays:   relays,
+		refused: func(err error) {
+			logger.Error(durableRefusedLine, slog.String("error", err.Error()))
+			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		},
+		logger:   logger,
+		timing:   productionReceiveConfig(),
+		bindings: bindings,
+	})
+	client.AddReconnectHook(receiver.reconnected)
+
 	ready := &listenerDeps{
 		client:        client,
 		roleLane:      lane.client,
@@ -1525,7 +1352,7 @@ func main() {
 		handoff:       handoff,
 		ciStore:       ciStore,
 		caches:        caches,
-		consumer:      consumer,
+		receiver:      receiver,
 		streamName:    bus.Stream,
 		wakes:         wakes,
 		delivery:      &deliveryConfig,
@@ -1544,139 +1371,54 @@ func main() {
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 	}
-	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
-
-	observeBeforeBind(stopping)
-	bind, err := bindStartupListenerDurable(stopping, clock.Real(), ready, jetStreamDeliveryHandler(deliveryConfig), logger, bindings.acquire())
-	if err != nil {
-		switch {
-		case durableRefused(err):
-			logger.Error(durableRefusedLine, slog.String("error", err.Error()))
-		case errors.Is(err, errListenerDurableBindExhausted):
-			logger.Error("subscribe failed after max attempts, shutting down",
-				slog.String("error", err.Error()),
-				slog.Int("attempts", bind.attempts),
-				slog.Int64("waited_ms", bind.waited.Milliseconds()),
-			)
-		case stopping.Err() != nil:
-			logger.Info("received signal, shutting down", slog.String("signal", context.Cause(stopping).Error()), slog.String("phase", "durable bind"))
-		default:
-			logger.Error("durable bind failed, shutting down",
-				slog.String("error", err.Error()),
-				slog.Int("attempts", bind.attempts),
-				slog.Int64("waited_ms", bind.waited.Milliseconds()),
-			)
-		}
-		shutdownListener(logger, parts, listenerLoops{})
+	loops := &holderLoops{
+		deps:                         ready,
+		sweep:                        newSessionConsumerSweep(edge, delivery, sessions, ready, relays, logger),
+		logger:                       logger,
+		machineID:                    cfg.MachineID,
+		sessionLive:                  sessionLive,
+		sessionReapInterval:          sessionReapInterval,
+		roleClaimReapInterval:        roleClaimReapInterval,
+		sessionConsumerSweepInterval: sessionConsumerSweepInterval,
+		sessionsReaped:               sessionsReaped,
+		storedAfterLastSeen:          sessionStoredAfterLastSeen,
+		publisher:                    publisher,
+		ciDebounce:                   ciDebounce,
+		ciLegacyHeld:                 ciLegacyHeld,
 	}
-	deps.Store(ready)
-	logger.Info("envoy-listener ready (NATS connected)")
-	consumerSweep := newSessionConsumerSweep(edge, delivery, sessions, ready, relays, logger)
-	relays.setOwned(true)
-
-	// Phase 6b: Start interest reaper for stale KV cleanup.
-	// Cross-references envoy_sessions with envoy_interests (permanent) to stop the rows of dead
-	// sessions, keeping their subscriptions for their next registration. It counts each row's age
-	// from the later of the row's last write and the session's last heartbeat in this listener's
-	// session copy (sessionLastHeartbeat), so a row no heartbeat rewrites lives from its session's
-	// heartbeat. It deletes rows with nothing to keep and rows past the session's life
-	// (store.StoppedInterestRetention plus store.InterestRefreshAge). Each of these loops lists a
-	// bucket through watchers whose consumers nats.go creates and deletes, so the shutdown stops
-	// them and waits for a pass in flight before it drains NATS (kvLoopsDone).
-	//
-	// The live window is what the role claim reaper weighs a claim against twice, because the
-	// two grants it makes are both that long. A restored claim's holder gets one live window
-	// from this listener's start to register again, not one bucket maximum age: the window is
-	// what makes a session live to every other reader, and with a maximum age raised past the
-	// gone horizon the age would hold a dead holder's claim for an hour after the reaper had
-	// already found it gone. A claim the hand-back marked takes none of that grace: the grace
-	// is for a holder to register again, no registration renews a marked claim, and so over
-	// such a claim it could only hold the role past the window its own renewal is weighed
-	// against. And every claim, restored or not, is kept while its own holder answered for it
-	// inside one live window, so a holder that goes on renewing its claim keeps its role even
-	// where the session id it registered under has left the bucket - which is what a second
-	// process that resumes that id and then deregisters it leaves behind
-	// (store.Registry.ReapRoleClaims).
-	//
-	// The role claim reaper runs at ENVOY_ROLE_CLAIM_REAP_INTERVAL, its own period and not the
-	// session reaper's: what it waits for is what that reaper decides, but a pass of it is what
-	// takes a gone holder's role away, and an operator who shortens the session reaper's period
-	// to settle the bucket's maximum age sooner is not asking for that (the two defaults say
-	// why). Each pass is judged against this listener's own live window, not counted, so the
-	// period moves when a gone holder's role is freed and nothing else.
-	kvLoopsCtx, kvLoopsCancel := context.WithCancel(context.Background())
-	kvLoopsDone := []<-chan struct{}{
-		registry.StartReaper(kvLoopsCtx, func(sessionID string) (bool, error) { return sessionMayBeLive(clock.Real(), sessions, sessionID) }, sessionLastHeartbeat(sessions), 5*time.Minute, store.InterestReapGrace),
-		registry.StartRoleClaimReaper(kvLoopsCtx, func(sessionID string) bool { return roleHolderMayBeLive(logger, clock.Real(), sessions, sessionID) }, roleClaimReapInterval, sessionLive, sessionLive),
-		sessions.StartSessionReaper(kvLoopsCtx, sessionReapInterval, session.SessionReaper{
-			Client:              client,
-			Reaped:              sessionsReaped,
-			StoredAfterLastSeen: sessionStoredAfterLastSeen,
-			Known:               known,
-			KnownWrites:         checkCounters.KnownSessionReapWrites,
-			DeleteConsumer: func(ctx context.Context, sessionID string) {
-				delivery.deleteConsumer(ctx, ready, sessionID, nil)
-			},
-		}),
+	var kvLoopsDone []<-chan struct{}
+	if ciStore != nil {
+		kvLoopsDone = append(kvLoopsDone, startCIRepairs(wakesCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog()))
 	}
-
-	kvLoopsDone = append(kvLoopsDone, startKeptRoleSweep(kvLoopsCtx, deliveryConfig, roleWakeInterval,
-		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval)))
-
-	if repositories != nil {
-		edgeDone := make(chan struct{})
-		go func() {
-			defer close(edgeDone)
-			ticker := time.NewTicker(edgeRepositoryRefresh)
-			defer ticker.Stop()
-			runEdgeRepositories(kvLoopsCtx, ready, cfg.MachineID, ticker.C)
-		}()
-		kvLoopsDone = append(kvLoopsDone, edgeDone)
-	}
-
-	kvLoopsDone = append(kvLoopsDone, startSessionConsumerSweep(kvLoopsCtx, clock.Real(), delivery, ready, consumerSweep, sessions,
-		sessionConsumerSweepInterval, sweepPhase(sweepPhaseSeed("session consumer sweep"), sessionConsumerSweepInterval)))
-
-	kvLoopsDone = append(kvLoopsDone, startSweep(kvLoopsCtx, clock.Real(), interestRowRecheckInterval,
+	kvLoopsDone = append(kvLoopsDone, startSweep(wakesCtx, clock.Real(), interestRowRecheckInterval,
 		sweepPhase(sweepPhaseSeed("interest row recheck"), interestRowRecheckInterval),
 		func(ctx context.Context) { delivery.recheckHeldRows(ctx, registry, sessions) }))
-
-	kvLoopsDone = append(kvLoopsDone, registry.StartInterestMarkerCollector(kvLoopsCtx, client.JS, 5*time.Minute))
-
-	summaryCtx, summaryCancel := context.WithCancel(context.Background())
-	if ciStore != nil {
-		ciDebounce := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_CI_DEBOUNCE", 5*time.Second)
-		cistore.StartSummaryLoop(summaryCtx, ciStore, publisher, ciDebounce, listenerCISummaryTick, ciLegacyHeld, logger)
-		startCIRepairs(summaryCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog())
-	}
-
 	if mergeStateReady != nil {
-		mergeStateDone := make(chan struct{})
-		go func() {
-			defer close(mergeStateDone)
-			mergeStateReady.run(kvLoopsCtx, mergeState, func(ctx context.Context) error {
-				return mergestate.Open(ctx, client, cfg.NATSReplicas)
-			}, logger.Slog())
-		}()
-		kvLoopsDone = append(kvLoopsDone, mergeStateDone)
+		go mergeStateReady.open(wakesCtx, mergeState, func(ctx context.Context) error {
+			return mergestate.Open(ctx, client, cfg.NATSReplicas)
+		}, logger.Slog())
+		kvLoopsDone = append(kvLoopsDone, mergeStateReady.opened)
+		loops.mergeState = mergeStateReady
 	}
+	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
+
+	if deliveryLease != nil {
+		deliveryLease.Start(context.Background(), receiver.receiveUp)
+	}
+	receiver.Start(loops.start)
+	deps.Store(ready)
+	logger.Info("envoy-listener ready (NATS connected)")
 
 	if edge == nil {
-		startListenerReadyReports(summaryCtx, client, logger, listenerReadyInterval)
+		startListenerReadyReports(wakesCtx, client, logger, listenerReadyInterval)
 	}
 
-	startLegacySubjectsLog(summaryCtx, logger, met, legacySubjectsLogInterval)
+	startLegacySubjectsLog(wakesCtx, logger, met, legacySubjectsLogInterval)
 
-	startPresenceObserver(summaryCtx, relays, streamPresenceReads{consumers: delivery.consumers, client: client}, presenceClock(), listenerPresenceInterval, logger)
+	startPresenceObserver(wakesCtx, relays, streamPresenceReads{consumers: delivery.consumers, client: client}, presenceClock(), listenerPresenceInterval, logger)
 
 	monitorCtx, monitorCancel := context.WithCancel(context.Background())
-	probeDurable := func() error {
-		err := durableProbe(monitorCtx, client, consumer)
-		if errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, errDurableUnbound) {
-			relays.setOwned(false)
-		}
-		return err
-	}
+	probeDurable := func() error { return receiver.probe(monitorCtx) }
 	monitorDone := make(chan struct{})
 	go func() {
 		defer close(monitorDone)
@@ -1697,16 +1439,7 @@ func main() {
 			},
 			client.Connected,
 			func() error {
-				return rebuildListenerDependencies(
-					monitorCtx,
-					client,
-					caches,
-					probeDurable,
-					consumer,
-					jetStreamDeliveryHandler(deliveryConfig),
-					func() { relays.setOwned(true) },
-					bindings,
-				)
+				return rebuildListenerDependencies(monitorCtx, client, caches, probeDurable, receiver.resubscribe)
 			},
 			func() { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) },
 			listenerSelfHealthInterval,
@@ -1721,24 +1454,11 @@ func main() {
 		logger.Info("received signal, shutting down", slog.String("signal", context.Cause(stopping).Error()))
 	}
 	shutdownListener(logger, parts, listenerLoops{
-		stop: func() {
-			monitorCancel()
-			summaryCancel()
-			kvLoopsCancel()
-		},
+		stop:        monitorCancel,
 		monitorDone: monitorDone,
+		receiver:    receiver,
 		kvLoopsDone: kvLoopsDone,
 	})
-}
-
-func openSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, client *bus.Client, logger *logging.Logger, edge *edgeGrant, start *natsStart, lookup func(string) (string, bool), exit func(int)) (*sessionDelivery, error) {
-	delivery, err := startSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start)
-	if err != nil {
-		start.stepFailed(logger, "session consumer connection failed: every session is delivered through a consumer of its own", err, lookup)
-		client.Conn.Close()
-		exit(1)
-	}
-	return delivery, err
 }
 
 func startSweep(ctx context.Context, clk clock.Clock, interval, phase time.Duration, pass func(context.Context)) <-chan struct{} {
@@ -1784,6 +1504,7 @@ func sweepPhaseSeed(sweep string) string {
 type listenerLoops struct {
 	stop              func()
 	monitorDone       <-chan struct{}
+	receiver          *durableReceiver
 	kvLoopsDone       []<-chan struct{}
 	beforeKVLoopsWait func()
 }
@@ -1834,8 +1555,10 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), stopHTTPGrace)
 	defer cancel()
-	parts.sockets.stop()
+	loops.receiver.Stop(shutdownCtx)
+
 	parts.relays.stop(shutdownCtx)
+	parts.sockets.stop()
 	if parts.profile != nil {
 		_ = parts.profile.Close()
 	}

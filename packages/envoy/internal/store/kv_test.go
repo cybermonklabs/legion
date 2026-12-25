@@ -2758,93 +2758,6 @@ func TestARewatchWhoseInterestWatcherCannotMoveMovesNothing(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestOpeningTheRegistryReadsEveryRoleRevisionWithoutAGetPerKey(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	rawRoles, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
-	if err != nil {
-		t.Fatalf("create the role bucket: %v", err)
-	}
-	const claims = 64
-	clock := clocktest.New(time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC))
-	want := map[string]uint64{}
-	for i := range claims + 1 {
-		role := fmt.Sprintf("role-%03d", i)
-		revision := putRoleClaim(t, rawRoles, role, fmt.Sprintf("ses_%03d", i), clock.Now)
-		want[role] = revision
-	}
-	deleted := fmt.Sprintf("role-%03d", claims)
-	if err := rawRoles.Delete(deleted); err != nil {
-		t.Fatalf("delete %s: %v", deleted, err)
-	}
-	delete(want, deleted)
-
-	gets, err := conn.SubscribeSync(fmt.Sprintf("$JS.API.DIRECT.GET.KV_%s.>", bus.RoleClaimBucket))
-	if err != nil {
-		t.Fatalf("watch direct gets: %v", err)
-	}
-	defer func() { _ = gets.Unsubscribe() }()
-	legacyGets, err := conn.SubscribeSync(fmt.Sprintf("$JS.API.STREAM.MSG.GET.KV_%s", bus.RoleClaimBucket))
-	if err != nil {
-		t.Fatalf("watch stream message gets: %v", err)
-	}
-	defer func() { _ = legacyGets.Unsubscribe() }()
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the watches: %v", err)
-	}
-
-	registry, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
-	if err != nil {
-		t.Fatalf("Open failed: %v", err)
-	}
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush after Open: %v", err)
-	}
-	if sent := pending(t, gets) + pending(t, legacyGets); sent != 0 {
-		t.Fatalf("Open sent %d per-key reads of the role bucket holding %d claims; want none, one pass over the bucket", sent, claims)
-	}
-
-	if len(registry.restoredRoleRevisions) != len(want) {
-		t.Fatalf("Open restored %d role revisions, want %d", len(registry.restoredRoleRevisions), len(want))
-	}
-	for role, revision := range want {
-		if got := registry.restoredRoleRevisions[role]; got != revision {
-			t.Fatalf("restored revision of %s = %d, want the stored %d", role, got, revision)
-		}
-	}
-	release := func(role string) (ExpiredRoleClaimRelease, error) {
-		t.Helper()
-		claim, err := registry.RoleClaim(context.Background(), role)
-		if err != nil {
-			return ExpiredRoleClaimRetained, err
-		}
-		return registry.releaseReadExpiredRoleClaim(context.Background(), role, claim, stagedAhead)
-	}
-	if got, err := release("role-000"); err != nil || got != ExpiredRoleClaimRetained {
-		t.Fatalf("restored claim within its grace = %v, %v; want it retained", got, err)
-	}
-	if got, err := release(deleted); err != nil || got != ExpiredRoleClaimMissing {
-		t.Fatalf("deleted claim = %v, %v; want it missing", got, err)
-	}
-}
-
-func pending(t *testing.T, sub *natsgo.Subscription) int {
-	t.Helper()
-	count, _, err := sub.Pending()
-	if err != nil {
-		t.Fatalf("pending on %s: %v", sub.Subject, err)
-	}
-	return count
-}
-
-const stagedAhead = 24 * time.Hour
-
 func putRoleClaim(t *testing.T, kv natsgo.KeyValue, role, holder string, now func() time.Time) uint64 {
 	t.Helper()
 	revision, err := putRoleClaimOffTest(kv, role, holder, now)
@@ -2864,46 +2777,6 @@ func putRoleClaimOffTest(kv natsgo.KeyValue, role, holder string, now func() tim
 		return 0, fmt.Errorf("store %s: %w", role, err)
 	}
 	return revision, nil
-}
-
-// If this test fails because it is brittle, delete it.
-func TestOpeningTheRegistryLogsHowManyRoleClaimsItRestored(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	rawRoles, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
-	if err != nil {
-		t.Fatalf("create the role bucket: %v", err)
-	}
-	const (
-		claims  = 5
-		markers = 3
-	)
-	clock := clocktest.New(time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC))
-	for i := range claims {
-		putRoleClaim(t, rawRoles, fmt.Sprintf("role-%d", i), fmt.Sprintf("ses_%d", i), clock.Now)
-	}
-	for i := range markers {
-		gone := fmt.Sprintf("gone-%d", i)
-		putRoleClaim(t, rawRoles, gone, "ses_gone", clock.Now)
-		if err := rawRoles.Delete(gone); err != nil {
-			t.Fatalf("delete %s: %v", gone, err)
-		}
-	}
-
-	logs, logger := ownLogs()
-	if _, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithLogger(logger), WithClock(clock.Now)); err != nil {
-		t.Fatalf("Open failed: %v", err)
-	}
-
-	want := fmt.Sprintf(`msg="restored role claims" restored=%d delete_markers=%d`, claims, markers)
-	if got := logs.String(); !strings.Contains(got, want) {
-		t.Fatalf("the restart logged no line saying how much of the role bucket it read.\nwant: %s\ngot:\n%s", want, got)
-	}
 }
 
 type earlyEndKV struct {
@@ -2947,8 +2820,9 @@ type earlyEndWatcher struct {
 
 func (w *earlyEndWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
 
-// If this test fails because it is brittle, delete it.
-func TestARoleRevisionScanThatEndsEarlyIsAnErrorNotAShortSnapshot(t *testing.T) {
+// A role sweep cannot use a partial snapshot: it would miss claims that still belong to the
+// sessions it reaps. Exercise both ways a scan can end before the bucket's final marker.
+func TestARoleClaimScanThatEndsEarlyIsAnErrorNotAShortSnapshot(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -2960,63 +2834,53 @@ func TestARoleRevisionScanThatEndsEarlyIsAnErrorNotAShortSnapshot(t *testing.T) 
 	if err != nil {
 		t.Fatalf("create the role bucket: %v", err)
 	}
-	claimed := clocktest.New(registryClockStart)
+	timer := clocktest.New(registryClockStart)
 	for i := range 4 {
-		putRoleClaim(t, rawRoles, fmt.Sprintf("role-%d", i), fmt.Sprintf("ses_%d", i), claimed.Now)
+		putRoleClaim(t, rawRoles, fmt.Sprintf("role-%d", i), fmt.Sprintf("ses_%d", i), timer.Now)
 	}
 	roles, err := bus.WrapKeyValue(conn, rawRoles)
 	if err != nil {
 		t.Fatalf("wrap the role bucket: %v", err)
 	}
-	const idle = 200 * time.Millisecond
-
-	for _, ending := range []struct {
-		name  string
-		ended bool
-		want  string
-		fault error
-	}{
-		{name: "the subscription ends mid-scan", ended: true, want: "ended after 1 entries"},
-		{name: "the scan stalls past its idle bound", want: "delivered nothing for 200ms after 1 entries", fault: kvwatch.ErrScanTimedOut},
-	} {
-		t.Run(ending.name, func(t *testing.T) {
-			clock := clocktest.New(registryClockStart)
-			handed := make(chan struct{})
-			handle := bus.NewKeyValue(rawRoles, earlyEndKV{KeyValue: roles.WatchHandle(), after: 1, ended: ending.ended}, roles.Streams())
-			type scanned struct {
-				revisions map[string]uint64
-				err       error
-			}
-			done := make(chan scanned, 1)
-			go func() {
-				revisions, _, err := roleRevisions(t.Context(), handle, idle, clock, slog.Default(), func(claims int) {
-					if claims == 1 {
-						close(handed)
-					}
-				})
-				done <- scanned{revisions: revisions, err: err}
-			}()
-			if !ending.ended {
-				testwait.Receive(t, "the scan to be handed the one claim its watch delivers", handed)
-				due := clock.Now().Add(idle)
-				clock.AwaitArmedAt(t, "the scan's idle bound", due)
-				clock.Set(due)
-			}
-			result := testwait.Receive(t, "the scan to return", done)
-			if result.err == nil {
-				t.Fatalf("a scan that ended after 1 of 4 claims returned %d revisions and no error", len(result.revisions))
-			}
-			if result.revisions != nil {
-				t.Fatalf("a failed scan returned %d revisions; a partial snapshot must not reach the registry", len(result.revisions))
-			}
-			if !strings.Contains(result.err.Error(), ending.want) {
-				t.Fatalf("error = %q, want it to say %q: how the scan ended and how many entries it read", result.err, ending.want)
-			}
-			if ending.fault != nil && !errors.Is(result.err, ending.fault) {
-				t.Fatalf("error = %q, want it to carry %v", result.err, ending.fault)
-			}
-		})
+	reg := &Registry{roleKV: roles, timers: timer}
+	if claims, err := reg.roleClaimsUntil(t.Context()); err != nil || len(claims) != 4 {
+		t.Fatalf("control: role scan returned %d claims, %v; want 4 claims", len(claims), err)
 	}
+
+	t.Run("closed updates", func(t *testing.T) {
+		watchRoleBucketThrough(t, reg, earlyEndKV{KeyValue: roles.WatchHandle(), after: 1, ended: true})
+		claims, err := reg.roleClaimsUntil(t.Context())
+		if claims != nil || err == nil || !strings.Contains(err.Error(), "ended after 1 entries") {
+			t.Fatalf("short role scan returned %v, %v; want no claims and a closed-watch error after one entry", claims, err)
+		}
+	})
+
+	t.Run("idle timeout", func(t *testing.T) {
+		watch := newPacedWatchKV(roles.WatchHandle())
+		watchRoleBucketThrough(t, reg, watch)
+		var stops kvwatch.ScanStops
+		type scanned struct {
+			claims []scannedRoleClaim
+			err    error
+		}
+		done := make(chan scanned, 1)
+		go func() {
+			claims, err := reg.roleClaimsUntil(stops.Context(t.Context()))
+			done <- scanned{claims: claims, err: err}
+		}()
+		idle := kvwatch.ScanIdleTimeout
+		timer.AwaitArmedAt(t, "initial role scan idle deadline", timer.Now().Add(idle))
+		timer.Advance(time.Second)
+		watch.hand(1)
+		due := timer.Now().Add(idle)
+		timer.AwaitArmedAt(t, "idle deadline after the first claim", due)
+		timer.Set(due)
+		result := testwait.Receive(t, "the role scan to time out", done)
+		stops.Wait()
+		if result.claims != nil || !errors.Is(result.err, kvwatch.ErrScanTimedOut) || !strings.Contains(result.err.Error(), "after 1 entries") {
+			t.Fatalf("short role scan returned %v, %v; want no claims and a timeout after one entry", result.claims, result.err)
+		}
+	})
 }
 
 type stopSignalledKV struct {

@@ -8,7 +8,7 @@ body: |-
   lane and acknowledged, or `edge_withheld` for an edge frame acknowledged
   undelivered), or
   when the session leaves this listener's relay (end names the reason:
-  `session_not_ours`, `session_gone`, `binding_lost` or `listener_stopping`).
+  `session_not_ours`, `session_gone`, `term_ended` or `listener_stopping`).
   End `done` is the listener's view: the client also answers done when it gives
   up on a frame itself, and once it has placed a frame whose work runs after
   the answer, so end `done` does not say the host finished the message. A new

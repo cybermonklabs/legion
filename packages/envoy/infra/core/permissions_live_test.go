@@ -101,9 +101,9 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 		seed, server, uri := startHostGrantServer(t, listener, grant)
 		served := cmdtest.HoldPort(t)
 		process := startListenerConfig(t, listener, uri, seed, served, core.ListenerConfig{MachineID: liveMachineID, HostListener: true})
-		requireFailedExitNeverHealthy(t, process, served.Port)
+		requireRetryingNeverHealthy(t, process, served.Port)
 		output := process.Output.String()
-		require.Contains(t, output, "subscribe refused, shutting down")
+		require.NotContains(t, output, "subscribe refused, shutting down")
 		logged := violationsOnceLogged(t, server, removed)
 		for _, v := range logged {
 			require.Equal(t, []string{"Publish", removed}, v[1:], "the server refused something else too: %s", v[0])
@@ -454,28 +454,29 @@ func requireHealthy(t *testing.T, process *cmdtest.Process, port int, healthy fu
 	}).body
 }
 
-func requireFailedExitNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
+func requireRetryingNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
 	t.Helper()
-	testwait.Until(t, "the listener to exit without answering healthy on /healthz", func() (*cmdtest.LockedBuffer, bool) {
+	const refusal = `"level":"ERROR","msg":"durable consumer refused by the NATS grant; retrying"`
+	var status int
+	var body string
+	testwait.Until(t, "the listener to retry its refused create without answering healthy on /healthz", func() (string, bool) {
+		output := process.Output.String()
 		select {
 		case <-process.Exited:
-			return process.Output, true
+			t.Fatalf("the listener exited instead of retrying its refused create:\n%s", output)
 		default:
 		}
 		probe, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		status, body, err := healthz(probe, port)
+		var err error
+		status, body, err = healthz(probe, port)
 		cancel()
-		if err == nil && listenerHealthy(status, body) {
-			t.Fatalf("the listener answered \"healthy\": %s", body)
+		if err != nil {
+			return output, false
 		}
-		if strings.Contains(process.Output.String(), "subscribe failed, retrying") {
-			t.Fatalf("the listener tries the bind again rather than exiting:\n%s", process.Output.String())
-		}
-		return process.Output, false
+		require.False(t, listenerHealthy(status, body), "the listener answered healthy: %s\n%s", body, output)
+		return output, strings.Count(output, refusal) >= 2
 	})
-	output := process.Output.String()
-	require.NotEqual(t, 0, process.Cmd.ProcessState.ExitCode(), "the listener exited successfully:\n%s", output)
-	require.NotContains(t, output, "subscribe failed, retrying")
+	require.Equal(t, http.StatusServiceUnavailable, status, "the listener's /healthz after its refused create was retried: %s\n%s", body, process.Output.String())
 }
 
 func postListener(t *testing.T, process *cmdtest.Process, port int, path, body string) string {

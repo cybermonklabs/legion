@@ -144,7 +144,8 @@ func (r observedCIRecord) RecordHeld(ctx context.Context, observation contracts.
 func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	const consumer = "ci-cache-roll"
+	const machineID = "ci-cache-roll"
+	consumer := bus.ListenerDurable(machineID)
 	oldClient, holder := durableHeldElsewhere(t, uri, consumer)
 	logger := logging.New("test")
 	gate := newStartingGate("v1", logger)
@@ -155,7 +156,7 @@ func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
 			t.Fatalf("open the CI store: %v", err)
 		}
 		t.Cleanup(store.StopWatch)
-		deps := &listenerDeps{client: client, consumer: consumer, ciStore: store}
+		deps := &listenerDeps{client: client, ciStore: store}
 		served := new(atomic.Pointer[listenerDeps])
 		served.Store(deps)
 		route := webhook.GitHubHandler(webhookSecret, "@legion", "", client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
@@ -180,24 +181,17 @@ func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
 	client := connectWebhookBus(t, proxy.URL())
 	scan := proxy.Withhold("", `"deliver_policy":"last_per_subject"`)
 	t.Cleanup(scan.Release)
-	replacement, newReady, newRoute := open(client)
+	_, newReady, newRoute := open(client)
 	testwait.Receive(t, "the new listener's initial CI scan request", scan.Held())
 	refilling := readyzAnswer{code: http.StatusServiceUnavailable, status: "starting", err: "ci cache refilling"}
 	if got := probe(newReady); got != refilling {
 		t.Fatalf("new listener readiness with its scan held = %+v, want %+v", got, refilling)
 	}
 
-	clk := clocktest.New(time.Unix(0, 0))
-	ctx, cancel := context.WithCancel(testwait.Context(t))
-	defer cancel()
-	bound := make(chan bindOutcome, 1)
-	go func() {
-		bind, err := bindStartupListenerDurable(ctx, clk, replacement, func(msg *nats.Msg) { _ = msg.Ack() }, logger, nil)
-		bound <- bindOutcome{bind: bind, err: err}
-	}()
-	awaitBindRetry(t, clk, bound, clk.Now().Add(listenerDurableBindInterval), "the first retry while the cache is cold")
-	clk.Advance(durableBindDeadline + listenerDurableBindInterval)
-	awaitBindRetry(t, clk, bound, clk.Now().Add(listenerDurableBindInterval), "a retry after the old bind deadline while the CI scan is still held")
+	rig := startReceiverRig(t, uri, machineID, "pod-new", func(_ context.Context, msg *nats.Msg) {
+		_ = msg.Ack()
+	}, testReceiveTiming(), testLeaseTiming())
+	rig.awaitState(t, receiveAwaitingBinding, 10*time.Second)
 
 	const repo = `,"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
 	const commit = `"head_sha":"abcdef1234567890abcdef1234567890abcdef12","pull_requests":[]`
@@ -218,25 +212,16 @@ func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
 	}
 	send(oldRoute, "while the CI scan is held")
 	if got := probe(newReady); got != refilling {
-		t.Fatalf("new listener readiness after a bind window with its scan held = %+v, want %+v", got, refilling)
+		t.Fatalf("new listener readiness after a delivery to the old listener = %+v, want %+v", got, refilling)
 	}
 	scan.Release()
 	testwait.Eventually(t, "the new listener to become ready", func() bool { return probe(newReady) == serving })
-	clk.Advance(listenerDurableBindInterval)
-	deadline := clk.Now().Add(durableBindDeadline)
-	awaitBindRetry(t, clk, bound, clk.Now().Add(listenerDurableBindInterval), "the first retry after the CI scan")
-	if !holder.IsValid() || !oldClient.SubOK() || client.SubOK() {
+	if !holder.IsValid() || rig.receiver.report().State != receiveAwaitingBinding {
 		t.Fatal("the old listener must still own the durable when the replacement becomes ready")
 	}
 	send(newRoute, "after the CI scan")
-	clk.Set(deadline.Add(-time.Millisecond))
-	awaitBindRetry(t, clk, bound, deadline, "the final retry at the new bind deadline")
 	bustest.Close(t, oldClient)
-	awaitPushBound(t, client, consumer, false, "the old listener to release the durable")
-	clk.Set(deadline)
-	if outcome := testwait.Receive(t, "the replacement to bind the released durable", bound); outcome.err != nil || !client.SubOK() {
-		t.Fatalf("handoff did not bind the replacement: %+v, SubOK = %t", outcome, client.SubOK())
-	}
+	rig.awaitState(t, receiveActive, 10*time.Second)
 }
 
 func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {

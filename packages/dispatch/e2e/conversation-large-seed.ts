@@ -159,24 +159,27 @@ function commentBody(number: number, key: string, reference: string): string {
   return `${opening}\n\n${list}\n\n${closing}\n`;
 }
 
-function planComments(key: string, asks: readonly string[]): PlannedComment[] {
-  const ids = Array.from({ length: COMMENTS }, () => randomUUID());
+function planComments(key: string, asks: readonly string[], scale: number): PlannedComment[] {
+  const count = COMMENTS * scale;
+  const ids = Array.from({ length: count }, () => randomUUID());
   const idAt = (index: number) => ids[index] ?? "";
   const shape: Omit<PlannedComment, "body" | "id">[] = [];
   const authorOf = (index: number): Actor =>
     index % 5 === 0 ? READER_ACTOR : nth(SESSIONS, index);
-  for (let thread = 0; thread < THREADS; thread += 1) {
+  for (let thread = 0; thread < THREADS * scale; thread += 1) {
     const root = idAt(shape.length);
     shape.push({ askId: null, author: authorOf(shape.length), replyTo: null, turn: null });
     for (let reply = 0; reply < nth(REPLIES_BY_THREAD, thread); reply += 1) {
       shape.push({ askId: null, author: authorOf(shape.length), replyTo: root, turn: null });
     }
   }
-  const replies = shape.length - THREADS;
-  if (replies !== REPLIES) {
-    throw new Error(`the seed plans ${replies} replies on its ${THREADS} threads, not ${REPLIES}`);
+  const replies = shape.length - THREADS * scale;
+  if (replies !== REPLIES * scale) {
+    throw new Error(
+      `the seed plans ${replies} replies on ${THREADS * scale} threads, not ${REPLIES * scale}`
+    );
   }
-  for (let comment = 0; comment < ASK_COMMENTS; comment += 1) {
+  for (let comment = 0; comment < ASK_COMMENTS * scale; comment += 1) {
     const person = comment % 2 === 0;
     shape.push({
       askId: nth(asks, comment),
@@ -187,7 +190,7 @@ function planComments(key: string, asks: readonly string[]): PlannedComment[] {
   }
   return shape.map((comment, index) => ({
     ...comment,
-    body: commentBody(index + 1, key, idAt((index + COMMENTS - 1) % COMMENTS)),
+    body: commentBody(index + 1, key, idAt((index + count - 1) % count)),
     id: idAt(index),
   }));
 }
@@ -226,7 +229,7 @@ ${entered}
   );
 }
 
-async function awaitBodyTrees(key: string): Promise<number> {
+async function awaitBodyTrees(key: string, count: number): Promise<number> {
   const started = Date.now();
   for (;;) {
     const read = (
@@ -240,7 +243,7 @@ async function awaitBodyTrees(key: string): Promise<number> {
     if (Number(read) === 0) return Date.now() - started;
     if (Date.now() - started > TREES_BOUND_MS) {
       throw new Error(
-        `${read} of ${key}'s ${COMMENTS} comment bodies have no stored display tree ${TREES_BOUND_MS / 1000} s after the comments were read with their trees`
+        `${read} of ${key}'s ${count} comment bodies have no stored display tree ${TREES_BOUND_MS / 1000} s after the comments were read with their trees`
       );
     }
     await pause(TREES_POLL_MS);
@@ -257,16 +260,17 @@ function sameIds(left: readonly string[], right: readonly string[]): boolean {
 async function expectWritten(
   seed: LargeConversation,
   comments: readonly PlannedComment[],
-  events: readonly WrittenComment[]
+  events: readonly WrittenComment[],
+  scale: number
 ): Promise<void> {
   const { key } = seed;
   const before = (events[0]?.seq ?? 1) - 1;
   const outOfOrder = events.filter(
     (event, index) => event.seq !== before + index + 1 || event.id !== comments[index]?.id
   ).length;
-  if (events.length !== COMMENTS || outOfOrder > 0) {
+  if (events.length !== COMMENTS * scale || outOfOrder > 0) {
     throw new Error(
-      `${key}: the SQL logged ${events.length} comment.created events where ${COMMENTS} were written, ${outOfOrder} of them out of seq order after seq ${before} or naming another comment`
+      `${key}: the SQL logged ${events.length} comment.created events where ${COMMENTS * scale} were written, ${outOfOrder} of them out of seq order after seq ${before} or naming another comment`
     );
   }
   const listed = await listComments(key, undefined, { headers: { "Dispatch-Trees": "1" } });
@@ -288,11 +292,11 @@ async function expectWritten(
       roots.map((comment) => comment.id),
       seed.roots
     ) ||
-    replies !== REPLIES ||
-    onAsks !== ASK_COMMENTS
+    replies !== REPLIES * scale ||
+    onAsks !== ASK_COMMENTS * scale
   ) {
     throw new Error(
-      `GET /api/v1/issues/${key}/comments lists ${listed.length} comments, ${roots.length} of them thread roots, ${replies} replies in the seed's threads and ${onAsks} on the seed's asks, where the SQL wrote ${COMMENTS}: ${THREADS} roots, ${REPLIES} replies and ${ASK_COMMENTS} on asks`
+      `GET /api/v1/issues/${key}/comments lists ${listed.length} comments, ${roots.length} of them thread roots, ${replies} replies and ${onAsks} on asks; expected ${COMMENTS * scale} comments: ${THREADS * scale} roots, ${REPLIES * scale} replies and ${ASK_COMMENTS * scale} on asks`
     );
   }
   const paged: string[] = [];
@@ -310,10 +314,10 @@ async function expectWritten(
     paged.push(...(page.threads ?? []).map((row) => row.comment.id));
     cursor = page.before;
     pages += 1;
-  } while (cursor !== null && pages <= Math.ceil(THREADS / MAX_THREAD_PAGE_LIMIT));
+  } while (cursor !== null && pages <= Math.ceil(seed.roots.length / MAX_THREAD_PAGE_LIMIT));
   if (cursor !== null || !sameIds(paged, seed.roots)) {
     throw new Error(
-      `GET /api/v1/issues/${key}/comments?order=activity&limit=${MAX_THREAD_PAGE_LIMIT} answered ${paged.length} threads over ${pages} pages, ${cursor === null ? "the last" : "none"} of them with before null, where the seed wrote ${THREADS} threads`
+      `GET /api/v1/issues/${key}/comments?order=activity&limit=${MAX_THREAD_PAGE_LIMIT} answered ${paged.length} threads over ${pages} pages, ${cursor === null ? "the last" : "none of them"} with before null, where the seed wrote ${seed.roots.length} threads`
     );
   }
   const [asks, messages, handoffs] = await Promise.all([
@@ -341,13 +345,13 @@ async function expectWritten(
   }
 }
 
-export async function seedLargeConversation(): Promise<LargeConversation> {
+export async function seedLargeConversation(scale: 1 | 3 = 1): Promise<LargeConversation> {
   const started = Date.now();
   await createProject({ key: PROJECT, name: "The largest conversation" });
   const cursor = await awaitBlockIndexCursor();
   const title = "A conversation the size of the largest issue";
   const { key } = await createIssue({ project: PROJECT, title });
-  const asks = await tenAtATime(ASKS, async (index) => {
+  const asks = await tenAtATime(ASKS * scale, async (index) => {
     const ask = await createAsk(
       key,
       { question: `Which way does part ${index + 1} of ${nth(SUBJECTS, index)} go?` },
@@ -355,7 +359,7 @@ export async function seedLargeConversation(): Promise<LargeConversation> {
     );
     return ask.id;
   });
-  const messages = await tenAtATime(MESSAGES, async (index) => {
+  const messages = await tenAtATime(MESSAGES * scale, async (index) => {
     const body = `Thread ${index + 1} on ${nth(SUBJECTS, index)}: ${nth(SENTENCES, index)}`;
     const message = await createMessage(
       key,
@@ -368,7 +372,7 @@ export async function seedLargeConversation(): Promise<LargeConversation> {
     await Promise.all(
       HANDOFFS.map(async ({ phase, versions }, phaseIndex) => {
         const ids: string[] = [];
-        for (let version = 1; version <= versions; version += 1) {
+        for (let version = 1; version <= versions * scale; version += 1) {
           const written = await createHandoff(
             key,
             phase,
@@ -385,7 +389,7 @@ export async function seedLargeConversation(): Promise<LargeConversation> {
     )
   ).flat();
   const apiWritten = Date.now();
-  const comments = planComments(key, asks);
+  const comments = planComments(key, asks, scale);
   const events = await writeComments(key, comments);
   const sqlWritten = Date.now();
   const seed: LargeConversation = {
@@ -399,11 +403,11 @@ export async function seedLargeConversation(): Promise<LargeConversation> {
     title,
   };
   const drained = await awaitBlockIndexDrained([key]);
-  await expectWritten(seed, comments, events);
-  const trees = await awaitBodyTrees(key);
+  await expectWritten(seed, comments, events, scale);
+  const trees = await awaitBodyTrees(key, comments.length);
   const lengths = comments.map((comment) => comment.body.length).sort((a, b) => a - b);
   console.log(
-    `LARGE seed ${key}: ${COMMENTS} comments (${THREADS} threads, ${REPLIES} replies, ${ASK_COMMENTS} on asks; bodies ${lengths[0]} to ${lengths.at(-1)} characters, median ${lengths[Math.floor(lengths.length / 2)]}), ${asks.length} asks, ${messages.length} message threads, ${handoffs.length} handoffs; the block index's cursor stood after ${cursor / 1000} s, the API writes took ${(apiWritten - started) / 1000} s, the SQL ${(sqlWritten - apiWritten) / 1000} s, the block index's drain ${drained / 1000} s, the body trees ${trees / 1000} s, ${(Date.now() - started) / 1000} s in all`
+    `LARGE seed ${key}: ${comments.length} comments (${seed.roots.length} threads, ${REPLIES * scale} replies, ${ASK_COMMENTS * scale} on asks; bodies ${lengths[0]} to ${lengths.at(-1)} characters, median ${lengths[Math.floor(lengths.length / 2)]}), ${asks.length} asks, ${messages.length} message threads, ${handoffs.length} handoffs; the block index's cursor stood after ${cursor / 1000} s, the API writes took ${(apiWritten - started) / 1000} s, the SQL ${(sqlWritten - apiWritten) / 1000} s, the block index's drain ${(drained / 1000).toFixed(1)} s, the body trees ${trees / 1000} s, ${(Date.now() - started) / 1000} s in all`
   );
   return seed;
 }

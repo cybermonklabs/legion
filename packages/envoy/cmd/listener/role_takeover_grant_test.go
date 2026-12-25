@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -11,6 +12,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -176,6 +179,47 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	reads := wire.countAfter(func() error { return listener.consumers.Publish(ctx, &natsgo.Msg{Subject: wire.mark}) })
 	if reads.consumerLists != 1 || reads.consumers != 0 {
 		t.Fatalf("three asks of the listener user's delivery sent %d consumer lists and %d consumer info reads, want one list and no info: the first answer counts as a call that succeeded", reads.consumerLists, reads.consumers)
+	}
+}
+
+// A claim's handover whose context ends while it waits for the grant probe's one slot behind
+// another caller's probe (sessionDelivery.holdsConsumerGrant), as the listener's stop or the
+// handover's window ends it, logs nothing of the takeover records it did not read: the context's
+// end is no failure of the read, and the sweep's own read of the records says nothing of it
+// either (takenRoles). The control is the same handover with its context live and the grant's
+// read failing, which logs that failure at WARN.
+func TestAClaimHandoverThatEndsBehindTheGrantProbeLogsNoFailedRead(t *testing.T) {
+	t.Parallel()
+	const role, failedRead = "probe-slot-ended", "listener takeover copy could not read the role's takeover records"
+	rig := newCrashRig(t)
+	delivery, err := connectSessionDelivery([]string{rig.url}, 0, rig.cfg().client, rig.cfg().logger, heldClient(t)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(delivery.close)
+	awaitConsumerDeletesAtEnd(t, delivery)
+	handover := func(ctx context.Context, grant *consumerGrantAnswer) string {
+		t.Helper()
+		var logs logtest.Buffer
+		cfg := rig.cfg()
+		cfg.logger = logging.NewWithWriter("test", &logs)
+		cfg.consumerGrant = grant
+		_ = handOverTakenRole(ctx, cfg, role)
+		return logs.String()
+	}
+
+	delivery.grantProbe <- struct{}{}
+	ended, end := context.WithCancel(rig.ctx)
+	end()
+	output := handover(ended, answeredBy(delivery.holdsConsumerGrant))
+	<-delivery.grantProbe
+	if lines := linesIn(output, failedRead, nil); len(lines) != 0 {
+		t.Fatalf("the handover whose context ended behind the grant probe logged %v", lines)
+	}
+
+	failing := answeredBy(func(context.Context) (bool, error) { return false, errors.New("the grant's read drew no answer") })
+	if lines := linesIn(handover(rig.ctx, failing), failedRead, map[string]any{"level": "WARN", "role": role}); len(lines) != 1 {
+		t.Fatalf("control: the handover whose grant read failed with its context live logged %d WARN %q, want one", len(lines), failedRead)
 	}
 }
 

@@ -111,27 +111,27 @@ func EncodeKeeping(value any, unknown map[string]json.RawMessage) ([]byte, error
 }
 
 type Registry struct {
-	requestWait           time.Duration
-	kvMu                  sync.RWMutex
-	roleKV                bus.KeyValue
-	log                   *slog.Logger
-	now                   func() time.Time
-	epochNow              func() time.Time
-	openedAt              time.Time
-	restoredRoleRevisions map[string]uint64
-	mu                    sync.RWMutex
-	cache                 kvwatch.Copy[storedRow]
-	chunks                *kvchunk.Chunks
-	index                 *subjectIndex
-	watcher               *kvwatch.Watcher
-	roleWatcher           *kvwatch.Watcher
-	holdersMu             sync.RWMutex
-	roleHolders           kvwatch.Copy[string]
-	roleRepair            roleClaimRepair
-	renewalFailures       renewalFailures
-	legacySubjects        LegacySubjectCounter
-	timers                clock.Clock
-	reaperCounters        ReaperCounters
+	requestWait     time.Duration
+	kvMu            sync.RWMutex
+	roleKV          bus.KeyValue
+	log             *slog.Logger
+	now             func() time.Time
+	epochNow        func() time.Time
+	started         time.Time
+	serviceSince    func() time.Time
+	mu              sync.RWMutex
+	cache           kvwatch.Copy[storedRow]
+	chunks          *kvchunk.Chunks
+	index           *subjectIndex
+	watcher         *kvwatch.Watcher
+	roleWatcher     *kvwatch.Watcher
+	holdersMu       sync.RWMutex
+	roleHolders     kvwatch.Copy[string]
+	roleRepair      roleClaimRepair
+	renewalFailures renewalFailures
+	legacySubjects  LegacySubjectCounter
+	timers          clock.Clock
+	reaperCounters  ReaperCounters
 }
 
 type OpenOption func(*openOpts)
@@ -142,11 +142,11 @@ type openOpts struct {
 	epochNow       func() time.Time
 	timers         clock.Clock
 	log            *slog.Logger
+	serviceSince   func() time.Time
 	roleWatch      []kvwatch.Option
 	legacySubjects LegacySubjectCounter
 	reaperCounters ReaperCounters
 	bucketWrap     func(bus.KeyValue) bus.KeyValue
-	roleScan       roleScanSeams
 	requestWait    time.Duration
 	staleBound     time.Duration
 }
@@ -169,6 +169,17 @@ func WithReplicas(n int) OpenOption {
 
 func WithClock(now func() time.Time) OpenOption {
 	return func(o *openOpts) { o.now = now }
+}
+
+// WithServiceSince sets where the registry reads the machine's service start for a role claim's
+// grace (releaseReadExpiredRoleClaim): since a time from which this machine's listener pods have
+// served without a gap. The listener passes its delivery lease's service_since, which every pod of
+// the machine reads from one record, so every pod gives a claim the same grace. since answers the
+// zero time while there is no record to read it from (a standby that has not read the record yet),
+// and without this option it is never set: the registry then takes its own start as the service
+// start.
+func WithServiceSince(since func() time.Time) OpenOption {
+	return func(o *openOpts) { o.serviceSince = since }
 }
 
 func WithEpochClock(now func() time.Time) OpenOption {
@@ -238,22 +249,18 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	if err != nil {
 		return nil, err
 	}
-	restoredRoleRevisions, err := scanRoleClaims(conn, roleKV, kvwatch.ScanIdleTimeout, opts.log, opts.roleScan)
-	if err != nil {
-		return nil, err
-	}
 	r := &Registry{
-		requestWait:           opts.requestWait,
-		roleKV:                roleKV,
-		log:                   opts.log,
-		index:                 newSubjectIndex(),
-		now:                   opts.now,
-		epochNow:              opts.epochNow,
-		timers:                opts.timers,
-		openedAt:              opts.now(),
-		restoredRoleRevisions: restoredRoleRevisions,
-		legacySubjects:        opts.legacySubjects,
-		reaperCounters:        opts.reaperCounters,
+		requestWait:    opts.requestWait,
+		roleKV:         roleKV,
+		log:            opts.log,
+		index:          newSubjectIndex(),
+		now:            opts.now,
+		epochNow:       opts.epochNow,
+		timers:         opts.timers,
+		started:        opts.now(),
+		serviceSince:   opts.serviceSince,
+		legacySubjects: opts.legacySubjects,
+		reaperCounters: opts.reaperCounters,
 	}
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)
@@ -267,6 +274,15 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	r.watcher.Start()
 	r.roleWatcher.Start()
 	return r, nil
+}
+
+func (r *Registry) serviceStart() time.Time {
+	if r.serviceSince != nil {
+		if since := r.serviceSince(); !since.IsZero() {
+			return since
+		}
+	}
+	return r.started
 }
 
 func (r *Registry) newRoleWatcher(kv bus.KeyValue, options ...kvwatch.Option) *kvwatch.Watcher {

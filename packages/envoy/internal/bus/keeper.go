@@ -40,17 +40,39 @@ func WithStartHangGuard(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.startGuard = d })
 }
 
-func (c *Client) startKeeper(cfg nats.StreamConfig, buckets []string, interval time.Duration) {
+func (c *Client) startKeeper(cfg nats.StreamConfig, interval time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.stopped() {
 		return
 	}
 	c.keeperDone = make(chan struct{})
-	go c.keep(c.keeperDone, cfg, buckets, interval)
+	go c.keep(c.keeperDone, cfg, interval)
 }
 
-func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []string, interval time.Duration) {
+// KeepBucket adds bucket to the ones this client's keeper raises back to the deployment's replica
+// count every period (WithKeptBuckets), from the next pass on: a program that opens a bucket only
+// once something else succeeded - the listener opens the listener state bucket only when its NATS
+// user may (openListenerState) - names it here rather than at its connect, where a pod without
+// the grant would have the keeper refused on it every period. A bucket the client already keeps
+// is not added twice. A client that runs no keeper (it does not own the stream) keeps the name
+// and raises nothing.
+func (c *Client) KeepBucket(bucket string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if slices.Contains(c.keptBuckets, bucket) {
+		return
+	}
+	c.keptBuckets = append(slices.Clone(c.keptBuckets), bucket)
+}
+
+func (c *Client) buckets() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.keptBuckets
+}
+
+func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, interval time.Duration) {
 	defer close(done)
 	ticks := clock.NewTicker(c.keepClock, interval, false)
 	defer ticks.Stop()
@@ -65,7 +87,7 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []strin
 			return
 		}
 		if c.Connected() {
-			c.keepPass(&cfg, buckets)
+			c.keepPass(&cfg, c.buckets())
 			c.keepPasses.Add(1)
 		}
 		ticks.Next()

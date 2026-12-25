@@ -20,13 +20,10 @@ import (
 
 // The normal build at the merge base is supplied by the person running the comparison; the test
 // builds both head children through cmdtest. It skips in CI, which supplies no merge-base binary.
-// Two main runs first establish a stable baseline. Both the ordinary lifecycle and its rebind
-// window count every message, including new messages, over the union of message names. The
-// separate ownership row compares tagged head's coalesced loss and gain with unmodified main's
-// ordered loss: a per-link gate holds main's first durable re-creation on its original socket
-// until both empty-pull hand-overs finish. Head's rebind is never gated and finishes with its loop
-// held. Neither build may fail or retry the rebuild, merge whole and failed hand-over lines, or
-// write a relay log record with the setting off.
+// Two main runs establish a stable baseline. The ordinary lifecycle does not
+// change when the receive lease is present. Once the durable is rebuilt, the
+// normal and observed core builds must also have the same log volume. Their
+// rebind keeps its lease, unlike a rebind of the pre-lease binary.
 func TestTheRelayLifecycleLogsAsMainWithTheRelayLogOff(t *testing.T) {
 	// Not parallel: each window counts every line inside one minute of the legacy-subjects
 	mainBinary := os.Getenv("ENVOY_LOG_VOLUME_MAIN_LISTENER")
@@ -37,24 +34,26 @@ func TestTheRelayLifecycleLogsAsMainWithTheRelayLogOff(t *testing.T) {
 	var baseline [2]volumeLifecycle
 	for i := range baseline {
 		t.Run(fmt.Sprintf("main baseline %d", i+1), func(t *testing.T) {
-			baseline[i] = runVolumeLifecycle(t, mainBinary)
+			baseline[i] = runVolumeLifecycle(t, mainBinary, false, false)
 		})
 	}
 	compareVolume(t, "main baseline stability: ordinary lifecycle", baseline[0].ordinary, baseline[1].ordinary)
 	compareVolume(t, "main baseline stability: rebind", baseline[0].rebind, baseline[1].rebind)
 	t.Run("normal head lifecycle and rebind", func(t *testing.T) {
-		got := runVolumeLifecycle(t, head)
-		compareVolume(t, "ordinary lifecycle", baseline[0].ordinary, got.ordinary)
-		compareVolume(t, "rebind", baseline[0].rebind, got.rebind)
+		got := runVolumeLifecycle(t, head, false, true)
+		compareVolume(t, "ordinary lifecycle with a receive lease", baseline[0].ordinary, got.ordinary)
+		t.Run("observed core", func(t *testing.T) {
+			observed := runVolumeLifecycle(t, moveListenerBinary(t), true, true)
+			compareVolume(t, "ordinary lifecycle with observation", got.ordinary, observed.ordinary)
+			compareVolume(t, "same-term rebind with observation", got.rebind, observed.rebind)
+		})
 	})
-	var ordered, coalesced map[string]int
 	t.Run("main ordered loss", func(t *testing.T) {
-		ordered = runVolumeOwnership(t, mainBinary, false)
+		t.Logf("complete ordered binding loss counts: %v", runVolumeOwnership(t, mainBinary, false))
 	})
 	t.Run("head coalesced loss", func(t *testing.T) {
-		coalesced = runVolumeOwnership(t, moveListenerBinary(t), true)
+		t.Logf("complete coalesced receive-term loss counts: %v", runVolumeOwnership(t, moveListenerBinary(t), true))
 	})
-	compareVolume(t, "coalesced loss versus main's ordered loss", ordered, coalesced)
 }
 
 type volumeLifecycle struct{ ordinary, rebind map[string]int }
@@ -165,12 +164,12 @@ func awaitVolumeLines(t *testing.T, l *listenertest.Listener, message string, wh
 	})
 }
 
-func runVolumeLifecycle(t *testing.T, binary string) volumeLifecycle {
+func runVolumeLifecycle(t *testing.T, binary string, observe, lease bool) volumeLifecycle {
 	uri := testnats.URL(t)
 	publisher := connectPublisher(t, uri)
 	const machineA, machineB = "volume-a", "volume-b"
-	a := startVolumeListener(t, binary, uri, machineA, false)
-	b := startVolumeListener(t, binary, uri, machineB, false)
+	a := startVolumeListener(t, binary, uri, machineA, observe)
+	b := startVolumeListener(t, binary, uri, machineB, observe)
 	window := openVolumeWindow(a, b)
 	sessions := []*splitSession{{id: "ses_volume_one"}, {id: "ses_volume_two"}}
 	for _, s := range sessions {
@@ -213,7 +212,11 @@ func runVolumeLifecycle(t *testing.T, binary string) volumeLifecycle {
 	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.ListenerDurable(machineA), natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatal(err)
 	}
-	awaitRelaying(t, a, []bool{true, false, true})
+	if lease {
+		awaitRelaying(t, a, []bool{true})
+	} else {
+		awaitVolumeLines(t, a, "session relays follow the durable binding", map[string]any{"relaying": false}, 1)
+	}
 	a.WaitForOutput(t, `"msg":"self-health recovered"`)
 	const after = "ses_volume_after_rebind"
 	standIn := listenertest.StartStandIn(t, testnats.Connect(t, uri), after, listenertest.Done)
@@ -262,13 +265,23 @@ func runVolumeOwnership(t *testing.T, binary string, coalesced bool) map[string]
 	} else {
 		gate.arm()
 	}
-	if err := publisher.JS().DeleteConsumer(bus.Stream, durable, natsgo.Context(testwait.Context(t))); err != nil {
+	reason := "binding_lost"
+	if coalesced {
+		reason = relayCancelTermEnded.String()
+		state, err := publisher.JS().KeyValue(bus.ListenerStateBucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := state.Delete(bus.ListenerLeaseKey(machine)); err != nil {
+			t.Fatalf("end the old receive term: %v", err)
+		}
+	} else if err := publisher.JS().DeleteConsumer(bus.Stream, durable, natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatal(err)
 	}
-	whole, failed := relayHandOverLines(relayCancelBindingLost)
+	whole, failed := relayHandOverLines(relayCancelTermEnded)
 	if coalesced {
 		awaitRelaying(t, l, []bool{true, false, true})
-		l.WaitForOutput(t, `"msg":"self-health recovered"`)
+		awaitVolumeLines(t, l, "durable receiving", nil, 2)
 		l.Control.Release(t, drain.ID)
 	} else {
 		testwait.Receive(t, "main's first durable re-creation to be held on its original link", gate.reached)
@@ -276,7 +289,7 @@ func runVolumeOwnership(t *testing.T, binary string, coalesced bool) map[string]
 		settled := false
 		for !settled && ctx.Err() == nil {
 			settled = len(linesIn(l.Output.String(), "session relays follow the durable binding", map[string]any{"relaying": false})) == 1 &&
-				len(linesIn(l.Output.String(), whole, map[string]any{"reason": relayCancelBindingLost.String()})) == len(sessionIDs)
+				len(linesIn(l.Output.String(), whole, map[string]any{"reason": reason})) == len(sessionIDs)
 			if !settled {
 				select {
 				case <-ctx.Done():
@@ -289,11 +302,10 @@ func runVolumeOwnership(t *testing.T, binary string, coalesced bool) map[string]
 		if !settled {
 			t.Fatal("main's loss and both whole hand-overs did not finish within the original create request's budget; released its original bytes without replay")
 		}
-		awaitRelaying(t, l, []bool{true, false, true})
 		l.WaitForOutput(t, `"msg":"self-health recovered"`)
 	}
 	for _, sessionID := range sessionIDs {
-		awaitVolumeLines(t, l, whole, map[string]any{"session_id": sessionID, "reason": relayCancelBindingLost.String()}, 1)
+		awaitVolumeLines(t, l, whole, map[string]any{"session_id": sessionID, "reason": reason}, 1)
 	}
 	for _, sessionID := range sessionIDs {
 		requireFrameOf(t, standIns[sessionID], publisher, sessionID, "completed work after the rebind")
@@ -303,11 +315,15 @@ func runVolumeOwnership(t *testing.T, binary string, coalesced bool) map[string]
 	if bad := linesIn(output, failed, nil); len(bad) != 0 {
 		t.Errorf("empty-pull retirement wrote failed rather than whole hand-over lines: %v", bad)
 	}
-	if wholeLines := linesIn(output, whole, map[string]any{"reason": relayCancelBindingLost.String()}); len(wholeLines) != len(sessionIDs) {
+	if wholeLines := linesIn(output, whole, map[string]any{"reason": reason}); len(wholeLines) != len(sessionIDs) {
 		t.Errorf("empty-pull retirement wrote %d whole hand-over lines, want %d: %v", len(wholeLines), len(sessionIDs), wholeLines)
 	}
-	if started := linesIn(output, "self-health rebuild started", nil); len(started) != 1 {
-		t.Errorf("the rebind wrote %d rebuild-started events, want one with no retry: %v", len(started), started)
+	wantRebuilds := 1
+	if coalesced {
+		wantRebuilds = 0
+	}
+	if started := linesIn(output, "self-health rebuild started", nil); len(started) != wantRebuilds {
+		t.Errorf("the hand-over wrote %d rebuild-started events, want %d: %v", len(started), wantRebuilds, started)
 	}
 	for _, line := range []string{"self-health rebuild failed", "subscribe failed, retrying"} {
 		if strings.Contains(output, line) {

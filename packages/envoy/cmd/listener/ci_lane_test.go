@@ -637,37 +637,51 @@ func TestABodyPastTheHubsMaxPayloadIsStoredAsOneMarker(t *testing.T) {
 	}
 }
 
-func TestAWebhookListenerUnderTheListenerGrantEndsItsStartNamingTheRefusal(t *testing.T) {
+// call of ENVOY_CI_EVENTS, keeps its start up and not ready, /livez 204 and /healthz 503
+// "starting", and serves no webhook: it names the refused read at ERROR at each try with the grant
+// it lacks, after a wait of 1 s and then 2 s, since every pod of the machine connects as one NATS
+// user and an exit would only send each into a crash loop. Once the hub gives the user the webhook
+// listener's grant, a later try reads the stream and the listener is ready.
+func TestAWebhookListenerUnderTheListenerGrantWaitsForTheCIEventsStreamsGrant(t *testing.T) {
 	t.Parallel()
 	const machineID = "ci-lane-listener-grant"
 	seed, public := testnats.User(t)
-	grant := natsgrant.Listener(machineID)
-	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
-		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
-		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
-	}})
+	granted := func(grant natsgrant.Permissions) testnats.GrantedUser {
+		return testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+			Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
+			Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+		}}
+	}
+	server := testnats.StartGranted(t, granted(natsgrant.Listener(machineID)))
 	bustest.ProvisionURL(t, server.AdminURL, 1)
+	admin := testnats.Connect(t, server.AdminURL)
+	t.Cleanup(admin.Close)
+	held := ciEventsRow(t).Config()
+	held.Replicas, held.MaxBytes = 1, 1<<20
+	testnats.CreateStreamOn(t, admin, held)
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), server.URL(), machineID,
 		append(ciLaneListenerEnv("ENVOY_CI_LANE=on"), bus.NkeySeedEnvVar+"="+seed)...)
-	testwait.Until(t, "the listener to end its start or open its webhooks", func() (string, bool) {
-		select {
-		case <-listener.Exited:
-			return "exited", true
-		default:
-		}
-		output := listener.Output.String()
-		if strings.Contains(output, "envoy-listener webhooks open") {
+	const while = "the NATS grant refused the read of " + ciLaneStreamName
+	refusals := func() []map[string]any {
+		return linesIn(listener.Output.String(), ciEventsStreamRefusedLine, map[string]any{
+			"level": "ERROR", "stream": ciLaneStreamName, "grant": webhookListenerGrant, "subject": ciStreamInfoSubject})
+	}
+	testwait.Until(t, "the listener to name the refused read of "+ciLaneStreamName+" at two tries", func() (int, bool) {
+		requireLiveAndStarting(t, listener, while)
+		if output := listener.Output.String(); strings.Contains(output, "envoy-listener webhooks open") {
 			t.Fatalf("the listener opened its webhooks under a grant that holds no call of %s:\n%s", ciLaneStreamName, output)
 		}
-		return lastOutputLine(output), false
+		named := len(refusals())
+		return named, named >= 2
 	})
-	output := listener.Output.String()
-	if code := listener.Cmd.ProcessState.ExitCode(); code != 1 {
-		t.Errorf("the listener exited %d, want 1:\n%s", code, output)
+	for index, wait := range []string{"1s", "2s"} {
+		if record := refusals()[index]; record["retry_in"] != wait {
+			t.Fatalf("refusal %d = %v, want retry_in %s", index+1, record, wait)
+		}
 	}
-	if !strings.Contains(output, "$JS.API.STREAM.INFO."+ciLaneStreamName) {
-		t.Errorf("the listener's refusal names no $JS.API.STREAM.INFO.%s:\n%s", ciLaneStreamName, output)
-	}
+	requireLiveAndStarting(t, listener, while)
+	server.Regrant(t, granted(natsgrant.WebhookListener(machineID)))
+	listener.waitHealthy(t)
 }
 
 // If this test fails because it is brittle, delete it.

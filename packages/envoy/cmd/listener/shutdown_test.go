@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -231,13 +232,19 @@ func outputAroundSignal(output string, signal int) string {
 	return output
 }
 
-func TestASIGTERMWhileAnotherTaskHoldsTheDurableIsAnOrderedShutdown(t *testing.T) {
+// A standby serves /v1 while another pod holds the lease, so a SIGTERM there (a circuit-breaker
+// rollback, a second deploy) is an ordered shutdown like any other: HTTP drains, NATS drains,
+// nothing on the path is an error, and the active pod's lease and subscription are left alone.
+func TestASIGTERMOnAStandbyIsAnOrderedShutdown(t *testing.T) {
 	t.Parallel()
-	const machineID = "sigterm-during-bind"
-	old, holder := durableHeldElsewhere(t, testnats.URL(t), "listener-"+machineID)
+	const machineID = "sigterm-standby"
+	uri := testnats.URL(t)
+	binary := cmdtest.Build(t, "envoy-listener")
+	active := startListenerProcess(t, binary, uri, machineID, "ENVOY_INSTANCE_ID=pod-active")
+	active.waitHealthy(t)
 
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), old.Conn.ConnectedUrl(), machineID)
-	listener.WaitForOutput(t, "subscribe failed, retrying")
+	listener := startListenerProcess(t, binary, uri, machineID, "ENVOY_INSTANCE_ID=pod-standby")
+	listener.waitStandby(t, "pod-active")
 	listener.Terminate(t)
 	listener.WaitExit(t, "SIGTERM")
 	output := listener.Output.String()
@@ -251,68 +258,73 @@ func TestASIGTERMWhileAnotherTaskHoldsTheDurableIsAnOrderedShutdown(t *testing.T
 	}
 	for line := range strings.SplitSeq(output, "\n") {
 		if errorLine.MatchString(line) {
-			t.Fatalf("a SIGTERM during the durable's bind wait logged an error: %s", line)
+			t.Fatalf("a SIGTERM on a standby logged an error: %s", line)
 		}
 	}
-	if !holder.IsValid() {
-		t.Fatal("the old task's subscription to the durable is gone after the replacement's shutdown")
+	if role := active.health(t)["role"]; role != "active" {
+		t.Fatalf("the active pod's role after the standby stopped: %v, want active", role)
 	}
 }
 
-func TestASIGTERMDuringAStartBindTheServerDoesNotAnswerStopsTheListener(t *testing.T) {
+// A SIGTERM that comes while the receive loop's read of the durable waits for an answer the server
+// does not give stops the listener at once, not when the read's own wait ends: the receive stop
+// cancels the loop, whose every request of the durable runs under its context
+// (durableReceiver.prepare), and the listener logs the signal at INFO and nothing of the ended read
+// (no ERROR, no "durable consumer read failed; retrying" after the signal, and no receive loop left
+// running at the stop).
+// The pod waits out a pre-lease build's binding (durableHeldElsewhere), reading the durable every
+// poll; the proxy then keeps every read of the durable from the server (testnats.Proxy.Withhold),
+// so the next read is sent and never answered, while every other request crosses. The listener's
+// request wait is held (heldWindowsListenerBinary, whose route budget scales it), so the read never
+// ends by itself, and a stop that waited for it would not exit and fail the row at its give-up.
+func TestASIGTERMDuringADurableReadTheServerDoesNotAnswerStopsTheListener(t *testing.T) {
 	t.Parallel()
-	const machineID = "sigterm-unanswered-bind"
+	const machineID = "sigterm-unanswered-read"
 	consumer := "listener-" + machineID
 	uri := testnats.URL(t)
-	relay := startListenerRelay(t, uri)
+	proxy := testnats.StartProxy(t, uri)
 	_, holder := durableHeldElsewhere(t, uri, consumer)
-	relay.watchDurable(consumer)
-	listener := startListenerProcess(t, heldWindowsListenerBinary(t), relay.relayed, machineID)
+	listener := startListenerProcess(t, heldWindowsListenerBinary(t), proxy.URL(), machineID)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
 		}
 	})
-	listener.WaitForOutput(t, "subscribe failed, retrying")
-	relay.holdNextBind(t)
-	testwait.Receive(t, "the start's bind to send its lookup of the durable to the relay", relay.swallowed)
-	testwait.Until(t, "the relay to hold the bind's whole lookup", func() (string, bool) {
-		_, ok := relay.heldRequest()
-		return "incomplete NATS PUB request", ok
-	})
-	relay.drop()
-	listener.WaitForOutput(t, `envoy nats reconnected name="envoy-listener `, `envoy nats resubscribe left to the bind in flight name="envoy-listener `)
+	listener.WaitForOutput(t, "durable is push-bound by a subscriber without the lease; waiting for its binding to end")
+	withheld := proxy.Withhold("$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer, "")
+	testwait.Receive(t, "the receive loop to send a read of the durable the proxy keeps from the server", withheld.Held())
 
 	signalled := len(listener.Output.String())
 	listener.Terminate(t)
-	listener.WaitExit(t, "SIGTERM while the start's bind waits for its lookup")
+	listener.WaitExit(t, "SIGTERM while the receive loop waits for its read of the durable")
 	output := listener.Output.String()
 	var signals int
 	for line := range strings.SplitSeq(output, "\n") {
 		var record struct {
 			Msg   string `json:"msg"`
 			Level string `json:"level"`
-			Phase string `json:"phase"`
 		}
-		if json.Unmarshal([]byte(line), &record) != nil || record.Msg != "received signal, shutting down" {
+		if json.Unmarshal([]byte(line), &record) != nil || record.Msg != shutdownSignalLine {
 			continue
 		}
 		signals++
-		if record.Level != "INFO" || record.Phase != "durable bind" {
-			t.Fatalf("the signal line has level %q and phase %q, want INFO and durable bind: %s", record.Level, record.Phase, line)
+		if record.Level != "INFO" {
+			t.Fatalf("the signal line has level %q, want INFO: %s", record.Level, line)
 		}
 	}
 	if signals != 1 || !strings.Contains(output, "envoy-listener shutdown complete") {
 		t.Fatalf("the listener logged %d signal lines or did not complete shutdown:\n%s", signals, output)
 	}
 	if line := firstErrorLine(output); line != "" {
-		t.Fatalf("a SIGTERM during the start's bind logged ERROR: %s", line)
+		t.Fatalf("a SIGTERM during the receive loop's unanswered read logged ERROR: %s", line)
 	}
-	if strings.Contains(output[signalled:], "subscribe failed, retrying") {
-		t.Fatalf("the bind the signal ended was logged as a failure to retry:\n%s", output[signalled:])
+	for _, line := range []string{"durable consumer read failed; retrying", "durable receive loop still settling at shutdown"} {
+		if strings.Contains(output[signalled:], line) {
+			t.Fatalf("after the signal the listener logged %q, so the stop did not end the read it cut:\n%s", line, output[signalled:])
+		}
 	}
 	if !holder.IsValid() {
-		t.Fatal("the old task's subscription to the durable is gone after the replacement's shutdown")
+		t.Fatal("the old build's subscription to the durable is gone after the new pod's shutdown")
 	}
 }
 
@@ -529,15 +541,38 @@ func postListener(t *testing.T, port int, path, body string) {
 	}
 }
 
-func (p *listenerProcess) waitHealthy(t *testing.T) {
+func (p *listenerProcess) health(t *testing.T) map[string]any {
+	t.Helper()
+	return p.healthUnder(testwait.Context(t), t)
+}
+
+func (p *listenerProcess) healthUnder(ctx context.Context, t *testing.T) map[string]any {
+	t.Helper()
+	url := "http://127.0.0.1:" + strconv.Itoa(p.port) + "/healthz"
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatalf("build the /healthz request: %v", err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return nil
+	}
+	defer response.Body.Close()
+	var health map[string]any
+	if json.NewDecoder(response.Body).Decode(&health) != nil {
+		return nil
+	}
+	return health
+}
+
+func (p *listenerProcess) waitHealth(t *testing.T, what string, want map[string]any) {
 	t.Helper()
 	if addr, own := listeningAddr(t, p.Process), "127.0.0.1:"+strconv.Itoa(p.port); addr != own {
 		_ = p.Cmd.Process.Kill()
 		t.Fatalf("the listener logged that it listens on %s, not on its own %s:\n%s", addr, own, p.Output.String())
 	}
 	ctx := testwait.Context(t)
-	url := "http://127.0.0.1:" + strconv.Itoa(p.port) + "/healthz"
-	answer := "none: no request to /healthz was answered"
+	answer := "none: no request to /healthz was answered with a health report"
 	failIfExited := func() {
 		t.Helper()
 		select {
@@ -548,37 +583,35 @@ func (p *listenerProcess) waitHealthy(t *testing.T) {
 		default:
 		}
 	}
-	testwait.Until(t, "the listener to answer /healthz healthy", func() (string, bool) {
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			t.Fatalf("build the /healthz request: %v", err)
-		}
-		response, err := http.DefaultClient.Do(request)
-		if err == nil {
-			var health struct {
-				Status string `json:"status"`
-				Error  string `json:"error"`
+	testwait.UntilPolling(t, healthPoll, "the listener to become "+what, func() (string, bool) {
+		if health := p.healthUnder(ctx, t); health != nil {
+			matches := health["status"] == "healthy"
+			for field, value := range want {
+				matches = matches && health[field] == value
 			}
-			decodeErr := json.NewDecoder(response.Body).Decode(&health)
-			_ = response.Body.Close()
-			if decodeErr == nil && health.Status == "healthy" {
+			if matches {
 				return answer, true
 			}
-			if decodeErr == nil {
-				answer = fmt.Sprintf("%d %q", response.StatusCode, health.Status)
-				if health.Error != "" {
-					answer += fmt.Sprintf(", error %q", health.Error)
-				}
-			} else {
-				answer = fmt.Sprintf("%d, which is no health report: %v", response.StatusCode, decodeErr)
-			}
+			answer = fmt.Sprintf("%v", health)
 		}
 		failIfExited()
 		return fmt.Sprintf("%s; the listener's last line was %q", answer, lastOutputLine(p.Output.String())), false
 	})
 }
 
+const healthPoll = 200 * time.Millisecond
+
 func lastOutputLine(output string) string {
 	trimmed := strings.TrimRight(output, "\n")
 	return trimmed[strings.LastIndexByte(trimmed, '\n')+1:]
+}
+
+func (p *listenerProcess) waitHealthy(t *testing.T) {
+	t.Helper()
+	p.waitHealth(t, "healthy and active", map[string]any{"role": "active"})
+}
+
+func (p *listenerProcess) waitStandby(t *testing.T, activeInstance string) {
+	t.Helper()
+	p.waitHealth(t, "a healthy standby of "+activeInstance, map[string]any{"role": "standby", "active_instance": activeInstance})
 }

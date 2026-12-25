@@ -133,6 +133,25 @@ func TestThePublishPathOfEachTopicKind(t *testing.T) {
 	})
 }
 
+func TestTheCompiledPrivateWakeFamilyMatchesExactlyOneWake(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		subject string
+		want    bool
+	}{
+		{"private.ACME.notifications.legion.acme.wake", true},
+		{"private.ACME.notifications.legion.acme.wake.more", false},
+		{"private.*.notifications.legion.*.wake.more", false},
+		{"private.ACME.notifications.legion.wake", false},
+		{"private..notifications.legion.acme.wake", false},
+		{"private.ACME.notifications.legion..wake", false},
+	} {
+		if got := StreamCaptures(row.subject); got != row.want {
+			t.Errorf("StreamCaptures(%q) = %t, want %t", row.subject, got, row.want)
+		}
+	}
+}
+
 func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

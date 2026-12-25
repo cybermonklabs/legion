@@ -167,10 +167,9 @@ _POSTGRES_CLIENT_IMAGE = "//bazel/images:ci_dispatch_postgres_client"
 # keep
 go_tagged_test(
     name = "aws_natslive_test",
-    size = "medium",
-    timeout = "moderate",
+    size = "small",
     of = "aws_test",
-    deadline = 240,
+    deadline = 60,
     env = {
         "DISPATCH_TEST_AWS_CLI_IMAGE": IMAGE_TAGS[_AWS_CLI_IMAGE],
         "DISPATCH_TEST_PGVECTOR_IMAGE": IMAGE_TAGS[_PGVECTOR_IMAGE],

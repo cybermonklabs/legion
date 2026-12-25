@@ -124,8 +124,6 @@ func Listener(machineID string) Permissions {
 	return grant
 }
 
-// migrationNames is added by Listener and Dispatch rather than by listenerGrant, which Host is built
-// on: a host's sessions share Host's user and list no consumer.
 const migrationNames = bus.StreamConsumerNamesSubject
 
 func ListenerHost(machineID string) Permissions {
@@ -211,28 +209,20 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     publishes as its own; in the same row that get, a stream info and a stored publish, each
 //     with its reply aimed at the API, are refused at their publish too.
 //
-// Its start reads the stream and refuses when it is missing, and finds each bucket it opens
-// (bus.EnsureKeyValue): the interest, role, session and spent-proof buckets end the start, naming
-// the create or raise the server refused, when the server lacks one or holds it at fewer copies
-// than the deployment's count; the Legion agent bucket's open logs one error and is retried in the
-// background, and so is the known-session bucket's, which raises no bucket it finds. Every other
-// listener of this build creates the spent-proof bucket at its start (cmd/listener's
-// ensureSpentProofBucket), so a full listener starts before an edge listener. It holds no call of
-// the listener state bucket (ListenerState) or of the last-seen bucket (LastSeen), so a listener
-// under this grant cannot open either bucket. The rest of Listener's publish list stays as it is:
-// the stream's info and stored-message get, its durable's calls, JetStream's account info and
-// stream names ($JS.API.STREAM.NAMES), the KV calls of every bucket of bus.ListenerBuckets but its
-// stream's create, its update and its direct get, the purges of the interest bucket and of the
-// known-session bucket (the edge's known-session store runs the chunk-marker pass too), the session
-// consumers' calls, the session consumers' selection bucket's leader read (KVRecordStore of
-// consumernames.SessionBucket), which the fixed naming mode's read of the cutover marker and the
-// fresh mode's selection records take, and which holds no direct get, and the repair claims' calls
-// but the repairs bucket's create (ConsumerRepairs), so an edge listener reads and writes the
-// claims in a bucket a full listener made. Its writes to the selection bucket are narrowed
-// (edgeSelectionWrites): a session's record, under a key of one token, and its own durable's record
-// alone, so it writes neither the sentinel (consumernames.SentinelKey) nor another listener's
-// durable record. A shared listener's sweep ends the bucket's replay mode, which rewrites the
-// sentinel; an edge listener's sweep does not (cmd/listener's sessionConsumerSweep).
+// Its start reads the stream and, when the server holds none, waits for it: the start tries the
+// read again by the listener's start rule (cmd/listener/README.md, "Start"), logging at each try
+// an error that names the stream (cmd/listener's edgeStreamMissingLine), until a shared listener
+// creates it. It opens copied buckets without creating them: when the server lacks the interest,
+// role or session bucket, the start waits for the operator to provision it, and /healthz answers 503
+// "waiting" naming it. It finds the spent-proof bucket at its open (bus.EnsureKeyValue): when the
+// server lacks that bucket, or holds any bucket at fewer copies than the deployment's count, the
+// start tries the open again by that rule, logging at each try an error that names the create or
+// raise the server refused. The Legion agent bucket's open logs one error and is retried in the
+// background, and so is the known-session bucket's, which raises no bucket it finds. A full
+// listener must create the spent-proof and consumer repair buckets before an edge can use them.
+// An edge has neither the delivery lease nor the shared last-seen store; run one edge pod per
+// machine id. The selection writes cover a session's record and the edge's own durable's record
+// but not the sentinel: the sweep on a shared listener alone may end the bucket's replay mode.
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
 // Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,

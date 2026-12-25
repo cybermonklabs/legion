@@ -74,12 +74,15 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 			subs := &mergeStateSubscribers{}
 			subs.set(registry)
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: subs, Publisher: client, Now: func() time.Time { return now }}
-			gate := &mergeStateReadiness{}
+			gate := newMergeStateReadiness()
+			open := func() {
+				gate.open(t.Context(), listener, func(context.Context) error { return nil }, slog.Default())
+			}
 			start := func() {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				logger := slog.New(slog.NewTextHandler(rereviewReadyLog{cancel: cancel}, nil))
-				gate.run(ctx, listener, func(context.Context) error { return nil }, logger)
+				gate.run(ctx, logger)
 			}
 			retained := func() mergestate.Record {
 				t.Helper()
@@ -94,7 +97,7 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 				return r
 			}
 			if readyBeforeTrigger {
-				start()
+				open()
 			}
 			before := retained().OwedSeq
 			body := map[string]any{"action": "synchronize", "repository": map[string]any{"owner": map[string]any{"login": "acme"}, "name": "widgets"}, "pull_request": map[string]any{"state": "open", "number": float64(7), "head": map[string]any{"sha": "new-head"}, "base": map[string]any{"ref": "main"}}}
@@ -114,8 +117,9 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 				if retained().Owed {
 					t.Fatal("not-ready adapter unexpectedly recorded the trigger")
 				}
-				start()
+				open()
 			}
+			start()
 			if err := listener.Scan(); err != nil {
 				t.Fatal(err)
 			}

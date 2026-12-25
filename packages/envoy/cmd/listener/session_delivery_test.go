@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type sessionConsumerRig struct {
@@ -1083,6 +1084,8 @@ func listenerGrantBeforeSessionConsumers() []string {
 	for _, bucket := range []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.CIStateBucket, bus.MergeStateBucket} {
 		allow = append(allow, bucketGrant(bucket)...)
 	}
+	allow = append(allow, natsgrant.ListenerState("test-machine")...)
+	allow = append(allow, natsgrant.LastSeen()...)
 	return append(allow, "$JS.API.STREAM.PURGE.KV_"+bus.InterestBucket, "$JS.API.STREAM.PURGE.KV_"+bus.MergeStateBucket)
 }
 

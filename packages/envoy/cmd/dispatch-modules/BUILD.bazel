@@ -1,4 +1,27 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:dispatch_order_inputs.bzl", "dispatch_order_inputs")  # keep
+
+# gazelle:exclude ci_order_test.go
+
+dispatch_order_inputs(name = "module_order_sources")
+
+# keep
+go_test(
+    name = "module_order_test",
+    size = "small",
+    srcs = ["ci_order_test.go"],
+    data = [
+        "baseline.txt",
+        "dependency-order.yml",
+        ":module_order_sources",
+        "//:dispatch_architecture",
+        "//packages/envoy:go.mod",
+        "//packages/envoy/internal/dispatch/tables:lint_markers",
+    ],
+    embed = [":dispatch-modules_lib"],
+    package_test_files = False,
+    tools = ["go_sdk"],
+)
 
 go_library(
     name = "dispatch-modules_lib",

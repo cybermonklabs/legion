@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags envoy_twobuild
 # gazelle:build_tags odatrace
 
 go_library(
@@ -15,6 +16,7 @@ go_library(
         "ci_stream.go",
         "clickhouse_durable.go",
         "close_settled.go",
+        "cluster_state.go",
         "confirm.go",
         "conn_lives.go",
         "connect.go",
@@ -71,6 +73,7 @@ go_library(
         "stored.go",
         "stream.go",
         "stream_exists.go",
+        "stream_extra_twobuild.go",
         "stream_state.go",
         "subject_guard.go",
         "takeover.go",
@@ -106,6 +109,7 @@ go_test(
     name = "bus_test",
     size = "small",  # keep
     srcs = [
+        "account_state_test.go",
         "adhoc_topic_test.go",
         "adoption_defaults_test.go",
         "adoption_inbox_test.go",
@@ -152,6 +156,7 @@ go_test(
         "connection_name_test.go",
         "consumer_info_time_test.go",
         "consumer_list_capture_test.go",
+        "consumer_list_refusal_test.go",
         "consumer_names_test.go",
         "consumer_update_test.go",
         "core_permission_test.go",
@@ -170,6 +175,7 @@ go_test(
         "duplicate_in_process_test.go",
         "error_identity_test.go",
         "export_test.go",
+        "final_try_refused_test.go",
         "flush_window_elapsed_test.go",
         "forced_order_bucket_test.go",
         "forced_order_families_test.go",
@@ -178,6 +184,7 @@ go_test(
         "forced_order_test.go",
         "fresh_subjects_test.go",
         "handle_move_wait_test.go",
+        "handshake_refusal_test.go",
         "held_test.go",
         "hook_run_superseded_test.go",
         "hook_stall_test.go",
@@ -203,6 +210,7 @@ go_test(
         "kv_leader_read_test.go",
         "kv_legacy_no_stream_test.go",
         "kv_marker_test.go",
+        "kv_max_age_test.go",
         "kv_message_reads_test.go",
         "kv_read_limit_test.go",
         "kv_revision_leader_read_test.go",
@@ -246,6 +254,7 @@ go_test(
         "publish_too_large_test.go",
         "publish_unacknowledged_test.go",
         "publisher_stalled_write_test.go",
+        "read_delivered_test.go",
         "reconnect_err_test.go",
         "reconnecting_test.go",
         "recovery_test.go",
@@ -356,8 +365,6 @@ go_test(
     shards = 40,  # keep
     tags = ["resources:memory:1500"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
-    # TestAGateRefusesAStampedServerReadWithoutItsCommit needs an in-process server whose INFO names
-    # a git_commit; a host go test passes the same stamp as -ldflags (hub_build_test.go's stampFlag).
     x_defs = {"github.com/nats-io/nats-server/v2/server.gitCommit": "e2e7cb1"},  # keep
     deps = [
         "//packages/envoy/clock",

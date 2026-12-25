@@ -34,18 +34,17 @@ func TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries(t *testing.T
 	start.once.Do(func() { start.began = clock.fake.Now().Add(-listenerCredentialWait + 500*time.Millisecond) })
 	cfg := config.Service{MachineID: "start-near-the-bound", NATSURLs: []string{"nats://" + testport.Refused(t)}, NATSReplicas: 1}
 	type outcome struct {
-		lane roleLane
-		err  error
+		client *bus.Client
+		err    error
 	}
 	returned := make(chan outcome, 1)
 	clock.goStart(func() {
-		lane, err := startRoleLane(cfg, nil, func(*nats.Msg) {}, nil, metrics.New(), logging.NewWithWriter("test", io.Discard), start)
-		returned <- outcome{lane, err}
+		client, _, err := bus.ConnectRoleLane(cfg.NATSURLs, cfg.MachineID, func(*nats.Msg) {}, start.options()...)
+		returned <- outcome{client, err}
 	})
 	got, waits := heldFinish(t, clock, returned, "the role lane's connect", mainsTenTries)
 	if got.err == nil {
-		got.lane.stopWatch()
-		got.lane.client.Close()
+		got.client.Close()
 		t.Fatalf("the role lane connected to a port where nothing listens, %s after it began on the start's clock", clock.since())
 	}
 	t.Logf("the role lane's connect ended: %v", got.err)
@@ -65,45 +64,50 @@ func TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential(t *testing.T) 
 	cfg := config.Service{MachineID: "start-later-step", NATSURLs: []string{uri}, NATSReplicas: 1}
 	start, clock := heldStart(t, seed)
 	base := serveStartRoutes(t, start)
-	type outcome struct {
-		lane roleLane
-		err  error
-	}
-	returned := make(chan outcome, 1)
+	var logs logtest.Buffer
+	returned := make(chan roleLane, 1)
 	clock.goStart(func() {
-		lane, err := startRoleLane(cfg, nil, func(*nats.Msg) {}, nil, metrics.New(), logging.NewWithWriter("test", io.Discard), start)
-		returned <- outcome{lane, err}
+		returned <- startRoleLane(cfg, nil, func(*nats.Msg) {}, nil, metrics.New(), logging.NewWithWriter("test", &logs), start)
 	})
 	w, early, first := heldNext(t, clock, returned, "the role lane's step")
 	if first {
-		t.Fatalf("the role lane's step returned before the server admitted its nkey: %v", early.err)
+		early.stopWatch()
+		early.client.Close()
+		t.Fatalf("the role lane's step returned before the server admitted its nkey")
 	}
-	if status, fields := probe(t, base, "/healthz"); status != http.StatusServiceUnavailable {
-		t.Fatalf("/healthz answered %d %v while the role lane's connect waited out a refusal of its nkey, want 503", status, fields)
+	if status, fields := probe(t, base, "/healthz"); status != http.StatusServiceUnavailable || fields["status"] != "unhealthy" {
+		t.Fatalf("/healthz answered %d %v while the role lane's connect waited out a refusal of its nkey, want 503 unhealthy", status, fields)
 	}
 	refusesRoleLane := fmt.Sprintf("{nkey: %q, permissions: {subscribe: {deny: [%q]}}}", public, contracts.RoleTopicPrefix+">")
 	if err := server.Reload(t, nkeyAuthorization(t, fallback, refusesRoleLane)); err != nil {
 		t.Fatalf("reload the server with the nkey admitted and its role-lane subscription refused: %v", err)
 	}
 	w.end()
-	got, _ := heldFinish(t, clock, returned, "the role lane's step", w.at+laterStepWatchdog)
-	if got.err == nil {
-		got.lane.stopWatch()
-		got.lane.client.Close()
-		t.Fatalf("the role lane subscribed where the server refuses its subscription")
+	var refused []map[string]any
+	if !testwait.Holds(laterStepWatchdog, 100*time.Millisecond, func() bool {
+		if refused = linesIn(logs.String(), roleLaneRefusedLine, map[string]any{"level": "ERROR"}); len(refused) > 0 {
+			return true
+		}
+		if held := clock.armed(); held != nil {
+			t.Fatalf("the role lane's step asked for a wait of %s at %s on its clock after the server admitted its nkey, want its connect to get in and the grant to refuse its subscription", held.wait, held.at)
+		}
+		return false
+	}) {
+		t.Fatalf("watchdog: the role lane's step logged no %q within %s of the server admitting its nkey:\n%s", roleLaneRefusedLine, laterStepWatchdog, logs.String())
 	}
-	t.Logf("the role lane's step failed after its connect got in: %v", got.err)
-	if status, fields := probe(t, base, "/healthz"); status != http.StatusOK || fields["status"] != "starting" {
-		t.Errorf("/healthz after the role lane's connect got in and its subscription failed = %d %v, want main's 200 starting", status, fields)
+	t.Logf("the role lane's try failed after its connect got in: %v", refused[0])
+	if status, fields := probe(t, base, "/healthz"); status != http.StatusServiceUnavailable || fields["status"] != "starting" {
+		t.Errorf("/healthz after the role lane's connect got in and its subscription failed = %d %v, want 503 starting", status, fields)
 	}
-	var line logtest.Buffer
-	start.stepFailed(logging.NewWithWriter("test", &line), "core role subscription failed", got.err, testnats.SeedOnly(seed))
-	if !strings.Contains(line.String(), "core role subscription failed") {
-		t.Fatalf("the line that ends the start is %q, want it to name the step", line.String())
+	if _, named := refused[0]["nats_credential"]; named || strings.Contains(logs.String(), public) {
+		t.Errorf("the line of the refused subscription, %v, names the credential, though its connect got in and the step failed afterwards", refused[0])
 	}
-	if strings.Contains(line.String(), "nats_credential") || strings.Contains(line.String(), public) {
-		t.Errorf("the line that ends the start, %q, names the credential, though its connect got in and the step failed afterwards", line.String())
+	if err := server.Reload(t, nkeyAuthorization(t, fallback, nkeyUser(public))); err != nil {
+		t.Fatalf("reload the server with the nkey admitted and its role-lane subscription granted: %v", err)
 	}
+	lane, _ := heldFinish(t, clock, returned, "the role lane's step", w.at+laterStepWatchdog)
+	lane.stopWatch()
+	lane.client.Close()
 }
 
 const laterConnectRefusedFor = 15 * time.Second
@@ -118,10 +122,7 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 		{
 			name: "the role lane",
 			connect: func(cfg config.Service, _ *bus.Client, start *natsStart) (func(), error) {
-				lane, err := startRoleLane(cfg, nil, func(*nats.Msg) {}, nil, metrics.New(), logger, start)
-				if err != nil {
-					return nil, err
-				}
+				lane := startRoleLane(cfg, nil, func(*nats.Msg) {}, nil, metrics.New(), logger, start)
 				return func() { lane.stopWatch(); lane.client.Close() }, nil
 			},
 		},
@@ -214,9 +215,7 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 				t.Fatalf("%s returned %v %s after it began on the start's clock, want it to connect once the server admits the nkey again", what, got.err, clock.since()-began)
 			}
 			t.Cleanup(got.closer)
-			if status, fields := probe(t, base, "/healthz"); status != http.StatusOK || fields["status"] != "starting" {
-				t.Fatalf("/healthz after %s = %d %v, want main's 200 starting", what, status, fields)
-			}
+			requireStarting(t, base, "after "+what)
 		})
 	}
 }

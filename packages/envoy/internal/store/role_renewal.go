@@ -504,8 +504,10 @@ func (r *Registry) RecordRenewalFailures(sessionID string, cause error) {
 // the session's later registrations do. A window of zero answers false, as ClaimRenewedWithin
 // keeps nothing at a zero window.
 func (r *Registry) RenewalFailedWithin(role, sessionID string, window time.Duration) (RenewalFailure, bool) {
+	now := r.now()
+	r.renewalFailures.prune(now, window)
 	failure, ok := r.renewalFailures.get(renewalFailureKey{role: role, sessionID: sessionID})
-	if !ok || r.now().Sub(failure.At) >= window {
+	if !ok || now.Sub(failure.At) >= window {
 		return RenewalFailure{}, false
 	}
 	return failure, true

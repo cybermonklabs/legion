@@ -4,23 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
 const (
-	consumerAckWait           = 60 * time.Second
+	consumerAckWait           = 6 * time.Second
 	consumerMaxAckPending     = 256
 	consumerMaxDeliver        = 20
 	consumerInactiveThreshold = 7 * 24 * time.Hour
@@ -39,9 +36,9 @@ func listenerConsumerAckWait() time.Duration {
 	return wait
 }
 
-func applyListenerConsumerPolicy(config *nats.ConsumerConfig, subjects []string) {
-	config.FilterSubject = ""
-	config.FilterSubjects = subjects
+func applyListenerConsumerPolicy(config *nats.ConsumerConfig) {
+	config.FilterSubject = consumerFilterAll
+	config.FilterSubjects = nil
 	config.AckPolicy = nats.AckExplicitPolicy
 	config.AckWait = listenerConsumerAckWait()
 	config.MaxAckPending = consumerMaxAckPending
@@ -49,11 +46,9 @@ func applyListenerConsumerPolicy(config *nats.ConsumerConfig, subjects []string)
 	config.InactiveThreshold = consumerInactiveThreshold
 }
 
-var errListenerDurableRefused = errors.New("listener durable refused")
+const consumerFilterAll = ">"
 
-func durableRefused(err error) bool {
-	return errors.Is(err, errListenerDurableRefused) || errors.Is(err, bus.ErrPublishDenied)
-}
+var errListenerDurableRefused = errors.New("listener durable refused")
 
 const durableRefusedLine = "subscribe refused, shutting down"
 
@@ -79,16 +74,22 @@ func listenerDurableRefusal(consumer string, config nats.ConsumerConfig) error {
 		errListenerDurableRefused, consumer, strings.Join(settings, " and "), without)
 }
 
-func listenerDurable(ctx context.Context, client *bus.Client, consumer string, acquisition *bindAcquisition) (*nats.ConsumerInfo, error) {
-	info, at, err := durableInfoWithTime(ctx, client, consumer)
+func listenerDurable(ctx context.Context, client *bus.Client, consumer string) (*nats.ConsumerInfo, error) {
+	return readListenerDurable(ctx, client, consumer, nil, "")
+}
+
+func readListenerDurable(ctx context.Context, client *bus.Client, consumer string, acquisition *bindAcquisition, own string) (*nats.ConsumerInfo, error) {
+	var (
+		info *nats.ConsumerInfo
+		at   time.Time
+		err  error
+	)
+	if acquisition == nil {
+		info, err = durableInfo(ctx, client, consumer)
+	} else {
+		info, at, err = durableInfoWithTime(ctx, client, consumer)
+	}
 	if errors.Is(err, nats.ErrConsumerNotFound) {
-		if acquisition != nil {
-			at, err := client.StreamInfoTime(bus.Stream)
-			if err != nil {
-				return nil, err
-			}
-			acquisition.readMissing(at)
-		}
 		return nil, nil
 	}
 	if err != nil {
@@ -97,259 +98,95 @@ func listenerDurable(ctx context.Context, client *bus.Client, consumer string, a
 	if err := listenerDurableRefusal(info.Name, info.Config); err != nil {
 		return nil, err
 	}
-	acquisition.read(info, at, client.SubSubject())
+	acquisition.read(info, at, own)
 	return info, nil
 }
 
-func startListenerSubscription(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler, acquisition *bindAcquisition) (*nats.Subscription, error) {
-	subjects := bus.StreamSubjects()
+type durableReach int
+
+const (
+	durableRead durableReach = iota
+	durableReceivable
+)
+
+func attemptListenerDurable(ctx context.Context, client *bus.Client, consumer string, reach durableReach, acquisition *bindAcquisition, own string) (*nats.ConsumerInfo, string, error) {
+	info, err := readListenerDurable(ctx, client, consumer, acquisition, own)
+	if err != nil {
+		return nil, "read", err
+	}
+	if info == nil {
+		info, err = createListenerDurable(ctx, client, consumer, acquisition, own)
+		if err != nil {
+			return nil, "create", err
+		}
+	} else if reach == durableReceivable {
+		info, err = correctListenerDurable(ctx, client, consumer, info)
+		if err != nil {
+			return nil, "correct the policy of", err
+		}
+	}
+	if reach == durableReceivable {
+		if err := client.MarkerUnread(); err != nil {
+			return nil, "subscribe to", err
+		}
+	}
+	return info, "", nil
+}
+
+func ensureListenerDurable(ctx context.Context, client *bus.Client, consumer string) (*nats.ConsumerInfo, error) {
+	info, _, err := attemptListenerDurable(ctx, client, consumer, durableReceivable, nil, "")
+	return info, err
+}
+
+func createListenerDurable(ctx context.Context, client *bus.Client, consumer string, acquisition *bindAcquisition, own string) (*nats.ConsumerInfo, error) {
 	if client.ConsumerNames() == consumernames.ModeFresh {
-		physical, err := ensureFreshDurable(ctx, client, consumer, subjects, acquisition)
+		physical, err := ensureFreshDurable(ctx, client, consumer, acquisition, own)
 		if err != nil {
 			return nil, err
 		}
-		consumer = physical
-	} else if err := ensureFixedDurable(ctx, client, consumer, subjects, acquisition); err != nil {
-		return nil, err
-	} else if err := client.MarkerUnread(); err != nil {
-		return nil, err
+		return client.JS().ConsumerInfo(bus.Stream, physical, nats.Context(ctx))
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return client.Subscribe(
-		"",
-		handler,
-		nats.Bind(bus.Stream, consumer),
-		nats.ManualAck(),
-	)
-}
-
-func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler, acquisition *bindAcquisition) error {
-	attempt := make(chan error, 1)
-	go func() {
-		_, err := startListenerSubscription(ctx, client, consumer, handler, acquisition)
-		attempt <- err
-	}()
-	var err error
-	select {
-	case err = <-attempt:
-	case <-ctx.Done():
-	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return ctxErr
-	}
-	return err
-}
-
-func ensureFixedDurable(ctx context.Context, client *bus.Client, consumer string, subjects []string, acquisition *bindAcquisition) error {
-	info, err := listenerDurable(ctx, client, consumer, acquisition)
-	switch {
-	case err != nil:
-		return err
-	case info == nil:
-		config := listenerDurableConfig(client, consumer, subjects)
-		config.DeliverPolicy = nats.DeliverNewPolicy
-		if err := client.MarkerUnread(); err != nil {
-			return err
+	if acquisition != nil {
+		readCtx, cancel := boundedContext(ctx)
+		defer cancel()
+		at, err := client.StreamInfoTime(bus.Stream, nats.Context(readCtx))
+		if err != nil {
+			return nil, err
 		}
-		_, err := client.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
-		return err
+		acquisition.readMissing(at)
 	}
-	return correctListenerDurable(ctx, client, info, subjects)
+	config := listenerDurableConfig(client, consumer)
+	config.DeliverPolicy = nats.DeliverNewPolicy
+	if err := client.MarkerUnread(); err != nil {
+		return nil, err
+	}
+	return client.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
 }
 
-func listenerDurableConfig(client *bus.Client, name string, subjects []string) nats.ConsumerConfig {
-	config := nats.ConsumerConfig{Durable: name, DeliverSubject: client.Connection().NewInbox()}
-	applyListenerConsumerPolicy(&config, subjects)
-	return config
-}
-
-func correctListenerDurable(ctx context.Context, client *bus.Client, info *nats.ConsumerInfo, subjects []string) error {
-	if err := listenerDurableRefusal(info.Name, info.Config); err != nil {
-		return err
+func correctListenerDurable(ctx context.Context, client *bus.Client, consumer string, info *nats.ConsumerInfo) (*nats.ConsumerInfo, error) {
+	if client.ConsumerNames() == consumernames.ModeFresh {
+		return correctFreshDurable(ctx, client, consumer, info)
 	}
 	corrected := info.Config
-	applyListenerConsumerPolicy(&corrected, subjects)
+	applyListenerConsumerPolicy(&corrected)
 	if reflect.DeepEqual(corrected, info.Config) {
-		return nil
+		return info, nil
 	}
 	if err := client.MarkerUnread(); err != nil {
-		return err
+		return nil, err
 	}
-	_, err := client.JS().UpdateConsumer(bus.Stream, &corrected, nats.Context(ctx))
-	return err
+	return client.JS().UpdateConsumer(bus.Stream, &corrected, nats.Context(ctx))
 }
 
-var errListenerDurableBindExhausted = errors.New("listener durable bind exhausted")
-
-const (
-	durableBindInterval = 2 * time.Second
-	durableBindDeadline = 135 * time.Second
-	durableBindLogEvery = 30 * time.Second
-)
-
-var durableBindIntervalBuild string
-
-var listenerDurableBindInterval = listenerBuildDuration("durableBindIntervalBuild", durableBindIntervalBuild, durableBindInterval)
-
-type durableBind struct {
-	attempts int
-	waited   time.Duration
-}
-
-func bindStartupListenerDurable(ctx context.Context, clk clock.Clock, d *listenerDeps, handler nats.MsgHandler, logger *logging.Logger, acquisition *bindAcquisition) (durableBind, error) {
-	var mayStartDeadline func() bool
-	if d.ciStore != nil {
-		mayStartDeadline = func() bool { return d.ciStore.CacheServable() || d.ciStore.WatchErr() != nil }
-	}
-	return bindListenerDurableWithBudgetGate(ctx, clk, d.client, d.consumer, handler, logger, listenerDurableBindInterval, durableBindDeadline, mayStartDeadline, acquisition)
-}
-
-func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration, acquisition *bindAcquisition) (durableBind, error) {
-	return bindListenerDurableWithBudgetGate(ctx, clk, client, consumer, handler, logger, interval, deadline, nil, acquisition)
-}
-
-func bindListenerDurableWithBudgetGate(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration, mayStartDeadline func() bool, acquisition *bindAcquisition) (durableBind, error) {
-	start := clk.Now()
-	deadlineStarted := mayStartDeadline == nil || mayStartDeadline()
-	deadlineAt := start.Add(deadline)
-	var bind durableBind
-	var sentinel string
-	sentinelChanged := func(err error) {
-		reason, _ := sentinelRefusal(err)
-		if reason == sentinel {
-			return
-		}
-		if reason == "" {
-			logger.Info("the selection bucket's sentinel no longer refuses the listener's durable",
-				slog.String("bucket", consumernames.SessionBucket), slog.String("key", consumernames.SentinelKey), slog.String("was", sentinel))
-		} else {
-			logger.Error("the listener's durable waits on the selection bucket's sentinel",
-				slog.String("bucket", consumernames.SessionBucket), slog.String("key", consumernames.SentinelKey),
-				slog.String("reason", reason), slog.String("error", err.Error()))
-		}
-		sentinel = reason
-	}
-	bound := func(autoResubscribe bool) (durableBind, error) {
-		acquisition.bound(client.SubSubject())
-		sentinelChanged(nil)
-		logger.Info("durable bound",
-			slog.Int("attempts", bind.attempts),
-			slog.Int64("waited_ms", bind.waited.Milliseconds()),
-			slog.Bool("auto_resubscribe", autoResubscribe),
-		)
-		return bind, nil
-	}
-	var logged time.Time
-	for {
-		if err := ctx.Err(); err != nil {
-			bind.waited = clk.Now().Sub(start)
-			return bind, err
-		}
-		bind.attempts++
-		err := startListenerSubscriptionWithin(ctx, client, consumer, handler, acquisition)
-		now := clk.Now()
-		bind.waited = now.Sub(start)
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return bind, ctxErr
-		}
-		if err == nil {
-			return bound(false)
-		}
-		sentinelChanged(err)
-		if durableRefused(err) {
-			return bind, err
-		}
-		if !deadlineStarted && mayStartDeadline() {
-			deadlineStarted = true
-			deadlineAt = now.Add(deadline)
-		}
-		wait := interval
-		if deadlineStarted {
-			left := deadlineAt.Sub(now)
-			if left <= 0 {
-				return bind, fmt.Errorf("%w after %d attempts in %s: %w", errListenerDurableBindExhausted, bind.attempts, bind.waited.Round(time.Millisecond), err)
-			}
-			wait = min(wait, left)
-		}
-		if logged.IsZero() || now.Sub(logged) >= durableBindLogEvery {
-			logged = now
-			logger.Warn("subscribe failed, retrying",
-				slog.String("error", err.Error()),
-				slog.Int("attempt", bind.attempts),
-				slog.String("retry_in", wait.String()),
-				slog.String("deadline", deadline.String()),
-				slog.Bool("deadline_started", deadlineStarted),
-			)
-		}
-		if err := clk.Sleep(ctx, wait); err != nil {
-			bind.waited = clk.Now().Sub(start)
-			return bind, err
-		}
-		if client.SubOK() {
-			bind.waited = clk.Now().Sub(start)
-			return bound(true)
-		}
-	}
+func listenerDurableConfig(client *bus.Client, name string) nats.ConsumerConfig {
+	config := nats.ConsumerConfig{Durable: name, DeliverSubject: client.Connection().NewInbox()}
+	applyListenerConsumerPolicy(&config)
+	return config
 }
 
 var errDurableUnbound = errors.New("not bound to this listener's subscription")
 
-func durableUnbound(info *nats.ConsumerInfo, client *bus.Client) bool {
-	return info == nil || !info.PushBound || info.Config.DeliverSubject != client.SubSubject()
-}
-
 const durableProbeConfirm = 250 * time.Millisecond
-
-func durableProbe(ctx context.Context, client *bus.Client, consumer string) error {
-	for read := range 2 {
-		if read > 0 && clock.Real().Sleep(ctx, durableProbeConfirm) != nil {
-			return nil
-		}
-		info, err := durableInfo(ctx, client, consumer)
-		if err != nil {
-			if errors.Is(err, nats.ErrConsumerNotFound) {
-				return err
-			}
-			return nil
-		}
-		if !durableUnbound(info, client) {
-			return nil
-		}
-	}
-	return errDurableUnbound
-}
-
-const (
-	durableRebindInterval = 250 * time.Millisecond
-	durableRebindDeadline = 3 * time.Second
-)
-
-func awaitDurableBound(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, interval, deadline time.Duration) error {
-	start := clk.Now()
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		waited := clk.Now().Sub(start)
-		if waited >= deadline {
-			return fmt.Errorf("durable %s %w after %s", consumer, errDurableUnbound, waited.Round(time.Millisecond))
-		}
-		readCtx, cancel := clock.WithShownTimeout(clk, ctx, deadline-waited)
-		info, err := durableInfo(readCtx, client, consumer)
-		cancel()
-		if errors.Is(err, bus.ErrPublishDenied) {
-			return fmt.Errorf("read durable %s: %w", consumer, err)
-		}
-		if err == nil && !durableUnbound(info, client) {
-			return nil
-		}
-		if err := clk.Sleep(ctx, min(interval, deadline-clk.Now().Sub(start))); err != nil {
-			return err
-		}
-	}
-}
 
 type durableVerdict uint8
 
@@ -360,6 +197,9 @@ const (
 )
 
 func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
+	if bus.ListenerOwnLaneOf(subject) != "" || bus.IsReaderOwnLane(subject) {
+		return durableAcknowledge, 0
+	}
 	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
 		return durableDeliver, 0
 	}

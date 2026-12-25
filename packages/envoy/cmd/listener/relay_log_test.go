@@ -3,17 +3,16 @@ package main
 import (
 	"context"
 	"fmt"
-	"io"
 	"maps"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -393,8 +392,11 @@ func relayCauseRecords(t *testing.T) {
 
 func relayEndCauseOf(name string) (string, bool) {
 	var found []string
-	for _, reason := range []relayCancelReason{relayCancelNotOurs, relayCancelSessionGone, relayCancelBindingLost, relayCancelListenerStopping} {
+	for _, reason := range []relayCancelReason{relayCancelNotOurs, relayCancelSessionGone, relayCancelTermEnded, relayCancelListenerStopping} {
 		cause := relayEndCause(reason)
+		if reason == relayCancelTermEnded {
+			cause = "binding_lost"
+		}
 		if strings.Contains(name, cause) {
 			found = append(found, cause)
 		}
@@ -530,13 +532,38 @@ func otherCauseRecords(t *testing.T) {
 	}
 }
 
-func startBindWith(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, logger *logging.Logger, interval, deadline time.Duration, acquisition *bindAcquisition) <-chan bindOutcome {
-	done := make(chan bindOutcome, 1)
-	go func() {
-		bind, err := bindListenerDurable(ctx, clk, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, logger, interval, deadline, acquisition)
-		done <- bindOutcome{bind, err}
-	}()
-	return done
+func startReceiverForBindLog(t *testing.T, client *bus.Client, consumer string, holder *bindEvidenceHolder) (*durableReceiver, <-chan receivedMessage, *cmdtest.LockedBuffer) {
+	t.Helper()
+	handle, received := recordingHandler()
+	logs := &cmdtest.LockedBuffer{}
+	receiver := newDurableReceiver(durableReceiverOptions{
+		client:   client,
+		consumer: consumer,
+		bindings: holder,
+		handle:   handle,
+		refused:  func(err error) { t.Errorf("the receiver refused %s: %v", consumer, err) },
+		logger:   logging.NewWithWriter("test", logs),
+		timing:   testReceiveTiming(),
+	})
+	client.AddReconnectHook(receiver.reconnected)
+	receiver.Start(nil)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		receiver.Stop(ctx)
+		if t.Failed() {
+			t.Logf("receiver log:\n%s", logs.String())
+		}
+	})
+	return receiver, received, logs
+}
+
+func requireBindForwarding(t *testing.T, client *bus.Client, received <-chan receivedMessage, payload string) {
+	t.Helper()
+	publishDurable(t, client, payload)
+	if message := testwait.Receive(t, "the bound receiver to handle "+payload, received); message.data != payload || message.delivered != 1 {
+		t.Fatalf("the bound receiver handled %q on delivery %d, want %q on its first delivery", message.data, message.delivered, payload)
+	}
 }
 
 var bindRecordKeys = []string{"time", "level", "msg", "machine_id", "instance", "ts", "event", "process_id", "bind_id", "branch",
@@ -580,12 +607,68 @@ func awaitDurableInfo(t *testing.T, client *bus.Client, consumer string, pushBou
 	})
 }
 
-// Each successful bind writes one record of its judgment and a failed attempt none: a first bind
-// that found the durable unbound names none and its info answer's time, one that found no durable
-// names none and the time of the stream info answer read after the not-found, one that first read
-// another holder and bound by polling once the holder let go names holder with that first read's
-// evidence and time, one the auto-resubscribe made does the same, and a rebuild's rebind of the
-// same process names same. No record names a holder process, and each bind id is new.
+type bindLogGate struct {
+	armed   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (g *bindLogGate) Write(p []byte) (int, error) {
+	if g.armed.CompareAndSwap(true, false) {
+		close(g.entered)
+		<-g.release
+	}
+	return len(p), nil
+}
+
+func TestAReboundDeliveryWaitsForItsBindEvidence(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	const consumer = "listener-bind-evidence-rebind"
+	gate := &bindLogGate{entered: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(gate.release) })
+	defer release()
+	holder := &bindEvidenceHolder{log: newRelayLog(true, logging.NewWithWriter(relayLogMachine, gate), metrics.NewProcessIdentity())}
+	holder.started(serverNow(t, client))
+	receiver, received, _ := startReceiverForBindLog(t, client, consumer, holder)
+	awaitReceiving(t, receiver, "the receiver to bind before the rebind")
+	requireBindForwarding(t, client, received, "before rebind")
+	first := holder.evidence()
+	if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
+		t.Fatalf("delete the durable before rebind: %v", err)
+	}
+	gate.armed.Store(true)
+	done := make(chan error, 1)
+	go func() { done <- receiver.resubscribe(t.Context()) }()
+	testwait.Receive(t, "the rebound subscription to be held in bind evidence publication", gate.entered)
+	if next := holder.evidence(); next == nil || next == first {
+		t.Fatal("the rebind did not replace its initial evidence")
+	}
+	publishDurable(t, client, "during rebind")
+	testwait.Until(t, "the server to send the message to the rebound subscription", func() (int, bool) {
+		info, err := client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(testwait.Context(t)))
+		if err != nil {
+			return 0, false
+		}
+		return info.NumAckPending, info.NumAckPending == 1
+	})
+	testwait.Quiet(t, "the receiver's handler", received, 100*time.Millisecond, "bind evidence is still being published")
+	release()
+	if err := testwait.Receive(t, "the rebind to finish", done); err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the rebound handler to process the message", received); got.data != "during rebind" {
+		t.Fatalf("the rebound handler received %q, want the message sent during rebind", got.data)
+	}
+}
+
+// The holder cases bound read_at before the old subscription is released, so evidence from a
+// later poll (including one after reconnect) cannot pass as the original holder's evidence.
 func TestEachSuccessfulBindWritesOneRecordOfItsJudgment(t *testing.T) {
 	t.Parallel()
 	t.Run("a first bind that found the durable unbound", func(t *testing.T) {
@@ -605,15 +688,15 @@ func TestEachSuccessfulBindWritesOneRecordOfItsJudgment(t *testing.T) {
 		start := serverNow(t, client)
 		holder.started(start)
 		from := serverNow(t, client)
-		if _, err := bindListenerDurable(testwait.Context(t), clock.Real(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, logging.NewWithWriter("test", io.Discard), 50*time.Millisecond, 10*time.Second, holder.acquire()); err != nil {
-			t.Fatalf("bind: %v", err)
-		}
+		receiver, received, _ := startReceiverForBindLog(t, client, consumer, holder)
+		awaitReceiving(t, receiver, "the receiver to bind the unbound durable")
 		to := serverNow(t, client)
 		binds := relayRecordsIn(lines.String(), relayEventBind, nil)
 		if len(binds) != 1 {
 			t.Fatalf("bind records %v, want one", binds)
 		}
-		requireBindRecord(t, log, binds[0], bindBranchNone, client.SubSubject(), unbound, start, from, to, bindReadConsumerInfo)
+		requireBindRecord(t, log, binds[0], bindBranchNone, unbound.Config.DeliverSubject, unbound, start, from, to, bindReadConsumerInfo)
+		requireBindForwarding(t, client, received, "after binding the unbound durable")
 	})
 
 	t.Run("a first bind that found no durable", func(t *testing.T) {
@@ -623,109 +706,99 @@ func TestEachSuccessfulBindWritesOneRecordOfItsJudgment(t *testing.T) {
 			t.Fatalf("connect the listener: %v", err)
 		}
 		t.Cleanup(func() { bustest.Close(t, client) })
+		const consumer = "listener-bind-record-missing"
 		log, lines := newTestRelayLog(t)
 		holder := &bindEvidenceHolder{log: log}
 		start := serverNow(t, client)
 		holder.started(start)
 		from := serverNow(t, client)
-		if _, err := bindListenerDurable(testwait.Context(t), clock.Real(), client, "listener-bind-record-missing", func(msg *natsgo.Msg) { _ = msg.Ack() }, logging.NewWithWriter("test", io.Discard), 50*time.Millisecond, 10*time.Second, holder.acquire()); err != nil {
-			t.Fatalf("bind: %v", err)
-		}
+		receiver, received, _ := startReceiverForBindLog(t, client, consumer, holder)
+		awaitReceiving(t, receiver, "the receiver to create and bind its durable")
 		to := serverNow(t, client)
 		binds := relayRecordsIn(lines.String(), relayEventBind, nil)
 		if len(binds) != 1 {
 			t.Fatalf("bind records %v, want one", binds)
 		}
-		requireBindRecord(t, log, binds[0], bindBranchNone, client.SubSubject(), nil, start, from, to, bindReadStreamInfo)
+		info := awaitDurableInfo(t, client, consumer, true)
+		requireBindRecord(t, log, binds[0], bindBranchNone, info.Config.DeliverSubject, nil, start, from, to, bindReadStreamInfo)
+		requireBindForwarding(t, client, received, "after creating and binding the missing durable")
 	})
 
-	t.Run("a bind that read a holder and bound once it let go", func(t *testing.T) {
-		t.Parallel()
-		uri := testnats.URL(t)
-		const consumer = "listener-bind-record-holder"
-		old, _ := durableHeldElsewhere(t, uri, consumer)
-		held := awaitDurableInfo(t, old, consumer, true)
-		replacement, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
-		if err != nil {
-			t.Fatalf("connect the replacement: %v", err)
-		}
-		t.Cleanup(func() { bustest.Close(t, replacement) })
-		log, lines := newTestRelayLog(t)
-		holder := &bindEvidenceHolder{log: log}
-		start := serverNow(t, replacement)
-		holder.started(start)
-		begun := time.Now()
-		clk := clocktest.New(begun)
-		from := serverNow(t, replacement)
-		done := startBindWith(testwait.Context(t), clk, replacement, consumer, logging.NewWithWriter("test", io.Discard), durableBindInterval, durableBindDeadline, holder.acquire())
-		awaitBindRetry(t, clk, done, begun.Add(durableBindInterval), "the retry wait after the attempt the old task's binding refused")
-		to := serverNow(t, replacement)
-		if binds := relayRecordsIn(lines.String(), relayEventBind, nil); len(binds) != 0 {
-			t.Fatalf("a failed attempt wrote bind records %v", binds)
-		}
-		bustest.Close(t, old)
-		awaitPushBound(t, replacement, consumer, false, "the server to release the old task's binding")
-		released := serverNow(t, replacement)
-		clk.Advance(durableBindInterval)
-		if outcome := testwait.Receive(t, "the replacement to bind at its retry", done); outcome.err != nil {
-			t.Fatalf("bind after the old task's exit: %v", outcome.err)
-		}
-		binds := relayRecordsIn(lines.String(), relayEventBind, nil)
-		if len(binds) != 1 {
-			t.Fatalf("bind records %v, want one", binds)
-		}
-		requireBindRecord(t, log, binds[0], bindBranchHolder, replacement.SubSubject(), held, start, from, to, bindReadConsumerInfo)
-		if at := recordTime(t, binds[0], "read_at"); !at.Before(released) {
-			t.Fatalf("the bind record's read_at %s is not the first read's, before the release at %s", at, released)
-		}
-		if evidence := holder.evidence(); evidence.branch() != bindBranchHolder || !evidence.countsMove(time.Time{}, 0) {
-			t.Fatalf("the published evidence %+v judges otherwise than its record", evidence)
-		}
-	})
-
-	t.Run("a bind the auto-resubscribe made once the holder let go", func(t *testing.T) {
-		t.Parallel()
-		_, url := testnats.Start(t)
-		proxy := testnats.StartProxy(t, url)
-		const consumer = "listener-bind-record-resubscribe"
-		old, _ := durableHeldElsewhere(t, url, consumer)
-		held := awaitDurableInfo(t, old, consumer, true)
-		replacement, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), bus.WithPromptReconnect())
-		if err != nil {
-			t.Fatalf("connect the replacement: %v", err)
-		}
-		t.Cleanup(func() { bustest.Close(t, replacement) })
-		log, lines := newTestRelayLog(t)
-		holder := &bindEvidenceHolder{log: log}
-		start := serverNow(t, replacement)
-		holder.started(start)
-		bindLogs := &cmdtest.LockedBuffer{}
-		begun := time.Now()
-		clk := clocktest.New(begun)
-		from := serverNow(t, replacement)
-		done := startBindWith(testwait.Context(t), clk, replacement, consumer, logging.NewWithWriter("test", bindLogs), durableBindInterval, durableBindDeadline, holder.acquire())
-		awaitBindRetry(t, clk, done, begun.Add(durableBindInterval), "the retry wait after the attempt the old task's binding refused")
-		to := serverNow(t, replacement)
-		bustest.Close(t, old)
-		awaitPushBound(t, replacement, consumer, false, "the server to release the old task's binding")
-		proxy.Cut()
-		proxy.Restore()
-		testwait.Until(t, "the reconnect to resubscribe the attempt's subscription onto the released durable", func() (bool, bool) {
-			return replacement.SubOK(), replacement.SubOK()
+	for _, row := range []struct {
+		name      string
+		reconnect bool
+	}{
+		{name: "a bind that read a holder and bound once it let go"},
+		{name: "a bind that read a holder before reconnecting and bound once it let go", reconnect: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			const consumer = "listener-bind-record-holder"
+			old, _ := durableHeldElsewhere(t, uri, consumer)
+			held := awaitDurableInfo(t, old, consumer, true)
+			replacementURI := uri
+			var proxy *testnats.Proxy
+			if row.reconnect {
+				proxy = testnats.StartProxy(t, uri)
+				replacementURI = proxy.URL()
+			}
+			replacement, err := bus.ConnectOwningStream([]string{replacementURI}, bus.WithReplicas(1), bus.WithPromptReconnect())
+			if err != nil {
+				t.Fatalf("connect the replacement: %v", err)
+			}
+			t.Cleanup(func() { bustest.Close(t, replacement) })
+			log, lines := newTestRelayLog(t)
+			holder := &bindEvidenceHolder{log: log}
+			start := serverNow(t, replacement)
+			holder.started(start)
+			from := serverNow(t, replacement)
+			receiver, received, bindLogs := startReceiverForBindLog(t, replacement, consumer, holder)
+			waitFor(t, "the receiver to read the old holder and wait out its binding", func() bool {
+				return receiver.report().State == receiveAwaitingBinding
+			})
+			to := serverNow(t, replacement)
+			if binds := relayRecordsIn(lines.String(), relayEventBind, nil); len(binds) != 0 {
+				t.Fatalf("waiting for the old holder wrote bind records %v", binds)
+			}
+			seq := publishDurable(t, old, "while the old holder is bound")
+			waitFor(t, "the old holder to acknowledge the message published while it is bound", func() bool {
+				info, err := old.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(testwait.Context(t)))
+				return err == nil && info.AckFloor.Stream >= seq
+			})
+			consumerField := map[string]any{"consumer": consumer}
+			if proxy != nil {
+				proxy.Cut()
+				waitFor(t, "a durable read to fail while the connection is cut", func() bool {
+					return len(linesIn(bindLogs.String(), "durable consumer read failed; retrying", consumerField)) == 1
+				})
+			}
+			bustest.Close(t, old)
+			if proxy != nil {
+				if binds := relayRecordsIn(lines.String(), relayEventBind, nil); len(binds) != 0 {
+					t.Fatalf("a failed read while disconnected wrote bind records %v", binds)
+				}
+				proxy.Restore()
+				waitFor(t, "the waiting receiver to read the durable again after reconnect", func() bool {
+					return len(linesIn(bindLogs.String(), "durable consumer read recovered", consumerField)) == 1
+				})
+			}
+			awaitReceiving(t, receiver, "the replacement to bind once the old holder releases the durable")
+			requireBindForwarding(t, replacement, received, "after the old holder releases the durable")
+			if waiting, ended := linesIn(bindLogs.String(), "durable is push-bound by a subscriber without the lease; waiting for its binding to end", consumerField),
+				linesIn(bindLogs.String(), "durable push binding ended", consumerField); len(waiting) != 1 || len(ended) != 1 {
+				t.Fatalf("receiver logged %v waits and %v releases, want one of each", waiting, ended)
+			}
+			binds := relayRecordsIn(lines.String(), relayEventBind, nil)
+			if len(binds) != 1 {
+				t.Fatalf("bind records %v, want one", binds)
+			}
+			requireBindRecord(t, log, binds[0], bindBranchHolder, held.Config.DeliverSubject, held, start, from, to, bindReadConsumerInfo)
+			if evidence := holder.evidence(); evidence == nil || evidence.branch() != bindBranchHolder || !evidence.countsMove(time.Time{}, 0) {
+				t.Fatalf("the published evidence %+v judges otherwise than its record", evidence)
+			}
 		})
-		clk.Advance(durableBindInterval)
-		if outcome := testwait.Receive(t, "the bind to return through the auto-resubscribe", done); outcome.err != nil {
-			t.Fatalf("bind through the auto-resubscribe: %v", outcome.err)
-		}
-		if bound := linesIn(bindLogs.String(), "durable bound", map[string]any{"auto_resubscribe": true}); len(bound) != 1 {
-			t.Fatalf("the bind logged %q, want one durable bound line of the auto-resubscribe", bindLogs.String())
-		}
-		binds := relayRecordsIn(lines.String(), relayEventBind, nil)
-		if len(binds) != 1 {
-			t.Fatalf("bind records %v, want one", binds)
-		}
-		requireBindRecord(t, log, binds[0], bindBranchHolder, replacement.SubSubject(), held, start, from, to, bindReadConsumerInfo)
-	})
+	}
 
 	t.Run("a rebuild's rebind of the same process", func(t *testing.T) {
 		t.Parallel()
@@ -739,40 +812,39 @@ func TestEachSuccessfulBindWritesOneRecordOfItsJudgment(t *testing.T) {
 		holder := &bindEvidenceHolder{log: log}
 		start := serverNow(t, client)
 		holder.started(start)
-		handler := func(msg *natsgo.Msg) { _ = msg.Ack() }
-		if _, err := bindListenerDurable(testwait.Context(t), clock.Real(), client, consumer, handler, logging.NewWithWriter("test", io.Discard), 50*time.Millisecond, 10*time.Second, holder.acquire()); err != nil {
-			t.Fatalf("first bind: %v", err)
-		}
-		awaitPushBound(t, client, consumer, true, "the first bind's durable to become push-bound")
+		receiver, received, bindLogs := startReceiverForBindLog(t, client, consumer, holder)
+		awaitReceiving(t, receiver, "the receiver's first bind")
+		first := awaitDurableInfo(t, client, consumer, true)
+		requireBindForwarding(t, client, received, "before the rebuild")
 		if err := client.JS().DeleteConsumer(bus.Stream, consumer, natsgo.Context(testwait.Context(t))); err != nil {
 			t.Fatalf("delete the durable: %v", err)
 		}
-		rebound := 0
 		from := serverNow(t, client)
 		ctx := testwait.Context(t)
-		if err := rebuildListenerDependencies(ctx, client, nil, func() error { return durableProbe(ctx, client, consumer) }, consumer, handler, func() { rebound++ }, holder); err != nil {
+		if err := rebuildListenerDependencies(ctx, client, nil, func() error { return receiver.probe(ctx) }, receiver.resubscribe); err != nil {
 			t.Fatalf("rebuild: %v", err)
 		}
 		to := serverNow(t, client)
-		binds := relayRecordsIn(lines.String(), relayEventBind, nil)
-		if len(binds) != 2 || rebound != 1 {
-			t.Fatalf("bind records %v after %d rebound calls, want the first bind's and the rebind's after one", binds, rebound)
+		rebound := awaitDurableInfo(t, client, consumer, true)
+		if rebound.Config.DeliverSubject == first.Config.DeliverSubject {
+			t.Fatalf("the rebuilt durable kept the deleted durable's deliver subject %s", first.Config.DeliverSubject)
 		}
-		requireBindRecord(t, log, binds[1], bindBranchSame, client.SubSubject(), nil, start, from, to, bindReadStreamInfo)
+		requireBindForwarding(t, client, received, "after the rebuild")
+		binds := relayRecordsIn(lines.String(), relayEventBind, nil)
+		rebuilds := linesIn(bindLogs.String(), "durable resubscribed", map[string]any{"consumer": consumer, "deliver_subject": rebound.Config.DeliverSubject})
+		if len(binds) != 2 || len(rebuilds) != 1 {
+			t.Fatalf("bind records %v and resubscribe lines %v, want two binds and one resubscribe", binds, rebuilds)
+		}
+		requireBindRecord(t, log, binds[1], bindBranchSame, rebound.Config.DeliverSubject, nil, start, from, to, bindReadStreamInfo)
 		if binds[0]["bind_id"] == binds[1]["bind_id"] {
 			t.Fatalf("the rebind kept the first bind's id: %v", binds)
 		}
 	})
 }
 
-// A relay start a gain made judges its move once, under the bind of that gain, and its record
-// keeps that bind and that judgment's kind whatever binds after it: the record is held after its
-// judgment while the process loses the binding and binds again, the second gain's start of the
-// same session writes its own record, with the second bind's id, no move and move kind none, and
-// the held record, released after it, still names the first bind, its consumer's creation and
-// delivered count, its counted move and move kind binding. The binding series counts the first
-// judgment once, before either record is written, and the old relay ends with binding_lost after
-// its record. An unchanged ownership notice writes no bind record.
+// The first gain's record must keep its committed judgment if the process rebinds before it
+// can write it. An independent session proves the new gain is serving while the original
+// session's next run waits for its stopped predecessor.
 func TestAGainStartKeepsItsBindAfterTheProcessRebinds(t *testing.T) {
 	t.Parallel()
 	rig := newOutcomeRig(t)
@@ -822,15 +894,21 @@ func TestAGainStartKeepsItsBindAfterTheProcessRebinds(t *testing.T) {
 	}
 
 	rig.relays.setOwned(false)
+	const independentSession = "ses_log_gain_start_independent"
+	standIn := startSessionStandIn(t, rig.url, independentSession, answerDone)
+	rig.register(t, independentSession)
 	holder.acquire().bound("own-deliver-subject")
 	second := holder.evidence()
 	rig.relays.setOwned(true)
-	next := awaitRelayRecords(t, lines, relayEventStart, map[string]any{"session_id": sessionID}, 1)[0]
-	if next["bind_id"] != second.bindID || next["relay_id"] == held.RelayID || next["move_counted"] != false || next["cause"] != string(relayStartBinding) {
-		t.Fatalf("the second gain's start %v, want bind %s, a relay other than %s, and no move", next, second.bindID, held.RelayID)
+	independent := awaitRelayRecords(t, lines, relayEventStart, map[string]any{"session_id": independentSession}, 1)[0]
+	if independent["bind_id"] != second.bindID || independent["move_counted"] != false ||
+		independent["move_kind"] != relayMoveNone || independent["cause"] != string(relayStartBinding) {
+		t.Fatalf("the independent start %v, want bind %s, cause binding, and no move", independent, second.bindID)
 	}
-	if next["move_kind"] != relayMoveNone {
-		t.Fatalf("the second gain's start %v names move kind %v, want none: the second bind is this process's own rebind (same)", next, next["move_kind"])
+	marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(independentSession))
+	requireFrames(t, standIn.receive(t, 1), marker)
+	if starts := relayRecordsIn(lines.String(), relayEventStart, map[string]any{"session_id": sessionID}); len(starts) != 0 {
+		t.Fatalf("the original session wrote relay starts %v before the stopped run was released", starts)
 	}
 	requireCounts(t, rig.met, outcomeCounts{moveSeries(moveBinding): 1})
 
@@ -846,6 +924,15 @@ func TestAGainStartKeepsItsBindAfterTheProcessRebinds(t *testing.T) {
 	end := awaitRelayRecords(t, lines, relayEventEnd, map[string]any{"relay_id": held.RelayID}, 1)[0]
 	if end["cause"] != "binding_lost" || recordNumber(t, end, "open_receipts") != 0 {
 		t.Fatalf("the held relay's end %v, want binding_lost and no open receipt", end)
+	}
+	starts := awaitRelayRecords(t, lines, relayEventStart, map[string]any{"session_id": sessionID}, 2)
+	if len(starts) != 2 || starts[0]["relay_id"] != held.RelayID {
+		t.Fatalf("the original session wrote starts %v, want the held relay %s followed by its replacement", starts, held.RelayID)
+	}
+	next := starts[1]
+	if next["bind_id"] != second.bindID || next["relay_id"] == held.RelayID || next["run_id"] == held.RunID ||
+		next["move_counted"] != false || next["move_kind"] != relayMoveNone || next["cause"] != string(relayStartBinding) {
+		t.Fatalf("the second gain's start %v, want bind %s, a new relay and run, and no move", next, second.bindID)
 	}
 	requireCounts(t, rig.met, outcomeCounts{moveSeries(moveBinding): 1})
 	binds := relayRecordsIn(lines.String(), relayEventBind, nil)

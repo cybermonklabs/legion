@@ -155,6 +155,8 @@ const SCROLL_WIDTHS = [320, 390, 1024, 1440, 1920] as const;
 
 const COLD_LOAD_AT_MOST = 40;
 
+const defaultPhase: typeof phase = (browser, seed, body) => phase(browser, seed, body, "today");
+
 function rowWidths(): number[] {
   return test.info().project.name === "iphone" ? [PHONE_WIDTH] : [DESKTOP_WIDTH, PHONE_WIDTH];
 }
@@ -555,7 +557,7 @@ test("All merges the three pages by last activity, 20 at a time, and says how ma
   browser,
 }) => {
   test.setTimeout(240_000);
-  await phase(browser, seedThreads, async (page, seed) => {
+  await defaultPhase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
     const expected = await allPages(key);
     await loadThreads(page, key);
@@ -601,7 +603,7 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
 }) => {
   test.setTimeout(240_000);
   const seedWithResolvedQuestion = () => seedThreads({ resolved: true });
-  await phase(browser, seedWithResolvedQuestion, async (page, seed) => {
+  await defaultPhase(browser, seedWithResolvedQuestion, async (page, seed) => {
     const key = seed.key;
     const reads = await watchLoad(page);
     await loadThreads(page, key);
@@ -749,7 +751,7 @@ test("each row draws its kind, its first line, who is in it, its last activity a
   browser,
 }) => {
   test.setTimeout(420_000);
-  await phase(browser, seedWithSecond, async (page, seed) => {
+  await defaultPhase(browser, seedWithSecond, async (page, seed) => {
     const key = seed.key;
     for (const width of rowWidths()) {
       const at = `at ${width} px`;
@@ -1002,7 +1004,7 @@ test("an opened thread draws each reply under the entry it answers, with one box
   browser,
 }) => {
   test.setTimeout(300_000);
-  await phase(browser, seedThreads, async (page, seed) => {
+  await defaultPhase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
     const { first, firstAgentReply } = seed.messages;
     const reads = watchApiRequests(page);
@@ -1175,7 +1177,7 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
   browser,
 }) => {
   test.setTimeout(180_000);
-  await phase(browser, seedThreads, async (page, seed) => {
+  await defaultPhase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
     const ask = seed.asks.open;
     const record = (await recordsById(key)).get(ask)?.record;
@@ -1224,7 +1226,7 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
   browser,
 }) => {
   test.setTimeout(300_000);
-  await phase(browser, seedWithParties, async (page, seed) => {
+  await defaultPhase(browser, seedWithParties, async (page, seed) => {
     const key = seed.key;
     const width = rowWidths()[0] ?? DESKTOP_WIDTH;
     await page.setViewportSize(viewportAt(width));
@@ -1399,7 +1401,7 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
   browser,
 }) => {
   test.setTimeout(240_000);
-  await phase(browser, seedWithParties, async (page, seed) => {
+  await defaultPhase(browser, seedWithParties, async (page, seed) => {
     const key = seed.key;
     await loadThreads(page, key);
     await expectRowsDrawn(page, "All");
@@ -1817,7 +1819,7 @@ test("a write that lands while Threads is open is drawn with no reload, and the 
   browser,
 }) => {
   test.setTimeout(240_000);
-  await phase(browser, seedThreads, async (page, seed) => {
+  await defaultPhase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
     const expected = await allPages(key);
     const secondPage = expected[1]?.rows ?? [];
@@ -2144,65 +2146,43 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
   });
 });
 
-// SLOW(>=2s): the whole seed and one more issue opened on today's page, then two loads of
-test("with the setting off, today's page draws for /threads what main draws", async ({
-  browser,
-}) => {
-  test.setTimeout(180_000);
+// SLOW(>=2s): seeds issue threads, then opens Threads by tab, chord and direct link at both widths.
+test("the default issue page opens Threads next to Conversation @phone", async ({ browser }) => {
   const seed = await seedThreads();
-  const earlier = await createIssue({ project: seed.project, title: "An issue opened before" });
+  const first = (await allPages(seed.key))[0]?.rows[0]?.id;
+  if (first === undefined) throw new Error("the seed holds no thread rows");
   const context = await asUser(browser, READER);
   try {
-    const first = await context.newPage();
-    await first.setViewportSize(viewportAt(DESKTOP_WIDTH));
-    const firstTraffic = watchApiRequests(first);
-    await first.goto(`/issues/${earlier.key}`);
-    await expectQueriesSettled(first, firstTraffic, () =>
-      expect(
-        first.getByTestId("margin-sheet"),
-        "the earlier issue's page draws no review column"
-      ).toBeVisible()
-    );
-    await first.close();
-    for (const path of [threadsPath(seed.key), threadsPath(seed.key, seed.messages.first)]) {
-      const page = await context.newPage();
-      await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
-      const traffic = watchApiRequests(page);
-      const margin = page.getByTestId("margin-sheet");
-      const bar = page.getByRole("dialog", { name: "Search" });
-      const recent = bar.getByRole("group", { name: "Recent" });
-      await page.goto(path);
-      await expect(
-        page.getByRole("heading", { level: 1 }),
-        `today's page draws for ${path} other than main's page not found`
-      ).toHaveText("Page not found");
-      await expect(page.locator("[data-issue-page]"), `${path} draws the new page`).toHaveCount(0);
-      await expectQueriesSettled(page, traffic, () =>
-        expect(page.getByRole("heading", { level: 1 })).toHaveText("Page not found")
-      );
-      await expect(
-        margin,
-        "the shell draws the margin column beside the not-found page of a /threads address"
-      ).toHaveCount(0);
-      await page.keyboard.press("Control+k");
-      await expect(
-        recent.getByRole("option", { name: new RegExp(`^${earlier.key}(?:\\s|$)`) }),
-        `the bar over ${path} lists no earlier recent item`
-      ).toHaveCount(1);
-      await expect(
-        recent.getByRole("option", { name: new RegExp(`^${seed.key}(?:\\s|$)`) }),
-        `${path} adds ${seed.key} to Recents`
-      ).toHaveCount(0);
-      await expect(
-        bar.getByTestId("search-scope"),
-        `the search bar opened over ${path} acts on an issue`
-      ).toHaveCount(0);
-      await page.keyboard.press("Escape");
-      await expect(bar, "Escape leaves the search bar open").toHaveCount(0);
-      await page.close();
-    }
-
     const page = await context.newPage();
+    for (const width of rowWidths()) {
+      const waiting = await waitingPages(seed.key, seed.project);
+      await page.setViewportSize(viewportAt(width));
+      await page.goto(`/issues/${seed.key}/spec`);
+      const tabs = page.getByRole("tablist", { name: "Issue detail" });
+      const threads = tabs.getByRole("tab", { name: /^Threads(?: |$)/ });
+      await expect(threads).toHaveAccessibleName(`Threads ${waiting.rows.length}`);
+      await expect(tabs.getByRole("tab").nth(5)).toHaveAccessibleName("Conversation");
+      await expect(tabs.getByRole("tab").nth(6)).toHaveAccessibleName(
+        `Threads ${waiting.rows.length}`
+      );
+      await threads.click();
+      await expect(page).toHaveURL(endsWith(threadsPath(seed.key)));
+      await expectRowsDrawn(page, `default Threads at ${width} px`);
+      if (width === DESKTOP_WIDTH) await expect(page.getByTestId("margin-sheet")).toBeVisible();
+      await expectLayout(page, seed.key, width, first);
+
+      await page.goto(`/issues/${seed.key}/spec`);
+      await expect(tabs.getByRole("tab", { name: "Spec", selected: true })).toBeVisible();
+      await chordTT(page);
+      await expect(page).toHaveURL(endsWith(threadsPath(seed.key)));
+      await expect(threads).toHaveAttribute("aria-selected", "true");
+
+      await page.goto(threadsPath(seed.key, seed.messages.first));
+      await expect(recordEntry(page, seed.messages.first)).toBeVisible();
+      await expect(issuePage(page)).toHaveCount(0);
+    }
+    if (test.info().project.name === "iphone") return;
+
     await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
     await page.goto(`/issues/${seed.key}/dashboard`);
     const panel = page.locator("#issue-dashboard-panel");
@@ -2303,7 +2283,7 @@ test("every word that Threads draws outside the text of an entry is in the page'
   browser,
 }) => {
   test.setTimeout(240_000);
-  await phase(browser, seedWithParties, async (page, seed) => {
+  await defaultPhase(browser, seedWithParties, async (page, seed) => {
     const key = seed.key;
     const parties = await chooserParties(key);
     const names = new Set(
@@ -2527,10 +2507,8 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
     await expect(choice, "Settings kept the new issue page on").not.toBeChecked();
 
     await expect(issuePage(page), "the first tab still draws the new issue page").toHaveCount(0);
-    await expect(
-      page.getByRole("heading", { exact: true, level: 1, name: "Page not found" }),
-      "the first tab draws no not-found page at the Threads address"
-    ).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Threads", selected: true })).toBeVisible();
+    await expect(threadsList(page)).toBeVisible();
     await expectStillOnBody(
       page,
       offsets,

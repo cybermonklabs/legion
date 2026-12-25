@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 
@@ -58,9 +59,18 @@ func TestTheOwnerOfAReplacedConnectionIsTheClientThatDialledIt(t *testing.T) {
 		t.Fatalf("control: clientOwning of the client's first connection = %p, want the client %p", owner, client)
 	}
 	first.Close()
-	replacement := testwait.Until(t, "the client to dial a connection in place of the one the row closed", func() (*nats.Conn, bool) {
+	var replacement *nats.Conn
+	testwait.Until(t, "the client to dial a connection in place of the one the row closed", func() (string, bool) {
 		conn := client.Connection()
-		return conn, conn != first && conn != nil && conn.IsConnected()
+		switch conn {
+		case nil:
+			return "no connection", false
+		case first:
+			return "the connection the row closed", false
+		}
+		replacement = conn
+		connected := conn.IsConnected()
+		return fmt.Sprintf("a connection in its place, connected %t", connected), connected
 	})
 	if owner := clientOwning(replacement); owner != client {
 		t.Errorf("clientOwning of the connection the client dialled in place of a closed one = %p, want the client %p", owner, client)

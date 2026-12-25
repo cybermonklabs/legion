@@ -34,7 +34,7 @@ import (
 // fill.
 func TestTheEmbeddedSchemaPassesEveryCheckLoadMakes(t *testing.T) {
 	t.Parallel()
-	migrations, err := pgmigrate.Load(schemaFiles, schemaDir)
+	migrations, err := pgmigrate.Load(SchemaFiles, "schema")
 	if err != nil {
 		t.Fatalf("pgmigrate.Load refuses the embedded schema: %v", err)
 	}
@@ -155,14 +155,14 @@ func TestMigrateSendsEveryStatementWhileTheLockIsHeld(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate = %v", err)
 	}
-	migrations, _ := embeddedSchema()
+	migrations, _ := LoadMigrations()
 	if len(applied) != len(migrations) {
 		t.Fatalf("applied %v, want every embedded version", applied)
 	}
 	if len(fake.unlocked) > 0 {
 		t.Errorf("statements sent without the lock: %q", fake.unlocked)
 	}
-	if len(fake.statements) < 2 || fake.statements[0] != versionTableDDL || fake.statements[1] != readRecordedStatement {
+	if len(fake.statements) < 2 || fake.statements[0] != VersionTableDDL || fake.statements[1] != ReadRecordedStatement {
 		t.Fatalf("the run did not open with the version table's DDL and the read of the recorded versions: %q", fake.statements[:min(2, len(fake.statements))])
 	}
 	at := 2
@@ -203,7 +203,7 @@ func recordedRows(migrations []pgmigrate.Migration, checksum func(pgmigrate.Migr
 // a message that names the version and offers no drop of the store.
 func TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion(t *testing.T) {
 	t.Parallel()
-	migrations, _ := embeddedSchema()
+	migrations, _ := LoadMigrations()
 	current := &fakeClickHouse{recorded: recordedRows(migrations, func(m pgmigrate.Migration) string { return m.Checksum })}
 	applied, err := Migrate(context.Background(), startFake(t, current), current.lock)
 	if err != nil || len(applied) != 0 {
@@ -545,7 +545,7 @@ func TestTheNkeyConfigDiffersFromTheReaderConfigOnlyInEachInputsAuth(t *testing.
 // holds ALTER ROLE on, and of no other, since the schema login can alter no other.
 func TestTheMigrationsMakeTheThreeRolesAndGrantTheBusWriterExactlyBusWriterGrants(t *testing.T) {
 	t.Parallel()
-	migrations, err := embeddedSchema()
+	migrations, err := LoadMigrations()
 	if err != nil || len(migrations) == 0 {
 		t.Fatalf("load the embedded schema: %d migrations, %v", len(migrations), err)
 	}

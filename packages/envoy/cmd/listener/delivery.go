@@ -81,6 +81,7 @@ type listenerDeliveryHandlerConfig struct {
 	publishDeadLetter          func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
 	publishExpiryNotice        func(ctx context.Context, notice bus.KeptCopyExpiry) error
 	unplaceableRetryWindow     time.Duration
+	wakeStore                  wakeStore
 	consumerHold               time.Duration
 	deferredUnplaceable        *unplaceableDeferrals
 	roleKeepDrains             *roleKeepGuards
@@ -161,9 +162,14 @@ type deliveryMessage struct {
 	data            []byte
 	mode            deliveryMode
 	msg             *nats.Msg
+	ctx             context.Context
 	metadata        *nats.MsgMetadata
 	heldForConsumer bool
 	consumerCopy    bool
+}
+
+func (message deliveryMessage) cancelled() bool {
+	return message.ctx != nil && message.ctx.Err() != nil
 }
 
 func (message deliveryMessage) storedSeq() uint64 {
@@ -174,31 +180,36 @@ func (message deliveryMessage) storedSeq() uint64 {
 }
 
 func (message deliveryMessage) finalize(retry bool) {
-	if message.mode != durableDelivery {
+	if retry {
+		message.retryAfter(durableRetryDelay)
 		return
 	}
-	if retry {
-		_ = message.msg.NakWithDelay(durableRetryDelay)
+	if message.mode != durableDelivery {
 		return
 	}
 	_ = message.msg.Ack()
 }
 
-func (message deliveryMessage) finalizeAfter(delay time.Duration) {
+func (message deliveryMessage) retryAfter(delay time.Duration) {
 	if message.mode != durableDelivery {
 		return
+	}
+	if message.cancelled() {
+		delay = cancelledRetryDelay(message.ctx)
 	}
 	_ = message.msg.NakWithDelay(delay)
 }
 
-func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
+type durableHandler func(ctx context.Context, msg *nats.Msg)
+
+func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler {
 	handler := listenerDeliveryHandler(cfg)
-	return func(msg *nats.Msg) {
+	return func(ctx context.Context, msg *nats.Msg) {
 		if isLegionHandoffSubject(msg.Subject) {
 			_ = msg.Ack()
 			return
 		}
-		message := deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg}
+		message := deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg, ctx: ctx}
 		if metadata, err := msg.Metadata(); err == nil {
 			message.metadata = metadata
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
@@ -647,10 +658,12 @@ func readAgentSession(cfg listenerDeliveryHandlerConfig, item contracts.Envelope
 // delivery decides it as one with no record (unreadAgentDelivery).
 func decideAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, read agentSessionRead) {
 	deliveryTimer := metrics.NewTimer()
-	switch session.HandleAgentMessage(cfg.machineID, read.interest, read.err) {
+	outcome := session.HandleAgentMessage(cfg.machineID, read.interest, read.err)
+	switch outcome {
 	case session.AgentOwnedElsewhere:
 		cfg.logger.DeliveryLog(slog.LevelDebug, "listener agent session owned by another listener", sessionID, item.Topic, item.EventID, "owned_elsewhere")
 		message.finalize(false)
+		return
 	case session.AgentHasRecord:
 		// The session's own consumer holds this message, or the consumer its next registration
 		// starts will. A copy that consumer holds (SessionEntry.ConsumerHoldsStored) is held in
@@ -670,11 +683,18 @@ func decideAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 			clearAttempt: true,
 		})
 		message.finalize(false)
-	case session.AgentNoRecord:
-		noRecordAgentDelivery(cfg, message, item, sessionID)
-	default:
-		unreadAgentDelivery(cfg, message, item, sessionID, read.err)
+		return
 	}
+	if message.cancelled() {
+		cfg.logger.DeliveryLog(slog.LevelWarn, "listener agent delivery cancelled at shutdown", sessionID, item.Topic, item.EventID, "retry")
+		sendAgentMessageBack(cfg, message, item, sessionID)
+		return
+	}
+	if outcome == session.AgentNoRecord {
+		noRecordAgentDelivery(cfg, message, item, sessionID)
+		return
+	}
+	unreadAgentDelivery(cfg, message, item, sessionID, read.err)
 }
 
 type followedTopicRules struct {
