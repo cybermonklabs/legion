@@ -22,6 +22,7 @@ const (
 func deploysToken(jkt string, life time.Duration) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
+		ValidFor:     new(int64(8)),
 		Session:      deploysSession,
 		Service:      deploysService,
 		ProjectScope: ciphertoken.ProjectScopeDeploys,
@@ -58,7 +59,7 @@ func TestADeploysTokenIsServedAsDeploysOnly(t *testing.T) {
 	const token = "a-deploys-token-where-one-is-served"
 	rig.broker.Says(token, deploysToken(caller.jkt, time.Hour))
 	decided, err := decides(t, rig, caller, token)
-	want := ciphertoken.Caller{Session: deploysSession, Service: deploysService, ProjectScope: ciphertoken.ProjectScopeDeploys, DeploysOnly: true}
+	want := verifiedCaller(ciphertoken.Caller{Session: deploysSession, Service: deploysService, ProjectScope: ciphertoken.ProjectScopeDeploys, DeploysOnly: true}, caller.jkt)
 	if err != nil || !sameCaller(decided, want) {
 		t.Fatalf("Verify = %+v, %v; want %+v", decided, err, want)
 	}
@@ -121,7 +122,7 @@ func TestEveryOtherShapeOfTheDeploysScopeIsRefused(t *testing.T) {
 		{name: "the deploys project scope naming a delegated subject", answer: spoiled(func(a *ciphertoken.Introspection) { a.Subject = deploysSession })},
 		{name: "the deploys project scope with a delegated actor", answer: spoiled(func(a *ciphertoken.Introspection) { a.Act = &oauthwire.Actor{} })},
 		{name: "the whole deploys token", answer: deploysToken(caller.jkt, time.Hour),
-			want: ciphertoken.Caller{Session: deploysSession, Service: deploysService, ProjectScope: ciphertoken.ProjectScopeDeploys, DeploysOnly: true}},
+			want: verifiedCaller(ciphertoken.Caller{Session: deploysSession, Service: deploysService, ProjectScope: ciphertoken.ProjectScopeDeploys, DeploysOnly: true}, caller.jkt)},
 	}
 	for _, switches := range []struct {
 		name          string

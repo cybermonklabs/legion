@@ -28,6 +28,7 @@ const (
 func deploysOnlyToken(jkt string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
+		ValidFor:     new(int64(8)),
 		Session:      deploysTokenSession,
 		Service:      deploysTokenService,
 		ProjectScope: ciphertoken.ProjectScopeDeploys,
