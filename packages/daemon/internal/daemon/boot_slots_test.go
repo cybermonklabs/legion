@@ -235,14 +235,23 @@ func migrateBeforeDaemonTaskWritesRemoval(t *testing.T, st *store.Store, version
 	if cut < 0 {
 		t.Fatalf("no embedded migration has version %d", bootFixtureLastMigration)
 	}
-	applyMigrationsByHand(t, st, slices.DeleteFunc(all[:cut+1], func(migration migrations.Migration) bool {
+	applyMigrationsByHand(t, st, withIssueStoppedBy(t, all, slices.DeleteFunc(all[:cut+1], func(migration migrations.Migration) bool {
 		switch migration.Version {
 		case treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration, workerEventsFenceMigration, flowRunsMigration:
 			return true
 		default:
 			return slices.Contains(versions, migration.Version)
 		}
-	}))
+	})))
+}
+
+func withIssueStoppedBy(t *testing.T, all, set []migrations.Migration) []migrations.Migration {
+	t.Helper()
+	at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version == issueStoppedByStamp })
+	if at < 0 {
+		t.Fatalf("no embedded migration has version %d", issueStoppedByStamp)
+	}
+	return append(slices.Clip(set), all[at])
 }
 
 func applyMigrationsByHand(t *testing.T, st *store.Store, set []migrations.Migration) {
