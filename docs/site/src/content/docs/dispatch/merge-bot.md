@@ -738,14 +738,17 @@ that order, so the bot starts one again in the step after the row settles. A lan
 flight posts nothing and merges nothing on a head another row in doubt holds, and ends in doubt
 instead. Two readings settle the row. Each layer
 merged at its tested head: the merge counts as [a merge found done](#a-merge-found-done), and each
-layer keeps its success. The top layer's head moved: GitHub cancels a pending asynchronous merge of
-a pull request that is updated before the merge runs ([Merge a pull request
-asynchronously](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request-asynchronously)),
-so the bot keeps each merge it has seen at its tested head and reads only the unresolved layers
-again after the move. A layer keeps its success if either read shows it merged at its tested head.
-The bot records those merges and the heads that need a failure post before it sends any failure.
-After a restart it reads that plan from the journal and resumes after the last acknowledged post.
-The row remains unsettled until GitHub acknowledges all planned posts.
+layer keeps its success. A recorded push displaced the top layer's tested head after the bounded
+merge attempt: GitHub cancels a pending asynchronous merge of a pull request that is updated
+before the merge runs ([Merge a pull request asynchronously](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request-asynchronously)).
+Dispatch requires the GitHub event time of that push to follow the merge attempt's latest send
+time, allowing for clock skew. It then reads the unresolved layers again. The bot records a
+merge at the tested head as soon as it observes it, even if the next layer's read fails.
+The bot saves the heads that need a failure post before it sends any failure.
+After a restart it resumes at the first unacknowledged head. If a POST reply was lost, the bot
+looks for the writer App's check run with the same head, conclusion and external ID.
+It records the matching GitHub run ID as the acknowledgement. An empty listing can authorize
+another POST after the observation interval. The row remains unsettled until all posts are acknowledged.
 The startup and drain sweeps preserve any success for a tested head whose merge the journal records.
 A closed pull request settles nothing, since GitHub's documentation gives no outcome for a pending
 merge of a pull request that closes. If GitHub never ran or failed the call, its heads stay as they

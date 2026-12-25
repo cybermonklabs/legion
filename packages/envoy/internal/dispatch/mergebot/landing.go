@@ -351,7 +351,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			}) {
 			continue
 		}
-		if err := postPlannedFailure(ctx, l.store, l.writes, l.s.Repo, *a); err != nil {
+		if done, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, *a); err != nil || !done {
 			return false, "", err
 		}
 		a.Action = MergeFailurePosted
@@ -532,14 +532,15 @@ func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, caus
 		return cause
 	}
 	if a.FailurePlan.Reason != "" {
-		return errors.Join(cause, postPlannedFailure(ctx, l.store, l.writes, l.s.Repo, a))
+		_, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, a)
+		return errors.Join(cause, err)
 	}
-	layers, unmerged, err := layerMerges(ctx, l.reads, l.s.Repo, a)
+	layers, unmerged, err := layerMerges(ctx, l.store, l.reads, l.s.Repo, a)
 	if err != nil {
 		return errors.Join(cause, err)
 	}
 	if len(unmerged) > 0 {
-		if err := failUnmerged(ctx, l.store, l.writes, l.s.Repo, a.ID, layers, reason); err != nil {
+		if _, err := l.b.failUnmerged(ctx, l.store, l.reads, l.writes, l.s.Repo, a.ID, layers, reason); err != nil {
 			return errors.Join(cause, err)
 		}
 	}
@@ -582,8 +583,13 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			continue
 		}
 		if a.FailurePlan.Reason != "" {
-			if err := postPlannedFailure(ctx, store, writes, repo, a); err != nil {
+			done, err := b.postPlannedFailure(ctx, store, reads, writes, repo, a)
+			if err != nil {
 				return settlement{}, err
+			}
+			if !done {
+				found.waiting = true
+				continue
 			}
 			if a.RefusedKind == RefusedStackMergeFailed {
 				found.failed = a.Refused
@@ -610,36 +616,25 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				found.merged[a.Request] = true
 			}
 		}
-		layers, unmerged, err := layerMerges(ctx, reads, repo, a)
+		layers, unmerged, err := layerMerges(ctx, store, reads, repo, a)
 		if err != nil {
 			return settlement{}, err
 		}
-		doubt := inDoubt(a)
-		if doubt && !slices.Equal(a.Layers, layers) {
-			if err := store.RecordLayerMerges(ctx, a.ID, layers); err != nil {
-				return settlement{}, err
-			}
-		}
-		if doubt && len(unmerged) > 0 {
-			moved, err := topMoved(ctx, reads, repo, a)
+		if inDoubt(a) && len(unmerged) > 0 {
+			moved, err := topMoved(ctx, store, reads, repo, a)
 			if err != nil {
 				return settlement{}, err
 			}
 			if !moved {
-				b.log().Info("dispatch: merge bot: GitHub may still run a stack merge whose request the merge bot did not record; it posts nothing on that unit's heads until each layer merges at its tested head or the top layer's head moves",
+				b.log().Info("dispatch: merge bot: GitHub may still run a stack merge whose request the merge bot did not record; the bot waits for the tested merges or evidence of a push after the merge attempt",
 					"repo", repo, "merge", a.ID, "top", a.top().Number)
 				found.doubt = true
 				continue
 			}
-			if unmerged, err = refreshUnmergedLayers(ctx, reads, repo, unmerged); err != nil {
+			if unmerged, err = refreshUnmergedLayers(ctx, store, reads, repo, a.ID, layers, unmerged); err != nil {
 				return settlement{}, err
 			}
-			if len(unmerged) == 0 {
-				if err := store.RecordLayerMerges(ctx, a.ID, layers); err != nil {
-					return settlement{}, err
-				}
-			}
-			b.log().Info("dispatch: merge bot: the top layer's head moved, which ends a stack merge GitHub was given; the bot reads the unresolved layers again before it clears a success",
+			b.log().Info("dispatch: merge bot: a recorded push moved the top layer after the merge attempt; the bot reads the unresolved layers again before it clears a success",
 				"repo", repo, "merge", a.ID, "top", a.top().Number, "unmerged", len(unmerged))
 		}
 		if len(unmerged) == 0 {
@@ -672,9 +667,11 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			}
 			found.failed, reason = failed, failed
 		}
-		if err := failUnmerged(ctx, store, writes, repo, a.ID, layers, reason); err != nil {
+		done, err := b.failUnmerged(ctx, store, reads, writes, repo, a.ID, layers, reason)
+		if err != nil {
 			return settlement{}, err
 		}
+		found.waiting = found.waiting || !done
 	}
 	return found, nil
 }
@@ -692,15 +689,20 @@ func heldInDoubt(merges []MergeAction, except uuid.UUID) map[int]int64 {
 	return held
 }
 
-func topMoved(ctx context.Context, reads LandReads, repo string, a MergeAction) (bool, error) {
-	pull, err := reads.PullRequest(ctx, repo, a.top().Number)
+func topMoved(ctx context.Context, store LandStore, reads LandReads, repo string, a MergeAction) (bool, error) {
+	top := a.top()
+	pull, err := reads.PullRequest(ctx, repo, top.Number)
 	if err != nil {
 		return false, err
 	}
-	return pull.Head != a.top().Head, nil
+	if pull.Head == "" || pull.Head == top.Head || a.PostedAt.IsZero() {
+		return false, nil
+	}
+	latestSend := a.PostedAt.Add(landUnitBudget)
+	return store.FormerHeadAfter(ctx, repo, top.Number, top.Head, latestSend.Add(mergewindow.GitHubClockSkew))
 }
 
-func layerMerges(ctx context.Context, reads LandReads, repo string, a MergeAction) ([]MergeLayer, []*MergeLayer, error) {
+func layerMerges(ctx context.Context, store LandStore, reads LandReads, repo string, a MergeAction) ([]MergeLayer, []*MergeLayer, error) {
 	layers := slices.Clone(a.Layers)
 	unmerged := make([]*MergeLayer, 0, len(layers))
 	for i := range layers {
@@ -708,11 +710,11 @@ func layerMerges(ctx context.Context, reads LandReads, repo string, a MergeActio
 			unmerged = append(unmerged, &layers[i])
 		}
 	}
-	unmerged, err := refreshUnmergedLayers(ctx, reads, repo, unmerged)
+	unmerged, err := refreshUnmergedLayers(ctx, store, reads, repo, a.ID, layers, unmerged)
 	return layers, unmerged, err
 }
 
-func refreshUnmergedLayers(ctx context.Context, reads LandReads, repo string, pending []*MergeLayer) ([]*MergeLayer, error) {
+func refreshUnmergedLayers(ctx context.Context, store LandStore, reads LandReads, repo string, id int64, layers []MergeLayer, pending []*MergeLayer) ([]*MergeLayer, error) {
 	unmerged := pending[:0]
 	for _, layer := range pending {
 		pull, err := reads.PullRequest(ctx, repo, layer.Number)
@@ -720,10 +722,16 @@ func refreshUnmergedLayers(ctx context.Context, reads LandReads, repo string, pe
 			return nil, err
 		}
 		if pull.Merged && pull.Head == layer.Head {
+			before := *layer
 			layer.ObservedMerged = true
 			layer.Commit = pull.MergeCommit
 			if !pull.MergedAt.IsZero() {
 				layer.LandedAt = pull.MergedAt
+			}
+			if *layer != before {
+				if err := store.RecordLayerMerges(ctx, id, layers); err != nil {
+					return nil, err
+				}
 			}
 		}
 		if !layer.ObservedMerged {
@@ -733,27 +741,48 @@ func refreshUnmergedLayers(ctx context.Context, reads LandReads, repo string, pe
 	return unmerged, nil
 }
 
-func failUnmerged(ctx context.Context, store LandStore, writes LandWrites, repo string, id int64, layers []MergeLayer, reason string) error {
+func (b *Bot) failUnmerged(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, id int64, layers []MergeLayer, reason string) (bool, error) {
 	saved, err := store.PlanFailure(ctx, id, layers, reason)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return postPlannedFailure(ctx, store, writes, repo, saved)
+	return b.postPlannedFailure(ctx, store, reads, writes, repo, saved)
 }
 
-func postPlannedFailure(ctx context.Context, store LandStore, writes LandWrites, repo string, a MergeAction) error {
-	for i, head := range a.FailurePlan.Heads {
-		if i < a.FailurePlan.Posted {
-			continue
+func (b *Bot) postPlannedFailure(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, a MergeAction) (bool, error) {
+	ctx = githubrate.WithCaller(ctx, GitHubCaller)
+	for i := a.FailurePlan.Posted; i < len(a.FailurePlan.Heads); i++ {
+		post := mergeBotPost(a.ID, a.FailurePlan.Heads[i], false, a.FailurePlan.Reason)
+		var runID int64
+		var err error
+		if at := a.FailurePlan.AttemptedAt; i == a.FailurePlan.Posted && at != nil {
+			runID, err = reads.CheckRunForPost(ctx, repo, post)
+			if err != nil {
+				return false, err
+			}
+			if runID == 0 && b.now().Before(at.Add(mergewindow.CheckCreateSettledAfter)) {
+				return false, nil
+			}
 		}
-		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, mergeBotPost(a.ID, head, false, a.FailurePlan.Reason)); err != nil {
-			return err
+		if runID == 0 {
+			at := b.now()
+			if err := store.SetFailurePostAttempt(ctx, a.ID, i, &at); err != nil {
+				return false, err
+			}
+			runID, err = writes.PostCheck(ctx, repo, post)
+			if err != nil {
+				var unsent *CheckPostNotSent
+				if errors.As(err, &unsent) {
+					err = errors.Join(err, store.SetFailurePostAttempt(ctx, a.ID, i, nil))
+				}
+				return false, err
+			}
 		}
-		if err := store.AcknowledgeFailurePost(ctx, a.ID, i); err != nil {
-			return err
+		if err := store.AcknowledgeFailurePost(ctx, a.ID, i, runID); err != nil {
+			return false, err
 		}
 	}
-	return store.PostedFailure(ctx, a.ID, a.Layers)
+	return true, store.PostedFailure(ctx, a.ID, a.Layers)
 }
 
 func mergeBotPost(id int64, head string, success bool, reason string) githubapp.CheckRunPost {

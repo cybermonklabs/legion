@@ -201,6 +201,10 @@ func (g *landingGitHub) PostCheck(_ context.Context, _ string, post githubapp.Ch
 	return int64(len(g.calls)), nil
 }
 
+func (g *landingGitHub) CheckRunForPost(context.Context, string, githubapp.CheckRunPost) (int64, error) {
+	return 0, nil
+}
+
 func (g *landingGitHub) text(head string) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()

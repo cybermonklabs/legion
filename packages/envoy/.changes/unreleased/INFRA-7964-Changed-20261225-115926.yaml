@@ -11,11 +11,11 @@ body: |-
   journal did not record is in doubt, since GitHub may still run that merge: the bot posts
   nothing on its heads, a landing in land mode ends in doubt and frees its staging, the bot
   starts no staging for that repository, and a drain writes no `drained` row, until each layer
-  merges at its tested head or the top layer's head moves (GitHub cancels a pending asynchronous
-  merge of an updated pull request). After the top layer's head moves, the bot rereads only the
-  layers it has yet to see merged at their tested heads. A merge observed in either read keeps
-  its success. The bot records the intended failure posts before sending them and resumes after
-  the last acknowledged post if it restarts. A closed pull request settles nothing. The release
+  merges at its tested head or a recorded push displaces the top layer's tested head after the
+  merge attempt. The bot then rereads only unresolved layers. It saves each observed merge before
+  reading the next layer, and saves the intended failure posts before sending them. After an
+  ambiguous reply, the bot can recover the writer App's matching check run and acknowledge it
+  with its GitHub run ID. A closed pull request settles nothing. The release
   before this one never writes `stack_call`, so a stack call it sends and whose request it loses
   reads as a plain stop and takes the failure post. `GET /api/v2/merge-bot/journal?drain_ids=true`
   answers each drained row's `drain_id`. Before moving a repository from `land` to `off` or

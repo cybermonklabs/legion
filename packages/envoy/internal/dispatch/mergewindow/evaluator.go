@@ -36,10 +36,8 @@ const (
 	CapWaitPostsPerMinute = PostsPerMinute / 2
 	CapWaitPostsPerHour   = PostsPerHour / 2
 	postSendBy            = time.Minute
-	postSettled           = 2 * time.Minute
 	githubWorks           = 10 * time.Second
-	clockSkew             = 5 * time.Second
-	createLands           = githubWorks + clockSkew
+	createLands           = githubWorks + GitHubClockSkew
 	createHeld            = postSendBy + createLands
 	questionsPerRequest   = 64
 	requestsAtOnce        = 4
@@ -48,7 +46,13 @@ const (
 	verdictRules          = 22
 )
 
-const _ = uint64(postSettled - postSendBy - githubWorks - clockSkew)
+// GitHubClockSkew is the allowance when comparing local and GitHub timestamps.
+const GitHubClockSkew = 5 * time.Second
+
+// CheckCreateSettledAfter is the interval before a complete check-run listing can settle a lost create.
+const CheckCreateSettledAfter = 2 * time.Minute
+
+const _ = uint64(CheckCreateSettledAfter - postSendBy - githubWorks - GitHubClockSkew)
 
 var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
 

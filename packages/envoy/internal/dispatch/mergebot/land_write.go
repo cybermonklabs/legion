@@ -28,6 +28,12 @@ type MergeNotSent struct{ Reason string }
 
 func (e *MergeNotSent) Error() string { return "the merge call did not reach GitHub: " + e.Reason }
 
+// CheckPostNotSent means the failure occurred before the check-create request reached GitHub.
+type CheckPostNotSent struct{ Cause error }
+
+func (e *CheckPostNotSent) Error() string { return e.Cause.Error() }
+func (e *CheckPostNotSent) Unwrap() error { return e.Cause }
+
 type StackMerge struct {
 	Status, Message, Commit string
 }
@@ -44,6 +50,7 @@ type LandReads interface {
 	BranchHead(ctx context.Context, repo, branch string) (string, error)
 	Commit(ctx context.Context, repo, sha string) (Commit, error)
 	MergeBotCheck(ctx context.Context, repo, head string) (string, error)
+	CheckRunForPost(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
 }
 
 type HeadCheck struct {
@@ -87,9 +94,11 @@ type MergeLayer struct {
 }
 
 type MergeFailurePlan struct {
-	Heads  []string `json:"heads,omitempty"`
-	Reason string   `json:"reason,omitempty"`
-	Posted int      `json:"posted,omitempty"`
+	Heads       []string      `json:"heads,omitempty"`
+	Reason      string        `json:"reason,omitempty"`
+	Posted      int           `json:"posted,omitempty"`
+	AttemptedAt *time.Time    `json:"attempted_at,omitempty"`
+	RunIDs      map[int]int64 `json:"run_ids,omitempty"`
 }
 
 type MergeAction struct {
@@ -125,6 +134,7 @@ type LandStore interface {
 	UnsettledMerges(ctx context.Context, repo string) ([]MergeAction, error)
 	JournalHeads(ctx context.Context, repo string) ([]MergeLayer, error)
 	MergedHeads(ctx context.Context, repo string, heads []string) ([]string, error)
+	FormerHeadAfter(ctx context.Context, repo string, number int, head string, cutoff time.Time) (bool, error)
 	IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main string) (int64, error)
 	PostedSuccess(ctx context.Context, id int64) error
 	MarkStackCall(ctx context.Context, id int64, call bool) error
@@ -133,7 +143,8 @@ type LandStore interface {
 	RefuseMerge(ctx context.Context, id int64, kind, reason string) error
 	RecordLayerMerges(ctx context.Context, id int64, layers []MergeLayer) error
 	PlanFailure(ctx context.Context, id int64, layers []MergeLayer, reason string) (MergeAction, error)
-	AcknowledgeFailurePost(ctx context.Context, id int64, index int) error
+	SetFailurePostAttempt(ctx context.Context, id int64, index int, at *time.Time) error
+	AcknowledgeFailurePost(ctx context.Context, id int64, index int, runID int64) error
 	PostedFailure(ctx context.Context, id int64, layers []MergeLayer) error
 	Drained(ctx context.Context, repo, drainID string) (bool, error)
 	JournalDrained(ctx context.Context, repo, drainID string) error

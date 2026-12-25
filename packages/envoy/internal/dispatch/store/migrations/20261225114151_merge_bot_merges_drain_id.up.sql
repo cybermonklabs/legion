@@ -11,13 +11,15 @@
 --               with no stack_request is a call that GitHub may have taken before the bot recorded
 --               its request: the bot posts nothing on its heads, the bot starts no staging for
 --               that repository, and a drain writes no drained row, until each layer merges at its
---               tested head or the top layer's head moves. The release before this one never writes
+--               tested head or a recorded push displaces the top layer's tested head after the
+--               merge attempt. The release before this one never writes
 --               the column, so a stack call it sends and whose request it loses reads as a plain
 --               stop and takes the failure post, as that release does today.
 --   failure_plan the failure posts the bot will send for this unit. The plan holds the tested
 --               heads in order and the reason to post. The bot saves the plan and its layer
 --               observations before it posts, and a resumed pass sends the remaining posts.
---               The row remains unsettled until every planned post is acknowledged.
+--               The row remains unsettled until every planned post is acknowledged with a
+--               GitHub check-run ID.
 -- The layers record an observed tested-head merge even when GitHub omits the squash commit.
 --
 -- PostgreSQL stores the constant defaults in the catalog, so no row is rewritten. The release

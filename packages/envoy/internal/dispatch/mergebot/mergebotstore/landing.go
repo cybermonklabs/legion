@@ -142,12 +142,27 @@ func (s *Store) PlanFailure(ctx context.Context, id int64, layers []mergebot.Mer
 	return saved, err
 }
 
-func (s *Store) AcknowledgeFailurePost(ctx context.Context, id int64, index int) error {
+func (s *Store) SetFailurePostAttempt(ctx context.Context, id int64, index int, at *time.Time) error {
 	tag, err := s.pool.Exec(ctx, `update merge_bot_merges
-		set failure_plan=jsonb_set(failure_plan,'{posted}',to_jsonb($2::int+1))
+		set failure_plan=case when $3::timestamptz is null then failure_plan-'attempted_at'
+			else jsonb_set(failure_plan,'{attempted_at}',to_jsonb($3::timestamptz)) end
 		where id=$1 and action in ('merge','success_posted') and confirmed_at is null
 		and coalesce((failure_plan->>'posted')::int,0)=$2
-		and jsonb_array_length(failure_plan->'heads')>$2`, id, index)
+		and jsonb_array_length(failure_plan->'heads')>$2`, id, index, at)
+	return oneRow(tag, err, fmt.Sprintf("merge %d is not awaiting failure post %d", id, index))
+}
+
+func (s *Store) AcknowledgeFailurePost(ctx context.Context, id int64, index int, runID int64) error {
+	if runID <= 0 {
+		return errors.New("a failure post acknowledgement needs its check run ID")
+	}
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges
+		set failure_plan=(failure_plan-'attempted_at') || jsonb_build_object(
+			'posted',$2::int+1,
+			'run_ids',coalesce(failure_plan->'run_ids','{}'::jsonb)||jsonb_build_object($2::int::text,$3::bigint))
+		where id=$1 and action in ('merge','success_posted') and confirmed_at is null
+		and coalesce((failure_plan->>'posted')::int,0)=$2
+		and jsonb_array_length(failure_plan->'heads')>$2`, id, index, runID)
 	return oneRow(tag, err, fmt.Sprintf("merge %d is not awaiting failure post %d", id, index))
 }
 
@@ -302,6 +317,15 @@ func (s *Store) MergedHeads(ctx context.Context, repo string, heads []string) ([
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func (s *Store) FormerHeadAfter(ctx context.Context, repo string, number int, head string, cutoff time.Time) (bool, error) {
+	var found bool
+	err := s.pool.QueryRow(ctx, `select exists (
+		select from pull_request_former_heads
+		where lower(repo)=lower($1) and number=$2 and head_sha=$3 and event_at>$4)`,
+		repo, number, head, cutoff).Scan(&found)
+	return found, err
 }
 
 func (s *Store) DayMergeJournal(ctx context.Context, repo string, day time.Time) ([]mergebot.MergeAction, error) {

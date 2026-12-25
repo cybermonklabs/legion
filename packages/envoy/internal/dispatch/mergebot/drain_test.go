@@ -2,14 +2,17 @@ package mergebot_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 func TestMergeBotDrainStartsNoGroupOrStaging(t *testing.T) {
@@ -470,7 +473,7 @@ func TestMergeBotDrain(t *testing.T) {
 			}
 		}
 		g.mu.Lock()
-		g.pulls[3].head = "pushed-after-the-call"
+		moveStackTop(t, r, g)
 		g.mu.Unlock()
 		stepUntilDrained(t, r, "rollback-failed")
 		if g.check("head-2") != "failure" || g.check("head-3") != "failure" {
@@ -489,8 +492,7 @@ func TestMergeBotDrain(t *testing.T) {
 				return
 			}
 			g.apply(2)
-			g.pulls[3].head = "pushed-after-the-call"
-			g.requests["request-1"].status, g.requests["request-1"].reason = mergebot.StackMergeFailed, "the pull request was updated"
+			moveStackTop(t, r, g)
 		}
 		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-cancelled")
 		stepUntilDrained(t, r, "rollback-cancelled")
@@ -514,8 +516,7 @@ func TestMergeBotDrain(t *testing.T) {
 			if number == 3 {
 				topReads++
 				if topReads == 2 {
-					g.pulls[3].head = "pushed-after-the-call"
-					g.requests["request-1"].status, g.requests["request-1"].reason = mergebot.StackMergeFailed, "the pull request was updated"
+					moveStackTop(t, r, g)
 				}
 			}
 		}
@@ -563,8 +564,7 @@ func TestMergeBotDrain(t *testing.T) {
 		}
 		staging := r.first(t).ID
 		commit := g.apply(2)
-		g.pulls[3].head = "pushed-after-the-call"
-		g.requests["request-1"].status, g.requests["request-1"].reason = mergebot.StackMergeFailed, "the pull request was updated"
+		moveStackTop(t, r, g)
 		g.failPostFor["failure"] = true
 		attempted := false
 		g.onPost = func(post githubapp.CheckRunPost) {
@@ -595,6 +595,7 @@ func TestMergeBotDrain(t *testing.T) {
 				return pull
 			}
 		}}
+		r.b.Now = func() time.Time { return time.Now().Add(mergewindow.CheckCreateSettledAfter) }
 		stepUntilDrained(t, r, "rollback-replay")
 		if lower, top := g.check("head-2"), g.check("head-3"); lower != "success" || top != "failure" {
 			t.Fatalf("journal replay should preserve the merged head and fail the cancelled one, got head-2 %q and head-3 %q, posts %v", lower, top, g.posts())
@@ -602,8 +603,7 @@ func TestMergeBotDrain(t *testing.T) {
 	})
 	t.Run("drain_replays_only_unacknowledged_failure_posts", func(t *testing.T) {
 		r, g := lostStackRequest(t)
-		g.pulls[3].head = "pushed-after-the-call"
-		g.requests["request-1"].status, g.requests["request-1"].reason = mergebot.StackMergeFailed, "the pull request was updated"
+		moveStackTop(t, r, g)
 		g.onPost = func(post githubapp.CheckRunPost) {
 			if post.HeadSHA == "head-3" && post.Conclusion == "failure" {
 				g.failPostFor["failure"] = true
@@ -617,6 +617,7 @@ func TestMergeBotDrain(t *testing.T) {
 
 		mergebot.RestartForTest(r.b)
 		g.failPostFor["failure"], g.onPost = false, nil
+		r.b.Now = func() time.Time { return time.Now().Add(mergewindow.CheckCreateSettledAfter) }
 		stepUntilDrained(t, r, "rollback-partial-post")
 		if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 2 || g.check("head-3") != "failure" {
 			t.Fatalf("the replay should post once to each head in total: %v", failed)
@@ -627,8 +628,7 @@ func TestMergeBotDrain(t *testing.T) {
 		open := *g.pulls[2]
 		g.apply(2)
 		g.pulls[2].mergeCommit = ""
-		g.pulls[3].head = "pushed-after-the-call"
-		g.requests["request-1"].status, g.requests["request-1"].reason = mergebot.StackMergeFailed, "the pull request was updated"
+		moveStackTop(t, r, g)
 		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-merged-without-sha")
 		stepUntilDrained(t, r, "rollback-merged-without-sha")
 		if lower, top := g.check("head-2"), g.check("head-3"); lower != "success" || top != "failure" {
@@ -640,6 +640,106 @@ func TestMergeBotDrain(t *testing.T) {
 		r.step(t)
 		if lower := g.check("head-2"); lower != "success" {
 			t.Fatalf("the startup sweep cleared a success on a recorded merge after GitHub returned old state: head-2 at %q, posts %v", lower, g.posts())
+		}
+	})
+	t.Run("stale_top_head_cannot_cancel_a_pending_stack", func(t *testing.T) {
+		r, g := lostStackRequest(t)
+		recordFormerStackHead(t, r, "head-before-the-stack-request", -time.Minute)
+		topReads := 0
+		r.b.StagingGitHub = landingPullResponses{g, func(number int, state mergebot.PullRequestState) mergebot.PullRequestState {
+			if number == 3 {
+				topReads++
+				if topReads == 2 {
+					state.Head = "head-before-the-stack-request"
+				}
+			}
+			return state
+		}}
+		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-stale-top")
+		for range 3 {
+			r.step(t)
+		}
+		if requestStatus(g, "request-1") != mergebot.StackMergePending {
+			t.Fatal("control: the pending request must remain live")
+		}
+		if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 || drainedBy(t, r, "rollback-stale-top") {
+			t.Fatalf("a stale top head caused failure posts %v or a drained row %v while the request remained pending", failed, drainedIDs(t, r))
+		}
+	})
+	t.Run("failed_layer_read_keeps_the_merge_already_seen", func(t *testing.T) {
+		r, g := lostStackRequest(t)
+		open, err := g.PullRequest(t.Context(), stagingRepo, 2)
+		if err != nil || open.Merged || open.Head != "head-2" {
+			t.Fatalf("control: lower layer before merge = %+v, err=%v", open, err)
+		}
+		staging := r.first(t).ID
+		commit := g.apply(2)
+		sawMerge, failedTop := false, false
+		r.b.StagingGitHub = landingReadFailure{g, func(number int, state mergebot.PullRequestState) (mergebot.PullRequestState, error) {
+			if number == 2 && state.Merged && state.MergeCommit == commit {
+				sawMerge = true
+			}
+			if number == 3 && sawMerge {
+				failedTop = true
+				return mergebot.PullRequestState{}, errors.New("top layer read failed after the lower merge was seen")
+			}
+			return state, nil
+		}}
+		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-failed-layer-read")
+		r.step(t)
+		if !sawMerge || !failedTop {
+			t.Fatalf("control: saw lower merge=%t, failed resolving top layer=%t", sawMerge, failedTop)
+		}
+		rows, err := r.s.Merges(t.Context(), stagingRepo, staging)
+		if err != nil || len(rows) != 2 || len(rows[1].Layers) != 2 || rows[1].Layers[0].Commit != commit {
+			t.Errorf("the interrupted scan lost the lower layer's merge %s: rows=%+v, err=%v", commit, rows, err)
+		}
+
+		mergebot.RestartForTest(r.b)
+		moveStackTop(t, r, g)
+		r.b.StagingGitHub = landingPullResponses{g, func(number int, state mergebot.PullRequestState) mergebot.PullRequestState {
+			if number == 2 {
+				return open
+			}
+			return state
+		}}
+		stepUntilDrained(t, r, "rollback-failed-layer-read")
+		if lower, top := g.check("head-2"), g.check("head-3"); lower != "success" || top != "failure" {
+			t.Fatalf("want success on the recorded merge and failure on the cancelled top layer, got head-2 %q and head-3 %q", lower, top)
+		}
+	})
+	t.Run("drain_recovers_an_accepted_failure_post_with_no_reply", func(t *testing.T) {
+		r, g := lostStackRequest(t)
+		moveStackTop(t, r, g)
+		w := &landingLostCheckReply{landingGitHub: g, accepted: map[githubapp.CheckRunPost]int64{}}
+		r.b.StagingGitHub, r.b.Writes = w, w
+		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-lost-post-reply")
+		r.step(t)
+		if w.lostID == 0 || g.check("head-2") != "failure" || g.check("head-3") != "success" || drainedBy(t, r, "rollback-lost-post-reply") {
+			t.Fatalf("control: only the lower failure must take effect with its reply lost, posts %v", g.posts())
+		}
+		staging := r.first(t).ID
+		rows, err := r.s.Merges(t.Context(), stagingRepo, staging)
+		if err != nil || len(rows) != 2 || rows[1].FailurePlan.Posted != 0 ||
+			!slices.Equal(rows[1].FailurePlan.Heads, []string{"head-2", "head-3"}) {
+			t.Fatalf("control: the journal must hold both heads and no acknowledgement: rows=%+v, err=%v", rows, err)
+		}
+
+		mergebot.RestartForTest(r.b)
+		w.hideAccepted = true
+		r.step(t)
+		if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 1 || drainedBy(t, r, "rollback-lost-post-reply") {
+			t.Fatalf("a temporarily empty check listing must leave the attempt unresolved: %v", failed)
+		}
+		w.hideAccepted = false
+		stepUntilDrained(t, r, "rollback-lost-post-reply")
+		if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 2 || g.check("head-3") != "failure" {
+			t.Fatalf("the replay must recover the accepted check rather than posting its failure again: %v", failed)
+		}
+		var acknowledged int64
+		err = r.p.QueryRow(t.Context(), `select (failure_plan->'run_ids'->>'0')::bigint from merge_bot_merges where id=$1`, rows[1].ID).Scan(&acknowledged)
+		if err != nil || acknowledged != w.lostID {
+			t.Fatalf("replayed head recorded check run %d, want the accepted run %d, err=%v", acknowledged, w.lostID, err)
 		}
 	})
 	t.Run("reused_drain_id", func(t *testing.T) {
@@ -687,6 +787,70 @@ func (g landingPullResponses) PullRequest(ctx context.Context, repo string, numb
 		return pull, err
 	}
 	return g.answer(number, pull), nil
+}
+
+type landingReadFailure struct {
+	*landingGitHub
+	answer func(int, mergebot.PullRequestState) (mergebot.PullRequestState, error)
+}
+
+func (g landingReadFailure) PullRequest(ctx context.Context, repo string, number int) (mergebot.PullRequestState, error) {
+	pull, err := g.landingGitHub.PullRequest(ctx, repo, number)
+	if err != nil {
+		return pull, err
+	}
+	return g.answer(number, pull)
+}
+
+type landingLostCheckReply struct {
+	*landingGitHub
+	accepted     map[githubapp.CheckRunPost]int64
+	lostID       int64
+	hideAccepted bool
+}
+
+func (g *landingLostCheckReply) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
+	id, err := g.landingGitHub.PostCheck(ctx, repo, post)
+	if err != nil {
+		return id, err
+	}
+	g.accepted[post] = id
+	if post.Conclusion == "failure" && post.HeadSHA == "head-2" && g.lostID == 0 {
+		g.lostID = id
+		return 0, errors.New("GitHub accepted the check and lost the reply")
+	}
+	return id, nil
+}
+
+func (g *landingLostCheckReply) CheckRunForPost(_ context.Context, _ string, post githubapp.CheckRunPost) (int64, error) {
+	if g.hideAccepted {
+		return 0, nil
+	}
+	return g.accepted[post], nil
+}
+
+func moveStackTop(t *testing.T, r *stagingRig, g *landingGitHub) {
+	t.Helper()
+	const moved = "pushed-after-the-call"
+	g.pulls[3].head = moved
+	g.requests["request-1"].status, g.requests["request-1"].reason = mergebot.StackMergeFailed, "the pull request was updated"
+	recordFormerStackHead(t, r, moved, time.Minute)
+}
+
+func recordFormerStackHead(t *testing.T, r *stagingRig, newHead string, fromPost time.Duration) {
+	t.Helper()
+	tag, err := r.p.Exec(t.Context(), `with pull as (
+		insert into pull_request_heads(repo,number,head_sha,state) values($1,3,$3,'open')
+		on conflict(repo,number) do update set head_sha=excluded.head_sha returning repo,number
+	)
+	insert into pull_request_former_heads(repo,number,head_sha,event_at)
+	select p.repo,p.number,'head-3',m.posted_at+make_interval(secs=>$4::double precision)
+	from pull p join merge_bot_merges m on m.repo=p.repo
+	where m.staging=$2 and m.stack_call and m.posted_at is not null`,
+		stagingRepo, r.first(t).ID, newHead, fromPost.Seconds())
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("record top layer's former head: %d rows, err=%v", tag.RowsAffected(), err)
+	}
 }
 
 func pendingStack(t *testing.T) (*stagingRig, *landingGitHub) {
