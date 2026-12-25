@@ -17,8 +17,14 @@ key-value buckets are `envoy_dpop_proofs`, `legion_agents`, `legion_tasks`, `env
 `envoy_ci_evidence`, `envoy_fanout` and `envoy_fanout_liveness`.
 Apply the intake rows before starting the [webhook intake receiver](../../cmd/intake-receiver/README.md).
 `apply` and `check` read only the stores the table declares. They do not report, change, or
-delete undeclared streams such as `ENVOY_CI_REVISIONS`. See
+delete undeclared streams. See
 [the CI copy stream purge procedure](nats-hub.md#purging-the-ci-copy-stream).
+
+A stream that the table declared once and no row declares stays on its retired list
+(`topology.Retired()`) while a hub can still hold it: today `ENVOY_CI_REVISIONS`, with its durable
+`dispatch-ci-revisions`. `apply` and `check` leave it alone too, and each held run deletes it as it
+starts ([Retired streams](../writerhold/README.md#retired-streams)). A name leaves the list by a
+change of the table, once that delete is on record for every stack that held the stream.
 
 `ENVOY_CONTROL` captures `notifications.envoy.control.>` for 48 hours with deletes and purges
 denied and no per-message TTL. Its byte limit waits for the capacity bounds of INFRA-8632 and
@@ -80,9 +86,11 @@ envoy-infra topology list --json
 
 `list --json` prints one JSON object without connecting, at the table's own inputs:
 `version`, the table's version; `fileStore`, the bytes each hub member's JetStream file store
-needs for the byte limits of the stores that have one, with a tenth more for Raft logs and
-snapshots (`internal/topology.FileStore`; an unbounded bucket and a stream whose byte limit is
-owed add nothing); and `stores`, each with its `name`, `kind`, `owner`, `maxBytes`, `maxMsgs`, `maxAge`,
+needs for the byte limits of the stores that have one and of the retired streams, with a tenth more
+for Raft logs and snapshots (`internal/topology.FileStore`; an unbounded bucket and a stream whose
+byte limit is owed add nothing); `retired`, the retired list, each stream with its `name` and its
+last row's `maxBytes`, `replicas` and `consumers`, `[]` where no name is left, so that a reader
+sizes a hub for one and renders no fill alert for it; and `stores`, each with its `name`, `kind`, `owner`, `maxBytes`, `maxMsgs`, `maxAge`,
 `replicas`, `consumers`, `subjects` and `maxMsgsPerSubject`. The `kind` is `stream`, `bucket` (key-value) or `object`; the last two
 use their backing stream name, `KV_<bucket>` or `OBJ_<bucket>`.
 `subjects` are the subjects the store captures: a stream's declared subjects, a bucket's

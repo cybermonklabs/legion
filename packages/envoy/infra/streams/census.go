@@ -3,6 +3,7 @@ package streams
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -32,6 +33,10 @@ const recordsStream = "KV_" + bus.SessionConsumersBucket
 // creates the stream nor adds it to streams update's declared set.
 const retainedTaskStream = "KV_" + legiontasks.Bucket
 
+// contextRecordsStream is the stream of the context source's records, whose readers' positions no
+// other store holds, so no census deletes a consumer of it.
+const contextRecordsStream = "KV_envoy_context_records"
+
 // CutoverDone is a family's cutover row's state once the writer hold's convert has moved it.
 const CutoverDone = "done"
 
@@ -57,7 +62,8 @@ type ConsumerShape struct {
 	// FilterSubjects are the consumer's filter subjects, in any order.
 	FilterSubjects []string
 	// AnyFilter is a durable whose filter subjects its creator chooses, which the grant that makes
-	// it cannot hold back: the shape takes any, and FilterSubjects is empty.
+	// it cannot hold back: the shape takes any, and FilterSubjects is empty. The census judges the OSS
+	// Verify runner's by its filters all the same (Census).
 	AnyFilter bool
 	// Push is a consumer that delivers to a reply inbox its client's connection made for it
 	// (nats.Conn.NewInbox): nats.go's own, _INBOX.<nuid>, or <prefix>.<nuid> under one of Inboxes;
@@ -108,7 +114,10 @@ type ConsumerSet struct {
 // fallback form its intake creates while its grant refuses the shape's filters, one push consumer
 // over bus.DispatchDeliveryFallbackFilter; Dispatch's CI intake's durable (bus.DispatchCIDurable),
 // in the shape the intake creates it (bus.DispatchCIDurableConfig), a pull consumer with explicit
-// acknowledgement over the CI filters; the merge bot's runner durable
+// acknowledgement over the CI filters; the durables of Dispatch's CI repair answers, Dispatch's own
+// (bus.DispatchCINotificationsDurable) and the webhook listener's (bus.ListenerCIRepairsDurable, by
+// bus.ListenerCIRepairsDurableConfig), each a pull consumer with explicit acknowledgement over
+// contracts.GithubCIRepairFilter; the merge bot's runner durable
 // (bus.DispatchMergeBotRunnerDurable), a pull consumer with explicit acknowledgement under the run
 // subject of its deployment's project token, which the census does not know; the OSS Verify
 // runner's durable (natsgrant.OSSVFindDurable), a pull consumer with explicit acknowledgement
@@ -125,9 +134,9 @@ type ConsumerSet struct {
 // the intake's two route durables on its
 // delivery stream and its body store's readers' ordered consumers (stores.Declared); set's
 // daemons'; and on each declared bucket, its watchers' ordered consumers, delivering under _INBOX
-// or any listener machine's edge prefix. A push consumer under any of the CI intake, merge bot
-// runner, OSS Verify, consumer drill, ClickHouse, retention or proof-frontier names takes no shape:
-// a deliver subject is its creator's choosing, so it is removed.
+// or any listener machine's edge prefix. A push consumer under any of the CI intake, CI repair,
+// merge bot runner, OSS Verify, consumer drill, ClickHouse, retention or proof-frontier names is not
+// of its shape: a deliver subject is its creator's choosing.
 func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 	edges := make([]string, len(set.ListenerMachineIDs))
 	for index, machineID := range set.ListenerMachineIDs {
@@ -154,10 +163,11 @@ func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 			Push: true, DeliverGroup: config.DeliverGroup, AckPolicy: config.AckPolicy,
 		})
 	}
-	ci, clickHouse, retention := bus.DispatchCIDurableConfig(), bus.ClickHouseDurableConfig(), bus.RetentionDurableConfig()
+	ci, clickHouse, retention, repairs := bus.DispatchCIDurableConfig(), bus.ClickHouseDurableConfig(), bus.RetentionDurableConfig(), bus.ListenerCIRepairsDurableConfig()
 	shapes = append(shapes,
 		ConsumerShape{Stream: bus.Stream, Name: ci.Durable, FilterSubjects: filterSubjects(ci), AckPolicy: ci.AckPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: bus.DispatchCINotificationsDurable, FilterSubjects: []string{contracts.GithubCIRepairFilter()}, AckPolicy: nats.AckExplicitPolicy},
+		ConsumerShape{Stream: bus.Stream, Name: repairs.Durable, FilterSubjects: filterSubjects(repairs), AckPolicy: repairs.AckPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: bus.DispatchMergeBotRunnerDurable, AnyFilter: true, AckPolicy: nats.AckExplicitPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: natsgrant.OSSVFindDurable, AnyFilter: true, AckPolicy: nats.AckExplicitPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: natsgrant.ConsumerDrillDurable, AnyFilter: true, AckPolicy: nats.AckExplicitPolicy},
@@ -220,13 +230,15 @@ type CensusInput struct {
 	// MetaBarrier.Run with this hold's id): it answers nil only when one meta leader answered the
 	// barrier and the listing, every declared server's /raftz?group=_meta_ answering the same term
 	// and leader before the barrier and after the listing, and it returns listing's own error as
-	// listing returned it. The census decides and changes nothing until it answers nil, and a census
+	// listing returned it. The census removes and repairs nothing until it answers nil, and a census
 	// given none is UNKNOWN: a meta leader that has not applied its log can list a stream or a
 	// consumer short.
 	MetaBarrier func(ctx context.Context, listing func(context.Context) error) error
 	// Consumers are the declared consumer shapes but the recorded session consumers
 	// (DeclaredConsumers).
 	Consumers []ConsumerShape
+	// Retired is the topology table's retired list, topology.Retired() when nil.
+	Retired []topology.RetiredStream
 	// RecordedSessionConsumers reads the session consumers KV_envoy_session_consumers records, after
 	// the barrier on it, skipping the bucket's system keys (a key holding a '.': its sentinel
 	// envoy.bucket and the hold barrier hold.barrier).
@@ -251,30 +263,48 @@ type CensusInput struct {
 var ErrNotConverted = errors.New("the census runs only after convert")
 
 // Census lists every stream of the account on conn and every consumer of each stream it keeps, and
-// removes what the declared set does not name, except retainedTaskStream: a stream outside it,
-// removed with STREAM.DELETE; a consumer whose name matches no shape, or whose configuration
-// differs from its shape's, removed with CONSUMER.DELETE. Retention exempts only stream deletion:
-// the same setting checks, repairs and consumer reconciliation still apply. A declared or retained
-// stream that the server writes with no client
+// removes what the declared set does not name.
+//
+// A stream outside the set, but retainedTaskStream, it removes with STREAM.DELETE and fails naming.
+// A stream of the retired list (in.Retired) it leaves whole, a held run's own start deleting it, and
+// where a row has the name of one it leaves the durables the list names.
+//
+// A consumer whose name matches no shape it removes with CONSUMER.DELETE, a change and no failure,
+// where the stream's live retention, read under the hold, is limits. At any other a consumer's delete
+// takes each message no other consumer wants, so there it leaves the consumer, and one of
+// contextRecordsStream it leaves on any. A consumer that a shape names and whose configuration differs
+// it leaves too, since no command makes a declared consumer again on a stream that stays. The one
+// exception is the OSS Verify runner's durable, whose filters no grant holds back: one that reads a
+// private family of the notification stream (topology.PrivateFamilies) it removes at limits retention,
+// once the report holds the consumer's info. Whatever it leaves is Report.Left's, with why, and what
+// it does with that durable pages (Report.Pages).
+//
+// So its first write to the notification stream, before it reads a consumer of it, is the change to
+// limits retention, where a listener's setting has moved the stream to interest. That change pages.
+// Where the hub refuses it, the census deletes no consumer of that stream, judges every other, and
+// fails.
+//
+// A declared or retained stream that the server writes with no client
 // (streamset.ServerWrites: a source, a mirror, a subject transform, or a republish other than the
 // one its row declares) it fails naming the setting, and one that the hold's preflight does not
 // read (each declared stream outside streamset.HoldStreams) it updates back to the build's
-// configuration with STREAM.UPDATE, never deleted. One the preflight reads it updates nowhere: the
+// configuration with STREAM.UPDATE, never deleted. One the preflight reads it does not: the
 // preflight refuses such a stream before any held command runs (the writer hold's
 // ReadProtectedStreams), naming how to remove the setting before the hold, so under a hold the
 // census never meets one. A declared or retained stream that is sealed, or allows message schedules
 // or a per-message TTL its declaration does not (its row's, and the notification stream's under
 // in.Settings.NotificationsAllowMsgTTL), settings nats-server cannot turn off, fails the census
-// naming the setting, and it stops: the hold's window restores that stream from its backup. Every
-// listing it relies on runs inside in.MetaBarrier, and the census decides and changes nothing until
-// that barrier and its listings were answered by one meta leader; a listing is complete only when
+// naming the setting, and it stops: the hold's window restores that stream from its backup.
+//
+// Every listing it relies on runs inside in.MetaBarrier, and the census removes and repairs nothing
+// until that barrier and its listings were answered by one meta leader; a listing is complete only when
 // STREAM.LIST's own total equals the streams it returned, its missing list is empty and
 // STREAM.NAMES agrees (ListStreams), and each kept stream's CONSUMER.LIST is whole (ListConsumers);
-// otherwise the census is UNKNOWN and changes nothing. A
-// consumer in a shape's fresh form, <base>~<nuid>, is kept only when in.RecordedFreshNames names
-// it: under a hold no creator runs, so an unrecorded one is a crashed create's orphan, removed and
-// named. A consumer of a family whose store is gone (the gone names in.RecordedFreshNames reads) is
-// left as it is and named, neither a change nor a failure. The census writes, so it runs only as
+// otherwise the census is UNKNOWN. A
+// consumer in a shape's fresh form, <base>~<nuid>, is of its shape only when in.RecordedFreshNames
+// names it: under a hold no creator runs, so an unrecorded one is a crashed create's orphan, which no
+// shape names. A consumer of a family whose store is gone (the gone names in.RecordedFreshNames reads)
+// is left as it is and named. The census writes, so it runs only as
 // the operator inside a hold (held; check is the read-only word), only once every family is
 // converted, and reads the recorded session consumers and fresh names only after its barrier on
 // their bucket.
@@ -317,6 +347,15 @@ func census(ctx context.Context, conn Requester, in CensusInput, declared []stre
 		}
 	}
 	held := streamset.HoldStreams()
+	retired := in.Retired
+	if retired == nil {
+		retired = topology.Retired()
+	}
+
+	// The change to limits comes before the census reads a consumer of the stream, since at interest
+	// retention a consumer's delete takes messages with it.
+	var report Report
+	limited := report.limitNotifications(ctx, conn)
 
 	var streams []streamset.Info
 	var consumers map[string][]*nats.ConsumerInfo
@@ -339,13 +378,17 @@ func census(ctx context.Context, conn Requester, in CensusInput, declared []stre
 		return nil
 	})
 	if err != nil {
-		return Report{Unknown: []string{"the listing inside the meta barrier: " + err.Error()}}, nil
+		report.Unknown = append(report.Unknown, "the listing inside the meta barrier: "+err.Error())
+		return report, nil
 	}
-	var report Report
-	var kept []string
+	var kept []streamset.Info
 	for _, info := range streams {
 		name := info.Config.Name
 		stream, ok := keptStream(declared, name)
+		if _, listed := retiredStream(retired, name); !ok && listed {
+			report.Left = append(report.Left, Finding{Stream: name, What: "retired: a held run deletes it as it starts, but not while the table declares a stream of its name or with an overlapping subject"})
+			continue
+		}
 		if !ok {
 			if err := Request(ctx, conn, "$JS.API.STREAM.DELETE."+name, nil, nil); err != nil {
 				report.Failures = append(report.Failures, Finding{Stream: name, What: "undeclared, and its delete failed: " + err.Error()})
@@ -355,7 +398,7 @@ func census(ctx context.Context, conn Requester, in CensusInput, declared []stre
 			report.Changes = append(report.Changes, Finding{Stream: name, What: "removed"})
 			continue
 		}
-		kept = append(kept, name)
+		kept = append(kept, info)
 		if stream.Transient {
 			continue
 		}
@@ -388,23 +431,150 @@ func census(ctx context.Context, conn Requester, in CensusInput, declared []stre
 		}
 		report.Changes = append(report.Changes, Finding{Stream: name, What: "updated back to the build's configuration, without " + named})
 	}
-	for _, name := range kept {
-		for _, consumer := range consumers[name] {
-			if why, ok := goneName(gone, name, consumer.Name); ok {
-				report.Left = append(report.Left, Finding{Stream: name, Consumer: consumer.Name, What: why})
-				continue
-			}
-			if reason := shapeMismatch(shapes, fresh, name, consumer); reason != "" {
-				if err := Request(ctx, conn, "$JS.API.CONSUMER.DELETE."+name+"."+consumer.Name, nil, nil); err != nil {
-					report.Failures = append(report.Failures, Finding{Stream: name, Consumer: consumer.Name, What: reason + ", and its delete failed: " + err.Error()})
-					return report, nil
-				}
-				report.Failures = append(report.Failures, Finding{Stream: name, Consumer: consumer.Name, What: reason})
-				report.Changes = append(report.Changes, Finding{Stream: name, Consumer: consumer.Name, What: "removed"})
-			}
+	for _, info := range kept {
+		name := info.Config.Name
+		entry, _ := retiredStream(retired, name)
+		reading := consumerCensus{stream: name, shapes: shapes, fresh: fresh, gone: gone, retired: entry.Consumers}
+		if name == contextRecordsStream {
+			reading.keep = "no census deletes a consumer of this stream"
+		}
+		if name == bus.Stream && !limited {
+			reading.keep = "the stream was not read at limits retention"
+		}
+		if !report.judge(ctx, conn, reading, consumers[name]) {
+			return report, nil
 		}
 	}
 	return report, nil
+}
+
+// limitNotifications sets the notification stream to its row's limits retention where it stands at
+// another (LimitsRetention), and reports whether it was read at limits. The change pages, naming the
+// one setting that moves the stream to interest.
+func (r *Report) limitNotifications(ctx context.Context, conn Requester) bool {
+	changed, err := LimitsRetention(ctx, conn)
+	if changed {
+		r.Changes = append(r.Changes, Finding{Stream: bus.Stream, What: "set retention from Interest to Limits"})
+		r.Pages = append(r.Pages, Finding{Stream: bus.Stream, What: "it stood at another retention than its row's, which a session listener's " +
+			bus.NotificationsRetentionEnvVar + " (notificationsRetention) sets again unless it is changed"})
+	}
+	switch {
+	case err == nil:
+		return true
+	case !changed && answered(err):
+		r.Failures = append(r.Failures, Finding{Stream: bus.Stream, What: err.Error() + ": the census deletes no consumer of it", Err: err})
+	default:
+		r.Unknown = append(r.Unknown, err.Error())
+	}
+	return false
+}
+
+// consumerCensus is what the census judges one stream's consumers by.
+type consumerCensus struct {
+	stream  string
+	shapes  []ConsumerShape
+	fresh   map[string]bool
+	gone    map[string]string
+	retired []string
+	// keep is why no consumer of the stream is deleted, and empty where one may be (keepConsumers).
+	keep string
+}
+
+// judge leaves or deletes each of listed, the consumers of c.stream, by the census's rule (Census),
+// and reports whether the census goes on: not past a read that fails, nor past a delete that does.
+func (r *Report) judge(ctx context.Context, conn Requester, c consumerCensus, listed []*nats.ConsumerInfo) bool {
+	read := c.keep != ""
+	for _, consumer := range listed {
+		finding := Finding{Stream: c.stream, Consumer: consumer.Name}
+		if slices.Contains(c.retired, consumer.Name) {
+			continue
+		}
+		if why, ok := goneName(c.gone, c.stream, consumer.Name); ok {
+			finding.What = why
+			r.Left = append(r.Left, finding)
+			continue
+		}
+		var declared bool
+		finding.What, declared = shapeMismatch(c.shapes, c.fresh, c.stream, consumer)
+		families := privateFamilies(consumer.Config)
+		private := c.stream == bus.Stream && consumer.Name == natsgrant.OSSVFindDurable && len(families) > 0
+		if private {
+			finding.What = fmt.Sprintf("its filter subjects %v read the private families %s", filterSubjects(consumer.Config), strings.Join(families, ", "))
+		}
+		switch {
+		case finding.What == "":
+			continue
+		case declared && !private:
+			r.Left = append(r.Left, finding)
+			continue
+		}
+		if !read {
+			info, unknown := presentInfo(ctx, conn, c.stream)
+			if unknown != "" {
+				r.Unknown = append(r.Unknown, unknown)
+				return false
+			}
+			c.keep, read = keepConsumers(info), true
+		}
+		if private {
+			r.Pages = append(r.Pages, Finding{Stream: finding.Stream, Consumer: finding.Consumer, What: finding.What + ": have its maker choose filters that read none of them"})
+		}
+		if c.keep != "" {
+			finding.What += "; left, since " + c.keep
+			r.Left = append(r.Left, finding)
+			continue
+		}
+		if private {
+			var info json.RawMessage
+			if err := Request(ctx, conn, "$JS.API.CONSUMER.INFO."+c.stream+"."+consumer.Name, nil, &info); err != nil {
+				r.Unknown = append(r.Unknown, err.Error())
+				return false
+			}
+			r.Infos = append(r.Infos, Finding{Stream: finding.Stream, Consumer: finding.Consumer, What: string(info)})
+		}
+		if err := Request(ctx, conn, "$JS.API.CONSUMER.DELETE."+c.stream+"."+consumer.Name, nil, nil); err != nil {
+			finding.What += ", and its delete failed: " + err.Error()
+			r.Failures = append(r.Failures, finding)
+			return false
+		}
+		finding.What = "removed: " + finding.What
+		r.Changes = append(r.Changes, finding)
+	}
+	return true
+}
+
+// keepConsumers is why the census deletes no consumer of the stream info describes, as the hub
+// listed it under the hold, and empty where its live retention is limits, the one retention at which a
+// consumer's delete takes no message.
+func keepConsumers(info streamset.Info) string {
+	switch {
+	case info.Config.Name == contextRecordsStream:
+		return "no census deletes a consumer of this stream"
+	case info.Config.Retention != nats.LimitsPolicy:
+		return "the stream stands at " + info.Config.Retention.String() + " retention, where its delete takes each message that no other consumer wants"
+	}
+	return ""
+}
+
+// privateFamilies are the private families of the notification stream (topology.PrivateFamilies)
+// that a consumer of config's filters reads, every one of them for a consumer with no filter.
+func privateFamilies(config nats.ConsumerConfig) []string {
+	filters := filterSubjects(config)
+	if len(filters) == 0 {
+		filters = []string{">"}
+	}
+	return slices.DeleteFunc(topology.PrivateFamilies(), func(family string) bool {
+		return !slices.ContainsFunc(filters, func(filter string) bool { return topology.SubjectsOverlap(filter, family) })
+	})
+}
+
+// retiredStream is the stream of retired named name, and false for a name it does not hold.
+func retiredStream(retired []topology.RetiredStream, name string) (topology.RetiredStream, bool) {
+	at := slices.IndexFunc(retired, func(stream topology.RetiredStream) bool { return stream.Name == name })
+	if at < 0 {
+		return topology.RetiredStream{}, false
+	}
+	return retired[at], true
 }
 
 // keptStream is the declared stream named name, the intake's stores among them (rows of the
@@ -460,16 +630,16 @@ func unswitchable(stream streamset.Stream, info streamset.Info) string {
 
 // shapeMismatch is why consumer, of stream, matches no shape, and empty when one takes it: no shape
 // of its stream names it, the one that does has another configuration, or its name is a shape's
-// fresh form that fresh, the recorded fresh names, does not hold.
-func shapeMismatch(shapes []ConsumerShape, fresh map[string]bool, stream string, consumer *nats.ConsumerInfo) string {
-	mismatch := ""
+// fresh form that fresh, the recorded fresh names, does not hold. declared reports that a shape names
+// it, so only its configuration differs.
+func shapeMismatch(shapes []ConsumerShape, fresh map[string]bool, stream string, consumer *nats.ConsumerInfo) (why string, declared bool) {
 	for _, shape := range shapes {
 		if shape.Stream != stream {
 			continue
 		}
 		if shape.Ordered {
 			if orderedWatcher(stream, consumer.Config, shape.Inboxes) {
-				return ""
+				return "", true
 			}
 			continue
 		}
@@ -478,19 +648,19 @@ func shapeMismatch(shapes []ConsumerShape, fresh map[string]bool, stream string,
 			continue
 		}
 		if freshFormOf(taken.Name, consumer.Name) && !fresh[consumer.Name] {
-			mismatch = "a fresh name of " + taken.Name + " that no selection record names: under a hold no creator runs, so it is a crashed create's orphan"
+			why = "a fresh name of " + taken.Name + " that no selection record names: under a hold no creator runs, so it is a crashed create's orphan"
 			continue
 		}
 		reason := configMismatch(taken, consumer.Config)
 		if reason == "" {
-			return ""
+			return "", true
 		}
-		mismatch = "named for " + taken.Name + ", but " + reason
+		why, declared = "named for "+taken.Name+", but "+reason, true
 	}
-	if mismatch != "" {
-		return mismatch
+	if why == "" {
+		why = "its name matches no declared consumer"
 	}
-	return "its name matches no declared consumer"
+	return why, declared
 }
 
 // goneName is why consumer, of stream, is a gone family's (the gone names

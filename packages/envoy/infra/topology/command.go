@@ -99,9 +99,11 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
       key records. Unset, apply writes no record.
   list prints the declared table, at its own inputs, as one JSON object without connecting: the
     table's version, fileStore (the bytes each hub member's file store needs: the byte limits of
-    the stores that have one, with a tenth more for Raft; a store without a byte limit adds
-    nothing), and each store's name, kind, owner, byte and message limits, age, copies and
-    durables, and an owed max_msg_size with its floor and the issues that owe it.
+    the stores that have one and of the retired streams, with a tenth more for Raft; a store
+    without a byte limit adds nothing), retired (each stream no row declares now that a hub can
+    still hold: its name and its last row's byte limit, copies and durables), and each store's
+    name, kind, owner, byte and message limits, age, copies and durables, and an owed
+    max_msg_size with its floor and the issues that owe it.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. apply and deny-check also take --google-audience
