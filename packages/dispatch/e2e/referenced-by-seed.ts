@@ -52,7 +52,7 @@ export const LIST_SHOW_MORE = {
 } as const satisfies Record<ListSurface, string>;
 
 export function widthOf(testInfo: TestInfo): number {
-  return testInfo.project.name === "iphone" ? 390 : 1440;
+  return ["iphone", "iphone-alone"].includes(testInfo.project.name) ? 390 : 1440;
 }
 
 export async function listControl(

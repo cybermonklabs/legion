@@ -1,19 +1,18 @@
 /** The first page of an issue's Referenced by list, and the next, as today's header and the new
  *  page's Details draw them, against the same surface's rows of today's whole read, for a reader
- *  who may read every source and one who may not; and the time each step of the click takes on the
- *  page's own clock with the processor slowed four times.
+ *  who may read every source and one who may not; and the count the new page's Show more and its
+ *  margin's control name only once the count's read answers. The time each step of the click
+ *  takes is e2e/referenced-by-clocks.e2e.ts's.
  *
  *  @stack real The server decides which of the issue's links the first page holds, for the surface
  *  that asks and the person reading: filtered and grouped by source as each surface draws them,
  *  ordered with ties broken as today's whole read breaks them, less the rows the access rule
- *  withholds from the reader, one page at a time, and the count of the rows its pages hold; and the
- *  clocks read the real server's answer reaching the page. */
+ *  withholds from the reader, one page at a time, and the count of the rows its pages hold. */
 
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { referencedByRowKey } from "../web/src/features/refs/referenced-by-keys";
-import { armActClocks, installActClocks, readActClocks, readCountTime } from "./act-clocks";
 import { viewportAt } from "./issue-page";
 import {
   COUNT_ROUTE,
@@ -45,24 +44,8 @@ import { asUser } from "./users";
 
 test.describe.configure({ mode: "serial" });
 
-const CLOCK_LIMIT_MS = 200;
-
-const COUNTED_SHOW_MORE = new RegExp(
-  `^${CONTROL_LABELS.show_more} \\(\\d+ ${CONTROL_LABELS.show_more_left}\\)$`,
-  "u"
-);
-
 interface ListPage {
   readonly items?: readonly WholeEdge[];
-}
-
-async function slowTheProcessor(page: Page): Promise<() => Promise<void>> {
-  const cpu = await page.context().newCDPSession(page);
-  await cpu.send("Emulation.setCPUThrottlingRate", { rate: 4 });
-  return async () => {
-    await cpu.send("Emulation.setCPUThrottlingRate", { rate: 1 });
-    await cpu.detach();
-  };
 }
 
 function readsTheList(reference: string): (request: Request) => boolean {
@@ -100,72 +83,17 @@ function drawnTimes(panel: Locator): Promise<(string | null)[]> {
     );
 }
 
-async function slowedPage(
-  browser: Browser,
-  testInfo: TestInfo,
-  login: Reader
-): Promise<{
-  page: Page;
-  close: () => Promise<void>;
-}> {
-  const context = await asUser(browser, login);
-  try {
-    const page = await context.newPage();
-    await page.setViewportSize(viewportAt(widthOf(testInfo)));
-    const restore = await slowTheProcessor(page);
-    return {
-      close: async () => {
-        try {
-          await restore();
-        } catch {
-        } finally {
-          await context.close();
-        }
-      },
-      page,
-    };
-  } catch (error) {
-    await context.close();
-    throw error;
-  }
-}
-
-async function noteCountTime(
-  page: Page,
-  testInfo: TestInfo,
-  login: Reader,
-  what: string
-): Promise<void> {
-  const counted = await readCountTime(page, what);
-  const said = `REFERENCED-BY-COUNT-TIME details ${widthOf(testInfo)} ${Math.round(counted)}`;
-  console.log(`${said} ${login}`);
-  testInfo.annotations.push({ description: `${said} ${login}`, type: "count-time" });
-}
-
-async function holdThreeClocks(
-  page: Page,
-  testInfo: TestInfo,
-  surface: ListSurface,
-  login: Reader,
-  what: string
-): Promise<void> {
-  const clocks = await readActClocks(page, what);
-  const readings = {
-    "answer-to-rows": clocks.rows - clocks.answered,
-    "click-to-region": clocks.region - clocks.click,
-    "click-to-send": clocks.sent - clocks.click,
-  };
-  const width = widthOf(testInfo);
-  const said = `REFERENCED-BY-CLOCKS ${surface} ${width} ${login} ${Object.entries(readings)
-    .map(([name, ms]) => `${name} ${ms.toFixed(1)}`)
-    .join(" ")}`;
-  console.log(said);
-  testInfo.annotations.push({ description: said, type: "act-clocks" });
-  for (const [name, ms] of Object.entries(readings)) {
-    expect
-      .soft(ms, `${what}: ${name} took ${ms.toFixed(1)} ms, past ${CLOCK_LIMIT_MS} ms`)
-      .toBeLessThanOrEqual(CLOCK_LIMIT_MS);
-  }
+async function holdTheCount(page: Page): Promise<() => void> {
+  const released = Promise.withResolvers<void>();
+  await page.route(
+    (url) => url.pathname === COUNT_ROUTE,
+    async (route) => {
+      const response = await route.fetch();
+      await released.promise;
+      await route.fulfill({ response });
+    }
+  );
+  return () => released.resolve();
 }
 
 async function firstPageAndNext(
@@ -177,10 +105,12 @@ async function firstPageAndNext(
 ): Promise<void> {
   const rows = await readerRows(seeded, login, surface);
   const what = `${surface}'s list as ${login} at ${widthOf(testInfo)} px`;
-  const { close, page } = await slowedPage(browser, testInfo, login);
+  const context = await asUser(browser, login);
   try {
+    const page = await context.newPage();
+    await page.setViewportSize(viewportAt(widthOf(testInfo)));
     const traffic = await watchLoad(page);
-    await installActClocks(page, PAGE_ROUTE);
+    const releaseTheCount = surface === "details" ? await holdTheCount(page) : undefined;
     const control = await listControl(page, seeded, surface);
     const pageReads: Request[] = [];
     page.on("request", (request) => {
@@ -191,11 +121,6 @@ async function firstPageAndNext(
       surface === "details"
         ? page.waitForResponse((response) => new URL(response.url()).pathname === COUNT_ROUTE)
         : undefined;
-    await armActClocks(
-      page,
-      LIST_PANELS[surface],
-      surface === "details" ? COUNTED_SHOW_MORE : undefined
-    );
     await control.click();
 
     const first = await firstRead;
@@ -203,8 +128,6 @@ async function firstPageAndNext(
       readName(first),
       `${what}: the first read the click on Referenced by sends is not the first page of the surface's rows; a read of every link answers the whole list at once`
     ).toBe(`GET ${PAGE_ROUTE} surface=${surface} offset=0`);
-    await holdThreeClocks(page, testInfo, surface, login, what);
-    if (surface === "details") await noteCountTime(page, testInfo, login, what);
 
     expect(
       await pageKeys(first, `${what}'s first page`),
@@ -217,7 +140,18 @@ async function firstPageAndNext(
       .poll(() => drawnTimes(panel), { message: `${what} draws other rows than its first page` })
       .toEqual(rows.slice(0, PAGE_ROWS).map((edge) => edge.created_at));
     const more = panel.locator(LIST_SHOW_MORE[surface]);
-    if (surface === "details") {
+    if (releaseTheCount === undefined) {
+      await expect(more).toHaveText(CONTROL_LABELS.show_more);
+    } else {
+      await expect(
+        more,
+        `${what}: Show more names a count before the count's read answers`
+      ).toHaveText(CONTROL_LABELS.show_more);
+      await expect(
+        control,
+        `${what}: the margin's control names a count before the count's read answers`
+      ).toHaveText(PROPERTY_LABELS.referenced_by);
+      releaseTheCount();
       const count = await countAnswer;
       expect(
         ((await count?.json()) as { count?: number } | undefined)?.count,
@@ -225,8 +159,6 @@ async function firstPageAndNext(
       ).toBe(rows.length);
       await expect(more).toHaveText(showMoreName(rows.length - PAGE_ROWS));
       await expect(control).toHaveText(`${PROPERTY_LABELS.referenced_by} (${rows.length})`);
-    } else {
-      await expect(more).toHaveText(CONTROL_LABELS.show_more);
     }
     await expectNothingLater(page, traffic, () => expect(more).toBeVisible());
     expect(pageReads.map(readName), `${what} read a page the reader did not ask for`).toEqual([
@@ -257,12 +189,12 @@ async function firstPageAndNext(
       await expect(more).toHaveText(showMoreName(rows.length - 2 * PAGE_ROWS));
     }
   } finally {
-    await close();
+    await context.close();
   }
 }
 
-// SLOW(>=2s): fifty links written through the API, then for each of two readers one load of
-test("today's header opens Referenced by on its first page from one first-page read, holds the three clocks of INFRA-1196's R43 on the click, and Show more reads the next @phone", async ({
+// SLOW(>=2s): fifty links seeded, then two readers each load the issue and read two pages.
+test("today's header opens Referenced by on its first page from one first-page read, and Show more reads the next @phone", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(60_000);
@@ -270,8 +202,8 @@ test("today's header opens Referenced by on its first page from one first-page r
   for (const login of READERS) await firstPageAndNext(browser, testInfo, seeded, "header", login);
 });
 
-// SLOW(>=2s): fifty links written through the API, then for each of two readers one load of the
-test("the new page's References opens Referenced by on its first page from one first-page read, holds the three clocks of INFRA-1196's R43 on the click, and Show more reads the next @phone", async ({
+// SLOW(>=2s): fifty links seeded, then two readers each load the issue and read two pages.
+test("the new page's References opens Referenced by on its first page from one first-page read, names its count only once the count answers, and Show more reads the next @phone", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(60_000);

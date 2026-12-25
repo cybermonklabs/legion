@@ -691,11 +691,12 @@ Pass no `DISPATCH_E2E_PG_IMAGE` (`--test_env`): the command names `DISPATCH_E2E_
 
 ### The alone and embedder targets
 
-All five targets use Bazel's PostgreSQL and the browser each profile launches: Chromium, Firefox or WebKit.
+All six targets use Bazel's PostgreSQL and the browser each profile launches: Chromium, Firefox or WebKit.
+`//packages/dispatch:e2e_chromium_alone` declares every wall-clock spec, and `//packages/dispatch:e2e_iphone_alone` declares the one spec its `iphone-alone` project runs, `e2e/referenced-by-clocks.e2e.ts`.
 `e2e/name-files.sh` uses unprivileged user namespaces to bind declared files over `/etc/hosts` and `/etc/resolv.conf`.
 Bazel runs these targets on the job runner rather than a remote executor. If a bind fails, the script stops before launching Playwright.
 Bazel stores the Playwright report and traces in the target's `test.outputs`, not in the checkout or the workflow's temporary directory.
-The four alone and bus targets also write the blob report and row count the browser row reader reads (`blob-report/report-alone-<project>.zip`, `rows/alone-<project>.txt`, `e2e/sealed-browser-run.sh`).
+The five alone and bus targets also write the blob report and row count the browser row reader reads (`blob-report/report-alone-<project>.zip`, `rows/alone-<project>.txt`, `e2e/sealed-browser-run.sh`).
 Their `dispatch-e2e-record/workers/worker-0/dispatch.log` holds the Dispatch server and Playwright output, and `dispatch-e2e-record/workers/worker-0/postgres.log` holds the stack's PostgreSQL log.
 The three stub engine targets write the same files through `e2e/stub-browser-run.sh`. They start no Dispatch or PostgreSQL server.
 
@@ -1130,7 +1131,7 @@ Both send timings run: after the sending state renders, and before that render.
 These rows require unchanged window and box offsets, not only an absence of focus or scroll calls.
 
 `bun run e2e:deployed` leaves out the recorded-response projects and the non-default clock and bus projects. To select the clock projects against the same deployed base URL, run:
-`bun run build:contracts && PLAYWRIGHT_BASE_URL=… bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone --project=webkit-alone --workers=1`,
+`bun run build:contracts && PLAYWRIGHT_BASE_URL=… bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone --project=iphone-alone --project=webkit-alone --workers=1`,
 which is `bun run e2e:clock` less the SPA build that script runs first and a deployed run has
 no use for. `bunx` and not a bare `playwright`, which is on no PATH here (`command -v
 playwright` in this package exits 1), and `build:contracts` because a fresh checkout has no
@@ -1167,7 +1168,7 @@ new paragraph and a comment renders formatted there, where `crypto.randomUUID` d
 `e2e/keyed-writes.e2e.ts` on that same origin, where the browser has no `navigator.locks`, so a
 tab holds the person's writes for another tab's sign-out on a renewed lease rather than on that
 tab's lock.
-The last three projects run the rows whose claim is a wall-clock time, with the machine to
+The last four projects run the rows whose claim is a wall-clock time, with the machine to
 themselves: `chromium-alone` runs `e2e/heavy-bodies.e2e.ts` and `e2e/nested-directive.e2e.ts`
 (a card draws without holding the main thread for a second)
 and `e2e/agent-workspace-timing.e2e.ts` (a sleeping live view of an ordinary conversation comes
@@ -1217,15 +1218,21 @@ DISPATCH_E2E_DEEP_SAMPLES=20 bun run e2e -- --project=chromium-alone \
   e2e/deep-documents.e2e.ts --workers=1
 ```
 
+`chromium-alone` also runs `e2e/referenced-by-clocks.e2e.ts`, which times the click on Referenced by in today's header and in the new page's References, with the processor slowed four times.
+Each of its three clocks must be at most 200 ms: from the click to the list's first frame, from the click to the first page's read, and from that read's answer to the frame that draws its rows.
+The new page's row also notes the time from the click to the count its Show more names.
+`iphone-alone` runs that file alone, in Chromium with the iPhone 13 profile at 390 px; it sets `default: false`, `workers: 1` and `retries: 0`, as the other wall-clock projects do.
+What the same click reads and draws is held with no clock by `e2e/referenced-by-pages.e2e.ts`, in `chromium` and `iphone`.
+
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
 Each sets `default: false`, so a run that names no project runs none of their rows. Each caps
 its own workers at one.
 Run wall-clock tests with one worker so that other rows do not affect the readings.
 `e2e/main-thread-hold.ts` fails a measuring row of `e2e/heavy-bodies.e2e.ts` or
 `e2e/nested-directive.e2e.ts` if the run uses more than one worker.
-`e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`, `e2e/deep-documents.e2e.ts`, `e2e/model-aid-latency.e2e.ts`, and `e2e/textarea-list-newline-timing.e2e.ts` read their own clocks and take the one worker from the command that runs them.
-Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
-workspace budget check, use
+`e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`, `e2e/deep-documents.e2e.ts`, `e2e/model-aid-latency.e2e.ts`, `e2e/referenced-by-clocks.e2e.ts`, and `e2e/textarea-list-newline-timing.e2e.ts` read their own clocks and take the one worker from the command that runs them.
+Run `bun run e2e:clock` to select all four projects with `--workers=1`.
+To run just the workspace budget check, use
 `bun run e2e -- --project=chromium-alone e2e/agent-workspace-budget.e2e.ts --workers=1`.
 Use `--project=<name>` because the option takes multiple values and would read the file after
 a space as a second project name.
@@ -2023,14 +2030,14 @@ and the target's deadline, read from one attempt per row, holds each run.
 `aloneProjects`:
 The projects a command names: the rows whose claim is a wall-clock time, with the machine to
 themselves.
-Each sets `default: false`, which leaves all three out of a run that names no project and
+Each sets `default: false`, which leaves all four out of a run that names no project and
 takes nothing from a run that names one. `filterProjects` answers
 `projects.filter(p => includeNonDefault || p.default)` where the command line named no
 project, and ignores `default` altogether where it named any (`function filterProjects` at
 node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/runner/index.js:2134);
 `default?: boolean` is a field of `TestProject` and is `true` where it is unset
 (playwright/types/test.d.ts:170). So `--project=chromium-alone` selects this project as it
-always did, `bun run e2e:clock` selects all three, and a run that names none holds no row of
+always did, `bun run e2e:clock` selects all four, and a run that names none holds no row of
 theirs.
 That field is also what keeps a file filter cheap, and it replaced something that did not.
 Each of these projects named every project before it in `dependencies`: that ordered the run,
@@ -2043,7 +2050,7 @@ What gives these rows the quiet machine is no longer the order they run in: it i
 worker wide. For the rows that measure through `e2e/main-thread-hold.ts` the row itself holds
 the run to that: its guard fails a measuring row in a run of more than one worker rather than
 reporting timing contaminated by those workers.
-`agent-workspace-budget.e2e.ts`, `e2e/deep-documents.e2e.ts`, and `e2e/model-aid-latency.e2e.ts` read their own clocks.
+`agent-workspace-budget.e2e.ts`, `e2e/deep-documents.e2e.ts`, `e2e/model-aid-latency.e2e.ts`, and `e2e/referenced-by-clocks.e2e.ts` read their own clocks.
 For those files, the refusal at the top of `e2e/playwright.config.ts` (`timingFile`) prints `--workers=1`, and
 `bun run e2e:clock` names it too.
 Each still caps its own workers at one, which holds a project's own rows to one at a time
@@ -2072,6 +2079,7 @@ the editor call bounds and records the first-screen and key-to-display p90s, and
 `textarea-list-newline-timing.e2e.ts` also runs only in `chromium-alone`: it times the newline
 key in each writing box on a text of the boxes' size, and the key's other rows run in `chromium`,
 in `textarea-list-continue.e2e.ts`.
+`referenced-by-clocks.e2e.ts` runs in `chromium-alone` at 1440 px and in `iphone-alone`, which runs no other file, at 390 px, since its clocks are claimed at both widths.
 The clock projects select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
 their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it
 asserts, because what puts it here is that its claim is a wall-clock time, and
@@ -2221,7 +2229,7 @@ One retry on CI, none locally. A row that fails once and passes on the retry is 
 `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
 publishes its flake rate from. Locally a retry would hide a failure the developer is looking
 at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-none of its own: the three `-alone` projects, `chromium-bus`, `chromium-layout`, the two `visual` projects, the two stubbed projects and the multiprocess project each set
+none of its own: the four `-alone` projects, `chromium-bus`, `chromium-layout`, the two `visual` projects, the two stubbed projects and the multiprocess project each set
 `retries: 0`, each for a reason its own paragraph gives.
 
 `reporter`:

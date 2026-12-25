@@ -8,6 +8,7 @@ E2E_CLOCK_SPECS = [
     "e2e/heavy-bodies.e2e.ts",
     "e2e/model-aid-latency.e2e.ts",
     "e2e/nested-directive.e2e.ts",
+    "e2e/referenced-by-clocks.e2e.ts",
     "e2e/textarea-list-newline-timing.e2e.ts",
 ]
 
