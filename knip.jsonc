@@ -138,6 +138,10 @@
         "test/stopping-session.ts"
       ]
     },
+    "plugins/pi-dispatch": {
+      "entry": ["src/extension.ts", "src/**/*.test.ts", "test/**/*.test.ts"],
+      "ignoreDependencies": ["@legion/envoy-client"]
+    },
     "packages/pi-legion": {
       "entry": [
         "scripts/skill-scenarios/worker-pane.ts",

@@ -196,15 +196,15 @@ bun_build(
             ":verification_results_bundle",
             "//:bazel_pins",
             "//packages/dispatch:e2e/fake-listener-account-token",
-            "//packages/envoy-client:dispatch_cli_bundle",
             "//packages/envoy/cmd/dispatch:dispatch_test_plain",
             "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
+            "//plugins/pi-dispatch:dispatch_cli_bundle",
             "//scripts/e2e/lib:reads_verification_results",
         ],
         deadline = 60,
         env = {
             "VERIFICATION_RESULTS_BUNDLE_RUNFILE": "$(rlocationpath :verification_results_bundle)",
-            "VERIFICATION_RESULTS_CLI_RUNFILE": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)/dispatch.js",
+            "VERIFICATION_RESULTS_CLI_RUNFILE": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)/dispatch.js",
             "VERIFICATION_RESULTS_DISPATCH_RUNFILE": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
             "VERIFICATION_RESULTS_E2E_CASES": ",".join(cases),
             "VERIFICATION_RESULTS_NATSD_RUNFILE": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
@@ -261,13 +261,13 @@ _BROKER_PROOFS = {
             "//:bazel_pins",
             "//packages/daemon/internal/daemon:rig_binary",
             "//packages/daemon/internal/runtime/sandbox:testdata/golden/pod-with-dispatch-broker.json",
-            "//packages/envoy-client:dispatch_cli_bundle",
             "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+            "//plugins/pi-dispatch:dispatch_cli_bundle",
             "//scripts/e2e/lib:reads_live_daemon_proof",
         ],
         deadline = 60,
         env = {
-            "LEGION_E2E_BROKER_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)/dispatch.js",
+            "LEGION_E2E_BROKER_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)/dispatch.js",
             "LEGION_E2E_BROKER_CLIENTS": "$(rlocationpath :dispatch_broker_clients_bundle)/dispatch-broker-clients.js",
             "LEGION_E2E_DRIVER": "$(rlocationpath //packages/daemon/internal/daemon:rig_binary)",
             "LEGION_TEST_BUILD_BAZEL": "1",
@@ -332,6 +332,20 @@ bun_test(
         "third-party-notices.ts",
     ],
     directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_plugin_skills",
+    size = "small",
+    srcs = ["plugin-skills.test.ts"],
+    bun_args = ["scripts/plugin-skills.test.ts"],
+    data = [
+        "plugin-skills.ts",
+        "//skills:skill_files",
+    ],
+    directory = "",
+    install = False,
     script = None,
 )
 
@@ -412,6 +426,7 @@ bun_test(
         "//packages/pi-shared:ARCHITECTURE.md",
         "//packages/proof-editor:ARCHITECTURE.md",
         "//packages/test-fixtures:ARCHITECTURE.md",
+        "//plugins/pi-dispatch:ARCHITECTURE.md",
     ],
     directory = "",
     script = None,
@@ -496,6 +511,7 @@ exports_files(
         "bundled-dependencies.ts",
         "daemon-contract.sh",
         "pi-plugin-prepack.sh",
+        "plugin-skills.ts",
         "third-party-notices.ts",
     ],
     visibility = [
@@ -508,6 +524,7 @@ exports_files(
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//packages/pi-shared:__pkg__",
+        "//plugins/pi-dispatch:__pkg__",
     ],
 )
 

@@ -120,7 +120,6 @@ out
 .nuxt
 dist
 packages/*/dist/
-packages/envoy-client/dist-cli/
 packages/claude-envoy/legion/
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts

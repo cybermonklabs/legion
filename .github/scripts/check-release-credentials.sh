@@ -5,7 +5,7 @@
 # credentials and runs no dependency code: only release-push.sh, git, gh, jq, sha256sum, skopeo,
 # npm view and npm publish and a handful of pinned actions, with no cache restored and the deploy
 # key only in the env of the steps that push. (release.yaml's one publish job publishes the
-# packages of its four build jobs, one after another.)
+# packages of its build jobs, one after another.)
 # This check pins that shape, so a later edit cannot undo it quietly:
 #
 # 1. A credentialed job — one whose `permissions` grants contents, id-token, attestations,
@@ -95,6 +95,7 @@
 # dispatch-ci-input-scan.sh unpacks archives as data and runs the same private-name check.
 # release-registry-image.sh reads registry metadata and verifies an attestation. It
 # sources nothing and uses the runner's own tools, without running any image it reads.
+# release-npm-package-exists.sh sources nothing and runs `npm view` and jq alone.
 # The classification is of a command a step runs, never of a word a comment or another command's
 # argument holds: a script named only that way is no exemption. A step whose `uses:` is a local
 # action and no DEPENDENCY_USES entry is read through that action's action.yml: a composite action's
@@ -195,6 +196,7 @@ NOT_DEPENDENCY_SCRIPTS = (
     ".github/scripts/dispatch-ci-input-scan.sh",
     ".github/scripts/release-create.sh",
     ".github/scripts/release-publish-npm.sh",
+    ".github/scripts/release-npm-package-exists.sh",
     ".github/scripts/release-publish-index.sh",
     ".github/scripts/release-registry-image.sh",
     ".github/scripts/repo-paths.sh",

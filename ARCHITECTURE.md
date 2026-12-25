@@ -2,7 +2,7 @@
 
 Legion runs coding agents on issues tracked in Dispatch and brings each one back as a pull request.
 This file holds what the code cannot show for the repository as a whole: the design principles, the parts and why the work is split between them, what crosses between them, and how they are built and run.
-Each package under `packages/` has an `ARCHITECTURE.md` of its own, which answers the same questions inside that package.
+Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md` of its own, which answers the same questions inside that package.
 `AGENTS.md` says how to work in the code, and `README.md` describes each part for the people who use it.
 
 ## Design principles
@@ -69,18 +69,21 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - `packages/pi-envoy/ARCHITECTURE.md`: the Oh My Pi plugin every session loads, with the Envoy tools and the `dispatch` command.
 
+- `plugins/pi-dispatch/ARCHITECTURE.md`: Dispatch for Oh My Pi, the `dispatch` command on `PATH` and the Dispatch skills; it is not on npm, no installer installs it, and no pod loads the copy the worker image carries.
+
 - `packages/pi-legion/ARCHITECTURE.md`: the Oh My Pi plugin a Legion pane loads beside pi-envoy, with the `legion` tool and the task agents workers run.
 
 - `packages/daemon/stockgit/ARCHITECTURE.md`: the public Go module by which Legion's `workspace-init --virtual` reads the git cache and sends it the pod's GitHub token.
 
-- `packages/pi-shared/ARCHITECTURE.md`: the private package both Oh My Pi plugins bundle, with the interface between them.
+- `packages/pi-shared/ARCHITECTURE.md`: the private package pi-envoy and pi-legion bundle, with the interface between them.
 
 - `packages/claude-envoy/ARCHITECTURE.md`: the Claude Code plugin, and the Codex CLI plugin built from the same source.
 
 - `packages/test-fixtures/ARCHITECTURE.md`: the private helpers that the Bun tests of the other packages share.
 
 - Skills, in `skills/`: the skills Legion's agents load, one directory each.
-  `scripts/pi-plugin-prepack.sh` puts each skill in exactly one Oh My Pi plugin, `@sjawhar/pi-envoy` or `@sjawhar/pi-legion`; a Legion pane installs both plugins, and any other session has only the skills of `@sjawhar/pi-envoy`.
+  A skill's front matter names the plugins that ship it in `metadata.plugins` (`pi-envoy`, `pi-dispatch`, `pi-legion`, `claude-envoy` or `codex-envoy`), and `scripts/plugin-skills.ts` reads it for each plugin's pack and build; the hand lists in `scripts/pi-plugin-prepack.sh` and the links in `packages/claude-envoy/skills/` hold the other skills.
+  A skill can ship in more than one plugin, as the Dispatch skills ship in both `@sjawhar/pi-envoy` and `@sjawhar/pi-dispatch`; a Legion pane installs `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, and any other session has the skills of `@sjawhar/pi-envoy`.
   A skill links into another as `skill://<name>/<path>`, never by a relative path: each plugin's skills install on their own, so a relative link out of one dangles.
   An agent that a Legion prompt names ships in `packages/pi-legion/agents/`, unless Oh My Pi bundles it.
   A skill it names ships in `skills/`, in Oh My Pi or in a community package that `packages/pi-shared/src/role-skills.json` names and pi-legion bundles.
@@ -92,7 +95,7 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - Every TypeScript package but `packages/test-fixtures` and `packages/design` imports the shapes it shares with another component from `@legion/contracts`.
 
-- An agent session reaches the Envoy listener and Dispatch through `@legion/envoy-client`, which pi-envoy, pi-legion, pi-shared and claude-envoy build on.
+- An agent session reaches the Envoy listener and Dispatch through `@legion/envoy-client`, which pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy build on.
   It trades the machine's identity, or the sign-in of a person on the machine, for a broker token through `@legion/cipher-client`.
 
 - The daemon calls Dispatch's HTTP API and the listener's `/v1` API, and takes Dispatch and GitHub events from Envoy's stream.
@@ -100,7 +103,7 @@ Each package below belongs to one part or is shared by several; its line names t
 - `packages/daemon` and `packages/envoy` are two Go modules.
   The daemon imports only packages of the Envoy module that are outside `packages/envoy/internal/`, since Go's internal rule bars it from those.
 
-- `packages/test-fixtures` depends on no workspace package, and each of the nine other TypeScript packages but `packages/design` depends on it for its tests alone.
+- `packages/test-fixtures` depends on no workspace package, and each of the ten other TypeScript packages but `packages/design` depends on it for its tests alone.
 
 ## How it is built and run
 

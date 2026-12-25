@@ -821,14 +821,14 @@ before its approval request: what no program decides in the proposed statements,
 and the line form of its answer.
 The reviewer's pair, `claude-envoy:thermonuclear-code-quality` and
 `claude-envoy:thermonuclear-deep-review`, ships here so both harnesses use the same rubrics.
-`skills/` holds one relative symlink per skill into the repository-root `skills/`, which
-stays their only source; the pack resolves each link into the skill's own files, since a published
-package carries no link of this kind (`package.json`'s `prepack`, `scripts/pack-skills.sh`).
-The Codex plugin packs the same skills directory.
+The repository-root `skills/` stays their only source.
+The plugin ships each skill whose front matter names `claude-envoy` in `metadata.plugins`, and each skill `skills/` holds a relative symlink to; the Codex plugin ships each skill whose front matter names `codex-envoy`, and the same links (`skills/AGENTS.md` at the repository root).
+The pack copies each front-matter skill into `skills/` and resolves each link into the skill's own files, since a published package carries no link of this kind; its postpack removes the copies and puts the links back (`package.json`'s `prepack` and `postpack`, `scripts/pack-skills.sh`).
+A link to a skill whose front matter already names `claude-envoy` is refused: the front matter ships it.
 With Dispatch configured, the `dispatch-first` hook puts its routing text into each session and subagent's context.
 The `hooks/hooks.json` bullet of "Architecture" describes the events.
 
-The other root skills stay out of this plugin because they belong to Legion's roles (`packages/pi-shared/src/role-skills.json` names each role's; the partition is in `scripts/pi-plugin-prepack.sh` at the repository root).
+The other root skills stay out of this plugin because they belong to Legion's roles (`packages/pi-shared/src/role-skills.json` names each role's).
 A phase worker on Claude Code loads this plugin alongside its role's generated plugins under `legion/` (below).
 Link another root skill here only when a standalone Claude Code session needs it.
 
@@ -908,7 +908,8 @@ every third-party package they inline, written from Bun's metafile by
   writes the package's own `dist/` or `legion/`. `--out <dir>` makes a new
   or empty directory outside the repository a runnable copy of the plugin built from the tree (its
   manifests, `.mcp.json`, `bin/`, `hooks/`, `package.json` and skills, the skill links
-  dereferenced, with a fresh `dist/` and `legion/`), which is how to run an unmerged tree.
+  dereferenced and the front-matter skills copied, with a fresh `dist/` and `legion/`), which is
+  how to run an unmerged tree.
 - `bun run verify-build <tar>` (`scripts/verify-build.sh`) is that job's build step: it builds
   the plugin twice into a scratch directory outside the repository and says so when the two builds
   differ, packs the two directories into `<tar>`, which must be outside the repository, and runs
@@ -941,8 +942,8 @@ every third-party package they inline, written from Bun's metafile by
   the pin, rather than publish whatever that other build produced: invoke the pinned binary's own
   path directly — not `bun run` — when a version manager's default differs from it.
 - pi-envoy solves the same problem with `scripts/pi-plugin-prepack.sh` (at the repository root, the
-  prepack of both Oh My Pi plugins). This plugin is a third released package of the same build and
-  publish split, beside `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, versioned and tagged from
+  prepack of the Oh My Pi plugins). This plugin is another released package of the same build and
+  publish split, beside the Oh My Pi plugins, versioned and tagged from
   the tags as they are. A commit on `main` carried the build before, and every push to `main`
   resets the merge queue; publishing to npm takes that commit away without putting the build on a
   branch of its own, which was the design before this one and was rejected.

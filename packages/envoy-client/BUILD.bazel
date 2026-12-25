@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load(":test-inputs.bzl", "envoy_bun_test")
@@ -508,35 +508,6 @@ filegroup(
         "scripts/build-dispatch-cli.sh",
     ],
     visibility = ["//visibility:public"],
-)
-
-bun_build(
-    name = "dispatch_js",
-    srcs = [
-        ":dispatch_cli",
-        ":srcs",
-    ],
-    out_dir = "dist-cli",
-    script = "build:dispatch-cli",
-    visibility = ["//packages/daemon:__subpackages__"],
-)
-
-bun_build(
-    name = "dispatch_cli_bundle",
-    srcs = [
-        ":dispatch_cli",
-        ":srcs",
-    ],
-    command = [
-        "bash",
-        "scripts/build-dispatch-cli.sh",
-        "bundle",
-    ],
-    out_dir = "bundle",
-    visibility = [
-        "//packages/envoy/cmd/dispatch:__pkg__",
-        "//scripts:__pkg__",
-    ],
 )
 
 exports_files(

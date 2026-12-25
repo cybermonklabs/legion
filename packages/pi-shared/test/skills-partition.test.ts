@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
 import { REPO_ROOT, stageSkills } from "./skills-guard";
@@ -11,30 +11,52 @@ const skillDirectories = readdirSync(skillsRoot)
   .filter((entry) => statSync(path.join(skillsRoot, entry)).isDirectory())
   .sort();
 let envoy = "";
+let dispatch = "";
 let legion = "";
 const envoySkills: string[] = [];
+const dispatchSkills: string[] = [];
 const legionSkills: string[] = [];
+
+function frontMatterPlugins(skill: string): string[] {
+  const text = readFileSync(path.join(skillsRoot, skill, "SKILL.md"), "utf8");
+  const frontMatter = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text)?.[1] ?? "";
+  const parsed = Bun.YAML.parse(frontMatter) as { metadata?: { plugins?: unknown } } | null;
+  const plugins = parsed?.metadata?.plugins;
+  return typeof plugins === "string" ? plugins.split(" ") : [];
+}
 
 beforeAll(() => {
   envoy = stageSkills("@sjawhar/pi-envoy");
+  dispatch = stageSkills("@sjawhar/pi-dispatch");
   legion = stageSkills("@sjawhar/pi-legion");
   envoySkills.push(...readdirSync(envoy).sort());
+  dispatchSkills.push(...readdirSync(dispatch).sort());
   legionSkills.push(...readdirSync(legion).sort());
 }, 210_000);
 
 test("the packages ship their own skills, not the personal sdd skill", () => {
   expect(envoySkills).toContain("using-dispatch");
+  expect(dispatchSkills).toContain("using-dispatch");
   expect(legionSkills).toContain("legion-fast-feedback");
-  expect([...envoySkills, ...legionSkills]).not.toContain("sdd");
+  expect([...envoySkills, ...dispatchSkills, ...legionSkills]).not.toContain("sdd");
 });
 
-test("the two partitions together are every skill directory", () => {
-  expect([...envoySkills, ...legionSkills].sort()).toEqual(skillDirectories);
+test("the three plugins' skills together are every skill directory", () => {
+  expect([...new Set([...envoySkills, ...dispatchSkills, ...legionSkills])].sort()).toEqual(
+    skillDirectories
+  );
+});
+
+test("each skill pi-dispatch ships is one whose front matter names pi-dispatch", () => {
+  expect(
+    dispatchSkills.filter((skill) => !frontMatterPlugins(skill).includes("pi-dispatch"))
+  ).toEqual([]);
 });
 
 test("a staged skill is a copy of the repository's", () => {
   for (const [staged, skills] of [
     [envoy, envoySkills],
+    [dispatch, dispatchSkills],
     [legion, legionSkills],
   ] as const) {
     for (const skill of skills) {

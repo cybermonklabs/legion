@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, test } from "bun:test"
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { pluginSkills } from "../../../scripts/plugin-skills"
 import {
   SESSION_END_HOOK_TIMEOUT_MS,
   SESSION_START_HOOK_TIMEOUT_MS,
@@ -136,8 +137,11 @@ describe("the built Codex plugin", () => {
       "// a stand-in bundle\n",
     )
     const skills = readdirSync(join(out, "skills")).sort()
-    expect(skills).toEqual(readdirSync(join(packageRoot, "skills")).sort())
+    const linked = readdirSync(join(packageRoot, "skills"))
+    const fronted = pluginSkills(join(packageRoot, "..", "..", "skills"), "codex-envoy")
+    expect(skills).toEqual([...new Set([...linked, ...fronted])].sort())
     expect(skills).toContain("envoy")
+    expect(skills).toContain("dispatch-first")
     expect(skills).not.toContain("sdd")
     const hooks = JSON.parse(readFileSync(join(out, "hooks", "hooks.json"), "utf8"))
     expect(Object.keys(hooks.hooks).sort()).toEqual([

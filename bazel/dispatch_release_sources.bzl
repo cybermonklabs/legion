@@ -39,7 +39,7 @@ git -C "$work/history" merge-base --is-ancestor "$floor" "$commit" ||
 git -C "$work/repo" archive --format=tar "$commit" > "$out/source.tar"
 tar -xf "$out/source.tar" -C "$work/src"
 
-filters=(--filter '!./packages/pi-envoy' --filter '!./packages/pi-legion')
+filters=(--filter '!./packages/pi-envoy' --filter '!./plugins/pi-dispatch' --filter '!./packages/pi-legion')
 if [[ $include_pi_shared != True ]]; then filters+=(--filter '!./packages/pi-shared'); fi
 filters+=(--filter '!./packages/claude-envoy' --filter '!./docs/site')
 (cd "$work/src" && BUN_INSTALL_CACHE_DIR="$work/bun-cache" bun install --frozen-lockfile --ignore-scripts "${filters[@]}" >&2)

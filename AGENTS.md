@@ -17,7 +17,7 @@ Change it in the same pull request when one of those changes, never for a new fi
 ## Layout
 
 Each directory below that is marked "guide" has an `AGENTS.md` of its own.
-Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITECTURE.md` lists.
+Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which the root `ARCHITECTURE.md` lists.
 
 - `packages/daemon/`: the daemon, the `legion` CLI, the role prompts it embeds (`internal/prompts/roles/`) and the worker image (`docker/`);
   `docs/deployment.md` and `docs/kubernetes.md` say how it runs.
@@ -33,9 +33,11 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 - `packages/pi-envoy/` (guide): the Oh My Pi plugin every session loads, with the Envoy tools and the `dispatch` command.
 
-- `packages/pi-legion/` (guide): the Oh My Pi plugin a Legion pane loads beside it, with the Legion tool and the agents Legion's workers run.
+- `plugins/pi-dispatch/`: the Oh My Pi plugin for Dispatch, with the `dispatch` command and the Dispatch skills; it is not on npm, no installer installs it, and no pod loads the copy the worker image carries.
 
-- `packages/pi-shared/` (guide): the private package both plugins bundle.
+- `packages/pi-legion/` (guide): the Oh My Pi plugin a Legion pane loads beside pi-envoy, with the Legion tool and the agents Legion's workers run.
+
+- `packages/pi-shared/` (guide): the private package pi-envoy and pi-legion bundle.
 
 - `packages/claude-envoy/` (guide): the Claude Code plugin, and the Codex CLI plugin `@sjawhar/codex-envoy` built from the same source.
 

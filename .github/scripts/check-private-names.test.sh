@@ -458,8 +458,8 @@ check "names docs-pages.yaml's site_names job, over the built site" \
   "$(contains "$out" "docs-pages\.yaml's site_names job over the built site")"
 check "names the two publish jobs that scan release notes" \
   "$(contains "$out" "the publish jobs in worker-image\.yaml and release-envoy-listener\.yaml over their changelog entries")"
-check "names the publisher that scans the packed Pi Legion package" \
-  "$(contains "$out" "worker-image\.yaml's publish job over the whole packed pi-legion package")"
+check "names the publisher that scans the packed Pi Legion and Pi Dispatch packages" \
+  "$(contains "$out" "worker-image\.yaml's publish job over the whole packed pi-legion and pi-dispatch packages")"
 check "names the Claude Code plugin paths and the packed Codex plugin" \
   "$(contains "$out" "the packed Claude Code plugin's dist/ and legion/, less the community skills it bundles, and over the whole packed Codex plugin\.")"
 check "names the command that checks it by hand" "$(contains "$out" "$by_hand")"

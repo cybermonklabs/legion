@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs"
+import { existsSync, lstatSync, readdirSync } from "node:fs"
 import {
   chmod,
   cp,
@@ -23,6 +23,7 @@ import {
   roleSkills,
   type SkillSource,
 } from "@legion/pi-shared/role-skills"
+import { pluginSkills } from "../../../scripts/plugin-skills"
 import { thirdPartyNotices } from "../../../scripts/third-party-notices"
 import { PHASE_HOOK_TOOL_NAME } from "../src/legion-phase-hook"
 
@@ -415,8 +416,30 @@ const PLUGIN_SOURCES = [
   "bin",
   "hooks",
   "package.json",
-  "skills",
 ] as const
+
+export function shippedSkills(
+  plugin: "claude-envoy" | "codex-envoy",
+  linked = join(packageRoot, "skills"),
+  repoSkills = join(repoRoot, "skills"),
+): [string, string][] {
+  const sources = new Map(readdirSync(linked).map((name) => [name, join(linked, name)]))
+  for (const name of pluginSkills(repoSkills, plugin)) {
+    const entry = sources.get(name)
+    if (entry !== undefined && lstatSync(entry).isSymbolicLink()) {
+      throw new Error(
+        `skills/${name} is a link, and the front matter of ${join(repoSkills, name, "SKILL.md")} names ${plugin} too: delete the link, since the front matter ships it`,
+      )
+    }
+    if (entry !== undefined) {
+      throw new Error(
+        `skills/${name} is a copy that a pack staged and its postpack never removed: run bash scripts/pack-skills.sh --restore`,
+      )
+    }
+    sources.set(name, join(repoSkills, name))
+  }
+  return [...sources.keys()].sort().map((name) => [name, sources.get(name) as string])
+}
 
 async function resolvedPath(path: string): Promise<string> {
   let existing = resolve(path)
@@ -469,6 +492,10 @@ async function buildOut(out: string, reads: string | undefined): Promise<void> {
   await mkdir(out, { recursive: true })
   for (const source of PLUGIN_SOURCES) {
     await cp(join(packageRoot, source), join(out, source), { recursive: true, dereference: true })
+  }
+  await mkdir(join(out, "skills"))
+  for (const [name, source] of shippedSkills("claude-envoy")) {
+    await cp(source, join(out, "skills", name), { recursive: true, dereference: true })
   }
   await writeFile(join(out, "package.json"), `${JSON.stringify(await pluginManifest(), null, 2)}\n`)
   const bundles = await buildBundles(join(out, "dist"))
@@ -535,10 +562,9 @@ export async function buildCodexPlugin(out: string, dist?: string): Promise<void
   for (const source of CODEX_SOURCES) {
     await cp(join(packageRoot, "codex", source), join(out, source), { recursive: true })
   }
-  const skills = join(packageRoot, "skills")
-  for (const name of (await readdir(skills)).sort()) {
+  for (const [name, source] of shippedSkills("codex-envoy")) {
     const target = join(out, "skills", name)
-    await cp(join(skills, name), target, { recursive: true, dereference: true })
+    await cp(source, target, { recursive: true, dereference: true })
     const skillFile = join(target, "SKILL.md")
     const { skill, openaiYaml } = codexSkill(name, await readFile(skillFile, "utf8"))
     await writeFile(skillFile, skill)

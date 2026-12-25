@@ -1,8 +1,8 @@
 # Pi Shared architecture
 
 `@legion/pi-shared` is a private package, never published, holding what Legion's agent plugins must do alike.
-Both Oh My Pi plugins compile it in: `@sjawhar/pi-envoy`, which every session loads, and `@sjawhar/pi-legion`, which a Legion pane loads beside it; claude-envoy inlines it too.
-This file owns the interface between the two Oh My Pi plugins and the rules both follow.
+Two of the Oh My Pi plugins compile it in: `@sjawhar/pi-envoy`, which every session loads, and `@sjawhar/pi-legion`, which a Legion pane loads beside it; claude-envoy inlines it too.
+This file owns the interface between those two plugins and the rules both follow.
 `AGENTS.md` has the rules for changing the interface.
 
 ## Parts

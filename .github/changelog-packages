@@ -1,6 +1,7 @@
 packages/daemon
 packages/pi-legion
 packages/pi-envoy
+plugins/pi-dispatch
 packages/envoy
 packages/claude-envoy
 packages/contracts

@@ -92,3 +92,37 @@ grep -qx 'previous=1.0.1' <<< "$result"
 grep -qx -- '- Include this fragment from the newer push' "$work/notes.md"
 grep -qx -- '- Preserve the fragment from the next push too' "$work/notes.md"
 echo 'PASS: only public releases bound the version and notes'
+
+mkdir -p plugins/gadget/.changes/unreleased
+cp widget/.changie.yaml plugins/gadget/.changie.yaml
+git add plugins
+git commit -qm 'chore: add the gadget plugin'
+printf 'kind: Added\nbody: The gadget plugin ships\n' > plugins/gadget/.changes/unreleased/first.yaml
+git add plugins
+git commit -qm 'fix: the gadget plugin'
+cat > "$work/bin/npm" <<'SH'
+#!/usr/bin/env bash
+[[ "$*" = 'view --json --prefer-online gadget version' ]] || exit 2
+case $NPM_STATE in
+  absent) echo '{"error":{"code":"E404"}}'; exit 1 ;;
+  offline) echo '{"error":{"code":"E503"}}'; exit 1 ;;
+  *) printf '"%s"\n' "$NPM_STATE" ;;
+esac
+SH
+gadget_plan() {
+  env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" NPM_STATE="$1" \
+    bash "$root/release-plan.sh" gadget-v plugins/gadget "$work/notes.md" --npm gadget -- plugins/gadget/
+}
+rm -f "$work/notes.md"
+result=$(gadget_plan absent)
+grep -qx 'version=0.1.0' <<< "$result"
+grep -qx 'previous=0.0.0' <<< "$result"
+grep -qx 'tag=gadget-v0.1.0' <<< "$result"
+grep -qx 'notes=true' <<< "$result"
+grep -qx -- '- The gadget plugin ships' "$work/notes.md"
+result=$(gadget_plan 0.1.0)
+grep -qx 'version=0.1.1' <<< "$result"
+grep -qx 'previous=0.0.0' <<< "$result"
+grep -qx -- '- The gadget plugin ships' "$work/notes.md"
+if gadget_plan offline > /dev/null; then exit 1; fi
+echo 'PASS: a first release under plugins/ plans from its fragments and commits, past E404 alone'

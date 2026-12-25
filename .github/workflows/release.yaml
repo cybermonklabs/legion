@@ -22,7 +22,7 @@ env:
     --patch-path skills/thermonuclear-code-quality/ --patch-path skills/thermonuclear-deep-review/
     --patch-path skills/using-dispatch/
     --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
-    --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/
+    --patch-path scripts/pi-plugin-prepack.sh --patch-path scripts/plugin-skills.ts --patch-path patches/
     -- packages/pi-envoy/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/
     skills/agent-secrets/ skills/asd-ste100/ skills/asking-well/
@@ -32,6 +32,21 @@ env:
     skills/thermonuclear-code-quality/ skills/thermonuclear-deep-review/
     skills/using-dispatch/
     scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
+    scripts/plugin-skills.ts
+    patches/
+  PI_DISPATCH_VERSION_ARGS: >-
+    --npm @sjawhar/pi-dispatch
+    --patch-path skills/asking-well/ --patch-path skills/dispatch-decision-support/
+    --patch-path skills/dispatch-first/ --patch-path skills/dispatch-writing-specs/
+    --patch-path skills/spec-statement-review/ --patch-path skills/using-dispatch/
+    --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
+    --patch-path scripts/pi-plugin-prepack.sh --patch-path scripts/plugin-skills.ts --patch-path patches/
+    -- plugins/pi-dispatch/ packages/envoy-client/ packages/contracts/ packages/cipher-client/
+    skills/asking-well/ skills/dispatch-decision-support/
+    skills/dispatch-first/ skills/dispatch-writing-specs/
+    skills/spec-statement-review/ skills/using-dispatch/
+    scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
+    scripts/plugin-skills.ts
     patches/
   PI_LEGION_VERSION_ARGS: >-
     --npm @sjawhar/pi-legion
@@ -41,7 +56,7 @@ env:
     --patch-path skills/legion-goal-check/
     --patch-path packages/pi-shared/src/role-skills.json
     --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
-    --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/
+    --patch-path scripts/pi-plugin-prepack.sh --patch-path scripts/plugin-skills.ts --patch-path patches/
     -- packages/pi-legion/ packages/pi-shared/ packages/pi-shared/src/role-skills.json
     packages/envoy-client/ packages/contracts/
     packages/cipher-client/
@@ -50,16 +65,17 @@ env:
     skills/legion-retro/
     skills/legion-goal-check/
     scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
+    scripts/plugin-skills.ts
     patches/
   CLAUDE_ENVOY_VERSION_ARGS: >-
     --npm @sjawhar/claude-envoy --npm @sjawhar/codex-envoy
     --patch-path packages/pi-shared/ --patch-path packages/envoy-client/
     --patch-path packages/contracts/ --patch-path packages/cipher-client/
     --patch-path packages/pi-legion/agents/ --patch-path skills/
-    --patch-path scripts/third-party-notices.ts --patch-path patches/
+    --patch-path scripts/third-party-notices.ts --patch-path scripts/plugin-skills.ts --patch-path patches/
     -- packages/claude-envoy/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/ packages/pi-legion/agents/ skills/
-    scripts/third-party-notices.ts patches/
+    scripts/third-party-notices.ts scripts/plugin-skills.ts patches/
   LEGION_VERSION_ARGS: >-
     --patch-path packages/daemon/internal/prompts/roles/
     --patch-path packages/pi-shared/src/role-skills.json
@@ -341,6 +357,71 @@ jobs:
         with:
           name: pi-legion-tarball
           path: packages/pi-legion/*.tgz
+          if-no-files-found: error
+
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+
+  pi_dispatch_build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      skip: ${{ steps.version.outputs.skip }}
+      notes: ${{ steps.version.outputs.notes }}
+      resolved_version: ${{ steps.version.outputs.version || steps.version.outputs.previous }}
+    steps:
+      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/install-changie
+      - name: Plan the Pi Dispatch release
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # shellcheck disable=SC2086
+          .github/scripts/release-plan.sh pi-dispatch-v plugins/pi-dispatch "$RUNNER_TEMP/release-notes.md" $PI_DISPATCH_VERSION_ARGS >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.version.outputs.notes == 'true'
+        with:
+          name: pi-dispatch-notes
+          path: ${{ runner.temp }}/release-notes.md
+          if-no-files-found: error
+
+      - uses: ./.github/actions/setup-bun
+        if: steps.version.outputs.skip != 'true'
+
+      - name: Install dependencies
+        if: steps.version.outputs.skip != 'true'
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Write the release into the manifest
+        if: steps.version.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: .github/scripts/release-pi-dispatch-manifest.sh
+
+      - name: Pack plugin
+        if: steps.version.outputs.skip != 'true'
+        run: rm -f ./*.tgz && bun pm pack
+        working-directory: plugins/pi-dispatch
+
+      - name: Check the packed tarball names the publishing repository
+        if: steps.version.outputs.skip != 'true'
+        run: .github/scripts/release-check-packed-repository.sh plugins/pi-dispatch
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.version.outputs.skip != 'true'
+        with:
+          name: pi-dispatch-tarball
+          path: plugins/pi-dispatch/*.tgz
           if-no-files-found: error
 
       - name: Check this job holds no credential (tripwire)
@@ -880,7 +961,7 @@ jobs:
 
 
   publish:
-    needs: [legion_build, pi_envoy_build, pi_legion_build, claude_envoy_build, worker_image]
+    needs: [legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, worker_image]
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/worker-image.yaml
     permissions:

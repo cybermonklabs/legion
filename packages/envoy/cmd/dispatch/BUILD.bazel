@@ -373,15 +373,15 @@ _DISPATCH_TEST_PARTS = [
             data = [
                 "testdata/merge-bot-runtime/jobs.json",
                 ":checkout_builds",
-                "//packages/envoy-client:dispatch_cli_bundle",
                 "//packages/envoy/cmd/merge-bot-check",
                 "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
                 "//packages/envoy/cmd/merge-window",
+                "//plugins/pi-dispatch:dispatch_cli_bundle",
             ],
             deadline = 120,
             env = {
                 "DISPATCH_MERGE_BOT_RUNTIME_BUILDS": "$(rlocationpath :checkout_builds)",
-                "DISPATCH_MERGE_BOT_RUNTIME_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
+                "DISPATCH_MERGE_BOT_RUNTIME_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)",
                 "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
                 "DISPATCH_MERGE_BOT_RUNTIME_WORKER": "$(rlocationpath //packages/envoy/cmd/merge-window)",
             },
@@ -695,7 +695,7 @@ _ISSUE_CREATE_DATA = [
     "//:bazel_pins",
     "//packages/envoy/cmd/cipherd",
     "//packages/envoy/scripts:issue_create_producer",
-    "//packages/envoy-client:dispatch_cli_bundle",
+    "//plugins/pi-dispatch:dispatch_cli_bundle",
     "//scripts/e2e/lib:go-tests-passed.sh",
     "//scripts/e2e/lib:print-log.sh",
 ]
@@ -704,7 +704,7 @@ _ISSUE_CREATE_DATA = [
 _ISSUE_CREATE_ENV = {
     "ISSUE_CREATE_BASE_BIN": "$(rlocationpath //packages/envoy/scripts:issue_create_producer)/envoy-dispatch",
     "ISSUE_CREATE_BROKER_BIN": "$(rlocationpath //packages/envoy/cmd/cipherd)",
-    "ISSUE_CREATE_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)/dispatch.js",
+    "ISSUE_CREATE_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)/dispatch.js",
     "ISSUE_CREATE_DISPATCH_BIN": "$(rlocationpath :dispatch_test_plain)",
     "ISSUE_CREATE_DRIVER": "$(rlocationpath :issue_create_inner)",
 }
@@ -960,7 +960,7 @@ go_binary(
 dispatch_tree_build(
     name = "dispatch_current_build",
     blocks = "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
-    cli = "//packages/envoy-client:dispatch_cli_bundle",
+    cli = "//plugins/pi-dispatch:dispatch_cli_bundle",
     corpus = ["//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md"],
     server = ":dispatch_test_current",
     stamp = _CURRENT_COMMIT,
@@ -1015,7 +1015,7 @@ _CURRENT_DATA = [
 
 _CURRENT_DECLARE = {
     "DISPATCH_CURRENT_BROKER": "//packages/envoy/cmd/cipherd:cipherd",
-    "DISPATCH_CURRENT_CLI": ("//packages/envoy-client:dispatch_cli_bundle", "dispatch.js"),
+    "DISPATCH_CURRENT_CLI": ("//plugins/pi-dispatch:dispatch_cli_bundle", "dispatch.js"),
     "DISPATCH_NEXT_RELEASE_BUILDS": ":dispatch_next_release_builds",
     "DISPATCH_PLANTED_MIGRATION_BUILDS": ":dispatch_planted_migration_builds",
 }

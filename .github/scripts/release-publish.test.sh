@@ -88,12 +88,14 @@ case "$1 $2" in
       published|different)
         case "$5" in
           version) echo '"1.2.3"' ;;
+          name) printf '"%s"\n' "$4" ;;
           dist.integrity)
             if [ "$STATE" = published ]; then printf '"%s"\n' "$INTEGRITY"; else echo '"sha512-different"'; fi ;;
           *) exit 2 ;;
         esac ;;
       missing) echo '{"error":{"code":"E404"}}'; exit 1 ;;
       offline) echo '{"error":{"code":"E503"}}'; exit 1 ;;
+      crashed) echo 'npm error a failure with no JSON answer' >&2; exit 1 ;;
     esac ;;
   'publish --ignore-scripts') ;;
   *) exit 2 ;;
@@ -134,6 +136,23 @@ for state in missing published offline; do
     ! grep -qE '^(release create|publish) ' "$work/calls" || exit 1
   fi
 done
+for state in missing published offline crashed; do
+  : > "$work/calls"
+  set +e
+  answer=$(run release-npm-package-exists.sh example 2>"$work/exists.err")
+  rc=$?
+  set -e
+  case $state in
+    missing) [ "$rc|$answer" = '0|false' ] ;;
+    published) [ "$rc|$answer" = '0|true' ] ;;
+    *)
+      [ "$rc|$answer" = '1|' ]
+      grep -qF 'so whether it exists is unknown' "$work/exists.err" ;;
+  esac
+  [ "$(<"$work/calls")" = 'view --json --prefer-online example name' ]
+done
+if run release-npm-package-exists.sh > /dev/null 2>&1; then exit 1; fi
+echo 'PASS: a package reads as absent from npm only on E404 for its name'
 state=tag-race
 : > "$work/calls"
 if run release-create.sh widget-v1.2.3 "$work/notes" "$work/example.tgz"; then exit 1; fi
@@ -193,7 +212,7 @@ done
 echo 'PASS: image version reservation creates only a missing Git tag and never moves it'
 printf '%s\n' 'PASS: publishing uses standard commands and only adds missing provider assets'
 
-python3 - "$script_dir/../workflows" "$work" <<'PY'
+python3 - "$script_dir/../workflows" "$work" "$script_dir" <<'PY'
 from pathlib import Path
 import subprocess
 import json
@@ -202,7 +221,7 @@ import sys
 
 import yaml
 
-workflows, work = map(Path, sys.argv[1:])
+workflows, work, scripts_dir = map(Path, sys.argv[1:])
 for filename, step_name, directory, assets in (
     ("worker-image.yaml", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
     ("release-envoy-listener.yaml", "Publish the Listener archives and Dispatch grant",
@@ -233,7 +252,7 @@ def combined_publication():
     assert "worker_publish" not in jobs, "npm and the worker still wait on separate runners"
     publish = jobs["publish"]
     assert publish["uses"] == "./.github/workflows/worker-image.yaml"
-    assert set(publish["needs"]) == {"worker_image", "legion_build", "pi_envoy_build", "pi_legion_build", "claude_envoy_build"}
+    assert set(publish["needs"]) == {"worker_image", "legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build"}
     assert "!cancelled()" in publish["if"], "a failed build must not skip unrelated npm publications"
     worker = yaml.safe_load((workflows / "worker-image.yaml").read_text())["jobs"]["publish"]
     assert worker["environment"]["name"] == "release"
@@ -252,7 +271,11 @@ def combined_publication():
     worker_condition = by_id["worker_pair"]["if"]
     assert "steps.claude_names.outcome == 'success'" in worker_condition
     assert all(f"steps.{step}." not in worker_condition for step in ("claude", "codex", "claude_release"))
-    for name in ("pi_envoy", "pi_legion"):
+    pi_dispatch = by_id["pi_dispatch"]["if"]
+    assert "!cancelled()" in pi_dispatch and ".worker_image." not in pi_dispatch and ".legion_build." not in pi_dispatch, pi_dispatch
+    for step in ("worker_pair", "legion_pair"):
+        assert "pi_dispatch" not in by_id[step]["if"] and "PI_DISPATCH" not in by_id[step]["run"], by_id[step]
+    for name in ("pi_envoy", "pi_legion", "pi_dispatch"):
         assert jobs[f"{name}_build"]["outputs"]["resolved_version"] == "${{ steps.version.outputs.version || steps.version.outputs.previous }}"
     assert order.index("worker_pair") < order.index("worker_push") < order.index("worker_attest") < order.index("worker")
     assert order.index("worker") < order.index("legion_pair") < order.index("legion_attest")
@@ -277,6 +300,40 @@ def combined_publication():
                                 capture_output=True, text=True)
         assert result.returncode and all(value in result.stderr for value in (name, want, "9.9.9")), result
         subprocess.run(["bash", "-e", "-c", body], env=env, check=True)
+
+
+def pi_dispatch_first_version():
+    [step] = [s for s in publish_steps("worker-image.yaml") if s.get("name") == "Publish Pi Dispatch"]
+    workspace = work / "pi-dispatch-workspace"
+    scripts = workspace / ".github/scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "release-npm-package-exists.sh").symlink_to((scripts_dir / "release-npm-package-exists.sh").resolve())
+    calls = work / "pi-dispatch-calls"
+    for name in ("release-publish-npm.sh", "release-create.sh"):
+        (scripts / name).write_text(f'#!/usr/bin/env bash\nprintf \'%s\\n\' "{name} $*" >> "$CALLS"\n')
+        (scripts / name).chmod(0o755)
+    temp = work / "pi-dispatch-temp"
+    tarball = temp / "packages/pi-dispatch-tarball/sjawhar-pi-dispatch-1.2.3.tgz"
+    tarball.parent.mkdir(parents=True)
+    tarball.write_text("packed")
+    notes = temp / "notes/pi-dispatch-notes/release-notes.md"
+    view = "view --json --prefer-online @sjawhar/pi-dispatch name"
+    for state in ("missing", "published", "offline"):
+        calls.write_text("")
+        env = dict(os.environ, PATH=f"{work}/bin:{os.environ['PATH']}", GITHUB_WORKSPACE=str(workspace),
+                   RUNNER_TEMP=str(temp), PI_DISPATCH="1.2.3", STATE=state, CALLS=str(calls))
+        result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], env=env,
+                                capture_output=True, text=True)
+        written = calls.read_text().splitlines()
+        if state == "missing":
+            assert result.returncode == 0 and written == [view], (result, written)
+            assert "::notice::" in result.stdout and "published by hand" in result.stdout and "1.2.3" in result.stdout, result
+        elif state == "published":
+            assert result.returncode == 0, result
+            assert written == [view, f"release-publish-npm.sh @sjawhar/pi-dispatch 1.2.3 {tarball}",
+                               f"release-create.sh pi-dispatch-v1.2.3 {notes} {tarball}"], written
+        else:
+            assert result.returncode != 0 and written == [view], (result, written)
 
 
 
@@ -330,7 +387,7 @@ esac
 
 
 errors = []
-for check in (combined_publication, latest_tag):
+for check in (combined_publication, pi_dispatch_first_version, latest_tag):
     try:
         check()
     except (AssertionError, ValueError) as error:

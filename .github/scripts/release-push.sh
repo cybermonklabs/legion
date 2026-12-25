@@ -586,7 +586,8 @@ fragments_of() {
 # array when there is none. fold-orphans refuses them (the header's paragraph
 # for it). It reads HEAD's tree, as fragments_of does, never the working tree,
 # and the package a path belongs to is read from the path with a bash regex, so
-# the only pathspec is packages/, which holds no magic.
+# the only pathspecs are the two package roots, packages/ and plugins/, which hold
+# no magic.
 unlisted_files() {
   local dir path listed=' '
   unlisted=()
@@ -595,16 +596,16 @@ unlisted_files() {
   done
   # pipefail gives git's status: a listing git could not make read no file, and
   # is refused rather than taken for a tree holding none.
-  if ! git ls-tree -r -z --name-only HEAD -- packages/ |
+  if ! git ls-tree -r -z --name-only HEAD -- packages/ plugins/ |
     while IFS= read -r -d '' path; do
-      [[ $path =~ ^(packages/[^/]+)/\.changes/ ]] || continue
+      [[ $path =~ ^((packages|plugins)/[^/]+)/\.changes/ ]] || continue
       [[ $listed == *" ${BASH_REMATCH[1]} "* ]] || unlisted+=("$path")
     done; then
-    fail_error "listing the files HEAD holds under packages/ failed, so none of them was read"
+    fail_error "listing the files HEAD holds under packages/ and plugins/ failed, so none of them was read"
   fi
   if [ ${#unlisted[@]} -gt 0 ]; then
     printf '%s\0' "${unlisted[@]}" | LC_ALL=C sort -z | mapfile -d '' -t unlisted ||
-      fail_error "sorting the files under packages/ failed"
+      fail_error "sorting the files under packages/ and plugins/ failed"
   fi
 }
 

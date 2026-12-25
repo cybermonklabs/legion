@@ -18,6 +18,7 @@ _BUILD_SOURCES = _PACKAGE + [
     "//packages/envoy-client:srcs",
     "//packages/pi-legion:reads_claude_envoy",
     "//packages/pi-shared:srcs",
+    "//scripts:plugin-skills.ts",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
 ]
@@ -155,8 +156,17 @@ _CODEX_SHARED_TESTS = [
     "tests/codex-shared.test.ts",
 ]
 
+_CODEX_NO_PROC = "tests/codex-no-proc.test.ts"
+
+_CODEX_NO_PROC_PARTS = {
+    "start_ps": "the SessionStart hook with no /proc and a ps that ",
+    "start_budget": "the SessionStart hook(.s Dispatch error with no /proc and a ps that never answers| with no /proc and a config read slower)",
+    "standby_signal": "with no /proc and a ps that never answers, a SIGTERM to a standby ",
+}
+
 _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_SHARED_TESTS + [
     _BUILD_INPUTS_TEST,
+    _CODEX_NO_PROC,
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
 ]
@@ -239,6 +249,32 @@ bun_test(
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
 )
+
+[bun_test(
+    name = "bun_test_codex_no_proc" + part,
+    size = "small",
+    srcs = [_CODEX_NO_PROC],
+    bun_args = rows,
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+) for part, rows in [
+    (
+        "_" + name,
+        [
+            "-t",
+            "'^%s'" % pattern,
+        ],
+    )
+    for name, pattern in _CODEX_NO_PROC_PARTS.items()
+] + [(
+    "",
+    [
+        "-t",
+        "'^(?!%s)'" % "|".join(_CODEX_NO_PROC_PARTS.values()),
+    ],
+)]]
 
 bun_test(
     name = "bun_test_codex_shared",
@@ -362,6 +398,7 @@ filegroup(
         "//:bun_install_inputs",
         "//packages/contracts:daemon_api_fixtures",
         "//packages/envoy-client:dispatch_cli",
+        "//scripts:plugin-skills.ts",
         "//scripts:third-party-notices.ts",
     ],
     visibility = ["//scripts:__pkg__"],
