@@ -278,6 +278,8 @@ func TestANextAttemptInAnotherPlaceStartsThereAndNotInTheLiveSession(t *testing.
 			}
 
 			first.Current = false
+			first.Launches = []dispatch.WorkflowLaunch{{Number: launched.Launch, Session: live.Session, Placement: &report.Placement{
+				Workspace: "worktree", PlaceKey: custodyTestIssue + "/build", Repository: "acme/widgets", Revision: placedRevision}}}
 			workspace := tc.workspace
 			nextAttempt := dispatch.WorkflowAttempt{ID: nextPlacedAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true, Previous: custodyTestAttempt,
 				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Workspace: &workspace}}

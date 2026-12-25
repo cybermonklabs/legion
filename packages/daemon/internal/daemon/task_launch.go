@@ -283,7 +283,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return nil
 	}
 	if c.Locator != nil && c.ProcessEndedAt().IsZero() && (c.State == supervise.StateReady || c.State == supervise.StateIdle) {
-		if live, elsewhere := liveLaunchElsewhere(held, c, launch, snapshot.Issue, attempt); elsewhere {
+		if live, elsewhere := liveLaunchElsewhere(snapshot, held, c, launch, attempt); elsewhere {
 			if err := w.endReleasedTaskLaunch(ctx, live); err != nil {
 				return err
 			}
@@ -400,27 +400,43 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 
 // liveLaunchElsewhere names the launch whose binding placed the claim's live process, when that
 // place is not the one this launch is bound to, so the launch starts a process in its own place
-// rather than going to that session. A launch with no binding yet takes the place Dispatch binds
-// an attempt's first launch to: its frozen definition's workspace, absent being the issue's copy.
-func liveLaunchElsewhere(held []store.SavedTaskLaunch, c supervise.Claim, launch store.SavedTaskLaunch, issue string, attempt dispatch.WorkflowAttempt) (store.SavedTaskLaunch, bool) {
-	want := launch.Placement
+// rather than going to that session. Both places are Dispatch's launch bindings in the snapshot. A
+// launch not bound yet takes the place Dispatch binds an attempt's first launch to: its frozen
+// definition's workspace, absent being the issue's copy.
+func liveLaunchElsewhere(snapshot dispatch.WorkflowSnapshot, held []store.SavedTaskLaunch, c supervise.Claim, launch store.SavedTaskLaunch, attempt dispatch.WorkflowAttempt) (store.SavedTaskLaunch, bool) {
+	want := boundTaskPlacement(snapshot, launch.TaskLaunch)
 	if want == nil {
 		workspace := "issue"
 		if attempt.Definition.Workspace != nil {
 			workspace = *attempt.Definition.Workspace
 		}
-		key := issue
+		key := snapshot.Issue
 		if workspace != "issue" {
 			key += "/" + attempt.TaskKey
 		}
 		want = &report.Placement{Workspace: workspace, PlaceKey: key}
 	}
 	for _, other := range held {
-		if other.TaskLaunch != launch.TaskLaunch && other.ProcessGeneration == c.Generation && other.Placement != nil {
-			return other, other.Placement.Workspace != want.Workspace || other.Placement.PlaceKey != want.PlaceKey
+		if other.TaskLaunch == launch.TaskLaunch || other.ProcessGeneration != c.Generation {
+			continue
 		}
+		live := boundTaskPlacement(snapshot, other.TaskLaunch)
+		return other, live != nil && (live.Workspace != want.Workspace || live.PlaceKey != want.PlaceKey)
 	}
 	return store.SavedTaskLaunch{}, false
+}
+
+func boundTaskPlacement(snapshot dispatch.WorkflowSnapshot, launch claim.TaskLaunch) *report.Placement {
+	a, found := taskAttemptOf(snapshot, launch.Attempt)
+	if !found {
+		return nil
+	}
+	for _, l := range a.Launches {
+		if l.Number == launch.Launch {
+			return l.Placement
+		}
+	}
+	return nil
 }
 
 func openingPullForDefaultCheck(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) *report.ResultPullRequest {
