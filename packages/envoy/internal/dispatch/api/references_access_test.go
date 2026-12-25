@@ -12,10 +12,16 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
+
+// referencesAccessConcurrentReads is how many of the comparison's read pairs are in flight at once:
+// each pair is two independent GETs, and sent one at a time they hold the test past a case's
+// 60-second cap (docs/testing/running-tests-with-bazel.md, "Case time caps").
+const referencesAccessConcurrentReads = 4
 
 type referencesAccessClient struct{ handler http.Handler }
 
@@ -93,6 +99,8 @@ func (c *referencesAccessComparison) compare(t *testing.T, full, without *apites
 	for _, read := range without.Reads() {
 		paired[read.Name] = read
 	}
+	type readPair struct{ full, without apitest.ReferencesAccessRead }
+	var pairs []readPair
 	for _, read := range full.Reads() {
 		other, ok := paired[read.Name]
 		if !ok {
@@ -100,9 +108,34 @@ func (c *referencesAccessComparison) compare(t *testing.T, full, without *apites
 			continue
 		}
 		delete(paired, read.Name)
-		fullStatus, fullBody := fullClient.Do(t, read.Method, read.Path, nil, read.Login, read.Header)
-		withoutStatus, withoutBody := withoutClient.Do(t, other.Method, other.Path, nil, other.Login, other.Header)
-		fullAnswer, withoutAnswer := full.Normalize(fullStatus, fullBody), without.Normalize(withoutStatus, withoutBody)
+		pairs = append(pairs, readPair{read, other})
+	}
+	type answers struct {
+		fullStatus, withoutStatus int
+		fullAnswer, withoutAnswer []byte
+	}
+	answered := make([]answers, len(pairs))
+	next := make(chan int)
+	var readers sync.WaitGroup
+	for range referencesAccessConcurrentReads {
+		readers.Go(func() {
+			for index := range next {
+				read, other := pairs[index].full, pairs[index].without
+				fullStatus, fullBody := fullClient.Do(t, read.Method, read.Path, nil, read.Login, read.Header)
+				withoutStatus, withoutBody := withoutClient.Do(t, other.Method, other.Path, nil, other.Login, other.Header)
+				answered[index] = answers{fullStatus, withoutStatus, full.Normalize(fullStatus, fullBody), without.Normalize(withoutStatus, withoutBody)}
+			}
+		})
+	}
+	for index := range pairs {
+		next <- index
+	}
+	close(next)
+	readers.Wait()
+	for index, pair := range pairs {
+		read := pair.full
+		fullStatus, withoutStatus := answered[index].fullStatus, answered[index].withoutStatus
+		fullAnswer, withoutAnswer := answered[index].fullAnswer, answered[index].withoutAnswer
 		for _, answer := range [][]byte{fullAnswer, withoutAnswer} {
 			if bytes.Contains(answer, []byte("{UNLABELLED")) {
 				t.Errorf("%s: the answer names a value no seed label names: %s", read.Name, answer)
