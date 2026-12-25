@@ -788,6 +788,30 @@ func TestOnlyDispatchsProjectNotFoundIsAnAnswer(t *testing.T) {
 	}
 }
 
+func TestA503IsUnansweredOnlyUnderNoCodeOrAnOutageCode(t *testing.T) {
+	for _, tc := range []struct {
+		code       string
+		unanswered bool
+	}{
+		{"", true},
+		{"DATABASE_UNAVAILABLE", true},
+		{"OIDC_ISSUER_UNAVAILABLE", true},
+		{"VISIBILITY_NOT_READY", true},
+		{"PROJECT_ACCESS_INPUT", false},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = fmt.Fprintf(w, `{"code":%q,"error":"not now"}`, tc.code)
+		}))
+		t.Cleanup(server.Close)
+		client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
+		if _, err := client.Access(t.Context(), "PRIV", "carol@example.com"); err == nil || projectaccess.Unanswered(err) != tc.unanswered {
+			t.Errorf("Access answered 503 with the code %q = %v, which Unanswered reads %t; want %t", tc.code, err, projectaccess.Unanswered(err), tc.unanswered)
+		}
+	}
+}
+
 func TestARefusalOfTheBrokersOwnTokenIsErrBrokerRefused(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

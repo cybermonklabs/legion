@@ -94,6 +94,7 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	served := register(mux, t.Context(), deps)
 	registerQuietServer(t, database, served, documents)
 	testcleanup.Add(t, served.waitBackground)
+	awaitStartRaise(t, served)
 	return repairFixture{handler: mux, database: database, documents: documents, deps: deps, served: served}
 }
 

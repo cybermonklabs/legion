@@ -32,16 +32,17 @@ type accessFixture struct {
 	handler  http.Handler
 	database *store.Store
 	deps     Deps
+	served   *server
 }
 
 func newAccessFixture(t *testing.T, options testServerOptions) accessFixture {
 	t.Helper()
 	options.admins = []string{accessAdmin}
-	handler, database, deps := newTestServer(t, options)
+	handler, database, deps, served := newRegisteredTestServer(t, options)
 	for email, kind := range map[string]string{accessOwner: "full", accessAdmin: "full", accessFull: "full", accessRestricted: "restricted"} {
 		seedMember(t, database, deps, email, kind, "")
 	}
-	return accessFixture{handler: handler, database: database, deps: deps}
+	return accessFixture{handler: handler, database: database, deps: deps, served: served}
 }
 
 func (f accessFixture) project(t *testing.T, key string) string {
@@ -75,7 +76,7 @@ func (f accessFixture) makePrivate(t *testing.T, key string) {
 		_, _, err := access.SetVisibility(context.Background(), tx, f.deps.Events, key, model.ProjectPrivate, model.Actor{Kind: "user", ID: accessOwner})
 		return err
 	})
-	if record, err := access.ReadProject(context.Background(), f.database.Pool, key, access.VisibilityArgument(*model.ServerViewer)); err != nil ||
+	if record, err := access.ReadProject(context.Background(), f.database.Pool, key); err != nil ||
 		record.Visibility != model.ProjectPrivate {
 		t.Fatalf("%s after the owner made it private reads %+v (%v), want private", key, record, err)
 	}
@@ -160,6 +161,10 @@ func TestALimitedMemberReadsOnlyItselfAndTheOwner(t *testing.T) {
 			t.Errorf("channel change timestamp = %v, want present: %t", got.SlackChannelsChangedAt, wantChannelTime)
 		}
 		got.SlackChannelsChangedAt = nil
+		if got.VisibilityRevision <= 0 {
+			t.Errorf("access record's visibility_revision = %d, want a positive revision", got.VisibilityRevision)
+		}
+		got.VisibilityRevision = 0
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("access record = %+v, want %+v", got, want)
 		}
@@ -168,7 +173,7 @@ func TestALimitedMemberReadsOnlyItselfAndTheOwner(t *testing.T) {
 		t.Helper()
 		if response.Code == http.StatusOK {
 			object := decodeBody[map[string]json.RawMessage](t, response)
-			wantKeys := []string{"groups", "not_signed_in", "owner", "people", "project", "slack_channels", "slack_channels_changed_at", "visibility"}
+			wantKeys := []string{"groups", "not_signed_in", "owner", "people", "project", "slack_channels", "slack_channels_changed_at", "visibility", "visibility_revision"}
 			if keys := slices.Sorted(maps.Keys(object)); !slices.Equal(keys, wantKeys) {
 				t.Fatalf("limited access JSON keys = %v, want %v", keys, wantKeys)
 			}
@@ -344,7 +349,7 @@ func TestTheSwitchToPrivateIsNotYetAvailable(t *testing.T) {
 	f.project(t, "SECRET")
 	record := func(key string) model.ProjectAccess {
 		t.Helper()
-		read, err := access.ReadProject(context.Background(), f.database.Pool, key, access.VisibilityArgument(*model.ServerViewer))
+		read, err := access.ReadProject(context.Background(), f.database.Pool, key)
 		if err != nil {
 			t.Fatalf("read %s's access record: %v", key, err)
 		}

@@ -175,6 +175,10 @@ func TestAStepOnProcessTimesItsRequestsUnderTheirMethods(t *testing.T) {
 		text := string(p.call(t, http.MethodGet, "/metrics", "", http.StatusOK))
 		return text, strings.Contains(text, want+"\n")
 	})
+	testwait.Until(t, "the scrape to hold a sample of both closing gauges, which the process reads on a loop of its own from its start", func() (string, bool) {
+		text := string(p.call(t, http.MethodGet, "/metrics", "", http.StatusOK))
+		return text, strings.Contains(text, "\nenvoy_dispatch_projects_closing ") && strings.Contains(text, "\nenvoy_dispatch_projects_closing_oldest_seconds ")
+	})
 	p.Terminate(t)
 	releaseProcessExit(t, p.Process, 0)
 }
