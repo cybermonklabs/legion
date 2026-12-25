@@ -3,12 +3,8 @@ import { lstat, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { test } from "@playwright/test";
 
-import {
-  checkDeployment,
-  checkInputs,
-  runSafeDeleteScenario,
-  ScenarioSetupError,
-} from "../scenarios/safe-delete-scenario";
+import { runSafeDeleteScenario, ScenarioSetupError } from "../scenarios/safe-delete-scenario";
+import { prepareSafeDeleteRun } from "./production-delete-preflight";
 import { readScenario, UnknownEvidence } from "./production-read-evidence";
 
 test("records the page and CLI delete scenarios for the storage read", async ({ browser }) => {
@@ -30,17 +26,32 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
     throw new Error("DISPATCH_CHECK_DIR already contains scenario.json; use a new directory");
   }
   try {
-    const inputs = checkInputs(process.env);
-    const deployment = await checkDeployment(inputs);
-    const documents = await runSafeDeleteScenario(browser, inputs, runId);
+    const { context, mode, control, deployment, revoke } = await prepareSafeDeleteRun(
+      process.env,
+      runId,
+      directory
+    );
+    let revoked: number | undefined;
+    const documents = await runSafeDeleteScenario(browser, context).finally(async () => {
+      revoked = await revoke?.();
+    });
+    if (revoked !== undefined) {
+      for (const document of documents) {
+        document.checks.push({
+          name: "harness personal bearer revoked",
+          passed: revoked === 204,
+          observed: revoked === 0 ? "no response" : `HTTP ${revoked}`,
+        });
+      }
+    }
     const scenario = {
       runId,
       startedAt,
       endedAt: new Date().toISOString(),
-      origin: inputs.origin,
-      project: inputs.project,
-      mode: inputs.mode,
-      control: inputs.control,
+      origin: context.origin,
+      project: context.project,
+      mode,
+      control,
       deployment,
       documents,
     };
