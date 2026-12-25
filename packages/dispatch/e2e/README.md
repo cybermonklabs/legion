@@ -574,9 +574,11 @@ The earlier-input, stale-reconnect, returning-tab and safe-delete targets take D
 `//packages/envoy/scripts:dispatch_earlier_page_release`, the release that `EARLIER_PAGE_COMMIT` in
 `packages/envoy/scripts/dispatch-build-pins.txt` names: `legion-envoy-v44.1.0`, the last release
 whose page does not name the document-delete capability. Their rows test how this tree's server
-treats such a page. Each of these rows that loads a page of B fails when that page is not B's own
-build or names the capability, and each that types on it also fails when A's server admits it read-only. With B
-serving this tree's page, as in one build's runs, those rows skip. The release job moves
+treats such a page. A row of these targets fails, and does not skip, when B's page is not B's own
+build, names the capability, or is admitted read-only; when the typing rows' page reads no document
+list after a delete or a restore, or keeps nothing it typed after the delete; and when A's server
+admits A's own page read-only. With B serving this tree's page, as in one build's runs, the rows
+that need an earlier page skip. The release job moves
 `PREVIOUS_RELEASE_COMMIT` alone, so a new release leaves `EARLIER_PAGE_COMMIT` as it is.
 The other targets take B from `//packages/envoy/scripts:dispatch_previous_release`.
 Each target checks B's `COMMIT` before starting Playwright.
