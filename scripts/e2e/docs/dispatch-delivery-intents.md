@@ -9,7 +9,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 Bazel runs it sealed, one `small` test per case: `//scripts:dispatch_delivery_intents_<case>_test`, with the case's `-` as `_`, generated from `DELIVERY_INTENTS_CASES` in `scripts/BUILD.bazel`, and `bazel test //scripts:dispatch_delivery_intents_test` runs them all.
 Each target sets `DELIVERY_INTENTS_E2E_CASE` to its case and hands the run the five programs of `//packages/envoy:delivery_intents_binaries` in `DELIVERY_INTENTS_E2E_BINARIES`, the driver's bundle (`//scripts:delivery_intents_driver_bundle`, the driver with the `nats` client built in) in `DELIVERY_INTENTS_E2E_DRIVER`, a PostgreSQL server of its own (the `postgres` service, which sets `LEGION_TEST_PG_DSN`) and Bun.
 So the run builds nothing and unpacks no dependency install, and the Dispatch server log goes to the test's undeclared outputs.
-Under Bazel, the script puts the declared PostgreSQL client's library directory first in `LD_LIBRARY_PATH` before the loopback guard or SQL helper loads libpq.
+Under Bazel, the script sets `LOOPBACK_LIBPQ` to the absolute path of the declared PostgreSQL client's `libpq.so.5` before the first guard call and puts that file's directory first in `LD_LIBRARY_PATH` for its dependencies.
 A new case needs its own name in `DELIVERY_INTENTS_CASES`, and the case must pass alone within the 60 s deadline, the setup and the Postgres service included.
 
 Runs on any Linux host with `bun`, `curl`, `python3` and libpq (for [`lib/held-port.py`](lib/held-port.md), [`lib/delivery-intents-db.py`](lib/delivery-intents-db.md) and [`lib/loopback-dsn.py`](lib/loopback-dsn.md)), and `go` where it builds the programs — no Docker.
@@ -23,11 +23,13 @@ Each item below names an input and its default, then what it means.
 - `LEGION_TEST_PG_DSN` — required
 
   a scratch PostgreSQL server with `pgvector` available and `pg_textsearch` in `shared_preload_libraries`, as Dispatch's migrations need, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](lib/loopback-dsn.md) asks libpq which host the DSN names, and the run refuses every other answer.
-  The run creates a database of its own there, which every process it starts is given, and drops it on exit.
+  The run creates a database of its own there, which every process it starts is given, and attempts to drop it on exit.
   Shell create/drop reads this variable by name through [`lib/delivery-intents-db.py`](lib/delivery-intents-db.md).
   The driver uses the same helper to read `DATABASE_URL` from the private `dispatch-env.json`.
   The helper validates the loopback address with the existing libpq parser and gives the unchanged connection string directly to libpq, so passwords and TLS key passphrases retain their quoting and never reach a process's arguments.
   SQL or connection failures exit nonzero; result rows use `|` between fields, a newline between rows, and empty text for NULL.
+  The preflight and each SQL connection refuse every `service` parameter, including an empty value or an encoded parameter name.
+  Preflight and connection failures print fixed categories without DSN-derived values; SQL failures print safe operation context and SQLSTATE.
 
 - `DELIVERY_INTENTS_E2E_BASE_REPO` — this checkout
 
@@ -57,6 +59,12 @@ Each item below names an input and its default, then what it means.
 
   the driver Bun runs, such as its bundle with the `nats` client built in (`//scripts:delivery_intents_driver_bundle`).
   A relative path is read under `TEST_SRCDIR`
+
+- `LOOPBACK_LIBPQ` — unset by hand; the exact declared library under Bazel
+
+  an absolute file path used by both the loopback parser and SQL executor, with no discovery or fallback when supplied.
+  An explicitly empty, relative, missing or unloadable path refuses the run.
+  With this input absent, libpq is discovered as [`lib/loopback-dsn.py`](lib/loopback-dsn.md) documents
 
 Neither port is an input.
 The listener serves on a port the kernel chose, held from that choice until it serves on it (`lib/rig.sh`'s `start_held`), and the server's port is one keeper's for the whole run (`keep_port`):
@@ -150,7 +158,8 @@ The work directory, under `TMPDIR`, holds the binaries and the logs of natsd, fi
 It is removed when the run passes and named when it fails.
 Failed runs retain diagnostic logs, but cleanup removes the binaries, NATS data, `dispatch-env.json` and the run-created listener identity token.
 Shell tracing stops before the listener token, agent token and signing key are generated.
-Every process the run started is stopped on any exit, the server the driver owns among them, and the run's database is dropped.
+Cleanup stops every process the run started, including the server the driver owns, and attempts to drop the run's database.
+If the database cannot be dropped, cleanup warns; that warning alone does not change the run's exit status.
 
 **The timing run.**
 `--timing` runs no case.

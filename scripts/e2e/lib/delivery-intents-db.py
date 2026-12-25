@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+from contextlib import contextmanager
 import ctypes
 import importlib.util
 import json
@@ -15,6 +16,9 @@ spec.loader.exec_module(loopback)
 CONNECTION_OK = 0
 PGRES_COMMAND_OK = 1
 PGRES_TUPLES_OK = 2
+PG_DIAG_SQLSTATE = ord("C")
+NOTICE_PROCESSOR = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_char_p)
+DISCARD_NOTICE = NOTICE_PROCESSOR(lambda _context, _message: None)
 
 
 def database_library():
@@ -23,16 +27,16 @@ def database_library():
     library.PQconnectdb.argtypes = [ctypes.c_char_p]
     library.PQstatus.restype = ctypes.c_int
     library.PQstatus.argtypes = [ctypes.c_void_p]
-    library.PQerrorMessage.restype = ctypes.c_char_p
-    library.PQerrorMessage.argtypes = [ctypes.c_void_p]
     library.PQfinish.restype = None
     library.PQfinish.argtypes = [ctypes.c_void_p]
     library.PQexec.restype = ctypes.c_void_p
     library.PQexec.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     library.PQresultStatus.restype = ctypes.c_int
     library.PQresultStatus.argtypes = [ctypes.c_void_p]
-    library.PQresultErrorMessage.restype = ctypes.c_char_p
-    library.PQresultErrorMessage.argtypes = [ctypes.c_void_p]
+    library.PQresultErrorField.restype = ctypes.c_char_p
+    library.PQresultErrorField.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    library.PQsetNoticeProcessor.restype = ctypes.c_void_p
+    library.PQsetNoticeProcessor.argtypes = [ctypes.c_void_p, NOTICE_PROCESSOR, ctypes.c_void_p]
     library.PQntuples.restype = ctypes.c_int
     library.PQntuples.argtypes = [ctypes.c_void_p]
     library.PQnfields.restype = ctypes.c_int
@@ -44,34 +48,58 @@ def database_library():
     return library
 
 
+@contextmanager
+def suppress_libpq_stderr():
+    sys.stderr.flush()
+    inheritable = os.get_inheritable(2)
+    saved = os.dup(2)
+    try:
+        with open(os.devnull, "wb") as sink:
+            os.dup2(sink.fileno(), 2, inheritable=inheritable)
+            try:
+                yield
+            finally:
+                os.dup2(saved, 2, inheritable=inheritable)
+    finally:
+        os.close(saved)
+
+
 def execute(dsn, statement):
     loopback.host_and_keywords(dsn, "this proof reads and writes that server")
     for name in ("PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE"):
         os.environ.pop(name, None)
     library = database_library()
-    connection = library.PQconnectdb(dsn.encode("utf-8", "surrogateescape"))
+    with suppress_libpq_stderr():
+        connection = library.PQconnectdb(dsn.encode("utf-8", "surrogateescape"))
     if not connection:
         print("delivery-intents-db: libpq could not allocate a connection", file=sys.stderr)
         return 2
     try:
+        library.PQsetNoticeProcessor(connection, DISCARD_NOTICE, None)
         if library.PQstatus(connection) != CONNECTION_OK:
-            sys.stderr.buffer.write(library.PQerrorMessage(connection))
+            print("delivery-intents-db: connection failed before SQL execution", file=sys.stderr)
             return 2
-        result = library.PQexec(connection, statement.encode("utf-8", "surrogateescape"))
+        with suppress_libpq_stderr():
+            result = library.PQexec(connection, statement.encode("utf-8", "surrogateescape"))
         if not result:
-            sys.stderr.buffer.write(library.PQerrorMessage(connection))
+            print("delivery-intents-db: connection failed during SQL execution", file=sys.stderr)
             return 2
         try:
             status = library.PQresultStatus(result)
             if status == PGRES_COMMAND_OK:
                 return 0
             if status != PGRES_TUPLES_OK:
-                message = library.PQresultErrorMessage(result)
-                if message:
-                    sys.stderr.buffer.write(message)
-                else:
-                    print(f"delivery-intents-db: unexpected libpq result status {status}", file=sys.stderr)
-                return 1 if library.PQstatus(connection) == CONNECTION_OK else 2
+                if library.PQstatus(connection) != CONNECTION_OK:
+                    print("delivery-intents-db: connection failed during SQL execution", file=sys.stderr)
+                    return 2
+                code = library.PQresultErrorField(result, PG_DIAG_SQLSTATE)
+                sqlstate = code.decode("ascii") if code and len(code) == 5 and code.isalnum() else "unavailable"
+                words = statement.split(None, 1)
+                operation = words[0].upper() if words else ""
+                if operation not in ("CREATE", "DROP", "SELECT", "INSERT", "UPDATE", "DELETE", "WITH", "DO"):
+                    operation = "SQL"
+                print(f"delivery-intents-db: {operation} failed (SQLSTATE {sqlstate})", file=sys.stderr)
+                return 1
             for row in range(library.PQntuples(result)):
                 values = [
                     library.PQgetvalue(result, row, column)
@@ -93,7 +121,7 @@ def main(argv):
     if mode == "env":
         dsn = os.environ.get(source)
         if not dsn:
-            print(f"delivery-intents-db: {source} is not set", file=sys.stderr)
+            print("delivery-intents-db: connection input is missing or empty", file=sys.stderr)
             return 1
     else:
         try:
@@ -108,8 +136,12 @@ def main(argv):
         dsn = environment["DATABASE_URL"]
     try:
         return execute(dsn, statement)
-    except loopback.Refusal as error:
-        print(f"delivery-intents-db: {error}", file=sys.stderr)
+    except loopback.Refusal:
+        print(
+            "delivery-intents-db: connection input refused."
+            " Use an explicit loopback host without hostaddr or service and check the libpq configuration",
+            file=sys.stderr,
+        )
         return 1
 
 

@@ -53,11 +53,16 @@ when every character of it prints, so a refusal is one line and writes no escape
 terminal. A refusal about another keyword names that keyword and prints no value of it. It
 prints no other part of the DSN, because the user name and the password are in it.
 
-This helper needs libpq itself. Where ctypes.util.find_library("pq") finds none, every DSN is
-refused and the refusal names libpq: there is no second, weaker check to fall back on.
+This helper needs libpq itself. LOOPBACK_LIBPQ, when present, selects one absolute libpq file.
+An empty value, a relative path, a missing file, an unloadable file or a library without the
+required libpq symbols refuses every DSN. The helper attempts no discovery or fallback when
+LOOPBACK_LIBPQ is present. With that variable absent, ctypes.util.find_library("pq") selects
+libpq. If discovery finds none, every DSN is refused and the refusal names libpq.
+There is no second, weaker check to fall back on.
 
 Stage 1 also imports host_and_keywords and connection_string to construct its wrong-password
-and proxied connections to the run's own database.
+and proxied connections to the run's own database. The delivery-intents SQL helper imports the
+loader and host guard so its parser and connection use the same selected libpq.
 """
 
 import ctypes
@@ -90,22 +95,33 @@ class ConnInfoOption(ctypes.Structure):
 
 
 def libpq():
-    """Return libpq, with the two functions this helper calls declared."""
-    found = ctypes.util.find_library("pq")
-    if found is None:
-        raise Refusal(
-            "cannot be read: this machine has no libpq, which is the parser this check asks"
-            ' which host the DSN names (ctypes.util.find_library("pq") found none). Install the'
-            " PostgreSQL client library (libpq5 on Debian and Ubuntu)"
-        )
+    """Return the selected libpq, with the parser functions declared."""
+    selected = os.environ.get("LOOPBACK_LIBPQ")
+    if selected is not None:
+        if not os.path.isabs(selected) or not os.path.isfile(selected):
+            raise Refusal("cannot be read: LOOPBACK_LIBPQ must name an existing absolute libpq file")
+        found = selected
+    else:
+        found = ctypes.util.find_library("pq")
+        if found is None:
+            raise Refusal(
+                "cannot be read: this machine has no libpq, which is the parser this check asks"
+                ' which host the DSN names (ctypes.util.find_library("pq") found none). Install the'
+                " PostgreSQL client library (libpq5 on Debian and Ubuntu)"
+            )
     try:
         library = ctypes.CDLL(found)
     except OSError as error:
+        if selected is not None:
+            raise Refusal("cannot be read: the file LOOPBACK_LIBPQ names does not load as libpq") from error
         raise Refusal(f"cannot be read: this machine's {found} does not load: {error}") from error
-    library.PQconninfoParse.restype = ctypes.POINTER(ConnInfoOption)
-    library.PQconninfoParse.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_char_p)]
-    library.PQconninfoFree.restype = None
-    library.PQconninfoFree.argtypes = [ctypes.POINTER(ConnInfoOption)]
+    try:
+        library.PQconninfoParse.restype = ctypes.POINTER(ConnInfoOption)
+        library.PQconninfoParse.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_char_p)]
+        library.PQconninfoFree.restype = None
+        library.PQconninfoFree.argtypes = [ctypes.POINTER(ConnInfoOption)]
+    except AttributeError as error:
+        raise Refusal("cannot be read: the selected library has no libpq parser") from error
     return library
 
 
@@ -191,7 +207,7 @@ def host_and_keywords(dsn, what):
                 f"gives {keyword} U+{code:04X}, a character that does not print: libpq decodes a"
                 " percent sign in the DSN, and this refusal prints no value that holds one"
             )
-    if read.get("service", "") != "":
+    if "service" in read:
         raise Refusal(
             f"must carry no service parameter: libpq reads service={read['service']} from"
             " ~/.pg_service.conf, and that entry can set hostaddr, which sends the connection to"

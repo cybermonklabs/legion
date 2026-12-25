@@ -108,7 +108,14 @@ note() { echo "   $*"; }
 pass() { echo "ok $check"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 refuse() { echo "dispatch-delivery-intents: $*" >&2; exit 2; }
-# What lib/rig.sh reads of its caller: start_process and await_start log under $evidence/logs.
+
+prepare_database_url() {
+  local -
+  set +x
+  database_url=$(python3 "$root/scripts/e2e/lib/loopback-dsn.py" LEGION_TEST_PG_DSN \
+    "this run creates and drops a database there" --dbname "$database" 2>/dev/null)
+}
+
 evidence=''
 timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh
@@ -141,8 +148,6 @@ done
 [ -z "$build_from" ] || [ -n "$timing" ] ||
   refuse "--build-from builds the server of another commit for its timing numbers; give it with --timing"
 
-# The script's other inputs, read before the sweep below drops every DISPATCH_* and ENVOY_*
-# variable. The ports are the kernel's, held once the work directory stands.
 base_repo=${DELIVERY_INTENTS_E2E_BASE_REPO:-$root}
 binaries=${DELIVERY_INTENTS_E2E_BINARIES:-}
 case $binaries in
@@ -161,8 +166,6 @@ esac
 
 # A Legion pane exports the real listener (ENVOY_URL), the real Dispatch (DISPATCH_URL,
 # DISPATCH_TOKEN_FILE) and an nkey for the real NATS; nothing this run starts inherits any of it.
-# PGHOSTADDR, PGSERVICE and PGSERVICEFILE go with them: require_loopback_dsn in
-# scripts/e2e/lib/loopback-dsn.sh says why a caller of the loopback guard clears the three.
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
@@ -174,10 +177,12 @@ if [ -n "${TEST_SRCDIR:-}" ]; then
   libpq_files=("${PGBIN:?the Bazel target declares the postgresql tool}"/../root/usr/lib/*/libpq.so.5)
   [ "${#libpq_files[@]}" = 1 ] && [ -f "${libpq_files[0]}" ] ||
     fail "the declared PostgreSQL client holds no single libpq.so.5"
-  export LD_LIBRARY_PATH="${libpq_files[0]%/*}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  libpq_dir=$(cd "${libpq_files[0]%/*}" && pwd -P) ||
+    fail "the declared PostgreSQL client library directory cannot be resolved"
+  export LOOPBACK_LIBPQ="$libpq_dir/libpq.so.5"
+  export LD_LIBRARY_PATH="$libpq_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 
-# The work directory is made once the prerequisites hold, so a refused run leaves nothing behind.
 work=''
 database=''
 database_created=''
@@ -245,12 +250,10 @@ for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 [ -z "$build_from" ] || command -v git >/dev/null || fail "git is not on PATH, and --build-from takes a worktree with it"
-# The run's own database on that server, named here rather than at the create: run_database_url_env
-# refuses a DSN that is not loopback, and this is the run's one read of it.
 database="dintents_$(date -u +%H%M%S)_$$"
 database_url=''
-run_database_url_env database_url LEGION_TEST_PG_DSN "$database" "this run creates and drops a database there" ||
-  fail "$database_url"
+prepare_database_url ||
+  fail "LEGION_TEST_PG_DSN refused. Use an explicit loopback host without hostaddr or service and check the libpq configuration"
 note "the run's database is $database on the server LEGION_TEST_PG_DSN names (the DSN is not printed)"
 pass
 
@@ -357,7 +360,6 @@ agent_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 signing_key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 dispatch_url=http://127.0.0.1:$dispatch_port
 (
-  set +x
   umask 077
   DISPATCH_ENV_JSON=$(
     DINTENTS_PATH="$PATH" \
@@ -408,7 +410,6 @@ print(json.dumps(environment))
 
 status=0
 (
-  set +x
   DELIVERY_INTENTS_E2E_AGENT_TOKEN=$agent_token \
     DELIVERY_INTENTS_E2E_DATABASE_HELPER=$root/scripts/e2e/lib/delivery-intents-db.py \
     DELIVERY_INTENTS_E2E_DISPATCH_BIN=$dispatch_bin \

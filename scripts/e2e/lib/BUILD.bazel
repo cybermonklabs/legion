@@ -4,6 +4,22 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")  # keep
 
+tool_harness_test(
+    name = "loopback_dsn_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "loopback_dsn_test",
+    ],
+    data = [
+        "delivery-intents-db.py",
+        "loopback-dsn.py",
+        "loopback_dsn_test.py",
+    ],
+    tools = ["postgresql"],
+)
+
 bun_test(
     name = "bun_test_daemon_go_job_patch",
     size = "small",
