@@ -631,8 +631,14 @@ func (s *Store) pollSessionKey(ctx context.Context, conn *pgx.Conn, key int64, n
 
 func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
 	return s.withSessionKey(ctx, migrationLockKey, migrationLockName, func(ctx context.Context, conn *pgxpool.Conn) error {
-		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error { return fn(ctx, tx) })
+		err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error { return fn(ctx, tx) })
+		childPhase("transaction-ended", "")
+		return err
 	})
+}
+
+func childPhase(phase, migration string) {
+	slog.Info("childphase", "phase", phase, "migration", migration, "at", time.Now().UTC().Format(time.RFC3339Nano))
 }
 
 func (s *Store) withSessionKey(ctx context.Context, key int64, name string, fn func(context.Context, *pgxpool.Conn) error) error {
@@ -797,8 +803,11 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 			return executeError{err}
 		}
-		return pgmigrate.Record(ctx, tx, versionTable, migration)
+		err = pgmigrate.Record(ctx, tx, versionTable, migration)
+		childPhase("recorded", migration.Name)
+		return err
 	})
+	childPhase("committed-and-unlocked", migration.Name)
 	if err != nil {
 		return err
 	}
