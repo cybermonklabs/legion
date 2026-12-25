@@ -117,6 +117,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A process started with `ENVOY_STREAMS_OPERATOR_MADE=1` makes, changes and deletes no stream or bucket: the topology Job's table (`topology.Declared`), the hub's session listener at its start and `envoy-infra buckets create` make them, and such a process opens each store it needs and names the maker of one it finds missing.
   The register `internal/storesites` names each stream request of the processes that may run with that setting, the stores each one needs and the maker of each store; the code rule `internal/lint/storesites` holds it to the code, and the audit target `internal/storeaudit` holds it to what the processes send.
   The audit judges writes from untagged processes independently of its tagged recorder, which confirms requests by their replies or a write-error-free round trip on the same physical connection and matches each server observation once.
+  Only `internal/bus` calls the recorder's hooks (`internal/siterecord`): a JetStream handle is made through a bus function (`bus.RecordedJetStream`), a goroutine that sends a stream request for its caller runs through bus so it carries the caller's call, and bus's `Close`, `Drain` and `CloseConnection` fence the connection's open requests, so the recorder sees each request a process sends and each close that ends one.
   A store that a later release adds to such a process is opened after the process is ready, so a release whose row the topology Job has not applied yet still serves and waits for that store.
 
 - A session reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
@@ -201,6 +202,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `agent-secrets` runs one command with the secrets in its environment, never the shell's.
   For a secret behind the broker's airlock, the command gets a placeholder and a proxy that puts the real credential only into requests its rules allow, so the session never holds the value.
+
+- `ENVOY_PERIOD_CAP` (the listeners) and `DISPATCH_PERIOD_CAP` (Dispatch's server and its reach-back Job) are test settings that the production binaries read with no test hook, so the store audit can drive a release's periodic work within one small test target.
+  A process started with one logs a warning naming it, and refuses one below 1 s.
+  Each binary keeps one table of its periods, and a cap shortens only a loop's or a retry's period that is longer than itself; it never moves a deadline, a timeout, a window, a TTL or a lookback, which each keep the uncapped period.
 
 ## Build and deploy
 
