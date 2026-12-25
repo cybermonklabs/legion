@@ -87,10 +87,11 @@ export function issuesAcrossTargets({
   const targets = [listTarget];
   if (
     changes === undefined ||
+    closed ||
     changes.has("rank") ||
-    changes.has("status") ||
     changes.has("closed_at") ||
-    changes.has("blocked_by")
+    changes.has("blocked_by") ||
+    (changes.has("status") && !open)
   ) {
     const rankTarget = deliveryRankTarget(key, blockers);
     targets.push({

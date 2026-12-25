@@ -570,7 +570,15 @@ test.each([
 test.each([
   { name: "the issue's rank changes", key: "CORE-1", changed: ["rank"], stale: true },
   { name: "a rank input's rank changes", key: "CORE-2", changed: ["rank"], stale: true },
-  { name: "the issue's status changes", key: "CORE-1", changed: ["status"], stale: true },
+  { name: "the issue's open status changes", key: "CORE-1", changed: ["status"], stale: false },
+  { name: "a rank input's open status changes", key: "CORE-2", changed: ["status"], stale: false },
+  {
+    name: "a rank input is done",
+    key: "CORE-2",
+    changed: ["status", "closed_at"],
+    status: "done",
+    stale: true,
+  },
   { name: "a done boundary reopens", key: "CORE-3", changed: ["status", "closed_at"], stale: true },
   { name: "a rank input removes its blocker", key: "CORE-2", changed: ["blocked_by"], stale: true },
   {
@@ -610,7 +618,12 @@ test.each([
     const unread = ["issues-across-rank", ["CORE-9"]] as const;
     const incoming = event(
       "issue.updated",
-      issue({ key, changed, blocked_by: "blockers" in state ? state.blockers : [] }),
+      issue({
+        key,
+        changed,
+        blocked_by: "blockers" in state ? state.blockers : [],
+        ...("status" in state ? { status: state.status, closed_at: "2026-12-25T00:00:00Z" } : {}),
+      }),
       { issue_key: key }
     );
     const answer = {

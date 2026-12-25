@@ -1,6 +1,14 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import type { CellContext } from "@tanstack/react-table";
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+} from "react";
 
 import { api } from "../../api/client";
 import type { Json200, Op } from "../../api/paths";
@@ -17,7 +25,6 @@ import { QueryError } from "../../components/QueryError";
 import { ShowMore } from "../../components/ShowMore";
 import { useTableLayout } from "../../components/table-layout";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
-import { thePageMovedIt } from "../doc/readers-scroll";
 import {
   AllInContext,
   issueTableLayout,
@@ -140,30 +147,21 @@ function IssuesAcrossTable({
     state: TABLE_STATE,
     viewKey: "open-rank",
   });
-  const { scrollRef } = layout;
-  const { virtualizer } = model;
+  const lastDrawn = model.virtualizer.getVirtualItems().at(-1)?.index;
+  const lastDrawnBefore = useRef<number | undefined>(undefined);
   useEffect(() => {
-    const scroller = scrollRef.current;
-    if (scroller === null || !hasMore || loadingMore || moreError !== undefined) return;
-    let top = scroller.scrollTop;
-    let frame: number | undefined;
-    const onScroll = () => {
-      const next = scroller.scrollTop;
-      const movedDown = next > top && !thePageMovedIt(scroller);
-      top = next;
-      if (!movedDown || frame !== undefined) return;
-      frame = requestAnimationFrame(() => {
-        frame = undefined;
-        const lastDrawn = virtualizer.getVirtualItems().at(-1)?.index;
-        if (lastDrawn !== undefined && lastDrawn >= rows.length - NEAR_END_ROWS) onLoadMore();
-      });
-    };
-    scroller.addEventListener("scroll", onScroll, { passive: true });
-    return () => {
-      scroller.removeEventListener("scroll", onScroll);
-      if (frame !== undefined) cancelAnimationFrame(frame);
-    };
-  }, [hasMore, loadingMore, moreError, onLoadMore, rows.length, scrollRef, virtualizer]);
+    const before = lastDrawnBefore.current;
+    lastDrawnBefore.current = lastDrawn;
+    if (lastDrawn === undefined || (before !== undefined && lastDrawn <= before)) return;
+    if (
+      hasMore &&
+      !loadingMore &&
+      moreError === undefined &&
+      lastDrawn >= rows.length - NEAR_END_ROWS
+    ) {
+      onLoadMore();
+    }
+  }, [hasMore, lastDrawn, loadingMore, moreError, onLoadMore, rows.length]);
 
   return (
     <AllInContext.Provider value={issues.length === total}>

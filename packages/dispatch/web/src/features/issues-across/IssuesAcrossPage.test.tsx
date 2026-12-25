@@ -364,52 +364,123 @@ test.each(["new", "cached"] as const)(
   }
 );
 
-test.each(["Show more", "scroll", "scroll with no wheel"] as const)(
-  "a create event with the last row drawn leaves the next page for %s",
-  async (action) => {
+function createIssueLive(client: QueryClient, items: IssueSummary[], key: string): Promise<void> {
+  const created = issue(key);
+  items.push(created);
+  return act(async () => {
+    refreshQueries(
+      client,
+      eventRefreshTargets(
+        issueWrite("issue.created", {
+          ...created,
+          ancestors: [],
+          changed: ["title"],
+          external_links: [],
+          last_seq: 3,
+          number: items.length,
+          project: "AA",
+        }),
+        "alice"
+      )
+    );
+  });
+}
+
+function scrollTo(scroller: HTMLElement, top: number, wheel: boolean): Promise<void> {
+  return act(async () => {
+    if (wheel) scroller.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: top }));
+    scroller.scrollTop = top;
+    scroller.dispatchEvent(new Event("scroll"));
+    await Bun.sleep(300);
+  });
+}
+
+test("a create event with the last row drawn leaves the next page for Show more", async () => {
+  window.localStorage.setItem(PREVIEW_KEY, "on");
+  viewportHeight = 4740;
+  const items = Array.from({ length: 100 }, (_, index) => issue(`AA-${index + 1}`));
+  const { client, reads } = renderPage(items);
+  expect(await screen.findByRole("row", { name: "AA-100 Work AA-100" })).toBeVisible();
+  await createIssueLive(client, items, "AA-101");
+  await waitFor(() => {
+    expect(reads.length).toBeGreaterThanOrEqual(2);
+    expect(client.isFetching()).toBe(0);
+  });
+  expect(reads).toEqual(Array(2).fill("?limit=100&offset=0&open=true&sort=rank"));
+  expect(screen.getByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Show more" }));
+  expect(await screen.findByRole("row", { name: "AA-101 Work AA-101" })).toBeVisible();
+  expect(reads.at(-1)).toBe("?limit=100&offset=100&open=true&sort=rank");
+});
+
+test.each([true, false])(
+  "scrolling to the end reads the next page (wheel input: %p)",
+  async (wheel) => {
     window.localStorage.setItem(PREVIEW_KEY, "on");
-    viewportHeight = 4740;
-    const items = Array.from({ length: 100 }, (_, index) => issue(`AA-${index + 1}`));
+    const items = Array.from({ length: 101 }, (_, index) => issue(`AA-${index + 1}`));
     const { client, reads } = renderPage(items);
-    expect(await screen.findByRole("row", { name: "AA-100 Work AA-100" })).toBeVisible();
-    const created = issue("AA-101");
-    items.push(created);
-    await act(async () => {
-      refreshQueries(
-        client,
-        eventRefreshTargets(
-          issueWrite("issue.created", {
-            ...created,
-            ancestors: [],
-            changed: ["title"],
-            external_links: [],
-            last_seq: 3,
-            number: 101,
-            project: "AA",
-          }),
-          "alice"
-        )
-      );
-    });
-    await waitFor(() => {
-      expect(reads.length).toBeGreaterThanOrEqual(2);
-      expect(client.isFetching()).toBe(0);
-    });
-    expect(reads).toEqual(Array(2).fill("?limit=100&offset=0&open=true&sort=rank"));
-    expect(screen.getByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
-    if (action !== "Show more") {
-      const scroller = screen.getByTestId("issues-across-scroll");
-      act(() => {
-        if (action === "scroll") {
-          scroller.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 62 }));
-        }
-        scroller.scrollTop = 62;
-        scroller.dispatchEvent(new Event("scroll"));
-      });
-    } else {
-      await userEvent.setup().click(screen.getByRole("button", { name: "Show more" }));
-    }
-    expect(await screen.findByRole("row", { name: "AA-101 Work AA-101" })).toBeVisible();
-    expect(reads.at(-1)).toBe("?limit=100&offset=100&open=true&sort=rank");
+    expect(await screen.findByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(reads).toEqual(["?limit=100&offset=0&open=true&sort=rank"]);
+    await scrollTo(screen.getByTestId("issues-across-scroll"), 48 * 100, wheel);
+    await waitFor(() => expect(reads.at(-1)).toBe("?limit=100&offset=100&open=true&sort=rank"));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
   }
 );
+
+test("a row that grows above the view moves the scroll without reading the next page", async () => {
+  const observers: ((entries: ResizeObserverEntry[]) => void)[] = [];
+  const original = window.ResizeObserver;
+  window.ResizeObserver = class {
+    constructor(callback: (entries: ResizeObserverEntry[]) => void) {
+      observers.push(callback);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+  const grown = new Set<string>();
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get() {
+      const key = this.getAttribute("data-issue-row");
+      if (key === null) return offsetHeight?.get?.call(this);
+      return grown.has(key) ? 80 : 48;
+    },
+  });
+  try {
+    window.localStorage.setItem(PREVIEW_KEY, "on");
+    const items = Array.from({ length: 100 }, (_, index) => issue(`AA-${index + 1}`));
+    const { client, reads } = renderPage(items);
+    expect(await screen.findByText("100 open issues in board order.")).toBeVisible();
+    const scroller = screen.getByTestId("issues-across-scroll");
+    await scrollTo(scroller, 48 * 76, true);
+    expect(await screen.findByRole("row", { name: "AA-85 Work AA-85" })).toBeVisible();
+    await createIssueLive(client, items, "AA-101");
+    await waitFor(() => {
+      expect(screen.getByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
+      expect(client.isFetching()).toBe(0);
+    });
+    const [row] = screen.getAllByRole("row", { name: /^AA-\d+ Work / });
+    const key = row?.getAttribute("data-issue-row");
+    if (row === undefined || key === null || key === undefined) throw new Error("no drawn row");
+    await act(async () => {
+      await Bun.sleep(300);
+    });
+    const before = scroller.scrollTop;
+    grown.add(key);
+    act(() => {
+      for (const observe of observers) {
+        observe([{ target: row } as unknown as ResizeObserverEntry]);
+      }
+    });
+    expect(scroller.scrollTop).toBeGreaterThan(before);
+    await act(async () => {
+      scroller.dispatchEvent(new Event("scroll"));
+      await Bun.sleep(300);
+    });
+    expect(reads).toEqual(Array(2).fill("?limit=100&offset=0&open=true&sort=rank"));
+  } finally {
+    window.ResizeObserver = original;
+  }
+});
