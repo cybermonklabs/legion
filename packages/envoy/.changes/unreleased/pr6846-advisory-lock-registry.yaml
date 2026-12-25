@@ -48,8 +48,10 @@ body: |-
   from its start, even where the restart ends before the window's second scrape that worked
   or its stack metadata records no PID. A failed restart uses direct reads of the local stack
   file before and after the command to identify a replacement, not the sampler's cached PIDs.
-  A scheduled restart refuses a selected stack file that does not identify the inherited command
-  root's stack.json before reading the seed or creating output; it never retargets LOADTEST_ROOT.
+  A direct `loadgen run -restart-at` resolves the inherited command root once with read-only Bash
+  (`cd` then `pwd -P`), uses it for omitted `-stack` and default root inputs, and refuses a
+  selected stack file that does not identify that root's `stack.json` before reading the seed or
+  creating output; it never retargets `LOADTEST_ROOT`.
   Its histogram percentiles take the upper nearest rank, so the p99 of two observations is
   the slower one's bucket; and its commit-order lock probe, whose lock no build takes any more,
   is gone.

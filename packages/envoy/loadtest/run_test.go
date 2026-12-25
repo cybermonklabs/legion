@@ -5,14 +5,23 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"io"
 	"log"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func TestAForeignRunCannotRestartTheLocalStack(t *testing.T) {
@@ -48,10 +57,14 @@ func TestRunRestartTargetsTheCommandRootsStack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	common := filepath.Join(wd, "common.sh")
 	for _, tc := range []struct {
 		name             string
 		root             string
 		selected         string
+		cwd              string
+		fallback         string
+		input            string
 		redirectMetadata bool
 		noRestart        bool
 		noScript         bool
@@ -74,14 +87,112 @@ func TestRunRestartTargetsTheCommandRootsStack(t *testing.T) {
 		{name: "no restart with root metadata symlink", redirectMetadata: true, noRestart: true},
 		{name: "no restart without command root or script", root: "missing", selected: "other", noRestart: true, noScript: true},
 		{name: "restart without script", noScript: true},
+		{name: "physical PWD relative stack", cwd: "physical root", selected: "cwd"},
+		{name: "logical PWD relative stack", cwd: "logical root", selected: "cwd"},
+		{name: "logical PWD relative root", cwd: "logical root", root: "cwd", selected: "command"},
+		{name: "logical PWD relative root and default stack", cwd: "logical root", root: "cwd"},
+		{name: "physical PWD relative selected parent", cwd: "physical child", selected: "parent"},
+		{name: "logical PWD relative selected parent", cwd: "logical child", selected: "parent"},
+		{name: "logical PWD relative root parent", cwd: "logical child", root: "parent", selected: "command"},
+		{name: "logical PWD relative root parent and default stack", cwd: "logical child", root: "parent"},
+		{name: "relative root refuses physical-only parent", cwd: "logical child", root: "parent", selected: "root", refuse: true},
+		{name: "relative stack refuses logical textual parent", cwd: "logical child", root: "logical parent", selected: "parent", refuse: true},
+		{name: "absolute selected symlink then parent", selected: "absolute symlink parent"},
+		{name: "relative selected symlink then parent", cwd: "fixture", selected: "relative symlink parent"},
+		{name: "absolute root symlink then parent", root: "absolute symlink parent", selected: "command"},
+		{name: "relative root symlink then parent", cwd: "fixture", root: "relative symlink parent", selected: "command"},
+		{name: "absolute root symlink then parent and default stack", root: "absolute symlink parent"},
+		{name: "relative root symlink then parent and default stack", cwd: "fixture", root: "relative symlink parent"},
+		{name: "absolute selected symlink parent refuses lexical root", root: "fixture", selected: "absolute symlink parent", refuse: true},
+		{name: "relative selected symlink parent refuses lexical root", cwd: "fixture", root: "fixture", selected: "relative symlink parent", refuse: true},
+		{name: "absolute root symlink parent refuses physical-only stack", root: "absolute symlink parent", selected: "root", refuse: true},
+		{name: "relative root symlink parent refuses physical-only stack", cwd: "fixture", root: "relative symlink parent", selected: "root", refuse: true},
+		{name: "no restart with logical PWD and another root", cwd: "logical child", root: "parent", selected: "logical parent", noRestart: true},
+		{name: "root trailing spaces and tab", root: "whitespace", selected: "command"},
+		{name: "root trailing newline follows shell substitution", root: "newline", selected: "command"},
+		{name: "root trailing newline default stack", root: "newline"},
+		{name: "root trailing newline refuses unstripped stack", root: "newline", selected: "raw", refuse: true},
+		{name: "unset root TMPDIR fallback", fallback: "unset", selected: "command"},
+		{name: "empty root TMPDIR fallback", fallback: "empty"},
+		{name: "unset root relative TMPDIR fallback", cwd: "fixture", root: "relative symlink parent", fallback: "unset", selected: "command"},
+		{name: "empty root relative TMPDIR fallback default stack", cwd: "fixture", root: "relative symlink parent", fallback: "empty"},
+		{name: "unset root absolute TMPDIR fallback default stack", root: "absolute symlink parent", fallback: "unset"},
+		{name: "empty root absolute TMPDIR fallback", root: "absolute symlink parent", fallback: "empty", selected: "command"},
+		{name: "relative root default seed", cwd: "fixture", root: "relative symlink parent", selected: "command", input: "default seed"},
+		{name: "absolute root default seed", root: "absolute symlink parent", input: "default seed"},
+		{name: "logical PWD default seed", cwd: "logical child", root: "parent", input: "default seed"},
+		{name: "unset root fallback default seed", cwd: "fixture", root: "relative symlink parent", fallback: "unset", input: "default seed"},
+		{name: "empty root fallback default seed", cwd: "fixture", root: "relative symlink parent", fallback: "empty", input: "default seed"},
+		{name: "relative root default polls", cwd: "fixture", root: "relative symlink parent", selected: "command", input: "default polls"},
+		{name: "logical PWD default polls", cwd: "logical child", root: "parent", input: "default polls"},
+		{name: "explicit seed remains selected", cwd: "fixture", root: "relative symlink parent", input: "explicit seed"},
+		{name: "explicit polls remains selected", cwd: "fixture", root: "relative symlink parent", input: "explicit polls"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			root, other := filepath.Join(dir, "root"), filepath.Join(dir, "other")
-			for _, path := range []string{root, other} {
-				if err := os.Mkdir(path, 0o755); err != nil {
+			rootChild, logicalParent := filepath.Join(root, "child"), filepath.Join(dir, "logical-parent")
+			for _, path := range []string{rootChild, other, logicalParent, filepath.Join(dir, "whitespace \t"), filepath.Join(dir, "whitespace \t\n")} {
+				if err := os.MkdirAll(path, 0o755); err != nil {
 					t.Fatal(err)
 				}
+			}
+			rootAlias := filepath.Join(dir, "root-alias")
+			cwdAlias, parentAlias := filepath.Join(logicalParent, "cwd"), filepath.Join(dir, "through-child")
+			for path, target := range map[string]string{rootAlias: root, cwdAlias: rootChild, parentAlias: rootChild} {
+				if err := os.Symlink(target, path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cwds := map[string][2]string{
+				"": {wd, wd}, "physical root": {root, root}, "logical root": {root, rootAlias},
+				"physical child": {rootChild, rootChild}, "logical child": {rootChild, cwdAlias}, "fixture": {dir, dir},
+			}
+			cwd, ok := cwds[tc.cwd]
+			if !ok {
+				t.Fatalf("unknown cwd fixture %q", tc.cwd)
+			}
+			t.Chdir(cwd[0])
+			t.Setenv("PWD", cwd[1])
+			relativeRoot, err := filepath.Rel(cwd[0], root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parentRoot := parentAlias + string(os.PathSeparator) + ".."
+			roots := map[string]string{
+				"": root, "relative": relativeRoot, "symlink": rootAlias, "missing": filepath.Join(dir, "missing-root"),
+				"cwd": ".", "parent": "..", "logical parent": logicalParent, "fixture": dir,
+				"absolute symlink parent": parentRoot, "relative symlink parent": filepath.FromSlash("through-child/.."),
+				"whitespace": filepath.Join(dir, "whitespace \t"), "newline": filepath.Join(dir, "whitespace \t\n"),
+			}
+			commandRoot, ok := roots[tc.root]
+			if !ok {
+				t.Fatalf("unknown root fixture %q", tc.root)
+			}
+			t.Setenv("LOADTEST_ROOT", commandRoot)
+			t.Setenv("LOADTEST_SRC", dir)
+			if tc.fallback != "" {
+				t.Setenv("TMPDIR", commandRoot)
+				t.Setenv("LOADTEST_ROOT", "")
+				switch tc.fallback {
+				case "unset":
+					if err := os.Unsetenv("LOADTEST_ROOT"); err != nil {
+						t.Fatal(err)
+					}
+				case "empty":
+				default:
+					t.Fatalf("unknown fallback fixture %q", tc.fallback)
+				}
+				commandRoot += string(os.PathSeparator) + "dispatch-loadtest"
+			}
+			for _, path := range []string{root, dir, logicalParent} {
+				if err := os.MkdirAll(filepath.Join(path, "dispatch-loadtest"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			oracleRoot := root
+			if !tc.noRestart {
+				oracleRoot = commonCommandRoot(t, common)
 			}
 			stack := testStack()
 			stack.Root = root
@@ -90,33 +201,28 @@ func TestRunRestartTargetsTheCommandRootsStack(t *testing.T) {
 				t.Fatal(err)
 			}
 			rootStack, otherStack := filepath.Join(root, "stack.json"), filepath.Join(other, "stack.json")
-			if err := os.WriteFile(otherStack, data, 0o600); err != nil {
-				t.Fatal(err)
+			fixtureRoots := []string{
+				root, other, dir, logicalParent, oracleRoot, filepath.Join(root, "dispatch-loadtest"),
+				filepath.Join(dir, "dispatch-loadtest"), filepath.Join(logicalParent, "dispatch-loadtest"),
+				filepath.Join(dir, "whitespace \t"), filepath.Join(dir, "whitespace \t\n"),
+			}
+			for _, path := range fixtureRoots {
+				stackData := data
+				if tc.selected == "" && tc.input == "" && !tc.noRestart && !tc.refuse && path != oracleRoot {
+					stackData = []byte(`{"non_oracle_stack":`)
+				}
+				if err := os.WriteFile(filepath.Join(path, "stack.json"), stackData, 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if tc.redirectMetadata {
+				if err := os.Remove(rootStack); err != nil {
+					t.Fatal(err)
+				}
 				if err := os.Symlink(otherStack, rootStack); err != nil {
 					t.Fatal(err)
 				}
-			} else if err := os.WriteFile(rootStack, data, 0o600); err != nil {
-				t.Fatal(err)
 			}
-			rootAlias := filepath.Join(dir, "root-alias")
-			if err := os.Symlink(root, rootAlias); err != nil {
-				t.Fatal(err)
-			}
-			commandRoot := root
-			switch tc.root {
-			case "relative":
-				commandRoot, err = filepath.Rel(wd, root)
-				if err != nil {
-					t.Fatal(err)
-				}
-			case "symlink":
-				commandRoot = rootAlias
-			case "missing":
-				commandRoot = filepath.Join(dir, "missing-root")
-			}
-			t.Setenv("LOADTEST_ROOT", commandRoot)
 			marker := filepath.Join(dir, "restarted")
 			command := filepath.Join(dir, "restart.sh")
 			if err := os.WriteFile(command, []byte("touch -- '"+strings.ReplaceAll(marker, "'", `'\''`)+"'\n"), 0o600); err != nil {
@@ -127,70 +233,315 @@ func TestRunRestartTargetsTheCommandRootsStack(t *testing.T) {
 			}
 			t.Setenv("LOADTEST_STACK_SH", command)
 			out, seed := filepath.Join(dir, "output"), filepath.Join(dir, "missing-seed.json")
-			args := []string{
-				"-events", "0", "-requests", "0", "-sessions", "1",
-				"-duration", "2s", "-out", out, "-seed", seed,
+			args := []string{"-events", "0", "-requests", "0", "-sessions", "1", "-duration", "2s", "-out", out}
+			wantError := "read seed:"
+			if tc.input != "" {
+				for _, path := range fixtureRoots {
+					writeRunRootFixture(t, path, "seed.json", `{"projects":["FIXTURE"],"issues":[{"key":"PHYSICAL-SEED","project":"FIXTURE"}]}`)
+					writeRunRootFixture(t, path, "polls-seed.json", `{"qmap_ask":["physical-only-poll"]}`)
+				}
+			}
+			switch tc.input {
+			case "":
+				args = append(args, "-seed", seed)
+			case "default seed", "explicit seed":
+				seed = filepath.Join(oracleRoot, "seed.json")
+				key := "ORACLE-SEED"
+				if tc.input == "explicit seed" {
+					seed, key = filepath.Join(other, "seed.json"), "EXPLICIT-SEED"
+					args = append(args, "-seed", seed)
+				}
+				writeRunRootFixture(t, filepath.Dir(seed), filepath.Base(seed), `{"projects":["FIXTURE"],"issues":[{"key":"`+key+`","project":"FIXTURE"}]}`)
+				wantError = "issue " + key + " has no"
+			case "default polls", "explicit polls":
+				seed = filepath.Join(other, "seed.json")
+				writeRunRootFixture(t, other, "seed.json", `{"projects":["FIXTURE"],"issues":[{"key":"FIXTURE-1","project":"FIXTURE"}]}`)
+				polls := filepath.Join(oracleRoot, "polls-seed.json")
+				if tc.input == "explicit polls" {
+					polls = filepath.Join(other, "polls-seed.json")
+					args = append(args, "-polls-seed", polls)
+				}
+				writeRunRootFixture(t, filepath.Dir(polls), filepath.Base(polls), `{"qmap_doc_blocks":["oracle-poll-document"]}`)
+				routes := filepath.Join(dir, "polls-routes.txt")
+				writeRunRootFixture(t, dir, "polls-routes.txt", "1 browser person GET /api/v1/references/questions?kind=artifact&id={qmap_doc_blocks}\n")
+				args = append(args, "-seed", seed, "-event-mix", "comment=1", "-route-mix", routes, "-editors", "1", "-editor-docs", "2")
+				seed, wantError = "", "-editor-docs 2 is more than the seed's 1 specs"
+			default:
+				t.Fatalf("unknown input fixture %q", tc.input)
 			}
 			if !tc.noRestart {
 				args = append(args, "-restart-at", "1s")
 			}
-			selected := ""
+			relativeStack, err := filepath.Rel(cwd[0], rootStack)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selections := map[string]string{
+				"": "", "root": rootStack, "command": filepath.Join(oracleRoot, "stack.json"), "relative": relativeStack,
+				"directory symlink": filepath.Join(rootAlias, "stack.json"), "file symlink": filepath.Join(dir, "selected.json"),
+				"other": otherStack, "copy": filepath.Join(dir, "copied.json"), "hardlink": filepath.Join(dir, "hardlink.json"),
+				"cwd": "stack.json", "parent": filepath.FromSlash("../stack.json"), "logical parent": filepath.Join(logicalParent, "stack.json"),
+				"fixture": filepath.Join(dir, "stack.json"), "absolute symlink parent": parentRoot + string(os.PathSeparator) + "stack.json",
+				"relative symlink parent": filepath.FromSlash("through-child/../stack.json"), "raw": commandRoot + string(os.PathSeparator) + "stack.json",
+			}
+			selected, ok := selections[tc.selected]
+			if !ok {
+				t.Fatalf("unknown selected-file fixture %q", tc.selected)
+			}
 			switch tc.selected {
-			case "root":
-				selected = rootStack
-			case "relative":
-				selected, err = filepath.Rel(wd, rootStack)
-				if err != nil {
-					t.Fatal(err)
-				}
-			case "directory symlink":
-				selected = filepath.Join(rootAlias, "stack.json")
 			case "file symlink":
-				selected = filepath.Join(dir, "selected.json")
-				if err := os.Symlink(rootStack, selected); err != nil {
-					t.Fatal(err)
-				}
-			case "other":
-				selected = otherStack
+				err = os.Symlink(rootStack, selected)
 			case "copy":
-				selected = filepath.Join(dir, "copied.json")
-				if err := os.WriteFile(selected, data, 0o600); err != nil {
-					t.Fatal(err)
-				}
+				err = os.WriteFile(selected, data, 0o600)
 			case "hardlink":
-				selected = filepath.Join(dir, "hardlink.json")
-				if err := os.Link(rootStack, selected); err != nil {
-					t.Fatal(err)
-				}
+				err = os.Link(rootStack, selected)
+			}
+			if err != nil {
+				t.Fatal(err)
 			}
 			if selected != "" {
 				args = append(args, "-stack", selected)
 			}
+			env := os.Environ()
 			err = runLoad(args)
 			switch {
 			case tc.refuse:
 				if err == nil || !strings.Contains(err.Error(), "-restart-at") || !strings.Contains(err.Error(), "-stack") {
-					t.Errorf("restart using %q with LOADTEST_ROOT=%q answered %v, want a restart target identity refusal", selected, commandRoot, err)
+					t.Errorf("restart using %q with command root %q answered %v, want a restart target identity refusal", selected, commandRoot, err)
 				}
 			case tc.noScript && !tc.noRestart:
 				if err == nil || !strings.Contains(err.Error(), "-restart-at restarts the local stack's Dispatch") {
 					t.Errorf("restart without its inherited command answered %v, want the local-only refusal", err)
 				}
 			default:
-				if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "read seed:") || !strings.Contains(err.Error(), seed) {
-					t.Errorf("compatible stack selection answered %v, want the missing seed %q after preflight", err, seed)
+				if err == nil || !strings.Contains(err.Error(), wantError) || tc.input == "" && !strings.Contains(err.Error(), seed) {
+					t.Errorf("compatible stack selection answered %v, want %q from %q after preflight (common.sh root %q)", err, wantError, seed, oracleRoot)
+				}
+				if tc.input == "" && !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("missing explicit seed answered %v, want os.ErrNotExist", err)
 				}
 			}
-			if got := os.Getenv("LOADTEST_ROOT"); got != commandRoot {
-				t.Errorf("run changed LOADTEST_ROOT to %q, want %q", got, commandRoot)
+			if !slices.Equal(os.Environ(), env) {
+				t.Error("run changed the inherited environment")
 			}
-			if _, err := os.Stat(out); !os.IsNotExist(err) {
-				t.Errorf("preflight created output %q: %v", out, err)
-			}
-			if _, err := os.Stat(marker); !os.IsNotExist(err) {
-				t.Errorf("preflight reached the restart command: %v", err)
+			for _, path := range []string{out, marker} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Errorf("preflight created %q: %v", path, err)
+				}
 			}
 		})
+	}
+}
+
+func commonCommandRoot(t *testing.T, common string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", `source "$1"; resolve_paths; printf '%s' "$ROOT"`, "loadtest-root-oracle", common)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("common.sh resolve_paths: %v", err)
+	}
+	return string(out)
+}
+
+func writeRunRootFixture(t *testing.T, root, name, content string) {
+	t.Helper()
+	path := filepath.Join(root, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestScheduledRunMetadataUsesTheCommandRoot(t *testing.T) {
+	isolatePG(t)
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	common := filepath.Join(wd, "common.sh")
+	dir := t.TempDir()
+	physical := filepath.Join(dir, "physical")
+	child := filepath.Join(physical, "child")
+	if err := os.MkdirAll(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logical := filepath.Join(dir, "logical")
+	if err := os.Mkdir(logical, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(logical, "cwd")
+	if err := os.Symlink(child, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(child)
+	t.Setenv("PWD", alias)
+	t.Setenv("LOADTEST_ROOT", "..")
+	t.Setenv("LOADTEST_SRC", dir)
+	t.Setenv("LOADTEST_STACK_SH", filepath.Join(dir, "must-not-run.sh"))
+	t.Setenv("LOADTEST_SERVER_CPUS", "0")
+	t.Setenv("LOADTEST_SERVER_CPU_COUNT", "1")
+	oracleRoot := commonCommandRoot(t, common)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/varz":
+			_, _ = w.Write([]byte(`{"server_name":"loadtest-abc"}`))
+		case "/api/v1/projects":
+			if r.Header.Get("Authorization") != "Bearer agent-secret" {
+				http.Error(w, "wrong agent token", http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`[]`))
+		case "/v1/sessions":
+			if r.Header.Get("Authorization") != "Bearer listener-secret" {
+				http.Error(w, "wrong listener token", http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`[]`))
+		case ssePath:
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(": fixture\n\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	_, portText, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stack := testStack()
+	stack.Root, stack.PIDs = oracleRoot, stackPIDs{}
+	stack.Ports.Postgres, stack.Ports.Dispatch, stack.Ports.Listener, stack.Ports.NATSMonitor = 1, port, port, port
+	data, err := json.Marshal(stack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{physical, oracleRoot} {
+		writeRunRootFixture(t, root, "stack.json", string(data))
+		writeRunRootFixture(t, root, "seed.json", `{"projects":["FIXTURE"],"issues":[{"key":"FIXTURE-1","project":"FIXTURE"}]}`)
+	}
+	writeRunRootFixture(t, physical, "seed.meta.json", `{"fixture":"physical-only-seed"}`)
+	writeRunRootFixture(t, physical, "bin/envoy-dispatch.json", `{"dispatch_commit":"physical-only-build","dispatch_binary_sha256":"physical-sha"}`)
+	writeRunRootFixture(t, oracleRoot, "seed.meta.json", `{"fixture":"oracle-seed"}`)
+	writeRunRootFixture(t, oracleRoot, "bin/envoy-dispatch.json", `{"dispatch_commit":"oracle-build","dispatch_binary_sha256":"oracle-sha","fixture":"oracle-build-record"}`)
+	out := filepath.Join(dir, "output")
+	env := os.Environ()
+	err = runLoad([]string{
+		"-events", "0", "-requests", "0", "-sessions", "1", "-event-mix", "comment=1",
+		"-duration", "2s", "-restart-at", "1s", "-out", out, "-box-busy-before", "0",
+		"-build-commit", "explicit-build", "-build-dirty",
+	})
+	if err == nil || !strings.Contains(err.Error(), "refused before the window: Dispatch runs with GOMAXPROCS") {
+		t.Fatalf("scheduled run answered %v, want the GOMAXPROCS refusal after recording metadata", err)
+	}
+	data, err = os.ReadFile(filepath.Join(out, "meta.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta metaFile
+	if err := json.Unmarshal(data, &meta); err != nil {
+		t.Fatal(err)
+	}
+	var seedMeta, buildMeta map[string]string
+	if err := json.Unmarshal(meta.SeedMeta, &seedMeta); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(meta.DispatchBuild, &buildMeta); err != nil {
+		t.Fatal(err)
+	}
+	if seedMeta["fixture"] != "oracle-seed" || meta.DispatchCommit != "oracle-build" || meta.DispatchBinarySHA256 != "oracle-sha" ||
+		buildMeta["fixture"] != "oracle-build-record" {
+		t.Errorf("scheduled run mixed command-root metadata with another root: %s", data)
+	}
+	if meta.BuildCommit != "explicit-build" || !meta.BuildDirty {
+		t.Errorf("explicit build flags changed precedence: build_commit=%q build_dirty=%t", meta.BuildCommit, meta.BuildDirty)
+	}
+	if !slices.Equal(os.Environ(), env) {
+		t.Error("run changed the inherited environment")
+	}
+}
+
+func TestPrepareReplayMetadataUsesTheCommandRoot(t *testing.T) {
+	server := os.Getenv("LEGION_TEST_PG_DSN")
+	if server == "" {
+		if os.Getenv("LOADTEST_PG_TESTS") == "required" {
+			t.Fatal("LEGION_TEST_PG_DSN is empty in the required Postgres target")
+		}
+		t.Skip("LEGION_TEST_PG_DSN is not set")
+	}
+	isolatePG(t)
+	dsn := testdb.DatabaseOn(t, server, "", "loadtest_replay_root")
+	pool, err := pgxpool.New(t.Context(), dsn)
+	if err != nil {
+		t.Fatal("open the replay metadata fixture database")
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(t.Context(), replayIDsDDL); err != nil {
+		t.Fatal(err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	common := filepath.Join(wd, "common.sh")
+	dir := t.TempDir()
+	physical, logical := filepath.Join(dir, "physical"), filepath.Join(dir, "logical")
+	child := filepath.Join(physical, "child")
+	for _, path := range []string{child, logical} {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alias := filepath.Join(logical, "cwd")
+	if err := os.Symlink(child, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(child)
+	t.Setenv("PWD", alias)
+	t.Setenv("LOADTEST_ROOT", "..")
+	t.Setenv("LOADTEST_SRC", dir)
+	t.Setenv("LOADTEST_GOMAXPROCS", "3")
+	oracleRoot := commonCommandRoot(t, common)
+	writeRunRootFixture(t, physical, "replay/last-reset.json", `{"seed_dump_sha256":"physical-dump","checksum":{"md5":"physical-checksum"}}`)
+	writeRunRootFixture(t, physical, "bin/envoy-dispatch.json", `{"dispatch_commit":"physical-replay-build"}`)
+	writeRunRootFixture(t, oracleRoot, "replay/last-reset.json", `{"seed_dump_sha256":"oracle-dump","checksum":{"md5":"oracle-checksum"}}`)
+	writeRunRootFixture(t, oracleRoot, "bin/envoy-dispatch.json", `{"dispatch_commit":"oracle-replay-build"}`)
+	env := os.Environ()
+	commandRoot, err := resolveCommandRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &step{
+		cfg: runConfig{
+			commandRoot: commandRoot, ep: endpoints{pg: dsn},
+			replay: &replaySetup{plan: &replayPlan{}, inputs: replayInputs{RateFactor: 0.25}},
+		},
+		lg: log.New(io.Discard, "", 0),
+	}
+	if err := st.prepareReplay(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	meta := st.replay.meta
+	var reset struct {
+		Checksum map[string]string `json:"checksum"`
+	}
+	if err := json.Unmarshal(meta.LastReset, &reset); err != nil {
+		t.Fatal(err)
+	}
+	if meta.Inputs.SeedDumpSHA256 != "oracle-dump" || meta.Inputs.DispatchCommit != "oracle-replay-build" || reset.Checksum["md5"] != "oracle-checksum" {
+		t.Errorf("prepareReplay read another root's metadata: inputs=%+v last_reset=%s", meta.Inputs, meta.LastReset)
+	}
+	if meta.Inputs.RateFactor != 0.25 || meta.Inputs.GOMAXPROCS != 3 {
+		t.Errorf("prepareReplay changed configured replay inputs: %+v", meta.Inputs)
+	}
+	if !slices.Equal(os.Environ(), env) {
+		t.Error("replay preparation changed the inherited environment")
 	}
 }
 

@@ -409,7 +409,7 @@ value but `--heap-samples` and `--replay`, which take none.
 | `--recovery-ref-p99` | the last three recovery windows | Only with a `--schedule` that has a drop: the reference request p99, in ms, of the recovery criterion (Load schedule and recovery, below). |
 | `--live-resume` | `0` | `1`: each live socket reconnects as the dashboard does, subscribing with `resume: {since: <last id>}`, and its reconnects are measured (The restart scenario, below). |
 | `--live-stale` | `0` | Of the `--live` sockets, how many reconnect once at the restart with `since = max(id) - 12600`. Needs `--live-resume 1`, `--restart-at` and an event log of at least 12,600 rows (`stack.sh seed --min-events 13000`). |
-| `--restart-at` | none | A Go duration into the window, less than `--duration`: `stack.sh restart-dispatch` runs then. Before reading the seed or creating output, refuses a `--stack` path that does not identify `$LOADTEST_ROOT/stack.json`. Relative paths and symlink aliases to that file are accepted; copies, separate hardlink names and a root's `stack.json` redirected to another root are refused. It does not retarget `LOADTEST_ROOT`. |
+| `--restart-at` | none | A Go duration into the window, less than `--duration`: `stack.sh restart-dispatch` runs then. |
 | `--mention-frac` | `0` | The share of comment writes (`comment`, `anchored`, `reply`) that mention `--mentions` live sessions, 0 to 1. |
 | `--mentions` | `3` | The sessions each such comment mentions: 1 to 10, and fewer than `--sessions`. |
 | `--envoy-rtt` | none | A Go duration such as `200ms`: Dispatch's `ENVOY_URL` goes through a latency proxy with that round trip in front of the listener. `loadgen` itself reaches the listener directly. |
@@ -3004,6 +3004,18 @@ routes; `summary.json` keeps them in `live_reconnects.refetch_routes`. A route m
 `browser` route makes no refetch.
 
 ### The restart (`--restart-at`)
+
+For a direct `loadgen run -restart-at` invocation, the selected `-stack` must identify the
+`stack.json` of the root that the inherited restart command selects.
+The command resolves that root with Bash's logical `cd` and `pwd -P`, using
+`${LOADTEST_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest}` without changing the inherited environment.
+An omitted `-stack` and the run's default root inputs (`seed.json`, `polls-seed.json`,
+`seed.meta.json`, `bin/envoy-dispatch.json` and replay metadata) use that resolved root.
+An explicit input path remains as supplied, and an explicit `-stack` follows filesystem traversal.
+Relative spellings and symlink aliases to that root file are accepted.
+Other roots, copies, separate hardlink names and root metadata redirected by a symlink are refused
+before `loadgen run` reads its seed or creates output.
+`run-step.sh` accepts no `--stack` flag and can create its step directory before invoking `loadgen`.
 
 At `--restart-at` into the window, `loadgen run`:
 

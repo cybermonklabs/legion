@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -38,6 +39,7 @@ type runConfig struct {
 	ep                               endpoints
 	allowForeign                     bool
 	name, out                        string
+	commandRoot                      string
 	seedPath                         string
 	loopSeedPath                     string
 	loop                             *loopSeed
@@ -88,6 +90,22 @@ type runConfig struct {
 	recoveryRefP99 *float64
 	copyMeta       json.RawMessage
 	replay         *replaySetup
+}
+
+func (c runConfig) root() string {
+	if c.commandRoot != "" {
+		return c.commandRoot
+	}
+	return loadtestRoot()
+}
+
+func resolveCommandRoot() (string, error) {
+	cmd := exec.Command("bash", "-c", `root=${LOADTEST_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest}; root=$(cd -- "$root" && pwd -P) || exit; printf '%s' "$root"`)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("-restart-at: resolve command root: %w", err)
+	}
+	return string(out), nil
 }
 
 func (c runConfig) sourceName() string {
@@ -179,6 +197,17 @@ func runLoad(args []string) error {
 	for _, name := range []string{"baseline-events", "baseline-requests"} {
 		if given[name] {
 			baselineOnly = append(baselineOnly, "-"+name)
+		}
+	}
+	commandRoot, inputRoot := "", loadtestRoot()
+	if *restartAt > 0 && !ef.allowForeign {
+		root, err := resolveCommandRoot()
+		if err != nil {
+			return err
+		}
+		commandRoot, inputRoot = root, root
+		if ef.stack == "" {
+			ef.stack = filepath.Join(commandRoot, "stack.json")
 		}
 	}
 	ep, err := ef.resolve()
@@ -300,23 +329,23 @@ func runLoad(args []string) error {
 		return fmt.Errorf("-restart-at restarts the local stack's Dispatch through stack.sh: run loadgen under `stack.sh loadgen` (it sets LOADTEST_STACK_SH), without -allow-foreign")
 	}
 	if *restartAt > 0 {
-		selected, err := filepath.EvalSymlinks(ep.stack)
+		cwd, err := os.Getwd()
+		if err != nil {
+			return fmt.Errorf("-restart-at: get working directory: %w", err)
+		}
+		cwd, err = filepath.EvalSymlinks(cwd)
+		if err != nil {
+			return fmt.Errorf("-restart-at: resolve working directory: %w", err)
+		}
+		selected := ep.stack
+		if !filepath.IsAbs(selected) {
+			selected = cwd + string(os.PathSeparator) + selected
+		}
+		selected, err = filepath.EvalSymlinks(selected)
 		if err != nil {
 			return fmt.Errorf("-restart-at: resolve -stack %q: %w", ep.stack, err)
 		}
-		selected, err = filepath.Abs(selected)
-		if err != nil {
-			return fmt.Errorf("-restart-at: absolute -stack path %q: %w", selected, err)
-		}
-		root, err := filepath.EvalSymlinks(loadtestRoot())
-		if err != nil {
-			return fmt.Errorf("-restart-at: resolve LOADTEST_ROOT %q: %w", loadtestRoot(), err)
-		}
-		root, err = filepath.Abs(root)
-		if err != nil {
-			return fmt.Errorf("-restart-at: absolute LOADTEST_ROOT path %q: %w", root, err)
-		}
-		expected := filepath.Join(root, "stack.json")
+		expected := filepath.Join(commandRoot, "stack.json")
 		if selected != expected {
 			return fmt.Errorf("-restart-at requires -stack to identify the command root's stack.json: %q resolves to %q, want %q", ep.stack, selected, expected)
 		}
@@ -365,7 +394,7 @@ func runLoad(args []string) error {
 		}
 		if *loopSeedPath == "" || bothSeeds {
 			if *seedPath == "" {
-				*seedPath = filepath.Join(loadtestRoot(), "seed.json")
+				*seedPath = filepath.Join(inputRoot, "seed.json")
 			}
 			if sf, err = readSeed(*seedPath); err != nil {
 				return err
@@ -378,7 +407,7 @@ func runLoad(args []string) error {
 			}
 			if baselineRoutes.usesPolls() || *pollsSeedPath != "" {
 				if *pollsSeedPath == "" {
-					*pollsSeedPath = filepath.Join(loadtestRoot(), "polls-seed.json")
+					*pollsSeedPath = filepath.Join(inputRoot, "polls-seed.json")
 				}
 				if polls, err = readPollsSeed(*pollsSeedPath); err != nil {
 					return err
@@ -414,6 +443,7 @@ func runLoad(args []string) error {
 	}
 	return execute(runConfig{
 		ep: ep, allowForeign: ef.allowForeign, name: *name, out: *out, seedPath: *seedPath,
+		commandRoot:  commandRoot,
 		loopSeedPath: *loopSeedPath, loop: loop,
 		pollsSeedPath: *pollsSeedPath, polls: polls,
 		bothSeeds: bothSeeds, loopMix: loopMix, baselineRoutes: baselineRoutes,
@@ -1646,13 +1676,14 @@ func collectMeta(ctx context.Context, cfg runConfig, lg *log.Logger) metaFile {
 	logPGClock(lg, "start", start)
 	m.PGClock = &pgClocks{Start: &start}
 	m.Copy = cfg.copyMeta
-	if b, err := os.ReadFile(filepath.Join(loadtestRoot(), "seed.meta.json")); err == nil && json.Valid(b) {
+	root := cfg.root()
+	if b, err := os.ReadFile(filepath.Join(root, "seed.meta.json")); err == nil && json.Valid(b) {
 		m.SeedMeta = b
 	}
-	if bld, ok := readDispatchBuild(loadtestRoot()); ok {
+	if bld, ok := readDispatchBuild(root); ok {
 		m.DispatchCommit, m.DispatchBinarySHA256, m.DispatchBuild = bld.commit, bld.binarySHA256, bld.raw
 	} else {
-		lg.Printf("meta: no Dispatch build record at %s", filepath.Join(loadtestRoot(), "bin", "envoy-dispatch.json"))
+		lg.Printf("meta: no Dispatch build record at %s", filepath.Join(root, "bin", "envoy-dispatch.json"))
 	}
 	return m
 }
