@@ -118,7 +118,6 @@ func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T
 				}
 			}
 			testwait.Receive(t, "legiond start to exit after its signal", exited)
-			at := time.Now()
 			want := 0
 			if row.fails {
 				want = 1
@@ -128,6 +127,7 @@ func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T
 			}
 			began := loggedTime(t, logs.String(), standInStopBegins)
 			arrived := loggedTime(t, logs.String(), signalArrived)
+			at := loggedTime(t, logs.String(), startReturned)
 			end := began.Add(failedWrite)
 			if row.signal == syscall.SIGTERM {
 				end = arrived.Add(row.grace - exitAfter)
@@ -184,6 +184,10 @@ const (
 	standInStop       = 3 * time.Second
 	standInStopBegins = "legion daemon stand-in's stop begins at "
 	signalArrived     = "legiond start's stop window took a signal that arrived at "
+	// startReturned is read on legiond's own clock, as the stop's begin and the signal are: a
+	// test process starved of CPU can see the exit late, and its own clock would put a stop that
+	// ended in time past its window.
+	startReturned = "legiond start returned at "
 )
 
 func startWithItsLinesHeld(window string) int {
@@ -230,6 +234,7 @@ func startWithItsLinesHeld(window string) int {
 		return kill(arrived)
 	})
 	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, logs)
+	fmt.Fprintf(logs, "%s%s\n", startReturned, time.Now().Format(time.RFC3339Nano))
 	stop()
 	runtime.KeepAlive(read)
 	return code
