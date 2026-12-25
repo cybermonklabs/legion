@@ -255,7 +255,7 @@ export async function expectBobOnFreshLoad(bob: SavedDeleteFixture) {
   for (const [name, bytes] of kept) window.sessionStorage.setItem(name, bytes);
   const app = renderApp();
   try {
-    await screen.findByRole("link", { name: "bob", exact: true });
+    await screen.findByRole("link", { name: /^bob$/u });
     await expectSavedDeleteVisible(app.queryClient, bob);
     expect(
       writesOf(app.queryClient)

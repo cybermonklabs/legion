@@ -53,7 +53,7 @@ test.each(managedIdentityRoutes)(
     const signer = otherTab("managed-delete-holder");
     try {
       try {
-        await screen.findByRole("link", { name: "alice", exact: true });
+        await screen.findByRole("link", { name: /^alice$/u });
         await expectSavedDeleteVisible(app.queryClient, alice);
         expect(screen.queryByText(new RegExp(bob.label))).not.toBeInTheDocument();
         expect(deleteBytes(bob.key)).toBe(bob.raw);
@@ -145,7 +145,7 @@ test.each(["alice", null, "bob"] as const)(
     const checks = () => http.requests.filter(({ path }) => path === "/auth/whoami").length;
     try {
       try {
-        await screen.findByRole("link", { name: "alice", exact: true });
+        await screen.findByRole("link", { name: /^alice$/u });
         await expectSavedDeleteVisible(app.queryClient, alice);
         expect(screen.queryByText(new RegExp(bob.label))).not.toBeInTheDocument();
         expect(deleteBytes(bob.key)).toBe(bob.raw);
@@ -226,7 +226,7 @@ test.each([false, true])(
     const app = renderApp();
     const signer = otherTab("sign-out-during-delete");
     try {
-      await screen.findByRole("link", { name: "alice", exact: true });
+      await screen.findByRole("link", { name: /^alice$/u });
       const writes = writesOf(app.queryClient);
       const press = confirmDelete(app.queryClient, id, "Delete notes during sign-out");
       void press.settled.catch(() => {});
