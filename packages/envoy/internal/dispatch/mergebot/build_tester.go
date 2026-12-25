@@ -189,7 +189,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 			}
 		}
 		for _, part := range p.Parts {
-			req := buildJobRequest{Role: BuildRolePart, Part: part.Part, Parts: len(p.Parts), Arch: part.Arch, PlanJob: plan.name,
+			req := buildJobRequest{Role: BuildRolePart, Part: part.Part, Arch: part.Arch, PlanJob: plan.name,
 				Ref: push.Ref, TargetsSHA256: p.TargetsSHA256, Labels: part.Targets}
 			if err := t.launch(ctx, s, push.N, req, now); err != nil {
 				return BuildRead{}, err
@@ -366,9 +366,6 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 		j.admitted, j.admittedAt, j.worker = true, at, w.Cluster
 		moved = true
 	}
-	if want := t.Settings.workerOf(j.arch); j.worker != want {
-		return lose(fmt.Sprintf("the Workload names worker %q, and a %s part is read only on %q", j.worker, j.arch, want))
-	}
 	if !job.Complete && now.Sub(j.admittedAt) > t.Settings.Deadline+t.Settings.EndGrace {
 		if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
 			return moved, err
@@ -376,6 +373,9 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 		return lose(fmt.Sprintf("the Job had no terminal condition %s after its deadline", t.Settings.EndGrace))
 	}
 	copyJob, found, err := t.Worker.GetJob(ctx, j.worker, j.jobName)
+	if errors.Is(err, ErrBuildWorkerUnavailable) {
+		return lose(err.Error())
+	}
 	if err != nil {
 		return moved, err
 	}

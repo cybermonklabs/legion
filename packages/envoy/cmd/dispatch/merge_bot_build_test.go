@@ -19,7 +19,7 @@ func buildTesterFile(t *testing.T) string {
 		t.Fatal(err)
 	}
 	data, _ := json.Marshal(map[string]any{
-		"namespace": "builds", "worker": "dispatch", "token_label": "example.invalid/run-token", "bucket": "bucket", "prefix": "out/legion/",
+		"namespace": "builds", "token_label": "example.invalid/run-token", "bucket": "bucket", "prefix": "out/legion/",
 		"native_job_file": job, "manager": map[string]any{"server": "https://manager.example.invalid"},
 		"workers": map[string]any{"dispatch": map[string]any{"server": "https://dispatch.example.invalid"}},
 	})
@@ -87,7 +87,7 @@ func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	bot := newMergeBot(boot, nil, nil, api.Deps{}, nil, mergeBotWriter{})
-	if bot.NewStagingTester != mergebot.TesterBuild || bot.BuildTester == nil || bot.BuildTester.Settings.Worker != "dispatch" ||
+	if bot.NewStagingTester != mergebot.TesterBuild || bot.BuildTester == nil ||
 		bot.BuildTester.Manager == nil || bot.BuildTester.Worker == nil || bot.BuildTester.Bucket == nil || bot.BuildTester.Journal == nil {
 		t.Fatalf("the bot's tester %q, build tester %+v", bot.NewStagingTester, bot.BuildTester)
 	}

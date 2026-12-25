@@ -285,9 +285,9 @@ func (k *Kube) Pods(ctx context.Context, uid string) ([]mergebot.BuildPod, error
 type Workers map[string]*Kube
 
 func (w Workers) cluster(name string) (*Kube, error) {
-	k, ok := w[name]
-	if !ok {
-		return nil, fmt.Errorf("mergebotbuild: no endpoint for worker %q", name)
+	k := w[name]
+	if name == "" || k == nil {
+		return nil, fmt.Errorf("%w %q", mergebot.ErrBuildWorkerUnavailable, name)
 	}
 	return k, nil
 }

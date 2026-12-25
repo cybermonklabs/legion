@@ -12,7 +12,11 @@ exit_code=4
 if [[ -s $out/share ]]; then
 	exit_code=0
 	mapfile -t share <"$out/share"
-	bazel test "${bazel_args[@]}" "--build_event_json_file=$out/bep.json" "--build_metadata=COMMIT_SHA=$MB_COMMIT" -- "${share[@]}" || exit_code=$?
+	platform=$native_platform
+	if [[ $MB_ARCH == arm64 ]]; then
+		platform=$MB_ARM_PLATFORM
+	fi
+	bazel test "${bazel_args[@]}" "--platforms=$platform" "--build_event_json_file=$out/bep.json" "--build_metadata=COMMIT_SHA=$MB_COMMIT" -- "${share[@]}" || exit_code=$?
 fi
 printf '%s\n' "$exit_code" >"$out/group.exit"
 mb_put part.json "$out/part.json"

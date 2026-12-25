@@ -56,6 +56,7 @@ type buildPlan struct {
 const (
 	droppedManual       = "manual"
 	droppedIncompatible = "incompatible"
+	droppedTestSuite    = "test_suite"
 )
 
 type buildDropped struct {
@@ -267,7 +268,7 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, parts int) string
 	dropped := map[string]bool{}
 	for _, d := range p.Dropped {
 		switch {
-		case d.Reason != droppedManual && d.Reason != droppedIncompatible:
+		case d.Reason != droppedManual && d.Reason != droppedIncompatible && d.Reason != droppedTestSuite:
 			return fmt.Sprintf("the plan drops target %s for the reason %q", d.Label, d.Reason)
 		case listed[d.Label]:
 			return fmt.Sprintf("the plan both lists and drops target %s", d.Label)
@@ -314,17 +315,19 @@ const (
 	buildTargetBlocked
 )
 
+type bepTargetID struct {
+	Label         string `json:"label"`
+	Configuration struct {
+		ID string `json:"id"`
+	} `json:"configuration"`
+}
+
 type bepTargetEvent struct {
 	ID struct {
-		TargetCompleted *struct {
-			Label string `json:"label"`
-		} `json:"targetCompleted"`
-		TargetConfigured *struct {
-			Label string `json:"label"`
-		} `json:"targetConfigured"`
-		TestSummary *struct {
-			Label string `json:"label"`
-		} `json:"testSummary"`
+		TargetCompleted  *bepTargetID `json:"targetCompleted"`
+		TargetConfigured *bepTargetID `json:"targetConfigured"`
+		TestSummary      *bepTargetID `json:"testSummary"`
+		BuildFinished    *struct{}    `json:"buildFinished"`
 	} `json:"id"`
 	Completed *struct {
 		Success bool `json:"success"`
@@ -336,7 +339,7 @@ type bepTargetEvent struct {
 		Reason string `json:"reason"`
 	} `json:"aborted"`
 	Finished *struct {
-		ExitCode struct {
+		ExitCode *struct {
 			Code int `json:"code"`
 		} `json:"exitCode"`
 	} `json:"finished"`
@@ -349,20 +352,27 @@ type bepRun struct {
 	lastMessage bool
 }
 
-type bepTarget struct {
+type bepConfiguration struct {
 	built, buildFailed, aborted  bool
 	passedSummary, failedSummary bool
 }
 
+type bepTarget map[string]bepConfiguration
+
 func (b bepTarget) result(test bool) buildTargetResult {
+	var blocked, passed, unpairedSummary bool
+	for _, c := range b {
+		if c.failedSummary || c.buildFailed {
+			return buildTargetFailed
+		}
+		blocked = blocked || c.aborted
+		passed = passed || c.built && (!test || c.passedSummary)
+		unpairedSummary = unpairedSummary || c.passedSummary && !c.built
+	}
 	switch {
-	case b.failedSummary || b.buildFailed:
-		return buildTargetFailed
-	case b.aborted:
+	case blocked:
 		return buildTargetBlocked
-	case b.passedSummary && b.built:
-		return buildTargetPassed
-	case b.built && !test:
+	case passed && !unpairedSummary:
 		return buildTargetPassed
 	}
 	return 0
@@ -371,11 +381,16 @@ func (b bepTarget) result(test bool) buildTargetResult {
 func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 	results := map[string]bepTarget{}
 	var run bepRun
-	edit := func(label string, f func(*bepTarget)) {
-		label = strings.TrimPrefix(label, "@@")
-		t := results[label]
-		f(&t)
-		results[label] = t
+	edit := func(id *bepTargetID, f func(*bepConfiguration)) {
+		label := strings.TrimPrefix(id.Label, "@@")
+		target := results[label]
+		if target == nil {
+			target = bepTarget{}
+			results[label] = target
+		}
+		c := target[id.Configuration.ID]
+		f(&c)
+		target[id.Configuration.ID] = c
 	}
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 1<<20), 64<<20)
@@ -384,23 +399,29 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 		if len(line) == 0 {
 			continue
 		}
+		if run.lastMessage {
+			return nil, bepRun{}, errors.New("the BEP has an event after its last message")
+		}
 		var e bepTargetEvent
 		if err := json.Unmarshal(line, &e); err != nil {
 			return nil, bepRun{}, fmt.Errorf("a BEP event does not decode: %w", err)
 		}
 		if e.Finished != nil {
+			if e.ID.BuildFinished == nil || e.Finished.ExitCode == nil || run.finished {
+				return nil, bepRun{}, errors.New("the BEP has an invalid buildFinished event")
+			}
 			run.finished, run.exit = true, e.Finished.ExitCode.Code
 		}
-		run.lastMessage = run.lastMessage || e.LastMessage
+		run.lastMessage = e.LastMessage
 		switch {
 		case e.Aborted != nil && e.ID.TargetCompleted != nil:
-			edit(e.ID.TargetCompleted.Label, func(t *bepTarget) { t.aborted = true })
+			edit(e.ID.TargetCompleted, func(t *bepConfiguration) { t.aborted = true })
 		case e.Aborted != nil && e.ID.TargetConfigured != nil:
-			edit(e.ID.TargetConfigured.Label, func(t *bepTarget) { t.aborted = true })
+			edit(e.ID.TargetConfigured, func(t *bepConfiguration) { t.aborted = true })
 		case e.Aborted != nil && e.ID.TestSummary != nil:
-			edit(e.ID.TestSummary.Label, func(t *bepTarget) { t.aborted = true })
+			edit(e.ID.TestSummary, func(t *bepConfiguration) { t.aborted = true })
 		case e.TestSummary != nil && e.ID.TestSummary != nil:
-			edit(e.ID.TestSummary.Label, func(t *bepTarget) {
+			edit(e.ID.TestSummary, func(t *bepConfiguration) {
 				if e.TestSummary.OverallStatus == "PASSED" {
 					t.passedSummary = true
 				} else {
@@ -408,7 +429,7 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 				}
 			})
 		case e.Completed != nil && e.ID.TargetCompleted != nil:
-			edit(e.ID.TargetCompleted.Label, func(t *bepTarget) {
+			edit(e.ID.TargetCompleted, func(t *bepConfiguration) {
 				if e.Completed.Success {
 					t.built = true
 				} else {
@@ -482,14 +503,16 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 		}
 	}
 	var out buildPartOutcome
+	failures := make(map[string]buildTargetResult)
 	hasTest := false
 	for _, label := range want {
 		hasTest = hasTest || tests[label]
-		switch results[label].result(tests[label]) {
+		switch result := results[label].result(tests[label]); result {
 		case 0:
 			return buildPartOutcome{}, fmt.Sprintf("target %s of part %d has no result", label, part.Part)
 		case buildTargetFailed, buildTargetBlocked:
 			out.failed = append(out.failed, label)
+			failures[label] = result
 		}
 	}
 	switch exit {
@@ -511,22 +534,65 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 	default:
 		return buildPartOutcome{}, fmt.Sprintf("part %d's Bazel exit is %d", part.Part, exit)
 	}
-	if len(out.failed) > 0 {
-		if data, ok := objects[BuildFailedObject]; ok {
-			out.evidence = DecodeFailedTargets(data)
-		} else {
-			file := &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true, Reason: "the part stored no failed-target file"}
-			for _, label := range out.failed {
-				status := "FAILED"
-				if results[label].result(tests[label]) == buildTargetBlocked {
-					status = "ABORTED"
-				}
-				file.Targets = append(file.Targets, FailedTarget{Label: label, Status: status})
-			}
-			out.evidence = FailedTargetEvidence{File: file}
+	if len(out.failed) == 0 {
+		return out, ""
+	}
+	reason := "the part stored no failed-target file"
+	if data, ok := objects[BuildFailedObject]; ok {
+		evidence := DecodeFailedTargets(data)
+		if evidence.File == nil {
+			out.evidence = evidence
+			return out, ""
+		}
+		allFailures, why := matchBuildFailures(evidence.File, failures)
+		if why != "" {
+			return buildPartOutcome{}, fmt.Sprintf("part %d: %s", part.Part, why)
+		}
+		if allFailures {
+			out.evidence = evidence
+			return out, ""
+		}
+		reason = "the failed-target file omits failures recorded in the BEP"
+	}
+	file := &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true, Reason: reason}
+	for _, label := range out.failed {
+		status := "FAILED"
+		if failures[label] == buildTargetBlocked {
+			status = "ABORTED"
+		}
+		file.Targets = append(file.Targets, FailedTarget{Label: label, Status: status})
+	}
+	out.evidence = FailedTargetEvidence{File: file}
+	return out, ""
+}
+
+func matchBuildFailures(file *FailedTargetsFile, failures map[string]buildTargetResult) (bool, string) {
+	seen := make(map[string]bool, len(file.Targets))
+	matched := 0
+	for _, target := range file.Targets {
+		label := strings.TrimPrefix(target.Label, "@@")
+		if seen[label] {
+			return false, fmt.Sprintf("failed-targets.json lists %s more than once", label)
+		}
+		seen[label] = true
+		switch {
+		case failures[label] == buildTargetFailed && slices.Contains(FailedStatuses, target.Status):
+			matched++
+		case failures[label] == buildTargetBlocked && target.Status == "ABORTED":
+		default:
+			return false, fmt.Sprintf("failed-targets.json reports %s as %s, which disagrees with the part's BEP", label, target.Status)
 		}
 	}
-	return out, ""
+	want := 0
+	for _, result := range failures {
+		if result == buildTargetFailed {
+			want++
+		}
+	}
+	if matched != want && file.Complete {
+		return false, "failed-targets.json is marked complete but omits a failure from the part's BEP"
+	}
+	return matched == want, ""
 }
 
 func mapsEqual(a, b map[string]string) bool {

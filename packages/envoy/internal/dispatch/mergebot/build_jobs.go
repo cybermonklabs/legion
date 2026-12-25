@@ -52,8 +52,6 @@ type WriterPin struct {
 // it; the deployment gives each value (plan task t-build-deploy).
 type BuildSettings struct {
 	Namespace                  string
-	Worker                     string
-	KataWorker                 string
 	TokenLabel                 string
 	Bucket, Prefix             string
 	NativeJob, ArmJob, KataJob json.RawMessage
@@ -102,7 +100,7 @@ func (s BuildSettings) WithDefaults() BuildSettings {
 // Validate refuses settings that leave a name of the build service unset.
 func (s BuildSettings) Validate() error {
 	var missing []string
-	for name, v := range map[string]string{"namespace": s.Namespace, "worker": s.Worker, "token label": s.TokenLabel, "bucket": s.Bucket, "prefix": s.Prefix} {
+	for name, v := range map[string]string{"namespace": s.Namespace, "token label": s.TokenLabel, "bucket": s.Bucket, "prefix": s.Prefix} {
 		if v == "" {
 			missing = append(missing, name)
 		}
@@ -162,13 +160,6 @@ func newBuildToken() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
-}
-
-func (s BuildSettings) workerOf(arch string) string {
-	if arch == BuildArchKata && s.KataWorker != "" {
-		return s.KataWorker
-	}
-	return s.Worker
 }
 
 func buildRunKeyPrefix(arch string) string {
@@ -276,33 +267,39 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 		podSpec["activeDeadlineSeconds"] = deadline
 	}
 	test, _ = testContainer(job)
-	set := map[string]string{"RT_REF": req.Commit, "RT_RUN": req.Name, "RT_CMD": s.command(req)}
+	set := map[string]string{"RT_REF": req.Commit, "RT_RUN": req.Name}
 	if _, ok := old["RT_STORE_KEY"]; ok {
 		set["RT_STORE_KEY"] = req.Name
 	}
 	if req.Arch == BuildArchKata {
-		delete(set, "RT_CMD")
 		args := []any{req.Ref, req.Commit, req.Base, req.Name, req.TargetsSHA256, fmt.Sprint(req.Part)}
 		for _, label := range req.Labels {
 			args = append(args, label)
 		}
 		test["args"] = args
+	} else {
+		set["RT_CMD"] = s.command(req)
 	}
 	env, _ = test["env"].([]any)
+	kept := env[:0]
 	for _, e := range env {
 		entry, _ := e.(map[string]any)
 		name, _ := entry["name"].(string)
+		if req.Arch == BuildArchKata && name == "RT_CMD" {
+			continue
+		}
 		if v, ok := set[name]; ok {
 			entry["value"] = strings.ReplaceAll(v, "$", "$$")
 			delete(set, name)
 		}
+		kept = append(kept, e)
 	}
 	for _, name := range []string{"RT_REF", "RT_RUN", "RT_CMD"} {
 		if v, ok := set[name]; ok {
-			env = append(env, map[string]any{"name": name, "value": strings.ReplaceAll(v, "$", "$$")})
+			kept = append(kept, map[string]any{"name": name, "value": strings.ReplaceAll(v, "$", "$$")})
 		}
 	}
-	test["env"] = env
+	test["env"] = kept
 	return json.Marshal(job)
 }
 

@@ -51,8 +51,22 @@ func TestBuildConfigLoadsWithTheSpecsDefaults(t *testing.T) {
 	s := l.Settings
 	if s.Namespace != "builds" || s.Parts != mergebot.DefaultBuildParts || s.AdmitLimit != mergebot.DefaultBuildAdmitLimit || s.Deadline != 2*time.Hour ||
 		s.MaxRunBytes != mergebot.DefaultBuildMaxRun || l.Manager.Server != "https://manager.example.invalid" || l.Workers["dispatch"].Server == "" ||
-		l.GoogleServiceAccount != "builder@example.invalid" || len(s.KataJob) == 0 || s.KataWorker != "central" || l.Workers["central"].Server == "" || l.WorkloadAPIVersion != "v1beta1" || s.CacheKeyRef != "shared-cache-key" || len(s.NativeJob) == 0 {
+		l.GoogleServiceAccount != "builder@example.invalid" || len(s.KataJob) == 0 || l.Workers["central"].Server == "" || l.WorkloadAPIVersion != "v1beta1" || s.CacheKeyRef != "shared-cache-key" || len(s.NativeJob) == 0 {
 		t.Fatalf("loaded %+v", l)
+	}
+}
+
+func TestBuildConfigLoadsEndpointsWithoutAWorkerPin(t *testing.T) {
+	t.Parallel()
+	l, err := LoadConfig(writeConfig(t, func(c map[string]any) {
+		delete(c, "worker")
+		c["workers"].(map[string]any)["second"] = map[string]any{"server": "https://second.example.invalid"}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.Workers) != 2 || l.Workers["second"].Server != "https://second.example.invalid" {
+		t.Fatalf("worker endpoints: %+v", l.Workers)
 	}
 }
 
@@ -74,21 +88,16 @@ func TestBuildConfigRefusesAnIncompleteFile(t *testing.T) {
 		{"no token label", "no token label", func(c map[string]any) { delete(c, "token_label") }},
 		{"no native Job", "native_job_file", func(c map[string]any) { delete(c, "native_job_file") }},
 		{"no manager", "manager has no server", func(c map[string]any) { delete(c, "manager") }},
-		{"no endpoint for the worker", `no endpoint for the worker "dispatch"`, func(c map[string]any) { c["workers"] = map[string]any{} }},
+		{"no worker endpoints", "workers contains no endpoints", func(c map[string]any) { delete(c, "workers") }},
+		{"unnamed worker endpoint", "workers contains an empty worker name", func(c map[string]any) {
+			c["workers"] = map[string]any{"": map[string]any{"server": "https://worker.example.invalid"}}
+		}},
 		{"a plain http server", "is not https", func(c map[string]any) { c["manager"] = map[string]any{"server": "http://manager.example.invalid"} }},
 		{"an unknown field", "unknown field", func(c map[string]any) { c["namespcae"] = "builds" }},
 		{"a bad duration", "is not a positive duration", func(c map[string]any) { c["admit_limit"] = "soon" }},
 		{"too many parts", "parts", func(c map[string]any) { c["parts"] = 13 }},
 		{"an unknown Workload version", "workload_api_version", func(c map[string]any) { c["workload_api_version"] = "v1" }},
 		{"an unreadable Kata Job", "kata_job_file", func(c map[string]any) { c["kata_job_file"] = "/nonexistent/kata.json" }},
-		{"a Kata worker with no Kata Job", "kata_worker is set and kata_job_file is not", func(c map[string]any) {
-			c["kata_worker"] = "central"
-			c["workers"].(map[string]any)["central"] = map[string]any{"server": "https://central.example.invalid"}
-		}},
-		{"a Kata worker with no endpoint", `no endpoint for the worker "central"`, func(c map[string]any) {
-			c["kata_worker"] = "central"
-			c["kata_job_file"] = c["native_job_file"]
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

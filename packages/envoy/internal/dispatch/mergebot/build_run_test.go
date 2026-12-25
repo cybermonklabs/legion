@@ -104,6 +104,20 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			t.Fatalf("results %+v, evidence %+v: want the pass and each Job's manifest recorded", results, evidence)
 		}
 	})
+	t.Run("parts_on_different_workers", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		read := r.partsRun(map[int]jobRun{1: {worker: rigSecondWorker}})
+		if read.State != BuildPassed {
+			t.Fatalf("parts admitted on different workers: state %v (%s), want passed", read.State, read.Reason)
+		}
+	})
+	t.Run("admitted_to_an_unknown_worker", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		read := r.lostRun(jobRun{worker: "unknown-worker"})
+		wantNoResult(t, read, `no endpoint for worker "unknown-worker"`)
+	})
 	t.Run("failed_test_exit0", func(t *testing.T) {
 		t.Parallel()
 		r := newBuildRig(t)
@@ -244,7 +258,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		r := newBuildRig(t)
 		r.read()
 		plan := r.jobsOf(BuildRolePlan)[0]
-		r.admit(plan)
+		r.admit(plan, rigWorker)
 		r.read()
 		r.now = r.now.Add(r.tester.Settings.Deadline + 14*time.Minute)
 		if read := r.read(); read.State != BuildPending {
@@ -256,7 +270,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		r := newBuildRig(t)
 		r.read()
 		plan := r.jobsOf(BuildRolePlan)[0]
-		r.admit(plan)
+		r.admit(plan, rigWorker)
 		r.read()
 		r.now = r.now.Add(r.tester.Settings.Deadline + 16*time.Minute)
 		wantNoResult(t, r.read(), "no terminal condition")
@@ -320,6 +334,26 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			t.Fatalf("ends %v, left %+v, unknown %v: want the member to depart as failed alone", stagings.ended, stagings.left, stagings.unknown)
 		}
 	})
+	t.Run("failed_target_file_disagrees_with_bep", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		objects := r.partObjects(1, 3, map[string]string{failedLabel: "failed"})
+		objects[BuildFailedObject] = []byte(`{
+			"version": 2,
+			"complete": true,
+			"leg_defects": [],
+			"oom_kills": {"machine": 0, "cgroup": 0},
+			"global_names": ["MODULE.bazel"],
+			"global_suffixes": [".bzl"],
+			"global_dirs": [],
+			"packages": ["", "a", "b"],
+			"targets": [{"label": "//b:b_test", "status": "FAILED", "inputs": ["b/BUILD.bazel", "b/b_test.sh"]}]
+		}`)
+		read := r.partsRun(map[int]jobRun{1: {objects: objects}})
+		if read.State != BuildNoResult {
+			t.Fatalf("state %v (%s), want no result when failed-targets.json disagrees with the part's BEP", read.State, read.Reason)
+		}
+	})
 	t.Run("bep_failed_configuration_then_passed_exit3", func(t *testing.T) {
 		t.Parallel()
 		r := newBuildRig(t)
@@ -336,7 +370,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		r := newBuildRig(t)
 		r.read()
 		plan := r.jobsOf(BuildRolePlan)[0]
-		workerUID := r.admit(plan)
+		workerUID := r.admit(plan, rigWorker)
 		pod := BuildPod{Name: plan + "-pod", UID: "uid-" + plan + "-pod", OwnerUID: workerUID, Phase: "Running"}
 		r.setPod(workerUID, pod, false)
 		r.read()

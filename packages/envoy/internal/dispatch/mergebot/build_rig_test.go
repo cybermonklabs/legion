@@ -168,6 +168,9 @@ func newFakeWorker() *fakeWorker {
 }
 
 func (w *fakeWorker) GetJob(_ context.Context, cluster, name string) (BuildJob, bool, error) {
+	if cluster != rigWorker && cluster != rigSecondWorker {
+		return BuildJob{}, false, fmt.Errorf("%w %q", ErrBuildWorkerUnavailable, cluster)
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	j, ok := w.copies[cluster+"/"+name]
@@ -293,8 +296,9 @@ func (j *memJournal) kinds(kind string) []BuildEvent {
 }
 
 const (
-	rigWorker = "dispatch"
-	rigLabel  = "example.invalid/run-token"
+	rigWorker       = "dispatch"
+	rigSecondWorker = "worker-two"
+	rigLabel        = "example.invalid/run-token"
 )
 
 var rigNativeJob = json.RawMessage(`{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"legion-rt-template-run","labels":{"legion-remote-test/run":"legion-rt-template-run"},
@@ -332,7 +336,7 @@ func newBuildRig(t *testing.T) *buildRig {
 		lastArch: BuildArchArm,
 	}
 	r.tester = &BuildTester{
-		Settings: BuildSettings{Namespace: "builds", Worker: rigWorker, TokenLabel: rigLabel, Bucket: "bucket", Prefix: "out/legion/",
+		Settings: BuildSettings{Namespace: "builds", TokenLabel: rigLabel, Bucket: "bucket", Prefix: "out/legion/",
 			NativeJob: rigNativeJob, ArmJob: rigNativeJob, KataJob: rigNativeJob, Parts: 2, Interval: time.Nanosecond}.WithDefaults(),
 		Manager: r.mgr, Worker: r.wk, Bucket: r.bkt, Journal: r.jr,
 	}
@@ -450,6 +454,7 @@ type jobRun struct {
 	end            string
 	afterPublish   func(r *buildRig, job string, m buildManifest)
 	workerToken    string
+	worker         string
 	claim          string
 }
 
@@ -462,27 +467,31 @@ type runPod struct {
 	endsRunning bool
 }
 
-func (r *buildRig) admit(name string) (workerUID string) {
+func (r *buildRig) admit(name, worker string) (workerUID string) {
 	jn := r.jobName(name)
 	r.mgr.edit(jn, func(j *fakeBuildJob) {
-		j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now, Cluster: rigWorker}
+		j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now, Cluster: worker}
 	})
 	workerUID = "uid-worker-" + name
 	r.wk.mu.Lock()
-	r.wk.copies[rigWorker+"/"+jn] = BuildJob{Name: jn, UID: workerUID, Labels: map[string]string{rigLabel: r.token(name)}}
+	r.wk.copies[worker+"/"+jn] = BuildJob{Name: jn, UID: workerUID, Labels: map[string]string{rigLabel: r.token(name)}}
 	r.wk.mu.Unlock()
 	return workerUID
 }
 
 func (r *buildRig) run(name string, run jobRun) {
 	r.t.Helper()
-	workerUID := r.admit(name)
+	worker := run.worker
+	if worker == "" {
+		worker = rigWorker
+	}
+	workerUID := r.admit(name, worker)
 	jn := r.jobName(name)
 	if run.workerToken != "" {
 		r.wk.mu.Lock()
-		c := r.wk.copies[rigWorker+"/"+jn]
+		c := r.wk.copies[worker+"/"+jn]
 		c.Labels = map[string]string{rigLabel: run.workerToken}
-		r.wk.copies[rigWorker+"/"+jn] = c
+		r.wk.copies[worker+"/"+jn] = c
 		r.wk.mu.Unlock()
 	}
 	if len(run.pods) == 0 {
@@ -576,7 +585,7 @@ func (r *buildRig) run(name string, run jobRun) {
 	})
 	r.wk.mu.Lock()
 	delete(r.wk.pods, workerUID)
-	delete(r.wk.copies, rigWorker+"/"+jn)
+	delete(r.wk.copies, worker+"/"+jn)
 	r.wk.mu.Unlock()
 }
 

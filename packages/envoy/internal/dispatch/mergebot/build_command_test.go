@@ -15,20 +15,47 @@ const fakeBazel = `#!/usr/bin/env bash
 case $1 in
 query)
 	expr=${*: -1}
-	printf '%s\n' 'go_test rule //a:a_test' 'go_library rule //a:lib' 'go_test rule //i:incompat_test' 'go_test rule //r:arm_only_test'
-	[[ $expr == *'except attr(tags, "\bmanual\b"'* ]] || printf '%s\n' 'go_test rule //m:manual_test'
+	if [[ $2 == --output=streamed_jsonproto ]]; then
+		printf '%s\n' \
+			'{"rule":{"name":"//m:manual_test","attribute":[{"name":"tags","stringListValue":["manual"]}]}}' \
+			'{"rule":{"name":"//m:manual_suite","attribute":[{"name":"tags","stringListValue":["manual"]}]}}' \
+			'{"rule":{"name":"//m:manual_suite_member","attribute":[{"name":"tags","stringListValue":["manual"]}]}}' \
+			'{"rule":{"name":"//m:manual_only_tag","attribute":[{"name":"tags","stringListValue":["manual-only"]}]}}' \
+			'{"rule":{"name":"//m:manual_delimiter_tag","attribute":[{"name":"tags","stringListValue":["note, manual"]}]}}'
+		exit 0
+	fi
+	if [[ $expr == --query_file=* ]]; then
+		expr=$(cat "${expr#*=}")
+	fi
+	printf '%s\n' 'go_test rule //a:a_test' 'go_library rule //a:lib' 'go_test rule //i:incompat_test' \
+		'go_test rule //r:arm_only_test' 'test_suite rule //m:suite'
+	for kind in 'go_test rule //m:manual_test' 'test_suite rule //m:manual_suite' 'go_test rule //m:manual_only_tag' 'go_test rule //m:manual_delimiter_tag'; do
+		label=${kind##* }
+		if [[ $expr != *\""$label"\"* ]]; then
+			printf '%s\n' "$kind"
+		fi
+	done
+	if [[ $expr != *'"//m:manual_suite_member"'* || $expr == *'union tests('* ]]; then
+		printf '%s\n' 'go_test rule //m:manual_suite_member'
+	fi
 	;;
 cquery)
 	file="" expr="" platform=""
 	for arg; do
 		case $arg in --query_file=*) file=${arg#*=} ;; --starlark:expr=*) expr=${arg#*=} ;; --platforms=*) platform=${arg#*=} ;; esac
 	done
+	if [[ -z $platform && ${FAKE_ARM_HOST:-} == 1 ]]; then
+		platform=linux_arm64
+	fi
 	grep -o '"//[^"]*"' "$file" | tr -d '"' | while read -r label; do
 		incompatible=0
 		[[ $label == //i:incompat_test ]] && incompatible=1
 	[[ $label == //r:arm_only_test && ($platform != *linux_arm64 || -n ${FAKE_NO_ARM:-}) ]] && incompatible=1
 		if ((incompatible)) && [[ $expr == *IncompatiblePlatformProvider* ]]; then echo; else echo "@@$label"; fi
 	done
+	;;
+test)
+	[[ " $* " == *' --platforms=@rules_go//go/platform:linux_arm64 '* && ${*: -1} == //r:arm_only_test ]]
 	;;
 *) echo "fake bazel: $*" >&2; exit 2 ;;
 esac
@@ -79,16 +106,22 @@ func planCommandRun(t *testing.T, noArm bool) {
 		}
 	}
 	settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/", BazelOptions: []string{"--config=fast"}}.WithDefaults()
-	cmd := exec.Command("bash", "-c", settings.command(buildJobRequest{Name: "mbb-1-plan", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)}))
-	cmd.Dir = checkout
-	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
-		"PROOF_POD_NAME=pod", "PROOF_POD_UID=uid-pod", "PROOF_JOB_UID=uid-job")
+	run := func(t *testing.T, command string, extra ...string) {
+		t.Helper()
+		cmd := exec.Command("bash", "-c", command)
+		cmd.Dir = checkout
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
+			"PROOF_POD_NAME=pod", "PROOF_POD_UID=uid-pod", "PROOF_JOB_UID=uid-job")
+		cmd.Env = append(cmd.Env, extra...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("the Job command: %v\n%s", err, out)
+		}
+	}
+	var planEnv []string
 	if noArm {
-		cmd.Env = append(cmd.Env, "FAKE_NO_ARM=1")
+		planEnv = append(planEnv, "FAKE_NO_ARM=1")
 	}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("the plan command: %v\n%s", err, out)
-	}
+	run(t, settings.command(buildJobRequest{Name: "mbb-1-plan", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)}), planEnv...)
 	data, err := os.ReadFile(filepath.Join(uploads, BuildPlanObject))
 	if err != nil {
 		t.Fatal(err)
@@ -101,10 +134,11 @@ func planCommandRun(t *testing.T, noArm bool) {
 	for _, target := range p.Targets {
 		labels = append(labels, target.Label)
 	}
-	want := []string{"//a:a_test", "//a:lib", "//r:arm_only_test"}
-	parts := 3
-	if noArm {
-		want, parts = []string{"//a:a_test", "//a:lib"}, 2
+	want := []string{"//a:a_test", "//a:lib", "//m:manual_delimiter_tag", "//m:manual_only_tag", "//m:manual_suite_member"}
+	parts := 2
+	if !noArm {
+		want = append(want, "//r:arm_only_test")
+		parts++
 	}
 	if !slices.Equal(labels, want) {
 		t.Fatalf("the plan lists %v, want %v: no manual target and no target that no platform can run", labels, want)
@@ -116,7 +150,7 @@ func planCommandRun(t *testing.T, noArm bool) {
 	for _, d := range p.Dropped {
 		dropped[d.Label] = d.Reason
 	}
-	wantDropped := map[string]string{"//m:manual_test": "manual", "//i:incompat_test": "incompatible"}
+	wantDropped := map[string]string{"//m:manual_test": "manual", "//m:manual_suite": "manual", "//m:suite": "test_suite", "//i:incompat_test": "incompatible"}
 	if noArm {
 		wantDropped["//r:arm_only_test"] = "incompatible"
 	}
@@ -144,5 +178,57 @@ func planCommandRun(t *testing.T, noArm bool) {
 	digest, err := os.ReadFile(filepath.Join(temp, "legion-remote-test-manifest.sha256"))
 	if err != nil || strings.TrimSpace(string(digest)) != sha256Hex(manifest) {
 		t.Fatalf("the digest left for finish is %q (%v), want the manifest's", digest, err)
+	}
+	if noArm {
+		return
+	}
+	r := newBuildRig(t)
+	r.targets = p.Targets
+	r.armTargets = []string{"//r:arm_only_test"}
+	r.tester.Settings.BazelOptions = settings.BazelOptions
+	runs := r.toParts(jobRun{objects: map[string][]byte{BuildPlanObject: data}})
+	var job map[string]any
+	r.mgr.edit(r.jobName(runs[2]), func(j *fakeBuildJob) {
+		if err := json.Unmarshal(j.raw, &job); err != nil {
+			t.Fatal(err)
+		}
+	})
+	container, err := testContainer(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var command string
+	for _, entry := range container["env"].([]any) {
+		e := entry.(map[string]any)
+		if e["name"] == "RT_CMD" {
+			command = strings.ReplaceAll(e["value"].(string), "$$", "$")
+		}
+	}
+	if command == "" {
+		t.Fatal("the launched Arm Job has no test command")
+	}
+	for _, host := range []string{"native", "Arm"} {
+		t.Run("run the Arm Job on "+host, func(t *testing.T) {
+			extra := []string{}
+			if host == "Arm" {
+				extra = append(extra, "FAKE_ARM_HOST=1")
+			}
+			run(t, command, extra...)
+			data, err := os.ReadFile(filepath.Join(uploads, BuildPartObject))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var receipt buildPart
+			if err := json.Unmarshal(data, &receipt); err != nil {
+				t.Fatal(err)
+			}
+			exit, err := os.ReadFile(filepath.Join(uploads, BuildExitObject))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(receipt.Share, []string{"//r:arm_only_test"}) || strings.TrimSpace(string(exit)) != "0" {
+				t.Fatalf("the launched Arm Job tested %v and got exit %q, want the Arm-only target and exit 0", receipt.Share, exit)
+			}
+		})
 	}
 }

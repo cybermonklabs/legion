@@ -21,7 +21,6 @@ import (
 // DISPATCH_MERGE_BOT_BUILD_TESTER_FILE names. Every name of the build service comes from it.
 type Config struct {
 	Namespace            string                        `json:"namespace"`
-	Worker               string                        `json:"worker"`
 	TokenLabel           string                        `json:"token_label"`
 	Bucket               string                        `json:"bucket"`
 	Prefix               string                        `json:"prefix"`
@@ -39,11 +38,13 @@ type Config struct {
 	NativeJobFile        string                        `json:"native_job_file"`
 	ArmJobFile           string                        `json:"arm_job_file"`
 	KataJobFile          string                        `json:"kata_job_file"`
-	KataWorker           string                        `json:"kata_worker"`
 	Manager              EndpointFile                  `json:"manager"`
 	Workers              map[string]EndpointFile       `json:"workers"`
 	GoogleServiceAccount string                        `json:"google_service_account"`
 	WorkloadAPIVersion   string                        `json:"workload_api_version"`
+	// Worker and KataWorker are accepted for deployment files that still emit the old pins.
+	Worker     string `json:"worker"`
+	KataWorker string `json:"kata_worker"`
 }
 
 // EndpointFile is one cluster's API server and the file of its certificate authority.
@@ -76,9 +77,8 @@ func LoadConfig(path string) (Loaded, error) {
 		return Loaded{}, fmt.Errorf("%s: %w", path, err)
 	}
 	s := mergebot.BuildSettings{
-		Namespace: c.Namespace, Worker: c.Worker, TokenLabel: c.TokenLabel, Bucket: c.Bucket, Prefix: c.Prefix,
-		KataWorker: c.KataWorker,
-		Parts:      c.Parts, MaxObjectBytes: c.MaxObjectBytes, MaxRunBytes: c.MaxRunBytes, ArmPlatform: c.ArmPlatform,
+		Namespace: c.Namespace, TokenLabel: c.TokenLabel, Bucket: c.Bucket, Prefix: c.Prefix,
+		Parts: c.Parts, MaxObjectBytes: c.MaxObjectBytes, MaxRunBytes: c.MaxRunBytes, ArmPlatform: c.ArmPlatform,
 		BazelOptions: c.BazelOptions, CacheKeyRef: c.CacheKeyRef, WriterPin: c.WriterPin,
 	}
 	for name, d := range map[string]struct {
@@ -126,18 +126,13 @@ func LoadConfig(path string) (Loaded, error) {
 	if out.Manager, err = c.Manager.load("manager"); err != nil {
 		return Loaded{}, fmt.Errorf("%s: %w", path, err)
 	}
-	for _, worker := range []string{s.Worker, s.KataWorker} {
-		if worker == "" {
-			continue
-		}
-		if _, ok := c.Workers[worker]; !ok {
-			return Loaded{}, fmt.Errorf("%s: workers names no endpoint for the worker %q", path, worker)
-		}
-	}
-	if s.KataWorker != "" && len(s.KataJob) == 0 {
-		return Loaded{}, fmt.Errorf("%s: kata_worker is set and kata_job_file is not", path)
+	if len(c.Workers) == 0 {
+		return Loaded{}, fmt.Errorf("%s: workers contains no endpoints", path)
 	}
 	for name, w := range c.Workers {
+		if name == "" {
+			return Loaded{}, fmt.Errorf("%s: workers contains an empty worker name", path)
+		}
 		if out.Workers[name], err = w.load("worker " + name); err != nil {
 			return Loaded{}, fmt.Errorf("%s: %w", path, err)
 		}

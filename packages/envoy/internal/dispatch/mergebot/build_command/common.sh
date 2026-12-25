@@ -49,16 +49,19 @@ python3 bazel/stage-change-base.py --fetch-missing-blobs "$MB_BASE" "$snapshots"
 read -r -a options <<<"$MB_BAZEL_OPTIONS"
 bazel_args=(--config=ci "${options[@]}" "--repo_env=LEGION_BASE_SHA=$MB_BASE" --repo_env=LEGION_BASE_KIND=merged-range
 	"--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots")
-# The targets that full_suite's bazel test //... runs: every target of //... at the commit that is
-# not tagged manual and is compatible with the native platform. A target that the native platform
-# cannot run and MB_ARM_PLATFORM can runs in one Arm part after the native parts.
+# Suite labels expand to tests rather than producing their own BEP result.
 bazel query --output=label_kind '//...' >"$out/label-kinds.every"
-bazel query --output=label_kind 'let t = //... in $t except attr(tags, "\bmanual\b", $t)' >"$out/label-kinds.all"
-# Every target the plan leaves out, with its reason, so a reader can tell a target dropped on
-# purpose from one the plan lost.
-# NR == FNR would read the second file as the first when the first is empty, so each pass over
-# two files names the first by its own file name.
-awk 'FILENAME == ARGV[1] { kept[$NF] = 1; next } !kept[$NF] { print $NF, "manual" }' "$out/label-kinds.all" "$out/label-kinds.every" >"$out/dropped"
+bazel query --output=streamed_jsonproto 'attr(tags, "\bmanual\b", //...)' |
+	jq -r 'select(any(.rule.attribute[]?; .name == "tags" and any(.stringListValue[]?; . == "manual"))) | .rule.name | @json' >"$out/manual-labels"
+{
+	printf 'let direct = //... except set('
+	tr '\n' ' ' <"$out/manual-labels"
+	printf '%s\n' ") in \$direct union tests(kind(\"^test_suite rule\$\", \$direct))"
+} >"$out/selected.query"
+bazel query --output=label_kind --query_file="$out/selected.query" >"$out/label-kinds.selected"
+awk '$1 != "test_suite"' "$out/label-kinds.selected" >"$out/label-kinds.all"
+awk '$1 == "test_suite" { print $NF, "test_suite" }' "$out/label-kinds.selected" >"$out/dropped"
+awk 'FILENAME == ARGV[1] { kept[$NF] = 1; next } !kept[$NF] { print $NF, "manual" }' "$out/label-kinds.selected" "$out/label-kinds.every" >>"$out/dropped"
 compatible() { # FILE OPTION...: the labels of FILE's label_kind lines that the platform can build
 	{ printf 'set('; awk '{ printf "\"%s\" ", $NF }' "$1"; printf ')\n'; } >"$1.cquery"
 	[[ -s $1 ]] || return 0
@@ -66,7 +69,8 @@ compatible() { # FILE OPTION...: the labels of FILE's label_kind lines that the 
 		--starlark:expr='"" if "IncompatiblePlatformProvider" in providers(target) else str(target.label)' |
 		sed -E -e 's/^@{1,2}//' -e '/^$/d' | sort -u
 }
-compatible "$out/label-kinds.all" >"$out/native"
+native_platform=@rules_go//go/platform:linux_amd64
+compatible "$out/label-kinds.all" "--platforms=$native_platform" >"$out/native"
 awk 'FILENAME == ARGV[1] { keep[$0] = 1; next } !keep[$NF]' "$out/native" "$out/label-kinds.all" >"$out/label-kinds.other"
 compatible "$out/label-kinds.other" "--platforms=$MB_ARM_PLATFORM" >"$out/arm"
 cat "$out/native" "$out/arm" >"$out/compatible"

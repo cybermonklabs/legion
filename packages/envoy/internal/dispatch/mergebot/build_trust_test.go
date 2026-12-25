@@ -13,6 +13,9 @@ import (
 // Jobs, tied to the pod that it saw on the worker and to that pod's termination message.
 func TestMergeBotBuildServiceTrust(t *testing.T) {
 	t.Parallel()
+	const bepCompleted = `{"id":{"targetCompleted":{"label":%q,"configuration":{"id":%q}}},"completed":{"success":true}}` + "\n"
+	const bepPassedSummary = `{"id":{"testSummary":{"label":%q,"configuration":{"id":%q}}},"testSummary":{"overallStatus":"PASSED"}}` + "\n"
+
 	for _, tc := range []struct {
 		name   string
 		run    func(t *testing.T, r *buildRig) BuildRead
@@ -204,6 +207,25 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			objects := r.partObjects(1, 0, nil)
 			label := r.plan().Parts[0].Targets[0]
 			objects[BuildBEPObject] = []byte(fmt.Sprintf(`{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"PASSED"}}`+"\n", label) + bepEnd(0))
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
+		{name: "bep_finished_payload_on_progress", want: "invalid buildFinished", run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			label := r.plan().Parts[0].Targets[0]
+			end := strings.Replace(bepEnd(0), `{"buildFinished":{}}`, `{"progress":{"opaqueCount":1}}`, 1)
+			objects[BuildBEPObject] = []byte(fmt.Sprintf(bepCompleted+bepPassedSummary, label, "a", label, "a") + end)
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
+		{name: "bep_target_completion_after_last_message", want: "event after its last message", run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			label := r.plan().Parts[0].Targets[0]
+			objects[BuildBEPObject] = []byte(bepEnd(0) + fmt.Sprintf(bepCompleted+bepPassedSummary, label, "a", label, "a"))
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
+		{name: "bep_summary_borrows_completion_from_another_configuration", want: "has no result", run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			label := r.plan().Parts[0].Targets[0]
+			objects[BuildBEPObject] = []byte(fmt.Sprintf(bepCompleted+bepPassedSummary, label, "a", label, "b") + bepEnd(0))
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
 		}},
 		{name: "arm_part_without_arm_job", want: "gives no Arm Job", run: func(t *testing.T, r *buildRig) BuildRead {

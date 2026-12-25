@@ -72,6 +72,9 @@ type BuildWorker interface {
 	Pods(ctx context.Context, cluster, jobUID string) ([]BuildPod, error)
 }
 
+// ErrBuildWorkerUnavailable means no client is configured for the admitted worker.
+var ErrBuildWorkerUnavailable = errors.New("build service: no endpoint for worker")
+
 // BuildObject is one stored object at one generation.
 type BuildObject struct {
 	Data       []byte
