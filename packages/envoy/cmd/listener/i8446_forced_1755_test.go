@@ -22,10 +22,6 @@ import (
 const forced1755Session = "ses_lost_lane_never_claimed"
 
 var (
-	// err is nil only for a restart that succeeded: its consumer call and its settle both.
-	relayRestartUnlockedHook func(sessionID string, at uint64, err error)
-	relayAppliedHook         func(sessionID string, notice relayNotice)
-
 	forced1755Held    = make(chan struct{})
 	forced1755Release = make(chan struct{})
 	forced1755HeldAt  atomic.Uint64
