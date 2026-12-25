@@ -804,7 +804,8 @@ func takeMarks(t *testing.T, database *store.Store) []string {
 // or an open pull request of its parent read through it (read_via), since the settler reads the map
 // of the repository at each such head, a parent's read through the fork included. A read that finds
 // the version the row names already, a refused file, a closed pull request, another repository's
-// pull request and a rolled-back write of the importer mark nothing.
+// pull request, a parent's pull request read through a third repository and a rolled-back write of
+// the importer mark nothing.
 func TestAMapChangeMarksTheCheckStatesOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -819,13 +820,15 @@ func TestAMapChangeMarksTheCheckStatesOwed(t *testing.T) {
 			('CORE-2', 'CORE', 2, 'Closed here', '{"kind":"user","id":"alice"}', 'V'),
 			('CORE-3', 'CORE', 3, 'Open elsewhere', '{"kind":"user","id":"alice"}', 'W'),
 			('CORE-4', 'CORE', 4, 'Linked here', '{"kind":"user","id":"alice"}', 'X'),
-			('CORE-5', 'CORE', 5, 'Parent read through here', '{"kind":"user","id":"alice"}', 'Y');
+			('CORE-5', 'CORE', 5, 'Parent read through here', '{"kind":"user","id":"alice"}', 'Y'),
+			('CORE-6', 'CORE', 6, 'Parent read through elsewhere', '{"kind":"user","id":"alice"}', 'Z');
 		insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at) values
 			('Legion/Arch', 5, 'a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5', 'open', 'CORE-1', now()),
 			('legion/arch', 6, 'a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6', 'closed', 'CORE-2', now()),
 			('acme/other', 7, 'a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7', 'open', 'CORE-3', now());
 		insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at, read_via) values
-			('legion-upstream/arch', 9, 'a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9', 'open', 'CORE-5', now(), 'Legion/Arch');
+			('legion-upstream/arch', 9, 'a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9', 'open', 'CORE-5', now(), 'Legion/Arch'),
+			('legion-upstream/arch', 10, 'a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0', 'open', 'CORE-6', now(), 'acme/other');
 		insert into issue_external_links (issue_key, url, kind) values ('CORE-4', 'https://github.com/legion/arch/pull/5', 'url');
 		delete from check_states_owed;
 	`); err != nil {

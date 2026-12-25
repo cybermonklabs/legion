@@ -71,11 +71,13 @@ func TestACIReconcileGivesUpAParentsHeadWithoutReadingIt(t *testing.T) {
 // is answered from the fork, whose record the check states settler and the results read take that
 // row's CI from: the pass, which gave the parent's head up for good since no installation of the
 // parent exists, reads the head whole in the fork with the fork's token, writes the fork's record
-// under the parent's pull request number and clears the request, and asks the parent's repository
-// nothing; the give-up stands. A request for a head read through a repository the App is not
-// installed on either is dropped, named at WARN, and writes no record. The control is the pass that
-// takes up no given-up head and reads each from its row's own repository: the request stands, and
-// the fork holds no record of the head.
+// under the parent's pull request number, marks the issue that holds the parent's pull request
+// owed once and clears the request, and asks the parent's repository nothing; the give-up stands.
+// A request for a head read through a repository the App is not installed on either is dropped,
+// named at WARN, and writes no record. The controls are the pass that takes up no given-up head
+// and reads each from its row's own repository, under which the request stands and the fork holds
+// no record of the head, and the fork's read that marks nothing, under which the issue holds no
+// mark after the pass.
 func TestACIReconcileAnswersAParentsWholeReadFromItsFork(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -105,11 +107,13 @@ func TestACIReconcileAnswersAParentsWholeReadFromItsFork(t *testing.T) {
 	if got := gaveUp(read); got != read.sha {
 		t.Fatalf("precondition: %s#%d's ci_gave_up_sha = %q, want its head given up before any request", parent, read.number, got)
 	}
+	issue := h.issueInRepository(parent, read.number)
 	if err := delivery.RequestCIWholeReads(h.ctx, h.pool, []delivery.CIWholeRead{
 		{Repo: parent, Number: int(read.number), SHA: read.sha}, {Repo: parent, Number: int(dropped.number), SHA: dropped.sha},
 	}); err != nil {
 		t.Fatalf("ask whole reads of %s#%d and #%d: %v", parent, read.number, dropped.number, err)
 	}
+	after := h.lastMark()
 	from := h.github.count()
 
 	h.pass()
@@ -127,6 +131,7 @@ func TestACIReconcileAnswersAParentsWholeReadFromItsFork(t *testing.T) {
 	if record == nil || record.Checks["ci"].CheckRunID != 1 {
 		t.Fatalf("the fork's record of #%d at %.7s is %+v, want the fork's run 1 of ci", read.number, read.sha, record)
 	}
+	h.requireMarks(after, map[string]int{issue: 1}, "the fork's whole read of the parent's pull request")
 	asked := func(pull fakePull) string {
 		t.Helper()
 		var sha *string
