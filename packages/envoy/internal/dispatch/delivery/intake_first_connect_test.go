@@ -30,7 +30,7 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 
 	gate := make(chan struct{})
 	t.Cleanup(bus.HoldFirstConnectForTest(gate))
-	client, err := bus.Connect([]string{uri}, bus.WithConnectInBackground(), bus.WithLogger(logger))
+	client, err := bus.Connect([]string{uri}, bus.WithConnectInBackground(), bus.WithLogger(logger), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect the intake's client in the background: %v", err)
 	}

@@ -422,56 +422,51 @@ func TestAShortRequestWaitGivesUpAnUnansweredRequestWithNatsGosTimeout(t *testin
 	}
 }
 
-func TestAClientsJetStreamHandleWaitsItsJetStreamDefaultTimeoutOrElseRequestTimeout(t *testing.T) {
+func TestAClientsLegacyJetStreamHandleWaitsItsJetStreamDefaultTimeoutOrElseItsRequestWait(t *testing.T) {
 	t.Parallel()
-	const short = 300 * time.Millisecond
-	const probe = "jetstream_wait_probe"
-	heldRead := func(t *testing.T, options ...ConnectOption) (release func(), read *running[time.Duration]) {
-		t.Helper()
-		relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO."+probe)
-		client, err := Connect([]string{relay.URL()}, append([]ConnectOption{WithName(t.Name())}, options...)...)
-		if err != nil {
-			t.Fatalf("connect: %v", err)
-		}
-		t.Cleanup(func() { closeClient(t, client) })
-		held := make(chan struct{})
-		var released sync.Once
-		release = func() { released.Do(func() { close(held) }) }
-		t.Cleanup(release)
-		relay.HoldNext(held)
-		start := time.Now()
-		read = runCall(func() (time.Duration, error) {
-			_, err := client.JS().StreamInfo(probe)
-			return time.Since(start), err
+	uri := testnats.URL(t)
+	const option, requestWait = 7 * time.Minute, 3 * time.Minute
+	for _, row := range []struct {
+		name    string
+		options []ConnectOption
+		want    time.Duration
+	}{
+		{name: "with neither", want: RequestTimeout},
+		{name: "with the request wait alone", options: []ConnectOption{WithRequestWait(requestWait)}, want: requestWait},
+		{name: "with the option alone", options: []ConnectOption{WithJetStreamDefaultTimeout(option)}, want: option},
+		{name: "with both", options: []ConnectOption{WithRequestWait(requestWait), WithJetStreamDefaultTimeout(option)}, want: option},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, err := Connect([]string{uri}, append([]ConnectOption{WithName(t.Name())}, row.options...)...)
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(func() { closeClient(t, client) })
+			if got := client.jetStreamWait(); got != row.want {
+				t.Fatalf("the client's JetStream wait = %s, want %s", got, row.want)
+			}
+			js := client.JS()
+			for {
+				switch wrapped := js.(type) {
+				case refusalReads:
+					js = wrapped.JetStreamContext
+					continue
+				case contextRequests:
+					js = wrapped.JetStreamContext
+					continue
+				}
+				break
+			}
+			handle, ok := js.(namedRequests)
+			if !ok {
+				t.Fatalf("the client's legacy JetStream handle wraps a %T, want the bus's namedRequests", js)
+			}
+			if handle.bucketCreateWait != row.want {
+				t.Fatalf("the client's legacy JetStream handle is built with MaxWait %s, want %s", handle.bucketCreateWait, row.want)
+			}
 		})
-		awaitSent(t, relay, 1, "the client's read of the probe stream, which the relay holds")
-		return release, read
 	}
-	t.Run("with the option", func(t *testing.T) {
-		t.Parallel()
-		_, read := heldRead(t, WithJetStreamDefaultTimeout(short))
-		waited, err := read.await(t, "the held read to give up at the option's wait")
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("the held read ended with %v, want nats.go's timeout of the handle's wait", err)
-		}
-		if waited < short || waited >= RequestTimeout {
-			t.Fatalf("the held read gave up after %s, want the option's %s, not the %s of a client without it", waited, short, RequestTimeout)
-		}
-	})
-	t.Run("without the option", func(t *testing.T) {
-		t.Parallel()
-		release, read := heldRead(t)
-		select {
-		case <-read.done:
-			t.Fatalf("the held read ended after %s with %v, want it still waiting for its answer within RequestTimeout's %s", read.value, read.err, RequestTimeout)
-		case <-time.After(3 * short):
-		}
-		release()
-		waited, err := read.await(t, "the held read to end with the server's answer once the relay sends it")
-		if !errors.Is(err, nats.ErrStreamNotFound) {
-			t.Fatalf("the released read ended after %s with %v, want the server's answer %v", waited, err, nats.ErrStreamNotFound)
-		}
-	})
 }
 
 func ownServerClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.Server) {

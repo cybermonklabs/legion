@@ -1045,7 +1045,10 @@ func (c *Client) jetStreamWait() time.Duration {
 	if c == nil {
 		return RequestTimeout
 	}
-	return cmp.Or(c.jetStreamDefaultTimeout, c.requestWait, RequestTimeout)
+	if c.jetStreamDefaultTimeout > 0 {
+		return c.jetStreamDefaultTimeout
+	}
+	return cmp.Or(c.requestWait, RequestTimeout)
 }
 
 const flushWait = 10 * time.Second

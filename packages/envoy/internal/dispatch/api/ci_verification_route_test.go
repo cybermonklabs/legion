@@ -47,7 +47,7 @@ func newCIVerificationRig(t *testing.T, serving testServerOptions) *ciVerificati
 	t.Helper()
 	uri := testnats.URL(t)
 	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
-	client := bustest.HeldClient(t, uri, bus.WithEnvironment(func(string) (string, bool) { return "", false }))
+	client := bustest.HeldClient(t, uri, bus.WithEnvironment(func(string) (string, bool) { return "", false }), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	bucket := bustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{
 		Bucket: bus.CIStateBucket, Storage: natsgo.MemoryStorage, History: 1,
 	})

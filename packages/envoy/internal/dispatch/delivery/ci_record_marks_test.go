@@ -276,7 +276,7 @@ func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string) *bus.Clien
 	runCtx, cancel := context.WithCancel(r.ctx)
 	stop, err := startIntakes(runCtx, tuningFor(r.t), func(name string) (*bus.Client, error) {
 		var err error
-		client, err = bus.Connect([]string{url}, bus.WithName(name))
+		client, err = bus.Connect([]string{url}, bus.WithName(name), bus.WithJetStreamDefaultTimeout(testnats.Wait(r.t)))
 		return client, err
 	}, pool, deliveryTestIntakeLeases(r.t, pool), nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 	if err != nil {
@@ -537,7 +537,7 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 	client := intakeTestClient(t)
 	runCtx, cancel := context.WithCancel(r.ctx)
 	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{r.url}, bus.WithName(name))
+		return bus.Connect([]string{r.url}, bus.WithName(name), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	}, keyed.Pool, deliveryTestIntakeLeases(t, keyed.Pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil,
 		NewAttributor(), nil, nil, nil)
 	if err != nil {

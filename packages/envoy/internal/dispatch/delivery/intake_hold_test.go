@@ -306,7 +306,7 @@ func startIntakeProcessOn(t *testing.T, pool *store.Pool, natsURL string, block 
 	if dayLong {
 		leasePool = dayLongHoldRows{leasePool}
 	}
-	client, err := bus.Connect([]string{natsURL}, append([]bus.ConnectOption{bus.WithName(intakeConnectionName)}, options...)...)
+	client, err := bus.Connect([]string{natsURL}, append([]bus.ConnectOption{bus.WithName(intakeConnectionName), bus.WithJetStreamDefaultTimeout(testnats.Wait(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the process's intake: %v", err)
 	}

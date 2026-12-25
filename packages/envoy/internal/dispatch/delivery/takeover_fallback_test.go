@@ -211,7 +211,8 @@ func (g *dispatchGrantServer) user(grant natsgrant.Permissions) testnats.Granted
 
 func (g *dispatchGrantServer) startIntake(t *testing.T, ctx context.Context, pool *store.Pool, holdClock *clocktest.Fake) {
 	t.Helper()
-	natsClient, err := bus.Connect([]string{g.server.URL()}, bus.WithName(intakeConnectionName), bus.WithEnvironment(testnats.SeedOnly(g.seed)))
+	natsClient, err := bus.Connect([]string{g.server.URL()}, bus.WithName(intakeConnectionName), bus.WithEnvironment(testnats.SeedOnly(g.seed)),
+		bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect the intake as Dispatch's user: %v", err)
 	}

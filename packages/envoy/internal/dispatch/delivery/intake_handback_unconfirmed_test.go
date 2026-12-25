@@ -287,7 +287,7 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 	relay := testnats.StartStallRelay(t, natsURL)
 	publisher := intakeTestClient(t)
 	recorded := watchDurableEvents(t, natsURL)
-	client, err := bus.Connect([]string{relay.URL()}, bus.WithName(intakeConnectionName))
+	client, err := bus.Connect([]string{relay.URL()}, bus.WithName(intakeConnectionName), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect the holder through the relay: %v", err)
 	}
@@ -517,7 +517,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	natsURL := testnats.URL(t)
 	relay := testnats.StartStallRelay(t, natsURL)
 	publisher := intakeTestClient(t)
-	client, err := bus.Connect([]string{relay.URL()}, bus.WithName(intakeConnectionName))
+	client, err := bus.Connect([]string{relay.URL()}, bus.WithName(intakeConnectionName), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect the holder through the relay: %v", err)
 	}

@@ -39,7 +39,7 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 	var clients []*bus.Client
 	stop, err := startIntakes(runCtx, tuning, func(name string) (*bus.Client, error) {
 		names = append(names, name)
-		client, err := bus.Connect([]string{natsURL}, bus.WithName(name))
+		client, err := bus.Connect([]string{natsURL}, bus.WithName(name), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 		if err == nil {
 			clients = append(clients, client)
 		}
@@ -144,7 +144,7 @@ func TestStartIntakesCreatesTheDeliveryDurableByProductionsTuning(t *testing.T) 
 	publisher := intakeTestClient(t)
 	runCtx, cancel := context.WithCancel(ctx)
 	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
+		return bus.Connect([]string{natsURL}, bus.WithName(name), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	}, pool, deliveryTestIntakeLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
@@ -200,7 +200,7 @@ func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 
 	runCtx, cancel := context.WithCancel(ctx)
 	stop, err := startIntakes(runCtx, tuningFor(t), func(string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithLogger(logger))
+		return bus.Connect([]string{natsURL}, bus.WithLogger(logger), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	}, pool, deliveryTestIntakeLeases(t, pool), github, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
@@ -273,7 +273,7 @@ func TestAHandlerTheStopGivesUpIsRedeliveredAtOnce(t *testing.T) {
 	tuning.clock = stopClock
 	runCtx, cancel := context.WithCancel(ctx)
 	stop, err := startIntakes(runCtx, tuning, func(string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL})
+		return bus.Connect([]string{natsURL}, bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	}, pool, deliveryTestIntakeLeases(t, pool), github, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
@@ -387,7 +387,7 @@ func TestIntakesWhoseSecondConnectFailsStartNeither(t *testing.T) {
 			return nil, refused
 		}
 		var err error
-		first, err = bus.Connect([]string{natsURL})
+		first, err = bus.Connect([]string{natsURL}, bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 		return first, err
 	}, pool, deliveryTestIntakeLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 	if !errors.Is(err, refused) {

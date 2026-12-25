@@ -44,13 +44,7 @@ func WithJetStreamDefaultTimeout(d time.Duration) ConnectOption {
 }
 
 func (c *Client) jetStreamOptions() []jetstream.JetStreamOpt {
-	var wait time.Duration
-	if c != nil {
-		wait = c.jetStreamDefaultTimeout
-	}
-	if wait <= 0 {
-		wait = c.jetStreamWait()
-	}
+	wait := c.jetStreamWait()
 	if wait <= 0 {
 		return nil
 	}

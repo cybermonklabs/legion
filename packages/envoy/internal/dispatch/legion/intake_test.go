@@ -521,7 +521,7 @@ func (r *intakeRig) startHandingBackOnNATS() (delays func() []time.Duration) {
 // (Intake.handBackAfter), and wraps the take-over hook set leaves.
 func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 	r.t.Helper()
-	client, err := bus.Connect([]string{testnats.URL(r.t)})
+	client, err := bus.Connect([]string{testnats.URL(r.t)}, bus.WithJetStreamDefaultTimeout(testnats.Wait(r.t)))
 	if err != nil {
 		r.t.Fatalf("connect the intake: %v", err)
 	}
