@@ -57,9 +57,10 @@ const taskOpenerFence = 16
 // so those rows say which versions the id named a plan task. The read settles nothing unless the
 // index holds every version up to the one read: a version no pass indexed records no change of its
 // own, and a run that crossed it would read as unbroken. It also settles nothing where a recorded
-// text opens as no plan task of that id, since then the id named a block of another type. The walk
-// over the stored versions answers both, so this read moves nothing into starts until it has
-// settled every run.
+// text opens as no plan task of that id, which the id naming a block of another type, a fence
+// deeper than taskOpenerFence and a text another writer cut each make. The walk over the stored
+// versions answers each of them, so this read moves nothing into starts until it has settled
+// every run.
 func extendTaskRunsFromBlockIndex(ctx context.Context, q store.Queryer, artifactID string, selected int, starts map[string]int) (bool, error) {
 	var indexed int
 	if err := q.QueryRow(ctx, `
