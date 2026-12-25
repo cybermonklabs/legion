@@ -38,26 +38,24 @@ def _transcript_status(path):
 
 
 def _pg_service(root):
-    reply = subprocess.run(['gcloud', 'secrets', 'versions', 'access', 'latest',
-                            '--secret', os.environ['ANALYSIS_WEEKLY_PG_SECRET'],
-                            '--project', os.environ['ANALYSIS_WEEKLY_PG_PROJECT']],
-                           capture_output=True, check=False, timeout=60)
-    if reply.returncode:
-        raise SourceError(f'read-only Legion database DSN lookup exited {reply.returncode}')
-    url = urlsplit(reply.stdout.decode().strip())
-    if url.scheme not in {'postgresql', 'postgres'} or not all((url.hostname, url.port, url.username, url.password)):
+    url = urlsplit(os.environ['ANALYSIS_WEEKLY_PG_DSN'])
+    if url.scheme not in {'postgresql', 'postgres'} or not all((url.hostname, url.port, url.username)):
         raise SourceError('invalid read-only Legion database DSN')
     query = parse_qs(url.query)
+    passfile = root / 'pgpass'
     service = {'host': url.hostname, 'port': str(url.port), 'user': unquote(url.username),
-               'password': unquote(url.password), 'dbname': url.path.lstrip('/'),
-               'sslmode': query.get('sslmode', ['require'])[0], 'connect_timeout': '10'}
+               'dbname': url.path.lstrip('/'), 'sslmode': query.get('sslmode', ['require'])[0],
+               'application_name': query.get('application_name', ['instruction-analysis-weekly'])[0],
+               'connect_timeout': '10', 'passfile': str(passfile)}
     if any('\n' in value or '\r' in value or '\0' in value for value in service.values()):
         raise SourceError('invalid connection setting in read-only Legion database DSN')
     file = root / 'pg_service.conf'
     file.write_text('[infra]\n' + ''.join(f'{key}={value}\n' for key, value in service.items()))
     hosts = root / 'pg-hosts.json'
     hosts.write_text(json.dumps({os.environ['ANALYSIS_WEEKLY_PG_HOST']: 'infra'}))
-    os.environ.update(PGSERVICEFILE=str(file), ANALYSIS_LEGION_PG_SERVICES_FILE=str(hosts))
+    os.environ.update(PGSERVICEFILE=str(file), ANALYSIS_LEGION_PG_SERVICES_FILE=str(hosts),
+                      ANALYSIS_LEGION_PG_IAM_ACCOUNT=os.environ['ANALYSIS_WEEKLY_PG_ACCOUNT'],
+                      ANALYSIS_LEGION_PG_PASSFILE=str(passfile))
 
 
 def run(root):

@@ -1,6 +1,10 @@
+import http.server
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import threading
 import unittest
+from unittest.mock import patch
 
 from pull import Word
 from sources import read_rows
@@ -326,3 +330,79 @@ class EpisodesTest(unittest.TestCase):
             [item] = read_rows(Path(d) / 'episodes.jsonl')
             self.assertEqual(item['session_id'], 'author')
             self.assertEqual([r['text'] for r in item['before']], ['Turn being corrected'])
+
+
+class Google:
+    """The metadata server's token of the pod and the IAM Credentials API's generateAccessToken, as
+    one server on this machine: each token it mints is `sql-token-<n>`, expiring at `EXPIRE_TIME`."""
+
+    def __init__(self, case):
+        self.minted = []
+        google = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def answer(self, status, body):
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                if (self.path == '/computeMetadata/v1/instance/service-accounts/default/token'
+                        and self.headers.get('Metadata-Flavor') == 'Google'):
+                    self.answer(200, {'access_token': POD_TOKEN, 'expires_in': 3599})
+                else:
+                    self.answer(404, {})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                google.minted.append((self.path, self.headers.get('Authorization'), body))
+                self.answer(200, {'accessToken': f'sql-token-{len(google.minted)}', 'expireTime': EXPIRE_TIME})
+
+        server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        case.addCleanup(server.server_close)
+        case.addCleanup(server.shutdown)
+        host = f'127.0.0.1:{server.server_address[1]}'
+        for patcher in (patch.dict('os.environ', {'GCE_METADATA_HOST': host}),
+                        patch('sources.IAM_CREDENTIALS', f'http://{host}/v1/projects/-/serviceAccounts/')):
+            patcher.start()
+            case.addCleanup(patcher.stop)
+
+
+EXPIRE_TIME, EXPIRES = '2026-12-25T13:00:00.000000000Z', 1798203600.0
+ACCOUNT = 'reader@example.iam.gserviceaccount.com'
+POD_TOKEN = 'pod-token'
+
+
+class LegionLoginTest(unittest.TestCase):
+    def test_each_psql_gets_a_token_of_the_account_in_its_password_file_until_five_minutes_before_expiry(self):
+        from episodes import LegionSessions
+        from sources import PgTokenLogin
+
+        google = Google(self)
+        now = [EXPIRES - 3600]
+        with TemporaryDirectory() as d:
+            passfile = Path(d) / 'pgpass'
+            sessions = LegionSessions({'example-host': 'infra'}, PgTokenLogin(ACCOUNT, passfile, clock=lambda: now[0]))
+            self.assertEqual(sessions.env('example-host')['PGSERVICE'], 'infra')
+            self.assertEqual((passfile.read_text(), passfile.stat().st_mode & 0o777), ('*:*:*:*:sql-token-1\n', 0o600))
+            self.assertEqual(google.minted, [(f'/v1/projects/-/serviceAccounts/{ACCOUNT}:generateAccessToken',
+                                              'Bearer ' + POD_TOKEN,
+                                              {'scope': ['https://www.googleapis.com/auth/sqlservice.login']})])
+            now[0] = EXPIRES - 301
+            sessions.env('example-host')
+            self.assertEqual(passfile.read_text(), '*:*:*:*:sql-token-1\n')
+            now[0] = EXPIRES - 300
+            sessions.env('example-host')
+            self.assertEqual(passfile.read_text(), '*:*:*:*:sql-token-2\n')
+
+    def test_a_service_file_route_with_no_login_writes_no_password_file(self):
+        from episodes import LegionSessions
+
+        self.assertEqual(LegionSessions({'example-host': 'infra'}).env('example-host')['PGSERVICE'], 'infra')

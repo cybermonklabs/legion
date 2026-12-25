@@ -7,9 +7,11 @@ from pathlib import Path
 import re
 import subprocess
 from tempfile import NamedTemporaryFile
+import time
 from time import sleep
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.parse import quote
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 _SECRET_TEXT = re.compile(
@@ -261,6 +263,49 @@ def request_json(url, token, name, data=None, headers=None):
         if attempt < 2:
             sleep(delay)
     raise SourceError(f'{name}: {problem} after three attempts')
+
+
+IAM_CREDENTIALS = 'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/'
+SQL_LOGIN_SCOPE = 'https://www.googleapis.com/auth/sqlservice.login'
+
+
+class PgTokenLogin:
+    """The libpq password file of a Google service account's Cloud SQL IAM database login.
+
+    `refresh` writes an access token of `account` there, bought with this pod's own token from its
+    metadata server, and writes a new one only once less than five minutes of the last are left,
+    so each psql started after it signs in with an unexpired token.
+    """
+
+    def __init__(self, account, passfile, *, clock=time.time):
+        self.account, self.passfile, self.clock = account, Path(passfile), clock
+        self.expires = None
+
+    def refresh(self):
+        if self.expires is not None and self.clock() < self.expires - 300:
+            return
+        host = os.environ.get('GCE_METADATA_HOST') or 'metadata.google.internal'
+        request = Request(f'http://{host}/computeMetadata/v1/instance/service-accounts/default/token',
+                          headers={'Metadata-Flavor': 'Google'})
+        try:
+            with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=30) as reply:
+                pod = json.load(reply)['access_token']
+        except (HTTPError, URLError, HTTPException, OSError, ValueError, KeyError, TypeError):
+            raise SourceError('Legion Postgres: the metadata server gave this pod no token') from None
+        answer = request_json(IAM_CREDENTIALS + quote(self.account, safe='@') + ':generateAccessToken', pod,
+                              f'Legion Postgres token of {self.account}', data={'scope': [SQL_LOGIN_SCOPE]})
+        try:
+            token, expires = answer['accessToken'], instant(answer['expireTime']).timestamp()
+        except (KeyError, TypeError, ValueError):
+            raise SourceError(f'Legion Postgres token of {self.account}: no accessToken and expireTime') from None
+        if not isinstance(token, str) or not token or any(c in token for c in '\r\n\0'):
+            raise SourceError(f'Legion Postgres token of {self.account}: no usable accessToken')
+        line = '*:*:*:*:' + token.replace('\\', '\\\\').replace(':', '\\:') + '\n'
+        with NamedTemporaryFile('w', dir=self.passfile.parent, delete=False, encoding='utf-8') as staged:
+            os.chmod(staged.name, 0o600)
+            staged.write(line)
+        os.replace(staged.name, self.passfile)
+        self.expires = expires
 
 
 def request_sse(url, token, body, *, headers=None):

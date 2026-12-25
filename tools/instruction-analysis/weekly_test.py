@@ -2,6 +2,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.error import HTTPError
 
@@ -219,6 +220,28 @@ class WeeklyCommandTest(unittest.TestCase):
              patch('weekly_job.Path.read_text', return_value='projected-fixture\n'), \
              patch('weekly_job.build_opener', return_value=Service()):
             self.assertEqual(_transcript_status('/v2/passages-write/'), (403, b''))
+
+    def test_the_legion_database_service_signs_in_as_its_account_with_no_stored_password(self):
+        from episodes import LegionSessions
+        from weekly_job import _pg_service
+
+        env = {'ANALYSIS_WEEKLY_PG_DSN': 'postgresql://reader%40example.iam@10.0.0.9:5432/example_sessions'
+                                         '?sslmode=require&application_name=instruction-analysis-weekly',
+               'ANALYSIS_WEEKLY_PG_ACCOUNT': 'reader@example.iam.gserviceaccount.com',
+               'ANALYSIS_WEEKLY_PG_HOST': 'example-host'}
+        with TemporaryDirectory() as tmp, patch.dict('weekly_job.os.environ', env), \
+             patch('weekly_job.subprocess.run', side_effect=AssertionError('the job read a stored secret')):
+            root = Path(tmp)
+            _pg_service(root)
+            service = (root / 'pg_service.conf').read_text()
+            self.assertEqual(service.splitlines(), [
+                '[infra]', 'host=10.0.0.9', 'port=5432', 'user=reader@example.iam', 'dbname=example_sessions',
+                'sslmode=require', 'application_name=instruction-analysis-weekly', 'connect_timeout=10',
+                f'passfile={root / "pgpass"}'])
+            sessions = LegionSessions.from_environment()
+            self.assertEqual(sessions.services, {'example-host': 'infra'})
+            self.assertEqual((sessions.login.account, sessions.login.passfile),
+                             ('reader@example.iam.gserviceaccount.com', root / 'pgpass'))
 
 
 if __name__ == '__main__':

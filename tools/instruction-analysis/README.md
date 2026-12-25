@@ -140,6 +140,7 @@ Supply these inputs in the run environment:
 | `DISPATCH_URL`, `DISPATCH_TOKEN_FILE` (or `DISPATCH_TOKEN`) | The event log and a read credential that sees the author's acting session. |
 | `tq` on `PATH` | A transcript-store read client configured for the pod's identity. |
 | `ANALYSIS_LEGION_PG_SERVICES_FILE`, `PGSERVICEFILE` | A private JSON object from transcript host to PostgreSQL service name, and the libpq file that defines those read-only services. The command uses `psql` on `PATH`. |
+| `ANALYSIS_LEGION_PG_IAM_ACCOUNT`, `ANALYSIS_LEGION_PG_PASSFILE` | Optional. A Google service account whose Cloud SQL IAM database login the services sign in as, and the libpq password file the services name as `passfile`. Before each `psql`, the command writes there an access token of that account, bought with the pod's own token from its metadata server, once less than five minutes of the last are left. |
 | `ANALYSIS_GATEWAY_URL`, `ANALYSIS_GATEWAY_TOKEN_FILE` | The model gateway origin and credential file. For workload identity, set `ANALYSIS_GATEWAY_IDENTITY_URL` to the metadata endpoint for a token with the gateway audience instead. |
 | `ANALYSIS_ADJUDICATOR_MODEL`, `ANALYSIS_AUDIT_MODEL` | Two distinct `provider/model` names. Neither may be a discovery reader. |
 | `TYPESAFE_API_KEY` (or `TYPESAFE_API_KEY_FILE`) | The Jev credential from the broker, needed only on the worker that calls Jev. |
