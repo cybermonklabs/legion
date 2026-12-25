@@ -208,7 +208,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		return Result{}, nil
 	}))
 	defer stop()
-	testwait.Eventually(t, "the consumers naking the first fact and applying every fact", func() bool { return calls.Load() >= 4 })
+	testwait.Eventually(t, "the consumers naking the first fact and applying every fact", func() bool { return calls.Load() >= 3 })
 	assertAcknowledgedThrough(t, stream, names[0], dispatchSent)
 	assertAcknowledgedThrough(t, stream, names[1], wakeSent)
 

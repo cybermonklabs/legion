@@ -1,12 +1,12 @@
 kind: Removed
 body: |-
-    The daemon consumes no GitHub notification and reads no pull request from GitHub. Its intake
-    takes Dispatch and Envoy subjects only, boot deletes the old GitHub durable consumer, and a
-    pull request's state reaches the daemon only through Dispatch's workflow snapshot. Gone with
-    it: the GitHub facts and their workflow handlers (opened, synchronized, review, checks,
-    mergeability, draft, closed, push, link and branch reads), the kept facts of unrecorded pull
-    requests, the review permission reads, the boot and handed-off pull request reads, the review
-    launch's pull request reads, and the implementer completion's read of its open pull request.
+    The daemon consumes no GitHub notification. Its intake takes Dispatch and Envoy subjects only,
+    and boot deletes the old GitHub durable consumer. Gone with it: the GitHub facts and their
+    workflow handlers (opened, synchronized, review, checks, mergeability, draft, closed, push,
+    link and branch reads), the task reads that those events cued, the kept facts of unrecorded
+    pull requests, the review permission reads, the boot and handed-off pull request reads, the
+    review launch's pull request reads, and the implementer completion's read of its open pull
+    request.
     `projects.<KEY>.watched_workflows` configures nothing: a `legion.yaml` that still sets it
     loads, and boot logs one warning for each project that names it. A completion that sends
     `mergedPullRequest` is refused `MERGE_REPORT_RETIRED` (entry 20261225082003). Rollback: a
