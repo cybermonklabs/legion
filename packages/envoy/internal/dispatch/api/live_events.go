@@ -206,7 +206,8 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 }
 
 func liveEventNeedsProjection(kind string) bool {
-	return kind == model.PlanRecordedEventType || contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchEvent(kind).Needed()
+	return kind == model.PlanRecordedEventType || workflowEventActorScoped(kind) ||
+		contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchEvent(kind).Needed()
 }
 
 func seesPlanRecord(event model.Event, viewer model.Viewer) bool {

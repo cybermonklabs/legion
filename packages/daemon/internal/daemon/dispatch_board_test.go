@@ -398,6 +398,8 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	path := req.URL.Path
 	key := issueOfDispatchPath(path)
 	switch {
+	case outsideTaskRosterRequest(req, b.project):
+		_, _ = io.WriteString(w, `{"grants":[]}`)
 	case req.Method == http.MethodGet && path == "/api/v1/issues":
 		b.listIssues(req, w)
 	case req.Method == http.MethodGet && path == "/healthz":

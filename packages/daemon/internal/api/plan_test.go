@@ -566,7 +566,7 @@ func TestRegisterPlanServesTaskRoleAgentAndModelFromTheirContract(t *testing.T) 
 		contract int
 		want     string
 	}{
-		{entryNumber(taskDeliveryAuthorizationContract), `{"plan":{"version":1,"tasks":[{"id":"work","steps":[]}]}}`},
+		{entryNumber(taskPlanRegistrationContract) - 1, `{"plan":{"version":1,"tasks":[{"id":"work","steps":[]}]}}`},
 		{DaemonAPIVersion(), `{"plan":{"version":1,"tasks":[{"id":"work","role":"implementer","agent":"deep","model":"opus","steps":[]}]}}`},
 	} {
 		shaped, _ := shapeAnswer(AnswerPlanRegister, answer, tc.contract, tc.contract)
