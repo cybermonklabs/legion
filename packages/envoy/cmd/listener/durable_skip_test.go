@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -12,7 +13,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 )
@@ -116,61 +116,68 @@ func TestTheDurableAcknowledgesARecordOnEveryLaneOfTheListenersOwnUndecoded(t *t
 }
 
 // A private project wake (bus.PrivateLegionWakeSubjects) is a reader's own lane: the durable
-// acknowledges it before it decodes it, even under a row that names it, so it never reaches the
-// fan-out. The control is a message on a topic the same row follows: the durable decodes it once
-// and the fan-out records a delivery of it to the session (the session has no record, so the
-// delivery fails, logged with the session and the message's event). A shared wake cannot be that
-// control: every wake subject is under a private stream subject (notifications.legion.>) that no
-// session may follow, so the fan-out leaves it out whatever the row says. It catches a durable
-// that decodes each message before its verdict (storedEnvelopeDecoded counts the decodes).
+// acknowledges it before it decodes it, even under a stored row that names it, and the session
+// the row names never receives it. The session here registers with its own consumer following a
+// Dispatch topic; its row is then stored again naming the private wake too, as a registration
+// refuses to. The control is a message on the followed topic: the durable reads the same row for
+// it (one delivery skipped, the session's consumer holds it), and the session receives it, by its
+// event id, through its consumer. The private wake is stored first, so a consumer that captured it
+// would hand it over before the control. A shared wake cannot be that control: every wake subject
+// is under a private stream subject (notifications.legion.>) that no session may follow. It
+// catches a durable that decodes each message before its verdict (storedEnvelopeDecoded counts
+// the decodes).
 func TestTheListenerDurableDoesNotReceivePrivateProjectWakes(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	rig := newRelayRig(t)
 	const sessionID, private = "ses_private_wake_filter", "private.ACME.notifications.legion.acme.wake"
+	const followed = "notifications.dispatch.issue.ACME.ACME-1.comment.created"
 	if !bus.StreamCaptures(private) {
 		t.Fatalf("the stream does not carry %s, so no copy of it reaches the durable and this test proves nothing", private)
 	}
 	if !bus.IsReaderOwnLane(private) {
 		t.Fatalf("%s is not a lane the stream carries for another reader, so the durable takes it for the fan-out", private)
 	}
-	const followed = "notifications.dispatch.issue.ACME.ACME-1.comment.created"
-	row, err := json.Marshal(store.Interest{SessionID: sessionID, MachineID: harness.config.machineID, Topics: []string{private, followed}, UpdatedAt: time.Now().UnixMilli()})
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", followed))
+	row, _, err := rig.harness.registry.RefreshAt(context.Background(), sessionID)
 	if err != nil {
-		t.Fatalf("encode the row: %v", err)
+		t.Fatalf("read %s's interest row: %v", sessionID, err)
 	}
-	interests, err := harness.client.JS().KeyValue(bus.InterestBucket)
+	row.MachineID = rig.harness.config.machineID
+	row.Topics = append(row.Topics, private)
+	value, err := json.Marshal(row)
+	if err != nil {
+		t.Fatalf("encode %s's row: %v", sessionID, err)
+	}
+	interests, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
 	if err != nil {
 		t.Fatalf("open the interest bucket: %v", err)
 	}
-	if _, err := interests.Put(sessionID, row); err != nil {
-		t.Fatalf("store the row following %s and %s: %v", private, followed, err)
+	if _, err := interests.Put(sessionID, value); err != nil {
+		t.Fatalf("store %s's row following %s and %s: %v", sessionID, private, followed, err)
 	}
 	waitFor(t, "the registry's copy to hold the stored row", func() bool {
-		cached, ok := harness.registry.Cached(sessionID)
-		return ok && slices.Contains(cached.Topics, private)
+		cached, ok := rig.harness.registry.Cached(sessionID)
+		return ok && slices.Contains(cached.Topics, private) && slices.Contains(cached.Topics, followed)
 	})
-	if verdict, skipped := durableNeedsDelivery(harness.config, private, 1, false); verdict != durableAcknowledge || skipped != 0 {
+
+	privateWake, privateSeq := rig.storeEvent(t, private)
+	control, controlSeq := rig.storeEvent(t, followed)
+	decodesOfPrivate := watchStoredDecodes(t, privateWake.EventID)
+	if verdict, skipped := durableNeedsDelivery(rig.harness.config, private, privateSeq, false); verdict != durableAcknowledge || skipped != 0 {
 		t.Errorf("durableNeedsDelivery(%s) = %v, %d; want it acknowledged (%v), counting no skipped delivery", private, verdict, skipped, durableAcknowledge)
 	}
-	privateWake := listenerTestEnvelope(private, "private-wake-filter."+id.New())
-	control := listenerTestEnvelope(followed, "private-wake-control."+id.New())
-	decodesOfPrivate := watchStoredDecodes(t, privateWake.EventID)
-	decodesOfControl := watchStoredDecodes(t, control.EventID)
-	harness.handler(&natsgo.Msg{Subject: private, Data: marshalListenerEnvelope(t, privateWake)})
-	harness.handler(&natsgo.Msg{Subject: followed, Data: marshalListenerEnvelope(t, control)})
+	if verdict, skipped := durableNeedsDelivery(rig.harness.config, followed, controlSeq, false); verdict != durableAcknowledge || skipped != 1 {
+		t.Fatalf("durableNeedsDelivery(%s) = %v, %d; want it acknowledged (%v) with one delivery skipped for %s's consumer: the durable never read the row", followed, verdict, skipped, durableAcknowledge, sessionID)
+	}
+	rig.harness.handler(&natsgo.Msg{Subject: private, Data: marshalListenerEnvelope(t, privateWake)})
 	if got := decodesOfPrivate(); got != 0 {
 		t.Fatalf("the durable decoded the private wake %d times, want none: it reached the listener's delivery path", got)
 	}
-	if got := decodesOfControl(); got != 1 {
-		t.Fatalf("the message on %s under the same row was decoded %d times, want once: the row never reached the fan-out", followed, got)
-	}
-	waitFor(t, "the fan-out to record a delivery of the message on "+followed+" to "+sessionID, func() bool {
-		return slices.ContainsFunc(deliveryRecords(t, harness.logs.String(), "listener delivery failed"), func(record deliveryRecord) bool {
-			return record.SessionID == sessionID && record.EventID == control.EventID
-		})
-	})
-	if logs := harness.logs.String(); strings.Contains(logs, privateWake.EventID) {
-		t.Fatalf("the listener logged the private wake %s, which only its delivery path logs:\n%s", privateWake.EventID, logs)
+	requireFrames(t, standIn.collect(t, 1, 10*time.Second), control)
+	requireFilters(t, rig.sessionConsumerRig, sessionID, followed)
+	if got := decodesOfPrivate(); got != 0 {
+		t.Fatalf("the private wake was decoded %d times by the time %s received the control, want none", got, sessionID)
 	}
 }
 
