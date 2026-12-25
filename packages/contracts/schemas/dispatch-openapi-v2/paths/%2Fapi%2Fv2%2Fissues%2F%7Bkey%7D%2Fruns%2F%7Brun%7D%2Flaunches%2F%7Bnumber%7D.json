@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Bind a launch of a projected step run to a worker session. Only the issue's own proven daemon writes it. Send session, the run's positive start ordinal within its step slot, and a fresh binding_id UUID. The launch number starts at 1 and increases within a run; start increases across runs of the slot. The same current binding can be registered again. A superseded, retired or ended launch cannot be restored. Answers {}.",
+    "description": "Bind a launch of a projected step run to a worker session. Only the issue's own proven daemon writes it. Send session, the run's positive start ordinal within its step slot, and a fresh binding_id UUID. The launch number starts at 1 and increases within a run; start increases across runs of the slot. The same binding can be replayed. A superseded, retired or ended launch cannot be restored. A downgrade seal refuses the first bind of that exact launch. Answers {}.",
     "operationId": "putApiV2IssuesByKeyRunsByRunLaunchesByNumber",
     "parameters": [
       {
@@ -138,7 +138,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Retire the exact launch as the issue's own proven daemon. If the launch already has an accepted or applied report, answer {receipt} without retiring it. With cancel=true, retire it even if a report stands; the receipt stays unchanged and readable. When retired, answer {}. A retired launch cannot accept a new report.",
+    "description": "Retire the exact launch as the issue's own proven daemon. Ordinary retirement answers {receipt} for an unretired launch with an accepted or applied report. With cancel=true, retire the launch even if a report stands. The receipt stays unchanged and readable. With downgrade=true, an unretired launch with an accepted report normally answers {receipt}. If the daemon finds that report obsolete, it can supply its exact ID as obsolete_receipt to return it with a reason in the retirement transaction. Downgrade retirement also returns any accepted report stranded by an earlier retirement. An absent launch is sealed against a later first bind. A verified retirement or seal answers {retired:true}. The downgrade and cancel options are mutually exclusive. Ordinary retirement returns 404 for an absent launch and {} for a retired launch. A retired launch cannot accept a new report.",
     "operationId": "deleteApiV2IssuesByKeyRunsByRunLaunchesByNumber",
     "parameters": [
       {
@@ -170,6 +170,20 @@
         "in": "query",
         "schema": {
           "type": "boolean"
+        }
+      },
+      {
+        "name": "downgrade",
+        "in": "query",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      {
+        "name": "obsolete_receipt",
+        "in": "query",
+        "schema": {
+          "type": "string"
         }
       },
       {
@@ -250,6 +264,7 @@
       "READ_ONLY_TOKEN": 403,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
+      "RUN_REPORT_CONFLICT": 409,
       "RUN_REPORT_FORBIDDEN": 403,
       "RUN_REPORT_INPUT": 400,
       "RUN_REPORT_NOT_FOUND": 404,

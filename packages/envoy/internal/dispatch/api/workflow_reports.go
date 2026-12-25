@@ -29,7 +29,9 @@ type runReportReturnInput struct {
 }
 
 type runLaunchRetirementQuery struct {
-	Cancel bool `query:"cancel"`
+	Cancel          bool   `query:"cancel"`
+	Downgrade       bool   `query:"downgrade"`
+	ObsoleteReceipt string `query:"obsolete_receipt"`
 }
 
 type runReportRecovery struct {
@@ -206,6 +208,13 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
+	sealed, err := workflowstore.RunLaunchSealed(ctx, write.tx, write.issue, write.run, number)
+	if err != nil {
+		return nil, err
+	}
+	if sealed {
+		return nil, errReportStale
+	}
 	run, err := write.currentRun(input.Start)
 	if err != nil {
 		return nil, err
@@ -261,18 +270,42 @@ func retireReportLaunch(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	query := v2Query[runLaunchRetirementQuery](write.request)
+	if query.Downgrade && query.Cancel {
+		return nil, errorf(apicode.RunReportInput, "downgrade retirement cannot force cancellation")
+	}
+	if query.ObsoleteReceipt != "" && !query.Downgrade {
+		return nil, errorf(apicode.RunReportInput, "obsolete_receipt requires downgrade retirement")
+	}
 	ctx := write.request.Context()
 	launch, err := workflowstore.ReadRunLaunch(ctx, write.tx, write.issue, write.run, number)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, errReportMissing
+		if !query.Downgrade || query.ObsoleteReceipt != "" {
+			return nil, errReportMissing
+		}
+		if err := workflowstore.SealRunLaunch(ctx, write.tx, write.issue, write.run, number); err != nil {
+			return nil, err
+		}
+		return report.Retirement{Retired: true}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if !v2Query[runLaunchRetirementQuery](write.request).Cancel && !launch.Retired {
+	if query.ObsoleteReceipt != "" {
+		if err := write.returnObsoleteReport(launch, query.ObsoleteReceipt); err != nil {
+			return nil, err
+		}
+	}
+	if !query.Cancel && (!launch.Retired || query.Downgrade) {
 		receipt, err := workflowstore.StandingRunReport(ctx, write.tx, write.issue, write.run)
-		if err == nil && receipt.Launch == uint64(number) {
-			return report.Retirement{Receipt: &receipt}, nil
+		if err == nil && receipt.Launch == uint64(number) && (!query.Downgrade || receipt.Status == report.Accepted) {
+			if !launch.Retired {
+				return report.Retirement{Receipt: &receipt}, nil
+			}
+			const reason = "The report's launch was already retired when downgrade preparation read it."
+			if err := workflowstore.SetRunReportDisposition(ctx, write.tx, receipt, report.Returned, reason); err != nil {
+				return nil, err
+			}
 		}
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
@@ -283,7 +316,34 @@ func retireReportLaunch(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 	}
-	return report.Retirement{}, nil
+	return report.Retirement{Retired: query.Downgrade}, nil
+}
+
+func (write *runReportWrite) returnObsoleteReport(launch workflowstore.RunLaunch, id string) error {
+	id, err := runReportUUID("obsolete_receipt", id)
+	if err != nil {
+		return err
+	}
+	ctx := write.request.Context()
+	receipt, err := workflowstore.ReadRunReport(ctx, write.tx, write.issue, write.run, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errReportStale
+	}
+	if err != nil {
+		return err
+	}
+	if !receipt.ForLaunch(write.issue, write.run, uint64(launch.Number), launch.Session) {
+		return errReportStale
+	}
+	switch receipt.Status {
+	case report.Accepted:
+		const reason = "The report's original launch no longer runs this step."
+		return workflowstore.SetRunReportDisposition(ctx, write.tx, receipt, report.Returned, reason)
+	case report.Returned:
+		return nil
+	default:
+		return errReportStale
+	}
 }
 
 func reportSubmitter(r *http.Request, writer issueWriter, project string, input report.Submission, session string) (model.Actor, error) {

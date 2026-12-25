@@ -109,6 +109,22 @@ func RetireRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch i
 	return err
 }
 
+func SealRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch int64) error {
+	_, err := tx.Exec(ctx, `
+		insert into workflow_run_launch_seals (issue_key, run_id, launch)
+		values ($1, $2, $3) on conflict do nothing
+	`, issue, run, launch)
+	return err
+}
+
+func RunLaunchSealed(ctx context.Context, q store.Queryer, issue, run string, launch int64) (bool, error) {
+	var sealed bool
+	err := q.QueryRow(ctx, `select exists (
+		select 1 from workflow_run_launch_seals where issue_key = $1 and run_id = $2 and launch = $3
+	)`, issue, run, launch).Scan(&sealed)
+	return sealed, err
+}
+
 const runReportRows = `
 	select r.id::text, r.issue_key, r.run_id::text, r.launch, l.session, r.summary, r.verdict,
 	       r.commit_id, coalesce(h.body, ''), r.return_to, r.failed_tasks,

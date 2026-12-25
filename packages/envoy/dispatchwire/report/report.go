@@ -65,6 +65,7 @@ func (r Receipt) ForLaunch(issue, run string, launch uint64, session string) boo
 
 type Retirement struct {
 	Receipt *Receipt `json:"receipt,omitempty"`
+	Retired bool     `json:"retired,omitempty"`
 }
 
 type Wake struct {

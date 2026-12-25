@@ -14,6 +14,13 @@ create table workflow_run_launches (
     unique (issue_key, task, kind, place, start_no, launch)
 );
 
+create table workflow_run_launch_seals (
+    issue_key text not null references issues(key) on delete cascade,
+    run_id uuid not null,
+    launch bigint not null check (launch > 0),
+    primary key (issue_key, run_id, launch)
+);
+
 create table workflow_run_reports (
     id uuid primary key default gen_random_uuid(),
     seq bigint generated always as identity,
