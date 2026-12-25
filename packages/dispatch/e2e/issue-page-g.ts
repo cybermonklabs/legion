@@ -149,6 +149,8 @@ export async function focusRow(page: Page, id: string): Promise<Locator> {
 }
 
 export async function expectOpeningLanded(page: Page): Promise<void> {
+  const started = Date.now();
+  try {
   await expect
     .poll(
       () =>
@@ -159,6 +161,9 @@ export async function expectOpeningLanded(page: Page): Promise<void> {
       { message: "the page opened with the focus on no row of its own" }
     )
     .toBe(true);
+  } finally {
+    console.error(`OPENING_MS ${Date.now() - started}`);
+  }
 }
 
 export async function expectViewTookFocus(page: Page): Promise<void> {
