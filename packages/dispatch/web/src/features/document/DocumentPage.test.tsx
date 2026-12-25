@@ -265,7 +265,9 @@ test("a project document without the flag hides Delete but a marked document off
   const live = renderDocumentPage();
 
   try {
-    await screen.findByTestId("artifact-header");
+    await waitFor(() => expect(live.runtime.connections).toHaveLength(1));
+    act(() => live.runtime.sync());
+    await screen.findByRole("textbox", { name: "Document editor" });
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
   } finally {
     live.view.unmount();

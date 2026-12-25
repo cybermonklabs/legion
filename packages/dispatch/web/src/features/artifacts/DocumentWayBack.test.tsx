@@ -20,6 +20,7 @@ import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ArtifactHeader } from "./ArtifactHeader";
 import { DeletedDocument } from "./DeletedDocument";
+import { DELETION_IS_RECOVERABLE, REMOVAL_IS_PERMANENT } from "./DocumentWayBack";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -411,12 +412,12 @@ test.each([
   {
     mode: "permanent removal",
     enabled: undefined,
-    explanation: /\b(?:removal|deletion) is permanent\b/i,
+    explanation: REMOVAL_IS_PERMANENT,
   },
   {
     mode: "recoverable delete",
     enabled: true,
-    explanation: /\brestore (?:can bring|brings) it back\b/i,
+    explanation: DELETION_IS_RECOVERABLE,
   },
 ])(
   "$mode asks first, sends the confirmed delete, and leaves the person on the document's address",

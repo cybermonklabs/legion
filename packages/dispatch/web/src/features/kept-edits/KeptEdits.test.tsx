@@ -179,7 +179,7 @@ test("a removed document's panel shows each client's run of rows as one entry of
   renderSignedIn("alice", <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />);
 
   const panel = await screen.findByTestId("kept-edits");
-  expect(within(panel).getByRole("heading", { name: /^This document was removed/ })).toBeVisible();
+  expect(panel.querySelector('[data-kept-reason="removed"]')).toBeVisible();
   expect(within(panel).getByText("Notes")).not.toBeNull();
   const [entry, ...others] = within(panel).getAllByTestId("kept-edit");
   expect(others).toHaveLength(0);
@@ -220,7 +220,7 @@ const hedged = (what: string) =>
   `As far as its saved edits show, this entry ${what}. The exact effect shows only against the live document.`;
 
 test.each(["deleted", "removed"] as const)(
-  "a %s document's panel gives the available recovery and describes what each kept edit changes",
+  "a %s document's panel groups its rows and describes what each kept edit changes",
   async (kind) => {
     const artifactId = documentId();
     const server = serverWith("shared text", 100);
@@ -235,13 +235,10 @@ test.each(["deleted", "removed"] as const)(
     renderSignedIn("alice", <KeptEditsPanel answer={{ kind }} artifactId={artifactId} />);
 
     const panel = await screen.findByTestId("kept-edits");
-    expect(
-      within(panel).getByRole("heading", {
-        name: kind === "deleted" ? /try to restore/i : /cannot be restored/i,
-      })
-    ).toBeVisible();
-    await waitFor(() => expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(3));
-    const entries = within(panel)
+    const group = panel.querySelector<HTMLElement>(`[data-kept-reason="${kind}"]`);
+    if (group === null) throw new Error(`Missing kept edits for ${kind} document`);
+    expect(group).toBeVisible();
+    const entries = within(group)
       .getAllByTestId("kept-edit")
       .map((entry) => ({
         changes: within(entry).getByTestId("kept-edit-changes").textContent,

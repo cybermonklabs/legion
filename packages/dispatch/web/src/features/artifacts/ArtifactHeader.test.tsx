@@ -12,6 +12,7 @@ import { highlightRing } from "../../theme/classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { listed } from "../refs/agent-name-fixture";
 import { ArtifactHeader } from "./ArtifactHeader";
+import { DELETION_IS_RECOVERABLE, REMOVAL_IS_PERMANENT } from "./DocumentWayBack";
 
 afterEach(cleanup);
 
@@ -119,7 +120,7 @@ test("an enabled closed issue allows deleting its document but not correcting it
   );
   await user.click(screen.getByRole("button", { name: "Delete" }));
   expect(screen.getByRole("dialog", { name: "Delete Notes?" })).toHaveTextContent(
-    /\brestore (?:can bring|brings) it back\b/i
+    DELETION_IS_RECOVERABLE
   );
 });
 
@@ -130,7 +131,7 @@ test("an enabled project document offers recoverable delete", async () => {
 
   await user.click(screen.getByRole("button", { name: "Delete" }));
   const dialog = screen.getByRole("dialog", { name: "Delete Notes?" });
-  expect(dialog).toHaveTextContent(/\brestore (?:can bring|brings) it back\b/i);
+  expect(dialog).toHaveTextContent(DELETION_IS_RECOVERABLE);
   await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
 });
 
@@ -143,7 +144,7 @@ test.each([
 
   await user.click(screen.getByRole("button", { name: "Delete" }));
   expect(screen.getByRole("dialog", { name: "Delete Notes?" })).toHaveTextContent(
-    /\b(?:removal|deletion) is permanent\b/i
+    REMOVAL_IS_PERMANENT
   );
 });
 
