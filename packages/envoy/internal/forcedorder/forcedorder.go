@@ -318,7 +318,7 @@ func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 		srv.Start(t)
 	}
 	if s.Cluster != nil {
-		defer s.campaign()()
+		defer s.Cluster.Campaigning()()
 		s.Cluster.AwaitReady(t)
 	}
 	conn := testnats.Connect(t, s.URL)
@@ -356,27 +356,6 @@ func filterSubject(filter string) string {
 		}
 	}
 	return strings.Join(tokens, ".")
-}
-
-func (s *Servers) campaign() (stop func()) {
-	done, stopped := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(stopped)
-		tick := time.NewTicker(time.Second)
-		defer tick.Stop()
-		for {
-			s.Cluster.Campaign()
-			select {
-			case <-done:
-				return
-			case <-tick.C:
-			}
-		}
-	}()
-	return func() {
-		close(done)
-		<-stopped
-	}
 }
 
 func (s *Servers) consumersReady(conn *natsgo.Conn, stream string) (bool, string) {

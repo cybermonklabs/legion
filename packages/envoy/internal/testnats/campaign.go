@@ -4,19 +4,41 @@ package testnats
 
 import (
 	"fmt"
+	"sync"
 	"testing"
+	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 )
 
-func (c *Cluster) Campaign() int {
-	started := 0
-	for _, server := range c.Servers {
-		if srv := server.natsServer(); srv != nil {
-			started += srv.MeasureCampaign()
+// Campaigning has each running member campaign its leaderless groups (Server.MeasureCampaign) at
+// once and then every second, until the stop it returns is called. A group a member recovers at its
+// start waits out its election timeout, 4 to 9 s, before its first vote. A campaign's timeout is
+// 100 to 800 ms, so each campaign ends before the next tick could reset it. Stop may be called
+// more than once.
+func (c *Cluster) Campaigning() (stop func()) {
+	done, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			for _, server := range c.Servers {
+				if srv := server.natsServer(); srv != nil {
+					srv.MeasureCampaign()
+				}
+			}
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+			}
 		}
-	}
-	return started
+	}()
+	return sync.OnceFunc(func() {
+		close(done)
+		<-stopped
+	})
 }
 
 func (c *Cluster) MoveMetaLeader(t testing.TB, i int) {

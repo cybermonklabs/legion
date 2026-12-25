@@ -1140,7 +1140,8 @@ deletes the candidate only once its votes are released and it is led: no member 
 delete of a consumer whose group has no leader.
 The v2.10.29 target runs `./consumernames/` alone. The session consumers and the listener refuse that server version.
 Every target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass, unless the target's `FORCED_ORDER_MAY_SKIP` names it.
-`forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. It runs each topology and collision order on a separate shard and clones a database from that shard's Postgres service.
+A target that names a test runs the tests of its shard one after another and prints each test's output as the test writes it, so the log of a shard that Bazel stops at its timeout ends at the step the test was in; a target that names none runs the tests of its shard at once and prints each test's output after every test of the shard has ended.
+`forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. Every shard runs the case it names, each topology and collision order on a separate shard, and the other cases one to a shard, in the order they are listed, from the first shard; each shard clones a database from its own Postgres service.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 Where `RUNNER_TEMP` is set, the script keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`; elsewhere it deletes

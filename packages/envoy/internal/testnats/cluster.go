@@ -299,10 +299,14 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 	t.Helper()
 	listening := time.Now()
 	restarts := 0
+	var campaigned time.Time
 	untilErr(t, boundOf(t), "the JetStream meta group to be ready on every running member, over settled routes", func() (error, bool) {
 		err := c.settledMeta(memberRoutes)
 		if err == nil {
 			return nil, true
+		}
+		if time.Since(campaigned) >= metaCampaignEvery && c.campaignMeta() {
+			campaigned = time.Now()
 		}
 		if startsMute[natsserver.VERSION] && restarts < muteRestarts {
 			if i := c.mute(time.Since(listening)); i >= 0 {
@@ -315,6 +319,54 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 		}
 		return err, false
 	})
+}
+
+const metaCampaignEvery = time.Second
+
+type metaCampaigner interface{ MeasureCampaignMeta() bool }
+
+func (c *Cluster) campaignMeta() bool {
+	if c.MetaLeader() >= 0 || !c.routed() {
+		return false
+	}
+	for _, server := range c.Servers {
+		if srv := server.natsServer(); srv != nil {
+			campaigner, hooked := any(srv).(metaCampaigner)
+			return hooked && campaigner.MeasureCampaignMeta()
+		}
+	}
+	return false
+}
+
+func (c *Cluster) routed() bool {
+	var running []string
+	for i, server := range c.Servers {
+		if server.running() {
+			running = append(running, c.Name(i))
+		}
+	}
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		routes, err := memberRoutes(srv)
+		if err != nil {
+			return false
+		}
+		peers := map[string]bool{}
+		for _, route := range routes {
+			if route.Account == "" {
+				peers[route.RemoteName] = true
+			}
+		}
+		for _, name := range running {
+			if name != c.Name(i) && !peers[name] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (c *Cluster) settledMeta(read func(*natsserver.Server) ([]*natsserver.RouteInfo, error)) error {

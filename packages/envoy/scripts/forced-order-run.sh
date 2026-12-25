@@ -29,18 +29,21 @@ list_tests() (
 )
 
 run_case() {
-  local path=$1 binary=$2 name=$3 events status=0
+  local path=$1 binary=$2 name=$3 events statuses=(0 0 0)
   events=$(mktemp "$events_dir/$name.XXXXXX.jsonl")
   (
     cd "$root/$module/$path" || exit
     "$test2json" -t -p "$import_prefix/$path" "$binary" \
       -test.paniconexit0 -test.v=test2json -test.count=1 \
       -test.timeout "${GO_TEST_TIMEOUT:-10m}" -test.run "^${name}$"
-  ) >"$events" || status=$?
-  jq -j '.Output // empty' "$events"
-  if (( status != 0 )); then
-    echo "FAIL $import_prefix/$path (test process exited $status)" >&2
-    return "$status"
+  ) | tee -- "$events" | jq --unbuffered -j '.Output // empty' || statuses=("${PIPESTATUS[@]}")
+  if (( statuses[0] != 0 )); then
+    echo "FAIL $import_prefix/$path (test process exited ${statuses[0]})" >&2
+    return "${statuses[0]}"
+  fi
+  if (( statuses[1] != 0 || statuses[2] != 0 )); then
+    echo "FAIL $import_prefix/$path (its events were not all kept and printed: tee exited ${statuses[1]}, jq ${statuses[2]})" >&2
+    return 1
   fi
   if ! jq -es --arg name "$name" --arg may_skip " ${FORCED_ORDER_MAY_SKIP:-} " '
     any(.[]; .Test == $name and
@@ -66,8 +69,10 @@ for package; do
     if [[ -n $matrix ]]; then
       if [[ $name == "$matrix" ]]; then
         matrix_found=1
-      elif (( shard != 0 )); then
-        continue
+      else
+        index=$seen
+        seen=$((seen + 1))
+        (( index % shards == shard )) || continue
       fi
       run_case "$path" "$binary" "$name" || failed=1
     else

@@ -85,15 +85,16 @@ func MeasureDecodeConsumerState(buf []byte) (*ConsumerState, error) {
 	return decodeConsumerState(buf)
 }
 
-// MeasureCampaign has each Raft group of s that is a follower, knows no leader and whose peer ID is
-// the least of its group's start a vote at a campaign's timeout (Campaign, 100 to 800 ms), rather
-// than at the end of its election timeout (4 to 9 s), and answers how many groups it started. A
-// group a server recovers at its start waits out that election timeout before its first vote,
-// where one an assignment creates campaigns at once: a test that restarts every member of a
-// cluster calls this on each member, so their recovered groups elect a leader as new groups do.
-// One peer of a group campaigns, the same one on whichever member it is called, so two calls do
-// not split the group's vote. A group with a leader, or with a vote under way, is left as it is,
-// and a group that is behind its log puts its vote off as any campaign of it does.
+// MeasureCampaign has each Raft group of s but the JetStream meta group that is a follower, knows
+// no leader and whose peer ID is the least of its group's start a vote at a campaign's timeout
+// (Campaign, 100 to 800 ms), rather than at the end of its election timeout (4 to 9 s), and
+// answers how many groups it started. A group a server recovers at its start waits out that
+// election timeout before its first vote, where one an assignment creates campaigns at once: a
+// test that restarts every member of a cluster calls this on each member, so their recovered
+// groups elect a leader as new groups do. One peer of a group campaigns, the same one on whichever
+// member it is called, so two calls do not split the group's vote. A group with a leader, or with
+// a vote under way, is left as it is, and a group that is behind its log puts its vote off as any
+// campaign of it does. The meta group is MeasureCampaignMeta's.
 func (s *Server) MeasureCampaign() int {
 	s.rnMu.RLock()
 	nodes := make([]RaftNode, 0, len(s.raftNodes))
@@ -103,7 +104,7 @@ func (s *Server) MeasureCampaign() int {
 	s.rnMu.RUnlock()
 	started := 0
 	for _, n := range nodes {
-		if n.State() != Follower || n.GroupLeader() != noLeader {
+		if n.Group() == defaultMetaGroupName || n.State() != Follower || n.GroupLeader() != noLeader {
 			continue
 		}
 		first := n.ID()
@@ -115,6 +116,28 @@ func (s *Server) MeasureCampaign() int {
 		}
 	}
 	return started
+}
+
+// MeasureCampaignMeta has s's copy of the JetStream meta group, while it knows no leader and does
+// not lead it, start a vote at a campaign's timeout (Campaign, 100 to 800 ms), as a follower or as
+// a candidate whose vote has not been won, and answers whether it started one. The members of a
+// new cluster each campaign as their JetStream starts, before the others run, and each round that
+// no candidate wins waits out an election timeout (4 to 9 s): a candidate of a meta group whose
+// logs are empty wins only with every member's vote (runAsCandidate). Called on one member once
+// every member routes to every other, its vote reaches them all, and a member of a lower term
+// grants it. The group is read under the JetStream lock, as MeasureStepDownMeta reads it.
+func (s *Server) MeasureCampaignMeta() bool {
+	js, cc := s.getJetStreamCluster()
+	if js == nil || cc == nil {
+		return false
+	}
+	js.mu.RLock()
+	meta := cc.meta
+	js.mu.RUnlock()
+	if meta == nil || meta.State() == Leader || meta.GroupLeader() != noLeader {
+		return false
+	}
+	return meta.Campaign() == nil
 }
 
 // MeasureObserveConsumer puts s's copy of consumer's Raft group, on stream in account, into

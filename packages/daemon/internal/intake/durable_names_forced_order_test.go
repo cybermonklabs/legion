@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -132,31 +133,46 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 			t.Skipf("the linked nats-server has no %s: %s", point, why)
 		}
 	}
+	began := time.Now()
+	phase := func(what string) { t.Logf("%s, at %s", what, time.Since(began).Round(time.Millisecond)) }
+	phase("starting the servers")
 	var (
 		url     string
 		servers []*testnatsinprocess.Server
-		restart func()
+		restart func() (stopCampaigns func())
 	)
 	if where.servers == 0 {
 		server, serverURL := testnats.StartInProcess(t)
 		url, servers = serverURL, []*testnatsinprocess.Server{server}
-		restart = func() { server.Stop(t); server.Start(t) }
+		restart = func() func() {
+			server.Stop(t)
+			server.Start(t)
+			return func() {}
+		}
 	} else {
 		cluster := testnatsinprocess.StartCluster(t, where.servers)
 		url, servers = cluster.URL(), cluster.Servers
-		restart = func() {
+		restart = func() func() {
 			for _, server := range cluster.Servers {
 				server.Stop(t)
 			}
+			phase("starting the stopped servers")
 			for _, server := range cluster.Servers {
 				server.Start(t)
 			}
+			stopCampaigns := cluster.Campaigning()
+			t.Cleanup(stopCampaigns)
+			phase("waiting for the meta group")
 			cluster.AwaitReady(t)
+			cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, notificationStream)
+			return stopCampaigns
 		}
 	}
 	hooks := testnatsinprocess.Hook(t)
 	js := inProcessJetStream(t, url)
+	phase("making the stream")
 	stream, _ := identifiedStreamOf(t, js, where.replicas)
+	phase("making the database")
 	pool := migratedPool(t)
 	if fresh {
 		cutover(t, pool, consumernames.CutoverDone)
@@ -172,8 +188,10 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 	ctx := context.Background()
 
 	clustered := where.servers > 0
+	phase("the first boot")
 	bootAs(t, "the first boot", js, stream, pool, spec)
 	awaitGroups(t, "after the first boot", stream, clustered, where.replicas)
+	phase("publishing 30 wakes and acknowledging through 20")
 	publishWakes(t, js, 30)
 	predecessor := current(pool)
 	ackThrough(t, stream, predecessor, 20)
@@ -185,14 +203,17 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 		wake, applied.Time.Truncate(time.Microsecond)); err != nil {
 		t.Fatalf("keep the checkpoint of message 20: %v", err)
 	}
+	phase("the second boot")
 	bootAs(t, "the second boot", js, stream, pool, spec)
 	awaitGroups(t, "after the second boot", stream, clustered, where.replicas)
 
+	phase("holding the predecessor's write of ack floor 21")
 	target := copyOf(t, servers, stream, predecessor, where.replicas)
 	held := hooks.Hold(order.predecessor, testnatsinprocess.OnServer(target), testnatsinprocess.Consumer(predecessor), ackFloorOf(21))
 	ackThrough(t, stream, predecessor, 21)
 	parked := held.Reached(t)
 	t.Logf("held %s", parked)
+	phase("the third boot, with the predecessor deleted")
 	if err := stream.DeleteConsumer(ctx, predecessor); err != nil {
 		t.Fatalf("delete %s outside the daemon: %v", predecessor, err)
 	}
@@ -228,7 +249,9 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 		return result
 	}
 	selected := current(pool)
-	restart()
+	phase("restarting the servers")
+	stopCampaigns := restart()
+	phase("waiting for " + notificationStream + " after the restart")
 	restarted := inProcessJetStream(t, url)
 	var after jetstream.Stream
 	testwait.Eventually(t, notificationStream+" answering after the restart", func() bool {
@@ -238,7 +261,9 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 		after, err = restarted.Stream(read, notificationStream)
 		return err == nil
 	})
+	phase("waiting for " + selected + " after the restart")
 	if clustered {
+		awaitConsumersLed(t, servers, after)
 		awaitGroups(t, "after the restart", after, clustered, where.replicas)
 	} else {
 		testwait.Eventually(t, selected+" answering after the restart", func() bool {
@@ -248,10 +273,14 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 			return err == nil
 		})
 	}
+	stopCampaigns()
 	if where.replicas > 1 {
-		leadOn(t, restarted.Conn(), after, selected, target.Name())
+		phase("moving " + selected + "'s lead to " + target.Name())
+		leadOn(t, restarted.Conn(), servers, selected, target)
 	}
+	phase("fetching what " + selected + " delivers")
 	result.delivered = fetchSeqs(t, after, selected)
+	phase("fetched")
 	return result
 }
 
@@ -353,20 +382,40 @@ func copyOf(t *testing.T, servers []*testnatsinprocess.Server, stream jetstream.
 	return nil
 }
 
-func leadOn(t *testing.T, conn *nats.Conn, stream jetstream.Stream, name, server string) {
+func consumerLeader(servers []*testnatsinprocess.Server, name string) *testnatsinprocess.Server {
+	for _, server := range servers {
+		if srv := server.NATSServer(); srv != nil && srv.JetStreamIsConsumerLeader(natsserver.DEFAULT_GLOBAL_ACCOUNT, notificationStream, name) {
+			return server
+		}
+	}
+	return nil
+}
+
+func awaitConsumersLed(t *testing.T, servers []*testnatsinprocess.Server, stream jetstream.Stream) {
+	t.Helper()
+	names := consumerNames(t, stream)
+	testwait.Eventually(t, "every consumer of "+notificationStream+" led by a member", func() bool {
+		for _, name := range names {
+			if consumerLeader(servers, name) == nil {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+func leadOn(t *testing.T, conn *nats.Conn, servers []*testnatsinprocess.Server, name string, target *testnatsinprocess.Server) {
 	t.Helper()
 	subject := "$JS.API.CONSUMER.LEADER.STEPDOWN." + notificationStream + "." + name
-	body := []byte(`{"placement":{"preferred":"` + server + `"}}`)
-	testwait.Eventually(t, name+" led by "+server, func() bool {
-		consumer, err := stream.Consumer(context.Background(), name)
-		if err != nil {
-			return false
-		}
-		info := consumer.CachedInfo()
-		if info.Cluster != nil && info.Cluster.Leader == server {
+	body := []byte(`{"placement":{"preferred":"` + target.Name() + `"}}`)
+	testwait.Eventually(t, name+" led by "+target.Name(), func() bool {
+		leader := consumerLeader(servers, name)
+		if leader == target {
 			return true
 		}
-		_, _ = conn.Request(subject, body, 2*time.Second)
+		if leader != nil {
+			_, _ = conn.Request(subject, body, 2*time.Second)
+		}
 		return false
 	})
 }
