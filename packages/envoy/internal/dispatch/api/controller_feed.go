@@ -12,37 +12,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func eligibleControllerProjects(ctx context.Context, q queryer, projects []string) (map[string]bool, error) {
-	if len(projects) == 0 {
-		return nil, nil
-	}
-	rows, err := q.Query(ctx, `select project_key from project_controllers where project_key = any($1) and publication_revision is not null`, projects)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	eligible := make(map[string]bool, len(projects))
-	for rows.Next() {
-		var project string
-		if err := rows.Scan(&project); err != nil {
-			return nil, err
-		}
-		eligible[project] = true
-	}
-	return eligible, rows.Err()
-}
-
 func issueSubtree(ctx context.Context, q queryer, key string) ([]string, error) {
-	rows, err := q.Query(ctx, `with recursive subtree(key, depth) as (
-		select key, 0 from issues where key = $1
-		union all
-		select child.key, parent.depth + 1 from subtree parent join issues child on child.parent_key = parent.key
-		where parent.depth < $2
-	) select distinct key from subtree order by key`, key, refs.IssueDepthCap)
+	rows, err := q.Query(ctx, `with recursive subtree(key) as (
+		select key from issues where key = $1
+		union
+		select child.key from subtree parent join issues child on child.parent_key = parent.key
+	) select key from subtree order by key`, key)
 	if err != nil {
 		return nil, err
 	}
@@ -104,18 +82,14 @@ func controllerFeedIssueProjects(ctx context.Context, q queryer, keys []string) 
 }
 
 type controllerFeed struct {
-	eligible map[string]bool
-	changes  map[string][]model.ControllerFeedChange
-	created  *model.Issue
-	written  []model.Event
+	changes map[string][]model.ControllerFeedChange
+	created *model.Issue
+	written []model.Event
 }
 
 func (f *controllerFeed) add(project string, change model.ControllerFeedChange) {
-	if !f.eligible[project] {
-		return
-	}
 	if f.changes == nil {
-		f.changes = make(map[string][]model.ControllerFeedChange, len(f.eligible))
+		f.changes = make(map[string][]model.ControllerFeedChange)
 	}
 	f.changes[project] = append(f.changes[project], change)
 }
@@ -143,12 +117,10 @@ func (s *server) queueControllerFeed(batch *store.WriteBatch, write model.Contro
 	return nil
 }
 
-func (s *server) publishControllerFeed(ctx context.Context, feed []model.Event) {
-	if len(feed) == 0 {
-		return
+func (s *server) publishControllerFeed(feed []model.Event) {
+	for _, event := range feed {
+		s.deps.Events.Publish(event)
 	}
-	markControllerFeedWrite(ctx)
-	s.publish(ctx, feed...)
 }
 
 func (s *server) queueControllerFeedAfter(ledger *docs.Ledger, source *model.Event, sourceProject string, feed *controllerFeed) error {
@@ -203,9 +175,6 @@ func controllerFeedLevelText(level *string) string {
 }
 
 func (f *controllerFeed) addLevel(project, key, title, field string, before, after *int) {
-	if !f.eligible[project] {
-		return
-	}
 	f.add(project, model.ControllerFeedChange{Kind: "level", Issue: key, Title: title, Field: field, Before: controllerFeedLevel(before), After: controllerFeedLevel(after)})
 }
 
@@ -222,7 +191,7 @@ func (f *controllerFeed) addMembershipChanges(ctx context.Context, q queryer, ke
 	if err != nil {
 		return err
 	}
-	rows, err := q.Query(ctx, `select key, project_key, title from issues where key = any($1) and project_key = any($2) order by key`, keys, slices.Collect(maps.Keys(f.eligible)))
+	rows, err := q.Query(ctx, `select key, project_key, title from issues where key = any($1) order by key`, keys)
 	if err != nil {
 		return err
 	}
@@ -252,16 +221,12 @@ func (f *controllerFeed) addMembershipChanges(ctx context.Context, q queryer, ke
 	return rows.Err()
 }
 
-func (s *server) lockPriorityFeedProjects(ctx context.Context, tx pgx.Tx, projects []string) (controllerFeed, error) {
+func lockPriorityFeedProjects(ctx context.Context, tx pgx.Tx, projects []string) error {
 	owners := make([]store.Owner, 0, len(projects))
 	for _, project := range projects {
 		owners = append(owners, store.ProjectOwner(project))
 	}
-	if err := store.LockOwners(ctx, tx, owners...); err != nil {
-		return controllerFeed{}, err
-	}
-	eligible, err := eligibleControllerProjects(ctx, tx, projects)
-	return controllerFeed{eligible: eligible}, err
+	return store.LockOwners(ctx, tx, owners...)
 }
 
 func (s *server) appendPriorityWithFeed(ctx context.Context, tx pgx.Tx, raw model.Event, feed *controllerFeed) (model.Event, error) {

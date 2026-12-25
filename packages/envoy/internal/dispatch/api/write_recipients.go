@@ -49,11 +49,10 @@ type writeValueResponse struct {
 }
 
 type writeEventCapture struct {
-	mu          sync.Mutex
-	ids         []int64
-	closed      bool
-	complete    bool
-	mayHaveFeed bool
+	mu       sync.Mutex
+	ids      []int64
+	closed   bool
+	complete bool
 }
 
 func (capture *writeEventCapture) observe(id int64) {
@@ -88,16 +87,6 @@ func (capture *writeEventCapture) markPartial() {
 	capture.complete = false
 }
 
-func markControllerFeedWrite(ctx context.Context) {
-	if capture, ok := ctx.Value(writeCaptureKey{}).(*writeEventCapture); ok {
-		capture.mu.Lock()
-		defer capture.mu.Unlock()
-		if !capture.closed {
-			capture.mayHaveFeed = true
-		}
-	}
-}
-
 func reportsWriteRecipients(route apiRoute) bool {
 	return route.Method != http.MethodGet && !route.storesNothing && !strings.Contains(route.Pattern, "/_test")
 }
@@ -107,7 +96,6 @@ func (s *server) nameWriteRecipients(next http.HandlerFunc, previous ...*model.W
 		capture := &writeEventCapture{complete: w.Header().Get(contracts.IdempotencyReplayedHeader) != "?1"}
 		if len(previous) > 0 && previous[0] != nil {
 			capture.ids, capture.complete = previous[0].EventIDs, previous[0].Known
-			capture.mayHaveFeed = len(capture.ids) != 0
 		}
 		r = r.WithContext(context.WithValue(events.WithCommittedObserver(r.Context(), capture.observe), writeCaptureKey{}, capture))
 		defer capture.finish()
@@ -178,9 +166,7 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 		}
 		return
 	}
-	recipients := w.server.writeRecipientAudience(w.request.Context(), ids, w.capture.mayHaveFeed, func() (model.Viewer, error) {
-		return w.server.callerViewer(w.request)
-	})
+	recipients := w.server.writeRecipients(w.request.Context(), ids)
 	if !w.capture.complete {
 		recipients.Known = false
 	}
@@ -229,49 +215,6 @@ func (answer recipientJSON) MarshalJSON() ([]byte, error) {
 }
 
 func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
-	return s.writeRecipientAudience(ctx, ids, true, func() (model.Viewer, error) {
-		caller, _ := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
-		if caller.err != nil {
-			return model.Viewer{}, caller.err
-		}
-		return s.viewerOf(ctx, caller.actor)
-	})
-}
-
-func (s *server) visibleCommittedWriteIDs(ctx context.Context, ids []int64, readViewer func() (model.Viewer, error)) []int64 {
-	viewer, err := readViewer()
-	if err != nil || s.deps.Store == nil {
-		return []int64{}
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select e.id, coalesce(e.project_key, i.project_key, a.project_key, '')
-		from unnest($1::bigint[]) with ordinality as wanted(id, position)
-		join events e on e.id = wanted.id
-		left join issues i on i.key = e.issue_key
-		left join artifacts a on a.id = e.artifact_id
-		order by wanted.position`, ids)
-	if err != nil {
-		return []int64{}
-	}
-	defer rows.Close()
-	visible := make([]int64, 0, len(ids))
-	for rows.Next() {
-		var id int64
-		var project string
-		if err := rows.Scan(&id, &project); err != nil {
-			return []int64{}
-		}
-		if project == "" || viewerReads(viewer, project) {
-			visible = append(visible, id)
-		}
-	}
-	if rows.Err() != nil {
-		return []int64{}
-	}
-	return visible
-}
-
-func (s *server) writeRecipientAudience(ctx context.Context, ids []int64, mayHaveFeed bool, readViewer func() (model.Viewer, error)) *model.WriteRecipients {
 	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: ids}
 	if answer.EventIDs == nil {
 		answer.EventIDs = []int64{}
@@ -281,44 +224,9 @@ func (s *server) writeRecipientAudience(ctx context.Context, ids []int64, mayHav
 	}
 	if s.deps.ResolveWriteDestinations == nil {
 		answer.Known = false
-		if mayHaveFeed {
-			answer.EventIDs = s.visibleCommittedWriteIDs(ctx, ids, readViewer)
-		}
 		return answer
 	}
 	selected, err := s.deps.ResolveWriteDestinations(ctx, ids)
-	if err != nil {
-		answer.Known = false
-		if mayHaveFeed {
-			answer.EventIDs = s.visibleCommittedWriteIDs(ctx, ids, readViewer)
-		}
-		return answer
-	}
-	var hidden map[int64]bool
-	if slices.ContainsFunc(selected, func(event model.WriteEventDestinations) bool {
-		return event.Event.Type == model.ControllerFeedEventType
-	}) {
-		viewer, err := readViewer()
-		if err != nil {
-			answer.Known = false
-		}
-		for _, event := range selected {
-			if project := event.Event.Project; project != "" && (err != nil || !viewerReads(viewer, project)) {
-				if hidden == nil {
-					hidden = make(map[int64]bool)
-				}
-				hidden[event.Event.ID] = true
-			}
-		}
-		if len(hidden) > 0 {
-			answer.EventIDs = make([]int64, 0, len(ids))
-			for _, id := range ids {
-				if !hidden[id] {
-					answer.EventIDs = append(answer.EventIDs, id)
-				}
-			}
-		}
-	}
 	viewer, limited := restrictedPersonViewer(ctx)
 	answer.Known = err == nil && !limited
 	seen := map[string]int{}
@@ -339,9 +247,6 @@ func (s *server) writeRecipientAudience(ctx context.Context, ids []int64, mayHav
 	filter := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
 	var pendingPeople []model.WriteRecipient
 	for _, event := range selected {
-		if hidden[event.Event.ID] {
-			continue
-		}
 		addRecipient := add
 		if limited {
 			addRecipient = func(item model.WriteRecipient) {

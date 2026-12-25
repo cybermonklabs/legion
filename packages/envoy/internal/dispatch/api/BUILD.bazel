@@ -311,7 +311,6 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/blockwire",
-        "//packages/envoy/internal/dispatch/boardrank",
         "//packages/envoy/internal/dispatch/checkapply",
         "//packages/envoy/internal/dispatch/cichecks",
         "//packages/envoy/internal/dispatch/cievents",

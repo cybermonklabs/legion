@@ -28,8 +28,6 @@ func TestControllerFeedsLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
-	publicationA := requireControllerFeedPublication(t, a, "FEEDA")
-	requireControllerFeedPublication(t, b, "FEEDB")
 
 	const shared = "shared-priority"
 	const moved = "moved-priority"
@@ -152,9 +150,6 @@ func TestControllerFeedsLive(t *testing.T) {
 	}) {
 		t.Fatal("release: the suspended controller's role did not become unclaimed")
 	}
-	if got := requireControllerFeedPublication(t, a, "FEEDA"); got < publicationA {
-		t.Fatalf("release: controller publication revision fell from %d to %d", publicationA, got)
-	}
 	baseline = controllerFeedHorizon(t, db)
 	const keptTitle = "Record work while the role is empty"
 	kept := createControllerFeedIssue(t, a, "FEEDA", keptTitle, nil)
@@ -239,24 +234,6 @@ func TestControllerFeedsLive(t *testing.T) {
 		awaitControllerFeedPublicationThrough(t, db, baseline, through)
 		assertControllerFeedProof(t, b, bObserver, db, baseline, through, "FEEDB", nil, false)
 	})
-}
-
-func requireControllerFeedPublication(t *testing.T, r *controllerInboundRig, project string) int64 {
-	t.Helper()
-	var response struct {
-		Revision *int64  `json:"revision"`
-		Session  *string `json:"session"`
-	}
-	if !testwait.Holds(paneReady, time.Second, func() bool {
-		r.person.request(t, http.MethodGet, "/api/v2/projects/"+project+"/controller", nil, http.StatusOK, &response)
-		return response.Revision != nil
-	}) {
-		t.Fatalf("%s has no published Dispatch controller record", project)
-	}
-	if response.Session != nil {
-		t.Fatalf("%s published a controller session with controller_p0 off: %q", project, *response.Session)
-	}
-	return *response.Revision
 }
 
 func createControllerFeedIssue(t *testing.T, r *controllerInboundRig, project, title string, fields map[string]any) string {

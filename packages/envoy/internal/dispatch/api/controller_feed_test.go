@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,9 +49,8 @@ func feedEvents(t *testing.T, database *store.Store, after int64) []model.Contro
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
 		select f.project_key, f.actor, f.notify, f.issue_key, f.artifact_id::text, f.payload,
-		       source.type, source.actor, source.id, coalesce(source_issue.project_key, '')
+		       source.type, source.actor, source.id
 		from events f left join events source on source.id = (f.payload->'write'->>'event_id')::bigint and source.id < f.id
-		left join issues source_issue on source_issue.key = source.issue_key
 		where f.id > $1 and f.type = 'controller.feed' order by f.id`, after)
 	if err != nil {
 		t.Fatal(err)
@@ -67,17 +64,14 @@ func feedEvents(t *testing.T, database *store.Store, after int64) []model.Contro
 		var issue, artifact *string
 		var payload model.ControllerFeedEventPayload
 		var source model.ControllerFeedWrite
-		var sourceProject string
-		if err := rows.Scan(&project, &actor, &notify, &issue, &artifact, &payload, &source.EventType, &source.Actor, &source.EventID, &sourceProject); err != nil {
+		if err := rows.Scan(&project, &actor, &notify, &issue, &artifact, &payload, &source.EventType, &source.Actor, &source.EventID); err != nil {
 			t.Fatal(err)
 		}
 		if project != payload.Project || !reflect.DeepEqual(actor, model.Actor{Kind: "system", ID: "controller-feed"}) || !notify || issue != nil || artifact != nil {
 			t.Fatalf("feed owner=%s actor=%+v notify=%t issue=%v artifact=%v, payload=%+v", project, actor, notify, issue, artifact, payload)
 		}
-		if sourceProject != project || source.Actor.Project == nil || *source.Actor.Project != project {
-			source.Actor = model.Actor{Kind: source.Actor.Kind, ID: source.Actor.ID, Proven: source.Actor.Proven}
-		}
-		if !reflect.DeepEqual(payload.Write, source) || payload.Write.EventID <= after {
+		if payload.Write.EventID <= after || payload.Write.EventID != source.EventID || payload.Write.EventType != source.EventType ||
+			payload.Write.Actor.ID != source.Actor.ID || payload.Write.Actor.Kind != source.Actor.Kind || payload.Write.Actor.Proven != source.Actor.Proven {
 			t.Fatalf("feed write %+v does not identify its source %+v after event %d", payload.Write, source, after)
 		}
 		if len(payload.Changes) == 0 || payload.Text == "" || strings.Count(payload.Text, "\n")+1 != len(payload.Changes) {
@@ -282,21 +276,32 @@ func TestStatusCommentPlanAndOwnerEditsSendNothing(t *testing.T) {
 	requireFeedChanges(t, rig.database, from, "", nil)
 }
 
-func TestAnIneligibleProjectGetsNoCopy(t *testing.T) {
+func TestAProjectWithoutAControllerPublicationQueuesItsFeed(t *testing.T) {
 	t.Parallel()
 	rig := newControllerAPIRig(t, testServerOptions{})
 	rig.publishRevision(t, brokerTestProject, nil, 0)
-	seedExec(t, rig.database, "binding without a daemon publication", `insert into project_controllers (project_key, session) values ($1, 'unpublished-binding')`, otherControllerProject)
-	const id = "partial-audience"
+	const id = "shared-priority"
 	feedPriority(t, rig, id, "Before the edit")
-	parent := rig.issue(t, brokerTestProject, "Eligible parent", map[string]any{"advances": []string{id}})
+	parent := rig.issue(t, brokerTestProject, "Parent serving the priority", map[string]any{"advances": []string{id}})
 	from := lastEventID(t, rig.database)
-	child := rig.issue(t, otherControllerProject, "Ineligible child", map[string]any{"parent": parent.Key})
+	child := rig.issue(t, otherControllerProject, "Child inherits the priority membership", map[string]any{"parent": parent.Key})
+	requireFeedChanges(t, rig.database, from, "issue.created", map[string][]model.ControllerFeedChange{
+		otherControllerProject: {
+			{Kind: "created", Issue: child.Key, Title: child.Title, After: new("triage")},
+			{Kind: "membership", Issue: child.Key, Title: child.Title, Priority: id, Before: new("not served"), After: new("served")},
+		},
+	})
+	from = lastEventID(t, rig.database)
 	feedIssuePatch(t, rig, child.Key, map[string]any{"status": "done"})
-	requireFeedChanges(t, rig.database, from, "", nil)
+	requireFeedChanges(t, rig.database, from, "issue.closed", map[string][]model.ControllerFeedChange{
+		otherControllerProject: {{Kind: "closed", Issue: child.Key, Title: child.Title, Before: new("triage"), After: new("done")}},
+	})
+	from = lastEventID(t, rig.database)
 	feedPriorityPatch(t, rig, id, map[string]any{"title": "After the edit"})
 	change := model.ControllerFeedChange{Kind: "priority", Priority: id, Title: "After the edit", Field: "title", Before: new("Before the edit"), After: new("After the edit")}
-	requireFeedChanges(t, rig.database, from, "priority.updated", map[string][]model.ControllerFeedChange{brokerTestProject: {change}})
+	requireFeedChanges(t, rig.database, from, "priority.updated", map[string][]model.ControllerFeedChange{
+		brokerTestProject: {change}, otherControllerProject: {change},
+	})
 }
 
 func TestACloseWithALevelEditIsOneCopy(t *testing.T) {
@@ -532,32 +537,6 @@ func proveFeedWriterLockOrder(t *testing.T, database *store.Store, first, later 
 	}
 }
 
-func TestAnIssueCreateDoesNotTakeRankBeforeItsProjectOwner(t *testing.T) {
-	t.Parallel()
-	rig := publishedFeedProjects(t)
-	const project = brokerTestProject
-	tx, err := rig.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
-	if err := store.LockOwner(t.Context(), tx, store.ProjectOwner(project)); err != nil {
-		t.Fatal(err)
-	}
-	answer := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answer <- rig.asPerson(t, http.MethodPost, "/api/v1/issues", controllerIssueBody(project, "Issue created beside another number allocator", nil))
-	}()
-	waitForDatabaseLocks(t, tx, 1)
-	if err := boardrank.TryRankKeys(t.Context(), tx, []string{project}); err != nil {
-		t.Fatalf("the create held rank while waiting for the project owner: %v", err)
-	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	requireTaken(t, "create after the number allocator releases its locks", awaitResponse(t, answer), http.StatusCreated)
-}
-
 func TestAPriorityFeedLocksAllMemberProjectsInHashOrder(t *testing.T) {
 	t.Parallel()
 	rig := publishedFeedProjects(t)
@@ -591,71 +570,49 @@ func (controllerFeedClaims) RoleClaim(_ context.Context, role string) (envoystor
 	return envoystore.RoleClaim{HolderSessionID: role + "-holder"}, nil
 }
 
-func TestAFeedWriteAnswerOmitsHiddenControllerRecipients(t *testing.T) {
+func TestAWriteAnswerDoesNotReportTheControllerCopy(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
+	rig := publishedFeedProjects(t)
+	source := rig.issue(t, brokerTestProject, "Issue with a controller feed", map[string]any{"priority": 1})
 	claims := controllerFeedClaims{}
-	rig.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
-		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: rig.database, RoleClaims: claims, Sessions: claims}, ids)
-	}
-	const visible = otherControllerProject
-	requireTaken(t, "create the visible secondary project", rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": visible, "name": visible}), http.StatusCreated)
-	role := func(project string) string {
-		return contracts.ControllerRoleToken(strings.ToLower(project))
-	}
-	source := rig.issue(t, brokerTestProject, "Writer's public issue", map[string]any{"priority": 1})
-	rig.issue(t, visible, "Visible inheritor", map[string]any{"parent": source})
-	rig.issue(t, privateTestProject, "Hidden inheritor", map[string]any{"parent": source, "route": "role:" + role(privateTestProject)})
-	rig.makePrivate(t)
-	seedExec(t, rig.database, "three controller publications", `insert into project_controllers (project_key, publication_revision)
-		select p, 0 from unnest($1::text[]) as p`, []string{brokerTestProject, visible, privateTestProject})
-	from := lastEventID(t, rig.database)
-	written := rig.send(t, scopedToken, http.MethodPatch, "/api/v1/issues/"+source, map[string]any{"priority": 2})
-	requireTaken(t, "change the public priority", written, http.StatusOK)
-	if body := written.Body.String(); strings.Contains(body, role(privateTestProject)) || strings.Contains(body, privateTestProject) {
-		t.Fatalf("the writer's response exposed a hidden project or its holder: %s", body)
-	}
-	recipients := decodeBody[writeRecipientFields](t, written).Recipients
-	if recipients == nil || !slices.ContainsFunc(recipients.Items, func(item model.WriteRecipient) bool {
-		return item.Kind == "role" && item.ID == role(visible) && item.SessionID != nil && *item.SessionID == role(visible)+"-holder"
-	}) {
-		t.Fatalf("the visible cross-project route or holder was not reported: %s", written.Body.String())
-	}
-	var hiddenID int64
-	if err := rig.database.Pool.QueryRow(t.Context(), `select id from events where id > $1 and project_key = $2 and type = 'controller.feed'`, from, privateTestProject).Scan(&hiddenID); err != nil {
-		t.Fatalf("the hidden project still needs its durable copy: %v", err)
-	}
-	if slices.Contains(recipients.EventIDs, hiddenID) {
-		t.Fatalf("the response disclosed hidden feed event %d: %+v", hiddenID, recipients)
-	}
-
-	t.Run("resolver failure", func(t *testing.T) {
-		rig.served.deps.ResolveWriteDestinations = func(context.Context, []int64) ([]model.WriteEventDestinations, error) {
-			return nil, fmt.Errorf("could not look up role holders")
-		}
-		from := lastEventID(t, rig.database)
-		written := rig.send(t, scopedToken, http.MethodPatch, "/api/v1/issues/"+source, map[string]any{"priority": 3})
-		requireTaken(t, "change the priority while recipient lookup fails", written, http.StatusOK)
-		recipients := decodeBody[writeRecipientFields](t, written).Recipients
-		if recipients == nil || recipients.Known {
-			t.Fatalf("a failed resolver did not give an unknown audience: %s", written.Body.String())
-		}
-		idOfFeed := func(project string) int64 {
-			t.Helper()
-			var id int64
-			if err := rig.database.Pool.QueryRow(t.Context(), `select id from events where id > $1 and project_key = $2 and type = 'controller.feed'`, from, project).Scan(&id); err != nil {
-				t.Fatalf("%s has no durable copy: %v", project, err)
+	for _, attempt := range []struct {
+		name    string
+		resolve func(context.Context, []int64) ([]model.WriteEventDestinations, error)
+		level   int
+	}{
+		{"resolved", func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+			return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: rig.database, RoleClaims: claims, Sessions: claims}, ids)
+		}, 2},
+		{"unknown", func(context.Context, []int64) ([]model.WriteEventDestinations, error) {
+			return nil, fmt.Errorf("recipient lookup failed")
+		}, 3},
+	} {
+		t.Run(attempt.name, func(t *testing.T) {
+			rig.served.deps.ResolveWriteDestinations = attempt.resolve
+			from := lastEventID(t, rig.database)
+			written := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+source.Key, map[string]any{"priority": attempt.level})
+			requireTaken(t, "change the priority", written, http.StatusOK)
+			var ordinaryID, feedID int64
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select (select id from events where id > $1 and issue_key = $2 and type = 'issue.updated'),
+				       (select id from events where id > $1 and project_key = $3 and type = 'controller.feed')
+			`, from, source.Key, brokerTestProject).Scan(&ordinaryID, &feedID); err != nil {
+				t.Fatalf("read the priority edit and its controller copy: %v", err)
 			}
-			return id
-		}
-		hiddenID, visibleID := idOfFeed(privateTestProject), idOfFeed(visible)
-		if slices.Contains(recipients.EventIDs, hiddenID) {
-			t.Errorf("the failed resolver disclosed private feed event %d: %+v", hiddenID, recipients)
-		}
-		if !slices.Contains(recipients.EventIDs, visibleID) {
-			t.Errorf("the failed resolver dropped visible feed event %d: %+v", visibleID, recipients)
-		}
-	})
+			recipients := decodeBody[writeRecipientFields](t, written).Recipients
+			if recipients == nil || !slices.Contains(recipients.EventIDs, ordinaryID) {
+				t.Fatalf("write answer lost priority event %d: %s", ordinaryID, written.Body.String())
+			}
+			if slices.Contains(recipients.EventIDs, feedID) {
+				t.Errorf("write answer exposed controller copy %d: %s", feedID, written.Body.String())
+			}
+			for _, item := range recipients.Items {
+				if item.Kind == "role" && item.ID == "legion-brk-controller" {
+					t.Errorf("write answer exposed the controller role: %s", written.Body.String())
+				}
+			}
+		})
+	}
 }
 
 func TestAForeignControllerCopyOmitsPrivateWriterProvenance(t *testing.T) {

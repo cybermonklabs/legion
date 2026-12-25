@@ -426,7 +426,15 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			}
 		}
 	}
-	number, artifactID, err := lockNewIssueOwners(r.Context(), tx, input.Project)
+	if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var number int
+	var artifactID string
+	err = store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
+		select next_number, gen_random_uuid()::text from projects where key = $1
+	`, []any{input.Project}, &number, &artifactID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -445,11 +453,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			outage.Retry()
 			return
 		}
-	}
-	eligible, err := eligibleControllerProjects(r.Context(), tx, []string{input.Project})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
 	}
 	var p0Role string
 	if outage == nil {
@@ -664,18 +667,16 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	feed := controllerFeed{eligible: eligible, created: &issue}
-	if eligible[issue.Project] {
-		feed.add(issue.Project, model.ControllerFeedChange{Kind: "created", Issue: issue.Key, Title: issue.Title, After: &issue.Status})
-		if len(advances) > 0 || parentKey != "" {
-			serves, err := issueServes(r.Context(), tx, []string{issue.Key})
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			for _, id := range slices.Sorted(maps.Keys(serves[issue.Key])) {
-				feed.addMembership(issue.Project, issue.Key, issue.Title, id, true)
-			}
+	feed := controllerFeed{created: &issue}
+	feed.add(issue.Project, model.ControllerFeedChange{Kind: "created", Issue: issue.Key, Title: issue.Title, After: &issue.Status})
+	if len(advances) > 0 || parentKey != "" {
+		serves, err := issueServes(r.Context(), tx, []string{issue.Key})
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		for _, id := range slices.Sorted(maps.Keys(serves[issue.Key])) {
+			feed.addMembership(issue.Project, issue.Key, issue.Title, id, true)
 		}
 	}
 	issue.LastSeq++
@@ -714,6 +715,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	var outageComment *model.Event
 	if outage != nil {
+		if err := store.LockOwner(r.Context(), tx, store.IssueOwner(key)); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, key, actor, outage.Comment)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -760,7 +765,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if outageComment != nil {
 		s.publish(r.Context(), *outageComment)
 	}
-	s.publishControllerFeed(r.Context(), feed.written)
+	s.publishControllerFeed(feed.written)
 	if outage != nil {
 		WriteJSON(w, http.StatusOK, legionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
 		return
@@ -785,59 +790,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	suggestions.NearCopyCheck = outcome.NearCopyCheck
 	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &issue)
 	WriteJSON(w, http.StatusCreated, withSuggestions(issue, advice, suggestions))
-}
-
-func lockNewIssueOwners(ctx context.Context, tx pgx.Tx, project string) (int, string, error) {
-	var number int
-	if err := tx.QueryRow(ctx, `select next_number from projects where key = $1`, project).Scan(&number); err != nil {
-		return 0, "", err
-	}
-	for {
-		attempt, err := tx.Begin(ctx)
-		if err != nil {
-			return 0, "", err
-		}
-		key := fmt.Sprintf("%s-%d", project, number)
-		issues := []store.Owner{store.IssueOwner(key)}
-		projects := []store.Owner{store.ProjectOwner(project)}
-		var current int
-		var artifactID string
-		err = store.LockIssueOwnersThenProjectsAndRead(ctx, attempt, issues, projects, `
-			select next_number, gen_random_uuid()::text from projects where key = $1
-		`, []any{project}, &current, &artifactID)
-		if err != nil {
-			_ = attempt.Rollback(ctx)
-			return 0, "", err
-		}
-		if number == current {
-			err = boardrank.TryRankKeys(ctx, attempt, []string{project})
-			if err == nil {
-				return number, artifactID, attempt.Commit(ctx)
-			}
-			var contended *boardrank.Contended
-			if !errors.As(err, &contended) {
-				_ = attempt.Rollback(ctx)
-				return 0, "", err
-			}
-		}
-		if err := attempt.Rollback(ctx); err != nil {
-			return 0, "", err
-		}
-		if err != nil {
-			wait, err := tx.Begin(ctx)
-			if err != nil {
-				return 0, "", err
-			}
-			if err := boardrank.Lock(ctx, wait, project); err != nil {
-				_ = wait.Rollback(ctx)
-				return 0, "", err
-			}
-			if err := wait.Rollback(ctx); err != nil {
-				return 0, "", err
-			}
-		}
-		number = current
-	}
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project

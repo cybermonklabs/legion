@@ -35,6 +35,8 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
 
+const publicEventCondition = ` and e.type <> '` + model.ControllerFeedEventType + `'`
+
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -295,7 +297,7 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
 	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id > $1 and e.id <= $2`+publicEventCondition+`
 		order by e.id asc limit $3
 	`, after, through, limit)
 }

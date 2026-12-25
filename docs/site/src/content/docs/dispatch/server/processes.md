@@ -61,11 +61,11 @@ A tab opened before the deploy needs a reload:
 **Deploy the controller feed reader before the writer.**
 Confirm every Dispatch process can route feed copies to the controller role before any writer appends them.
 An earlier outbox can mark a copy sent after it publishes only to the ordinary project topic.
-Use a stop-before-start deployment for the writer and for a rollback to the reader-only release.
-The previous issue and outage writers can hold a project lock before taking an issue lock.
-The feed writer takes issue locks before project locks, which is the Inbox order.
+Use a stop-before-start deployment for the writer.
+Stop all Dispatch processes that lack the writer's read filter before any process starts writing feed copies.
+This prevents both exposure in the global event log and conflicting owner lock orders.
 One replica uses `Recreate`.
-For multiple replicas, stop the old processes before starting the new build.
+After any feed copy commits, roll back only to a build with the read filter.
 
 **A rollout that adds a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` leaves a window until the last process of the previous configuration stops.**
 An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
