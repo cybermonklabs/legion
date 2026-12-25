@@ -531,6 +531,73 @@ test.each(["9223372036854775807", "41666666666666666666666666666"])(
   }
 );
 
+const flowEntryFields = {
+  id: 1,
+  at: "2026-12-24T12:00:00Z",
+  kind: "start",
+  issue: "LEGION-207",
+  runId: 1,
+  repo: "acme/widgets",
+  inFlight: 0,
+  delivered: 1,
+  targetHours: "24",
+  limit: "1",
+  holdsOn: true,
+  known: true,
+  reasons: [],
+  force: false,
+  resume: false,
+};
+
+function stateWithAdmission(admission: Record<string, unknown>) {
+  const body = fixtureBody("state.json");
+  return LegionStateResponse.safeParse({
+    ...body,
+    admission: { ...LegionStateResponse.parse(body).admission, ...admission },
+  });
+}
+
+function flowEntryPlaces(change: Record<string, unknown>) {
+  const entry = { ...flowEntryFields, ...change };
+  return {
+    "admission.flow.entries": stateWithAdmission({
+      flow: { holds: true, repositories: [], runs: [], entries: [entry] },
+    }),
+    "admission.flowEntries": stateWithAdmission({ flowEntries: [entry] }),
+  };
+}
+
+const flowEntryDecisions: Record<string, Record<string, unknown>> = {
+  "an ordinary start": {},
+  "a verification resume's start": { resume: true },
+  "a force start": { force: true },
+  "a hold": { kind: "hold", runId: null },
+};
+
+for (const [decision, change] of Object.entries(flowEntryDecisions)) {
+  test(`the state takes the flow entry of ${decision}`, () => {
+    for (const [place, parsed] of Object.entries(flowEntryPlaces(change))) {
+      expect(parsed.error?.issues ?? [], place).toEqual([]);
+    }
+  });
+}
+
+const flowEntriesOfNoDecision: Record<string, Record<string, unknown>> = {
+  "a start with both force and resume": { force: true, resume: true },
+  "a hold with force": { kind: "hold", runId: null, force: true },
+  "a hold with resume": { kind: "hold", runId: null, resume: true },
+  "a start without runId": { runId: null },
+  "a hold with runId": { kind: "hold" },
+};
+
+for (const [entry, change] of Object.entries(flowEntriesOfNoDecision)) {
+  test(`the state refuses a flow entry that is ${entry}`, () => {
+    for (const [place, parsed] of Object.entries(flowEntryPlaces(change))) {
+      expect(parsed.success, place).toBeFalse();
+    }
+  });
+}
+
 const goWrittenFixtures = readdirSync(fixtureDir).filter((name) => name.endsWith(".json"));
 
 for (const name of goWrittenFixtures) {
