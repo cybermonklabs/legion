@@ -1,0 +1,17 @@
+kind: Fixed
+body: >-
+  The daemon's reads of the notification stream by subject now start at or above the read floor
+  (Envoy's `streamfloor`: the stream's newest four hours and newest 300 MB, reused for five
+  minutes); nats-server walks every block from such a read's start to the next match under the
+  stream's read lock, and every publish waits behind that walk.
+  The Dispatch consumer's idle check, read every 2 s while admission is held, starts at the floor
+  when the consumer's delivered sequence lies below it.
+  `GitHubCaughtUp` answers not caught up, and sends no read, when the GitHub consumer's first
+  waiting message lies below the floor; the start read's wait for the GitHub backlog then reads
+  anyway at its 30-minute bound, its warning naming `below_read_floor`, and admission's hold does
+  not wait on that answer.
+  A consumer's oldest waiting message below the floor shows as unavailable, naming the floor,
+  rather than as a time no read found.
+time: 2026-12-25T04:57:38Z
+custom:
+    Issue: INFRA-3663
