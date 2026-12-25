@@ -46,7 +46,7 @@ func TestHoldJournalAbortFromRestoredPrepare(t *testing.T) {
 		if _, err := c.MoveRow(ctx, current.Gen, natsgrant.OperatorPhasePrepare, holdID, "prepare"); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowCutover, nil); err != nil {
+		if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowCutover, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := c.Admit(ctx, holdID, cmd(holdrecord.CommandSet), nil); err != nil {
@@ -124,7 +124,7 @@ func TestHoldJournalAbortFromRestoredPrepare(t *testing.T) {
 		if _, err := c.MoveRow(ctx, current.Gen, natsgrant.OperatorPhasePrepare, holdID, "prepare"); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowCutover, nil); err != nil {
+		if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowCutover, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := c.PutRecord(ctx, holdID, "cohort", "cohort", 0, cohort); err != nil {
@@ -151,7 +151,7 @@ func TestHoldJournalAbortFromRestoredPrepare(t *testing.T) {
 		if _, err := c.MoveRow(ctx, current.Gen, natsgrant.OperatorPhasePrepare, holdID, "prepare"); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowCutover, nil); err != nil {
+		if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowCutover, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := c.PutRecord(ctx, holdID, "cohort", "cohort", 0, cohort); err != nil {
@@ -178,7 +178,7 @@ func TestHoldJournalAbortFromRestoredPrepare(t *testing.T) {
 		if _, err := c.MoveRow(ctx, current.Gen, natsgrant.OperatorPhasePrepare, holdA, "prepare"); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.StartJournal(ctx, holdA, holdrecord.WorkflowCutover, nil); err != nil {
+		if err := c.StartJournal(ctx, holdA, holdrecord.WorkflowCutover, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := c.Admit(ctx, holdA, cmd(holdrecord.CommandSet), nil); err != nil {

@@ -33,7 +33,9 @@ const (
 	cmdRestorePrepare
 	cmdSnapRestore
 	cmdCensus
+	cmdStreamsLower
 	cmdStreamsUpdate
+	cmdBarrierCapture
 	numCmds
 )
 
@@ -60,7 +62,9 @@ var cmdNames = [numCmds]string{
 	cmdRestorePrepare:        "restore --prepare",
 	cmdSnapRestore:           "snapshot restore",
 	cmdCensus:                "streams census",
+	cmdStreamsLower:          "streams lower",
 	cmdStreamsUpdate:         "streams update",
+	cmdBarrierCapture:        commandBarrierCapture,
 }
 
 var cmdByName = map[string]modelCmd{}
@@ -248,6 +252,10 @@ func scenarios(r modelRules, fail, ownRunOnly bool) []modelScenario {
 	if r.BackupCommand {
 		recreate, restore = ops(cmdBackup, cmdBucketsRecreate), ops(cmdBackup, cmdBucketsRestore)
 	}
+	update := ops(cmdStreamsUpdate)
+	if r.StreamsLower {
+		update = ops(cmdBarrierCapture, cmdStreamsLower, cmdStreamsUpdate)
+	}
 	out := []modelScenario{
 		{Name: "cutover", W: WorkflowCutover, Slots: slots, Init: []modelState{prep, {Row: 'P', NoStart: true}},
 			Ops: ops(cmdCreateBucket, cmdReplay, cmdConvert, cmdCensus)},
@@ -257,7 +265,7 @@ func scenarios(r modelRules, fail, ownRunOnly bool) []modelScenario {
 			Ops: ops(cmdCreateBucketAfterLoss, cmdReplay, cmdReplayFinal)},
 		{Name: "buckets-recreate", W: WorkflowBucketsRecreate, Slots: slots, Init: []modelState{prep}, Ops: recreate},
 		{Name: "buckets-restore", W: WorkflowBucketsRestore, Slots: slots, Init: []modelState{prep}, Ops: restore},
-		{Name: "streams-update", W: WorkflowStreamsUpdate, Slots: slots, Init: []modelState{prep}, Ops: ops(cmdStreamsUpdate)},
+		{Name: "streams-update", W: WorkflowStreamsUpdate, Slots: slots, Init: []modelState{prep}, Ops: update},
 		{Name: "streams-census", W: WorkflowStreamsCensus, Slots: slots, Init: []modelState{prep}, Ops: ops(cmdCensus)},
 	}
 	hub := modelScenario{Name: "hub-restore", W: WorkflowHubRestore, Hub: true, Slots: slots,

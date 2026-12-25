@@ -5,12 +5,13 @@ import (
 	"errors"
 
 	"github.com/sjawhar/envoy/internal/holdrecord"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // ErrNoKeyStore is a `hold keygen` run whose Deps name no key store.
 var ErrNoKeyStore = errors.New("no key store: Deps.Keys is nil")
 
-// Deps are what the held commands, `envoy-infra hold`, `envoy-infra streams update|census` and
+// Deps are what the held commands, `envoy-infra hold`, `envoy-infra streams update|lower|census` and
 // `envoy-infra buckets`, reach outside the process. RealDeps gives a real run's: the broker's
 // routes and the hub that HubFlags names. NewDeps composes the same from another key store, hub
 // reach and serving broker's read. A test, of this package or of infra/buckets, gives its own to
@@ -35,6 +36,21 @@ type Deps struct {
 	// set`'s preflight and `hold broker-check` make: a real run's reads through InClusterRoute, the
 	// operator's in-cluster client of the cluster its Job runs in. With none, the read is UNKNOWN.
 	ServingBroker func(ctx context.Context, sel BrokerSelection) (BrokerReading, error)
+	// Table is the topology table the streams words apply for a deployment's inputs; nil for the
+	// build's own (topology.DeclaredFor).
+	Table func(inputs topology.Inputs) []topology.Store
+	// BarrierDeny reads whether the hub's static users and the deployed auth service refuse every
+	// client but the held operator the hold barrier's subject on ENVOY_NOTIFICATIONS, which `streams
+	// update --barrier-capture` needs before it has the stream store what is published there. RealDeps
+	// sets none, since this build has no such read, so the capture is never added.
+	BarrierDeny func(ctx context.Context) error
+}
+
+func (d Deps) barrierDeny(ctx context.Context) error {
+	if d.BarrierDeny == nil {
+		return ErrNoDenyRead
+	}
+	return d.BarrierDeny(ctx)
 }
 
 // RealDeps are a real run's Deps (NewDeps): the hold key from Secret Manager (openKeys), the hub

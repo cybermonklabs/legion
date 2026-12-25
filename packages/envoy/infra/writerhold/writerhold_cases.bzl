@@ -236,6 +236,12 @@ PARTS = [
     [
         "TestHoldAbort",
     ],
+    [
+        "TestHoldTheLowerRoutesCommandsRunOneAtATime",
+    ],
+    [
+        "TestHoldTheNextHoldsBarriersFitAJustLoweredBucket",
+    ],
 ]
 
 SUBTESTS = [
@@ -295,6 +301,17 @@ SUBTESTS = [
         [
             "the control: the rerun's reconcile leaves a store unreconciled",
             "the rerun reconciles and releases",
+        ],
+    ),
+    (
+        "TestHeldLowerRoute",
+        "writerhold_lower_route",
+        [
+            "a lowering that fits",
+            "a bucket that holds more",
+            "a count lowering with no barrier",
+            "a lower age",
+            "an owed message size",
         ],
     ),
 ]

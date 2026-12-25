@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  `envoy-infra streams lower` lowers each declared stream and bucket that is there to its
+  topology row's byte, message-count and per-message size limits, copies and, where the held
+  operator may update the consumer, `max_ack_pending`. With no `--hold` it runs the whole route in
+  one `streams-update` hold and ends the hold: `streams update --barrier-capture`, the lowering,
+  the final `streams update`, then `hold release`, or `hold abort` on a failure. A byte or message
+  limit is set only when it holds what the store stores with room for later hold barriers, read at
+  or above the hold's own barrier. It refuses every other lowering, and changes no store while it
+  refuses one. While `ENVOY_NOTIFICATIONS`' `max_msg_size` waits for its measurement, every
+  `streams lower` is refused before it sets a hold.
+
+  `streams update` lowers no limit: it compares its rows with the limits the hold journals record,
+  which each hold copies from the one before it, and refuses a lower one, or any finite one of a
+  store no held command has set yet, before it writes any store. Run `streams lower` first on such
+  a hub. It adds no capture of a protected subject family, whose deny it does not read, so it
+  refuses a hub whose `ENVOY_NOTIFICATIONS` lacks one.
+
+  `streams check`, `streams update`, `streams lower` and `streams census` take no `--replicas` and
+  no `--stream-max-bytes`: copies and limits are the topology rows'. The held words read no
+  setting from the environment: give `--session-max-age` and `--notifications-allow-msg-ttl`.
+time: 2026-12-25T12:00:00Z
+custom:
+  Issue: INFRA-7052

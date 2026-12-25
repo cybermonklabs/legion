@@ -67,7 +67,7 @@ func TestBehindTheCalloutTheDeclaredStreamsAreMadeAsTheAdmin(t *testing.T) {
 	defer conn.Close()
 	js, err := conn.JetStream()
 	require.NoError(t, err)
-	declared := streamset.Declared(streamset.Settings{})
+	declared := streamset.Declared(streamset.Settings{Replicas: 1})
 	var made []topology.Store
 	for _, stream := range declared {
 		if !stream.Protected || stream.Transient {

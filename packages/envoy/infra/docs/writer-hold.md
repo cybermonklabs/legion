@@ -31,10 +31,9 @@ Every stream Envoy declares is therefore made at deploy time, by the operator, a
 A missing stream is named, with `envoy-infra streams update`: a listener's start stops there; Dispatch's bounded start check refuses a confirmed missing `ENVOY_NOTIFICATIONS` before Dispatch binds a port; each webhook sweep fails its open when the redelivery bucket is missing, and the next sweep tries again ([Running Dispatch](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md)).
 A missing copied bucket is `envoy-infra buckets create`'s to make, and a listener waits for it.
 
-The declared set is the topology table, each store of `topology.Declared()` with the table's settings at the deployment's copies, the merge-state bucket, which the table does not declare, and the writer hold's barrier stream.
+The declared set is the topology table, each store of `topology.Declared()` with the table's settings and copies, the merge-state bucket, which the table does not declare, and the writer hold's barrier stream.
 Every stream but `ENVOY_MEASURE` is protected: only the operator, under a hold, makes or changes one.
 `ENVOY_MEASURE` too is the operator's alone, made and updated by `update` inside a hold: no grant outside a hold, the measurement user's and the operator's `released` one included, holds a stream create or update, since either carries a configuration of the caller's choosing, whose republish could write any subject.
-Its copies are held to the deployment's count like every other stream's.
 The held operator holds the info, create and update of each stream of the topology table, so once `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true` and the topology service can make no stream, `streams update` makes and updates them by the topology service's own rules (`internal/topology`'s `Apply`).
 The census keeps each consumer the table declares, `dispatch-ci-revisions` with the revisions it has not acknowledged among them, as it keeps every other declared consumer shape.
 It keeps the OSS Verify runner's `ossv-find-builder` as a pull consumer with explicit acknowledgement, whatever filters its Job gave it, and each `proof-frontier-dispatch-<PROJECT>` as a pull consumer with explicit acknowledgement and the one filter `notifications.dispatch.issue.<PROJECT>.>`, the names and rule `natsgrant` builds their grants from; a consumer of either name in any other shape, a push one among them, it removes.
@@ -44,10 +43,10 @@ It keeps ClickHouse's `clickhouse-notifications` (`bus.ClickHouseDurable`) on `E
 envoy-infra streams check --nats-url <urls> (--token-file <file> | --nkey-seed-file <file>) [settings]
 ```
 
-`streams update` and `streams census` are the writer hold's held commands.
-It registers them under those names and runs each inside a hold of its own workflow (`streams-update`; `streams-census`, the cutover and `hub-restore`), around the `Update` and `Census` functions of this package, and writes the hold journal's intent, done and stop entries.
+`streams update`, `streams lower` and `streams census` are the writer hold's held commands.
+It registers them under those names and runs each inside a hold of its own workflow (`streams-update`; `streams-census`, the cutover and `hub-restore`), around the `Update`, `CaptureBarrier`, `Lower` and `Census` functions of this package, and writes the hold journal's intent, done and stop entries.
 The census is the final command of its workflows, so its done entry completes the record that `hold release` needs.
-They parse their flags as `envoy-infra hold` and `envoy-infra buckets` do: a usage error echoes no word they could not read, a flag value that holds an nkey seed is refused naming the flag, and each line they write is headed `envoy-infra streams update` or `envoy-infra streams census`.
+They parse their flags as `envoy-infra hold` and `envoy-infra buckets` do: a usage error echoes no word they could not read, a flag value that holds an nkey seed is refused naming the flag, and each line they write is headed `envoy-infra streams <word>`.
 
 - `check`, run by each deploy, unattended, as the measurement job: it reads each declared stream and
   prints `FAIL` for one that is missing and for each setting that differs from the build's, a row of
@@ -71,12 +70,17 @@ They parse their flags as `envoy-infra hold` and `envoy-infra buckets` do: a usa
   topology apply` adds only once it has read their deny back): `update` reads no deny, so when a row
   would add one it names the stream and the families, exits 1 and sends no create or update. The
   merge-state bucket, which the table does not declare, it makes with the build's configuration and
-  raises to the deployment's copies, and it stops, naming the setting, at any other difference of
-  it. A copied bucket (the interest, role-claim, session, known-session and CI state buckets, each
-  of which a listener keeps a watcher-fed copy of) it raises but never makes: a missing one is
-  reported, naming `envoy-infra buckets create`, which alone makes one, with no hold. The Legion
-  task bucket is no copied bucket, so a missing one is made here, and the hold's postcheck, which
-  reads only the hold's own protected streams, does not count it.
+  raises to the table's copies, and it stops, naming the setting, at any other difference of it. It
+  lowers no limit: before it writes any store it refuses a row below the last limit the hold
+  journals record of the store, or any finite limit of a store they record none of. A copied bucket
+  (the interest, role-claim, session, known-session and CI state buckets, each of which a listener
+  keeps a watcher-fed copy of) it raises but never makes: a missing one is reported, naming
+  `envoy-infra buckets create`, which alone makes one, with no hold. The Legion task bucket is no
+  copied bucket, so a missing one is made here, and the hold's postcheck, which reads only the
+  hold's own protected streams, does not count it.
+- `update --barrier-capture` and `lower` (the writer hold's, inside a `streams-update` hold): the
+  route that takes a store down to its row, in
+  [writerhold's README](../writerhold/README.md#lowering-a-limit-envoy-infra-streams-lower).
 - `census` (the writer hold's, inside a hold whose workflow names it), once every family has a
   cutover row in state `done`: it lists every stream and consumer inside the hold's meta barrier,
   removes a stream outside the declared set and a consumer that matches no declared shape by its
@@ -116,7 +120,8 @@ So every `streams census` ends `UNKNOWN` (exit 2), naming the reader it lacks, b
 Both stay so until a build passes those readers.
 
 `check`'s token file holds the measurement job's platform token, presented as user `service`.
-Its settings, as `update` and `census` take them too, are `--replicas`, `--stream-max-bytes`, `--session-max-age` and `--notifications-allow-msg-ttl`, which default to `ENVOY_NATS_REPLICAS`, `ENVOY_STREAM_MAX_BYTES`, `ENVOY_SESSION_MAX_AGE` and `ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL`.
+Its settings are `--session-max-age` and `--notifications-allow-msg-ttl`, which default to `ENVOY_SESSION_MAX_AGE` and `ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL`.
+The writer hold's words take the same two and read neither variable; copies and limits are the topology table's on every word.
 It prints one line per failure and unknown read, then `CLEAN`, `FAIL` or `UNKNOWN`, and exits 0, 1 or 2.
 
 **The ordering this needs.** No hub sets `streamsOperatorMade` beside its callout before its static listener and Dispatch users start with `ENVOY_STREAMS_OPERATOR_MADE=1`, their streams made by `envoy-infra streams update`, or are removed: beside a callout, once that input is true, those users are rendered without their stream creates (see [NATS authorization](nats-authorization.md)), so a start that would make a stream is refused.

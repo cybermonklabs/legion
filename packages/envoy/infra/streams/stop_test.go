@@ -98,7 +98,7 @@ func TestReadAgainReadsTheStreamAsUpdateRead(t *testing.T) {
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream()
 	require.NoError(t, err)
-	stream, ok := streamset.Find(streamset.Declared(streamset.Settings{}), "KV_"+bus.MergeStateBucket)
+	stream, ok := streamset.Find(streamset.Declared(streamset.Settings{Replicas: 1}), "KV_"+bus.MergeStateBucket)
 	require.True(t, ok)
 	read := func() reading {
 		t.Helper()

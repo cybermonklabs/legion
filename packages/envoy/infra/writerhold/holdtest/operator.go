@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nuid"
 
+	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
@@ -103,7 +104,11 @@ func (s *Stack[B, I]) Prepare(t testing.TB, w holdrecord.Workflow) string {
 	if _, err := s.Records.MoveRow(ctx, row.Gen, natsgrant.OperatorPhasePrepare, id, "holdtest prepare"); err != nil {
 		t.Fatalf("holdtest: prepare hold %s: %v", id, err)
 	}
-	if err := s.Records.StartJournal(ctx, id, w, nil); err != nil {
+	limits, err := s.Records.PreviousLimits(ctx, row)
+	if err != nil {
+		t.Fatalf("holdtest: read the limits of the hold before %s: %v", id, err)
+	}
+	if err := s.Records.StartJournal(ctx, id, w, nil, limits); err != nil {
 		t.Fatalf("holdtest: start hold %s's journal: %v", id, err)
 	}
 	return id
@@ -154,7 +159,8 @@ func (s *Stack[B, I]) Release(t testing.TB, id string) {
 // configuration at three copies (streamset.EnsureStreams, as `envoy-infra streams update` makes
 // them), and each other protected bucket the declared set does not name, as the hub holds them:
 // the operator makes them under a hold of its own (the held grant is the one that creates a
-// protected stream), which is then released with nothing else changed.
+// protected stream), whose journal records the limits it set, and which is then released with
+// nothing else changed.
 func (s *Stack[B, I]) SeedProtectedStreams(t testing.TB) {
 	t.Helper()
 	ctx := context.Background()
@@ -173,7 +179,8 @@ func (s *Stack[B, I]) SeedProtectedStreams(t testing.TB) {
 	// default.
 	seedCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	if err := streamset.EnsureStreams(seedCtx, nc, streamset.Settings{Replicas: 3}); err != nil {
+	settings := streamset.Settings{Replicas: 3}
+	if err := streamset.EnsureStreams(seedCtx, nc, settings); err != nil {
 		t.Fatalf("holdtest: make the declared streams: %v", err)
 	}
 	for _, bucket := range ProtectedBuckets() {
@@ -187,6 +194,15 @@ func (s *Stack[B, I]) SeedProtectedStreams(t testing.TB) {
 	nc.Close()
 	if _, err := s.Records.Admit(ctx, id, holdrecord.Request{Command: "streams update"}, nil); err != nil {
 		t.Fatalf("holdtest: the seed's streams update: %v", err)
+	}
+	limits := map[string]holdrecord.Limits{}
+	for _, stream := range streamset.Declared(settings) {
+		if stream.Protected && stream.Makeable() {
+			limits[stream.Name] = streams.DeclaredLimits(stream)
+		}
+	}
+	if err := s.Records.AppliedLimits(ctx, id, "streams update", limits); err != nil {
+		t.Fatalf("holdtest: record the limits the seed set: %v", err)
 	}
 	if err := s.Records.AppendDone(ctx, id, "streams update", nil); err != nil {
 		t.Fatalf("holdtest: the seed's streams update: %v", err)

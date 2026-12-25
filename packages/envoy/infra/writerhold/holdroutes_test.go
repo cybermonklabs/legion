@@ -529,7 +529,7 @@ func TestHoldTheReadFlag(t *testing.T) {
 	pool := s.Broker.Pool
 	moveRow(t, s, natsgrant.OperatorPhasePrepare, "h-flag")
 	// The hold's journal, which RestoreRow reads before it restores a held row.
-	require.NoError(t, s.Records.StartJournal(ctx, "h-flag", holdrecord.WorkflowBucketsRestore, nil))
+	require.NoError(t, s.Records.StartJournal(ctx, "h-flag", holdrecord.WorkflowBucketsRestore, nil, nil))
 	moveRow(t, s, natsgrant.OperatorPhaseHeld, "h-flag")
 	connectProbe := func() (*holdClient, error) { return connectToHold(s, s.ProbeCredential()) }
 

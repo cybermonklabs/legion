@@ -165,7 +165,7 @@ func TestAListingThatShiftsBetweenPagesIsUnknown(t *testing.T) {
 			},
 		})
 		conn := connectPlain(t, api.url)
-		report := streams.Check(t.Context(), conn, streamset.Settings{})
+		report := streams.Check(t.Context(), conn, streamset.Settings{Replicas: 1})
 		require.Equal(t, 2, report.ExitCode(), "%v", report.Lines())
 		require.NotEmpty(t, report.Unknown)
 	})

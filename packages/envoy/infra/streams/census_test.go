@@ -46,7 +46,7 @@ const sessionConsumer = "s-ses_a"
 func startCensus(t *testing.T, grant natsgrant.Permissions) *census {
 	t.Helper()
 	c := &census{hub: startHub(t, 1, grant), listenerFresh: bus.ListenerDurable("hub") + "~" + nuid.Next()}
-	c.makeDeclared(t, streamset.Settings{})
+	c.makeDeclared(t, streamset.Settings{Replicas: 1})
 	for _, name := range []string{bus.ListenerDurable("hub"), c.listenerFresh} {
 		_, err := c.js.AddConsumer(bus.Stream, listenerConsumer(name))
 		require.NoError(t, err)
@@ -154,7 +154,7 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	republishing.RePublish = &natsgo.RePublish{Source: ">", Destination: "_INBOX.plant.>"}
 	_, err = c.js.UpdateStream(&republishing)
 	require.NoError(t, err)
-	measure, ok := streamset.Find(streamset.Declared(streamset.Settings{}), streamset.MeasureStream)
+	measure, ok := streamset.Find(streamset.Declared(streamset.Settings{Replicas: 1}), streamset.MeasureStream)
 	require.True(t, ok)
 	measureConfig := measure.Config
 	measureConfig.RePublish = &natsgo.RePublish{Source: ">", Destination: "plant.measure.>"}
@@ -295,7 +295,7 @@ func TestStreamsCensusRetainsTaskStreamOutsideActiveDeclarations(t *testing.T) {
 	t.Parallel()
 	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
 	const taskStream = "KV_legion_tasks"
-	active := slices.DeleteFunc(streamset.Declared(streamset.Settings{}), func(stream streamset.Stream) bool {
+	active := slices.DeleteFunc(streamset.Declared(streamset.Settings{Replicas: 1}), func(stream streamset.Stream) bool {
 		return stream.Name == taskStream
 	})
 	_, found := streamset.Find(active, taskStream)
@@ -349,7 +349,7 @@ func TestStreamsCensusRetainedTaskStreamStillReconciles(t *testing.T) {
 	t.Parallel()
 	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
 	const taskStream = "KV_legion_tasks"
-	active := slices.DeleteFunc(streamset.Declared(streamset.Settings{}), func(stream streamset.Stream) bool {
+	active := slices.DeleteFunc(streamset.Declared(streamset.Settings{Replicas: 1}), func(stream streamset.Stream) bool {
 		return stream.Name == taskStream
 	})
 	info, err := c.js.StreamInfo(taskStream)
@@ -400,7 +400,7 @@ func TestStreamsCensusRetainedTaskStreamStillRefusesSealed(t *testing.T) {
 	t.Parallel()
 	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
 	const taskStream = "KV_legion_tasks"
-	active := slices.DeleteFunc(streamset.Declared(streamset.Settings{}), func(stream streamset.Stream) bool {
+	active := slices.DeleteFunc(streamset.Declared(streamset.Settings{Replicas: 1}), func(stream streamset.Stream) bool {
 		return stream.Name == taskStream
 	})
 	info, err := c.js.StreamInfo(taskStream)

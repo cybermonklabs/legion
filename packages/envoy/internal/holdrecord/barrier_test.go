@@ -59,14 +59,14 @@ func TestTheBarrierIsAnAcknowledgedPut(t *testing.T) {
 	if got, err := lastBySubject(t, conn, "KV_envoy_sessions", "$KV.envoy_sessions.hold.barrier"); err != nil || got != "" {
 		t.Fatalf("before the barrier the stream holds %q, %v on its barrier key", got, err)
 	}
-	if err := holdrecord.Barrier(ctx, js, "envoy_sessions", "h-1"); err != nil {
-		t.Fatalf("Barrier on envoy_sessions: %v", err)
+	if seq, err := holdrecord.Barrier(ctx, js, "envoy_sessions", "h-1"); err != nil || seq != 1 {
+		t.Fatalf("Barrier on envoy_sessions: %d, %v, want sequence 1", seq, err)
 	}
 	if got, err := lastBySubject(t, conn, "KV_envoy_sessions", "$KV.envoy_sessions.hold.barrier"); err != nil || got != "h-1" {
 		t.Fatalf("right after Barrier returned, the leader answers %q, %v on the barrier key, want the put", got, err)
 	}
-	if err := holdrecord.Barrier(ctx, js, "envoy_sessions", "h-2"); err != nil {
-		t.Fatalf("second Barrier on envoy_sessions: %v", err)
+	if seq, err := holdrecord.Barrier(ctx, js, "envoy_sessions", "h-2"); err != nil || seq != 2 {
+		t.Fatalf("second Barrier on envoy_sessions: %d, %v, want sequence 2", seq, err)
 	}
 	if got, err := lastBySubject(t, conn, "KV_envoy_sessions", "$KV.envoy_sessions.hold.barrier"); err != nil || got != "h-2" {
 		t.Fatalf("after second Barrier returned, the leader answers %q, %v on the barrier key, want h-2", got, err)
@@ -78,11 +78,11 @@ func TestTheBarrierIsAnAcknowledgedPut(t *testing.T) {
 	if got := stream.CachedInfo().State.Msgs; got != 1 {
 		t.Fatalf("KV_envoy_sessions holds %d messages after two barriers on a history-1 bucket, want 1", got)
 	}
-	if err := holdrecord.Barrier(ctx, js, "envoy_absent", "h-1"); err == nil {
+	if _, err := holdrecord.Barrier(ctx, js, "envoy_absent", "h-1"); err == nil {
 		t.Fatal("Barrier on a bucket no stream holds answered no error, so it did not wait for an acknowledgement")
 	}
 	for _, bad := range [][2]string{{"envoy.sessions", "h-1"}, {"envoy_sessions", "h.1"}, {"envoy_sessions", "*"}, {"", "h-1"}, {"envoy_sessions", ""}} {
-		if err := holdrecord.Barrier(ctx, js, bad[0], bad[1]); err == nil {
+		if _, err := holdrecord.Barrier(ctx, js, bad[0], bad[1]); err == nil {
 			t.Errorf("Barrier on bucket %q, hold id %q answered no error", bad[0], bad[1])
 		}
 	}

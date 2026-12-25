@@ -33,14 +33,20 @@ const catchupSource = `dispatch://INFRA-8632/spec@v36, "Limits, sizes and times"
 const catchupRecordBytes = 512
 
 const (
-	retirementRequests   = "notifications.envoy.retire.*"
-	catchupVisibility    = "notifications.envoy.catchup.visibility"
-	catchupWitness       = "notifications.envoy.catchup.witness"
-	brokerWakeCaptures   = "notifications.envoy.brokerwake.>"
-	noticeCaptures       = "notifications.envoy.notice.>"
-	markOwnerCaptures    = "notifications.envoy.mark.owner.>"
-	ownerWakeCaptures    = "notifications.envoy.ownerwake.>"
-	notificationsBarrier = "notifications.envoy.hold.barrier"
+	retirementRequests = "notifications.envoy.retire.*"
+	catchupVisibility  = "notifications.envoy.catchup.visibility"
+	catchupWitness     = "notifications.envoy.catchup.witness"
+	brokerWakeCaptures = "notifications.envoy.brokerwake.>"
+	noticeCaptures     = "notifications.envoy.notice.>"
+	markOwnerCaptures  = "notifications.envoy.mark.owner.>"
+	ownerWakeCaptures  = "notifications.envoy.ownerwake.>"
+)
+
+// The subjects of the writer hold's barrier on a stream that is no bucket's (internal/holdrecord's
+// StreamBarrier): ENVOY_NOTIFICATIONS' and ENVOY_MAILBOXES'.
+const (
+	NotificationsBarrier = "notifications.envoy.hold.barrier"
+	MailboxesBarrier     = "notifications.envoy.mailbox.hold.barrier"
 )
 
 func notificationSubjects() []string {
@@ -70,7 +76,7 @@ func notificationSubjects() []string {
 		"notifications.envoy.deadletter.r.*.*",
 		catchupVisibility,
 		catchupWitness,
-		notificationsBarrier,
+		NotificationsBarrier,
 		brokerWakeCaptures,
 		noticeCaptures,
 		markOwnerCaptures,
@@ -196,7 +202,7 @@ func streamHoldBarriers(stream, subject string, header []string) Term {
 
 func notificationSizing() *Sizing {
 	return &Sizing{
-		Terms:  append(append(fanoutRowTerms(Stream), catchupOldPairTerms()...), streamHoldBarriers(Stream, notificationsBarrier, nil)),
+		Terms:  append(append(fanoutRowTerms(Stream), catchupOldPairTerms()...), streamHoldBarriers(Stream, NotificationsBarrier, nil)),
 		Source: "dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\": catch-up's old pair, notifications.envoy.catchup.visibility and notifications.envoy.catchup.witness, at INFRA-8632's rates until the change that drops it, fan-out's parts at dispatch://INFRA-8633's rows (legion/INFRA-8633.storage-rows at 77eb8dfd), and the hold barriers (R1); the row's byte limit is its measured bytes' while a number of this input is owed",
 	}
 }
@@ -217,7 +223,7 @@ func mailboxSizing() *Sizing {
 				Size:  Number{Owed: roleCopies + ": the largest stored record of each, header and body"},
 				Count: &Number{Owed: roleCopies + ": their count"},
 			},
-			streamHoldBarriers(MailboxStream, "notifications.envoy.mailbox.hold.barrier", []string{"Nats-TTL: " + (72 * time.Hour).String()}),
+			streamHoldBarriers(MailboxStream, MailboxesBarrier, []string{"Nats-TTL: " + (72 * time.Hour).String()}),
 		),
 		Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): fan-out's sourced upper bound, its marker part 10 × (R_reg + R_ctx + R_rebuild + R_term + R_gap) × (6,843 + 65 × cap) bytes over 72 hours beside its session-copy part, at dispatch://INFRA-8633's rows (legion/INFRA-8633.storage-rows at 77eb8dfd), the role service's retained copies and the hold barriers; the row declares no byte limit while a count of it is owed, so no apply makes the stream",
 	}

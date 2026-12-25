@@ -186,7 +186,7 @@ func TestHoldJournalRestoreChecksOtherJournals(t *testing.T) {
 		if _, err := c.MoveRow(ctx, current.Gen, natsgrant.OperatorPhasePrepare, holdID, "prepare"); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowCutover, nil); err != nil {
+		if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowCutover, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := r.Pool.Exec(ctx, `delete from nats_hold`); err != nil {

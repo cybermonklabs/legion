@@ -31,7 +31,7 @@ func TestHoldJournalPrepareRestore(t *testing.T) {
 				t.Fatal(err)
 			}
 			if x.journal {
-				if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowBucketsRestore, nil); err != nil {
+				if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowBucketsRestore, nil, nil); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := c.Admit(ctx, holdID, cmd(holdrecord.CommandSet), nil); err != nil {
@@ -63,7 +63,7 @@ func TestHoldJournalPrepareRestore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowBucketsRestore, nil); err != nil {
+		if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowBucketsRestore, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := c.DeleteCohort(ctx, holdID); err != nil {

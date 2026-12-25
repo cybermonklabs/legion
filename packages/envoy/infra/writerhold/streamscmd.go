@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 
@@ -24,12 +23,15 @@ import (
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
-// The writer hold's two stream commands, by their names in the hold's table.
+// The writer hold's stream commands, by their names in the hold's table.
 const (
-	CommandStreamsUpdate = "streams update"
-	CommandStreamsCensus = "streams census"
+	CommandStreamsUpdate  = "streams update"
+	CommandBarrierCapture = "streams update --barrier-capture"
+	CommandStreamsLower   = "streams lower"
+	CommandStreamsCensus  = "streams census"
 )
 
 // RecordedSessionConsumers reads the session consumers the hold records (KV_envoy_session_consumers),
@@ -41,19 +43,29 @@ type RecordedSessionConsumers func(ctx context.Context, nc *nats.Conn) ([]stream
 // tell a session's consumer from a planted one, so it is UNKNOWN rather than remove either.
 var ErrNoRecordReader = errors.New("this build passes the census no reader of the recorded session consumers")
 
-const streamsUsage = `usage: envoy-infra streams update [--hold ID] --reason R [settings] <the hold's flags>
+const streamsUsage = `usage: envoy-infra streams update [--barrier-capture] [--hold ID] --reason R [settings] <the hold's flags>
+       envoy-infra streams lower [--hold ID] --reason R [settings] <the hold's flags>
        envoy-infra streams census [--hold ID] --reason R [--family F]... [--listener-machine-id M]...
                                   [--daemon-consumer <name>=<filter>[,<filter>...]]...
                                   [--daemon-database <project>=<file>]... [--dispatch-database-file F]
                                   [settings] <the hold's flags>
 
-The writer hold's two stream commands. update makes each missing protected stream with the build's
-configuration and raises each by a start's own rules, inside a streams-update hold; census, once
-every cutover row's family is done, removes each stream and consumer the declared set does not
-name, inside a streams-census, cutover or hub-restore hold. With no --hold each prepares and sets a
-hold of its own workflow (streams-update, streams-census), as hold set does; with --hold it runs in
-that hold, setting it first when its hold set is not done. The hold stays set: envoy-infra hold
-release --hold ID --reason R --nats URL... ends it.
+The writer hold's stream commands. update makes each missing declared stream but a copied bucket and
+raises each to its row, and lowers no limit: it refuses a row below the last limit the hold journals
+record of the store. lower lowers each store's byte, message-count and per-message size limits,
+copies and max_ack_pending to its row, and refuses every other lowering, and one that does not hold
+what the store stores, before it changes any store. census, once every cutover row's family is done,
+removes each stream and consumer the declared set does not name.
+
+lower with no --hold runs the whole route in one streams-update hold and ends the hold: update
+--barrier-capture, which adds the hold barrier's capture on ENVOY_NOTIFICATIONS alone, lower, the
+final update, then hold release; a failure ends it by hold abort. With --hold ID it runs lower
+alone in that hold, after its update --barrier-capture, and update --hold ID completes the hold.
+
+update and census run inside a streams-update hold, and a streams-census, cutover or hub-restore
+one. With no --hold each prepares and sets a hold of its own workflow, as hold set does; with --hold
+it runs in that hold, setting it first when its hold set is not done. The hold stays set: envoy-infra
+hold release --hold ID --reason R --nats URL... ends it.
 
 The census's families are every family of the broker's cutover rows: session, dispatch and each
 daemon/<P>. --family is optional: when any is given, the values must be exactly the rows' families,
@@ -67,9 +79,8 @@ of ConfigMap envoy-operator/envoy-operator-retired-stores (keys <project>.databa
 store whose database does not exist there is gone: the census prints it GONE, removes none of that
 daemon's consumers and prints each LEFT. A store it cannot match or read leaves it UNKNOWN.
 
-settings: --replicas (ENVOY_NATS_REPLICAS), --stream-max-bytes (ENVOY_STREAM_MAX_BYTES),
-          --session-max-age (ENVOY_SESSION_MAX_AGE),
-          --notifications-allow-msg-ttl (ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL)
+settings: --session-max-age and --notifications-allow-msg-ttl. Copies and limits are the topology
+table's, and no setting is read from the environment.
 The hold's flags, as envoy-infra hold takes them: --broker-url, --token-file, --verify-keys,
 --signing-key-secret, --nats URL (repeatable), --probe-token-file,
 --kube-namespace, --statefulset and --configmap.
@@ -79,11 +90,12 @@ Exit: 0 clean, 1 a failure or a refusal, 2 UNKNOWN or a usage error.
 // streamsOptions are a streams run's flags.
 type streamsOptions struct {
 	HubFlags
-	word, holdID, reason                           string
-	families, machineIDs, daemons                  flagerr.StringList
-	replicas, maxBytes, sessionMaxAge, allowMsgTTL string
-	daemonDatabases                                flagerr.StringList
-	dispatchDatabaseFile                           string
+	word, holdID, reason          string
+	capture                       bool
+	families, machineIDs, daemons flagerr.StringList
+	sessionMaxAge, allowMsgTTL    string
+	daemonDatabases               flagerr.StringList
+	dispatchDatabaseFile          string
 }
 
 // StreamIDWriter reconciles each daemon store's recorded StreamID with the current identity of
@@ -322,9 +334,9 @@ type CensusReaders struct {
 
 // StreamsCommand runs `envoy-infra streams` with args, the words after "streams", on d, and
 // returns its exit code. check is the measurement job's read (streams.Command, handed the words
-// after check), which takes no Deps; update and census are the writer hold's held commands, which
-// run inside a hold on d: a real run's is RealDeps(), and d.Readers are the census's readers and
-// writer. The census is the final command of every workflow that can recreate
+// after check), which takes no Deps; update, lower and census are the writer hold's held commands,
+// which run inside a hold on d: a real run's is RealDeps(), and d.Readers are the census's readers
+// and writer. The census is the final command of every workflow that can recreate
 // ENVOY_NOTIFICATIONS (the cutover, hub-restore, streams-update's own and streams-census), so its
 // stream-id reconcile covers each. With no word, -h, --help or a word it does not take, it prints
 // every word's usage; it does not echo the word, since a seed may have been pasted there.
@@ -332,10 +344,10 @@ func StreamsCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	if len(args) > 0 && args[0] == "check" {
 		return streams.Command(ctx, args[1:], stdout, stderr)
 	}
-	if len(args) == 0 || (args[0] != "update" && args[0] != "census") {
+	if len(args) == 0 || (args[0] != "update" && args[0] != "lower" && args[0] != "census") {
 		help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 		if len(args) > 0 && !help {
-			fmt.Fprintln(stderr, "envoy-infra streams: the word is check, update or census (not echoed: a seed may have been pasted there)")
+			fmt.Fprintln(stderr, "envoy-infra streams: the word is check, update, lower or census (not echoed: a seed may have been pasted there)")
 		}
 		fmt.Fprintln(stderr, streams.CheckUsage)
 		fmt.Fprint(stderr, streamsUsage)
@@ -355,10 +367,9 @@ func StreamsCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	flags.Var(&o.daemons, "daemon-consumer", "a Legion daemon's consumer, <name>=<filter>[,<filter>...]; repeat")
 	flags.Var(&o.daemonDatabases, "daemon-database", "a daemon store's database, <project>=<file> (the file's first line holds its URL, its second the Cloud SQL instance that URL reaches); repeat")
 	flags.StringVar(&o.dispatchDatabaseFile, "dispatch-database-file", "", "the file holding Dispatch's database URL, whose selection records name its fresh consumer names")
-	flags.StringVar(&o.replicas, "replicas", os.Getenv(bus.ReplicasEnvVar), "the deployment's replica count")
-	flags.StringVar(&o.maxBytes, "stream-max-bytes", os.Getenv(bus.StreamMaxBytesEnvVar), "the notification stream's byte limit")
-	flags.StringVar(&o.sessionMaxAge, "session-max-age", os.Getenv(bus.SessionMaxAgeEnvVar), "the session bucket's age")
-	flags.StringVar(&o.allowMsgTTL, "notifications-allow-msg-ttl", os.Getenv(bus.NotificationsAllowMsgTTLEnvVar), "whether the notification stream allows per-message TTL")
+	flags.BoolVar(&o.capture, "barrier-capture", false, "add the hold barrier's capture on ENVOY_NOTIFICATIONS alone")
+	flags.StringVar(&o.sessionMaxAge, "session-max-age", "", "the session bucket's age")
+	flags.StringVar(&o.allowMsgTTL, "notifications-allow-msg-ttl", "", "whether the notification stream allows per-message TTL")
 	if code := flagerr.Parse(flags, args[1:], "streams", streamsUsage, stderr); code >= 0 {
 		return code
 	}
@@ -366,7 +377,10 @@ func StreamsCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	if o.reason == "" {
 		problems = append(problems, "--reason is required")
 	}
-	settings, err := streams.ReadSettings(o.replicas, o.maxBytes, o.sessionMaxAge, o.allowMsgTTL)
+	if o.capture && o.word != "update" {
+		problems = append(problems, "--barrier-capture is streams update's alone")
+	}
+	settings, err := streams.ReadSettings(o.sessionMaxAge, o.allowMsgTTL)
 	if err != nil {
 		problems = append(problems, err.Error())
 	}
@@ -399,29 +413,49 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 	if err != nil {
 		return 0, err
 	}
-	w := &heldWord{o: o, settings: settings, shapes: shapes, records: records, op: op, readers: d.Readers, stdout: stdout}
+	w := &heldWord{o: o, settings: settings, shapes: shapes, records: records, op: op, readers: d.Readers, denyRead: d.barrierDeny, stdout: stdout}
+	table := topology.DeclaredFor
+	if d.Table != nil {
+		table = d.Table
+	}
+	w.declared = streamset.DeclaredFrom(table(topology.Inputs{SessionMaxAge: settings.SessionMaxAge}), settings)
 	var c HeldCommand
-	switch o.word {
-	case "update":
-		c = w.update()
-	case "census":
+	switch {
+	case o.word == "census":
 		// What needs no write is checked before the census sets or takes any hold: a census that
 		// fails it leaves no intent, barrier key or stop behind.
 		if err := censusReady(ctx, records, d.Readers, o.families); err != nil {
 			return 0, err
 		}
 		c = w.census()
-	}
-	_, err = RunHeld(ctx, records, op, c, stdout)
-	if w.reported {
-		for _, line := range w.result.Lines() {
-			fmt.Fprintln(stdout, line)
+	case o.word == "lower":
+		if err := streams.OwedMessageSizes(w.declared); err != nil {
+			return 0, err
 		}
+		if o.holdID == "" {
+			return 0, w.lowerRoute(ctx, d.Readers.Stores)
+		}
+		c = w.lower()
+	case o.capture:
+		c = w.capture()
+	default:
+		c = w.update()
 	}
-	if err != nil {
+	if _, err := w.run(ctx, c); err != nil {
 		return 0, err
 	}
 	return w.result.ExitCode(), nil
+}
+
+func (w *heldWord) run(ctx context.Context, c HeldCommand) (string, error) {
+	w.result, w.reported = streams.Report{}, false
+	id, err := RunHeld(ctx, w.records, w.op, c, w.stdout)
+	if w.reported {
+		for _, line := range w.result.Lines() {
+			fmt.Fprintln(w.stdout, line)
+		}
+	}
+	return id, err
 }
 
 // heldWord is a streams word's run inside its hold: what its held command's change reads (the
@@ -434,10 +468,12 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 type heldWord struct {
 	o        streamsOptions
 	settings streamset.Settings
+	declared []streamset.Stream
 	shapes   []streams.ConsumerShape
 	records  *holdrecord.Client
 	op       *Operator
 	readers  CensusReaders
+	denyRead func(context.Context) error
 	stdout   io.Writer
 	result   streams.Report
 	reported bool
@@ -460,13 +496,19 @@ func (w *heldWord) take(r streams.Report, err error) {
 }
 
 // update is `streams update`'s held command, in a streams-update hold, with every protected stream
-// possibly absent.
+// possibly absent. In a hold whose `streams lower` is done it applies that lower's topology or
+// refuses (boundToLower).
 func (w *heldWord) update() HeldCommand {
 	return HeldCommand{
 		Workflow: holdrecord.WorkflowStreamsUpdate, Command: CommandStreamsUpdate,
 		HoldID: w.o.holdID, Reason: w.o.reason,
 		Absent: streamset.HoldStreams(),
-		Change: func(ctx context.Context, nc *nats.Conn, _ string) (map[string]Change, map[string]string, error) {
+		Inputs: streamsBinding(w.settings),
+		Change: func(ctx context.Context, nc *nats.Conn, holdID string) (map[string]Change, map[string]string, error) {
+			if err := w.boundToLower(ctx, holdID); err != nil {
+				return nil, nil, err
+			}
+			ledger := holdLedger{records: w.records, holdID: holdID, command: CommandStreamsUpdate}
 			// A create or raise JetStream cannot place yet, as for a while after the hold's restart
 			// (code 10005), is sent again (RetryPlacement): each attempt is a whole streams.Update,
 			// which finds in place what an earlier one made, so the run's changes are every attempt's.
@@ -474,7 +516,7 @@ func (w *heldWord) update() HeldCommand {
 			var made []streams.Finding
 			err := RetryPlacement(ctx, w.op.RestartLimit, "streams update", w.stdout, func() error {
 				var err error
-				r, err = streams.Update(ctx, nc, streamset.Declared(w.settings), w.phase)
+				r, err = streams.Update(ctx, nc, w.declared, w.phase, ledger)
 				made = append(made, r.Changes...)
 				if err != nil {
 					return err
@@ -568,7 +610,8 @@ func (w *heldWord) census() HeldCommand {
 				if existed {
 					barrierReplaced[bucket]++
 				}
-				return holdrecord.Barrier(ctx, js, bucket, holdID)
+				_, err := holdrecord.Barrier(ctx, js, bucket, holdID)
+				return err
 			},
 			MetaBarrier: func(ctx context.Context, listing func(context.Context) error) error {
 				return metaBarrier.Run(ctx, nc, listing)

@@ -26,12 +26,11 @@ const CheckUsage = `usage:
   envoy-infra streams check --nats-url <urls> (--token-file <file> | --nkey-seed-file <file>) [settings]
 
 check runs as the measurement job: the token file holds the platform token the hub's auth service
-admits it by (user service); a static hub's measurement user connects by its nkey seed instead.
-streams update and streams census are the writer hold's held commands, registered with it, which
-write the hold journal's entries; update makes every stream check reports missing or below its
-copies. Exit: 0 clean, 1 a failure, 2 UNKNOWN or a usage error.
-settings: --replicas (ENVOY_NATS_REPLICAS, default 1), --stream-max-bytes (ENVOY_STREAM_MAX_BYTES),
-          --session-max-age (ENVOY_SESSION_MAX_AGE),
+admits it by (user service); a static hub's measurement user connects by its nkey seed instead. It
+compares each stream with its row of the topology table. streams update, lower and census are the
+writer hold's held commands, registered with it, which write the hold journal's entries.
+Exit: 0 clean, 1 a failure, 2 UNKNOWN or a usage error.
+settings: --session-max-age (ENVOY_SESSION_MAX_AGE),
           --notifications-allow-msg-ttl (ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL)`
 
 // Command runs `envoy-infra streams check` with args, the words after check, and returns its exit
@@ -46,8 +45,6 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	natsURLs := flags.String("nats-url", "", "the hub's NATS URLs, comma-separated")
 	tokenFile := flags.String("token-file", "", "the platform token the hub's auth service admits the measurement job by")
 	seedFile := flags.String("nkey-seed-file", "", "a static hub's measurement user's nkey seed")
-	replicas := flags.String("replicas", os.Getenv(bus.ReplicasEnvVar), "the deployment's replica count")
-	maxBytes := flags.String("stream-max-bytes", os.Getenv(bus.StreamMaxBytesEnvVar), "the notification stream's byte limit")
 	maxAge := flags.String("session-max-age", os.Getenv(bus.SessionMaxAgeEnvVar), "the session bucket's age")
 	allowMsgTTL := flags.String("notifications-allow-msg-ttl", os.Getenv(bus.NotificationsAllowMsgTTLEnvVar), "whether the notification stream allows per-message TTL")
 	if code := flagerr.Parse(flags, args, "streams", CheckUsage+"\n", stderr); code >= 0 {
@@ -58,7 +55,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, CheckUsage)
 		return 2
 	}
-	settings, err := ReadSettings(*replicas, *maxBytes, *maxAge, *allowMsgTTL)
+	settings, err := ReadSettings(*maxAge, *allowMsgTTL)
 	if err != nil {
 		return usage("%v", err)
 	}
@@ -79,18 +76,11 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return printReport(stdout, Check(ctx, conn, settings))
 }
 
-// ReadSettings reads the deployment's settings as each program reads them (bus.ParseNATSReplicas,
-// bus.ParseStreamMaxBytes, bus.ParseSessionMaxAge, bus.ParseNotificationsAllowMsgTTL): `envoy-infra
-// streams check` here, and the writer hold's `streams update|census`.
-func ReadSettings(replicas, maxBytes, maxAge, allowMsgTTL string) (streamset.Settings, error) {
+// ReadSettings reads the deployment's settings as each program reads them (bus.ParseSessionMaxAge,
+// bus.ParseNotificationsAllowMsgTTL): `envoy-infra streams check` here, and the writer hold's words.
+func ReadSettings(maxAge, allowMsgTTL string) (streamset.Settings, error) {
 	var settings streamset.Settings
 	var err error
-	if settings.Replicas, err = bus.ParseNATSReplicas(replicas); err != nil {
-		return settings, err
-	}
-	if settings.StreamMaxBytes, err = bus.ParseStreamMaxBytes(maxBytes); err != nil {
-		return settings, err
-	}
 	if settings.SessionMaxAge, err = bus.ParseSessionMaxAge(maxAge); err != nil {
 		return settings, err
 	}

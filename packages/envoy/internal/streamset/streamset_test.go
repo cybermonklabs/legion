@@ -1,7 +1,9 @@
 package streamset_test
 
 import (
+	"cmp"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -59,8 +61,8 @@ func TestADriftedServerWriteIsReportedQuoted(t *testing.T) {
 	require.NotContains(t, got, "\n")
 }
 
-// Each row is declared with the table's configuration of it, its stamps and its byte limit among
-// it, at the deployment's copies.
+// Each row is declared with the table's configuration of it, its stamps, copies and byte limit among
+// it, at another count of copies only where a server that keeps fewer asks for it.
 func TestDeclaredTakesEachRowsConfigurationFromTheTable(t *testing.T) {
 	t.Parallel()
 	for _, replicas := range []int{0, 1, 3} {
@@ -69,7 +71,7 @@ func TestDeclaredTakesEachRowsConfigurationFromTheTable(t *testing.T) {
 			stream, ok := streamset.Find(declared, row.Name())
 			require.True(t, ok, "the topology row %s is not declared", row.Name())
 			want := row.Config()
-			want.Replicas = max(replicas, 1)
+			want.Replicas = cmp.Or(replicas, want.Replicas)
 			require.Equal(t, want, stream.Config)
 			require.Equal(t, want, stream.Row.Config())
 			require.Equal(t, row.Name() != streamset.MeasureStream, stream.Protected, row.Name())
@@ -133,7 +135,7 @@ func TestTheMessageTTLSettingDeclaresTheNotificationStreamAlone(t *testing.T) {
 func TestDeclaredNamesEachStreamOnce(t *testing.T) {
 	t.Parallel()
 	table := topology.Declared()
-	declared := streamset.DeclaredFrom(table, streamset.Settings{Replicas: 1, StreamMaxBytes: 1 << 20, NotificationsAllowMsgTTL: true})
+	declared := streamset.DeclaredFrom(table, streamset.Settings{Replicas: 1, SessionMaxAge: time.Hour, NotificationsAllowMsgTTL: true})
 	seen := map[string]int{}
 	for _, stream := range declared {
 		seen[stream.Name]++

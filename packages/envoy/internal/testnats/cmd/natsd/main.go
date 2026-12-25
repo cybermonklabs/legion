@@ -197,7 +197,7 @@ func makeStreams(url string, admin nkeys.KeyPair) error {
 	defer conn.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), makeStreamsWait)
 	defer cancel()
-	if err := streamset.EnsureStreams(ctx, conn, streamset.Settings{}); err != nil {
+	if err := streamset.EnsureStreams(ctx, conn, streamset.Settings{Replicas: 1}); err != nil {
 		return fmt.Errorf("make the declared streams as the admin user: %w", err)
 	}
 	fmt.Println("natsd: made the declared streams as its admin user")

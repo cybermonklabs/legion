@@ -1304,7 +1304,7 @@ func (s *stack) withSetupHold(ctx context.Context, fn func(ctx context.Context, 
 	if err != nil {
 		return fmt.Errorf("move setup hold to prepare: %w", err)
 	}
-	if err := records.StartJournal(ctx, setupID, holdrecord.WorkflowStreamsUpdate, nil); err != nil {
+	if err := records.StartJournal(ctx, setupID, holdrecord.WorkflowStreamsUpdate, nil, nil); err != nil {
 		return fmt.Errorf("start setup journal: %w", err)
 	}
 	if _, err := records.Admit(ctx, setupID, holdrecord.Request{Command: holdrecord.CommandSet}, nil); err != nil {

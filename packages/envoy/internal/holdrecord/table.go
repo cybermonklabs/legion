@@ -20,16 +20,19 @@ type rules struct {
 	AbortAfterOwnStop      bool
 	ReleasedPrepareAbort   bool
 	ReleasedNoJournalAbort bool
+	StreamsLower           bool
 }
 
 var currentRules = rules{ProveEpochs: true, AfterCompleteStrict: true, SelRecFinalRepeatable: true, RestoreKeyInTable: true,
 	Serialize: true, StopEntries: true, SetCommand: true, ConvertStoppable: true, WayOut: true, EveryCommandStoppable: true,
 	EndIsFinal: true, BackupCommand: true, HubAbortAfterStop: true, AbortAfterOwnStop: true, ReleasedPrepareAbort: true,
-	ReleasedNoJournalAbort: true}
+	ReleasedNoJournalAbort: true, StreamsLower: true}
 
 var current = tableFor(currentRules)
 
 const commandBackup = "buckets backup"
+
+const commandBarrierCapture = "streams update --barrier-capture"
 
 type entry struct {
 	name              string
@@ -87,13 +90,17 @@ func tableFor(r rules) table {
 		recreate = append([]entry{backup}, recreate...)
 		restore = append([]entry{backup}, restore...)
 	}
+	update := []entry{{name: "streams update", final: true}}
+	if r.StreamsLower {
+		update = append([]entry{{name: commandBarrierCapture, repeatable: true}, {name: "streams lower", requires: []string{commandBarrierCapture}}}, update...)
+	}
 	rows := map[Workflow][]entry{
 		WorkflowCutover:           cut,
 		WorkflowRollback:          rb,
 		WorkflowSelectionRecovery: sr,
 		WorkflowBucketsRecreate:   recreate,
 		WorkflowBucketsRestore:    restore,
-		WorkflowStreamsUpdate:     {{name: "streams update", final: true}},
+		WorkflowStreamsUpdate:     update,
 		WorkflowStreamsCensus:     {{name: "streams census", final: true}},
 		WorkflowHubRestore:        hub,
 	}

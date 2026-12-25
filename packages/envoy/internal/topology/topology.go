@@ -126,25 +126,30 @@ func (e *UnansweredRead) Unwrap() error { return e.Err }
 var errReadBound = errors.New("the read's bound passed")
 
 func readConfig(ctx context.Context, conn Requester, subject string, missing uint16) (rawConfig, bool, error) {
-	bounded, cancel := context.WithTimeoutCause(ctx, requestTimeout, errReadBound)
-	defer cancel()
 	var answer struct {
 		Config rawConfig `json:"config"`
 	}
-	err := request(bounded, conn, subject, nil, &answer)
-	if isAPIError(err, missing) {
-		return nil, false, nil
-	}
-	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && context.Cause(bounded) == errReadBound {
-		return nil, false, &UnansweredRead{Err: err}
-	}
-	if err != nil {
+	found, err := readInfo(ctx, conn, subject, missing, &answer)
+	if err != nil || !found {
 		return nil, false, err
 	}
 	if answer.Config == nil {
 		return nil, false, fmt.Errorf("the answer on %s holds no config", subject)
 	}
 	return answer.Config, true, nil
+}
+
+func readInfo(ctx context.Context, conn Requester, subject string, missing uint16, answer any) (bool, error) {
+	bounded, cancel := context.WithTimeoutCause(ctx, requestTimeout, errReadBound)
+	defer cancel()
+	err := request(bounded, conn, subject, nil, answer)
+	if isAPIError(err, missing) {
+		return false, nil
+	}
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && context.Cause(bounded) == errReadBound {
+		return false, &UnansweredRead{Err: err}
+	}
+	return err == nil, err
 }
 
 func legacyConfig[C any](held rawConfig) (C, error) {
