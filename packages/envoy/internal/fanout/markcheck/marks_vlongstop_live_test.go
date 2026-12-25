@@ -1532,12 +1532,13 @@ func TestMarksVLongStop10NewIdentity(t *testing.T) {
 	opts2.LagReadHooks.BeforeStoredTime = faults.Hook(holder)
 	h.f = h.start(t, opts2)
 	h.awaitMarkheld(t, true)
-	ownerBefore := h.f.Owner(0)
 	frontier := awaitFrontier(t, r, "A's hold with no answered read to set EarliestFrontierAt", 0)
 	if !frontier.Equal(marks.EarliestFrontierAt) {
 		t.Fatalf("while reads fail, frontier is %s, want EarliestFrontierAt", frontier)
 	}
+	var ownerBefore *scan.Partition
 	turns2.call(t, func(_ context.Context, p *scan.Partition) {
+		ownerBefore = p
 		p.EndHoldCause(dCtx.SID, protocol.HoldUnavailable, dCtx.Ctx)
 	})
 	link := restoreNotificationsAt(t, r, snap)
