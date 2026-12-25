@@ -163,6 +163,8 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 		MaxModelSteps:    f.maxModelSteps,
 		MemoryBudget:     int64(f.memoryBudget) << 20,
 		MemoryLimit:      debug.SetMemoryLimit,
+		GCPercent:        driver.DefaultGCPercent,
+		SetGCPercent:     debug.SetGCPercent,
 	}, nil
 }
 

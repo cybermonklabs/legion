@@ -83,6 +83,10 @@ const (
 	// and 48.18 MiB at 112; the largest with 5% added is 50.6 MiB. At 112 turns that is more than a
 	// together process admits at the default budget, 96 turns of 200,000 tokens.
 	TogetherMemory = 51 << 20
+	// DefaultGCPercent is the Go collector's percent (GOGC) the legion-harness binary's driver sets
+	// when it starts (Config.GCPercent): the heap grows to this percent above the live heap before
+	// the next collection.
+	DefaultGCPercent = 100
 )
 
 // NewExecutorDirectory bounds each request without changing the client's connection pool.
@@ -164,6 +168,12 @@ type Config struct {
 	// limit at the idle allowance and the turns it has reserved; with none it lifts the limit
 	// (math.MaxInt64). A GOMEMLIMIT in the environment wins: the driver sets no limit.
 	MemoryLimit func(int64) int64
+	// GCPercent is the Go collector's percent the driver sets when it starts, with SetGCPercent, as
+	// runtime/debug.SetGCPercent takes it: at least 1. The legion-harness binary passes
+	// DefaultGCPercent and debug.SetGCPercent; a nil SetGCPercent sets none. A GOGC in the
+	// environment wins: the driver sets none and says so, once.
+	GCPercent    int
+	SetGCPercent func(int) int
 	// Stepped, when set, is called just before each Step the driver makes for a session, with the
 	// state Step is given and the event, in order: the simulation records what its drivers fed.
 	Stepped func(sid uuid.UUID, from core.State, e core.Event)
@@ -307,6 +317,9 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	if cfg.MemoryBudget < 0 || cfg.MemoryBeside < 0 {
 		return nil, errors.New("driver: MemoryBudget and MemoryBeside must not be negative")
 	}
+	if cfg.SetGCPercent != nil && cfg.GCPercent < 1 {
+		return nil, errors.New("driver: GCPercent must be at least 1")
+	}
 	d := &Driver{cfg: cfg, live: noLive{}, publisher: noPublisher{}, sessions: map[uuid.UUID]*entry{}, left: map[uuid.UUID]int64{},
 		window: deploymentWindow(cfg.Deployment)}
 	if idle, turn := idleMemory+cfg.MemoryBeside, turnMemory(d.window); cfg.MemoryBudget > 0 {
@@ -325,8 +338,9 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 		return nil, fmt.Errorf("driver: %w", err)
 	}
 	d.tools = registry
-	// Last, so a driver that could not be made sets no limit.
+	// Last, so a driver that could not be made sets no limit and no GC percent.
 	d.memory = newMemoryAdmission(cfg, cfg.Logger)
+	setGCPercent(cfg, cfg.Logger)
 	return d, nil
 }
 

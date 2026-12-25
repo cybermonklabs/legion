@@ -135,9 +135,14 @@ func init() {
 				panic(err)
 			}
 			cpuMicros := (ticks.Utime.Nano() + ticks.Stime.Nano()) / 1000
-			// The collector's CPU and user Go code's, from the runtime's estimates, so far.
-			if err := os.WriteFile(filepath.Join(dir, pid+".gccpu"), fmt.Appendf(nil, "%f %f", samples[10].Value.Float64(),
+			// The collector's CPU and user Go code's, from the runtime's estimates, so far. Written
+			// whole and renamed into place, as the test reads it while the probe still samples.
+			gccpu := filepath.Join(dir, pid+".gccpu")
+			if err := os.WriteFile(gccpu+".tmp", fmt.Appendf(nil, "%f %f", samples[10].Value.Float64(),
 				samples[11].Value.Float64()), 0o600); err != nil {
+				panic(err)
+			}
+			if err := os.Rename(gccpu+".tmp", gccpu); err != nil {
 				panic(err)
 			}
 			if _, err := fmt.Fprintf(f, "%s %d %d %d %d %d %d %d %d %d %d %d %d %d\n", phase, now.UnixMilli(), anon, peak,

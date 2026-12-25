@@ -472,20 +472,36 @@ func readsRawChunks(kind Kind) bool {
 // rawCall is what one model call's raw provider chunks held of what its protocol reads back:
 // the output items an openai-responses stream reported done, each byte for byte as the event
 // carried it; the content blocks an anthropic-messages or azure-anthropic stream carried, built
-// from its events as they came, and the first error building them met, unread; and the refusal an
-// openai-chat stream carried, pieced together as the model wrote it.
+// from its events, which the call keeps anyway (wire), once the stream has ended (read), and the
+// first error building them met, unread; and the refusal an openai-chat stream carried, pieced
+// together as the model wrote it.
 type rawCall struct {
 	items   []json.RawMessage
 	wire    []json.RawMessage
 	content AnthropicContent
+	// fed is how many of wire content has read.
+	fed     int
 	unread  error
 	refusal []byte
 }
 
+// read gives content the call's events it has not read yet, and keeps the first error that met.
+// A stream's events are read only once it has ended, as only then does anything ask for its blocks:
+// while it streams, the call holds its events once, in wire, and no content blocks beside them.
+func (c *rawCall) read() error {
+	for ; c.content != nil && c.fed < len(c.wire); c.fed++ {
+		if err := c.content.Add(c.wire[c.fed]); err != nil && c.unread == nil {
+			c.unread = err
+		}
+	}
+	return c.unread
+}
+
 // native is the call's own output: Responses output items, Anthropic content blocks, or the
 // original JSON stream chunks of a Chat Call.
-func (c rawCall) native() []json.RawMessage {
+func (c *rawCall) native() []json.RawMessage {
 	if c.content != nil {
+		_ = c.read()
 		return c.content.Blocks()
 	}
 	return c.items
@@ -582,10 +598,8 @@ func (c *caller) readRaw(raw json.RawMessage) {
 	call := &c.calls[len(c.calls)-1]
 	switch {
 	case call.content != nil:
+		// Read into content blocks once the stream has ended (rawCall.read).
 		call.wire = append(call.wire, raw)
-		if err := call.content.Add(raw); err != nil && call.unread == nil {
-			call.unread = err
-		}
 	case c.kind == OpenAIResponses:
 		var event struct {
 			Type string          `json:"type"`
@@ -817,9 +831,9 @@ func (c *caller) replyFault(steps int, what string, outputTokens int) (Fault, st
 		if len(c.calls) < steps {
 			return FaultProviderError, fmt.Sprintf("%d model calls finished but %d sent their chunks", steps, len(c.calls))
 		}
-		for _, call := range c.calls[:steps] {
-			if call.unread != nil {
-				return FaultProviderError, fmt.Sprintf("a model call's content blocks could not be read from its chunks: %v", call.unread)
+		for i := range c.calls[:steps] {
+			if err := c.calls[i].read(); err != nil {
+				return FaultProviderError, fmt.Sprintf("a model call's content blocks could not be read from its chunks: %v", err)
 			}
 		}
 	}

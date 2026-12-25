@@ -54,6 +54,7 @@ go_test(
         "gateway_test.go",
         "kinds_test.go",
         "partial_test.go",
+        "replystream_test.go",
         "requestprefix_test.go",
         "run_test.go",
         "sdks_test.go",

@@ -85,6 +85,18 @@ func newMemoryAdmission(cfg Config, logger *slog.Logger) memoryAdmission {
 	return a
 }
 
+// setGCPercent sets the Go collector's percent to cfg.GCPercent with cfg.SetGCPercent, where that
+// is set. A GOGC in the environment wins: the driver sets none and says so, once.
+func setGCPercent(cfg Config, logger *slog.Logger) {
+	switch env := os.Getenv("GOGC"); {
+	case cfg.SetGCPercent == nil:
+	case env != "":
+		logger.Info("driver: GOGC is set, so the driver leaves the GC percent to it", "GOGC", env)
+	default:
+		cfg.SetGCPercent(cfg.GCPercent)
+	}
+}
+
 // idle is what the process may hold with no turn running.
 func (a *memoryAdmission) idle() int64 {
 	return idleMemory + a.beside

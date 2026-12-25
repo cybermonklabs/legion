@@ -492,6 +492,37 @@ func TestReviewABudgetBelowOneTurnIsRefused(t *testing.T) {
 	t.Log(err)
 }
 
+// A driver sets the Go collector's percent it is given when it is made. A GOGC in the environment
+// wins: the driver sets none and says so, once. A percent below 1 is refused at New.
+func TestADriverSetsItsGCPercentUnlessGOGCIsSet(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	made := func(percent int) ([]int, string, error) {
+		var set []int
+		var logged bytes.Buffer
+		cfg := Config{Log: r.log, Model: r.model.call, Owner: "x",
+			Executor: func(context.Context, string) (executor.Commander, error) { return nil, nil },
+			Agents:   func(string) ([]byte, string, error) { return nil, "", nil },
+			Deployment: agentdef.Deployment{Providers: map[string]agentdef.Provider{"fake": {API: agentloop.OpenAIResponses, BaseURL: "http://127.0.0.1:9", TokenFile: "/nonexistent",
+				Models: map[string]agentdef.ModelEntry{"m1": {ContextWindow: 200_000}}}}},
+			Logger:    slog.New(slog.NewTextHandler(&logged, nil)),
+			GCPercent: percent, SetGCPercent: func(p int) int { set = append(set, p); return 100 }}
+		_, err := New(cfg)
+		return set, logged.String(), err
+	}
+	t.Setenv("GOGC", "")
+	if set, _, err := made(85); err != nil || !slices.Equal(set, []int{85}) {
+		t.Fatalf("with no GOGC the driver set %v (%v); want 85, once", set, err)
+	}
+	if set, _, err := made(0); err == nil || !strings.Contains(err.Error(), "GCPercent must be at least 1") || len(set) != 0 {
+		t.Fatalf("a GC percent of 0: set %v, error %v; want it refused and none set", set, err)
+	}
+	t.Setenv("GOGC", "60")
+	set, logged, err := made(85)
+	if err != nil || len(set) != 0 || strings.Count(logged, "GOGC is set") != 1 {
+		t.Fatalf("with GOGC=60 the driver set %v (%v) and logged:\n%s\nwant none set and one line that GOGC is set", set, err, logged)
+	}
+}
+
 // A session is reserved for its routes' largest window, unknownWindow for a route whose catalog
 // entry gives none, and the deployment's largest with no route. Its window's encoded bytes raise
 // the reservation past that, a later route change grows it, and nothing shrinks it while the loop
