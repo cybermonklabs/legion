@@ -139,6 +139,9 @@ func (d *askRewriteDrafts) put(ctx context.Context, text reviewer.Text) {
 	case text.Body != "":
 		draft := askRewriteDraftText{Body: text.Body}
 		for _, option := range text.Options {
+			if option.Label == "" {
+				continue
+			}
 			draft.Options = append(draft.Options, askRewriteDraftOption{Label: option.Label, Description: option.Description})
 		}
 		encoded, err := json.Marshal(draft)
