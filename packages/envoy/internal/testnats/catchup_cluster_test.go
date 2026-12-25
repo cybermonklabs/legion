@@ -501,12 +501,11 @@ func holdsTheDispatchUserAndTheOperatorToTheirGrants(t *testing.T, image string)
 }
 
 // catchupClusterSources runs body as two subtests: "process" on a cluster in this process, which
-// links the module's nats-server and its replace, and "image" on one of HubImage's containers,
-// which needs Docker.
+// links the module's nats-server and its replace, and "image" on one of HubImage's containers
+// (LoadedHubImage), which needs Docker.
 func catchupClusterSources(t *testing.T, body func(t *testing.T, image string)) {
-	for _, source := range []struct{ name, image string }{{"process", ""}, {"image", HubImage}} {
-		t.Run(source.name, func(t *testing.T) { body(t, source.image) })
-	}
+	t.Run("process", func(t *testing.T) { body(t, "") })
+	t.Run("image", func(t *testing.T) { body(t, LoadedHubImage(t)) })
 }
 
 // exportThreshold is the response threshold with which member i of cluster holds the store
@@ -572,7 +571,7 @@ func TestACatchupClusterFailsItsTestForAMemberWhoseJetStreamIsShutDown(t *testin
 // catchupSession is session id sid with one of its context ids.
 func catchupSession(t *testing.T, sid string) (string, string) {
 	t.Helper()
-	ctx, err := native.ContextID(sid, "project", false, []string{"INFRA"})
+	ctx, err := native.ContextID(sid, native.NewContextAuthority("project", false, []string{"INFRA"}, "", 0))
 	if err != nil {
 		t.Fatalf("the context id of %s: %v", sid, err)
 	}

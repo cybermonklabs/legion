@@ -5,6 +5,7 @@ export * from "./envoy-native-dead-letter";
 export * from "./envoy-native-digest";
 export * from "./envoy-native-frames";
 export * from "./envoy-native-lane-message-id";
+export * from "./envoy-native-marks";
 export * from "./envoy-native-receipts";
 export * from "./envoy-native-records";
 export * from "./envoy-native-role-chain";

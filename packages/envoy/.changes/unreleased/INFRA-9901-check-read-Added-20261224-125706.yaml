@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `envoy-infra fanout marks check-read <project>/<location>/<cluster>/<namespace>/<deployment>`
+  checks that the command's Google credential reaches one owner's Deployment: it gets the GKE
+  cluster, gets the Deployment from the cluster's endpoint with the cluster's CA, checks that the
+  Deployment's `dev.theorem.envoy.owner-serves` label holds `restore-last-intent`, `lane-reader`
+  and `owner-lane`, and checks that a get of `envoy-turn-on-check-absent` in the same namespace is
+  refused with a Kubernetes `Forbidden` status naming that Deployment. It prints one JSON report
+  of the four steps on stdout, reads no file and no NATS, writes nothing, and exits 0 when every
+  step passes, 1 when one fails, and 2 for a malformed target or no Google credential, before any
+  read.
+time: 2026-12-24T12:57:06Z
+custom:
+  Issue: INFRA-9901
