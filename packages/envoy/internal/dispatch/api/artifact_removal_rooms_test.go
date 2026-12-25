@@ -16,6 +16,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -355,8 +356,15 @@ func (gate *markedDeleteCommitGate) TraceQueryEnd(ctx context.Context, _ *pgx.Co
 func TestAMarkedDeleteAnswersWhileTheRoomCloseWaitsForTheOwnerLock(t *testing.T) {
 	t.Parallel()
 	gate := &markedDeleteCommitGate{committed: make(chan struct{}), release: make(chan struct{})}
-	handler, database, deps := newTestServer(t, testServerOptions{
-		documentDeleteFile: documentDeleteOn(t), documentSocket: true, settle: time.Hour, tracer: gate,
+	database := storetest.Open(t)
+	proxy := newPostgresProxy(t, Deps{Store: database})
+	closingStore := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.TLSConfig = nil
+		config.ConnConfig.Fallbacks = nil
+		config.ConnConfig.DialFunc = proxy.dial
+	})
+	handler, _, deps := newTestServer(t, testServerOptions{
+		store: closingStore, documentDeleteFile: documentDeleteOn(t), documentSocket: true, settle: time.Hour, tracer: gate,
 	})
 	service := deps.Docs.(*docs.Service)
 	issue := createInteractionIssue(t, handler, "ROOM", "A deleted document whose room close must wait", "# Spec\n").Key
@@ -404,24 +412,31 @@ func TestAMarkedDeleteAnswersWhileTheRoomCloseWaitsForTheOwnerLock(t *testing.T)
 
 	runDocumentRoomSync(t, database, service)
 	holderPID := holder.Conn().PgConn().PID()
-	closePID := testwait.Until(t, "the reconnect sweep to queue on the held owner lock (its PostgreSQL backend)", func() (int, bool) {
-		var pid int
-		if err := database.Pool.QueryRow(ctx, `
-			select coalesce(min(pid), 0) from pg_locks
-			where locktype = 'advisory' and not granted
-			  and database = (select oid from pg_database where datname = current_database())
+	type waitingClose struct {
+		pid   int
+		began time.Time
+	}
+	waiting := testwait.Until(t, "the reconnect sweep to queue on the held owner lock", func() (waitingClose, bool) {
+		var close waitingClose
+		err := database.Pool.QueryRow(ctx, `
+			select pid, xact_start from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock'
 			  and $1::integer = any(pg_blocking_pids(pid))
-		`, holderPID).Scan(&pid); err != nil {
+		`, holderPID).Scan(&close.pid, &close.began)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return close, false
+		}
+		if err != nil {
 			t.Fatalf("read the close waiting behind PostgreSQL backend %d: %v", holderPID, err)
 		}
-		return pid, pid != 0
+		return close, true
 	})
 
 	resume()
 	if _, ok := testwait.Within(deleted.done, time.Until(by)); !ok {
 		waiters, err := storetest.LockWaiters(t.Context(), holder)
 		t.Fatalf("DELETE did not answer within %s while the owner lock was held: sweep backend %d, blocked backends=%d (read error: %v)",
-			limit, closePID, waiters, err)
+			limit, waiting.pid, waiters, err)
 	}
 	if took := answeredAt.Sub(started); took > limit {
 		t.Fatalf("DELETE answered after %s while the owner lock was held, want within %s", took, limit)
@@ -429,16 +444,40 @@ func TestAMarkedDeleteAnswersWhileTheRoomCloseWaitsForTheOwnerLock(t *testing.T)
 	if deleted.response.Code != http.StatusNoContent || deleted.response.Body.Len() != 0 {
 		t.Fatalf("delete %s returned %s, want 204 and no body", doc, deleted)
 	}
+	testwait.Until(t, "PostgreSQL to end the background close while its owner lock is still held", func() (string, bool) {
+		var inTransaction, hasLocks bool
+		var ageMS float64
+		if err := database.Pool.QueryRow(t.Context(), `
+			select exists (select from pg_stat_activity where pid = $1 and xact_start = $2),
+			       exists (select from pg_locks where pid = $1 and locktype = 'advisory'),
+			       extract(epoch from clock_timestamp() - $2::timestamptz)::double precision * 1000
+		`, waiting.pid, waiting.began).Scan(&inTransaction, &hasLocks, &ageMS); err != nil {
+			t.Fatalf("read background-close backend %d: %v", waiting.pid, err)
+		}
+		state := fmt.Sprintf("backend=%d, transaction=%t, advisory_locks=%t, age=%.0f ms", waiting.pid, inTransaction, hasLocks, ageMS)
+		if ageMS > float64(limit.Milliseconds()) && (inTransaction || hasLocks) {
+			t.Fatalf("the background close outlived its 5 s transaction bound while the issue lock stayed held: %s", state)
+		}
+		return state, ageMS >= 5000 && !inTransaction && !hasLocks
+	})
+	if !slices.Contains(service.ResidentRooms(), doc) {
+		t.Fatal("the deleted room should remain resident until a close can take the issue lock")
+	}
 	if err := holder.Rollback(t.Context()); err != nil {
 		t.Fatalf("let the issue's owner lock go: %v", err)
 	}
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		return docs.AnnounceDocumentRemoved(t.Context(), tx, doc)
+	}); err != nil {
+		t.Fatalf("send the next close notice for the deleted document: %v", err)
+	}
 	for _, socket := range sockets {
-		testwait.Receive(t, "the reconnect sweep to close the socket after taking the owner lock", socket.peer.Ended)
+		testwait.Receive(t, "the next notice to close the socket after taking the owner lock", socket.peer.Ended)
 		if got := socket.peer.CloseFrame(); got != socket.code {
-			t.Fatalf("close frame after reconnect = %d (%s), want %d", got, socket.peer.Ending(), socket.code)
+			t.Fatalf("close frame after retry = %d (%s), want %d", got, socket.peer.Ending(), socket.code)
 		}
 	}
-	testwait.Eventually(t, "the reconnect sweep to evict the deleted room", func() bool {
+	testwait.Eventually(t, "the next notice to evict the deleted room", func() bool {
 		return !slices.Contains(service.ResidentRooms(), doc)
 	})
 }
