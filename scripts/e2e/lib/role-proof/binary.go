@@ -15,26 +15,29 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/tools/go/ssa"
 	"golang.org/x/tools/go/types/typeutil"
 )
 
 type binary struct {
-	p           *program
-	id          string
-	testIDs     []string
-	linked      map[*typedPkg]bool
-	pkgs        []*typedPkg
-	taken       addresses
-	sockets     []types.Type
-	shared      []*funcNode
-	common      []*funcNode
-	inCommon    []bool
-	roots       int
-	state       *state
-	read        *reader
-	succ        map[*funcNode][]*funcNode
-	seedState   *state
-	heldState   *heldTypes
+	p         *program
+	id        string
+	testIDs   []string
+	linked    map[*typedPkg]bool
+	pkgs      []*typedPkg
+	taken     addresses
+	sockets   []types.Type
+	shared    []*funcNode
+	common    []*funcNode
+	inCommon  []bool
+	roots     int
+	state     *state
+	read      *reader
+	succ      map[*funcNode][]*funcNode
+	seedState *state
+	heldState *heldTypes
+	// zero holds what zeroVar reads, once the binary's fixpoint is solved (findZero).
+	zero        *zeroLocations
 	statePlaces map[place]bool
 	hidden      sync.Mutex
 	seedIndex   *sigIndex
@@ -141,6 +144,8 @@ func (p *program) newBinary(importPath string, deps []string) *binary {
 	for _, root := range append(slices.Clone(b.shared), tests...) {
 		b.state.activate(root)
 	}
+	b.state.solve()
+	b.findZero()
 	b.state.settle()
 	b.succ = map[*funcNode][]*funcNode{}
 	for from, tos := range b.state.edges {
@@ -1032,6 +1037,9 @@ func (b *binary) holdsEligible(fn *funcNode, logicNATS bool) bool {
 				return true
 			}
 		case site.dynamic:
+			if b.zeroCallee(site) {
+				continue
+			}
 			if logicNATS {
 				return true
 			}
@@ -1235,4 +1243,145 @@ func (c *startClosure) methodStarts(iface types.Type, m *types.Func) bool {
 	}
 	c.methMemo[key] = starts
 	return starts
+}
+
+// zeroLocations is what decides which repository fields and package-level variables hold only their
+// zero value in every run of the binary: the locations some body writes, and the fields a value
+// that leaves the walk can reach.
+type zeroLocations struct {
+	written map[*node]bool
+	escaped map[*types.Var]bool
+}
+
+// findZero reads, before the binary's fixpoint settles, which locations a run of the binary can
+// write: each body the solved fixpoint reaches, and each body a candidate by signature of a call it
+// holds with no callee, or one the walk cannot see, reaches, closed over their calls. A state on
+// the fixpoint files those candidates for this question alone, and is dropped.
+func (b *binary) findZero() {
+	ws := newState(b, b.state)
+	ws.candidates = true
+	for _, fn := range b.state.order {
+		for _, use := range b.p.template(fn).uses {
+			ws.addValueUse(use)
+		}
+	}
+	ws.settle()
+	z := &zeroLocations{written: map[*node]bool{}, escaped: map[*types.Var]bool{}}
+	for _, s := range []*state{b.state, ws} {
+		for n := range s.flowedInto {
+			z.written[n] = true
+		}
+		for n := range s.held {
+			z.written[n] = true
+		}
+	}
+	seen := map[types.Type]bool{}
+	for _, fn := range append(slices.Clone(b.state.order), ws.order...) {
+		b.escapes(fn, func(t types.Type) { b.reachedFields(t, seen, z.escaped) })
+	}
+	b.zero = z
+}
+
+// escapes calls leave with the type of each value fn's body hands where the walk cannot follow what
+// is done to it: a value converted to an interface, which reflection or code outside the
+// repository can take apart; a value converted to or from unsafe.Pointer; and each argument of a
+// call of code outside the repository, of a method of an interface the repository does not
+// declare, or of a function value.
+func (b *binary) escapes(fn *funcNode, leave func(types.Type)) {
+	if fn.fn == nil {
+		return
+	}
+	for _, block := range fn.fn.Blocks {
+		for _, instr := range block.Instrs {
+			switch x := instr.(type) {
+			case *ssa.MakeInterface:
+				leave(x.X.Type())
+			case *ssa.Convert:
+				if unsafePointer(x.Type()) || unsafePointer(x.X.Type()) {
+					leave(x.X.Type())
+					leave(x.Type())
+				}
+			case ssa.CallInstruction:
+				call := x.Common()
+				switch {
+				case call.IsInvoke():
+					if b.p.repoInterface(call.Value.Type()) {
+						continue
+					}
+				case call.StaticCallee() != nil:
+					if b.p.inRepoFunc(call.StaticCallee()) {
+						continue
+					}
+				}
+				for _, arg := range call.Args {
+					leave(arg.Type())
+				}
+			}
+		}
+	}
+}
+
+func unsafePointer(t types.Type) bool {
+	basic, ok := t.Underlying().(*types.Basic)
+	return ok && basic.Kind() == types.UnsafePointer
+}
+
+// reachedFields adds to out each field of a struct a value of t holds, through pointers, struct
+// fields and containers.
+func (b *binary) reachedFields(t types.Type, seen map[types.Type]bool, out map[*types.Var]bool) {
+	if t == nil {
+		return
+	}
+	key := b.p.intern(t)
+	if seen[key] {
+		return
+	}
+	seen[key] = true
+	switch u := t.Underlying().(type) {
+	case *types.Pointer:
+		b.reachedFields(u.Elem(), seen, out)
+	case *types.Struct:
+		for i := range u.NumFields() {
+			out[b.p.field(t, i)] = true
+			b.reachedFields(u.Field(i).Type(), seen, out)
+		}
+	case *types.Array:
+		b.reachedFields(u.Elem(), seen, out)
+	case *types.Slice:
+		b.reachedFields(u.Elem(), seen, out)
+	case *types.Map:
+		b.reachedFields(u.Key(), seen, out)
+		b.reachedFields(u.Elem(), seen, out)
+	case *types.Chan:
+		b.reachedFields(u.Elem(), seen, out)
+	}
+}
+
+// zeroVar is whether v, a field or package-level variable of a repository package, holds only its
+// zero value in every run of the binary: no body a run can reach writes it, its address is not
+// taken, and, for a field, no value that leaves the walk reaches it.
+func (b *binary) zeroVar(v *types.Var) bool {
+	if b.zero == nil || !b.p.inRepo(v.Pkg()) || b.taken.vars[v] {
+		return false
+	}
+	n := b.p.varNodeOf(v)
+	return n != nil && !b.zero.written[n] && (!v.IsField() || !b.zero.escaped[v])
+}
+
+// zeroCallee is whether each value site's callee can hold is read from a location zeroVar finds
+// holds only its zero value, so the call calls nothing.
+func (b *binary) zeroCallee(site *callSite) bool {
+	if b.zero == nil || site.iface != nil || len(site.callee) == 0 {
+		return false
+	}
+	for _, src := range site.callee {
+		if src.obj != nil {
+			return false
+		}
+		v := b.p.readVar(src.node)
+		if v == nil || !b.zeroVar(v) {
+			return false
+		}
+	}
+	return true
 }

@@ -46,8 +46,10 @@ type state struct {
 	unseenCbs  map[*callSite]string
 	// placed is the seed's binary.placedObjects; a state above the seed reads its root's.
 	placed map[place][]*object
-	work   []pending
-	track  *consulted
+	// flowedInto is each location a flow of this state moves a value into, whatever it holds.
+	flowedInto map[*node]bool
+	work       []pending
+	track      *consulted
 }
 
 type consulted struct {
@@ -194,6 +196,7 @@ func newState(b *binary, parent *state) *state {
 		calleeless: map[*callSite]bool{},
 		emptied:    map[*callSite]string{},
 		unseenCbs:  map[*callSite]string{},
+		flowedInto: map[*node]bool{},
 	}
 	if parent == nil {
 		s.takenElements()
@@ -276,6 +279,7 @@ func (s *state) addFlow(from source, to *node) {
 	if to == nil {
 		defect("a fixpoint of %s moved a value into no location", s.bin.id)
 	}
+	s.flowedInto[to] = true
 	if to.socketOnly {
 		s.addSockFlow(from, to)
 		return
@@ -294,6 +298,7 @@ func (s *state) addSockFlow(from source, to *node) {
 	if to == nil {
 		defect("a fixpoint of %s moved a value into no location", s.bin.id)
 	}
+	s.flowedInto[to] = true
 	if from.obj != nil {
 		if from.obj.socketLike() {
 			s.add(to, from.obj)
@@ -513,6 +518,9 @@ func (s *state) settle() {
 		for _, fn := range s.reachable() {
 			t := s.p.template(fn)
 			for _, site := range t.calls {
+				if s.bin.zeroCallee(site) {
+					continue
+				}
 				calleeless := s.noCallable(site)
 				if !s.isEmptied(site) {
 					switch {
@@ -576,6 +584,9 @@ func (s *state) checkRoles() {
 }
 
 func (s *state) unaccounted(site *callSite) string {
+	if s.bin.zeroCallee(site) {
+		return ""
+	}
 	callees := s.siteCallees(site)
 	switch {
 	case site.iface == nil && slices.ContainsFunc(callees, func(o *object) bool { return o.kind == objType }):
@@ -656,6 +667,9 @@ func (s *state) isFiled(f filing) bool {
 }
 
 func (s *state) reachesNoCallee(site *callSite) bool {
+	if s.bin.zeroCallee(site) {
+		return false
+	}
 	s.track.site(site)
 	for l := s; l != nil; l = l.parent {
 		if l.calleeless[site] {

@@ -362,6 +362,8 @@ type addresses struct {
 }
 
 type program struct {
+	// readVars maps the location of each read of a field or a variable to that field or variable.
+	readVars  sync.Map
 	l         *listing
 	fset      *token.FileSet
 	prog      *ssa.Program
@@ -438,6 +440,27 @@ func socketTypes(l *listing) []socketDecl {
 }
 
 func (p *program) inRepo(pkg *types.Package) bool { return pkg != nil && p.repo[pkg] != nil }
+
+// inRepoFunc is whether fn is a function of a repository package: a declaration, an instance of
+// one, a function literal in one, or SSA's wrapper of a method one declares.
+func (p *program) inRepoFunc(fn *ssa.Function) bool {
+	for fn.Parent() != nil {
+		fn = fn.Parent()
+	}
+	if origin := fn.Origin(); origin != nil {
+		fn = origin
+	}
+	obj := fn.Object()
+	return obj != nil && p.inRepo(obj.Pkg())
+}
+
+// readVar is the field or variable whose read gives n, a location a body reads such a variable
+// into, or nil.
+func (p *program) readVar(n *node) *types.Var {
+	v, _ := p.readVars.Load(n)
+	vr, _ := v.(*types.Var)
+	return vr
+}
 
 func (p *program) markAltered(files, specs, lits map[string]map[string]bool) {
 	at := func(pos token.Pos) (string, string) {

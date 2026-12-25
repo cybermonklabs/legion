@@ -85,6 +85,7 @@ func (g *generator) varRead(v *types.Var, pos token.Pos, format string, args ...
 		return []source{{node: n}}
 	}
 	r := unseenRead{node: g.p.readNode(v.Type()), unknown: g.p.unknown(pos, varPlace(v), format, args...), v: v, vn: n}
+	g.p.readVars.Store(r.node, v)
 	g.t().unseen = append(g.t().unseen, r)
 	return []source{{node: r.node}}
 }
