@@ -100,7 +100,6 @@ func (r *durableRig) rebuild(t *testing.T) {
 
 func spyOnCreates(t *testing.T, uri string, publisher *natsgo.Conn) func() []string {
 	t.Helper()
-	ctx := testwait.Context(t)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	marker := "test.durable.create." + id.New()
@@ -110,7 +109,7 @@ func spyOnCreates(t *testing.T, uri string, publisher *natsgo.Conn) func() []str
 			t.Fatalf("watch %s: %v", subject, err)
 		}
 	}
-	if err := conn.FlushWithContext(ctx); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	return func() []string {

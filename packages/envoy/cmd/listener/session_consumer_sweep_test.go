@@ -460,7 +460,7 @@ func newSweepConsumerListServer(t *testing.T) (string, *sweepConsumerListServer)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	return uri, server
