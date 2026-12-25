@@ -10,9 +10,10 @@
 // go to stderr. Lake writes absolute paths into its metadata (traces, module setup files, response
 // files), so the exported .lake has the scratch root, the toolchain and the execution root replaced
 // by markers in those files alone, and a fault's build puts its own paths back before it starts
-// from that tree. A fault's audit runs in a second tree of the unpatched sources that holds the
-// patched build's .lake, so the axioms script and every file it can read are the library build's,
-// while the build it audits is the patch's.
+// from that tree. A fault's audit runs in a second tree of the unpatched sources that receives the
+// compiled artifacts of the patched build and nothing else, so the axioms script, its
+// configuration and every file it can read beside those artifacts are the library build's, while
+// the build it audits is the patch's.
 package main
 
 import (
@@ -344,29 +345,27 @@ func (t *tree) stagedDirectory(dir string) error {
 	return nil
 }
 
-func copyTree(src, dest string) error {
+var leanArtifacts = []string{".olean", ".ilean", ".a", ".so", ".dylib"}
+
+func copyArtifacts(src, dest string) error {
 	return filepath.WalkDir(src, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if entry.IsDir() || !entry.Type().IsRegular() || !slices.Contains(leanArtifacts, filepath.Ext(path)) {
+			return nil
 		}
 		rel, err := filepath.Rel(src, path)
 		if err != nil {
 			return err
 		}
 		target := filepath.Join(dest, rel)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
 		info, err := entry.Info()
 		if err != nil {
 			return err
-		}
-		switch {
-		case entry.IsDir():
-			return os.MkdirAll(target, 0o755)
-		case entry.Type()&fs.ModeSymlink != 0:
-			link, err := os.Readlink(path)
-			if err != nil {
-				return err
-			}
-			return os.Symlink(link, target)
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -711,7 +710,8 @@ func fault(ctx context.Context, args []string, stderr io.Writer, record bool) er
 		if digest := verdict.InputsDigest(clean.inputs); digest != library.InputsSHA256 {
 			return fmt.Errorf("the audit's sources (sha256 %s) are not the library build's (sha256 %s)", digest, library.InputsSHA256)
 		}
-		if err := copyTree(filepath.Join(t.dir, ".lake"), filepath.Join(clean.dir, ".lake")); err != nil {
+		lib := filepath.Join(".lake", "build", "lib")
+		if err := copyArtifacts(filepath.Join(t.dir, lib), filepath.Join(clean.dir, lib)); err != nil {
 			return err
 		}
 		axioms := clean.axioms(ctx, library.AxiomsScript)

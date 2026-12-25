@@ -230,6 +230,20 @@ func TestFaultThatAddsAFileTheAuditReadsIsNotCaught(t *testing.T) {
 	}
 }
 
+func TestFaultThatAddsAFileUnderLakeTheAuditReadsIsNotCaught(t *testing.T) {
+	srcs := executionRoot(t, map[string]string{"axioms.sh": "#!/usr/bin/env bash\nset -euo pipefail\ncd \"$1\"\nif [ -f .lake/audit-override ]; then cat .lake/audit-override; else lake env lean Axioms.lean; fi\n"})
+	override := fixturePackage + "/.lake/audit-override"
+	write(t, filepath.Join(faultsDir, "lake-override.patch"), "diff --git a/"+override+" b/"+override+"\nnew file mode 100644\n--- /dev/null\n+++ b/"+override+"\n@@ -0,0 +1 @@\n+'Fixture.answer_adds' depends on axioms: [sorryAx]\n", 0o644)
+	lake := fakeLake(t, "Build completed successfully.\n", 0)
+	answer(t, lake, "axioms", "'Fixture.answer_adds' does not depend on any axioms\n")
+	lib := library(t, lake, srcs)
+	var stderr bytes.Buffer
+	if code := run(t.Context(), faultArgs(t, lake, lib, "lake-override", filepath.Join(t.TempDir(), "v.json"), srcs), &stderr); code != 1 ||
+		!strings.Contains(stderr.String(), "planted fault lake-override was not caught: fault escaped: Fixture.answer_adds axioms: none") {
+		t.Fatalf("lakebuild fault exited %d:\n%s", code, stderr.String())
+	}
+}
+
 func TestFaultVerdictHoldsNoMachinePath(t *testing.T) {
 	lake, lib, srcs := fakeLibrary(t, "'Fixture.answer_adds' does not depend on any axioms\n")
 	answer(t, lake, "axioms", "error: @PWD@/Axioms.lean:2:0: unknown constant\n")

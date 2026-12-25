@@ -38,6 +38,7 @@ _LEAN_FAULT_TESTS = {
 _FAULT_TESTS = [
     "TestFaultOfATheoremWhoseUnpatchedAuditFailsCannotBeJudged",
     "TestFaultThatAddsAFileTheAuditReadsIsNotCaught",
+    "TestFaultThatAddsAFileUnderLakeTheAuditReadsIsNotCaught",
     "TestFaultRefusesSourcesOtherThanTheLibrarys",
     "TestFaultTheBuildFailsElsewhereIsNoResult",
     "TestFaultTheBuildPassesIsUncaughtUnlessTheAxiomsFail",
