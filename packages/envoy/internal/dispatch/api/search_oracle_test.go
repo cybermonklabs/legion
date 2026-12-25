@@ -2854,6 +2854,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
 	const word, project, otherProject = "wombat", "ORACUT", "ORAOTH"
 	w := newSearchAtCutWorld(t, project, "Wombat census", "The wombat count for the season.")
 	w.embedder.vectors[word] = queryVector()
@@ -3057,6 +3058,8 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		running.Wait()
 	}
 
+	t.Logf("CUT_ORACLE fixture %s", time.Since(started).Round(time.Millisecond))
+	started = time.Now()
 	readCases(func(c *cutCase, read readCutAnswer) bool {
 		c.main, c.oracleErr = read(c.oracle, c.arguments, c.settings)
 		if c.oracleErr != nil {
@@ -3087,6 +3090,21 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			t.Fatalf("%s: %v", c.name, c.oracleErr)
 		}
 	}
+	t.Logf("CUT_ORACLE frozen %s", time.Since(started).Round(time.Millisecond))
+	var reusable int
+	for at := 0; at < len(cases); at += len(pages) {
+		first, second := &cases[at], &cases[at+1]
+		offset, end := pages[1].offset, pages[1].offset+pages[1].limit
+		if len(first.main.items) != len(first.main.rows) || len(first.main.rows) < end {
+			continue
+		}
+		reusable++
+		if !slices.Equal(first.main.rows[offset:end], second.main.rows) {
+			t.Errorf("CUT_ORACLE %s: ordered slice differs from the independent frozen page", second.name)
+		}
+	}
+	t.Logf("CUT_ORACLE reusable %d of %d independently checked second pages", reusable, len(cases)/len(pages))
+	started = time.Now()
 
 	swept, err := textversions.SweepToEnd(context.Background(), w.database)
 	if err != nil {
@@ -3107,6 +3125,8 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	if atTheCut != "version" {
 		t.Fatalf("%s's version at the cut is marked %q after the sweep, want 'version': the second phase would read no narrowed row at the cut", w.issue, atTheCut)
 	}
+	t.Logf("CUT_ORACLE sweep %s", time.Since(started).Round(time.Millisecond))
+	started = time.Now()
 	readCases(func(c *cutCase, read readCutAnswer) bool {
 		return t.Run(c.name, func(t *testing.T) {
 			got, err := read(c.live, c.arguments, c.settings)
@@ -3127,4 +3147,5 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			}
 		})
 	})
+	t.Logf("CUT_ORACLE live %s", time.Since(started).Round(time.Millisecond))
 }
