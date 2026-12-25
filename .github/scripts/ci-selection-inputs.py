@@ -42,6 +42,7 @@ SHARED_FILES = {
     'go.work',
     '.github/workflows/ci.yaml',
     '.github/ci-tools.yaml',
+    '.github/scripts/ci-build-and-test.sh',
     '.github/scripts/ci-selection-inputs.py',
     '.github/scripts/ci-tools.sh',
     'bazel/sh/platform-identity.sh',
