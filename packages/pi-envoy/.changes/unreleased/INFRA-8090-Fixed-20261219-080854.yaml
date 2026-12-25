@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The package's test "holds of one role abandoned under two sessions are each waited out, neither read as a newer holder" no longer fails on a slow machine: it runs on the test's clock, so only the first /new's pass is abandoned at its deadline, and the second /new's pass always finishes, its hand-back failed twice.
+time: 2026-12-19T08:08:54Z
+custom:
+  Issue: INFRA-8090
