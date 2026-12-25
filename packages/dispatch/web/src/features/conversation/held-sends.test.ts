@@ -24,6 +24,7 @@ import { agentMessagesQuery } from "../../api/queries";
 import type { Comment, Message } from "../../api/types";
 import { armHeldControl, pressOfWrite } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
+import { INBOX_THREAD_SEND } from "../inbox/inbox-row";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   FIRST_BACKOFF_MS,
@@ -152,6 +153,41 @@ test("a send that lands, with or without its answer, refreshes its session", asy
     }
   }
 });
+
+for (const kind of ["comment", "message"] as const) {
+  test(`a held ${kind} reply sent from the Inbox refreshes the thread's root read after its composer left`, async () => {
+    const client = signedIn();
+    const { held } = heldOf(keptTab(), client);
+    const answer = Promise.withResolvers<never>();
+    const send =
+      kind === "comment"
+        ? spyOn(api, "createComment").mockReturnValue(answer.promise)
+        : spyOn(api, "createMessage").mockReturnValue(answer.promise);
+    const queryKey = kind === "comment" ? ["comment", "root"] : ["issue-message", "CORE-1", "root"];
+    const observer = new QueryObserver(client, {
+      queryKey,
+      initialData: ["Root"],
+      queryFn: async () => ["Root", "My reply"],
+      staleTime: Number.POSITIVE_INFINITY,
+    });
+    const stop = observer.subscribe(() => {});
+    const key = [INBOX_THREAD_SEND, "root"];
+    try {
+      held.send(key, {
+        ...request,
+        replyTo: { actor: { id: "bob", kind: "user" }, excerpt: "", id: "root", parentKind: kind },
+      });
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      answer.resolve({} as never);
+      await waitFor(() => expect(held.get(key)).toBeUndefined());
+      expect(observer.getCurrentResult().data).toEqual(["Root", "My reply"]);
+    } finally {
+      stop();
+      send.mockRestore();
+      client.clear();
+    }
+  });
+}
 
 test("a send to a session lands with its press and the read of its conversation", async () => {
   const client = signedIn();
