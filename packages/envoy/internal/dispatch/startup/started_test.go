@@ -198,6 +198,62 @@ func deregister(t *testing.T, registrations ...*processes.Registration) {
 	}
 }
 
+func TestFleetCensusRejectsUnverifiedAndSupersededFlagReports(t *testing.T) {
+	t.Parallel()
+	fake := fakeLoopClock()
+	now := fake.Now()
+	const first, second, name = "first-registration", "second-registration", "dispatch-one"
+	keys := auth.SingleSigningKey("pod-report-test-key")
+	a := New(Deps{PodReports: &PodReportConfig{SigningKeys: keys}})
+	a.clock = fake
+	a.pods.replace([]processes.Process{
+		{ID: first, Commit: c1, StartedAt: now.Add(-time.Minute), HeartbeatAt: now},
+		{ID: second, Commit: c2, StartedAt: now.Add(-time.Minute + time.Second), HeartbeatAt: now},
+	}, databaseTime{at: now, before: now}, now)
+
+	send := func(keys auth.SigningKeys, id, flag string, at time.Time) {
+		t.Helper()
+		body, err := json.Marshal(podReport{ID: id, Pod: name, DocumentDelete: flag, At: at})
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := string(body)
+		a.NotifyFleetPod(keys.SignFor(fleetPodPurpose, payload) + "." + payload)
+	}
+	requireFlag := func(stage, commit string, flag *string) {
+		t.Helper()
+		for _, pod := range a.FleetPods() {
+			if pod.Pod != name || pod.Commit != commit {
+				continue
+			}
+			if reflect.DeepEqual(pod.DocumentDelete, flag) {
+				return
+			}
+			t.Fatalf("%s: pod %+v has flag %v, want %v", stage, pod, pod.DocumentDelete, flag)
+		}
+		t.Fatalf("%s: fleet has no pod %s serving %s", stage, name, commit)
+	}
+
+	off, on := "off", "on"
+	sent := now.Add(-2 * time.Second)
+	send(keys, first, off, sent)
+	requireFlag("valid report", c1, &off)
+	send(auth.SingleSigningKey("other-test-key"), first, on, sent.Add(time.Second))
+	requireFlag("report signed by a different key", c1, &off)
+	send(keys, first, on, sent.Add(-time.Second))
+	requireFlag("older report", c1, &off)
+
+	fake.Set(sent.Add(processes.LiveWindow))
+	requireFlag("expired report", c1, nil)
+	send(keys, second, on, sent)
+	requireFlag("expired notice for a new registration", c1, nil)
+	send(keys, second, on, now)
+	requireFlag("new registration for the same pod", c2, &on)
+	if got := a.FleetPods(); len(got) != 1 {
+		t.Fatalf("two registrations for one name produce %+v, want one pod", got)
+	}
+}
+
 // announcement is one row of server_build_announcements.
 type announcement struct {
 	seq         int64

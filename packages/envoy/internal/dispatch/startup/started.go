@@ -15,6 +15,10 @@
 // The pass that finds the fleet agreeing on its own commit is also where a change that must wait
 // for every live process to serve one build happens (Deps.Agreed): cmd/dispatch's delivery-rank
 // cutover, which commits with that agreement in the same transaction.
+//
+// The per-pod health census uses the same registry for membership and commits. Flag reports are
+// signed because a PostgreSQL login can send a notification without being a Dispatch process.
+// Reporting uses the shared listener and needs no durable rows or schema change.
 package startup
 
 import (
@@ -325,24 +329,22 @@ func (a *Announcer) lapsed(ctx context.Context) (bool, time.Time, error) {
 	var earliest *time.Time
 	if err := a.deps.Pool.QueryRow(ctx, lapseRead, a.cutoff, processes.LiveWindow.Seconds()).Scan(&lapsed, &now, &earliest); err != nil {
 		if a.pods != nil {
-			a.pods.clear()
+			a.pods.invalidate()
 		}
 		return false, time.Time{}, fmt.Errorf("read whether a live server process's heartbeat lapsed: %w", err)
 	}
-	if a.pods != nil && (lapsed || earliest == nil) {
-		a.pods.observeLapse(earliest == nil)
+	next := lapseAt(now, a.clock.Now(), earliest)
+	if a.pods != nil {
+		a.pods.observeLapse(lapsed, next)
 	}
-	return lapsed, a.lapseAt(now, earliest), nil
+	return lapsed, next, nil
 }
 
-// lapseAt is when, on a.clock, the heartbeat earliest lapses, read at now on the database's clock:
-// the database's time left until it, from a.clock's now, as every due time read on the database's
-// clock is turned into one of the loop's; the zero time where earliest is nil, no process live.
-func (a *Announcer) lapseAt(now time.Time, earliest *time.Time) time.Time {
+func lapseAt(databaseNow, localNow time.Time, earliest *time.Time) time.Time {
 	if earliest == nil {
 		return time.Time{}
 	}
-	return a.clock.Now().Add(earliest.Add(processes.LiveWindow).Sub(now))
+	return localNow.Add(earliest.Add(processes.LiveWindow).Sub(databaseNow))
 }
 
 // announced is what a whole pass's announce read.
@@ -373,13 +375,12 @@ type announced struct {
 // transaction first, whether or not the latest announcement names that commit, and runs what it
 // answers once the transaction has committed. FleetCommit is updated, and a pass that decided logs
 // fleetRead, once the transaction has committed.
-func (a *Announcer) announce(ctx context.Context) (announced, error) {
-	var censusRead bool
+func (a *Announcer) announce(ctx context.Context) (_ announced, err error) {
 	var before time.Time
 	if a.pods != nil {
 		defer func() {
-			if !censusRead {
-				a.pods.clear()
+			if err != nil {
+				a.pods.invalidate()
 			}
 		}()
 		before = a.clock.Now()
@@ -399,7 +400,7 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 	var latest *string
 	var now time.Time
 	var earliest *time.Time
-	if err := tx.QueryRow(ctx, passRead, processes.LiveWindow.Seconds()).Scan(&latest, &read.unpublished, &now, &earliest); err != nil {
+	if err := tx.QueryRow(ctx, passRead, processes.LiveWindow.Seconds(), a.pods == nil).Scan(&latest, &read.unpublished, &now, &earliest); err != nil {
 		return announced{}, fmt.Errorf("read the announcements and the earliest live heartbeat: %w", err)
 	}
 	var live []processes.Process
@@ -410,8 +411,7 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 			return announced{}, err
 		}
 		if a.pods != nil {
-			a.pods.replace(live, databaseTime{at: now, before: before})
-			censusRead = true
+			read.lapse = a.pods.replace(live, databaseTime{at: now, before: before}, a.clock.Now())
 		}
 	}
 	if read.decided {
@@ -450,21 +450,24 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 		slog.Info(fleetRead, "at", now.UTC().Format(time.RFC3339Nano), "processes", len(live), "commit", commit)
 	}
 	read.cutoff = now.Add(-processes.LiveWindow)
-	read.lapse = a.lapseAt(now, earliest)
+	if a.pods == nil {
+		read.lapse = lapseAt(now, a.clock.Now(), earliest)
+	}
 	return read, nil
 }
 
 // passRead is a whole pass's read: the commit of the announcement with the highest seq, through the
 // primary key; whether any announcement is unpublished, through the partial index of the
 // unpublished rows (migration 20261222175303_build_announcements_unpublished), since one row a
-// release is added and none is deleted; the database's now(); and the earliest heartbeat of a live
-// process, through server_processes_heartbeat_at (migration
-// 20261222175310_server_processes_heartbeat_at).
+// release is added and none is deleted; the database's now(); and, when not reading the per-pod
+// census, the earliest heartbeat of a live process through server_processes_heartbeat_at.
 const passRead = `
 	select (select commit from server_build_announcements order by seq desc limit 1),
 		exists (select from server_build_announcements where published_at is null),
 		now(),
-		(select min(heartbeat_at) from server_processes where heartbeat_at > now() - make_interval(secs => $1))`
+		case when $2::boolean then
+			(select min(heartbeat_at) from server_processes where heartbeat_at > now() - make_interval(secs => $1))
+		end`
 
 // servedByEvery is the commit every live process serves, and whether there is one: at least one
 // process is live, and each serves the same non-empty commit.

@@ -4051,10 +4051,10 @@ func TestHealthzListsEveryPodsFlagAndCommit(t *testing.T) {
 	pair := newPair(t)
 	ctx := testwait.Context(t)
 	const (
-		heartbeat  = 2 * time.Second
-		liveWindow = 3 * heartbeat
-		poll       = 50 * time.Millisecond
+		heartbeat = 2 * time.Second
+		poll      = 50 * time.Millisecond
 	)
+	liveWindow := processes.LiveWindowForHeartbeat(heartbeat)
 	type pod struct {
 		Pod            string `json:"pod"`
 		Commit         string `json:"commit"`

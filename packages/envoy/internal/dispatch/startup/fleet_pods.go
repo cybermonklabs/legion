@@ -42,10 +42,11 @@ type FleetPod struct {
 type podCensus struct {
 	config PodReportConfig
 
-	mu      sync.Mutex
-	sample  databaseTime
-	known   bool
-	members map[string]podMember
+	mu         sync.Mutex
+	sample     databaseTime
+	known      bool
+	validUntil time.Time
+	members    map[string]podMember
 }
 
 type podMember struct {
@@ -71,40 +72,58 @@ func (d databaseTime) earliest(at time.Time) time.Time {
 	return d.before.Add(at.Sub(d.at))
 }
 
-func (p *podCensus) replace(live []processes.Process, sample databaseTime) {
+func (p *podCensus) replace(live []processes.Process, sample databaseTime, readAt time.Time) time.Time {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	members := make(map[string]podMember, len(live))
-	for _, row := range live {
+	var earliest *time.Time
+	for i := range live {
+		row := &live[i]
 		member := p.members[row.ID]
 		if !row.StartedAt.Equal(member.startedAt) {
 			member.report = nil
 		}
 		member.commit, member.startedAt = row.Commit, row.StartedAt
 		members[row.ID] = member
+		if earliest == nil || row.HeartbeatAt.Before(*earliest) {
+			earliest = &row.HeartbeatAt
+		}
 	}
 	p.members, p.sample = members, sample
 	p.known = true
+	next := lapseAt(sample.at, readAt, earliest)
+	p.setNextLapse(next)
+	return next
 }
 
-func (p *podCensus) clear() {
+func (p *podCensus) invalidate() {
 	p.mu.Lock()
 	p.known = false
-	p.members = nil
 	p.mu.Unlock()
 }
 
-func (p *podCensus) observeLapse(empty bool) {
+func (p *podCensus) observeLapse(lapsed bool, next time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.known = empty
-	if empty {
+	switch {
+	case next.IsZero():
+		p.known = true
 		p.members = nil
+	case lapsed:
+		p.known = false
+	}
+	p.setNextLapse(next)
+}
+
+func (p *podCensus) setNextLapse(next time.Time) {
+	p.validUntil = next
+	if !next.IsZero() {
+		p.validUntil = next.Add(statementTimeout)
 	}
 }
 
 // FleetPods returns the last verified live census, or nil when none is current.
-// A non-nil DocumentDelete points to a read-only report value.
+// It allows one statement timeout for the scheduled lapse read to renew the census.
 func (a *Announcer) FleetPods() []FleetPod {
 	if a == nil || a.pods == nil {
 		return nil
@@ -112,7 +131,7 @@ func (a *Announcer) FleetPods() []FleetPod {
 	p := a.pods
 	p.mu.Lock()
 	now := a.clock.Now()
-	if !p.known {
+	if !p.known || !p.validUntil.IsZero() && !now.Before(p.validUntil) {
 		p.mu.Unlock()
 		return nil
 	}
