@@ -873,11 +873,11 @@ func TestExecReadsAMigrationUnderItsTextSettings(t *testing.T) {
 		{"a session set of backslash_quote off", sessionSet("set backslash_quote = off"), "backslash_quote", "off", escapedQuote, escapedQuoteValue},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			tree, err := parseTree(row.sql)
+			tree, err := ParseTree(row.sql)
 			if err != nil {
 				t.Fatalf("libpg_query refused %q: %v", row.sql, err)
 			}
-			statements, ok := statementsOf(row.sql, tree)
+			statements, ok := StatementsOf(row.sql, tree)
 			if !ok || len(statements) != 1 {
 				t.Fatalf("libpg_query read %d statements (ok %v), want one", len(statements), ok)
 			}

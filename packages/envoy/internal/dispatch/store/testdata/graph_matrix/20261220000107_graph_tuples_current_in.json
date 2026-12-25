@@ -1,0 +1,7 @@
+{
+  "basis": "-- pgmigrate:non-transactional, then one create index concurrently if not exists graph_tuples_current_in on graph_tuples: graph_tuples is the touch and the index build's target.",
+  "mode": "nontransactional",
+  "allowed": ["graph_tuples"],
+  "required": ["graph_tuples"],
+  "target": "graph_tuples"
+}

@@ -1,0 +1,7 @@
+{
+  "basis": "create table merge_bot_merges … foreign key (repo, staging) references merge_bot_stagings (repo, id), then four create [unique] index … on merge_bot_merges: merge_bot_stagings, which the foreign key names, and the table this file creates, whose indexes it builds, are the touches, each taken by the first lock.",
+  "mode": "transactional",
+  "allowed": ["merge_bot_merges", "merge_bot_stagings"],
+  "required": ["merge_bot_merges", "merge_bot_stagings"],
+  "first": ["merge_bot_merges", "merge_bot_stagings"]
+}
