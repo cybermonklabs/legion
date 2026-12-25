@@ -221,6 +221,11 @@ module mark_copy {
   pure def agree(r: MarkRec, c: Copy): bool =
     if (r.has) c.key == "live" and c.g == r.g and c.n == r.n and c.ended == r.ended and c.kind == r.kind and c.ver >= r.ver
     else c.key != "live"
+  /// The copy holds an end that its record lacks: an end of a standing record, or an end (b) over a recorded end (a) of
+  /// the same N, which fan-out applies (B item: (b) over (a) applies (b)).
+  pure def endAhead(r: MarkRec, c: Copy): bool =
+    c.key == "live" and c.ended and r.has and c.g == r.g and c.n >= r.n and c.ver > r.ver
+      and (not(r.ended) or (c.kind == "b" and r.kind == "a" and c.n == r.n))
 
   // ===== Writes =====
   /// The copy, by compare-and-set on the copy's revision, in an atomic batch with the partition's owner key at the
@@ -573,8 +578,7 @@ module mark_copy {
     val r = rec(s)
     val c = cpy(s)
     all {
-      free, canAct(s), not(w.mkFull), c.key == "live", c.ended, not(c.pend.has),
-      (r.has and not(r.ended) and c.g == r.g and c.n >= r.n and c.ver > r.ver) or not(r.has),
+      free, canAct(s), not(w.mkFull), c.key == "live", c.ended, not(c.pend.has), endAhead(r, c) or not(r.has),
       recOk(w.mk, s, r.rev, recOf(c, w.fo.term)),
       val x = { ...w, mk: putRec(w.mk, s, recOf(c, w.fo.term)) }
       val key = if (ownKey(s).has and ownKey(s).g == c.g and ownKey(s).n == c.n and ownKey(s).ans < 0) "own" else "op"
@@ -711,7 +715,7 @@ module mark_copy {
         // After a new identity of envoy_fanout alone the records are current: the copy is rewritten from the record,
         // a restored tombstone among them, and no record is deleted (copy rules v7, line 55).
         if (c.key == "tomb") (if (fc and not(mc) and not(plain)) "copy" else "delete")
-        else if (c.ended and not(r.ended)) "forward"
+        else if (c.ended and (not(r.ended) or (c.kind == "b" and r.kind == "a" and c.g == r.g and c.n == r.n))) "forward"
         else if (mc and not(plain)) "forward"
         else if (plain and c.term == t) ""
         else "back"
@@ -926,7 +930,7 @@ module mark_copy {
   def quiet(s: str): bool =
     w.fo.up and marksCurrent and w.fo.recon == "" and not(w.fo.work.has and w.fo.work.s == s)
     and not(w.flights.exists(f => f.s == s)) and not(w.fo.pendv.get(s).has) and not(cpy(s).pend.has)
-    and not(cpy(s).key == "live" and cpy(s).ended and rec(s).has and not(rec(s).ended) and cpy(s).ver > rec(s).ver)
+    and not(endAhead(rec(s), cpy(s)))
     and not(cpy(s).heldEnd.has)
   val settledAgree = SESSIONS.forall(s => quiet(s) implies agree(rec(s), cpy(s)))
   /// A mark is answered applied only where a live head names its owner and binding and no end of that N stands.

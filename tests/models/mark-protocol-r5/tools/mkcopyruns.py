@@ -143,6 +143,12 @@ RUNS = {
         "Copy rules v7 lines 239-241: an end (b) of N on a record that (a) ended at N applies (b).",
         MARK + END + ['ownerDeletes("S")', 'fanEnd("S", "own")'] + WRITE + ['hear("S")'],
         'rec("S").ended and rec("S").kind == "b"', None),
+    "endBOverARefusedFullTest": (
+        "Copy rules v7 lines 239-241 with spec v19's background retry: the full bucket refuses the record write of an end\n"
+        "  /// (b) over (a) at one N; its copy holds (b), the record (a), and the retry from the copy lands once room frees.",
+        MARK + END + ['ownerDeletes("S")', 'fanEnd("S", "own")', 'fanCopy', 'fills', 'fanRecord', 'roomFrees',
+                      'fanEndRetry("S")', 'hear("S")'],
+        'rec("S").ended and rec("S").kind == "b" and agree(rec("S"), cpy("S"))', None),
     "refusedFullUnderGateTest": (
         "Spec v19 line 135: under the gate a mark is answered refused: full where the bucket is full.",
         ['takeBackup', 'repairMarks', 'fanStarts', 'fills', 'ownerSuspend("S")', 'fanMarkGated', 'hear("S")'],

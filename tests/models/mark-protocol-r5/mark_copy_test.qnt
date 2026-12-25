@@ -543,6 +543,33 @@ module mark_copy_test {
     .then(hear("S")).expect(allInvariants)
     .expect(rec("S").ended and rec("S").kind == "b")
 
+  /// Copy rules v7 lines 239-241 with spec v19's background retry: the full bucket refuses the record write of an end
+  /// (b) over (a) at one N; its copy holds (b), the record (a), and the retry from the copy lands once room frees.
+  action endBOverARefusedFullTest_1 = init
+    .expect(allInvariants)
+    .then(ownerSuspend("S")).expect(allInvariants)
+    .then(fanMark).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+    .then(fanAnswer).expect(allInvariants)
+    .then(hear("S")).expect(allInvariants)
+    .then(ownerEnd("S")).expect(allInvariants)
+    .then(fanEnd("S", "own")).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+  run endBOverARefusedFullTest = endBOverARefusedFullTest_1
+    .then(fanAnswer).expect(allInvariants)
+    .then(hear("S")).expect(allInvariants)
+    .then(ownerDeletes("S")).expect(allInvariants)
+    .then(fanEnd("S", "own")).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fills).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+    .then(roomFrees).expect(allInvariants)
+    .then(fanEndRetry("S")).expect(allInvariants)
+    .then(hear("S")).expect(allInvariants)
+    .expect(rec("S").ended and rec("S").kind == "b" and agree(rec("S"), cpy("S")))
+
   /// Spec v19 line 135: under the gate a mark is answered refused: full where the bucket is full.
   run refusedFullUnderGateTest = init
     .expect(allInvariants)
