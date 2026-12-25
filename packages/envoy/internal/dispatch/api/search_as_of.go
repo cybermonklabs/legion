@@ -352,6 +352,7 @@ func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool,
 }
 
 func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds) string {
+	project := meaningOneProjectJoined.candidateProject
 	issueThen := searchAsOfIssueThen(cut, "key", "project_key", "title", "status", "created_by", "updated_at")
 	issue := `meaning_issue_candidates as (
   select w.item as issue_key, w.item as id, w.kept->>'title' as issue_title, w.kept->>'status' as issue_status,
@@ -363,7 +364,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                     select i.key, i.title, i.status, i.updated_at, present_issue.title as present_title
                       from public.issues present_issue`+issueThen+`, q
                      where present_issue.key = e.id`+
-			meaningOneProjectJoined.candidateProject("i.project_key")+" and "+searchReadable("i.project_key")+searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince)+`
+			project("i.project_key")+" and "+searchReadable("i.project_key")+searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince)+`
                   )
                   select * from issue_row
                 ) i
@@ -373,7 +374,8 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                  and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)`, "limit $7") + `
 ),
 ` + searchMeaningIssueProjection
-	askProject, messageProject := "", ""
+	askProject := " and " + searchAsOfAsksOfEveryProject
+	messageProject := project(searchAsOfIssueProject("m.issue_key"))
 	if scope == meaningOneProject {
 		askProject, messageProject = " and "+searchAsOfAsksOfProject, " and "+searchAsOfMessagesOfProject
 	}
@@ -466,13 +468,18 @@ func searchAsOfEntryIssueAtCut(cut string) string {
 }
 
 func searchAsOfAskWindowProject(cut string, scope meaningProjectScope) string {
+	issueProject := "true"
 	if scope != meaningOneProject {
-		return "true"
+		issueProject = searchAsOfIssueProject(searchAsOfEntryIssue) + " = $2"
 	}
 	return `(case when ` + searchAsOfEntryIssue + ` is null or $2 = '' then true
-                       when ` + searchAsOfEntryIssueAtCut(cut) + ` then true
+                       when ` + searchAsOfEntryIssueAtCut(cut) + ` then ` + issueProject + `
                        else (select ` + searchAsOfAskDocumentProject + ` = $2 from public.asks k where k.id = ` + windowItemUUID + `)
                   end)`
+}
+
+func searchAsOfIssueProject(key string) string {
+	return "(select present_issue.project_key from public.issues present_issue where present_issue.key = " + key + ")"
 }
 
 var searchSeesEveryProject = `(select ` + access.EveryProjectClause(searchViewer) + `)`
@@ -496,6 +503,11 @@ const (
                    or case when k.issue_key is null then ` + searchAsOfAskDocumentProject + ` = $2 end)`
 	searchAsOfMessagesOfProject = `($2 = '' or m.issue_key in ` + searchAsOfProjectIssues + `)`
 )
+
+var searchAsOfAsksOfEveryProject = `($2 = '' or coalesce(` + searchAsOfIssueProject("k.issue_key") + `, ` + searchAsOfAskDocumentProject + `) = $2
+                   or case when k.issue_key is not null then ` + searchAsOfAskBlockProject + ` = $2 end)`
+
+const searchAsOfAskBlockProject = `(select present_block.project_key from public.artifacts present_block where present_block.id = k.block_artifact_id)`
 
 func searchAsOfIssueStatus(present, cut string) string {
 	return `(case when ` + asof.IssueUnchangedAfter(present, cut) + ` then ` + present + `.status
