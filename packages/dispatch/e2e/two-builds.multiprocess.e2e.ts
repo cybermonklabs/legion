@@ -854,7 +854,7 @@ async function walk(
 const walkTimeout = 300_000;
 
 // SLOW(>=2s): a walk of every route, one page load each, each waiting on its own content.
-test("every route renders with its page from Dispatch A and every asset from Dispatch B", async ({
+test("every route renders with its page from Dispatch A and every asset from Dispatch B @two-builds-page-a", async ({
   browser,
 }) => {
   test.setTimeout(walkTimeout);
@@ -862,7 +862,7 @@ test("every route renders with its page from Dispatch A and every asset from Dis
 });
 
 // SLOW(>=2s): a walk of every route, one page load each, each waiting on its own content.
-test("every route renders with its page from Dispatch B and every asset from Dispatch A", async ({
+test("every route renders with its page from Dispatch B and every asset from Dispatch A @two-builds-page-b", async ({
   browser,
 }) => {
   test.setTimeout(walkTimeout);
@@ -899,7 +899,7 @@ async function focusedTab(
   return { builds, page };
 }
 
-test("a tab of build A focused while A and B are both live shows no new-version notice", async ({
+test("a tab of build A focused while A and B are both live shows no new-version notice @two-builds-page-a", async ({
   browser,
 }) => {
   const { builds: answer, page } = await focusedTab(browser, "a");
@@ -915,7 +915,7 @@ test("a tab of build A focused while A and B are both live shows no new-version 
   }
 });
 
-test("a tab of build B focused once only build A is live shows the new-version notice", async ({
+test("a tab of build B focused once only build A is live shows the new-version notice @two-builds-page-b", async ({
   browser,
 }) => {
   const { a, b } = given.dists;
@@ -1186,7 +1186,7 @@ async function roll(
 }
 
 // SLOW(>=2s): a stop and a start of one Dispatch process, every lazy file of a build fetched, and
-test("a tab of build A loads each of its lazy files from build B after a roll that stopped every process of A", async ({
+test("a tab of build A loads each of its lazy files from build B after a roll that stopped every process of A @two-builds-roll-a", async ({
   browser,
 }) => {
   test.setTimeout(walkTimeout);
@@ -1203,7 +1203,7 @@ test("a tab of build A loads each of its lazy files from build B after a roll th
 });
 
 // SLOW(>=2s): a stop and a start of one Dispatch process, every lazy file of a build fetched, and
-test("a tab of build B loads each of its lazy files from build A after a roll that stopped every process of B", async ({
+test("a tab of build B loads each of its lazy files from build A after a roll that stopped every process of B @two-builds-roll-b", async ({
   browser,
 }) => {
   test.setTimeout(walkTimeout);
@@ -1219,7 +1219,7 @@ test("a tab of build B loads each of its lazy files from build A after a roll th
   }
 });
 
-test("a missing asset answers 404 with a JSON body from each build's process, never HTML", async ({
+test("a missing asset answers 404 with a JSON body from each build's process, never HTML @two-builds-roll-a", async ({
   page,
 }) => {
   const missing = "/assets/index-missing.js";
@@ -1394,14 +1394,14 @@ test.describe(() => {
   }
 
   // SLOW(>=2s): Dispatch B started again on R, a stop and a start of one Dispatch process, every
-  test("a tab of build A loads each of its lazy files from the retention build R after a roll that stopped every process of A, beside the retention pair", async ({
+  test("a tab of build A loads each of its lazy files from the retention build R after a roll that stopped every process of A, beside the retention pair @two-builds-roll-a", async ({
     browser,
   }) => {
     await rollBesideRetention(browser, "a");
   });
 
   // SLOW(>=2s): Dispatch B started again on R, a stop and a start of one Dispatch process, every
-  test("a tab of the retention build R loads each of its lazy files from build A after a roll that stopped every process of R, beside the retention pair", async ({
+  test("a tab of the retention build R loads each of its lazy files from build A after a roll that stopped every process of R, beside the retention pair @two-builds-roll-b", async ({
     browser,
   }) => {
     await rollBesideRetention(browser, "b");

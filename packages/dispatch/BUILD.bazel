@@ -1180,17 +1180,17 @@ _MULTIPROCESS_PHASES = [
     ),
 ] + [
     (
-        "two_builds_%d" % shard,
+        "two_builds_%d" % (index + 1),
         [
             "two-builds",
-            "--shard=%d/3" % shard,
+            phase,
         ],
         [
             "e2e/two-builds.multiprocess.e2e.ts",
             _MULTIPROCESS_RELEASE,
         ],
     )
-    for shard in range(1, 4)
+    for index, phase in enumerate(["page-a", "page-b", "roll-a", "roll-b"])
 ]
 
 # If this test fails because it is brittle, delete it.
