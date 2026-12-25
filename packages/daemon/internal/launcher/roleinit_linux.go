@@ -105,13 +105,25 @@ func roleWorkspace(ctx context.Context) error {
 
 func startInRoleWorkspace(ctx context.Context, run workspace.Runner, dir, branch, at string) error {
 	if branch != "" {
-		task, err := workspace.ProvisionTaskAt(ctx, ctx, run, dir, branch, at, func(line string) {
+		issue := dir
+		rel, virtual := inVirtualRoot(dir)
+		if virtual {
+			issue = filepath.Join(workspace.WorkspaceRoot(virtualStateDir), rel)
+		}
+		task, err := workspace.ProvisionTaskAt(ctx, ctx, run, issue, branch, at, func(line string) {
 			fmt.Fprintln(os.Stderr, "role-init: "+line)
 		})
 		if err != nil {
 			return fmt.Errorf("prepare the task's working copy: %w", err)
 		}
-		dir = task.Dir
+		start := task.Dir
+		if virtual {
+			start = filepath.Join(filepath.Dir(dir), filepath.Base(task.Dir))
+			if err := linkTaskCopy(start, task.Dir); err != nil {
+				return err
+			}
+		}
+		dir = start
 	}
 	if err := os.Chdir(dir); err != nil {
 		return fmt.Errorf("start the role in %s: %w", dir, err)

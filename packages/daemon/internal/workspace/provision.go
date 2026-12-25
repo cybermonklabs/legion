@@ -484,6 +484,9 @@ func ProvisionTaskAtWithSource(ctx, checkout context.Context, run Runner, issueW
 		return Workspace{}, fmt.Errorf("the shared clone %s is not there; the working copy of branch %s is a workspace of it, which the issue's provisioning makes", task.Clone, branch)
 	}
 
+	if err := os.MkdirAll(filepath.Dir(task.Dir), 0o700); err != nil {
+		return Workspace{}, fmt.Errorf("create workspace parent: %w", err)
+	}
 	unlockCopy, err := lockTaskCopy(ctx, task.Dir, log)
 	if err != nil {
 		return Workspace{}, err

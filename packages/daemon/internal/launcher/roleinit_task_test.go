@@ -17,10 +17,21 @@ import (
 )
 
 func TestRoleStartsInTheTaskCopyAndReusesIt(t *testing.T) {
+	t.Run("checkout", func(t *testing.T) { testRoleStartsInTheTaskCopy(t, false) })
+	t.Run("virtual pod using its issue checkout", func(t *testing.T) { testRoleStartsInTheTaskCopy(t, true) })
+}
+
+func testRoleStartsInTheTaskCopy(t *testing.T, virtual bool) {
+	t.Helper()
 	root := t.TempDir()
 	t.Chdir(root)
 	f := newReadFixture(t, root, t.TempDir())
-	t.Setenv("LEGION_WORKSPACE", f.ws)
+	issueDir := f.ws
+	if virtual {
+		useVirtualPaths(t, filepath.Join(root, "vws", "workspaces"), filepath.Join(root, "state"))
+		issueDir = linkFallback(t, f.ws, f.ws)
+	}
+	t.Setenv("LEGION_WORKSPACE", issueDir)
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -33,18 +44,18 @@ func TestRoleStartsInTheTaskCopyAndReusesIt(t *testing.T) {
 		map[string]string{"git": localGit, "jj": fixturegit.CompiledJJ(t)})
 	at := f.run.Run(f.clone, "git", "rev-parse", "refs/remotes/origin/main")
 	const branch = "legion/LEGION-208.test"
-	taskDir := f.ws + ".test"
+	taskDir := issueDir + ".test"
 	issueFile := filepath.Join(f.ws, "base.txt")
 	if err := os.WriteFile(issueFile, []byte("the issue is still working\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ctx := testwait.Context(t)
-	if err := startInRoleWorkspace(ctx, run, f.ws, branch, at); err != nil {
+	if err := startInRoleWorkspace(ctx, run, issueDir, branch, at); err != nil {
 		t.Fatal(err)
 	}
-	pwd, err := exec.Command("/bin/pwd").Output()
-	if err != nil || strings.TrimSpace(string(pwd)) != taskDir {
-		t.Fatalf("role child ran in %q, %v; want %s", strings.TrimSpace(string(pwd)), err, taskDir)
+	child, err := exec.Command("/bin/sh", "-c", `pwd -P; printf '%s\n' "$LEGION_WORKSPACE"`).Output()
+	if lines := strings.Split(strings.TrimSpace(string(child)), "\n"); err != nil || len(lines) != 2 || lines[0] != f.ws+".test" || lines[1] != issueDir {
+		t.Fatalf("role child reported %q, %v; want cwd %s and LEGION_WORKSPACE %s", child, err, f.ws+".test", issueDir)
 	}
 	if body, err := os.ReadFile(filepath.Join(taskDir, "base.txt")); err != nil || string(body) != "base\n" {
 		t.Errorf("task copy's base.txt = %q, %v; want the requested revision, not the issue's files", body, err)
@@ -52,24 +63,27 @@ func TestRoleStartsInTheTaskCopyAndReusesIt(t *testing.T) {
 	if body, err := os.ReadFile(issueFile); err != nil || string(body) != "the issue is still working\n" {
 		t.Errorf("issue copy's base.txt = %q, %v; want its uncommitted work unchanged", body, err)
 	}
-	if got := os.Getenv("LEGION_WORKSPACE"); got != f.ws {
-		t.Errorf("LEGION_WORKSPACE = %q, want the issue copy %s", got, f.ws)
+	if got := f.run.Run(taskDir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id"); got != at {
+		t.Errorf("jj in the plugin's task directory found %q, want the task at %s", got, at)
 	}
 	work := filepath.Join(taskDir, "work.txt")
 	if err := os.WriteFile(work, []byte("task work\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if body, err := os.ReadFile(filepath.Join(f.ws+".test", "work.txt")); err != nil || string(body) != "task work\n" {
+		t.Errorf("the issue disk has %q, %v written through the task path, want the task's work", body, err)
+	}
 	missing := strings.Repeat("f", 40)
-	if err := startInRoleWorkspace(ctx, run, f.ws, branch, missing); err != nil {
+	if err := startInRoleWorkspace(ctx, run, issueDir, branch, missing); err != nil {
 		t.Errorf("the next launch could not reuse its existing copy: %v", err)
 	}
 	if body, err := os.ReadFile(work); err != nil || string(body) != "task work\n" {
 		t.Errorf("the next launch found %q, %v in the task's work, want it unchanged", body, err)
 	}
-	if err := startInRoleWorkspace(ctx, run, f.ws, "legion/LEGION-208.missing", missing); err == nil {
+	if err := startInRoleWorkspace(ctx, run, issueDir, "legion/LEGION-208.missing", missing); err == nil {
 		t.Error("role setup succeeded for a missing revision in a new copy")
 	}
-	if _, err := os.Stat(f.ws + ".missing"); !os.IsNotExist(err) {
-		t.Errorf("role setup left a copy for the missing revision: %v", err)
+	if _, err := os.Lstat(issueDir + ".missing"); !os.IsNotExist(err) {
+		t.Errorf("role setup left a path for the missing revision: %v", err)
 	}
 }
