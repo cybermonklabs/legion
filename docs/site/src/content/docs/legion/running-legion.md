@@ -18,7 +18,7 @@ in your cluster, from one published worker image, and every agent of that issue 
 | A host for the daemon | Reachable from the pods on two ports: the API (`port`, 13370 by default) and the worker stream (`worker_stream_port`, the API port plus one). |
 | Postgres | Two databases: one for the daemon's record (`postgres_dsn`, or `LEGION_POSTGRES_DSN` in its environment), and one for the agents' conversations, which every pod reaches directly (`runtime.kubernetes.session_store`, required, with its key: `postgres` with `session_dsn_secret`, or `cloudsql-iam` with `session_database`; an issue pod's disk is deleted with the pod, so a conversation kept on it would die with it). The second may be another database of the same server; its login needs `USAGE, CREATE ON SCHEMA public`, since Oh My Pi creates its own two tables there. |
 | [Dispatch](/legion/dispatch/) | Its URL and a bearer token for Legion's agents, and, for the issues that name no repository, the project's default repository, set in Dispatch ([below](#the-projects-repositories)). |
-| The Envoy listener and NATS | The listener's URL and API token, and the NATS URLs. The daemon reads Dispatch's issue events and each repository's GitHub events from Envoy's notification stream on NATS, and reaches agents through the listener. [Envoy](/legion/dispatch/envoy/) covers how a repository's webhooks reach the listener and the NATS subjects the daemon's user needs. |
+| The Envoy listener and NATS | The listener's URL and API token, and the NATS URLs. The daemon reads Dispatch's issue events from Envoy's notification stream on NATS, and reaches agents through the listener. [Envoy](/legion/dispatch/envoy/) covers how a repository's webhooks reach the listener and the NATS subjects the daemon's user needs. |
 | Three GitHub Apps | An **implement** App (the identity of the implementer, the merger and each role of the type implementation that an issue's plan defines), a **review** App (every other role's) and an **Envoy** App (the webhook that feeds Envoy, and Dispatch's GitHub reads), each installed on the owner of every repository Legion works, with its private key ([below](#the-github-apps)). |
 | The worker image | `ghcr.io/cybermonklabs/legion-worker`, pinned by digest. |
 | A model route | An Oh My Pi provider file and settings overlay, and the credential they read ([below](#the-model-route)). |
@@ -93,8 +93,8 @@ Once the API serves, the daemon prepares each repository its records name, besid
 also prepares a repository when the first issue on it is admitted, and when a launch works a
 repository that no live record names. To prepare a
 repository is to read both role Apps' installations on it, its name and default branch as GitHub
-has them, and Dispatch's webhook App on it, and then to hear its GitHub events and, under
-`runtime: kubernetes`, to keep its cache.
+has them, and Dispatch's webhook App on it, and then, under `runtime: kubernetes`, to keep its
+cache.
 
 A repository that either App is missing from, or that GitHub does not have, changes no record:
 `legion state` prints a `repository <owner/name>: <why>` line for it, `legion state --json` shows
@@ -192,8 +192,6 @@ For an issue in `merging`, or held from it but not for its children, a push to i
 daemon's start where the record owes it a read, each ask for a single merge-state read, with no
 ladder or follow-up on `unknown`.
 Each of these reads addresses one issue's own pull request, not a listing of open pull requests.
-A cancelled run of a [watched workflow](#legionyaml) triggers a read of the workflow's newest runs on its branch.
-The daemon reads them once more if the first read succeeds but finds no replacement.
 Each launch gets its role file, `.legion/roles/<role>.md`, at its repository's default-branch commit, and asks GitHub nothing for it when the daemon knows that commit and holds a copy read at it.
 The daemon learns that commit from the branch's pushes: a push that moves the branch on from the commit the daemon knows names the new commit, so the first launch of each role after it reads only the file at it, once, and the launches between pushes read nothing.
 A launch reads the branch's head first, and the file at it, until the daemon has heard a push to the branch since a launch first read it, after a push that does not follow the commit the daemon knows or that deleted the branch, and an hour after the daemon last learned the commit.
@@ -208,116 +206,10 @@ Envoy's settlement names the head's check runs and commit statuses. The listener
 `success`, `failure` or `error` status that its own App's webhook delivers (`ENVOY_MERGE_WINDOW_APP_ID`).
 Whether the merge happens is GitHub's to decide, under the rules that repository sets.
 
-The daemon's GitHub consumer also hears the messages of cipher's GitHub Event Streams subscriber,
-on `notifications.github.<owner>.<repo>.stream.<number>.<type>` under each repository it hears:
-GitHub's `merge_conflict`, `head_changed`, `state_changed`, `review_submitted` and
-`check_suite_status_changed`, with the envelope source `github` and GitHub's CloudEvent as the
-payload, and cipher's own `read` of the pull request and `unwatched` notice, with the source
-`envoy`. The subject names the pull request: the repository is the heard one whose subject prefix
-is the subject's, and the number is the token after `stream`. A `merge_conflict`, a `read` and an
-`unwatched` each decode to a fact and the four other types to none, and nothing acts on them yet:
-this release takes them without giving them up, so it can run before cipher publishes any. The
-daemon gives up, as `undecodable`
-([A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)), a
-stream message of a type cipher does not publish or of another source than its type's, one whose
-subject prefix two heard repositories share, and a `read` or `unwatched` whose payload breaks its
-contract: a `read` names `head_sha` and an RFC 3339 `read_at`, and an `unwatched` its `reason`.
-
-The read as the workflow runtime starts and the read after a handoff can bring the record up
-to date when a GitHub webhook is still waiting behind the daemon's GitHub consumer or never
-arrives — GitHub can fail to deliver one, and Dispatch's redelivery sweep asks GitHub for it again
-after 2, 4, 8, 16 and 32 minutes, then every hour, for up to 72 hours after the first failure, so
-after an outage it can come hours late. The start reads an open pull request only where its record
-owes the start a read; any other is brought up to date by its next webhook, Dispatch's redelivery
-of a failed one, or the read after its next handoff. Here is what those reads apply and what still
-needs a webhook or a separate read:
-
-- **An opened or reopened pull request, in any phase.** An issue whose record holds no open pull
-  request of its task has its task's branch, `legion/<KEY>`, looked up. Each open pull request on
-  that branch that the daemon does not record open is applied as its opened webhook would be,
-  and none replaces another. This holds only for the
-  repository itself, not a fork, and is a reopen when the record holds the same pull request. The
-  workflow records it in whatever phase the issue is. An implementing issue whose implementer
-  completed moves on to its task's next step, or to its merge and its retro where that step is the
-  task's last (toward its retro, before its merge, on a run from before the retro moved beside the
-  merge). Each open pull request the record holds is read too, after a handoff and, where its
-  record owes the start a read, at the start, each in its own repository.
-
-- **The links of each running issue.** As the workflow runtime starts, the daemon also reads from
-  Dispatch the links of each issue in the workflow, and reads each linked pull request from GitHub
-  in its own repository: a link that went while the daemon was down is removed, a link that came
-  is recorded, and a linked pull request that merged meanwhile is applied as its merge.
-  A failed webhook App lookup is an incomplete linked-pull-request read, not an unserved refusal.
-  The boot queues that read in the durable outbox, including for a link saved as unserved or unreadable, and the outbox retries failures on its existing backoff.
-  Once the lookup answers that the App is installed, the next retry records eligible pull requests and clears their saved refusals without link edits or another restart.
-  A confirmed missing App or a Dispatch older than the webhook-check route remains a deterministic unserved refusal, checked again at a later boot or a change of the issue's links.
-  A merge made before the current run remains excluded.
-  An issue already done is not read, so its links reopen nothing.
-
-- **A merge or an unmerged close.** The task's start and handoff reads record GitHub's merge,
-  as do the merge-state ladder, the base's batch and the conflict confirm.
-  They record GitHub's actual merged head, merge commit, base and merge time, even when the record
-  holds an older head or a whole GraphQL answer reports a merge after an open REST answer.
-  A merged answer ends that reader without a head follow, mergeability fact or review read.
-  The merge-queue read and the read of linked pull requests also record merges.
-  The task's start and handoff reads apply a close without merging as its webhook would.
-  A recorded merge finishes the task that waits on that pull request, without ending unrelated work.
-  The issue moves to `verifying` after its tasks finish and no linked pull request holds its close.
-  It still waits for its checks and for the issues beneath it ([the close](/legion/legion/concepts/#the-close)).
-  The daemon tells the architect `pr-merged` if a task is not yet waiting on its merge, or `pr-holds-close` for an open linked pull request holding the close.
-  A close without merging tells the architect
-  `pr-closed-others-open` while another pull request of the issue that holds the close is open:
-  one the issue links, or the task's own. Another open pull request on the task's branch that the
-  issue does not link holds nothing. The close of the last one that holds the close first reads
-  the task's branch on GitHub again, judges the wait of the merge again, and tells
-  `pr-closed-unmerged` only where that read finds none open that holds the close and no merge
-  moves the issue on.
-  Merging one task does not close another task's pull request.
-  The architect decides whether to close a pull request whose work was delivered by another merge.
-- **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict
-  confirm follow a head GitHub shows open but the record does not hold.
-  They first apply the unrecorded pushes they can rebuild from GitHub's branch activity, oldest
-  first, then the synchronize its webhook would have carried, under GitHub's `updated_at` clock.
-  A read older than the record's clock moves nothing.
-  The synchronize also applies nothing if the recorded head or its clock changed after the read's
-  lookup, checked inside the synchronize's transaction.
-  A push the read cannot rebuild is left to its own webhook.
-  The merge-queue read remains bound to its head and applies no synchronize.
-- **A mergeability and a merge state.** GitHub's own answer for the head is recorded. It is what
-  a head conflicting with its base is read from, and what an approval waits on in `reviewing`.
-- **A change of base branch.** The edit webhook records a new base for the current head and
-  queues a merge-state read. If the edit names a different head, the daemon asks GitHub rather
-  than treating the edit as a push. An older edit cannot put the base branch back.
-- **A missing pull request.** An issue in `implementing` whose implementer completed, with no open
-  or merged pull request recorded and none GitHub lists on its branch, is told to its architect as
-  `pull-request-missing`, once per handoff commit
-  ([Troubleshooting](/legion/legion/troubleshooting/#an-architect-is-told-pull-request-missing)).
-
-Each read's facts have event ids of their own.
-Replaying an id applies nothing twice, and the workflow deduplicates a merge observed by another
-read or by its webhook.
-These reads share the implement App's hourly limit with the `gh` of each
-implementer's and merger's pane. A rate limit ends the startup reads and leaves the affected
-records due for a read. The daemon hands those still on their issue's repository to the base
-reads, which wait for the limit to end. A record left on another repository is retried on the
-next start. The implementer's completion reads its branch's open pull request with the implement
-App too, and is refused `HANDOFF_NO_PULL_REQUEST` when no eligible own pull request is open or recorded
-merged, or when the open pull request's head is not the completion's commit.
-For a next change after a retained merge, with no own pull request and only an external record corrected,
-the remedy is [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
-The implementer sends the architect the exact record, version and evidence, then stops without an empty pull request or completion claim.
-
-A record owes the start a read if it has no usable merge answer, if its base has moved, or
-if the review round would ask for another read. An unreadable record also gets one read.
-These reads replace work that the restart stopped.
-If the daemon detects that its GitHub consumer starts past a gap, it records that the
-project's open pull requests need a read. This includes a surviving consumer whose stored
-position or acknowledgement floor precedes the messages the stream still retains.
-On a normal start the daemon asks GitHub only where a read is owed.
-Otherwise, the next webhook, Dispatch's retry of a failed GitHub delivery within 72 hours,
-or the next handoff read can bring a skipped record up to date.
-Startup does not repair a webhook GitHub never sent, a redelivery that stopped retrying,
-or a message the daemon gave up. Operators can replay given-up messages.
+The daemon hears no GitHub event and reads no pull request from GitHub to decide its workflow: a
+pull request's state reaches it only through Dispatch, in the issue's workflow snapshot
+(`pull_requests[]`, `checks[]` and `ci_failures[]`) and the events that make the daemon read that
+snapshot again. The implementer's completion reads no pull request either.
 
 When the record moves an issue to the repository Dispatch now resolves it to, the issue's open pull
 requests in the repository it left stay in the record, and so do those of a record that came to
@@ -383,9 +275,8 @@ none, the ones the reading holds from before (`before_reset`), GitHub's used cou
 and reset of the installation's REST core counter (`core_used`, `core_limit`, `core_reset`) and of
 its GraphQL counter (`graphql_used`, `graphql_limit`, `graphql_reset`), and the daemon's own calls
 on each counter since its reset, by the code path that made them (`core_own`, `graphql_own`:
-`pull_request_reads`, `merge_state_reads`, `outbox`, `review_permission`,
-`default_branch`, `role_file`, `watched_run`, `boot_links` (the boot's read of the pull requests
-the running issues link), `launch` (a launch's spec and its credentials, a reviewer's base read
+`pull_request_reads` (admission's reads of its blockers' pull requests), `outbox`,
+`default_branch`, `role_file`, `launch` (a launch's spec and its credentials, a reviewer's base read
 among them), `project_visibility` (a repository's visibility read), `attestation` (a completion's
 read of its inputs' ancestry), `repository_refresh` (the refresher's jobs), `intake_prepare` (an
 intake fact's preparation, which reads the repository Dispatch resolves its issue to), `app_logins` and
@@ -395,7 +286,7 @@ runtime's refresh of the pods' and panes' credentials), `orphan_sweep` (the repo
 after boot and at each orphan sweep tick), `controller_credential`
 (the API's build of an operator-run controller's GitHub credential), `close_root_read` (the root
 close check's branch and pull request reads), `pod_update` (the update round's workspace reads),
-`handoff_pull_request`, `review_assign`, `review_submit`,
+`review_assign`, `review_submit`,
 `token_identity`, `leak_check`, `rate_reading`, and
 `other` for a call no code path names). A read inside a code path that names a narrower kind keeps
 it: a launch's role file read
@@ -1106,72 +997,9 @@ What each part is for:
   The loader refuses a name that is no `owner/name` and a repository the list names twice,
   compared without case and through `repository_renames`, and a daemon that predates the key
   refuses it at boot, as it does any key it does not know.
-- **`projects.<KEY>.watched_workflows`** (optional) names workflows to watch on their
-  repository's default branch.
-  The daemon sends failed runs to its [alert route](#alerts).
-  The controller watches none of these workflows.
-
-  ```yaml
-  projects:
-    WIDGETS:
-      watched_workflows:
-        - acme/widgets/nightly.yaml@schedule,workflow_dispatch
-        - acme/widgets/release.yml
-  ```
-
-  An entry is `<owner>/<repo>/<file>`: a repository, and the name of a file in its
-  `.github/workflows/`, of letters, digits, `.`, `_` and `-`, ending in `.yml` or `.yaml`.
-  It can end with `@` and the trigger events whose runs count, comma-separated, each written as a
-  workflow's `on:` writes it
-  ([GitHub's list](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)).
-  An entry with no `@` watches `schedule` runs alone, so `acme/widgets/release.yml` above hears its
-  scheduled runs and no other.
-  Write one entry a line, as above: in a flow list (`[…]`) a comma ends the entry, unless the entry
-  is quoted.
-  Write the owner and the repository as GitHub spells them, the repository's `full_name`
-  (`gh api repos/<owner>/<repo> --jq .full_name` prints it): Envoy names a run's topic with that
-  spelling, a topic is case-sensitive, and the loader cannot ask GitHub, so an entry spelled
-  otherwise loads and hears nothing.
-  Envoy publishes no run that a pull request names, so such a run never alerts, and neither does
-  a run on another branch, or one from a fork's branch that has the default branch's name.
-  The loader takes every trigger event, and an entry that names only events that never start a run
-  on the repository's own default branch — `pull_request`, `pull_request_target`,
-  `pull_request_review`, `pull_request_review_comment`, `merge_group` and `workflow_call`, and
-  `release` and `create` for a tag — hears nothing.
-  Its GitHub intake hears completed runs even on a repository no issue names.
-  A run fails when it ends `failure`, `timed_out`,
-  `startup_failure` or `cancelled`, and each failed run is an alert keyed
-  `run/<owner>/<repo>/<run id>/<attempt>`, so a re-run that fails again is another failed run.
-  The failed runs of one workflow that end within 15 minutes of the first share the first run's
-  alert and its key, so an outage that fails every run posts one line rather than one for each run.
-  From the second run on, the alert's text is that run's, followed by how many failed runs share
-  the alert, when the first of them ended and which is the newest, whose link the alert carries.
-  A run delivered again keeps the alert it shared.
-  A failed run 15 minutes or more after the first opens a new alert, and so does the first failed
-  run that ends after a successful run of the workflow.
-  The daemon keeps these alerts in memory, so after it starts again a workflow's next failed run
-  opens a new alert.
-  A cancelled run is quiet when a newer run of the same workflow on the same branch, of an event the entry names, started before it ended.
-  The daemon decides whether to alert on the newer run when that run ends.
-  The daemon reads the workflow's newest runs from GitHub as the implement App.
-  GitHub can list the newer run after it reports the cancellation.
-  If the first read succeeds but finds no replacement, the daemon waits eight seconds and reads the list once more.
-  Both reads and the wait share a 20-second limit.
-  If the daemon cannot finish checking for a replacement, it still alerts and includes the reason.
-  An alert the topic refused is not lost: the intake takes the run again on its backoff, and once
-  it gives the run up the controller is told, as for any message it gives up
-  ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
-  A failed run with the variable unset is logged as undelivered and taken no more, since no retry reaches a person.
-  The key needs no `controller` setting, no runtime and no secrets broker, and a changed list
-  takes effect at the daemon's next start.
-  The loader refuses an entry of the wrong shape, an `@` with no event, an empty event, an unrecognized event, a duplicate event, or the same workflow in two entries.
-  It compares event and workflow file names with case, and owner and repository names without case.
-  The refusal gives the key and the entry's place in the list.
-  It includes the entry itself only if its parts have the shapes above and it contains no token-shaped run.
-  A token-shaped run is 8 or more hex digits, or 10 or more letters or digits that contain a digit or span at least 16 bytes, ignoring case.
-  `legion config check` prints the project's entries, each with its events, and prints no such
-  line for a project that names none.
-  A daemon that predates the key refuses it at boot, as it does any key it does not know.
+- **`projects.<KEY>.watched_workflows`** configures nothing: the daemon hears no GitHub workflow
+  run. A file that still sets it loads, and boot logs one warning for each project that names it;
+  remove it.
 - **`repository_renames`** (optional) tells the daemon that two names are one repository, for a
   repository that moved: after a transfer GitHub's events name the new repository while every tree
   Legion has already recorded names the old one.
@@ -2577,9 +2405,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   after a boot onto a new plugin contract.
 
   The `consumer` lines are the lag of the daemon's durable consumers on the
-  `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),
-  `legion-go-<project>-github` (the GitHub events of the project's
-  repositories) and `legion-go-<project>-wake` (the Envoy listener's wake reports). Each says how
+  `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events) and
+  `legion-go-<project>-wake` (the Envoy listener's wake reports). Each says how
   many messages wait for the consumer, delivered and not yet handled or not yet delivered, the
   events the daemon will acknowledge without acting on included, and how long ago the oldest of
   them was stored (`oldest unknown` when that message could not be read). A message is handled
@@ -2716,8 +2543,7 @@ Closing the terminal leaves the project without one, and the daemon logs
 ### Alerts
 
 The daemon sends alerts to the people who run the deployment, not to the project's controller.
-A failed watched run has the key `run/<owner>/<repo>/<run id>/<attempt>` of the first failed run
-of its workflow within 15 minutes, which may be the run itself. Each `claim-write-refused`,
+Each `claim-write-refused`,
 `session-store-fault`, `worker-stalled`, or `stall-stopped` notice has the key
 `outbox/<row id>/<created_at>`: the id and the created_at of its outbox row, in integer
 microseconds since the epoch. A store made afresh, restored or cloned counts its row ids on from a
@@ -2764,11 +2590,10 @@ alert to that topic as a program notification, the message an alert sink posts t
 line for each key and UTC day. The message is a JSON object of nine strings (`programNotification`,
 `packages/daemon/internal/alertline/alertline.go`): `origin`, `agent-infra`, the origin the alert
 sink reads from a program that publishes to its route; `level`, `notification`; `subject`, the
-line's text, `Legion daemon of <KEY>: ` and the summary; `url`, the alert's own link where it has
-one (a failed watched run's GitHub URL), else this part of this page; `program`,
+line's text, `Legion daemon of <KEY>: ` and the summary; `url`, this part of this page; `program`,
 `Legion daemon of <KEY>`; `key`, `legion/<KEY>/<alert key>`; `state`, `firing`; `summary`,
 `<kind> on <issue>`, then `, role <role>` where the alert names a role, then `: <detail>` where
-named (such as `<owner>/<repo>/<file>` for a watched workflow); and `instructions`, the whole text.
+named; and `instructions`, the whole text.
 The line names the alert's subject and link; read the whole text in the alert line of the daemon's
 log.
 
@@ -2776,13 +2601,11 @@ The daemon publishes as its own Google identity, through Application Default Cre
 its pod's Workload Identity principal, which needs `roles/pubsub.publisher` on the topic. A value
 that is not a topic's full name stops the daemon at boot, naming the variable;
 `legion config check` does not read it. A publish that fails is tried again, so no alert is lost
-to it: a notice's outbox row stays for its backoff, and a watched run's message is delivered again
-until the intake gives it up and tells the controller
-([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
+to it: a notice's outbox row stays for its backoff.
 With the variable unset, alerts reach no one and never the controller.
 Each alert line is followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
 naming the alert and the variable.
-The notice's outbox row ends, or the watched run's message is acknowledged, rather than tried again.
+The notice's outbox row ends rather than being tried again.
 Set the variable before upgrading.
 
 ### Read a wait on a delivery issue
@@ -2855,42 +2678,6 @@ legion issue confirm-pod-release WIDGETS-12 --pod-uid <pod uid> --reason 'its wo
 `--pod-uid` and `--reason` are required. `--confirmed-by` names the person whose word it is, and
 without it the record names `operator`. `--source` is the reference to that word, such as the
 answered ask.
-
-## Narrow a stopped daemon's GitHub consumer
-
-When a daemon is stopped, its existing GitHub consumer keeps its old filters until the daemon
-starts. Before publishing CI copies, narrow each stopped daemon's consumer in place. Do not delete
-the consumer: its delivery position must stay. Use a NATS CLI connection with the daemon's
-consumer-info and consumer-create permissions on `ENVOY_NOTIFICATIONS`.
-
-Read the consumer's configuration into a private file:
-
-```sh
-umask 077
-nats consumer info ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --json > consumer-info.json &&
-  jq -e '.config | select(type == "object")' consumer-info.json > consumer.json
-```
-
-In `consumer.json`, replace each repository filter `notifications.github.<owner>.<repo>.>` with
-two filters per GitHub kind other than `ci` and `stream`: `notifications.github.<owner>.<repo>.<kind>` and
-`notifications.github.<owner>.<repo>.<kind>.>`.
-Get the kind list from `GithubTopicKinds` in `packages/envoy/internal/contracts/normalize.go`.
-Add the daemon's explicit Event Streams filter `notifications.github.<owner>.<repo>.stream.>`.
-Preserve watched-workflow filters and all other consumer settings.
-Remove the old singular `filter_subject` if present and put the replacement filters in `filter_subjects`.
-Apply the edited file and confirm the displayed diff:
-
-```sh
-nats consumer edit ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --config consumer.json
-nats consumer info ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --json
-```
-
-Read the final `consumer info` output.
-Check that each repository has both filters for each ordinary kind and the one `stream.>` filter.
-Check that watched-workflow filters are unchanged and that no filter overlaps `notifications.github.*.*.ci.>`.
-A failed or unreadable info request is not a successful check.
-An older daemon can restore its broad filters when it starts, so repeat this check before enabling
-CI copies.
 
 ## Replay or discard a message the intake gave up
 

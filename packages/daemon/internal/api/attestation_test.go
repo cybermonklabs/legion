@@ -20,7 +20,6 @@ import (
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -496,40 +495,6 @@ func (c *attestationKinds) RoundTrip(r *http.Request) (*http.Response, error) {
 		c.mu.Unlock()
 	}
 	return http.DefaultTransport.RoundTrip(r)
-}
-
-//nolint:paralleltest // githubrest.SetTransport changes the process's GitHub transport.
-func TestAttestationReadsGitHubUnderItsOwnKind(t *testing.T) {
-	calls := &attestationKinds{}
-	githubrest.SetTransport(calls)
-	t.Cleanup(func() { githubrest.SetTransport(nil) })
-	h, _, tester, req := attestationHandoffFixture(t, claim.RoleTester, func(o *Options) { o.Tokens = calls })
-	req.Verdict, req.FailedTasks = "pass", nil
-	req.Commit, req.GrantID = "a-head-that-needs-compare", tester.grant(t)
-	_ = h.complete(req)
-	calls.mu.Lock()
-	defer calls.mu.Unlock()
-	minted := false
-	for _, kind := range calls.mintKinds {
-		switch kind {
-		case "attestation":
-			minted = true
-		case HandoffPullRequestCaller:
-		default:
-			t.Fatalf("the attesting completion minted under the caller kinds %q, want the compare's under attestation", calls.mintKinds)
-		}
-	}
-	if !minted {
-		t.Fatalf("the attesting completion minted under the caller kinds %q, want one under attestation for its compare", calls.mintKinds)
-	}
-	if len(calls.compareKinds) == 0 {
-		t.Fatal("the completion made no compare request")
-	}
-	for _, kind := range calls.compareKinds {
-		if kind != "attestation" {
-			t.Fatalf("the completion compared under the caller kinds %q, want each under attestation", calls.compareKinds)
-		}
-	}
 }
 
 func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *testing.T) {

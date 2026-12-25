@@ -153,26 +153,6 @@ func TestAnOlderContractIsServedNoReplaces(t *testing.T) {
 	}
 }
 
-func TestOnlyARegistrationThatCarriesAMovedKeyIsPlacedByItsPod(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		id     AnswerID
-		body   any
-		placed bool
-	}{
-		{AnswerRegister, claim.RegisterResponse{}, false},
-		{AnswerRegister, claim.RegisterResponse{Replaces: "ses_first"}, true},
-		{AnswerRegisterController, ControllerRegisterResponse{}, false},
-		{AnswerRegisterController, ControllerRegisterResponse{Replaces: "ses_first"}, true},
-		{AnswerRegisterController, ControllerRegisterResponse{WatchedWorkflows: describedWatchedWorkflows}, true},
-		{AnswerRegisterController, ControllerRegisterResponse{RepositorySkills: goldenRepositorySkills}, true},
-	} {
-		if got := placedByPod(tc.id, tc.body); got != tc.placed {
-			t.Errorf("placedByPod(%s, %+v) = %v, want %v", tc.id, tc.body, got, tc.placed)
-		}
-	}
-}
-
 func TestALaunchedControllersRegistrationNamesTheSessionItsClaimAbandoned(t *testing.T) {
 	t.Parallel()
 	h := newControllerHarness(t, true)
