@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -628,6 +629,324 @@ func TestTesterAttack13899AKeptOnlyLeaderRowKeepsTheLane(t *testing.T) {
 				t.Errorf("after the deregistration the leader's row holds %v; want only the kept lane %s", after, lane)
 			}
 			assertRoleHolder(t, rig.reg, testerDeregRole, holder)
+		})
+	}
+}
+
+// The reviewer's scan-fallback order (#13899 at b7a7386f): holder holds role A, superseded (the
+// deregistration states A's lost epoch), and claims role B through the other listener. The
+// deregistration's first direct get is one write behind: it holds A's lane and an ordinary topic X,
+// not B's lane, which the leader's row holds. In the scan rows this listener's role claim view cannot
+// be served (its watcher stopped), so the release weighs A from the first read and then scans the role
+// bucket (releaseAllRoleClaimsByScan), which judges B. Rows by B's claim and the epoch stated for B:
+// holder's claim stands and the deregistration states its epoch, or no epoch, so B is released and its
+// lane goes; holder lost B and took it back and the lost epoch is stated, so B is superseded and its
+// lane stays; B's stored claim cannot be decoded, so the scan does not judge B and its lane stays. (A
+// claim of B by another session takes B's lane off holder's row, so no row has another holder.)
+// Controls: the view current, where B is weighed through the view. Each row: X goes and A's lane
+// stays.
+func TestTesterAttack13899TheScanFallbackJudgesALaneTheFirstReadMissed(t *testing.T) {
+	t.Parallel()
+	const (
+		holder  = "ses_tester_dereg_scan"
+		between = "ses_tester_dereg_scan_between"
+		roleB   = "legion-reviewer"
+		topicX  = "notifications.team.tester-dereg-scan-x"
+	)
+	laneA, laneB := contracts.RoleTopicPrefix+testerDeregRole, contracts.RoleTopicPrefix+roleB
+	for _, tc := range []struct {
+		name        string
+		scan        bool
+		takenBy     []string
+		stated      string
+		undecodable bool
+		laneKept    bool
+		bHolder     string
+		superseded  []string
+	}{
+		{name: "scan_b_stands_epoch_stated", scan: true, stated: "current", superseded: []string{testerDeregRole}},
+		{name: "scan_b_stands_no_epoch_stated", scan: true, superseded: []string{testerDeregRole}},
+		{name: "scan_b_lost_and_taken_back", scan: true, takenBy: []string{between, holder}, stated: "lost", laneKept: true, bHolder: holder, superseded: []string{testerDeregRole, roleB}},
+		{name: "scan_b_claim_undecodable", scan: true, undecodable: true, laneKept: true, superseded: []string{testerDeregRole}},
+		{name: "control_view_b_stands_epoch_stated", stated: "current", superseded: []string{testerDeregRole}},
+		{name: "control_view_b_lost_and_taken_back", takenBy: []string{between, holder}, stated: "lost", laneKept: true, bHolder: holder, superseded: []string{testerDeregRole, roleB}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testerDeregSetup(t, holder, between, topicX)
+			testwait.Eventually(t, "the copy to hold lane A", func() bool { return slices.Contains(rig.cachedTopics(holder), laneA) })
+			beforeB, err := rig.kv.KeyValue.Get(holder)
+			if err != nil {
+				t.Fatalf("setup: read %s's row: %v", holder, err)
+			}
+			claimRoleAs(t, rig.other, holder, "example-host", roleB, roleClaimInstance)
+			lostB := storedRoleClaim(t, rig.other, roleB)
+			for _, claimant := range tc.takenBy {
+				instance := roleClaimSecondInstance
+				if claimant == holder {
+					instance = roleClaimInstance
+				}
+				passHolderEpoch(t, rig.other, roleB)
+				claimRoleAs(t, rig.other, claimant, "example-host", roleB, instance)
+			}
+			current := storedRoleClaim(t, rig.other, roleB)
+			if tc.undecodable {
+				if _, err := rig.other.roles().Put(roleB, []byte(`{"holder_session_id":""}`)); err != nil {
+					t.Fatalf("setup: store an undecodable claim of %s: %v", roleB, err)
+				}
+			}
+			testwait.Eventually(t, "this listener's copy to hold both lanes", func() bool {
+				topics := rig.cachedTopics(holder)
+				return slices.Contains(topics, laneA) && slices.Contains(topics, laneB)
+			})
+			if tc.scan {
+				rig.reg.roleWatcher.Stop()
+				rig.reg.roleWatcher = kvwatch.New("role claims", rig.reg.roles(), gatedRoleClaims{r: rig.reg})
+				if err := rig.reg.RoleViewErr(); err == nil {
+					t.Fatalf("setup: the stopped role watcher's view still answers, so the release would take no scan")
+				}
+			} else {
+				want := []string{testerDeregRole}
+				if current.HolderSessionID == holder {
+					want = []string{testerDeregRole, roleB}
+				}
+				waitForHeld(t, rig.reg, holder, want...)
+			}
+			if slices.Contains(testerRowOf(t, beforeB), laneB) {
+				t.Fatalf("setup: the stale first read %v already holds %s", testerRowOf(t, beforeB), laneB)
+			}
+			rig.kv.mu.Lock()
+			rig.kv.staleKey, rig.kv.stale, rig.kv.staleOnce = holder, beforeB, true
+			rig.kv.mu.Unlock()
+			epochs := HolderEpochs{testerDeregRole: rig.lost.HolderEpoch()}
+			switch tc.stated {
+			case "current":
+				epochs[roleB] = current.HolderEpoch()
+			case "lost":
+				epochs[roleB] = lostB.HolderEpoch()
+			}
+			removal, err := rig.reg.Remove(testwait.Context(t), holder, nil, RoleReleaseAuthority{ClientInstanceID: roleClaimInstance, HolderEpochs: epochs}, nil)
+			if err != nil {
+				t.Fatalf("deregister %s: %v", holder, err)
+			}
+			after := rig.leaderTopics(t, holder)
+			standing, claimErr := rig.other.RoleClaimFromLeader(testwait.Context(t), roleB)
+			t.Logf("OBSERVE %s: the first read held %v; superseded %v; the leader's row holds %v; B's claim at the leader: holder %q revision %d (%v)",
+				tc.name, testerRowOf(t, beforeB), removal.Superseded, after, standing.HolderSessionID, standing.Revision, claimErr)
+			if got := slices.Sorted(slices.Values(removal.Superseded)); !slices.Equal(got, tc.superseded) {
+				t.Errorf("the deregistration answered %v superseded, want %v", got, tc.superseded)
+			}
+			if slices.Contains(after, laneB) != tc.laneKept {
+				t.Errorf("after the deregistration the leader's row holds %v; want %s kept: %v", after, laneB, tc.laneKept)
+			}
+			if slices.Contains(after, topicX) || !slices.Contains(after, laneA) {
+				t.Errorf("after the deregistration the leader's row holds %v; want %s kept and %s gone", after, laneA, topicX)
+			}
+			if !tc.undecodable && claimErr == nil && standing.HolderSessionID != tc.bHolder {
+				t.Errorf("after the deregistration B's claim at the leader names %q, want %q", standing.HolderSessionID, tc.bHolder)
+			}
+		})
+	}
+}
+
+// The reviewer's folded-twin order (#13899 at b7a7386f): holder holds the project role PUB.lead,
+// superseded (the deregistration states the epoch it lost), and PRIV.lead, whose claim stands and is
+// released. Interest.Remove cuts by oneInterest, which folds notifications.role.PUB.lead and
+// notifications.role.PRIV.lead to the same legacy twin. Rows: the first read is one write behind and
+// misses PRIV.lead's lane (the role view names holder its holder); the first read is current and holds
+// both lanes. Control: holder never claims PRIV.lead. Each row: the leader's final row keeps
+// PUB.lead's lane (superseded, so the route's role_refusals names it) and A's lane, and holds neither
+// PRIV.lead's lane nor the ordinary topic X.
+func TestTesterAttack13899TheReleasedTwinOfASupersededLaneLeavesItStanding(t *testing.T) {
+	t.Parallel()
+	const (
+		holder  = "ses_tester_dereg_twin"
+		between = "ses_tester_dereg_twin_between"
+		topicX  = "notifications.team.tester-dereg-twin-x"
+	)
+	pubKey, privKey := RoleClaimKeyOf("PUB.lead"), RoleClaimKeyOf("PRIV.lead")
+	laneA := contracts.RoleTopicPrefix + testerDeregRole
+	lanePub, lanePriv := contracts.RoleTopicPrefix+"PUB.lead", contracts.RoleTopicPrefix+"PRIV.lead"
+	if oneInterest(lanePub) != oneInterest(lanePriv) {
+		t.Fatalf("setup: %s folds to %s and %s to %s, so the case does not reach a shared twin", lanePub, oneInterest(lanePub), lanePriv, oneInterest(lanePriv))
+	}
+	for _, tc := range []struct {
+		name        string
+		priv, stale bool
+	}{
+		{"priv_lane_missed_by_the_first_read", true, true},
+		{"first_read_current_with_both_lanes", true, false},
+		{"control_no_priv_lane", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testerDeregSetup(t, holder, between, topicX)
+			claimRoleAs(t, rig.reg, holder, "example-host", "PUB.lead", roleClaimInstance)
+			lostPub := storedRoleClaim(t, rig.reg, pubKey)
+			passHolderEpoch(t, rig.reg, pubKey)
+			claimRoleAs(t, rig.reg, between, "example-host", "PUB.lead", roleClaimSecondInstance)
+			passHolderEpoch(t, rig.reg, pubKey)
+			claimRoleAs(t, rig.reg, holder, "example-host", "PUB.lead", roleClaimInstance)
+			testwait.Eventually(t, "the copy to hold A's and PUB.lead's lanes", func() bool {
+				topics := rig.cachedTopics(holder)
+				return slices.Contains(topics, laneA) && slices.Contains(topics, lanePub)
+			})
+			beforePriv, err := rig.kv.KeyValue.Get(holder)
+			if err != nil {
+				t.Fatalf("setup: read %s's row: %v", holder, err)
+			}
+			wantHeld := []string{pubKey, testerDeregRole}
+			epochs := HolderEpochs{testerDeregRole: rig.lost.HolderEpoch(), pubKey: lostPub.HolderEpoch()}
+			if tc.priv {
+				claimRoleAs(t, rig.other, holder, "example-host", "PRIV.lead", roleClaimInstance)
+				epochs[privKey] = storedRoleClaim(t, rig.other, privKey).HolderEpoch()
+				wantHeld = append(wantHeld, privKey)
+				testwait.Eventually(t, "this listener's copy to hold PRIV.lead's lane", func() bool { return slices.Contains(rig.cachedTopics(holder), lanePriv) })
+			}
+			slices.Sort(wantHeld)
+			waitForHeld(t, rig.reg, holder, wantHeld...)
+			if tc.stale {
+				rig.kv.mu.Lock()
+				rig.kv.staleKey, rig.kv.stale, rig.kv.staleOnce = holder, beforePriv, true
+				rig.kv.mu.Unlock()
+			}
+			before := rig.leaderTopics(t, holder)
+			removal, err := rig.reg.Remove(testwait.Context(t), holder, nil, RoleReleaseAuthority{ClientInstanceID: roleClaimInstance, HolderEpochs: epochs}, nil)
+			if err != nil {
+				t.Fatalf("deregister %s: %v", holder, err)
+			}
+			after := rig.leaderTopics(t, holder)
+			firstRead := "current (the leader's row)"
+			if tc.stale {
+				firstRead = fmt.Sprint(testerRowOf(t, beforePriv))
+			}
+			t.Logf("OBSERVE %s: the leader held %v; the first read held %s; superseded %v; the leader's row holds %v",
+				tc.name, before, firstRead, removal.Superseded, after)
+			if !slices.Contains(removal.Superseded, pubKey) {
+				t.Errorf("the deregistration answered %v superseded, want %s among them", removal.Superseded, pubKey)
+			}
+			if !slices.Contains(after, lanePub) {
+				t.Errorf("after the deregistration the leader's row holds %v; want the superseded lane %s", after, lanePub)
+			}
+			if !slices.Contains(after, laneA) {
+				t.Errorf("after the deregistration the leader's row holds %v; want the superseded lane %s", after, laneA)
+			}
+			if slices.Contains(after, lanePriv) || slices.Contains(after, topicX) {
+				t.Errorf("after the deregistration the leader's row holds %v; want neither the released lane %s nor %s", after, lanePriv, topicX)
+			}
+		})
+	}
+}
+
+// testerDeregBareSetup is testerDeregSetup without role A: holder registered with topics and no claim.
+func testerDeregBareSetup(t *testing.T, holder string, topics ...string) *testerDeregRig {
+	t.Helper()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	reg := openRegistry(t, conn)
+	kvwatchtest.AwaitFollowing(t, "the registry's first read", reg.watcher)
+	reg.watcher.End(testwait.Context(t))
+	base := reg.watcher.KV()
+	kv := &testerDeregKV{KeyValue: base.Legacy()}
+	held := &holdingCache{Cache: interestCache{reg}}
+	reg.watcher = kvwatch.New("interest registry", withTwin(kv, base), held, kvwatch.WithRequestWait(untilGiveUp(t)))
+	reg.watcher.Start()
+	kvwatchtest.AwaitFollowing(t, "the started watcher's read", reg.watcher)
+	other := openRegistry(t, conn)
+	if _, err := reg.Upsert(Interest{SessionID: holder, MachineID: "example-host"}, topics); err != nil {
+		t.Fatalf("register %s: %v", holder, err)
+	}
+	return &testerDeregRig{reg: reg, other: other, held: held, kv: kv}
+}
+
+// The ec069ae0 rule where the first read holds no superseded lane (#13899 at b7a7386f): "keep every
+// role lane whose role was not weighed". holder is registered with an ordinary topic X and claims role
+// B through the other listener, loses it to another session and takes it back; the deregistration
+// states B's first epoch. The first read is one write behind and holds X alone; the leader's row holds X
+// and B's lane. Rows: this listener's role view has applied none of B's claims (B is not weighed; its
+// claim stands); the view current (B is weighed through the view and found superseded). Controls: the
+// first read current with the view lagging, so B is weighed from its lane and found superseded; holder
+// never claims B, so the row is emptied. Each row: X goes; B's lane stays.
+func TestTesterAttack13899AnUnweighedLaneWhereTheFirstReadHoldsNoSupersededLane(t *testing.T) {
+	t.Parallel()
+	const (
+		holder  = "ses_tester_dereg_bare"
+		between = "ses_tester_dereg_bare_between"
+		roleB   = "legion-reviewer"
+		topicX  = "notifications.team.tester-dereg-bare-x"
+	)
+	laneB := contracts.RoleTopicPrefix + roleB
+	for _, tc := range []struct {
+		name                      string
+		takenBack, stale, viewLag bool
+		claims                    bool
+		want                      []string
+	}{
+		{name: "taken_back_view_lagging_first_read_stale", claims: true, takenBack: true, stale: true, viewLag: true, want: []string{laneB}},
+		{name: "taken_back_view_current_first_read_stale", claims: true, takenBack: true, stale: true, want: []string{laneB}},
+		{name: "control_taken_back_view_lagging_first_read_current", claims: true, takenBack: true, viewLag: true, want: []string{laneB}},
+		{name: "control_no_claim", want: []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testerDeregBareSetup(t, holder, topicX)
+			testwait.Eventually(t, "the copy to hold X", func() bool { return slices.Contains(rig.cachedTopics(holder), topicX) })
+			beforeB, err := rig.kv.KeyValue.Get(holder)
+			if err != nil {
+				t.Fatalf("setup: read %s's row: %v", holder, err)
+			}
+			if tc.viewLag {
+				gate := make(chan struct{})
+				var once sync.Once
+				t.Cleanup(func() { once.Do(func() { close(gate) }) })
+				rig.reg.roleWatcher.Stop()
+				rig.reg.roleWatcher = kvwatch.New("role claims", rig.reg.roles(), gatedRoleClaims{r: rig.reg, hold: func(key string) {
+					if key == roleB {
+						<-gate
+					}
+				}})
+				rig.reg.roleWatcher.Start()
+				waitFor(t, func() bool { return servableView(rig.reg) })
+			}
+			epochs := HolderEpochs{}
+			if tc.claims {
+				claimRoleAs(t, rig.other, holder, "example-host", roleB, roleClaimInstance)
+				epochs[roleB] = storedRoleClaim(t, rig.other, roleB).HolderEpoch()
+				passHolderEpoch(t, rig.other, roleB)
+				claimRoleAs(t, rig.other, between, "example-host", roleB, roleClaimSecondInstance)
+				if tc.takenBack {
+					passHolderEpoch(t, rig.other, roleB)
+					claimRoleAs(t, rig.other, holder, "example-host", roleB, roleClaimInstance)
+				}
+				testwait.Eventually(t, "this listener's copy to hold B's lane", func() bool { return slices.Contains(rig.cachedTopics(holder), laneB) })
+				if !tc.viewLag {
+					waitForHeld(t, rig.reg, holder, roleB)
+				}
+			}
+			if held, err := rig.reg.RolesHeldBy(holder); tc.viewLag && (err != nil || len(held) != 0) {
+				t.Fatalf("setup: the role view names %s the holder of %v, %v; want none, so the release weighs B only from a lane its first read holds", holder, held, err)
+			}
+			if tc.stale {
+				rig.kv.mu.Lock()
+				rig.kv.staleKey, rig.kv.stale, rig.kv.staleOnce = holder, beforeB, true
+				rig.kv.mu.Unlock()
+			}
+			before := rig.leaderTopics(t, holder)
+			removal, err := rig.reg.Remove(testwait.Context(t), holder, nil, RoleReleaseAuthority{ClientInstanceID: roleClaimInstance, HolderEpochs: epochs}, nil)
+			if err != nil {
+				t.Fatalf("deregister %s: %v", holder, err)
+			}
+			after := rig.leaderTopics(t, holder)
+			standing, claimErr := rig.other.RoleClaimFromLeader(testwait.Context(t), roleB)
+			firstRead := "current (the leader's row)"
+			if tc.stale {
+				firstRead = fmt.Sprint(testerRowOf(t, beforeB))
+			}
+			t.Logf("OBSERVE %s: the leader held %v; the first read held %s; superseded %v; the leader's row holds %v; B's claim names %q (%v)",
+				tc.name, before, firstRead, removal.Superseded, after, standing.HolderSessionID, claimErr)
+			if got := slices.Sorted(slices.Values(after)); !slices.Equal(got, tc.want) {
+				t.Errorf("after the deregistration the leader's row holds %v; want %v", got, tc.want)
+			}
 		})
 	}
 }
