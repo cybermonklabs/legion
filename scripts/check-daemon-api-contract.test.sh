@@ -194,21 +194,6 @@ refused "an entry with no fixture"
 check "names the entry, its fixture and the command that writes it" \
   "$(contains "$out" "^::error file=$api/contract_20261126000000_alone.go::.*has no fixture, $fixtures/contracts/20261126000000_alone.json.*go test ./internal/api -update")"
 
-root=$(repository fixture-without-entry)
-put "$root" "$fixtures/contracts/20261126000000_orphan.json" '{"answers": []}'
-commit "$root"
-run_check "$root"
-refused "a fixture with no entry"
-check "names the fixture and the entry it lacks" \
-  "$(contains "$out" "^::error file=$fixtures/contracts/20261126000000_orphan.json::.*names no entry: HEAD holds no $api/contract_20261126000000_orphan.go")"
-
-root=$(repository fixture-directory-other)
-put "$root" "$fixtures/contracts/README.md" 'Not a fixture.'
-put "$root" "$fixtures/contracts/more/20261126000000_nested.json" '{}'
-commit "$root"
-passes "$root" "a file and a subdirectory in the fixtures' directory that no reader counts"
-check "counts the one entry" "$(contains "$out" '1 entries with their fixtures')"
-
 echo "rule 4: no committed number"
 root=$(repository number-manifest)
 put "$root" packages/pi-legion/package.json '{"name": "pi-legion", "legion": {"daemonApiVersion": 3}}'

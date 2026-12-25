@@ -907,3 +907,70 @@ func TestEveryExecutorPublishesThroughTheOneKeyRule(t *testing.T) {
 		}
 	}
 }
+
+func TestAGoalCheckRetriesARefusalUnderANewKeyWithItsCurrentPlan(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	listener := newListenerStandIn(t, 0, "")
+	service := listener.answersAsRoleService(refusedUnclaimed)
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	noticeTree(t, pool, records, false)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
+	runner := &outbox{log: quietLogger(), pool: pool, records: records, supervisor: sup, notices: listener.publisher,
+		project: "legion", dispatchProject: "LEGION", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	opening := fmt.Sprintf("LEGION-1:1:%d", now.UnixMicro())
+	const artifact = "0c34d00c-61b9-4844-be6c-1ef49e9b2d8f"
+	putPlan := func(ctx context.Context, tx pgx.Tx, version int) error {
+		return records.PutPlan(ctx, tx, record.PlanVersion{Issue: "LEGION-1", Generation: 1, Version: version,
+			ArtifactID: artifact, Source: record.PlanSourceOwner, GivenAt: now}, nil, nil)
+	}
+	var id int64
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutGoalCheck(ctx, tx, record.GoalCheck{Issue: "LEGION-1", Opening: opening, Generation: 1,
+			OpenedAt: now, DueAt: now.Add(time.Hour)}); err != nil {
+			return err
+		}
+		if err := putPlan(ctx, tx, 7); err != nil {
+			return err
+		}
+		var err error
+		id, err = records.EnqueueID(ctx, tx, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: record.GoalCheckNotice,
+			Role: claim.RoleArchitect, Reason: "Run the goal check.", GoalCheck: &record.NoticeGoalCheck{Opening: opening}}, now))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first := publishKey(t, pool, id)
+	runRowAt(t, runner, id, 0)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return putPlan(ctx, tx, 9)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service.holderTakes()
+	runRowAt(t, runner, id, 5*time.Minute)
+	second := record.AfterRefusals(first, 1)
+	if keys := publishedKeys(listener); !slices.Equal(keys, []string{first, second}) {
+		t.Fatalf("goal-check attempts used %v, want refused %s then fresh %s", keys, first, second)
+	}
+	if _, kept := outboxRowOf(t, pool, id); kept || !slices.Equal(service.takenKeys(), []string{second}) {
+		t.Fatalf("goal-check row kept: %t, holder took %v; want row finished and only %s delivered", kept, service.takenKeys(), second)
+	}
+	for i, request := range listener.publishes() {
+		var notice record.Notice
+		if request.Payload == nil {
+			t.Fatal("goal-check attempt has no notice payload")
+		}
+		if err := json.Unmarshal([]byte(*request.Payload), &notice); err != nil {
+			t.Fatal(err)
+		}
+		version := []int{7, 9}[i]
+		if notice.GoalCheck == nil || notice.GoalCheck.Opening != opening ||
+			!strings.Contains(notice.Reason, fmt.Sprintf("--artifact %s --version %d", artifact, version)) {
+			t.Fatalf("attempt %d notice = %+v, want opening %s and plan version %d", i+1, notice, opening, version)
+		}
+	}
+}
