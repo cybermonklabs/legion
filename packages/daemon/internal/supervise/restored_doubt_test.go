@@ -560,9 +560,10 @@ func TestARestoredDoubtEndsAtItsOwnResult(t *testing.T) {
 		restartWithNoShim(h)
 
 		h.connect()
-		h.wantState(StateIdle)
+		h.wantState(StateWorking)
 		wantStillInDoubt(h, doubt, "the hello")
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
+		h.wantState(StateIdle)
 		h.mustQuiet(StreamPromptResult{Claim: h.token, DeliveryID: doubt, AgentInvoked: true})
 		h.advance(pastARestartsBound)
 

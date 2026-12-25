@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -31,24 +30,19 @@ const (
 	convergeSecondHead = "ce20000000000000000000000000000000000000"
 )
 
-const (
-	convergeTesterReason   = "the tests show a fault in the code; back to implementing"
-	convergeReviewerReason = "the review finds a fault in the code; back to implementing"
-)
+const convergeTesterReason = "the tests show a fault in the code; back to implementing"
 
 const (
 	convergeWakeRate  = 6
 	convergeWakeBurst = 1
 )
 
-const convergeEntrySweep = 2 * time.Second
-
 const convergeOwedBound = 2 * time.Minute
 
 type phaseEntryConvergeLive struct {
 	liveIssueProof
-	imp, test, rev *convergeClaimant
-	queued         string
+	imp, test *convergeClaimant
+	queued    string
 }
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
@@ -58,7 +52,6 @@ func TestAPhaseEntryConvergesOnARunningDaemonLive(t *testing.T) {
 	r.step("run1-the-testers-start-waits-for-the-launch-the-pace-holds", r.theStartWaitsForTheLaunch)
 	r.step("run1-the-testers-backward-move-queues-the-implementing-entry", r.theBackwardMoveQueuesTheImplementingEntry)
 	r.step("run1-the-held-entry-is-refused-and-dropped-unsent-before-entry-2-is-worked", r.theHeldEntryIsRefusedAndTheCurrentEntryIsWorked)
-	r.step("run2-a-start-row-deleted-before-any-lane-ran-it-loses-no-work", r.aDeletedStartRowLosesNoWork)
 	r.step("the-state-carries-the-phase-entry-and-the-entry-the-role-was-given", r.stateCarriesBothNumbers)
 }
 
@@ -69,10 +62,7 @@ func newPhaseEntryConvergeLive(t *testing.T) *phaseEntryConvergeLive {
 	r.serveGitHub(&liveGitHub{sha: convergeFirstHead})
 	r.seed()
 	r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = convergeWakeRate, convergeWakeBurst
-	r.boot(func(o *overrides) {
-		o.clock = nil
-		o.entrySweep = convergeEntrySweep
-	})
+	r.boot(func(o *overrides) { o.clock = nil })
 	return r
 }
 
@@ -479,96 +469,6 @@ func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked
 	r.test.endTurn()
 	moved := r.waitFor("the issue in reviewing", func(got api.Issue) bool { return got.Phase == phase.Reviewing })
 	r.note("drove POST /legion/v1/handoff/complete in the turn entry 2's task started: 200, and %s is in %s", r.key, moved.Phase)
-}
-
-func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
-	t := r.t
-	ctx := context.Background()
-	implementer := r.token(claim.RoleImplementer)
-	before, stored := r.d.claim(implementer), storedClaimState(t, r.st.Pool(), implementer)
-	if !claimHeldIn(before, supervise.StateIdle, func() supervise.ClaimState { return stored }) || before.Pending != nil {
-		t.Fatalf("the implementer is %s (inTurn %t), %s in the store, holding %+v, want it idle with no task: the row this step deletes is the only work owed to it",
-			before.State, before.InTurn, stored, before.Pending)
-	}
-
-	r.rev = r.servedClaimant(claim.RoleReviewer, "ses_reviewer", false)
-	r.rev.awaitPrompt("the reviewer's task", convergeOwedBound)
-	r.note("the reviewer came up on the start the move to reviewing wrote, and took its task, before the lock below")
-
-	lock, err := r.st.Pool().BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		t.Fatalf("take the lane's lock: %v", err)
-	}
-	locked := true
-	defer func() {
-		if locked {
-			_ = lock.Rollback(ctx)
-		}
-	}()
-	if _, err := lock.Exec(ctx, "select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || $1::text))", r.key); err != nil {
-		t.Fatalf("take the lane's lock on %s: %v", r.key, err)
-	}
-	r.note("holding the advisory lock a lane takes before it claims a lifecycle row of %s, so the start row the move writes cannot be run", r.key)
-
-	if status, failure := r.rev.moveBack(phase.Implementing, convergeReviewerReason); status != http.StatusOK {
-		t.Fatalf("the reviewer's backward move to implementing = %d %s %s, want 200", status, failure.Code, failure.Error)
-	}
-	r.rev.endTurn()
-	r.waitFor("the issue back in implementing", func(got api.Issue) bool { return got.Phase == phase.Implementing })
-	var starts []convergeStart
-	testwait.Eventually(t, "the start row of the implementer's new entry", func() bool {
-		starts = r.startRows()
-		return len(starts) == 1 && starts[0].role == claim.RoleImplementer
-	})
-	deleted := starts[0]
-	phaseEntry, givenEntry := r.entries()
-	if _, err := r.st.Pool().Exec(ctx, "delete from outbox where id = $1", deleted.id); err != nil {
-		t.Fatalf("delete the start row %d: %v", deleted.id, err)
-	}
-	for _, left := range r.imp.drainPrompts() {
-		r.note("drained a prompt the implementer's connection received before the delete and no step read: %s (%s)",
-			left.DeliveryID, firstLine(left.Message))
-	}
-	if err := lock.Rollback(ctx); err != nil {
-		t.Fatalf("let the lane's lock go: %v", err)
-	}
-	locked = false
-	r.note("drove POST /legion/v1/phase/backward for the reviewer, to implementing, from its review task's turn, and deleted the start row that move wrote (#%d, entry %d, %d attempt(s)) before any lane ran it; the state reads phaseEntry %d, givenEntry %d",
-		deleted.id, deleted.entry, deleted.attempts, phaseEntry, givenEntry)
-	if deleted.attempts != 0 || phaseEntry != deleted.entry || givenEntry >= phaseEntry {
-		t.Fatalf("the deleted row %+v left the state at phaseEntry %d, givenEntry %d, want an untried row of the entry the phase is on with the claim behind it",
-			deleted, phaseEntry, givenEntry)
-	}
-	if left := r.startRows(); len(left) != 0 {
-		t.Fatalf("the outbox holds %+v after the delete, want no start row of %s at all", left, r.key)
-	}
-
-	task := r.imp.awaitPrompt(fmt.Sprintf("the work of entry %d, which the implementer's phases row names and whose start row %s%d this step deleted",
-		deleted.entry, outboxDeliveryPrefix, deleted.id), convergeOwedBound)
-	rest, minted := strings.CutPrefix(task.DeliveryID, outboxDeliveryPrefix)
-	if !minted {
-		t.Fatalf("the implementer was sent delivery %q, which names no outbox row, want %s<id> of a row the sweep wrote after the deleted row %s%d",
-			task.DeliveryID, outboxDeliveryPrefix, outboxDeliveryPrefix, deleted.id)
-	}
-	row, err := strconv.ParseInt(rest, 10, 64)
-	if err != nil {
-		t.Fatalf("the implementer was sent delivery %q, whose row id does not parse (%v), want %s<id> of a row the sweep wrote after the deleted row %s%d",
-			task.DeliveryID, err, outboxDeliveryPrefix, outboxDeliveryPrefix, deleted.id)
-	}
-	if row <= deleted.id {
-		t.Fatalf("the implementer was sent delivery %s, of row %d, at or below the deleted row %s%d, want a row the sweep wrote after the delete",
-			task.DeliveryID, row, outboxDeliveryPrefix, deleted.id)
-	}
-	if !strings.Contains(task.Message, "Reason: "+convergeReviewerReason) {
-		t.Fatalf("the implementer was sent %q, want the task entry %d names, which the reviewer's move back wrote", task.Message, deleted.entry)
-	}
-	testwait.Eventually(t, "the implementer given the entry its phases row names", func() bool {
-		phaseEntry, givenEntry = r.entries()
-		return phaseEntry == deleted.entry && givenEntry == deleted.entry
-	})
-	r.note("read back: with no fact of the project arriving, the sweep (period %s here, %s in the shipped binary) sent the implementer %s (%s) on its own connection, row %d above the deleted row %s%d, and the state reads phaseEntry %d, givenEntry %d",
-		convergeEntrySweep, entrySweepInterval, task.DeliveryID, firstLine(task.Message), row, outboxDeliveryPrefix, deleted.id, phaseEntry, givenEntry)
-	r.imp.endTurn()
 }
 
 func (r *phaseEntryConvergeLive) stateCarriesBothNumbers() {

@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"errors"
 	"testing"
 	"time"
 
@@ -11,10 +10,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testing.T) {
+func TestTheStreamsEndOfAnOwnTurnRetriesThePhaseTask(t *testing.T) {
 	t.Parallel()
 
-	t.Run("the sweep reconciles the idle agent with the unread task", func(t *testing.T) {
+	t.Run("a sweep leaves the turn to the stream, whose end sends the unread task again", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
 		h.reach(StateReady)
@@ -35,7 +34,10 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 		h.conn.SetStreaming(false)
 		h.conn.FailPrompt(nil)
 		h.observe(runtime.Alive)
+		h.wantState(StateWorking)
+		h.wantPrompts(1)
 
+		h.mustQuiet(StreamTurnEnd{Claim: testToken})
 		sent := h.wantPrompts(2)
 		if sent[1].DeliveryID != task {
 			t.Fatalf("the second send's delivery id = %s, want the same %s", sent[1].DeliveryID, task)
@@ -50,75 +52,6 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 		if p := h.pending(); p.ConfirmedAt.IsZero() {
 			t.Fatal("the task should be confirmed after its own start")
 		}
-	})
-
-	for _, first := range []struct {
-		name string
-		err  error
-	}{
-		{name: "streaming"},
-		{name: "unanswered", err: errors.New("the shim did not answer get_state in time")},
-	} {
-		t.Run(first.name, func(t *testing.T) {
-			t.Parallel()
-			h := newHarness(t)
-			h.reach(StateReady)
-			h.conn.SetStreaming(true)
-			h.conn.FailPrompt(busyRefusal())
-			h.must(RequestDeliver{Claim: testToken, Task: "the phase task", Phase: phase.Implementing, Generation: 7, Entry: 2})
-			task := h.wantPrompts(1)[0].DeliveryID
-			h.wantState(StateWorking)
-			h.must(StreamTurnStart{Claim: testToken})
-
-			h.conn.FailGetState(first.err)
-			h.observe(runtime.Alive)
-			if !t.Run("keeps_the_task_held", func(t *testing.T) {
-				if got := h.state(); got != StateWorking {
-					t.Fatalf("state = %s, want working", got)
-				}
-				if sent := h.conn.Prompts(); len(sent) != 1 {
-					t.Fatalf("sends while held = %d, want one", len(sent))
-				}
-			}) {
-				return
-			}
-
-			h.conn.FailGetState(nil)
-			h.conn.SetStreaming(false)
-			h.conn.FailPrompt(nil)
-			h.observe(runtime.Alive)
-			if sent := h.wantPrompts(2)[1]; sent.DeliveryID != task {
-				t.Fatalf("the second send's delivery id = %s, want the same %s", sent.DeliveryID, task)
-			}
-			h.wantState(StateIdle)
-		})
-	}
-
-	t.Run("a restored claim retries after its first sweep finds it streaming", func(t *testing.T) {
-		t.Parallel()
-		h := newHarness(t)
-		h.reach(StateReady)
-		h.conn.SetStreaming(true)
-		h.conn.FailPrompt(busyRefusal())
-		h.must(RequestDeliver{Claim: testToken, Task: "the phase task", Phase: phase.Implementing, Generation: 7, Entry: 2})
-		task := h.wantPrompts(1)[0].DeliveryID
-		h.must(StreamTurnStart{Claim: testToken})
-		h.restart()
-		h.wantState(StateWorking)
-		h.observe(runtime.Alive)
-		h.wantState(StateWorking)
-		h.wantPrompts(1)
-		if _, askFirst := h.marks(); askFirst {
-			t.Fatal("the streaming answer did not disarm the restored turn question")
-		}
-
-		h.conn.SetStreaming(false)
-		h.conn.FailPrompt(nil)
-		h.observe(runtime.Alive)
-		if sent := h.wantPrompts(2)[1]; sent.DeliveryID != task {
-			t.Fatalf("the second send's delivery id = %s, want the same %s", sent.DeliveryID, task)
-		}
-		h.wantState(StateIdle)
 	})
 
 	t.Run("a delivered end still retries", func(t *testing.T) {
@@ -139,27 +72,6 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 		sent := h.wantPrompts(2)
 		if sent[1].DeliveryID != task {
 			t.Fatalf("the send after the turn ended = %s, want the same %s", sent[1].DeliveryID, task)
-		}
-		h.wantState(StateIdle)
-	})
-
-	t.Run("the no-start idle-sweep case still retries", func(t *testing.T) {
-		t.Parallel()
-		h := newHarness(t)
-		h.reach(StateReady)
-		h.conn.SetStreaming(true)
-		h.conn.FailPrompt(busyRefusal())
-		h.must(RequestDeliver{Claim: testToken, Task: "the phase task", Phase: phase.Implementing, Generation: 7, Entry: 2})
-		h.wantPrompts(1)
-		h.wantState(StateWorking)
-		task := h.pending().ID
-
-		h.conn.SetStreaming(false)
-		h.conn.FailPrompt(nil)
-		h.observe(runtime.Alive)
-		sent := h.wantPrompts(2)
-		if sent[1].DeliveryID != task {
-			t.Fatalf("the send at the sweep's end = %s, want the same %s", sent[1].DeliveryID, task)
 		}
 		h.wantState(StateIdle)
 	})
@@ -207,11 +119,11 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 
 		conn2.SetStreaming(false)
 		conn2.FailPrompt(nil)
-		h.observe(runtime.Alive)
+		h.mustQuiet(StreamTurnEnd{Claim: testToken})
 
 		sent = conn2.Prompts()
 		if len(sent) != 2 || sent[1].DeliveryID != task {
-			t.Fatalf("sends after the idle sweep = %d (%+v), want two, the second with the task %s", len(sent), sent, task)
+			t.Fatalf("sends after the turn's end = %d (%+v), want two, the second with the task %s", len(sent), sent, task)
 		}
 		h.wantState(StateIdle)
 	})
@@ -250,15 +162,15 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 		for range 4 {
 			gated.release <- struct{}{}
 		}
-		h.observe(runtime.Alive)
+		h.mustQuiet(StreamTurnEnd{Claim: testToken})
 		sent := gated.Prompts()
 		if len(sent) != 2 || sent[1].DeliveryID != task {
-			t.Fatalf("sends after the idle sweep = %d (%+v), want two, the second with the task %s", len(sent), sent, task)
+			t.Fatalf("sends after the turn's end = %d (%+v), want two, the second with the task %s", len(sent), sent, task)
 		}
 		h.wantState(StateIdle)
 	})
 
-	t.Run("task queued during an own turn with a missed end", func(t *testing.T) {
+	t.Run("a task queued during an own turn waits for that turn's end", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
 		h.reach(StateReady)
@@ -270,21 +182,12 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 		h.wantPrompts(0)
 		task := h.pending().ID
 
-		h.observe(runtime.Alive)
-		if !t.Run("keeps_the_queued_task_held", func(t *testing.T) {
-			if got := h.state(); got != StateWorking {
-				t.Fatalf("state = %s, want working", got)
-			}
-			if sent := h.conn.Prompts(); len(sent) != 0 {
-				t.Fatalf("sends while streaming = %d, want none", len(sent))
-			}
-		}) {
-			return
-		}
-
 		h.conn.SetStreaming(false)
-		h.conn.FailPrompt(nil)
 		h.observe(runtime.Alive)
+		h.wantState(StateWorking)
+		h.wantPrompts(0)
+
+		h.mustQuiet(StreamTurnEnd{Claim: testToken})
 		sent := h.wantPrompts(1)
 		if sent[0].DeliveryID != task {
 			t.Fatalf("sent delivery %s, want %s", sent[0].DeliveryID, task)

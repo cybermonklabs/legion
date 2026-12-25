@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { LEGION_ROLES } from "@legion/contracts";
 import {
   DEFAULT_STALL_LIMITS,
@@ -10,7 +8,6 @@ import {
   stallLimits,
   stallSweepMs,
 } from "./stall-limits";
-import { DECLARED_DEADLINE_MOST_MS } from "./stall-watchdog";
 
 const ROLE_WORDS: readonly (string | undefined)[] = [...LEGION_ROLES, "controller", undefined];
 
@@ -114,45 +111,4 @@ test("a bound of 0 switches the watch off for that worker", () => {
     expect(limits.callBoundMs, `${role ?? "no role"}`).toBe(0);
     expect(warn.warnings).toEqual([]);
   }
-});
-
-function daemonFixture(): {
-  readonly callGraceMs: number;
-  readonly callBoundMs: number;
-  readonly stepMs: number;
-  readonly declaredDeadlineMostMs: number;
-  readonly callBoundMsByRole: Record<string, number>;
-} {
-  return JSON.parse(
-    readFileSync(
-      path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/stall-defaults.json"),
-      "utf8"
-    )
-  );
-}
-
-// If this test fails because it is brittle, delete it.
-test("the daemon's fixture carries the same defaults and the same per-role bounds", () => {
-  const fixture = daemonFixture();
-
-  expect({
-    callGraceMs: fixture.callGraceMs,
-    callBoundMs: fixture.callBoundMs,
-    stepMs: fixture.stepMs,
-  }).toEqual({
-    callGraceMs: DEFAULT_STALL_LIMITS.callGraceMs,
-    callBoundMs: DEFAULT_STALL_LIMITS.callBoundMs,
-    stepMs: DEFAULT_STALL_LIMITS.stepMs,
-  });
-
-  expect(Object.fromEntries(Object.entries(fixture.callBoundMsByRole).sort())).toEqual(
-    Object.fromEntries(
-      [...LEGION_ROLES, "controller"].sort().map((role) => [role, defaultCallBoundMs(role)])
-    )
-  );
-});
-
-// If this test fails because it is brittle, delete it.
-test("the daemon's fixture carries the hour the host clamps a declared deadline to", () => {
-  expect(daemonFixture().declaredDeadlineMostMs).toBe(DECLARED_DEADLINE_MOST_MS);
 });

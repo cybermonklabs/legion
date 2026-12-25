@@ -28,7 +28,7 @@ The controller's own pause or resume sends it no notice.
 **What the pause holds.**
 Four gates hold the project's work:
 
-- admission promotes no issue, and it tells nobody of a children-first wait (`promoteHolds`, `internal/admit/admit.go`);
+- admission promotes no issue and starts no missing agent, and it tells nobody of a children-first wait (`promoteHolds` and `startMissingAgents`, `internal/admit`);
 
 - no role launches, whatever asks for the launch: a phase start, a wake, a relaunch after a death, a displaced pod or a stale address, a stale-plugin refresh, or the boot's relaunch of an unfinished launch (`reserveWake` and `wakeNow`, `internal/supervise/wake.go`), but the controller under its own pause;
   The launch takes no token from the wake pacing and arms no retry;

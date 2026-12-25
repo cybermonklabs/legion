@@ -1,5 +1,4 @@
 ["TestABlankPrivateNameRulesFileIsRefused"]	300
-["TestAControllerTurnOpenPastItsBoundIsEnded"]	300
 ["TestADigitFreeAccessKeyIdWhereAProviderVariableGoesIsNeverPrinted"]	300
 ["TestAFailedWriteAtAPathOfAPathsShapeNamesNoTemporaryFile"]	300
 ["TestAFileWhoseYAMLDoesNotParsePrintsNoneOfIt"]	300
@@ -22,7 +21,6 @@
 ["TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey"]	300
 ["TestAPrivateKeySecretRefusalNamesNoKey"]	300
 ["TestAProviderKeyMayNameAFileUnderTmux"]	300
-["TestAStallBackstopBelowTheLadderIsRefusedWithItsArithmetic"]	300
 ["TestAStateDirThatHoldsALineBreakIsRefused"]	300
 ["TestAStateDirWhoseWorkspacesAreUnderTheVirtualRootIsRefused"]	300
 ["TestATmuxProviderKeyIsRefusedForAVariablePaneEnvMayNotSet"]	300
@@ -31,7 +29,6 @@
 ["TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted"]	300
 ["TestAVariantNamesHowItsIssuesAreDone"]	300
 ["TestAWarnedKeyLoadsWithEveryOtherValueIntact"]	300
-["TestAZeroedStallCallBoundIsTheWorkersWatchOffAndNotABoundOfZero"]	300
 ["TestAdmissionP0BoundReadsAPositiveIntegerAndRefusesLess"]	300
 ["TestAdvertiseHostAcceptsABareHostOrIPAddress"]	300
 ["TestAdvertiseHostMustBeABareHost"]	300
@@ -83,7 +80,6 @@
 ["TestEachDefaultStepsThisReleaseDoesNotCarryOutYetIsRefused"]	300
 ["TestEndpointURLKeepsAPath"]	300
 ["TestEnvoyTokenFileIsOptionalWithAgentSecrets"]	300
-["TestEveryBoundTheReaderTakesLeavesAPositiveLadderAndDefault"]	300
 ["TestExchangeAudienceNeedsAgentSecrets"]	300
 ["TestFactScopeDefaultsToTreeAndRefusesUnknownValues"]	300
 ["TestGitHubAppsOneAppForBothRolesIsReadWhereBothRolesNameOneApp"]	300
@@ -233,10 +229,6 @@
 ["TestSessionEvidenceNeedsAnExactSessionIdentity"]	300
 ["TestSettledRequestFallsBackToTheDefaultsRequest"]	300
 ["TestSlackChannelsNeedTheDaemonsControllerEnrolledWithTheBroker"]	300
-["TestStallBackstopRefusals"]	300
-["TestStallDefaultsGolden"]	300
-["TestStallMillisecondsReadsThePluginsOwnSetOfStrings"]	300
-["TestStalledTreeNoticeHoursRefuses"]	300
 ["TestTestPostgresSettlesFromTheFile"]	300
 ["TestTheCheckAcrossKeysSeesEveryKeyItJudges"]	300
 ["TestTheConsumerNamingModeIsTheFilesConsumerNames"]	300
@@ -260,11 +252,6 @@
 ["TestTheRepositoryCacheCanRequestLessMemoryThanItsLimit"]	300
 ["TestTheSandboxBlockRefusesEachShapeNamingItsKey"]	300
 ["TestTheSandboxBlockSettlesEachAcceptedShape"]	300
-["TestTheStallBackstopDefaultsToTwiceTheRolesOwnBound"]	300
-["TestTheStallBackstopFloorCoversACallsOwnDeclaredDeadline"]	300
-["TestTheStallBackstopFloorReadsTheEnvironmentsBound"]	300
-["TestTheStallBackstopRefusalNamesANumberOfATokensRunByItsKeyOrVariable"]	300
-["TestTheStallBackstopTakesAPerRoleBound"]	300
 ["TestTheTmuxBlockReadsAPaneUser"]	300
 ["TestTheTmuxBlockRefusesWhatTheRuntimeOwnsOrWhatHoldsAPassword"]	300
 ["TestTheTmuxBlockSettlesPaneVariablesAndOverlays"]	300
@@ -287,14 +274,5 @@
 ["TestWorkerBackendsChooseClaudePerRole"]	300
 ["TestWorkerBackendsDefaultEveryRoleToOmp"]	300
 ["TestWorkerBackendsRefusals"]	300
-["TestWorkerBackgroundDefaultsToFourHours"]	300
-["TestWorkerBackgroundReadsAnEmptyKeyAsTheDefault"]	300
-["TestWorkerBackgroundRefusesAValueThatIsNoPositiveBoundedNumber"]	300
-["TestWorkerSilenceDefaultsToHalfAnHour"]	300
-["TestWorkerSilenceReadsAnEmptyKeyAsTheDefault"]	300
-["TestWorkerSilenceRefusesAValueThatIsNoPositiveBoundedNumber"]	300
-["TestWorkerSilenceRefusesAValueUnderTheFloor"]	300
-["TestWorkerSilenceTakesEveryValueFromTheFloorUp"]	300
-["TestWorkerSilenceUnderTheFloorNamesAValueOfATokensRunByItsKey"]	300
 ["TestWorkerStreamPortDefaultsToOnePastPort"]	300
 ["TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant"]	300

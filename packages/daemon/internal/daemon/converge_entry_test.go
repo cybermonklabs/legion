@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -16,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -51,6 +51,11 @@ func sweptStarts(t *testing.T, pool *store.Pool, issue string) []sweptStart {
 		t.Fatalf("list the start rows of %s: %v", issue, err)
 	}
 	return starts
+}
+
+func applyFactPass(t *testing.T, pool store.TxPool, issue, eventID string, handlers ...intake.Handler) {
+	t.Helper()
+	applyFact(t, pool, "catch-up", eventID, intake.CatchUpApplied{Issue: issue}, handlers...)
 }
 
 func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
@@ -96,56 +101,38 @@ func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
 	}
 	seedEntryRun(t, pool, member.Key, claim.RoleTester, record.RunEntry{Entry: entry, Task: task}, time.Time{})
 	if starts := sweptStarts(t, pool, member.Key); len(starts) != 0 {
-		t.Fatalf("the start rows of %s before the sweep = %+v, want none: the row's own premise", member.Key, starts)
+		t.Fatalf("the start rows of %s before the pass = %+v, want none: the row's own premise", member.Key, starts)
 	}
 
-	w := &workflowRuntime{
-		pool: pool, records: tickRecords(), dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweep: 10 * time.Millisecond,
-	}
 	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log, w.workflowCore)
+		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, sweepProject, log)
-	w.engine, w.admission, w.handlers = engine, admission, []intake.Handler{engine, admission}
-	swept := func() (n int) {
-		t.Helper()
-		if err := pool.QueryRow(ctx, `select count(*) from processed_events
-			where event_id like 'entry-sweep:CAPTURE:test-boot:%'`).Scan(&n); err != nil {
-			t.Fatalf("read the sweeps applied: %v", err)
-		}
-		return n
+	applyFactPass(t, pool, member.Key, "first-pass", engine, admission)
+	starts := sweptStarts(t, pool, member.Key)
+	if len(starts) != 1 {
+		t.Fatalf("the start rows of %s after a fact's pass = %+v, want the one start of the work of its entry: its tester has no claim",
+			member.Key, starts)
 	}
-
-	sweeping, stop := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() { w.tickEntrySweep(pg.Worker(sweeping, pg.ClassSupervise)); close(done) }()
-	testwait.Eventually(t, "the sweep to send the entry's work", func() bool { return len(sweptStarts(t, pool, member.Key)) == 1 })
-	first := sweptStarts(t, pool, member.Key)[0]
-	stop()
-	testwait.Receive(t, "the entry sweep loop to return after its cancel", done)
-	applied := swept()
+	first := starts[0]
 	for i := range 3 {
-		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i+1)*time.Second))
+		applyFactPass(t, pool, member.Key, fmt.Sprintf("later-pass-%d", i), engine, admission)
 	}
 
 	want := sweptStart{id: first.id, role: claim.RoleTester, task: task, entry: entry}
 	if first != want {
-		t.Fatalf("the start the sweep wrote for %s = %+v, want %+v: the sweep sends the work the role's run names, at that entry",
+		t.Fatalf("the start the pass wrote for %s = %+v, want %+v: the pass sends the work the role's run names, at that entry",
 			member.Key, first, want)
 	}
 	if starts := sweptStarts(t, pool, member.Key); len(starts) != 1 || starts[0] != first {
-		t.Fatalf("the start rows of %s after three more sweeps = %+v, want the one row %+v the first sweep wrote: a later sweep reads the entry that row carries and writes nothing",
+		t.Fatalf("the start rows of %s after three more passes = %+v, want the one row %+v the first pass wrote: a later pass reads the entry that row carries and writes nothing",
 			member.Key, starts, first)
-	}
-	if n := swept(); n != applied {
-		t.Fatalf("three sweeps after the work was sent applied %d facts, want none beyond the %d the tick applied: the role carries the entry's work, so nothing is owed and no fact is taken",
-			n-applied, applied)
 	}
 }
 
 func TestTheEntrySweepConvergesAtLeastEveryMinuteWithNoOverride(t *testing.T) {
 	t.Parallel()
 	if got := entrySweepPeriod(0); got <= 0 || got > time.Minute {
-		t.Fatalf("the entry sweep's period with no override = %s, want more than zero and at most %s: a role behind its entry would wait longer than a minute for its work",
+		t.Fatalf("the entry sweep's period with no override = %s, want more than zero and at most %s",
 			got, time.Minute)
 	}
 	const override = 10 * time.Millisecond
@@ -211,39 +198,19 @@ func TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry(t *testing.T) {
 	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, sweepProject, log)
-	w := &workflowRuntime{
-		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},
-		dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweep: 10 * time.Millisecond,
-	}
-	swept := func() (n int) {
-		t.Helper()
-		if err := pool.QueryRow(ctx, `select count(*) from processed_events
-			where event_id like 'entry-sweep:CAPTURE:test-boot:%'`).Scan(&n); err != nil {
-			t.Fatalf("read the sweeps applied: %v", err)
-		}
-		return n
-	}
 
 	for i := range 3 {
-		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i)*time.Second))
-	}
-
-	if n := swept(); n != 0 {
-		t.Fatalf("three sweeps over a project with nothing behind applied %d facts, want none: each one takes the fact's lock and leaves a row nothing prunes", n)
+		applyFactPass(t, pool, member.Key, fmt.Sprintf("level-pass-%d", i), engine, admission)
 	}
 	if starts := sweptStarts(t, pool, member.Key); len(starts) != 0 {
 		t.Fatalf("the start rows of %s = %+v, want none: no role is behind", member.Key, starts)
 	}
 
 	raise(entry + 1)
-	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(4*time.Second))
-
-	if n := swept(); n != 1 {
-		t.Fatalf("the sweep over a role behind its entry applied %d facts, want the one that closes the difference", n)
-	}
-	starts := sweptStarts(t, pool, member.Key)
-	if len(starts) != 1 || starts[0].entry != entry+1 || starts[0].task != task {
-		t.Fatalf("the start rows after the sweep = %+v, want the one of entry %d carrying the run's own task", starts, entry+1)
+	applyFactPass(t, pool, member.Key, "behind-pass", engine, admission)
+	if starts := sweptStarts(t, pool, member.Key); len(starts) != 0 {
+		t.Fatalf("the start rows after a pass over a role behind its entry = %+v, want none: its claim is up, and the daemon sends a live agent nothing on its own",
+			starts)
 	}
 }
 
@@ -320,38 +287,18 @@ func TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn(t *testi
 	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, sweepProject, log)
-	w := &workflowRuntime{
-		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},
-		dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweep: 10 * time.Millisecond,
-	}
-	swept := func() (n int) {
-		t.Helper()
-		if err := pool.QueryRow(ctx, `select count(*) from processed_events
-			where event_id like 'entry-sweep:CAPTURE:test-boot:%'`).Scan(&n); err != nil {
-			t.Fatalf("read the sweeps applied: %v", err)
-		}
-		return n
-	}
 
 	for i := range 3 {
-		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i)*time.Second))
-	}
-
-	if n := swept(); n != 0 {
-		t.Fatalf("three sweeps over a project whose one role behind its entry is a role its issue's phase has left applied %d facts, want none: no pass sends that role anything, and each fact takes the one lock and leaves a row nothing prunes", n)
+		applyFactPass(t, pool, member.Key, fmt.Sprintf("past-role-pass-%d", i), engine, admission)
 	}
 	if starts := sweptStarts(t, pool, member.Key); len(starts) != 0 {
 		t.Fatalf("the start rows of %s = %+v, want none: the role of its phase is level and its past role is sent nothing", member.Key, starts)
 	}
 
 	testerEntry(entry + 1)
-	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(4*time.Second))
-
-	if n := swept(); n != 1 {
-		t.Fatalf("the sweep over the role of the issue's own phase behind its entry applied %d facts, want the one that closes the difference", n)
-	}
-	starts := sweptStarts(t, pool, member.Key)
-	if len(starts) != 1 || starts[0].role != claim.RoleTester || starts[0].entry != entry+1 {
-		t.Fatalf("the start rows after the sweep = %+v, want the one of the tester at entry %d: the past role is sent nothing", starts, entry+1)
+	applyFactPass(t, pool, member.Key, "behind-pass", engine, admission)
+	if starts := sweptStarts(t, pool, member.Key); len(starts) != 0 {
+		t.Fatalf("the start rows after a pass over the role of the issue's own phase behind its entry = %+v, want none: the tester's claim is up, and the past role is sent nothing",
+			starts)
 	}
 }

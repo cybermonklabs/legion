@@ -742,7 +742,6 @@
 ["TestASharedReportFollowsTheOfferOfTheTasksWorkingCopy"]	300
 ["TestASignOffBeforeAnotherStepAcceptsNothing"]	300
 ["TestASignOffNamesItsTask"]	300
-["TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPassedTheBound"]	300
 ["TestAStackRebasePastTheReviewSendsNothingBack"]	300
 ["TestAStaleCountRecoversAfterItsCountTransactionRollsBack"]	300
 ["TestAStaleLateCountIsDroppedWithALine"]	300
@@ -999,6 +998,7 @@
 ["TestAnUnknownChecksReadAgainKeepsSinceAcrossAFailedRead"]	300
 ["TestAnUnmergedCloseEndsAMergeWhoseFenceIsAnEarlierLingers"]	300
 ["TestAnUnplaceableChangesRequestIsNeitherToldNorRecorded"]	300
+["TestAnUnpromptedPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskOfItsPhase"]	300
 ["TestAnUnregisteredGatedStepLeavesTheMessageAndTheHoldAgreed"]	300
 ["TestAnUnreportedLastLookClosesTheCheckAsNotRun"]	300
 ["TestAnUnreportedLookNamesTheNextLookALookBoundOutAndItStarts"]	300
