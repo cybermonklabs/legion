@@ -18,7 +18,8 @@ func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
 	b := &twoBuilds{dispatchPair: newPairOn(t, storetest.Open(t)), build: build}
 	t.Logf("this tree's schema is there after %s", time.Since(began))
 	previous := b.startPrevious(t, nil)
-	t.Logf("the build of %s is healthy after %s", shortCommit(build.commit), time.Since(began))
+	waitReadyz(t, previous)
+	t.Logf("the build of %s is ready after %s", shortCommit(build.commit), time.Since(began))
 	const project = "PREV"
 	previous.createProject(t, project, "Written by the previous release")
 	issue, _ := previous.createIssueIn(t, project, "Written by the previous release", "It writes a document too.")
