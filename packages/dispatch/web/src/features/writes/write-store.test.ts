@@ -1534,7 +1534,7 @@ test.each([
 
       const ended = row(writes);
       expect({ requests, status: ended?.status }).toEqual({
-        requests: trace,
+        requests: [...trace],
         status: stop ? "refused" : undefined,
       });
       if (stop) {

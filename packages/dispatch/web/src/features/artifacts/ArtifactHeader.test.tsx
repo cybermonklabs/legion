@@ -434,6 +434,7 @@ test.each([
   const writes = writesOf(client);
   const refresh = spyOn(client, "invalidateQueries");
   const receive = async (input: RequestInfo | URL) => {
+    if (row.list === undefined) throw new Error(`Unexpected list request ${String(input)}`);
     expect(input).toBe(row.list);
     return Response.json(row.listed ? [shown] : []);
   };
