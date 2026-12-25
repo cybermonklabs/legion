@@ -72,12 +72,13 @@ body: |-
   When the outbox's pass stops, a send that went to NATS and had no answer before the stop settles
   lost and goes again in the next scan, with no attempt counted: an answer that reaches it after
   the stop no longer settles it, where the pass used to settle it by the answer's value and back
-  off a send whose wait timed out after the stop. A send of a fast batch that the bus never handed
-  to NATS stays unsent, and the `sent` count and the `first_id` to `last_id` range of the pass's
-  log line count only what went to NATS. The next scan sends under the same message id, so the
-  stream drops the repeat within its 72-hour duplicate window, except a role forward whose role has
-  a new holder by then: it goes to the new holder's subject under a new message id, and the earlier
-  holder's copy, if the stream stored it, stays. Each event is still stored in order.
+  off a send whose wait timed out after the stop. A send marked `bus.ErrUnsent` stays out of the
+  `sent` count and the `first_id` to `last_id` range of the pass's log line. A window's own refusal
+  releases it unsent; another pre-write refusal still counts a failure and backs its event off.
+  The next scan sends under the same message id, so the stream drops the repeat within its 72-hour
+  duplicate window, except a role forward whose role has a new holder by then: it goes to the new
+  holder's subject under a new message id, and the earlier holder's copy, if stored, stays.
+  Each event is still stored in order.
 
   A bus send whose protocol line, with the reply it carries and the sizes of its own message,
   would pass the server's 4,096-byte control line is refused before it is sent, where the server
