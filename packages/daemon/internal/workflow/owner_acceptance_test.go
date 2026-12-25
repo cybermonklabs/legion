@@ -391,6 +391,22 @@ func TestAFailedArchitectAwayFromItsAcceptanceStartsAgainOnlyAsTheRootOfARunning
 			seedAt(t, pool, root, phase.Planning)
 			return root
 		}},
+		{name: "the root waits on its matching open ask", starts: 0, seed: func(t *testing.T, pool *pgxpool.Pool) record.Issue {
+			root := stepRootIssue(t, pool, "LEGION-208", phase.Admitted, 1)
+			root.Phase = phase.AwaitingPerson
+			root.Awaiting = &record.Awaiting{Ask: "ask-q", Since: record.EventMark{Seq: 5}}
+			seedAt(t, pool, root, phase.AwaitingPerson)
+			seedQuestion(t, pool, "ask-q", 5)
+			return root
+		}},
+		{name: "the root has an unrelated open ask", starts: 1, seed: func(t *testing.T, pool *pgxpool.Pool) record.Issue {
+			root := stepRootIssue(t, pool, "LEGION-208", phase.Admitted, 1)
+			root.Phase = phase.AwaitingPerson
+			root.Awaiting = &record.Awaiting{Ask: "ask-q", Since: record.EventMark{Seq: 5}}
+			seedAt(t, pool, root, phase.AwaitingPerson)
+			seedQuestion(t, pool, "ask-other", 6)
+			return root
+		}},
 		{name: "a child away from its acceptance in a running tree", starts: 0, seed: func(t *testing.T, pool *pgxpool.Pool) record.Issue {
 			root := stepRoot(t, pool, phase.Implementing)
 			seedAt(t, pool, root, phase.Implementing)
@@ -411,6 +427,43 @@ func TestAFailedArchitectAwayFromItsAcceptanceStartsAgainOnlyAsTheRootOfARunning
 			}
 			if starts := roleStartsOf(t, pool, failed.Key, claim.RoleArchitect); len(starts) != tc.starts {
 				t.Fatalf("the failure of %s's architect queued the starts %+v, want %d", failed.Key, starts, tc.starts)
+			}
+		})
+	}
+}
+
+func TestFailureDoesNotRestartARootArchitectWaitingForItsOpenSpecReview(t *testing.T) {
+	t.Parallel()
+	const issue, artifact = "LEGION-208", "artifact-208"
+	for _, tc := range []struct {
+		name, requestArtifact string
+		open                  bool
+		starts                int
+	}{
+		{name: "matching open review", requestArtifact: artifact, open: true},
+		{name: "matching closed review", requestArtifact: artifact, starts: 1},
+		{name: "unrelated open review", requestArtifact: "artifact-other", open: true, starts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			root := stepRootIssue(t, pool, issue, phase.Admitted, 1)
+			root.Phase = phase.AwaitingPerson
+			root.Awaiting = &record.Awaiting{GateVersion: 1, Artifact: artifact, Since: record.EventMark{Seq: 5}}
+			seedAt(t, pool, root, root.Phase)
+			seedGate(t, pool, record.DesignGate{Issue: issue, ArtifactID: artifact, LatestVersion: 1})
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().PutRootAsk(t.Context(), tx, record.RootAsk{
+					Issue: issue, Ask: "ask-review", Kind: record.AskApproval, Artifact: tc.requestArtifact,
+					Open: tc.open, Seq: 4, WaitingOn: "human", WaitingOnSeq: 5, ByTree: true,
+				})
+			})
+			applyOwned(t, pool, stepEngine(nil), "architect-failed",
+				intake.ClaimFailed{Issue: issue, Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied})
+			if died := noticesOf(t, pool, issue, "worker-died"); len(died) != 1 {
+				t.Fatalf("the failure told %+v, want one worker-died", died)
+			}
+			if starts := roleStartsOf(t, pool, issue, claim.RoleArchitect); len(starts) != tc.starts {
+				t.Fatalf("the failure queued %d starts of the architect, want %d", len(starts), tc.starts)
 			}
 		})
 	}

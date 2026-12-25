@@ -10,7 +10,7 @@ bash scripts/e2e/claude-plugin-layout-kind.sh
 ```
 
 Before running the script, make the checkout commit's worker image available.
-If its tag is absent, run `gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <branch>` on a branch at that commit.
+If it is absent, run `gh workflow run worker-image-build.yaml --repo cybermonklabs/legion --ref <branch>` on a branch at that commit.
 The script resolves that image by digest through `kind_sandbox_worker_image`; it accepts no head-image override.
 It also loads exactly `ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632`.
 No tag or registry search chooses the older image.

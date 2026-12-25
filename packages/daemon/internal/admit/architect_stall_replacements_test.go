@@ -5,8 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -90,6 +93,74 @@ func TestOnlyAFailedRootArchitectIsRetried(t *testing.T) {
 			applySweep(t, pool, a, "held-2")
 			if starts := architectStartsOf(t, pool, f.key); len(starts) != 0 {
 				t.Fatalf("%s claim queued starts: %+v", state, starts)
+			}
+		})
+	}
+}
+
+func TestAFailedRootArchitectWaitsOnlyForItsDeclaredOpenAsk(t *testing.T) {
+	t.Parallel()
+	const issue, waited = "LEGION-820", "ask-waited"
+	for _, tc := range []struct {
+		name, ask string
+		open      bool
+		starts    int
+	}{
+		{name: "matching open ask", ask: waited, open: true},
+		{name: "unrelated open ask", ask: "ask-other", open: true, starts: 1},
+		{name: "matching closed ask", ask: waited, starts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			f := architectWakeRoot(issue)
+			f.state, f.task, f.stands = supervise.StateFailed, false, phase.AwaitingPerson
+			f.awaiting = &record.Awaiting{Ask: waited, Since: record.EventMark{Seq: 2, At: fixedNow}}
+			seedArchitectWakeRoot(t, pool, f)
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := record.NewStore().PutRootAsk(t.Context(), tx, record.RootAsk{
+					Issue: issue, Ask: tc.ask, Kind: record.AskQuestion, Seq: 2,
+					Open: tc.open, ByTree: true, WaitingOn: "human", WaitingOnSeq: 2,
+				}); err != nil {
+					t.Fatalf("record the ask: %v", err)
+				}
+			})
+			applySweep(t, pool, quiet(t, 1), "failed-person-wait")
+			if starts := architectStartsOf(t, pool, issue); len(starts) != tc.starts {
+				t.Fatalf("admission queued %d starts of the failed architect, want %d", len(starts), tc.starts)
+			}
+		})
+	}
+}
+
+func TestAFailedRootArchitectWaitsForItsOpenSpecReview(t *testing.T) {
+	t.Parallel()
+	const issue, artifact = "LEGION-822", "artifact-LEGION-822"
+	for _, tc := range []struct {
+		name, requestArtifact string
+		open                  bool
+		starts                int
+	}{
+		{name: "matching open review", requestArtifact: artifact, open: true},
+		{name: "matching closed review", requestArtifact: artifact, starts: 1},
+		{name: "unrelated open review", requestArtifact: "artifact-other", open: true, starts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			f := architectWakeRoot(issue)
+			f.state, f.task, f.stands, f.registered = supervise.StateFailed, false, phase.AwaitingPerson, true
+			f.awaiting = &record.Awaiting{GateVersion: 1, Artifact: artifact, Since: record.EventMark{Seq: 3, At: fixedNow}}
+			seedArchitectWakeRoot(t, pool, f)
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := record.NewStore().PutRootAsk(t.Context(), tx, record.RootAsk{
+					Issue: issue, Ask: "ask-review", Kind: record.AskApproval, Artifact: tc.requestArtifact,
+					Open: tc.open, Seq: 2, WaitingOn: "human", WaitingOnSeq: 3, ByTree: true,
+				}); err != nil {
+					t.Fatalf("record the approval request: %v", err)
+				}
+			})
+			applySweep(t, pool, quiet(t, 1), "failed-spec-review-wait")
+			if starts := architectStartsOf(t, pool, issue); len(starts) != tc.starts {
+				t.Fatalf("admission queued %d starts of the failed architect, want %d", len(starts), tc.starts)
 			}
 		})
 	}

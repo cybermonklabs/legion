@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -52,6 +53,11 @@ type rootArchitectRig struct {
 
 func newRootArchitectRig(t *testing.T) *rootArchitectRig {
 	t.Helper()
+	return newRootArchitectRigAt(t, false)
+}
+
+func newRootArchitectRigAt(t *testing.T, queued bool) *rootArchitectRig {
+	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
@@ -62,7 +68,17 @@ func newRootArchitectRig(t *testing.T) *rootArchitectRig {
 	records := record.NewStore()
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
+	if queued {
+		root.Phase, root.Status, root.DispatchStatus, root.HandedOver = phase.Admitted, "todo", "todo", true
+	}
 	putOutboxIssue(t, pool, records, root)
+	if queued {
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			return records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()})
+		}); err != nil {
+			t.Fatalf("reserve the queued root's slot: %v", err)
+		}
+	}
 	if _, err := st.OpenTreeLifecycle(ctx, "legion", root.Key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("admit the tree: %v", err)
 	}
@@ -70,7 +86,7 @@ func newRootArchitectRig(t *testing.T) *rootArchitectRig {
 	sup.deps.Store = st
 	sup.deps.ClaimActivity = st.ClaimActivity
 	engine := workflow.New(records, workflow.Config{Project: root.Project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
+	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).claimDurableState)
 	listener := newNoticeListener()
 	listener.refuseUnheldRoles()
 	envoy := httptest.NewServer(listener)
@@ -303,7 +319,19 @@ func (r *rootArchitectRig) runDueRows() {
 
 func TestAFailedRootArchitectsNextSessionHearsItsFailure(t *testing.T) {
 	t.Parallel()
-	rig := newRootArchitectRig(t)
+	rootArchitectFailureReachesNextSession(t, false)
+}
+
+func TestAFailedRootArchitectHearsItsFailureAfterAdmissionRestartsIt(t *testing.T) {
+	t.Parallel()
+	rootArchitectFailureReachesNextSession(t, true)
+}
+
+func rootArchitectFailureReachesNextSession(t *testing.T, laterAdmission bool) {
+	t.Helper()
+	rig := newRootArchitectRigAt(t, laterAdmission)
+	ctx := t.Context()
+	const issue = "LEGION-208"
 	topic, died := notify.RoleTopicPrefix+string(rig.token), "worker-died on LEGION-208"
 	onTopic := func(published []listenerPublish) []listenerPublish {
 		var matched []listenerPublish
@@ -334,22 +362,62 @@ func TestAFailedRootArchitectsNextSessionHearsItsFailure(t *testing.T) {
 		}
 		return rows
 	}
+	starts := func() int {
+		t.Helper()
+		var rows int
+		if err := rig.pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
+			and payload->>'role' = 'architect' and payload->>'op' = 'start'`, issue).Scan(&rows); err != nil {
+			t.Fatalf("count the architect's starts: %v", err)
+		}
+		return rows
+	}
+	if laterAdmission && starts() != 0 {
+		t.Fatal("the failed root architect already has a start, want its start to come from admission later")
+	}
+	if rows := waiting(); rows != 1 {
+		t.Fatalf("the failure recorded %d worker-died rows, want one", rows)
+	}
 
 	rig.runDueRows()
 	if rows := waiting(); rows != 1 {
 		t.Fatalf("the failed root architect's worker-died left %d rows once the outbox first ran it, want it waiting for the next session", rows)
 	}
+	if laterAdmission {
+		if refused := onTopic(rig.listener.refusedOn(topic)); len(refused) != 1 {
+			t.Fatalf("the listener refused %d worker-died notices before admission, want one on the vacant role", len(refused))
+		}
+		if count := starts(); count != 0 {
+			t.Fatalf("the outbox queued %d starts of the failed architect before admission, want none", count)
+		}
+		engine := rig.runner.handlers[0].(*workflow.Engine)
+		admission := admit.New(rig.runner.records, engine, 1, "LEGION", quietLogger())
+		if _, err := intake.ApplyFact(ctx, rig.pool, "entry-sweep", "restart-failed-root", intake.EntrySweep{}, engine, admission); err != nil {
+			t.Fatalf("run the entry sweep: %v", err)
+		}
+		if count := starts(); count != 1 {
+			t.Fatalf("admission queued %d starts of the failed architect, want one", count)
+		}
+		rig.runDueRows()
+	}
 	held := rig.machine.View().WakeWaiting
 	if held == nil || held.Kind != supervise.WakeLaunchHeld {
 		t.Fatalf("the failed root architect's start left the wait %+v, want its launch held", held)
+	}
+	nextSession := failed.Session
+	if laterAdmission {
+		rig.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
+		nextSession = "ses-architect-next"
 	}
 	rig.sup.deps.Clock.(*hourClock).passTheHold(held.At)
 	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 	rig.runDueRows()
 	if relaunched := rig.claim(); relaunched.Generation <= failed.Generation || relaunched.Locator == nil {
-		t.Fatalf("the failed root architect = %+v once its launch hold passed, want a new launch: its failure queues its start", relaunched)
+		t.Fatalf("the failed root architect = %+v once its launch hold passed, want a new launch", relaunched)
 	}
-	rig.boot()
+	generation := rig.claim().Generation
+	rig.handle(supervise.StreamHello{Claim: rig.token, Generation: generation},
+		supervise.RequestRegister{Claim: rig.token, Generation: generation, Session: nextSession, SessionFile: "/tmp/architect-next.jsonl"},
+		supervise.RequestReady{Claim: rig.token, Generation: generation, Session: nextSession})
 	due := func() {
 		t.Helper()
 		if _, err := rig.pool.Exec(context.Background(), `update outbox set next_at = now() where kind = 'notice'`); err != nil {
@@ -358,15 +426,25 @@ func TestAFailedRootArchitectsNextSessionHearsItsFailure(t *testing.T) {
 		rig.runDueRows()
 	}
 	due()
-	if refused := onTopic(rig.listener.refusedOn(topic)); len(refused) == 0 {
+	refused := onTopic(rig.listener.refusedOn(topic))
+	if len(refused) == 0 {
 		t.Fatalf("UNKNOWN: the listener refused no worker-died on %s before the next session held the role, so the case never met a role nobody holds", topic)
 	}
-	rig.listener.holds(string(rig.token), rig.claim().Session)
-	due()
+	if rig.claim().Session != nextSession {
+		t.Fatalf("the next launch holds session %q, want %q", rig.claim().Session, nextSession)
+	}
+	rig.listener.holds(string(rig.token), nextSession)
+	if err := rig.runner.releaseWaiting(ctx, rig.token); err != nil {
+		t.Fatalf("release notices for the ready architect: %v", err)
+	}
+	rig.runDueRows()
 
 	taken := onTopic(rig.listener.acceptedOn(topic))
 	if len(taken) != 1 {
 		t.Fatalf("the next session of %s took %d worker-died notices, want its predecessor's failure once", rig.token, len(taken))
+	}
+	if taken[0].DedupeKey != refused[0].DedupeKey || taken[0].Payload != refused[0].Payload {
+		t.Fatal("the recovered architect did not receive the original failure notice")
 	}
 	var notice record.Notice
 	if err := json.Unmarshal([]byte(taken[0].Payload), &notice); err != nil {
@@ -375,6 +453,15 @@ func TestAFailedRootArchitectsNextSessionHearsItsFailure(t *testing.T) {
 	if f := notice.Failure; f == nil || f.Death != failed.LastDeathCause || f.StartFailure != "the pod did not start" || f.Cause != string(failed.FailureCause) ||
 		!strings.Contains(f.Death, gone.Detail) {
 		t.Fatalf("the next session took the failure %+v, want the death %q, the start failure and the cause %s", notice.Failure, failed.LastDeathCause, failed.FailureCause)
+	}
+	var copies int
+	if err := rig.pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
+		and payload->>'kind' = 'worker-died'`, issue).Scan(&copies); err != nil {
+		t.Fatalf("count controller copies: %v", err)
+	}
+	controller := notify.RoleTopicPrefix + string(claim.ControllerToken("legion"))
+	if copies != 0 || len(onTopic(rig.listener.acceptedOn(controller))) != 0 || len(onTopic(rig.listener.refusedOn(controller))) != 0 {
+		t.Fatal("the root architect's failure was copied to the controller")
 	}
 }
 

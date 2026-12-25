@@ -20,7 +20,11 @@ When `data` is omitted, a part takes the data of its base Go test.
 Explicit `data` replaces it and adds the package's `test_files`, unless `package_test_files = False`.
 Only a non-shared part can replace runfiles from the inner binary.
 Tool activation is per target; each part runs only the tools it names.
-A browser or shell suite can call `with_tools_test` itself; `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does (`bazel/sh/harness.sh`, in a copy of the runfiles' main tree, or with `checkout = True` and the tag `no-sandbox`, `bazel/sh/checkout.sh`, from the checkout) under the wrapper, and `tool_step_test(name, command, tools)` runs a job's step as `step_test` does (`bazel/sh/checkout.sh`, from the checkout) under the wrapper.
+A browser or shell suite can call `with_tools_test` itself.
+`tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does, under the tools wrapper.
+`bazel/sh/harness.sh` copies the main runfiles tree into the test's temporary directory unless the target sets `LEGION_HARNESS_READONLY_RUNFILES=yes`.
+Only use that setting when the harness needs no writes to its input tree and can read Bazel's links in place, as `//:check_private_names` does.
+With `checkout = True` and the tag `no-sandbox`, a harness runs from the checkout under `bazel/sh/checkout.sh`, as `step_test` and `tool_step_test` do.
 With `services`, `with_tools_test` runs through a private `<name>_run` executable.
 The service test starts the servers; when a deadline is set, the public test also bounds startup and cleanup.
 The tool names are the keys of `TOOLS` in `bazel/tools/defs.bzl`: each entry names the labels the wrapper puts first on `PATH` (`path`), the variables it sets to a runfile or to its directory (`files`, `dirs`), and the tool's other runfiles (`data`).
@@ -66,11 +70,14 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 - `go_module_graph` is `go` with the offline tree `@go_module_proxy_graph//:proxy` as its module source.
   It includes `go mod download all` at the root, in the worker image's workspace and in each module, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.
   The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.
+  The proxy action and the checksum test declare the skeleton and worker workspace flags directly; unrelated tool repositories do not read them.
   `bazel test //bazel/go:check_go_work_sum` checks the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum`.
   An edit below a file's imports does not invalidate its result.
   It and `go` both set the proxy's variable, so a target names one of them.
 
 - `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
+  Use `bazel test --config=ci --build_tests_only --test_tag_filters=envoy-gofmt //packages/envoy/...` to run Envoy's formatting checks, including its infrastructure module.
+  Use `daemon-gofmt` with `//packages/daemon/...`, or `tools-gofmt` with `//tools/...`, for the other Go modules.
 
 - `patch` and `tar` declare Ubuntu 24.04's tools from `bazel/deb/patch.lock.json` and `bazel/deb/tar.lock.json`.
   `bun_checkout` also declares `tar` to extract and archive the install.
@@ -126,3 +133,9 @@ A Go target tagged `no-test-services` takes none.
 Neither `.bazelrc` nor a configuration's flags pass them to a test.
 Bazel's action keys, not a test's duration or comparison of results, decide reuse.
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.
+
+## Compiled types for the workflow source walk
+
+`workflow_source_walk_test` reads dependency types from `go_export_data` (`bazel/go/export_data.bzl`) instead of running a second Go build.
+Bazel supplies the manifest and archives as runfiles.
+The test uses those imports to type-check both the checked-in workflow source and the source with a planted fault.
