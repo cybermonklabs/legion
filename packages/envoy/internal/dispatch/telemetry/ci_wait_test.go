@@ -31,7 +31,12 @@ func TestIssueCIWaitUnknownAttemptDoesNotInventJoblessTime(t *testing.T) {
 
 func TestIssueCIWaitIntervals(t *testing.T) {
 	store := migratedStore(t)
-	holdTimelineRefreshes(t, store)
+	admin := store.Client(telemetrytest.Admin)
+	for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue} {
+		if err := admin.Exec(t.Context(), "SYSTEM STOP VIEW events."+view); err != nil {
+			t.Fatalf("stop events.%s's refresh: %v", view, err)
+		}
+	}
 	f := newTimelineFixture(t)
 	for _, number := range []int{93, 94, 95, 99, 100, 101} {
 		f.issue(fmt.Sprintf("TL-%d", number), "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
@@ -57,13 +62,18 @@ func TestIssueCIWaitIntervals(t *testing.T) {
 		})
 	}
 	f.send(store)
+	t.Run("TestIssueCIWaitTracksQueuedStatus", func(t *testing.T) {
+		issueCIWaitTracksQueuedStatus(t, store)
+	})
 	for _, test := range []storeCase{
-		{"TestIssueCIWaitTracksQueuedStatus", issueCIWaitTracksQueuedStatus},
 		{"TestIssueCIWaitUnsplitOverlap", issueCIWaitUnsplitOverlap},
 		{"TestIssueCIWaitClassifiesOpenParentAttempt", issueCIWaitClassifiesOpenParentAttempt},
 		{"TestIssueCIWaitClassifiesNonRunningAndInvalid", issueCIWaitClassifiesNonRunningAndInvalid},
 	} {
-		t.Run(test.name, func(t *testing.T) { test.run(t, store) })
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			test.run(t, store)
+		})
 	}
 }
 
