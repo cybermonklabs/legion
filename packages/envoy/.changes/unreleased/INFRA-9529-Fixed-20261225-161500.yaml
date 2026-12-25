@@ -2,8 +2,8 @@ kind: Fixed
 body: |-
   The listener reads its own withdrawal mark of a role message whose dedupe key starts with white space
   or holds a line break. The `Nats-Msg-Id` header holds such a key otherwise than the sender wrote it, so
-  the kept walk took the mark for a message: it sent an empty message to the role's next holder, and where
-  the holder had not changed, each walk failed at the mark and the messages kept behind it did not arrive.
+  the kept walk took the mark for a message and sent it to the role's next holder, with the sender's
+  summary and no payload.
 time: 2026-12-25T16:15:00Z
 custom:
     Issue: INFRA-9529

@@ -120,7 +120,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   An earlier release's walk skips an ended mark as a withdrawal mark, whose key and message id it has.
   Where the kept walk's current copy is too large as well, that copy's own end, not the frame's, tells the sender.
   The relay acknowledges a frame whose role copy ended as it does once a copy stores.
-  The publish route and the send route answer a role message whose forward or keep is past the max with `413` before anything is kept, and the answer names the origin header only where the message fits every bound without it, a forward's relay frame included; a forward refused past a late frame is answered `503 maybe_stored`, since the holder may have that frame.
+  The publish route and the send route answer a role message whose forward or keep is past the max with `413` before anything is kept, and the answer names the origin header only where the message fits every bound without it, a forward's relay frame included; a forward refused past a late frame whose copy is too large is answered `503 maybe_stored`, since the holder may have that frame.
 
 - The subject a frame names: a frame and its notice name in `Envoy-Subject` the subject the message was stored on, or the session's agent subject for a copy on one of the session's own per-session forms, the one subject every deployed client takes as its own (`bus.RelayFrameSubjects`).
   The relay judges every frame by the copy's scope (`copyScopeOf`, `cmd/listener/copy_scope.go`): the session the subject it is stored on names, and the projects and repository of the subject it was first read on, which is the stored subject, or the `Envoy-Origin-Subject` that `bus.KeepOf` trusts on it.
@@ -1743,7 +1743,8 @@ to a session whose record names no consumer delivery.
 A shared listener's relay sends a role frame only while the role's claim names its session: it
 reads the claim before it sends the frame (`takeOverFrame`), copies a frame whose claim names
 another session, or none, to the role's kept lane and acknowledges it, and gives back to the server
-a frame whose claim read or copy failed, neither sent nor acknowledged. An edge's relay reads no
+a frame whose claim read failed, or whose copy failed for any cause but its size, neither sent nor
+acknowledged. An edge's relay reads no
 claim and sends every frame to its session: its grant publishes no kept lane, and nothing else
 reads the frames on its session's own subject, since a claim made through an edge listener, a
 release and a reap of a holder that went silent write no takeover record, so no takeover pass
@@ -2048,8 +2049,9 @@ does. The kept lane's walk ends a copy of that kind, which no listener copies th
 meets a copy as a duplicate and the sweep's wake scan read a kept copy the same way as the walk, so
 a copy the walk forwards is held by the one and wakes its role in the other. The copy
 is the envelope without the forward mark, with the message's event id and a dedupe key of its own
-in the minted form (32 hex digits of the SHA-256 of the message's key and the frame's stream
-sequence, after `publish.` when the message's key has it, as the publish route's keys do, and after
+in the minted form (32 hex digits of the SHA-256 of the message's key, as its `Nats-Msg-Id` header
+holds it, and the frame's stream sequence, after `publish.` when the message's key has it, as the
+publish route's keys do, and after
 `agent.takeover.` otherwise, so a copy of a copy is still the listener's and not Dispatch's outbox's
 by its key), under the kept message id followed by `:frame:` and that sequence, so two
 copies of one frame are stored once and no copy is dropped as a repeat of an earlier kept copy of
