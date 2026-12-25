@@ -17,7 +17,6 @@ uses, so its objects match the target; an executor of another architecture canno
 load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
-load("//bazel/go:export_data.bzl", "go_export_data")
 load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
 
 LakeLibraryInfo = provider(
@@ -308,7 +307,7 @@ _lean_model_faults = rule(
     },
 )
 
-def lean_model_tests(name, model, legs, library, import_path, lean_faults = [], go_tests = {}, go_faults = {}, export_data = {}, controls = {}, data = [], tags = []):
+def lean_model_tests(name, model, legs, library, import_path, lean_faults = [], go_tests = {}, go_faults = {}, controls = {}, data = [], tags = []):
     """One small test for each leg of a Lean model's ci depth, `<name>_<leg>`, running
     `tests/models/matrix-leg.sh run <models> <model>/<leg> ci` with MODELS_DECLARED, which names
     the build graph's Lean verdicts and Go test binaries, so the run compiles nothing and runs no
@@ -326,9 +325,6 @@ def lean_model_tests(name, model, legs, library, import_path, lean_faults = [], 
       go_tests: {go_test name: the binary that runs it, a go_tagged_inner}.
       go_faults: {Go fault name: its binary from go_fault_binaries}; for a fault that patches only a
         file the tests read, {"baseline": go_test name, "files": {path: its patched copy}}.
-      export_data: {environment variable: Go library}: each test gets the variable naming the
-        go_export_data map of the library's compiled export data, so a test that reads export data
-        need not run `go list -export`.
       controls: {suffix: {"leg": a leg, "lean_faults": [lake_fault_control targets], "expect": text}}:
         `<name>_<suffix>` runs the leg with the verdicts of lean_faults added, and passes only when the
         run fails and prints expect.
@@ -363,12 +359,6 @@ def lean_model_tests(name, model, legs, library, import_path, lean_faults = [], 
         model = model,
         visibility = ["//tests/models:__pkg__"],
     )
-    env = {}
-    for variable, library_label in export_data.items():
-        exports = "%s_%s_exports" % (name, variable.lower())
-        go_export_data(name = exports, dep = library_label, testonly = True)
-        env[variable] = _rlocation(":" + exports)
-        declared_data.append(":" + exports)
     runs = [(leg, leg, [], None) for leg in legs] + [(suffix, c["leg"], c["lean_faults"], c["expect"]) for suffix, c in controls.items()]
     for suffix, leg, extra, expect in runs:
         command = ["bash", "tests/models/matrix-leg.sh", "run", "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)", "%s/%s" % (model, leg), "ci"]
@@ -387,7 +377,7 @@ def lean_model_tests(name, model, legs, library, import_path, lean_faults = [], 
                 "//tests/models:matrix-leg.sh",
                 "//tools/models/cmd/models",
             ]),
-            env = dict(env, MODELS_DECLARED = json.encode(this), **run_env),
+            env = dict(MODELS_DECLARED = json.encode(this), **run_env),
             tags = ["block-network"] + [tag for tag in tags if tag != "block-network"],
             test = "//bazel/sh:checkout.sh",
             tools = ["git", "go_sdk", "jq", "source_tree"],
