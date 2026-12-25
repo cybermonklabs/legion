@@ -50,8 +50,8 @@ A file posted earlier in the thread ("the screenshot above") is in no delivery y
    ```
 
 4. Read the line the command prints:
-   - `200` with the file's `mimetype` is the file: read `/tmp/<id>`, which shows an image as a picture.
-   - `302` or `text/html` is Slack's refusal: the app lacks the `files:read` scope or cannot see the conversation.
+   - `200` with a content type that matches the file's `mimetype` is the file: read `/tmp/<id>`, which shows an image as a picture. This holds for an HTML file too, whose `mimetype` is `text/html`.
+   - `302`, or `text/html` for a file whose `mimetype` is not `text/html`, is Slack's refusal: the app lacks the `files:read` scope or cannot see the conversation.
    - `403` with a body that starts `airlock:` (in `/tmp/<id>` for a fetch, printed for a thread read) is the airlock's refusal, `CHANNEL_NOT_ALLOWED`: the deployment limits your session's grant of the token to posts, as it does for a private project's session once the token carries the tag `project-channels=slack`.
 
    A retry gets the same answer: report it with the command's output.
