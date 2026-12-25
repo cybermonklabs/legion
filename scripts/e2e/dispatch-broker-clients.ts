@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { sessionContext } from "../../packages/envoy-client/src/dispatch-commands/context";
 import {
   type DispatchClient,
@@ -16,19 +15,6 @@ import { version as piEnvoyVersion } from "../../packages/pi-envoy/package.json"
 import { sessionDispatchClient } from "../../packages/pi-envoy/src/dispatch-session";
 
 const PLUGIN_USER_AGENT = `pi-envoy/${piEnvoyVersion}`;
-
-const WRITES: Record<string, true> = {
-  agentArtifact: true,
-  artifact: true,
-  ask: true,
-  claimIssue: true,
-  comment: true,
-  docEdit: true,
-  message: true,
-  recordResult: true,
-  releaseIssueClaim: true,
-  writeHandoff: true,
-};
 
 const PLUGIN_REQUEST_MS = 60_000;
 
@@ -84,16 +70,6 @@ async function pluginClient(): Promise<DispatchClient> {
   return made.client;
 }
 
-function decoded(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(decoded);
-  if (value === null || typeof value !== "object") return value;
-  const fields = value as Record<string, unknown>;
-  if (typeof fields.$picture === "string") {
-    return new Blob([readFileSync(fields.$picture)], { type: "image/png" });
-  }
-  return Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, decoded(field)]));
-}
-
 interface WriteRequest {
   readonly id: string;
   readonly client: "cli" | "plugin";
@@ -111,17 +87,13 @@ async function write(request: WriteRequest): Promise<void> {
     if (request.client !== "cli" && request.client !== "plugin") {
       throw new Error(`client ${JSON.stringify(request.client)} is neither cli nor plugin`);
     }
-    if (!Object.hasOwn(WRITES, request.method)) {
+    if (request.method !== "comment") {
       throw new Error(`${JSON.stringify(request.method)} is not a write these clients make`);
     }
     if (!Array.isArray(request.args)) throw new Error("args is not a list");
     const client = request.client === "cli" ? await cliClient() : await pluginClient();
-    const method = (client as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>)[
-      request.method
-    ];
-    if (method === undefined) throw new Error(`the client has no method ${request.method}`);
-    const answer = await method.apply(client, decoded(request.args) as unknown[]);
-    print({ id, ok: true, answer: answer ?? null });
+    await client.comment(...(request.args as Parameters<DispatchClient["comment"]>));
+    print({ id, ok: true });
   } catch (error) {
     const fromDispatch = error instanceof DispatchServiceError;
     print({
