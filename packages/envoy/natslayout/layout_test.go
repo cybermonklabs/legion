@@ -1391,6 +1391,29 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 	})
 }
 
+// Each account whose service import carries a publish into a store has a name that the bound of the
+// Nats-Request-Info line counts (topology.ImportingAccountNameMaxBytes), and one name fills it. The
+// break it catches is an importing account with a longer name, whose largest write a store sized by
+// that bound refuses.
+func TestEachImportingAccountsNameFitsTheRequestInfoBound(t *testing.T) {
+	t.Parallel()
+	in := fixtureCatchupInputs()
+	longest := 0
+	for _, step := range declaredSteps {
+		for _, account := range declared(t, step, in).Accounts {
+			for _, i := range account.ServiceImports {
+				for stream, captures := range declaredCaptures(in) {
+					if slices.ContainsFunc(captures, func(capture string) bool { return natsgrant.SubjectsOverlap(i.Subject, capture) }) {
+						require.LessOrEqual(t, len(account.Name), topology.ImportingAccountNameMaxBytes, "%s imports %s, which %s captures", account.Name, i.Subject, stream)
+						longest = max(longest, len(account.Name))
+					}
+				}
+			}
+		}
+	}
+	require.Equal(t, topology.ImportingAccountNameMaxBytes, longest, "no importing account's name fills the bound")
+}
+
 // The control store sits in JETSTREAM at the first hold, where CLIENTS' whole-API import from
 // JETSTREAM carries Dispatch's two reads of it, and in STORE at the containment cut, where CLIENTS
 // imports from STORE exactly those two reads, each same-name, the stream's info and its
