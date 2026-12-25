@@ -808,6 +808,31 @@ test("uncertified work reports the exact denominator and keeps the verified subt
   );
 });
 
+test("Issue Hours reports recovery failure alongside retained active effort", async () => {
+  await using app = await fixture({ frontier: "at-margin" });
+  app.model.db.run("INSERT INTO uncounted_work VALUES ('host-b', 'same', 'recovery_unavailable')");
+  const response = await app.get(issueTime, detail);
+  expect(response.status).toBe(200);
+  const result = await response.json();
+  expect(result.time).toMatchObject({
+    state: "available",
+    sessions: 2,
+    reconciledSessions: 1,
+    omissions: [{ reason: "pending_certification", count: 1 }],
+    totalActiveMs: 18_500,
+    splitActiveMs: 13_900,
+    omittedActiveMs: 4_600,
+  });
+  expect(result.receipt.coverage).toContainEqual(
+    expect.objectContaining({
+      source: "intervals",
+      host: "host-b",
+      state: "partial",
+      detail: expect.stringContaining("failed work recovery read"),
+    })
+  );
+});
+
 test("both routes expose exact omissions and withhold amounts when no session is certified", async () => {
   await using app = await fixture({ pending: "all" });
   for (const [path, params, count] of [

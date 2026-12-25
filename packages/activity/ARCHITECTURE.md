@@ -115,14 +115,20 @@ An unchanged session can extend its current certificate without an interval read
 While a session waits, an eligible result at or below the saved revision can keep its verified sums.
 When only an older revision is available, that reuse ends at the earlier window's measured boundary.
 A non-usage reset blocks recovery until a successful revision covers the reset's committed load.
+The writer reads recovery work newest first and spends at most 30 seconds per refresh on its proof, size, and interval reads and staging.
+Ordinary source reads do not use this budget.
+After a failed recovery read, the writer keeps verified sums within their previous covered bounds and marks the session incomplete.
+An older eligible result leaves that session incomplete.
+The writer retries until it can read the saved revision or a newer one.
 A generation from an earlier artifact has no work sums, so the next refresh rebuilds them in full.
 The migration to work sums empties the raw interval tables and clears the earlier proof column, so a rolled-back reader reports unmeasured work, not zero.
 A rolled-back writer refills those tables; the next full refresh of this writer empties them again.
 Other pending sessions on the same host do not disqualify a certified session.
-A host's interval receipt counts member sessions in the window for which the writer publishes no certified work frontier.
+A host's interval receipt counts member sessions with missing work or a failed recovery read in the window.
 The writer stores those sessions with their cause at publish, stamped with the generation; a reader that finds another generation's stamp reports them as not known.
 The receipt is complete only with no such session, no held load, and no import or invalidation above the classifier cut.
-Rows and totals count a linked session as incomplete only when its own work in the window may be missing: it has no certified time, or the window ends after its certified time and its last record is later than, or within an hour of, that time (it may have run on after the import's newest record).
+Rows and totals mark a session incomplete after a failed recovery read or when it has no certified time.
+They also mark it incomplete when the window ends after certification and its last record is later than or within an hour of that time.
 The import's lag marks no session: the page states it once, as the time activity is measured through.
 Transcript coverage has its own cutoff because imports and interval classification advance separately.
 A missing interval read does not mean zero work.

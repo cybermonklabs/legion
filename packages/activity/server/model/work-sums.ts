@@ -250,16 +250,20 @@ export function createSavedWorkExtent(db: Database) {
 }
 
 export function publishWorkSums(db: Database, full: boolean, from: number) {
-  if (full) {
+  if (full && db.query("SELECT 1 FROM stage_retained_work LIMIT 1").get() === null) {
     db.run("DELETE FROM work_hours");
+  } else if (full) {
+    db.run(
+      "DELETE FROM work_hours WHERE (host, session_id) NOT IN (SELECT host, session_id FROM stage_retained_work)"
+    );
   } else {
-    db.run("DELETE FROM work_hours WHERE hour <= ?", [from - workHourMs]);
     db.run(
       `DELETE FROM work_hours WHERE (host, session_id) IN (
         SELECT host, session_id FROM changed_sessions UNION SELECT host, session_id FROM stage_changed_work
       ) AND (host, session_id) NOT IN (SELECT host, session_id FROM stage_retained_work)`
     );
   }
+  db.run("DELETE FROM work_hours WHERE hour <= ?", [from - workHourMs]);
   db.run("INSERT INTO work_hours SELECT * FROM stage_work_hours");
   db.run("DELETE FROM classifier_coverage");
   db.run(`INSERT INTO classifier_coverage
@@ -268,7 +272,12 @@ export function publishWorkSums(db: Database, full: boolean, from: number) {
 }
 
 export const verifiedWorkCoverage = `verified_work_coverage AS (
-  SELECT host, session_id, complete_through FROM session_work_coverage
+  SELECT c.host, c.session_id, c.complete_through, EXISTS (
+    SELECT 1 FROM uncounted_work u
+    WHERE (u.host, u.session_id) = (c.host, c.session_id) AND u.cause = 'recovery_unavailable'
+      AND EXISTS (SELECT 1 FROM generation WHERE uncounted_work_generation_id IS id)
+  ) AS recovery_unavailable
+  FROM session_work_coverage c
   WHERE EXISTS (SELECT 1 FROM generation WHERE work_sums_generation_id = id)
 )`;
 
@@ -293,7 +302,7 @@ export const openSessionMs = 60 * 60_000;
  * page states it once as the time activity is measured through. `w` is the session's verified work
  * coverage and `s` its span; a session with no span counts as running to the window's end.
  */
-export const workIncomplete = `w.complete_through IS NULL
+export const workIncomplete = `w.complete_through IS NULL OR w.recovery_unavailable = 1
   OR ($to > w.complete_through AND coalesce(s.to_at, $to) > w.complete_through - ${openSessionMs})`;
 
 // A population row may carry the period in which its session belongs to the row (`from_at`,

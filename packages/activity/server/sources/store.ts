@@ -70,6 +70,28 @@ function retryable(error: unknown) {
   return typeof code === "string" && Object.hasOwn(retryableConnectionCodes, code);
 }
 
+/** Recovery can defer resource limits and transport failures without treating invalid SQL as empty. */
+export function isRecoveryReadFailure(error: unknown) {
+  return (
+    error instanceof StoreUnavailableError ||
+    retryable(error) ||
+    (error instanceof StoreResponseError &&
+      [159, 202, 209, 210, 241].includes(error.clickHouseCode ?? 0))
+  );
+}
+
+/** Identifies a store failure without exposing a response body or connection details. */
+export function recoveryFailureSummary(error: unknown) {
+  const cause = error instanceof StoreUnavailableError ? error.cause : error;
+  if (cause instanceof StoreResponseError)
+    return cause.clickHouseCode === undefined
+      ? `HTTP ${cause.status}`
+      : `ClickHouse ${cause.clickHouseCode}`;
+  const code = (cause as { code?: unknown } | null)?.code;
+  if (typeof code === "string" && Object.hasOwn(retryableConnectionCodes, code)) return code;
+  return "Store transport unavailable";
+}
+
 /** Waits `ms`, or rejects with the abort reason once `signal` aborts, also before the wait starts. */
 function wait(ms: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
@@ -86,7 +108,7 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
   return promise;
 }
 
-const defaultExecutionSeconds = 30;
+export const defaultExecutionSeconds = 30;
 const transportMarginMs = 10;
 
 function escapeParam(value: string) {
