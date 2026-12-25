@@ -1626,8 +1626,10 @@ func TestAnOldClientsSpawnWithAPromptLaunchesOnTheComposedPrompt(t *testing.T) {
 		"processGone", "role", "session", "sessionFile", "state", "step", "suspendedBy", "suspensionHeld",
 		"suspensionHeldBy", "token", "tree", "uncertainStreak", "updateHead", "updateRound"}
 	var spawned api.OperatorClaim
-	if err := json.Unmarshal(answer, &spawned); err != nil {
-		t.Fatalf("decode the answer to the old client's spawn %s: %v", answer, err)
+	strict := json.NewDecoder(bytes.NewReader(answer))
+	strict.DisallowUnknownFields()
+	if err := strict.Decode(&spawned); err != nil {
+		t.Fatalf("a strict reader of the operator's claim answer refuses the answer to the old client's spawn %s: %v", answer, err)
 	}
 	for _, key := range keys(answer) {
 		if !slices.Contains(before, key) {
