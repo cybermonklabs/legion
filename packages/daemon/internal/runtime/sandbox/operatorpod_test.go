@@ -83,17 +83,17 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		byController = "Legion's runtime sets for the controller it launches, from the project's slack_channels alone"
 		byClaude     = "Legion's runtime sets for a role it launches on Claude Code (worker_backends)"
 		byBroker     = "Legion's runtime sets in every pod that carries an exchange identity under dispatch_token_broker"
-		byResume     = "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session"
 		byProbe      = "Legion's runtime sets in the image probe's pod, to tell legion probe-image it is the daemon's boot run"
 		byLauncher   = "Legion's pod launcher sets on every role it starts, to name the bytecode of the shared leak check its install built"
 	)
 	fixture := operatorRouteFixture(t)
 	for _, tc := range []struct {
-		name     string
-		pod      Pod
-		keys     map[string]string
-		exchange PodExchange
-		want     string
+		name        string
+		pod         Pod
+		keys        map[string]string
+		exchange    PodExchange
+		want        string
+		wantDetails []string
 	}{
 		{name: "a variable the runtime sets", pod: env("LEGION_TREE", "LEGSMOKE-1"), want: envSets("LEGION_TREE", byRuntime)},
 		{name: "the pod's PATH", pod: env("PATH", "/usr/bin"), want: envSets("PATH", byRuntime)},
@@ -103,10 +103,10 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			want: envSets("CLAUDE_CODE_DISABLE_CRON", byClaude)},
 		{name: "Claude Code's background tasks", pod: env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "0")},
 		{name: "an operator's Claude Code setting", pod: env("CLAUDE_CODE_USE_FOUNDRY", "1")},
-		{name: "what holds a resumed Oh My Pi to its session", pod: env("OMP_SESSION_EXCLUSIVE", "0"),
-			want: envSets("OMP_SESSION_EXCLUSIVE", byResume)},
-		{name: "a provider key for what holds a resumed Oh My Pi to its session", keys: map[string]string{"OMP_SESSION_EXCLUSIVE": "exclusive"},
-			want: keyNames("OMP_SESSION_EXCLUSIVE", byResume)},
+		{name: "the Oh My Pi exclusive session setting", pod: env("OMP_SESSION_EXCLUSIVE", "0"),
+			want: envSets("OMP_SESSION_EXCLUSIVE", ""), wantDetails: []string{"ID", "fresh", "resum"}},
+		{name: "a provider key for the Oh My Pi exclusive session setting", keys: map[string]string{"OMP_SESSION_EXCLUSIVE": "exclusive"},
+			want: "provider_keys names OMP_SESSION_EXCLUSIVE, which ", wantDetails: []string{"ID", "fresh", "resum"}},
 		{name: "the image's HOME", pod: env("HOME", "/tmp/elsewhere"), want: envSets("HOME", byImage)},
 		{name: "the AWS CLI CA bundle", pod: env("AWS_CA_BUNDLE", "/tmp/roots.pem"), want: envSets("AWS_CA_BUNDLE", byImage)},
 		{name: "the image's profile", pod: env("OMP_PROFILE", "other"), want: envSets("OMP_PROFILE", byImage)},
@@ -246,6 +246,16 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			err := CheckPod(tc.pod, claim.Roles, tc.keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, tc.exchange)
 			switch {
+			case len(tc.wantDetails) != 0:
+				if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+					t.Fatalf("CheckPod = %v, want refusal starting with %q", err, tc.want)
+				}
+				reason := strings.TrimPrefix(err.Error(), tc.want)
+				for _, detail := range tc.wantDetails {
+					if !strings.Contains(reason, detail) {
+						t.Errorf("CheckPod refusal reason %q does not explain %q", reason, detail)
+					}
+				}
 			case tc.want == "" && err != nil:
 				t.Fatalf("CheckPod = %v, want no refusal", err)
 			case tc.want != "" && (err == nil || err.Error() != tc.want):
