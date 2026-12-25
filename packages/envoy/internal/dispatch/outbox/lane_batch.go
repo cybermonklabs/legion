@@ -140,7 +140,7 @@ func (c *chain) stopRun() {
 	end := c.next
 	for end < len(c.sends) && c.sends[end].batched {
 		if end > c.next {
-			c.sends[end].handedOff = !errors.Is(<-c.sends[end].answer, bus.ErrUnsent)
+			c.sends[end].handedOff = busHandedOff(<-c.sends[end].answer)
 		}
 		c.sends[end].batched = false
 		end++

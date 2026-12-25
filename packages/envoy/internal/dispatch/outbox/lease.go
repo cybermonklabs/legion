@@ -284,11 +284,14 @@ func (o *Outbox) Publishing() bool {
 // acknowledgement, and releases unsent each send a lane batch never handed to NATS (sendChains,
 // scanBatch). Each such send goes again under the same message id, so the stream stores it once
 // within its 72-hour duplicate window (contracts.DeliveryDuplicateWindow), and each event in order,
-// save a role forward whose role has a new holder by then: its id takes the new holder's subject
-// (bus.ForwardMsgID), so the stream stores it there too. Then the holder lets the hold lapse
-// (publish), which wakes a standby at once. Run returns once that is done and every wake source
-// has stopped; a graceful stop of Dispatch waits for that until the serving exit deadline before
-// closing the pool.
+// save two resends. One is a role forward whose role has a new holder by then: its id takes the new
+// holder's subject (bus.ForwardMsgID), so the stream stores it there too. The other is a
+// rollback's: an earlier build sends again, under the derived form (idFormToday), a row this build
+// sent under the private id (idFormNew) and had not marked published, which arises only where the
+// earlier build's process had no registry row when this build recorded the row's form. Then the
+// holder lets the hold lapse (publish), which wakes a standby at once. Run returns once that is
+// done and every wake source has stopped; a graceful stop of Dispatch waits for that until the
+// serving exit deadline before closing the pool.
 //
 // A turn whose revert did not commit (revertFailed) is followed by a wait of holdRetry on o.clock
 // or until ctx ends, and by no standby wake: the turn's own lapse notifies this process's listener

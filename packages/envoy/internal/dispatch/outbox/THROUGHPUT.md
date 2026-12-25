@@ -168,14 +168,19 @@ yet read among them, settles lost and is released with no attempt counted, whate
 an acknowledgement, a refusal or a timeout alike. A send the bus never handed to NATS, such as the
 rest of a fast batch the stop ended before their turn (`bus.ErrUnsent`), stays unsent and is
 released too. A relay's answer counts if it was in when the stop read it. The pass's sent count
-and its `first_id`/`last_id` log count each event a send of which went to NATS and leave out each
-send the bus never handed off; a relay the stop cut counts as sent, since its answer cannot say
-whether it sent. Each released send goes again under the same message id, so the stream stores it
-once within its 72-hour duplicate window (`contracts.DeliveryDuplicateWindow`), and each event in
-order. A role forward whose role has a new holder by then is the exception: its id takes the new
-holder's subject (`bus.ForwardMsgID`), so it is stored there too, and the earlier holder's copy,
-if the stream stored it, stays (`TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop`,
-`TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff`).
+and its `first_id`/`last_id` log count each event a send of which the batch offered to NATS, a send
+the bus refused for good before its write (`bus.ErrRefused`) among them, and leave out each send
+never made: one the bus never handed off, and a relay whose answer says it made no listener send. A
+relay the stop cut counts as sent, since its answer cannot say whether it sent. Each released send
+goes again under the same message id, so the stream stores it once within its 72-hour duplicate
+window (`contracts.DeliveryDuplicateWindow`), and each event in order, save two resends. One is a
+role forward whose role has a new holder by then: its id takes the new holder's subject
+(`bus.ForwardMsgID`), so it is stored there too, and the earlier holder's copy, if the stream stored
+it, stays (`TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop`,
+`TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff`). The other is a rollback's: an
+earlier build sends again, under the derived form, a row a newer build sent under the private id
+and had not marked published, which arises only where the earlier build's process had no registry
+row when the newer build recorded the row's form (`message_ids.go`).
 
 ## What order consumers rely on
 

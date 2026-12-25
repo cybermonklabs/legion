@@ -176,6 +176,7 @@ go_test(
         "session_answers_test.go",
         "stalled_holder_latency_test.go",
         "step_recorded_test.go",
+        "stopped_pass_test.go",
         "store_claims_test.go",
         "store_tuples_test.go",
         "targeted_message_role_test.go",

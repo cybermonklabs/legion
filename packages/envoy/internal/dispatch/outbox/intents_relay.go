@@ -2,7 +2,6 @@ package outbox
 
 import (
 	"context"
-	"fmt"
 	"sync"
 	"time"
 
@@ -22,7 +21,9 @@ import (
 // that runs no Relay releases turn as not sent, so the intents behind it on its chain send
 // nothing. An answer of a relay that made no send carries model.ErrRelayUnsent, which sendChains
 // reads as a send never made: a relay its turn stopped (model.ErrSendTurnStopped), one that failed
-// before its send, no relay configured, and an attempt another sender holds.
+// before its send, no relay configured, and a retry or an attempt another sender holds that the
+// relay answered before any send (model.IntentOutcome's Unsent). A relay whose settle found the
+// attempt another sender's after its send answers unmarked.
 func relayIntentDestination(
 	ctx context.Context,
 	deps Deps,
@@ -33,7 +34,7 @@ func relayIntentDestination(
 ) <-chan error {
 	if deps.Intents == nil {
 		turn.Release(false)
-		return failedAnswer(fmt.Errorf("%w: %w", model.ErrRelayUnsent, intentRetryError{text: "delivery intent relay is not configured"}))
+		return failedAnswer(model.RelayUnsent(intentRetryError{text: "delivery intent relay is not configured"}))
 	}
 	if hold != nil && !time.Now().Before(hold.Deadline()) {
 		turn.Release(false)
@@ -55,13 +56,17 @@ func relayIntentDestination(
 			answer <- nil
 			return
 		}
-		if outcome.Retry {
-			answer <- intentRetryError{text: outcome.Error}
+		failure := intentRetryError{text: outcome.Error}
+		if !outcome.Retry {
+			// Another sender holds the attempt's claim; retry on back-off without treating it as a
+			// NATS failure.
+			failure = intentRetryError{text: "delivery intent attempt is held by another sender"}
+		}
+		if outcome.Unsent {
+			answer <- model.RelayUnsent(failure)
 			return
 		}
-		// Another sender holds the attempt's claim after a lapse; retry on back-off without
-		// treating it as a NATS failure.
-		answer <- fmt.Errorf("%w: %w", model.ErrRelayUnsent, intentRetryError{text: "delivery intent attempt is held by another sender"})
+		answer <- failure
 	}()
 	return answer
 }
@@ -78,15 +83,16 @@ func relayIntentDestination(
 // ends. It then fires afterIntentSettle, when set, for a settled intent, before its caller answers.
 //
 // An intent another relay of this outbox runs for now (Deps.relaying) is not relayed a second
-// time: this one makes no send, releases turn as not sent and answers the intent unsettled, as a
-// relay that finds the attempt's claim another sender's does, so the batch backs its event off
-// and the pass stops the lane until that relay has settled the intent.
+// time: this one makes no send, releases turn as not sent and answers the intent unsettled and
+// unsent (model.IntentOutcome's Unsent), as a relay that finds the attempt's claim another
+// sender's before its send does, so the batch backs its event off and the pass stops the lane
+// until that relay has settled the intent.
 func relayWithTurn(
 	ctx context.Context, deps Deps, holder uuid.UUID, intent model.DeliveryIntent, turn *model.SendTurn,
 ) (model.IntentOutcome, error) {
 	if !deps.relaying.take(intent.ID) {
 		turn.Release(false)
-		return model.IntentOutcome{}, nil
+		return model.IntentOutcome{Unsent: true}, nil
 	}
 	defer deps.relaying.release(intent.ID)
 	outcome, err := deps.Intents(poolguard.ForConcurrentWorker(ctx), intent, turn, intentFence(deps, holder, intent))

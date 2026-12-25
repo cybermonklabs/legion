@@ -28,11 +28,15 @@ var (
 
 func (s *server) relayIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
-) (_ model.IntentOutcome, err error) {
-	sending := false
+) (relayed model.IntentOutcome, err error) {
+	sendMade := false
 	defer func() {
-		if err != nil && !sending && !errors.Is(err, model.ErrRelayUnsent) {
-			err = fmt.Errorf("%w: %w", model.ErrRelayUnsent, err)
+		switch {
+		case sendMade:
+		case err != nil:
+			err = model.RelayUnsent(err)
+		default:
+			relayed.Unsent = true
 		}
 	}()
 	ctx = store.OnRelayPool(ctx)
@@ -93,8 +97,8 @@ func (s *server) relayIntent(
 	if !now.Before(intent.CreatedAt.Add(model.IntentMaxRetryAge)) {
 		return s.settlePastBoundIntent(ctx, intent, attempt, state.claim, fence)
 	}
-	sending = true
 	outcome := s.sendResolvedDelivery(ctx, send)
+	sendMade = outcome.sendMade
 	fence.Answered()
 
 	if intentMayRetry(outcome) {
@@ -111,6 +115,7 @@ func (s *server) relayIntent(
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
+	sendMade = sendMade || answer.outcome.sendMade
 	if answer.cutoff != nil {
 		settled, err := settle(relaySettle{claim: answer.claim, updateAttempt: true, answeredOnly: true})
 		if err != nil || settled.Settled {
@@ -386,7 +391,7 @@ func (s *server) deferHeldIntent(
 	if err := tx.Commit(ctx); err != nil {
 		return model.IntentOutcome{}, err
 	}
-	return model.IntentOutcome{}, nil
+	return model.IntentOutcome{Unsent: true}, nil
 }
 
 func (s *server) settlePastBoundIntent(
