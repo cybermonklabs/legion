@@ -15,5 +15,8 @@ for name in TestAHeldInterestRowSkipsNoFollowedMessageOnAnyRebuild TestASessionT
   (cd $D/packages/envoy && flock /legion/scratch/tmp/infra9352.build.lock go test -race -count=1 -v -timeout 30m -run "^$name\$" ./cmd/listener) >> $V/$name.log 2>&1
   echo "$name exit=$? $(date -u +%T)" >> $V/results.txt
 done
+echo "command: cd $D/packages/envoy && go test -race -count=1 -v -run '^TestOnlyARegistrationCreatesAKnownSessionRecord\$' ./internal/session" > $V/TestOnlyARegistrationCreatesAKnownSessionRecord.log
+(cd $D/packages/envoy && flock /legion/scratch/tmp/infra9352.build.lock go test -race -count=1 -v -timeout 20m -run '^TestOnlyARegistrationCreatesAKnownSessionRecord$' ./internal/session) >> $V/TestOnlyARegistrationCreatesAKnownSessionRecord.log 2>&1
+echo "TestOnlyARegistrationCreatesAKnownSessionRecord exit=$? $(date -u +%T)" >> $V/results.txt
 bash $S/run-12513-guard.sh "$HEAD" 7c891f37c4308cc6ee08fdc395dc797a77badb3b 7c891f37c4308cc6ee08fdc395dc797a77badb3b
 echo "ended $(date -u +%T)" >> $V/results.txt

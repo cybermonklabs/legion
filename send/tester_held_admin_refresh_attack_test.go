@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // testerHeldRegistration starts a registration of target whose known-session record write is held
@@ -53,8 +55,9 @@ func testerDuringHold(call func() int) (int, chan int) {
 
 // The reviewer's item 1 at #12513's 5018ff4c (aae758d1): a session's first registration, held after
 // its row and entry are written, then the session's own delete of its interests (the admin route,
-// DELETE /v1/interests/<session>). The held registration must answer 503, and the record must not hold
-// the deleted topics. Control: no delete, where the held registration lands with its topics.
+// DELETE /v1/interests/<session>). The record must not hold the deleted topics (346fab89: the held
+// registration answers 503, or lands without them). Control: no delete, where the held registration
+// lands with its topics.
 func TestTesterAttackAnInterestDeleteDuringAHeldFirstRegistrationLandsNoDeletedTopic(t *testing.T) {
 	t.Parallel()
 	const keep, drop = "notifications.team.tester-admin-keep", "notifications.team.tester-admin-drop"
@@ -89,8 +92,6 @@ func TestTesterAttackAnInterestDeleteDuringAHeldFirstRegistrationLandsNoDeletedT
 			record, found := testerStoredRecord(t, rig, target)
 			t.Logf("%s: the held registration answered %d; the record reads found %t title %q topics %v", name, code, found, record.Title, record.Topics)
 			switch {
-			case deleted && deleteCode >= 200 && deleteCode < 300 && code == http.StatusOK:
-				t.Errorf("the first registration whose write was held behind a delete answered %d answered 200; want its refusal", deleteCode)
 			case deleted && found && (slices.Contains(record.Topics, keep) || slices.Contains(record.Topics, drop)):
 				t.Errorf("after the release the record holds a topic the session's delete removed: %v", record.Topics)
 			case !deleted && (code != http.StatusOK || !found || !slices.Contains(record.Topics, drop)):
@@ -147,6 +148,77 @@ func TestTesterAttackAnUnsubscribeDuringAHeldChangedRegistrationFencesItsWrite(t
 				t.Errorf("after the release the record ends with %s, which the session unsubscribed (answered %d) while the registration's write was held: %v", topic, unsubscribeCode, record.Topics)
 			case !tc.unsubscribe && (code != http.StatusOK || !found || !slices.Contains(record.Topics, topic)):
 				t.Errorf("control: with no unsubscribe the held registration answered %d and the record reads found %t topics %v; want 200 and T", code, found, record.Topics)
+			}
+		})
+	}
+}
+
+// 346fab89 at #12513's merge of main: over no record or a delete marker, an interest change creates no
+// record, and a registration held behind the session's DELETE /v1/interests/<session> answers 503 or
+// lands without the removed topics. Rows: no record (a first registration); a marker (the session's
+// record deleted from the bucket before the registration). Each reads the bucket right after the
+// delete, while the registration is still held: the interest change must have created no record.
+// Controls: the same with no delete, where the registration lands its topics.
+func TestTesterAttackAnAdminDeleteDuringAHeldRegistrationOverNoRecordOrAMarkerLandsNoRemovedTopic(t *testing.T) {
+	t.Parallel()
+	const keep, drop = "notifications.team.tester-marker-keep", "notifications.team.tester-marker-drop"
+	for _, tc := range []struct {
+		name            string
+		marker, deleted bool
+	}{
+		{"no_record_delete_during_the_hold", false, true},
+		{"marker_delete_during_the_hold", true, true},
+		{"control_no_record_no_delete", false, false},
+		{"control_marker_no_delete", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			target := "ses_tester_marker_" + strings.ReplaceAll(tc.name, "_", "")
+			rig, _ := newSnapshotRig(t, false)
+			startSessionStandIn(t, rig.url, target, answerDone)
+			rig.harness.sessionClock.Advance(7*time.Second + 13*time.Millisecond)
+			token := testerPersonToken(rig, target, "pub", "PUB")
+			if tc.marker {
+				requireStatus(t, rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", testerRegistration(target, "tester earlier registration", "tester-earlier-cap")), http.StatusOK, "the earlier registration")
+				kv, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := kv.Delete(target); err != nil {
+					t.Fatalf("delete the record of %s: %v", target, err)
+				}
+				if _, found := testerStoredRecord(t, rig, target); found {
+					t.Fatalf("setup: the record of %s is still stored after its delete", target)
+				}
+			}
+			release, registered := testerHeldRegistration(t, rig, token, target, testerRegistration(target, "tester held registration", "tester-held-cap", keep, drop))
+			deleteCode := 0
+			var late chan int
+			createdDuringHold := false
+			if tc.deleted {
+				deleteCode, late = testerDuringHold(func() int {
+					return rig.call(t, http.MethodDelete, token, "/v1/interests/"+target, "").Code
+				})
+				if late == nil {
+					_, createdDuringHold = testerStoredRecord(t, rig, target)
+				}
+			}
+			close(release)
+			code := <-registered
+			if late != nil {
+				deleteCode = <-late
+			}
+			record, found := testerStoredRecord(t, rig, target)
+			row := rig.call(t, http.MethodGet, token, "/v1/interests/"+target, "")
+			t.Logf("OBSERVE %s: the delete answered %d; a record existed right after the delete, during the hold: %t; the held registration answered %d; the row reads %d %.300s; the record found %t topics %v",
+				tc.name, deleteCode, createdDuringHold, code, row.Code, row.Body.String(), found, record.Topics)
+			switch {
+			case tc.deleted && createdDuringHold:
+				t.Errorf("the interest change of the delete created a record over %s; only a registration creates one (346fab89)", map[bool]string{false: "no record", true: "a marker"}[tc.marker])
+			case tc.deleted && found && (slices.Contains(record.Topics, keep) || slices.Contains(record.Topics, drop)):
+				t.Errorf("after the release the held registration answered %d and the record holds a topic the delete removed: %v", code, record.Topics)
+			case !tc.deleted && (code != http.StatusOK || !found || !slices.Contains(record.Topics, drop)):
+				t.Errorf("control: with no delete the held registration answered %d and the record reads found %t topics %v; want 200 and its topics", code, found, record.Topics)
 			}
 		})
 	}

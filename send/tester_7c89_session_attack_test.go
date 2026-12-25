@@ -271,9 +271,9 @@ func TestTesterAttackTwoPartialUnsubscribesDoNotLetAHeldRegistrationRestoreTheSe
 // watcher notices: this store's copy holds, at the leader's revision R, another record (an earlier
 // bucket's revision R, with another title and topic) than the leader holds (the entry's own
 // registration with the row's topics). A same-registration admission adding T, the unsubscribe of
-// T, then the held write. The row reports whether the interest change writes and whether T lands.
-// Control: the copy holds the leader's own record (the skip main shares: T lands).
-func TestTesterObserveACopyHoldingAnotherRecordAtTheLeadersRevision(t *testing.T) {
+// T, then the held write. The interest change must write (80317151) and T must not land. Control:
+// the copy holds the leader's own record (the skip main shares: T lands).
+func TestTesterAttackACopyHoldingAnotherRecordAtTheLeadersRevisionDoesNotSkipTheWrite(t *testing.T) {
 	t.Parallel()
 	const kept, other, topicT = "notifications.team.tester-reused-kept", "notifications.team.tester-reused-other", "notifications.team.tester-reused-t"
 	const principal, title = "person:ada@example.com", "tester reused revision"
@@ -328,6 +328,12 @@ func TestTesterObserveACopyHoldingAnotherRecordAtTheLeadersRevision(t *testing.T
 			regErr := known.RecordRegistrationWithin(ctx, admission, KnownSession{SessionID: sessionID, Title: title, Capabilities: []string{"aside"}, Topics: []string{kept, topicT}, Principal: principal, Scope: NewKnownScope(principal, []string{"PUB"})}, nil)
 			stored := storedRecord(t, known, sessionID)
 			t.Logf("OBSERVE %s: the copy held title %q topics %v at revision %d; after the interest change the leader's revision is %d; the held write answered %v; T landed %t", name, copied.Title, copied.Topics, revision, head.Revision(), regErr, slices.Contains(stored.Topics, topicT))
+			switch {
+			case planted && (slices.Contains(stored.Topics, topicT) || !errors.Is(regErr, ErrRecordWrittenSince)):
+				t.Errorf("with the copy holding another record at the leader's revision the held write answered %v and the record follows %v; want %v and no %s (80317151: the skip compares the copy read before the leader read)", regErr, stored.Topics, ErrRecordWrittenSince, topicT)
+			case !planted && (regErr != nil || !slices.Contains(stored.Topics, topicT)):
+				t.Errorf("control: with the copy of the leader's own record the held write answered %v and the record follows %v; want the skip main shares, T landed", regErr, stored.Topics)
+			}
 		})
 	}
 }
