@@ -117,6 +117,7 @@ func maskedBands() []maskedBand {
 		{masked: entryNumber(workingHolderTimesContract), below: entryNumber(slotsReadingContract)},
 		{masked: entryNumber(declaredWaitLineContract), below: whyAndLineFieldsContract},
 		{masked: entryNumber(liveLaunchesCompleteContract), below: dispatchCredentialContract},
+		{masked: entryNumber(dispatchEligibilityAndOrderContract), below: entryNumber(deliveryRankContract)},
 	}
 }
 

@@ -232,7 +232,7 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 		key   string
 		waits []string
 	}{
-		{key: startedLink, waits: []string{linkBlocker}},
+		{key: startedLink},
 		{key: startedChild, waits: []string{openChild}},
 	} {
 		if slices.Contains(admissionView.Waiting, waiting.key) {
@@ -243,8 +243,8 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 			t.Errorf("admission.active = %v, want %s in it: an issue that waits on another issue keeps its slot through the wait",
 				admissionView.Active, waiting.key)
 		}
-		if got := blockedBy(admissionView.Blocked, waiting.key); !slices.Equal(got, waiting.waits) {
-			t.Errorf("admission.blocked names %s waiting on %v, want %v", waiting.key, got, waiting.waits)
+		if got, named := blockedRow(admissionView.Blocked, waiting.key); !named || !slices.Equal(got, waiting.waits) {
+			t.Errorf("admission.blocked names %s (%t) waiting on %v, want it named waiting on %v: a wait on Dispatch's blockers names none", waiting.key, named, got, waiting.waits)
 		}
 		if why := state.Issues[waiting.key].Why; why == nil || why.State != api.WhyBlocked {
 			t.Errorf("issues.%s.why = %+v, want the state %q: an issue that keeps its slot to wait is blocked, not in the line",
@@ -252,15 +252,15 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 		}
 	}
 
-	if got := blockedBy(admissionView.Blocked, queuedRoot); !slices.Equal(got, []string{rootBlocker}) {
-		t.Errorf("admission.blocked names the queued root %s waiting on %v, want %v", queuedRoot, got, []string{rootBlocker})
+	if got, named := blockedRow(admissionView.Blocked, queuedRoot); !named || len(got) != 0 {
+		t.Errorf("admission.blocked names the queued root %s (%t) waiting on %v, want it named with no blocker: a wait on Dispatch's blockers names none", queuedRoot, named, got)
 	}
 	if !slices.Contains(admissionView.Waiting, queuedRoot) {
 		t.Errorf("admission.waiting = %v, want the queued root %s in it: it stands in the line and the promotion passes over it",
 			admissionView.Waiting, queuedRoot)
 	}
-	if got := blockedBy(admissionView.Blocked, heldChild); !slices.Equal(got, []string{childBlocker}) {
-		t.Errorf("admission.blocked names the held child %s waiting on %v, want %v", heldChild, got, []string{childBlocker})
+	if got, named := blockedRow(admissionView.Blocked, heldChild); !named || len(got) != 0 {
+		t.Errorf("admission.blocked names the held child %s (%t) waiting on %v, want it named with no blocker: a wait on Dispatch's blockers names none", heldChild, named, got)
 	}
 	if slices.Contains(admissionView.Waiting, heldChild) {
 		t.Errorf("admission.waiting = %v, want the held child %s out of it: a child a link holds at admitted is not in the line",
@@ -310,12 +310,17 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 }
 
 func blockedBy(blocked []api.BlockedIssue, key string) []string {
+	names, _ := blockedRow(blocked, key)
+	return names
+}
+
+func blockedRow(blocked []api.BlockedIssue, key string) ([]string, bool) {
 	for _, issue := range blocked {
 		if issue.Issue == key {
-			return issue.BlockedBy
+			return issue.BlockedBy, true
 		}
 	}
-	return nil
+	return nil, false
 }
 
 func blockedKeys(blocked []api.BlockedIssue) []string {

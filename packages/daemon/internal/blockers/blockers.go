@@ -106,6 +106,9 @@ func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry
 		if on, waits := Holds(rows, issue); waits {
 			add(record.BlockedIssue{Issue: issue.Key, BlockedBy: on})
 		}
+		if wait, kept := facts.Waits[issue.Key]; kept && (wait.Blocked || len(wait.Issues) > 0) {
+			add(record.BlockedIssue{Issue: issue.Key, BlockedBy: wait.Issues})
+		}
 	}
 	for _, row := range more {
 		add(row)
