@@ -235,7 +235,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		clock: clk,
 		answer: &answerer{issuer: issuer, xkey: xkey, account: account, deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
-			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}},
+			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, unknownHolds: &tally{clock: clk}, failures: &tally{clock: clk}},
 		slots:      make(chan struct{}, rs.slots),
 		delivered:  make(chan struct{}),
 		done:       make(chan struct{}),
@@ -361,16 +361,16 @@ func (s *Service) Ready(ctx context.Context) error {
 }
 
 type answerer struct {
-	issuer, xkey                nkeys.KeyPair
-	account                     string
-	deps                        Deps
-	services                    []config.NATSService
-	decide                      DecideFunc
-	clock                       clock.Clock
-	refusalWork                 func()
-	drops                       *drops
-	dropped, refusals, failures *tally
-	hub                         *hubClock
+	issuer, xkey                              nkeys.KeyPair
+	account                                   string
+	deps                                      Deps
+	services                                  []config.NATSService
+	decide                                    DecideFunc
+	clock                                     clock.Clock
+	refusalWork                               func()
+	drops                                     *drops
+	dropped, refusals, unknownHolds, failures *tally
+	hub                                       *hubClock
 }
 
 type settle func(req Request) (Decision, *Refusal)
@@ -462,6 +462,8 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 			}
 			return detail
 		})
+	} else if decision.HoldUnknown != nil {
+		a.unknownHolds.add(labelHoldUnknown, func() string { return decision.Name + " from " + req.Host + ": " + decision.HoldUnknown.Error() })
 	}
 }
 

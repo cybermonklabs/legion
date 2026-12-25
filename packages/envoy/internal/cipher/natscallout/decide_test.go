@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -38,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -1249,6 +1251,66 @@ var (
 	probeEntry    = config.NATSService{Kind: config.NATSProbe, Account: inCluster(probeAccount), AllProjects: true}
 	holdServices  = append(append([]config.NATSService{}, exampleServices...), operatorEntry, probeEntry)
 )
+
+func TestTheOperatorUnderAnUnknownHold(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	signer, stranger := newHoldSigner(t), newHoldSigner(t)
+	held := rowOf(signer.reading(t, 3, natsgrant.OperatorPhaseHeld, "h-1"))
+	older := rowOf(signer.reading(t, 2, natsgrant.OperatorPhasePrepare, "h-1"))
+	failed := holdAnswer{err: fmt.Errorf("natshold: read the hold row: %w", context.DeadlineExceeded)}
+	for _, row := range []struct {
+		name    string
+		answers []holdAnswer
+		refused bool
+		phase   natsgrant.OperatorPhase
+		cause   error
+		reads   int
+	}{
+		{name: "a failed read", answers: []holdAnswer{failed}, refused: true, cause: context.DeadlineExceeded, reads: 1},
+		{name: "an older row, then the current one", answers: []holdAnswer{older, held}, phase: natsgrant.OperatorPhaseHeld, reads: 2},
+		{name: "an older row twice", answers: []holdAnswer{older}, phase: natsgrant.OperatorPhaseReleased, cause: signedrecord.ErrReplay, reads: 2},
+		{name: "an older row, then a failed read", answers: []holdAnswer{older, failed}, refused: true, cause: context.DeadlineExceeded, reads: 2},
+		{name: "no row", answers: []holdAnswer{{}}, phase: natsgrant.OperatorPhaseReleased, cause: errNoHoldRow, reads: 1},
+		{name: "a row another key signed", answers: []holdAnswer{rowOf(stranger.reading(t, 4, natsgrant.OperatorPhaseHeld, "h-1"))},
+			phase: natsgrant.OperatorPhaseReleased, cause: signedrecord.ErrBadSignature, reads: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			registry := metrics.New()
+			stub := &holdStub{}
+			deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{"operator-token": {account: operatorAccount, issued: now, expiry: now.Add(time.Hour)}}),
+				Now: func() time.Time { return now }, Hold: NewHoldView(stub.read, signer.HoldKeys, nil, NewMetrics(registry))}
+			decide := func() (Decision, error) {
+				return Decide(t.Context(), deps, holdServices, serviceRequest("operator-token"))
+			}
+			stub.set(held)
+			decision, err := decide()
+			require.NoError(t, err)
+			require.Equal(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld), decision.Grant, "the operator's grant before the unknown reading")
+
+			before := stub.called()
+			stub.set(row.answers...)
+			decision, err = decide()
+			require.Equal(t, row.reads, stub.called()-before, "the decision's reads of the row")
+			gauge := "1"
+			if row.cause == nil {
+				gauge = "0"
+			}
+			require.Equal(t, gauge, holdUnknownGauge(t, registry), "broker_nats_callout_hold_unknown after the decision")
+			if row.refused {
+				var refused *Refusal
+				require.True(t, errors.As(err, &refused), "the operator was admitted: %+v", decision)
+				require.Equal(t, labelHoldUnknown, refused.Label)
+				require.Equal(t, "hold_unknown: the NATS writer hold cannot be read", refused.Reason)
+				require.ErrorIs(t, refused.Cause, row.cause)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, natsgrant.Operator(row.phase), decision.Grant)
+			require.ErrorIs(t, decision.HoldUnknown, row.cause)
+		})
+	}
+}
 
 func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 	t.Parallel()

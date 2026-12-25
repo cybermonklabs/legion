@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -67,6 +68,9 @@ type Decision struct {
 	Name    string
 	Grant   natsgrant.Permissions
 	Expires time.Time
+	// HoldUnknown is why the hold row was unknown to a decision that admitted the operator on
+	// released's grant all the same, for the log.
+	HoldUnknown error
 }
 
 const (
@@ -204,8 +208,14 @@ func outsideTheHold(ctx context.Context, deps Deps, decision Decision) (Decision
 }
 
 func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, expiry time.Time) (Decision, error) {
-	phase, err := deps.Hold.phase(ctx)
-	if err != nil {
+	phase, unknown := deps.Hold.phase(ctx)
+	if errors.Is(unknown, signedrecord.ErrReplay) {
+		phase, unknown = deps.Hold.phase(ctx)
+	}
+	switch {
+	case errors.Is(unknown, errHoldUnread):
+		return Decision{}, refuse(labelHoldUnknown, holdUnknownReason).because(unknown)
+	case unknown != nil:
 		phase = natsgrant.OperatorPhaseReleased
 	}
 	grant, err := scopeGrant(entry, natsgrant.Operator(phase))
@@ -215,7 +225,7 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 	if longest := deps.now().Add(operatorLife); expiry.After(longest) {
 		expiry = longest
 	}
-	return Decision{Name: entry.Name(), Grant: grant, Expires: expiry}, nil
+	return Decision{Name: entry.Name(), Grant: grant, Expires: expiry, HoldUnknown: unknown}, nil
 }
 
 // Decide is the user the service answers req with, or the *Refusal it refuses it with. A session
