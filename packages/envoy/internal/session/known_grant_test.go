@@ -205,7 +205,7 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 		return logs, known.Opened()
 	})
 	logtest.AwaitLogged(t, logs, "the store's line that it opened its bucket once the grant arrived", "the known-session bucket is open")
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: denied, Topics: []string{topic}}, nil); err != nil {
+	if err := register(t, known, KnownSession{SessionID: denied, Topics: []string{topic}}); err != nil {
 		t.Fatalf("record once the grant arrived: %v", err)
 	}
 	record, ok := known.Get(denied)
@@ -360,7 +360,7 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	ctx := testwait.Context(t)
 	for index := range records {
 		id := fmt.Sprintf("ses_late_open_%04d", index)
-		if err := filling.RecordWithin(ctx, KnownSession{SessionID: id, Topics: []string{topic}}, nil); err != nil {
+		if err := register(t, filling, KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
 		}
 	}

@@ -26,8 +26,10 @@ func TestHandleAgentMessageDecidesOnTheRowAndTheRecord(t *testing.T) {
 	if err := sessions.Put("ses_recorded", session.SessionEntry{MachineID: "test-machine", Dir: "/test"}); err != nil {
 		t.Fatalf("register ses_recorded: %v", err)
 	}
-	here := &store.Interest{SessionID: "ses_target", MachineID: "test-machine"}
-	elsewhere := &store.Interest{SessionID: "ses_target", MachineID: "other-machine"}
+	agent := []string{"notifications.agent.ses_target"}
+	here := &store.Interest{SessionID: "ses_target", MachineID: "test-machine", Topics: agent}
+	elsewhere := &store.Interest{SessionID: "ses_target", MachineID: "other-machine", Topics: agent}
+	emptiedElsewhere := &store.Interest{SessionID: "ses_target", MachineID: "other-machine", Topics: []string{}}
 	stopped := &store.Interest{SessionID: "ses_target", Stopped: true}
 	unanswered := fmt.Errorf("read session ses_unread from the bucket: %w", context.DeadlineExceeded)
 	recordElsewhere := readRecord(t, sessions, "ses_recorded")
@@ -48,15 +50,18 @@ func TestHandleAgentMessageDecidesOnTheRowAndTheRecord(t *testing.T) {
 		{"a record and no row", nil, readRecord(t, sessions, "ses_recorded"), session.AgentHasRecord},
 		{"a record and a row here", here, readRecord(t, sessions, "ses_recorded"), session.AgentHasRecord},
 		{"a record and a row elsewhere", elsewhere, recordElsewhere, session.AgentOwnedElsewhere},
+		{"a record and an emptied row elsewhere", emptiedElsewhere, readRecord(t, sessions, "ses_recorded"), session.AgentHasRecord},
 		{"no record and no row", nil, readRecord(t, sessions, "ses_unknown"), session.AgentNoRecord},
 		{"no record and a row here", here, readRecord(t, sessions, "ses_unknown"), session.AgentNoRecord},
 		{"no record and a row elsewhere", elsewhere, unknownElsewhere, session.AgentOwnedElsewhere},
-		{"no record and a row naming no listener", &store.Interest{SessionID: "ses_target"}, readRecord(t, sessions, "ses_unknown"), session.AgentNoRecord},
+		{"no record and an emptied row elsewhere", emptiedElsewhere, readRecord(t, sessions, "ses_unknown"), session.AgentNoRecord},
+		{"no record and a row naming no listener", &store.Interest{SessionID: "ses_target", Topics: agent}, readRecord(t, sessions, "ses_unknown"), session.AgentNoRecord},
 		{"a record and a stopped row", stopped, readRecord(t, sessions, "ses_recorded"), session.AgentHasRecord},
 		{"no record and a stopped row", stopped, readRecord(t, sessions, "ses_unknown"), session.AgentNoRecord},
 		{"an unanswered read and no row", nil, unanswered, session.AgentRecordUnread},
 		{"an unanswered read and a row here", here, unanswered, session.AgentRecordUnread},
 		{"an unanswered read and a row elsewhere", elsewhere, unanswered, session.AgentOwnedElsewhere},
+		{"an unanswered read and an emptied row elsewhere", emptiedElsewhere, unanswered, session.AgentRecordUnread},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
