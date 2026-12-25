@@ -1,0 +1,29 @@
+# W-Docs: plan step 7's records and the reviewer's structure findings
+
+Read `/legion/scratch/tmp/infra9586/briefs/worker-rules.md` first; it binds you.
+
+## Workspace
+
+`/legion/scratch/tmp/infra9586-docs` (a jj workspace; repository root there). Paths below are from the repository root unless they start with `internal/` or `cmd/`, which are under `packages/envoy`.
+
+## Your slice
+
+From plan step 7 (`plan-v34.md` lines 770-784), these items, and nothing else of it:
+
+1. `packages/envoy/ARCHITECTURE.md` records the reply path: one `internal/bus` type, `ReplyPath`, owns the outbox's own NATS connection, its inbox and the subscription that hears the stream's answers; its four states per connection life (`ReplyNotSubscribed`, `ReplyPending`, `ReplyConfirmed`, `ReplyRefused`); the settled outcome across lives (`ConfirmedOutcome`, `RefusedOutcome`); who reads each (the gating probes `/healthz` and `/readyz` read the last settled outcome through `Status()`; the send fence reads `Connected()`, confirmed in a life still current, before every send; health's body reports the current life's state). It names ECS's replacement of a task that fails its target-group check as the one probe that restarts a process and reads the state (the line near `:90` today). Plan step 2 (`plan-v34.md` lines 512-640) and spec v27 (`/legion/scratch/tmp/infra9586/spec-v27.md`) give the design; record what the code cannot show (purpose, boundaries, invariants and the decisions behind them), list no files, restate no code. Replace the lines this pull request added earlier that describe `outboxConnection`, a cached refusal or a "two seconds" check (read `git diff 83ec432bfbab45271b3ecc5d9cdc974c1f869f22 -- packages/envoy/ARCHITECTURE.md` in your workspace). Keep semantic line breaks and check them with `bun scripts/semantic-line-breaks.ts packages/envoy/ARCHITECTURE.md`.
+2. `.dispatch/architecture/dispatch-outbox.md`'s `depends_on` gains `envoy-listener: build` (the component that holds `internal/bus`), in the one-line form the root `ARCHITECTURE.md`'s "Component notes" gives; read that section first.
+3. `docs/site/src/content/docs/dispatch/running-dispatch.md` (the lines near `:550-551`) describe a direct read of the reply path's last settled outcome, with no cache and no "two seconds". It also states spec v27's NATS-outage residual: during an outage, a replica that cannot reach NATS has sent no subscription and serves, so the deploy order is the only guard then; a replica started during the outage is not ready until its first confirmation after NATS returns.
+4. `packages/envoy/infra/docs/aws-dispatch.md`'s hand-grant subject is `natsgrant.ReplyRoot + ".dispatch." + <identity> + ".>"`. The doc says the grant must be that one `.>` row. A split grant of `<inbox>.*` plus `<inbox>.*.>` admits every reply the outbox takes, but nats-server 2.15.4, the hub's version (`packages/envoy/infra/docs/nats-permissions.md:606-608`), does not take `<inbox>.>` as a subset of either entry (`MatchFilter`, `sublist.go:565-568`), so it refuses the probe and Dispatch stays not ready. The doc names that version, since 2.10's `Match` reads the wildcard otherwise. An operator should not read that refusal as a missing row.
+5. The changelog fragment of `packages/envoy` (`packages/envoy/.changes/unreleased/INFRA-9586-*.yaml`; read them) names the reply path (its states, the probes reading its last settled outcome, the fence before every send, a refusal ending only with a new connection life) and the stop rule's change from the base: an answer that reaches its send after the outbox's pass stopped no longer settles it; the send settles lost and goes again in the next scan under the same message id, with no attempt counted. Remove fragment lines this pull request added that describe `outboxConnection`'s cached refusal or behaviour the reply path replaces. Say what changed; `CONTRIBUTING.md` gives the fragment form.
+6. The base build's take statement (pasted twice today) moves to one helper in `packages/envoy/internal/dispatch/duty/dutytest`, which `internal/dispatch/outbox/message_ids_test.go:151-156` and `internal/dispatch/duty/hold_build_test.go:16-21` call. Read both copies and `dutytest` first; name the helper for what it does.
+7. `baseProcess` and the take-over rows move from `internal/dispatch/outbox/message_ids_test.go` to a new `internal/dispatch/outbox/message_ids_takeover_test.go`, as whole functions, with no change to their bodies beyond the helper of item 6.
+
+## Writable paths
+
+`packages/envoy/ARCHITECTURE.md`, `.dispatch/architecture/dispatch-outbox.md`, `docs/site/src/content/docs/dispatch/running-dispatch.md`, `packages/envoy/infra/docs/aws-dispatch.md`, `packages/envoy/.changes/unreleased/INFRA-9586-*.yaml`, `packages/envoy/internal/dispatch/duty/dutytest/*.go`, `packages/envoy/internal/dispatch/duty/hold_build_test.go`, `packages/envoy/internal/dispatch/outbox/message_ids_test.go`, `packages/envoy/internal/dispatch/outbox/message_ids_takeover_test.go` (new). Not `cmd/dispatch/doc.go`, `outbox/THROUGHPUT.md`, `lease.go` or `publisher.go`: other workers own those.
+
+## Acceptance
+
+- Items 6 and 7 change no test's behaviour: `go vet ./internal/dispatch/outbox/ ./internal/dispatch/duty/ ./internal/dispatch/duty/dutytest/` (no tag; the outbox also with `-tags natslive`) passes under the lock, and the moved and helper-calling tests pass by name with Postgres as the rules say: Run every test of `hold_build_test.go` and every `Test` function you moved (list them with `grep -o '^func Test[A-Za-z0-9_]*'` on the files), through `scripts/database-skips.sh` with `database_skips=0`.
+- `bun scripts/semantic-line-breaks.ts` on `packages/envoy/ARCHITECTURE.md` reports nothing to fix.
+- Every sentence you write says what is true once this task's code lands (plan step 2-5), with no history and no Dispatch issue key outside the changelog fragment.
