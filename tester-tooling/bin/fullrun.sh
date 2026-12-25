@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# fullrun.sh HEAD TAG: start the tester's full set at HEAD (Verification v21/v22).
-#  1. Head targets, one --bazel Job each (lists/TAG-head.txt from headlist.py): every store audit target
-#     (c-switch, c-messages), c-list's three labels, the two period-cap targets, the topology targets (c-rows,
+# fullrun.sh HEAD TAG: start the tester's full set at HEAD (Verification v24).
+#  1. Head targets, one --bazel Job each (lists/TAG-head.txt from headlist.py): c-list's three labels, the two period-cap targets, the topology targets (c-rows,
 #     c-apply-wait). LABELS_EXTRA (space-separated labels) adds c-messages' fake-clock unit-test targets.
-#  2. The six per-merge targets together in one --bazel Job at --cpus 4 (c-list).
-#  3. --sh Jobs: c-list's query, cquery and inventory (clist-v21.sh); c-owning's listing (cowning-query.py); the
+#  2. The store audit's targets in group Jobs of 4 CPUs, one test at a time (auditjob; c-switch, c-messages), and
+#     the nine per-merge targets together in one --bazel Job at --cpus 4 (c-list).
+#  3. --sh Jobs: c-list's query, cquery and inventory (clist-query.sh); c-owning's listing (cowning-query.py); the
 #     topology list at HEAD (c-rows). cowning-pkgs.py and bin/queue-pkgs start c-owning's Jobs from the listing.
 #  4. The controls: carried onto HEAD (rebase-ctl.sh, carry.py), mapped (mkctl-targets.py), the git-only checks,
 #     one octopus push, then their Jobs and the topology list at the two row-removal controls.
@@ -24,20 +24,15 @@ for l in //packages/envoy/cmd/listener:listener_period_cap_test //packages/envoy
   n=$(echo "$l" | sed 's#//packages/envoy/##; s#[/:]#-#g')
   echo "$TAG-$n $H $l" >> "lists/$TAG-head.txt"
 done
-six=$(python3 - <<'PY'
-ns = {}
-exec(open('/legion/scratch/tmp/tester9444/wt3/packages/envoy/internal/storeaudit/targets.bzl').read(), ns)
-print(' '.join('//packages/envoy/internal/storeaudit:storeaudit_test' + ('' if n == 0 else '_shard_%d' % (n + 1))
-               for n, t in enumerate(ns['TESTS']) if t[1] and t[2]))
-PY
-)
+groups=$(python3 bin/auditgroups.py "$TAG" "${GROUP:-16}")
 sh() { setsid nohup bin/shjob "$@" > /dev/null 2>&1 & }
-sh "$TAG-clist" "$H" 12Gi "echo $(base64 -w0 bin/clist-v21.sh) | base64 -d > /tmp/clist.sh && bash /tmp/clist.sh $B"
+sh "$TAG-clist" "$H" 12Gi "echo $(base64 -w0 bin/clist-query.sh) | base64 -d > /tmp/clist.sh && bash /tmp/clist.sh $B"
 BZ='. .github/scripts/ci-tools.sh && mkdir -p /tmp/bzbin && ci_tools_fetch bazelisk /tmp/bzbin/bazel && chmod +x /tmp/bzbin/bazel && export PATH=/tmp/bzbin:$PATH BAZEL=bazel'
 sh "$TAG-cowning-query" "$H" 12Gi "$BZ && echo $(base64 -w0 bin/cowning-query.py) | base64 -d > /tmp/cwq.py && python3 /tmp/cwq.py $B"
 L='cd packages/envoy && go run ./infra/cmd/envoy-infra topology list --json > /tmp/list.json; rc=$?; cat /tmp/list.json; python3 -c "import json; print(\"NAMES\", [x[\"name\"] for x in json.load(open(\"/tmp/list.json\"))[\"stores\"]])"; exit $rc'
 sh "$TAG-topology-list" "$H" 8Gi "$L"
-PKG_ARGS="--cpus 4" setsid nohup bin/pkgjob "$TAG-six" "$H" 16Gi $six > /dev/null 2>&1 &
+PKG_ARGS="--cpus 4" setsid nohup bin/pkgjob "$TAG-nine" "$H" 16Gi $(cat "lists/$TAG-nine.txt") > /dev/null 2>&1 &
+for g in $groups; do setsid nohup bin/auditjob "$(basename "$g" .txt)" "$H" "$g" > /dev/null 2>&1 & sleep 20; done &
 setsid nohup env MAX="$SLOTS" bin/queue "lists/$TAG-head.txt" > "logs/queue-$TAG-head.out" 2>&1 &
 pkill -f 'bin/autoretry.py'
 setsid nohup python3 bin/autoretry.py "$TAG" "k$TAG" >> logs/autoretry.out 2>&1 &

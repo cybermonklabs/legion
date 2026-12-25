@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# clist-v21.sh BASE: c-list's builds Job (Verification v21), run by legion-remote-test --sh at the repository root
+# clist-query.sh BASE: c-list's builds Job (Verification v24), run by legion-remote-test --sh at the repository root
 # of a checkout at HEAD. It puts the bazelisk of .github/ci-tools.yaml's row, held to its digest, on PATH as bazel;
 # lists with bazel query the three c-list labels, the two period-cap targets and every test target of
 # //packages/envoy/internal/storeaudit (ci-inner and ci-service-inner left out) with size, timeout, tags and
@@ -67,7 +67,7 @@ print("FILTER size", size, "tags", tag)
 ns = {}
 exec(open("packages/envoy/internal/storeaudit/targets.bzl").read(), ns)
 audit = {AUDIT + "storeaudit_test" + ("" if n == 0 else "_shard_%d" % (n + 1)): row for n, row in enumerate(ns["TESTS"])}
-six = [l for l, (_, ci_runs, runs) in audit.items() if ci_runs and runs]
+nine = [l for l, (_, ci_runs, runs) in audit.items() if ci_runs and runs]
 runs_of_runs = AUDIT + "storeaudit_test"
 passes = lambda l: rows[l]["size"] == "small" and "manual" not in rows[l]["tags"] and fits.get(l) == "yes"
 
@@ -79,12 +79,19 @@ def cond(name, bad):
 cond("filters-as-the-check-dates-them", [] if size == ["small"] and tag and all("-manual" in t for t in tag) else ["size", str(size), "tags", str(tag)])
 cond("the-list-holds-storeaudit_test-and-each-row", [l for l in audit if l not in rows])
 cond("three-labels-caps-and-test-of-the-runs-run-in-ci", [l for l in THREE + CAPS + [runs_of_runs] if l not in rows or not passes(l)])
-cond("six-per-merge-targets", [] if len(six) == 6 else ["count=%d" % len(six)])
-cond("the-six-run-in-ci", [l for l in six if l not in rows or not passes(l)])
-cond("the-six-carry-no-cache", [l for l in six if "no-cache" not in rows.get(l, {"tags": []})["tags"]])
-cond("each-other-audit-run-is-manual", [l for l, (_, _, runs) in audit.items() if runs and l not in six and "manual" not in rows.get(l, {"tags": []})["tags"]])
+body = open("packages/envoy/internal/storeaudit/toplevel_test.go").read()
+call = lambda test: (re.search(r"func %s\(t \*testing\.T\) \{\n\t(.*)" % test, body) or [None, ""])[1]
+want = [r"FirstHub\(t, storesites\.%s, grantRelease, untagged", r"EmptyHub\(t, storesites\.%s, grantRelease, untagged"]
+expect = [w % p for w in want for p in ("WebhookListener", "DispatchListener", "Dispatch")] + [
+    r'storesites\.WebhookListener, "KV_envoy_merge_state", untagged', r'storesites\.DispatchListener, "KV_legion_agents", untagged',
+    r'storesites\.Dispatch, "KV_envoy_webhook_redelivery", untagged']
+calls = [call(audit[l][0]) for l in nine]
+cond("the-nine-per-merge-targets", ([] if len(nine) == 9 else ["count=%d" % len(nine)]) + [e for e in expect if not any(re.search(e, c) for c in calls)])
+cond("the-nine-run-in-ci", [l for l in nine if l not in rows or not passes(l)])
+cond("the-nine-carry-no-cache", [l for l in nine if "no-cache" not in rows.get(l, {"tags": []})["tags"]])
+cond("each-other-audit-run-is-manual", [l for l, (_, _, runs) in audit.items() if runs and l not in nine and "manual" not in rows.get(l, {"tags": []})["tags"]])
 cond("source-checks-carry-no-manual", [l for l in rows if l.startswith(AUDIT) and (l not in audit or not audit[l][2]) and "manual" in rows[l]["tags"]])
-print("SIX", " ".join(six))
+print("NINE", " ".join(nine))
 PY
 echo "QUERY exit $?"
 LEGION_BASE_SHA=$BASE bash bazel/check-inventory.sh

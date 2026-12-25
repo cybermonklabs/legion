@@ -41,3 +41,22 @@
 # To verify at the next head: T9-T20 (comments 61d4a43b, a91435c1). Also at that head, from the report lines: zero readiness reads, floors (began/ended per start), KV_envoy_merge_state and KV_envoy_webhook_redelivery present before the first hub's Apply, SKIPs of reduced-grant runs and their reason.
 - Architect's rulings (10:51): T9-T17 and T19 stand (T17: use the uncapped interval). T18 needs no fix (accepted gap, INFRA-8494's architect in ad9fbf80); reopen only with a call shown held in that gap for longer. T20: a test that each of the two binaries logs its cap at start; no per-call-site period test (the reviewer reads those in the diff).
 - Controls to run for these at the next head: T10 (storeaudit binary exits 1 at start -> tagged applied/empty targets fail), T11 (no readiness reads -> fail), T12 (floor lines deleted -> fail), T9 (first hub's before-set lacks merge_state -> fail), T13 (violations reader blind -> fail), T15/T16 cap tests, T20 (logPeriodCap call deleted -> fail).
+
+# From the reviewer's 4fbaa5d0 findings (PR comment 8064201803), confirmed in source where marked
+- [confirmed] An untagged run's `periodic_tasks` is the register's list, not something observed (run_test.go:495: `case b != storeaudit: out = append(out, task)`). Do NOT take it as proof that a task ran. For c-switch's "each periodic task and event that the run with them drove driven too", judge from requests the servers saw (`requested`), the process's own output or the outbox/binds, in BOTH runs of the added-settings pair.
+- Events: ciCopyReference, claimRole and outboxAttempted return a text when they fail; read the event's text, not only its name before the colon.
+- Control to add: Dispatch run without the added settings skips its private-projects writer -> the added-settings target must fail.
+- Count-for-time class (their finding 2, with T15, T16): self-health restart with a cap that doesn't divide 30 s (try 29 s and 7 s), the window's 3 unknown-mergeable re-reads, the outbox's attempt-10 line.
+- A `-test.run` that matches nothing passes: check each audit target's test.log names its own test.
+
+# Bar: spec v16 + Verification v22 (plan v38; architect 11:07). Rulings: comment 799baa90
+- Reduced grant: for an absent store it keeps only what release-r.json needs; a line naming a later store with the refusal counts as naming it. No audit run can show this while the two lists are the same: confirm the UNIT ROW exists (a refused read of such a store passes; a run that names it nowhere fails) and run a control that removes the rule -> the row fails. (This replaces the reviewer's `neededStores` suggestion.)
+- A limit counted in passes is scaled once: ceil(count * uncapped / capped). T16 included (supersedes "count time"). Check with caps that don't divide the period: 7 s, 29 s.
+- A cap below 2 s is refused (was 1 s): check 1s, 1.9s refused and 2s accepted, both binaries, and that the settings docs say 2s.
+
+# Bar: spec v17 + Verification v24 (plan v40; architect 11:27 and 11:29)
+- Nine per-merge targets (first hub, empty hub, and missing-alone: webhook listener/KV_envoy_merge_state, listener beside Dispatch/KV_legion_agents, Dispatch/KV_envoy_webhook_redelivery; untagged, release's grant): each <= 45 s, <= 405 s in series. One Job of the nine: --bazel --cpus 4 (bin/pkgjob).
+- c-switch/c-messages: group Jobs (bin/auditjob, bin/auditgroups.py, bin/splitlogs.py): --sh, bazelisk on PATH, --nocache_test_results --local_test_jobs=1 --build_event_json_file. No result -> alone. FAILED/TIMEOUT fails unless the architect's review names an outside cause and it passes alone three times.
+- switch-ensure-create now fails the three per-merge missing-alone targets; its scratch commit has no start-reordering hunk (checked: kv_ensure.go only).
+- Once-only controls: fewer than two lines.
+- New c-list control: the register no longer lists KV_legion_agents as needed by the listener beside Dispatch, generated files brought into line -> the small test of the runs (storeaudit_test) fails and names the run that is gone.

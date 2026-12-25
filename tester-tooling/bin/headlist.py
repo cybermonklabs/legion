@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """headlist.py HEAD TAG: write lists/TAG-head.txt, one "TAG-<name> HEAD label" line per target the checks run at
-HEAD, from wt3's BUILD files (wt3 must stand at HEAD): the store audit's targets, one per row of its targets.bzl (c-switch, c-messages);
+HEAD, from wt3's BUILD files (wt3 must stand at HEAD): (the store audit's targets run in auditgroups.py's Jobs);
 c-list's three targets; every go_test, numbered shard and public named part of the three topology packages
 (c-rows; infra/topology's also serve c-apply-wait). Targets tagged ci-inner or ci-service-inner are left out
 and printed. c-owning's targets come from its query Job and are added by cowning-list.py."""
@@ -36,9 +36,7 @@ def targets(pkg, kinds=('go_test', 'go_test_part', 'go_tagged_test')):
     return ['//packages/envoy/%s:%s' % (pkg, n) for n in out]
 
 
-ns = {}
-exec(open(WT + '/packages/envoy/internal/storeaudit/targets.bzl').read(), ns)
-labels = ['//packages/envoy/internal/storeaudit:storeaudit_test' + ('' if n == 0 else '_shard_%d' % (n + 1)) for n in range(len(ns['TESTS']))]
+labels = []
 labels += ['//packages/envoy:code_rules_vet', '//packages/envoy/internal/lint/storesites:storesites_test',
            '//packages/envoy/internal/storesites:storesites_test']
 for pkg in ('topology', 'internal/topology', 'infra/topology'):
