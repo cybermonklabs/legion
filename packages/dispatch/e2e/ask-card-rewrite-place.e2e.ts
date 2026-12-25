@@ -12,6 +12,7 @@ import {
   keptRewrite,
   OPTIONS,
   openSurface,
+  PICTURE_LINE,
   PROJECT,
   REF_LINE,
   RUN_LINK,
@@ -42,8 +43,8 @@ const REWRITTEN_PARAGRAPHS = [
 const VIEWPORT = { height: 900, width: 1440 };
 const STEP_PX = 16;
 const STILL_PX = 1;
-const AFTER_END_MS = 3_000;
-const SETTLED_MS = 2_000;
+const AFTER_END_MS = 4_200;
+const SETTLED_MS = 3_200;
 
 function questionOf(paragraphs: readonly string[]): string {
   const [first, second, third] = paragraphs;
@@ -184,6 +185,7 @@ interface Sample {
   readonly busy: string | null;
   readonly focusKept: boolean;
   readonly margin: boolean;
+  readonly wording: string | null;
 }
 
 declare global {
@@ -239,6 +241,7 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
           original,
           pane: pane === null ? null : pane.scrollTop,
           question: box === undefined ? null : tenths(box.top + scrolled),
+          wording: slot?.getAttribute("data-ask-wording") ?? null,
           scrollY: window.scrollY,
           t,
         });
@@ -306,6 +309,16 @@ function largestMove(
   return largest;
 }
 
+function gapMove(samples: readonly Sample[], index: number): number {
+  const gap = (sample: Sample | undefined): number | null =>
+    sample === undefined || sample.options === null || sample.question === null
+      ? null
+      : sample.options - sample.question + sample.scrollY + (sample.pane ?? 0);
+  const from = gap(samples[index - 1]);
+  const to = gap(samples[index]);
+  return from === null || to === null ? 0 : Math.round((to - from) * 10) / 10;
+}
+
 function noted(name: string, move: Move): Move {
   test.info().annotations.push({
     description: `${move.px} px of ${move.measure}, ${move.at} ms after sampling began`,
@@ -318,6 +331,16 @@ function firstWordsAt(samples: readonly Sample[]): number {
   const baseline = samples[0]?.asked ?? "";
   const index = samples.findIndex((sample) => sample.asked !== "" && sample.asked !== baseline);
   expect(index, "a frame drew the draft's first words").toBeGreaterThan(0);
+  return index;
+}
+
+function savedWordingAt(samples: readonly Sample[], after: number): number {
+  const drawing = samples.findIndex(
+    (sample, index) => index >= after && sample.wording === "shown"
+  );
+  expect(drawing, "the card drew a wording of its own").toBeGreaterThanOrEqual(0);
+  const index = samples.findIndex((sample, at) => at > drawing && sample.wording === "saved");
+  expect(index, "a frame drew the saved wording in the card").toBeGreaterThan(0);
   return index;
 }
 
@@ -363,12 +386,14 @@ function heightChanges(samples: readonly Sample[], last: number): HeightChange[]
 
 function easesOut(steps: readonly number[]): boolean {
   return steps.every(
-    (step, index) => index < 2 || Math.abs(step) <= Math.abs(steps[index - 1] ?? 0) + STILL_PX
+    (step, index) => index < 1 || Math.abs(step) <= Math.abs(steps[index - 1] ?? 0) + STILL_PX
   );
 }
 
 test("the ease check refuses a change whose steps grow", () => {
   expect(easesOut([8, 1, 16, 2])).toBe(false);
+  expect(easesOut([1, 16, 12, 8, 4])).toBe(false);
+  expect(easesOut([16, 12, 8, 4, 1])).toBe(true);
   expect(easesOut([7, 6, 4, 2, 1])).toBe(true);
 });
 
@@ -412,9 +437,10 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
     Math.abs(first.px),
     `the frame of the first draft words moves ${first.measure} by ${first.px} px`
   ).toBeLessThanOrEqual(STILL_PX);
-  const replaced = expected.inBlock ? handBackAt(samples, firstWords) : ended;
+  const replaced = expected.inBlock
+    ? handBackAt(samples, firstWords)
+    : savedWordingAt(samples, firstWords);
   const above: readonly Measure[] = ["question", "holder"];
-  const below: readonly Measure[] = ["options", "answer"];
   const top = noted(
     "largest move of the question's top and above",
     largestMove(samples, 1, last, above)
@@ -437,27 +463,21 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
     const moved = samples
       .map((_, index) => index)
       .filter(
-        (index) =>
-          index >= ended &&
-          index <= last &&
-          movesInto(samples, index, below).some((move) => Math.abs(move.px) > STILL_PX)
+        (index) => index >= 1 && index <= last && Math.abs(gapMove(samples, index)) > STILL_PX
       );
     test.info().annotations.push({
       description: moved
-        .map((index) => `${Math.round((samples[index]?.t ?? 0) - (samples[0]?.t ?? 0))} ms`)
+        .map(
+          (index) =>
+            `${gapMove(samples, index)} px at ${Math.round((samples[index]?.t ?? 0) - (samples[0]?.t ?? 0))} ms`
+        )
         .join(", "),
-      type: "frames that move what is below after the end",
+      type: "frames that move what is below the question",
     });
     expect(
-      moved.length,
-      `what is below the question moves in ${moved.length} frames after the end`
-    ).toBeLessThanOrEqual(1);
-    for (const index of moved) {
-      expect(
-        index <= replaced,
-        `the move at frame ${index} is not later than the saved wording's frame ${replaced}`
-      ).toBe(true);
-    }
+      moved,
+      `what is below the question moves in the frames ${moved.join(", ")}, and the saved wording is drawn in frame ${replaced}`
+    ).toEqual([replaced]);
   } else {
     const replace = noted(
       "move in the frame of the saved wording",
@@ -468,6 +488,18 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
       `the frame of the saved wording moves ${replace.measure} by ${replace.px} px`
     ).toBeLessThanOrEqual(STILL_PX);
     if (!expected.inBlock) {
+      const handOver = samples
+        .map((_, index) => index)
+        .filter(
+          (index) =>
+            index >= replaced &&
+            index <= last &&
+            Math.abs(movesInto(samples, index, ["height"])[0]?.px ?? 0) > STILL_PX
+        );
+      expect(
+        handOver.length,
+        "the card's own drawing is a different height from the draft's, so the hand-over changes the place's height"
+      ).toBeGreaterThan(0);
       const settled = lastIndexBy(samples, (samples[ended]?.t ?? 0) + SETTLED_MS);
       const after = noted(
         "largest move once the card's own drawing has settled",
@@ -507,9 +539,45 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
   }
 }
 
+function drawnSamples(move: number): Sample[] {
+  const frames = 60;
+  const saved = 40;
+  return Array.from({ length: frames }, (_, index) => {
+    const after = index >= saved;
+    const moved = index >= saved + 1 ? move : 0;
+    return {
+      answer: 600 + moved,
+      asked: index < 10 ? "the agent's question" : "the rewritten question",
+      badge: index >= saved - 5 ? "Rewritten" : "Rewriting…",
+      busy: index >= saved ? null : "true",
+      content: 300,
+      focusKept: true,
+      height: 300 - (index >= saved + 1 ? 4 : 0),
+      holder: 100,
+      live: "polite",
+      margin: false,
+      options: 400 + moved,
+      original: false,
+      pane: null,
+      question: 200,
+      scrollY: 0,
+      t: index * 16.7,
+      wording: after ? "saved" : "shown",
+    };
+  });
+}
+
+test("the rows catch a move in the frame that draws the saved wording", () => {
+  const still: Expected = { end: "Rewritten", inBlock: false, margin: false, reduced: false };
+  expect(() => expectNoJump(drawnSamples(0), 55, still)).not.toThrow();
+  expect(() => expectNoJump(drawnSamples(10), 55, still)).toThrow(/saved wording/);
+});
+
 async function seedPlace(place: Place): Promise<Seeded> {
   if (place !== "ask in no document") return seedBlock();
-  return seedSurface("reading pane", { question: `${PARAGRAPHS[0]}\n\n${PARAGRAPHS[2]}` });
+  return seedSurface("reading pane", {
+    question: `${FIRST_LINE}\n${PARAGRAPHS[0]}\n\n${PARAGRAPHS[2]}\nThe run that found it: ${RUN_LINK}\n${REF_LINE}\n${PICTURE_LINE}`,
+  });
 }
 
 const ROWS = [

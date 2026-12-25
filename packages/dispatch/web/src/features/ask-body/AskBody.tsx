@@ -762,6 +762,7 @@ export function AskBody({
             className={`min-w-0 basis-full ${questionClass}`}
             data-ask-card-words=""
             data-ask-question=""
+            data-ask-wording={ownWording === undefined ? "saved" : "shown"}
             ref={questionBox}
           >
             <div>
@@ -785,6 +786,7 @@ export function AskBody({
               aria-busy={drafting || undefined}
               aria-live="polite"
               data-ask-question=""
+              data-ask-wording={ownWording === undefined ? "saved" : "shown"}
               ref={questionBox}
             >
               <div>
