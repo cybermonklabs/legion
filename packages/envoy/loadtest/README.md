@@ -2999,9 +2999,10 @@ order:
    --outbox-wait 15m` and the rename to `parity_head_<head sha12>_f<F × 10,000>`, recorded the same
    way.
 5. `loadgen recipients-parity` on the two databases and their steps, into `<out>/parity.txt` and
-   `<out>/parity.json` (`--out`, default `$LOADTEST_ROOT/parity/results`), once the base's record
-   names `--base` and the head's the checkout's commit, and both hold F as given (`--rate`, the
-   same string) and one `--to`, the one given where it is given. The script removes `parity.json`
+   `<out>/parity.json` (`--out`, default `$LOADTEST_ROOT/parity/results`), once both records name
+   `--base`, the head's names the checkout's commit, and both hold F as given (`--rate`, the same
+   string) and one `--to`, the one given where it is given: each a JSON string equal to the value,
+   so a field that is missing, null or a number matches nothing. The script removes `parity.json`
    first, and stops where it cannot, so a comparison that ends before it writes one leaves none.
 6. In a run of a real head, `polls-limits.sh <base> <head> <out>/polls-<n>`, the answers read's
    time, which the replay does not send (The polls run, above); n is the first number at which
@@ -3012,11 +3013,14 @@ order:
    and none with no head samples (`head` null) where the base has them; and `answers`, unless the
    answers poll's verdict in `<out>/polls-<n>/head-polls-latency.txt` is `pass`.
 
-It exits with the comparison's status, or 1 where a record is missing or not this run's, or where
-it cannot remove `parity.json` or write `latency-figures.txt`. `--base-only` stops after step 3;
-`--scratch-head` runs no seed check and no polls; `--compare-only` builds the checkout's `loadgen`
-alone (`go build ./loadtest` into `$LOADTEST_ROOT/bin`, as `stack.sh setup` builds it), so a
-change to the comparison counts and `bin/envoy-dispatch`, which a later `stack.sh
+Each file the script writes (a record, `parity.txt`, `latency-figures.txt`, a figure's report and
+the latency state) goes into a new temp file beside it, which is what the script prints or reads,
+and is then moved into place whole with `mv -T`, which refuses a directory at the path. It exits
+with the comparison's status, or 1 where a record is missing or not this run's, where it cannot
+remove `parity.json`, or where a file it writes cannot be made or moved into place. `--base-only`
+stops after step 3; `--scratch-head` runs no seed check and no polls; `--compare-only` builds the
+checkout's `loadgen` alone (`go build ./loadtest` into `$LOADTEST_ROOT/bin`, as `stack.sh setup`
+builds it), so a change to the comparison counts and `bin/envoy-dispatch`, which a later `stack.sh
 restart-dispatch` starts again, stays the build an earlier step left; then `start`, and step 5
 alone, on the databases and steps the records name.
 Each step's outbox wait lasts at most 15 minutes (`-replay-outbox-wait`, The replay, above),

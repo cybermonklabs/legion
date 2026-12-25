@@ -22,18 +22,23 @@
 # old record goes before the drop, and the new one is moved into place whole after the rename. A
 # later run at the same base, F and --to reuses the base's database and step instead of running
 # them again. Then it runs `loadgen recipients-parity` on the two databases and steps, into
-# <out>/parity.txt and <out>/parity.json, removing the JSON first, once the base's record names
-# --base and the head's this checkout, and both hold F as given and one window, --to's where
-# given; and, in a run of a real head, polls-limits.sh <base> <head> <out>/polls-<n> for the
-# answers read's time, n the first number at which no directory stands (first_free makes it).
+# <out>/parity.txt and <out>/parity.json, removing the JSON first, once both records name --base,
+# the head's names this checkout, and both hold F as given and one window, --to's where given, each
+# field a JSON string equal to its value (rec_is), so a missing or null field matches nothing; and,
+# in a run of a real head, polls-limits.sh <base> <head> <out>/polls-<n> for the answers read's
+# time, n the first number at which no directory stands (first_free makes it).
 # <out>/latency-figures.txt then names each figure whose head exceeds its limit, or that this run's
 # report does not judge: writes (parity.json latency: no parity.json, no write family, a family over
 # its limit, or one the base has samples of and the head has none) and answers (the answers poll's
-# verdict in <out>/polls-<n>/head-polls-latency.txt). It exits with the comparison's status, or 1
-# where a record is missing or not this run's, or where it cannot remove parity.json or write
-# latency-figures.txt. It holds LOADTEST_ROOT for its whole run (common.sh), as run-series.sh does,
-# and its steps, polls-limits.sh and stack.sh calls inherit the lock. The first build's prepare
-# drops each parity_* database whose base is not --base, with its record.
+# verdict in <out>/polls-<n>/head-polls-latency.txt). Each file the script writes (a record,
+# parity.txt, latency-figures.txt, a figure's report, the latency state) goes into a new temp file
+# beside it, whose content is what the script prints or reads, and is then moved into place whole
+# (publish: mv -T, which refuses a directory at the path). It exits with the comparison's status,
+# or 1 where a record is missing or not this run's, where it cannot remove parity.json, or where a
+# file it writes cannot be made or moved into place. It holds LOADTEST_ROOT for its whole run
+# (common.sh), as run-series.sh does, and its steps, polls-limits.sh and stack.sh calls inherit the
+# lock. The first build's prepare drops each parity_* database whose base is not --base, with its
+# record.
 #
 # The seed check, in a run of a real head (neither --scratch-head nor --base-only), after the base's
 # prepare and before anything of the head: where the base's prepared template lacks the head's
@@ -163,6 +168,15 @@ parity_sql() { parity_psql "$1" -c "$2"; }
 
 database_exists() { [ "$(parity_sql postgres "select count(*) from pg_database where datname = '$1'")" = 1 ]; }
 
+# rec_is REC FIELD VALUE: whether record REC's FIELD is a JSON string equal to VALUE; a missing,
+# null or non-string field equals no VALUE.
+rec_is() { jq -e --arg f "$2" --arg v "$3" '.[$f] | type == "string" and . == $v' "$1" >/dev/null; }
+
+# publish TMP TARGET CONSEQUENCE: move TMP, a temp file made beside TARGET, onto TARGET whole. mv -T
+# refuses a directory at TARGET rather than moving TMP into it; a failed move stops the script,
+# naming CONSEQUENCE.
+publish() { mv -fT -- "$1" "$2" || die "$1 could not be moved onto $2: $3"; }
+
 # ensure_started: stack.sh start, once, so Postgres answers the lookups below; a pod that ran an
 # earlier Job of the stretch finds its root on the PVC with nothing running.
 started=false
@@ -172,7 +186,8 @@ ensure_started() {
   started=true
 }
 
-# drop_other_bases: drop each parity database whose record names another base, or that has none.
+# drop_other_bases: drop each parity database whose record does not name this run's base (rec_is),
+# or that has none.
 dropped=false
 drop_other_bases() {
   local db rec
@@ -181,7 +196,7 @@ drop_other_bases() {
   while IFS= read -r db; do
     [ -n "$db" ] || continue
     rec=$records/$db.json
-    if [ -f "$rec" ] && [ "$(jq -r .base "$rec")" = "$base" ]; then
+    if [ -f "$rec" ] && rec_is "$rec" base "$base"; then
       continue
     fi
     parity_sql postgres "drop database if exists $db" >/dev/null
@@ -269,47 +284,56 @@ keep_database() {
   rm -f -- "$rec"
   parity_sql postgres "drop database if exists $1" >/dev/null
   parity_sql postgres "alter database dispatch rename to $1" >/dev/null
-  tmp=$(mktemp "$rec.XXXXXX")
+  tmp=$(mktemp "$rec.XXXXXX") || die "no file for the record of $1 could be made in $records, so $1 has no record and no run reuses it"
   jq -n --arg db "$1" --arg step "$2" --arg base "$base" --arg head "$3" --arg rate "$rate" --arg to "$to" \
     '{database: $db, base: $base, head: $head, rate: $rate, to: $to, step: $step}' >"$tmp"
-  mv -f -- "$tmp" "$rec"
+  publish "$tmp" "$rec" "$1 has no record, so no run reuses it"
   note "kept the step's database as $1 ($2)"
 }
 
-# kept DB: the record of DB at this run's base, F and --to, whose database and step are there.
+# kept DB: DB's record holds this run's base, F and --to (rec_is) and a step whose directory is
+# there, and DB is there.
 kept() {
-  local rec=$records/$1.json
-  [ -f "$rec" ] && [ "$(jq -r .base "$rec")" = "$base" ] && [ "$(jq -r .rate "$rec")" = "$rate" ] &&
-    [ "$(jq -r .to "$rec")" = "$to" ] && [ -d "$(jq -r .step "$rec")" ] && ensure_started && database_exists "$1"
+  local rec=$records/$1.json step
+  [ -f "$rec" ] && rec_is "$rec" base "$base" && rec_is "$rec" rate "$rate" && rec_is "$rec" to "$to" &&
+    step=$(jq -er '.step | strings' "$rec") && [ -d "$step" ] && ensure_started && database_exists "$1"
 }
 
 print_wait() { note "outbox wait of $1: $(jq -c '.replay.outbox_wait // "none"' "$1/meta.json")"; }
 
 # compare: loadgen recipients-parity on the kept base and head, by their records, once the records
-# are this run's (header); answers its exit status.
+# are this run's (header); answers its exit status. Its text goes into a new temp file, which is
+# printed and then published onto <out>/parity.txt.
 compare() {
-  local base_rec=$records/$base_db.json head_rec=$records/$head_db.json db rec window base_step head_step rc=0
+  local base_rec=$records/$base_db.json head_rec=$records/$head_db.json db rec window base_step head_step text rc=0
   for db in "$base_db" "$head_db"; do
     rec=$records/$db.json
     [ -f "$rec" ] || die "no record of database $db in $records: run its step first"
-    [ "$(jq -r .rate "$rec")" = "$rate" ] ||
-      die "$rec holds F '$(jq -r .rate "$rec")', not --rate's '$rate': its step is not this run's; a run without --compare-only steps it again"
+    rec_is "$rec" rate "$rate" ||
+      die "$rec holds F $(jq -c .rate "$rec"), not --rate's '$rate': its step is not this run's; a run without --compare-only steps it again"
+    rec_is "$rec" base "$base" ||
+      die "$rec names base $(jq -c .base "$rec"), not --base's $base: its step is not this run's; a run without --compare-only steps it again"
   done
-  [ "$(jq -r .base "$base_rec")" = "$base" ] ||
-    die "$base_rec names base '$(jq -r .base "$base_rec")', not --base's $base: its step is not this run's; a run without --compare-only steps it again"
-  [ "$(jq -r .head "$head_rec")" = "$head" ] ||
-    die "$head_rec names head '$(jq -r .head "$head_rec")', not this checkout's $head: its step is not this run's; a run without --compare-only steps it again"
-  window=$(jq -r .to "$base_rec")
-  [ "$(jq -r .to "$head_rec")" = "$window" ] ||
-    die "the base's step ran at --to '$window' and the head's at --to '$(jq -r .to "$head_rec")' ($records): a comparison needs one window; a run without --compare-only steps them again"
+  rec_is "$head_rec" head "$head" ||
+    die "$head_rec names head $(jq -c .head "$head_rec"), not this checkout's $head: its step is not this run's; a run without --compare-only steps it again"
+  if ! window=$(jq -er '.to | strings' "$base_rec") || ! rec_is "$base_rec" to "$window"; then
+    die "$base_rec holds --to $(jq -c .to "$base_rec"), which names no window: its step is not this run's; a run without --compare-only steps it again"
+  fi
+  rec_is "$head_rec" to "$window" ||
+    die "the base's step ran at --to $(jq -c .to "$base_rec") and the head's at --to $(jq -c .to "$head_rec") ($records): a comparison needs one window; a run without --compare-only steps them again"
   ! $to_given || [ "$window" = "$to" ] ||
     die "the kept steps ran at --to '$window', not --to's '$to' ($records); a run without --compare-only steps them again"
-  base_step=$(jq -er .step "$base_rec")
-  head_step=$(jq -er .step "$head_rec")
+  base_step=$(jq -er '.step | strings' "$base_rec") ||
+    die "$base_rec names step $(jq -c .step "$base_rec"), no directory: its step is not this run's; a run without --compare-only steps it again"
+  head_step=$(jq -er '.step | strings' "$head_rec") ||
+    die "$head_rec names step $(jq -c .step "$head_rec"), no directory: its step is not this run's; a run without --compare-only steps it again"
   rm -f -- "$out/parity.json" || die "cannot remove $out/parity.json, an earlier comparison's, so this comparison is not run"
+  text=$(mktemp "$out/parity.txt.XXXXXX") ||
+    die "no file for the comparison's text could be made in $out, so the comparison is not run and its text is not published"
   "$stack" loadgen recipients-parity -base-db "$base_db" -head-db "$head_db" -base-step "$base_step" -head-step "$head_step" \
-    -out "$out/parity.json" >"$out/parity.txt" || rc=$?
-  cat -- "$out/parity.txt"
+    -out "$out/parity.json" >"$text" || rc=$?
+  cat -- "$text"
+  publish "$text" "$out/parity.txt" "the comparison's text is not published"
   note "comparison of $base_db and $head_db at F $rate and window '$window': exit $rc ($out/parity.txt, $out/parity.json)"
   return "$rc"
 }
@@ -319,13 +343,17 @@ compare() {
 latency_runs() {
   local state=$records/latency-${base:0:12}-${head:0:12}-f$f4.json figure need each window first="" i side now name dir rc verdict sample report tmp
   local -a bases heads failed=()
-  [ -f "$state" ] || printf '{}\n' >"$state"
+  if [ ! -f "$state" ]; then
+    tmp=$(mktemp "$state.XXXXXX") || die "no file for the latency state $state could be made in $records, so no figure is measured"
+    printf '{}\n' >"$tmp"
+    publish "$tmp" "$state" "no figure is measured"
+  fi
   for figure in ${figures//,/ }; do
     case $figure in
       writes) need=23400 each=3960 window=$to ;;
       answers) need=28080 each=4680 window=${LOADTEST_POLLS_DURATION:-} ;;
     esac
-    verdict=$(jq -r --arg f "$figure" --arg r "$rate" --arg w "$window" '.[$f] | select(.rate == $r and .window == $w) | .verdict // empty' "$state")
+    verdict=$(jq -r --arg f "$figure" --arg r "$rate" --arg w "$window" '.[$f] | select(.rate == $r and .window == $w) | .verdict | select(. == "pass" or . == "fail")' "$state")
     if [ -n "$verdict" ]; then
       note "figure $figure: judged $verdict at F $rate and window '$window' in an earlier Job ($state); not measured again"
       [ "$verdict" = pass ] || failed+=("$figure")
@@ -391,8 +419,7 @@ latency_runs() {
       [1-9]*/FAIL*) verdict=fail ;;
       *) verdict="" ;;
     esac
-    mv -f -- "$tmp" "$report" ||
-      die "figure $figure: its comparison's report $tmp could not be moved onto $report; the figure stays unjudged, and a further run measures it again"
+    publish "$tmp" "$report" "figure $figure stays unjudged, and a further run measures it again"
     [ -n "$verdict" ] ||
       die "figure $figure: the comparison of its six runs gave no verdict (exit $rc, $report); the figure stays unjudged, and a further run measures it again"
     json_set "$state" '.[$f].verdict = $v' --arg f "$figure" --arg v "$verdict"
@@ -402,12 +429,13 @@ latency_runs() {
   ((${#failed[@]} == 0)) || die "the head fails the figures measured again: ${failed[*]} (<out>/latency-<figure>.txt in $out)"
 }
 
-# json_set FILE FILTER [JQ_ARGS...]: rewrite FILE through jq FILTER.
+# json_set FILE FILTER [JQ_ARGS...]: rewrite FILE through jq FILTER into a temp file beside it,
+# published onto FILE.
 json_set() {
   local file=$1 filter=$2 tmp
   shift 2
-  tmp=$(mktemp "$file.XXXXXX")
-  jq "$@" "$filter" "$file" >"$tmp" && mv -f -- "$tmp" "$file"
+  tmp=$(mktemp "$file.XXXXXX") || die "no file to rewrite $file through could be made beside it, so it is not rewritten"
+  jq "$@" "$filter" "$file" >"$tmp" && publish "$tmp" "$file" "$file is not rewritten"
 }
 
 # answers_verdict DIR: the verdict cell of the answers poll's row in the head polls step's
@@ -464,13 +492,17 @@ if [ "$mode" = evidence ]; then
   polls_rc=0
   "$here/polls-limits.sh" "$base" "$head" "$polls" || polls_rc=$?
   note "polls-limits.sh exited $polls_rc ($polls)"
+  tmp=$(mktemp "$out/latency-figures.txt.XXXXXX") ||
+    die "no file for latency-figures.txt could be made in $out, so the figures to measure again are not published"
   {
     [ -f "$out/parity.json" ] &&
       jq -e '.latency | type == "array" and length > 0 and
         (map(select(.head_over_limit or (.head == null and .base != null))) | length == 0)' "$out/parity.json" >/dev/null ||
       echo writes
     [ "$(answers_verdict "$polls")" = pass ] || echo answers
-  } >"$out/latency-figures.txt"
-  note "figures the head exceeds its limit on, or that this run's reports do not judge, to measure again with --latency: $(paste -sd, "$out/latency-figures.txt" | sed 's/^$/none/')"
+  } >"$tmp"
+  listed=$(paste -sd, "$tmp" | sed 's/^$/none/')
+  publish "$tmp" "$out/latency-figures.txt" "the figures to measure again are not published"
+  note "figures the head exceeds its limit on, or that this run's reports do not judge, to measure again with --latency: $listed"
 fi
 exit "$rc"
