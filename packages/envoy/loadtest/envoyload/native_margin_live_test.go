@@ -194,14 +194,19 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		}
 		return len(framed) == len(follows)
 	})
-	// The base topic's load runs beside every rung, as the ten-times load runs beside the ladder.
+	// The base topic's load runs beside every rung, as the ten-times load runs beside the ladder, at
+	// fixed instants, so that its rate holds when the node's load moves its publishes' answer times.
 	// It holds paused for reading across each publish, and a drain of the answer ledger holds it for
 	// writing, since the ledger's drain must not run beside a publish's record of its answer.
 	loadCtx, stopLoad := context.WithCancel(ctx)
 	var load sync.WaitGroup
 	var paused sync.RWMutex
 	load.Go(func() {
-		for loadCtx.Err() == nil {
+		start := time.Now()
+		for i := 0; ; i++ {
+			if workloadSleep(loadCtx, time.Until(start.Add(time.Duration(i)*marginTestBaseEach))) != nil {
+				return
+			}
 			paused.RLock()
 			_, err := publish(loadCtx, base)
 			paused.RUnlock()
@@ -209,7 +214,6 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 				t.Errorf("the base load: %v", err)
 				return
 			}
-			_ = workloadSleep(loadCtx, marginTestBaseEach)
 		}
 	})
 	t.Cleanup(func() { stopLoad(); load.Wait() })
@@ -570,8 +574,8 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		if stop := capped.record.Stop; stop == nil || *stop != marginStopDriverLimited || len(capped.record.Rungs) != 2 {
 			t.Fatalf("the ladder climbed %s, want %s after rung 1", rungReadings(capped), marginStopDriverLimited)
 		}
-		if r := capped.record.Rungs[1]; !r.DriverLimited || r.Behind || r.OfferedCopiesPerS >= 0.9*r.IntendedCopiesPerS {
-			t.Errorf("rung 1 offers %g of its intended %g copies a second, driver-limited %t and behind %t; want it under 90%% of intended, driver-limited and not behind", r.OfferedCopiesPerS, r.IntendedCopiesPerS, r.DriverLimited, r.Behind)
+		if r := capped.record.Rungs[1]; !r.DriverLimited || r.Behind || r.OfferedCopiesPerS >= marginLimitedShare*r.IntendedCopiesPerS {
+			t.Errorf("rung 1 offers %g of its intended %g copies a second, driver-limited %t and behind %t; want it under marginLimitedShare, %g, of intended, driver-limited and not behind", r.OfferedCopiesPerS, r.IntendedCopiesPerS, r.DriverLimited, r.Behind, marginLimitedShare)
 		}
 	})
 }
