@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags odatrace
 # gazelle:build_tags storeaudit
@@ -134,6 +134,7 @@ go_test(
         "clickhouse_durable_test.go",
         "clock_options_test.go",
         "close_answer_test.go",
+        "close_connection_lock_test.go",
         "close_core_publish_test.go",
         "close_lost_test.go",
         "close_settled_test.go",
@@ -255,6 +256,7 @@ go_test(
         "publisher_stalled_write_test.go",
         "reconnect_err_test.go",
         "reconnecting_test.go",
+        "recorder_storeaudit_test.go",
         "recovery_test.go",
         "reduce_ci_copies_test.go",
         "refusal_subject_choice_test.go",
@@ -387,6 +389,7 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/shapetest",
+        "//packages/envoy/internal/siterecord",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testsocks5",
@@ -406,6 +409,16 @@ go_test(
         "@com_github_stretchr_testify//require",
         "@org_golang_x_crypto//chacha20poly1305",
     ],
+)
+
+# The tests of bus_test's //go:build storeaudit file, in its build with that tag, where the site
+# recorder's hooks are live.
+# keep
+go_tagged_test(
+    name = "bus_storeaudit_test",
+    of = "bus_test",
+    deadline = 60,
+    tag = "storeaudit",
 )
 
 # keep

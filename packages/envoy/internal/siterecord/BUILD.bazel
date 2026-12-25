@@ -23,6 +23,7 @@ go_test(
     size = "small",
     srcs = [
         "confirmation_storeaudit_test.go",
+        "listings_gate_storeaudit_test.go",
         "siterecord_storeaudit_test.go",
         "siterecord_test.go",
     ],
@@ -36,7 +37,7 @@ go_test(
     ],
 )
 
-# The tests of siterecord_test's //go:build storeaudit file, in its build with that tag, which
+# The tests of siterecord_test's //go:build storeaudit files, in its build with that tag, which
 # compiles the recorder's wrappers in place of the default hooks.
 # keep
 go_tagged_test(

@@ -8,11 +8,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// forwardList hands input on until it closes, then ends s with the listing's error, listed's, or
-// errUnshown for a legacy listing, which passes a nil listed: a page request still unanswered when
-// the listing ends gets its fence, or its drop where nats.go gave it an error before its publish.
-// The channel it returns closes only once input has, so the error it returns from then on is the
-// listing's own, or ctx's where ctx ended before a value reached the caller.
+// The channel forwardList returns closes only once input has: a caller reads the listing's error once
+// its channel closes, and nats.go sets that error before it closes its own.
 func forwardList[T any](ctx context.Context, input <-chan T, listed func() error, s *scope) (<-chan T, func() error) {
 	var stopped error
 	ended := func() error {

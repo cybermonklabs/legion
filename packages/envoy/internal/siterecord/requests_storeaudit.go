@@ -80,9 +80,7 @@ func registerConnection(conn *nats.Conn, transport Transport) *connection {
 	}
 	c := &connection{conn: conn, transport: transport}
 	connections.by[conn] = c
-	if transport.Snapshot != nil {
-		go c.followRefusal()
-	}
+	go c.followRefusal()
 	return c
 }
 
@@ -99,6 +97,9 @@ func (c *connection) followRefusal() {
 	}
 	c.refusing.Store(true)
 	dropOpen(c)
+	connections.Lock()
+	defer connections.Unlock()
+	delete(connections.by, c.conn)
 }
 
 func dropOpen(c *connection) {
@@ -180,9 +181,6 @@ func typedTrace(c *connection, s *scope, timeout time.Duration) *jetstream.Clien
 	}
 }
 
-// scope is the call a request belongs to: the wrapper method that started it, its callers, its
-// context, the wait of its own a legacy call brings and when it began, so an internal goroutine of
-// nats.go keeps the call that started it, and the recorder knows when the call gives up.
 type scope struct {
 	callee callee
 	method string
@@ -258,7 +256,6 @@ var requests = struct {
 
 func (c callee) begin(ctx context.Context) (*scope, func(error)) { return c.start(ctx, 0) }
 
-// beginLegacy begins a legacy call made with opts, which may bring the call's context or wait.
 func (c callee) beginLegacy(opts []nats.JSOpt) (*scope, func(error)) {
 	ctx, wait := legacyCall(opts)
 	return c.start(ctx, wait)
@@ -535,11 +532,12 @@ func Denied(conn *nats.Conn) {
 
 // Closing fences, on conn's newest socket, each request of conn that nats.go has sent and that
 // still waits for its reply, and returns once the fence ends: a close or an exit that then cuts the
-// wait off leaves the request confirmed by the PONG. A call whose context ended or whose deadline
-// passed before the close, as a stop cancels its process's calls, has left nats.go's wait without
-// having returned yet, so the fence first waits, up to its own timeout, for each such call to
-// return, and waits again for each that the goroutines it reads show neither parked nor returned
-// though its context had ended. A request it cannot prove sent stays open, and the close drops it.
+// wait off leaves the request confirmed by the PONG. A request that Closing's look finds neither
+// returned nor parked in nats.go's wait may have been sent all the same: its reply or its context's
+// end has just woken it, or it opened during the look. So Closing looks again, up to the fence's own
+// timeout, until it finds none; one of its caller's own goroutine cannot move meanwhile, and gets no
+// wait. A request it cannot prove sent stays open, and the close drops it, as it drops each request
+// of a connection whose socket has closed, where no PONG can come.
 func Closing(conn *nats.Conn) {
 	if conn == nil || os.Getenv(sitesVariable) == "" {
 		return
@@ -548,31 +546,45 @@ func Closing(conn *nats.Conn) {
 	end := time.Now().Add(c.transport.Timeout)
 	for {
 		awaitEndedCalls(c, time.Until(end))
-		socket := c.source().Socket
-		if socket == nil {
-			return
-		}
 		newest := newestOpen(c)
-		parked := parkedRequests(allStacks())
-		if !time.Now().Before(end) || !endedUnreturned(c, parked) {
-			flushFence(c, eligibleCandidates(c, socket, newest, parked))
+		source := c.source()
+		if source.Socket == nil || source.Closed {
 			return
 		}
+		parked := parkedRequests(allStacks())
+		if !time.Now().Before(end) || !unsettled(c, source.Socket, newest, parked) {
+			flushFence(c, eligibleCandidates(c, source.Socket, newest, parked))
+			return
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
 func awaitEndedCalls(c *connection, bound time.Duration) {
 	end := time.Now().Add(bound)
-	for time.Now().Before(end) && endedUnreturned(c, nil) {
+	for time.Now().Before(end) && endedUnreturned(c) {
 		time.Sleep(time.Millisecond)
 	}
 }
 
-func endedUnreturned(c *connection, parked map[uint64]bool) bool {
+func endedUnreturned(c *connection) bool {
 	requests.Lock()
 	defer requests.Unlock()
 	for _, r := range requests.open {
-		if r.connection == c && !r.published && !parked[r.goroutine] && r.scope.ended(r.sent, r.wait) {
+		if r.connection == c && !r.published && r.scope.ended(r.sent, r.wait) {
+			return true
+		}
+	}
+	return false
+}
+
+func unsettled(c *connection, socket any, newest map[uint64]uint64, parked map[uint64]bool) bool {
+	self := goroutine()
+	requests.Lock()
+	defer requests.Unlock()
+	for _, r := range requests.open {
+		if r.connection == c && r.socket == socket && !r.published && r.goroutine != self &&
+			(!parked[r.goroutine] || !r.superseded && newest[r.goroutine] != r.id) {
 			return true
 		}
 	}

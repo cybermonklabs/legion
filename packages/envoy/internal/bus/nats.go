@@ -1638,7 +1638,7 @@ func (c *Client) Close() {
 // exits after a failure does. The store audit's recorder first fences the requests still waiting
 // on it (siterecord.Closing).
 func (c *Client) CloseConnection() {
-	conn := c.Connection()
+	conn := c.Conn
 	siterecord.Closing(conn)
 	conn.Close()
 }
@@ -1662,18 +1662,19 @@ func (c *Client) Drain(timeout time.Duration) error {
 	c.mu.Unlock()
 	defer c.awaitKeeper()
 	defer conn.Close()
+	var undelivered error
 	if conn.IsReconnecting() {
-		c.runDrainHooks(conn, deadline)
-		return fmt.Errorf("drain NATS: %w", nats.ErrConnectionReconnecting)
-	}
-	if err := c.drainDeliveries(deliveriesDeadline); err != nil {
-		c.runDrainHooks(conn, deadline)
-		return err
+		undelivered = fmt.Errorf("drain NATS: %w", nats.ErrConnectionReconnecting)
+	} else {
+		undelivered = c.drainDeliveries(deliveriesDeadline)
 	}
 	c.runDrainHooks(conn, deadline)
+	siterecord.Closing(conn)
+	if undelivered != nil {
+		return undelivered
+	}
 	closed := conn.StatusChanged(nats.CLOSED)
 	defer conn.RemoveStatusListener(closed)
-	siterecord.Closing(conn)
 	if err := conn.Drain(); err != nil {
 		return err
 	}
