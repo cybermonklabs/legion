@@ -97,7 +97,7 @@ def _dispatch_release_source_impl(rctx):
         install_tar,
         finalizer,
         str(rctx.attr.include_pi_shared),
-    ])
+    ], timeout = 1800)
     if result.return_code != 0:
         fail("%s: fetching Dispatch at %s failed:\n%s%s" % (rctx.name, rctx.attr.commit, result.stdout, result.stderr))
 
