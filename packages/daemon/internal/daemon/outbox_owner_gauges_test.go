@@ -601,6 +601,19 @@ func assertBindingState(t *testing.T, r *outbox, held bool) {
 	}
 }
 
+// mergingBoundStartFixture puts the bound start's issue where the real pull-request-opened event
+// reaches its binding: in merging, on a repository, with the bound task's own branch recorded.
+func mergingBoundStartFixture(t *testing.T) (*outbox, *time.Time, int64) {
+	t.Helper()
+	r, now, id := boundStartGaugeFixture(t)
+	if _, err := r.pool.Exec(t.Context(), `update issues set phase = 'merging', repo = 'acme/widgets',
+		github_repo = 'acme/widgets', default_branch = 'main' where key = 'LEGION-208'`); err != nil {
+		t.Fatal(err)
+	}
+	recordBoundStartTask(t, r)
+	return r, now, id
+}
+
 func TestAClearedSlotBindingStartsAnUnmaskedRowsOverdueClock(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -609,12 +622,7 @@ func TestAClearedSlotBindingStartsAnUnmaskedRowsOverdueClock(t *testing.T) {
 	}{{"healthy", false}, {"prior failure", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r, now, id := boundStartGaugeFixture(t)
-			if _, err := r.pool.Exec(t.Context(), `update issues set phase = 'merging', repo = 'acme/widgets',
-				github_repo = 'acme/widgets', default_branch = 'main' where key = 'LEGION-208'`); err != nil {
-				t.Fatal(err)
-			}
-			recordBoundStartTask(t, r)
+			r, now, id := mergingBoundStartFixture(t)
 			assertBindingState(t, r, true)
 			var failure *time.Time
 			if tc.failed {
@@ -657,6 +665,11 @@ func TestAGenerationChangeStartsAnUnmaskedRowsOverdueClock(t *testing.T) {
 	r, now, id := reenteringChildGaugeFixture(t)
 	assertBindingState(t, r, true)
 	assertOutboxAge(t, r, 0)
+	assertUnmaskedStartAges(t, r, now, id, reenterTheChildAt(t, r, now), nil)
+}
+
+func reenterTheChildAt(t *testing.T, r *outbox, now *time.Time) time.Time {
+	t.Helper()
 	engine := workflow.New(r.records, workflow.Config{Project: r.dispatchProject, Repositories: testRepositories, Clock: r.now},
 		quietLogger(), workflowtest.Core)
 	var clearedAt time.Time
@@ -685,7 +698,7 @@ func TestAGenerationChangeStartsAnUnmaskedRowsOverdueClock(t *testing.T) {
 	if generation != 2 {
 		t.Fatalf("LEGION-208's generation after its re-entry = %d, want 2", generation)
 	}
-	assertUnmaskedStartAges(t, r, now, id, clearedAt, nil)
+	return clearedAt
 }
 
 func assertUnmaskedStartAges(t *testing.T, r *outbox, now *time.Time, id int64, clearedAt time.Time, failure *time.Time) {
@@ -781,6 +794,59 @@ func TestAGrantedStartUnmaskedWithoutALiveLeaseCountsFromItsGrant(t *testing.T) 
 			for _, elapsed := range []time.Duration{0, 20 * time.Second} {
 				*now = clearedAt.Add(elapsed)
 				assertOutboxAge(t, r, 30+elapsed.Seconds())
+			}
+		})
+	}
+}
+
+// leaseFromBeforeTheGrantRecord leases the start as a daemon older than the grant column did:
+// live, with no recorded grant, so no record names the moment admission let it run.
+func leaseFromBeforeTheGrantRecord(t *testing.T, r *outbox, id int64, now time.Time) {
+	t.Helper()
+	if _, err := r.pool.Exec(t.Context(), `update outbox set lease_token = 'pre-migration', lease_until = $2,
+		lease_slot_admitted_at = null where id = $1`, id, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClearingTheBindingOfAStartLeasedBeforeTheGrantRecordStartsItsClock(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		clear func(*testing.T) (*outbox, *time.Time, int64, time.Time)
+	}{
+		{name: "the pull request opened", clear: func(t *testing.T) (*outbox, *time.Time, int64, time.Time) {
+			r, now, id := mergingBoundStartFixture(t)
+			leaseFromBeforeTheGrantRecord(t, r, id, *now)
+			assertBindingState(t, r, true)
+			assertOutboxAge(t, r, 0)
+			return r, now, id, openReplacementPullAt(t, r)
+		}},
+		{name: "the generation changed", clear: func(t *testing.T) (*outbox, *time.Time, int64, time.Time) {
+			r, now, id := reenteringChildGaugeFixture(t)
+			leaseFromBeforeTheGrantRecord(t, r, id, *now)
+			assertBindingState(t, r, true)
+			assertOutboxAge(t, r, 0)
+			return r, now, id, reenterTheChildAt(t, r, now)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, now, id, clearedAt := tc.clear(t)
+			assertBindingState(t, r, false)
+			var unmarked, leaseLive, grantRecorded bool
+			if err := r.pool.QueryRow(t.Context(), `select not (payload ? 'needsSlot'), lease_until > $2,
+				lease_slot_admitted_at is not null from outbox where id = $1`, id, clearedAt).
+				Scan(&unmarked, &leaseLive, &grantRecorded); err != nil {
+				t.Fatal(err)
+			}
+			if !unmarked || !leaseLive || grantRecorded {
+				t.Fatalf("start after clear: unmarked=%t lease live=%t grant recorded=%t, want it unmarked and still leased with no grant",
+					unmarked, leaseLive, grantRecorded)
+			}
+			for _, elapsed := range []time.Duration{0, 20 * time.Second} {
+				*now = clearedAt.Add(elapsed)
+				assertOutboxAge(t, r, elapsed.Seconds())
 			}
 		})
 	}
