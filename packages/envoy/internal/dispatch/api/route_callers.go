@@ -53,6 +53,8 @@ const (
 	callerBrowserSignIn
 	callerProvenSession
 	callerPrivacyStore
+	callerSignInPerson
+	callerSignInApprove
 )
 
 type callerKindFacts struct {
@@ -200,6 +202,12 @@ func (kind callerKind) facts() callerKindFacts {
 		return callerKindFacts{name: "callerBrowserSignIn", auth: "browser", code: apicode.BrowserSignInRequired,
 			message:      "sign in to Dispatch in a browser to use this route",
 			scopeRefuses: func(_ *server, _ *http.Request, _ model.Actor, human bool) bool { return !human }}
+	case callerSignInPerson:
+		return callerKindFacts{name: "callerSignInPerson", auth: "sign-in", scopes: v2PersonScope, code: apicode.OAuthScopeRequired,
+			message: "sign in yourself to review or undo a command run", lateGate: (*server).gateSignedRunGrant}
+	case callerSignInApprove:
+		return callerKindFacts{name: "callerSignInApprove", auth: "sign-in", scopes: v2SettlesScope, code: apicode.OAuthScopeRequired,
+			message: "sign in yourself to review or undo a command run", lateGate: (*server).gateSignedRunGrant}
 	case callerProvenSession:
 		return callerKindFacts{name: "callerProvenSession", auth: "any", code: apicode.ParentApproverRequired,
 			message: "Only the child's parent architect can approve it. Use that session's proven credential.",

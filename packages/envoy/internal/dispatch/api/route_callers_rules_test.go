@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -150,6 +151,8 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 	callerSignedIn:      func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
 	callerPerson:        func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
 	callerPersonApprove: func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
+	callerSignInPerson:  callerSignedRunRule,
+	callerSignInApprove: callerSignedRunRule,
 	callerThePerson: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(!call.credential().PersonPod, false)
 	},
@@ -275,6 +278,18 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 
 func callerAdminRule(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 	return callerExpect(call.human && !call.viewer.Restricted && slices.Contains(callerAdmins, call.viewer.Person), true)
+}
+
+// callerSignedRunRule holds the sign-in rules of a run's review and its reversal to the grant
+// they need: only a person at a browser whose sign-in the deployment's own resolver names makes
+// one (goingGrantOf), so a world that resolves a sign-in another way admits nobody.
+func callerSignedRunRule(w *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	allowed := false
+	switch w.deps.Identity.(type) {
+	case identity.CookieIdentity, identity.IAPIdentity, identity.HeaderIdentity:
+		allowed = call.human && (call.actor.Act == nil || call.actor.Act.Agent != model.ActAgentCommandBar)
+	}
+	return callerExpect(allowed, true)
 }
 
 func callerExpect(admits, late bool) callerAdmission {

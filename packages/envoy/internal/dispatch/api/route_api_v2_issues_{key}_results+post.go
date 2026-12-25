@@ -26,7 +26,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"A role the request names is at most 32 characters of a-z, 0-9 and -, " +
 			"verdict pass or fail, commit " + commitid.Words + " (400 RESULT_INPUT otherwise), and the counts default " +
 			"to 0; a pass counting any failed, skipped or " +
-			"excluded case is 400 RESULT_CONTRADICTS. The commit must be held by the repository the check's issue " +
+			"excluded case is 400 RESULT_CONTRADICTS. For a fresh result, the commit must be held by the repository the check's issue " +
 			"resolves to, by the repository of a pull request attributed to the issue (an open or merged head Dispatch " +
 			"stores at the commit decides with no read), or by one in which the issue's external links name an open or " +
 			"merged GitHub pull request " +
@@ -41,7 +41,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"linked read did not answer. A result at the commit of a linked or an attributed pull request's repository " +
 			"keeps that repository, which GET /api/v2/issues/{key}/checks compares it in. " +
 			"A closed issue takes a result only for an after_merge or default_branch check " +
-			"(409 ISSUE_CLOSED). A pass of a before_merge check states the negative control that would have caught " +
+			"(409 ISSUE_CLOSED). A fresh pass of a before_merge check states the negative control that would have caught " +
 			"its failure: one whose negative_control is empty or whitespace alone is 400 NEGATIVE_CONTROL_REQUIRED, " +
 			"naming the field and the check's block id, asked after the closed-issue refusal; a pass of an " +
 			"after_merge or default_branch check and any fail may leave it empty. A check reworded by a document " +

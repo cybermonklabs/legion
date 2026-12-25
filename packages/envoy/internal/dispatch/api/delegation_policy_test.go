@@ -94,7 +94,7 @@ func delegationInventoryProbe(t *testing.T, caller *brokerCaller, route apiRoute
 
 func callerRefusesEveryToken(rule callerRule) bool {
 	switch rule.Kind {
-	case callerBrowser, callerBrowserSignIn:
+	case callerBrowser, callerBrowserSignIn, callerSignInPerson, callerSignInApprove:
 		return true
 	}
 	return false

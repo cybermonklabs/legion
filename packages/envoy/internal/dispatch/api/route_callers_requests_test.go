@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"reflect"
@@ -18,9 +19,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -53,6 +58,74 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	written := callerWrites()
 	for name, request := range written {
 		add(name, request)
+	}
+	for _, reversal := range []bool{false, true} {
+		name := "PUT /api/v2/going-runs/{id}/plan-review"
+		if reversal {
+			name = "PUT /api/v2/going-runs/{id}/reversal"
+		}
+		add(name, func(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
+			return w.writesBuild(mount, func(t *testing.T) callerSend {
+				signed, _ := w.forCaller(t, mount, capturedCaller{id: "iap"})
+				create := callerSend{method: http.MethodPost, target: "/api/v2/going-runs",
+					body:   map[string]string{"words": "Review the caller's rename"},
+					header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}
+				created := httptest.NewRecorder()
+				request := create.request(t, "", "")
+				request.Header.Set(identity.IAPAssertionHeader, signed.iapAssertion)
+				signed.handler.ServeHTTP(created, request)
+				if created.Code != http.StatusCreated {
+					t.Fatalf("create the signed-in caller's run: %d %s", created.Code, created.Body)
+				}
+				run := decodeBody[struct{ ID string }](t, created).ID
+				issue := w.tour.issue(t)
+				person := model.Actor{Kind: "user", ID: "alice", Credential: personCredential, Proven: true}
+				ctx := t.Context()
+				tx, err := w.database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				stored, err := goingrun.Read(ctx, tx, run, "alice")
+				if err != nil {
+					t.Fatal(err)
+				}
+				backend, err := w.served.goingPlanBackend(ctx, tx, person)
+				if err != nil {
+					t.Fatal(err)
+				}
+				proposal := agentwire.PlanProposal{Summary: "Review the caller's rename", Changes: []agentwire.PlanChange{
+					e4Rename(t, issue.Key, "Reviewed caller title"),
+				}}
+				plan, _, err := goingplan.KeepPlan(ctx, tx, run, "alice", 1, proposal, func() (goingplan.Plan, error) {
+					return goingplan.Build(ctx, stored, proposal, backend)
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := goingrun.ResumePlan(ctx, tx, run, "waiting"); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				send := callerSend{method: http.MethodPut, target: "/api/v2/going-runs/" + run}
+				if reversal {
+					stopped := w.tour.send(t, w.tour.requireMounted(t, http.MethodPut, "/going-runs/{id}/state"),
+						tourRequest{Path: map[string]string{"id": run}, Body: map[string]string{"state": "stopped"}, As: tourBearer(w.tour.personToken)}, "")
+					if stopped.Code != http.StatusOK {
+						t.Fatalf("finish the reversal's run: %d %s", stopped.Code, stopped.Body)
+					}
+					send.target += "/reversal"
+				} else {
+					send.target += "/plan-review"
+					send.body = goingReviewInput{Decision: "approve", Plan: plan.Number, Version: plan.Version,
+						Rows: []goingplan.Tick{{Row: 0, Tick: new(true)}}}
+				}
+				return send
+			})
+		})
+		written[name] = nil
 	}
 	for name, step := range callerTourWrites() {
 		if _, ok := written[name]; !ok {

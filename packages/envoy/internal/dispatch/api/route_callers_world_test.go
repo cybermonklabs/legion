@@ -188,6 +188,7 @@ type callerWorld struct {
 	drive                          *driveWorld
 	tour                           *routeTour
 	listener                       *httptest.Server
+	signIns                        map[string]*callerWorld
 }
 
 var callerQuiet = slog.New(slog.DiscardHandler)
@@ -367,6 +368,49 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 	}
 	world.equip(t, service, iap)
 	return world
+}
+
+// forCaller is the world a mount's request is sent to, and the mount bound to that world's route:
+// its own for every mount but a run's review and its reversal, whose grant a resolver of one kind
+// alone names (goingGrantOf). Those are sent to a server of this world's database and dependencies
+// whose resolver is the kind the caller presents, since the worlds resolve a cookie, an
+// Identity-Aware Proxy assertion and a header sign-in through one reader of all three.
+func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCaller) (*callerWorld, callerMount) {
+	t.Helper()
+	if mount.pattern != "/api/v2/going-runs/{id}/plan-review" && mount.pattern != "/api/v2/going-runs/{id}/reversal" {
+		return w, mount
+	}
+	name := "cookie"
+	if kind.id == "iap" {
+		name = "iap"
+	}
+	if w.signIns == nil {
+		w.signIns = map[string]*callerWorld{}
+	}
+	selected := w.signIns[name]
+	if selected == nil {
+		identities := w.deps.Identity.(*callerIdentity)
+		deps := w.served.deps
+		deps.Identity = identities.cookie
+		if name == "iap" {
+			deps.Identity = identities.iap
+		}
+		mux := http.NewServeMux()
+		served := register(mux, w.served.lifetime, deps)
+		testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+		copy := *w
+		copy.handler, copy.served, copy.deps = mux, served, deps
+		selected = &copy
+		w.signIns[name] = selected
+	}
+	for _, route := range selected.served.routes() {
+		if route.Method == mount.method && route.Pattern == mount.pattern {
+			mount.route = route
+			return selected, mount
+		}
+	}
+	t.Fatalf("the concrete %s server mounts no %s", name, mount.name())
+	return nil, callerMount{}
 }
 
 func callerHookedDocuments(t *testing.T, served *server, deps *Deps, database *store.Store) {

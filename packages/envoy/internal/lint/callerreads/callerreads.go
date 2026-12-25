@@ -133,25 +133,40 @@ var Allowed = []Entry{
 	{Function: "server.documentSocketStillResolves", CalledBy: []string{"server.documentSocketHandler"}, Reason: "the check of " + documentSocket + ", around its handler for the socket's life: it reads again the credential that admitted it (signInLogin, pageCallerOf)"},
 	{Function: "server.pageCallerOf", CalledBy: []string{"server.refuseDocumentSocketCredential", "server.documentSocketStillResolves", "server.pageLogin"}, Reason: "resolves the person a page presents, a sign-in or a personal token that holds person (optionalActor), for the gate of " + documentSocket + ", its check, and GET /auth/whoami"},
 	{Function: "server.pageLogin", CalledBy: []string{"server.background"}, Reason: "answers GET /auth/whoami, which the routes package serves outside the route table, the person its page presents (pageCallerOf)"},
-	{Function: "server.goingGrantOf", CalledBy: []string{"server.gateRunGrant"}, Reason: "the decision of callerPersonalCredential, which only that rule's gate calls (gateRunGrant), so no handler decides it again: it reads the run grant the admitted caller's sign-in makes from the identity resolver (Deps.Identity)"},
-	{Function: "server.goingGrantCallerOn", CalledBy: []string{"AgentListener.authorizeCallOn"}, Reason: "the Going agent listener's gate, which no request runs: it decides from a run's stored grant whether its person's sign-in still stands (goingSignInStands, goingMembershipStands)"},
-	{Function: "server.goingSignInStands", CalledBy: []string{"server.goingGrantCallerOn"}, Reason: "part of the Going agent listener's gate (goingGrantCallerOn): it checks a stored sign-in grant against the identity resolver's sessions (Deps.Identity)"},
-	{Function: "server.goingMembershipStands", CalledBy: []string{"server.goingGrantCallerOn", "server.goingSignInStands"}, Reason: "part of the Going agent listener's gate (goingGrantCallerOn): it confirms the grant's person's membership through the identity resolver (Deps.Identity)"},
+	{Function: "server.goingGrantOf", CalledBy: []string{"server.gateRunGrant", "server.gateSignedRunGrant"}, Reason: "the run-create and signed-in review rules build a grant from the admitted caller's sign-in; no handler rebuilds it"},
+	{Function: "server.goingGrantCaller", CalledBy: []string{"AgentListener.authorizeCall"}, Reason: "the agent listener refreshes a stored run grant outside a transaction before it handles a worker call"},
+	{Function: "server.goingGrantCallerOn", CalledBy: []string{"AgentListener.authorizeCallOn", "server.keepGoingReview"}, Reason: "worker calls and review check the stored run grant under the transaction that holds the run"},
+	{Function: "server.goingGrantCallerChecked", CalledBy: []string{"server.goingGrantCaller", "server.goingGrantCallerOn"}, Reason: "the stored run grant's shared reader, with membership refresh outside transactions and current-membership reads inside"},
+	{Function: "server.goingSignInStands", CalledBy: []string{"server.goingGrantCallerChecked", "server.goingReplayReader", "server.confirmGoingSignInOn", "server.renewGoingApproval"}, Reason: "checks a stored run or approval grant's current sign-in generation and membership, including before releasing a kept success"},
+	{Function: "server.goingMembershipStands", CalledBy: []string{"server.goingGrantCallerChecked", "server.goingSignInStands"}, Reason: "checks the stored grant's membership through the deployment's identity resolver"},
 	{Function: "server.browserPrincipal", CalledBy: []string{"server.githubAccount", "server.snippetReader"}, Reads: []string{"Deps.Identity"}, Reason: "the one read, through the identity resolver (Deps.Identity), of what the admitted caller does not carry: the verified principal that a browser's own credential names for the person the gate admitted, for a GitHub account to link (githubAccount) and for the snippet its account reads (snippetReader)"},
 	{Function: "server.currentBrowserSession", CalledBy: []string{"server.postPushSubscription"}, Reads: []string{"Deps.Identity"}, Reason: "the one read, through the identity resolver (Deps.Identity), of what the admitted caller does not carry: whether the browser session the request presents is its person's current one, under which a push subscription is stored"},
 	{Function: "register", CalledBy: []string{"Register"}, Reason: "mounts every route and socket, and sets the sockets' check of a broker token (brokerTokenCheck, brokerTokenStillLive)"},
 	{Function: "server.gateRunGrant", CalledBy: []string{"callerKind.facts"}, Reason: "callerPersonalCredential's late part: it builds the run's grant once from the admitted caller (goingGrantOf) and hands it to the run's create"},
+	{Function: "server.gateSignedRunGrant", CalledBy: []string{"callerKind.facts"}, Reason: "the sign-in-only rule's late part builds and carries the admitted browser's grant before key lookup and the handler"},
 	{Function: "AgentListener.authorizeCall", CalledBy: []string{"AgentListener.claimOne", "AgentListener.step", "AgentListener.call", "AgentListener.decisionCall"}, Reason: "the agent listener's gate of a command-bar agent's calls, which no route's gate runs: it decides the run's caller from its stored grant (authorizeCallOn)"},
-	{Function: "AgentListener.authorizeCallOn", CalledBy: []string{"AgentListener.authorizeCall", "AgentListener.planCall"}, Reason: "the agent listener's gate of a command-bar agent's call, in the transaction a storing call names: it decides the run's caller from its stored grant (goingGrantCallerOn)"},
+	{Function: "AgentListener.authorizeCallOn", CalledBy: []string{"AgentListener.planCall", "AgentListener.callApprovedRow", "AgentListener.finishGoingCall", "AgentListener.refreshGoingRow"}, Reason: "checks a worker call's stored grant under the transaction holding its plan or effects"},
 	{Function: "AgentListener.serveRead", CalledBy: []string{"AgentListener.checkSavedRead", "AgentListener.routeCall"}, Reason: "serves a command-bar agent's read through the route chain as the run's person: it carries the caller it decided from the run's grant (resolvedCallerKey) to that chain's caller gate, which admits it"},
 	{Function: "AgentListener.routeCall", CalledBy: []string{"AgentListener.call"}, Reason: "sends a command-bar agent's read through the route chain as the run's person (serveRead)"},
 	{Function: "AgentListener.checkSavedRead", CalledBy: []string{"AgentListener.blockCall", "AgentListener.claimOne"}, Reason: "reads a command-bar agent's saved evidence again through the route chain as the run's person (serveRead)"},
+	{Function: "server.serveGoingWrite", CalledBy: []string{"AgentListener.callApprovedRow", "server.undoGoingEffect"}, Reason: "carries a stored-grant caller into canonical write routes, whose full routeHandler admits it before the handler"},
+	{Function: "server.keepGoingReview", CalledBy: []string{"server.reviewGoingPlan"}, Reason: "checks the original run grant and the approver's current sign-in under the review transaction"},
+	{Function: "server.goingReplayReader", CalledBy: []string{"server.authorizeStoredGoingPlan", "server.authorizeStoredGoingReversal"}, Reason: "rechecks the stored reply's owner and current sign-in before a key releases a saved success"},
+	{Function: "server.confirmGoingSignInOn", CalledBy: []string{"server.keepGoingReview", "server.confirmGoingApproval", "server.undoGoingEffects", "server.undoGoingEffect"}, Reason: "checks a stored approval's current sign-in while the review, write or reversal holds its locks"},
+	{Function: "server.renewGoingApproval", CalledBy: []string{"AgentListener.pendingGoingRows", "AgentListener.callApprovedRow"}, Reason: "refreshes an approval's stored membership outside the mutation transaction"},
+	{Function: "server.confirmGoingApproval", CalledBy: []string{"AgentListener.callApprovedRow", "AgentListener.finishGoingCall"}, Reason: "checks a stored approval under the worker write's transaction"},
+	{Function: "AgentListener.pendingGoingRows", CalledBy: []string{"AgentListener.claimOne"}, Reason: "checks the stored approval before releasing approved rows to a worker"},
+	{Function: "AgentListener.callApprovedRow", CalledBy: []string{"AgentListener.routeCall"}, Reason: "holds the stored run grant and approval current through a canonical write and its commit"},
+	{Function: "AgentListener.finishGoingCall", CalledBy: []string{"AgentListener.callApprovedRow"}, Reason: "checks the stored grant and approval before recording a failed or skipped write"},
+	{Function: "AgentListener.refreshGoingRow", CalledBy: []string{"AgentListener.callApprovedRow"}, Reason: "checks the stored grant before a changed proposal returns for review"},
+	{Function: "server.undoGoingEffects", CalledBy: []string{"server.reverseGoingRun"}, Reason: "checks the approval's current sign-in before releasing reversal results"},
+	{Function: "server.undoGoingEffect", CalledBy: []string{"server.undoGoingEffects"}, Reason: "checks the approval's sign-in under the canonical reversal write's locks"},
 }
 
 // Exempt are the functions an entry of Allowed names as callers that need no entry of their own,
-// each with the reason: a mount that builds a chain or a table and serves no request itself, a
-// helper whose one read is the decided one its callee's entry allows, or the agent listener's
-// answer to an agent's message, which no route's gate runs and its own gate decides.
+// each with the reason: a mount that serves no request itself, a helper whose callee's entry
+// permits its one read, a terminal route that checks a stored run or approval grant rather than
+// the request's credential, or the agent listener's own gate for an agent's message.
 var Exempt = []Entry{
 	{Function: "Register", Reason: "mounts every route and socket on the caller's mux (register)"},
 	{Function: "server.background", Reason: "wires the work Register answers beside the routes, GET /auth/whoami's person (pageLogin) among it, and serves no request itself"},
@@ -166,6 +181,10 @@ var Exempt = []Entry{
 	{Function: "AgentListener.decisionCall", Reason: agentMessage},
 	{Function: "AgentListener.blockCall", Reason: agentMessage},
 	{Function: "AgentListener.planCall", Reason: agentMessage},
+	{Function: "server.reviewGoingPlan", Reason: "the route's admitted person reviews the stored run and approval grants, not the request's credential"},
+	{Function: "server.authorizeStoredGoingPlan", Reason: "the keyed replay checks the stored run and approval before releasing its saved success"},
+	{Function: "server.authorizeStoredGoingReversal", Reason: "the keyed replay checks the stored run and approval before releasing its saved reversal"},
+	{Function: "server.reverseGoingRun", Reason: "the route's admitted person reverses effects under the stored approval's current sign-in"},
 }
 
 // RuleDecisions are the functions of package api that decide a caller rule, each with the

@@ -20,7 +20,9 @@ body: |-
   person (a project's controller), the read-only broker service that
   `DISPATCH_EXCLUSION_ROSTER_READERS` names for the project (a project's exclusion roster), a
   person's own sign-in or personal token that a command-bar run's grant names (a run's create),
-  an administrator that `DISPATCH_ADMINS` lists on their own sign-in (the members), a credential
+  a person's current browser sign-in with `person` and `approve` (a run's plan review), that
+  sign-in with `person` (a run's reversal), an administrator that `DISPATCH_ADMINS` lists on
+  their own sign-in (the members), a credential
   that holds `settings` (a setting's write), the same or the project's registered Legion
   controller on a credential that proves its session (the settings a controller may write, which
   the controller gate decides once the project check has named the project), or, where

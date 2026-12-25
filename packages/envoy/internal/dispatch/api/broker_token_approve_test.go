@@ -311,6 +311,15 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 		if _, listed := credentialCreationRows[name]; listed {
 			continue
 		}
+		if route.Caller.auth() == "sign-in" {
+			t.Run("sign-in only "+name, func(t *testing.T) {
+				response := rig.serve(caller.presenting(t, route.Method, routeProbePath(route.Pattern), token, approveProbeBody(t, route)))
+				if refused, code := authRefusal(response, route.Caller); !refused || code != "403 "+apicode.OAuthScopeRequired.V1Name() {
+					t.Errorf("box sign-in: %d %s, want 403 %s", response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
+				}
+			})
+			continue
+		}
 		if route.Caller.Kind != callerAdminApprove {
 			t.Run("allowed "+name, func(t *testing.T) {
 				response := rig.serve(caller.presenting(t, route.Method, routeProbePath(route.Pattern), token, approveProbeBody(t, route)))

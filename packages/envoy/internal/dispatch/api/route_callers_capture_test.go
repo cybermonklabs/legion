@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -100,7 +101,11 @@ func (s callerSend) request(t *testing.T, authorization, dpop string) *http.Requ
 		}
 		payload, contentType = encoded, "application/json"
 	}
-	request := httptest.NewRequest(s.method, s.target, bytes.NewReader(payload))
+	var body io.Reader
+	if payload != nil {
+		body = bytes.NewReader(payload)
+	}
+	request := httptest.NewRequest(s.method, s.target, body)
 	request.RemoteAddr = brokerTestAddress
 	if contentType != "" {
 		request.Header.Set("Content-Type", contentType)
@@ -479,9 +484,10 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, b
 		} else {
 			built = build(t)
 		}
-		request := kind.present(t, w, built.send, built.target)
+		selected, bound := w.forCaller(t, mount, kind)
+		request := kind.present(t, selected, built.send, built.target)
 		built.sentKey = request.Header.Get(contracts.IdempotencyKeyHeader)
-		reply := w.send(t, mount, request)
+		reply := selected.send(t, bound, request)
 		untouched = !mount.writes() || reply.leavesItsTarget()
 		answer := callerAnswer{
 			Method: mount.method, Pattern: mount.pattern, Hooks: callerSetting(w.server.hooks), IssueCreateScope: w.server.issueCreateScopeSetting(),
@@ -489,7 +495,7 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, b
 			Connection: reply.connection, CacheControl: reply.cacheControl, NamesKey: reply.namesKey, NamesExpiry: reply.namesExpiry,
 		}
 		if want, ok := run.take(answer, mount, kind); ok && callerRuleChecks != nil {
-			callerRuleChecks.judge(t, run, w, mount, kind, built, want)
+			callerRuleChecks.judge(t, run, selected, bound, kind, built, want)
 		}
 	}
 }

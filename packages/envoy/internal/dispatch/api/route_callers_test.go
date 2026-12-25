@@ -131,9 +131,6 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		{"an own-session rule on a route that writes into no session", "GET /api/v1/limits", func(route *routeDecl) {
 			route.Caller = callerRule{Kind: callerOwnSession}
 		}},
-		{"a keyed write that admits no credential", "POST /api/v1/going/requests", func(route *routeDecl) {
-			route.Caller = callerRule{Kind: callerNone}
-		}},
 		{"an unkeyed write that admits no credential", "DELETE /api/v1/issues/{key}/subscribers/{session_id}", func(route *routeDecl) {
 			route.Caller = callerRule{Kind: callerNone}
 		}},
@@ -158,6 +155,9 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		change   func(*routeRow)
 	}{
 		{"a row file's row with no rule", "POST /search-records/{id}/opened-hits", []string{"/api/v1", "/api/v2"}, func(row *routeRow) { row.Caller = callerRule{} }},
+		{"a keyed write that admits no credential", "POST /going-requests", []string{"/api/v2"}, func(row *routeRow) {
+			row.Caller = callerRule{Kind: callerNone}
+		}},
 		{"a row that admits no credential and states an authority rule", "PATCH /projects/{key}", []string{"/api/v2"}, func(row *routeRow) { row.Caller = callerRule{Kind: callerNone} }},
 		{"a project repositories' reader's rule naming a code", "GET " + projectRepositoriesPattern, []string{"/api/v2"}, func(row *routeRow) {
 			row.Caller.Refusal = apicode.ProjectRepositoryReaderRequired
@@ -374,7 +374,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a broker token proving the path's session, whose upload declares a length past the bound and names another", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: strangerBody, length: maxJSONRequestBytes + 1, admitted: true},
 			{why: "the shared token, which proves no session", caller: shared, path: map[string]string{"session_id": "s-2"}, admitted: true},
 		}},
-		{"POST /api/v1/going/requests", []callerCase{
+		{"POST /api/v2/going-requests", []callerCase{
 			{why: "the shared token, which names nobody", caller: shared, refusal: apicode.GoingAskerNamesNobody},
 			{why: "a session", caller: session("s-1"), admitted: true},
 			{why: "a person at a browser", caller: person, admitted: true},
@@ -627,6 +627,23 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	}
 	for _, rule := range runGrantRules {
 		gated = append(gated, gatedRoute{&server{deps: Deps{Identity: rule.identity}}, "POST /api/v2/going-runs", rule.cases})
+	}
+	for _, identity := range []identity.Identity{identity.HeaderIdentity{}, identity.IAPIdentity{}} {
+		served := &server{deps: Deps{Identity: identity}}
+		gated = append(gated,
+			gatedRoute{served, "PUT /api/v2/going-runs/{id}/plan-review", []callerCase{
+				{why: "the signed-in person reviewing a plan", caller: person, admitted: true},
+				{why: "a personal token holding person and approve is no sign-in", caller: approveToken, refusal: apicode.OAuthScopeRequired},
+				{why: "person alone cannot approve", caller: personToken, refusal: apicode.OAuthScopeRequired, challenge: approveChallenge},
+				{why: "the shared token lacks person", caller: shared, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
+			}},
+			gatedRoute{served, "PUT /api/v2/going-runs/{id}/reversal", []callerCase{
+				{why: "the signed-in person reversing a run", caller: person, admitted: true},
+				{why: "a personal token holding person is no sign-in", caller: personToken, refusal: apicode.OAuthScopeRequired},
+				{why: "a personal token holding approve is still no sign-in", caller: approveToken, refusal: apicode.OAuthScopeRequired},
+				{why: "the shared token lacks person", caller: shared, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
+			}},
+		)
 	}
 	for _, rule := range gated {
 		route, ok := routes[rule.route]
