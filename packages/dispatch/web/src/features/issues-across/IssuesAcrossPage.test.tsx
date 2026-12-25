@@ -1,6 +1,7 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
@@ -11,10 +12,31 @@ import { userPreferenceStorageKey } from "../shell/userPreference";
 import { IssuesAcrossPage } from "./IssuesAcrossPage";
 
 const PREVIEW_KEY = userPreferenceStorageKey("alice", "issues.across");
+const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+
+beforeEach(() => {
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get() {
+      return this.dataset.testid === "issues-across-scroll" ? 600 : clientHeight?.get?.call(this);
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get() {
+      return this.hasAttribute("data-issue-row") ? 48 : offsetHeight?.get?.call(this);
+    },
+  });
+});
 
 afterEach(() => {
   cleanup();
   window.localStorage.removeItem(PREVIEW_KEY);
+  if (clientHeight === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+  else Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeight);
+  if (offsetHeight === undefined) Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+  else Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeight);
 });
 
 function issue(key: string): IssueSummary {
@@ -53,17 +75,39 @@ function issue(key: string): IssueSummary {
   };
 }
 
-function renderPage(): string[] {
+function renderPage(
+  items = [issue("BB-1"), issue("AA-2")],
+  rankReply = (keys: string[]) =>
+    Response.json({
+      order: keys.map((key) => ({
+        done_boundary: [],
+        inherits: false,
+        issue: key,
+        rank_chain: [],
+        rank_inputs: [],
+      })),
+      read_at: items[0]?.updated_at,
+      stack_lending: [],
+    })
+) {
   const reads: string[] = [];
+  const rankReads: string[][] = [];
   answerRequests(
     http.get("/api/v2/issues", ({ request }) => {
-      reads.push(new URL(request.url).search);
+      const query = new URL(request.url);
+      reads.push(query.search);
+      const offset = Number(query.searchParams.get("offset"));
       return Response.json({
-        items: [issue("BB-1"), issue("AA-2")],
+        items: items.slice(offset, offset + 100),
         limit: 100,
-        offset: 0,
-        total: 2,
+        offset,
+        total: items.length,
       });
+    }),
+    http.post("/api/v2/delivery-rank", async ({ request }) => {
+      const { issues } = (await request.json()) as { issues: string[] };
+      rankReads.push(issues);
+      return rankReply(issues);
     })
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -75,20 +119,71 @@ function renderPage(): string[] {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return reads;
+  return { client, reads, rankReads };
 }
 
 test("with the Issues across projects preview off, /issues is not found and reads no issues", async () => {
-  const reads = renderPage();
+  const { reads, rankReads } = renderPage();
   expect(await screen.findByRole("heading", { name: "Page not found" })).toBeTruthy();
   expect(reads).toEqual([]);
+  expect(rankReads).toEqual([]);
 });
 
 test("with the preview on, /issues reads the first page of open issues in board order", async () => {
   window.localStorage.setItem(PREVIEW_KEY, "on");
-  const reads = renderPage();
+  const { rankReads, reads } = renderPage();
   expect(await screen.findByRole("table", { name: "Issues across projects" })).toBeTruthy();
   expect(screen.getByText("2 open issues in board order.")).toBeTruthy();
   expect(reads).toEqual(["?limit=100&offset=0&open=true&sort=rank"]);
   expect(screen.queryByRole("heading", { name: "Page not found" })).toBeNull();
+  const rows = screen.getAllByRole("row", { name: /Work / });
+  expect(rows.map((row) => row.getAttribute("data-issue-row"))).toEqual(["BB-1", "AA-2"]);
+  for (const row of rows) {
+    expect(await within(row).findByText("Own delivery rank")).toBeVisible();
+  }
+  expect(rankReads).toEqual([["AA-2", "BB-1"]]);
+});
+
+test.each(["HTTP refusal", "unread answer"] as const)(
+  "the Issues list still draws its rows after a rank %s",
+  async (failure) => {
+    window.localStorage.setItem(PREVIEW_KEY, "on");
+    const items = [issue("BB-1"), issue("AA-2")];
+    const { client, rankReads } = renderPage(items, () =>
+      failure === "HTTP refusal"
+        ? Response.json({ code: "FORBIDDEN", error: "Forbidden" }, { status: 403 })
+        : Response.json({
+            read_at: items[0]?.updated_at,
+            unread: { code: "RANK_INPUT_MISSING", reason: "An issue key is missing" },
+          })
+    );
+    await waitFor(
+      () => {
+        expect(rankReads).toEqual([["AA-2", "BB-1"]]);
+        expect(client.isFetching()).toBe(0);
+      },
+      { timeout: 1500 }
+    );
+    const rows = screen.getAllByRole("row", { name: /Work / });
+    expect(rows.map((row) => row.getAttribute("data-issue-row"))).toEqual(["BB-1", "AA-2"]);
+    expect(screen.queryByText(/Own delivery rank|Ranked by|Stack rank from/)).toBeNull();
+  }
+);
+
+test("loading a second offset page sends a separate rank request for its sorted keys", async () => {
+  window.localStorage.setItem(PREVIEW_KEY, "on");
+  const first = Array.from({ length: 100 }, (_, index) => issue(`AA-${index + 1}`));
+  const { rankReads, reads } = renderPage([...first, issue("CC-1"), issue("BB-1")]);
+  await waitFor(() => expect(rankReads).toEqual([first.map(({ key }) => key).sort()]), {
+    timeout: 1500,
+  });
+  await userEvent.setup().click(screen.getByRole("button", { name: "Show more" }));
+  await waitFor(() =>
+    expect(rankReads).toEqual([first.map(({ key }) => key).sort(), ["BB-1", "CC-1"]])
+  );
+  expect(reads).toEqual([
+    "?limit=100&offset=0&open=true&sort=rank",
+    "?limit=100&offset=100&open=true&sort=rank",
+  ]);
+  expect(await screen.findByText("102 open issues in board order.")).toBeVisible();
 });

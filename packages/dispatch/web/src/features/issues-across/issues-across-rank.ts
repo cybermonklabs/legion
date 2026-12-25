@@ -1,0 +1,53 @@
+import { queryOptions, type UseQueryResult, useQueries } from "@tanstack/react-query";
+import { api } from "../../api/client";
+import type { Json200, Op } from "../../api/paths";
+
+type IssuesPage = Json200<Op<"/api/v2/issues", "get">>;
+type RankAnswer = Json200<Op<"/api/v2/delivery-rank", "post">>;
+type RankPage = Extract<RankAnswer, { order: unknown }>;
+
+export type RankExplanation = RankPage["order"][number];
+export type RankStackLoan = RankPage["stack_lending"][number];
+
+export interface IssueRanks {
+  readonly entries: ReadonlyMap<string, RankExplanation>;
+  readonly loans: ReadonlyMap<string, readonly RankStackLoan[]>;
+}
+
+function rankByIssue(reads: readonly UseQueryResult<RankAnswer>[]): IssueRanks {
+  const entries = new Map<string, RankExplanation>();
+  const loans = new Map<string, RankStackLoan[]>();
+  for (const read of reads) {
+    if (!read.isSuccess || !("order" in read.data)) continue;
+    for (const entry of read.data.order) {
+      entries.set(entry.issue, entry);
+      loans.delete(entry.issue);
+    }
+    for (const loan of read.data.stack_lending) {
+      const held = loans.get(loan.issue);
+      if (held === undefined) loans.set(loan.issue, [loan]);
+      else held.push(loan);
+    }
+  }
+  return { entries, loans };
+}
+
+export function useIssuesAcrossRank(pages: readonly IssuesPage[]) {
+  return useQueries({
+    queries: pages.flatMap(({ items }) => {
+      if (!items?.length) return [];
+      const keys = items.map(({ key }) => key).sort();
+      return [
+        queryOptions({
+          queryFn: ({ signal }) => api.readDeliveryRank(keys, signal),
+          queryKey: ["issues-across-rank", keys],
+          refetchOnReconnect: false,
+          refetchOnWindowFocus: false,
+          retry: false,
+          staleTime: Number.POSITIVE_INFINITY,
+        }),
+      ];
+    }),
+    combine: rankByIssue,
+  });
+}
