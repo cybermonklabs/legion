@@ -3,15 +3,31 @@ package admit
 import (
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-func TestFlowGateFirstRestartOpensNewMemberRun(t *testing.T) {
+func assertMembersStayStopped(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	for _, key := range []string{rmImplementing, rmMerging, rmAccepting} {
+		if starts := memberStarts(t, pool, key); len(starts) != 0 {
+			t.Fatalf("the starts of %s after its root's resume = %+v, want none: a parent resume does not resume its descendants", key, starts)
+		}
+		var open bool
+		if err := pool.QueryRow(t.Context(), `select exists (select 1 from flow_runs where project = $1 and issue = $2 and ended_at is null)`,
+			testProject, key).Scan(&open); err != nil || open {
+			t.Fatalf("%s holds an open run after its root's resume (open %t, %v), want none", key, open, err)
+		}
+	}
+}
+
+func TestAGateFirstResumeOfAStoppedRootOpensNoMemberRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission, lines := readmittedAdmission(t, 1)
+	admission, _ := readmittedAdmission(t, 1)
 	runningTree(t, pool, false)
 	ctx := t.Context()
 	var old int64
@@ -29,20 +45,15 @@ func TestFlowGateFirstRestartOpensNewMemberRun(t *testing.T) {
 		Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
 	registerApprovedSpec(t, pool, admission, "root-gate")
 	if holdsSlot(t, pool, rmRoot) {
-		t.Fatal("the gate-first path promoted the root; want its registration to restart the member without promotion")
+		t.Fatal("the gate-first path promoted the root; want its registration to promote nothing")
 	}
-	assertMembersBack(t, pool, admission, lines)
-	var restarted int64
-	if err := pool.QueryRow(ctx, `select id from flow_runs where project=$1 and issue=$2 and ended_at is null`,
-		testProject, rmImplementing).Scan(&restarted); err != nil || restarted == old {
-		t.Fatalf("restarted member's in-flight run: got %d (%v), want a new identity distinct from %d", restarted, err, old)
-	}
+	assertMembersStayStopped(t, pool)
 }
 
-func TestFlowGateFirstRestartOpensRunForPreRecordMember(t *testing.T) {
+func TestAGateFirstResumeOfAStoppedRootLeavesAPreRecordMemberSeededAndStopped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission, lines := readmittedAdmission(t, 1)
+	admission, _ := readmittedAdmission(t, 1)
 	runningTree(t, pool, false)
 	ctx := t.Context()
 	if _, err := pool.Exec(ctx, `insert into flow_boots (project, first_boot_at) values ($1, now())`, testProject); err != nil {
@@ -62,20 +73,15 @@ func TestFlowGateFirstRestartOpensRunForPreRecordMember(t *testing.T) {
 		Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
 	registerApprovedSpec(t, pool, admission, "root-gate")
 	if holdsSlot(t, pool, rmRoot) {
-		t.Fatal("the gate-first path promoted the root, want the restart to run without promotion")
+		t.Fatal("the gate-first path promoted the root, want its registration to promote nothing")
 	}
-	assertMembersBack(t, pool, admission, lines)
-	var restarted int64
-	if err := pool.QueryRow(ctx, `select id from flow_runs where project=$1 and issue=$2 and ended_at is null`,
-		testProject, rmImplementing).Scan(&restarted); err != nil {
-		t.Fatalf("restarted pre-record member: got no in-flight identity (%v), want a new run", err)
-	}
+	assertMembersStayStopped(t, pool)
 }
 
-func TestFlowGateFirstRestartOpensRunForMemberParkedBeforeBoot(t *testing.T) {
+func TestAMemberStoppedBeforeTheFirstFlowBootHasItsPreRecordEndAndStaysStopped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission, lines := readmittedAdmission(t, 1)
+	admission, _ := readmittedAdmission(t, 1)
 	runningTree(t, pool, false)
 	ctx := t.Context()
 	apply(t, pool, admission, "old-daemon-park", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2,
@@ -87,14 +93,9 @@ func TestFlowGateFirstRestartOpensRunForMemberParkedBeforeBoot(t *testing.T) {
 		Type: "issue.updated", Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
 	registerApprovedSpec(t, pool, admission, "root-gate")
 	if holdsSlot(t, pool, rmRoot) {
-		t.Fatal("the gate-first path promoted the root, want the restart to run without promotion")
+		t.Fatal("the gate-first path promoted the root, want its registration to promote nothing")
 	}
-	assertMembersBack(t, pool, admission, lines)
-	var restarted int64
-	if err := pool.QueryRow(ctx, `select id from flow_runs where project=$1 and issue=$2 and ended_at is null`,
-		testProject, rmImplementing).Scan(&restarted); err != nil {
-		t.Fatalf("member parked before boot: got no in-flight identity (%v), want a new run", err)
-	}
+	assertMembersStayStopped(t, pool)
 	var endedAtBoot bool
 	if err := pool.QueryRow(ctx, `select e.ended_at=b.first_boot_at
 		from flow_pre_record_ended e join flow_boots b using (project) where e.project=$1 and e.issue=$2`,

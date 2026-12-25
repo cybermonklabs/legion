@@ -1,13 +1,18 @@
 package admit
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 func TestTheMembersOfARootWhoseRequestWaitsForItsMergeReadNameThatRead(t *testing.T) {
@@ -21,11 +26,18 @@ func TestTheMembersOfARootWhoseRequestWaitsForItsMergeReadNameThatRead(t *testin
 			t.Parallel()
 			pool := migratedPool(t)
 			admission, _ := readmittedAdmission(t, 1)
-			readmittedTree(t, pool, admission, row.cleaned)
+			runningTree(t, pool, row.cleaned)
 
-			apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
+			apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 				Status: "done", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
-			apply(t, pool, admission, "root-request", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
+			if row.cleaned {
+				inTx(t, pool, func(tx pgx.Tx) {
+					if _, err := treelifecycle.ReserveCleanup(testpg.Held(t, context.Background()), tx, "legion", rmRoot, treelifecycle.AuthorityWorkflow); err != nil {
+						t.Fatalf("reserve the cleanup of %s's tree: %v", rmRoot, err)
+					}
+				})
+			}
+			apply(t, pool, admission, "root-request", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
 				Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
 			root := issue(t, pool, rmRoot)
 			if root.Phase != phase.Done || root.Status != "todo" || !root.MergeReadWaits || !root.Lingers() {
