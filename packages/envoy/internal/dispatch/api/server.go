@@ -1850,7 +1850,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// pins: without either, the client is told to continue and the answer waits on its body.
 		handler = s.drainBeforeAnswer(route, handler)
 	}
-	return handler
+	return s.withRouteOwnerRules(route, handler)
 }
 
 // liveSocketPattern is the path of the live socket, which register mounts beside the table: the

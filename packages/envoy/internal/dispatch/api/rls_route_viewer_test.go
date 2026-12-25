@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strconv"
@@ -58,7 +57,7 @@ func TestEveryRouteResolvesItsViewer(t *testing.T) {
 		chain.HandleFunc(name, served.routeHandler(route))
 		var body any
 		if route.Method != http.MethodGet {
-			body = json.RawMessage(routeProbeBody(route))
+			body = routeProbePayload(route)
 		}
 		request := newDispatchRequest(t, route.Method, readOnlyProbePath(route.Pattern), body, caller)
 		request.Header.Set(contracts.IdempotencyKeyHeader, "route-viewer-"+strconv.Itoa(index))

@@ -1,12 +1,14 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"net/http"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/projects/{key}/artifacts", Auth: authAny, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+		Method:     http.MethodPost, Pattern: "/projects/{key}/artifacts", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Upload a project document or file, which no issue holds; its events are its own. " +
 			artifactUploadText + " " + artifactUploadPreconditionText + " " + artifactUploadAnswerText + " " +

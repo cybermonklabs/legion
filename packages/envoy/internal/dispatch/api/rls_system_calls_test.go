@@ -43,6 +43,8 @@ var systemUses = map[string]systemUse{
 	"server.viewerOf":                     {1, "resolves the caller's viewer, under which its statements then run"},
 	"server.requestViewerOf":              {2, "whether there is a database to resolve the caller's viewer on"},
 	"server.documentSocketViewer":         {1, "whether there is a database to resolve the caller's viewer on"},
+	"server.brokerTokenActor":             {2, "reads a person pod's Sandbox assignment during broker authentication, before any viewer exists"},
+	"server.recordSessionToken":           {2, "records the session-person tie proved by a broker token during authentication, before any viewer exists"},
 	"server.resolvePersonalToken":         {1, "whether there is a database to read the caller's token on"},
 	"server.personalTokenActor":           {1, "whether there is a database to read the caller's token on"},
 	"server.lookUpPersonalToken":          {2, "reads the caller's token and records its use, before any viewer exists"},
@@ -52,6 +54,7 @@ var systemUses = map[string]systemUse{
 	"server.listLensKindsV2":              {1, "the types of the deployment, which each caller reads, a limited member and one with no credential among them"},
 	"server.drainSearchItemsBeforeSearch": {1, "applies the queue of the search table, for every project, where no worker of the process does"},
 	"server.systemPool":                   {3, "the privacy state of a project and a store's acknowledgement of it, for a store that must be told of a private project it does not see"},
+	"server.storeTreesDetached":           {2, "stores display trees after requests finish; partition creation and cache writes are server work, while request reads keep their viewer"},
 	"server.writeRecipients":              {1, "names everyone a write reached as the outbox recorded it, which a limited member's answer then narrows"},
 }
 

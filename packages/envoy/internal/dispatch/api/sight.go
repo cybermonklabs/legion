@@ -127,13 +127,17 @@ func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]strin
 	if !held || viewerSeesEveryRow(viewer) || len(keys) == 0 {
 		return keys, nil
 	}
-	rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) with ordinality k(key, ordinality)
+	var seen []string
+	err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) with ordinality k(key, ordinality)
 		where not `+issueKeyHiddenSQL("k.key", "$2")+`
 		order by k.ordinality`, keys, access.VisibilityArgument(viewer))
-	if err != nil {
-		return nil, fmt.Errorf("read which issues the caller sees: %w", err)
-	}
-	seen, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		seen, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read which issues the caller sees: %w", err)
 	}

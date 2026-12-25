@@ -8,12 +8,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	least, fallback, most := searchRecordsList.limits()
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/search-records", Auth: authAny,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsSearchRecords},
+		Method:     http.MethodGet, Pattern: "/search-records", Auth: authAny,
 		Sight: sightFiltered,
 		Read:  readNoHistory,
 		Description: "The record of each search Dispatch answered whose searched_at is within from and to, RFC3339, from " +

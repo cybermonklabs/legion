@@ -273,23 +273,29 @@ Get the column on that list before the release reaches production, since a deplo
 See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.
 
 **A request runs as `dispatch_app` under the viewer its context carries.**
-`Open` opens the system pool, which runs as the login that owns the tables and meets no policy.
-`OpenRequestPool` opens a request pool beside it once `Migrate` has made the role, and refuses unless that role is `dispatch_app`, no superuser, not `BYPASSRLS`, and the owner of no relation of schema `public`.
-Each request connection runs as `dispatch_app` from its startup message, so a `RESET ROLE` on it returns to `dispatch_app`, not to the owner.
-Under a viewer (`WithViewer`), the request pool begins each transaction with one settings statement (`ViewerSettingsSQL`), which sets the role and the six `dispatch.viewer_*` settings, each local to the transaction.
-A statement of `Query`, `QueryRow` or `Exec`, and a batch of `SendBatch`, runs in a transaction of its own: the begin, the settings, the statement and the commit go as one pipelined batch on one connection.
-A statement whose arguments name a query mode or a result format cannot go in a pipeline, so it runs in a transaction begun with the settings, two round trips more than on the system pool, as each statement at a cut does.
-Under a context with no viewer the request pool refuses before any SQL (`ErrNoViewer`), unless the context carries the mark of the server's own work (`WithSystemWork`), which runs the statement on the system pool; a viewer wins over the mark.
-The request pool hands out no connection, copy or separate pool (`ErrRequestPoolRefuses`), since a statement sent on one would run outside the viewer's settings.
-The nested-acquire mark is one mark across both pools: a caller that holds a connection of either is refused one of the other.
-Each table's policy calls a class wrapper of `20261216193502_viewer_functions` whose body is `select true`, so the request role reads and writes every row the owner does.
+`Open` opens the system pool, which runs as the login that owns the tables, so no policy holds it.
+`OpenRequestPool` opens a request pool beside it, once the migrations have made the role.
+It refuses, and the server does not start, unless that role is `dispatch_app`, no superuser, cannot bypass row security and owns nothing in schema `public`.
+Each connection of the request pool starts as `dispatch_app`, and each transaction sets the role again, so a reset of a connection gives no request the owner's rights.
 
-`AsOwner`, `AsOwnerIn` and `QueueAsOwner` run a rule (`OwnerRule`) as the owner inside a request's work and put `dispatch_app` back after it, also when it fails; on another role, or for a viewer that reads every row (`model.Viewer.ReadsEveryRow`), they switch nothing.
-A failure between a switch to the owner and the switch back rolls the transaction back.
-Under a context that carries owner rules (`WithOwnerRules`), which a route's declaration in the API's route table names, a rule they do not name fails with `ErrOwnerRuleNotNamed` before any statement is sent; a context with no rules, the server's own work, checks nothing.
+Each transaction carries the viewer in the `dispatch.viewer_*` settings, which end with it, and a policy reads them through the `dispatch_viewer_*` functions (migration `20261225163001_viewer_functions`).
+`Query`, `QueryRow`, `Exec` and `SendBatch` each run in a transaction of their own, and the settings go in the round trip of the statement, or of the begin of a transaction, so a request makes no more round trips than on the system pool.
+A statement whose arguments name an execution mode or a result format takes two more, since pgx puts neither in a batch.
+A context with no viewer is refused before any SQL (`ErrNoViewer`).
+A context marked as the server's own work (`WithSystemWork`) runs its statements on the system pool.
+The request pool hands out no connection, copy or separate pool, since a statement on one would run outside the viewer.
+A caller that holds a connection of either pool is refused one of the other.
 
-`PoolSizes.Request` and `PoolSizes.System` size the two pools: 48 and 16 in production, both counted in `ConnectionsPerProcess`.
-The request pool keeps two connections open while it is idle (`requestPoolMinConns`), for the two reads of a hedged search.
+**A request reads or writes as the tables' owner only under a rule that its route declares.**
+Some statements of a request must reach rows that its caller does not see, such as the check that a new parent link makes no cycle.
+`AsOwnerIn`, `QueueAsOwner` and `AsOwner` run them as the owner inside the request's transaction and then give it back to `dispatch_app`; a transaction they cannot give back is rolled back.
+Each names an `OwnerRule`, whose comment gives the reason, and a rule that the route's declaration does not list is refused as it runs (`ErrOwnerRuleNotDeclared`).
+The answer of the request names nothing of a hidden row that it reached this way.
+
+**A view reads as its caller, and an owner-run function is closed to `PUBLIC`.**
+A view without `security_invoker` reads its tables as its owner, past every policy, so each view sets it, also one that a later migration replaces.
+A `security definer` function reads past every policy too, and Postgres lets `PUBLIC` run each new function.
+So a migration that makes one revokes that, grants it to `dispatch_app` alone, and sets its `search_path` to `pg_catalog, public, pg_temp`.
 
 **Copied approvals retain the review's carried version.**
 Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
@@ -595,7 +601,7 @@ A boot on a small table that finds the lock held waits for it, polling, since th
 
 The search index build's lock watch, which reads what a build waits for from 12 s into its statement, and a holder's diagnosis after a lock timeout borrow a second connection of the system pool (`pgmigrate.Locking.WatchConn`), close it and release it, so the pool drops it and a build holds no connection outside `store.ConnectionsPerProcess` however long it waits (`TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool`).
 A migration's own lock watch, given no such connection, still dials one of its own, outside every pool.
-Where the shared pool gives the search index build's watch no connection within `pgmigrate.LockTimeout` ([operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)), the watch counts that reading as failed and tries again at its next, and the build goes on (`searchIndexWatchConn`).
+Where the system pool gives the search index build's watch no connection within `pgmigrate.LockTimeout` ([operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)), the watch counts that reading as failed and tries again at its next, and the build goes on (`searchIndexWatchConn`).
 `pgmigrate` restores the session settings of a concurrent build or drop that fails, of every search index build, and of every build or drop under a nonzero `pgmigrate.Locking.Deadline` (only a test sets one) with the caller's cancellation removed, under `diagnosisCleanupTimeout` (1 s) or that deadline, and Dispatch's `closeAndDrop` closes the connection under `pgmigrate.LockTimeout`.
 Only a migration or a retired index's drop (`pgmigrate.Locking.ExecIndexDrop`) that succeeds with the zero `Deadline`, as in every deployment, restores them with no timer, on its caller's context: the migrate run's, or a step-off boot's, for a migration, as the version record after it does, so a slow restore delays the migrate run, or a step-off boot's start, instead of failing a migration that applied, and a server's index retirement task's for a drop (`api.RunIndexRetirement`).
 

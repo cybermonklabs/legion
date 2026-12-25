@@ -417,7 +417,18 @@ func refusedTable(refused *pgconn.PgError) string {
 	if refused.TableName != "" {
 		return refused.TableName
 	}
-	return strings.TrimPrefix(refused.Message, "permission denied for table ")
+	for _, prefix := range []string{
+		"permission denied for table ",
+		"permission denied for view ",
+		"permission denied for materialized view ",
+		"permission denied for relation ",
+		"permission denied for sequence ",
+	} {
+		if table, ok := strings.CutPrefix(refused.Message, prefix); ok {
+			return table
+		}
+	}
+	return ""
 }
 
 func (s *server) logHandlerError(r *http.Request, level slog.Level, message string, err error, args ...any) {

@@ -175,7 +175,8 @@ const insertReferencesWithExcerptsStatement = `
 `
 
 func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []*string) {
-	b.Queue("clear references", `
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		b.Queue("clear references", `
 		delete from refs
 		where from_kind = $1 and from_id = $2 and to_kind = any($5)
 		  and not exists (
@@ -183,15 +184,16 @@ func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []*
 		    where target.kind = refs.to_kind and target.id = refs.to_id
 		  )
 	`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
-	if len(r.kinds) > 0 {
-		if blockIDs == nil {
-			b.Queue("write reference", insertReferencesStatement, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
-		} else {
-			b.Queue("write reference with excerpts", insertReferencesWithExcerptsStatement,
-				r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt, version, blockIDs, texts)
+		if len(r.kinds) > 0 {
+			if blockIDs == nil {
+				b.Queue("write reference", insertReferencesStatement, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
+			} else {
+				b.Queue("write reference with excerpts", insertReferencesWithExcerptsStatement,
+					r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt, version, blockIDs, texts)
+			}
 		}
-	}
-	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
+		queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
+	})
 }
 
 func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms bool) {
@@ -279,21 +281,23 @@ func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 		refsID, refsArgs = "$3", append(refsArgs, *eventID)
 		blocksID, blocksArgs = "$2", append(blocksArgs, *eventID)
 	}
-	b.Queue("stamp references", `
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		b.Queue("stamp references", `
 		update refs set source_seq = `+refsID+`
 		where `+unstampedRefs("$1", "$2"), refsArgs...)
-	_, unstamped, held := unstampedBlockRefs(fromKind, fromID, "$1")
-	switch {
-	case !held:
-		return
-	case fromKind == "artifact":
-		restore := b.QueueStatementTimeout(blockRefsStampStatementTimeout)
-		b.Queue("stamp block references", `update block_refs set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
-		restore()
-	default:
-		tables, _ := ItemKind(fromKind).tables()
-		b.Queue("stamp block references", `update `+tables.refs+` set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
-	}
+		_, unstamped, held := unstampedBlockRefs(fromKind, fromID, "$1")
+		switch {
+		case !held:
+			return
+		case fromKind == "artifact":
+			restore := b.QueueStatementTimeout(blockRefsStampStatementTimeout)
+			b.Queue("stamp block references", `update block_refs set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+			restore()
+		default:
+			tables, _ := ItemKind(fromKind).tables()
+			b.Queue("stamp block references", `update `+tables.refs+` set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+		}
+	})
 }
 
 const blockRefsStampStatementTimeout = 150 * time.Second

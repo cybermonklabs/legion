@@ -65,6 +65,16 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	config.MinIdleConns = min(config.MinIdleConns, size)
 	if form == asRequestRole {
 		config.ConnConfig.RuntimeParams["role"] = RequestRole
+		previousAfterConnect := config.AfterConnect
+		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			if previousAfterConnect != nil {
+				if err := previousAfterConnect(ctx, conn); err != nil {
+					return err
+				}
+			}
+			_, err := conn.Exec(ctx, `set role `+RequestRole)
+			return err
+		}
 	}
 	opened, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
