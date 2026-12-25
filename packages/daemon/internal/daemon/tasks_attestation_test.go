@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// post-fix passing evidence. The walk uses a stored plan and the live handoff and review routes.
 func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T) {
 	t.Parallel()
 	control := os.Getenv("C1_ATTESTATION_CONTROL")
