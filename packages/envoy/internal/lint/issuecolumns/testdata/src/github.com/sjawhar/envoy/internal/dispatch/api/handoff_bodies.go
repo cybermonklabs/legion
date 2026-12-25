@@ -69,3 +69,13 @@ func moved(exec func(string, ...any), key, project, title, target string) {
 	exec("update issues set title = $2 /* , key = $3 */ where key = $1", key, title, target)                                                             // allowed: a comment's look-alike
 	exec("update issues set title = '-- , key = 1' where key = $1", key)                                                                                 // allowed: a string's look-alike
 }
+
+// testerProbe holds the INFRA-7548 tester's throwaway rows (never merged): each writes key, project_key or status.
+func testerProbe(exec func(string, ...any), key, project, status, target string) {
+	exec("update issues set title = $$/*$$, project_key = $1", project)                             // want `^issuecolumns: .* changes an existing issue's key or project_key`
+	exec("update issues set title = E'it\\'s', project_key = $2 where key = $1", key, project)     // want `^issuecolumns: .* changes an existing issue's key or project_key`
+	exec("update issues as \"i\" set key = $2 where \"i\".key = $1", key, target)                  // want `^issuecolumns: .* changes an existing issue's key or project_key`
+	exec("update \"issues\" set status = $2 where key = $1", key, status)                          // want `^issuecolumns: .* writes an issue's status, labels or parent`
+	set := func(column string, value any) {}
+	set("\"project_key\"", project) // want `^issuecolumns: .* changes an existing issue's key or project_key`
+}
