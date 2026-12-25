@@ -1,0 +1,109 @@
+name: INFRA-8350 output_base_test offline control
+# Scratch branch only: one commit on the head H adds this workflow, so it tests H and starts no other
+# run. It runs output_base_test under ci's linux-sandbox, which gives a test no network: unplanted;
+# with every archive of its pinned registry left out of the nested Bazel's repository cache; then with
+# only the first archive that failure names left out, which must fail naming it.
+on:
+  push:
+    branches:
+      - "scratch/INFRA-8350-obplant2-*"
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - &setup
+        uses: ./.github/actions/setup-bazel
+        with:
+          export-go-env: 'true'
+          host-go: 'true'
+      - name: output_base_test, unplanted and with archives left out
+        run: |
+          set -uo pipefail
+          out=$RUNNER_TEMP/record; mkdir -p "$out"
+          note() { echo "$*" | tee -a "$out/summary.txt"; }
+          note "HEAD $(git rev-parse HEAD^) plus this workflow; $(nproc) CPUs"
+          T=//tools/moves/cmd/legion-carry:output_base_test
+          status=0
+          run() {
+            local name=$1 rc=0
+            bazel test --config=ci --nocache_test_results --test_output=errors --build_event_json_file="$out/$name.bep.json" "$T" > "$out/$name.log" 2>&1 || rc=$?
+            note "$name: bazel test exit $rc"
+            python3 - "$out/$name.bep.json" <<'PY' | tee -a "$out/summary.txt"
+          import json, sys
+          for line in open(sys.argv[1]):
+              try:
+                  e = json.loads(line)
+              except ValueError:
+                  continue
+              r = e.get("testResult")
+              if r is not None:
+                  print("  %s %s attempt %s ms, cachedLocally %s, strategy %s" % (e["id"]["testResult"]["label"], r.get("status"), r.get("testAttemptDurationMillis"), r.get("cachedLocally", False), (r.get("executionInfo") or {}).get("strategy")))
+          PY
+            mkdir -p "$out/$name-testlogs"; cp "$(bazel info --config=ci bazel-testlogs)/tools/moves/cmd/legion-carry/output_base_test/test.log" "$out/$name-testlogs/" 2>/dev/null || true
+            return $rc
+          }
+          run unplanted || status=1
+          grep -aE -- "--- (PASS|FAIL|SKIP)" "$out/unplanted-testlogs/test.log" | sed 's/^/  /' | tee -a "$out/summary.txt" || true
+          registry=$(ls -d "$(bazel info --config=ci output_base)"/external/*legion_carry_default_registry | grep -v '\.marker$' | head -1)
+          ls "$registry/archives" | sort > "$out/archives.txt"
+          note "the pinned registry holds $(wc -l < "$out/archives.txt") archives ($(basename "$registry"))"
+          edit_loop() {
+            python3 - "$1" <<'PY'
+          import sys
+          p = "tools/moves/cmd/legion-carry/outputbase_test.go"
+          s = open(p).read()
+          old = "\tfor _, archive := range archives {\n"
+          assert s.count(old) == 1
+          new = old + "\t\tif " + sys.argv[1] + " {\n\t\t\tcontinue\n\t\t}\n"
+          open(p, "w").write(s.replace(old, new))
+          PY
+          }
+          note "plant all-archives: the nested Bazel's repository cache leaves out every archive of the pinned registry"
+          edit_loop 'true'
+          if run planted-all; then note "plant all-archives: PASSED, which a planted control must not"; status=1; else note "plant all-archives: failed, as planted"; fi
+          grep -ahE "download is disabled|Unknown host|Failed to|--- FAIL|outputbase_test.go:[0-9]+" "$out/planted-all-testlogs/test.log" | head -8 | cut -c1-400 | sed 's/^/  /' | tee -a "$out/summary.txt" || true
+          git checkout -q -- .
+          python3 - "$registry" "$out/planted-all-testlogs/test.log" "$out/archives.txt" > "$out/named.txt" <<'PY'
+          import base64, json, os, re, sys
+          registry, log, listed = sys.argv[1:4]
+          archives = set(open(listed).read().split())
+          index = json.load(open(os.path.join(registry, "registry.json")))["files"]
+          text = open(log, errors="replace").read()
+          for repo in re.findall(r"@@?([A-Za-z0-9_.-]+?)\+", text):
+              for path, sha in sorted(index.items()):
+                  parts = path.split("/")
+                  if len(parts) == 4 and parts[0] == "modules" and parts[1] == repo and parts[3] == "source.json":
+                      integrity = json.load(open(os.path.join(registry, "files", sha))).get("integrity", "")
+                      if integrity.startswith("sha256-"):
+                          archive = base64.b64decode(integrity[len("sha256-"):]).hex()
+                          if archive in archives:
+                              print(repo, parts[2], archive)
+                              sys.exit(0)
+          PY
+          read -r repo version named < "$out/named.txt" || true
+          if [ -z "${named:-}" ]; then note "plant one-archive: the all-archives failure names no module whose archive the registry holds"; status=1
+          else
+            note "plant one-archive: the nested Bazel's repository cache leaves out $repo $version's archive $named alone, the first module the all-archives failure names"
+            edit_loop "filepath.Base(archive) == \"$named\""
+            if run planted-one; then note "plant one-archive: PASSED, which a planted control must not"; status=1; else note "plant one-archive: failed, as planted"; fi
+            grep -ahE "$repo|$named|download is disabled|Unknown host|--- FAIL" "$out/planted-one-testlogs/test.log" | head -6 | cut -c1-400 | sed 's/^/  /' | tee -a "$out/summary.txt" || true
+            grep -aqE "@@?$repo\+|$named" "$out/planted-one-testlogs/test.log" && note "plant one-archive: the failure names $repo" || { note "plant one-archive: the failure does not name $repo"; status=1; }
+          fi
+          git checkout -q -- .
+          exit $status
+      - &upload
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: record-${{ github.job }}
+          path: ${{ runner.temp }}/record
+          retention-days: 14
