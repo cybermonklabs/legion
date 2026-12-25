@@ -842,7 +842,8 @@ func (e *notServed) Unwrap() []error { return []error{e.kind, ErrUnknownSecret} 
 // unservedError is Evaluate's error for name, which s does not serve: the refusal the profiles file
 // gives it, with its reason and detail; the profiles of name that s serves, to ask for in its
 // place, or, where s refuses each of them, that each is refused, naming them, so a caller is never
-// sent to a name it would be refused again for; or ErrUnknownSecret.
+// sent to a name it would be refused again for; or ErrUnknownSecret, its words led by name, so a
+// session that asked for several names is told which one no secret carries.
 func (s *Set) unservedError(name string) error {
 	if refusal, refused := s.profileRefused[name]; refused {
 		why := refusal.Reason
@@ -853,7 +854,7 @@ func (s *Set) unservedError(name string) error {
 	}
 	profiles := s.ProfilesOf(name)
 	if len(profiles) == 0 {
-		return ErrUnknownSecret
+		return fmt.Errorf("%s: %w", name, ErrUnknownSecret)
 	}
 	var served []string
 	for _, profile := range profiles {
