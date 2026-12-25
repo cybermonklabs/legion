@@ -16,13 +16,15 @@ import {
   createMessage,
   createProjectDocument,
   dashboardOrigin,
+  editArtifact,
+  getArtifactText,
   getAsk,
   getIssueEvents,
   handAskOn,
   listAskFollowers,
   rejectSuggestion,
 } from "./api";
-import { asTester, defineRule, PROJECT, seedProject, selectWords } from "./ask-card";
+import { asTester, defineRule, PROJECT, seedProject, seedSurface, selectWords } from "./ask-card";
 import {
   COMMENT_QUOTE,
   COMMENT_REWRITTEN,
@@ -1326,6 +1328,19 @@ for (const surface of ["Spec", "Plan", "project document", "saved Spec"] as cons
         field,
         `> **ledger**\n>\n> [Source document](dispatch://${issue.key}/${source}#b-${plan === undefined ? block : "quote-task"}${pin})\n\n`
       );
+      if (saved) {
+        const reference = `dispatch://${issue.key}/spec#b-${block}@v1`;
+        await field.press("End");
+        await page.keyboard.insertText("Why does the ledger move first?");
+        await form.getByRole("button", { name: "Send", exact: true }).click();
+        const link = page.locator(`a[data-dispatch-href="${reference}"]`);
+        await expect(link).toBeVisible();
+        await link.click();
+        await expect(page).toHaveURL(`${path}#b-${block}`);
+        const landed = page.getByTestId("version-view").locator(`[data-block-id="${block}"]`);
+        await expect(landed).toHaveClass(/dispatch-mark-pulse/);
+        await expect(landed).toContainText("The ledger moves first.");
+      }
     } else {
       await expectQuoted(field, "> **ledger**\n\n");
       await field.fill("> **ledger**\n\nWhat moves next?");
@@ -1344,6 +1359,72 @@ for (const surface of ["Spec", "Plan", "project document", "saved Spec"] as cons
     }
   });
 }
+
+for (const target of ["removed", "remaining"] as const) {
+  test(`saved project quote checks the ${target} live block`, async ({ page }) => {
+    await seedProject();
+    const { artifact } = await createProjectDocument(PROJECT, {
+      content: "The **ledger** moves first.\n\nThe **ledger** moves second.",
+      name: "Order.md",
+    });
+    await page.goto(`/projects/${PROJECT}/documents/${artifact.slug}?version=1`);
+    const editor = page.getByTestId("version-view").locator(".ProseMirror");
+    const first = editor.getByText("The ledger moves first.");
+    const second = editor.getByText("The ledger moves second.");
+    await expect(second).toBeVisible();
+    const firstId = await first.getAttribute("data-block-id");
+    const secondId = await second.getAttribute("data-block-id");
+    if (firstId === null || secondId === null) throw new Error("Expected two saved block IDs");
+    await editArtifact(artifact.id, { ops: [{ block: firstId, op: "delete" }] });
+    await expect.poll(async () => (await getArtifactText(artifact.id)).markdown).not.toContain("first");
+    await selectWords(target === "removed" ? first : second, "ledger");
+    await page.locator(".dispatch-action-bar:visible").getByRole("button", { name: "Quote reply" }).click();
+    const form = page.locator("[data-margin-composer]");
+    if (target === "removed") {
+      await expect(page.getByRole("status").filter({ hasText: "The selected text changed" })).toBeVisible();
+      await expect(form).toBeHidden();
+      return;
+    }
+    const field = form.getByRole("textbox", { name: "Comment", exact: true });
+    await expectQuoted(field, "> **ledger**\n\n");
+    await field.fill("> **ledger**\n\nWhy second?");
+    const sent = page.waitForResponse(
+      (response) => response.request().method() === "POST" && response.url().includes(`/artifacts/${artifact.id}/comments`)
+    );
+    await form.getByRole("button", { name: "Send", exact: true }).click();
+    const response = await sent;
+    expect(response.ok()).toBe(true);
+    expect(await response.json()).toMatchObject({ anchor: { block_id: secondId, quote: "ledger" } });
+  });
+}
+
+test("embedded decision controls do not quote with the button or q", async ({ page }) => {
+  await seedProject();
+  const seeded = await seedSurface("decision block");
+  const path = `/issues/${seeded.issueKey}/spec`;
+  await page.goto(path);
+  const frame = page.locator('[data-proof-block-type="ask"]');
+  const option = frame.locator(`[data-ask-card="${seeded.askId}"] fieldset`);
+  await expect(option).toContainText("Run it first");
+  await selectWords(option, "Run it first");
+  await expect.soft(page.locator(".dispatch-action-bar").getByRole("button", { name: "Quote reply" })).toBeHidden();
+  await page.keyboard.press("q");
+  await expect(page).toHaveURL(new RegExp(`${path}$`));
+});
+
+test("authored decision text quotes into the issue composer", async ({ page }) => {
+  await seedProject();
+  const seeded = await seedSurface("decision block");
+  await page.goto(`/issues/${seeded.issueKey}/spec`);
+  const content = page.locator('[data-proof-block-type="ask"] [data-proof-block-content]');
+  await expect(content).toContainText("flip audit");
+  await selectWords(content, "flip audit");
+  const button = page.locator(".dispatch-action-bar:visible").getByRole("button", { name: "Quote reply" });
+  await expect(button).toBeVisible();
+  await page.keyboard.press("q");
+  const field = page.getByRole("form", { name: "Comment composer" }).getByRole("textbox", { name: "Comment" });
+  await expectQuoted(field, `> flip audit\n>\n> [Source document](dispatch://${seeded.issueKey}/spec#b-flip-order)\n\n`);
+});
 
 // SLOW(>=2s): the phone Inbox, a touch selection's settling time, and one quote.
 test("on a phone the bar stands at the foot of the screen, and its Quote reply quotes as on a desktop @phone @phone-only", async ({
