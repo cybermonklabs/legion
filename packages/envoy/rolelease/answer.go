@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -25,19 +26,22 @@ type SendRetry struct {
 // RetryStep is what a same-id SEND retry does.
 type RetryStep string
 
-// Answer answers from the record and writes nothing; Complete completes an accepting record from
-// its leader-stored copy, after which the retry is decided again.
+// RetryAnswer exposes an answer. RetryComplete completes an accepting record first.
+// RetryPersistAnswer applies Write and decides again from storage, exposing no outcome before
+// the first reply's retention anchor is durable.
 const (
-	RetryAnswer   RetryStep = "answer"
-	RetryComplete RetryStep = "complete"
+	RetryAnswer        RetryStep = "answer"
+	RetryComplete      RetryStep = "complete"
+	RetryPersistAnswer RetryStep = "persist_answer"
 )
 
-// RetryDecision is the answer-from-record decision of a same-id SEND retry: its step, the answer
-// for RetryAnswer, and whether the retry starts the role's move.
+// RetryDecision is a same-id SEND retry's next step. Answer is set only for RetryAnswer, and
+// Write only for RetryPersistAnswer. StartMove requests the role's first-use move.
 type RetryDecision struct {
 	Step      RetryStep
 	Answer    RoleSendAnswer
 	StartMove bool
+	Write     *Batch
 }
 
 // AnswerSendRetry decides a same-id SEND retry over record, keeping the record's persistence state
@@ -47,8 +51,15 @@ type RetryDecision struct {
 // starts the role's move while firstUseMoves is true and the role has no lease. An accepting record
 // is completed from its copy first, and answers unavailable only while that completion waits. A
 // stored or settled record answers its selected answer and holder when it holds one, and stored
-// otherwise; a refused or ended record answers its refusal. A CONTROL record refuses the SEND.
-func AnswerSendRetry(record AdmissionRecord, retry SendRetry) (RetryDecision, error) {
+// otherwise; a refused or ended record answers its refusal. The first authorized outcome decision
+// returns RetryPersistAnswer with no outcome; its conditional write must commit before the caller
+// reads and decides again. That commit issues the logical answer even if the physical reply waits
+// or is lost. Later attempts reuse the winning anchor. A CONTROL record refuses the SEND.
+func AnswerSendRetry(key string, read Entry, retry SendRetry, now time.Time) (RetryDecision, error) {
+	record, err := readAdmission(key, read)
+	if err != nil {
+		return RetryDecision{}, err
+	}
 	if record.Send == nil {
 		return RetryDecision{}, fmt.Errorf("%w: a SEND reuses the id of a CONTROL", ErrAdmissionReuse)
 	}
@@ -59,6 +70,20 @@ func AnswerSendRetry(record AdmissionRecord, retry SendRetry) (RetryDecision, er
 	}
 	if !slices.Contains(retry.Projects, send.Project) {
 		return answer(SendSituation{Condition: ConditionRefused, Reason: ReasonForbiddenCaller})
+	}
+	outcome := func(s SendSituation) (RetryDecision, error) {
+		if !send.AnsweredAt.IsZero() {
+			return answer(s)
+		}
+		if now.IsZero() {
+			return RetryDecision{}, fmt.Errorf("%w: the first answer has no time", ErrInvalidRequest)
+		}
+		send.AnsweredAt = now
+		batch, err := sendUpdate(key, read.Revision, send, WriteAdmissionTransition)
+		if err != nil {
+			return RetryDecision{}, err
+		}
+		return RetryDecision{Step: RetryPersistAnswer, Write: &batch}, nil
 	}
 	switch {
 	case openAction(send):
@@ -75,11 +100,11 @@ func AnswerSendRetry(record AdmissionRecord, retry SendRetry) (RetryDecision, er
 		return RetryDecision{}, fmt.Errorf("rolelease: %q is no condition that a completion waits at", retry.Waiting)
 	case send.State == SendStored || send.State == SendSettled:
 		if send.Answer != nil {
-			return answer(SendSituation{Condition: SendCondition(send.Answer.Outcome), Holder: send.Answer.Holder})
+			return outcome(SendSituation{Condition: SendCondition(send.Answer.Outcome), Holder: send.Answer.Holder})
 		}
-		return answer(SendSituation{Condition: ConditionStored})
+		return outcome(SendSituation{Condition: ConditionStored})
 	}
-	return answer(SendSituation{Condition: ConditionRefused, Reason: send.Answer.Reason, Holder: send.Answer.Holder})
+	return outcome(SendSituation{Condition: ConditionRefused, Reason: send.Answer.Reason, Holder: send.Answer.Holder})
 }
 
 // SendIdentity is a send as its lookup takes it: its verified sender, its publication id and the

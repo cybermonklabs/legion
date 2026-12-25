@@ -132,7 +132,7 @@ type s3Impl struct {
 	roleWake         func(rolelease.SendRecord, string, []byte) (rolelease.Write, error)
 	decidePass       func(rolelease.SendRecord, []rolelease.MailboxCopy, time.Time) (rolelease.PassDecision, error)
 	endRecord        func(string, rolelease.Entry, time.Time) (rolelease.SendRecord, rolelease.Batch, error)
-	answerRetry      func(rolelease.AdmissionRecord, rolelease.SendRetry) (rolelease.RetryDecision, error)
+	answerRetry      func(string, rolelease.Entry, rolelease.SendRetry, time.Time) (rolelease.RetryDecision, error)
 	sendAction       func(*s3World, context.Context, string, rolelease.LegacySend) error
 	admitAction      func(string, rolelease.LegacySend, *rolelease.ForwardRead) (rolelease.SendRecord, rolelease.Batch, error)
 	decideExecution  func(rolelease.SendRecord, rolelease.ExecutionContext) (*rolelease.ExecutorAction, error)
@@ -445,7 +445,7 @@ func s3IndexThenStored(w *s3World, ctx context.Context, key string, copy rolelea
 
 func (w *s3World) retry(ctx context.Context, key string, retry rolelease.SendRetry) (rolelease.RoleSendAnswer, error) {
 	for range 10 {
-		record, _, err := w.admission(key)
+		record, read, err := w.admission(key)
 		if err != nil {
 			return rolelease.RoleSendAnswer{}, err
 		}
@@ -454,12 +454,22 @@ func (w *s3World) retry(ctx context.Context, key string, retry rolelease.SendRet
 				return rolelease.RoleSendAnswer{}, err
 			}
 		}
-		d, err := w.impl.answerRetry(record, retry)
+		d, err := w.impl.answerRetry(key, read, retry, time.Now())
 		if err != nil {
 			return rolelease.RoleSendAnswer{}, err
 		}
 		if d.Step == rolelease.RetryAnswer {
 			return d.Answer, nil
+		}
+		if d.Step == rolelease.RetryPersistAnswer {
+			switch err := w.applyOptional(ctx, d.Write); {
+			case errors.Is(err, rolelease.ErrStoreFull):
+				return rolelease.DecideRoleSendAnswer(rolelease.SendSituation{Condition: rolelease.ConditionLeaseStoreFull, LegacyRoleRoute: retry.LegacyRoleRoute})
+			case err == nil, errors.Is(err, rolelease.ErrAnswerLost), errors.Is(err, rolelease.ErrConditionFailed):
+				continue
+			default:
+				return rolelease.RoleSendAnswer{}, err
+			}
 		}
 		cond, err := w.complete(ctx, key, "")
 		if errors.Is(err, rolelease.ErrConditionFailed) || errors.Is(err, rolelease.ErrRecordState) {
@@ -1416,7 +1426,16 @@ func s3NL7(impl s3Impl) error {
 			}
 			landed := s3Landed(w)
 			answer, err := w.retry(ctx, key, s3Retry())
-			return s3Check(err, s3Answer(answer, s3Lost()), s3Expect(s3Landed(w) == landed && len(w.mailbox.Stored()) == 0, "the retry after the old-record end recorded or stored something"))
+			if err != nil {
+				return err
+			}
+			anchored, _, err := w.record(key)
+			if err != nil {
+				return err
+			}
+			again, err := w.retry(ctx, key, s3Retry())
+			return s3Check(err, s3Answer(answer, s3Lost()), s3Answer(again, s3Lost()),
+				s3Expect(anchored.AnsweredAt.Equal(time.Now()) && s3Landed(w) == landed+1 && len(w.mailbox.Stored()) == 0, "the lost answer did not record exactly its first anchor, or its retry stored something"))
 		}},
 	}
 	var errs []error
@@ -1431,11 +1450,15 @@ func s3NL7(impl s3Impl) error {
 func s3NL7Faults(real s3Impl) []recFault[s3Impl] {
 	return []recFault[s3Impl]{
 		{"unavailable-while-the-copy-is-found", "NL7", s3With(real, func(i *s3Impl) {
-			i.answerRetry = func(r rolelease.AdmissionRecord, retry rolelease.SendRetry) (rolelease.RetryDecision, error) {
+			i.answerRetry = func(key string, read rolelease.Entry, retry rolelease.SendRetry, now time.Time) (rolelease.RetryDecision, error) {
+				r, err := rolelease.DecodeAdmissionRecord(key, read.Value)
+				if err != nil {
+					return rolelease.RetryDecision{}, err
+				}
 				if r.Send != nil && r.Send.State == rolelease.SendAccepting {
 					return rolelease.RetryDecision{Step: rolelease.RetryAnswer, Answer: s3Unavailable()}, nil
 				}
-				return rolelease.AnswerSendRetry(r, retry)
+				return rolelease.AnswerSendRetry(key, read, retry, now)
 			}
 		})},
 		{"unavailable-after-the-old-record-end", "NL7", s3UnavailableAfterEnd(real)},
@@ -1445,11 +1468,15 @@ func s3NL7Faults(real s3Impl) []recFault[s3Impl] {
 
 func s3UnavailableAfterEnd(real s3Impl) s3Impl {
 	return s3With(real, func(i *s3Impl) {
-		i.answerRetry = func(r rolelease.AdmissionRecord, retry rolelease.SendRetry) (rolelease.RetryDecision, error) {
+		i.answerRetry = func(key string, read rolelease.Entry, retry rolelease.SendRetry, now time.Time) (rolelease.RetryDecision, error) {
+			r, err := rolelease.DecodeAdmissionRecord(key, read.Value)
+			if err != nil {
+				return rolelease.RetryDecision{}, err
+			}
 			if r.Send != nil && r.Send.State == rolelease.SendEnded {
 				return rolelease.RetryDecision{Step: rolelease.RetryAnswer, Answer: s3Unavailable()}, nil
 			}
-			return rolelease.AnswerSendRetry(r, retry)
+			return rolelease.AnswerSendRetry(key, read, retry, now)
 		}
 	})
 }

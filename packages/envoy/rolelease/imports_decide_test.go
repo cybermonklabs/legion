@@ -273,6 +273,7 @@ func newRetirementWorld(t *testing.T, activating bool) *retirementWorld {
 	keep.State = rolelease.SendStored
 	original := w.group.Occurrences[0]
 	keep.Copy = &rolelease.StoredCopy{StreamID: original.StreamID, Sequence: original.Sequence, StoredAt: original.StoredAt}
+	keep.AnsweredAt = recAt(time.Hour)
 	w.p = keep
 	w.b.Put(w.pKey, encodeSend(t, w.pKey, keep))
 

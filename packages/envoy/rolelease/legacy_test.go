@@ -275,9 +275,17 @@ func TestMoveDecidesEachOpenLegacyAction(t *testing.T) {
 					}
 					landed := s3Landed(w)
 					answer, err := w.retry(ctx, key, s3Retry())
-					return s3Check(err, s3Answer(answer, s3Lost()),
+					if err != nil {
+						return err
+					}
+					anchored, _, err := w.record(key)
+					if err != nil {
+						return err
+					}
+					again, err := w.retry(ctx, key, s3Retry())
+					return s3Check(err, s3Answer(answer, s3Lost()), s3Answer(again, s3Lost()),
 						s3Expect(applied.State == rolelease.SendEnded, "the capture at %v from the deadline left %s", offset, applied.State),
-						s3Expect(s3Landed(w) == landed && len(w.mailbox.Stored()) == 0, "the lost end stored or recorded something"))
+						s3Expect(anchored.AnsweredAt.Equal(time.Now()) && s3Landed(w) == landed+1 && len(w.mailbox.Stored()) == 0, "the lost end did not record exactly its first-answer anchor, or its retry stored something"))
 				}))
 			}
 			return s3Check(errs...)
@@ -925,11 +933,15 @@ func s3MoveFaults(real s3Impl) []recFault[s3Impl] {
 			}
 		})},
 		{"answer-a-converted-record-stored", "send-not-held", s3With(real, func(i *s3Impl) {
-			i.answerRetry = func(r rolelease.AdmissionRecord, retry rolelease.SendRetry) (rolelease.RetryDecision, error) {
+			i.answerRetry = func(key string, read rolelease.Entry, retry rolelease.SendRetry, now time.Time) (rolelease.RetryDecision, error) {
+				r, err := rolelease.DecodeAdmissionRecord(key, read.Value)
+				if err != nil {
+					return rolelease.RetryDecision{}, err
+				}
 				if r.Send != nil && r.Send.State == rolelease.SendStored {
 					return rolelease.RetryDecision{Step: rolelease.RetryAnswer, Answer: s3StoredAnswer()}, nil
 				}
-				return rolelease.AnswerSendRetry(r, retry)
+				return rolelease.AnswerSendRetry(key, read, retry, now)
 			}
 		})},
 		{"store-late", "send-not-held", s3With(real, func(i *s3Impl) {

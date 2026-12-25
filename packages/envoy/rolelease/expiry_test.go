@@ -1287,20 +1287,35 @@ func TestPendingNoticeSurvivesCrashBeforePublish(t *testing.T) {
 }
 
 func (w *s2World) retrySend(ctx context.Context, m s2Msg) (rolelease.RoleSendAnswer, error) {
-	record, _, err := w.record(m.key)
+	_, read, err := w.record(m.key)
 	if errors.Is(err, rolelease.ErrNotFound) {
 		send := s3Send(m.pub)
 		send.Project = m.project
 		if _, err := w.admit(ctx, m.key, send, ""); err != nil {
 			return rolelease.RoleSendAnswer{}, err
 		}
-		record, _, err = w.record(m.key)
+		_, read, err = w.record(m.key)
 	}
 	if err != nil {
 		return rolelease.RoleSendAnswer{}, err
 	}
-	d, err := rolelease.AnswerSendRetry(rolelease.AdmissionRecord{Send: &record}, rolelease.SendRetry{Projects: []string{m.project}})
-	return d.Answer, err
+	for range 10 {
+		d, err := rolelease.AnswerSendRetry(m.key, read, rolelease.SendRetry{Projects: []string{m.project}}, time.Now())
+		if err != nil || d.Step == rolelease.RetryAnswer {
+			return d.Answer, err
+		}
+		if d.Step != rolelease.RetryPersistAnswer {
+			return rolelease.RoleSendAnswer{}, fmt.Errorf("the retry of %s asks to %s", m.pub, d.Step)
+		}
+		if err := w.apply(ctx, d.Write); err != nil && !errors.Is(err, rolelease.ErrAnswerLost) && !errors.Is(err, rolelease.ErrConditionFailed) {
+			return rolelease.RoleSendAnswer{}, err
+		}
+		_, read, err = w.record(m.key)
+		if err != nil {
+			return rolelease.RoleSendAnswer{}, err
+		}
+	}
+	return rolelease.RoleSendAnswer{}, fmt.Errorf("the retry of %s reached no answer", m.pub)
 }
 
 func TestRetryAfterReceiptAndHolderChangeKeepsAnswer(t *testing.T) {

@@ -215,6 +215,9 @@ func lifeAdmissionsAndCompaction(impl lifeImpl) error {
 		if err != nil {
 			return err
 		}
+		if answer, err := w.retrySend(ctx, read); err != nil || answer.Outcome != rolelease.OutcomeStored {
+			return fmt.Errorf("the first SEND's answer is %+v: %v", answer, err)
+		}
 		if err := w.receive(ctx, read); err != nil {
 			return err
 		}
@@ -242,6 +245,9 @@ func lifeAdmissionsAndCompaction(impl lifeImpl) error {
 		}
 		if err := errors.Join(purgeErr, keptErr); err != nil {
 			return err
+		}
+		if answer, err := w.retrySend(ctx, next); err != nil || answer.Outcome != rolelease.OutcomeStored {
+			return fmt.Errorf("the next SEND's answer is %+v: %v", answer, err)
 		}
 		if err := w.receive(ctx, next); err != nil {
 			return err
