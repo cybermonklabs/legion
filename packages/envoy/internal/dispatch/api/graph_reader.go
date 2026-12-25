@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 var errSearchWithoutViewer = errors.New("search: caller's viewer was not resolved")
@@ -116,7 +117,7 @@ func (s *server) requestCredentialArgument(r *http.Request) ([]byte, error) {
 }
 
 func (s *server) viewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error) {
-	return access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, caller)
+	return access.Resolve(asof.WithoutCut(ctx), s.deps.System.Pool, caller)
 }
 
 func (s *server) viewerAt(ctx context.Context, caller model.Actor) (model.Viewer, error) {
@@ -156,9 +157,33 @@ type lazyViewer struct {
 	err    error
 	hold   atomic.Pointer[model.Viewer]
 	listed atomic.Pointer[string]
+
+	prepared, preparedHold atomic.Pointer[store.PreparedViewer]
+}
+
+func (v *lazyViewer) forStore() (*store.PreparedViewer, error) {
+	viewer, kept := &v.viewer, &v.prepared
+	if hold := v.hold.Load(); hold != nil {
+		viewer, kept = hold, &v.preparedHold
+	}
+	if prepared := kept.Load(); prepared != nil {
+		return prepared, nil
+	}
+	if viewer.All {
+		return nil, errServerViewerOnRequest
+	}
+	prepared, err := store.Prepare(store.Viewer{
+		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
+	})
+	if err == nil {
+		kept.Store(prepared)
+	}
+	return prepared, err
 }
 
 var errNoRequestViewer = errors.New("api: the caller's projects were read on a request that carries none")
+
+var errServerViewerOnRequest = errors.New("api: a statement of the server's own viewer was sent on the request store: send it on the system store")
 
 var errViewerCallerMismatch = errors.New("api: the caller's projects were read on a request that carries another caller's")
 
@@ -198,6 +223,35 @@ func (s *server) requestViewer(ctx context.Context) (model.Viewer, error) {
 		lazy.read.Store(true)
 	})
 	return lazy.viewer, lazy.err
+}
+
+func (s *server) storeViewer(ctx context.Context) (*store.PreparedViewer, error) {
+	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
+	if !carried {
+		return noViewer, nil
+	}
+	if _, err := s.requestViewer(ctx); err != nil {
+		return nil, err
+	}
+	return lazy.forStore()
+}
+
+var noViewer, _ = store.Prepare(store.Viewer{})
+
+func (s *server) requestContext(ctx context.Context) context.Context {
+	return store.WithViewerSource(poolguard.WithTransactionTracking(ctx), s.storeViewer)
+}
+
+func (s *server) viewRequest(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
+			r = s.withResolvedCaller(r)
+		}
+		if caller, _, err := s.optionalActor(r); err == nil && caller.Credential != nil {
+			r = requestWithViewer(r, caller)
+		}
+		next(w, r)
+	}
 }
 
 func (s *server) requestReader(r *http.Request) model.Actor {

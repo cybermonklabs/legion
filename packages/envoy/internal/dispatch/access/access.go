@@ -654,16 +654,34 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	if credential.Session != nil {
 		viewer.Session = *credential.Session
 	}
-	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL, credential.Person, credential.Broker, credential.Agent, credential.Listed).
-		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
+	held, err := readVisibleProjects(ctx, q, &viewer, credential.Person, credential.Broker, credential.Agent, credential.Listed)
+	if err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what the caller sees: %w", err)
 	}
 	if held {
 		viewer.Lists = credential.Listed
 	}
+	viewer.HeldTo = heldTo(actor, viewer.Restricted)
 	viewer.Open = !viewer.Restricted
 	return viewer, nil
+}
+
+func readVisibleProjects(ctx context.Context, q store.Queryer, viewer *model.Viewer, person *string, broker, agent bool, listed []string) (held bool, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		return q.QueryRow(ctx, VisibleProjectsSQL, person, broker, agent, listed).
+			Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held)
+	})
+	return held, err
+}
+
+func heldTo(actor model.Actor, restricted bool) string {
+	if actor.Project != nil {
+		return *actor.Project
+	}
+	if restricted && len(actor.Credential.Projects) == 1 {
+		return actor.Credential.Projects[0]
+	}
+	return ""
 }
 
 // ResolvesAlike is whether Resolve reads a and b as one caller: the same kind, id and names
@@ -706,9 +724,7 @@ func RecordedViewer(ctx context.Context, q store.Queryer, recorded model.Actor) 
 	if recorded.Kind == "session" {
 		viewer.Session = recorded.ID
 	}
-	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL, person, false, false, []string(nil)).
-		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
+	if _, err := readVisibleProjects(ctx, q, &viewer, person, false, false, nil); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what a recorded author sees: %w", err)
 	}
 	viewer.Open = !viewer.Restricted

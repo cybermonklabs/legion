@@ -107,7 +107,12 @@ type CIRecords = delivery.CIRecords
 
 // Deps are the API's application dependencies.
 type Deps struct {
-	Store    *store.Store
+	// Store is the store a request's statements run on: in a deployment, the request pool, on which
+	// each statement runs as store.RequestRole under its request's viewer.
+	Store *store.Store
+	// System is the store the server's own work runs on, as the tables' owner. It resolves each
+	// request's caller too, before that request has a viewer. Nil means Store.
+	System   *store.Store
 	Identity identity.Identity
 	// IdentityCache is the process's identity cache: the personal tokens this server resolves are
 	// kept there (personalTokenActor), and the revoke and the scope change of one drop it there
@@ -547,8 +552,9 @@ const defaultSocketCheckBound = 3 * time.Second
 
 // DepsInput contains raw boot values used to construct API dependencies.
 type DepsInput struct {
-	Store    *store.Store
-	Identity identity.Identity
+	// Store and System are Deps.Store and Deps.System.
+	Store, System *store.Store
+	Identity      identity.Identity
 	// IdentityCache is the process's one identity cache, which the caller also gives each
 	// identity it builds (cmd/dispatch's requestIdentityFor), so a sign-in's entries and a
 	// personal token's live in one cache and every writer that ends a credential drops its entry
@@ -766,6 +772,7 @@ type DepsInput struct {
 // NewDeps parses boot configuration once and returns API dependencies. It refuses an input with
 // no document service (DepsInput.Docs).
 func NewDeps(input DepsInput) (Deps, error) {
+	input.System = cmp.Or(input.System, input.Store)
 	newIssue, problem := newIssueSettingsFrom(input.NewIssueLabel, input.NewIssueSession)
 	switch problem {
 	case "label":
@@ -820,8 +827,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 	// obeys and records the rate limits every process shares (github_rate_limits): GitHub budgets
 	// the App and each installation, not this process.
 	githubOptions := []githubapp.Option{githubapp.WithRateCounter(input.GitHubRate)}
-	if input.Store != nil {
-		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.Store.Pool)))
+	if input.System != nil {
+		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.System.Pool)))
 	}
 	var github, resultsGitHub *githubapp.Client
 	var err error
@@ -837,8 +844,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		return Deps{}, err
 	}
 	var connections *store.GitHubConnections
-	if input.Store != nil && !input.GitHubTokenKeys.Empty() {
-		connections = store.NewGitHubConnections(input.Store.Pool, input.GitHubTokenKeys)
+	if input.System != nil && !input.GitHubTokenKeys.Empty() {
+		connections = store.NewGitHubConnections(input.System.Pool, input.GitHubTokenKeys)
 	}
 	var agentSecretsClient *cipher.Client
 	if url := strings.TrimSpace(input.AgentSecretsURL); url != "" {
@@ -854,6 +861,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 	}
 	deps := Deps{
 		Store:                        input.Store,
+		System:                       input.System,
 		Identity:                     input.Identity,
 		IdentityCache:                identityCache,
 		AgentTokens:                  input.AgentTokens,
@@ -884,7 +892,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ResultsGitHub:                resultsGitHub,
 		GitHubConnections:            connections,
 		GitHubOAuth:                  input.GitHubOAuth,
-		Architecture:                 architecture.NewImporter(input.Store, github, input.Events),
+		Architecture:                 architecture.NewImporter(input.System, github, input.Events),
 		Attributor:                   delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
 		MergeWindowRepos:             input.MergeWindowRepos,
 		MergeWindowQueueCaps:         input.MergeWindowQueueCaps,
@@ -938,6 +946,12 @@ func NewDeps(input DepsInput) (Deps, error) {
 		deps.MergeBot = mergebotstore.New(input.Store.Pool)
 	}
 	return deps, nil
+}
+
+func (d Deps) systemWork() Deps {
+	d.System = cmp.Or(d.System, d.Store)
+	d.Store = d.System
+	return d
 }
 
 // ciEvidence is the reader of Dispatch's CI record (Deps.CIEvidence): the one deps holds, else the
@@ -1125,21 +1139,31 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 }
 
 // background is the Background of s, which Register answers.
+func asSystemWork(run func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error { return run(store.WithSystemWork(ctx)) }
+}
+
 func (s *server) background() Background {
 	return Background{
-		Wait:                      s.waitBackground,
-		ListenAgent:               s.listenAgentAtItsDirectory,
-		ArmExit:                   s.natsExit.arm,
-		SettleDeliveries:          s.settleOwedDeliveries,
-		EventHead:                 s.eventFeedHead,
-		PageLogin:                 s.pageLogin,
-		EventHorizon:              s.horizon,
-		RunCheckStates:            s.runCheckStates,
-		PostSystemMessage:         s.postSystemMessage,
-		RelayIntent:               s.relayIntent,
-		TimeAuth:                  s.timeAuth,
-		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
-		PrepareOpenAPI:            s.openAPI.load,
+		Wait:             s.waitBackground,
+		ListenAgent:      s.listenAgentAtItsDirectory,
+		ArmExit:          s.natsExit.arm,
+		SettleDeliveries: asSystemWork(s.settleOwedDeliveries),
+		EventHead:        s.eventFeedHead,
+		PageLogin:        s.pageLogin,
+		EventHorizon:     s.horizon,
+		RunCheckStates: func(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
+			s.runCheckStates(store.WithSystemWork(ctx), leases, wake)
+		},
+		PostSystemMessage: func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
+			return s.postSystemMessage(store.WithSystemWork(ctx), actor, message)
+		},
+		RelayIntent: s.relayIntent,
+		TimeAuth:    s.timeAuth,
+		RunGitHubSnippetEvictions: func(ctx context.Context, wake <-chan struct{}) {
+			s.runGitHubSnippetEvictions(store.WithSystemWork(ctx), wake)
+		},
+		PrepareOpenAPI: s.openAPI.load,
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
@@ -1418,6 +1442,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
+	deps.System = cmp.Or(deps.System, deps.Store)
+	lifetime = store.WithSystemWork(lifetime)
 	memory := memorybudget.Limit()
 	s := &server{
 		deps: deps, lifetime: lifetime, telemetry: deps.Telemetry,
@@ -1595,7 +1621,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler := s.routeLayers(route)
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
-	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
+	handler = s.decideServiceToken(s.decideBrokerToken(s.routeContext(handler)))
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}
@@ -1801,7 +1827,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// checks and the Idempotency-Key, none of which it reaches, so it claims no key. It is inside
 	// the drain, as the scope gate is, so a client that asked to be told to continue is handled as
 	// for every other early answer.
-	handler = s.refuseLimitedToken(route.Method+" "+route.Pattern, route, handler)
+	handler = s.refuseLimitedToken(route.Method+" "+route.Pattern, route, s.viewRequest(handler))
 	// One place for the whole table: every answer says its body depends on Dispatch-Trees
 	// (varyOnDisplayTrees), so no cache between a browser and Dispatch hands a reader with
 	// trees an answer written for a reader without them. It is outside the scope gate and the
@@ -1861,7 +1887,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // (awaitLiveUpgrade, serveLiveSocket), so no check joins and cancels the read the upgrade waits on.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	admitted := s.seedBrokerSocketKept(s.refuseLimitedToken(liveSocketRoute, apiRoute{},
-		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewerOf, s.writeAuthenticationError,
+		s.trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewerOf, s.writeAuthenticationError,
 			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
 		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger, s.deps.Shares)
@@ -1889,9 +1915,9 @@ func liveUpgradeResolved(r *http.Request) {
 
 // trackTransactions marks the request's context for the pool's nested-acquire check
 // (poolguard.WithTransactionTracking), for a mount beside the route table: the websockets.
-func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(poolguard.WithTransactionTracking(r.Context())))
+		handler(w, r.WithContext(s.requestContext(r.Context())))
 	}
 }
 
@@ -1899,9 +1925,9 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 // request: transaction tracking, as trackTransactions marks it, and every call to GitHub the row
 // makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it. The results read tags its
 // own calls narrower (ResultsCaller, deriveCIResults).
-func routeContext(handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), GitHubCaller)
+		ctx := githubrate.WithCaller(s.requestContext(r.Context()), GitHubCaller)
 		handler(w, r.WithContext(webcaps.WithRequest(ctx, r)))
 	}
 }
@@ -3035,7 +3061,7 @@ func cutText(cut time.Time) string {
 // (Deps.Identity); the shared token and a service-account token name their caller on the
 // access-log line, and the second is verified.
 func (s *server) resolvePersonalToken(r *http.Request) *http.Request {
-	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided || s.deps.Store == nil {
+	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided || s.deps.System == nil {
 		return r
 	}
 	if presented, _ := s.credentialOf(r); presented != credentialPersonalToken {
@@ -3163,7 +3189,7 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 		// The database's present time, read once a request. The context carries no cut yet, so
 		// the store sends the statement as it is written.
 		var now time.Time
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), `select now()`).Scan(&now); err != nil {
+		if err := s.deps.System.Pool.QueryRow(r.Context(), `select now()`).Scan(&now); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("read the database's present time to check as_of: %w", err))
 			return
 		}

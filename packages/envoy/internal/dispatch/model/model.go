@@ -278,6 +278,8 @@ type Member struct {
 // private or its person is a restricted member, as before projects could be private - and nil
 // otherwise: which projects it would see were its person to see them, which tells a read whether
 // the credential read a project before a change took it away. A later slice's whoami answers it.
+// HeldTo is the one project the credential is held to, and empty for a credential held to none: a
+// broker token that names one project, or a restricted member's token whose list names one.
 type Viewer struct {
 	Person, Session string
 	Restricted      bool
@@ -286,6 +288,7 @@ type Viewer struct {
 	Sees            []string
 	AnyPrivate      bool
 	Lists           []string
+	HeldTo          string
 }
 
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its

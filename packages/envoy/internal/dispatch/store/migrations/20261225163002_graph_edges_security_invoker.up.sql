@@ -1,0 +1,12 @@
+-- 20261225163002_graph_edges_security_invoker.up.sql: graph_edges reads its tables as the role that
+-- queries it.
+--
+-- A view reads its tables as the view's owner, which row security does not hold, so a request that
+-- read a table through a view would pass that table's policies. With security_invoker, the request
+-- role's own privileges and policies decide. A later `create or replace view` that does not name
+-- the option takes it away again (store.TestEveryViewReadsAsItsCaller).
+--
+-- This writes the view's options in the catalog, under an ACCESS EXCLUSIVE lock on the view alone.
+-- The release before this one reads the view as the tables' owner, whose rows are the same, and an
+-- image rollback needs no change here.
+alter view public.graph_edges set (security_invoker = on);

@@ -272,6 +272,25 @@ Get the column on that list before the release reaches production, since a deplo
 
 See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.
 
+**A request runs as `dispatch_app` under the viewer its context carries.**
+`Open` opens the system pool, which runs as the login that owns the tables and meets no policy.
+`OpenRequestPool` opens a request pool beside it once `Migrate` has made the role, and refuses unless that role is `dispatch_app`, no superuser, not `BYPASSRLS`, and the owner of no relation of schema `public`.
+Each request connection runs as `dispatch_app` from its startup message, so a `RESET ROLE` on it returns to `dispatch_app`, not to the owner.
+Under a viewer (`WithViewer`), the request pool begins each transaction with one settings statement (`ViewerSettingsSQL`), which sets the role and the six `dispatch.viewer_*` settings, each local to the transaction.
+A statement of `Query`, `QueryRow` or `Exec`, and a batch of `SendBatch`, runs in a transaction of its own: the begin, the settings, the statement and the commit go as one pipelined batch on one connection.
+A statement whose arguments name a query mode or a result format cannot go in a pipeline, so it runs in a transaction begun with the settings, two round trips more than on the system pool, as each statement at a cut does.
+Under a context with no viewer the request pool refuses before any SQL (`ErrNoViewer`), unless the context carries the mark of the server's own work (`WithSystemWork`), which runs the statement on the system pool; a viewer wins over the mark.
+The request pool hands out no connection, copy or separate pool (`ErrRequestPoolRefuses`), since a statement sent on one would run outside the viewer's settings.
+The nested-acquire mark is one mark across both pools: a caller that holds a connection of either is refused one of the other.
+Each table's policy calls a class wrapper of `20261216193502_viewer_functions` whose body is `select true`, so the request role reads and writes every row the owner does.
+
+`AsOwner`, `AsOwnerIn` and `QueueAsOwner` run a rule (`OwnerRule`) as the owner inside a request's work and put `dispatch_app` back after it, also when it fails; on another role, or for a viewer that reads every row (`model.Viewer.ReadsEveryRow`), they switch nothing.
+A failure between a switch to the owner and the switch back rolls the transaction back.
+Under a context that carries owner rules (`WithOwnerRules`), which a route's declaration in the API's route table names, a rule they do not name fails with `ErrOwnerRuleNotNamed` before any statement is sent; a context with no rules, the server's own work, checks nothing.
+
+`PoolSizes.Request` and `PoolSizes.System` size the two pools: 48 and 16 in production, both counted in `ConnectionsPerProcess`.
+The request pool keeps two connections open while it is idle (`requestPoolMinConns`), for the two reads of a hedged search.
+
 **Copied approvals retain the review's carried version.**
 Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
 It backfills existing requests and fills older builds' later writes, without overwriting an explicit member or rewriting events.
@@ -554,7 +573,7 @@ Past it, it logs `dispatch: search_items is too large to build the search indexe
 A read or a build that fails before serving leaves them to that task too, logged at ERROR, rather than stop the boot.
 Under `DISPATCH_MIGRATE_STEP=on` a serving process builds none before it is ready: `envoy-dispatch migrate` makes the same reads and the same build after its release passes, logging `dispatch: built the search indexes in the migrate step` or, past the limit, `dispatch: search_items is too large to build the search indexes in the migrate step; the serving processes build them in the background once they are ready`, and never fails for them, and a step-on process that finds any index missing or not valid once its readiness opens logs `dispatch: the search indexes are missing; this process builds them in the background now that it is ready` and starts that task, whatever the table's size.
 
-`store.BuildSearchIndexes` runs on one connection of the shared pool, which it closes rather than give back.
+`store.BuildSearchIndexes` runs on one connection of the system pool, which it closes rather than give back.
 There it first tries a session-level advisory lock of its own, `store.SearchIndexLockKey` (`SRCHIDXB`), and builds nothing where another session holds it.
 Then, one index at a time in the list's order, it skips an index the catalog reads valid, ready and live (`pg_index`), and builds any other through the migration runner's own concurrent build (`pgmigrate.Locking.ExecNonTransactional`).
 The list's order is the order a search of the present gets the indexes back in, cheapest first: the btree index of each kind's newest items, the three name indexes, the asks', the messages', the issues', the comments' and the documents' text indexes, the GIN index, and last the `bm25` index over every kind's text.
@@ -574,7 +593,7 @@ Once the backend has ended, the next try finds that index built.
 The task stops with the server, or once every index is valid, logging `dispatch: built the search indexes in the background; a search of the present now reads them`.
 A boot on a small table that finds the lock held waits for it, polling, since there the holder is another process building the same small table.
 
-The search index build's lock watch, which reads what a build waits for from 12 s into its statement, and a holder's diagnosis after a lock timeout borrow a second connection of the shared pool (`pgmigrate.Locking.WatchConn`), close it and release it, so the pool drops it and a build holds no connection outside `store.ConnectionsPerProcess` however long it waits (`TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool`).
+The search index build's lock watch, which reads what a build waits for from 12 s into its statement, and a holder's diagnosis after a lock timeout borrow a second connection of the system pool (`pgmigrate.Locking.WatchConn`), close it and release it, so the pool drops it and a build holds no connection outside `store.ConnectionsPerProcess` however long it waits (`TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool`).
 A migration's own lock watch, given no such connection, still dials one of its own, outside every pool.
 Where the shared pool gives the search index build's watch no connection within `pgmigrate.LockTimeout` ([operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)), the watch counts that reading as failed and tries again at its next, and the build goes on (`searchIndexWatchConn`).
 `pgmigrate` restores the session settings of a concurrent build or drop that fails, of every search index build, and of every build or drop under a nonzero `pgmigrate.Locking.Deadline` (only a test sets one) with the caller's cancellation removed, under `diagnosisCleanupTimeout` (1 s) or that deadline, and Dispatch's `closeAndDrop` closes the connection under `pgmigrate.LockTimeout`.
