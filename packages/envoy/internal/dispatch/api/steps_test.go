@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 var (
@@ -1153,5 +1155,146 @@ func TestADaemonSessionTokenWithoutLegionStatusWritesNoRecord(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+func TestPrivateStepRecordFollowsIssueVisibility(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context(), relay: true})
+	private := rig.issue(t, privateTestProject, "A private step run", nil)
+	public := rig.issue(t, brokerTestProject, "A public step run", nil)
+	rig.makePrivate(t)
+	path := "/api/v2/issues/" + private
+	requireTaken(t, "the full member's token names only the allowed project", rig.send(t, scopedToken, http.MethodGet, path, nil), http.StatusNotFound)
+	requireTaken(t, "the token naming the private project sees the original issue", rig.send(t, namingToken, http.MethodGet, path, nil), http.StatusOK)
+
+	server := httptest.NewServer(rig.handler)
+	testcleanup.Add(t, server.Close)
+	dial := func(t *testing.T, token string) *socketClient {
+		t.Helper()
+		header := rig.caller.presenting(t, http.MethodGet, "/ws/live", token, nil).Header
+		url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/live?web_build=step-record-sight"
+		return openLiveSocketAt(t, gws.DefaultDialer, url, header).servedBy(rig.database).read()
+	}
+	approved, scoped := dial(t, namingToken), dial(t, scopedToken)
+	approvedAfter := subscribeEvents(t, approved, "events", nil)
+	scopedAfter := subscribeEvents(t, scoped, "events", nil)
+	write := func(project, issue string) recordedEvent[model.StepRecordedEventPayload] {
+		t.Helper()
+		id := uuid.NewString()
+		token := "step-sight-daemon-" + project
+		rig.broker.Says(token, liveDaemonTokenOf(rig.caller.jkt, project))
+		response := rig.send(t, token, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id, implementerStart(daemonSessionOf(project)))
+		requireTaken(t, "write a step through the issue's proven daemon", response, http.StatusOK)
+		record := decodeBody[model.StepRecord](t, response)
+		recorded := stepEventsOf(t, rig.database, issue)
+		if len(recorded) != 1 || recorded[0].ID <= max(approvedAfter, scopedAfter) || recorded[0].IssueKey != nil || recorded[0].Seq != 0 ||
+			recorded[0].Notify || recorded[0].Record.ID != id || recorded[0].Record.Issue != issue ||
+			!reflect.DeepEqual(recorded[0].Record.StepRecord, record) || !recorded[0].Actor.Proven || recorded[0].Actor.ID != legionDaemonSessionOf(issue) {
+			t.Fatalf("the real step write did not append its exact ownerless record: response=%+v stored=%+v", record, recorded)
+		}
+		return recorded[0]
+	}
+	privateRecord := write(privateTestProject, private)
+	publicRecord := write(brokerTestProject, public)
+	marker := rig.issue(t, brokerTestProject, "End of the step record scope control", nil)
+
+	check := func(t *testing.T, rows []model.Event, token string, after int64) {
+		t.Helper()
+		seen := map[int64]bool{}
+		for _, row := range rows {
+			if row.ID <= after {
+				t.Fatalf("event ids must advance beyond %d, got %d", after, row.ID)
+			}
+			after = row.ID
+			if row.Type != model.StepRecordedEventType {
+				continue
+			}
+			stored := publicRecord
+			if row.ID == privateRecord.ID {
+				stored = privateRecord
+				if token != namingToken {
+					t.Errorf("scoped full member received the private ownerless step event %d of %s: %+v", row.ID, private, row.Payload)
+				}
+			}
+			if row.ID != stored.ID || row.IssueKey != nil || row.Project != "" || row.Seq != stored.Seq || row.Notify != stored.Notify {
+				t.Fatalf("the log changed the stored step event or its position: %+v", row)
+			}
+			encoded, err := json.Marshal(row.Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var step model.StepRecordedEventPayload
+			if err := json.Unmarshal(encoded, &step); err != nil || !reflect.DeepEqual(step, stored.Record) || !reflect.DeepEqual(row.Actor, stored.Actor) {
+				t.Fatalf("the served event differs from its stored actor or step payload: event=%+v stored=%+v error=%v", row, stored, err)
+			}
+			seen[row.ID] = true
+		}
+		if !seen[publicRecord.ID] || token == namingToken && !seen[privateRecord.ID] {
+			t.Errorf("authorized step records are missing for %s: got %v", token, seen)
+		}
+	}
+	readSocket := func(t *testing.T, client *socketClient) []model.Event {
+		t.Helper()
+		var rows []model.Event
+		for range 64 {
+			frame, event := nextEvent(t, client, "events")
+			if event.Type == "issue.created" && event.IssueKey != nil && *event.IssueKey == marker {
+				return rows
+			}
+			var row model.Event
+			if err := json.Unmarshal(frame.Event, &row); err != nil {
+				t.Fatal(err)
+			}
+			rows = append(rows, row)
+		}
+		t.Fatal("the event pulse did not reach the visible marker")
+		return nil
+	}
+	t.Run("live", func(t *testing.T) {
+		check(t, readSocket(t, approved), namingToken, approvedAfter)
+		check(t, readSocket(t, scoped), scopedToken, scopedAfter)
+	})
+	t.Run("resumed", func(t *testing.T) {
+		for _, reader := range []struct {
+			token string
+			after int64
+		}{{namingToken, approvedAfter}, {scopedToken, scopedAfter}} {
+			client := dial(t, reader.token)
+			if start := subscribeEventsStart(t, client, "events", &reader.after); !start.ReplayComplete {
+				t.Fatalf("the resumed read did not replay committed positions: %+v", start)
+			}
+			check(t, readSocket(t, client), reader.token, reader.after)
+		}
+	})
+	for _, route := range []string{"/api/v1/events/log", "/api/v2/events"} {
+		t.Run(route, func(t *testing.T) {
+			read := func(token string, after int64, limit int) []model.Event {
+				t.Helper()
+				path := fmt.Sprintf("%s?after=%d&limit=%d", route, after, limit)
+				response := rig.send(t, token, http.MethodGet, path, nil)
+				requireTaken(t, path, response, http.StatusOK)
+				if strings.HasPrefix(route, "/api/v1/") {
+					return decodeBody[[]model.Event](t, response)
+				}
+				return decodeBody[logPage[model.Event]](t, response).Items
+			}
+			for _, token := range []string{namingToken, scopedToken} {
+				after := min(approvedAfter, scopedAfter)
+				rows := awaitHorizonRead(t, rig.database, route, func() []model.Event { return read(token, after, 100) },
+					func(rows []model.Event) bool {
+						return slices.ContainsFunc(rows, func(row model.Event) bool {
+							return row.Type == "issue.created" && row.IssueKey != nil && *row.IssueKey == marker
+						})
+					}, func(rows []model.Event) string { return fmt.Sprintf("%d rows", len(rows)) })
+				check(t, rows, token, after)
+			}
+			if rows := read(namingToken, privateRecord.ID-1, 1); len(rows) != 1 || rows[0].ID != privateRecord.ID {
+				t.Fatalf("the approved one-row page lost the original event position: %+v", rows)
+			}
+			if rows := read(scopedToken, privateRecord.ID-1, 1); len(rows) != 1 || rows[0].ID != publicRecord.ID {
+				t.Errorf("the scoped one-row page did not advance to the next visible step event %d: %+v", publicRecord.ID, rows)
+			}
+		})
 	}
 }

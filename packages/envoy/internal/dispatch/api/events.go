@@ -30,10 +30,15 @@ const (
 	maxEventReplay = 1000
 )
 
-const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload
-	from events e
+const eventFields = `e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload`
+
+const eventJoins = ` from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
+
+const stepRecordProjectSQL = `(select issue.project_key from issues issue where issue.key = e.payload->>'issue')`
+
+const eventSelect = `select ` + eventFields + `, case when e.type = '` + model.StepRecordedEventType + `' then ` + stepRecordProjectSQL + ` end` + eventJoins
 
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
@@ -293,11 +298,25 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	`, arguments...)
 }
 
+func stepRecordVisibility(ctx context.Context, arguments []any) (string, []any) {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewer.All {
+		return "", arguments
+	}
+	visible := stepRecordProjectSQL + ` is not null`
+	if !viewerSeesEveryRow(viewer) {
+		arguments = append(arguments, access.VisibilityArgument(viewer))
+		visible = access.ProjectClause(stepRecordProjectSQL, "$"+strconv.Itoa(len(arguments)))
+	}
+	return ` and (e.type <> '` + model.StepRecordedEventType + `' or ` + visible + `)`, arguments
+}
+
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
+	visible, arguments := stepRecordVisibility(ctx, []any{after, through, limit})
 	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id > $1 and e.id <= $2`+visible+`
 		order by e.id asc limit $3
-	`, after, through, limit)
+	`, arguments...)
 }
 
 func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
@@ -370,6 +389,7 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 			&event.Notify,
 			&event.CreatedAt,
 			&payload,
+			&event.StepRecordProject,
 		); err != nil {
 			return nil, err
 		}
