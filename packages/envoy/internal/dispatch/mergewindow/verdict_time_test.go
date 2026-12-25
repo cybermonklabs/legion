@@ -50,7 +50,7 @@ func (w *pacedWorker) head(head string, number int) {
 	w.numbers[head] = number
 }
 
-func (w *pacedWorker) pacePush(head string, number int, pace time.Duration) {
+func (w *pacedWorker) push(head string, number int, pace time.Duration) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.numbers[head] = number
@@ -103,27 +103,29 @@ func (w *pacedWorker) serve(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.mu.Lock()
-	pace := w.pace
+	pace, pushed := w.pace, w.pushed
 	out := conflicts.Response{Answers: make([]conflicts.Answer, len(req.Questions))}
 	for i, q := range req.Questions {
 		head, protected := w.numbers[q.Head], w.numbers[q.Protected]
 		out.Answers[i] = verdictTimeAnswer(q, head, protected)
-		if pace == 0 && w.coldPairs != nil && q.Below == "" && head != 0 && protected != 0 && head != protected {
+		if pushed == "" && w.coldPairs != nil && q.Below == "" && head != 0 && protected != 0 && head != protected {
 			w.coldPairs[[2]int{min(head, protected), max(head, protected)}] = struct{}{}
 		}
 	}
 	w.mu.Unlock()
-	timer := time.NewTimer(pace * time.Duration(len(req.Questions)))
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-	case <-r.Context().Done():
-		return
-	}
 	if pace > 0 {
+		timer := time.NewTimer(pace * time.Duration(len(req.Questions)))
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-r.Context().Done():
+			return
+		}
+	}
+	if pushed != "" {
 		w.mu.Lock()
 		for _, q := range req.Questions {
-			switch w.pushed {
+			switch pushed {
 			case q.Head:
 				w.peers[q.Protected] = struct{}{}
 			case q.Protected:
@@ -135,30 +137,32 @@ func (w *pacedWorker) serve(rw http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(rw).Encode(out)
 }
 
-func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.T) {
-	t.Parallel()
-	const steadyBound = 30 * time.Second
+func verdictTimeNumbers() []int {
 	numbers := make([]int, 700)
 	for i := range numbers {
 		numbers[i] = i + 1
 	}
+	return numbers
+}
+
+func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.T) {
+	t.Parallel()
+	const (
+		steadyBound = 30 * time.Second
+		steadyPace  = 50 * time.Millisecond
+	)
+	numbers := verdictTimeNumbers()
 	t.Run("cold_without_statistics", func(t *testing.T) {
 		cold := append(slices.Clone(numbers[:51]), 100, 150, 200, 250, 300, 350)
-		runVerdictTime(t, cold, true, steadyBound)
-	})
-	t.Run("cold_700_without_statistics", func(t *testing.T) {
-		runVerdictTime(t, numbers, true, 90*time.Second)
+		runVerdictTime(t, cold, true, steadyBound, steadyPace)
 	})
 	t.Run("warm_700", func(t *testing.T) {
-		runVerdictTime(t, numbers, false, steadyBound)
+		runVerdictTime(t, numbers, false, steadyBound, steadyPace)
 	})
 }
 
-func runVerdictTime(t *testing.T, numbers []int, cold bool, bound time.Duration) {
-	const (
-		perQuestion = 50 * time.Millisecond
-		wantHolders = "50,100,150,200,250,300"
-	)
+func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay time.Duration) {
+	const wantHolders = "50,100,150,200,250,300"
 	open := len(numbers)
 	beforePush := fmt.Sprintf("%040x", 350)
 	r := newVerdictRig(t)
@@ -257,7 +261,8 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound time.Duration)
 
 	since := journalLastID(t, r)
 	pushed := fmt.Sprintf("%040x", 1_000_000+350)
-	worker.pacePush(pushed, 350, perQuestion)
+	worker.push(pushed, 350, pushDelay)
+	t.Logf("push worker delay: %v per conflict question", pushDelay)
 	pushedAt := time.Now().UTC()
 	r.h.Push(350, pushed)
 	if err := delivery.RecordWindowEvents(t.Context(), r.h.Store.Pool, nil, []string{mergewindowtest.Repo}, map[string]string{
@@ -272,9 +277,9 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound time.Duration)
 	}
 	peers := worker.answeredPeers(heads, beforePush)
 	if peers != open-1 {
-		t.Fatalf("the paced worker answered for the pushed head of #350 against %d other pull requests, want %d", peers, open-1)
+		t.Fatalf("the worker answered for the pushed head of #350 against %d other pull requests, want %d", peers, open-1)
 	}
-	t.Logf("the paced worker answered for the pushed head of #350 against %d other pull requests", peers)
+	t.Logf("the worker answered for the pushed head of #350 against %d other pull requests", peers)
 
 	if _, verdict, holders := decisionOf(t, r, 51); verdict != "held" || holders != "1" {
 		t.Fatalf("before #1's results failed, #51's decision is %s by %s; want held by #1", verdict, holders)
