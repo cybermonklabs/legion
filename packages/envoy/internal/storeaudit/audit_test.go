@@ -93,14 +93,12 @@ func (c *cluster) withGrant(t testing.TB, list storesites.List, acc *runAccount,
 // read and that exited before the target stopped it, each request a server observation shows that
 // the rig cannot classify or tie to a connection, and a connection the account read refuses. The
 // storeaudit pass records sites, so on it judgeRun judges only those: a store request a server
-// showed that no confirmed record of the same connection answers for, a record from a path the
-// register lists no site of, and, for a process with no serving point, a site reached that the
-// register does not mark reached at start by it, since each of such a process's sites counts as
-// reached at start (judgeNoWrites judges the pass's writes). On the untagged pass it judges the
-// rest: on a hub that holds every store the process needs at its start, a start that did not serve
-// (one that reached no serving point, or, for a process with none, that did not exit 0 by itself);
-// a readiness read after a serving point that did not pass as production's probe passes it; and a
-// store requested that the register names for no site the process reaches under the run's settings.
+// showed that no confirmed record of the same connection answers for, and a record from a path the
+// register lists no site of (judgeNoWrites judges the pass's writes). On the untagged pass it
+// judges the rest: on a hub that holds every store the process needs at its start, a start that
+// reached no serving point; a readiness read after a serving point that did not pass as
+// production's probe passes it; and a store requested that the register names for no site the
+// process reaches under the run's settings.
 func judgeRun(t testing.TB, res *result) {
 	t.Helper()
 	list := register(t)
@@ -121,26 +119,12 @@ func judgeRun(t testing.TB, res *result) {
 		for _, path := range res.Unlisted {
 			t.Errorf("%s %s on %s sent a request from a path the register lists no site of: %s", res.Process, res.Build, res.Account, path)
 		}
-		if processNamed(t, list, res.Process).ServingPoint != "" {
-			return
-		}
-		for _, site := range list.Sites {
-			if res.reached[site.SiteKey] && !slices.ContainsFunc(reachesOf(site, res.Process, run), func(r storesites.Reach) bool {
-				return r.When == storesites.WhenStart || r.Use == storesites.UseRead || r.Use == storesites.UseNone
-			}) {
-				t.Errorf("%s %s on %s reached %s, which the register does not mark reached at start by %s, a process with no serving point", res.Process, res.Build, res.Account, site.SiteKey, res.Process)
-			}
-		}
 		return
 	}
 	if res.startsServe {
-		serves := processNamed(t, list, res.Process).ServingPoint != ""
 		for i, start := range res.Starts {
-			switch {
-			case serves && start.ServedAfter == "":
+			if start.ServedAfter == "" {
 				t.Errorf("%s %s on the %s hub %s reached no serving point at start %d, on a hub that holds every store it needs at its start", res.Process, res.Build, res.Hub, res.Account, i+1)
-			case !serves && (!start.Exited || start.ExitCode != 0):
-				t.Errorf("%s %s on the %s hub %s did not exit 0 by itself at start %d (exited before its stop: %t, code %d), on a hub that holds every store it needs at its start", res.Process, res.Build, res.Hub, res.Account, i+1, start.Exited, start.ExitCode)
 			}
 		}
 	}
@@ -207,7 +191,6 @@ var processWords = map[string]struct{ name, ident string }{
 	storesites.WebhookListener:  {"TheWebhookListener", "storesites.WebhookListener"},
 	storesites.DispatchListener: {"TheListenerBesideDispatch", "storesites.DispatchListener"},
 	storesites.Dispatch:         {"Dispatch", "storesites.Dispatch"},
-	storesites.ReachBack:        {"TheReachBackJob", "storesites.ReachBack"},
 }
 
 // grantWords are how a top-level test's name and its call name each grant.
@@ -223,11 +206,11 @@ var buildWords = map[build]string{untagged: "Untagged", storeaudit: "Storeaudit"
 // process's run on the first hub, the empty hub, the applied hub and its control hub under each
 // grant; its run without its added settings, where it drops one, beside its untagged run on the
 // first hub under the release's grant, which the test compares, and in the storeaudit pass in a
-// test of its own; each serving process's own-hub runs (ownHubRuns) under each grant; and its run of
-// each store missing alone (missingAloneStores). A case cap holds each top-level test to 60 s, so
-// none makes two runs but that first-hub pair, which runs its two at once, each on a cluster of its
-// own. They are in the order toplevel_test.go holds them, which deals them over the targets, one a
-// target (BUILD.bazel).
+// test of its own; its own-hub runs (ownHubRuns) under each grant; and its run of each store
+// missing alone (missingAloneStores). A case cap holds each top-level test to 60 s, so none makes
+// two runs but that first-hub pair, which runs its two at once, each on a cluster of its own. They
+// are in the order toplevel_test.go holds them, which deals them over the targets, one a target
+// (BUILD.bazel).
 func topLevels(t testing.TB, list storesites.List) []topLevel {
 	t.Helper()
 	var tests []topLevel
@@ -267,9 +250,6 @@ func topLevels(t testing.TB, list storesites.List) []topLevel {
 	}
 	for _, name := range switched {
 		p := processNamed(t, list, name)
-		if p.ServingPoint == "" {
-			continue
-		}
 		for i, hr := range ownHubRuns(list, p) {
 			for _, grant := range grants {
 				for _, b := range builds {
@@ -488,9 +468,6 @@ func grantedRuns(t testing.TB, list storesites.List) []string {
 			for _, b := range []build{untagged, storeaudit} {
 				for _, helper := range []string{"noSwitchedProcessWritesOnTheFirstHub", "eachSwitchedProcessNamesAStoreOnTheEmptyHub", "theMakersMakeEveryNeededStore", "theControlsSeeEachGatedWrite"} {
 					calls = append(calls, fmt.Sprintf("%s(t, %s, %s, %s)", helper, words.ident, grantWords[grant].ident, b))
-				}
-				if p.ServingPoint == "" {
-					continue
 				}
 				for _, hr := range ownHubRuns(list, p) {
 					calls = append(calls, fmt.Sprintf("servesOnItsOwnHub(t, %s, %s, %s, %s)", words.ident, strconv.Quote(hr.name), grantWords[grant].ident, b))

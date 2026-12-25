@@ -186,9 +186,7 @@ func newLaunch(t testing.TB, p storesites.Process, run storesites.Settings, b bu
 	case "envoy-listener":
 		l.fd = "ENVOY_LISTEN_FD"
 	case "envoy-dispatch":
-		if p.ServingPoint != "" {
-			l.fd = "DISPATCH_LISTEN_FD"
-		}
+		l.fd = "DISPATCH_LISTEN_FD"
 	}
 	set := func(key string) string {
 		// Production's HOME is the image user's home directory, which the container runtime sets;
@@ -203,11 +201,11 @@ func newLaunch(t testing.TB, p storesites.Process, run storesites.Settings, b bu
 		t.Fatal(err)
 	}
 	l.env = env
-	if value, ok := env[timing]; ok {
-		l.timing = map[string]string{timing: value}
-	} else if p.ServingPoint != "" {
+	value, ok := env[timing]
+	if !ok {
 		t.Fatalf("the register adds no %s for %s, so its periodic loops would keep production's periods, longer than a run's windows", timing, p.Name)
 	}
+	l.timing = map[string]string{timing: value}
 	return l
 }
 
@@ -436,9 +434,6 @@ func (s *started) probe(path, bearer string, timeout time.Duration) (int, error)
 // with the bearer, Dispatch's /healthz), and answers how long after the start it did, or false
 // where it did not, the process exited first, or stop, where set, answered true first.
 func (l *launch) servingPoint(s *started, bound time.Duration, stop func() bool) (time.Duration, bool) {
-	if l.process.ServingPoint == "" {
-		return 0, false
-	}
 	bearer := ""
 	if l.process.ServingPoint == "/v1/sessions" {
 		bearer = l.apiToken

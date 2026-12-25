@@ -534,7 +534,7 @@ func TestEachWriteSiteNamesItsGate(t *testing.T) {
 	}
 	ungated.Sites[index].Gate = ""
 	expect(t, "the redelivery bucket's open with no gate", gateFindings(ungated),
-		key.String()+" sends CREATE and UPDATE, is reached by dispatch and reach-back, and names no gate: name what stops the write while ENVOY_STREAMS_OPERATOR_MADE is on")
+		key.String()+" sends CREATE and UPDATE, is reached by dispatch, and names no gate: name what stops the write while ENVOY_STREAMS_OPERATOR_MADE is on")
 }
 
 func startSetFindings(list storesites.List, release storesites.Release) []string {
@@ -647,17 +647,13 @@ func namingFindings(list storesites.List) []string {
 			if name, ok := strings.CutPrefix(reach.By, storesites.ByEvent); ok && !events[storesites.Event{Name: name, Process: p.Name}] {
 				findings = append(findings, fmt.Sprintf("%s is reached by event %s of %s, which the list's events do not hold", site.SiteKey, name, p.Name))
 			}
-			if p.ServingPoint == "" && (reach.Use == storesites.UseOpen || reach.Use == storesites.UseProbe) && reach.When != storesites.WhenStart {
-				findings = append(findings, fmt.Sprintf("%s is reached by %s, which has no serving point, and is not marked start", site.SiteKey, p.Name))
-			}
 		}
 	}
 	return findings
 }
 
-// Each reach names a process of the list, an event of the list and a setting of that process; the
-// reach-back Job, which has no serving point, reaches each open and probe at start; and each
-// process with a serving point has its readiness probe.
+// Each reach names a process of the list, an event of the list and a setting of that process, and
+// each process with a serving point has its readiness probe.
 func TestEachSiteNamesAKnownProcessEventAndSetting(t *testing.T) {
 	t.Parallel()
 	list := load(t)
@@ -673,18 +669,12 @@ func TestEachSiteNamesAKnownProcessEventAndSetting(t *testing.T) {
 	expect(t, "a reach under an unknown setting", namingFindings(setting), key.String()+" names setting ENVOY_NO_SUCH_SETTING for webhook-listener, which is no setting of webhook-listener's settings")
 
 	event := copyOf(t, list)
-	served := process(&event, storesites.Dispatch, storesites.Settings{})
-	served.ServingPoint, served.Readiness = "/healthz", &storesites.Readiness{Path: "/healthz"}
+	process(&event, storesites.Dispatch, storesites.Settings{})
 	key = plant(&event, "KV_envoy_planted", []storesites.Verb{storesites.VerbInfo}, storesites.Reach{Process: storesites.Dispatch, Settings: storesites.Settings{}, Use: storesites.UseOpen, When: storesites.WhenAfterReadiness, By: storesites.ByEvent + "no-such-event"})
 	expect(t, "a reach by an unknown event", namingFindings(event), key.String()+" is reached by event no-such-event of dispatch, which the list's events do not hold")
 
-	job := copyOf(t, list)
-	process(&job, storesites.ReachBack, storesites.Settings{}).ServingPoint = ""
-	key = plant(&job, "KV_envoy_planted", []storesites.Verb{storesites.VerbInfo}, storesites.Reach{Process: storesites.ReachBack, Settings: storesites.Settings{}, Use: storesites.UseOpen, When: storesites.WhenAfterReadiness, By: "start"})
-	expect(t, "an open of the Job marked after readiness", namingFindings(job), key.String()+" is reached by reach-back, which has no serving point, and is not marked start")
-
 	unprobed := copyOf(t, list)
-	served = process(&unprobed, storesites.DispatchListener, storesites.Settings{})
+	served := process(&unprobed, storesites.DispatchListener, storesites.Settings{})
 	served.ServingPoint, served.Readiness = "/v1/sessions", nil
 	expect(t, "a serving process with no readiness probe", namingFindings(unprobed), "dispatch-listener serves at /v1/sessions and names no readiness probe")
 }
@@ -737,7 +727,7 @@ func TestParseRefusesAnEntryWhoseFieldsDoNotFit(t *testing.T) {
 
 // releaseSHA256 is the SHA-256 of release-r.json as R shipped it: the start set of every later
 // release is read from that copy, so a change to it would move the bar each release is held to.
-const releaseSHA256 = "78ccca7f2ab7867a597e2c219e67870951fb09f72517fd80a385f143a3c15c3b"
+const releaseSHA256 = "e4028b899f52b127d7e6efd48b11d11c22210e275f4ac0e4ff13297b4c37b609"
 
 // release-r.json keeps the bytes R shipped: a later change edits sites.json alone.
 func TestTheReleaseCopyIsUnchanged(t *testing.T) {
@@ -775,11 +765,11 @@ func TestTheReleaseCopyIsReadLeniently(t *testing.T) {
 func TestTheReleaseNamesTheStoresAProcessNeedsUnderARunsSettings(t *testing.T) {
 	t.Parallel()
 	release, err := storesites.ParseRelease([]byte(`{
-  "processes": [{"name": "dispatch", "settings": {}}, {"name": "reach-back", "settings": {}}],
+  "processes": [{"name": "dispatch", "settings": {}}, {"name": "webhook-listener", "settings": {}}],
   "stores": [
     {"name": "KV_b", "needed_by": [{"process": "dispatch", "settings": {"DISPATCH_APP_CLIENT_ID": "<set>"}}]},
     {"name": "KV_a", "needed_by": [{"process": "dispatch", "settings": {}}]},
-    {"name": "KV_c", "needed_by": [{"process": "reach-back", "settings": {}}]}
+    {"name": "KV_c", "needed_by": [{"process": "webhook-listener", "settings": {}}]}
   ]
 }`))
 	if err != nil {

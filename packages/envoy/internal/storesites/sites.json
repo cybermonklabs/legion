@@ -174,59 +174,14 @@
         {
           "setting": "ENVOY_EDGE_PROJECTS",
           "value": "<set>",
-          "reason": "the edge listener's mode, which none of the four switched processes runs"
+          "reason": "the edge listener's mode, which none of the three switched processes runs"
         },
         {
           "setting": "ENVOY_LISTENER_ROLE",
           "value": "host",
-          "reason": "the host listener's mode, which none of the four switched processes runs"
+          "reason": "the host listener's mode, which none of the three switched processes runs"
         }
       ]
-    },
-    {
-      "name": "reach-back",
-      "command": [
-        "envoy-dispatch",
-        "redeliver-webhooks",
-        "--since",
-        "30m",
-        "--dry-run"
-      ],
-      "identity": "dispatch",
-      "machine": "dispatch/dispatch-old-app-reach-back-1",
-      "serving_point": "",
-      "settings": {
-        "DISPATCH_APP_CLIENT_ID": "<set>",
-        "DISPATCH_APP_PEM_B64": "<set>",
-        "DISPATCH_REDELIVERY_HOOK": "",
-        "ENVOY_NATS_REPLICAS": "3",
-        "ENVOY_STREAMS_OPERATOR_MADE": "1",
-        "HOME": "<set>"
-      },
-      "requires": [],
-      "added": [
-        {
-          "setting": "DATABASE_URL",
-          "reason": "the rig's connection: the test's database"
-        },
-        {
-          "setting": "DISPATCH_GITHUB_API_BASE",
-          "reason": "the rig's connection: the test's stand-in for GitHub"
-        },
-        {
-          "setting": "ENVOY_STOREAUDIT_SITES",
-          "reason": "the file the storeaudit build records each request's site in; the untagged build reads no such setting"
-        },
-        {
-          "setting": "NATS_SERVICE_TOKEN_FILE",
-          "reason": "the rig's connection: a token the rig's auth callout takes for the process's identity"
-        },
-        {
-          "setting": "NATS_URLS",
-          "reason": "the rig's connection: the servers of the run's hub"
-        }
-      ],
-      "excluded": []
     },
     {
       "name": "session-listener",
@@ -372,12 +327,12 @@
         {
           "setting": "ENVOY_EDGE_PROJECTS",
           "value": "<set>",
-          "reason": "the edge listener's mode, which none of the four switched processes runs"
+          "reason": "the edge listener's mode, which none of the three switched processes runs"
         },
         {
           "setting": "ENVOY_LISTENER_ROLE",
           "value": "host",
-          "reason": "the host listener's mode, which none of the four switched processes runs"
+          "reason": "the host listener's mode, which none of the three switched processes runs"
         }
       ]
     }
@@ -1896,11 +1851,6 @@
           "use": "none"
         },
         {
-          "process": "reach-back",
-          "settings": {},
-          "use": "none"
-        },
-        {
           "process": "webhook-listener",
           "settings": {},
           "use": "none"
@@ -2642,11 +2592,6 @@
             "DISPATCH_APP_PEM_B64": "<set>"
           },
           "use": "read"
-        },
-        {
-          "process": "reach-back",
-          "settings": {},
-          "use": "read"
         }
       ]
     },
@@ -3028,11 +2973,6 @@
             "DISPATCH_APP_PEM_B64": "<set>"
           },
           "use": "read"
-        },
-        {
-          "process": "reach-back",
-          "settings": {},
-          "use": "read"
         }
       ]
     },
@@ -3221,11 +3161,6 @@
             "DISPATCH_APP_CLIENT_ID": "<set>",
             "DISPATCH_APP_PEM_B64": "<set>"
           },
-          "use": "read"
-        },
-        {
-          "process": "reach-back",
-          "settings": {},
           "use": "read"
         }
       ]
@@ -3866,13 +3801,6 @@
             "ENVOY_STREAMS_OPERATOR_MADE": ""
           },
           "use": "read"
-        },
-        {
-          "process": "reach-back",
-          "settings": {
-            "ENVOY_STREAMS_OPERATOR_MADE": ""
-          },
-          "use": "read"
         }
       ],
       "gate": "bus.openKeyValue calls raiseStream only when the client that owns the connection has ENVOY_STREAMS_OPERATOR_MADE unset"
@@ -4098,13 +4026,6 @@
           "use": "open",
           "when": "start",
           "by": "loop:redelivery-sweep"
-        },
-        {
-          "process": "reach-back",
-          "settings": {},
-          "use": "open",
-          "when": "start",
-          "by": "start"
         }
       ]
     },
@@ -4240,18 +4161,6 @@
         },
         {
           "process": "dispatch-listener",
-          "settings": {},
-          "use": "probe",
-          "when": "start",
-          "by": "start",
-          "probe": {
-            "absent": "the client decides each topic's transport by the subjects it compiles",
-            "refused": "the client decides each topic's transport by the subjects it compiles, and reads no more",
-            "production": true
-          }
-        },
-        {
-          "process": "reach-back",
           "settings": {},
           "use": "probe",
           "when": "start",
@@ -4931,13 +4840,6 @@
             "ENVOY_STREAMS_OPERATOR_MADE": ""
           },
           "use": "read"
-        },
-        {
-          "process": "reach-back",
-          "settings": {
-            "ENVOY_STREAMS_OPERATOR_MADE": ""
-          },
-          "use": "read"
         }
       ],
       "gate": "bus.openKeyValue calls raiseStream only when the client that owns the connection has ENVOY_STREAMS_OPERATOR_MADE unset"
@@ -5427,13 +5329,6 @@
           "use": "open",
           "when": "start",
           "by": "loop:redelivery-sweep"
-        },
-        {
-          "process": "reach-back",
-          "settings": {},
-          "use": "open",
-          "when": "start",
-          "by": "start"
         }
       ],
       "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one ends it with bus.MissingStore's error, ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
@@ -6902,10 +6797,6 @@
             "DISPATCH_APP_CLIENT_ID": "<set>",
             "DISPATCH_APP_PEM_B64": "<set>"
           }
-        },
-        {
-          "process": "reach-back",
-          "settings": {}
         }
       ],
       "maker": {

@@ -167,7 +167,6 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			{"nonzero exit after serving", []startReport{{ServedAfter: "1s", ReadinessRead: true, Exited: true, ExitCode: 7}}, 1},
 			{"target stops serving process", []startReport{{ServedAfter: "1s", ReadinessRead: true, ExitCode: 0}}, 0},
 			{"empty hub refuses start", []startReport{{Exited: true, ExitCode: 1}}, 0},
-			{"reach back ends naturally", []startReport{{Exited: true, ExitCode: 0}}, 0},
 			{"restart exits too", []startReport{{ServedAfter: "1s", ReadinessRead: true}, {ServedAfter: "1s", ReadinessRead: true, Exited: true}}, 1},
 		} {
 			t.Run(row.name, func(t *testing.T) {
@@ -223,8 +222,6 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			{"each start served", storesites.WebhookListener, []startReport{served, served}, true, 0},
 			{"a restart that served no point", storesites.WebhookListener, []startReport{served, {}}, true, 1},
 			{"starts that exited before serving", storesites.Dispatch, []startReport{{Exited: true, ExitCode: 1}, {Exited: true, ExitCode: 1}}, true, 2},
-			{"the reach-back Job exiting 0 each time", storesites.ReachBack, []startReport{{Exited: true}, {Exited: true}}, true, 0},
-			{"the reach-back Job exiting 1", storesites.ReachBack, []startReport{{Exited: true}, {Exited: true, ExitCode: 1}}, true, 1},
 			{"a hub that lacks a store the process needs at its start", storesites.WebhookListener, []startReport{{}, {}}, false, 0},
 		} {
 			t.Run(row.name, func(t *testing.T) {
@@ -257,7 +254,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 	})
 	t.Run("a control sees a create or update a listed site of its process sends, which no delete or restore is", func(t *testing.T) {
 		list := register(t)
-		p := processNamed(t, list, storesites.ReachBack)
+		p := processNamed(t, list, storesites.Dispatch)
 		settings := productionRun(p, controlHub, untagged, false).settings
 		const store = "KV_envoy_webhook_redelivery"
 		if !gatedWrites(list, p.Name, settings)[storeVerb{store: store, verb: storesites.VerbCreate}] {
