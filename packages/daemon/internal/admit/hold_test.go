@@ -378,28 +378,55 @@ func TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCa
 	}
 }
 
-func TestReconcileReleasesImmediatelyWhenTheDispatchConsumerIsIdle(t *testing.T) {
+func TestReconcileRequiresPerIssueProofEvenWhenDispatchReachedOrIsIdle(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	admission := newAdmission(t, 1, log)
+	for _, tc := range []struct {
+		name  string
+		floor int64
+		idle  bool
+	}{
+		{name: "reached", floor: 10},
+		{name: "idle_below_target", idle: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			log := slog.New(slog.NewTextHandler(io.Discard, nil))
+			admission := newAdmission(t, 1, log)
+			putIssue(t, pool, record.Issue{
+				Key: "LEGION-A", Tree: "LEGION-A", Project: testProject, Repo: "acme/widgets",
+				GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "A", Phase: phase.Admitted,
+				Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
+			})
+			reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
+				{Key: "LEGION-A", ResolvedRepo: "acme/widgets", Title: "A", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 2},
+				{Key: "LEGION-B", ResolvedRepo: "acme/widgets", Title: "B", Status: "todo", Rank: "B", HandedOver: handed, LastSeq: 1},
+			}, 10, tc.floor, tc.idle)
 
-	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-A", ResolvedRepo: "acme/widgets", Title: "A", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 5},
-		{Key: "LEGION-B", ResolvedRepo: "acme/widgets", Title: "B", Status: "todo", Rank: "B", HandedOver: handed, LastSeq: 7},
-	}, 0, 0, true)
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-A", Index: 0, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, []string{"LEGION-B"})
+			for _, key := range []string{"LEGION-A", "LEGION-B"} {
+				if !admission.HoldsIssue(key) {
+					t.Errorf("%s lost its boot hold without its own proof", key)
+				}
+			}
+			if got := maybeIssue(t, pool, "LEGION-B"); got != nil {
+				t.Errorf("the unrecorded root has a workflow record from its listing alone: %+v", got)
+			}
+			assertSlots(t, pool, nil)
 
-	admission = newAdmission(t, 1, log)
-	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-A", ResolvedRepo: "acme/widgets", Title: "A", Status: "in_progress", Rank: "A", HandedOver: handed, LastSeq: 5},
-		{Key: "LEGION-B", ResolvedRepo: "acme/widgets", Title: "B", Status: "todo", Rank: "B", HandedOver: handed, LastSeq: 8},
-	}, 0, 0, true)
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-A", Index: 0, AdmittedAt: fixedNow}})
-
-	apply(t, pool, admission, "a-done", intake.DispatchIssue{Key: "LEGION-A", ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "done", Title: "A", Rank: "A"}, engineStub{})
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-B", Index: 0, AdmittedAt: fixedNow}})
+			pwApplied(t, pool, admission, "dispatch", "boot-a-2", intake.DispatchIssue{
+				Key: "LEGION-A", ResolvedRepo: "acme/widgets", Title: "A", Seq: 2, Type: "issue.updated", Status: "todo", Rank: "A", HandedOver: true,
+			})
+			assertSlots(t, pool, nil)
+			proof := caughtUpProof(t, pool, admission)
+			pwApplied(t, pool, admission, "dispatch", "boot-a-proof", intake.DispatchConsumerPosition{
+				AckFloorStream: tc.floor, Idle: tc.idle, HoldProof: &proof,
+			})
+			if admission.HoldsIssue("LEGION-A") || !admission.HoldsIssue("LEGION-B") {
+				t.Errorf("after the proof, holds for A and B = %t/%t, want false/true",
+					admission.HoldsIssue("LEGION-A"), admission.HoldsIssue("LEGION-B"))
+			}
+			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-A", Index: 0, AdmittedAt: fixedNow}})
+		})
+	}
 }
 
 func TestReleaseAppliesTheHeldSummaryBeforePromotingSoAnUnlabeledRootIsNeverAdmitted(t *testing.T) {

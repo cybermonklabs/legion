@@ -1903,3 +1903,175 @@ func TestAnUnrecordedChildBlockerWithAnAppliedCreationDoesNotHoldTheAdmissionLin
 		})
 	}
 }
+
+func TestHeldChildWithAppliedCreationAndGivenUpUpdateRecordsTheConfirmedRevision(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const project, child, parent = "CAPTURE", "CAPTURE-3", "CAPTURE-4"
+	const creationSeq, listedSeq, checkedSeq = 1, 2, 3
+	const giveUpDeliveries = 3
+	pool := isolatedOutboxPool(t)
+	js := workflowJetStream(t, workflowNATS(t))
+	board := newLiveDispatch(t, project)
+	client := dispatch.New(board.url, api.DaemonAPIVersion(), nil)
+	board.listing()
+	board.show(parent, "in_progress")
+	board.sequence(parent, "A", 1)
+	board.place(child, "todo", parent, false)
+	board.sequence(child, "C", listedSeq)
+	board.block(child, []string{parent})
+	creation, creationID := board.storeNext(map[string]any{
+		"issue_key": child, "project": project, "seq": creationSeq, "type": "issue.created", "notify": true,
+		"actor": map[string]string{"kind": "user", "id": "operator"},
+		"payload": map[string]any{"key": child, "status": "todo", "rank": "B", "title": child, "parent": parent,
+			"labels": []string{}, "last_seq": creationSeq, "resolved_repo": liveRepo, "blocked_by": []string{parent}},
+	})
+	update, updateID := board.storeNext(map[string]any{
+		"issue_key": child, "project": project, "seq": listedSeq, "type": "issue.updated", "notify": true,
+		"actor": map[string]string{"kind": "user", "id": "operator"},
+		"payload": map[string]any{"key": child, "status": "todo", "rank": "C", "title": child, "parent": parent,
+			"labels": []string{}, "last_seq": listedSeq, "resolved_repo": liveRepo, "blocked_by": []string{parent}, "changed": []string{"rank"}},
+	})
+	board.logEvents(child, creation, update)
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
+		Project: project, Repositories: []ghrepo.Repository{ghrepo.MustParse(liveRepo)}, AckWait: time.Second, Logger: log,
+		NakDelay: 10 * time.Millisecond, NakDelayCap: 40 * time.Millisecond, GiveUpDeliveries: giveUpDeliveries, GiveUpAfter: 300 * time.Millisecond,
+		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
+	})
+	if err != nil {
+		t.Fatalf("open the Dispatch consumer: %v", err)
+	}
+	records := record.NewStore()
+	steps := config.DesignGateRootIssues.Steps()
+	repo := ghrepo.MustParse(liveRepo)
+	repositories := newRepositories(project, ghrepo.Renames{})
+	repositories.fill(repo)
+	branches := newDefaultBranches(roleTokens{}, repositories, "", defaultBranchTTL, time.Now)
+	branches.read[liveRepo] = defaultBranchRead{repository: ghbranch.Repository{Name: repo, DefaultBranch: "main"}, at: time.Now()}
+	w := &workflowRuntime{
+		pool: pool, records: records, repositories: repositories, defaultBranches: branches,
+		dispatchProject: project, bootID: "mixed-held-child", log: log, consumers: consumers, dispatch: client,
+	}
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: w, Steps: steps}, log, workflowtest.Core)
+	admission := admit.New(records, engine, 1, project, log)
+	var failures atomic.Int64
+	failUpdate := applyFunc(func(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+		if issue, ok := fact.(intake.DispatchIssue); ok && issue.Key == child && issue.Seq == listedSeq {
+			failures.Add(1)
+			return intake.Result{}, errors.New("the child's rank update fails on every delivery")
+		}
+		return intake.Result{}, nil
+	})
+	w.engine, w.admission = engine, admission
+	w.handlers = []intake.Handler{failUpdate, blockers.NewMirror(records, project), engine, admission}
+	fact, unread, err := intake.DecodeDispatchEvent(project, child, creation)
+	if err != nil || fact == nil || len(unread) != 0 {
+		t.Fatalf("decode the child's stored creation: fact=%+v unread=%v error=%v", fact, unread, err)
+	}
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", creationID, fact, w.handlers...); err != nil {
+		t.Fatalf("apply the child's stored creation before the parent runs: %v", err)
+	}
+
+	subject := "notifications.dispatch.issue." + project + "." + child + ".issue.updated"
+	publishEnvelopeOn(t, js, subject, "dispatch", updateID, string(update))
+	target, err := consumers.DispatchTarget(ctx)
+	if err != nil || target <= 0 {
+		t.Fatalf("read the update's boot target: %d (%v)", target, err)
+	}
+	before, err := consumers.DispatchPosition(ctx)
+	if err != nil || before.Idle || before.AckFloorStream >= target {
+		t.Fatalf("position before delivery = %+v (%v), want busy below target %d", before, err, target)
+	}
+	listing, err := client.ListIssues(ctx, project, []string{"todo"})
+	if err != nil {
+		t.Fatalf("read the boot listing: %v", err)
+	}
+	listing = slices.DeleteFunc(listing, func(issue dispatch.IssueSummary) bool { return issue.Key != child })
+	if len(listing) != 1 || listing[0].LastSeq != listedSeq || listing[0].Rank != "C" {
+		t.Fatalf("the child's boot listing = %+v, want revision %d with the updated rank", listing, listedSeq)
+	}
+	reconcileAdmission(t, pool, admission, listing, target, before)
+	if !admission.HoldsIssue(child) || admission.HoldsIssue(parent) {
+		t.Fatalf("boot holds for child and parent = %t/%t, want only the child held", admission.HoldsIssue(child), admission.HoldsIssue(parent))
+	}
+
+	run, cancel := context.WithCancel(ctx)
+	consumed := make(chan error, 1)
+	go func() { consumed <- consumers.Run(run, w.handlers...) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := testwait.Receive(t, "the Dispatch consumer to return", consumed); err != nil {
+			t.Errorf("consume the child's update: %v", err)
+		}
+	})
+	var reached intake.DispatchConsumerPosition
+	testwait.Eventually(t, "the real acknowledgement floor to reach the update's boot target", func() bool {
+		position, err := consumers.DispatchPosition(ctx)
+		if err != nil {
+			t.Fatalf("read the Dispatch position: %v", err)
+		}
+		reached = position
+		return position.AckFloorStream >= target
+	})
+	var terminal bool
+	var reason string
+	var deliveries int
+	if err := pool.QueryRow(ctx, `select given_up_at is not null, coalesce(give_up_reason, ''), deliveries
+		from intake_failures where project = $1 and consumer = $2 and stream_seq = $3 and subject = $4
+		and event_source = 'dispatch' and event_id = $5`, project, "legion-go-"+project+"-dispatch", target, []byte(subject), updateID).
+		Scan(&terminal, &reason, &deliveries); err != nil {
+		t.Fatalf("read %s's give-up for %s at stream sequence %d: %v", child, updateID, target, err)
+	}
+	if !terminal || reason != string(record.GiveUpBound) || deliveries < giveUpDeliveries || failures.Load() < giveUpDeliveries {
+		t.Fatalf("give-up for %s = terminal:%t reason:%q deliveries:%d handler failures:%d, want the bound reached",
+			updateID, terminal, reason, deliveries, failures.Load())
+	}
+	applied, err := intake.Applied(ctx, pool, "dispatch", []string{creationID, updateID})
+	if err != nil || !applied[creationID] || applied[updateID] {
+		t.Fatalf("applied receipts = %v (%v), want only the child's creation %s", applied, err, creationID)
+	}
+	var childRecorded, parentRecorded bool
+	var mirrorSeq int64
+	if err := pool.QueryRow(ctx, `select exists(select 1 from issues where key = $1), exists(select 1 from issues where key = $2), applied_seq
+		from dispatch_issues where key = $1`, child, parent).Scan(&childRecorded, &parentRecorded, &mirrorSeq); err != nil ||
+		childRecorded || parentRecorded || mirrorSeq != creationSeq {
+		t.Fatalf("child recorded=%t, parent recorded=%t, child mirror applied=%d (%v), want false, false, %d",
+			childRecorded, parentRecorded, mirrorSeq, err, creationSeq)
+	}
+
+	seedLiveTree(t, pool, parent)
+	live, err := store.ReadOnly(ctx, pool, "check the child's parent is now live", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		issue, err := records.Issue(ctx, tx, parent)
+		if err != nil || issue == nil || issue.Tree != parent {
+			return false, err
+		}
+		return record.TreeLive(ctx, records, tx, *issue, steps)
+	})
+	if err != nil || !live || admission.HoldsIssue(parent) || !admission.HoldsIssue(child) {
+		t.Fatalf("parent live=%t held=%t, child held=%t (%v), want a live unheld parent and its child still held", live,
+			admission.HoldsIssue(parent), admission.HoldsIssue(child), err)
+	}
+	comment, _ := board.storeNext(map[string]any{
+		"issue_key": child, "project": project, "seq": checkedSeq, "type": "comment.created", "notify": true,
+		"actor":   map[string]string{"kind": "user", "id": "operator"},
+		"payload": map[string]string{"id": "after-give-up", "body": "An ordinary comment after the rank update."},
+	})
+	board.sequence(child, "C", checkedSeq)
+	board.logEvents(child, comment)
+	authoritative, err := client.IssueRow(ctx, child)
+	if err != nil || authoritative.LastSeq != checkedSeq || authoritative.Status != "todo" || authoritative.HandedOver || intake.ParentKey(authoritative.Parent) != parent {
+		t.Fatalf("Dispatch's current child row = %+v (%v), want unlabelled todo under %s at revision %d", authoritative, err, parent, checkedSeq)
+	}
+	if err := w.releaseCaughtUpKeys(ctx, reached); err != nil {
+		t.Fatalf("release the held child at floor %d: %v", reached.AckFloorStream, err)
+	}
+	recorded := readIssue(t, pool, child)
+	if recorded == nil || recorded.Tree != parent || intake.ParentKey(recorded.Parent) != parent || admission.HoldsIssue(child) {
+		t.Fatalf("child after release = %+v, held=%t, want it recorded under %s with the hold cleared", recorded, admission.HoldsIssue(child), parent)
+	}
+	if recorded.LastDispatchSeq != checkedSeq {
+		t.Fatalf("%s was recorded at revision %d after confirming revision %d with the Dispatch floor at %d", child, recorded.LastDispatchSeq, checkedSeq, reached.AckFloorStream)
+	}
+}
