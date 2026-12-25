@@ -28,6 +28,16 @@ exports_files(
 )
 
 harness_test(
+    name = "change_base_test",
+    size = "small",
+    src = "change-base.test.sh",
+    data = [
+        "change-base.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+)
+
+harness_test(
     name = "size_ratchet_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
