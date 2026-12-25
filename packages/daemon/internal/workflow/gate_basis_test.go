@@ -320,8 +320,6 @@ func TestARegistrationOnABasisAnswersAWaitingRootAsItLeavesTheStep(t *testing.T)
 	}
 }
 
-// A root can register on an approved basis without a live ancestor tree. When the ancestor
-// starts, re-registration must not move the approval or tell the root twice.
 func TestABasisOnAnAncestorInNoLiveTreeStillOpens(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

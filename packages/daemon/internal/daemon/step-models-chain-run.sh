@@ -40,7 +40,7 @@ export XDG_CACHE_HOME=$HOME/.cache
 mkdir -p "$HOME"
 
 status=0
-"$inner" "$@" || status=$?
+"$TEST_SRCDIR/_main/bazel/go/wrapper.sh" "$inner" "$@" || status=$?
 if [ "$status" -ne 0 ]; then
   exit "$status"
 fi

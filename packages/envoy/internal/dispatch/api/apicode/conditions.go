@@ -160,6 +160,14 @@ var (
 	MapWalkTooLarge = Condition{"issue map walk too large"}
 	// OwnerIssueClosed is a write a closed issue refuses, into the issue or a row it owns.
 	OwnerIssueClosed = Condition{"issue closed"}
+	// IssueChecksUnpassed means another kind of non-passing answer makes a close non-retryable.
+	IssueChecksUnpassed = Condition{"the issue has a merged pull request and a check of its Verification document does not pass for a reason other than a failed read"}
+	// IssueChecksUnread means every non-passing answer is missing because its read failed.
+	IssueChecksUnread = Condition{"the issue has a merged pull request and each check of its Verification document that does not pass is one whose read failed"}
+	// IssueCloseChecksChanged means the stored inputs moved on every close attempt.
+	IssueCloseChecksChanged = Condition{"the stored inputs to the issue's Verification checks changed during every close attempt"}
+	// IssueCloseBasisMoves means the request would change which pull requests decide the checks.
+	IssueCloseBasisMoves = Condition{"closing the issue and changing the pull requests that decide its Verification checks in the same write"}
 	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.
 	PostWithdrawn = Condition{"post deleted"}
 	// DocumentDeleted is a request that reads or writes a document an earlier build's delete
@@ -329,7 +337,9 @@ var (
 	HandoffFromCookie = Condition{"handoff from a cookie caller"}
 	// RoleHolderNotTheDaemon is a role-holder set written by any actor but its project's Legion
 	// daemon session.
-	RoleHolderNotTheDaemon = Condition{"role holders from another than the project's daemon"}
+	RoleHolderNotTheDaemon           = Condition{"role holders from another than the project's daemon"}
+	ParentApprovalNotOwningArchitect = Condition{"approval from another than the child's parent architect"}
+	ParentApprovalExceedsAuthority   = Condition{"the child design needs a person's approval"}
 	// OutageNotYet is an outage write the project's state does not take yet: a join of an item
 	// while another item's outage is open, and an end of an item whose join has not opened its
 	// issue. Each is answered again by the same write once the other has landed, so its answer
@@ -1070,7 +1080,9 @@ var (
 	MemberStillOwns = Condition{"member still owns a project or a group"}
 	// AccessAccountMissing is an access answer read by a caller that is no verified service
 	// account DISPATCH_ACCESS_ACCOUNTS names.
-	AccessAccountMissing = Condition{"caller no access account"}
+	AccessAccountMissing   = Condition{"caller no access account"}
+	PrivacyStoreMissing    = Condition{"caller is not a listed privacy store or does not represent the named store"}
+	PrivacyRevisionNotOpen = Condition{"revision is not the project's open privacy preparation"}
 	// AccessPersonMissing is a read of a person's access answer that names no person.
 	AccessPersonMissing = Condition{"access answer names no person"}
 	// TokenProjectsInvalid is a personal token's list of projects past its bound, naming a project

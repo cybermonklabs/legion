@@ -120,11 +120,6 @@ func keysOf(body map[string]any) []string {
 	return keys
 }
 
-// A pane registration is POST /v1/oauth/exchange/pane-sessions with exactly the contract's body —
-// the session, the thumbprint of the pane's own key and the launch generation, 0 included — sent
-// under the box's machine identity: its subject token as the Authorization bearer and its
-// subject_token_type beside it, and no launcher proof. The broker's row as stored is its answer,
-// and the registration answers when that row lapses.
 func TestAPaneRegistrationSendsTheContractsBodyUnderTheMachineIdentity(t *testing.T) {
 	t.Parallel()
 	for _, generation := range []int64{7, 0} {
@@ -159,10 +154,6 @@ func TestAPaneRegistrationSendsTheContractsBodyUnderTheMachineIdentity(t *testin
 	}
 }
 
-// An answer that is not the registration as written is no registration: another session or
-// another key is an *AnswerMismatchError, a later generation a *SupersededError (a later launch's
-// row the broker kept), each permanent; an answer naming no machine, no expiry, or no JSON at all
-// is an error too, never a registration the pane could trade under.
 func TestAPaneRegistrationRefusesAnAnswerOtherThanTheWrite(t *testing.T) {
 	t.Parallel()
 	row := func(change func(map[string]any)) string {
@@ -210,9 +201,6 @@ func TestAPaneRegistrationRefusesAnAnswerOtherThanTheWrite(t *testing.T) {
 	}
 }
 
-// A registration names a key and is made under the box's identity, or it is not sent: no
-// thumbprint is a *MissingThumbprintError, permanent, and a client with no machine identity, or an
-// identity that cannot be read, sends nothing either, with an error that quotes no token.
 func TestAPaneRegistrationSendsNothingWithoutAKeyOrAnIdentity(t *testing.T) {
 	t.Parallel()
 	b, c, _ := newPaneBrokerStub(t)
@@ -233,12 +221,6 @@ func TestAPaneRegistrationSendsNothingWithoutAKeyOrAnIdentity(t *testing.T) {
 	}
 }
 
-// The broker's refusals reach the caller as *APIError with its code: a registrar it does not list
-// yet (403 PANE_REGISTRAR_NOT_LISTED) is no permanent refusal, since applying the deployment's
-// BROKER_PANE_REGISTRARS changes it with nothing of the daemon changed; a name another registrar
-// holds (409) and a body it refuses (400) are permanent. A 503 with a Retry-After is no permanent
-// refusal and closes the route: a registration made before the wait has passed, with no room in
-// its context for the wait, sends nothing.
 func TestAPaneRegistrationReadsTheBrokersRefusals(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -277,10 +259,6 @@ func TestAPaneRegistrationReadsTheBrokersRefusals(t *testing.T) {
 	}
 }
 
-// A pane's release is POST /v1/oauth/exchange/pane-sessions/release with exactly the contract's
-// body, the session and the generation, under the same machine identity. Only a 200 that names
-// the session sent says it is released, whether or not a live row was (released 0 or 1); any
-// other answer releases nothing and is an error, and a 404 or 405 is a broker with no such route.
 func TestAPaneReleaseSendsTheContractsBodyAndReadsTheAnswer(t *testing.T) {
 	t.Parallel()
 	b, c, _ := newPaneBrokerStub(t)
@@ -329,9 +307,6 @@ func TestAPaneReleaseSendsTheContractsBodyAndReadsTheAnswer(t *testing.T) {
 	}
 }
 
-// A pane's key is the key `agent-secrets keygen` writes as key.pem — a PKCS#8 P-256 private key
-// in one PEM block — and its thumbprint is RFC 7638's over that key's public JWK, here computed
-// from the members the RFC names rather than by the code under test. Each call is a fresh key.
 func TestANewPaneKeyIsAP256KeyInPKCS8AndItsThumbprint(t *testing.T) {
 	t.Parallel()
 	first, thumb, err := NewPaneKey()

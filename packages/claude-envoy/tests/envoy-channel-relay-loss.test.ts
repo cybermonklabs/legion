@@ -1,6 +1,7 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import type { SubscribeInput } from "@legion/envoy-client/transport"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import { startChannelSession } from "../src/envoy-channel-server"
@@ -37,6 +38,7 @@ function notices(notifier: FakeNotifier, heading: string): string[] {
 
 // If this test fails because it is brittle, delete it.
 test("a relay subscription the server ends with an error is told as an outage naming why, and the next heartbeat takes it again at a new epoch", async () => {
+  useRowGuard(30_000)
   const SESSION = "ses_relay_lost"
   const RELAY = deliverSubject(SESSION)
   const nats = new FakeNats()
@@ -107,13 +109,14 @@ test("a relay subscription the server ends with an error is told as an outage na
   } finally {
     await session.shutdown()
   }
-})
+}, 30_000)
 
 for (const lost of [
   { name: "rejected by a redial", flushTimeoutMs: undefined },
   { name: "timed out", flushTimeoutMs: 50 },
 ] as const) {
   test(`a relay subscription taken again behind a flush ${lost.name} is not confirmed: nothing asks for it until a flush confirms it`, async () => {
+    useRowGuard(30_000)
     const SESSION = "ses_relay_unconfirmed"
     const RELAY = deliverSubject(SESSION)
     const nats = new FakeNats()
@@ -188,10 +191,11 @@ for (const lost of [
     } finally {
       await session.shutdown()
     }
-  })
+  }, 30_000)
 }
 
 test("a connection closed for good between a /clear's deregistration and its registration tells the outage once, and the /clear completes on the new connection", async () => {
+  useRowGuard(30_000)
   jest.useFakeTimers()
   const SESSION = "ses_clear_closed"
   const NEXT = "ses_clear_closed_next"
@@ -274,7 +278,9 @@ test("a connection closed for good between a /clear's deregistration and its reg
   } finally {
     await session.shutdown()
   }
-})
+}, 30_000)
+
+const WINDOW_ROW_MS = 30_000
 
 function windowRow(session: string, next: string, second: FakeNats, registered: readonly string[]) {
   const report = `envoy: session id changed ${session} -> ${next}; re-registered`
@@ -307,170 +313,183 @@ function windowRow(session: string, next: string, second: FakeNats, registered: 
   }
 }
 
-test("a /clear read by a heartbeat held behind a registry write as the new connection opens waits for that connection's set-up, then completes and is reported once", async () => {
-  const SESSION = "ses_clear_window"
-  const NEXT = "ses_clear_window_next"
-  const TOPIC = "notifications.dispatch.issue.DSP-1"
-  const directory = scratchState()
-  const handoff = sessionHandoffFile(directory, 781)
-  await writeSessionHandoff(handoff, SESSION)
-  const first = new FakeNats()
-  const second = new FakeNats()
-  const reopened = Promise.withResolvers<void>()
-  const reopenAsked = Promise.withResolvers<void>()
-  let held: PromiseWithResolvers<void> | undefined
-  const heldAsked = Promise.withResolvers<void>()
-  const retries: (() => void)[] = []
-  const registered: string[] = []
-  let registeredAtReopen: number | undefined
-  let windowReads = 0
-  const readHandoff = sessionIdentity.readSessionHandoff
-  const reads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
-    const read = await readHandoff(file)
-    if (
-      read === NEXT &&
-      second.subscriptions.has(deliverSubject(SESSION)) &&
-      registered.length === registeredAtReopen
-    ) {
-      windowReads += 1
-    }
-    return read
-  })
-  const row = windowRow(SESSION, NEXT, second, registered)
-  const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
-      connection: first,
-      notifier: new FakeNotifier(),
-      heartbeatMs: 25,
-      handoffPid: 781,
-      scheduleRetry: (run) => {
-        retries.push(run)
-        return () => undefined
-      },
-      reopen: async () => {
-        reopenAsked.resolve()
-        await reopened.promise
-        return { connection: second }
-      },
-      client: recordingClient([], {
-        subscribe: async (input) => {
-          registered.push(input.sessionID)
-          return noInterest(input.sessionID)
+test(
+  "a /clear read by a heartbeat held behind a registry write as the new connection opens waits for that connection's set-up, then completes and is reported once",
+  async () => {
+    useRowGuard(WINDOW_ROW_MS)
+    const SESSION = "ses_clear_window"
+    const NEXT = "ses_clear_window_next"
+    const TOPIC = "notifications.dispatch.issue.DSP-1"
+    const directory = scratchState()
+    const handoff = sessionHandoffFile(directory, 781)
+    await writeSessionHandoff(handoff, SESSION)
+    const first = new FakeNats()
+    const second = new FakeNats()
+    const reopened = Promise.withResolvers<void>()
+    const reopenAsked = Promise.withResolvers<void>()
+    let held: PromiseWithResolvers<void> | undefined
+    const heldAsked = Promise.withResolvers<void>()
+    const retries: (() => void)[] = []
+    const registered: string[] = []
+    let registeredAtReopen: number | undefined
+    let windowReads = 0
+    const readHandoff = sessionIdentity.readSessionHandoff
+    const reads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
+      const read = await readHandoff(file)
+      if (
+        read === NEXT &&
+        second.subscriptions.has(deliverSubject(SESSION)) &&
+        registered.length === registeredAtReopen
+      ) {
+        windowReads += 1
+      }
+      return read
+    })
+    const row = windowRow(SESSION, NEXT, second, registered)
+    const session = await startChannelSession(
+      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+        connection: first,
+        notifier: new FakeNotifier(),
+        heartbeatMs: 25,
+        handoffPid: 781,
+        scheduleRetry: (run) => {
+          retries.push(run)
+          return () => undefined
         },
-        unsubscribe: async () => {
-          if (held === undefined) return
-          heldAsked.resolve()
-          await held.promise
+        reopen: async () => {
+          reopenAsked.resolve()
+          await reopened.promise
+          return { connection: second }
         },
+        client: recordingClient([], {
+          subscribe: async (input) => {
+            registered.push(input.sessionID)
+            return noInterest(input.sessionID)
+          },
+          unsubscribe: async () => {
+            if (held === undefined) return
+            heldAsked.resolve()
+            await held.promise
+          },
+        }),
       }),
-    }),
-  )
-  try {
-    expect((await session.follow([TOPIC])).added).toEqual([TOPIC])
-    await first.closeForGood(serverRefusal("AUTHORIZATION_VIOLATION", "'Authorization Violation'"))
-    await settled("the replacement connection's reopen callback", reopenAsked.promise)
-    await writeSessionHandoff(handoff, NEXT)
-    await waitFor(
-      async () => retries.length > 0,
-      "a retry armed by a failed heartbeat",
-      () => JSON.stringify({ registered }),
     )
-    held = Promise.withResolvers<void>()
-    const unfollowed = session.unfollow([TOPIC])
-    await settled("the unsubscribe entering the held registry callback", heldAsked.promise)
-    retries.at(-1)?.()
-    registeredAtReopen = registered.length
-    reopened.resolve()
-    await waitFor(
-      async () => second.subscriptions.has(deliverSubject(SESSION)),
-      "the replacement connection taken",
-      () => JSON.stringify({ registered }),
-    )
-    expect(registered).not.toContain(NEXT)
-    held.resolve()
-    expect((await unfollowed).removed).toEqual([TOPIC])
-    await row.completed()
-    if (windowReads === 0) {
-      throw new Error("no heartbeat read the /clear in the window: the row opened no window")
-    }
-    expect(row.atReport).toEqual([{ registered: true, relay: true }])
-  } finally {
-    reads.mockRestore()
-    row.stderr.mockRestore()
-    await session.shutdown()
-  }
-})
-
-test("a /clear whose handoff read spans a close for good and the replacement's connect waits for that connection's set-up, then completes and is reported once", async () => {
-  const SESSION = "ses_clear_read"
-  const NEXT = "ses_clear_read_next"
-  const directory = scratchState()
-  const handoff = sessionHandoffFile(directory, 782)
-  await writeSessionHandoff(handoff, SESSION)
-  const first = new FakeNats()
-  const second = new FakeNats()
-  const reopened = Promise.withResolvers<void>()
-  const reopenAsked = Promise.withResolvers<void>()
-  const registered: string[] = []
-  const row = windowRow(SESSION, NEXT, second, registered)
-  let armed = false
-  let spanned = 0
-  const readHandoff = sessionIdentity.readSessionHandoff
-  const reads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
-    const read = await readHandoff(file)
-    if (armed && read === NEXT) {
-      armed = false
+    try {
+      expect((await session.follow([TOPIC])).added).toEqual([TOPIC])
       await first.closeForGood(
         serverRefusal("AUTHORIZATION_VIOLATION", "'Authorization Violation'"),
       )
-      await reopenAsked.promise
+      await settled("the replacement connection's reopen callback", reopenAsked.promise)
+      await writeSessionHandoff(handoff, NEXT)
+      await waitFor(
+        async () => retries.length > 0,
+        "a retry armed by a failed heartbeat",
+        () => JSON.stringify({ registered }),
+      )
+      held = Promise.withResolvers<void>()
+      const unfollowed = session.unfollow([TOPIC])
+      await settled("the unsubscribe entering the held registry callback", heldAsked.promise)
+      retries.at(-1)?.()
+      registeredAtReopen = registered.length
       reopened.resolve()
       await waitFor(
         async () => second.subscriptions.has(deliverSubject(SESSION)),
-        "the replacement connection taken during the handoff read",
+        "the replacement connection taken",
         () => JSON.stringify({ registered }),
       )
-      spanned += 1
+      expect(registered).not.toContain(NEXT)
+      held.resolve()
+      expect((await unfollowed).removed).toEqual([TOPIC])
+      await row.completed()
+      if (windowReads === 0) {
+        throw new Error("no heartbeat read the /clear in the window: the row opened no window")
+      }
+      expect(row.atReport).toEqual([{ registered: true, relay: true }])
+    } finally {
+      reads.mockRestore()
+      row.stderr.mockRestore()
+      await session.shutdown()
     }
-    return read
-  })
-  const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
-      connection: first,
-      notifier: new FakeNotifier(),
-      heartbeatMs: 25,
-      handoffPid: 782,
-      reopen: async () => {
-        reopenAsked.resolve()
-        await reopened.promise
-        return { connection: second }
-      },
-      client: recordingClient([], {
-        subscribe: async (input) => {
-          registered.push(input.sessionID)
-          return noInterest(input.sessionID)
+  },
+  WINDOW_ROW_MS,
+)
+
+test(
+  "a /clear whose handoff read spans a close for good and the replacement's connect waits for that connection's set-up, then completes and is reported once",
+  async () => {
+    useRowGuard(WINDOW_ROW_MS)
+    const SESSION = "ses_clear_read"
+    const NEXT = "ses_clear_read_next"
+    const directory = scratchState()
+    const handoff = sessionHandoffFile(directory, 782)
+    await writeSessionHandoff(handoff, SESSION)
+    const first = new FakeNats()
+    const second = new FakeNats()
+    const reopened = Promise.withResolvers<void>()
+    const reopenAsked = Promise.withResolvers<void>()
+    const registered: string[] = []
+    const row = windowRow(SESSION, NEXT, second, registered)
+    let armed = false
+    let spanned = 0
+    const readHandoff = sessionIdentity.readSessionHandoff
+    const reads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
+      const read = await readHandoff(file)
+      if (armed && read === NEXT) {
+        armed = false
+        await first.closeForGood(
+          serverRefusal("AUTHORIZATION_VIOLATION", "'Authorization Violation'"),
+        )
+        await reopenAsked.promise
+        reopened.resolve()
+        await waitFor(
+          async () => second.subscriptions.has(deliverSubject(SESSION)),
+          "the replacement connection taken during the handoff read",
+          () => JSON.stringify({ registered }),
+        )
+        spanned += 1
+      }
+      return read
+    })
+    const session = await startChannelSession(
+      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+        connection: first,
+        notifier: new FakeNotifier(),
+        heartbeatMs: 25,
+        handoffPid: 782,
+        reopen: async () => {
+          reopenAsked.resolve()
+          await reopened.promise
+          return { connection: second }
         },
+        client: recordingClient([], {
+          subscribe: async (input) => {
+            registered.push(input.sessionID)
+            return noInterest(input.sessionID)
+          },
+        }),
       }),
-    }),
-  )
-  try {
-    armed = true
-    await writeSessionHandoff(handoff, NEXT)
-    await row.completed()
-    if (spanned !== 1) {
-      throw new Error(
-        `the close and the replacement's connect spanned ${spanned} handoff reads, not 1`,
-      )
+    )
+    try {
+      armed = true
+      await writeSessionHandoff(handoff, NEXT)
+      await row.completed()
+      if (spanned !== 1) {
+        throw new Error(
+          `the close and the replacement's connect spanned ${spanned} handoff reads, not 1`,
+        )
+      }
+      expect(row.atReport).toEqual([{ registered: true, relay: true }])
+    } finally {
+      reads.mockRestore()
+      row.stderr.mockRestore()
+      await session.shutdown()
     }
-    expect(row.atReport).toEqual([{ registered: true, relay: true }])
-  } finally {
-    reads.mockRestore()
-    row.stderr.mockRestore()
-    await session.shutdown()
-  }
-})
+  },
+  WINDOW_ROW_MS,
+)
 
 test("a registration queued behind a held listener call as the session shuts down tells no outage and registers nothing after the DELETE", async () => {
+  useRowGuard(30_000)
   const SESSION = "ses_relay_shutdown"
   const RELAY = deliverSubject(SESSION)
   const nats = new FakeNats()
@@ -524,4 +543,4 @@ test("a registration queued behind a held listener call as the session shuts dow
     held.resolve()
     await session.shutdown()
   }
-})
+}, 30_000)

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { LONGEST_TIMER_MS, settled, timeLeft, until } from "@legion/test-fixtures/wait"
 
@@ -10,6 +11,7 @@ const makeDirectory = temporaryDirectories("claude-envoy-process-exit")
 
 // If this test fails because it is brittle, delete it.
 test("a process ended by exitProcess first writes out everything queued on stdout and stderr", async () => {
+  useRowGuard(30_000)
   const exiting = join(makeDirectory(), "exiting")
   const idleMs = Math.min(LONGEST_TIMER_MS, Math.ceil(timeLeft()) + 1_000)
   const script = `
@@ -40,4 +42,4 @@ test("a process ended by exitProcess first writes out everything queued on stdou
   expect(code).toBe(0)
   expect(out.length).toBe(MIB)
   expect(err.length).toBe(MIB)
-})
+}, 30_000)

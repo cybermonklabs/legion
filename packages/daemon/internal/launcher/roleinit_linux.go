@@ -204,7 +204,11 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 				}
 				return fmt.Errorf("the role's %s directory: %w", filepath.Base(source), err)
 			}
-			if err := place(func() error { return bindMount(source, path) }); err != nil {
+			bind := bindMount
+			if replaced.readOnly {
+				bind = bindReadOnly
+			}
+			if err := place(func() error { return bind(source, path) }); err != nil {
 				return fmt.Errorf("bind %s at %s: %w", source, path, err)
 			}
 		case roleOverlaid:

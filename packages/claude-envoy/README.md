@@ -814,6 +814,7 @@ CODEX_SMOKE_CONFIG="$HOME/.config/codex/smoke.toml" \
 The plugin ships the skills this section names.
 `claude-envoy:using-dispatch` explains the work record, `claude-envoy:asking-well` covers questions
 for a person, and `claude-envoy:dispatch-writing-specs` covers specs and plans.
+`claude-envoy:dispatch-decision-support` finds linked earlier answers and repository principles for the caller's ask, without choosing for the person.
 `claude-envoy:dispatch-first` is the injected routing text.
 `claude-envoy:envoy`, `claude-envoy:agent-secrets`, `claude-envoy:asd-ste100` and
 `claude-envoy:plain-words` cover messaging, credentials and writing.

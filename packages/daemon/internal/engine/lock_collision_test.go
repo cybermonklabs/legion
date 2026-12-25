@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Text order of distinct keys is not necessarily the order of their advisory lock IDs: the two
-// indicated tree names hash to the same lock. Test both that collision and a non-colliding control.
 func TestHashedKeyCollisionDoesNotDeadlock(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

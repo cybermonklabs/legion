@@ -50,7 +50,6 @@ type ComposedCore = composedCore
 
 func Composed(c Core) ComposedCore { return composedCore{Core: c, step: stepWorkflow} }
 
-// LostWorkerKey and ParseLostWorkerKey are the writer and the one reader of a worker-loss mark.
 var (
 	LostWorkerKey      = lostWorkerKey
 	ParseLostWorkerKey = parseLostWorkerKey
@@ -62,11 +61,6 @@ func (c Core) PullRequestOf(issue record.Issue, pr record.PullRequest) workflow.
 	return c.pullRequestOf(issue, pr)
 }
 
-// StartReportOf is the report row and the phase the carrier's start of f, an owe_task or an
-// await_agent of subject, carries to the engine, as the carrier composes that start (owedStart on
-// the owed task's line, owedOn), read in tx through c's store: the row a start entering its place
-// hands Engine.EnterStep, and the row and the phase a start where the task stands hands
-// Engine.StartStep.
 func (c Core) StartReportOf(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) (record.PhaseRow, phase.Phase, error) {
 	on, err := c.owedOn(ctx, tx, subject, f.Owe.Task, f.Owe.Place)
 	if err != nil {

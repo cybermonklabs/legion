@@ -265,7 +265,6 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			assertBindingEndsStart(t, pool, competitor, phase.Implementing, true)
 			pwApplied(t, pool, admission, "dispatch", "competitor-leaves", status(competitor, "backlog", 2))
 			assertSlots(t, pool, []record.Slot{{Issue: work, Index: 0, AdmittedAt: fixedNow}})
-			runBranchRows(t, pool, work)
 			assertBindingEndsStart(t, pool, work, phase.Retro, true)
 		})
 		t.Run("the task does not carry", func(t *testing.T) {

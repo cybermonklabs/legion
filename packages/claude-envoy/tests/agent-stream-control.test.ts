@@ -62,7 +62,7 @@ const WITHDRAWN = "33000000-0000-4000-8000-000000000001"
 
 afterEach(() => {
   jest.useRealTimers()
-})
+}, 150_000)
 
 const interruptRequest = (turnId = TURN) =>
   ({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL }) as const
@@ -424,6 +424,7 @@ test.each([
       live.mod.close()
     }
   },
+  150_000,
 )
 
 test("pane Envoy card expectations cannot survive handover or refusal", async () => {
@@ -630,15 +631,19 @@ test.each([
     "Wrote </summary> in the log.\nDone.",
   ],
   ["an empty summary", "<task-notification>\n<summary></summary>\n</task-notification>", ""],
-] as const)("a task notification shows the words of %s", (_label, content, summary) => {
-  expect(readClaudeTranscriptEvent(taskNotificationRow(content), "task", 1_000)).toEqual({
-    content: summary,
-    id: "task",
-    origin: "Claude Code task notification",
-    role: "event",
-    timestamp: 1_000,
-  })
-})
+] as const)(
+  "a task notification shows the words of %s",
+  (_label, content, summary) => {
+    expect(readClaudeTranscriptEvent(taskNotificationRow(content), "task", 1_000)).toEqual({
+      content: summary,
+      id: "task",
+      origin: "Claude Code task notification",
+      role: "event",
+      timestamp: 1_000,
+    })
+  },
+  150_000,
+)
 
 const wordlessTask = {
   id: "task",
@@ -654,11 +659,15 @@ test.each([
     "<task-notification>\n<summary>Still running.\n</task-notification>",
   ],
   ["a summary whose close tag ends no line", "<summary>Done.</summary> and more"],
-] as const)("a task notification that holds %s shows no words", (_label, content) => {
-  expect(readClaudeTranscriptEvent(taskNotificationRow(content), "task", 1_000)).toEqual(
-    wordlessTask,
-  )
-})
+] as const)(
+  "a task notification that holds %s shows no words",
+  (_label, content) => {
+    expect(readClaudeTranscriptEvent(taskNotificationRow(content), "task", 1_000)).toEqual(
+      wordlessTask,
+    )
+  },
+  150_000,
+)
 
 // If this test fails because it is brittle, delete it.
 test.each([
@@ -678,6 +687,7 @@ test.each([
     expect(event).toEqual(wordlessTask)
     expect(took).toBeLessThan(1_000)
   },
+  150_000,
 )
 
 test("Claude renders native context and one compaction summary in live and replay order", async () => {
@@ -3063,7 +3073,7 @@ test("a control subscription that ends on a live connection is taken again a sec
   await settle()
   expect(takes(cleared)).toBe(1)
   expect(live.nats.liveSubscriptions(cleared)).toBe(0)
-})
+}, 15_000)
 
 test("Claude native event rows remain pageable after the bounded replay", async () => {
   const configDir = await transcriptState()

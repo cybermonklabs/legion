@@ -160,7 +160,6 @@ for (const host of HOSTS) {
   test(
     `${host.name}: a stop while that replacement is dialed ends the dial, and the server exits 0 leaving no connection open`,
     async () => {
-      useRowGuard(ROW_TIMEOUT_MS)
       const run = await startWithPendingFlush(host)
       const { broker, server, stderr } = run
       broker.refuseConnects = true

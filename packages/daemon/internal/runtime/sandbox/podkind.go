@@ -201,6 +201,9 @@ func issueWorkspaceDir(repository ghrepo.Repository, issue string, virtual bool)
 }
 
 func (issuePod) labels(project string, l launch) map[string]string {
+	if l.pool {
+		return map[string]string{labelProject: project, labelPool: poolGuest}
+	}
 	return map[string]string{
 		labelProject: project,
 		labelTree:    labelValue(l.spec.Tree),
@@ -261,6 +264,9 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 		mounts = append(mounts, vwsMount(corev1.MountPropagationHostToContainer))
 		sidecar = []corev1.Container{r.vwsSidecar(l)}
 	}
+	if l.pool {
+		return sidecar
+	}
 	return append(sidecar, corev1.Container{
 		Name:            initContainer,
 		Image:           r.image,
@@ -275,6 +281,16 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 
 func (r *Runtime) vwsSidecar(l launch) corev1.Container {
 	owner := fmt.Sprintf("%d:%d", podUser, podUser)
+	secrets := []corev1.VolumeMount{
+		{Name: provisionVolume, MountPath: ProvisionDir, ReadOnly: true},
+		{Name: vwsGitCacheVolume, MountPath: vwsGitCacheCADir, ReadOnly: true},
+	}
+	if l.pool {
+		secrets = []corev1.VolumeMount{
+			{Name: storeTokenVolume, MountPath: ProvisionDir, ReadOnly: true},
+			{Name: storeTokenVolume, MountPath: vwsGitCacheCADir, ReadOnly: true},
+		}
+	}
 	return corev1.Container{
 		Name:  vwsContainer,
 		Image: r.image,
@@ -289,12 +305,8 @@ func (r *Runtime) vwsSidecar(l launch) corev1.Container {
 			PeriodSeconds:    1,
 			FailureThreshold: 120,
 		},
-		VolumeDevices: []corev1.VolumeDevice{{Name: vwsDiskVolume, DevicePath: vwsDiskDevice}},
-		VolumeMounts: []corev1.VolumeMount{
-			vwsMount(corev1.MountPropagationBidirectional),
-			{Name: provisionVolume, MountPath: ProvisionDir, ReadOnly: true},
-			{Name: vwsGitCacheVolume, MountPath: vwsGitCacheCADir, ReadOnly: true},
-		},
+		VolumeDevices:   []corev1.VolumeDevice{{Name: vwsDiskVolume, DevicePath: vwsDiskDevice}},
+		VolumeMounts:    append([]corev1.VolumeMount{vwsMount(corev1.MountPropagationBidirectional)}, secrets...),
 		Resources:       vwsResources(),
 		SecurityContext: &corev1.SecurityContext{Privileged: new(true), RunAsUser: new(int64(0)), RunAsNonRoot: new(false)},
 	}
@@ -314,6 +326,18 @@ func vwsResources() corev1.ResourceRequirements {
 }
 
 func (issuePod) initVolumes(r *Runtime, l launch) []corev1.Volume {
+	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
+	if l.pool {
+		disk := claimSpec(r.storageClass, l.virtual.DiskSize, l.kind, l.microVM)
+		disk.VolumeMode = new(corev1.PersistentVolumeBlock)
+		return []corev1.Volume{
+			{Name: storeTokenVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
+				Medium: corev1.StorageMediumMemory, SizeLimit: new(resource.MustParse(storeTokenSize)),
+			}}},
+			{Name: tempVolume, VolumeSource: memory},
+			{Name: vwsDiskVolume, VolumeSource: ephemeralDisk(disk)},
+		}
+	}
 	items := r.provisionItems()
 	if l.virtual != nil {
 		items = r.virtualProvisionItems()
@@ -363,11 +387,20 @@ func (k issuePod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvV
 		{Name: configVolume, MountPath: xdgConfigHome},
 	}
 	var flags []string
-	if l.virtual != nil {
+	var extra []corev1.VolumeMount
+	switch {
+	case l.pool:
+		shared = append(shared, vwsMount(corev1.MountPropagationHostToContainer))
+		flags = append(flags, "--"+launcher.PoolFlag)
+		extra = append(extra,
+			corev1.VolumeMount{Name: poolTokenVolume, MountPath: RolesDir + "/" + launcher.PoolTokenDirName, ReadOnly: true},
+			corev1.VolumeMount{Name: storeTokenVolume, MountPath: RolesDir + "/" + launcher.StoreTokenDirName},
+			corev1.VolumeMount{Name: tempVolume, MountPath: RolesDir + "/" + launcher.WorkspaceInitTempDirName},
+		)
+	case l.virtual != nil:
 		shared = append(shared, vwsMount(corev1.MountPropagationHostToContainer))
 		flags = append(flags, "--"+launcher.WorkspaceFlag, l.workspace)
 	}
-	var extra []corev1.VolumeMount
 	if r.testPostgres {
 		flags = append(flags, "--test-postgres")
 		if r.testPostgresDisk != nil {
@@ -382,7 +415,7 @@ func (k issuePod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvV
 }
 
 func (r *Runtime) rolesDirLauncher(k podKind, l launch, resolved []corev1.EnvVar, providersMounts, shared []corev1.VolumeMount, flags []string, extra []corev1.VolumeMount) corev1.Container {
-	roles, own := r.rolesDirLayout(l.roles)
+	roles, own := r.rolesDirLayout(l.roles, l.pool)
 	return corev1.Container{
 		Name:  k.container(),
 		Image: r.image,
@@ -396,14 +429,14 @@ func (r *Runtime) rolesDirLauncher(k podKind, l launch, resolved []corev1.EnvVar
 	}
 }
 
-func (r *Runtime) rolesDirLayout(roles []claim.Role) (command []string, mounts []corev1.VolumeMount) {
+func (r *Runtime) rolesDirLayout(roles []claim.Role, written bool) (command []string, mounts []corev1.VolumeMount) {
 	command = []string{"--roles-dir", RolesDir}
 	for _, role := range roles {
 		command = append(command, roleFlag, string(role))
 		dir := roleDir(role)
 		mounts = append(mounts,
-			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumeLauncher, role), MountPath: dir + "/" + launcher.RoleLauncherDir, ReadOnly: true},
-			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumeGH, role), MountPath: dir + "/" + launcher.RoleGHDir, ReadOnly: true},
+			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumeLauncher, role), MountPath: dir + "/" + launcher.RoleLauncherDir, ReadOnly: !written},
+			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumeGH, role), MountPath: dir + "/" + launcher.RoleGHDir, ReadOnly: !written},
 			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumePrivate, role), MountPath: dir + "/" + launcher.RolePrivateDir},
 			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumeState, role), MountPath: dir + "/" + launcher.RoleStateDir},
 		)
@@ -493,6 +526,12 @@ func (issuePod) mainVolumes(r *Runtime, l launch) []corev1.Volume {
 	if l.virtual != nil {
 		volumes = append(volumes, corev1.Volume{Name: vwsVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
 			Medium: corev1.StorageMediumMemory, SizeLimit: new(resource.MustParse("16Mi")),
+		}}})
+	}
+	if l.pool {
+		volumes = append(volumes, corev1.Volume{Name: poolTokenVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: poolSecretName(l.name), Items: []corev1.KeyToPath{{Key: LauncherTokenFile, Path: LauncherTokenFile}},
+			DefaultMode: new(int32(0o440)),
 		}}})
 	}
 	if !r.testPostgres {

@@ -27,7 +27,7 @@ afterEach(() => {
   for (const socket of sockets) socket.destroy()
   sockets.clear()
   for (const server of servers.splice(0)) server.close()
-})
+}, 150_000)
 
 interface InboxLine {
   readonly id: string

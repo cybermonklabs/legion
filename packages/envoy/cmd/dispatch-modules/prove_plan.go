@@ -127,7 +127,7 @@ func (pl *proofPlanner) scratchNote(run int, m string, more ...string) {
 func proofNote(parent string, dependsOn, claims []string) string {
 	text := "---\ntitle: A scratch note of dispatch-modules prove\nparent: " + parent + "\n"
 	if len(dependsOn) > 0 {
-		text += "depends_on: [" + strings.Join(dependsOn, ", ") + "]\n"
+		text += "depends_on: {" + strings.Join(dependsOn, ": build, ") + ": build}\n"
 	}
 	text += "paths:\n"
 	for _, c := range claims {

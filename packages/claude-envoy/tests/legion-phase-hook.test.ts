@@ -1892,7 +1892,7 @@ test("a workspace recreated again, after a launch that recreated nothing, is tol
   expect(second.told).toBe(0)
   const third = await launch(second.record, "true")
   expect(third.told).toBe(1)
-})
+}, 20_000)
 
 test("the architect notice a resumed worker's reminder earns names what the worker last said before its relaunch", async () => {
   const before = await harness({

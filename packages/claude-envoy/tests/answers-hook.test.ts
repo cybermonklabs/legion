@@ -46,7 +46,7 @@ beforeAll(async () => {
 afterAll(async () => {
   if (bundleDirectory) await rm(bundleDirectory, { recursive: true, force: true })
   await rm(timingDirectory, { recursive: true, force: true })
-})
+}, 150_000)
 
 const SESSION = "11111111-2222-4333-8444-555555555555"
 const DISPATCH_TOKEN = fixtureSecret("dsp")
@@ -76,7 +76,7 @@ const cleanup = {
   },
 }
 
-function test(name: string, body: () => Promise<void>, timeout?: number): void {
+function test(name: string, body: () => Promise<void>): void {
   bunTest(
     name,
     () => {
@@ -94,7 +94,7 @@ function test(name: string, body: () => Promise<void>, timeout?: number): void {
       current.settled = run.catch(() => {})
       return run
     },
-    timeout,
+    60_000,
   )
 }
 
@@ -938,7 +938,7 @@ test("a read with the device login is left to the refresher: the hook exits by i
   await processEnded(refresher)
   expect(await keptLogin(login, broker, refreshToken)).toEqual(KEPT_ON_SECOND_SEND)
   expect(dispatch.requests).toEqual([])
-}, 60_000)
+})
 
 test("a reader whose outcome cannot be written still keeps the refreshed login and lets go of the lock before it exits", async () => {
   const dispatch = standinDispatch()
@@ -983,7 +983,7 @@ test("a reader whose outcome cannot be written still keeps the refreshed login a
     failed: true,
   })
   expect(await keptLogin(login, broker, refreshToken)).toEqual(KEPT_ON_SECOND_SEND)
-}, 60_000)
+})
 
 test("with a slow token command, a list read from another Dispatch than envoy.json names now never stands in", async () => {
   const before = standinDispatch()

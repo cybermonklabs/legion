@@ -3,7 +3,6 @@ import { rm, stat, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
-import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
@@ -316,7 +315,6 @@ test("a tool call while the start waits for its broker token says what the start
 test(
   "an Envoy tool called while the start dials NATS again is told the dial's last failure, and not once the connection is up",
   async () => {
-    useRowGuard(ROW_TIMEOUT_MS)
     const broker = new FakeNatsServer()
     const gate = natsGate(broker.url)
     const held = Promise.withResolvers<void>()

@@ -95,7 +95,7 @@ func TestOnMainTable(t *testing.T) {
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
 				"task t: at=1 state=passed wait= pass=0 pull= joinAttempt=0"},
 			control: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
-				"task t: at=1 state=running wait=join pass=1 pull= joinAttempt=1", "effect join task=t attempt=1"}},
+				"task t: at=1 state=running wait= pass=1 pull= joinAttempt=1", "effect start_carried_task task=t"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

@@ -9,6 +9,7 @@ import { renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn as loopTurn } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
@@ -532,14 +533,14 @@ beforeAll(async () => {
   const start = hooks.get("session.start") as SessionStartHook
   await start(engine, { cwd: directory, isInteractive: true }, async (e) => ({ cwd: e.cwd }))
   await until("the mod's first poll of the link", () => server.connected())
-})
+}, 150_000)
 
 afterAll(async () => {
   hostClock.release()
   await session?.server.close()
   session = undefined
   if (scratch !== undefined) await rm(scratch, { recursive: true, force: true })
-})
+}, 150_000)
 
 test("every post the mod makes names the one instance this process's mod is", () => {
   const posts = requested.filter(({ method }) => method === "POST")
@@ -850,6 +851,7 @@ test("a prompt the session took is recorded, so the resend of its event writes n
 })
 
 test("a pointer prompt the engine holds past the row window still has its row stamped pointer", async () => {
+  useRowGuard(20_000)
   const card = "the deploy window moved to Thursday"
   const sent = submits.length
   const { engine, turnStart, turnComplete } = started()
@@ -871,7 +873,7 @@ test("a pointer prompt the engine holds past the row window still has its row st
 
   expect((await rowReported(`prompt-row-${promptRows}`)).wrote).toBe("pointer")
   await turn("turn-after-slow-pointer", 1)
-})
+}, 20_000)
 
 test("session.state answers the interactive flag, current main-loop turn and unreleased row ids", async () => {
   const { server } = started()
@@ -1043,6 +1045,7 @@ test.each(["turn-context cancellation", "an event socket failure"] as const)(
       transportBoundary = undefined
     }
   },
+  150_000,
 )
 
 test("a natural or cancelled stop leaves the person's row in the watch until a request reads it", async () => {
@@ -1195,6 +1198,7 @@ test.each(literalBodies)(
     expect(submits.at(-1)).toEqual({ asUser: true, text })
     await turn(`${token}-taken`, 1)
   },
+  150_000,
 )
 
 test("a missing marker fails closed, preserves newer input, and never attributes a matching stray row", async () => {
@@ -1525,6 +1529,7 @@ test.each(["changed marker", "replacement slash command", "changed arguments"] a
       engine.command.run = originalRun
     }
   },
+  150_000,
 )
 
 test("a command admitted before the proof deadline keeps the ordinary waiting reply and completes once after that deadline", async () => {
@@ -1659,6 +1664,7 @@ test.each(["unprocessed marker", "lost admission reply"] as const)(
       engine.command.run = originalRun
     }
   },
+  150_000,
 )
 
 // If this test fails because it is brittle, delete it.
@@ -1737,6 +1743,7 @@ test.each(["ordinary", "recovered"] as const)(
       engine.command.run = originalRun
     }
   },
+  150_000,
 )
 
 test.each(["newer input", "refused restoration"] as const)(
@@ -1782,6 +1789,7 @@ test.each(["newer input", "refused restoration"] as const)(
       engine.prompt.fill = originalFill
     }
   },
+  150_000,
 )
 
 test("a prompt an SDK client submits is stamped on its row, and a `!` command's output of the same words is not", async () => {

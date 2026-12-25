@@ -80,7 +80,7 @@ func (r *Runtime) readOrigin(ctx context.Context, repo ghrepo.Repository) (map[s
 }
 
 func (r *Runtime) podRepository(issue, podUID string) (ghrepo.Repository, bool) {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return ghrepo.Repository{}, false
 	}

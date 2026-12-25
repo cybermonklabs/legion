@@ -1611,15 +1611,6 @@ type PodBackstopDue struct {
 
 func (f PodBackstopDue) namedIssue() (string, bool) { return f.Issue, true }
 
-// OlderPluginTask is the boot's step for one live claim whose session registered a plugin below
-// the floor a phase worker's task needs (workflow.Config.TaskPluginFloor), that is up between
-// turns and holds no task (internal/daemon's raisePluginFloors). Its handler queues the task the
-// Legion plugin's ask for its agent's task would answer the claim — the resume task of the phase it
-// owes, or the owner step of the acceptance it owes — as a start row carrying the floor, so the
-// restart onto a plugin that asks brings that task with it; a claim that owes neither is queued
-// nothing. The daemon applies it from the live claims at its boot, never from an event, and its id
-// names the claim, its launch and the floor, so one launch below one floor is one fact. Run is the
-// issue generation the claim serves (supervise.Claim.ServingRun).
 type OlderPluginTask struct {
 	Issue string
 	Role  claim.Role

@@ -17,9 +17,18 @@ func TestALimitedMembersDeferredCarryUsesProjectNames(t *testing.T) {
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
 	seedMember(t, tree.database, tree.deps, accessRestricted, "restricted", "")
 	seedMember(t, tree.database, tree.deps, namedPersonAuthor, "full", "")
+	namedPersonStatus(t, "create a second visible project", dispatchRequest(t, tree.handler,
+		http.MethodPost, "/api/v1/projects", map[string]string{"key": "VISIBLE", "name": "Visible"}, "alice"), http.StatusCreated)
+	namedPersonStatus(t, "create an unseen project", dispatchRequest(t, tree.handler,
+		http.MethodPost, "/api/v1/projects", map[string]string{"key": "UNSEEN", "name": "Unseen"}, "alice"), http.StatusCreated)
 	accessWrite(t, tree.database, "list a limited member", func(tx pgx.Tx) error {
-		_, _, err := access.AddPrincipal(t.Context(), tx, tree.deps.Events, "ACME", access.PrincipalPerson,
-			accessRestricted, model.Actor{Kind: "user", ID: "alice"})
+		for _, project := range []string{"ACME", "VISIBLE"} {
+			if _, _, err := access.AddPrincipal(t.Context(), tx, tree.deps.Events, project, access.PrincipalPerson,
+				accessRestricted, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(t.Context(), `update projects set visibility = 'private' where key in ('VISIBLE', 'UNSEEN')`)
 		return err
 	})
 	for _, row := range []struct {
@@ -29,6 +38,8 @@ func TestALimitedMembersDeferredCarryUsesProjectNames(t *testing.T) {
 		{"unknown name", accessRestricted, "Dispatch names Yves Rivendell.", []int{2, 3}},
 		{"known outside name", accessRestricted, "Dispatch names Ada Lovelace.", []int{2, 3}},
 		{"known project author", accessRestricted, "Dispatch names Alice Harper.", []int{2}},
+		{"bare key in another visible project", accessRestricted, "Dispatch reads VISIBLE-1.", []int{2}},
+		{"bare key in an unseen project", accessRestricted, "Dispatch reads UNSEEN-1.", []int{2, 3}},
 		{"open viewer control", "alice", "Dispatch names Ada Lovelace.", []int{2}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

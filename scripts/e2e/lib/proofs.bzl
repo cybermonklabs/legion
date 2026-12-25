@@ -19,6 +19,13 @@ The script still makes its own checks and prints its own PASS or FAIL line, as i
 
 fixture_proof_test makes one entry script that judges committed fixtures a test: it runs a judge
 (consumer-lag-judge.sh, trees-in-flight-judge.sh) over scripts/e2e/testdata and needs jq alone.
+
+live_proofs also makes pane-environment-tmux.sh, the one pane proof that needs no root, a test
+(pane_environment_tmux_test). Run by hand, it builds legion, legiond and a nats-server with the
+host go and reads the PostgreSQL LEGION_E2E_PG_DSN names. The target hands it Bazel's legion and
+legiond in LEGION_TEST_BUILD_LEGION and LEGION_TEST_BUILD_LEGIOND, nats-server 2.15.4 in
+LEGION_E2E_NATS_BIN, the postgres service's server in LEGION_TEST_PG_DSN, and the pinned jq, psql
+and tmux, so it too builds nothing and reaches no network.
 """
 
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
@@ -27,6 +34,8 @@ load(":composed-readers.bzl", "composed_readers")
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
 _NATS_SERVER = "//bazel/tools:nats_server_2_15_4"
 _LOOPBACKHOST = "//packages/envoy/internal/testnats/cmd/loopbackhost"
+_LEGION = "//packages/daemon/cmd/legion"
+_LEGIOND = "//packages/daemon/cmd/legiond"
 
 _ENVOY_COMMANDS = {
     "LEGION_TEST_BUILD_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
@@ -43,7 +52,7 @@ _DAEMON_PROOF_ENVOY = {
 def _runfile(label):
     return "$(rlocationpath %s)" % label
 
-def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, driver = _DRIVER, **kwargs):
+def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, driver = _DRIVER, part = None, **kwargs):
     """The entry script scripts/e2e/<script> as the test <its name less .sh, - as _>_test.
 
     Args:
@@ -57,6 +66,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
       env: variables beyond those that hand the run its inputs.
       cli: run the checkout's Dispatch CLI with the declared Bun install.
       driver: the Go test binary that drives the proof.
+      part: one part of a script that can run directly from the read-only runfiles.
       **kwargs: passed to tool_harness_test.
     """
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
@@ -74,10 +84,14 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         "//:go.work",
         "//scripts/e2e/lib:reads_live_daemon_proof",
     ] + [_ENVOY_COMMANDS[variable] for variable in envoy] + data
+    name = script[:-len(".sh")] + ("_" + part if part else "")
+    name = name.replace("-", "_") + "_test"
     if cli:
+        if part:
+            fail("%s: a proof that uses the checkout's CLI cannot run a part from runfiles" % name)
         script_path = "e2e/" + script
         with_tools_test(
-            name = script[:-len(".sh")].replace("-", "_") + "_test",
+            name = name,
             test = "//bazel/sh:checkout.sh",
             args = ["scripts/" + script_path],
             size = size,
@@ -95,8 +109,9 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         )
         return
     tool_harness_test(
-        name = script[:-len(".sh")].replace("-", "_") + "_test",
-        src = "e2e/" + script,
+        name = name,
+        args = [part] if part else [],
+        src = "//scripts:e2e/" + script if part else "e2e/" + script,
         size = size,
         deadline = deadline,
         data = declared,
@@ -122,6 +137,21 @@ DAEMON_PROOFS = {
 }
 
 _DEADLINES = {"large": 840, "medium": 280, "small": 60}
+
+PARENT_WAITS_PARTS = [
+    "released-and-closed",
+    "testing-echoes",
+    "reopen-before-close-echo",
+    "restart-late-testing-echo",
+    "restart-histories",
+    "restart-caught-up-listing",
+    "held-boot",
+    "held-boot-listing",
+    "held-retry",
+    "retry-person",
+    "retry-echo",
+    "mirror-reads",
+]
 
 def fixture_proof_test(script, judges, fixtures, size, deadline):
     """The entry script scripts/e2e/<script>, over its judges and scripts/e2e/testdata/<fixtures>.
@@ -152,14 +182,15 @@ def live_proofs():
             envoy = _DAEMON_PROOF_ENVOY.get(script, []),
             tools = ["gh", "git", "tmux"],
         )
-    daemon_proof_test(
-        script = "parent-waits.sh",
-        size = "small",
-        deadline = 60,
-        parts = "--list-parts",
-        shard_count = 8,
-        tools = ["gh", "git", "tmux"],
-    )
+    for part in PARENT_WAITS_PARTS:
+        daemon_proof_test(
+            script = "parent-waits.sh",
+            size = "small",
+            deadline = 60,
+            env = {"PARENT_WAITS_DECLARED_PARTS": " ".join(PARENT_WAITS_PARTS)},
+            part = part,
+            tools = ["gh", "git", "tmux"],
+        )
     composed_readers()
     daemon_proof_test(
         script = "composed-workflows.sh",
@@ -184,6 +215,29 @@ def live_proofs():
         fixtures = "trees-in-flight",
         size = "small",
         deadline = 60,
+    )
+    tool_harness_test(
+        name = "pane_environment_tmux_test",
+        src = "e2e/pane-environment-tmux.sh",
+        size = "small",
+        deadline = _DEADLINES["small"],
+        data = [
+            _LEGION,
+            _LEGIOND,
+            _NATS_SERVER,
+            "daemon-contract.sh",
+            "//packages/contracts:daemon_api_fixtures",
+            "//packages/pi-envoy:package.json",
+            "//packages/pi-legion:package.json",
+            "//scripts/e2e/lib:reads_pane_rig",
+        ],
+        env = {
+            "LEGION_E2E_NATS_BIN": _runfile(_NATS_SERVER),
+            "LEGION_TEST_BUILD_LEGION": _runfile(_LEGION),
+            "LEGION_TEST_BUILD_LEGIOND": _runfile(_LEGIOND),
+        },
+        services = ["postgres"],
+        tools = ["jq", "postgresql", "tmux"],
     )
     owner_archive = "@dispatch_owner_source//:source.tar"
     owner_install = "@dispatch_owner_source//:node_modules.tar"

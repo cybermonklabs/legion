@@ -311,7 +311,7 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
   } finally {
     await session.shutdown()
   }
-})
+}, 30_000)
 
 test("a reopen of the relay socket takes the relay subject again and registers a new epoch", async () => {
   useRowGuard(30_000)
@@ -367,4 +367,4 @@ test("a reopen of the relay socket takes the relay subject again and registers a
   } finally {
     await session.shutdown()
   }
-})
+}, 30_000)

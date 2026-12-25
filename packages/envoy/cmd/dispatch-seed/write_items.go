@@ -373,7 +373,7 @@ func (r *seedRun) drawComment(comment commentPlan) (body, beforeEdit string, anc
 }
 
 func (r *seedRun) writeComments(ctx context.Context) error {
-	hasAnswers, err := r.commentsCarryAnswers(ctx)
+	hasAnswers, err := r.hasColumn(ctx, "comments", "answers")
 	if err != nil {
 		return err
 	}
@@ -467,17 +467,6 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 		}
 		return mentions.write(ctx, tx)
 	})
-}
-
-func (r *seedRun) commentsCarryAnswers(ctx context.Context) (bool, error) {
-	var hasAnswers bool
-	if err := r.database.Pool.QueryRow(ctx, `select exists (
-		select 1 from information_schema.columns
-		where table_schema = current_schema() and table_name = 'comments' and column_name = 'answers'
-	)`).Scan(&hasAnswers); err != nil {
-		return false, fmt.Errorf("read whether comments carries answers: %w", err)
-	}
-	return hasAnswers, nil
 }
 
 func (r *seedRun) commentStoreWrite(from, to int) ([]graphstore.Node, []graphstore.Tuple) {

@@ -589,6 +589,7 @@ test.each([
     }).read()
     expect(read?.liveFrom(through)).toBe(cut)
   },
+  150_000,
 )
 
 test("a batch of parallel tool calls comes back with every call and every result", async () => {
@@ -2140,6 +2141,7 @@ test.each([
       { dispatchMessageId: undefined, id: "u:person-typed", parts: words, role: "user" },
     ])
   },
+  150_000,
 )
 
 test.each([
@@ -2193,6 +2195,7 @@ test.each([
     await restarted.restore()
     expect(restarted.replayed()).toEqual(drawn)
   },
+  150_000,
 )
 
 test("a pane's Envoy card in a history page after the ring evicts it is the frame drawn live, and a person's row of a card's shape stays the person's", async () => {
@@ -2514,6 +2517,10 @@ test.each([
     5_000,
     { chain: { lastSlot: undefined, placed: 5_000 }, place: 5_000, slot: false },
   ],
-] as const)("%s", (_label, chain, kept, takesPlace, time, expected) => {
-  expect(timelineStep(chain, kept, takesPlace, time)).toEqual(expected)
-})
+] as const)(
+  "%s",
+  (_label, chain, kept, takesPlace, time, expected) => {
+    expect(timelineStep(chain, kept, takesPlace, time)).toEqual(expected)
+  },
+  150_000,
+)

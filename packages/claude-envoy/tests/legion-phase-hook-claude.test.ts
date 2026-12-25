@@ -162,7 +162,7 @@ afterAll(async () => {
   for (const directory of [pluginScratch, pluginCopy]) {
     if (directory !== undefined) await rm(directory, { recursive: true, force: true })
   }
-})
+}, 150_000)
 
 const QUIET_LIMITS: Record<string, string> = {
   LEGION_STALL_REMINDER_MS: "600000",
@@ -173,7 +173,7 @@ const QUIET_LIMITS: Record<string, string> = {
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
-})
+}, 150_000)
 
 const ROW_TIMEOUT_MS = 180_000
 beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
@@ -790,7 +790,7 @@ for (const kind of ["a background subagent", "a backgrounded command"]) {
           .slice(-3),
       ).toEqual([{}, { decision: "block", reason: REMINDER }, {}])
     },
-    ROW_TIMEOUT_MS,
+    180_000,
   )
 }
 

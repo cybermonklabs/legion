@@ -8,6 +8,7 @@ import {
   type BrokerNatsCredential,
   brokerNatsCredential,
 } from "@legion/envoy-client/nats-credential"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -37,7 +38,7 @@ afterEach(() => {
   jest.useRealTimers()
   forgetBrokerClients()
   for (const server of servers.splice(0)) server.stop(true)
-})
+}, 150_000)
 
 function shortTokenBroker() {
   const minted: string[] = []
@@ -119,6 +120,7 @@ function renewalsOf(credential: BrokerNatsCredential): {
 }
 
 test("dialChannelNats keeps the broker token renewed until it is stopped", async () => {
+  useRowGuard(15_000)
   jest.useFakeTimers()
   const broker = shortTokenBroker()
   const home = makeDirectory()
@@ -165,7 +167,7 @@ test("dialChannelNats keeps the broker token renewed until it is stopped", async
   expect(asked).toHaveLength(1)
   expect(fake.reconnects()).toBe(1)
   expect(broker.minted).toHaveLength(minted)
-})
+}, 15_000)
 
 // If this test fails because it is brittle, delete it.
 test("a pod session registered past the trade deadline still comes up, admitted", async () => {

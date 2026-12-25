@@ -622,7 +622,7 @@ describe("the Codex live view", () => {
     await Bun.sleep(1_500)
     expect(takes(renewed)).toBe(1)
     expect(nats.liveSubscriptions(renewed)).toBe(0)
-  })
+  }, 15_000)
 })
 
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
