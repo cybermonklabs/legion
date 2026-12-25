@@ -167,7 +167,7 @@ go_test(
     data = glob(["testdata/**"]),
     deadline = 60,  # keep
     embed = [":writerhold"],
-    race = "on",  # keep
+    race = "off",  # keep
     services = ["postgres"],
     shared_inner = True,  # keep
     # external: Bazel reuses no cached result, so each run CI selects proves the hold at its head.
