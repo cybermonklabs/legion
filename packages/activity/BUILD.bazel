@@ -15,13 +15,32 @@ _SERVICE_TESTS = [
     "server/warm.test.ts",
 ]
 
+# Each surface's tests run as their own lane, so the main lane keeps room inside a small test's
+# 60 seconds as surfaces grow.
+_TIMELINE_TESTS = glob(
+    [
+        "server/surfaces/timeline/**/*.test.ts",
+        "web/src/surfaces/timeline/**/*.test.ts",
+        "web/src/surfaces/timeline/**/*.test.tsx",
+    ],
+    allow_empty = True,
+)
+
+_CHANGE_EFFECT_TESTS = glob(
+    [
+        "server/surfaces/change-effect/**/*.test.ts",
+        "web/src/surfaces/change-effect/**/*.test.ts",
+    ],
+    allow_empty = True,
+)
+
 _TESTS = glob(
     [
         "**/*.test.ts",
         "**/*.test.tsx",
     ],
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _TIMELINE_TESTS + _CHANGE_EFFECT_TESTS,
 )
 
 _SOURCES = [
@@ -83,6 +102,20 @@ bun_test(
     name = "bun_test_service",
     size = "small",
     srcs = _SERVICE_TESTS,
+    data = _TEST_DATA,
+)
+
+bun_test(
+    name = "bun_test_timeline",
+    size = "small",
+    srcs = _TIMELINE_TESTS,
+    data = _TEST_DATA,
+)
+
+bun_test(
+    name = "bun_test_change_effect",
+    size = "small",
+    srcs = _CHANGE_EFFECT_TESTS,
     data = _TEST_DATA,
 )
 
