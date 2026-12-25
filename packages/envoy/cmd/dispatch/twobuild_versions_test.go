@@ -584,7 +584,7 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versionManifest {
 	t.Helper()
 	var manifest versionManifest
-	testwait.Until(t, "two readings in a row of every read through the previous build to answer alike (the reads whose answers still changed)", func() (string, bool) {
+	testwait.Until(t, "two readings in a row of every read to answer alike (the reads whose answers still changed)", func() (string, bool) {
 		reading := readEvery(reads, readThrough(t, p))
 		if manifest.answers == nil {
 			manifest = reading
@@ -738,12 +738,6 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 			len(problems), builds.build.commit, strings.Join(problems, "\n"))
 	}
 
-	if restore {
-		checkTheRestore(t, builds, tools, world, reads, manifest)
-	} else {
-		t.Logf("%s=off: no restore subtest or its control here, beside the previous release, whose writes and reads leave the shard too little time for them; dispatch_twobuild_same_test and version-pass-beside.sh run them", readBackRestoreSetting)
-	}
-
 	formerFiles := 0
 	for _, document := range world.documents {
 		if document.file {
@@ -805,6 +799,12 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	if hash := approvalHash(t, builds, world.chain.id, approved.number, readBackReviewer); hash != hex.EncodeToString(approvedSum[:]) {
 		t.Errorf("%s version %d, written at the head through %s and approved by %s: the approval holds the content hash %q, where its text's SHA-256 is %s",
 			world.chain.name, approved.number, approved.how, readBackReviewer, hash, hex.EncodeToString(approvedSum[:]))
+	}
+
+	if restore {
+		checkTheRestore(t, builds, tools, world, reads, written)
+	} else {
+		t.Logf("%s=off: no restore subtest or its control here, beside the previous release, whose writes and reads leave the shard too little time for them; dispatch_twobuild_same_test and version-pass-beside.sh run them", readBackRestoreSetting)
 	}
 
 	t.Run("control: a manifest entry changed by one byte fails the comparison, naming its version and route", func(t *testing.T) {
@@ -1413,41 +1413,71 @@ func readBackRestores(t *testing.T) bool {
 	}
 }
 
-func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools, world *previousWorld, reads []versionRead, manifest versionManifest) {
+func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools, world *previousWorld, reads []versionRead, written []headVersion) {
 	t.Helper()
 	deltas := deltasOf(t, builds, world.documents)
+	headText := make(map[int]string, len(written))
+	for _, version := range written {
+		headText[version.number] = version.text
+	}
+	dumped := recordManifest(t, builds.current(), reads)
 	began := time.Now()
 	restored, process := startOnARestore(t, builds, tools)
 	t.Run("restore", func(t *testing.T) {
 		awaitNothingOwed(t, restored)
 		awaitKeywordFillPast(t, restored, world.cut, store.TextVersionsRules)
-		lines, additions := manifest.differences(readEvery(reads, readThrough(t, process)), acrossBuilds)
+		lines, _ := dumped.differences(readEvery(reads, readThrough(t, process)), oneBuild)
 		for _, line := range lines {
-			t.Errorf("the %s on the restored database: %s", builds.currentName(), line)
+			t.Errorf("the %s on the restored database, against its own reading just before the dump: %s", builds.currentName(), line)
 		}
-		for _, addition := range additions {
-			t.Logf("the %s on the restored database: %s: the previous release does not send this member, and the comparison does not compare it", builds.currentName(), addition)
+		for _, version := range written {
+			if markdown := versionMarkdownThrough(t, process, world.chain.id, version.number); markdown != version.text {
+				t.Errorf("the %s on the restored database reads %s version %d, which this build wrote at the head through %s, as\n%s\nwant\n%s",
+					builds.currentName(), world.chain.name, version.number, version.how, markdown, version.text)
+			}
+			path := "/api/v1/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(version.number) + "?download=true"
+			if answer := process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin)); answer.status != http.StatusOK || string(answer.body) != version.text {
+				t.Errorf("the %s on the restored database answers GET %s, %s version %d, which this build wrote at the head, with %d %s; want 200 and\n%s",
+					builds.currentName(), path, world.chain.name, version.number, answer.status, abbreviatedBody(answer.body), version.text)
+			}
 		}
-		t.Logf("the dump, the restore, the boot and the %d reads of the restored database took %s", len(reads), time.Since(began).Round(time.Millisecond))
+		t.Logf("the dump, the restore, the boot and the %d reads and %d versions written at the head of the restored database took %s", len(reads), len(written), time.Since(began).Round(time.Millisecond))
 	})
 	t.Run("restore control: the restored database with its version forms' rows emptied reads each version the pass made a delta otherwise, naming it", func(t *testing.T) {
-		if len(deltas) == 0 {
-			t.Fatal("the pass stored no version of the read-back as a delta, so the control holds nothing")
+		var deltaReads []versionRead
+		var headDeltas []int
+		for _, delta := range deltas {
+			read := delta.document.downloadRead(delta.number)
+			if _, held := dumped.answers[read.key()]; held {
+				deltaReads = append(deltaReads, read)
+			} else if _, wrote := headText[delta.number]; wrote && delta.document.id == world.chain.id {
+				headDeltas = append(headDeltas, delta.number)
+			} else {
+				t.Errorf("%s version %d is a delta that neither the reads nor the head's writes hold", delta.document.name, delta.number)
+			}
+		}
+		if len(deltaReads) == 0 || len(headDeltas) == 0 {
+			t.Fatalf("the pass stored %d versions the reads name and %d written at the head as deltas, so the control holds nothing of one of them", len(deltaReads), len(headDeltas))
 		}
 		if _, err := restored.Pool.Exec(context.Background(), `truncate artifact_version_forms`); err != nil {
 			t.Fatalf("empty the restored database's version forms: %v", err)
 		}
-		deltaReads := make([]versionRead, len(deltas))
-		for index, delta := range deltas {
-			deltaReads[index] = delta.document.downloadRead(delta.number)
-		}
 		reading := readEvery(deltaReads, readThrough(t, process))
 		for _, read := range deltaReads {
-			if line, _ := manifest.difference(read, reading, acrossBuilds); line != "" {
+			if line, _ := dumped.difference(read, reading, oneBuild); line != "" {
 				t.Logf("as the control needs: %s", line)
 				continue
 			}
-			t.Errorf("%s, %s: the restored database without its version forms' rows answers it as the manifest holds it, so the restore's comparison would pass a restore that loses its deltas' forms", read.subject, read)
+			t.Errorf("%s, %s: the restored database without its version forms' rows answers it as the database did before the dump, so the restore's comparison would pass a restore that loses its deltas' forms", read.subject, read)
+		}
+		for _, number := range headDeltas {
+			path := "/api/v1/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(number) + "?download=true"
+			answer := process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
+			if answer.status != http.StatusOK || string(answer.body) != headText[number] {
+				t.Logf("as the control needs: GET %s, %s version %d written at the head, answers %d %s", path, world.chain.name, number, answer.status, abbreviatedBody(answer.body))
+				continue
+			}
+			t.Errorf("GET %s: the restored database without its version forms' rows answers %s version %d, written at the head, as written, so the restore's comparison would pass a restore that loses its deltas' forms", path, world.chain.name, number)
 		}
 	})
 	stop(t, process)
