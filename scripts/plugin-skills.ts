@@ -1,7 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-/** The names a skill's `metadata.plugins` may hold: each plugin's npm name without its scope. */
 export const PLUGINS = [
   "pi-envoy",
   "pi-dispatch",
@@ -10,10 +9,8 @@ export const PLUGINS = [
   "codex-envoy",
 ] as const;
 
-/** One of the plugins that `metadata.plugins` names. */
 export type Plugin = (typeof PLUGINS)[number];
 
-/** A refusal of a skill's front matter, naming its file, or of the plugin asked for. */
 export class PluginSkillsError extends Error {
   override readonly name = "PluginSkillsError";
 }
@@ -64,11 +61,6 @@ function pluginsOf(file: string): string[] {
   return names;
 }
 
-/**
- * The skills under skillsRoot whose `SKILL.md` front matter names plugin in `metadata.plugins`,
- * sorted. It reads every skill's front matter and throws a PluginSkillsError naming the first
- * file it refuses, and refuses a plugin that is not one of PLUGINS.
- */
 export function pluginSkills(skillsRoot: string, plugin: string): string[] {
   if (!isPlugin(plugin)) {
     throw new PluginSkillsError(

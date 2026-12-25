@@ -418,13 +418,6 @@ const PLUGIN_SOURCES = [
   "package.json",
 ] as const
 
-/**
- * The skills a build of plugin ships, sorted by name, each with the directory it copies: each
- * link in linked, the package's skills/, and each skill of repoSkills, the repository's skills/,
- * whose front matter names plugin. It throws, naming the skill, when linked holds an entry for a
- * skill whose front matter names plugin: a link, which scripts/pack-skills.sh refuses too, or a
- * copy that an interrupted pack staged.
- */
 export function shippedSkills(
   plugin: "claude-envoy" | "codex-envoy",
   linked = join(packageRoot, "skills"),
