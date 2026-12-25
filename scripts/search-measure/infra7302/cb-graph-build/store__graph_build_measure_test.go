@@ -41,6 +41,10 @@ const (
 	// graphMeasureSnapshotWait is the phase of a concurrent build after its build proper, from which
 	// the build's CPU no longer counts against the budget.
 	graphMeasureSnapshotWait = "waiting for old snapshots"
+	// graphMeasureInitializing is the first phase of a concurrent build, before its index exists:
+	// pg_stat_progress_create_index names no index yet (index_relid 0, which regclass prints as
+	// "-"), and the build has taken no maintenance_work_mem, so no claim of the builder is its.
+	graphMeasureInitializing = "initializing"
 )
 
 // graphMeasureSmokeEnv names the switch that a seed Job's --smoke alone sets, under which the
@@ -586,7 +590,7 @@ func judgeGraphMeasure(t *testing.T, budget GraphBuildBudget, resting, overhead 
 				cpus += 1 + len(build.Workers)
 			}
 			memory, claimed := memoryOf[strings.TrimPrefix(build.Index, "public.")]
-			if !claimed {
+			if !claimed && build.Phase != graphMeasureInitializing {
 				failures = append(failures, fmt.Sprintf("at %s a build of %s (%s) ran that the builder named no memory for", sample.At.Format(time.TimeOnly), build.Index, build.Relation))
 			}
 			bound += memory + overhead*int64(1+len(build.Workers))
