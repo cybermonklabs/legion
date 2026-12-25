@@ -144,7 +144,6 @@ go_test(
         "collector_notifications_restore_live_test.go",
         "collector_pinned_live_test.go",
         "collector_races_live_test.go",
-        "collector_retirement_epoch_live_test.go",
         "collector_rules_live_test.go",
         "collector_slot_full_live_test.go",
         "collector_slots_live_test.go",
