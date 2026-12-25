@@ -6,6 +6,7 @@ import {
   orderSeed,
   orderShard,
   shardPlan,
+  shardVariants,
 } from "@legion/pi-shared/test/attempt-order-shards";
 import { type AttemptKind, ordersFor, runOrder } from "@legion/pi-shared/test/attempt-orders";
 import { ATTEMPT_KINDS } from "@legion/pi-shared/test/attempt-table";
@@ -18,9 +19,13 @@ useExtensionHarness();
 const shard = orderShard();
 const draw = orderDraw();
 const seed = orderSeed();
-const plans = ATTEMPT_KINDS.map((kind) => ({
+const variants = shardVariants(
+  ATTEMPT_KINDS.map((kind) => ({ kind, mode: "not-applicable" as const })),
+  shard
+);
+const plans = variants.map(({ kind, mode }) => ({
   kind,
-  plan: shardPlan(ordersFor("pi", kind, "not-applicable"), shard, draw, {
+  plan: shardPlan(ordersFor("pi", kind, mode), shard, draw, {
     seed,
     count: RANDOM_ORDERS[kind],
   }),

@@ -357,8 +357,16 @@ done | xargs -0 sha256sum | sed -E 's#^([0-9a-f]{64})  bazel-out/[^/]+/bin/#\\1 
 """
 
 _ORDER_SHARDS = {
-    "claude": 96,
-    "codex": 16,
+    "claude": {
+        "command/bridge": 23,
+        "command/mod-prompt": 21,
+        "plain/bridge": 43,
+        "plain/mod-prompt": 60,
+    },
+    "codex": {
+        "command/not-applicable": 3,
+        "plain/not-applicable": 24,
+    },
 }
 
 _ORDER_DIGEST_MACRO_INPUTS = [
@@ -377,7 +385,11 @@ genrule(
 
 [
     bun_test(
-        name = "bun_test_orders_%s_%d" % (host, shard),
+        name = "bun_test_orders_%s_%s_%d" % (
+            host,
+            variant.replace("/not-applicable", "").replace("/", "_").replace("-", "_"),
+            shard,
+        ),
         size = "small",
         srcs = ["tests/attempt-orders-%s-transitions.ts" % host],
         data = _TEST_DATA + [":attempt_orders_digest"],
@@ -385,10 +397,12 @@ genrule(
             "ATTEMPT_ORDERS_DIGEST_FILE": "attempt-orders.sha256",
             "ATTEMPT_ORDERS_SEED": "2471",
             "ATTEMPT_ORDERS_SHARD": "%d/%d" % (shard, count),
+            "ATTEMPT_ORDERS_VARIANT": variant,
         },
         script = "test:orders:" + host,
     )
-    for host, count in _ORDER_SHARDS.items()
+    for host, variants in _ORDER_SHARDS.items()
+    for variant, count in variants.items()
     for shard in range(count)
 ]
 

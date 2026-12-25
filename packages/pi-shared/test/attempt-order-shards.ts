@@ -17,7 +17,8 @@ export const SEED_VARIABLE = "ATTEMPT_ORDERS_SEED";
 export const DIGEST_FILE_VARIABLE = "ATTEMPT_ORDERS_DIGEST_FILE";
 export const EIGHTH_VARIABLE = "ATTEMPT_ORDERS_EIGHTH";
 export const SECOND_SEED_VARIABLE = "ATTEMPT_ORDERS_SECOND_SEED";
-const USAGE = `${SHARD_VARIABLE}=<index>/<count>, with 0 <= index < count, names the shard a run holds and ${SEED_VARIABLE}=<seed> the fixed seed; ${EIGHTH_VARIABLE}=<0 to 7, or all> and ${SECOND_SEED_VARIABLE}=<seed> name the eighth of the transition cover and the second seed, each of which otherwise comes from the digest in the file ${DIGEST_FILE_VARIABLE} names (Bazel's order targets set it); a run prints the line that runs its orders again`;
+export const VARIANT_VARIABLE = "ATTEMPT_ORDERS_VARIANT";
+const USAGE = `${SHARD_VARIABLE}=<index>/<count>, with 0 <= index < count, names the shard a run holds, of every variant or, with ${VARIANT_VARIABLE}=<kind>/<mode>, of that variant alone, and ${SEED_VARIABLE}=<seed> the fixed seed; ${EIGHTH_VARIABLE}=<0 to 7, or all> and ${SECOND_SEED_VARIABLE}=<seed> name the eighth of the transition cover and the second seed, each of which otherwise comes from the digest in the file ${DIGEST_FILE_VARIABLE} names (Bazel's order targets set it); a run prints the line that runs its orders again`;
 
 const HOST_PACKAGE: Readonly<Record<AttemptHost, string>> = {
   claude: "packages/claude-envoy",
@@ -28,6 +29,7 @@ const HOST_PACKAGE: Readonly<Record<AttemptHost, string>> = {
 export interface OrderShard {
   readonly index: number;
   readonly count: number;
+  readonly variant?: string;
 }
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -54,7 +56,23 @@ export function orderShard(environment: Environment = process.env): OrderShard {
     throw new Error(
       `${SHARD_VARIABLE} is ${value === undefined ? "unset" : JSON.stringify(value)}, so this run holds no shard of the attempt orders: ${USAGE}`
     );
-  return { index, count };
+  const variant = environment[VARIANT_VARIABLE];
+  if (variant === "")
+    throw new Error(`${VARIANT_VARIABLE} is set to "", which names no variant: ${USAGE}`);
+  return variant === undefined ? { index, count } : { index, count, variant };
+}
+
+export function shardVariants<Variant extends { readonly kind: string; readonly mode: string }>(
+  variants: readonly Variant[],
+  shard: OrderShard
+): readonly Variant[] {
+  if (shard.variant === undefined) return variants;
+  const named = variants.filter(({ kind, mode }) => `${kind}/${mode}` === shard.variant);
+  if (named.length === 0)
+    throw new Error(
+      `${VARIANT_VARIABLE} is ${JSON.stringify(shard.variant)}, which names none of ${variants.map(({ kind, mode }) => `${kind}/${mode}`).join(", ")}: ${USAGE}`
+    );
+  return named;
 }
 
 function unsigned32(variable: string, value: string): number {
@@ -143,7 +161,8 @@ export function rerunLine(
   seed: number,
   draw: OrderDraw
 ): string {
-  return `${SHARD_VARIABLE}=${shard.index}/${shard.count} ${SEED_VARIABLE}=${seed} ${EIGHTH_VARIABLE}=${draw.eighth} ${SECOND_SEED_VARIABLE}=${draw.secondSeed} bun run test:orders:${host}`;
+  const variant = shard.variant === undefined ? "" : `${VARIANT_VARIABLE}=${shard.variant} `;
+  return `${variant}${SHARD_VARIABLE}=${shard.index}/${shard.count} ${SEED_VARIABLE}=${seed} ${EIGHTH_VARIABLE}=${draw.eighth} ${SECOND_SEED_VARIABLE}=${draw.secondSeed} bun run test:orders:${host}`;
 }
 
 export function rerunAgain(

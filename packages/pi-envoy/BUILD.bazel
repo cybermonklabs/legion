@@ -264,23 +264,31 @@ genrule(
     cmd = _ORDER_INPUTS_DIGEST,
 )
 
-_ORDER_SHARDS = 64
+_ORDER_SHARDS = {
+    "command/not-applicable": 15,
+    "plain/not-applicable": 50,
+}
 
 [
     bun_test(
-        name = "bun_test_orders_pi_%d" % shard,
+        name = "bun_test_orders_pi_%s_%d" % (
+            variant.replace("/not-applicable", ""),
+            shard,
+        ),
         size = "small",
         srcs = ["test/attempt-orders-pi-transitions.ts"],
         data = _TEST_DATA + [":attempt_orders_pi_digest"],
         env = {
             "ATTEMPT_ORDERS_DIGEST_FILE": "attempt-orders-pi.sha256",
             "ATTEMPT_ORDERS_SEED": "2471",
-            "ATTEMPT_ORDERS_SHARD": "%d/%d" % (shard, _ORDER_SHARDS),
+            "ATTEMPT_ORDERS_SHARD": "%d/%d" % (shard, count),
+            "ATTEMPT_ORDERS_VARIANT": variant,
         },
         overlay = API_GENERATED,
         script = "test:orders:pi",
     )
-    for shard in range(_ORDER_SHARDS)
+    for variant, count in _ORDER_SHARDS.items()
+    for shard in range(count)
 ]
 
 bun_test(

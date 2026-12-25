@@ -10,8 +10,10 @@ import {
   orderShard,
   type ShardOrder,
   shardPlan,
+  shardVariants,
 } from "@legion/pi-shared/test/attempt-order-shards"
 import { type AttemptKind, ordersFor, runOrder } from "@legion/pi-shared/test/attempt-orders"
+import { memoryRoot } from "@legion/test-fixtures/memory-root"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import {
   CLAUDE_ORDER_VARIANTS,
@@ -52,7 +54,10 @@ afterEach(async () => {
 const shard = orderShard()
 const seed = orderSeed()
 const draw = orderDraw()
-const directory = join(temporaryDirectory("claude-attempt-transitions-"), "order")
+const directory = join(
+  temporaryDirectory("claude-attempt-transitions-", { root: memoryRoot() }),
+  "order",
+)
 
 async function runShardOrder(variant: ClaudeOrderVariant, held: ShardOrder): Promise<void> {
   mkdirSync(directory)
@@ -68,7 +73,7 @@ async function runShardOrder(variant: ClaudeOrderVariant, held: ShardOrder): Pro
 }
 
 test("Claude Code attempt-order transition-cover eighth and seeded orders", async () => {
-  for (const variant of CLAUDE_ORDER_VARIANTS) {
+  for (const variant of shardVariants(CLAUDE_ORDER_VARIANTS, shard)) {
     const plan = shardPlan(ordersFor("claude", variant.kind, variant.mode), shard, draw, {
       seed,
       count: RANDOM_ORDERS[variant.mode][variant.kind],
