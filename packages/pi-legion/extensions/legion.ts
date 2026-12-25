@@ -13,6 +13,7 @@ import {
 } from "@legion/envoy-client/session-settings";
 import { createEnvoyClient } from "@legion/envoy-client/transport";
 import {
+  type ActivityInput,
   createFailureLogGate,
   createLegionDaemonClient,
   type LegionDaemonClient,
@@ -106,20 +107,22 @@ import { createStallProcesses, type StallProcessesDeps } from "../src/stall-reco
 import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
 import {
+  canWrite,
+  FINAL_SAVE_WAIT_MS,
+  RECORD_SOCKET,
+  requestSave,
+  SAVE_WAIT_MS,
+  saveAvailability,
+  saveLine,
+  virtualWorkspace,
+} from "../src/vws-save";
+import {
   branchHoldsWorkspaceRecreatedNotice,
   type WorkspaceRecreatedNotice,
   withoutRepeatedWorkspaceRecreatedNotice,
   workspaceRecreatedMessage,
   workspaceRecreatedNotice,
 } from "../src/workspace-recreated";
-import {
-  canWrite,
-  RECORD_SOCKET,
-  requestSave,
-  SAVE_WAIT_MS,
-  saveLine,
-  virtualWorkspace,
-} from "../src/vws-save";
 
 const PI_LEGION_USER_AGENT = `pi-legion/${pkg.version}`;
 
@@ -191,7 +194,7 @@ function envoyPluginRefusal(): string | undefined {
   }
 }
 
-export default function legionExtension(pi: PiApi): void {
+export default function legionExtension(pi: PiApi, recordSocket = RECORD_SOCKET): void {
   const instance = randomUUID().slice(0, 8);
   logger.debug("extension instance loaded", { extension: import.meta.url, instance });
   (globalThis as Record<symbol, unknown>)[LEGION_PLUGIN_LOADED_KEY] = {
@@ -288,7 +291,7 @@ export default function legionExtension(pi: PiApi): void {
   let betweenTurnsOpen = false;
   const reportActivity = async (
     context: SessionContext,
-    options: { readonly turnEnd: boolean }
+    options: { readonly turnEnd: boolean; readonly finalSave?: ActivityInput["finalSave"] }
   ): Promise<void> => {
     if (!options.turnEnd && betweenTurnsOpen) return;
     const claim = claimSession.capability(context.sessionManager.getSessionId());
@@ -304,10 +307,10 @@ export default function legionExtension(pi: PiApi): void {
     ) {
       return;
     }
-    const request = sessionActivityRequest({
-      claim,
-      report,
-    });
+    const request = {
+      ...sessionActivityRequest({ claim, report }),
+      ...(options.finalSave === undefined ? {} : { finalSave: options.finalSave }),
+    };
     lastActivity = report;
     const bounded = options.turnEnd ? reportActivityWithin : reportActivityBetweenTurns;
     if (!options.turnEnd) betweenTurnsOpen = true;
@@ -315,7 +318,13 @@ export default function legionExtension(pi: PiApi): void {
       await bounded((body, signal) => roleDaemon().activity(body, { signal }), request);
     } catch (error) {
       if (lastActivity === report) lastActivity = undefined;
-      if (mayLogActivityFailure(claim.claimToken)) {
+      if (options.finalSave !== undefined) {
+        logger.warn("legion: the final workspace save report did not reach the daemon", {
+          issue: claim.issue,
+          ...options.finalSave,
+          error: messageFor(error),
+        });
+      } else if (mayLogActivityFailure(claim.claimToken)) {
         logger.warn("legion: this session's activity report did not reach the daemon", {
           issue: claim.issue,
           error: messageFor(error),
@@ -473,24 +482,37 @@ export default function legionExtension(pi: PiApi): void {
     if (subagentEvent(context)) return;
     stallWatch?.resultDelivered(event);
   });
-  // In a virtual workspace, each call that can write, a subagent's too, is saved off the pod
-  // before its result returns, and the result says how far the save got (R4.1).
+  const saveStatuses = new Map<string, Promise<boolean | undefined>>();
+  const saveSessionId = (context: SessionContext): string =>
+    process.env.LEGION_SESSION_ID ?? context.sessionManager.getSessionId();
+  const saveWorkspace = async (context: SessionContext): Promise<string | undefined> => {
+    const workspace = virtualWorkspace(process.env);
+    if (workspace === undefined) return undefined;
+    let status = saveStatuses.get(workspace);
+    if (status === undefined) {
+      status = saveAvailability(recordSocket, saveSessionId(context), workspace).then((enabled) => {
+        if (enabled === undefined) saveStatuses.delete(workspace);
+        return enabled;
+      });
+      saveStatuses.set(workspace, status);
+    }
+    return (await status) ? workspace : undefined;
+  };
   pi.on("tool_result", async (event, context) => {
-    const workspacePath = virtualWorkspace(process.env);
-    if (workspacePath === undefined || !canWrite(event.toolName)) return;
+    if (!canWrite(event.toolName)) return;
+    const workspacePath = await saveWorkspace(context);
+    if (workspacePath === undefined) return;
     const answer = await requestSave(
-      RECORD_SOCKET,
+      recordSocket,
       {
-        sessionId: process.env.LEGION_SESSION_ID ?? context.sessionManager.getSessionId(),
+        sessionId: saveSessionId(context),
         toolCallId: event.toolCallId,
         waitMs: SAVE_WAIT_MS,
         workspacePath,
       },
       SAVE_WAIT_MS + 500
     );
-    return {
-      content: [...event.content, { type: "text" as const, text: `\n${saveLine(answer)}` }],
-    };
+    return { additionalContext: saveLine(answer) };
   });
   pi.on("turn_end", async (_event, context) => {
     if (subagentEvent(context)) return;
@@ -706,7 +728,31 @@ export default function legionExtension(pi: PiApi): void {
     }
     if (await modelFallbackSession(context)) modelFallback.runStarted();
   });
+  let finalSaveSession: string | undefined;
   pi.on("session_shutdown", async (_event, context) => {
+    const sessionId = context.sessionManager.getSessionId();
+    if (!subagentEvent(context) && finalSaveSession !== sessionId) {
+      finalSaveSession = sessionId;
+      const workspacePath = await saveWorkspace(context);
+      if (workspacePath !== undefined) {
+        const result = await requestSave(
+          recordSocket,
+          {
+            sessionId: saveSessionId(context),
+            toolCallId: "",
+            waitMs: FINAL_SAVE_WAIT_MS,
+            workspacePath,
+          },
+          FINAL_SAVE_WAIT_MS + 500
+        );
+        if (result.state !== "recorded") {
+          await reportActivity(context, {
+            turnEnd: true,
+            finalSave: { state: result.state, detail: saveLine(result).slice(0, 2048) },
+          });
+        }
+      }
+    }
     trialHost?.lineage.forget(trialHost.sessionID);
     trialHost = undefined;
     claimSession.stop();

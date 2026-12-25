@@ -127,6 +127,12 @@ type ActivityRequest struct {
 	SessionID  string          `json:"sessionId"`
 	Secret     string          `json:"secret"`
 	Activity   SessionActivity `json:"activity"`
+	FinalSave  *FinalSave      `json:"finalSave,omitempty"`
+}
+
+type FinalSave struct {
+	State  string `json:"state"`
+	Detail string `json:"detail"`
 }
 
 type SessionActivity struct {

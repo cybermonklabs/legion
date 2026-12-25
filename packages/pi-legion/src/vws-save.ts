@@ -14,6 +14,8 @@ export const RECORD_SOCKET = "/vws/run/record.sock";
 const WORKSPACES_ROOT = "/vws/workspaces/";
 /** How long the harness waits for a save (R4.1). */
 export const SAVE_WAIT_MS = 2000;
+export const FINAL_SAVE_WAIT_MS = 120_000;
+const MAX_REPLY_BYTES = 256 << 20; // vwsd's record socket answer limit
 
 /** The tools that only read: a read causes no save (R4.1). Every other tool can write. */
 const READ_ONLY_TOOLS: Record<string, true> = {
@@ -53,6 +55,9 @@ export interface SaveAnswer {
   notCaptured: string[];
   scratchNotSaved: boolean;
   uncovered: string[];
+  unsavedSinceMs?: number;
+  pendingReason?: string;
+  scratchPending?: boolean;
 }
 
 const textEncoder = new TextEncoder();
@@ -84,9 +89,13 @@ export function encodeSaveRequest(r: SaveRequest): Uint8Array {
   varint(save, (4 << 3) | 0);
   varint(save, r.waitMs);
   bytesField(save, 5, textEncoder.encode(r.workspacePath));
+  return encodeRequest(r.sessionId, 10, save);
+}
+
+function encodeRequest(sessionId: string, member: number, body: number[]): Uint8Array {
   const request: number[] = [];
-  bytesField(request, 15, textEncoder.encode(r.sessionId));
-  bytesField(request, 10, Uint8Array.from(save));
+  bytesField(request, 15, textEncoder.encode(sessionId));
+  bytesField(request, member, Uint8Array.from(body));
   const envelope: number[] = [];
   bytesField(envelope, 1, Uint8Array.from(request));
   const frame = new Uint8Array(4 + envelope.length);
@@ -171,6 +180,9 @@ export function decodeSaveAnswer(envelope: Uint8Array): SaveAnswer {
         if (f === 4 && v instanceof Uint8Array) answer.notCaptured.push(textDecoder.decode(v));
         if (f === 5 && typeof v === "number") answer.scratchNotSaved = v !== 0;
         if (f === 6 && v instanceof Uint8Array) answer.uncovered.push(textDecoder.decode(v));
+        if (f === 7 && typeof v === "number" && v > 0 && v <= 8.64e15) answer.unsavedSinceMs = v;
+        if (f === 8 && v instanceof Uint8Array) answer.pendingReason = textDecoder.decode(v);
+        if (f === 9 && typeof v === "number") answer.scratchPending = v !== 0;
       }
       return answer;
     }
@@ -182,6 +194,15 @@ export function decodeSaveAnswer(envelope: Uint8Array): SaveAnswer {
 /** The line the tool result carries: the state, and each thing that is not off the pod. */
 export function saveLine(a: SaveAnswer): string {
   const parts = [a.error ? `save: ${a.state} (${a.error})` : `save: ${a.state}`];
+  if (a.state === "superseded")
+    parts.push("a newer pod holds this workspace. Work here can no longer be saved");
+  if (a.unsavedSinceMs !== undefined) {
+    parts.push(
+      `workspace changes since ${new Date(a.unsavedSinceMs).toISOString()} remain on this pod`
+    );
+  }
+  if (a.pendingReason) parts.push(a.pendingReason);
+  if (a.scratchPending) parts.push("scratch changes are pending");
   if (a.notCaptured.length > 0)
     parts.push(`not captured (changed while read): ${a.notCaptured.join(", ")}`);
   if (a.uncovered.length > 0) parts.push(`not covered in time: ${a.uncovered.join(", ")}`);
@@ -199,39 +220,79 @@ export async function requestSave(
   r: SaveRequest,
   deadlineMs: number
 ): Promise<SaveAnswer> {
-  const local = (error: string): SaveAnswer => ({
-    state: "local",
-    error,
-    notCaptured: [],
-    scratchNotSaved: false,
-    uncovered: [],
-  });
-  const { promise, resolve } = Promise.withResolvers<SaveAnswer>();
-  const conn = connect(socket);
-  let buffer = Buffer.alloc(0);
-  const timer = setTimeout(() => {
-    conn.destroy();
-    resolve(local(`no answer from vwsd within ${deadlineMs} ms`));
-  }, deadlineMs);
-  conn.on("connect", () => conn.write(encodeSaveRequest(r)));
-  conn.on("data", (chunk) => {
-    buffer = Buffer.concat([buffer, Buffer.from(chunk as Uint8Array)]);
-    if (buffer.length < 4 || buffer.length < 4 + buffer.readUInt32BE(0)) return;
-    clearTimeout(timer);
-    conn.end();
-    try {
-      resolve(decodeSaveAnswer(buffer.subarray(4, 4 + buffer.readUInt32BE(0))));
-    } catch (error) {
-      resolve(local(`unreadable answer from vwsd: ${(error as Error).message}`));
+  try {
+    return decodeSaveAnswer(await exchange(socket, encodeSaveRequest(r), deadlineMs));
+  } catch (error) {
+    return {
+      state: "local",
+      error: error instanceof Error ? error.message : String(error),
+      notCaptured: [],
+      scratchNotSaved: false,
+      uncovered: [],
+    };
+  }
+}
+
+export async function saveAvailability(
+  socket: string,
+  sessionId: string,
+  workspacePath: string
+): Promise<boolean | undefined> {
+  const status: number[] = [];
+  bytesField(status, 2, textEncoder.encode(workspacePath));
+  try {
+    const reply = await exchange(socket, encodeRequest(sessionId, 1, status), 500);
+    for (const [field, response] of fields(reply)) {
+      if (field !== 2 || !(response instanceof Uint8Array)) continue;
+      for (const [member, result] of fields(response)) {
+        if (member !== 1 || !(result instanceof Uint8Array)) continue;
+        for (const [key, value] of fields(result)) {
+          if (key === 7) return value === 1;
+        }
+      }
     }
-  });
-  conn.on("error", (error) => {
+    return false;
+  } catch {
+    return undefined;
+  }
+}
+
+function exchange(socket: string, request: Uint8Array, deadlineMs: number): Promise<Uint8Array> {
+  const { promise, resolve, reject } = Promise.withResolvers<Uint8Array>();
+  const conn = connect(socket);
+  let header = Buffer.alloc(0);
+  let length: number | undefined;
+  let received = 0;
+  const chunks: Buffer[] = [];
+  const timer = setTimeout(() => fail(`no answer from vwsd within ${deadlineMs} ms`), deadlineMs);
+  function fail(reason: string): void {
     clearTimeout(timer);
-    resolve(local(`vwsd: ${error.message}`));
-  });
-  conn.on("close", () => {
+    reject(new Error(reason));
+    conn.destroy();
+  }
+  conn.once("connect", () => conn.write(request));
+  conn.on("data", (chunk) => {
+    let bytes = Buffer.from(chunk as Uint8Array);
+    if (length === undefined) {
+      const take = Math.min(4 - header.length, bytes.length);
+      header = Buffer.concat([header, bytes.subarray(0, take)]);
+      if (header.length < 4) return;
+      length = header.readUInt32BE(0);
+      if (length > MAX_REPLY_BYTES) {
+        fail("vwsd's answer exceeds the record socket frame bound");
+        return;
+      }
+      bytes = bytes.subarray(take);
+    }
+    const body = bytes.subarray(0, length - received);
+    chunks.push(body);
+    received += body.length;
+    if (received < length) return;
     clearTimeout(timer);
-    resolve(local("vwsd closed the socket before it answered"));
+    resolve(Buffer.concat(chunks, received));
+    conn.destroy();
   });
+  conn.once("error", (error) => fail(`vwsd: ${error.message}`));
+  conn.once("close", () => fail("vwsd closed the socket before it answered"));
   return promise;
 }

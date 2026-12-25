@@ -14,6 +14,7 @@ import {
 } from "bun:test";
 import { readdirSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
@@ -757,6 +758,7 @@ async function claimPane(options: {
   readonly sessionId?: string;
   readonly sessionFile?: string;
   readonly workspace?: string;
+  readonly recordSocket?: string;
   readonly promptAgents?: readonly string[];
   readonly capabilityHost?: () => CapabilityHost;
   readonly agentsExposed?: boolean;
@@ -872,7 +874,7 @@ async function claimPane(options: {
     fixture.title.name = options.title.name;
     fixture.title.source = options.title.source;
   }
-  legionExtension(fixture.pi);
+  legionExtension(fixture.pi, options.recordSocket);
   if (options.order === "legion.ts" && options.bindEnvoy !== false)
     await (options.envoyEntry ?? envoyExtension)(fixture.pi as never);
   const sessionStart = fixture.handlers.get("session_start");
@@ -943,6 +945,116 @@ async function bootPane(options: Parameters<typeof claimPane>[0]): Promise<Claim
   await pane.start();
   return pane;
 }
+
+describe.skipIf(skip)("a final workspace save", () => {
+  const workspace = "/vws/workspaces/example/repo/issue";
+  const enabled = "12040a023801";
+  const disabled = "12040a023800";
+  const local = "120452020801";
+  const stored = "120452020802";
+  const recorded = "120452020803";
+  const superseded = "120452020804";
+
+  async function recordSocket(replies: readonly string[]) {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "legion-vws-"));
+    const socket = path.join(dir, "record.sock");
+    const requests: Buffer[] = [];
+    const server = createServer((conn) => {
+      let bytes = Buffer.alloc(0);
+      conn.on("data", (chunk) => {
+        bytes = Buffer.concat([bytes, Buffer.from(chunk as Uint8Array)]);
+        if (bytes.length < 4 || bytes.length < 4 + bytes.readUInt32BE(0)) return;
+        const request = bytes.subarray(4);
+        const reply = request.includes(Buffer.from("last-write"))
+          ? local
+          : replies[requests.length];
+        requests.push(request);
+        if (reply === undefined) {
+          conn.end();
+          return;
+        }
+        const body = Buffer.from(reply, "hex");
+        const length = Buffer.alloc(4);
+        length.writeUInt32BE(body.length);
+        conn.end(Buffer.concat([length, body]));
+      });
+    });
+    onTestFinished(async () => {
+      server.close();
+      await rm(dir, { recursive: true, force: true });
+    });
+    const listening = Promise.withResolvers<void>();
+    server.listen(socket, listening.resolve);
+    await listening.promise;
+    return { socket, requests };
+  }
+
+  function finalReports(pane: ClaimPane) {
+    return pane.requests.flatMap(({ path, body }) =>
+      path === "/legion/v1/claims/activity" &&
+      typeof body === "object" &&
+      body !== null &&
+      "finalSave" in body
+        ? [body.finalSave]
+        : []
+    );
+  }
+
+  for (const [state, wire] of [
+    ["local", local],
+    ["stored", stored],
+    ["superseded", superseded],
+    ["recorded", recorded],
+  ] as const) {
+    test(`asks once after the last writing call and handles ${state}`, async () => {
+      const { socket, requests } = await recordSocket([enabled, local, wire]);
+      const pane = await bootPane({
+        role: "implementer",
+        workspace,
+        recordSocket: socket,
+        extraRoutes: (url) =>
+          url.pathname === "/legion/v1/claims/activity"
+            ? new Response(null, { status: 204 })
+            : undefined,
+      });
+      const toolResult = {
+        toolName: "write",
+        toolCallId: "last-write",
+        content: [{ type: "text", text: "file written" }],
+        isError: false,
+      };
+      for (const handler of pane.handlersFor("tool_result")) {
+        await handler(toolResult, pane.context);
+      }
+      const toolSave = requests.find((request) => request.includes(Buffer.from("last-write")));
+      expect(toolSave?.includes(Buffer.from("20d00f", "hex"))).toBe(true);
+      const shutdown = hook(pane.handlers, "session_shutdown");
+      await shutdown({}, pane.context);
+      await shutdown({}, pane.context);
+      expect(requests).toHaveLength(3);
+      expect(requests[2].includes(Buffer.from("20c0a907", "hex"))).toBe(true);
+      expect(finalReports(pane)).toEqual(
+        state === "recorded" ? [] : [expect.objectContaining({ state })]
+      );
+    });
+  }
+
+  test("stays silent when the workspace cannot save", async () => {
+    const { socket, requests } = await recordSocket([disabled]);
+    const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
+    for (const handler of pane.handlersFor("tool_result")) {
+      expect(
+        await handler(
+          { toolName: "write", toolCallId: "last-write", content: [], isError: false },
+          pane.context
+        )
+      ).toBeUndefined();
+    }
+    await hook(pane.handlers, "session_shutdown")({}, pane.context);
+    expect(requests).toHaveLength(1);
+    expect(finalReports(pane)).toEqual([]);
+  });
+});
 
 describe("live arm launch", () => {
   const prompt = "Role instructions.";

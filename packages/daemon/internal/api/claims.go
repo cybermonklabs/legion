@@ -470,6 +470,18 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
 		return
 	}
+	if result := req.FinalSave; result != nil {
+		switch result.State {
+		case "local", "stored", "superseded":
+		default:
+			s.refuse(w, r, http.StatusBadRequest, "finalSave.state must be local, stored, or superseded")
+			return
+		}
+		if len(result.Detail) == 0 || len(result.Detail) > 8192 {
+			s.refuse(w, r, http.StatusBadRequest, "finalSave.detail must be between 1 and 8192 bytes")
+			return
+		}
+	}
 	if s.claimActivity == nil {
 		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "the daemon has no store to record session activity in")
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon has no store to record session activity in")
@@ -486,6 +498,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", claim.InvalidSecret.Message)
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
+	}
+	if result := req.FinalSave; result != nil {
+		s.log.Warn("api: final workspace save did not record", "claim", req.ClaimToken,
+			"session", req.SessionID, "state", result.State, "detail", result.Detail)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

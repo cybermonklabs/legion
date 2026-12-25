@@ -1434,6 +1434,12 @@ export const LegionActivityRequest = z.strictObject({
   sessionId: nonEmptyString,
   secret: nonEmptyString,
   activity: LegionSessionActivity,
+  finalSave: z
+    .strictObject({
+      state: z.enum(["local", "stored", "superseded"]),
+      detail: nonEmptyString,
+    })
+    .optional(),
 });
 
 export type LegionActivityRequestBody = z.output<typeof LegionActivityRequest>;

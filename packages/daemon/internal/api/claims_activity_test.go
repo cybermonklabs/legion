@@ -87,6 +87,36 @@ func TestClaimActivityIsWrittenOntoTheClaimAndReadBack(t *testing.T) {
 	}
 }
 
+func TestFinalWorkspaceSaveIsReportedToTheDaemon(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	token, bootToken := h.launch("LEGION-208", claim.RoleImplementer)
+	const session = "ses_implementer"
+	registered := h.registered(bootToken, session)
+	report := map[string]any{
+		"claimToken": token,
+		"sessionId":  session,
+		"secret":     registered.Secret,
+		"activity":   claim.SessionActivity{At: time.Now().UTC()},
+		"finalSave":  map[string]string{"state": "superseded", "detail": "a newer pod holds the workspace"},
+	}
+	const route = "/legion/v1/claims/activity"
+	report["secret"] = "wrong secret"
+	if got := h.request(http.MethodPost, route, report, nil); got.Code == http.StatusNoContent {
+		t.Fatal("the daemon accepted a final save report from an unauthenticated caller")
+	}
+	if lines := h.serverLog.lines("final workspace save", string(token)); len(lines) != 0 {
+		t.Fatalf("the daemon logged an unauthenticated final save report: %q", lines)
+	}
+	report["secret"] = registered.Secret
+	if got := h.request(http.MethodPost, route, report, nil); got.Code != http.StatusNoContent {
+		t.Fatalf("final workspace save report = %d, want 204: %s", got.Code, got.Body)
+	}
+	if lines := h.serverLog.lines("final workspace save", string(token), session, "superseded", "a newer pod holds the workspace"); len(lines) != 1 {
+		t.Fatalf("daemon logged %q, want the authenticated final save result", lines)
+	}
+}
+
 func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

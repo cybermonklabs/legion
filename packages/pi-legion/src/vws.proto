@@ -114,6 +114,8 @@ enum Mode {
 message StatusRequest {
   // If set, query only this mounted workspace's lower fill, without scanning its upper.
   string lower_ready_workspace = 1;
+  // On the record socket, query save availability for this workspace without starting a save.
+  string save_workspace = 2;
 }
 
 message StatusResult {
@@ -132,6 +134,8 @@ message StatusResult {
   repeated MountStatus mounts = 5;
   // Present only for a lower-only query; false means the lower fill has not completed.
   optional bool lower_ready = 6;
+  // Present only for a save availability query on the record socket.
+  optional bool save_enabled = 7;
 }
 
 message MountStatus {
@@ -312,7 +316,7 @@ message SaveResult {
     STORED = 2;
     // The workspace's head row names the snapshot.
     RECORDED = 3;
-    // A newer pod holds the workspace, or its lease lapsed: this pod's saves are refused (R4.6).
+    // A newer pod holds the workspace. Work here can no longer be saved (R4.6).
     SUPERSEDED = 4;
   }
   State state = 1;
@@ -325,4 +329,10 @@ message SaveResult {
   bool scratch_not_saved = 5;
   // Paths the save did not cover before the caller's wait ended (R4).
   repeated bytes uncovered = 6;
+  // When the oldest pending workspace save was requested. Set on LOCAL.
+  int64 unsaved_since_unix_ms = 7;
+  // Why the workspace changes are still local.
+  string pending_reason = 8;
+  // The pending save also has a scratch directory to capture.
+  bool scratch_pending = 9;
 }

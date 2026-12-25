@@ -449,7 +449,7 @@ const (
 	SaveResult_STORED SaveResult_State = 2
 	// The workspace's head row names the snapshot.
 	SaveResult_RECORDED SaveResult_State = 3
-	// A newer pod holds the workspace, or its lease lapsed: this pod's saves are refused (R4.6).
+	// A newer pod holds the workspace. Work here can no longer be saved (R4.6).
 	SaveResult_SUPERSEDED SaveResult_State = 4
 )
 
@@ -1033,8 +1033,10 @@ type StatusRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// If set, query only this mounted workspace's lower fill, without scanning its upper.
 	LowerReadyWorkspace string `protobuf:"bytes,1,opt,name=lower_ready_workspace,json=lowerReadyWorkspace,proto3" json:"lower_ready_workspace,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// On the record socket, query save availability for this workspace without starting a save.
+	SaveWorkspace string `protobuf:"bytes,2,opt,name=save_workspace,json=saveWorkspace,proto3" json:"save_workspace,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *StatusRequest) Reset() {
@@ -1074,6 +1076,13 @@ func (x *StatusRequest) GetLowerReadyWorkspace() string {
 	return ""
 }
 
+func (x *StatusRequest) GetSaveWorkspace() string {
+	if x != nil {
+		return x.SaveWorkspace
+	}
+	return ""
+}
+
 type StatusResult struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	State StatusResult_State     `protobuf:"varint,1,opt,name=state,proto3,enum=lattice.vws.v1.StatusResult_State" json:"state,omitempty"`
@@ -1085,7 +1094,9 @@ type StatusResult struct {
 	Disk   bool           `protobuf:"varint,4,opt,name=disk,proto3" json:"disk,omitempty"`
 	Mounts []*MountStatus `protobuf:"bytes,5,rep,name=mounts,proto3" json:"mounts,omitempty"`
 	// Present only for a lower-only query; false means the lower fill has not completed.
-	LowerReady    *bool `protobuf:"varint,6,opt,name=lower_ready,json=lowerReady,proto3,oneof" json:"lower_ready,omitempty"`
+	LowerReady *bool `protobuf:"varint,6,opt,name=lower_ready,json=lowerReady,proto3,oneof" json:"lower_ready,omitempty"`
+	// Present only for a save availability query on the record socket.
+	SaveEnabled   *bool `protobuf:"varint,7,opt,name=save_enabled,json=saveEnabled,proto3,oneof" json:"save_enabled,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1158,6 +1169,13 @@ func (x *StatusResult) GetMounts() []*MountStatus {
 func (x *StatusResult) GetLowerReady() bool {
 	if x != nil && x.LowerReady != nil {
 		return *x.LowerReady
+	}
+	return false
+}
+
+func (x *StatusResult) GetSaveEnabled() bool {
+	if x != nil && x.SaveEnabled != nil {
+		return *x.SaveEnabled
 	}
 	return false
 }
@@ -2252,9 +2270,15 @@ type SaveResult struct {
 	// The pod's scratch directory was not saved (R4.2).
 	ScratchNotSaved bool `protobuf:"varint,5,opt,name=scratch_not_saved,json=scratchNotSaved,proto3" json:"scratch_not_saved,omitempty"`
 	// Paths the save did not cover before the caller's wait ended (R4).
-	Uncovered     [][]byte `protobuf:"bytes,6,rep,name=uncovered,proto3" json:"uncovered,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Uncovered [][]byte `protobuf:"bytes,6,rep,name=uncovered,proto3" json:"uncovered,omitempty"`
+	// When the oldest pending workspace save was requested. Set on LOCAL.
+	UnsavedSinceUnixMs int64 `protobuf:"varint,7,opt,name=unsaved_since_unix_ms,json=unsavedSinceUnixMs,proto3" json:"unsaved_since_unix_ms,omitempty"`
+	// Why the workspace changes are still local.
+	PendingReason string `protobuf:"bytes,8,opt,name=pending_reason,json=pendingReason,proto3" json:"pending_reason,omitempty"`
+	// The pending save also has a scratch directory to capture.
+	ScratchPending bool `protobuf:"varint,9,opt,name=scratch_pending,json=scratchPending,proto3" json:"scratch_pending,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *SaveResult) Reset() {
@@ -2329,6 +2353,27 @@ func (x *SaveResult) GetUncovered() [][]byte {
 	return nil
 }
 
+func (x *SaveResult) GetUnsavedSinceUnixMs() int64 {
+	if x != nil {
+		return x.UnsavedSinceUnixMs
+	}
+	return 0
+}
+
+func (x *SaveResult) GetPendingReason() string {
+	if x != nil {
+		return x.PendingReason
+	}
+	return ""
+}
+
+func (x *SaveResult) GetScratchPending() bool {
+	if x != nil {
+		return x.ScratchPending
+	}
+	return false
+}
+
 var File_vws_proto protoreflect.FileDescriptor
 
 const file_vws_proto_rawDesc = "" +
@@ -2374,9 +2419,10 @@ const file_vws_proto_rawDesc = "" +
 	"\x04BUSY\x10\x02\x12\x0f\n" +
 	"\vUNAVAILABLE\x10\x03\x12\v\n" +
 	"\aINVALID\x10\x04\x12\f\n" +
-	"\bINTERNAL\x10\x05\"C\n" +
+	"\bINTERNAL\x10\x05\"j\n" +
 	"\rStatusRequest\x122\n" +
-	"\x15lower_ready_workspace\x18\x01 \x01(\tR\x13lowerReadyWorkspace\"\xaf\x02\n" +
+	"\x15lower_ready_workspace\x18\x01 \x01(\tR\x13lowerReadyWorkspace\x12%\n" +
+	"\x0esave_workspace\x18\x02 \x01(\tR\rsaveWorkspace\"\xe8\x02\n" +
 	"\fStatusResult\x128\n" +
 	"\x05state\x18\x01 \x01(\x0e2\".lattice.vws.v1.StatusResult.StateR\x05state\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x12\n" +
@@ -2384,12 +2430,14 @@ const file_vws_proto_rawDesc = "" +
 	"\x04disk\x18\x04 \x01(\bR\x04disk\x123\n" +
 	"\x06mounts\x18\x05 \x03(\v2\x1b.lattice.vws.v1.MountStatusR\x06mounts\x12$\n" +
 	"\vlower_ready\x18\x06 \x01(\bH\x00R\n" +
-	"lowerReady\x88\x01\x01\":\n" +
+	"lowerReady\x88\x01\x01\x12&\n" +
+	"\fsave_enabled\x18\a \x01(\bH\x01R\vsaveEnabled\x88\x01\x01\":\n" +
 	"\x05State\x12\x15\n" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\t\n" +
 	"\x05READY\x10\x01\x12\x0f\n" +
 	"\vUNAVAILABLE\x10\x02B\x0e\n" +
-	"\f_lower_ready\"\xd1\x01\n" +
+	"\f_lower_readyB\x0f\n" +
+	"\r_save_enabled\"\xd1\x01\n" +
 	"\vMountStatus\x12%\n" +
 	"\x0eworkspace_path\x18\x01 \x01(\tR\rworkspacePath\x12\x1b\n" +
 	"\tcommit_id\x18\x02 \x01(\fR\bcommitId\x12\x19\n" +
@@ -2482,7 +2530,7 @@ const file_vws_proto_rawDesc = "" +
 	"\x12REASON_UNSPECIFIED\x10\x00\x12\r\n" +
 	"\tTOOL_CALL\x10\x01\x12\f\n" +
 	"\bDEBOUNCE\x10\x02\x12\f\n" +
-	"\bDISPLACE\x10\x03\"\xbc\x02\n" +
+	"\bDISPLACE\x10\x03\"\xbf\x03\n" +
 	"\n" +
 	"SaveResult\x126\n" +
 	"\x05state\x18\x01 \x01(\x0e2 .lattice.vws.v1.SaveResult.StateR\x05state\x12\x1f\n" +
@@ -2491,7 +2539,10 @@ const file_vws_proto_rawDesc = "" +
 	"\x05op_id\x18\x03 \x01(\fR\x04opId\x12!\n" +
 	"\fnot_captured\x18\x04 \x03(\fR\vnotCaptured\x12*\n" +
 	"\x11scratch_not_saved\x18\x05 \x01(\bR\x0fscratchNotSaved\x12\x1c\n" +
-	"\tuncovered\x18\x06 \x03(\fR\tuncovered\"S\n" +
+	"\tuncovered\x18\x06 \x03(\fR\tuncovered\x121\n" +
+	"\x15unsaved_since_unix_ms\x18\a \x01(\x03R\x12unsavedSinceUnixMs\x12%\n" +
+	"\x0epending_reason\x18\b \x01(\tR\rpendingReason\x12'\n" +
+	"\x0fscratch_pending\x18\t \x01(\bR\x0escratchPending\"S\n" +
 	"\x05State\x12\x15\n" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\t\n" +
 	"\x05LOCAL\x10\x01\x12\n" +
@@ -2507,8 +2558,7 @@ const file_vws_proto_rawDesc = "" +
 	"\x04Mode\x12\x14\n" +
 	"\x10MODE_UNSPECIFIED\x10\x00\x12\v\n" +
 	"\aVIRTUAL\x10\x01\x12\f\n" +
-	"\bCHECKOUT\x10\x02B\xb3\x01\n" +
-	"\x12com.lattice.vws.v1B\bVwsProtoP\x01Z9github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1\xa2\x02\x03LVX\xaa\x02\x0eLattice.Vws.V1\xca\x02\x0eLattice\\Vws\\V1\xe2\x02\x1aLattice\\Vws\\V1\\GPBMetadata\xea\x02\x10Lattice::Vws::V1b\x06proto3"
+	"\bCHECKOUT\x10\x02b\x06proto3"
 
 var (
 	file_vws_proto_rawDescOnce sync.Once
