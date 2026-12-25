@@ -457,8 +457,8 @@ func stepOverheadPaired(t *testing.T, m mode) {
 	}
 	r.measureReadSteps(c)
 	pairBarrier(t, "fixture")
-	long, _ := r.fixture(200)
-	r.measureDeepSteps(c, long)
+	long, history := r.fixture(200)
+	r.measureDeepSteps(c, long, history)
 }
 
 func stepOverheadReads(t *testing.T, m mode) {
@@ -480,12 +480,12 @@ func (r *rig) measureReadSteps(c *client) {
 func stepOverheadDeep(t *testing.T, m mode) {
 	t.Helper()
 	r := newRig(t, m)
-	long, _ := r.fixture(200, "--compressible-prefix")
+	long, history := r.fixture(200, "--compressible-prefix")
 	r.startAll()
-	r.measureDeepSteps(r.dial(), long)
+	r.measureDeepSteps(r.dial(), long, history)
 }
 
-func (r *rig) measureDeepSteps(c *client, long uuid.UUID) {
+func (r *rig) measureDeepSteps(c *client, long uuid.UUID, history int64) {
 	t := r.t
 	t.Helper()
 	freshID := r.session(c)
@@ -493,7 +493,7 @@ func (r *rig) measureDeepSteps(c *client, long uuid.UUID) {
 		t.Fatalf("session/load of the 200 MiB history did not start from its checkpoint: %+v", loaded)
 	}
 	pairBarrier(t, "deep")
-	deep := r.steps(c, long, "e2e-short-steps", "short-steps", 50)
+	deep := r.stepsReadingAtMost(c, long, "e2e-short-steps", "short-steps", 50, history/10)
 	t.Logf("%s: 50 steps on 200 MiB of history: %s", r.mode, deep)
 	testwait.Eventually(t, "the deep session's lease to be released", func() bool { return r.heldLeases() == 0 })
 	fresh := r.steps(c, freshID, "e2e-baseline-steps", "baseline-steps", 50)
@@ -591,10 +591,31 @@ func (s stepStats) String() string {
 }
 
 func (r *rig) steps(c *client, sid uuid.UUID, prompt, rule string, want int) stepStats {
+	return r.stepsReadingAtMost(c, sid, prompt, rule, want, 0)
+}
+
+func (r *rig) stepsReadingAtMost(c *client, sid uuid.UUID, prompt, rule string, want int, limit int64) stepStats {
 	t := r.t
 	t.Helper()
 	before := r.dbRead.Load()
-	end := c.prompt(sid, prompt+": step until the scenario ends.", "").wait(t, time.Hour)
+	p := c.prompt(sid, prompt+": step until the scenario ends.", "")
+	if limit > 0 {
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+	watch:
+		for {
+			select {
+			case <-p.done:
+				break watch
+			case <-tick.C:
+				read, steps := r.dbRead.Load()-before, max(len(r.model.forRule(t, rule)), 1)
+				if read > int64(steps)*limit {
+					t.Fatalf("by step %d of %s the turn read %d bytes from Postgres, more than %d a step: a step must read no more as the history grows", steps, rule, read, limit)
+				}
+			}
+		}
+	}
+	end := p.wait(t, time.Hour)
 	read := r.dbRead.Load() - before
 	if end.Code != string(event.CodeDone) {
 		t.Fatalf("the steps' turn ended %s", end.Code)
