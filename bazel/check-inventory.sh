@@ -25,6 +25,7 @@ cleanup() {
     (cd "$tree" && "$bazel" clean --expunge) > /dev/null 2>&1 || true
     git worktree remove --force "$tree" > /dev/null 2>&1 || true
   done
+  chmod -R u+w -- "$scratch"
   rm -rf -- "$scratch"
   [[ -z $candidate_scratch ]] || rm -rf -- "$candidate_scratch"
 }
@@ -43,13 +44,13 @@ checker_paths() {
 }
 
 inventory_findings() {
-  python3 -I - "$@" "$scratch" "$PWD" <<'PY'
+  python3 -I - "$@" "$scratch" "$PWD" "$bazel" <<'PY'
 import json
 import re
 import sys
 from pathlib import Path
 
-record_format, status, log, records, scratch, checkout = sys.argv[1:]
+record_format, status, log, records, scratch, checkout, bazel = sys.argv[1:]
 annotation = re.compile(r"::error(?: file=(.+?))?::(.*)")
 
 
@@ -82,6 +83,7 @@ def read_findings():
 
 
 def normalize(value):
+    value = value.replace(f"{scratch}/base-bazel", bazel)
     for path in (f"{scratch}/head-tree", f"{scratch}/base-tree", checkout):
         value = value.replace(path, "<tree>")
     value = value.replace(scratch, "<scratch>")
@@ -178,12 +180,16 @@ if [[ -s $scratch/changed ]]; then
   tar --null -T "$scratch/untracked" -cf - | tar -xf - -C "$head_tree" || unknown 'could not copy untracked input files'
   git worktree add --quiet --detach "$base_tree" "$base" || unknown 'could not check out the comparison base'
   own_trees+=("$base_tree")
+  base_bazel=$scratch/base-bazel
+  printf 'common "--repo_contents_cache=%s"\n' "$scratch/base-repo-contents" > "$scratch/base.bazelrc"
+  printf '#!/usr/bin/env bash\nexec %q --bazelrc=%q "$@"\n' "$bazel" "$scratch/base.bazelrc" > "$base_bazel"
+  chmod +x "$base_bazel"
   git show "$base:bazel/bazel_patterns.py" > "$scratch/base-graph-reader.py" ||
     unknown "the comparison base has no graph reader"
   graph_started=$SECONDS
   capture_graph "$PWD" "$graph_for_head" > "$scratch/candidate-query.log" 2>&1 &
   replay_pids+=("$!")
-  capture_graph "$base_tree" "$graph_for_base" > "$scratch/comparison-query.log" 2>&1 &
+  BAZEL=$base_bazel capture_graph "$base_tree" "$graph_for_base" > "$scratch/comparison-query.log" 2>&1 &
   replay_pids+=("$!")
   if ! finish_jobs; then
     cat "$scratch/candidate-query.log" "$scratch/comparison-query.log"
@@ -241,7 +247,7 @@ if [[ $checker_changed == true ]]; then
   run_inventory "$head_tree" 'the candidate tree using the base checker' base-checker-tree "$base_format" "$scratch" \
     --rules "$graph_for_head" > "$scratch/base-checker-tree.output" 2>&1 &
   replay_pids+=("$!")
-  run_inventory "$base_tree" 'the comparison tree using the base checker' base-checker-base "$base_format" "$scratch" \
+  BAZEL=$base_bazel run_inventory "$base_tree" 'the comparison tree using the base checker' base-checker-base "$base_format" "$scratch" \
     --rules "$graph_for_base" > "$scratch/base-checker-base.output" 2>&1 &
   replay_pids+=("$!")
   replay_failed=0
