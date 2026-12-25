@@ -306,7 +306,12 @@ func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 		t.Fatalf("the settlement left the document at version %d, want %d: its read waited %s past the role's default of %s, which must not have ended it",
 			after, before+1, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
 	}
-	if ask := blockAskOn(t, service, artifactID, "bounded-ask"); ask.State != "open" {
+	ask, err := ScanAsk(database.Pool.QueryRow(context.Background(),
+		`select `+AskColumns+` from asks a where a.block_artifact_id = $1 and a.block_id = $2`, artifactID, "bounded-ask"))
+	if err != nil {
+		t.Fatalf("read the ask of bounded-ask: %v", err)
+	}
+	if ask.State != "open" {
 		t.Fatalf("the settled ask block's ask reads %s, want open", ask.State)
 	}
 	recorded := transactionInserts(t, inserts(), "artifact_versions")
@@ -346,7 +351,7 @@ func TestTheBlockIndexReconciliationRunsEveryStatementUnderItsOwnBound(t *testin
 		t.Fatalf("the block-index tick indexed %d document(s) (%v), want the owed one: its read waited %s past the role's default of %s, which must not have ended it",
 			tick.Documents, tickErr, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
 	}
-	switch at := blockIndexAt(t, slow, owed); {
+	switch at := blockIndexAt(t, database, owed); {
 	case at == nil:
 		t.Fatal("the document still owes its block index after the tick, want it indexed at version 1")
 	case *at != 1:
@@ -531,10 +536,11 @@ func transactionInserts(t *testing.T, recorded []recordedInsert, table string) [
 
 func readsBehind(t *testing.T, database *store.Store, holder pgx.Tx, pid uint32, ended <-chan struct{}) []uint32 {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testwait.ReadingContext(t)
 	type reading struct {
 		Queued []uint32
 		Ended  bool
+		Err    error
 	}
 	read := testwait.Until(t, "a read of document_blocks to queue behind the held lock", func() (reading, bool) {
 		select {
@@ -550,11 +556,11 @@ func readsBehind(t *testing.T, database *store.Store, holder pgx.Tx, pid uint32,
 			  and ($2::integer = 0 or l.pid = $2::integer)
 		`, int32(holder.Conn().PgConn().PID()), int32(pid))
 		if err != nil {
-			t.Fatalf("read the reads of document_blocks behind the held lock: %v", err)
+			return reading{Err: err}, false
 		}
 		queued, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
 		if err != nil {
-			t.Fatalf("read the reads of document_blocks behind the held lock: %v", err)
+			return reading{Err: err}, false
 		}
 		return reading{Queued: queued}, len(queued) > 0
 	})

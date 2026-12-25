@@ -3,6 +3,8 @@ body: |-
   Two statement-bound tests of the document service set up their document at the database's own
   default and lower the role's default only for the settlement or the block-index pass they measure,
   so a slow room append during setup no longer fails `TestASettlementRunsEveryStatementUnderItsOwnBound`.
+  Their reads after that step go through the database's own store, and their wait for a read queued
+  behind the held lock keeps a failed read of `pg_locks` as its reading and reads again.
 time: 2026-12-25T08:30:00Z
 custom:
   Issue: pr6965
