@@ -249,6 +249,7 @@ A suspension that holds over an agent the round asks — the operator's or the c
 A replacement that uses a repository cache also waits, even past the bound, if that cache is not ready.
 Answers, ended turns and ended background work can make the replacement due before the bound, but none of them makes a cache ready.
 Pods with virtual workspaces use a different cache and do not wait for the repository cache.
+A task's own pod, a `pod` place, is never virtual, so its replacement makes a checkout from the repository cache and its round waits for that cache, even where the issue's pod is virtual (`IssueRepositoryCacheWaitOf`, `internal/runtime/sandbox/repocache.go`).
 Until the round ends, its claims carry it as `updateRound`, so a pod uid on the claims that has not changed is a round still open, not a keep; it is a keep only once no claim of the issue carries the round.
 When the round ends, the daemon ends the pod (`ReplacePod`), each role in it is reported displaced and resumed uncharged on its own session, and the first of those resumes provisions a fresh pod from the current configuration.
 A replacement the bound made, with a claim unanswered, a turn running or a claim's report holding the round, is logged on a line of its own, `supervise pod update replaced at the bound`, which names the claims that answered and those that did not, and apart from them the claims whose reports held the round (`background`, `unreported`).
@@ -441,6 +442,7 @@ When a suspension holds, the daemon replaces the pod only after a resume lifts t
 Only the operator's needs the operator, who alone resumes it; the controller resumes its own.
 A pod that goes before its round is over, replaced where it stood for a failure of its own, has the daemon write on the issue which roles had not answered and that the work they did not push went with the disk.
 Where that disk is a kept volume that is still there, the comment says that this work is still on the volume, and the issue's next pod mounts it ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+A round over a task's own pod reads the kept volume of the task's Sandbox, which its members' locators name, even once that Sandbox is gone; it never reads the issue's shared Sandbox for it (`roundKeptVolume`).
 Where the issue's record has left the repository the round's pod was built from, that work is in the old repository's workspace, and the next pod makes a new workspace of the new repository beside it, where every role works.
 So that comment names both repositories and the old workspace's path, and tells each role to read the work there in the next pod, put it on the issue branch and push that branch.
 Where the record has left that repository, whatever the disk, the new pod's origin is the new repository, so the comment also says that the work each role pushed before the pod went is on the old repository's issue branch, and that a role reads that branch to see it.
