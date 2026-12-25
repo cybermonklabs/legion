@@ -5,8 +5,7 @@ load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/images:defs.bzl", "built_image_loader")
 load("//bazel/images:oci_files.bzl", "image_account", "oci_file")
-load("//bazel/images:tags.bzl", "POSTGRES_FIXTURE_LOADER", "built_image_tag")
-load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
 _BASE = "@ci_ubuntu_24_04"
 
@@ -204,14 +203,14 @@ with_tools_test(
 )
 
 [
-    tool_harness_test(
+    with_tools_test(
         name = name,
         size = "small",
-        src = "postgres-image.test.sh",
-        args = args,
-        env = {"POSTGRES_FIXTURE_IMAGE": built_image_tag(POSTGRES_FIXTURE_LOADER)},
-        images = [POSTGRES_FIXTURE_LOADER],
-        tags = ["requires-docker"],
+        test = "postgres-image.test.sh",
+        args = ["$(rlocationpath :postgres_image)"] + args,
+        data = [":postgres_image"],
+        tags = ["block-network"],
+        tools = ["jq", "tar"],
     )
     for name, args in [
         ("postgres_image_test", []),
