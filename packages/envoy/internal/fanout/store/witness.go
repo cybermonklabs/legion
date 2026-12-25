@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -44,11 +45,20 @@ func keyUnavailable(log *slog.Logger, stream, key string, why error) error {
 // subject the leader lists and cannot read is ErrKeyUnavailable, reported to log as an alert that
 // names it as name. A caller acts on the subject holding no message only on its false.
 func readLast(ctx context.Context, h handles, log *slog.Logger, stream, subject, name string) (bus.SubjectMessage, bool, error) {
+	probed := stream == "KV_envoy_session_marks"
+	t0 := time.Now()
 	msg, err := h.client.LastBySubject(ctx, stream, subject)
+	if took := time.Since(t0); probed && took > 3*time.Second {
+		log.Warn("PROBE slow LastBySubject", "stream", stream, "subject", subject, "took", took, "started", t0.Format("15:04:05.000"), "error", err)
+	}
 	if !errors.Is(err, bus.ErrNoMessage) {
 		return msg, err == nil, err
 	}
+	t1 := time.Now()
 	read, err := bus.ReadSubjectMessage(ctx, h.api, stream, subject, guardWriter)
+	if took := time.Since(t1); probed && took > 3*time.Second {
+		log.Warn("PROBE slow ReadSubjectMessage", "stream", stream, "subject", subject, "took", took, "started", t1.Format("15:04:05.000"), "error", err)
+	}
 	switch {
 	case errors.Is(err, bus.ErrUnreadableSubject):
 		return bus.SubjectMessage{}, false, keyUnavailable(log, stream, name, err)

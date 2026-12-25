@@ -156,7 +156,11 @@ func (m *Marks) connection(ctx context.Context) (*bus.Client, error) {
 	if client == m.client && m.clock.Now().Before(m.checkAt) {
 		return client, nil
 	}
+	t0 := time.Now()
 	identity, err := readMarksIdentity(ctx, client, m.log, m.cfg.Unreadable)
+	if took := time.Since(t0); took > 3*time.Second {
+		m.log.Warn("PROBE slow readMarksIdentity", "took", took, "started", t0.Format("15:04:05.000"), "error", err)
+	}
 	if err != nil {
 		return nil, err
 	}

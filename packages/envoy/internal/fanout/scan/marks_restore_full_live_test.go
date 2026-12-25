@@ -5,6 +5,7 @@ package scan_test
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -101,9 +102,50 @@ func TestAFullBucketHoldsOnlyThePartitionsMarkWork(t *testing.T) {
 	t.Run("a forward write refused", forwardRefusedForRoom)
 }
 
+// probeStreamLeader logs, from the operator's connection every 250 ms until its stop, the cluster
+// leader STREAM.INFO of stream answers, or the error, whenever either changes, and every 2 s.
+func probeStreamLeader(w *marksWorld, stream string) func() {
+	js := w.ops.JetStream(stream)
+	done, finished := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(finished)
+		last, lastAt := "", time.Time{}
+		for {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			start := time.Now()
+			s, err := js.Stream(ctx, stream)
+			cancel()
+			state := ""
+			switch {
+			case err != nil:
+				state = "error: " + err.Error()
+			case s.CachedInfo().Cluster == nil:
+				state = "no cluster info"
+			default:
+				c := s.CachedInfo().Cluster
+				state = fmt.Sprintf("leader=%q replicas=%d", c.Leader, len(c.Replicas))
+			}
+			if state != last || time.Since(lastAt) > 2*time.Second {
+				fmt.Fprintf(os.Stderr, "PROBE-LEADER %s %s %s (took %s)\n", start.Format("15:04:05.000"), stream, state, time.Since(start).Round(time.Millisecond))
+				last, lastAt = state, time.Now()
+			}
+			select {
+			case <-done:
+				return
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-finished
+	}
+}
+
 // fenceRefusedForRoom is the row of the refused fanout-fence put.
 func fenceRefusedForRoom(t *testing.T) {
 	w := startMarksWorld(t, fanouttest.Options{MarksMaxBytes: fullMarksBytes})
+	t.Cleanup(probeStreamLeader(w, "KV_"+native.MarksBucket))
 	marked, refused := w.sessionIn(t, "ses_full_marked", 0), w.sessionIn(t, "ses_full_refused", 0)
 	c := w.owned(t, marked, ctxN(1), 1)
 	w.owned(t, refused, ctxN(1), 1)
@@ -117,7 +159,9 @@ func fenceRefusedForRoom(t *testing.T) {
 	snap := fanouttest.SnapshotBucket(t, w.ops, native.MarksBucket)
 
 	armed.Store(true)
+	fmt.Fprintf(os.Stderr, "PROBE-TEST %s restore begins\n", time.Now().Format("15:04:05.000"))
 	fanouttest.RestoreMarks(t, w.ops, snap, fanouttest.RestoreMarksOptions{Proxies: []*testnats.Proxy{a.proxy}, MarksAlone: true}).Lift()
+	fmt.Fprintf(os.Stderr, "PROBE-TEST %s restore lifted\n", time.Now().Format("15:04:05.000"))
 	marks := w.streamIdentity(t, "KV_"+native.MarksBucket)
 	w.fillMarksAfterRestore(t)
 	fill.Release()
