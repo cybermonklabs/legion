@@ -119,6 +119,15 @@ import (
 // the admin connection uses the postgres database, and every test gets a database of its own.
 const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
+// Diagnostic9444Phase observes scratch harness boundaries without changing database setup.
+var Diagnostic9444Phase func(testing.TB, string)
+
+func diagnostic9444Phase(t testing.TB, phase string) {
+	if Diagnostic9444Phase != nil {
+		Diagnostic9444Phase(t, phase)
+	}
+}
+
 // DatabaseURLFromEnv, where it is set, names another variable that names the server in place of
 // DatabaseURLEnv, for a test binary whose tests need a server of their own: the Bazel target
 // //packages/envoy/internal/dispatch/api:api_pg_stat_test sets it to DISPATCH_PG_STAT_DATABASE_URL,
@@ -524,6 +533,8 @@ func serverFromEnv() (raw string, set bool, err error) {
 // holds on its template. A binary's own templates take no again: nothing but Run drops them.
 func clone(t testing.TB, template string, again func() (string, error)) *store.Store {
 	t.Helper()
+	diagnostic9444Phase(t, "database clone before")
+	defer diagnostic9444Phase(t, "database clone after")
 	name := newPrivateDatabaseName(t, testDatabasePrefix)
 	var timing cloneTiming
 	defer clones.record(&timing)
@@ -640,6 +651,8 @@ func AwaitStopped(t testing.TB, what string, done <-chan struct{}) {
 // suite has the builds it runs migrate theirs, in production's order. It makes no template.
 func Empty(t testing.TB) string {
 	t.Helper()
+	diagnostic9444Phase(t, "empty database before")
+	defer diagnostic9444Phase(t, "empty database after")
 	ready(t)
 	return newTestDatabase(t, emptyTemplate)
 }
@@ -901,9 +914,13 @@ func OpenBuilt(t testing.TB, built Built) *store.Store {
 // where the clone finds it gone (clone).
 func openTemplate(t testing.TB, key string, maker, again func(end time.Time, bounded bool) (string, error)) *store.Store {
 	t.Helper()
+	diagnostic9444Phase(t, "database/template setup before")
+	defer diagnostic9444Phase(t, "database/template setup after")
 	ready(t)
 	end, bounded := testdb.ConnectEnd(t)
+	diagnostic9444Phase(t, "template resolve/build before")
 	name, err := maker(end, bounded)
+	diagnostic9444Phase(t, "template resolve/build after")
 	if err != nil {
 		t.Fatalf("prepare template database %q: %v", key, err)
 	}

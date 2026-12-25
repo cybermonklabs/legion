@@ -30,6 +30,8 @@ import (
 
 func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	t.Helper()
+	diagnostic9444TestPhase(t, "multiprocessNATS before")
+	defer diagnostic9444TestPhase(t, "multiprocessNATS after")
 	server, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	_, js := streamCheckBus(t, url)
@@ -95,6 +97,8 @@ func (p *dispatchPair) name(one *dispatchProcess) string {
 
 func stop(t *testing.T, processes ...*dispatchProcess) {
 	t.Helper()
+	diagnostic9444TestPhase(t, "stop before")
+	defer diagnostic9444TestPhase(t, "stop after")
 	for _, p := range processes {
 		p.Terminate(t)
 	}

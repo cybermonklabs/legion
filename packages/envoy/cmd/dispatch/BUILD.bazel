@@ -696,6 +696,7 @@ go_test(
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testpool",
+        "//packages/envoy/testwait",
         "//packages/envoy/topology",
         "@com_github_google_go_github_v93//github",
         "@com_github_google_uuid//:uuid",

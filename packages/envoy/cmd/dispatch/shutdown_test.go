@@ -1553,6 +1553,8 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 
 func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
+	diagnostic9444TestPhase(t, "startDispatchProcessWith before")
+	defer diagnostic9444TestPhase(t, "startDispatchProcessWith after")
 	releaseSlot := dispatchSlots.take(t)
 	releaseConnections, budget := requireConnectionCeiling(t, databaseURL, options.Binary)
 	config, err := pgx.ParseConfig(databaseURL)
@@ -1717,6 +1719,8 @@ func (p *dispatchProcess) healthyOrGiveUp() error {
 
 func (p *dispatchProcess) healthy(t *testing.T) error {
 	t.Helper()
+	diagnostic9444TestPhase(t, "healthy before")
+	defer diagnostic9444TestPhase(t, "healthy after")
 	listening := p.listeningLine()
 	exited := func() bool {
 		select {

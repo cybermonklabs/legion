@@ -52,6 +52,8 @@ func cutLast(name string) (parent string, cut bool) {
 
 func (s *processSlots) take(t testing.TB) (release func()) {
 	t.Helper()
+	diagnostic9444TestPhase(t, "dispatchSlots.take before")
+	defer diagnostic9444TestPhase(t, "dispatchSlots.take after")
 	name := t.Name()
 	s.mu.Lock()
 	line := s.lineOf(name)
@@ -111,6 +113,8 @@ func (s *processSlots) releaseLater(t testing.TB, forget func(), n int) func() {
 
 func (s *processSlots) reserve(t testing.TB, n int) {
 	t.Helper()
+	diagnostic9444TestPhase(t, "dispatchSlots.reserve before")
+	defer diagnostic9444TestPhase(t, "dispatchSlots.reserve after")
 	name := t.Name()
 	s.mu.Lock()
 	line := s.lineOf(name)

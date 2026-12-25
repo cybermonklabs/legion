@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -318,7 +319,9 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 	t.Helper()
 	exited := make(chan struct{})
 	process := &Process{Cmd: cmd, Output: &LockedBuffer{}, Exited: exited, name: name}
-	cmd.Stdout, cmd.Stderr = process.Output, process.Output
+	sink, diagnosticFile := diagnostic9444Output(t, process.Output)
+	diagnostic9444Environment(cmd, diagnosticFile)
+	cmd.Stdout, cmd.Stderr = sink, sink
 	leads := procgroup.Leads(cmd)
 	if leads {
 		procgroup.EndWithParent(cmd)
@@ -331,10 +334,20 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
 		}
+		diagnostic9444Phase(t, "childStart before")
 		err := cmd.Start()
+		diagnostic9444Phase(t, "childStart after")
+		if err == nil {
+			diagnostic9444Child("started", cmd, diagnosticFile)
+			if diagnosticFile != nil {
+				diagnostic9444Live.Store(cmd.Process, Diagnostic9444Child{Process: cmd.Process, Exited: exited, Test: t.Name(), ID: diagnostic9444ID(diagnosticFile)})
+			}
+		}
 		CloseExtraFiles(cmd)
 		started <- err
 		if err != nil {
+			diagnostic9444Close(diagnosticFile)
+			diagnostic9444Child("start_error", cmd, diagnosticFile)
 			return
 		}
 		if leads {
@@ -347,6 +360,9 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 			mu.Unlock()
 		}
 		_ = cmd.Wait()
+		diagnostic9444Live.Delete(cmd.Process)
+		diagnostic9444Close(diagnosticFile)
+		diagnostic9444Child("exited", cmd, diagnosticFile)
 		if afterExit != nil {
 			afterExit()
 		}
@@ -384,6 +400,257 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 	return process
 }
 
+type diagnostic9444Writer struct {
+	sync.Mutex
+	output     io.Writer
+	file       *os.File
+	receipts   *os.File
+	id         string
+	test       string
+	shard      string
+	outputsDir string
+	giveUp     time.Time
+	expected   int64
+	written    int64
+	failure    string
+}
+
+var diagnostic9444Live sync.Map
+
+// Diagnostic9444Child identifies a direct child without rediscovering a process by PID.
+type Diagnostic9444Child struct {
+	Process *os.Process
+	Exited  <-chan struct{}
+	Test    string
+	ID      string
+}
+
+// Diagnostic9444Children returns a point-in-time list of direct, not-yet-waited children.
+func Diagnostic9444Children() []Diagnostic9444Child {
+	var children []Diagnostic9444Child
+	diagnostic9444Live.Range(func(_, child any) bool {
+		children = append(children, child.(Diagnostic9444Child))
+		return true
+	})
+	return children
+}
+
+func diagnostic9444ID(w *diagnostic9444Writer) string {
+	if w == nil {
+		return ""
+	}
+	return w.id
+}
+
+func (w *diagnostic9444Writer) Write(body []byte) (int, error) {
+	w.Lock()
+	defer w.Unlock()
+	w.expected += int64(len(body))
+	if w.file != nil {
+		n, err := w.file.Write(body)
+		w.written += int64(n)
+		if err != nil || n != len(body) {
+			if !strings.Contains(w.failure, "capture write failed") {
+				w.failure += "capture write failed or short; "
+				_, _ = fmt.Fprintln(os.Stderr, "DIAGNOSTIC9444_CAPTURE_ERROR: child output write failed or short")
+			}
+		}
+	}
+	return w.output.Write(body)
+}
+
+func diagnostic9444Output(t testing.TB, output io.Writer) (io.Writer, *diagnostic9444Writer) {
+	const directory = "/work/diag/observations"
+	if info, err := os.Stat(directory); err != nil || !info.IsDir() {
+		if Diagnostic9444Phase != nil {
+			_, _ = fmt.Fprintln(os.Stderr, "DIAGNOSTIC9444_CAPTURE_ERROR: enabled child capture directory unavailable")
+		}
+		return output, nil
+	}
+	file, err := os.CreateTemp(directory, fmt.Sprintf("cmdtest-parent-%d-*.log", os.Getpid()))
+	w := &diagnostic9444Writer{output: output, file: file, test: t.Name(), shard: os.Getenv("TEST_SHARD_INDEX"), outputsDir: os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")}
+	w.giveUp, _ = testwait.GiveUpAt(t)
+	if err != nil {
+		w.failure += "capture open failed; "
+		_, _ = fmt.Fprintln(os.Stderr, "DIAGNOSTIC9444_CAPTURE_ERROR: child output open failed")
+	}
+	receipts, receiptErr := os.CreateTemp(directory, fmt.Sprintf("cmdtest-receipts-%d-*.jsonl", os.Getpid()))
+	w.receipts = receipts
+	if receiptErr != nil {
+		w.failure += "capture receipt open failed; "
+		_, _ = fmt.Fprintln(os.Stderr, "DIAGNOSTIC9444_CAPTURE_ERROR: child receipt open failed")
+	} else {
+		w.id = strings.TrimSuffix(filepath.Base(receipts.Name()), ".jsonl")
+	}
+	return w, w
+}
+
+// Diagnostic9444Command captures an existing command without changing its waits or exit handling.
+func Diagnostic9444Command(t testing.TB, cmd *exec.Cmd) (started, finished func()) {
+	_, capture := diagnostic9444Output(t, io.Discard)
+	if capture == nil {
+		return func() {}, func() {}
+	}
+	diagnostic9444Environment(cmd, capture)
+	stdout, stderr := cmd.Stdout, cmd.Stderr
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	cmd.Stdout = io.MultiWriter(capture, stdout)
+	cmd.Stderr = io.MultiWriter(capture, stderr)
+	exited := make(chan struct{})
+	return func() {
+			diagnostic9444Child("started", cmd, capture)
+			diagnostic9444Live.Store(cmd.Process, Diagnostic9444Child{Process: cmd.Process, Exited: exited, Test: t.Name(), ID: capture.id})
+		}, func() {
+			diagnostic9444Close(capture)
+			event := "start_error"
+			if cmd.Process != nil {
+				event = "exited"
+				diagnostic9444Live.Delete(cmd.Process)
+			}
+			diagnostic9444Child(event, cmd, capture)
+			close(exited)
+		}
+}
+
+// Diagnostic9444CombinedOutput preserves CombinedOutput's result while recording complete bytes.
+func Diagnostic9444CombinedOutput(t testing.TB, cmd *exec.Cmd) ([]byte, error) {
+	if info, err := os.Stat("/work/diag/observations"); err != nil || !info.IsDir() {
+		if Diagnostic9444Phase != nil {
+			_, _ = fmt.Fprintln(os.Stderr, "DIAGNOSTIC9444_CAPTURE_ERROR: enabled combined capture directory unavailable")
+		}
+		return cmd.CombinedOutput()
+	}
+	if cmd.Stdout != nil {
+		return nil, fmt.Errorf("exec: Stdout already set")
+	}
+	if cmd.Stderr != nil {
+		return nil, fmt.Errorf("exec: Stderr already set")
+	}
+	var output diagnostic9444Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	started, finished := Diagnostic9444Command(t, cmd)
+	cmd.Stderr = cmd.Stdout
+	defer finished()
+	diagnostic9444Phase(t, "childStart before")
+	err := cmd.Start()
+	diagnostic9444Phase(t, "childStart after")
+	if err == nil {
+		started()
+		err = cmd.Wait()
+	}
+	return output.Bytes(), err
+}
+
+type diagnostic9444Buffer struct {
+	sync.Mutex
+	bytes.Buffer
+}
+
+func (b *diagnostic9444Buffer) Write(body []byte) (int, error) {
+	b.Lock()
+	defer b.Unlock()
+	return b.Buffer.Write(body)
+}
+
+func diagnostic9444Environment(cmd *exec.Cmd, w *diagnostic9444Writer) {
+	if w == nil {
+		return
+	}
+	if cmd.Env == nil {
+		cmd.Env = cmd.Environ()
+	} else {
+		cmd.Env = slices.Clone(cmd.Env)
+	}
+	cmd.Env = append(cmd.Env,
+		"ENVOY_DIAGNOSTIC9444_ID="+w.id,
+		"ENVOY_DIAGNOSTIC9444_TEST="+w.test,
+		"ENVOY_DIAGNOSTIC9444_SHARD="+w.shard,
+		"ENVOY_DIAGNOSTIC9444_OUTPUTS_DIR="+w.outputsDir)
+	if !w.giveUp.IsZero() {
+		cmd.Env = append(cmd.Env, "ENVOY_DIAGNOSTIC9444_GIVE_UP_AT="+w.giveUp.UTC().Format(time.RFC3339Nano))
+	}
+}
+
+func diagnostic9444Close(w *diagnostic9444Writer) {
+	if w == nil {
+		return
+	}
+	w.Lock()
+	defer w.Unlock()
+	if w.file != nil {
+		if err := w.file.Close(); err != nil {
+			w.failure += "capture close failed; "
+			_, _ = fmt.Fprintln(os.Stderr, "DIAGNOSTIC9444_CAPTURE_ERROR: child output close failed")
+		}
+	}
+}
+
+func diagnostic9444Child(event string, cmd *exec.Cmd, w *diagnostic9444Writer) {
+	if w == nil {
+		return
+	}
+	w.Lock()
+	defer w.Unlock()
+	fields := map[string]any{
+		"event": "cmdtest_child_" + event, "at": time.Now().UTC().Format(time.RFC3339Nano),
+		"parent_pid": os.Getpid(), "executable": cmd.Path, "test": w.test, "shard": w.shard,
+		"outputs_dir": w.outputsDir, "capture_id": w.id,
+		"capture_expected": w.expected, "capture_written": w.written, "capture_error": w.failure,
+	}
+	if cmd.Process != nil {
+		fields["pid"] = cmd.Process.Pid
+	}
+	if !w.giveUp.IsZero() {
+		fields["give_up_at"] = w.giveUp.UTC().Format(time.RFC3339Nano)
+		fields["remaining_ns"] = time.Until(w.giveUp).Nanoseconds()
+	}
+	if w.file != nil {
+		fields["output"] = filepath.Base(w.file.Name())
+	}
+	if info, err := os.Stat(cmd.Path); err == nil {
+		fields["executable_bytes"] = info.Size()
+		fields["executable_mtime"] = info.ModTime().UTC().Format(time.RFC3339Nano)
+	}
+	if cmd.ProcessState != nil {
+		fields["exit_code"] = cmd.ProcessState.ExitCode()
+	}
+	diagnostic9444Receipt(w, fields)
+	if (event == "exited" || event == "start_error") && w.receipts != nil {
+		if err := w.receipts.Close(); err != nil {
+			_, _ = fmt.Fprintln(os.Stderr, "DIAGNOSTIC9444_CAPTURE_ERROR: child receipt close failed")
+		}
+	}
+}
+
+func diagnostic9444Receipt(w *diagnostic9444Writer, fields map[string]any) {
+	if w.receipts == nil {
+		return
+	}
+	body, err := json.Marshal(fields)
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "DIAGNOSTIC9444_CAPTURE_ERROR: child receipt encoding failed")
+		return
+	}
+	n, err := w.receipts.Write(append(body, '\n'))
+	if err != nil || n != len(body)+1 {
+		_, _ = fmt.Fprintln(os.Stderr, "DIAGNOSTIC9444_CAPTURE_ERROR: child receipt write failed or short")
+	}
+}
+
+// Diagnostic9444Phase observes an existing harness boundary without changing its result.
+var Diagnostic9444Phase func(testing.TB, string)
+
+func diagnostic9444Phase(t testing.TB, phase string) {
+	if Diagnostic9444Phase != nil {
+		Diagnostic9444Phase(t, phase)
+	}
+}
+
 func stopWait() time.Duration { return testwait.CleanupShare() }
 
 const secondKillWait = 2 * time.Second
@@ -407,6 +674,8 @@ func CloseExtraFiles(cmd *exec.Cmd) {
 
 func (p *Process) Terminate(t testing.TB) time.Time {
 	t.Helper()
+	diagnostic9444Phase(t, "shutdown signal before")
+	defer diagnostic9444Phase(t, "shutdown signal after")
 	signalled := time.Now()
 	if err := p.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("SIGTERM %s: %v", p.name, err)
@@ -416,6 +685,8 @@ func (p *Process) Terminate(t testing.TB) time.Time {
 
 func (p *Process) WaitExit(t testing.TB, after string) {
 	t.Helper()
+	diagnostic9444Phase(t, "child exit wait before")
+	defer diagnostic9444Phase(t, "child exit wait after")
 	testwait.UntilChanged(t, fmt.Sprintf("%s to exit after %s", p.name, after), func() (*LockedBuffer, bool, <-chan struct{}) {
 		select {
 		case <-p.Exited:

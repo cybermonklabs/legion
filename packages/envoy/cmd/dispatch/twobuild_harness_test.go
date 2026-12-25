@@ -81,6 +81,8 @@ func openPinnedBuild(t *testing.T, variable, release, what, pin string) previous
 
 func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 	t.Helper()
+	diagnostic9444TestPhase(t, "openBuild before")
+	defer diagnostic9444TestPhase(t, "openBuild after")
 	dir, set := os.LookupEnv(variable)
 	if !set {
 		t.Skipf("%s is unset. Build it with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>, then set %s=<dir>.",
@@ -126,6 +128,8 @@ type twoBuilds struct {
 
 func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecutable) *store.Store { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
+	diagnostic9444TestPhase(t, "laneDatabaseAfter before")
+	defer diagnostic9444TestPhase(t, "laneDatabaseAfter after")
 	earlier := build.executable()
 	key := "two builds after " + build.dir + ", migrated by " + current.path
 	if build.variable != previousBuildVariable {
@@ -136,6 +140,8 @@ func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecut
 
 func laneDatabase(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
 	t.Helper()
+	diagnostic9444TestPhase(t, "laneDatabase before")
+	defer diagnostic9444TestPhase(t, "laneDatabase after")
 	return storetest.OpenFrom(t, key, func(url string) error {
 		migrateLaneDatabase(t, url, earlier, later)
 		return nil
@@ -144,6 +150,8 @@ func laneDatabase(t *testing.T, key string, earlier, later twoBuildExecutable) *
 
 func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Built {
 	t.Helper()
+	diagnostic9444TestPhase(t, "soloMigrationTemplate before")
+	defer diagnostic9444TestPhase(t, "soloMigrationTemplate after")
 	file, err := twoBuildDigests.open(binary.path)
 	if err != nil {
 		t.Fatalf("measure solo migration executable: %v", err)
@@ -153,6 +161,8 @@ func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Bu
 	return storetest.Built{
 		Key: key, From: storetest.Template1,
 		Build: func(_ context.Context, url string) error {
+			diagnostic9444TestPhase(t, "solo template build before")
+			defer diagnostic9444TestPhase(t, "solo template build after")
 			file.requirePath(t, binary.path)
 			migrateInOrder(t, url, laneStep{binary, "boot"})
 			return nil
@@ -162,10 +172,14 @@ func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Bu
 
 func laneDatabaseFromSolo(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
 	t.Helper()
+	diagnostic9444TestPhase(t, "laneDatabaseFromSolo before")
+	defer diagnostic9444TestPhase(t, "laneDatabaseFromSolo after")
 	solo := soloMigrationTemplate(t, earlier)
 	return storetest.OpenBuilt(t, storetest.Built{
 		Key: key, From: &solo,
 		Build: func(ctx context.Context, url string) error {
+			diagnostic9444TestPhase(t, "lane template build before")
+			defer diagnostic9444TestPhase(t, "lane template build after")
 			if err := clearCopiedLaneSteps(ctx, url, earlier.stamp); err != nil {
 				return err
 			}
@@ -216,6 +230,8 @@ func migrateLaneDatabase(t *testing.T, dsn string, earlier, later twoBuildExecut
 
 func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
+	defer diagnostic9444TestPhase(t, "runLaneSteps after")
+	diagnostic9444TestPhase(t, "runLaneSteps open database")
 	db, err := store.Open(testwait.Context(t), dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -225,13 +241,16 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 		create table twobuild_harness.lane_steps (
 			seq int primary key, build_commit text not null, step text not null
 		)`)
+	diagnostic9444TestPhase(t, "runLaneSteps order-witness schema created")
 	for i, step := range steps {
 		var commit string
 		kind := step.step
+		diagnostic9444TestPhase(t, fmt.Sprintf("lane step %d %s begin", i, kind))
 		if supported := hasLaneMigrate(t, step.binary.path); supported && kind == "migrate" {
 			page := lanePage(t)
 			p := startLaneMigrate(t, step.binary, dsn, page)
 			commit = requireLaneMigrate(t, db, page, p)
+			diagnostic9444TestPhase(t, fmt.Sprintf("lane step %d migrate child ended", i))
 		} else {
 			kind = "boot"
 			_, nats := multiprocessNATS(t)
@@ -246,6 +265,7 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 				p = step.binary.start(t, dsn, options)
 				waitTwoBuildHealthy(t, p)
 			}
+			diagnostic9444TestPhase(t, fmt.Sprintf("lane step %d boot child healthy", i))
 			var health struct{ Commit string }
 			getJSON(t, p, "/healthz", &health)
 			commit = health.Commit
@@ -254,16 +274,20 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			}
 			stop(t, p)
 			releaseProcessExit(t, p.Process, 0)
+			diagnostic9444TestPhase(t, fmt.Sprintf("lane step %d boot child stopped", i))
 		}
 		migrateSQL(t, db, `insert into twobuild_harness.lane_steps values ($1, $2, $3)`, i+1, commit, kind)
+		diagnostic9444TestPhase(t, fmt.Sprintf("lane step %d order witness stored", i))
 	}
 }
 
 func hasLaneMigrate(t *testing.T, binary string) bool { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
+	diagnostic9444TestPhase(t, "hasLaneMigrate before")
+	defer diagnostic9444TestPhase(t, "hasLaneMigrate after")
 	cmd := exec.CommandContext(testwait.Context(t), binary, "migrate", "--help")
 	cmd.Env = []string{}
-	out, err := cmd.CombinedOutput()
+	out, err := cmdtest.Diagnostic9444CombinedOutput(t, cmd)
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
@@ -284,6 +308,8 @@ type laneMigrate struct { //nolint:unused,nolintlint // used by the twobuild and
 
 func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist string, fixtureEnv ...string) *laneMigrate { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
+	diagnostic9444TestPhase(t, "startLaneMigrate before")
+	defer diagnostic9444TestPhase(t, "startLaneMigrate after")
 	cmd := exec.CommandContext(testwait.Context(t), binary.path, "migrate")
 	cmd.Dir = t.TempDir()
 	cmd.Env = []string{
@@ -299,12 +325,15 @@ func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist stri
 		step.file = openTwoBuildCommand(t, binary, cmd)
 	}
 	step.Process = cmdtest.Start(t, "Dispatch migrate", cmd)
+	diagnostic9444TestPhase(t, fmt.Sprintf("migration child started pid=%d", step.Cmd.Process.Pid))
 	return step
 }
 
 func finishLaneMigrate(t *testing.T, step *laneMigrate, want int) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
+	diagnostic9444TestPhase(t, fmt.Sprintf("migration child wait pid=%d", step.Cmd.Process.Pid))
 	step.WaitExit(t, "its migrate step")
+	diagnostic9444TestPhase(t, fmt.Sprintf("migration child wait ended pid=%d", step.Cmd.Process.Pid))
 	if step.file != nil {
 		recordTwoBuildCommand(t, step.binary, step.file, step.Cmd)
 	}
@@ -313,6 +342,8 @@ func finishLaneMigrate(t *testing.T, step *laneMigrate, want int) { //nolint:unu
 
 func requireLaneMigrate(t *testing.T, db *store.Store, page string, p *laneMigrate) string { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
+	diagnostic9444TestPhase(t, "requireLaneMigrate before")
+	defer diagnostic9444TestPhase(t, "requireLaneMigrate after")
 	finishLaneMigrate(t, p, 0)
 	const completed = "migrate: completed release build "
 	var commit string
@@ -424,6 +455,8 @@ func (b *twoBuilds) launchCurrent(t *testing.T, dsn string, env map[string]strin
 
 func waitTwoBuildReady(t *testing.T, process *dispatchProcess) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
+	diagnostic9444TestPhase(t, "waitTwoBuildReady before")
+	defer diagnostic9444TestPhase(t, "waitTwoBuildReady after")
 	waitReadyz(t, process)
 	recordTwoBuildServer(t, process)
 }

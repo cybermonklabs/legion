@@ -100,8 +100,12 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 
 func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
 	drained := make(chan struct{})
+	diagnostic9444Mark("shutdown before")
+	defer diagnostic9444Mark("shutdown after")
 	go func() {
 		defer close(drained)
+		diagnostic9444Mark("http shutdown before")
+		defer diagnostic9444Mark("http shutdown after")
 		if err := server.Shutdown(context.Background()); err != nil {
 			slog.Warn("dispatch: shutdown", "error", err)
 		}
@@ -112,16 +116,30 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 		slog.Warn("dispatch: settle documents with requests still in flight")
 	}
 	documentCtx, cancelDocuments := c.WithTimeout(context.Background(), documentShutdownTimeout)
+	diagnostic9444Mark("document shutdown before")
 	defer cancelDocuments()
 	if err := documentService.Shutdown(documentCtx); err != nil {
 		slog.Warn("dispatch: shutdown document service", "error", err)
 	}
+	diagnostic9444Mark("document shutdown after")
+	diagnostic9444Mark("waitBackground before")
 	waitBackground()
+	diagnostic9444Mark("waitBackground after")
+	diagnostic9444Mark("waitIntakes before")
 	waitIntakes()
+	diagnostic9444Mark("waitIntakes after")
+	diagnostic9444Mark("waitUntilIdle before")
 	if waitUntilIdle(drained, pool, probes) {
+		diagnostic9444Mark("waitUntilIdle after")
+		diagnostic9444Mark("waitForOutbox before")
 		waitForOutbox(c, outboxStopped, exitDeadline)
+		diagnostic9444Mark("waitForOutbox after")
+		diagnostic9444Mark("deregister before")
 		deregister()
+		diagnostic9444Mark("deregister after")
+		diagnostic9444Mark("closePool before")
 		closePool(pool, probes)
+		diagnostic9444Mark("closePool after")
 	}
 }
 

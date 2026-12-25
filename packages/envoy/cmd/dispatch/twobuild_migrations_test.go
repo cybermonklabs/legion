@@ -196,6 +196,8 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 
 func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration(t *testing.T) {
 	t.Parallel()
+	diagnostic9444TestPhase(t, "case begin")
+	defer diagnostic9444TestPhase(t, "case ended")
 	previous := openPreviousBuild(t)
 	_, commit := twoBuildCurrentSource(t)
 	var current twoBuildExecutable
@@ -209,6 +211,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 	ctx := context.Background()
 	names := append([]string{editedMigration, attributionRule}, laterTextMigrations...)
 	next, files := nextRelease(t, names...)
+	diagnostic9444TestPhase(t, "same-source pair and next-release overlay resolved")
 
 	var lane string
 	if pair == nil {
@@ -221,10 +224,14 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 			t.Fatalf("prepare the copied database for the edited rollout: %v", err)
 		}
 	}
+	diagnostic9444TestPhase(t, "lane database ready; begin lane boot and migration")
 	migrateLaneDatabase(t, lane, current, next)
+	diagnostic9444TestPhase(t, "lane boot and migration ended")
+	diagnostic9444TestPhase(t, "WaitForNoClientSessions before")
 	if err := storetest.WaitForNoClientSessions(t, lane); err != nil {
 		t.Fatalf("check for client sessions on the edited rollout database: %v", err)
 	}
+	diagnostic9444TestPhase(t, "WaitForNoClientSessions after")
 	var options dispatchOptions
 	if pair != nil {
 		options = pair.options(nil)
@@ -235,6 +242,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 	release := current.start(t, lane, options)
 	waitTwoBuildHealthy(t, release)
 	stop(t, release)
+	diagnostic9444TestPhase(t, "release N healthy over seeded database and stopped")
 	t.Log("release N booted over the seeded database: N migrated its starting schema from empty and N+1 migrated it forward")
 
 	embedded, err := store.EmbeddedMigrations()
@@ -246,7 +254,9 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 		recordsOf[m.Name] = m.AppliedChecksum()
 	}
 	fresh := storetest.Empty(t)
+	diagnostic9444TestPhase(t, "fresh database ready; begin next-release migration from empty")
 	migrateInOrder(t, fresh, laneStep{next, "migrate"})
+	diagnostic9444TestPhase(t, "next-release migration from empty ended")
 	conn, err := pgx.Connect(ctx, fresh)
 	if err != nil {
 		t.Fatalf("connect to the database N+1 migrated from empty: %v", err)
@@ -261,9 +271,11 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 			t.Errorf("N+1 recorded %s as applied for %s; want %s, the text N records, not the edit's own %s", applied, file.release.Name, want, pgmigrate.Checksum(file.edited))
 		}
 	}
+	diagnostic9444TestPhase(t, "migration checksum assertions ended")
 	release = current.start(t, fresh, options)
 	waitTwoBuildHealthy(t, release)
 	stop(t, release)
+	diagnostic9444TestPhase(t, "release N healthy over next-release fresh database and stopped")
 	t.Log("release N booted over a database N+1 migrated from empty")
 
 	for _, file := range files {
@@ -271,6 +283,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 			t.Fatalf("control: record the edit's own text of %s: %v", file.release.Name, err)
 		}
 	}
+	diagnostic9444TestPhase(t, "begin unchanged wrong-checksum refusal control")
 	options.Binary = current.path
 	refused := startDispatchProcessWith(t, fresh, options)
 	refused.WaitExit(t, "control: release N over rows that record N+1's own texts")
@@ -283,6 +296,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 			t.Errorf("control: release N's refusal does not say %q:\n%s", want, output)
 		}
 	}
+	diagnostic9444TestPhase(t, "wrong-checksum refusal assertions ended")
 }
 
 func TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement(t *testing.T) {

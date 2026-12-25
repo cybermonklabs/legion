@@ -281,8 +281,10 @@ func recordTwoBuildServer(t *testing.T, process *dispatchProcess) {
 
 func runTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.Cmd) ([]byte, error) {
 	t.Helper()
+	diagnostic9444TestPhase(t, "runTwoBuildCommand before")
+	defer diagnostic9444TestPhase(t, "runTwoBuildCommand after")
 	file := openTwoBuildCommand(t, binary, command)
-	output, runErr := command.CombinedOutput()
+	output, runErr := cmdtest.Diagnostic9444CombinedOutput(t, command)
 	recordTwoBuildCommand(t, binary, file, command)
 	return output, runErr
 }

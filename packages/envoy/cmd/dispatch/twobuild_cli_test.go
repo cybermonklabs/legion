@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/hosttool"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -99,6 +100,8 @@ func (c cliBuild) program(t *testing.T) string {
 
 func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args ...string) cliRun {
 	t.Helper()
+	diagnostic9444TestPhase(t, "CLI command before")
+	defer diagnostic9444TestPhase(t, "CLI command after")
 	component, err := twoBuildDigests.open(c.argv[1])
 	if err != nil {
 		t.Fatalf("measure %s's bundle: %v", c.name, err)
@@ -118,9 +121,12 @@ func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args .
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	diagnosticStarted, diagnosticFinished := cmdtest.Diagnostic9444Command(t, cmd)
+	defer diagnosticFinished()
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start %s: %v", c.name, err)
 	}
+	diagnosticStarted()
 	err = cmd.Wait()
 	component.requirePath(t, c.argv[1])
 	run := cliRun{code: 0, stdout: stdout.String(), stderr: stderr.String()}

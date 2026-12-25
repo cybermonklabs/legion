@@ -330,6 +330,8 @@ func (p *dispatchProcess) waitForLog(t *testing.T, within time.Duration, parts .
 
 func (p *dispatchProcess) awaitLog(t *testing.T, parts ...string) {
 	t.Helper()
+	diagnostic9444TestPhase(t, "awaitLog before")
+	defer diagnostic9444TestPhase(t, "awaitLog after")
 	testwait.Until(t, fmt.Sprintf("Dispatch to log a line holding %q", parts), func() (*cmdtest.LockedBuffer, bool) {
 		if p.logged(parts...) {
 			return nil, true

@@ -23,6 +23,8 @@ var dispatchProcessesRunning atomic.Int64
 
 func requireConnectionCeiling(t *testing.T, databaseURL, binary string) (release func(), budget int) {
 	t.Helper()
+	diagnostic9444TestPhase(t, "requireConnectionCeiling before")
+	defer diagnostic9444TestPhase(t, "requireConnectionCeiling after")
 	processes := int(dispatchProcessesRunning.Add(1))
 	var once sync.Once
 	release = func() { once.Do(func() { dispatchProcessesRunning.Add(-1) }) }

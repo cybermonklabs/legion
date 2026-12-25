@@ -69,6 +69,8 @@ func newExcerptSide(t *testing.T, name string, binary twoBuildExecutable, webDis
 
 func soloDatabase(t *testing.T, binary twoBuildExecutable) *store.Store {
 	t.Helper()
+	diagnostic9444TestPhase(t, "soloDatabase before")
+	defer diagnostic9444TestPhase(t, "soloDatabase after")
 	database := storetest.OpenBuilt(t, soloMigrationTemplate(t, binary))
 	ctx := context.Background()
 	var hasLegacyMark bool
@@ -124,6 +126,8 @@ func (s *excerptSide) releaseForIndex(t *testing.T, release func(), sameSource b
 
 func (s *excerptSide) startIndexDrain(t *testing.T, release func(), sameSource bool) {
 	t.Helper()
+	diagnostic9444TestPhase(t, "startIndexDrain before "+s.name)
+	defer diagnostic9444TestPhase(t, "startIndexDrain after "+s.name)
 	if sameSource {
 		release()
 		return
@@ -185,8 +189,12 @@ var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, storeRef
 
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
 	t.Helper()
+	diagnostic9444TestPhase(t, "holdExcerptWorkerLeases before "+label)
+	defer diagnostic9444TestPhase(t, "holdExcerptWorkerLeases after "+label)
 	release := holdWorkerLeases(t, label, database, append([]string{docs.ReferenceExcerptLease, docs.BlockIndexLease}, formsLeases...), processes...)
 	return func() {
+		diagnostic9444TestPhase(t, "release excerpt worker leases before "+label)
+		defer diagnostic9444TestPhase(t, "release excerpt worker leases after "+label)
 		release()
 		wakeTwoBuildBlockIndex(t, database)
 	}
@@ -201,6 +209,8 @@ func wakeTwoBuildBlockIndex(t *testing.T, database *store.Store) {
 
 func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases []string, processes ...*dispatchProcess) func() {
 	t.Helper()
+	diagnostic9444TestPhase(t, "holdWorkerLeases before "+label)
+	defer diagnostic9444TestPhase(t, "holdWorkerLeases after "+label)
 	ctx := context.Background()
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
@@ -231,6 +241,8 @@ func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases 
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
+			diagnostic9444TestPhase(t, "free worker leases before "+label)
+			defer diagnostic9444TestPhase(t, "free worker leases after "+label)
 			if err := duty.FreeSessionLock(conn, unlockExcerptWorkerLeases, excerptLeaseNamespace, leases); err != nil {
 				t.Errorf("%s: free held worker leases: %v", label, err)
 			}
@@ -242,11 +254,15 @@ func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases 
 
 func waitForExcerptSettlement(t *testing.T, label string, database *store.Store, docIDs []string, processes ...*dispatchProcess) {
 	t.Helper()
+	diagnostic9444TestPhase(t, "waitForExcerptSettlement before "+label)
+	defer diagnostic9444TestPhase(t, "waitForExcerptSettlement after "+label)
 	waitForExcerptSettlementAs(t, label, database, hasTable(t, database, "reference_excerpt_owed"), docIDs, processes...)
 }
 
 func waitForExcerptSettlementAs(t *testing.T, label string, database *store.Store, withOwed bool, docIDs []string, processes ...*dispatchProcess) {
 	t.Helper()
+	diagnostic9444TestPhase(t, "waitForExcerptSettlementAs before "+label)
+	defer diagnostic9444TestPhase(t, "waitForExcerptSettlementAs after "+label)
 	ctx := context.Background()
 	checkForms := hasTable(t, database, "refs_forms_owed")
 	testwait.Until(t, label+": the database to settle (no drifted excerpt, each document indexed at its latest version, no refs_forms_owed row for them)", func() (withOutput[string], bool) {
@@ -1466,6 +1482,8 @@ func compareBothBuildsOnShared(
 	citingRefKey, docID string, targets []string, wantCuts map[string]string,
 ) {
 	t.Helper()
+	diagnostic9444TestPhase(t, "compareBothBuildsOnShared before "+stage)
+	defer diagnostic9444TestPhase(t, "compareBothBuildsOnShared after "+stage)
 	withHiddenDocuments(t, citingRefKey, func() {
 		t.Run(stage, func(group *testing.T) {
 			for _, target := range targets {
@@ -1562,6 +1580,8 @@ func compareBothBuildsOnShared(
 
 func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	t.Parallel()
+	diagnostic9444TestPhase(t, "roll case before")
+	defer diagnostic9444TestPhase(t, "roll case after")
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	_, currentCommit := twoBuildCurrentSource(t)
@@ -1629,6 +1649,8 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 
 	postBoth := func(writer *dispatchProcess, sharedPath, twinPath, sharedBody, twinBody string) (httpAnswer, httpAnswer) {
 		t.Helper()
+		diagnostic9444TestPhase(t, "roll postBoth before")
+		defer diagnostic9444TestPhase(t, "roll postBoth after")
 		var pending sync.WaitGroup
 		var twinAnswer httpAnswer
 		var twinErr error
@@ -1665,6 +1687,8 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	}
 	drainSharedAndWaitForBoth := func(releaseShared func()) {
 		t.Helper()
+		diagnostic9444TestPhase(t, "roll drainSharedAndWaitForBoth before")
+		defer diagnostic9444TestPhase(t, "roll drainSharedAndWaitForBoth after")
 		releaseShared()
 		waitForExcerptSettlement(t, "shared database", builds.database, []string{rollDoc.ID}, prev, curr)
 		if !sameSource {
@@ -1885,6 +1909,8 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 
 	compareRollbackAgainstTwin := func(stage string, wantCuts map[string]string) {
 		t.Helper()
+		diagnostic9444TestPhase(t, "roll compareRollbackAgainstTwin before "+stage)
+		defer diagnostic9444TestPhase(t, "roll compareRollbackAgainstTwin after "+stage)
 		waitForExcerptSettlement(t, rolledBack.name, rolledBack.database, []string{rollDoc.ID}, rolledBack.process)
 		waitForExcerptSettlement(t, twin.name, twin.database, []string{twinDoc.ID, readyTwin.ID}, twin.process)
 		rollBlocks := blocksFor(rollDoc.ID, twinDoc.ID)
