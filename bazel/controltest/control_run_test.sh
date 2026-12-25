@@ -12,6 +12,7 @@ case "$1" in
   unknown) printf '%s\n' '=== RUN   TestTargetOther' 'fixture fault'; exit 1 ;;
   other) printf '%s\n' '=== RUN   TestTarget' 'different failure'; exit 1 ;;
   hit) printf '%s\n' '=== RUN   TestTarget' 'fixture fault'; exit 1 ;;
+  both) printf '%s\n' '=== RUN   TestTarget' 'fixture fault' 'second fault'; exit 1 ;;
   empty) exit 0 ;;
   timeout) printf '%s\n' '=== RUN   TestTarget' 'fixture fault'; exit 124 ;;
   name_only) printf '%s\n' '=== RUN   TestTarget' '    --- FAIL: TestTarget/fixture fault (0.00s)' 'different failure'; exit 1 ;;
@@ -29,8 +30,8 @@ EOF
 chmod +x "$work/fixture"
 
 check() {
-  local mode=$1 want_status=$2 want=$3 status=0
-  bash "$runner" fixture '=== RUN   TestTarget' 'fixture fault' "$work/fixture" "$mode" >"$work/log" 2>&1 || status=$?
+  local mode=$1 want_status=$2 want=$3 message=${4:-fixture fault} status=0
+  bash "$runner" fixture '=== RUN   TestTarget' "$message" "$work/fixture" "$mode" >"$work/log" 2>&1 || status=$?
   if [[ $status != "$want_status" ]] || ! grep -Fxq "control fixture: $want" "$work/log"; then
     printf 'fixture %s: exit %s, want %s; want verdict %s\n' "$mode" "$status" "$want_status" "$want" >&2
     cat "$work/log" >&2
@@ -53,3 +54,6 @@ check framed_hit 0 'caught the expected failure'
 check framed_split 1 'the test failed with another message'
 check framed_escaped 1 'the test failed with another message'
 check framed_run_text 1 'UNKNOWN: the run executed no test'
+check both 0 'caught the expected failure' $'fixture fault\nsecond fault'
+check hit 1 'the test failed with another message' $'fixture fault\nsecond fault'
+check both 1 'the test failed with another message' $'fixture fault\nthird fault'

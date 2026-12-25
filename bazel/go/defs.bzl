@@ -282,8 +282,10 @@ _go_tree_srcs = macro(
     doc = "The go_srcs over the package's go_binary targets, or its go_library targets without one.",
 )
 
-def go_library(name, srcs = [], embedsrcs = [], **kwargs):
-    all_files()
+def _control_selects(name, srcs, embedsrcs):
+    """srcs and embedsrcs, each a select of its control-patched copy (control_sources, in
+    bazel/control/defs.bzl) when //bazel/control:library names this target, as a
+    go_control_run_test's transition sets it, and of the sources as given otherwise."""
     match = name + "_control_enabled"
     mutant = name + "_control_sources"
     native.config_setting(
@@ -317,7 +319,11 @@ def go_library(name, srcs = [], embedsrcs = [], **kwargs):
             ":" + match: [":" + patched],
             "//conditions:default": sources,
         })
-    _go_library(name = name, **(kwargs | selected))
+    return selected
+
+def go_library(name, srcs = [], embedsrcs = [], **kwargs):
+    all_files()
+    _go_library(name = name, **(kwargs | _control_selects(name, srcs, embedsrcs)))
 
 def go_binary(**kwargs):
     all_files()
@@ -356,7 +362,11 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     Each shard is a test target of its own with every attribute of the test, so CI places each in a
     leg as it places any test, where Bazel's shard_count would run every shard of one target in one
     leg. A test added, renamed or removed lands in a shard with no edit here. `<name>_shards_test`
-    holds the binary to the deal: each test it lists in exactly one shard (shard-partition-check.sh)."""
+    holds the binary to the deal: each test it lists in exactly one shard (shard-partition-check.sh).
+
+    A go_control_run_test (bazel/controls.bzl) whose library is this test patches its srcs and
+    embedsrcs, as one whose library is a go_library patches the library's; its parts and tagged
+    tests, which compile those sources, take the same patch."""
     all_files()
     vet_twin(name, kwargs)
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
@@ -368,6 +378,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
             fail("%s: fixture_binary cannot set runner attributes" % name)
         _go_test(name = name, data = data, tags = tags, **kwargs)
         return
+    kwargs.update(_control_selects(name, kwargs.get("srcs", []), kwargs.get("embedsrcs", [])))
     _go_test_or_wrapper(
         name = name,
         data = data,
