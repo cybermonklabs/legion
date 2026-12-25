@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-archive=${1:?pass the Dispatch repository archive}
+archive=$(realpath -e -- "${1:?pass the Dispatch repository archive}")
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -20,12 +20,15 @@ work = work.resolve(strict=True)
 payload = work / 'payload'
 
 try:
-    with (work / 'file-list.txt').open('w', encoding='utf-8', errors='surrogateescape') as listing:
+    with (
+        (work / 'file-list.txt').open('w', encoding='utf-8', errors='surrogateescape') as listing,
+        (work / 'source-list.txt').open('w', encoding='utf-8', errors='surrogateescape') as source_listing,
+    ):
         print(archive.name, file=listing)
 
         # tarfile reapplies the extraction filter when it restores directory permissions.
         # Check and list archive records once, independently of that stateless filter.
-        def listed(tar, destination, *, outer=False):
+        def listed(tar, destination, records, *, outer=False):
             seen = set()
             for member in tar:
                 name = PurePosixPath(member.name)
@@ -38,12 +41,12 @@ try:
                 ):
                     raise ValueError('unexpected asset member')
                 seen.add(name)
-                print(member.name, member.linkname, file=listing)
+                print(member.name, member.linkname, file=records)
                 yield member
 
         with subprocess.Popen(['zstd', '-qdc', '--', str(archive)], stdout=subprocess.PIPE) as zstd:
             with tarfile.open(fileobj=zstd.stdout, mode='r|') as tar:
-                tar.extractall(payload, members=listed(tar, payload, outer=True), filter='data')
+                tar.extractall(payload, members=listed(tar, payload, listing, outer=True), filter='data')
             # tarfile stops at the end of the archive. Consume padding and check zstd's status.
             while zstd.stdout.read(65536):
                 pass
@@ -54,9 +57,9 @@ try:
 
         for member, destination in [('source.tar', 'source'), ('node_modules.tar', 'install')]:
             directory = work / destination
+            records = source_listing if destination == 'source' else listing
             with tarfile.open(payload / member, 'r:') as tar:
-                tar.extractall(directory, members=listed(tar, directory), filter='data')
-            (payload / member).unlink()
+                tar.extractall(directory, members=listed(tar, directory, records), filter='data')
 
         proxy = payload / 'goproxy'
         modules = sorted(proxy.rglob('*.zip'))
@@ -75,8 +78,6 @@ try:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with contents.open(member) as source, target.open('xb') as output:
                         shutil.copyfileobj(source, output)
-            # Keep the ZIP's path visible to the scanner; its contents were expanded above.
-            module.write_bytes(b'')
 except (OSError, ValueError, RuntimeError, tarfile.TarError, zipfile.BadZipFile):
     sys.exit('Unable to read every Dispatch archive member safely')
 PY
@@ -84,21 +85,16 @@ then
   exit 2
 fi
 
-scan() (
-  audit=no
-  if [[ $1 == install ]]; then audit=yes; fi
-  shift
-  cd -- "$1"
-  shift
-  PRIVATE_NAME_DISPATCH_INSTALL=$audit PRIVATE_NAME_SCAN_ROOT=$PWD "$script_dir/check-private-names.sh" "$@"
+(
+  cd -- "$work/source"
+  shopt -s dotglob nullglob
+  entries=(*)
+  ((${#entries[@]}))
+  PRIVATE_NAME_INCLUDE_BINARY=yes PRIVATE_NAME_RULES=all PRIVATE_NAME_SCAN_ROOT=$PWD \
+    "$script_dir/check-private-names.sh" "${entries[@]}" "$work/source-list.txt"
 )
-for entry in source install payload go-modules; do
-  (
-    cd -- "$work/$entry"
-    shopt -s dotglob nullglob
-    entries=(*)
-    if ((${#entries[@]} == 0)); then exit 2; fi
-    scan "$entry" "$PWD" "${entries[@]}"
-  )
-done
-scan list "$work" file-list.txt
+
+# Scan the upstream dependencies both as files in the bundle and as expanded ZIP members.
+cd -- "$work"
+PRIVATE_NAME_INCLUDE_BINARY=yes PRIVATE_NAME_RULES=names PRIVATE_NAME_SCAN_ROOT=$PWD \
+  "$script_dir/check-private-names.sh" "$archive" payload install go-modules file-list.txt

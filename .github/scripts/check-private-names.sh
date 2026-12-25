@@ -28,8 +28,6 @@
 #      client's own `this` property of that name in the Claude plugin's bundle that vendors it
 #      (packages/claude-envoy/dist/envoy-channel.js, which reaches this check on main and through
 #      packages/claude-envoy/scripts/verify-build.sh, never in a pull request's diff).
-#      For an extracted Dispatch test install, specific layout keys from ELK and a NATS
-#      JavaScript property also pass, only in the exact audited npm files below.
 #      A namespace passes too: a name holding a capital letter, then a segment spelled
 #      exactly `Internal` and a full stop, as a Lean module or function or an OCaml value path
 #      has, one label in front included (`Std.Internal.` passes). That is the one shape a host and
@@ -106,8 +104,13 @@
 # reference pages and media captions exist only after the build. The first two rules and the
 # fourth also read every listed path, directories included, as git and find print it
 # unquoted. The contents read are the listed regular files: a symbolic link is not followed,
-# binary files are skipped (grep -I), and so are lockfiles (bun.lock, go.sum, go.work.sum), whose
-# integrity hashes are random text. Every list and hit is a NUL-terminated record, so a file name
+# binary files and the lockfiles bun.lock, go.sum and go.work.sum are skipped unless
+# PRIVATE_NAME_INCLUDE_BINARY=yes. That mode checks their bytes for listed terms and repository
+# and company names. Hostname and proper-noun heuristics still scan text only.
+# PRIVATE_NAME_RULES=names scans public dependencies for listed terms and repository and company
+# names. It omits the hostname and proper-noun heuristics and requires a separator in the
+# repository name, since a run-together abbreviation can be part of an upstream identifier.
+# Every list and hit is a NUL-terminated record, so a file name
 # holding a ":", a tab or a newline stays whole from its listing to its report. Every hit is
 # printed as its file and line, never its text, and each file and line counts once, however its
 # path prints. A path part that the first two rules match is printed as <name>, and so is every
@@ -202,33 +205,6 @@ vendored_property='this[.]internal[.][[:alnum:]_]+'
 namespace_host='[^[:alnum:]]?[[:alnum:]-]*[[:upper:]][[:alnum:]-]*[.]Internal[.]'
 lean_option='Lean[.]internal[.]cmdlineSnapshots([.][[:alnum:]]+)?'
 
-# These are layout options and a JavaScript field, not hosts. Check the public package's
-# whole bytes and the exact match; a different file or deployment term has no exemption.
-declare -A dispatch_install_sha256=(
-  [node_modules/.bun/elkjs@0.11.1/node_modules/elkjs/lib/elk-worker.js]=c93ae799ceb15b94b19272307b5bfde46e7dde6f274a2fb78afeba2ac0393f77
-  [node_modules/.bun/elkjs@0.11.1/node_modules/elkjs/lib/elk-worker.min.js]=458fbe927f19d11d8d054e34b7587011b9a4d1ecbdfb688b60e491fbdfb2a8d7
-  [node_modules/.bun/elkjs@0.11.1/node_modules/elkjs/lib/elk.bundled.js]=20dd2114d683ce758b3ce19bcc56e28a504a617b0d280f760407c37314631d0e
-  [node_modules/.bun/nats@2.29.3/node_modules/nats/lib/nats-base-client/service.js]=15e64798fe1d05f8685ea8ce0e6e6af7b662e535b5fa1798d34d2d4c52168beb
-)
-declare -A dispatch_install_sums=()
-permitted_dispatch_install_host() {
-  local file=$1 match=$2 expected sum
-  [[ ${PRIVATE_NAME_DISPATCH_INSTALL:-no} == yes ]] || return 1
-  expected=${dispatch_install_sha256[$file]:-}
-  [[ -n $expected ]] || return 1
-  case "$file" in
-    node_modules/.bun/elkjs@0.11.1/node_modules/elkjs/lib/*)
-      [[ $match == nodespacing.internal".algorithm" ]] || return 1 ;;
-    *)
-      [[ $match == this.internal".push" ]] || return 1 ;;
-  esac
-  if [[ -z ${dispatch_install_sums[$file]:-} ]]; then
-    sum=$(sha256sum < "$file") || return 1
-    dispatch_install_sums[$file]=${sum%% *}
-  fi
-  [[ ${dispatch_install_sums[$file]} == "$expected" ]]
-}
-
 # Six files of the compound-engineering package that the Pi Legion plugin bundles, as
 # EveryInc/compound-engineering-plugin holds them at bea80fcea450cae35de947d0e35494c80a62d81d:
 # each one's path below that package, from the scan root, and the SHA-256 of its whole raw bytes.
@@ -312,12 +288,15 @@ case $public_only in
 esac
 rules=${PRIVATE_NAME_RULES:-all}
 case $rules in
-  all | terms) ;;
+  all | names | terms) ;;
   *)
-    echo "check-private-names: PRIVATE_NAME_RULES must be all or terms" >&2
+    echo "check-private-names: PRIVATE_NAME_RULES must be all, names or terms" >&2
     exit 2
     ;;
 esac
+if [ "$rules" = names ]; then
+  repository_rule="(^|[^[:alnum:]]|$encoded_byte)agent($separator)c([^[:alnum:]]|\$)"
+fi
 if [ "$rules" = terms ] && [ "$public_only" = yes ]; then
   echo "::error::check-private-names: PRIVATE_NAME_RULES=terms and PRIVATE_NAME_PUBLIC_ONLY=yes:" \
     "a terms run applies the deployment's list alone and a public-only run holds none, so the two" \
@@ -325,7 +304,15 @@ if [ "$rules" = terms ] && [ "$public_only" = yes ]; then
   exit 2
 fi
 
-lockfiles=(bun.lock go.sum go.work.sum)
+include_binary=${PRIVATE_NAME_INCLUDE_BINARY:-no}
+case $include_binary in
+  no) file_mode=-I; lockfiles=(bun.lock go.sum go.work.sum) ;;
+  yes) file_mode=-a; lockfiles=() ;;
+  *)
+    echo "check-private-names: PRIVATE_NAME_INCLUDE_BINARY must be yes or no" >&2
+    exit 2
+    ;;
+esac
 targets=("$@")
 
 # Every path list and hit below is a NUL-terminated record, so a file name holding a ":", a tab or
@@ -582,19 +569,27 @@ else
     exit 2
   fi
   regular=$(tr -cd '\000' < "$matches" | wc -c)
-  lock_patterns=()
-  for lockfile in "${lockfiles[@]}"; do
-    lock_patterns+=(-e "(^|/)${lockfile//./[.]}$")
-  done
-  status=0
-  LC_ALL=C sanitized grep -z -v -E "${lock_patterns[@]}" "$matches" > "$files" || status=$?
-  if [ "$status" -gt 1 ]; then
-    echo "check-private-names: could not select files to scan" >&2
-    exit 2
+  if [ "$include_binary" = yes ]; then
+    cp "$matches" "$files"
+  else
+    lock_patterns=()
+    for lockfile in "${lockfiles[@]}"; do
+      lock_patterns+=(-e "(^|/)${lockfile//./[.]}$")
+    done
+    status=0
+    LC_ALL=C sanitized grep -z -v -E "${lock_patterns[@]}" "$matches" > "$files" || status=$?
+    if [ "$status" -gt 1 ]; then
+      echo "check-private-names: could not select files to scan" >&2
+      exit 2
+    fi
   fi
   shown=()
   for target in "${targets[@]}"; do shown+=("$(mask "$target")"); done
   scanned="$regular files under ${shown[*]}"
+fi
+if [ "$include_binary" = yes ] && [ ! -s "$files" ]; then
+  echo "check-private-names: no files found for the binary-inclusive scan" >&2
+  exit 2
 fi
 
 # run <command...>: appends the command's output to $matches; a failed search (exit 2 or more,
@@ -635,14 +630,14 @@ allowed() {
 # `term` for the fourth rule. A committed rule can drop one whole match without dropping
 # other matches on the same line. A term has no such exception.
 search() {
-  local label=$1 rule=$2 file rest
+  local label=$1 rule=$2 file rest mode=$file_mode
   shift 2
+  case $rule in private_host_rule | bare_host_rule | proper_noun_rule) mode=-I ;; esac
   : > "$matches"
-  scan_files -n -o -H -Z -I "$@"
+  scan_files "$mode" -n -o -H -Z "$@"
   while IFS= read -r -d '' file && IFS= read -r rest; do
     if [ "$rule" != term ]; then
       if allowed "$file" "${rest#*:}"; then continue; fi
-      if [[ $rule == private_host_rule ]] && permitted_dispatch_install_host "$file" "${rest#*:}"; then continue; fi
       if [[ $rule == proper_noun_rule ]] && permitted_audited "$file" "${rest%%:*}" "${rest#*:}"; then continue; fi
     fi
     printf '%s\t%s\t%s\0' "${rest%%:*}" "$label" "$file"
@@ -659,26 +654,37 @@ search_paths() {
   done < "$matches" >> "$hits"
 }
 
-if [ "$rules" = all ]; then
+if [ "$rules" != terms ]; then
   if [ "$public_only" = yes ]; then
-    # Keep case-sensitive rules separate. The exact searches still report and allow each match.
-    folded=(-e "$repository_rule" -e "$company_rule" -e "$private_host_rule")
-    if [ "$bare_hosts" = yes ]; then folded+=(-e "$bare_host_rule"); fi
     : > "$matches"
-    scan_files -l -Z -I -E -i "${folded[@]}"
-    scan_files -l -Z -I -E -e "$proper_noun_rule"
+    folded=(-e "$repository_rule" -e "$company_rule")
+    if [ "$rules" = all ]; then
+      hosts=(-e "$private_host_rule")
+      if [ "$bare_hosts" = yes ]; then hosts+=(-e "$bare_host_rule"); fi
+      if [ "$include_binary" = yes ]; then
+        scan_files -a -l -Z -E -i "${folded[@]}"
+      else
+        hosts+=("${folded[@]}")
+      fi
+      scan_files -I -l -Z -E -i "${hosts[@]}"
+      scan_files -I -l -Z -E -e "$proper_noun_rule"
+    else
+      scan_files "$file_mode" -l -Z -E -i "${folded[@]}"
+    fi
     LC_ALL=C sort -z -u "$matches" > "$files"
   fi
   search "$repository_label" repository_rule -E -i -e "$repository_rule"
   search "$company_label" company_rule -E -i -e "$company_rule"
-  search "$company_label" proper_noun_rule -E -e "$proper_noun_rule"
-  search "$private_host_label" private_host_rule -E -i -e "$private_host_rule"
-  if [ "$bare_hosts" = yes ]; then
-    search "$private_host_label" bare_host_rule -E -i -e "$bare_host_rule"
-  fi
   search_paths "$repository_label" -E -i -e "$repository_rule"
   search_paths "$company_label" -E -i -e "$company_rule"
-  search_paths "$company_label" -E -e "$proper_noun_rule"
+  if [ "$rules" = all ]; then
+    search "$company_label" proper_noun_rule -E -e "$proper_noun_rule"
+    search "$private_host_label" private_host_rule -E -i -e "$private_host_rule"
+    if [ "$bare_hosts" = yes ]; then
+      search "$private_host_label" bare_host_rule -E -i -e "$bare_host_rule"
+    fi
+    search_paths "$company_label" -E -e "$proper_noun_rule"
+  fi
 fi
 if [ ${#terms[@]} -gt 0 ]; then
   search "$term_label" term -E -i -f "$patterns_file"
@@ -746,6 +752,10 @@ named="the private deployment repository or the company"
 if [ ${#terms[@]} -gt 0 ]; then
   named="the private deployment repository, the company or a term of PRIVATE_NAME_TERMS"
   named+=" (${#terms[@]} terms)"
+fi
+if [ "$rules" = names ]; then
+  echo "check-private-names: no file or path names $named ($scanned)${list_unchecked:+; $list_unchecked}"
+  exit 0
 fi
 echo "check-private-names: no file or path names $named, and no text names a private internal" \
   "host ($scanned)${list_unchecked:+; $list_unchecked}"
