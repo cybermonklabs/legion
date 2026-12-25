@@ -81,6 +81,7 @@ On that route, `since` sets an explicit checkpoint.
 On both routes, `observedAt` sets the latest eligible receipt time.
 Both accept UTC timestamps.
 The event cutoff comes from the selected window.
+The check-in's `observedAt` is the receipt cutoff of its Dispatch records, which is earlier while those records are behind; `pullsObservedAt` is the cutoff at which the pull requests and their holds were read, and a hold's age runs to it.
 Read each response's `claims`, keyed by figure in the shared coverage shape, before you read a figure or an empty section: a figure whose claim is unknown is null or empty.
 Read later pages from `/api/overview/checkin/page` and `/api/overview/work/page` with a section's `next` cursor and the same selection and cutoff.
 A cursor from another generation answers 409 `stale_generation`; one from another selection answers 400 `invalid_cursor`.

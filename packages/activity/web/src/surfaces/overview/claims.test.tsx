@@ -168,6 +168,28 @@ test("older check-in and work data: each figure keeps its number and its gap, an
   expect(container.querySelector('[data-hold="unknown"]')).not.toBeNull();
 });
 
+test("with the Dispatch data behind, a Pulls hold ages against the Pulls read cutoff, not the older Dispatch cutoff", () => {
+  const page = pages.overviewBehind;
+  const { checkin } = page;
+  expect(checkin.observedAt).toBe(iso(fixtureCut.to - hour / 2));
+  expect(checkin.pullsObservedAt).toBe(iso(fixtureCut.observedAt));
+  const [row] = checkin.openPulls.rows;
+  if (!row) expect.unreachable();
+  const hold = {
+    kind: "check" as const,
+    label: "CI / unit",
+    outcome: "failure",
+    at: iso(Date.parse(checkin.pullsObservedAt) - 15 * 60_000),
+    receivedAt: checkin.pullsObservedAt,
+    href: "https://github.com/example/overview/actions/runs/1",
+  };
+  const container = show({
+    ...page,
+    checkin: { ...checkin, openPulls: { ...checkin.openPulls, rows: [{ ...row, hold }] } },
+  });
+  expect(container.querySelector("[data-hold-age]")?.textContent).toBe("15 min before the cutoff");
+});
+
 test("a failed refresh: every read-through line says so beside its time", () => {
   const container = show(pages.refreshFailed);
   expectClaimed(container, pages.refreshFailed);

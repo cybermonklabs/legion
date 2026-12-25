@@ -366,7 +366,7 @@ export function CheckinCard({
                   <OpenPullRow
                     key={`${row.repository}#${row.number}`}
                     row={row}
-                    cutoff={checkin.observedAt}
+                    cutoff={checkin.pullsObservedAt}
                     searched={claims.openPulls.state === "complete"}
                   />
                 )}

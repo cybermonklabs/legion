@@ -162,7 +162,7 @@ function checkinHosts(selection: SelectionRead) {
 class CheckinRead {
   readonly observed: number;
   readonly checkpoint: Checkin["checkpoint"];
-  private readonly requested: number;
+  readonly requested: number;
   private readonly retainedFrom: number | null;
   private readonly bindings: Bindings;
   private readonly scope: string;
@@ -463,6 +463,7 @@ export function readCheckin(
     checkpoint: read.checkpoint,
     asOf: iso(selection.to),
     observedAt: iso(read.observed),
+    pullsObservedAt: iso(read.requested),
     claims: {
       hosts: claims.hosts,
       merged: claims.merged,

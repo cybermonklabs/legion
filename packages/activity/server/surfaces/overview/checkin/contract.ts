@@ -90,7 +90,10 @@ export const checkinSchema = z.strictObject({
       .nullable(),
   }),
   asOf: timestampSchema,
+  /** The receipt cutoff of the Dispatch check-in records. */
   observedAt: timestampSchema,
+  /** The receipt cutoff at which the pull requests and their holds were read; a hold's age runs to it. */
+  pullsObservedAt: timestampSchema,
   /** What each check-in figure may claim. A list whose claim is unknown is empty, and its count null. */
   claims: claimsSchema.pick({
     hosts: true,
