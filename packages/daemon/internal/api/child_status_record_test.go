@@ -130,7 +130,7 @@ func outboxRows(t *testing.T, h *harness, issue string) map[string]int {
 
 func requireChildCloseAdvice(t *testing.T, text string) {
 	t.Helper()
-	const advice = "Its architect stops the child's remaining tasks with stop_task, which holds the child; to close it, ask a person to set it to done in Dispatch."
+	const advice = "Its architect stops the child's remaining tasks with stop_task, which holds the child; to close it, ask the project controller (escalate) or a person to set it to done in Dispatch."
 	if !strings.Contains(text, advice) {
 		t.Errorf("the response does not tell the child's architect to stop its tasks and ask a person to close it: %q", text)
 	}
