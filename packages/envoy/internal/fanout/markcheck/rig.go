@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -78,6 +79,9 @@ type RigOptions struct {
 	Partitions uint32
 	// Sessions are the ids of the sessions whose users the rig holds, beside SenderSession.
 	Sessions []string
+	// Owners are the rig's owners beyond nativeaccounts.RigOwner (fanouttest.RigConfig.Owners), each
+	// in an account of its own with its lane durable, and each in FanoutOptions' owner lanes.
+	Owners []string
 }
 
 // Rig is the joined rig a case runs on (StartRig).
@@ -98,9 +102,13 @@ type Rig struct {
 	Senders *fanouttest.Senders
 
 	partitions uint32
+	owners     []string
 	object     *marksobject.Reader
 	cipherURL  string
 	tokenFile  string
+
+	mu        sync.Mutex
+	positions map[string]*position
 }
 
 // StartRig starts the joined rig of o, with the checks' settings at the build's scale, fan-out's
@@ -117,11 +125,11 @@ func StartRig(t *testing.T, o RigOptions) *Rig {
 	}
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{
 		Durables: durables, Partitions: partitions, Placement: joinedPlacement,
-		Sessions: append([]string{SenderSession}, o.Sessions...),
+		Sessions: append([]string{SenderSession}, o.Sessions...), Owners: o.Owners,
 	})
 	ops := rig.ConnectOperators(t, 0)
 	fanouttest.Stores(t, ops, fanouttest.Options{
-		NotificationsAge: settings.NotificationsAge, Partitions: partitions, Marks: true, PresenceAge: settings.PresenceAge,
+		NotificationsAge: settings.NotificationsAge, Partitions: partitions, Marks: true, PresenceAge: settings.PresenceAge, Owners: o.Owners,
 	})
 	for p := range partitions {
 		if _, err := ops.JetStream(bus.Stream).CreateConsumer(testnats.Context(t), bus.Stream, scan.ConsumerConfig(p)); err != nil {
@@ -131,7 +139,8 @@ func StartRig(t *testing.T, o RigOptions) *Rig {
 	r := &Rig{
 		Rig: rig, Settings: settings, Ops: ops, Heads: fanouttest.ContextHeads(t, ops),
 		Owner: fanouttest.NewOwner(t, rig, 1, fanouttest.OwnerOptions{}), Object: fanouttest.NewMarksObject(t),
-		Senders: rig.Senders(t, 2, Project, SenderSession), partitions: partitions, cipherURL: startCipher(t),
+		Senders: rig.Senders(t, 2, Project, SenderSession), partitions: partitions, owners: o.Owners, cipherURL: startCipher(t),
+		positions: map[string]*position{},
 	}
 	object, err := marksobject.New("gs://marks-on/stack", option.WithEndpoint(r.Object.URL()+"/storage/v1/"), option.WithoutAuthentication())
 	if err != nil {
@@ -166,7 +175,7 @@ func startCipher(t *testing.T) string {
 }
 
 // FanoutOptions are holder's service options on the rig: the rig's partition count, a Batch of 16
-// and a context cap of 8, ENVOY_FANOUT_MARKS on with the rig's owner declared, partition 0's
+// and a context cap of 8, ENVOY_FANOUT_MARKS on with each of the rig's owners declared, partition 0's
 // authority writer reading Project from the Cipher stand-in each half second, a quarter-second
 // contention, the copies' Nats-TTL, the absence bound and the mark work's times at the checks'
 // settings, the fence refresh and the authority rewrite at a third of ENVOY_NOTIFICATIONS' age, as
@@ -187,7 +196,7 @@ func (r *Rig) FanoutOptions(holder string) service.Options {
 			DispatchTokenFile: r.tokenFile,
 			DrainLimit:        30 * time.Second,
 			Marks:             true,
-			OwnerLanes:        []string{nativeaccounts.RigOwner},
+			OwnerLanes:        append([]string{nativeaccounts.RigOwner}, r.owners...),
 		},
 		CopyTTL:               r.Settings.CopyTTL,
 		CheckpointEvery:       store.CheckpointEvery,
@@ -368,7 +377,29 @@ func (r *Rig) Mark(t *testing.T, sid string, binding, n uint64) (string, uint64)
 	return id, ack.Sequence
 }
 
-// LaneAnswer is one mark answer on the owner's lane, with the sequence and the stored time of its
+// LaneMessage is one message on an owner's lane, with the sequence and the stored time of its
+// message in ENVOY_NOTIFICATIONS.
+type LaneMessage struct {
+	native.LaneMessage
+	Seq  uint64
+	Time time.Time
+}
+
+// Lane is every message on owner's lane, in the order stored.
+func (r *Rig) Lane(t *testing.T, owner string) []LaneMessage {
+	t.Helper()
+	var out []LaneMessage
+	for _, msg := range r.Messages(t, bus.Stream, native.OwnerWakePrefix+owner) {
+		m, err := native.DecodeLaneMessage(msg.Data)
+		if err != nil {
+			t.Fatalf("the message on %s's lane at %d does not decode: %v", owner, msg.Sequence, err)
+		}
+		out = append(out, LaneMessage{LaneMessage: m, Seq: msg.Sequence, Time: msg.Time})
+	}
+	return out
+}
+
+// LaneAnswer is one mark answer on an owner's lane, with the sequence and the stored time of its
 // message in ENVOY_NOTIFICATIONS.
 type LaneAnswer struct {
 	native.MarkAnswer
@@ -376,19 +407,54 @@ type LaneAnswer struct {
 	Time time.Time
 }
 
-// AnswersTo is every answer on the owner's lane to sid's mark under publication id id, in the
+// AnswersTo is every answer on the rig owner's lane to sid's mark under publication id id, in the
 // order stored.
 func (r *Rig) AnswersTo(t *testing.T, sid, id string) []LaneAnswer {
 	t.Helper()
 	var out []LaneAnswer
-	for _, msg := range r.Messages(t, bus.Stream, native.OwnerWakePrefix+nativeaccounts.RigOwner) {
-		m, err := native.DecodeLaneMessage(msg.Data)
-		if err != nil {
-			t.Fatalf("the message on the owner's lane at %d does not decode: %v", msg.Sequence, err)
+	for _, a := range r.AnswersOf(t, nativeaccounts.RigOwner, sid) {
+		if a.Echo.PublicationID == id {
+			out = append(out, a)
 		}
-		if a := m.MarkAnswer; a != nil && a.Session == sid && a.Echo.PublicationID == id {
-			out = append(out, LaneAnswer{MarkAnswer: *a, Seq: msg.Sequence, Time: msg.Time})
+	}
+	return out
+}
+
+// AnswersOf is every mark answer on owner's lane to a mark of sid, in the order stored.
+func (r *Rig) AnswersOf(t *testing.T, owner, sid string) []LaneAnswer {
+	t.Helper()
+	var out []LaneAnswer
+	for _, m := range r.Lane(t, owner) {
+		if a := m.MarkAnswer; a != nil && a.Session == sid {
+			out = append(out, LaneAnswer{MarkAnswer: *a, Seq: m.Seq, Time: m.Time})
 		}
+	}
+	return out
+}
+
+// WakesOf are the stored times of the wakes of sid on owner's lane, in the order stored.
+func (r *Rig) WakesOf(t *testing.T, owner, sid string) []time.Time {
+	t.Helper()
+	var out []time.Time
+	for _, m := range r.Lane(t, owner) {
+		if w := m.MarkedMail; w != nil && w.Session == sid {
+			out = append(out, m.Time)
+		}
+	}
+	return out
+}
+
+// MarkSources are the seqs in ENVOY_NOTIFICATIONS of owner's marks of sid, by publication id: each
+// mark's P.
+func (r *Rig) MarkSources(t *testing.T, owner, sid string) map[string]uint64 {
+	t.Helper()
+	subject, err := native.MarkSubject(owner, sid)
+	if err != nil {
+		t.Fatalf("the mark subject of %s: %v", sid, err)
+	}
+	out := map[string]uint64{}
+	for _, msg := range r.Messages(t, bus.Stream, subject) {
+		out[natsgo.Header(msg.Header).Get(jetstream.MsgIDHeader)] = msg.Sequence
 	}
 	return out
 }
@@ -502,4 +568,102 @@ func (r *Rig) Record(t *testing.T, sid string) (native.MarkRecord, bool) {
 		t.Fatalf("decode the record of %s: %v", sid, err)
 	}
 	return rec, true
+}
+
+// position is what the stand-in of a session's library wrote of one context's position: its
+// writer and each handled mailbox sequence with the time its write began.
+type position struct {
+	writer  *fanouttest.PositionWriter
+	handled []handledAt
+}
+
+type handledAt struct {
+	seq uint64
+	at  time.Time
+}
+
+// Handle writes c's position in envoy_session_positions as handled through msg, a copy in c's
+// mailbox, as the session's library writes it once its agent handled the copy.
+func (r *Rig) Handle(t *testing.T, c *fanouttest.HeadContext, msg bus.SubjectMessage) {
+	t.Helper()
+	source, err := strconv.ParseUint(natsgo.Header(msg.Header).Get(native.HeaderSourceSeq), 10, 64)
+	if err != nil {
+		t.Fatalf("the message at %d in %s/%s's mailbox names no source: %v", msg.Sequence, c.SID, c.Ctx, err)
+	}
+	notifications := r.StreamIdentity(t, bus.Stream)
+	r.mu.Lock()
+	p := r.positions[c.SID+"/"+c.Ctx]
+	if p == nil {
+		mailbox, err := native.SessionMailboxSubject(c.SID, c.Ctx)
+		if err != nil {
+			r.mu.Unlock()
+			t.Fatalf("the mailbox subject of %s/%s: %v", c.SID, c.Ctx, err)
+		}
+		p = &position{writer: fanouttest.NewPositionWriter(t, r.Ops, c.SID, c.Ctx, mailbox, r.StreamIdentity(t, native.MailboxStream), notifications)}
+		r.positions[c.SID+"/"+c.Ctx] = p
+	}
+	p.handled = append(p.handled, handledAt{seq: msg.Sequence, at: time.Now()})
+	r.mu.Unlock()
+	p.writer.Write(t, func(np *native.NativePosition) {
+		np.Outcome, np.ReadSeq, np.MailboxSeq, np.SourceStreamID, np.SourceSeq = native.OutcomeHandled, msg.Sequence, msg.Sequence, notifications, source
+	})
+}
+
+// HandledBy is the highest mailbox sequence whose write as c's handled position (Handle) began at
+// or before at: no reader can have read a higher one by then. 0 for none.
+func (r *Rig) HandledBy(c *fanouttest.HeadContext, at time.Time) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var seq uint64
+	if p := r.positions[c.SID+"/"+c.Ctx]; p != nil {
+		for _, h := range p.handled {
+			if !h.at.After(at) {
+				seq = max(seq, h.seq)
+			}
+		}
+	}
+	return seq
+}
+
+// Copies are c's mailbox's copies, without its markers.
+func (r *Rig) Copies(t *testing.T, c *fanouttest.HeadContext) []bus.SubjectMessage {
+	t.Helper()
+	var out []bus.SubjectMessage
+	for _, msg := range r.Mailbox(t, c) {
+		if natsgo.Header(msg.Header).Get(native.HeaderMarker) == "" {
+			out = append(out, msg)
+		}
+	}
+	return out
+}
+
+// Kept reports whether c's value in envoy_fanout holds it registered, with no retirement in force.
+func (r *Rig) Kept(t *testing.T, c *fanouttest.HeadContext) (listenerwire.FanoutContextState, bool) {
+	t.Helper()
+	value, ok := r.ContextValue(t, c)
+	return value, ok && value.Status == listenerwire.FanoutContextStatusRegistered && value.RetiredSeq == nil
+}
+
+// Scrape is f's /metrics: each sample's value by its name and labels as the exposition text spells
+// them, `name` or `name{label="value"}`.
+func (f *Fanout) Scrape(t *testing.T) map[string]float64 {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	f.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("%s's /metrics answered %d", f.Holder, recorder.Code)
+	}
+	out := map[string]float64{}
+	for line := range strings.Lines(recorder.Body.String()) {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || strings.HasPrefix(fields[0], "#") {
+			continue
+		}
+		value, err := strconv.ParseFloat(fields[1], 64)
+		if err != nil {
+			t.Fatalf("%s's /metrics line %q holds no value: %v", f.Holder, line, err)
+		}
+		out[fields[0]] = value
+	}
+	return out
 }
