@@ -371,7 +371,8 @@ func TestTheRegistrationTriggerReadsTheRowOfItsOwnStatement(t *testing.T) {
 
 // While the kept triggers stand, a live process of the release before closes the gate: writes leave
 // no mark and the holder applies nothing until that process is gone. With them dropped, such a
-// process closes no gate (ReadGateInTx), so the holder applies the same writes as they come.
+// process closes no gate: ReadGateInTx closes it only beside the kept triggers, and the drop takes
+// the registration trigger that clears marking. So the holder applies the same writes as they come.
 func TestMarksDoNotPileUpWhileTheGateIsOff(t *testing.T) {
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
@@ -442,9 +443,10 @@ func TestMarksDoNotPileUpWhileTheGateIsOff(t *testing.T) {
 	}
 }
 
-// A keyword mark survives every delete of this issue's marks. With the kept triggers dropped, a live
-// process of the release before closes no gate, so GateOff deletes nothing there and no synthetic
-// count mark is added for it to discard: a batch would apply that mark and break the counts.
+// A keyword mark survives every delete of search upkeep's own marks. With the kept triggers dropped,
+// a live process of the release before closes no gate, so GateOff deletes nothing there: a real
+// write's marks stay for the next batch. A synthetic count mark stands in for them only where
+// GateOff discards it, since a batch would apply it and break the counts.
 func TestAKeywordMarkSurvivesEveryDeleteOfThisIssue(t *testing.T) {
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
@@ -462,15 +464,20 @@ func TestAKeywordMarkSurvivesEveryDeleteOfThisIssue(t *testing.T) {
 			must(t, w.Activate(t.Context()))
 			requireNoMarkLeft(t, f)
 			check()
-			f.create(t, "Worker batch", "")
+			issue := f.create(t, "Worker batch", "")
 			drain(t, w, f)
 			check()
 			if !dropped {
 				addMarks(t, f, 1)
 			}
 			older := registerOlder(t, f)
+			if dropped {
+				f.title(t, issue.Key, "Written beside the release before's process")
+			}
 			must(t, w.GateOff(t.Context()))
-			requireNoMarkLeft(t, f)
+			if left := number(t, f, ownMarks, upkeep.OwnSources); dropped == (left == 0) {
+				t.Fatalf("GateOff beside the release before's process left %d own marks; want them kept %t", left, dropped)
+			}
 			check()
 			g, err := upkeep.ReadGate(t.Context(), f.Pool)
 			must(t, err)

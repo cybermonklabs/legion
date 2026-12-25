@@ -108,7 +108,7 @@ func requireEmbedderMarks(t *testing.T, f *fixture, rejected string) {
 	}{
 		{"the rejected issue's dead mark", `select count(*) from search_upkeep_marks where source = 'issue_item' and kind = 'issue' and key = $1`, []any{rejected}},
 		{"a stored issue's mark", `select count(*) from search_upkeep_marks where source = 'issue_item' and kind = 'issue' and key <> $1`, []any{rejected}},
-		{"a matched window's mark", `select count(*) from search_upkeep_marks where source = 'window' and (key::jsonb)->>1 = 'true'`, nil},
+		{"a matched window's mark", `select count(*) from search_upkeep_marks where case when source = 'window' then (key::jsonb)->>1 = 'true' else false end`, nil},
 	} {
 		if number(t, f, want.sql, want.args...) == 0 {
 			t.Fatalf("the embedder's writes left no mark for %s", want.what)
