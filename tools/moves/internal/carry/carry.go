@@ -129,6 +129,7 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 			return result, err
 		}
 	}
+	baseSide = patchedBase
 	if err := stopBridge(); err != nil {
 		return result, err
 	}
