@@ -138,6 +138,11 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 			}
 		}
 	}
+	if m.Kind == manifest.GoDeclExtract {
+		for d := range update {
+			removals = append(removals, bazelLabel(d, "all"))
+		}
+	}
 	if len(removals) > 0 {
 		if _, err := tools.run(ctx, checkout, "buildozer", nil, append([]string{"remove visibility"}, removals...)...); err != nil {
 			return "", err
