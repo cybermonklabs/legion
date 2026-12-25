@@ -170,6 +170,49 @@ func TestLoadedPlanRunStartsFollowVersionNumbers(t *testing.T) {
 	}
 }
 
+func TestIncrementalCorpusLoadContinuesTheReadableRunAfterAnUnreadableVersion(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	ctx := testwait.Context(t)
+	const document = "5b0c1a3e-8d4f-4c41-9a51-2f6d3c7e9a10"
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	const malformed = ":::unknown\nThe plan_task history cannot be parsed.\n:::\n"
+	created := time.Now().UTC().Format(time.RFC3339Nano)
+	version := func(number int, markdown string) any {
+		return map[string]loadPlanVersion{"version": {ArtifactID: document, Number: number, Markdown: markdown, CreatedAt: created}}
+	}
+	load := func(plan []any, want int) {
+		t.Helper()
+		steps, err := readLoadPlan(writeLoadPlan(t, plan))
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := db.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(conn.Release)
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		if _, loaded, err := runLoadPlan(ctx, tx, steps); err != nil || loaded != want {
+			t.Fatalf("loaded %d versions, want %d: %v", loaded, want, err)
+		}
+	}
+	load(append(loadPlanDocument("CARD", document), version(1, task), version(2, malformed), version(3, task)), 3)
+	load([]any{version(4, task)}, 1)
+	got := migrateRead[string](t, db, `
+		select jsonb_object_agg(v.number, f.task_run_starts)::text
+		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1`, document)
+	const want = `{"1": {"review": 1}, "2": null, "3": {"review": 3}, "4": {"review": 3}}`
+	if got != want {
+		t.Fatalf("starts after the second load = %s, want %s", got, want)
+	}
+}
+
 //nolint:paralleltest // the command installs pmdoc's process-wide block schema from the store.
 func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))

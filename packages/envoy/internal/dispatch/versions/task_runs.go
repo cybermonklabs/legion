@@ -368,18 +368,21 @@ func unreadableVersionText(err error) bool {
 	return errors.As(err, &pgErr) && (pgErr.Code == "XX001" || pgErr.Code == "22021")
 }
 
-func selectTaskRunStartsPage(ctx context.Context, tx pgx.Tx, after TaskRunStartsCursor, artifactID string, plans []string, textSQL string) ([]taskRunStartsRow, error) {
+func selectTaskRunStartsPage(ctx context.Context, tx pgx.Tx, after TaskRunStartsCursor, artifactID string, readBodiesFor []string, textSQL string) ([]taskRunStartsRow, error) {
 	if after.ArtifactID == "" {
 		after.ArtifactID = artifactID
 		if after.ArtifactID == "" {
 			after.ArtifactID = "00000000-0000-0000-0000-000000000000"
 		}
 	}
+	if artifactID != "" {
+		readBodiesFor = []string{artifactID}
+	}
 	page := `
 		with page as materialized (
 			select v.id, v.artifact_id, v.number, v.markdown
 			from artifact_versions v where (v.artifact_id, v.number) > ($1::uuid, $2)`
-	args := []any{after.ArtifactID, after.Number, taskRunStartsBatchSize, plans}
+	args := []any{after.ArtifactID, after.Number, taskRunStartsBatchSize, readBodiesFor}
 	if artifactID != "" {
 		page += ` and v.artifact_id = $5`
 		args = append(args, artifactID)
