@@ -7,8 +7,8 @@ a finding fails that target's build, and Bazel keeps each package's result until
 files its build constraints leave out among them, or the facts and export data of its imports
 change, so a change re-vets the packages it changes and those whose imports' export data changed,
 nothing else. Every other Go package is analyzed only for the facts those packages import, as go
-vet does a package's dependencies. A code rule reports only in packages/envoy's own files
-(nogo_config).
+vet does a package's dependencies. A code rule reports only in packages/envoy's own files, and one
+that nogo_config's daemon names in packages/daemon's too (nogo_config).
 
 A vet test reads nogo's findings under each requested platform and tag set.
 Its vet twins keep the test's build inputs without its runfiles, race flag or tags;
@@ -328,13 +328,23 @@ go_vet_suite_test = rule(
 
 _ENVOY_FILES = {"^packages/envoy/": "packages/envoy, the module whose code rules these are"}
 _ENVOY_OTHER_MODULES = {"^packages/envoy/infra/": "packages/envoy/infra, a Go module of its own"}
+_DAEMON_FILES = {"^packages/daemon/": "packages/daemon, whose stored-message reads of the notification stream floorreads checks too"}
+
+def _only_files(name, daemon):
+    files = dict(_ENVOY_FILES)
+    if name in daemon:
+        files.update(_DAEMON_FILES)
+    return files
 
 def _nogo_config_impl(ctx):
+    for name in ctx.attr.daemon:
+        if name not in ctx.attr.envoy:
+            fail("%s: daemon names %s, which is no code rule of envoy" % (ctx.label, name))
     config = ctx.actions.declare_file(ctx.label.name + ".json")
     ctx.actions.write(config, json.encode_indent({
         name: {
             "exclude_files": _ENVOY_OTHER_MODULES,
-            "only_files": _ENVOY_FILES,
+            "only_files": _only_files(name, ctx.attr.daemon),
         }
         for name in ctx.attr.envoy
     }))
@@ -343,9 +353,10 @@ def _nogo_config_impl(ctx):
 nogo_config = rule(
     implementation = _nogo_config_impl,
     attrs = {
+        "daemon": attr.string_list(doc = "The code rules of envoy that also report in packages/daemon's files."),
         "envoy": attr.string_list(mandatory = True, doc = "The names of packages/envoy's code-rule analyzers."),
     },
-    doc = "The config of //bazel/go:nogo: each code rule of packages/envoy reports in that module's files alone.",
+    doc = "The config of //bazel/go:nogo: each code rule of packages/envoy reports only in that module's files, and one that daemon names in packages/daemon's too.",
 )
 
 nogo_test_findings = go_test_nogo_rule()

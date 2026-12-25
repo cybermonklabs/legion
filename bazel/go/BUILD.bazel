@@ -87,6 +87,7 @@ nogo(
 
 nogo_config(
     name = "nogo_settings",
+    daemon = ["floorreads"],
     envoy = CODE_RULES,
 )
 
