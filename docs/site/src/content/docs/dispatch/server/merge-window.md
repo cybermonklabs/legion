@@ -540,8 +540,9 @@ A conflict with either, or a question with no answer, about such a pull request 
 An entry with no head commit that may land on the default branch gives no new success to any pull request outside its stack.
 A head that several pull requests share is judged at its highest-ranked ready pull request.
 If ready pull requests tie at the top, the head is held only when every tied pull request is held.
-A pull request at that head whose own stack is not up to date, or whose queue place at that head is unread under strict head checks, keeps its own verdict whatever the verdict of the top pull requests, tied or not: Not judged on that fact, or held where a holder of its own run holds it.
-The head's check then fails, and no list offers that pull request to the merge bot: the queue cap gives it a place as it gives one to every pull request at its head, so no other pull request's place or admission moves, and its own entry is left out, during a queue stay below as at any other time.
+A pull request at that head whose own stack is not up to date, or whose queue place at that head is unread under strict head checks, keeps its own verdict whatever the verdict of the top pull requests, tied or not, and whatever else of its own is unread: Not judged on that fact, or held where a holder of its own run holds it.
+The head's check then fails, and no list offers that pull request to the merge bot: its own entry is left out, during a queue stay below as at any other time.
+Under a queue cap that head takes no place, since the cap cannot free what its check holds, and the places go to the heads it can free; with no cap there are no places, and every other pull request at that head keeps the entry the list gives it.
 If a pull request at that head is already in the queue, the check stays successful until it leaves the queue.
 The summary still names a hold or an unread fact for another pull request at that head and says that the shared check cannot hold it during that stay.
 If a queue read fails, Dispatch keeps the published check for a last-confirmed queue place at the same head and base, including a layer in a stack that targets the default branch, provided no queue move is pending.

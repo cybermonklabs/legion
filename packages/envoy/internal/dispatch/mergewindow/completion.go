@@ -820,7 +820,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			combined = append(combined, c)
 		}
 	}
-	return w.renderPass(judged, combined)
+	return w.renderPass(judged, w.capHeld(judged, combined))
 }
 
 func sameCompletionWait(a, b judgement) bool {

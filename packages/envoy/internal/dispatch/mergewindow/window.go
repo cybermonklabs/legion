@@ -1444,15 +1444,23 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 			}
 			unanswered = unanswered || own[k].unanswered
 		}
+		// mine is each member's own verdict, which a member that keeps its own unread run shows.
+		mine := make([]judgement, len(members))
 		ownRun := make([]bool, len(members))
 		keeps := false
 		for k, i := range members {
+			// A member whose own run holds a fact that was not read keeps its own verdict, and no
+			// list offers it (admit), whatever else of it is unread.
+			if own[k].runUnread && len(members) > 1 {
+				ownRun[k], keeps = true, true
+			}
 			switch {
 			// A shared passing check would let the unread member enter the queue, too.
 			case w.queued(i), own[k].subjectUnread, own[k].unanswered:
 				if best == 2 || best == 1 && unread.kinds != unreadConflict {
 					judged[k].conflictReadOnly = false
 				}
+				mine[k] = judged[k]
 				continue
 			case best == 2:
 				judged[k] = judgement{kind: Held, holders: holders}
@@ -1465,16 +1473,14 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 			default:
 				judged[k] = judgement{kind: own[k].kind}
 			}
-			if own[k].runUnread && len(members) > 1 {
-				ownRun[k], keeps = true, true
-			}
+			mine[k] = own[k]
 		}
 		if keeps {
 			shared, ownRunKept = judged, ownRun
 			judged = slices.Clone(shared)
 			for k := range members {
 				if ownRun[k] {
-					judged[k] = own[k]
+					judged[k] = mine[k]
 				}
 			}
 		}

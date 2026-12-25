@@ -198,6 +198,53 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	})
 }
 
+// takesPlaces is whether the queue cap may give head h places: a head whose check fails for a
+// member that keeps its own unread run (combineHead) takes none, since the cap cannot free what
+// that check holds, and the places go to the heads it can free. With no cap there are no places,
+// and the list still names what every other rule frees at it.
+func (w *window) takesPlaces(h headJudgement) bool {
+	return w.s.QueueCap == 0 || h.ownRun == nil
+}
+
+// capKind is the verdict the cap's own entries carry at head h: the verdict of its top subjects
+// (headKind), except where the cap charges the head no place (takesPlaces), which is where its
+// check fails for a member that keeps its own unread run; the entries then carry what that check
+// says, so no list offers a pull request there as free to merge while it fails.
+func (w *window) capKind(h headJudgement) VerdictKind {
+	if w.takesPlaces(h) {
+		return headKind(h)
+	}
+	kind := Free
+	for m := range h.judged {
+		switch h.judged[m].kind {
+		case Held:
+			return Held
+		case NotJudged:
+			kind = NotJudged
+		}
+	}
+	return kind
+}
+
+// capHeld is admissions with no entry left free at a head the cap charges no place (takesPlaces),
+// whose check fails for a member that keeps its own unread run: the cap frees nobody there, so no
+// list offers a pull request of that head as free to merge while its check fails. A replay of the
+// unread facts can free a member again after the cap judged it (evaluateCompletions), so the pass
+// reads this once more over the list it publishes.
+func (w *window) capHeld(heads []headJudgement, admissions []Admission) []Admission {
+	for k, a := range admissions {
+		if a.Kind != Free {
+			continue
+		}
+		for _, h := range heads {
+			if h.head == a.Head && !w.takesPlaces(h) {
+				admissions[k].Kind = w.capKind(h)
+			}
+		}
+	}
+	return admissions
+}
+
 func (w *window) admitHeads(heads []headJudgement) []Admission {
 	var admissions []Admission
 	var candidates []capCandidate
@@ -221,7 +268,7 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 			}
 			continue
 		}
-		kind, fails := headKind(h), ""
+		kind, fails := w.capKind(h), ""
 		if kind != Free {
 			fails = ", and its head's check fails on another pull request at it"
 		}
@@ -263,14 +310,29 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 				fmt.Sprintf("it shares its head with #%d, %s, whose check the queue cap cannot hold%s", w.prs[keeper].Number, reason, fails)))
 		}
 	}
+	// A head whose check fails for a member that keeps its own unread run charges the cap no
+	// place and is freed by it for nobody: the cap cannot free what that check holds, so its
+	// places go to the heads it can free, and the list names its other members Not judged.
+	var uncharged []capCandidate
+	candidates = slices.DeleteFunc(candidates, func(c capCandidate) bool {
+		if w.takesPlaces(heads[c.head]) {
+			return false
+		}
+		uncharged = append(uncharged, c)
+		return true
+	})
 	length, limit := len(w.s.Queue), w.s.QueueCap
 	initialFree := limit - length - len(taken)
 	free := initialFree
 	switch {
 	case limit == 0:
-		return w.admitAll(admissions, heads, candidates, judgement{kind: Free}, w.s.Repo+" has no queue cap")
+		return w.admitAll(admissions, heads, append(candidates, uncharged...), judgement{kind: Free}, w.s.Repo+" has no queue cap")
 	case w.s.QueueUnread != "":
-		return w.admitAll(admissions, heads, candidates, judgement{kind: NotJudged, unread: factOf(w.s.QueueUnread, "")}, "not judged: "+w.s.QueueUnread+" not read")
+		return w.admitAll(admissions, heads, append(candidates, uncharged...), judgement{kind: NotJudged, unread: factOf(w.s.QueueUnread, "")}, "not judged: "+w.s.QueueUnread+" not read")
+	}
+	for _, c := range uncharged {
+		admissions = w.admitted(admissions, heads[c.head], c, NotJudged,
+			"its head's check fails for a pull request at it whose own run was not read, so the queue cap frees nobody there and charges it no place")
 	}
 	blocked := w.blocked(candidates, freed)
 	needed := 0
