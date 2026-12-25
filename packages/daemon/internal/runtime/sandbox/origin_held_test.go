@@ -759,3 +759,70 @@ func TestAnOlderLaunchersSideHeadRefusalIsReadAgainWithEveryHead(t *testing.T) {
 		})
 	}
 }
+
+type mergedHeadsConn struct {
+	*fake.Conn
+	mu   sync.Mutex
+	sent [][]string
+}
+
+func (c *mergedHeadsConn) WorkspaceWork(_ context.Context, _ string, _ time.Duration, heads []string) (runtime.WorkspaceWork, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sent = append(c.sent, slices.Clone(heads))
+	return runtime.WorkspaceWork{Head: strings.Repeat("ef", 32), SideHeadsRead: true}, nil
+}
+
+func (c *mergedHeadsConn) heads() [][]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.sent)
+}
+
+// A shim made below the sha256-review-heads entry refuses a request that carries a 64-digit
+// merged head, so the record's 64-digit merged heads go only to a pod made at that entry or above,
+// through its launcher and through a role's shim alike; an older pod's read gets the 40-digit
+// heads alone, as before 64-digit merged heads.
+func TestARecordedSHA256MergedHeadGoesOnlyToAPodMadeAtTheSHA256ReviewHeadsEntry(t *testing.T) {
+	t.Parallel()
+	sha1Head, sha256Head := strings.Repeat("a1", 20), strings.Repeat("b2", 32)
+	recorded := []string{sha1Head, sha256Head}
+	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 235, SHA256ReviewHeads: 245}
+	for _, tc := range []struct {
+		name     string
+		contract string
+		want     []string
+	}{
+		{name: "a pod made at the entry", contract: "245", want: recorded},
+		{name: "a pod made above it", contract: "250", want: recorded},
+		{name: "a pod made below it", contract: "240", want: []string{sha1Head}},
+		{name: "a pod recording no contract, read as the first floor below it", contract: "", want: []string{sha1Head}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withOptions(func(o *Options) { o.Contracts = contracts }),
+				withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+					return shimwire.WorkspaceWorkResult{ID: request.ID, OK: true, Head: strings.Repeat("ef", 32), SideHeads: true}
+				}))
+			loc := g.spawn(workerSpec(t))
+			holdContract(t, g, g.r, loc.Sandbox.Name, tc.contract)
+
+			if _, err := g.r.PodWorkspaceWork(g.ctx, testTree, false, recorded); err != nil {
+				t.Fatalf("the read through the launcher: %v", err)
+			}
+			if sent := g.workspaceReadsSent(); len(sent) != 1 || !slices.Equal(sent[0].MergedHeads, tc.want) {
+				t.Fatalf("the launcher was sent %+v, want one read carrying the merged heads %v", sent, tc.want)
+			}
+
+			conn := &mergedHeadsConn{Conn: fake.NewConn()}
+			recordClaims(t, g, loc)
+			g.conns.Register(workerToken, conn)
+			if _, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, recorded); err != nil {
+				t.Fatalf("the read through the role's shim: %v", err)
+			}
+			if sent := conn.heads(); len(sent) != 1 || !slices.Equal(sent[0], tc.want) {
+				t.Fatalf("the role's shim was sent the merged heads %v, want one read carrying %v", sent, tc.want)
+			}
+		})
+	}
+}
