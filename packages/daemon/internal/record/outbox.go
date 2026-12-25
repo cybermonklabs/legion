@@ -66,6 +66,9 @@ const (
 	OutboxKindCloseWaitPublish         OutboxKind = "close_wait_publish"
 	OutboxKindMergeRead                OutboxKind = "merge_read"
 	OutboxKindForwardMergeRead         OutboxKind = "forward_merge_read"
+	OutboxKindBaseSettlement           OutboxKind = "base_settlement"
+	OutboxKindBaseRecheck              OutboxKind = "base_recheck"
+	OutboxKindBaseMergeRead            OutboxKind = "base_merge_read"
 	OutboxKindRetroBound               OutboxKind = "retro_bound"
 	OutboxKindPullRequestLinkRead      OutboxKind = "pull_request_link_read"
 	OutboxKindPullRequestBranchRead    OutboxKind = "pull_request_branch_read"
@@ -94,7 +97,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
 	LaneClaim:        {OutboxKindClaimRelease},
-	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
+	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindBaseSettlement, OutboxKindBaseRecheck, OutboxKindBaseMergeRead},
 	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord},
 	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
 	LaneWorker:       {OutboxKindWorkerEvent},
@@ -279,6 +282,33 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	StallStoppedNotice:             ClassAlert,
 	CoreObligationAlertNotice:      ClassAlert,
 }
+
+type BaseSettlement struct{}
+
+func (BaseSettlement) OutboxKind() OutboxKind { return OutboxKindBaseSettlement }
+
+type BaseRecheck struct {
+	Repo   string                 `json:"repo"`
+	Branch string                 `json:"branch"`
+	Moved  []MovedPullRequestBase `json:"moved"`
+}
+
+func (BaseRecheck) OutboxKind() OutboxKind { return OutboxKindBaseRecheck }
+
+type BaseReadTarget struct {
+	Repo   string    `json:"repo"`
+	Number int       `json:"number"`
+	Fence  time.Time `json:"fence"`
+	Once   bool      `json:"once"`
+}
+
+type BaseMergeRead struct {
+	Repo   string           `json:"repo"`
+	Branch string           `json:"branch"`
+	Pulls  []BaseReadTarget `json:"pulls"`
+}
+
+func (BaseMergeRead) OutboxKind() OutboxKind { return OutboxKindBaseMergeRead }
 
 type OutboxRow struct {
 	ID             int64
@@ -626,6 +656,24 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindForwardMergeRead:
 		value := ForwardMergeRead{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindBaseSettlement:
+		value := BaseSettlement{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindBaseRecheck:
+		value := BaseRecheck{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindBaseMergeRead:
+		value := BaseMergeRead{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

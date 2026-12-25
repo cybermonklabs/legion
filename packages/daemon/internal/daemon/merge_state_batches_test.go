@@ -276,6 +276,55 @@ func recordedPull(t *testing.T, pool *store.Pool, issue string) *record.PullRequ
 func pushOntoMain(t *testing.T, pool *store.Pool, w *workflowRuntime, after string) {
 	t.Helper()
 	applyFact(t, pool, "github", "push-onto-main-"+after, intake.BasePush{Repo: "acme/widgets", Branch: "main", After: after}, w.handlers...)
+	drainBaseRecheckRows(t, w)
+}
+
+func drainBaseRecheckRows(t *testing.T, w *workflowRuntime) {
+	t.Helper()
+	ctx := t.Context()
+	runner := w.newOutbox(nil, nil, nil, nil, false)
+	runner.engine = w.engine
+	rows, err := runner.listDue(ctx, "", []record.OutboxKind{record.OutboxKindBaseRecheck}, runner.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if err := runner.runRow(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err = runner.listDue(ctx, "", []record.OutboxKind{record.OutboxKindBaseMergeRead}, runner.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		reader := w.newOutbox(nil, nil, nil, nil, false)
+		queued := make(chan struct{})
+		finished := make(chan error, 1)
+		reader.readBaseBatch = func(ctx context.Context, work record.BaseMergeRead) error {
+			first, err := w.queueDurableBaseBatch(ctx, work)
+			close(queued)
+			if err != nil {
+				return err
+			}
+			return waitBaseFirstReads(ctx, first)
+		}
+		go func() { finished <- reader.runRow(ctx, row) }()
+		select {
+		case err := <-finished:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-queued:
+			t.Cleanup(func() {
+				if err := testwait.Receive(t, "durable base read worker to return", finished); err != nil {
+					t.Error(err)
+				}
+			})
+		case <-testwait.Context(t).Done():
+			t.Fatal("the durable base read worker did not queue its batch")
+		}
+	}
 }
 
 func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
@@ -319,6 +368,230 @@ func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
 	read := loggedMessages(t, rig.logs.String(), "github: read the merge state of pull requests on a base by number")
 	if len(read) != 2 || read[0]["asked"] != float64(2) || read[1]["asked"] != float64(2) || read[0]["base"] != "main" {
 		t.Fatalf("the batch logged %v, want one line for each of its two queries on main", read)
+	}
+}
+
+type baseDiscoveryFailure struct {
+	record.Store
+	fail       bool
+	failedRead int
+}
+
+func (s *baseDiscoveryFailure) PullRequestByNumber(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {
+	if s.fail && number == 87 {
+		s.failedRead++
+		_, err := tx.Exec(ctx, "select 1 / 0")
+		return nil, err
+	}
+	return s.Store.PullRequestByNumber(ctx, tx, repo, number)
+}
+
+func TestABasePushKeepsDiscoveryDueWhenAReadFails(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	seedOnMain(t, pool, "CAPTURE-1", 86, phase.Reviewing, "needs_review", "U")
+	seedOnMain(t, pool, "CAPTURE-2", 87, phase.Reviewing, "needs_review", "V")
+	w := readRuntime(pool, "", quietLogger())
+	fault := &baseDiscoveryFailure{Store: record.NewStore(), fail: true}
+	w.engineOver(fault)
+	const eventID = "base-with-a-failed-discovery"
+	fact := intake.BasePush{Repo: "acme/widgets", Branch: "main", After: "main-2"}
+	result, err := intake.ApplyFact(ctx, pool, "github", eventID, fact, w.handlers...)
+	if err != nil || result.Duplicate || result.Refusal != nil || result.Unspent {
+		t.Fatalf("apply the base push: result %+v, error %v", result, err)
+	}
+	for _, key := range []string{"CAPTURE-1", "CAPTURE-2"} {
+		if pr := recordedPull(t, pool, key); pr == nil || pr.BaseMoved != fact.After || pr.MergeReadFence.IsZero() {
+			t.Fatalf("the spent push recorded %+v for %s, want the committed base fence", pr, key)
+		}
+	}
+	runner := w.newOutbox(nil, nil, nil, nil, false)
+	runner.engine = w.engine
+	kinds := []record.OutboxKind{"base_recheck"}
+	rows, err := runner.listDue(ctx, "", kinds, runner.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if err := runner.runRow(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fault.failedRead != 1 || len(w.baseReadOf) != 0 {
+		t.Fatalf("discovery hit %d injected errors and scheduled %v, want one error and no premature batch", fault.failedRead, w.baseReadOf)
+	}
+	result, err = intake.ApplyFact(ctx, pool, "github", eventID, fact, w.handlers...)
+	if err != nil || !result.Duplicate {
+		t.Fatalf("redeliver the committed push: result %+v, error %v, want duplicate", result, err)
+	}
+	var retryAt time.Time
+	var attempts int
+	if err := pool.QueryRow(ctx, `select next_at, attempts from outbox where kind = 'base_recheck'`).Scan(&retryAt, &attempts); err != nil || attempts != 1 {
+		t.Fatalf("after the discovery error and duplicate push, the outbox has %d attempts, error %v, want one pending retry", attempts, err)
+	}
+
+	fault.fail = false
+	runner.now = func() time.Time { return retryAt }
+	rows, err = runner.listDue(ctx, "", kinds, retryAt)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("at the recorded retry time got %d discovery rows, error %v, want 1", len(rows), err)
+	}
+	if err := runner.runRow(ctx, rows[0]); err != nil {
+		t.Fatal(err)
+	}
+	var pending int
+	if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'base_recheck'`).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("after retry have %d discovery rows, error %v, want none", pending, err)
+	}
+	batches, err := runner.listDue(ctx, "", []record.OutboxKind{record.OutboxKindBaseMergeRead}, retryAt)
+	if err != nil || len(batches) != 1 {
+		t.Fatalf("after retry, got %d durable read batches, error %v, want one", len(batches), err)
+	}
+	payload, err := record.DecodeOutboxPayload(batches[0])
+	batch, ok := payload.(record.BaseMergeRead)
+	var numbers []int
+	for _, pr := range batch.Pulls {
+		numbers = append(numbers, pr.Number)
+	}
+	if err != nil || !ok || batch.Repo != "acme/widgets" || batch.Branch != "main" || !slices.Equal(numbers, []int{86, 87}) {
+		t.Fatalf("discovery retry queued %+v, error %v, want one batch for acme/widgets:main with both pull requests", payload, err)
+	}
+}
+
+func TestABaseDiscoveryCannotRepeatADrainedBatchAfterItsLeaseExpires(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	seedOnMain(t, pool, "CAPTURE-1", 86, phase.Reviewing, "needs_review", "U")
+	rig := newBatchRig(t, pool, func(_ int32, asked []int, _ http.Header) (int, string) {
+		return http.StatusOK, batchAnswer(t, asked, batchNode(86, "head-86", "CONFLICTING", "DIRTY"))
+	})
+	ladder := clocktest.New(time.Now().UTC().Add(time.Second))
+	rig.w.mergeStateClock = ladder
+	now := time.Now().UTC()
+	runner := rig.w.newOutbox(nil, nil, nil, nil, false)
+	runner.engine = rig.w.engine
+	runner.now = func() time.Time { return now }
+	runner.failFinish = func(row record.OutboxRow) error {
+		switch row.Kind {
+		case record.OutboxKindBaseMergeRead:
+			return fmt.Errorf("fixture could not finish the completed durable read")
+		case record.OutboxKindBaseRecheck:
+		default:
+			return nil
+		}
+		testwait.Eventually(t, "the first GitHub batch to drain before failing discovery finish", func() bool {
+			return rig.queries.Load() > 0 && rig.ended()
+		})
+		return fmt.Errorf("fixture could not finish discovery after the batch drained")
+	}
+	applyFact(t, pool, "github", "push-discovery-before-finish-failure",
+		intake.BasePush{Repo: "acme/widgets", Branch: "main", After: "main-2"}, rig.w.handlers...)
+	now = time.Now().UTC()
+	runDue := func(kind record.OutboxKind) int {
+		t.Helper()
+		rows, err := runner.listDue(ctx, "", []record.OutboxKind{kind}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			if err := runner.runRow(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return len(rows)
+	}
+	if got := runDue(record.OutboxKindBaseRecheck); got != 1 {
+		t.Fatalf("the push queued %d discovery jobs, want one", got)
+	}
+	if got := runDue(record.OutboxKindBaseMergeRead); got != 1 {
+		t.Fatalf("discovery queued %d durable read jobs, want one", got)
+	}
+	testwait.Eventually(t, "the first batch to drain", func() bool {
+		return rig.queries.Load() > 0 && rig.ended()
+	})
+	first := recordedPull(t, pool, "CAPTURE-1")
+	if rig.queries.Load() != 1 || first.ConflictRead == nil || first.ConflictingHead != "" ||
+		first.StateReadAt.IsZero() || first.EvidenceReadAt.IsZero() {
+		t.Fatalf("first batch: queries=%d, first conflict=%+v, confirmed=%q, evidence=%s, state=%s",
+			rig.queries.Load(), first.ConflictRead, first.ConflictingHead, first.EvidenceReadAt, first.StateReadAt)
+	}
+
+	now = now.Add(2*outboxLease + time.Minute)
+	ladder.Advance(2*outboxLease + time.Minute)
+	replayed := runDue(record.OutboxKindBaseRecheck)
+	runner.failFinish = nil
+	if got := runDue(record.OutboxKindBaseMergeRead); got != 1 {
+		t.Fatalf("the failed read finish left %d durable read jobs to reclaim, want one", got)
+	}
+	testwait.Eventually(t, "any replayed batch to drain", rig.ended)
+	after := recordedPull(t, pool, "CAPTURE-1")
+	if got := rig.queries.Load(); got != 1 {
+		t.Errorf("GitHub was queried %d times after reclaiming %d discovery rows, want one query total", got, replayed)
+	}
+	if !after.StateReadAt.Equal(first.StateReadAt) || !after.EvidenceReadAt.Equal(first.EvidenceReadAt) {
+		t.Errorf("discovery replay rewrote state %s -> %s and evidence %s -> %s",
+			first.StateReadAt, after.StateReadAt, first.EvidenceReadAt, after.EvidenceReadAt)
+	}
+	if after.ConflictingHead != "" || after.ConflictRead == nil {
+		t.Errorf("discovery replay matured the tentative conflict: confirmed=%q, first=%+v", after.ConflictingHead, after.ConflictRead)
+	}
+}
+
+func TestABaseDiscoveryKeepsItsJobWhenTheDurableReadCannotBeSaved(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	seedOnMain(t, pool, "CAPTURE-1", 86, phase.Reviewing, "needs_review", "U")
+	w := readRuntime(pool, "", quietLogger())
+	applyFact(t, pool, "github", "push-before-base-read-insert-refusal",
+		intake.BasePush{Repo: "acme/widgets", Branch: "main", After: "main-2"}, w.handlers...)
+	if _, err := pool.Exec(ctx, `create function fail_base_read_insert() returns trigger language plpgsql as $$
+		begin
+			if new.kind = 'base_merge_read' then
+				raise exception 'fixture blocked the read job insert';
+			end if;
+			return new;
+		end;
+		$$;
+		create trigger fail_base_read_insert before insert on outbox
+		for each row execute function fail_base_read_insert()`); err != nil {
+		t.Fatal(err)
+	}
+	runner := w.newOutbox(nil, nil, nil, nil, false)
+	runner.engine = w.engine
+	now := runner.now()
+	runner.now = func() time.Time { return now }
+	discovery := []record.OutboxKind{record.OutboxKindBaseRecheck}
+	rows, err := runner.listDue(ctx, "", discovery, now)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("before injecting failure: got %d discovery rows, error %v, want one", len(rows), err)
+	}
+	if err := runner.runRow(ctx, rows[0]); err != nil {
+		t.Fatal(err)
+	}
+	var retryAt time.Time
+	if err := pool.QueryRow(ctx, `select next_at from outbox where id = $1 and attempts = 1
+		and last_error like '%fixture blocked the read job insert%'`, rows[0].ID).Scan(&retryAt); err != nil {
+		t.Fatalf("the discovery lease was not retained for retry: %v", err)
+	}
+	reads := []record.OutboxKind{record.OutboxKindBaseMergeRead}
+	if jobs, err := runner.listDue(ctx, "", reads, retryAt); err != nil || len(jobs) != 0 {
+		t.Fatalf("after the failed insert got %d read jobs, error %v, want none", len(jobs), err)
+	}
+	if _, err := pool.Exec(ctx, "drop trigger fail_base_read_insert on outbox"); err != nil {
+		t.Fatal(err)
+	}
+	now = retryAt
+	if err := runner.runRow(ctx, rows[0]); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, err := runner.listDue(ctx, "", reads, now); err != nil || len(jobs) != 1 {
+		t.Fatalf("after retry got %d read jobs, error %v, want one", len(jobs), err)
+	}
+	if jobs, err := runner.listDue(ctx, "", discovery, now.Add(2*outboxLease)); err != nil || len(jobs) != 0 {
+		t.Fatalf("after retry got %d reclaimable discovery jobs, error %v, want none", len(jobs), err)
 	}
 }
 
@@ -1191,6 +1464,7 @@ func TestTwoBasesOfOneInstallationShareItsHold(t *testing.T) {
 
 	pushOntoMain(t, pool, rig.w, "main-2")
 	applyFact(t, pool, "github", "push-onto-release", intake.BasePush{Repo: "acme/widgets", Branch: "release", After: "release-2"}, rig.w.handlers...)
+	drainBaseRecheckRows(t, rig.w)
 	testwait.Eventually(t, "both bases answered and their batches ended", func() bool {
 		return recordedPull(t, pool, "CAPTURE-1").MergeState == record.MergeStateBlocked &&
 			recordedPull(t, pool, "CAPTURE-2").MergeState == record.MergeStateBlocked && rig.ended()

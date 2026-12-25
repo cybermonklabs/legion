@@ -182,10 +182,35 @@ func (s *Postgres) SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo stri
 	return changed, nil
 }
 
-func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string, at time.Time) error {
-	return writePullRequestOf(ctx, tx, fmt.Sprintf("record that the base of pull request %s#%d moved to %s", repo, number, after),
-		`update pull_requests set base_moved = $3, merge_read_fence = greatest(merge_read_fence, $4)
-			where lower(repo) = lower($1) and number = $2 returning issue`, repo, number, after, at)
+type MovedPullRequestBase struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	Issue  string `json:"issue"`
+	Branch string `json:"branch"`
+}
+
+func (s *Postgres) MoveOpenPullRequestBases(ctx context.Context, tx pgx.Tx, project, base, head string, at time.Time, names []string, partners map[string]string) ([]MovedPullRequestBase, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `update pull_requests
+		set base_moved = $3, merge_read_fence = greatest(merge_read_fence, $4)
+		where lower(repo) = any($1::text[]) and base = $2 and state = 'open' and base_moved <> $3
+			and (`+pullRequestLinked+` or exists (select 1 from issues i where i.key = pull_requests.issue and i.project = $5
+				and lower(i.github_repo) in (lower(pull_requests.repo), $6::jsonb ->> lower(pull_requests.repo))))
+		returning repo, number, issue, branch`, names, base, head, at, project, partners)
+	describe := fmt.Sprintf("record the open pull requests whose base %s moved to %s", base, head)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	moved, err := pgx.CollectRows(rows, pgx.RowToStructByPos[MovedPullRequestBase])
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	if len(moved) > 0 {
+		noteRecordWrite(ctx)
+	}
+	return moved, nil
 }
 
 const unreadMergeState = `merge_state = '', mergeability = '', reviews_requested = default,

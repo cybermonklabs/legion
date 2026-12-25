@@ -535,16 +535,21 @@ func (s *Postgres) OpenPullRequestRepositories(ctx context.Context, tx pgx.Tx, p
 	return repos, nil
 }
 
-func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error) {
+func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string, aliases ...string) ([]PullRequest, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
 	if base == "" {
 		return nil, nil
 	}
+	names := make([]string, 1, len(aliases)+1)
+	names[0] = strings.ToLower(repo)
+	for _, alias := range aliases {
+		names = append(names, strings.ToLower(alias))
+	}
 	describe := fmt.Sprintf("list the open pull requests of %s on %s", repo, base)
-	rows, err := tx.Query(ctx, "select "+pullRequestColumns+` from pull_requests where lower(repo) = lower($1) and base = $2 and state = $3
-		order by issue, branch, number`, repo, base, PullRequestOpen)
+	rows, err := tx.Query(ctx, "select "+pullRequestColumns+` from pull_requests where lower(repo) = any($1) and base = $2 and state = $3
+		order by issue, branch, number`, names, base, PullRequestOpen)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}

@@ -470,9 +470,6 @@ func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.
 	}); err != nil {
 		return intake.Result{}, err
 	}
-	if _, isIssueBranch := claim.BranchIssue(fact.Branch); !isIssueBranch {
-		return e.basePush(ctx, tx, intake.BasePush{Repo: fact.BaseRepository(), Branch: fact.Branch, Before: fact.Before, After: fact.After})
-	}
 	return intake.Result{}, nil
 }
 

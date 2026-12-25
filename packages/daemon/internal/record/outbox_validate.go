@@ -549,6 +549,18 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a forward-merge read names its identity, generation, pull request and new head; it names %q, %d, #%d at %q",
 				value.ID, value.Generation, value.Number, value.Head)
 		}
+	case BaseSettlement:
+		if !claim.IsIssueKey(issue) {
+			return fmt.Errorf("a base settlement names an issue, got %q", issue)
+		}
+	case BaseRecheck:
+		if !claim.IsProjectKey(issue) || value.Repo == "" || value.Branch == "" || len(value.Moved) == 0 {
+			return fmt.Errorf("a base recheck names a project, pushed base and affected pull requests")
+		}
+	case BaseMergeRead:
+		if !claim.IsProjectKey(issue) || value.Repo == "" || value.Branch == "" || len(value.Pulls) == 0 {
+			return fmt.Errorf("a base mergeability read names a project, base and pull requests")
+		}
 	case MergeForwardMessage:
 		if _, known := mergeForwardRoles[value.Step]; !known {
 			return fmt.Errorf("a merge-forward message is an ask, a hold, a landed or a review, or a withdrawal; %q is none of them", value.Step)

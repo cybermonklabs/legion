@@ -150,6 +150,7 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindDesignChanges:         keptByLeave,
 	record.OutboxKindMergeRead:             keptByLeave,
 	record.OutboxKindForwardMergeRead:      keptByLeave,
+	record.OutboxKindBaseSettlement:        keptByLeave,
 	record.OutboxKindStepRecord:            keptByLeave,
 	record.OutboxKindPlanRecord:            keptByLeave,
 	record.OutboxKindAttestationRecord:     keptByLeave,
@@ -159,7 +160,7 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 var projectKeyedKinds = []record.OutboxKind{
 	record.OutboxKindGatedStepsPublish, record.OutboxKindProjectControllerPublish,
 	record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot,
-	record.OutboxKindWorkerEvent,
+	record.OutboxKindWorkerEvent, record.OutboxKindBaseRecheck, record.OutboxKindBaseMergeRead,
 }
 
 func issueKeyedKinds() []record.OutboxKind {
@@ -247,6 +248,7 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.MergeRead{Issue: waitRoot, Generation: waitGeneration, Requester: claim.RoleController, Request: "Make the page load again."},
 		record.ForwardMergeRead{ID: "forward-208", Generation: waitGeneration, Task: "t1", Repo: waitRepo, Number: waitRootNumber,
 			BaseBranch: "main", From: headOne, Head: headTwo},
+		record.BaseSettlement{},
 		record.StepRecord{ID: "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", Task: "t1", Step: 1, Kind: "step",
 			Role: string(claim.RoleImplementer), Generation: waitGeneration},
 		record.PlanRecord{ID: "7a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", Generation: waitGeneration, Source: "default",
