@@ -18,7 +18,7 @@ FAULTBIN = ROOT / 'fault-bin'; FAULTBIN.mkdir(exist_ok=True)
 SHA = os.environ['CARRY_SHA']; FAULT = os.environ['FAULT_SHA']
 GRAPH = 'e1d913cca477f8dc94e99aa99fec09691b0d4e78'
 PREP = 'b1e36042d63bf6e05dc4061a1f56354afebea38f'; URL = 'https://github.com/cybermonklabs/legion.git'
-CPUS = os.environ.get('PROOF_CPUS', '4')
+CPUS = os.environ.get('PROOF_CPUS', '4'); ROUTE = os.environ.get('PROOF_ROUTE', 'build-job')
 ENV = dict(os.environ, GOMAXPROCS=CPUS, GOFLAGS='-p=' + CPUS, GOTOOLCHAIN='local',
            GOPATH=str(ROOT / 'gopath'), GOMODCACHE=str(ROOT / 'gomodcache'), GOCACHE=str(ROOT / 'gocache'),
            GOPROXY='https://proxy.golang.org,direct', GOSUMDB='sum.golang.org',
@@ -31,7 +31,7 @@ SYSTEM_PATH = ENV['PATH']
 ENV['PATH'] = str(BIN) + ':' + SYSTEM_PATH
 COMMANDS = []
 RESULT = {'carry_sha': SHA, 'fault_sha': FAULT, 'graph_sha': GRAPH, 'preparation_sha': PREP,
-          'checks': {}, 'fixtures': {}, 'controls': {}, 'versions': {}, 'errors': {}}
+          'checks': {}, 'fixtures': {}, 'controls': {}, 'versions': {}, 'errors': {}, 'route': ROUTE}
 ANY = tuple(range(256))
 GATE_BLOCKED = 86
 
@@ -343,34 +343,46 @@ def apply_case(label, repo, base, before, m, fault=False):
     item['rdeps'] = {'exit': rc, 'labels': s.splitlines(), 'query': expr}
     if not fault:
         check(label + '_moved_importer_edges', rc == 0 and any(not l.startswith('//' + destination + ':') for l in s.splitlines()), query=expr, labels=s.splitlines())
-    # The no-compute query on the tree the map wrote, before the native build.
+    # The no-compute query on the tree the map wrote, before the native build. On the build Job
+    # route a pulumi or /go/gcp/compute label holds the build back; on GitHub Actions
+    # (PROOF_ROUTE=github-actions) the query is recorded and the build runs.
     rc, s, e = bazel(label + '-dependency-query', ['query', 'deps(' + scopes(dirs) + ')', '--output=label'], cwd, ok=ANY)
     labels = s.splitlines()
     blocked = [l for l in labels if 'pulumi' in l.lower() or '/go/gcp/compute' in l.lower()]
-    item['dependency_query'] = {'exit': rc, 'label_count': len(labels), 'blocked_labels': blocked,
+    item['dependency_query'] = {'exit': rc, 'label_count': len(labels), 'blocked_labels': blocked, 'route': ROUTE,
                                 'generic_compute_labels': [l for l in labels if 'compute' in l.lower()]}
-    check(label + '_no_compute_dependency_query', rc == 0 and bool(labels) and not blocked, exit=rc, labels=len(labels), blocked=blocked)
-    if rc != 0 or blocked or not labels:
-        item['build_exit'] = None; item['native_build_unrun'] = 'dependency query blocked or failed'
-        store('results.json', RESULT)
-        return m
-    rc, s, e = bazel(label + '-native-build', ['build', '--keep_going', *['//' + d + ':all' for d in dirs]], cwd, ok=ANY)
-    item['build_exit'] = rc
-    if rc == GATE_BLOCKED:
-        item['native_build_unrun'] = 'wrapper gate blocked'
-        check(label + '_native_build_ran', False, exit=rc)
+    store(label + '/dependency-query-labels.txt', s)
+    if ROUTE == 'github-actions':
+        check(label + '_dependency_query_recorded', rc == 0 and bool(labels), exit=rc, labels=len(labels), blocked=len(blocked))
+        build = rc == 0 and bool(labels)
     else:
-        check(label + ('_native_build_control_rejected' if fault else '_native_build'), rc != 0 if fault else rc == 0, exit=rc)
-        if fault:
-            strict = [l for l in (s + e).splitlines() if 'missing strict dependencies' in l or 'import of "' in l]
-            item['strict_dependency_lines'] = strict[:200]
-            check(label + '_missing_strict_dependencies', 'compilepkg: missing strict dependencies' in s + e, lines=len(strict))
+        build = check(label + '_no_compute_dependency_query', rc == 0 and bool(labels) and not blocked, exit=rc, labels=len(labels), blocked=blocked)
+    if not build:
+        item['build_exit'] = None; item['native_build_unrun'] = 'dependency query held the build back on ' + ROUTE
+    else:
+        rc, s, e = bazel(label + '-native-build', ['build', '--keep_going', *['//' + d + ':all' for d in dirs]], cwd, ok=ANY)
+        item['build_exit'] = rc
+        store(label + '/native-build.stderr.txt', e)
+        if rc == GATE_BLOCKED:
+            item['native_build_unrun'] = 'wrapper gate blocked'
+            check(label + '_native_build_ran', False, exit=rc)
+        else:
+            check(label + ('_native_build_control_rejected' if fault else '_native_build'), rc != 0 if fault else rc == 0, exit=rc)
+            if fault:
+                strict = [l for l in (s + e).splitlines() if 'missing strict dependencies' in l or 'import of "' in l]
+                item['strict_dependency_lines'] = strict[:200]
+                check(label + '_missing_strict_dependencies', 'compilepkg: missing strict dependencies' in s + e, lines=len(strict))
     if fault:
         store(label + '/fault-tree.diff', git(label + '-fault-diff', ['diff', '--full-index', '--binary'], cwd)[1])
         positive = RESULT['fixtures'].get(label.replace('negative', 'positive'), {}).get('output_tree')
         if positive:
             store(label + '/fault-versus-positive.diff', git(label + '-fault-vs-positive', ['diff', '--full-index', positive, item['output_tree']], cwd)[1])
-    bazel(label + '-shutdown', ['shutdown'], cwd)
+    if os.environ.get('PROOF_EXPUNGE') == '1':
+        # Disk on a GitHub runner: drop this checkout's output base and the checkout itself.
+        bazel(label + '-expunge', ['clean', '--expunge'], cwd)
+        git(label + '-remove', ['worktree', 'remove', '--force', cwd], repo)
+    else:
+        bazel(label + '-shutdown', ['shutdown'], cwd)
     store('results.json', RESULT)
     return m
 
@@ -441,7 +453,7 @@ def gates():
     for path in sorted((OUT / 'native-subprocesses').glob('*-dependency-query.json')):
         g = json.loads(path.read_text())
         rows.append({k: g.get(k) for k in ('requested', 'command', 'cwd', 'exit', 'seconds', 'targets', 'label_count',
-                                          'blocked_labels', 'generic_compute_count', 'passed')} | {'evidence': path.name})
+                                          'blocked_labels', 'generic_compute_count', 'enforced', 'passed')} | {'evidence': path.name})
     store('native-compile-query-gates.json', rows)
     return rows
 

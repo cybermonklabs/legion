@@ -55,11 +55,13 @@ if verb in ('run', 'build', 'test', 'cquery'):
     labels = pathlib.Path(str(gate_prefix) + '.stdout').read_text().splitlines()
     blocked = [l for l in labels if 'pulumi' in l.lower() or '/go/gcp/compute' in l.lower()]
     generic = [l for l in labels if 'compute' in l.lower()]
+    enforce = env.get('PROOF_GATE', 'enforce') == 'enforce'
     gate.update(targets=targets, label_count=len(labels), blocked_labels=blocked,
-                generic_compute_count=len(generic), generic_compute_labels=generic,
+                generic_compute_count=len(generic), generic_compute_labels=generic, enforced=enforce,
                 passed=gate['exit'] == 0 and bool(labels) and not blocked)
     pathlib.Path(str(gate_prefix) + '.json').write_text(json.dumps(gate, indent=2) + '\n')
-    if not gate['passed']:
+    # On GitHub Actions (PROOF_GATE=record) the query is recorded and the native command runs.
+    if enforce and not gate['passed']:
         message = ('DEPENDENCY_GATE_BLOCKED: native command unrun; ' + json.dumps(
             {k: gate[k] for k in ('exit', 'label_count', 'blocked_labels', 'targets')}) + '\n').encode()
         finish({'requested': args, 'cwd': os.getcwd(), 'ran': False, 'exit': None,

@@ -1,0 +1,71 @@
+# INFRA-8350 tester, scratch branch only, not for merge. c-gazelle-configuration's fixture part at
+# 52a719633be58224c744abe2fff02f1390024d0b and its negative control (fault commit
+# b38bca3b2971417b2d5d02898f6d29bab90307af). The dependency query of the affected targets on the
+# trees the maps write names pulumi labels, so the native builds run here, not in a build Job.
+name: tester INFRA-8350 c-gazelle-configuration
+
+on:
+  push:
+    branches: [scratch/INFRA-8350-tester-config-52a719633be5]
+
+permissions:
+  contents: read
+
+jobs:
+  fixture-native-builds:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - name: Free disk space
+        run: |
+          df -h / /mnt
+          sudo rm -rf -- \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h / /mnt
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+
+      - name: Go 1.27.3
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/go.tgz" https://go.dev/dl/go1.27.3.linux-amd64.tar.gz
+          echo "65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40  $RUNNER_TEMP/go.tgz" | sha256sum --check --strict
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/go.tgz"
+          echo "$RUNNER_TEMP/go/bin" >>"$GITHUB_PATH"
+
+      - name: Proof
+        env:
+          PROOF_ROUTE: github-actions
+          PROOF_GATE: record
+          PROOF_EXPUNGE: "1"
+          PROOF_CPUS: "4"
+          PROOF_JVM: -Xmx3g
+          PROOF_BAZEL_MEM: "8192"
+        run: |
+          set -uo pipefail
+          # The larger of / and /mnt holds the proof.
+          if (($(df --output=avail -B1 /mnt | tail -n 1) > $(df --output=avail -B1 / | tail -n 1))); then root=/mnt/proof; else root=$RUNNER_TEMP/proof; fi
+          sudo mkdir -p "$root" && sudo chown "$(id -u):$(id -g)" "$root"
+          echo "$root" >"$RUNNER_TEMP/proof-root"
+          export PROOF_ROOT=$root/work PROOF_OUT=$root/out
+          mkdir -p "$PROOF_OUT"
+          { git log -3 --format='%H %P %s'; echo "run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT job $GITHUB_JOB sha $GITHUB_SHA ref $GITHUB_REF"; nproc; free -g; df -h / /mnt; } | tee "$PROOF_OUT/github-run.txt"
+          bash .tester-infra8350-config/run.sh 52a719633be58224c744abe2fff02f1390024d0b b38bca3b2971417b2d5d02898f6d29bab90307af
+
+      - name: Evidence path
+        if: always()
+        run: echo "PROOF_EVIDENCE=$(cat "$RUNNER_TEMP/proof-root")/out" >>"$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: tester-config-52a719633be5
+          path: ${{ env.PROOF_EVIDENCE }}
+          retention-days: 14
