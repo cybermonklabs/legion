@@ -5,7 +5,7 @@ The Go test targets split a package's tests between them by name: a part (bazel/
 go_test_part) runs the tests its `-test.run` names, and its package's own `<dir>_test` skips
 them (the alone rows, the plugin-pack tests, the store-form counts, the web fixture, the test
 groups), or a plain part runs what the race build cannot run (the `!race` rows, the claim model,
-the source guards, the pg_stat_statements rows). The lists are manually maintained, so a test that is
+the source guards, the pg_stat_statements rows). The lists are explicitly maintained, so a test that is
 renamed, moved or added later would leave a list naming nothing, or would run in no target or in
 two, and stay green. This program holds the targets' lists, read from Bazel, to these rules:
 
