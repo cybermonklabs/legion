@@ -48,6 +48,7 @@ const (
 	relayLiveTokenLife   = 20 * time.Second
 	relayLiveCheck       = time.Second
 	relayLiveCloseBound  = relayLiveCheck + oauthwire.MaxValidFor + time.Second
+	relayLiveExpiryLead  = 2 * time.Second
 )
 
 type relayLiveRig struct {
@@ -587,7 +588,7 @@ func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 	if _, err := reset.login.Refresh(t, reset.key, reset.machine); err == nil {
 		t.Fatal("the revoked device login's refresh was answered with a token, want it refused")
 	}
-	if window := min(relayLiveCloseBound, time.Until(keptToken.expires)-time.Second); window > 0 {
+	if window := min(time.Until(revoked.Add(relayLiveCloseBound)), time.Until(keptToken.expires.Truncate(time.Second))-relayLiveExpiryLead); window > 0 {
 		keptClient.stillOpen(window, relayLiveOtherPerson+"'s socket, whose login stands")
 	}
 	rig.requireNoViolation(t)
