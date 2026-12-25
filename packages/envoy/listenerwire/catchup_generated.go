@@ -364,7 +364,7 @@ const CatchupClosingRecordMaxBytes = 512
 // CATCHUP_AUTHORITY_PART_MAX_BYTES, whose comments give each derivation; catchup_live_test.go
 // builds the largest legal value of each. A topic text is at most CatchupTopicMaxBytes.
 const (
-	CatchupContextHeadMaxBytes            = 83154
+	CatchupContextHeadMaxBytes            = 83183
 	CatchupContextCreationMaxBytes        = 61
 	CatchupContextSyncMaxBytes            = 50
 	CatchupOwnerRetirementRequestMaxBytes = 23735
@@ -389,8 +389,8 @@ const CatchupTailRegistrationMaxBytes = 417
 
 // CatchupTailRegistrationSetMaxBytes bounds a tail registration including its requested set and
 // session activation latch. CatchupTextsDigestsMax bounds one texts request and answer.
-const CatchupTailRegistrationSetMaxBytes = 34979
-const CatchupTailChallengeMaxBytes = 17979
+const CatchupTailRegistrationSetMaxBytes = 35045
+const CatchupTailChallengeMaxBytes = 18061
 const CatchupTextsDigestsMax = 64
 
 // CatchupRequestMaxBytes is the encoding of a registration whose topics are at their bounds,
@@ -592,25 +592,36 @@ type CatchupTailAnswer struct {
 	Refusal *CatchupRefusal `json:"refusal,omitempty"`
 }
 
-// CatchupTailChallenge is the native tail challenge with optional flagged transfer metadata; its
-// binding and native fields keep the native challenge codec's rules. Compatibility: a field added
-// later is optional, and a decoder ignores a field it does not know, as native's receipt answer and
-// catch-up gap decoders do, so a client already deployed reads a later service's body.
+// CatchupTailChallenge is the native tail challenge with optional flagged transfer metadata, its
+// places and its restored mark; its binding and native fields keep the native challenge codec's
+// rules. Compatibility: a field added later is optional, and a decoder ignores a field it does not
+// know, as native's receipt answer and catch-up gap decoders do, so a client already deployed reads
+// a later service's body.
 type CatchupTailChallenge struct {
 	native.ContextChallenge
 	// True exactly when the tail request asked for the registration set.
 	RegistrationSet *bool `json:"registration_set,omitempty"`
-	// The session slot record's activation-latch transfer id, under the echo.
+	// The session slot record's activation-latch transfer id, or on a restored answer the activated
+	// transfer key's, under the echo.
 	SessionTransfer string `json:"session_transfer,omitempty"`
+	// The place that latch holds, or on a restored answer the place in that key's transition, beside
+	// session_transfer.
+	SessionPlace *uint64 `json:"session_place,omitempty"`
 	// The transfer the registration activated, present exactly with accepted, including a no-op answer
 	// of that registration.
 	Transfer *CatchupHeadTransfer `json:"transfer,omitempty"`
+	// The transfer's place in the session's transition chain, which the latch its activation wrote
+	// holds: beside transfer, never inside it.
+	Place *uint64 `json:"place,omitempty"`
 	// The registration descriptor's accepted digests, never its current follows, each once in
 	// ascending order; present exactly with transfer.
 	Accepted []string `json:"accepted,omitempty"`
 	// The matching latched transfer key's committed topic digests when no activating descriptor is
 	// answered; never accepted or a promise that texts remain.
 	TransferTopics []string `json:"transfer_topics,omitempty"`
+	// True where session_transfer and session_place come from the session's activated transfer key in
+	// place of a latch that a restore removed or put back below that key's place.
+	Restored *bool `json:"restored,omitempty"`
 }
 
 // CatchupTailRegistration is the registration in force that a tail check answers registered with:
@@ -640,12 +651,17 @@ type CatchupTailRegistration struct {
 	// The transfer the registration activated, present exactly with accepted, including a no-op answer
 	// of that registration.
 	Transfer *CatchupHeadTransfer `json:"transfer,omitempty"`
+	// The transfer's place in the session's transition chain, which the latch its activation wrote
+	// holds: beside transfer, never inside it.
+	Place *uint64 `json:"place,omitempty"`
 	// The registration descriptor's accepted digests, never its current follows, each once in
 	// ascending order; present exactly with transfer.
 	Accepted []string `json:"accepted,omitempty"`
 	// The session slot record's activation-latch transfer id, only with registration_set:true, whether
 	// this context activated it or not.
 	SessionTransfer string `json:"session_transfer,omitempty"`
+	// The place that latch holds, beside session_transfer.
+	SessionPlace *uint64 `json:"session_place,omitempty"`
 	// The current head's follows, each once in ascending order, present exactly when transfer or
 	// session_transfer is present.
 	Follows []string `json:"follows,omitempty"`
@@ -799,6 +815,9 @@ type CatchupRegisterResult struct {
 	// The transfer the registration activated, present exactly with accepted, including a no-op answer
 	// of that registration.
 	Transfer *CatchupHeadTransfer `json:"transfer,omitempty"`
+	// The transfer's place in the session's transition chain, which the latch its activation wrote
+	// holds: beside transfer, never inside it.
+	Place *uint64 `json:"place,omitempty"`
 	// The registration descriptor's accepted digests, never its current follows, each once in
 	// ascending order; present exactly with transfer.
 	Accepted []string `json:"accepted,omitempty"`
@@ -1363,9 +1382,9 @@ type CatchupContextHead struct {
 
 // CatchupHeadRegistration is the registration in force that a head names: its commit's position in
 // ENVOY_NOTIFICATIONS, its change id, its identity, its witness, the digest of each topic of its
-// accepted set, its watermark triple and the transfer it activated. Compatibility: that of the
-// record, context value, budget record or slot record that holds it, which refuses a field it does
-// not know.
+// accepted set, its watermark triple and the transfer it activated with that transfer's place.
+// Compatibility: that of the record, context value, budget record or slot record that holds it,
+// which refuses a field it does not know.
 type CatchupHeadRegistration struct {
 	// The fields seq and stream, held flat as native.ContextRetirementPair, nil where they are null.
 	// seq: The registration's registration_seq: the sequence at which its commit's sourced record
@@ -1388,6 +1407,9 @@ type CatchupHeadRegistration struct {
 	Watermark CatchupHeadWatermark `json:"watermark"`
 	// For a registration that activated a transfer: the transfer.
 	Transfer *CatchupHeadTransfer `json:"transfer,omitempty"`
+	// The transfer's place in the session's transition chain, the place of the latch the same batch
+	// wrote.
+	Place *uint64 `json:"place,omitempty"`
 }
 
 // CatchupHeadWatermark is a registration's watermark triple: the identity of the mailbox stream,
@@ -2113,12 +2135,15 @@ var catchupShapes = map[string]catchupShape{
 		{json: "challenge", goName: "Challenge", kind: catchupObject, shape: "CatchupTailChallenge", optional: true},
 		{json: "refusal", goName: "Refusal", kind: catchupObject, shape: "CatchupRefusal", optional: true},
 	}},
-	"CatchupTailChallenge": {kind: catchupBody, base: "context_challenge", maxBytes: 17979, fields: []catchupField{
+	"CatchupTailChallenge": {kind: catchupBody, base: "context_challenge", maxBytes: 18061, fields: []catchupField{
 		{json: "registration_set", goName: "RegistrationSet", kind: catchupBool, optional: true},
 		{json: "session_transfer", goName: "SessionTransfer", kind: catchupRandomID, optional: true},
+		{json: "session_place", goName: "SessionPlace", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
 		{json: "transfer", goName: "Transfer", kind: catchupObject, shape: "CatchupHeadTransfer", optional: true},
+		{json: "place", goName: "Place", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
 		{json: "accepted", goName: "Accepted", kind: catchupList, item: &catchupField{kind: catchupDigest}, minItems: 0, maxItems: 256, unique: true, sorted: true, optional: true},
 		{json: "transfer_topics", goName: "TransferTopics", kind: catchupList, item: &catchupField{kind: catchupDigest}, minItems: 0, maxItems: 256, unique: true, sorted: true, optional: true},
+		{json: "restored", goName: "Restored", kind: catchupBool, optional: true},
 	}},
 	"CatchupTailRegistration": {kind: catchupBody, fields: []catchupField{
 		{json: "change", goName: "Change", kind: catchupRandomID},
@@ -2130,8 +2155,10 @@ var catchupShapes = map[string]catchupShape{
 		{json: "registration_set", goName: "RegistrationSet", kind: catchupBool, optional: true},
 		{json: "newest_change", goName: "NewestChange", kind: catchupRandomID, optional: true},
 		{json: "transfer", goName: "Transfer", kind: catchupObject, shape: "CatchupHeadTransfer", optional: true},
+		{json: "place", goName: "Place", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
 		{json: "accepted", goName: "Accepted", kind: catchupList, item: &catchupField{kind: catchupDigest}, minItems: 0, maxItems: 256, unique: true, sorted: true, optional: true},
 		{json: "session_transfer", goName: "SessionTransfer", kind: catchupRandomID, optional: true},
+		{json: "session_place", goName: "SessionPlace", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
 		{json: "follows", goName: "Follows", kind: catchupList, item: &catchupField{kind: catchupDigest}, minItems: 0, maxItems: 256, unique: true, sorted: true, optional: true},
 	}},
 	"CatchupProgressReport":   {kind: catchupNative, native: "progress_report"},
@@ -2179,6 +2206,7 @@ var catchupShapes = map[string]catchupShape{
 		{json: "accounted_seq", goName: "AccountedSeq", kind: catchupCount, min: 0, max: 9007199254740991},
 		{json: "accounted_at", goName: "AccountedAt", kind: catchupTime, optional: true},
 		{json: "transfer", goName: "Transfer", kind: catchupObject, shape: "CatchupHeadTransfer", optional: true},
+		{json: "place", goName: "Place", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
 		{json: "accepted", goName: "Accepted", kind: catchupList, item: &catchupField{kind: catchupDigest}, minItems: 0, maxItems: 256, unique: true, sorted: true, optional: true},
 	}},
 	"CatchupTextsRequest": {kind: catchupBody, fields: []catchupField{
@@ -2363,7 +2391,7 @@ var catchupShapes = map[string]catchupShape{
 		{json: "term", goName: "Term", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
 		{json: "named_seq", goName: "NamedSeq", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
 	}},
-	"CatchupContextHead": {kind: catchupContextValue, maxBytes: 83154, fields: []catchupField{
+	"CatchupContextHead": {kind: catchupContextValue, maxBytes: 83183, fields: []catchupField{
 		{json: "status", goName: "Status", kind: catchupEnum, list: "context_status"},
 		{json: "status_before", goName: "StatusBefore", kind: catchupEnum, list: "context_status"},
 		{json: "registration", goName: "Registration", kind: catchupObject, shape: "CatchupHeadRegistration"},
@@ -2384,6 +2412,7 @@ var catchupShapes = map[string]catchupShape{
 		{json: "accepted", goName: "Accepted", kind: catchupList, item: &catchupField{kind: catchupDigest}, minItems: 0, maxItems: 256, unique: true},
 		{json: "watermark", goName: "Watermark", kind: catchupObject, shape: "CatchupHeadWatermark"},
 		{json: "transfer", goName: "Transfer", kind: catchupObject, shape: "CatchupHeadTransfer", optional: true},
+		{json: "place", goName: "Place", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
 	}},
 	"CatchupHeadWatermark": {kind: catchupRecordPart, fields: []catchupField{
 		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: catchupStreamID},

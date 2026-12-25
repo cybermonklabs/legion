@@ -1,5 +1,5 @@
 {
-  "description": "A bare registration result: the native commit answer, whose registration_seq and registration_stream name the resolved pair and whose seq is that pair's sequence, the mailbox stream identity, first watermark, and optional activation transfer. A challenge and a refusal are answered bare in their native forms.",
+  "description": "A bare registration result: the native commit answer, whose registration_seq and registration_stream name the resolved pair and whose seq is that pair's sequence, the mailbox stream identity, first watermark, and for an activation its transfer, the transfer's place beside it and the accepted set. A challenge and a refusal are answered bare in their native forms.",
   "type": "CatchupRegisterResult",
   "valid": [
     {
@@ -13,6 +13,10 @@
     {
       "name": "an activation",
       "value": "{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0,\"transfer\":{\"id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":false},\"accepted\":[\"0000000000000000000000000000000000000000000000000000000000000000\",\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"]}"
+    },
+    {
+      "name": "an activation with its transfer's place",
+      "value": "{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0,\"transfer\":{\"id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":false},\"place\":10,\"accepted\":[\"0000000000000000000000000000000000000000000000000000000000000000\",\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"]}"
     },
     {
       "name": "an activation of an unknown floor",

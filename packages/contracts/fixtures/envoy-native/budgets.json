@@ -31,10 +31,10 @@
   "republish_header_growth_bytes": 4206,
   "session_service_frame_header_base_bytes": 6742,
   "role_service_frame_header_max_bytes": 10526,
-  "role_service_frame_max_bytes": 102386,
+  "role_service_frame_max_bytes": 102415,
   "role_service_frame_terms": {
     "header_block_bytes": 10526,
-    "body_bytes": 87762,
+    "body_bytes": 87791,
     "control_line_bytes": 4096,
     "payload_crlf_bytes": 2
   },
@@ -314,22 +314,22 @@
       "stored_read_page_budget_bytes": 111896
     },
     {
-      "source_limit": 87762,
+      "source_limit": 87791,
       "context_cap": 8,
-      "mailbox_max_msg_size": 93085,
-      "republished_frame_max_bytes": 97291,
-      "service_frame_max_bytes": 98288,
-      "stored_read_item_max_bytes": 141304,
-      "stored_read_page_budget_bytes": 141528
+      "mailbox_max_msg_size": 93114,
+      "republished_frame_max_bytes": 97320,
+      "service_frame_max_bytes": 98317,
+      "stored_read_item_max_bytes": 141344,
+      "stored_read_page_budget_bytes": 141568
     },
     {
-      "source_limit": 87762,
+      "source_limit": 87791,
       "context_cap": 64,
-      "mailbox_max_msg_size": 96725,
-      "republished_frame_max_bytes": 100931,
-      "service_frame_max_bytes": 98689,
-      "stored_read_item_max_bytes": 141304,
-      "stored_read_page_budget_bytes": 141528
+      "mailbox_max_msg_size": 96754,
+      "republished_frame_max_bytes": 100960,
+      "service_frame_max_bytes": 98718,
+      "stored_read_item_max_bytes": 141344,
+      "stored_read_page_budget_bytes": 141568
     },
     {
       "source_limit": 1048576,

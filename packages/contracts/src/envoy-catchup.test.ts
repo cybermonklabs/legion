@@ -687,11 +687,16 @@ test("every committed authority's parts decode to it and it encodes to them, and
 });
 
 // The head's stated bound is the size R7 gives. Legal values cap numbers at JSON_SEQUENCE_MAX (16
-// digits) and pair `retirement` with kind `retirement`, so the largest legal head, with
-// expected_revision, encodes to 83,145 bytes (9 below the 83,154-byte bound). The other stated
-// bounds sum each field's independent maximum with 20-digit numbers. The tail result's largest
-// registration adds at most CATCHUP_TAIL_REGISTRATION_MAX_BYTES, and the native encoders' largest
-// binding and challenge answer fit the native bounds a registration and a tail answer carry them at.
+// digits) and pair `retirement` with kind `retirement`, so the largest legal head, with its
+// transfer's place and expected_revision, encodes to 83,170 bytes (13 below the 83,183-byte bound).
+// The other stated bounds sum each field's independent maximum with 20-digit numbers. The tail
+// result's largest registration adds at most CATCHUP_TAIL_REGISTRATION_MAX_BYTES, and with the
+// requested set at most CATCHUP_TAIL_REGISTRATION_SET_MAX_BYTES, below 64 KiB. The native encoders'
+// largest binding and challenge answer fit the native bounds a registration and a tail answer carry
+// them at. Each form of a flagged challenge, the restored answer over an activating retired head
+// and the restored answer with the latched transfer's topics, encodes at its largest to the native
+// challenge and the sum of its own fields, and the larger is within
+// CATCHUP_TAIL_CHALLENGE_MAX_BYTES, below 64 KiB.
 test("the largest legal context values encode within v62's sizes, and one past a bound is refused", () => {
   const digests = (n: number) =>
     Array.from({ length: n }, (_, i) => i.toString(16).padStart(64, "0"));
@@ -714,6 +719,7 @@ test("the largest legal context values encode within v62's sizes, and one past a
         at: "2999-12-31T23:59:59.123456789Z",
       },
       transfer: { id, start: JSON_SEQUENCE_MAX, floor_unknown: false },
+      place: JSON_SEQUENCE_MAX,
     },
     follows: digests(CATCHUP_LIMITS.topics),
     change: {
@@ -729,7 +735,7 @@ test("the largest legal context values encode within v62's sizes, and one past a
     expected_revision: JSON_SEQUENCE_MAX,
   };
   const largest = encodeCatchup("CatchupContextHead", head);
-  expect(largest.length).toBe(83145);
+  expect(largest.length).toBe(83170);
   expect(largest.length).toBeLessThanOrEqual(CATCHUP_CONTEXT_HEAD_MAX_BYTES);
   const room = CATCHUP_CONTEXT_HEAD_MAX_BYTES - largest.length;
   const padded = (spaces: number) =>
@@ -780,7 +786,7 @@ test("the largest legal context values encode within v62's sizes, and one past a
     CATCHUP_CONTEXT_CREATION_MAX_BYTES,
     CATCHUP_CONTEXT_SYNC_MAX_BYTES,
     CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
-  ]).toEqual([4032, 1970, 6003, 262144, 83154, 61, 50, 23735]);
+  ]).toEqual([4032, 1970, 6003, 262144, 83183, 61, 50, 23735]);
 
   const longestTopic = `notifications.${"t".repeat(CATCHUP_LIMITS.topic_bytes - "notifications.".length)}`;
   expect(encodeCatchupTopicText(longestTopic)).toHaveLength(CATCHUP_LIMITS.topic_bytes);
@@ -824,15 +830,18 @@ test("the largest legal context values encode within v62's sizes, and one past a
         registration_set: true,
         newest_change: id,
         transfer: { id, start: JSON_SEQUENCE_MAX, floor_unknown: false },
+        place: JSON_SEQUENCE_MAX,
         accepted: digests(CATCHUP_LIMITS.topics),
         session_transfer: id,
+        session_place: JSON_SEQUENCE_MAX,
         follows: digests(CATCHUP_LIMITS.topics),
       },
     },
   });
   const setAdded = withSet.length - "}}".length - withSet.indexOf(',"registration":');
-  expect(setAdded).toBe(34961);
+  expect(setAdded).toBe(35019);
   expect(setAdded).toBeLessThanOrEqual(CATCHUP_TAIL_REGISTRATION_SET_MAX_BYTES);
+  expect(CATCHUP_TAIL_REGISTRATION_SET_MAX_BYTES).toBeLessThan(64 * 1024);
   const binding = largestBinding();
   expect(encodeEnvoyContextBinding(binding).length).toBeLessThanOrEqual(
     ENVOY_CONTEXT_BINDING_MAX_BYTES
@@ -841,18 +850,37 @@ test("the largest legal context values encode within v62's sizes, and one past a
   expect(encodeEnvoyContextChallenge(challenge).length).toBeLessThanOrEqual(
     ENVOY_CONTEXT_CHALLENGE_MAX_BYTES
   );
-  const flagged = encodeCatchup("CatchupTailAnswer", {
-    request_id: id,
-    challenge: {
-      ...challenge,
-      registration_set: true,
-      session_transfer: id,
-      transfer: { id, start: JSON_SEQUENCE_MAX, floor_unknown: false },
-      accepted: digests(CATCHUP_LIMITS.topics),
-    },
+  // Each form's largest is the native challenge and the fields it adds, whose object loses its
+  // opening brace to the comma that joins them.
+  const nativeBytes = encodeEnvoyContextChallenge(challenge).length;
+  const restored = {
+    registration_set: true,
+    session_transfer: id,
+    session_place: JSON_SEQUENCE_MAX,
+    restored: true,
+  } as const;
+  const activated = {
+    transfer: { id, start: JSON_SEQUENCE_MAX, floor_unknown: false },
+    place: JSON_SEQUENCE_MAX,
+    accepted: digests(CATCHUP_LIMITS.topics),
+  };
+  const latched = { transfer_topics: digests(CATCHUP_LIMITS.topics) };
+  const forms = [activated, latched].map((own) => {
+    const value = { ...challenge, ...restored, ...own };
+    const encoded = encodeCatchup("CatchupTailAnswer", { request_id: id, challenge: value });
+    expect(decodeCatchup("CatchupTailAnswer", encoded)).toEqual({
+      request_id: id,
+      challenge: value,
+    });
+    const bytes = utf8Bytes(JSON.stringify(JSON.parse(encoded).challenge));
+    expect(bytes).toBe(nativeBytes + JSON.stringify({ ...restored, ...own }).length - 1);
+    return { encoded, bytes };
   });
-  expect(utf8Bytes(JSON.stringify(JSON.parse(flagged).challenge))).toBe(17967);
-  const challengeRoom = CATCHUP_TAIL_CHALLENGE_MAX_BYTES - 17967;
+  expect(forms.map(({ bytes }) => bytes)).toEqual([18041, 17923]);
+  const [{ encoded: flagged, bytes: flaggedBytes } = { encoded: "", bytes: 0 }] = forms;
+  expect(flaggedBytes).toBeLessThanOrEqual(CATCHUP_TAIL_CHALLENGE_MAX_BYTES);
+  expect(CATCHUP_TAIL_CHALLENGE_MAX_BYTES).toBeLessThan(64 * 1024);
+  const challengeRoom = CATCHUP_TAIL_CHALLENGE_MAX_BYTES - flaggedBytes;
   const paddedChallenge = flagged.replace(
     ',"registration_set":',
     `,${" ".repeat(challengeRoom)}"registration_set":`
@@ -1651,7 +1679,7 @@ function sharedKeyNames(n: number): string[] {
 }
 
 // The repositories of one authority record share one key, so ENVOY_NOTIFICATIONS' floor of
-// 87,762 bytes bounds the record and the index only through the counts the decoders refuse past.
+// 87,791 bytes bounds the record and the index only through the counts the decoders refuse past.
 // The largest legal record, a predecessor at JSON_SEQUENCE_MAX and 16 repositories of one key with
 // owner and name at their longest, 256 projects of ten characters among them, encodes in 6,194
 // bytes, below that floor, and the largest legal index, 400 keys of 140 bytes with sequences of 16
@@ -1733,7 +1761,7 @@ test("the largest authority record and authority index encode below ENVOY_NOTIFI
     CATCHUP_AUTHORITY_PROJECTS_MAX,
     CATCHUP_AUTHORITY_INDEX_KEYS_MAX,
     NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES,
-  ]).toEqual([16, 256, 400, 87762]);
+  ]).toEqual([16, 256, 400, 87791]);
 
   const pass = (n: number): CatchupPassRecord => ({
     predecessor_seq: JSON_SEQUENCE_MAX,

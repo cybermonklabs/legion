@@ -1839,7 +1839,7 @@ func TestTheLargestDeadLetterRecordAndNoticeEncodeAtTheirStatedBytes(t *testing.
 }
 
 // The repositories of one authority record share one key, so ENVOY_NOTIFICATIONS' floor of
-// 87,762 bytes bounds the record and the index only through the counts the decoders refuse past.
+// 87,791 bytes bounds the record and the index only through the counts the decoders refuse past.
 // The largest legal record, a predecessor at native.JSONSequenceMax and
 // CatchupAuthorityRepositoriesMax repositories of one key with owner and name at their longest,
 // CatchupAuthorityProjectsMax projects of ten characters among them, encodes in 6,194 bytes, and
@@ -1913,8 +1913,8 @@ func TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor(t *test
 	if len(index(1).Keys[0].Key) != 140 || len(largestIndex) != 69623 {
 		t.Errorf("the largest authority index holds keys of %d bytes and encodes to %d bytes, want 140 and its measured 69,623", len(index(1).Keys[0].Key), len(largestIndex))
 	}
-	if listenerwire.CatchupAuthorityRepositoriesMax != 16 || listenerwire.CatchupAuthorityProjectsMax != 256 || listenerwire.CatchupAuthorityIndexKeysMax != 400 || native.NotificationsSourceLimitMinBytes != 87762 {
-		t.Errorf("the bounds are %d repositories, %d projects, %d keys and a floor of %d bytes, want 16, 256, 400 and 87,762",
+	if listenerwire.CatchupAuthorityRepositoriesMax != 16 || listenerwire.CatchupAuthorityProjectsMax != 256 || listenerwire.CatchupAuthorityIndexKeysMax != 400 || native.NotificationsSourceLimitMinBytes != 87791 {
+		t.Errorf("the bounds are %d repositories, %d projects, %d keys and a floor of %d bytes, want 16, 256, 400 and 87,791",
 			listenerwire.CatchupAuthorityRepositoriesMax, listenerwire.CatchupAuthorityProjectsMax, listenerwire.CatchupAuthorityIndexKeysMax, native.NotificationsSourceLimitMinBytes)
 	}
 	refused := uint64(listenerwire.CatchupAuthorityIndexKeysMax)
@@ -2415,22 +2415,26 @@ const storedHeaderMaxBytes = 256
 
 // Each context record's largest legal value encodes within its stated maximum, the maxima the
 // spec states: a topic text of 4,032 bytes, an f index value of 1,970 and a w index value of 6,003
-// with the sid at 1,905 bytes, an authority part of 262,144, a head of 83,154, a creation record of
+// with the sid at 1,905 bytes, an authority part of 262,144, a head of 83,183, a creation record of
 // 21 and of 61 with collect, a sync record of 50 and an owner's retirement request of 23,735 bytes,
 // under a header block of at most 256 bytes at the owner's copy fence.
-// The largest legal head, with ExpectedRevision, encodes to 83,145 bytes (9 below
-// CatchupContextHeadMaxBytes because its 12 numeric fields cap at 16-digit native.JSONSequenceMax
-// and retirement requires change.kind "retirement"). The tail result's largest registration adds
-// at most CatchupTailRegistrationMaxBytes with its member key, and the native encoders' largest
-// binding and challenge answer, the pieces a registration and a tail answer carry, fit
-// native.ContextBindingMaxBytes and native.ContextChallengeMaxBytes.
+// The largest legal head, with its transfer's Place and ExpectedRevision, encodes to 83,170 bytes
+// (13 below CatchupContextHeadMaxBytes because its 13 numeric fields cap at 16-digit
+// native.JSONSequenceMax and retirement requires change.kind "retirement"). The tail result's
+// largest registration adds at most CatchupTailRegistrationMaxBytes with its member key, and with
+// the requested set at most CatchupTailRegistrationSetMaxBytes, below 64 KiB. The native encoders'
+// largest binding and challenge answer, the pieces a registration and a tail answer carry, fit
+// native.ContextBindingMaxBytes and native.ContextChallengeMaxBytes. Each form of a flagged
+// challenge, the restored answer over an activating retired head and the restored answer with the
+// latched transfer's topics, encodes at its largest to the native challenge and the sum of its own
+// fields, and the larger is within CatchupTailChallengeMaxBytes, below 64 KiB.
 func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T) {
 	t.Parallel()
 	if got, want := []int{
 		listenerwire.CatchupTopicMaxBytes, listenerwire.CatchupFollowerIndexMaxBytes, listenerwire.CatchupPatternIndexMaxBytes,
 		listenerwire.CatchupAuthorityPartMaxBytes, listenerwire.CatchupContextHeadMaxBytes, listenerwire.CatchupContextCreationMaxBytes,
 		listenerwire.CatchupContextSyncMaxBytes, listenerwire.CatchupOwnerRetirementRequestMaxBytes,
-	}, []int{4032, 1970, 6003, 262144, 83154, 61, 50, 23735}; !slices.Equal(got, want) {
+	}, []int{4032, 1970, 6003, 262144, 83183, 61, 50, 23735}; !slices.Equal(got, want) {
 		t.Errorf("the stated maxima are %v, want the spec's %v", got, want)
 	}
 	digests := func(n int) []string {
@@ -2457,6 +2461,7 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 			Accepted:              digests(listenerwire.CatchupTopicsMax),
 			Watermark:             listenerwire.CatchupHeadWatermark{MailboxStreamID: maximalStreamID, ContextWatermark: native.ContextWatermark{Seq: maximalSeq, At: maximalTime}},
 			Transfer:              &listenerwire.CatchupHeadTransfer{ID: maximalRequestID, Start: maximalSeq},
+			Place:                 &maximalSeq,
 		},
 		Follows: digests(listenerwire.CatchupTopicsMax),
 		// An owner's retirement member comes only with a retirement change.
@@ -2472,8 +2477,8 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 		t.Fatalf("EncodeCatchup(the largest head): %v", err)
 	}
 	t.Logf("the largest head encodes to %d bytes", len(raw))
-	if len(raw) != 83145 {
-		t.Errorf("the largest legal head encodes to %d bytes, want 83145", len(raw))
+	if len(raw) != 83170 {
+		t.Errorf("the largest legal head encodes to %d bytes, want 83170", len(raw))
 	}
 	padded := func(spaces int) []byte {
 		return []byte(strings.Replace(string(raw), `,"follows"`, ","+strings.Repeat(" ", spaces)+`"follows"`, 1))
@@ -2546,8 +2551,9 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 	}
 	result.Registration.RegistrationSet = new(true)
 	result.Registration.NewestChange = maximalChangeID
-	result.Registration.SessionTransfer = maximalChangeID
+	result.Registration.SessionTransfer, result.Registration.SessionPlace = maximalChangeID, &maximalSeq
 	result.Registration.Transfer = &listenerwire.CatchupHeadTransfer{ID: maximalChangeID, Start: maximalSeq}
+	result.Registration.Place = &maximalSeq
 	result.Registration.Accepted = make([]string, listenerwire.CatchupTopicsMax)
 	for i := range result.Registration.Accepted {
 		result.Registration.Accepted[i] = fmt.Sprintf("%064x", i)
@@ -2558,8 +2564,8 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 		t.Fatal(err)
 	}
 	setBytes := len(setAnswer) - len(`}}`) - strings.Index(string(setAnswer), `,"registration":`)
-	if setBytes != 34961 || setBytes > listenerwire.CatchupTailRegistrationSetMaxBytes {
-		t.Errorf("the largest requested registration set adds %d bytes, want 34961 within %d", setBytes, listenerwire.CatchupTailRegistrationSetMaxBytes)
+	if setBytes != 35019 || setBytes > listenerwire.CatchupTailRegistrationSetMaxBytes || listenerwire.CatchupTailRegistrationSetMaxBytes >= 64<<10 {
+		t.Errorf("the largest requested registration set adds %d bytes, want 35019 within %d, below 64 KiB", setBytes, listenerwire.CatchupTailRegistrationSetMaxBytes)
 	}
 	if bindingErr != nil || len(binding) > native.ContextBindingMaxBytes {
 		t.Errorf("the largest binding encodes to %d bytes, %v; want at most ContextBindingMaxBytes = %d", len(binding), bindingErr, native.ContextBindingMaxBytes)
@@ -2567,32 +2573,52 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 	if challengeErr != nil || len(challenge) > native.ContextChallengeMaxBytes {
 		t.Errorf("the largest challenge answer encodes to %d bytes, %v; want at most ContextChallengeMaxBytes = %d", len(challenge), challengeErr, native.ContextChallengeMaxBytes)
 	}
-	flagged := listenerwire.CatchupTailAnswer{
-		RequestID: maximalRequestID,
-		Challenge: &listenerwire.CatchupTailChallenge{
-			ContextChallenge: native.ContextChallenge{Change: maximalChangeID, Challenge: maximalBinding(), GenerationSeen: maximalTime},
-			RegistrationSet:  new(true),
-			SessionTransfer:  maximalChangeID,
-			Transfer:         &listenerwire.CatchupHeadTransfer{ID: maximalChangeID, Start: maximalSeq},
-			Accepted:         digests(listenerwire.CatchupTopicsMax),
-		},
+	// restored is the fields both forms of a restored challenge add to the native one, and activated
+	// and latched those each form adds alone, as they encode at their largest.
+	largestNative := native.ContextChallenge{Change: maximalChangeID, Challenge: maximalBinding(), GenerationSeen: maximalTime}
+	set := `["` + strings.Join(digests(listenerwire.CatchupTopicsMax), `","`) + `"]`
+	restored := len(fmt.Sprintf(`,"registration_set":true,"session_transfer":%q,"session_place":%d,"restored":true`, maximalChangeID, maximalSeq))
+	activated := len(fmt.Sprintf(`,"transfer":{"id":%q,"start":%d,"floor_unknown":false},"place":%d,"accepted":`, maximalChangeID, maximalSeq, maximalSeq)) + len(set)
+	latched := len(`,"transfer_topics":`) + len(set)
+	form := func(own func(*listenerwire.CatchupTailChallenge)) ([]byte, int) {
+		value := listenerwire.CatchupTailChallenge{
+			ContextChallenge: largestNative, RegistrationSet: new(true),
+			SessionTransfer: maximalChangeID, SessionPlace: &maximalSeq, Restored: new(true),
+		}
+		own(&value)
+		answer, err := listenerwire.EncodeCatchup(listenerwire.CatchupTailAnswer{RequestID: maximalRequestID, Challenge: &value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if decoded, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer](answer); err != nil || !reflect.DeepEqual(decoded.Challenge, &value) {
+			t.Errorf("a largest flagged challenge decodes to %+v, %v; want it read back", decoded.Challenge, err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(answer, &fields); err != nil {
+			t.Fatal(err)
+		}
+		return answer, len(fields["challenge"])
 	}
-	flaggedAnswer, err := listenerwire.EncodeCatchup(flagged)
-	if err != nil {
-		t.Fatal(err)
+	activatedAnswer, activatedBytes := form(func(value *listenerwire.CatchupTailChallenge) {
+		value.Transfer = &listenerwire.CatchupHeadTransfer{ID: maximalChangeID, Start: maximalSeq}
+		value.Place, value.Accepted = &maximalSeq, digests(listenerwire.CatchupTopicsMax)
+	})
+	_, latchedBytes := form(func(value *listenerwire.CatchupTailChallenge) {
+		value.TransferTopics = digests(listenerwire.CatchupTopicsMax)
+	})
+	if want := len(challenge) + restored + activated; activatedBytes != want || want != 18041 {
+		t.Errorf("the largest restored challenge over an activating retired head encodes to %d bytes, want the %d its fields add up to, 18041", activatedBytes, want)
 	}
-	var flaggedFields map[string]json.RawMessage
-	if err := json.Unmarshal(flaggedAnswer, &flaggedFields); err != nil {
-		t.Fatal(err)
+	if want := len(challenge) + restored + latched; latchedBytes != want || want != 17923 {
+		t.Errorf("the largest restored challenge with the latched transfer's topics encodes to %d bytes, want the %d its fields add up to, 17923", latchedBytes, want)
 	}
-	flaggedBytes := len(flaggedFields["challenge"])
-	if flaggedBytes != 17967 || flaggedBytes > listenerwire.CatchupTailChallengeMaxBytes {
-		t.Errorf("the largest flagged challenge encodes to %d bytes, want 17967 within %d", flaggedBytes, listenerwire.CatchupTailChallengeMaxBytes)
+	if larger := max(activatedBytes, latchedBytes); listenerwire.CatchupTailChallengeMaxBytes < larger || listenerwire.CatchupTailChallengeMaxBytes >= 64<<10 {
+		t.Errorf("CatchupTailChallengeMaxBytes is %d, want at least the larger form's %d and below 64 KiB", listenerwire.CatchupTailChallengeMaxBytes, larger)
 	}
 	paddedChallenge := func(spaces int) []byte {
-		return []byte(strings.Replace(string(flaggedAnswer), `,"registration_set":`, ","+strings.Repeat(" ", spaces)+`"registration_set":`, 1))
+		return []byte(strings.Replace(string(activatedAnswer), `,"registration_set":`, ","+strings.Repeat(" ", spaces)+`"registration_set":`, 1))
 	}
-	if room := listenerwire.CatchupTailChallengeMaxBytes - flaggedBytes; room >= 0 {
+	if room := listenerwire.CatchupTailChallengeMaxBytes - activatedBytes; room >= 0 {
 		if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer](paddedChallenge(room)); err != nil {
 			t.Errorf("a flagged challenge at its byte bound is refused: %v", err)
 		}

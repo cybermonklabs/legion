@@ -193,7 +193,7 @@ export type CatchupPassOutcome = (typeof CATCHUP_PASS_OUTCOMES)[number];
  * record, a predecessor_seq of 16 digits and 16 repositories with owner and name at their longest
  * and 256 projects of ten characters among them, encodes in 6,194 bytes, and the largest legal
  * index, 400 keys of 140 bytes with sequences of 16 digits, in 69,623: each below
- * ENVOY_NOTIFICATIONS' floor of 87,762 bytes (`NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES`), which the
+ * ENVOY_NOTIFICATIONS' floor of 87,791 bytes (`NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES`), which the
  * tests of both codecs assert. A pass's fixed framing, predecessor_seq, authority_index_seq and
  * covered_seq at JSON_SEQUENCE_MAX, both identities at STREAM_ID_MAX_BYTES and covered_at with
  * nine fraction digits, is 359 bytes. Its longest project line is 206 bytes: a ten-character key, a
@@ -392,21 +392,21 @@ export const CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES =
  * so the largest legal value encodes below each bound except the sync record, whose fields are
  * fixed.
  *
- * - A head (83,154), the bound ENVOY_NOTIFICATIONS' source limit is sized on
+ * - A head (83,183), the bound ENVOY_NOTIFICATIONS' source limit is sized on
  *   (NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES): 256 accepted digests, 256 followed digests, 512
  *   touched topics, `status` and `status_before` of `registered`, `lost` of `stale`, both
- *   identities with a revision, `witness`, `watermark.mailbox_stream_id`, `retirement`, `collect`,
- *   and `change.kind` of `registration` counted independently, `expected_revision` aside. The
- *   largest legal head pairs `retirement` with `change.kind` of `retirement` (-2 bytes), holds its
- *   11 other numeric fields at 16 digits (-44 bytes) and `expected_revision` at JSON_SEQUENCE_MAX
- *   (+37 bytes), and encodes to 83,145 bytes.
+ *   identities with a revision, `witness`, `watermark.mailbox_stream_id`, `transfer` with its
+ *   `place`, `retirement`, `collect`, and `change.kind` of `registration` counted independently,
+ *   `expected_revision` aside. The largest legal head pairs `retirement` with `change.kind` of
+ *   `retirement` (-2 bytes), holds its 12 other numeric fields at 16 digits (-48 bytes) and
+ *   `expected_revision` at JSON_SEQUENCE_MAX (+37 bytes), and encodes to 83,170 bytes.
  * - A creation record (61): 21 bytes for `{"v":2,"create":true}`, and up to 61 with `collect`.
  * - A sync record (50): `{"v":2,"nonce":…}` with a 32-character nonce.
  * - An owner's retirement request (23,735): bounded for a 3,931-byte session id at 6 bytes per
  *   JSON escape, which native session ids (at most ENVOY_NATIVE_SESSION_ID_MAX_BYTES, unescaped)
  *   never reach.
  */
-export const CATCHUP_CONTEXT_HEAD_MAX_BYTES = 83154;
+export const CATCHUP_CONTEXT_HEAD_MAX_BYTES = 83183;
 export const CATCHUP_CONTEXT_CREATION_MAX_BYTES = 61;
 export const CATCHUP_CONTEXT_SYNC_MAX_BYTES = 50;
 export const CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES = 23735;
@@ -421,16 +421,23 @@ export const CATCHUP_TAIL_REGISTRATION_MAX_BYTES = 417;
 
 /**
  * The requested registration set adds its echo (24 bytes), newest change id (51), a transfer
- * (104 with a 20-digit start), accepted digests (17,165), the session latch id (54), and follows
- * (17,164) to the ordinary member's bound. The largest legal encoding adds 34,961 bytes.
+ * (104 with a 20-digit start), its place (29 at 20 digits), accepted digests (17,165), the session
+ * latch's id (54) and place (37 at 20 digits), and follows (17,164) to the ordinary member's bound.
+ * The largest legal encoding adds 35,019 bytes.
  */
 export const CATCHUP_TAIL_REGISTRATION_SET_MAX_BYTES =
-  CATCHUP_TAIL_REGISTRATION_MAX_BYTES + 24 + 51 + 104 + 17165 + 54 + 17164;
+  CATCHUP_TAIL_REGISTRATION_MAX_BYTES + 24 + 51 + 104 + 29 + 17165 + 54 + 37 + 17164;
 
-/** A flagged challenge adds its echo, latch, transfer and accepted digests to the native bound.
- * The transfer_topics alternative is smaller and never accompanies a transfer. */
+/**
+ * A flagged challenge has two forms, each of which adds its echo (24 bytes), the session latch's id
+ * (54) and place (37 at 20 digits) and the restored mark (16) to the native bound. An activating
+ * retired head's also adds the transfer (104 with a 20-digit start), its place (29 at 20 digits)
+ * and accepted digests (17,165), 18,061 bytes in all, which is this bound. A latched transfer's adds
+ * transfer_topics (17,172) in place of those three, 17,935 bytes in all. Their largest legal
+ * encodings are 18,041 and 17,923 bytes.
+ */
 export const CATCHUP_TAIL_CHALLENGE_MAX_BYTES =
-  ENVOY_CONTEXT_CHALLENGE_MAX_BYTES + 24 + 54 + 104 + 17165;
+  ENVOY_CONTEXT_CHALLENGE_MAX_BYTES + 24 + 54 + 37 + 104 + 29 + 17165 + 16;
 
 /** A texts read resolves at most 64 topics, keeping even JSON-escaped maximum-length texts below
  * one NATS message. */

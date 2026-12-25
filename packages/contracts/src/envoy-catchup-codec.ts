@@ -192,17 +192,22 @@ export interface CatchupTailRegistration extends EnvoyContextRetirementPair {
   readonly registration_set?: true;
   readonly newest_change?: string;
   readonly transfer?: CatchupHeadTransfer;
+  readonly place?: number;
   readonly accepted?: readonly string[];
   readonly session_transfer?: string;
+  readonly session_place?: number;
   readonly follows?: readonly string[];
 }
 
 export interface CatchupTailChallenge extends EnvoyContextChallenge {
   readonly registration_set?: true;
   readonly session_transfer?: string;
+  readonly session_place?: number;
   readonly transfer?: CatchupHeadTransfer;
+  readonly place?: number;
   readonly accepted?: readonly string[];
   readonly transfer_topics?: readonly string[];
+  readonly restored?: true;
 }
 
 export type CatchupInheritedRequest = InheritedReadRequest;
@@ -246,6 +251,7 @@ export interface CatchupRegisterResult {
   readonly accounted_seq: number;
   readonly accounted_at?: string;
   readonly transfer?: CatchupHeadTransfer;
+  readonly place?: number;
   readonly accepted?: readonly string[];
 }
 
@@ -564,6 +570,7 @@ export interface CatchupHeadRegistration extends NullablePiece<EnvoyContextRetir
   readonly accepted: readonly string[];
   readonly watermark: CatchupHeadWatermark;
   readonly transfer?: CatchupHeadTransfer;
+  readonly place?: number;
 }
 
 /** One topic a change touched: native's manifest topic, `t` its digest and `f` whether the context

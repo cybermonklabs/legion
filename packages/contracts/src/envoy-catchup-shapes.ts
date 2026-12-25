@@ -346,6 +346,13 @@ const activationFields: readonly CatchupField[] = [
     doc: "The transfer the registration activated, present exactly with accepted, including a no-op answer of that registration.",
   },
   {
+    name: "place",
+    go: "Place",
+    type: seq(),
+    optional: true,
+    doc: "The transfer's place in the session's transition chain, which the latch its activation wrote holds: beside transfer, never inside it.",
+  },
+  {
     name: "accepted",
     go: "Accepted",
     type: {
@@ -567,7 +574,7 @@ export const CATCHUP_SHAPES = {
     kind: "body",
     base: "context_challenge",
     maxBytes: CATCHUP_TAIL_CHALLENGE_MAX_BYTES,
-    doc: "The native tail challenge with optional flagged transfer metadata; its binding and native fields keep the native challenge codec's rules.",
+    doc: "The native tail challenge with optional flagged transfer metadata, its places and its restored mark; its binding and native fields keep the native challenge codec's rules.",
     fields: [
       {
         name: "registration_set",
@@ -581,7 +588,14 @@ export const CATCHUP_SHAPES = {
         go: "SessionTransfer",
         type: { of: "random_id" },
         optional: true,
-        doc: "The session slot record's activation-latch transfer id, under the echo.",
+        doc: "The session slot record's activation-latch transfer id, or on a restored answer the activated transfer key's, under the echo.",
+      },
+      {
+        name: "session_place",
+        go: "SessionPlace",
+        type: seq(),
+        optional: true,
+        doc: "The place that latch holds, or on a restored answer the place in that key's transition, beside session_transfer.",
       },
       ...activationFields,
       {
@@ -597,6 +611,13 @@ export const CATCHUP_SHAPES = {
         },
         optional: true,
         doc: "The matching latched transfer key's committed topic digests when no activating descriptor is answered; never accepted or a promise that texts remain.",
+      },
+      {
+        name: "restored",
+        go: "Restored",
+        type: { of: "bool" },
+        optional: true,
+        doc: "True where session_transfer and session_place come from the session's activated transfer key in place of a latch that a restore removed or put back below that key's place.",
       },
     ],
   },
@@ -659,6 +680,13 @@ export const CATCHUP_SHAPES = {
         type: { of: "random_id" },
         optional: true,
         doc: "The session slot record's activation-latch transfer id, only with registration_set:true, whether this context activated it or not.",
+      },
+      {
+        name: "session_place",
+        go: "SessionPlace",
+        type: seq(),
+        optional: true,
+        doc: "The place that latch holds, beside session_transfer.",
       },
       {
         name: "follows",
@@ -1485,7 +1513,7 @@ export const CATCHUP_SHAPES = {
   },
   CatchupHeadRegistration: {
     kind: "record_part",
-    doc: "The registration in force that a head names: its commit's position in ENVOY_NOTIFICATIONS, its change id, its identity, its witness, the digest of each topic of its accepted set, its watermark triple and the transfer it activated.",
+    doc: "The registration in force that a head names: its commit's position in ENVOY_NOTIFICATIONS, its change id, its identity, its witness, the digest of each topic of its accepted set, its watermark triple and the transfer it activated with that transfer's place.",
     fields: [
       {
         name: "seq",
@@ -1546,6 +1574,13 @@ export const CATCHUP_SHAPES = {
         type: { of: "object", shape: "CatchupHeadTransfer" },
         optional: true,
         doc: "For a registration that activated a transfer: the transfer.",
+      },
+      {
+        name: "place",
+        go: "Place",
+        type: seq(),
+        optional: true,
+        doc: "The transfer's place in the session's transition chain, the place of the latch the same batch wrote.",
       },
     ],
   },

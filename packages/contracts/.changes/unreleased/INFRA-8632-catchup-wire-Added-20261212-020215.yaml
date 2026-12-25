@@ -19,9 +19,9 @@ body: |-
   Every context head, creation record, sync record and owner retirement request carries `v` 2, and
   its decoder refuses any other. Heads hold the registration's and newest change's identities, a
   nullable registration witness, and the mailbox stream identity captured with the registration's
-  watermark. A head admits `CATCHUP_CONTEXT_HEAD_MAX_BYTES`, 83,154 bytes, so
+  watermark. A head admits `CATCHUP_CONTEXT_HEAD_MAX_BYTES`, 83,183 bytes, so
   `NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES`, the least source limit of ENVOY_NOTIFICATIONS, is raised
-  from 87,197 to 87,762 bytes, which admits such a head under its 4,608-byte header allowance; the
+  from 87,197 to 87,791 bytes, which admits such a head under its 4,608-byte header allowance; the
   shared budget and pagination vectors use that floor.
   The catch-up types that hold a native piece's fields build on the native type: the head and tail
   registrations, the head watermark and the head witness extend `EnvoyContextWatermark` or
