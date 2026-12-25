@@ -10,6 +10,7 @@
 package markcheck
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -34,7 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/marksobject"
-	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/service"
 	"github.com/sjawhar/envoy/internal/fanout/store"
@@ -169,7 +169,10 @@ func startCipher(t *testing.T) string {
 // and a context cap of 8, ENVOY_FANOUT_MARKS on with the rig's owner declared, partition 0's
 // authority writer reading Project from the Cipher stand-in each half second, a quarter-second
 // contention, the copies' Nats-TTL, the absence bound and the mark work's times at the checks'
-// settings, the marks-on object's stand-in, and each other time at the spec's constant.
+// settings, the fence refresh and the authority rewrite at a third of ENVOY_NOTIFICATIONS' age, as
+// production's 24 hours are of its 72, so neither the copy fence nor an authority key's newest
+// record ages out of the shortened stream, the marks-on object's stand-in, and each other time at
+// the spec's constant.
 func (r *Rig) FanoutOptions(holder string) service.Options {
 	return service.Options{
 		Settings: service.Values{
@@ -190,9 +193,9 @@ func (r *Rig) FanoutOptions(holder string) service.Options {
 		CheckpointEvery:       store.CheckpointEvery,
 		LivenessEvery:         store.LivenessEvery,
 		ContendEvery:          250 * time.Millisecond,
-		FenceRefreshEvery:     store.FenceRefreshEvery,
+		FenceRefreshEvery:     r.Settings.NotificationsAge / 3,
 		AuthorityPassEvery:    500 * time.Millisecond,
-		AuthorityRewriteEvery: protocol.AuthorityRewriteInterval,
+		AuthorityRewriteEvery: r.Settings.NotificationsAge / 3,
 		AbsenceBound:          r.Settings.AbsenceBound,
 		Marks: &service.MarksOptions{
 			Object:               r.object,
@@ -213,20 +216,41 @@ type Fanout struct {
 	Proxy  *testnats.Proxy
 	conn   *natsgo.Conn
 	once   sync.Once
+
+	mu     sync.Mutex
+	owners map[uint32]*scan.Partition
 }
 
-// StartFanout runs the service of opts on member until the test ends or the case stops it.
+// StartFanout runs the service of opts on member until the test ends or the case stops it. Each of
+// its owners' turns records that owner's partition (Owner) before opts' own Turn hook runs.
 func (r *Rig) StartFanout(t *testing.T, member int, opts service.Options) *Fanout {
 	t.Helper()
 	conn, proxy := r.DialStorage(t, member)
 	opts.Pinned = r.KeepPinned(t, proxy.URL())
+	f := &Fanout{Holder: opts.Settings.Holder, Proxy: proxy, conn: conn, owners: map[uint32]*scan.Partition{}}
+	turn := opts.HoldHooks.Turn
+	opts.HoldHooks.Turn = func(ctx context.Context, partition uint32, p *scan.Partition) {
+		f.mu.Lock()
+		f.owners[partition] = p
+		f.mu.Unlock()
+		if turn != nil {
+			turn(ctx, partition, p)
+		}
+	}
 	s, err := service.Run(conn, opts)
 	if err != nil {
 		t.Fatalf("run fan-out's service of %s: %v", opts.Settings.Holder, err)
 	}
-	f := &Fanout{Service: s, Holder: opts.Settings.Holder, Proxy: proxy, conn: conn}
+	f.Service = s
 	t.Cleanup(func() { f.Stop(t) })
 	return f
+}
+
+// Owner is the owner of partition whose turn ran last on f; nil before any.
+func (f *Fanout) Owner(partition uint32) *scan.Partition {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.owners[partition]
 }
 
 // Stop drains the replica, as a deployment's stop does, once.
@@ -241,9 +265,11 @@ func (f *Fanout) Stop(t *testing.T) {
 	})
 }
 
-// AwaitMarksOn waits until f runs every partition of the rig and marks-reconciled in envoy_fanout
+// AwaitMarksOn waits until f runs every partition of the rig, marks-reconciled in envoy_fanout
 // names the current identities of envoy_session_marks and envoy_fanout, which partition 0 writes
-// once every owner key records a current gate: from then on each partition applies marks.
+// once every owner key records a current gate, and each partition's marks gate answers On, which
+// its reconcile's next pass after that write opens: a mark stored before then gets no answer until
+// the owner's retry, and the rig's marks are each published once (Mark).
 func (r *Rig) AwaitMarksOn(t *testing.T, f *Fanout) {
 	t.Helper()
 	want := make([]uint32, r.partitions)
@@ -262,6 +288,21 @@ func (r *Rig) AwaitMarksOn(t *testing.T, f *Fanout) {
 		}
 		rec, err := native.DecodeMarksReconciled(msg.Data)
 		return rec, err == nil && rec.MarksStreamID == marks && rec.FanoutStreamID == fanout
+	})
+	testwait.Until(t, f.Holder+"'s marks gate to answer On in every partition", func() (map[uint32]scan.GateAnswer, bool) {
+		answers := map[uint32]scan.GateAnswer{}
+		on := true
+		for _, p := range want {
+			owner := f.Owner(p)
+			if owner == nil {
+				on = false
+				continue
+			}
+			answers[p] = owner.MarksGate().MarksOn(testnats.Context(t))
+			_, open := answers[p].(scan.On)
+			on = on && open
+		}
+		return answers, on
 	})
 }
 
