@@ -36,9 +36,6 @@ begin
 end
 $$;
 
-create trigger issues_key_has_project_prefix before update of key, project_key on public.issues
-  for each row execute function public.issues_key_has_project_prefix();
-alter table public.issues enable always trigger issues_key_has_project_prefix;
 
 do $$
 declare
