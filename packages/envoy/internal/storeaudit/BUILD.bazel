@@ -104,6 +104,7 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": json.encode(_BINARIES)},  # keep
     # Dispatch's runs take databases of the Postgres server the target's services start.
     services = ["postgres"],  # keep
+    shard_count = 2,
     shared_inner = True,  # keep
     # The test starts Linux processes of nats-server on loopback, so Bazel skips it on any other host.
     target_compatible_with = ["@platforms//os:linux"],  # keep
