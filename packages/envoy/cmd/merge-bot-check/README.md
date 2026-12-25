@@ -9,6 +9,7 @@ git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
 go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --source-manifest sources.json --record verdict-time.json
+go run ./cmd/merge-bot-check build-shadow --since <the shadow's start> --until <the read's time> --baseline old-ci-runs.json
 ```
 
 These commands only read. The default repository is `cybermonklabs/legion`.
@@ -61,11 +62,12 @@ Both help forms accept `-h` and exit successfully without reading an API.
   when it requires zero approving reviews. A missing `pull_request` rule or
   an explicit false fails. A record that lacks the policy, the merge methods,
   the review count or the code-owner review setting gives UNKNOWN. The
-  ruleset's `bypass_actors` must be empty, or hold only entries of `actor_type`
+  ruleset's `bypass_actors` must hold exactly one entry: `actor_type`
   `RepositoryRole`, `actor_id` 5 (the repository Admin role) and `bypass_mode`
-  `pull_request`. Any other actor type (`Integration`, `Team`, `DeployKey`,
-  `User`, `OrganizationAdmin` or another), id or mode (`always`, `exempt` or
-  another) fails, and missing or null `bypass_actors` gives UNKNOWN. It holds
+  `always`. An empty list fails, as do a second entry, any other actor type
+  (`Integration`, `Team`, `DeployKey`, `User`, `OrganizationAdmin` or
+  another), id or mode (`pull_request`, `exempt` or another), and missing or
+  null `bypass_actors` gives UNKNOWN. It holds
   the rules GitHub applies to `main` (`GET /repos/{repo}/rules/branches/main`,
   every active ruleset at any level) to the same set, and fails a required
   check there from any ruleset but 12331919, and a `merge_queue` or
@@ -612,6 +614,112 @@ compared, including attempts whose records differed. The `goal` audit reads
 only those attempts, applies the comparison again, and judges the remaining
 failures. If a recorded file cannot be read, the audit reports UNKNOWN instead
 of using a newer attempt.
+
+## Check the build-service shadow
+
+```sh
+STORAGE_BUCKET=<bucket> STORAGE_TOKEN="$(gcloud auth print-access-token)" go run ./cmd/merge-bot-check build-shadow \
+  --since <the shadow's start> --until <the read's time> --baseline old-ci-runs.json \
+  --train-records train/ --outbound outbound.json --report report.json --judgment judgment.json \
+  --record build-shadow.json
+```
+
+`build-shadow` checks the shadow before the cutover (R17, `c-build-shadow`): the bot runs the
+build-service full run on each merge-train group and compares the results with the train's. Its
+first output line says that the census counts only the train groups that the train's own records
+show (`d-train-stop-limit`).
+
+- The census holds the train attempts whose start record falls from `--since` (the shadow's start,
+  as the merge-bot session recorded it) to `--until`. A group is its tree, and its newest attempt
+  counts. An attempt is counted with a receipt of `GROUP PASS` or `GROUP FAIL` and at least one
+  part line, and open with a start record and no end. An attempt that cannot be read, or whose
+  start record has no time, gives UNKNOWN. So does a counted receipt whose `main=`, `tree=` or
+  members differ from its start's base, tree or members, or that has no first-run results. The
+  output lists each open attempt and each first-Job folder that no start record names.
+- The bot's test of a counted group is the newest shadow staging that ended by `--until` with the
+  receipt's members, preferring one whose members are at the receipt's heads and whose base is the
+  receipt's `main=`, so a member set the train tested on two bases is compared base by base. The
+  group agrees when the staging's tree is the receipt's `tree=`, its base is the receipt's `main=`,
+  its members are the receipt's at their heads, the full run gives the train's final result for
+  each test that the train ran, and R5 (the staging's `left` with reason `own_failure`) names the
+  receipt's members.
+  The final result is the `matched` rerun's where it ran the test, otherwise the first run's. The
+  previous-release shard passed only with exit 0, `PASSED`, `PASS` and both checks. The output
+  lists a failed test that the train did not run, and the group can still agree.
+- The report holds each compared group once, whether it agreed, each difference with its cause,
+  and each open attempt. A difference that the bot's tester caused needs `closed_by`: a later
+  compared group that agrees. The judgment is recorded: its `comment`
+  (`dispatch://INFRA-7964/comment/<id>`) is a comment on INFRA-7964 that Dispatch holds and nobody
+  deleted, and its `text` is that comment's text. It names exactly the report's groups, each by the
+  tree, `attempt` and shadow `staging` of its comparison, and the comment names each of those
+  attempts and stagings. It counts no open attempt and calls no differing group agreeing. With no
+  comparison that ended, the check gives UNKNOWN, also where a judgment is recorded.
+- The bot's outbound record holds no `PUT .../merge` or `.../merge-async` of a shadow staging,
+  whatever GitHub answered, and none of a shadow staging's member pull request under no `staging`
+  or another staging. Any other merge call with no `staging` gives UNKNOWN. GitHub shows no
+  `merge-bot` check run of App 5341240 on a shadow head: a shadow staging's commit, or a commit
+  that GitHub's activity shows at a shadow ref. Each planted pull request that the report names is
+  closed and not merged; a report with no `planted` list gives UNKNOWN (`[]` names none). No commit
+  of `main` from `--since` to `--until` adds every added line of a planted change to its file, also
+  where a later commit reverted it. A changed file with no patch gives UNKNOWN.
+- The old CI's time is the 90th percentile (nearest rank) of the `--baseline` runs, each from
+  `created_at` to `updated_at`. `--baseline` holds one or more of GitHub's Actions API list pages
+  (`{"workflow_runs": [...]}`), as `gh api --paginate` writes them. It must be `d-old-ci-baseline`'s
+  sample: 12,217 runs, no run twice, whose 90th percentile is 57.9 minutes; otherwise the check
+  gives UNKNOWN, so a subset or a padded list cannot stand in for it. GitHub returns at most 1,000
+  runs for one `created` filter, so the week is read in slices. Each run must be a `pull_request`
+  run of `.github/workflows/ci.yaml`, attempt 1, concluded `success` or `failure`, created from
+  2026-12-17T19:11Z to 2026-12-24T19:11Z. The report names the baseline by its file name and gives
+  its 90th percentile to 0.1 minute, so a time measured from a job's or a run's start fails. A
+  baseline with no run gives UNKNOWN. The tests hold the checker to those figures directly, and
+  set the recorded fixture's own 10 runs and 50.0 minutes in `approvedBaseline`.
+- The shadow's time is the 90th percentile of its launches in the interval, each from GitHub's
+  first push of its first ref to its staging's end, restarts included. A launch with no result at
+  the read (a result after `--until` included), or with no push in GitHub's activity, counts as
+  longer than every run that ended, as does a shadow ref push that no launch record holds. The
+  report's `sample` lists each launch's first ref. One full run passed every test by `--until`, and
+  the shadow's time is below the old CI's.
+
+Sources: the staging route (`GET /api/v2/merge-bot/staging` for each UTC day; a shadow staging's
+first push is under `automation/merge-bot-shadow/`; a page with no `stagings` gives UNKNOWN). For
+each ended staging, the Jobs of its final push's `build` with `role` `part` and `end` `complete`;
+an ended staging with none gives UNKNOWN. Each such Job carries `name`, the name the server gave
+the Job (`<run key>-` plus 5 characters), and `run`, its run key; a part Job with either empty, or
+with no `bep.json` object, gives UNKNOWN. Its objects sit under its run key, not its server name:
+`bep.json` is read from `gs://<STORAGE_BUCKET>/out/legion/<run key>/` at its recorded generation
+and checked against its recorded SHA-256, through `STORAGE_API` (default
+`https://storage.googleapis.com/storage/v1`) with the token in `STORAGE_TOKEN`. `STORAGE_BUCKET`
+names the build service's bucket; left unset where a part is to be read, the live read gives
+UNKNOWN. The judgment's comment, from `GET /api/v2/comments/<id>` with `DISPATCH_TOKEN`. GitHub's
+repository activity (UNKNOWN when 1,000 pages do not reach `--since`), check runs, pull requests
+and their files, and `main`'s commits in the interval, each commit's files read page by page.
+
+The train's records are published: `legion/remote-test/group-ci.py` in agent-infra writes each
+attempt's records under its `RECORDS` prefix, one directory per attempt ID, and `--train-records`
+names a copy of that prefix. In each attempt's directory:
+
+- `start`, JSON `{attempt, mode, head, base, tree, members: [{number, head}], written_at}`; its
+  `written_at` is the attempt's time, and a start with none gives UNKNOWN.
+- `first-job`, JSON `{attempt, run, written_at}`; its `run` names the first Job's folder.
+- The end, `group-receipt.txt` or `group-diagnostic.txt` (`group-audited-*` for an audit), text:
+  the verdict is its first line's `GROUP PASS`, `GROUP FAIL` or `GROUP INCOMPLETE`; its members are
+  the `#<n> <head> <review>` lines; `main=` and `tree=` give its base and tree; each `part <i>
+  run=<run>` line is a part; each `REACH #<n>` line names a member (`named`); the `RELEASE ...;
+  shard 4 <case> <PASS|FAIL> ... shard=<status> Bazel=<exit> previous=<tag>/<commit>` line is the
+  previous-release shard of `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`; and
+  `attempt=` must name the directory's attempt.
+- For each part run, `<run>/group-ci/` as that run's `artifacts.tar.gz` extracts it: the first-run
+  results are each test's `overallStatus` in `group.bep.json`, and the `matched` rerun's are in
+  `matched.bep.json` where it ran. A part with no `group.bep.json` leaves the attempt with no
+  first-run results.
+
+A record that names another attempt, or cannot be parsed, gives UNKNOWN. Beside the attempts,
+`job-folders.json` lists the first-Job folders of the interval; no producer writes it yet.
+
+The bot's outbound record of GitHub calls (`--outbound`), the shadow's report (`--report`) and
+the judgment (`--judgment`) do not exist yet. Their formats are planned file inputs, each a JSON
+file, and a flag left out gives UNKNOWN. A judgment with an empty `comment` is no recorded
+judgment, which fails.
 
 ## Record and replay
 

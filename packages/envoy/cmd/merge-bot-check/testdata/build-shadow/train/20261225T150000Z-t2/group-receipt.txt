@@ -1,0 +1,12 @@
+GROUP FAIL run-a2 run-a2p1 run-a2p2
+#203 a203a203a203a203a203a203a203a203a203a203 review cleared at a203a203a203a203a203a203a203a203a203a203
+clean-merge-of a2fea2fea2fea2fea2fea2fea2fea2fea2fea2fe: #204 a204a204a204a204a204a204a204a204a204a204 review cleared at a2fea2fea2fea2fea2fea2fea2fea2fea2fea2fe
+main=ba02ba02ba02ba02ba02ba02ba02ba02ba02ba02 merged=4e024e024e024e024e024e024e024e024e024e02 tree=7e027e027e027e027e027e027e027e027e027e02
+inventory passed run-a2
+selection passed run-a2
+test counts: selected=2, passed=1, nonpassing=1, no_result=0, cached=0
+part 1 run=run-a2p1 selected=1 passed=1 nonpassing=0 no_result=0 cached=0
+part 2 run=run-a2p2 selected=1 passed=0 nonpassing=1 no_result=0 cached=0
+UNRESOLVED //c:c_test: run-a2p2/group does not pass; main=PASSED; c_test.go:12: want 1, got 2
+REACH #204 //c:c_test: pkg/c/c_test.go
+attempt=20261225T150000Z-t2

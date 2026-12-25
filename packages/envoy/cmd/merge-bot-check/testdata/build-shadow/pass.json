@@ -1,0 +1,845 @@
+{
+  "repo": "cybermonklabs/legion",
+  "since": "2026-12-25T13:00:00Z",
+  "until": "2026-12-26T13:00:00Z",
+  "baseline": {
+    "name": "old-ci-runs.json",
+    "runs": [
+      {
+        "id": 9001,
+        "path": ".github/workflows/ci.yaml",
+        "event": "pull_request",
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "failure",
+        "created_at": "2026-12-18T01:00:00Z",
+        "updated_at": "2026-12-18T01:10:00Z",
+        "run_started_at": "2026-12-18T01:02:00Z"
+      },
+      {
+        "id": 9002,
+        "path": ".github/workflows/ci.yaml",
+        "event": "pull_request",
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-18T04:00:00Z",
+        "updated_at": "2026-12-18T04:12:00Z",
+        "run_started_at": "2026-12-18T04:02:00Z"
+      },
+      {
+        "id": 9003,
+        "path": ".github/workflows/ci.yaml",
+        "event": "pull_request",
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-18T07:00:00Z",
+        "updated_at": "2026-12-18T07:14:00Z",
+        "run_started_at": "2026-12-18T07:02:00Z"
+      },
+      {
+        "id": 9004,
+        "path": ".github/workflows/ci.yaml",
+        "event": "pull_request",
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "failure",
+        "created_at": "2026-12-18T10:00:00Z",
+        "updated_at": "2026-12-18T10:16:00Z",
+        "run_started_at": "2026-12-18T10:02:00Z"
+      },
+      {
+        "id": 9005,
+        "path": ".github/workflows/ci.yaml",
+        "event": "pull_request",
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-18T13:00:00Z",
+        "updated_at": "2026-12-18T13:18:00Z",
+        "run_started_at": "2026-12-18T13:02:00Z"
+      },
+      {
+        "id": 9006,
+        "path": ".github/workflows/ci.yaml",
+        "event": "pull_request",
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-18T16:00:00Z",
+        "updated_at": "2026-12-18T16:20:00Z",
+        "run_started_at": "2026-12-18T16:02:00Z"
+      },
+      {
+        "id": 9007,
+        "path": ".github/workflows/ci.yaml",
+        "event": "pull_request",
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "failure",
+        "created_at": "2026-12-18T19:00:00Z",
+        "updated_at": "2026-12-18T19:22:00Z",
+        "run_started_at": "2026-12-18T19:02:00Z"
+      },
+      {
+        "id": 9008,
+        "path": ".github/workflows/ci.yaml",
+        "event": "pull_request",
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-18T22:00:00Z",
+        "updated_at": "2026-12-18T22:30:00Z",
+        "run_started_at": "2026-12-18T22:02:00Z"
+      },
+      {
+        "id": 9009,
+        "path": ".github/workflows/ci.yaml",
+        "event": "pull_request",
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-19T01:00:00Z",
+        "updated_at": "2026-12-19T01:50:00Z",
+        "run_started_at": "2026-12-19T01:02:00Z"
+      },
+      {
+        "id": 9010,
+        "path": ".github/workflows/ci.yaml",
+        "event": "pull_request",
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "failure",
+        "created_at": "2026-12-19T04:00:00Z",
+        "updated_at": "2026-12-19T05:00:00Z",
+        "run_started_at": "2026-12-19T04:02:00Z"
+      }
+    ]
+  },
+  "train": {
+    "attempts": [
+      {
+        "id": "20261225T130030Z-t1a",
+        "start": {
+          "at": "2026-12-25T13:00:30Z",
+          "mode": "full",
+          "head": "4e014e014e014e014e014e014e014e014e014e01",
+          "base": "ba01ba01ba01ba01ba01ba01ba01ba01ba01ba01",
+          "tree": "7e017e017e017e017e017e017e017e017e017e01",
+          "members": [
+            {
+              "number": 201,
+              "head": "a201a201a201a201a201a201a201a201a201a201"
+            },
+            {
+              "number": 202,
+              "head": "a202a202a202a202a202a202a202a202a202a202"
+            }
+          ]
+        },
+        "first_job": "run-a0",
+        "end": {
+          "kind": "diagnostic",
+          "verdict": "GROUP INCOMPLETE",
+          "parts": 0,
+          "main": "ba01ba01ba01ba01ba01ba01ba01ba01ba01ba01",
+          "tree": "7e017e017e017e017e017e017e017e017e017e01",
+          "members": [
+            {
+              "number": 201,
+              "head": "a201a201a201a201a201a201a201a201a201a201"
+            },
+            {
+              "number": 202,
+              "head": "a202a202a202a202a202a202a202a202a202a202"
+            }
+          ],
+          "named": []
+        }
+      },
+      {
+        "id": "20261225T133000Z-t1b",
+        "start": {
+          "at": "2026-12-25T13:30:00Z",
+          "mode": "full",
+          "head": "4e014e014e014e014e014e014e014e014e014e01",
+          "base": "ba01ba01ba01ba01ba01ba01ba01ba01ba01ba01",
+          "tree": "7e017e017e017e017e017e017e017e017e017e01",
+          "members": [
+            {
+              "number": 201,
+              "head": "a201a201a201a201a201a201a201a201a201a201"
+            },
+            {
+              "number": 202,
+              "head": "a202a202a202a202a202a202a202a202a202a202"
+            }
+          ]
+        },
+        "first_job": "run-a1",
+        "end": {
+          "kind": "receipt",
+          "verdict": "GROUP PASS",
+          "parts": 2,
+          "main": "ba01ba01ba01ba01ba01ba01ba01ba01ba01ba01",
+          "tree": "7e017e017e017e017e017e017e017e017e017e01",
+          "members": [
+            {
+              "number": 201,
+              "head": "a201a201a201a201a201a201a201a201a201a201"
+            },
+            {
+              "number": 202,
+              "head": "a202a202a202a202a202a202a202a202a202a202"
+            }
+          ],
+          "named": [],
+          "first": {
+            "//a:a_test": "PASSED",
+            "//b:b_test": "PASSED"
+          },
+          "previous_release": {
+            "label": "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
+            "exit": 0,
+            "shard": "PASSED",
+            "case": "PASS",
+            "checked_candidate": true,
+            "checked_previous": true
+          }
+        }
+      },
+      {
+        "id": "20261225T150000Z-t2",
+        "start": {
+          "at": "2026-12-25T15:00:00Z",
+          "mode": "selection",
+          "head": "4e024e024e024e024e024e024e024e024e024e02",
+          "base": "ba02ba02ba02ba02ba02ba02ba02ba02ba02ba02",
+          "tree": "7e027e027e027e027e027e027e027e027e027e02",
+          "members": [
+            {
+              "number": 203,
+              "head": "a203a203a203a203a203a203a203a203a203a203"
+            },
+            {
+              "number": 204,
+              "head": "a204a204a204a204a204a204a204a204a204a204"
+            }
+          ]
+        },
+        "first_job": "run-a2",
+        "end": {
+          "kind": "receipt",
+          "verdict": "GROUP FAIL",
+          "parts": 2,
+          "main": "ba02ba02ba02ba02ba02ba02ba02ba02ba02ba02",
+          "tree": "7e027e027e027e027e027e027e027e027e027e02",
+          "members": [
+            {
+              "number": 203,
+              "head": "a203a203a203a203a203a203a203a203a203a203"
+            },
+            {
+              "number": 204,
+              "head": "a204a204a204a204a204a204a204a204a204a204"
+            }
+          ],
+          "named": [
+            {
+              "number": 204,
+              "head": "a204a204a204a204a204a204a204a204a204a204"
+            }
+          ],
+          "first": {
+            "//a:a_test": "PASSED",
+            "//c:c_test": "FAILED"
+          },
+          "matched": {
+            "//c:c_test": "FAILED"
+          }
+        }
+      },
+      {
+        "id": "20261225T200000Z-t3",
+        "start": {
+          "at": "2026-12-25T20:00:00Z",
+          "mode": "full",
+          "head": "4e034e034e034e034e034e034e034e034e034e03",
+          "base": "ba03ba03ba03ba03ba03ba03ba03ba03ba03ba03",
+          "tree": "7e037e037e037e037e037e037e037e037e037e03",
+          "members": [
+            {
+              "number": 205,
+              "head": "a205a205a205a205a205a205a205a205a205a205"
+            }
+          ]
+        },
+        "first_job": "run-a3",
+        "end": null
+      }
+    ],
+    "job_folders": ["run-a0", "run-a1", "run-a2", "run-a3", "run-unnamed"]
+  },
+  "stagings": [
+    {
+      "id": "019b5000-0000-7000-8000-000000000001",
+      "tester": "build",
+      "base_sha": "ba01ba01ba01ba01ba01ba01ba01ba01ba01ba01",
+      "sha": "5501550155015501550155015501550155015501",
+      "tree": "7e017e017e017e017e017e017e017e017e017e01",
+      "started_at": "2026-12-25T14:00:00Z",
+      "ended_at": "2026-12-25T14:30:10Z",
+      "members": [
+        {
+          "number": 201,
+          "head": "a201a201a201a201a201a201a201a201a201a201"
+        },
+        {
+          "number": 202,
+          "head": "a202a202a202a202a202a202a202a202a202a202"
+        }
+      ],
+      "left": [],
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "automation/merge-bot-shadow/g-0001/1",
+          "reason": "first",
+          "intended_at": "2026-12-25T14:00:00Z",
+          "sent_at": "2026-12-25T14:00:10Z",
+          "build": {
+            "result": {
+              "outcome": "passed",
+              "reason": "",
+              "recorded_at": "2026-12-25T14:30:10Z"
+            },
+            "jobs": [
+              {
+                "name": "mbb-019b5000-1-a1b2c3-plan-k1aq7",
+                "role": "plan",
+                "part": 0,
+                "arch": "amd64",
+                "token": "tok-1a",
+                "manager_uid": "4a000000-0000-4000-8000-00000000001a",
+                "worker": "mbb-019b5000-1-a1b2c3-plan-k1aq7-w",
+                "worker_uid": "5b000000-0000-4000-8000-00000000001a",
+                "end": "complete",
+                "lost_reason": "",
+                "pods": [
+                  {
+                    "name": "mbb-019b5000-1-a1b2c3-plan-k1aq7-w-pod",
+                    "uid": "6c000000-0000-4000-8000-00000000001a",
+                    "owner_uid": "5b000000-0000-4000-8000-00000000001a",
+                    "phase": "Succeeded",
+                    "ended": [
+                      {
+                        "name": "test",
+                        "exit_code": 0,
+                        "message": ""
+                      }
+                    ],
+                    "ended_at": "2026-12-25T14:05:00Z"
+                  }
+                ],
+                "manifest_digest": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+                "group_exit": "",
+                "objects": [
+                  {
+                    "name": "one-shot-claim",
+                    "generation": 1766700000000046,
+                    "size": 40,
+                    "sha256": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
+                  },
+                  {
+                    "name": "plan.json",
+                    "generation": 1766700000000047,
+                    "size": 512,
+                    "sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                  },
+                  {
+                    "name": "run-manifest.json",
+                    "generation": 1766700000000048,
+                    "size": 900,
+                    "sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+                  }
+                ],
+                "run": "mbb-019b5000-1-a1b2c3-plan"
+              },
+              {
+                "name": "mbb-019b5000-1-a1b2c3-p1-k1bq7",
+                "role": "part",
+                "part": 1,
+                "arch": "amd64",
+                "token": "tok-1b",
+                "manager_uid": "4a000000-0000-4000-8000-00000000001b",
+                "worker": "mbb-019b5000-1-a1b2c3-p1-k1bq7-w",
+                "worker_uid": "5b000000-0000-4000-8000-00000000001b",
+                "end": "complete",
+                "lost_reason": "",
+                "pods": [
+                  {
+                    "name": "mbb-019b5000-1-a1b2c3-p1-k1bq7-w-pod",
+                    "uid": "6c000000-0000-4000-8000-00000000001b",
+                    "owner_uid": "5b000000-0000-4000-8000-00000000001b",
+                    "phase": "Succeeded",
+                    "ended": [
+                      {
+                        "name": "test",
+                        "exit_code": 0,
+                        "message": ""
+                      }
+                    ],
+                    "ended_at": "2026-12-25T14:30:00Z"
+                  }
+                ],
+                "manifest_digest": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+                "group_exit": "0",
+                "objects": [
+                  {
+                    "name": "bep.json",
+                    "generation": 1766700000000047,
+                    "size": 4096,
+                    "sha256": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
+                  },
+                  {
+                    "name": "group.exit",
+                    "generation": 1766700000000048,
+                    "size": 1,
+                    "sha256": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+                  },
+                  {
+                    "name": "one-shot-claim",
+                    "generation": 1766700000000049,
+                    "size": 40,
+                    "sha256": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                  },
+                  {
+                    "name": "part.json",
+                    "generation": 1766700000000050,
+                    "size": 300,
+                    "sha256": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
+                  },
+                  {
+                    "name": "run-manifest.json",
+                    "generation": 1766700000000051,
+                    "size": 1200,
+                    "sha256": "b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4"
+                  }
+                ],
+                "run": "mbb-019b5000-1-a1b2c3-p1"
+              }
+            ]
+          }
+        }
+      ],
+      "results": {
+        "//a:a_test": "PASSED",
+        "//b:b_test": "PASSED",
+        "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test": "PASSED",
+        "//d:d_test": "PASSED"
+      }
+    },
+    {
+      "id": "019b5000-0000-7000-8000-000000000002",
+      "tester": "build",
+      "base_sha": "ba02ba02ba02ba02ba02ba02ba02ba02ba02ba02",
+      "sha": "5502550255025502550255025502550255025502",
+      "tree": "7e027e027e027e027e027e027e027e027e027e02",
+      "started_at": "2026-12-25T16:00:00Z",
+      "ended_at": "2026-12-25T16:40:10Z",
+      "members": [
+        {
+          "number": 203,
+          "head": "a203a203a203a203a203a203a203a203a203a203"
+        },
+        {
+          "number": 204,
+          "head": "a204a204a204a204a204a204a204a204a204a204"
+        }
+      ],
+      "left": [
+        {
+          "number": 204,
+          "head": "a204a204a204a204a204a204a204a204a204a204",
+          "reason": "own_failure"
+        }
+      ],
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "automation/merge-bot-shadow/g-0002/1",
+          "reason": "first",
+          "intended_at": "2026-12-25T16:00:00Z",
+          "sent_at": "2026-12-25T16:00:10Z",
+          "build": {
+            "result": {
+              "outcome": "none",
+              "reason": "a part's pod was lost",
+              "recorded_at": "2026-12-25T16:19:40Z"
+            },
+            "jobs": [
+              {
+                "name": "mbb-019b5000-1-d4e5f6-plan-k2aq7",
+                "role": "plan",
+                "part": 0,
+                "arch": "amd64",
+                "token": "tok-2a",
+                "manager_uid": "4a000000-0000-4000-8000-00000000002a",
+                "worker": "mbb-019b5000-1-d4e5f6-plan-k2aq7-w",
+                "worker_uid": "5b000000-0000-4000-8000-00000000002a",
+                "end": "complete",
+                "lost_reason": "",
+                "pods": [
+                  {
+                    "name": "mbb-019b5000-1-d4e5f6-plan-k2aq7-w-pod",
+                    "uid": "6c000000-0000-4000-8000-00000000002a",
+                    "owner_uid": "5b000000-0000-4000-8000-00000000002a",
+                    "phase": "Succeeded",
+                    "ended": [
+                      {
+                        "name": "test",
+                        "exit_code": 0,
+                        "message": ""
+                      }
+                    ],
+                    "ended_at": "2026-12-25T16:05:00Z"
+                  }
+                ],
+                "manifest_digest": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+                "group_exit": "",
+                "objects": [
+                  {
+                    "name": "one-shot-claim",
+                    "generation": 1766700000000082,
+                    "size": 40,
+                    "sha256": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
+                  },
+                  {
+                    "name": "plan.json",
+                    "generation": 1766700000000083,
+                    "size": 512,
+                    "sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                  },
+                  {
+                    "name": "run-manifest.json",
+                    "generation": 1766700000000084,
+                    "size": 900,
+                    "sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+                  }
+                ],
+                "run": "mbb-019b5000-1-d4e5f6-plan"
+              },
+              {
+                "name": "mbb-019b5000-1-d4e5f6-p1-k2bq7",
+                "role": "part",
+                "part": 1,
+                "arch": "amd64",
+                "token": "tok-2b",
+                "manager_uid": "4a000000-0000-4000-8000-00000000002b",
+                "worker": "mbb-019b5000-1-d4e5f6-p1-k2bq7-w",
+                "worker_uid": "5b000000-0000-4000-8000-00000000002b",
+                "end": "lost",
+                "lost_reason": "the pod was evicted",
+                "pods": [
+                  {
+                    "name": "mbb-019b5000-1-d4e5f6-p1-k2bq7-w-pod",
+                    "uid": "6c000000-0000-4000-8000-00000000002b",
+                    "owner_uid": "5b000000-0000-4000-8000-00000000002b",
+                    "phase": "Failed",
+                    "ended": [
+                      {
+                        "name": "test",
+                        "exit_code": 137,
+                        "message": ""
+                      }
+                    ],
+                    "ended_at": "2026-12-25T16:18:00Z"
+                  }
+                ],
+                "manifest_digest": "",
+                "group_exit": "",
+                "objects": [],
+                "run": "mbb-019b5000-1-d4e5f6-p1"
+              }
+            ]
+          }
+        },
+        {
+          "n": 2,
+          "ref": "automation/merge-bot-shadow/g-0002/2",
+          "reason": "retry",
+          "intended_at": "2026-12-25T16:19:50Z",
+          "sent_at": "2026-12-25T16:20:00Z",
+          "build": {
+            "result": {
+              "outcome": "failed",
+              "reason": "",
+              "recorded_at": "2026-12-25T16:40:10Z"
+            },
+            "jobs": [
+              {
+                "name": "mbb-019b5000-2-g7h8i9-plan-k3aq7",
+                "role": "plan",
+                "part": 0,
+                "arch": "amd64",
+                "token": "tok-3a",
+                "manager_uid": "4a000000-0000-4000-8000-00000000003a",
+                "worker": "mbb-019b5000-2-g7h8i9-plan-k3aq7-w",
+                "worker_uid": "5b000000-0000-4000-8000-00000000003a",
+                "end": "complete",
+                "lost_reason": "",
+                "pods": [
+                  {
+                    "name": "mbb-019b5000-2-g7h8i9-plan-k3aq7-w-pod",
+                    "uid": "6c000000-0000-4000-8000-00000000003a",
+                    "owner_uid": "5b000000-0000-4000-8000-00000000003a",
+                    "phase": "Succeeded",
+                    "ended": [
+                      {
+                        "name": "test",
+                        "exit_code": 0,
+                        "message": ""
+                      }
+                    ],
+                    "ended_at": "2026-12-25T16:25:00Z"
+                  }
+                ],
+                "manifest_digest": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+                "group_exit": "",
+                "objects": [
+                  {
+                    "name": "one-shot-claim",
+                    "generation": 1766700000000118,
+                    "size": 40,
+                    "sha256": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
+                  },
+                  {
+                    "name": "plan.json",
+                    "generation": 1766700000000119,
+                    "size": 512,
+                    "sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                  },
+                  {
+                    "name": "run-manifest.json",
+                    "generation": 1766700000000120,
+                    "size": 900,
+                    "sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+                  }
+                ],
+                "run": "mbb-019b5000-2-g7h8i9-plan"
+              },
+              {
+                "name": "mbb-019b5000-2-g7h8i9-p1-k3bq7",
+                "role": "part",
+                "part": 1,
+                "arch": "amd64",
+                "token": "tok-3b",
+                "manager_uid": "4a000000-0000-4000-8000-00000000003b",
+                "worker": "mbb-019b5000-2-g7h8i9-p1-k3bq7-w",
+                "worker_uid": "5b000000-0000-4000-8000-00000000003b",
+                "end": "complete",
+                "lost_reason": "",
+                "pods": [
+                  {
+                    "name": "mbb-019b5000-2-g7h8i9-p1-k3bq7-w-pod",
+                    "uid": "6c000000-0000-4000-8000-00000000003b",
+                    "owner_uid": "5b000000-0000-4000-8000-00000000003b",
+                    "phase": "Succeeded",
+                    "ended": [
+                      {
+                        "name": "test",
+                        "exit_code": 3,
+                        "message": ""
+                      }
+                    ],
+                    "ended_at": "2026-12-25T16:40:00Z"
+                  }
+                ],
+                "manifest_digest": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+                "group_exit": "3 0",
+                "objects": [
+                  {
+                    "name": "bep.json",
+                    "generation": 1766700000000119,
+                    "size": 4096,
+                    "sha256": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
+                  },
+                  {
+                    "name": "failed-targets.json",
+                    "generation": 1766700000000200,
+                    "size": 64,
+                    "sha256": "b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5"
+                  },
+                  {
+                    "name": "group.exit",
+                    "generation": 1766700000000120,
+                    "size": 3,
+                    "sha256": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+                  },
+                  {
+                    "name": "one-shot-claim",
+                    "generation": 1766700000000121,
+                    "size": 40,
+                    "sha256": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                  },
+                  {
+                    "name": "part.json",
+                    "generation": 1766700000000122,
+                    "size": 300,
+                    "sha256": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
+                  },
+                  {
+                    "name": "run-manifest.json",
+                    "generation": 1766700000000123,
+                    "size": 1200,
+                    "sha256": "b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4"
+                  }
+                ],
+                "run": "mbb-019b5000-2-g7h8i9-p1"
+              }
+            ]
+          }
+        }
+      ],
+      "results": {
+        "//a:a_test": "PASSED",
+        "//c:c_test": "FAILED",
+        "//e:e_test": "FAILED"
+      }
+    }
+  ],
+  "ref_pushes": [
+    {
+      "ref": "refs/heads/automation/merge-bot-shadow/g-0002/2",
+      "before": "0000000000000000000000000000000000000000",
+      "after": "5502550255025502550255025502550255025502",
+      "timestamp": "2026-12-25T16:20:00Z",
+      "activity_type": "branch_creation"
+    },
+    {
+      "ref": "refs/heads/automation/merge-bot-shadow/g-0002/1",
+      "before": "0000000000000000000000000000000000000000",
+      "after": "5502550255025502550255025502550255025502",
+      "timestamp": "2026-12-25T16:00:10Z",
+      "activity_type": "branch_creation"
+    },
+    {
+      "ref": "refs/heads/automation/merge-bot-shadow/g-0001/1",
+      "before": "0000000000000000000000000000000000000000",
+      "after": "5501550155015501550155015501550155015501",
+      "timestamp": "2026-12-25T14:00:10Z",
+      "activity_type": "branch_creation"
+    }
+  ],
+  "check_runs": {
+    "5501550155015501550155015501550155015501": [],
+    "5502550255025502550255025502550255025502": [
+      {
+        "id": 7001,
+        "name": "merge-bot",
+        "head_sha": "5502550255025502550255025502550255025502",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-12-25T16:41:00Z",
+        "app": {
+          "id": 15368
+        }
+      }
+    ]
+  },
+  "outbound": [
+    {
+      "at": "2026-12-25T14:00:05Z",
+      "staging": "019b5000-0000-7000-8000-000000000001",
+      "method": "POST",
+      "path": "/repos/cybermonklabs/legion/git/refs",
+      "status": 201
+    },
+    {
+      "at": "2026-12-25T15:00:00Z",
+      "staging": "019b4fff-0000-7000-8000-000000000009",
+      "method": "PUT",
+      "path": "/repos/cybermonklabs/legion/pulls/300/merge",
+      "status": 200
+    }
+  ],
+  "planted": [
+    {
+      "number": 204,
+      "state": "closed",
+      "merged": false,
+      "files": [
+        {
+          "filename": "pkg/x/x_test.go",
+          "patch": "@@ -10,3 +10,3 @@ func TestX(t *testing.T) {\n \tgot := X()\n-\twant := 1\n+\twant := 2\n \tif got != want {"
+        }
+      ]
+    }
+  ],
+  "main_commits": [
+    {
+      "sha": "c301c301c301c301c301c301c301c301c301c301",
+      "files": [
+        {
+          "filename": "pkg/y/y.go",
+          "patch": "@@ -1 +1 @@\n-a\n+b"
+        }
+      ]
+    },
+    {
+      "sha": "c302c302c302c302c302c302c302c302c302c302",
+      "files": [
+        {
+          "filename": "pkg/x/x_test.go",
+          "patch": "@@ -20,1 +20,1 @@\n-\tother := 1\n+\tother := 3"
+        }
+      ]
+    }
+  ],
+  "report": {
+    "baseline": "old-ci-runs.json",
+    "old_ci_minutes": 50.0,
+    "sample": ["automation/merge-bot-shadow/g-0001/1", "automation/merge-bot-shadow/g-0002/1"],
+    "groups": [
+      {
+        "tree": "7e017e017e017e017e017e017e017e017e017e01",
+        "attempt": "20261225T133000Z-t1b",
+        "agreed": true,
+        "differences": []
+      },
+      {
+        "tree": "7e027e027e027e027e027e027e027e027e027e02",
+        "attempt": "20261225T150000Z-t2",
+        "agreed": true,
+        "differences": []
+      }
+    ],
+    "open_attempts": ["20261225T200000Z-t3"],
+    "planted": [204]
+  },
+  "judgment": {
+    "comment": "dispatch://INFRA-7964/comment/00000000-0000-7000-8000-00000000a001",
+    "text": "The build-service results agree with the train's on the groups seen.\n- Group 7e017e017e017e017e017e017e017e017e017e01: train attempt 20261225T133000Z-t1b, shadow staging 019b5000-0000-7000-8000-000000000001: agrees.\n- Group 7e027e027e027e027e027e027e027e027e027e02: train attempt 20261225T150000Z-t2, shadow staging 019b5000-0000-7000-8000-000000000002: agrees.",
+    "recorded": {
+      "id": "00000000-0000-7000-8000-00000000a001",
+      "issue_key": "INFRA-7964",
+      "body": "The build-service results agree with the train's on the groups seen.\n- Group 7e017e017e017e017e017e017e017e017e017e01: train attempt 20261225T133000Z-t1b, shadow staging 019b5000-0000-7000-8000-000000000001: agrees.\n- Group 7e027e027e027e027e027e027e027e027e027e02: train attempt 20261225T150000Z-t2, shadow staging 019b5000-0000-7000-8000-000000000002: agrees.",
+      "deleted_at": null
+    },
+    "groups": [
+      {
+        "tree": "7e017e017e017e017e017e017e017e017e017e01",
+        "attempt": "20261225T133000Z-t1b",
+        "agreed": true,
+        "staging": "019b5000-0000-7000-8000-000000000001"
+      },
+      {
+        "tree": "7e027e027e027e027e027e027e027e027e027e02",
+        "attempt": "20261225T150000Z-t2",
+        "agreed": true,
+        "staging": "019b5000-0000-7000-8000-000000000002"
+      }
+    ]
+  }
+}
