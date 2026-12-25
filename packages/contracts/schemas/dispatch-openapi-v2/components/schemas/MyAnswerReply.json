@@ -30,6 +30,12 @@
     },
     "id": {
       "type": "string"
+    },
+    "question_document": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

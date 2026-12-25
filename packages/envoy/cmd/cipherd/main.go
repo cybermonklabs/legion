@@ -384,7 +384,7 @@ func main() {
 	fatal(err)
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
 		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors,
-		PaneRegistrars: cfg.PaneRegistrars, KeysWaitArm: giveUp}
+		PaneRegistrars: cfg.PaneRegistrars, ActorPilot: cfg.ActorPilot, KeysWaitArm: giveUp}
 	logIntrospectors(cfg)
 	slog.Info("pane-session registrars", "entries", len(cfg.PaneRegistrars))
 	var holdGate *hold.Gate
@@ -1378,7 +1378,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		githubApp,
 		secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
 		secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.PolicyConfiguration.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: azureKubernetes(cfg), Retry: retry},
-		&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, Retry: retry},
+		&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, MintSources: cfg.GoogleMintSources, Retry: retry},
 		&secrets.AnthropicFederation{
 			Accounts:      cfg.PolicyConfiguration.ServiceAccounts,
 			IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).Read,
