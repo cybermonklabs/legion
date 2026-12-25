@@ -656,3 +656,59 @@ func TestAReadOfASHA256WorkspaceLeavesOutTheCommitOriginHolds(t *testing.T) {
 		t.Fatalf("the launcher was sent %+v, want a read with no merged head, then one with the 64-digit %s", sent, published)
 	}
 }
+
+// A pod made before 64-digit merged heads refuses the read again as malformed. Its first answer
+// still shows the clean case: every listed commit an origin tip, the list whole, the working copy
+// unchanged. Any other first answer stands as the pod read it.
+func TestAnOlderLaunchersWholeAnswerOfCommitsOriginHoldsReadsAsNoWork(t *testing.T) {
+	t.Parallel()
+	published, other, unpushed, head := strings.Repeat("ab", 32), strings.Repeat("12", 32), strings.Repeat("cd", 32), strings.Repeat("ef", 32)
+	for _, tc := range []struct {
+		name    string
+		work    []string
+		count   int
+		changed bool
+		clean   bool
+	}{
+		{name: "every commit an origin tip", work: []string{published, other}, count: 2, clean: true},
+		{name: "control: one commit origin lacks", work: []string{published, unpushed}, count: 2},
+		{name: "control: a changed working copy", work: []string{published}, count: 1, changed: true},
+		{name: "control: a list cut short of its count", work: []string{published}, count: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil,
+				withOptions(func(o *Options) {
+					o.OriginTips = func(context.Context, ghrepo.Repository) (map[string]bool, error) {
+						return map[string]bool{published: true, other: true, head: tc.changed}, nil
+					}
+				}),
+				withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+					for _, merged := range request.MergedHeads {
+						if len(merged) != 40 {
+							return shimwire.WorkspaceWorkResult{ID: request.ID, Error: "malformed frame: workspace-work mergedHeads 0, " + strconv.Quote(merged) + ", is not a commit id"}
+						}
+					}
+					return shimwire.WorkspaceWorkResult{ID: request.ID, OK: true, Head: head, Changed: tc.changed, Count: tc.count, Commits: tc.work, SideHeads: true}
+				}))
+			loc := g.spawn(workerSpec(t))
+
+			work, err := g.r.PodWorkspaceWork(g.ctx, testTree, false, nil)
+			if err != nil {
+				t.Fatalf("the read through the older launcher: %v", err)
+			}
+			if work.PodUID != loc.Sandbox.PodUID {
+				t.Fatalf("the read read pod %s, want %s", work.PodUID, loc.Sandbox.PodUID)
+			}
+			if tc.clean {
+				if len(work.Commits) != 0 || work.Count != 0 || !slices.Equal(work.OriginHeld, tc.work) {
+					t.Fatalf("the read = %+v, want no work and %v held by origin", work, tc.work)
+				}
+				return
+			}
+			if !slices.Equal(work.Commits, tc.work) || work.Count != tc.count || len(work.OriginHeld) != 0 {
+				t.Fatalf("the read = %+v, want the first answer %v (count %d) as work and nothing held by origin", work, tc.work, tc.count)
+			}
+		})
+	}
+}
