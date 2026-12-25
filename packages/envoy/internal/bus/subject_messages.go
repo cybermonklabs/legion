@@ -214,6 +214,7 @@ func (c *Client) answerStreamRead(ctx context.Context, read StreamRead, request 
 // goes to the default JetStream API prefix (`$JS.API.`), where every connection of this module
 // sends its own. A refusal of the send while nats.go reconnects the connection is ErrReconnecting
 // (Reconnecting); the stream's error answer is named by streamAnswer.
+// Under AskAgain the request is asked again while no leader answers it.
 func (c *Client) leaderMessageGet(ctx context.Context, read StreamRead, request any) (SubjectMessage, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -225,11 +226,18 @@ func (c *Client) leaderMessageGet(ctx context.Context, read StreamRead, request 
 	}
 	ctx, cancel := c.requestBoundAs(ctx, TimedRequest{Op: TimedRead, Subject: read.Subject})
 	defer cancel()
+	return askLeader(ctx, func(ctx context.Context) (SubjectMessage, error) {
+		return c.askMessageGet(ctx, conn, read.Stream, body)
+	})
+}
+
+// askMessageGet is one send of body, a stream message get, to stream's leader on conn (leaderMessageGet).
+func (c *Client) askMessageGet(ctx context.Context, conn *nats.Conn, stream string, body []byte) (SubjectMessage, error) {
 	if err := c.connectionReady(ctx, conn); err != nil {
 		return SubjectMessage{}, err
 	}
 	reply, _, err := Bounded(ctx, nil, func() (*nats.Msg, error) {
-		return conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", read.Stream), body)
+		return conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), body)
 	})
 	if err != nil {
 		return SubjectMessage{}, c.readConnectionError(err)
