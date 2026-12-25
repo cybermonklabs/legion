@@ -107,8 +107,9 @@ The server can infer the role from the slug and refuse deletion with its own exp
 When you choose **Delete**, the page checks whether deletion is recoverable.
 If deletion would be permanent, the page refuses a project document or a closed issue's document instead of asking for confirmation.
 If a dialog opens, it asks `Delete <name>?` and says whether the delete is recoverable.
-Choose **Cancel** or close the dialog to stop an unsent request.
-After the page sends the request, closing the dialog cannot stop it or its retries.
+Choose **Cancel** or close the dialog to stop its check before the page sends a new request.
+This includes the check before a retry you start.
+Closing the dialog cannot withdraw a request the page already sent.
 
 Dispatch reads the `document_delete` flag from the file named by `DISPATCH_DOCUMENT_DELETE_FILE`.
 Its values are `off` for no projects (the default), `project:<KEY>` for one project, and `on` for all projects.
@@ -154,9 +155,10 @@ If the setting or count changes in another way and the new setting allows deleti
 If the new setting disallows deletion, the dialog shows the refusal instead.
 An earlier send without a count also needs fresh confirmation if the current count is above zero.
 If the check fails, the page reports that it could not check and sends nothing more.
-If a sent delete stays unconfirmed after the dialog closes, the notice stays under **Pending changes**, even after a reload.
+If the dialog closes but the document view stays open, the unconfirmed notice can stay beside **Delete**.
+When you leave the document view, the browser keeps an unconfirmed delete under **Pending changes**, even after a reload.
 The notice tells you to check the issue's **Artifacts** tab or the project's **Documents** list.
-If a retry asks for fresh confirmation after the dialog closes, open the document again.
+If **Pending changes** asks for fresh confirmation, open the document and confirm again.
 After `503 TRANSACTION_OUTCOME_UNKNOWN`, the change may have committed.
 Before trying again, reload the page or read the exact document with `dispatch api --path /api/v1/artifacts/<full-ID>/text`.
 A `410 ARTIFACT_DELETED` text response means the mark is present.
