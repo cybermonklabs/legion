@@ -136,9 +136,9 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 			pending[write.key] = true
 		}
 		for _, launch := range launches {
-			key := record.LaunchKey{Claim: launch.token, Generation: launch.generation}
 			switch {
 			case launch.err != nil:
+				key := record.LaunchKey{Claim: launch.token, Generation: launch.generation}
 				reason := totalsFailure(launch.err)
 				w.logNoTotals(launch.token, launch.generation, reason, launch.at.Sub(started))
 				if finalsFollow(launch.err) {
@@ -149,9 +149,8 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 				} else if reason == "no connection" {
 					gone = append(gone, launch.token)
 				}
-			case launch.totals.Generation != launch.generation:
-				w.logNoTotals(launch.token, launch.generation, "another launch answered", launch.at.Sub(started))
 			default:
+				key := record.LaunchKey{Claim: launch.token, Generation: launch.totals.Generation}
 				reads[key] = record.LaunchRead{Totals: launch.totals.Totals, At: launch.at}
 			}
 		}

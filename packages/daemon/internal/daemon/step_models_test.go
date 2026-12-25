@@ -580,6 +580,77 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 	})
 }
 
+func TestATotalsReadKeepsTheReplacementConnectionsGeneration(t *testing.T) {
+	t.Parallel()
+	walk := newTotalsWalk(t, nil)
+	listener, err := stream.Listen(t.Context(), "tcp://127.0.0.1:0", func(bootToken string) (claim.Token, uint64, bool, bool, error) {
+		switch bootToken {
+		case "first-launch":
+			return totalsPlanner, 2, false, true, nil
+		case "replacement-launch":
+			return totalsPlanner, 3, false, true, nil
+		default:
+			return "", 0, false, false, nil
+		}
+	}, stream.Options{RPCTimeout: time.Second, Log: quietLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := dialHelloUntilAcked(t, listener.Addr(), shimwire.Hello2{BootToken: "first-launch", ModelTotals: true})
+	if got := testwait.Receive(t, "the original worker registration", listener.Events()); got != (stream.Hello{Claim: totalsPlanner, Generation: 2}) {
+		t.Fatalf("the original registration was %#v, want the planner on launch 2", got)
+	}
+
+	lookup, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(resume)
+	walk.sup.deps.Conns = totalsConnLookup(func(token claim.Token) (runtime.Conn, bool) {
+		close(lookup)
+		<-release
+		return listener.Conn(token)
+	})
+	sampled := make(chan workflow.FactReads, 1)
+	go func() {
+		reads, _ := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner})
+		sampled <- reads
+	}()
+
+	testwait.Receive(t, "the totals reader reaching the connection lookup", lookup)
+	if err := old.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the original worker disconnecting", listener.Events()); got != (stream.Closed{Claim: totalsPlanner}) {
+		t.Fatalf("the listener reported %#v, want the original planner disconnect", got)
+	}
+	replacement := dialHelloUntilAcked(t, listener.Addr(), shimwire.Hello2{BootToken: "replacement-launch", ModelTotals: true})
+	if got := testwait.Receive(t, "the replacement worker registration", listener.Events()); got != (stream.Hello{Claim: totalsPlanner, Generation: 3}) {
+		t.Fatalf("the replacement registration was %#v, want the planner on launch 3", got)
+	}
+
+	resume()
+	frame := replacement.next()
+	read, ok := frame.(shimwire.ModelTotals)
+	if !ok {
+		t.Fatalf("the replacement received %#v, want a model totals request", frame)
+	}
+	counts := []shimwire.ModelCount{{Model: stepRecordsModel, Calls: 1}}
+	totals := shimwire.Totals{Read: 1, SetModel: stepRecordsModel, Counts: counts}
+	replacement.send(shimwire.ModelTotalsResult{ID: read.ID, OK: true, Totals: &totals})
+
+	reads := testwait.Receive(t, "the replacement worker's totals", sampled)
+	key := record.LaunchKey{Claim: totalsPlanner, Generation: 3}
+	if got, ok := reads[key]; len(reads) != 1 || !ok || got.Totals.Read != 1 || !slices.Equal(got.Totals.Counts, counts) {
+		t.Fatalf("totals read returned %#v, want one call keyed to the planner on launch 3", reads)
+	}
+	walk.unbounded(t)
+}
+
+type totalsConnLookup func(claim.Token) (runtime.Conn, bool)
+
+func (lookup totalsConnLookup) Conn(token claim.Token) (runtime.Conn, bool) {
+	return lookup(token)
+}
+
 const totalsPlanner = claim.Token("planner")
 
 type totalsWalk struct {
