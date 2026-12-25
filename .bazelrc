@@ -63,3 +63,5 @@ build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
 test:ci --test_timeout=300,300,900,4200
+test:ci --runs_per_test=3
+test:ci --local_test_jobs=1

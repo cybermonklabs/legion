@@ -546,3 +546,16 @@ filegroup(
     ),
     visibility = ["//visibility:public"],
 )
+
+# keep
+tool_harness_test(
+    name = "row315_main_harness_test",
+    size = "small",
+    src = "row315m/.github/scripts/check-private-names.test.sh",
+    data = [
+        "row315m/.github/scripts/check-private-names.sh",
+        "row315m/.github/scripts/check-private-names-test-lib.sh",
+        "row315m/bazel/sh/test-lib.sh",
+    ],
+    tools = ["git"],
+)
