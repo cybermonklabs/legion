@@ -1,18 +1,21 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 const EASE_MS = 160;
 
 /** A box around one element whose height follows that element's smoothly while growing is true.
  *  When growing begins, the box takes as its least height its own height then, or floorSource's
  *  where that is taller (the text the box's words replace, drawn elsewhere), so words that
- *  replace a longer text do not pull what is below up; the least height holds only once the box
- *  draws something. When growing ends, the box eases to its element's own height and then lets
- *  layout size it again. */
+ *  replace a longer text do not pull what is below up. The least height holds while the box draws
+ *  something (filled); it is set in the same commit that fills the box, before the page lays the
+ *  box out at its first word's height, which would clamp a scrolled pane's place. When growing
+ *  ends, the box eases to its element's own height and then lets layout size it again. */
 export function useGrowingBox(
   growing: boolean,
-  floorSource?: Element | null
+  floorSource: Element | null,
+  filled: boolean
 ): (element: HTMLElement | null) => void {
   const [box, setBox] = useState<HTMLElement | null>(null);
+  const floor = useRef(0);
   useLayoutEffect(() => {
     if (box === null) return undefined;
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
@@ -33,7 +36,7 @@ export function useGrowingBox(
       const freed = window.setTimeout(free, EASE_MS + 40);
       return () => window.clearTimeout(freed);
     }
-    const floor = Math.max(
+    floor.current = Math.max(
       box.getBoundingClientRect().height,
       floorSource?.getBoundingClientRect().height ?? 0
     );
@@ -44,7 +47,7 @@ export function useGrowingBox(
       if (height === 0) {
         box.style.removeProperty("height");
       } else {
-        box.style.height = `${Math.max(floor, height)}px`;
+        box.style.height = `${Math.max(floor.current, height)}px`;
       }
     };
     follow();
@@ -52,5 +55,10 @@ export function useGrowingBox(
     if (inner !== null) watch.observe(inner);
     return () => watch.disconnect();
   }, [box, growing, floorSource]);
+  useLayoutEffect(() => {
+    if (box !== null && growing && filled && box.style.height === "") {
+      box.style.height = `${floor.current}px`;
+    }
+  }, [box, growing, filled]);
   return setBox;
 }

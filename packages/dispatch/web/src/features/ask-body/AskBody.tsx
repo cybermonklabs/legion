@@ -318,7 +318,8 @@ export function AskBody({
   const questionSlot = inBlock ? blockQuestionSlot : null;
   const questionBox = useGrowingBox(
     rewriting.running || rewriting.revealing,
-    questionSlot === null ? null : rewriting.blockText
+    questionSlot === null ? null : rewriting.blockText,
+    questionSlot === null || ownWording !== undefined
   );
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
   const menu = useAskCardMenu({

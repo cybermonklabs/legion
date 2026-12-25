@@ -25,8 +25,8 @@ function wordEnd(text: string, from: number, whole: boolean): number {
 }
 
 /** Characters a second that bring shown words lagging their newest frame by lag characters level
- *  with it in about one frame's time, so words keep coming between two frames and a frame's words
- *  do not land at once. */
+ *  with it in REVEAL_HORIZON_MS, so words keep coming between two frames and a frame's words do
+ *  not land at once. */
 export function revealRate(lag: number): number {
   return Math.min(
     CEILING_CHARACTERS_PER_SECOND,
