@@ -1,6 +1,6 @@
 package api
 
-const claimSuspensionRemovedContract = 20261223233348
+const claimSuspensionRemovedContract = 20261225163407
 
 func init() {
 	registerEntry(contractEntry{
