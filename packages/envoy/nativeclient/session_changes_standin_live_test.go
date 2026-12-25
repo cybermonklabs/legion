@@ -37,13 +37,22 @@ type headResponder struct {
 	retired uint64
 	// bindings is the binding of each context's challenge while its head stays as it is.
 	bindings map[string]native.ContextBinding
+	// first, where a test sets it, takes each request before the responder, and says whether it
+	// answered it.
+	first func(*nats.Msg) bool
 }
 
 // newHeadResponder answers the session's verbs, with the rig's context accepted under the
 // registration the rig's position names, following topics.
 func newHeadResponder(t *testing.T, r *liveRig, topics []string) *headResponder {
 	t.Helper()
-	h := &headResponder{t: t, r: r, heads: map[string]listenerwire.CatchupContextHead{}, bindings: map[string]native.ContextBinding{}, seq: r.registration - 1}
+	return newHeadResponderWith(t, r, topics, nil)
+}
+
+// newHeadResponderWith is newHeadResponder with first (headResponder.first).
+func newHeadResponderWith(t *testing.T, r *liveRig, topics []string, first func(*nats.Msg) bool) *headResponder {
+	t.Helper()
+	h := &headResponder{t: t, r: r, heads: map[string]listenerwire.CatchupContextHead{}, bindings: map[string]native.ContextBinding{}, seq: r.registration - 1, first: first}
 	h.heads[r.ctx] = h.registration(id.New(), topics, liveToken)
 	conn := r.cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
 	if _, err := conn.Subscribe(native.CatchupPrefix+"*.session."+liveSession+".*", h.serve); err != nil {
@@ -224,6 +233,9 @@ func (h *headResponder) challengeOf(cid string, head listenerwire.CatchupContext
 }
 
 func (h *headResponder) serve(msg *nats.Msg) {
+	if h.first != nil && h.first(msg) {
+		return
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	tokens := strings.Split(msg.Subject, ".")

@@ -148,21 +148,20 @@ body: |-
   `Session.Send` stores a session's own send under a publication id of 128
   random bits that every retry keeps (`Session.NewPublicationID`), so a lost
   acknowledgement's retry is answered duplicate and the stream keeps one copy.
-  A duplicate answer settles `stored` and keeps the charge, since the stream
-  holds the message whichever attempt stored it, a resend of an attempt whose
-  settle kept the charge and got no answer settles `uncertain`, and a
-  connection lost after the publish went out answers no acknowledgement, so
-  none of them gives back the charge of a message the stream may hold;
-  it reserves an agent's send with the catch-up service's sender budget before
-  it publishes, publishes nothing when the reservation goes unanswered or is
-  answered unavailable, returns the sender's empty budget as a retryable
-  `nativeclient.Unavailable` that names the reason `sender_rate_limited` and
-  the wait, after which the same publication id goes again, returns any other
-  refusal as the service answered it, settles the reservation by the publish's
-  answer under the instance the reservation named, and refuses before anything
-  is sent an envelope that does not validate (reason `envelope`), one with a
-  blank `payload_summary` and so no text to read among them, and a body past
-  the source admission limit (`too_large`). A one-line message, whose
+  Each call of an agent's send takes one charge of the sender's budget through
+  the catch-up service before it publishes, a call again under the same
+  publication id included, and nothing gives a charge back, whatever the stream
+  answers; a send of another source takes none. It publishes nothing when the
+  charge goes unanswered or is answered unavailable, returns the sender's empty
+  budget as a retryable `nativeclient.Unavailable` that names the reason
+  `sender_rate_limited` and the wait, after which the same publication id goes
+  again, and returns any other refusal as the service answered it
+  (`nativeclient.ChargeRefused`). It refuses with no charge an envelope that
+  does not validate (reason `envelope`), one with a blank `payload_summary` and
+  so no text to read among them, a subject that holds white space (`subject`),
+  and a message that is past the source admission limit with its headers
+  (`too_large`). A connection lost after the publish went out answers no
+  acknowledgement, since the stream may hold the message. A one-line message, whose
   `payload_summary` is its whole text and which carries no `payload`, is sent.
   Each connection a session opens, its first, each one after a lost connection
   and a new context's on a change of scope, presents the host's name, a space
