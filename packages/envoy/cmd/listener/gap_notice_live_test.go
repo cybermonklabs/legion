@@ -79,34 +79,50 @@ func (b *pacedBeat) endFirst() {
 // whichever comes first, so a beat that still runs in the stop reports the refused post every time.
 func TestAPacedBeatEndsBeforeTheStopOfAListenerStartedAfterIt(t *testing.T) {
 	t.Parallel()
-	beat := startPacedBeat(t, 10*time.Millisecond)
-	stopping, secondRefused := make(chan struct{}), make(chan struct{})
-	answered := make(chan struct{}, 1)
-	var refusals atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-stopping:
-			if refusals.Add(1) == 2 {
-				close(secondRefused)
-			}
-			http.Error(w, "the listener is stopping", http.StatusServiceUnavailable)
-		default:
-			select {
-			case answered <- struct{}{}:
-			default:
-			}
-		}
-	}))
-	t.Cleanup(func() {
-		close(stopping)
-		select {
-		case <-secondRefused:
-		case <-beat.done:
-		}
-		server.Close()
-	})
-	beat.set("ses_paced_beat", server.Listener.Addr().(*net.TCPAddr).Port, consumerRegistration("ses_paced_beat", "epoch-1"))
-	testwait.Receive(t, "the paced beat's first answered post", answered)
+	const sessionID = "ses_paced_beat"
+	registration := consumerRegistration(sessionID, "epoch-1")
+	for _, tc := range []struct {
+		name string
+		turn func(beat *pacedBeat, earlier, later int)
+	}{
+		{"a session set to it", func(beat *pacedBeat, _, later int) { beat.set(sessionID, later, registration) }},
+		{"a session moved to it", func(beat *pacedBeat, earlier, later int) { beat.move(earlier, later) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			earlier := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			t.Cleanup(earlier.Close)
+			beat := startPacedBeat(t, 10*time.Millisecond)
+			beat.set(sessionID, earlier.Listener.Addr().(*net.TCPAddr).Port, registration)
+			stopping, secondRefused := make(chan struct{}), make(chan struct{})
+			answered := make(chan struct{}, 1)
+			var refusals atomic.Int32
+			later := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				select {
+				case <-stopping:
+					if refusals.Add(1) == 2 {
+						close(secondRefused)
+					}
+					http.Error(w, "the listener is stopping", http.StatusServiceUnavailable)
+				default:
+					select {
+					case answered <- struct{}{}:
+					default:
+					}
+				}
+			}))
+			t.Cleanup(func() {
+				close(stopping)
+				select {
+				case <-secondRefused:
+				case <-beat.done:
+				}
+				later.Close()
+			})
+			tc.turn(beat, earlier.Listener.Addr().(*net.TCPAddr).Port, later.Listener.Addr().(*net.TCPAddr).Port)
+			testwait.Receive(t, "the paced beat's first answered post to the later listener", answered)
+		})
+	}
 }
 
 func (b *pacedBeat) set(sessionID string, port int, body string) {
