@@ -467,6 +467,75 @@ func TestAFallbackNoticeCopiesALiveControllerLinkWithoutAMentionIntent(t *testin
 	}
 }
 
+func TestAFallbackKeepsItsOwnPostWhenAnotherCommentQuotesItsRowMarker(t *testing.T) {
+	t.Parallel()
+	base, token := startScratchDispatch(t)
+	issue := createScratchDispatchIssue(t, base)
+	now := time.Now().UTC()
+	runner := &outbox{
+		dispatchProject: "LEGION",
+		dispatch:        dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)),
+		log:             quietLogger(),
+	}
+	post := func(t *testing.T, issue string, id int64, reason string) {
+		t.Helper()
+		if err := runner.noticeOnIssue(t.Context(), record.OutboxRow{ID: id, Issue: issue, CreatedAt: now}, noticeJob{
+			target:     notice.ControllerTarget,
+			escalation: record.Notice{Kind: record.TriageNotice, Reason: reason},
+		}); err != nil {
+			t.Fatalf("post fallback for row %d of %s: %v", id, issue, err)
+		}
+	}
+	t.Run("marker inside another fallback", func(t *testing.T) {
+		const quoted = "<!-- legion-outbox:72 -->"
+		for range 2 {
+			post(t, issue, 71, "The first notice quotes:\n"+quoted)
+			post(t, issue, 72, "The second notice still needs a post.")
+		}
+		got := map[string]int{}
+		for _, event := range postEvents(t, base, token, issue) {
+			if event.Type == "comment.created" && event.Actor.Kind == "session" && event.Actor.ID == "legion-daemon:LEGION" {
+				body := strings.TrimSpace(event.Payload.Body)
+				footer := body[strings.LastIndexByte(body, '\n')+1:]
+				got[footer]++
+				if footer == "<!-- legion-outbox:71 -->" && !strings.Contains(body, quoted) {
+					t.Fatalf("the first comment does not contain the quoted marker: %q", body)
+				}
+			}
+		}
+		if len(got) != 2 || got["<!-- legion-outbox:71 -->"] != 1 || got[quoted] != 1 {
+			t.Fatalf("terminal daemon markers = %v, want one fallback comment each for rows 71 and 72", got)
+		}
+	})
+	t.Run("terminal marker in a person's comment", func(t *testing.T) {
+		var ownIssue struct {
+			Key string `json:"key"`
+		}
+		dispatchCall(t, base, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEGION", "title": "A quoted marker from a person"}, &ownIssue)
+		const footer = "<!-- legion-outbox:73 -->"
+		dispatchCall(t, base, http.MethodPost, "/api/v1/issues/"+ownIssue.Key+"/comments",
+			map[string]string{"body": "A person posted this.\n\n" + footer}, nil)
+		for range 2 {
+			post(t, ownIssue.Key, 73, "The controller's notice was not delivered.")
+		}
+		var human, daemon int
+		for _, event := range postEvents(t, base, token, ownIssue.Key) {
+			if event.Type != "comment.created" || !strings.HasSuffix(strings.TrimSpace(event.Payload.Body), "\n"+footer) {
+				continue
+			}
+			switch {
+			case event.Actor.Kind == "user" && event.Actor.ID == "smoke":
+				human++
+			case event.Actor.Kind == "session" && event.Actor.ID == "legion-daemon:LEGION":
+				daemon++
+			}
+		}
+		if human != 1 || daemon != 1 {
+			t.Fatalf("terminal marker was posted %d times by a person and %d by the daemon, want one each", human, daemon)
+		}
+	})
+}
+
 func TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
