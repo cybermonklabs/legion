@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from bazel_patterns import path_of
+from ratchet_moves import consume_move
 
 EXCEPTIONS = Path("bazel/test-case-exceptions.tsv")
 HEADER = "public_target\trunner\tcase_id\tcap_seconds\tfrom"
@@ -154,6 +155,7 @@ def fragment_text(rows):
 
 
 def compare(head, before, defaults, problems, *, base_tests=None):
+    moved = {}
     for current, row in sorted(head.items()):
         label, runner, case = current
         where = f"{label} {runner} {case}"
@@ -177,9 +179,13 @@ def compare(head, before, defaults, problems, *, base_tests=None):
                 )
                 continue
             source = row.source
+            previous = consume_move(moved, source, current)
+            if previous is not None:
+                problems.append(f"{where}: from {source}: source already moved to {previous}")
+                continue
         elif row.source is not None and row.source != old.source:
             problems.append(
-                f"{where}: from is only for a newly moved or split exception"
+                f"{where}: from is only for a newly moved exception"
             )
         if row.cap > old.cap:
             problems.append(f"{where}: cap rose from {old.cap} to {row.cap} seconds")
