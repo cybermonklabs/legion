@@ -1,0 +1,21 @@
+r4-65c6f76f-bus exit=0 secs=20 database_skips=0 |      81 pass | fails: 
+r4-65c6f76f-cmd-dispatch exit=1 secs=324 FAIL	github.com/sjawhar/envoy/cmd/dispatch	198.150s |       1 fail     126 pass       1 skip | fails: TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed 
+r4-65c6f76f-listener-rolelane exit=0 secs=92 database-skips.sh: -run takes an anchored alternation of test names, ^(Name|Name|...)$, not "RoleLane" (usage: database-skips.sh --report FILE --package IMPORT_PATH [-run=PATTERN] [-skip=PATTERN] [--shard SHARD_TESTS DECLARED_TESTS] [--selected FILE] [--excluded FILE] [--expected-skips FILE] [--result FILE]) |      20 pass | fails: 
+r4-65c6f76f-outbox exit=0 secs=214 database_skips=0 |     176 pass | fails: 
+r4-65c6f76f-alone-TestABatchCutOffInFlightKeepsItsOrder exit=0 secs=33 database_skips=0 |       1 pass | fails: 
+r4-65c6f76f-alone-TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond exit=0 secs=15 database_skips=0 |       1 pass | fails: 
+r4-65c6f76f-alone-TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal exit=0 secs=17 database_skips=0 |       1 pass | fails: 
+r4-65c6f76f-alone-TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites exit=0 secs=27 database_skips=0 |       1 pass | fails: 
+r4-65c6f76f-alone-TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce exit=0 secs=39 database_skips=0 |       1 pass | fails: 
+r4-65c6f76f-alone-TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded exit=0 secs=73 database_skips=0 |       1 pass | fails: 
+r4-65c6f76f-alone-TestAnOutboxThatLosesNATSReleasesThePublisher exit=0 secs=53 database_skips=0 |       1 pass | fails: 
+r4-65c6f76f-alone-TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther exit=0 secs=39 database_skips=0 |       1 pass | fails: 
+r4-65c6f76f-alone-TestOnlyOneOutboxPublishesAtATime exit=0 secs=43 database_skips=0 |       1 pass | fails: 
+r4-65c6f76f-alone-TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop exit=0 secs=33 database_skips=0 |       1 pass | fails: 
+r4-65c6f76f-alone-TestTheOutboxDoesNotScanWhileIdle exit=0 secs=40 database_skips=0 |       1 pass | fails: 
+r4-65c6f76f-duty exit=0 secs=48 database_skips=0 |      21 pass | fails: 
+r4-65c6f76f-natsgrant exit=0 secs=9 database_skips=0 |      35 pass | fails: 
+r4-65c6f76f-graphcensus exit=0 secs=75 database_skips=0 |       1 pass | fails: 
+r4-65c6f76f-api-relay exit=0 secs=163 database_skips=0 |       1 pass | fails: 
+r4-65c6f76f-model exit=0 secs=3 database_skips=0 |       2 pass | fails: 
+BATCH DONE

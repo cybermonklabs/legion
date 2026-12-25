@@ -1,0 +1,48 @@
+== 15:35:00 build at 65c6f76f1c07cb8382127a9c5e12f887fbf0c5c2
+== 15:35:57 1. dev-stack at 65c6f76f1c07cb8382127a9c5e12f887fbf0c5c2; Dispatch pid 25404
+dispatch 1 at start: healthz 200 readyz 200 livez 204 {"ok":true,"db":true,"nats":true,"outbox_nats":true,"outbox_inbox":"confirmed","outbox_inbox_refused":null}
+signin 302
+{"key":"TREPLY","name":"tester reply path","open_asks":0,"gated_steps":[],"proven_sessions":false,"rank_revision":0,"created_at":"2026-12-25T15:35:57.859265Z","default_assignee":"ada@example.com","wri
+issue=TREPLY-1
+     40 201 
+after the first burst: 41 messages, 0 event ids twice, ascending: yes; unpublished events: 0
+== 15:36:09 2. natsd restarted under Dispatch: the probes sampled every 100 ms
+samples (count status-healthz status-readyz [outbox_nats,outbox_inbox,nats]):
+      6 200 200 [true,"confirmed",true]
+      6 200 200 [false,"not_subscribed",false]
+    238 200 200 [true,"confirmed",true]
+dispatch 1 after the restart: healthz 200 readyz 200 livez 204 {"ok":true,"db":true,"nats":true,"outbox_nats":true,"outbox_inbox":"confirmed","outbox_inbox_refused":null}
+== 15:36:52 2b. a backlog committed during a second natsd restart
+     40 201 
+dispatch 1 after the backlog: healthz 200 readyz 200 livez 204 {"ok":true,"db":true,"nats":true,"outbox_nats":true,"outbox_inbox":"confirmed","outbox_inbox_refused":null}
+after the backlog: 81 messages, 0 event ids twice, ascending: yes; unpublished events: 0
+== 15:37:08 3. a second Dispatch, on a database of its own, started with NATS down
+CREATE DATABASE
+dispatch 2 answered /livez after 13.3 s; alive: yes; listening" addr=127.0.0.1:19087 since_start_ms=13143
+dispatch 2, NATS down, read 1: healthz 200 readyz 200 livez 204 {"ok":true,"db":true,"nats":false,"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_refused":null}
+dispatch 2, NATS down, read 2: healthz 200 readyz 200 livez 204 {"ok":true,"db":true,"nats":false,"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_refused":null}
+dispatch 2, NATS down, read 3: healthz 200 readyz 200 livez 204 {"ok":true,"db":true,"nats":false,"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_refused":null}
+dispatch 2 signin 302
+dispatch 2 POST project with NATS down 201
+dispatch 2 issue TDOWN-1; 20 messages with NATS down:      20 201 
+dispatch 2's unpublished events with NATS down: 22
+dispatch 2 after its commits, NATS down: healthz 200 readyz 200 livez 204 {"ok":true,"db":true,"nats":false,"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_refused":null}
+== 15:37:32 3b. NATS let in at dispatch 2's address through a forwarder; the probes sampled every 100 ms
+samples (count healthz readyz [outbox_nats,outbox_inbox,nats]):
+      8 200 200 [false,"not_subscribed",false]
+      2 200 200 [true,"confirmed",false]
+    190 200 200 [true,"confirmed",true]
++0s dispatch 2's unpublished events: 0
+dispatch 2 once NATS is up: healthz 200 readyz 200 livez 204 {"ok":true,"db":true,"nats":true,"outbox_nats":true,"outbox_inbox":"confirmed","outbox_inbox_refused":null}
+dispatch 2's issue on the stream: 21 messages, 0 event ids twice, ascending: yes
+time=2026-12-25T15:37:13.601Z level=WARN msg="envoy nats reconnect attempt failed" name="dispatch-outbox legion@65c6f76f1c07cb8382127a9c5e12f887fbf0c5c2" servers=1 error="nats: no servers available for connection"
+time=2026-12-25T15:37:33.527Z level=INFO msg="envoy nats connected" name="dispatch-outbox legion@65c6f76f1c07cb8382127a9c5e12f887fbf0c5c2" server="1 of 1"
+time=2026-12-25T15:37:33.545Z level=INFO msg="dispatch outbox: took the publisher hold" instance=cba88c2c-ad4b-42a4-bdeb-cc71bd9e8d05 started=2026-12-25T15:37:33.5452493Z
+time=2026-12-25T15:37:33.634Z level=INFO msg="dispatch outbox: sent batch" instance=cba88c2c-ad4b-42a4-bdeb-cc71bd9e8d05 sent=22 published=22 first_id=1 last_id=22 started=2026-12-25T15:37:33.574Z
+dropped tester_down_24965
+== 15:38:11 4. a machine id that holds a double quote: config check, then a start with NATS up
+config check with ENVOY_MACHINE_ID=host"1: exit 1 ENVOY_MACHINE_ID: invalid 
+quoted machine id: the process exited with status 1
+time=2026-12-25T15:38:11.672Z level=ERROR msg="dispatch: resolve boot config" error="ENVOY_MACHINE_ID holds a wildcard, a space, a double quote, a character that does not print or a byte that is not UTF-8, so it names no machine a NATS grant is built for, or spells an outbox inbox whose refusal by t
+dropped tester_quoted_24965
+== 15:38:11 done

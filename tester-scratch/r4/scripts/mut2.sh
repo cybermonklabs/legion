@@ -6,7 +6,7 @@ set -uo pipefail
 T=/legion/scratch/tmp/infra9586-tester
 export SRC=$T/fullclone
 R=$T/row.sh
-M=$T/mutants7
+M=$T/mutants8
 H=$(git -C $SRC rev-parse HEAD); P=r4m-${H:0:8}
 O=./internal/dispatch/outbox/
 B=./internal/bus/
