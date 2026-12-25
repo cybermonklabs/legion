@@ -106,6 +106,7 @@ type Store interface {
 	DispatchClaim(ctx context.Context, tx pgx.Tx, key string) (string, error)
 
 	DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error)
+	DispatchHoldProgress(ctx context.Context, tx pgx.Tx, keys []string) (map[string]DispatchHoldProgress, error)
 	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
 
 	DeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) ([]PhaseRow, error)

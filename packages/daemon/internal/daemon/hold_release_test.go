@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -26,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -1050,5 +1053,163 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeWhileTheRootBehindItTakesAFreeSlot(t 
 	}
 	if slotted := strings.Join(tickSlotted(t, pool), ","); slotted != "LEGION-HELD,LEGION-NEXT" {
 		t.Fatalf("slots after the release = %q, want LEGION-HELD and LEGION-NEXT", slotted)
+	}
+}
+
+func TestBootReadmitsTheCaughtUpRootWhileTheDispatchBacklogRemains(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	p := newLiveProofWith(t, workflowNATS(t), false, true)
+	p.cfg.AdmissionCap = 2
+	project := p.cfg.Project
+	returned, removing := project+"-501", project+"-502"
+	first, later := project+"-503", project+"-504"
+	runtime := func() overrides {
+		o := fakeRuntime(fake.NewRuntime(), &built{})
+		o.workflowTokens = &workflowTokenRecorder{}
+		o.githubAPI = admissionIssuesGitHub(t)
+		return o
+	}
+	startDaemon(t, p.cfg, runtime()).stop()
+	rebindHeldPorts(t, &p.cfg)
+
+	type root struct{ key, rank string }
+	for _, r := range []root{{returned, "A"}, {removing, "B"}} {
+		p.board.show(r.key, "todo")
+		p.board.sequence(r.key, r.rank, 2)
+		p.board.retainStatusChange(r.key, 2, "todo", "", false)
+	}
+	p.board.listing()
+	if err := store.Transact(ctx, p.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		for _, r := range []root{{returned, "A"}, {removing, "B"}} {
+			if err := recordtest.WriteIssue(ctx, tx, p.records, record.Issue{
+				Key: r.key, Tree: r.key, Project: project, Title: r.key, Repo: liveRepo, GitHubRepo: liveRepo, DefaultBranch: "main",
+				OwnState: record.IssueAdmitted, Generation: 1, TreeGeneration: 1, Phase: phase.Done, Status: "backlog",
+				DispatchStatus: "backlog", Rank: r.rank, HandedOver: true, LastDispatchSeq: 1,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	type deliveryGate struct {
+		arrived chan struct{}
+		allow   chan struct{}
+		signal  func()
+		release func()
+	}
+	gates := map[string]deliveryGate{}
+	for _, key := range []string{first, later} {
+		arrived, allow := make(chan struct{}), make(chan struct{})
+		gates["/api/v1/issues/"+key+"/events"] = deliveryGate{
+			arrived, allow, sync.OnceFunc(func() { close(arrived) }), sync.OnceFunc(func() { close(allow) }),
+		}
+	}
+	server := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if gate, ok := gates[req.URL.Path]; ok && req.URL.Query().Has("ids") {
+			gate.signal()
+			select {
+			case <-gate.allow:
+			case <-req.Context().Done():
+				return
+			}
+		}
+		p.board.ServeHTTP(w, req)
+	})))
+	t.Cleanup(server.Close)
+	p.cfg.DispatchURL = server.URL
+
+	send := func(key, status, rank string, seq int64, labels, changed []string) {
+		p.publishDispatch("notifications.dispatch.issue."+project+"."+key+".issue.updated", map[string]any{
+			"issue_key": key, "project": project, "seq": seq, "type": "issue.updated", "notify": true,
+			"actor": map[string]string{"kind": "user", "id": "operator"},
+			"payload": map[string]any{"key": key, "status": status, "rank": rank, "title": key,
+				"labels": labels, "last_seq": seq, "resolved_repo": liveRepo, "changed": changed},
+		})
+	}
+	send(first, "triage", "Y", 1, []string{}, []string{"labels"})
+	send(returned, "todo", "A", 2, []string{"legion"}, []string{"status"})
+	send(removing, "todo", "B", 2, []string{"legion"}, []string{"status"})
+	send(later, "triage", "Z", 1, []string{}, []string{"labels"})
+	send(removing, "todo", "B", 3, []string{}, []string{"labels"})
+
+	const backlog = 512
+	const streamName = "ENVOY_NOTIFICATIONS"
+	for range backlog {
+		p.publish("notifications.dispatch.issue."+project+"."+later+".check.state_changed", "dispatch", "backlog", "{}")
+	}
+	stream, err := p.js.Stream(ctx, streamName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := stream.CachedInfo().State.LastSeq
+	consumer, err := stream.Consumer(ctx, "legion-go-"+project+"-dispatch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	position := func() *jetstream.ConsumerInfo {
+		t.Helper()
+		info, err := consumer.Info(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	firstGate, laterGate := gates["/api/v1/issues/"+first+"/events"], gates["/api/v1/issues/"+later+"/events"]
+	defer firstGate.release()
+	defer laterGate.release()
+	daemon := startDaemon(t, p.cfg, runtime())
+	testwait.Receive(t, "the first pending event stops the consumer", firstGate.arrived)
+	if slots := tickSlotted(t, p.st.Pool()); len(slots) != 0 {
+		t.Fatalf("the boot listing took slots before any returned event applied: %v", slots)
+	}
+	firstGate.release()
+	testwait.Receive(t, "both roots' returned events were delivered before the later gate", laterGate.arrived)
+	for _, key := range []string{returned, removing} {
+		var last, applied int64
+		if err := p.st.Pool().QueryRow(ctx, `select i.last_dispatch_seq, d.applied_seq
+			from issues i join dispatch_issues d on d.key = i.key where i.key = $1`, key).Scan(&last, &applied); err != nil {
+			t.Fatalf("read %s after its event and before the pending removal: %v", key, err)
+		}
+		if last != 2 || applied != 2 {
+			t.Fatalf("%s has workflow sequence %d and applied event sequence %d, want both 2", key, last, applied)
+		}
+	}
+	testwait.Eventually(t, "the caught-up returned root takes a slot with the removing event still pending", func() bool {
+		slots := tickSlotted(t, p.st.Pool())
+		if slices.Contains(slots, removing) {
+			t.Fatalf("the root with a pending label removal took a slot: %v", slots)
+		}
+		return slices.Contains(slots, returned)
+	})
+	info := position()
+	if info.AckFloor.Stream >= target || target-info.AckFloor.Stream < backlog || info.NumPending+uint64(info.NumAckPending) == 0 {
+		t.Fatalf("the returned root took a slot without the seeded backlog: floor %d, target %d, pending %d + %d",
+			info.AckFloor.Stream, target, info.NumPending, info.NumAckPending)
+	}
+	if active := daemon.state().Admission.Active; !slices.Equal(active, []string{returned}) {
+		t.Fatalf("the daemon's active issues before the backlog drained = %v, want only %s", active, returned)
+	}
+	t.Logf("returned root took a slot at floor %d below target %d, with %d messages waiting for delivery or acknowledgement",
+		info.AckFloor.Stream, target, info.NumPending+uint64(info.NumAckPending))
+	laterGate.release()
+	testwait.Eventually(t, "the backlog drains after the removal", func() bool {
+		info := position()
+		return info.AckFloor.Stream >= target && info.NumPending+uint64(info.NumAckPending) == 0
+	})
+	var applied int64
+	var handedOver bool
+	if err := p.st.Pool().QueryRow(ctx, `select d.applied_seq, i.handed_over
+		from issues i join dispatch_issues d on d.key = i.key where i.key = $1`, removing).Scan(&applied, &handedOver); err != nil {
+		t.Fatalf("read the issue with the removing event after the backlog drained: %v", err)
+	}
+	if applied != 3 || handedOver {
+		t.Fatalf("the issue with the removing event is handed over %t at applied sequence %d, want its label removed at 3", handedOver, applied)
+	}
+	if slots := tickSlotted(t, p.st.Pool()); !slices.Equal(slots, []string{returned}) {
+		t.Fatalf("after the backlog drained, slots = %v, want only the returned root", slots)
 	}
 }

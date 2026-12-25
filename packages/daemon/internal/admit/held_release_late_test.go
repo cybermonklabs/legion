@@ -14,7 +14,10 @@ func lateRelease(t *testing.T) (*Admission, map[string]heldSummary) {
 		"LEGION-1": {Key: "LEGION-1", Status: "todo", Seq: 5},
 		"LEGION-2": {Key: "LEGION-2", Status: "todo", Seq: 5},
 	}, 10)
-	releasing := admission.releasable(intake.DispatchConsumerPosition{AckFloorStream: 10})
+	releasing, caughtUp, err := admission.releasable(t.Context(), nil, intake.DispatchConsumerPosition{AckFloorStream: 10})
+	if err != nil || !caughtUp {
+		t.Fatalf("release at the target = caught up %t, error %v", caughtUp, err)
+	}
 	if len(releasing) != 2 {
 		t.Fatalf("the release at the target takes %d holds, want both", len(releasing))
 	}

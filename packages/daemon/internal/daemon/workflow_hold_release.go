@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 const defaultHoldPollInterval = 2 * time.Second
@@ -75,6 +78,9 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 		}
 		hold, target := w.admission.Holds(), w.admission.Target()
 		if !position.Reached(target) {
+			if err := w.releaseCaughtUpKeys(ctx, position); err != nil {
+				w.log.Warn("release caught-up Dispatch issues failed", "error", err)
+			}
 			continue
 		}
 		if haveLast && position == last && hold == lastHold {
@@ -87,6 +93,34 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 		}
 		last, lastHold, haveLast = position, hold, true
 	}
+}
+
+func (w *workflowRuntime) releaseCaughtUpKeys(ctx context.Context, position intake.DispatchConsumerPosition) error {
+	if w.consumers == nil {
+		return nil
+	}
+	var candidates intake.DispatchHoldProof
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		candidates, err = w.admission.CaughtUpKeys(ctx, tx)
+		return err
+	}); err != nil {
+		return err
+	}
+	if len(candidates.Stamps) == 0 {
+		return nil
+	}
+	confirmed, err := w.consumers.CheckDispatchHolds(ctx, position.AckFloorStream, candidates)
+	if err != nil {
+		w.log.Debug("could not confirm every held issue's pending Dispatch messages", "error", err)
+	}
+	if len(confirmed.Stamps) == 0 {
+		return nil
+	}
+	position.HoldProof = &confirmed
+	eventID := fmt.Sprintf("dispatch-position:%s:%s:caught-up:%d", w.dispatchProject, w.bootID, time.Now().UnixNano())
+	_, err = intake.ApplyFact(ctx, w.pool, "dispatch", eventID, position, w.handlers...)
+	return err
 }
 
 func (w *workflowRuntime) promoteAfterHoldClears(ctx context.Context) error {

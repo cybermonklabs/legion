@@ -81,8 +81,9 @@ type Admission struct {
 
 type operation struct {
 	*Admission
-	fact factRun
-	last *passJudgement
+	fact      factRun
+	last      *passJudgement
+	releasing map[string]heldSummary
 }
 
 func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
@@ -356,7 +357,7 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		return nil, nil, nil
 	}
 	if _, ok := fact.(intake.ControllerTick); ok {
-		_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassTick)
+		_, returned, err := a.promoteOn(ctx, tx, signals.PassTick)
 		return returned, nil, err
 	}
 	if handover, ok := fact.(intake.Handover); ok {
@@ -384,7 +385,7 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	observation, ok := fact.(intake.DispatchIssue)
 	if !ok {
 		if _, deadline := fact.(intake.SignalDeadline); deadline {
-			_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassDeadline)
+			_, returned, err := a.promoteOn(ctx, tx, signals.PassDeadline)
 			return returned, nil, err
 		}
 		if passFact(fact) {
@@ -1881,10 +1882,10 @@ func (a *Admission) logOnCommit(ctx context.Context, msg string, args ...any) {
 }
 
 func (a *operation) promote(ctx context.Context, tx pgx.Tx) (int, []string, error) {
-	return a.promoteHolds(ctx, tx, true, signals.PassEvent)
+	return a.promoteOn(ctx, tx, signals.PassEvent)
 }
 
-func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bool, kind signals.PassKind) (admitted int, released []string, err error) {
+func (a *operation) promoteOn(ctx context.Context, tx pgx.Tx, kind signals.PassKind) (admitted int, released []string, err error) {
 	run := a.beginPass()
 	defer func() {
 		if run != nil {
@@ -1906,15 +1907,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err != nil {
 		return 0, nil, err
 	}
-	read, err := a.adoptQueuedRoots(ctx, tx, respectHolds)
+	read, err := a.adoptQueuedRoots(ctx, tx)
 	if err != nil {
 		return 0, nil, err
 	}
 	issues, slots, facts := read.issues, read.slots, read.facts
-	heldKeys := a.catchingUpFor
-	if respectHolds {
-		heldKeys = func(key string) bool { return a.held(key) || a.catchingUpFor(key) }
-	}
+	heldKeys := func(key string) bool { return a.held(key) || a.catchingUpFor(key) }
 	_, changed, err := a.engine.ReconcileAwaiting(ctx, tx, a.project, issues, heldKeys)
 	if err != nil {
 		return 0, nil, fmt.Errorf("reconcile the roots waiting on a person: %w", err)
@@ -1984,7 +1982,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, append(released, waiting...), err
 	}
 	released = append(released, waiting...)
-	unslotted, err := a.releaseUnslotted(ctx, tx, issues, record.LiveRoots(issues, facts), facts.ChildWaits, respectHolds)
+	unslotted, err := a.releaseUnslotted(ctx, tx, issues, record.LiveRoots(issues, facts), facts.ChildWaits)
 	if err != nil {
 		return 0, released, err
 	}
@@ -2382,12 +2380,12 @@ func (a *Admission) unslotted(issue record.Issue, live map[string]struct{}, wait
 	return true
 }
 
-func (a *Admission) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []record.Issue, live map[string]struct{},
-	waits map[string]record.ChildWait, respectHolds bool,
+func (a *operation) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []record.Issue, live map[string]struct{},
+	waits map[string]record.ChildWait,
 ) (bool, error) {
 	released := false
 	for _, issue := range issues {
-		if respectHolds && a.held(issue.Key) {
+		if a.held(issue.Key) {
 			continue
 		}
 		why, awaiting, err := a.awaitingUnresumable(ctx, tx, issue)
@@ -2484,9 +2482,14 @@ func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
 }
 
 func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.DispatchConsumerPosition) ([]string, error) {
-	releasing := a.releasable(position)
-	caughtUp := releasing != nil
-	if caughtUp {
+	releasing, caughtUp, err := a.releasable(ctx, tx, position)
+	if err != nil {
+		return nil, err
+	}
+	if position.HoldProof != nil && len(releasing) == 0 {
+		return nil, nil
+	}
+	if caughtUp && len(releasing) > 0 {
 		issues, err := a.liveIssues(ctx, tx)
 		if err != nil {
 			return nil, fmt.Errorf("list admission issues: %w", err)
@@ -2516,30 +2519,110 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 		}
 	}
 	var admitted int
-	if caughtUp {
+	if len(releasing) > 0 {
+		message := "admission: releasing held roots whose Dispatch events applied"
+		if caughtUp {
+			message = "admission: the Dispatch consumer has caught up; releasing held roots"
+		}
 		pg.OnCommit(ctx, func() {
-			a.log.Info("admission: the Dispatch consumer has caught up; releasing held roots",
+			a.log.Info(message,
 				"count", len(releasing), "ack_floor", position.AckFloorStream, "idle", position.Idle, "admitted", admitted)
 		})
 	}
-	admitted, returned, err := a.promoteHolds(ctx, tx, !caughtUp, signals.PassEvent)
+	a.releasing = releasing
+	admitted, returned, err := a.promote(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	if !caughtUp {
+	if len(releasing) == 0 {
 		return returned, nil
 	}
 	pg.OnCommit(ctx, func() { a.clearReleased(releasing) })
 	return returned, nil
 }
 
-func (a *Admission) releasable(position intake.DispatchConsumerPosition) map[string]heldSummary {
+func (a *Admission) holdSnapshot() (int64, map[string]heldSummary) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if len(a.pending) == 0 || !position.Reached(a.target) {
-		return nil
+	return a.target, maps.Clone(a.pending)
+}
+
+func (a *Admission) CaughtUpKeys(ctx context.Context, tx pgx.Tx) (intake.DispatchHoldProof, error) {
+	target, pending := a.holdSnapshot()
+	ready, err := a.caughtUpHolds(ctx, tx, pending, nil)
+	if err != nil {
+		return intake.DispatchHoldProof{}, err
 	}
-	return maps.Clone(a.pending)
+	stamps := make(map[string]uint64, len(ready))
+	for key, hold := range ready {
+		stamps[key] = hold.stamp
+	}
+	return intake.DispatchHoldProof{Target: target, Stamps: stamps}, nil
+}
+
+func (a *Admission) releasable(ctx context.Context, tx pgx.Tx, position intake.DispatchConsumerPosition) (map[string]heldSummary, bool, error) {
+	target, pending := a.holdSnapshot()
+	if position.Reached(target) {
+		return pending, true, nil
+	}
+	proof := position.HoldProof
+	if proof == nil || proof.Target != target || len(proof.Stamps) == 0 {
+		return nil, false, nil
+	}
+	ready, err := a.caughtUpHolds(ctx, tx, pending, proof.Stamps)
+	return ready, false, err
+}
+
+func (a *Admission) caughtUpHolds(ctx context.Context, tx pgx.Tx, pending map[string]heldSummary, verified map[string]uint64) (map[string]heldSummary, error) {
+	var keys []string
+	for key, hold := range pending {
+		if verified == nil || verified[key] == hold.stamp {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	progress, err := a.store.DispatchHoldProgress(ctx, tx, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read how far the daemon applied the held issues' events: %w", err)
+	}
+	ready := make(map[string]heldSummary, len(progress))
+	dependents := make(map[string][]string)
+	for key, row := range progress {
+		hold := pending[key]
+		if row.Seq < hold.summary.Seq {
+			continue
+		}
+		ready[key] = hold
+		for _, dependency := range row.Dependencies {
+			if _, held := pending[dependency]; held && dependency != key {
+				dependents[dependency] = append(dependents[dependency], key)
+			}
+		}
+	}
+	var waiting []string
+	for key := range dependents {
+		if _, caughtUp := ready[key]; !caughtUp {
+			waiting = append(waiting, key)
+		}
+	}
+	for len(waiting) > 0 {
+		key := waiting[len(waiting)-1]
+		waiting = waiting[:len(waiting)-1]
+		for _, dependent := range dependents[key] {
+			if _, caughtUp := ready[dependent]; caughtUp {
+				delete(ready, dependent)
+				waiting = append(waiting, dependent)
+			}
+		}
+	}
+	return ready, nil
+}
+
+func (a *operation) held(key string) bool {
+	_, releasing := a.releasing[key]
+	return !releasing && a.Admission.held(key)
 }
 
 func (a *Admission) clearReleased(releasing map[string]heldSummary) {

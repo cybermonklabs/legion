@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -81,6 +83,27 @@ func TestDispatchPositionIsIdleForARecreatedConsumerBehindPreExistingMessages(t 
 	if !position.Idle {
 		t.Fatalf("idle = false for a freshly (re)created consumer with nothing it can ever deliver from before it existed, want true: ack floor %d, target %d",
 			position.AckFloorStream, target)
+	}
+}
+
+func TestTheHoldReadFindsPendingIssueEventsInBothSubjectForms(t *testing.T) {
+	t.Parallel()
+	js, stream := testJetStream(t)
+	consumers := &Consumers{stream: stream, spec: ConsumerSpec{Project: "CAPTURE", Clock: clock.Real()}}
+	floor := publish(t, js, "notifications.dispatch.issue.CAPTURE-11.issue.updated", []byte("{}")).Sequence
+	publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-11.check.state_changed", []byte("{}"))
+	publish(t, js, "notifications.dispatch.issue.CAPTURE-12.issue.updated", []byte("{}"))
+	target := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-13.issue.closed", []byte("{}")).Sequence
+	publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-11.issue.updated", []byte("{}"))
+	if floor >= target {
+		t.Fatalf("the stream acknowledged floor %d and target %d, want the target after the floor", floor, target)
+	}
+	proof := DispatchHoldProof{Target: int64(target), Stamps: map[string]uint64{
+		"CAPTURE-11": 11, "CAPTURE-12": 12, "CAPTURE-13": 13,
+	}}
+	confirmed, err := consumers.CheckDispatchHolds(t.Context(), int64(floor), proof)
+	if want := map[string]uint64{"CAPTURE-11": 11}; err != nil || !maps.Equal(confirmed.Stamps, want) {
+		t.Fatalf("holds with no pending event through the target = %v, error %v, want %v", confirmed.Stamps, err, want)
 	}
 }
 

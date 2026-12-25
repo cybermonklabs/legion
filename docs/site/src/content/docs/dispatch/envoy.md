@@ -1130,15 +1130,15 @@ The `$JS.ACK` row is the subject a consumer acknowledges a message on. The `gith
 daemon's publish of its GitHub API use, each minute ([Running
 Legion](/legion/legion/running-legion/)), and no other notification subject; the notification
 stream acknowledges each such message on `_INBOX.>`. Replies to the API requests come
-back on `_INBOX.>`. The stored-message get (`STREAM.MSG.GET`) is how `legion state` reads each
-consumer's oldest waiting message, whose time is the consumer's lag, and how the daemon confirms
-its Dispatch consumer has nothing waiting before admission releases the roots it held for that
-consumer to catch up; it only reads, one message at a time. A daemon whose user lacks it still
-runs. NATS does not answer a request it refuses, so the daemon's state shows each consumer with
-messages waiting as `unavailable: read the oldest waiting message: context deadline exceeded`, its
-waiting count still shown and the other consumers unchanged; a reconcile reads the Dispatch
-consumer as not idle and holds the roots its listing shows behind their log, the hold poller
-releases them on the consumer's own count, and the daemon's log names the refused subject.
+back on `_INBOX.>`. The stored-message get (`STREAM.MSG.GET`) lets `legion state` find each
+consumer's oldest waiting message and report its age as lag. Admission uses the same read to
+check for pending events before it releases a caught-up issue. The daemon also uses the read to
+confirm that the Dispatch consumer is idle when the consumer reports no waiting messages.
+
+NATS does not answer a refused request. A daemon whose user lacks the grant can still read each
+consumer's waiting count. Its state reports the oldest message as
+`unavailable: read the oldest waiting message: context deadline exceeded`. Admission can still
+release the remaining holds when the Dispatch consumer reports it has caught up.
 
 Once its consumers are open, the daemon also deletes at each start the consumers its earlier
 releases made for its project and the running release no longer opens: today
