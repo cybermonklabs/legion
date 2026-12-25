@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Fan-out authenticates and decodes sourced context-head metadata independently
+  of authority and topic hydration. Full head resolution and unresolved-state
+  recovery share the same decoder.
+time: 2026-12-25T21:15:00Z
+custom:
+  Issue: INFRA-8633

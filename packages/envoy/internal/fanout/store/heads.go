@@ -292,19 +292,12 @@ func (h *HeadRecords) Record(ctx context.Context, src protocol.Source, known *pr
 		return nil, fmt.Errorf("store: %s is no context's head subject", src.Subject)
 	}
 	sid, cid := cls.Session, cls.Context
-	at, ok, err := h.sourced(ctx, src.Header)
-	if err != nil || !ok {
-		return nil, err
+	rec, err := h.Head(ctx, src)
+	if err != nil || rec == nil || rec.Head == nil {
+		return rec, err
 	}
-	rec := &protocol.ContextRecord{Epoch: at.Epoch, Revision: at.Revision}
-	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextCreation](src.Data); err == nil {
-		return rec, nil
-	}
-	head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](src.Data)
-	if err != nil {
-		return nil, fmt.Errorf("%w: the head at %d of %s: %w", ErrHeadRefused, src.Seq, src.Subject, err)
-	}
-	rec.Head = &head
+	at := SourcedHead{Epoch: rec.Epoch, Revision: rec.Revision}
+	head := rec.Head
 	// A head the context takes copies by needs every read; one that copies nothing reads what the
 	// bucket holds, for the follow state at an earlier position.
 	needed := head.Status == listenerwire.CatchupStatusRegistered && head.Lost == ""
@@ -773,22 +766,41 @@ func ContextStateValue(st protocol.ContextState, presenceAt time.Time) (listener
 	return value, true
 }
 
+// Head authenticates and decodes src without reading the context's authority parts or topic
+// texts. Its source epoch, revision and head have the same meaning as Record's; a creation
+// record has no head, a message not stored by the bucket's source has no record, and a value the
+// head codec refuses answers ErrHeadRefused.
+func (h *HeadRecords) Head(ctx context.Context, src protocol.Source) (*protocol.ContextRecord, error) {
+	at, ok, err := h.sourced(ctx, src.Header)
+	if err != nil || !ok {
+		return nil, err
+	}
+	rec := &protocol.ContextRecord{Epoch: at.Epoch, Revision: at.Revision}
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextCreation](src.Data); err == nil {
+		return rec, nil
+	}
+	head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](src.Data)
+	if err != nil {
+		return nil, fmt.Errorf("%w: the head at %d of %s: %w", ErrHeadRefused, src.Seq, src.Subject, err)
+	}
+	rec.Head = &head
+	return rec, nil
+}
+
 // UnresolvedValue is the held value of a context whose head src the owner could not resolve and
 // has not put in force: the status, change, revision, epoch, parts and topics src's head holds,
 // and no cut, which only its resolution gives. It is false where src holds no head: no record, or
 // a creation record. A header the adapter cannot read is an error, as Record's is.
 func (h *HeadRecords) UnresolvedValue(ctx context.Context, src protocol.Source) (listenerwire.FanoutContextState, bool, error) {
-	at, ok, err := h.sourced(ctx, src.Header)
-	if err != nil || !ok {
+	rec, err := h.Head(ctx, src)
+	if errors.Is(err, ErrHeadRefused) {
+		return listenerwire.FanoutContextState{}, false, nil
+	}
+	if err != nil || rec == nil || rec.Head == nil {
 		return listenerwire.FanoutContextState{}, false, err
 	}
-	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextCreation](src.Data); err == nil {
-		return listenerwire.FanoutContextState{}, false, nil
-	}
-	head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](src.Data)
-	if err != nil {
-		return listenerwire.FanoutContextState{}, false, nil
-	}
+	head := rec.Head
+	at := SourcedHead{Epoch: rec.Epoch, Revision: rec.Revision}
 	value := listenerwire.FanoutContextState{
 		Status:   listenerwire.FanoutContextStatus(head.Status),
 		Change:   head.Change.ID,

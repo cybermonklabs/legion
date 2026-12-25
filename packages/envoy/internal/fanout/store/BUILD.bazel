@@ -127,6 +127,7 @@ go_test(
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/contextstate",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/protocol",
