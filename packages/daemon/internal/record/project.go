@@ -693,8 +693,8 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle) bool {
 }
 
 func ran(issue Issue, lifecycle treelifecycle.Lifecycle) bool {
-	promoted := lifecycle.OpenUnderWorkflow() && !(issue.MembersOwed && OnNextChange(issue))
-	return issue.HandedOverFrom == "" && (issue.CarriesRun() || promoted)
+	owedMembersStand := issue.MembersOwed && lifecycle.OpenUnderWorkflow() && !OnNextChange(issue)
+	return issue.HandedOverFrom == "" && (issue.CarriesRun() || owedMembersStand)
 }
 
 func AwaitsPromotion(root Issue, lifecycle treelifecycle.Lifecycle, holds bool) bool {
