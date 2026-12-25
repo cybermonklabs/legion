@@ -8,18 +8,25 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestedHead uses the reported commit, or the bound open pull request when no commit was reported.
-func (w *TaskWorkflow) TestedHead(placementRepo string, pull int, commit string) string {
+// TestedHead uses the reported commit or the confirmed launch revision when the report omits it.
+func TestedHead(placement *report.Placement, commit string) string {
 	if commit != "" {
 		return commit
 	}
-	if p := w.Pull(placementRepo, pull); p != nil && p.State == "open" {
-		return p.Head
+	return placement.Revision
+}
+
+func (w *TaskWorkflow) testingDecisionFinal(a *TaskAttempt) bool {
+	if a.storedDecision == "fail" {
+		return true
 	}
-	return ""
+	return a.storedDecision == "pass" && (a.CheckSerial == 0 || slices.ContainsFunc(w.Defects, func(defect TaskDefect) bool {
+		return defect.Receipt == a.Report.ID
+	}))
 }
 
 func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedHead func(repo, head string) bool) ([]string, error) {
@@ -27,12 +34,12 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		latest := a.LatestLaunch()
-		if latest == nil || latest.Placement == nil || a.Report == nil {
+		if latest == nil || latest.Placement == nil || a.Report == nil || uint64(latest.Number) != a.Report.Launch {
 			continue
 		}
 		placement := latest.Placement
 		repository := placement.Repository
-		head := w.TestedHead(repository, placement.PullRequest, a.Report.Commit)
+		head := TestedHead(placement, a.Report.Commit)
 		if a.Definition.ProducesWork() {
 			if pull := w.ReportedPull(a); pull != nil {
 				repository, head = pull.Repository, a.Report.Commit
@@ -45,10 +52,10 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		if err := w.SettleProducerCI(ctx, tx, a); err != nil {
 			return nil, err
 		}
-		if !a.Current || !a.Definition.Testing() || a.storedDecision == "fail" {
+		if !w.Open || !a.Current || latest.Retired || !a.Definition.Testing() || w.testingDecisionFinal(a) {
 			continue
 		}
-		decision, serial := w.TestingDecision(placement.Repository, head)
+		decision, serial := w.TestingDecision(placement, a.Report.Commit, false)
 		if decision == "waiting" || serial < a.CheckSerial || a.storedDecision == decision && serial == a.CheckSerial {
 			continue
 		}

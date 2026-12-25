@@ -131,7 +131,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, impo
 			}
 			facts.ReturnTo = nil
 		}
-		decision, serial, failed, err := taskReportDecision(workflow, attempt, launch.Placement, facts)
+		decision, serial, failed, err := taskReportDecision(workflow, attempt, launch.Placement, facts, false)
 		if err != nil {
 			return err
 		}

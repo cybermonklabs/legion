@@ -5,9 +5,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -44,6 +44,33 @@ func TestTaskTakeKeepsItsSavedReadinessUntilDispatchAnswers(t *testing.T) {
 	}
 }
 
+func TestTaskTakeKeepsItsSavedDependencyEvidenceAcrossTheWayBack(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	const issue = "LEGION-209"
+	const originalBasis = `[{"task":"prerequisite","attempt":"22b1103c-f1c4-498b-84fa-87cbc48339bc"}]`
+	const changedBasis = `[{"task":"prerequisite","attempt":"6cbf2673-4ad6-47f6-8d31-28c74712bb58"}]`
+	before, err := st.ReserveTaskTakeWithBasis(ctx, issue, "work", 6, originalBasis)
+	if err != nil || before.RequestID == "" || before.TeamRun == "" || before.TakeBasis == "" {
+		t.Fatalf("reserve a take that still owes a reply: %+v, %v", before, err)
+	}
+
+	runTheWaysBack(t, openWayBackConn(t, st), 20261225032802, 20261225111443, "LEGION")
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("roll forward after the way back: %v", err)
+	}
+	retry, err := st.ReserveTaskTakeWithBasis(ctx, issue, "work", 8, changedBasis)
+	if err != nil || retry != before {
+		t.Fatalf("take after rolling back and forward = %+v, %v, want the original %+v", retry, err, before)
+	}
+	fresh, err := st.ReserveTaskTakeWithBasis(ctx, issue, "other-work", 8, changedBasis)
+	if err != nil || fresh.RequestID == "" || fresh.RequestID == before.RequestID ||
+		fresh.TeamRun != before.TeamRun || fresh.ReadinessRevision != 8 || fresh.TakeBasis == before.TakeBasis {
+		t.Fatalf("reserve new work after rolling forward: %+v, %v", fresh, err)
+	}
+}
+
 func TestTaskLaunchDoesNotAdvanceUntilItsExactProcessEnds(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -66,18 +93,15 @@ func TestTaskLaunchDoesNotAdvanceUntilItsExactProcessEnds(t *testing.T) {
 	if err != nil || reserved.BindingID == "" {
 		t.Fatalf("reserve the first launch = %+v, %v", reserved, err)
 	}
-	launch := report.Placement{Workspace: "issue", PlaceKey: "work", Repository: "acme/widgets", Revision: "0123456789abcdef0123456789abcdef01234567"}
-	if err := st.RecordTaskConfirmation(ctx, reserved, launch, worker.Session); err != nil {
+	if err := st.RecordTaskSession(ctx, reserved, worker.Session); err != nil {
 		t.Fatal(err)
 	}
-	changed := launch
-	changed.Revision = "fedcba9876543210fedcba9876543210fedcba98"
-	if err := st.RecordTaskConfirmation(ctx, reserved, changed, worker.Session); !errors.Is(err, ErrTaskCustodyChanged) {
-		t.Fatalf("a changed confirmation replaced the saved checkout: %v", err)
+	if err := st.RecordTaskSession(ctx, reserved, "some-other-session"); !errors.Is(err, ErrTaskCustodyChanged) {
+		t.Fatalf("a different session replaced the existing launch session: %v", err)
 	}
 	again, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, worker.Token)
-	if err != nil || again.BindingID != reserved.BindingID || again.Session != worker.Session || again.Placement == nil || *again.Placement != launch {
-		t.Fatalf("lost confirmation recovered %+v, %v, want the exact launch %s and checkout %+v", again, err, reserved.BindingID, launch)
+	if err != nil || again.BindingID != reserved.BindingID || again.Session != worker.Session {
+		t.Fatalf("lost confirmation recovered %+v, %v, want the exact launch %s and session %s", again, err, reserved.BindingID, worker.Session)
 	}
 	if err := st.BindTaskProcess(ctx, reserved, worker.Generation); err != nil {
 		t.Fatal(err)
@@ -148,6 +172,42 @@ func TestTaskCustodySurvivesRemovalOfTheIssueProjection(t *testing.T) {
 	issues, err := st.HeldTaskIssues(ctx, "LEGION")
 	if err != nil || len(issues) != 1 || issues[0] != saved.Issue {
 		t.Fatalf("read custody for the startup roster: %v, %v", issues, err)
+	}
+}
+
+func TestTaskCustodyRosterReadsThroughTheLeaderGate(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	base := migratedStore(t)
+	const issue = "LEGION-209"
+	take, err := base.ReserveTaskTake(ctx, issue, "work", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := base.ReserveTaskTake(ctx, "OTHER-209", "work", 5); err != nil {
+		t.Fatal(err)
+	}
+	gated, err := OpenGated(ctx, base.Pool().Config().ConnString(), pg.Gate{Project: "LEGION"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(gated.Close)
+	var raw string
+	err = gated.Pool().QueryRow(ctx, `select issue from task_issue_custody where issue = $1`, issue).Scan(&raw)
+	if !errors.Is(err, pg.ErrWriteOutsideTransaction) {
+		t.Fatalf("unguarded roster read = %q, %v, want the pool to refuse a read outside a transaction", raw, err)
+	}
+	issues, err := gated.HeldTaskIssues(ctx, "LEGION")
+	if err != nil || len(issues) != 1 || issues[0] != issue {
+		t.Fatalf("startup custody roster = %v, %v, want only %s", issues, err, issue)
+	}
+	team, err := gated.TaskTeamRun(ctx, issue)
+	if err != nil || team != take.TeamRun {
+		t.Fatalf("current custody team = %q, %v, want %s", team, err, take.TeamRun)
+	}
+	pending, found, err := gated.PendingTaskTake(ctx, issue, "work")
+	if err != nil || !found || pending != take {
+		t.Fatalf("pending take = %+v, %t, %v, want %+v", pending, found, err, take)
 	}
 }
 

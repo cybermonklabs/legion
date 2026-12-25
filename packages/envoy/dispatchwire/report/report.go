@@ -21,6 +21,8 @@ const (
 
 const TaskDependencyChangedEvent = "workflow.task.dependency_changed"
 
+const CheckoutMismatch = "checkout_mismatch"
+
 type Facts struct {
 	Summary     string             `json:"summary" required:"true"`
 	Verdict     string             `json:"verdict,omitempty"`
@@ -94,6 +96,7 @@ func (r Receipt) ForLaunch(issue, run string, launch uint64, session string) boo
 
 type Retirement struct {
 	Receipt *Receipt `json:"receipt,omitempty"`
+	Result  string   `json:"result,omitempty" enum:"checkout_mismatch"`
 }
 
 type Wake struct {
@@ -119,6 +122,13 @@ type Refusal struct {
 }
 
 func HandoffPhase(role string) string {
+	if role == "joiner" {
+		role = "implementer"
+	}
+	return legacyHandoffPhase(role)
+}
+
+func legacyHandoffPhase(role string) string {
 	switch role {
 	case "planner":
 		return "plan"
@@ -140,7 +150,7 @@ func Validate(role string, planRole bool, facts Facts) *Refusal {
 	if refusal := ValidateReturnTo(facts.ReturnTo, facts.Verdict == "fail", "this report"); refusal != nil {
 		return refusal
 	}
-	word := HandoffPhase(role)
+	word := legacyHandoffPhase(role)
 	if facts.Body == "" && word != "" {
 		return &Refusal{"HANDOFF_REPORT_REQUIRED", fmt.Sprintf("the %s's completion requires its %s report as one JSON object", role, word)}
 	}

@@ -2,10 +2,8 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 
 	"github.com/sjawhar/envoy/githubrate"
 
@@ -17,13 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-func failedTasksKey(tasks []string) string {
-	ordered := slices.Clone(tasks)
-	slices.Sort(ordered)
-	encoded, _ := json.Marshal(ordered)
-	return ":failedTasks:" + string(encoded)
-}
 
 func (p completionPosition) attestationPlace() record.TaskPlace {
 	if run := p.run.Ref.Place(); run.Task == p.task && run.Kind == record.PlaceStep {

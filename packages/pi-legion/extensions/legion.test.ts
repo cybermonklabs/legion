@@ -207,6 +207,7 @@ mock.module("@oh-my-pi/pi-ai/error", () => ({
 const environmentKeys = [
   "ENVOY_NATS_URL",
   "ENVOY_URL",
+  "NATS_AUTH",
   "LEGION_CONTROLLER",
   "LEGION_CONTROLLER_START_MESSAGE",
   "LEGION_CONTROLLER_SECRET",
@@ -4717,6 +4718,77 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(readyBodies[1]).toEqual(readyBodies[0]);
     expect(readyBodies[0]?.body).not.toHaveProperty("capabilities");
     expect(readyBodies[1]?.body).not.toHaveProperty("capabilities");
+  });
+
+  test("an Oh My Pi pane replays its bound report when the session registers again", async () => {
+    const sessionId = "ses_report_regain";
+    const issue = "REPO-43";
+    const run = "00000000-0000-4000-8000-000000000131";
+    const binding = "00000000-0000-4000-8000-000000000132";
+    const commit = "a".repeat(40);
+    const report = JSON.stringify({ head: commit });
+    const summary = "Tested the current task.";
+    const route = `/api/v2/issues/${issue}/runs/${run}/report`;
+    const token = fixtureSecret("dsp");
+    const replayed = Promise.withResolvers<void>();
+    const sent: Array<{ body: unknown; credential: string | null }> = [];
+    let holder = sessionId;
+    let offline = true;
+    const pane = await claimPane({
+      role: "tester",
+      issue,
+      sessionId,
+      roleHolder: () => holder,
+      extraRoutes: (url, body, init) => {
+        if (url.host !== "dispatch.report.test" || url.pathname !== route) return undefined;
+        sent.push({ body, credential: new Headers(init?.headers).get("authorization") });
+        if (offline) throw new TypeError("Dispatch did not answer");
+        replayed.resolve();
+        return Response.json({
+          id: "00000000-0000-4000-8000-000000000133",
+          issue,
+          run,
+          launch: 2,
+          session: sessionId,
+          summary,
+          body: report,
+          status: "accepted",
+        });
+      },
+    });
+    process.env.DISPATCH_URL = "http://dispatch.report.test";
+    process.env.DISPATCH_TOKEN = token;
+    await pane.start();
+    await firstTurn(pane);
+    const tool = pane.tools.find(({ name }) => name === "legion");
+    if (tool === undefined) throw new Error("the pane has no Legion tool");
+    const result = await tool.execute(
+      "complete",
+      {
+        op: "handoff_complete",
+        summary,
+        verdict: "pass",
+        report,
+        task_report: { run, launch: 2, binding_id: binding, phase: "testing" },
+      },
+      undefined,
+      undefined,
+      pane.context
+    );
+    expect(result).toHaveProperty("isError", true);
+    const expected = {
+      credential: `Bearer ${token}`,
+      body: { launch: 2, binding_id: binding, summary, verdict: "pass", commit, body: report },
+    };
+    expect(sent).toEqual([expected]);
+
+    offline = false;
+    holder = "";
+    pane.intervals[0]?.();
+    await settled("the re-registered pane to replay its report", replayed.promise);
+    expect(sent).toEqual([expected, expected]);
+    expect(pane.requests.filter(({ path }) => path === "/legion/v1/claims/ready")).toHaveLength(2);
+    expect(pane.requests.map(({ path }) => path)).not.toContain("/legion/v1/handoff/complete");
   });
 
   describe("the capability report a session measures on its interval", () => {

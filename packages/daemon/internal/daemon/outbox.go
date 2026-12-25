@@ -916,6 +916,9 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.ClaimRelease:
 		return r.releaseClaim(ctx, row, value)
 	case record.Notice:
+		if err := r.waitRetainedTaskNotice(ctx, row); err != nil {
+			return err
+		}
 		return r.notice(ctx, row, value)
 	case record.ControllerNotice:
 		return r.controllerNotice(ctx, row, value)
@@ -1000,6 +1003,12 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.CheckBound:
 		return r.checkBound(ctx, row, value)
 	case record.WaitDue:
+		if handled, err := r.taskWaitDue(ctx, row, value); handled || err != nil {
+			return err
+		}
+		if handled, err := r.retainedTaskWaitDue(ctx, row, value); handled || err != nil {
+			return err
+		}
 		_, err := intake.ApplyFact(ctx, r.pool, "outbox", "wait-due:"+value.ID,
 			intake.WaitDue{Issue: row.Issue, ID: value.ID}, r.handlers...)
 		return err

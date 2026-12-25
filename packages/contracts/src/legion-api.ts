@@ -1484,25 +1484,33 @@ export const LegionOwedResponse = z
 
 export type LegionOwed = z.output<typeof LegionOwedResponse>;
 
-export const LegionClaimTaskRequest = z.strictObject({
-  claimToken: nonEmptyString,
-  sessionId: nonEmptyString,
-  secret: nonEmptyString,
-  forget: nonEmptyString.optional(),
-  carried: nonEmptyString.optional(),
-});
+export const LegionClaimTaskRequest = z.union([
+  z.strictObject({
+    claimToken: nonEmptyString,
+    sessionId: nonEmptyString,
+    secret: nonEmptyString,
+    forget: nonEmptyString.optional(),
+    carried: nonEmptyString.optional(),
+  }),
+  z.strictObject({
+    bootToken: nonEmptyString,
+    generation: z.number().int().positive(),
+    deliveryId: nonEmptyString,
+    taskLaunch: z.strictObject({
+      issue: nonEmptyString,
+      task: nonEmptyString,
+      attempt: nonEmptyString,
+      launch: z.number().int().positive(),
+    }),
+  }),
+]);
 
 export type LegionClaimTaskRequestBody = z.output<typeof LegionClaimTaskRequest>;
 
-export const LegionClaimTaskResponse = z
-  .object({
-    task: z.string(),
-    deliveryId: nonEmptyString.optional(),
-  })
-  .refine((body) => body.deliveryId === undefined || body.task !== "", {
-    message:
-      "deliveryId names the pending delivery a task is, so it never stands beside an empty task",
-  });
+export const LegionClaimTaskResponse = z.object({
+  task: z.string(),
+  deliveryId: nonEmptyString.optional(),
+});
 
 export type LegionClaimTask = z.output<typeof LegionClaimTaskResponse>;
 
@@ -1765,6 +1773,9 @@ export const LegionPlanRegisterResponse = z.object({
         .array(
           z.object({
             id: nonEmptyString.optional(),
+            role: nonEmptyString.optional(),
+            agent: nonEmptyString.optional(),
+            model: nonEmptyString.optional(),
             steps: z.array(nonEmptyString).optional(),
             needs: z.array(nonEmptyString).optional(),
             running: z

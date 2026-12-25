@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -50,7 +48,7 @@ func TestTaskDeliveryNeedsDurableProcessAndSessionCustody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.store.RecordTaskConfirmation(ctx, reserved, report.Placement{Workspace: "issue", PlaceKey: worker.issue}, worker.session); err != nil {
+	if err := h.store.RecordTaskSession(ctx, reserved, worker.session); err != nil {
 		t.Fatal(err)
 	}
 	authority := &taskDeliveryAuthority{launch: launch, proof: reserved.TaskLaunchProof, session: worker.session}
@@ -79,6 +77,19 @@ func TestTaskDeliveryNeedsDurableProcessAndSessionCustody(t *testing.T) {
 	}
 	assertDelivery(http.StatusConflict, "")
 	if err := h.store.BindTaskProcess(ctx, reserved, c.Generation); err != nil {
+		t.Fatal(err)
+	}
+	assertDelivery(http.StatusOK, delivery)
+	seedIssueAt(t, h.harness, "LEGION-210", phase.Testing)
+	if _, err := h.store.Pool().Exec(ctx, `update issues set stopped_by = key where key = 'LEGION-210'`); err != nil {
+		t.Fatal(err)
+	}
+	assertDelivery(http.StatusOK, delivery)
+	if _, err := h.store.Pool().Exec(ctx, `update issues set stopped_by = key where key = $1`, worker.issue); err != nil {
+		t.Fatal(err)
+	}
+	assertDelivery(http.StatusConflict, "")
+	if _, err := h.store.Pool().Exec(ctx, `update issues set stopped_by = '' where key = $1`, worker.issue); err != nil {
 		t.Fatal(err)
 	}
 	assertDelivery(http.StatusOK, delivery)

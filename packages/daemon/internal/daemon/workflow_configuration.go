@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -41,11 +44,23 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 			return nil, err
 		}
 		held, err := w.bootStore.HeldTaskIssues(ctx, project)
-		return append(importing, held...), err
+		if err != nil {
+			return nil, err
+		}
+		slotted, err := store.ReadOnly(ctx, w.pool, "read the project's admitted task issues", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+			rows, err := tx.Query(ctx, `select s.issue from slots s join issues i on i.key = s.issue
+				where i.project = $1 order by s.index, s.issue`, project)
+			if err != nil {
+				return nil, err
+			}
+			return pgx.CollectRows(rows, pgx.RowTo[string])
+		})
+		return append(append(importing, held...), slotted...), err
 	}
 	queue.life = w.life
 	queue.ready = w.taskReady
 	w.taskIssues = queue
+	w.admission.UseTaskReader(w.readAdmittedTask)
 	return nil
 }
 

@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -183,19 +182,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			return intake.Result{}, err
 		}
 	}
-	if !s.reviewRoundOpen() {
-		return intake.Result{}, nil
-	}
-	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, e.reviewRound(s.roundAt(), reviewer, e.withPull(pulls, prior)), byMergeState)
-	return intake.Result{}, err
+	return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byMergeState)
 }
 
 func settledChecks(pr record.PullRequest) string {
@@ -481,8 +468,6 @@ func (e *Engine) owningArchitect(ctx context.Context, tx pgx.Tx, issue record.Is
 	return walk.Owner(issue, false), nil
 }
 
-const answerSkew = 10 * time.Second
-
 func (e *Engine) byReviewer(review intake.PullRequestReview, reviewer claim.Token) bool {
 	return e.byReviewApp(review.Author) && reviewer != "" && submission(review).Claim == reviewer
 }
@@ -543,286 +528,24 @@ func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, s TaskScope) (cl
 	return e.taskWorkerOf(ctx, tx, s, claim.RoleReviewer)
 }
 
-func (e *Engine) reviewersAnswer(fact intake.PullRequestReview, reviewer record.PhaseRow, reviewerClaim claim.Token) bool {
-	return e.reviewerDecides(fact, reviewerClaim) && fact.SubmittedAt.After(reviewer.CompletedAt.Add(answerSkew))
-}
-
-func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestReview) (intake.Result, error) {
+func (e *Engine) recordGitHubReview(ctx context.Context, tx pgx.Tx, fact intake.PullRequestReview) error {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
-	if err != nil || pr == nil {
-		return intake.Result{}, err
+	if err != nil || pr == nil || fact.ID == 0 {
+		return err
 	}
-	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
-	if err != nil || !ok {
-		return intake.Result{}, err
-	}
-	issue := &s.issue
-	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	dismissal := strings.EqualFold(fact.State, "dismissed")
-	if dismissal {
-		if err := e.dismissReview(ctx, tx, s, pr, reviewer, pulls, fact); err != nil {
-			return intake.Result{}, err
+	if strings.EqualFold(fact.State, "dismissed") {
+		if (e.cfg.CommentReviews && e.byReviewApp(fact.Author)) || slices.Contains(pr.DismissedReviewIDs, fact.ID) {
+			return nil
 		}
-		if fact.ID == 0 || (e.cfg.CommentReviews && e.byReviewApp(fact.Author)) || !reviewFresh(*pr, fact) {
-			return intake.Result{}, nil
-		}
-	}
-	entry, err := e.entryRunOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if err := e.attachSubmittedReview(ctx, tx, &fact); err != nil {
-		return intake.Result{}, err
-	}
-	own := pulls.own == pr
-	dismissed := slices.Contains(pr.DismissedReviewIDs, fact.ID)
-	var reviewerClaim claim.Token
-	byApp := e.byReviewApp(fact.Author)
-	if byApp {
-		reviewerClaim, err = e.reviewersClaim(ctx, tx, s)
-		if err != nil {
-			return intake.Result{}, err
-		}
-	}
-	before, by := e.reviewRound(s.roundAt(), reviewer, pulls), byOtherReview
-	if !dismissed && e.reviewersAnswer(fact, reviewer, reviewerClaim) {
-		before, by = round{}, byAnswer
-	}
-	state := strings.ToLower(fact.State)
-	decides := fact.Decides() || dismissal
-	if decides {
-		if why, seen := earlierRound(fact, entry, byApp, s.walk.Wait); why != "" {
-			e.logOnCommit(ctx, "workflow: a review of a round that is over decides nothing: "+why, "issue", issue.Key, "pull_request", pr.Number,
-				"author", fact.Author, "state", state, "submitted_at", fact.SubmittedAt, "submitted_entry", submission(fact).Entry,
-				"entry", entry.Entry.Entry, "entry_raised_at", entry.StartedAt)
-			if seen {
-				return intake.Result{}, e.seeReview(ctx, tx, pr, fact)
-			}
-			return intake.Result{}, nil
-		}
-		if !reviewFresh(*pr, fact) {
-			return intake.Result{}, nil
-		}
-	}
-	refused := ""
-	if decides {
-		if refusal := e.RefusesRound(fact, *pr, reviewerClaim); refusal.Reason != "" {
-			args := []any{"issue", issue.Key, "pull_request", pr.Number, "author", fact.Author, "state", state,
-				"submitted_claim", string(submission(fact).Claim), "reviewer_claim", string(reviewerClaim),
-				"submitted_head", submission(fact).Head, "head", pr.HeadSHA, "body_truncated", fact.BodyTruncated}
-			if byApp {
-				e.warnOnCommit(ctx, "workflow: a review decides nothing: "+refusal.Reason, args...)
-			} else {
-				e.logOnCommit(ctx, "workflow: a review decides nothing: "+refusal.Reason, args...)
-			}
-			decides = false
-			if refusal.Lasts == RefusedAtThisHead {
-				refused = refusal.Reason
-			}
-		}
-	}
-	if !decides {
-		if dismissed {
-			return intake.Result{}, nil
-		}
-		switch {
-		case refused == "":
-		case own && (reviewer.Decision == nil || reviewer.Decision.State == ""):
-			decision := reviewDecisionCopy(reviewer.Decision)
-			decision.Refused = refused
-			reviewer.Decision = &decision
-			if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
-				return intake.Result{}, err
-			}
-		case !own && pr.Linked && (pr.ReviewDecision == nil || pr.ReviewDecision.State == ""):
-			decision := reviewDecisionCopy(pr.ReviewDecision)
-			decision.Refused = refused
-			pr.ReviewDecision = &decision
-			if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-				return intake.Result{}, err
-			}
-			pulls = e.withPull(pulls, *pr)
-		}
-		_, err := e.settleRound(ctx, tx, s, reviewer, pulls, before, by)
-		return intake.Result{}, err
-	}
-	if !s.reviewRoundStands() || s.walk.Wait == record.StepWaitVerifying {
-		return intake.Result{}, e.seeReview(ctx, tx, pr, fact)
-	}
-	head := e.reviewHead(fact)
-	order := fact.Order()
-	var decision *record.ReviewDecision
-	if !dismissed {
-		decision = &record.ReviewDecision{State: state, Body: fact.Body, Head: head, Person: !byApp, ReviewID: order.ID}
-	}
-	ownDecided, err := e.decideEach(ctx, tx, &pulls, pr, head, order, decision)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if ownDecided {
-		if decision != nil && e.byReviewer(fact, reviewerClaim) {
-			if why := reviewedCommitStays(fact, entry); why != "" {
-				e.logOnCommit(ctx, "workflow: the reviewer's own review moves no reviewed commit: "+why,
-					"issue", issue.Key, "pull_request", pr.Number, "head", decision.Head, "submitted_entry", submission(fact).Entry, "entry", entry.Entry.Entry)
-			} else if err := recordReview(ctx, tx, e.store, *issue, &reviewer, entry, decision.Head); err != nil {
-				return intake.Result{}, err
-			}
-		}
-		if decision != nil {
-			decision.PullRequest = &record.StepPullRequest{Repo: pulls.own.Repo, Number: pulls.own.Number}
-		}
-		reviewer.Decision = decision
-		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
-			return intake.Result{}, err
-		}
-	}
-	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, before, by)
-	return intake.Result{}, err
-}
-
-func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, pr *record.PullRequest, head string, order record.ReviewOrder, decision *record.ReviewDecision) (bool, error) {
-	inRound := mergesInRound(*pr, e.roundsOwn(pulls.own, *pr))
-	shares := func(other record.PullRequest) bool {
-		return e.samePullRequest(other, *pr) || inRound && head != "" && other.HeadSHA == head
-	}
-	newer := func(target *record.PullRequest) bool {
-		if fence, ok := target.ReviewFences[head]; ok && order.ID != 0 && !order.After(fence) {
-			return false
-		}
-		prior := target.ReviewApplied
-		left := target.ReviewAppliedHead != "" && target.ReviewAppliedHead != target.HeadSHA && head == target.HeadSHA
-		return order.ID == 0 || left || prior.ID == 0 && prior.SubmittedAt.IsZero() || order.After(prior)
-	}
-	sourceChanged := order.ID != 0
-	if sourceChanged {
-		pr.ReviewSeen = order
-		pr.DirectReview = &record.DirectReview{Order: order, Head: head}
-		if decision != nil {
-			of := *decision
-			pr.DirectReview.Decision = &of
-		}
-	}
-	ownDecided := pulls.own != nil && shares(*pulls.own) && newer(pulls.own)
-	if ownDecided && order.ID != 0 {
-		if pulls.own != pr {
-			own, err := e.pullRequest(ctx, tx, pulls.own.Repo, pulls.own.Number)
-			if err != nil {
-				return false, err
-			}
-			if own == nil {
-				return false, fmt.Errorf("review target %s is not recorded", prName(pulls.own.Repo, pulls.own.Number))
-			}
-			applyOrder(own, order, head)
-			if err := e.putPullRequest(ctx, tx, *own); err != nil {
-				return false, err
-			}
-			pulls.own = own
-		} else {
-			applyOrder(pr, order, "")
-			sourceChanged = true
-		}
-	}
-	for at := range pulls.others {
-		other := &pulls.others[at]
-		if !shares(*other) || !newer(other) {
-			continue
-		}
-		whole, copied := pr, ""
-		if !e.samePullRequest(*other, *pr) {
-			var err error
-			whole, err = e.pullRequest(ctx, tx, other.Repo, other.Number)
-			if err != nil {
-				return false, err
-			}
-			if whole == nil {
-				continue
-			}
-			copied = head
-		}
-		if order.ID != 0 {
-			applyOrder(whole, order, copied)
-		}
-		whole.ReviewDecision = nil
-		if decision != nil {
-			of := *decision
-			whole.ReviewDecision = &of
-		}
-		if whole == pr {
-			sourceChanged = true
-		} else if err := e.putPullRequest(ctx, tx, *whole); err != nil {
-			return false, err
-		}
-		*other = *whole
-	}
-	if sourceChanged {
-		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-			return false, err
-		}
-	}
-	return ownDecided, nil
-}
-
-func (e *Engine) dismissReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, reviewer record.PhaseRow, pulls roundPulls, fact intake.PullRequestReview) error {
-	if fact.ID == 0 || (e.cfg.CommentReviews && e.byReviewApp(fact.Author)) {
-		return nil
-	}
-	if !slices.Contains(pr.DismissedReviewIDs, fact.ID) {
 		pr.DismissedReviewIDs = append(pr.DismissedReviewIDs, fact.ID)
-		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-			return err
-		}
+		return e.putPullRequest(ctx, tx, *pr)
 	}
-	waiting := s.walk.Wait == record.StepWaitAttestation
-	if worksLinks(s) && !s.reviewRoundStands() {
-		linked, err := e.issuePullRequests(ctx, tx, s.issue, pulls.own)
-		if err != nil {
-			return err
-		}
-		pulls.others = linked.scoped
+	order := fact.Order()
+	if order.ID != pr.ReviewSeen.ID && order.After(pr.ReviewSeen) {
+		pr.ReviewSeen = order
+		return e.putPullRequest(ctx, tx, *pr)
 	}
-	before := e.reviewRound(s.roundAt(), reviewer, pulls)
-	matches := func(d *record.ReviewDecision) bool {
-		return d != nil && d.ReviewID == fact.ID && !(waiting && d.State == "changes_requested")
-	}
-	changed := false
-	if matches(reviewer.Decision) {
-		reviewer.Decision = nil
-		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
-			return err
-		}
-		changed = true
-	}
-	if matches(pr.ReviewDecision) {
-		pr.ReviewDecision = nil
-		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-			return err
-		}
-		changed = true
-	}
-	for i := range pulls.others {
-		other := &pulls.others[i]
-		if e.samePullRequest(*other, *pr) {
-			*other = *pr
-		} else if matches(other.ReviewDecision) {
-			other.ReviewDecision = nil
-			if err := e.PutLinkedDecision(ctx, tx, other.Repo, other.Number, nil); err != nil {
-				return err
-			}
-			changed = true
-		}
-	}
-	if !changed {
-		return nil
-	}
-	_, err := e.settleRound(ctx, tx, s, reviewer, pulls, before, "GitHub's review dismissal")
-	return err
+	return nil
 }
 
 func (e *Engine) dropDismissedDecisions(ctx context.Context, tx pgx.Tx, s TaskScope) error {
@@ -877,49 +600,6 @@ func takeBackPushedDecision(pr *record.PullRequest) bool {
 	return true
 }
 
-func (e *Engine) applyDirectReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) (bool, error) {
-	kept := pr.DirectReview
-	if !keptReviewAt(*pr) || !s.reviewRoundStands() || s.walk.Wait == record.StepWaitVerifying {
-		return false, nil
-	}
-	entry, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return false, err
-	}
-	if raised := entry.StartedAt; !kept.Order.SubmittedAt.IsZero() && !raised.IsZero() && kept.Order.SubmittedAt.Before(raised.Add(-answerSkew)) {
-		return false, nil
-	}
-	own, err := e.scopePullRequestRow(ctx, tx, s)
-	if err != nil {
-		return false, err
-	}
-	var decision *record.ReviewDecision
-	if kept.Decision != nil && !slices.Contains(pr.DismissedReviewIDs, kept.Order.ID) {
-		of := *kept.Decision
-		decision = &of
-	}
-	switch {
-	case e.roundsOwn(own, *pr):
-		reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-		if err != nil {
-			return false, err
-		}
-		if decision != nil {
-			decision.PullRequest = &record.StepPullRequest{Repo: pr.Repo, Number: pr.Number}
-		}
-		reviewer.Decision = decision
-		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
-			return false, err
-		}
-	case worksLinks(s) && pr.Linked:
-		pr.ReviewDecision = decision
-	default:
-		return false, nil
-	}
-	applyOrder(pr, kept.Order, "")
-	return true, e.putPullRequest(ctx, tx, *pr)
-}
-
 func keptReviewAt(pr record.PullRequest) bool {
 	kept := pr.DirectReview
 	if kept == nil || kept.Head != pr.HeadSHA || kept.Order.ID != pr.ReviewSeen.ID || pr.ReviewAppliedHead == "" || pr.ReviewAppliedHead == pr.HeadSHA {
@@ -929,77 +609,12 @@ func keptReviewAt(pr record.PullRequest) bool {
 	return !fenced || kept.Order.After(fence)
 }
 
-func applyOrder(target *record.PullRequest, order record.ReviewOrder, copiedAt string) {
-	if at, prior := target.ReviewAppliedHead, target.ReviewApplied; at != "" && !order.After(prior) {
-		if fence, ok := target.ReviewFences[at]; !ok || prior.After(fence) {
-			fences := maps.Clone(target.ReviewFences)
-			if fences == nil {
-				fences = map[string]record.ReviewOrder{}
-			}
-			fences[at] = prior
-			target.ReviewFences = fences
-		}
-	}
-	target.ReviewApplied, target.ReviewAppliedHead = order, copiedAt
-}
-
-func reviewedCommitStays(review intake.PullRequestReview, entry record.Run) string {
-	switch submitted := submission(review).Entry; {
-	case entry.Entry.Task == "":
-		return "the reviewer's run holds no entry's task"
-	case submitted == 0:
-		return "its claim served no entry when it submitted it"
-	case submitted != entry.Entry.Entry:
-		return fmt.Sprintf("it was submitted at entry %d and the reviewer's run stands at entry %d", submitted, entry.Entry.Entry)
-	}
-	return ""
-}
-
-func earlierRound(review intake.PullRequestReview, entry record.Run, byApp bool, wait record.StepWait) (why string, seen bool) {
-	if byApp && wait == record.StepWaitAgent {
-		return fmt.Sprintf("a step of its task waits for its agent, so no round has begun since the reviewer's run stood at entry %d, the round the review is of", entry.Entry.Entry), true
-	}
-	raised := entry.StartedAt
-	if review.SubmittedAt.IsZero() || raised.IsZero() || !review.SubmittedAt.Before(raised.Add(-answerSkew)) {
-		return "", false
-	}
-	if !byApp {
-		return fmt.Sprintf("it was submitted at %s, before entry %d was raised at %s", review.SubmittedAt, entry.Entry.Entry, raised), false
-	}
-	if submitted := submission(review).Entry; submitted != 0 && submitted != entry.Entry.Entry {
-		return fmt.Sprintf("it was submitted at entry %d, at %s, before entry %d was raised at %s",
-			submitted, review.SubmittedAt, entry.Entry.Entry, raised), false
-	}
-	return "", false
-}
-
-func reviewFresh(pr record.PullRequest, review intake.PullRequestReview) bool {
-	return review.ID == 0 || (review.ID != pr.ReviewSeen.ID && review.Order().After(pr.ReviewSeen))
-}
-
-func (e *Engine) seeReview(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, review intake.PullRequestReview) error {
-	if review.ID == 0 || !reviewFresh(*pr, review) {
-		return nil
-	}
-	pr.ReviewSeen = review.Order()
-	return e.putPullRequest(ctx, tx, *pr)
-}
-
-func (e *Engine) reviewHead(review intake.PullRequestReview) string {
-	if e.byReviewApp(review.Author) {
-		return submission(review).Head
-	}
-	return review.CommitID
-}
-
 const (
 	byCompletion       = "the reviewer's completion"
-	byAnswer           = "the reviewer's review"
-	byOtherReview      = "a review that is not the reviewer's answer"
 	byPush             = "a push"
 	byDraft            = "GitHub's draft flag of the pull request"
-	byMergeState       = "GitHub's merge state for the head"
 	byMerge            = "the pull request's merge"
+	byMergeState       = "a read of GitHub's merge state for the head"
 	byMergeStateUnread = "a read of GitHub's merge state for the head that failed"
 	byReopen           = "the pull request's reopen"
 )
@@ -1268,56 +883,20 @@ func (e *Engine) undecidedReason(row record.PhaseRow, pr record.PullRequest) str
 	return reason
 }
 
-func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls, before round, by string) (bool, error) {
-	if s.walk.Wait == record.StepWaitVerifying {
-		return false, nil
+func (e *Engine) tellStuckRound(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, after, before round, by string) error {
+	if after.outcome != roundStuck {
+		return nil
 	}
-	issue := s.issue
-	r := e.reviewRound(s.roundAt(), row, pulls)
-	joined := s.walk.joinedPlace(claim.RoleReviewer)
-	if joined > 0 && r.invalidated {
-		task, _ := s.plan.TaskOf(s.walk.Task)
-		if slices.Contains(task.JoinReported, joined) {
-			return false, e.settleJoin(ctx, tx, s, pulls.own)
-		}
+	if after.cause == stuckMergeState {
+		return e.tellStuckMergeState(ctx, tx, s, row, after, by)
 	}
-	switch r.outcome {
-	case roundRejected:
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-			return false, err
-		}
-		if s.plan != nil && s.plan.TaskAttestations || record.IssueMerged(pulls.own) {
-			ready, err := e.rejectedAttestation(ctx, tx, s, row, pulls.own, r.other)
-			if err != nil || !ready {
-				return false, err
-			}
-		}
-		if joined > 0 {
-			return true, e.reportJoined(ctx, tx, s, joined, 0, pulls.own)
-		}
-		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pulls.own, r.body)
-	case roundApproved:
-		ready, err := e.approveAttestation(ctx, tx, s, row)
-		if err != nil || !ready {
-			return false, err
-		}
-		if joined > 0 {
-			return true, e.reportJoined(ctx, tx, s, joined, 0, pulls.own)
-		}
-		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, "")
-	case roundStuck:
-		if r.cause == stuckMergeState {
-			return false, e.tellStuckMergeState(ctx, tx, s, row, r, by)
-		}
-		if r.stuckAs(before) {
-			return false, nil
-		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-			return false, err
-		}
-		return false, e.tellStuckReview(ctx, tx, s, r, by)
+	if after.stuckAs(before) {
+		return nil
 	}
-	return false, nil
+	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
+		return err
+	}
+	return e.tellStuckReview(ctx, tx, s, after, by)
 }
 
 func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, s TaskScope, r round, by string) error {

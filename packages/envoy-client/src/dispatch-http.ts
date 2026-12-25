@@ -2566,7 +2566,9 @@ export class DispatchClient {
       );
     } catch (error) {
       if (error instanceof DispatchServiceError && error.fromDispatch && error.status < 500) {
-        throw new Error(redact(messageFor(error)));
+        throw scrubError(
+          new DispatchServiceError(redact(error.code), error.status, redact(messageFor(error)))
+        );
       }
       throw new Error(
         "Dispatch did not confirm the task report. " +

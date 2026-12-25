@@ -134,7 +134,7 @@ func TestTaskMutationWakesDependentIssues(t *testing.T) {
 	assertChange(after, report.TaskChangedEvent)
 
 	after = eventHead(t, tour.database)
-	wantStatus(t, "reject a close for the wrong attempt", rig.call(t, http.MethodPost, "/tasks/work/close", rig.daemon,
+	wantStatus(t, "reject a close for the wrong attempt", rig.call(t, http.MethodPost, "/tasks/work/release/close", rig.daemon,
 		map[string]any{"team_run": team, "attempt": uuid.NewString()}), http.StatusConflict)
 	var changed bool
 	if err := tour.database.Pool.QueryRow(t.Context(), `select exists(select 1 from events where issue_key = $1 and type = $2 and id > $3)`,
@@ -142,7 +142,7 @@ func TestTaskMutationWakesDependentIssues(t *testing.T) {
 		t.Fatalf("wrong attempt unexpectedly produced a task change: %t, %v", changed, err)
 	}
 
-	wantStatus(t, "close the held task", rig.call(t, http.MethodPost, "/tasks/work/close", rig.daemon,
+	wantStatus(t, "close the held task", rig.call(t, http.MethodPost, "/tasks/work/release/close", rig.daemon,
 		map[string]any{"team_run": team, "attempt": attempt}), http.StatusOK)
 	assertChange(after, report.TaskChangedEvent)
 

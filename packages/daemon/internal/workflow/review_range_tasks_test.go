@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -182,10 +181,8 @@ func (r *rangeRig) decides(task, state, head string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	review := intake.PullRequestReview{State: state, Author: testReviewApp,
-		Body: "The review of " + task + ".", Submitted: submittedAt(reviewClaim, head, run.Entry.Entry)}
-	if why := reviewedCommitStays(review, run); why != "" {
-		r.t.Fatalf("the review of %s at %s moves no commit: %s", task, head, why)
+	if run.Entry.Entry == 0 || run.Entry.Task == "" {
+		r.t.Fatalf("the review fixture of %s at %s has no recorded task entry: %+v", task, head, run.Entry)
 	}
 	run, _, err = r.records.Store.EndRun(r.t.Context(), r.records.tx, run.Ref, head)
 	if err != nil {
@@ -204,7 +201,7 @@ func (r *rangeRig) decides(task, state, head string) {
 		run.Ref.Issue(), int64(run.Ref.Generation()), run.Ref.Task().String(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts(), body); err != nil {
 		r.t.Fatal(err)
 	}
-	reviewer.Decision = &record.ReviewDecision{State: state, Body: review.Body, Head: r.engine.reviewHead(review)}
+	reviewer.Decision = &record.ReviewDecision{State: state, Body: "The review of " + task + ".", Head: head}
 	if err := recordReview(r.t.Context(), r.records.tx, r.records, s.issue, &reviewer, run, reviewer.Decision.Head); err != nil {
 		r.t.Fatal(err)
 	}
@@ -213,7 +210,6 @@ func (r *rangeRig) decides(task, state, head string) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestEachTasksReviewGetsTheCommitOfItsOwnLastReview(t *testing.T) {
 	t.Parallel()
 	xa, xb, x, y, z := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40),

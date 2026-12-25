@@ -171,12 +171,18 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		moved, err := engine.settleRound(ctx, tx, s, row, pulls, round{}, "the reviewer")
+		if outcome := engine.reviewRound(s.roundAt(), row, pulls).outcome; outcome != roundApproved {
+			t.Fatalf("the recorded review of A = %v, want approval", outcome)
+		}
+		ready, err := engine.approveAttestation(ctx, tx, s, row)
 		if err != nil {
 			return err
 		}
-		if !moved {
+		if !ready {
 			t.Fatal("A's approved last step did not pass")
+		}
+		if err := engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, ""); err != nil {
+			return err
 		}
 		stored, err := engine.store.Plan(ctx, tx, root.Key, root.Generation)
 		if err != nil {

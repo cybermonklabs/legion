@@ -66,8 +66,20 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
 **How to run them.**
 
 1. Read the header of each migration the command printed, and its file `docs/rollbacks/<migration>.md` where one exists, and take the steps they ask for before its way back, such as a list to save from a read or an issue to let reach its next step's start, and those that the section of each release the rollback goes past asks for before its ways back, such as a read that has to come back empty, or a project to resume while that release still runs.
+   When rolling back past `20261224031757_task_workflow_imports`, pause each affected project while its current daemon is still running.
+   Leave the project paused through the projection and schema rollback.
 
 2. Stop every project's daemon on that database, and keep each stopped until the last step.
+   For each project crossing the task workflow import, use the current release's executable before running any SQL way backs.
+
+   ```sh
+   legiond rollback-task-workflow --config <legion.yaml>
+   ```
+
+   The command takes the project's daemon lock and applies Dispatch receipts that match an original positional attempt and launch.
+   A repeat uses the same completion identities.
+   If it reports an issue whose selected plan or attempt has no positional equivalent, keep that project on the task release. Its current work stays authoritative in Dispatch.
+   Resume the earlier daemon only after the command and the applicable schema way backs succeed.
 
 3. Delete the queued rows of each outbox kind that the target release does not know and that no way back takes care of, as "Queued rows of an outbox kind the target release does not know" below says.
 

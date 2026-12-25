@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -32,6 +33,9 @@ type WorkflowWait struct {
 	Acknowledged        *WorkflowPeopleSource `json:"acknowledged"`
 	AcknowledgedEventID *int64                `json:"acknowledged_event_id,omitempty"`
 	Disposition         string                `json:"disposition,omitempty" enum:"received,superseded"`
+	TaskKey             *string               `json:"task_key,omitempty"`
+	Attempt             *string               `json:"attempt,omitempty"`
+	TaskWait            *report.TaskWait      `json:"task_wait,omitempty"`
 }
 
 const workflowWaitsSQL = `

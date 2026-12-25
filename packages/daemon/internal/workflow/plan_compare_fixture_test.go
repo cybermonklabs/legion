@@ -50,7 +50,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 				return refusal, err
 			}
 		}
-		if refused := plan.PreparationRefusals(fact.Plan, nil, nil); len(refused) > 0 {
+		if refused := historicalPreparationRefusals(fact.Plan, nil, nil); len(refused) > 0 {
 			return intake.PlanRefused(refused), nil
 		}
 		return nil, nil
@@ -125,7 +125,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 	if given.issue != nil {
 		refused = append(refused, e.startedTasksMoved(*fact, *given, refused)...)
 	}
-	refused = append(refused, plan.PreparationRefusals(fact.Plan, given.changed, given.stored.MergingTasks())...)
+	refused = append(refused, historicalPreparationRefusals(fact.Plan, given.changed, given.stored.MergingTasks())...)
 	if len(refused) > 0 {
 		return intake.PlanRefused(refused), nil
 	}
@@ -217,4 +217,26 @@ func heldPlan(stored *record.StoredPlan, read intake.HeldPlan) plan.Plan {
 	}
 	held.Roles = record.PlanRoles(stored.Roles)
 	return held
+}
+
+func historicalPreparationRefusals(p plan.Plan, changed, previousMerges []string) []plan.Refusal {
+	var refusals []plan.Refusal
+	merging := plan.Merging(p.Tasks)
+	for _, task := range p.Tasks {
+		merges := slices.Contains(merging, task.ID)
+		if changed != nil && (!merges || slices.Contains(previousMerges, task.ID)) {
+			if _, ok := slices.BinarySearch(changed, task.ID); !ok {
+				continue
+			}
+		}
+		if reason := carriedPreparation(task.ID, task.Steps, merges, len(task.Needs), func(s plan.Step) plan.Step { return s }); reason != "" {
+			refusals = append(refusals, plan.Refusal{Task: task.ID, Reason: reason})
+		}
+	}
+	if len(refusals) <= plan.MostReasons {
+		return refusals
+	}
+	return append(refusals[:plan.MostReasons], plan.Refusal{Reason: fmt.Sprintf(
+		"Legion leaves out %d more of the steps that read a pull request before their task's step implementer: this answer names the first %d.",
+		len(refusals)-plan.MostReasons, plan.MostReasons)})
 }

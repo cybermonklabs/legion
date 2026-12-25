@@ -92,8 +92,7 @@ A pull request that changes a patch, this driver or the code a patch applies to 
 
 ## Task workflow import
 
-In a cluster build Job, supply `LEGION_OMP_PATH` for Oh My Pi and set `TWO_TREE_EXPECT_CLIENT_COMMIT` and `TWO_TREE_EXPECT_CLIENT_TREE` to the candidate's independently recorded identities.
-Run from that committed candidate.
+Run from the committed candidate with `LEGION_OMP_PATH` for Oh My Pi and set `TWO_TREE_EXPECT_CLIENT_COMMIT` and `TWO_TREE_EXPECT_CLIENT_TREE` to the candidate's independently recorded identities.
 
 ```sh
 bash scripts/e2e/composed-workflows.sh --cases upgrade --seed writers --evidence-dir DIR
@@ -101,8 +100,9 @@ bash scripts/e2e/composed-workflows.sh --cases upgrade --seed writers --evidence
 
 Each release's writer populates its own databases and runs an implementer in Oh My Pi.
 The candidate retains the running pane and receives its legacy report during the import.
-The proxy holds the import before its Dispatch transaction and then holds the reply to a committed import on the next boot.
-The case reads the saved report and the original attempt after recovery and another boot.
+The test stops the candidate daemon at the Dispatch import transaction's commit, at the committed import reply, and at the committed report reply.
+It reads the original worker's workspace path from the process and checks the same directory and report identity after recovery.
+The v35.2.2 case resumes the earlier daemon after the documented way backs and checks that testing begins from the accepted implementation without restarting it.
 The evidence contains a `task-import-complete.json` and process logs for each writer.
 
 ## Obsolete holds

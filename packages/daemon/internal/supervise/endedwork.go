@@ -164,7 +164,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 		ended.Background, ended.Kinds = true, slices.Clone(report.Kinds)
 	}
 	ended.Reported = reported && !(ranTurn && report.At.Before(m.claim.LastTurnStart))
-	kept := cause == endReviewTurn || (ended.Death != "" && HoldsTask(m.claim.Pending))
+	kept := cause == endReviewTurn || ended.Death == runtime.DeathMissingCheckout || (ended.Death != "" && HoldsTask(m.claim.Pending))
 	if !kept && !ended.Turn && !ended.TaskTurn && !ended.Background && (ended.Reported || !ranTurn) {
 		return mayHaveLostBackground
 	}

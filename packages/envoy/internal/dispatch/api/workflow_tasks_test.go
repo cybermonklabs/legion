@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -42,8 +44,9 @@ type taskWorkflowSnapshot struct {
 	Attempts []struct {
 		ID       string `json:"id"`
 		Launches []struct {
-			Number  int64  `json:"number"`
-			Session string `json:"session"`
+			Number            int64  `json:"number"`
+			Session           string `json:"session"`
+			ReadinessRevision int64  `json:"readiness_revision"`
 		} `json:"launches"`
 		Report      *report.Receipt `json:"report"`
 		Decision    string          `json:"decision"`
@@ -670,5 +673,258 @@ func TestTaskTakeOnAnotherIssueCommitsWhileOneIssueWaits(t *testing.T) {
 	wantStatus(t, "the second take of the first issue sees that commit", testwait.Receive(t, "second take", aSecondAnswer), http.StatusConflict)
 	if b.snapshot(t).Tasks[0].TeamRun != team || rig.snapshot(t).Tasks[0].TeamRun != team {
 		t.Fatal("the successful independent takes are not visible in both issue snapshots")
+	}
+}
+
+func TestTaskLaunchPinsDefaultBranchHead(t *testing.T) {
+	for _, workspace := range []string{"worktree", "pod"} {
+		t.Run(workspace, func(t *testing.T) {
+			rig := newTaskWorkflowRig(t)
+			repo := rig.architectureRepo(t)
+			rig.github.answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"full_name":%q,"default_branch":"trunk"}`, repo)
+			})
+			owner := store.IssueOwner(rig.issue.Key)
+			held, err := rig.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer held.Rollback(t.Context())
+			if err := store.LockOwner(t.Context(), held, owner); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := store.TryLockOwners(t.Context(), rig.database.Pool, owner); err != nil || len(got) != 0 {
+				t.Fatalf("checkout lock probe with issue locked = %v, %v, want a refused lock", got, err)
+			}
+			if err := held.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			var headReads atomic.Int32
+			setHead := func(head string) {
+				rig.github.answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/trunk", func(w http.ResponseWriter, r *http.Request) {
+					if got, err := store.TryLockOwners(r.Context(), rig.database.Pool, owner); err != nil || !slices.Equal(got, []store.Owner{owner}) {
+						t.Errorf("checkout lock probe inside GitHub read = %v, %v, want the issue lock available", got, err)
+						http.Error(w, "issue already locked", http.StatusInternalServerError)
+						return
+					}
+					headReads.Add(1)
+					_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/trunk","object":{"type":"commit","sha":%q}}`, head)
+				})
+			}
+			setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
+			const task = "work"
+			rig.setPlan(t, map[string]any{"id": task, "role": "implementer", "workspace": workspace})
+			setHead(taskWorkflowHead)
+			before := headReads.Load()
+			team := uuid.NewString()
+			attempt := rig.take(t, task, team)
+			revision := rig.launchRevision(t, attempt)
+			path := "/runs/" + attempt + "/launches/1"
+			body := report.Binding{BindingID: uuid.NewString(), TeamRun: team, ReadinessRevision: revision}
+			want := report.Placement{Workspace: workspace, PlaceKey: rig.issue.Key + "/default/" + task, Repository: repo, Revision: taskWorkflowHead}
+			requirePlacement := func(answer *httptest.ResponseRecorder) {
+				t.Helper()
+				confirmation := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the task checkout", answer, http.StatusOK))
+				if confirmation.Placement == nil || *confirmation.Placement != want {
+					t.Fatalf("placement = %+v, want %+v", confirmation.Placement, want)
+				}
+			}
+			requirePlacement(rig.call(t, http.MethodPut, path, rig.daemon, body))
+			const next = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			setHead(next)
+			requirePlacement(rig.call(t, http.MethodPut, path, rig.daemon, body))
+			if reads := headReads.Load() - before; reads != 1 {
+				t.Fatalf("read the moving default head %d times, want exactly one read", reads)
+			}
+			retire := rig.requestFor(t, http.MethodDelete, path+"?result=checkout_mismatch", rig.daemon, nil)
+			retire.Header.Set("X-Dispatch-Task-Binding", body.BindingID)
+			wantStatus(t, "end the exact checkout that failed", rig.serve(retire), http.StatusOK)
+			body.BindingID = uuid.NewString()
+			body.ReadinessRevision = rig.launchRevision(t, attempt)
+			want.Revision = next
+			requirePlacement(rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/2", rig.daemon, body))
+			if reads := headReads.Load() - before; reads != 2 {
+				t.Fatalf("read the default head %d times across two launch numbers, want 2", reads)
+			}
+			for _, record := range rig.snapshot(t).Attempts {
+				if record.ID == attempt {
+					if len(record.Launches) != 2 || record.Launches[0].ReadinessRevision != revision ||
+						record.Launches[1].ReadinessRevision != body.ReadinessRevision {
+						t.Fatalf("recorded launches = %+v, want the readiness revision %d compared at confirmation", record.Launches, revision)
+					}
+					return
+				}
+			}
+			t.Fatalf("no recorded launch for attempt %s", attempt)
+		})
+	}
+}
+
+func TestTaskLaunchRejectsStaleOrAbsentAssignedPull(t *testing.T) {
+	const (
+		repo = "acme/widgets"
+		pull = 70
+		next = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	)
+	for _, kind := range []string{"assigned", "opening"} {
+		t.Run(kind, func(t *testing.T) {
+			rig := newTaskWorkflowRig(t)
+			task := map[string]any{"id": "review", "role": "reviewer"}
+			if kind == "assigned" {
+				task["repository"], task["pull_request"] = repo, pull
+			} else {
+				created := keyedRequest(t, rig.handler, http.MethodPost, "/api/v2/issues", map[string]any{
+					"project": legionProjectOf(rig.issue.Key), "title": "Review the opening pull request",
+					"external": "https://github.com/acme/widgets/pull/70", "force": true,
+				}, "alice", "open-task-launch-check")
+				rig.issue.Key = decodeBody[model.Issue](t, wantStatus(t, "create from the opening pull request", created, http.StatusCreated)).Key
+			}
+			rig.setPlan(t, task)
+			team := uuid.NewString()
+			attempt := rig.take(t, "review", team)
+			path := "/runs/" + attempt + "/launches/1"
+			body := report.Binding{BindingID: uuid.NewString(), TeamRun: team, Repository: repo,
+				PullRequest: pull, Revision: taskWorkflowHead, ReadinessRevision: rig.launchRevision(t, attempt)}
+			writeHead(t, rig.database, repo, pull+1, taskWorkflowHead, "open", rig.issue.Key)
+			writeHead(t, rig.database, "acme/unrelated", pull, taskWorkflowHead, "open", rig.issue.Key)
+			wantStatus(t, "refuse checkout without the exact assigned pull row", rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusConflict)
+			writeHead(t, rig.database, repo, pull, taskWorkflowHead, "open", rig.issue.Key)
+			body.ReadinessRevision = rig.launchRevision(t, attempt)
+			confirmation := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the exact current pull", rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusOK))
+			if got := confirmation.Placement; got == nil || got.Repository != repo || got.PullRequest != pull || got.Revision != taskWorkflowHead {
+				t.Fatalf("confirmation = %+v, want %s#%d at %s", got, repo, pull, taskWorkflowHead)
+			}
+			writeHead(t, rig.database, repo, pull, next, "open", rig.issue.Key)
+			body.ReadinessRevision = rig.launchRevision(t, attempt)
+			wantStatus(t, "refuse replay of the placed launch after its assigned pull moves", rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusConflict)
+			writeHead(t, rig.database, repo, pull, taskWorkflowHead, "open", rig.issue.Key)
+			body.Session = rig.worker(t, "session-task-review").Token
+			body.ReadinessRevision = rig.launchRevision(t, attempt)
+			wantStatus(t, "attach the worker while the placed head is current", rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusOK)
+			writeHead(t, rig.database, repo, pull, next, "open", rig.issue.Key)
+			body.ReadinessRevision = rig.launchRevision(t, attempt)
+			repeated := decodeBody[report.Confirmation](t, wantStatus(t, "replay the active worker's exact binding",
+				rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusOK))
+			if repeated.Placement == nil || *repeated.Placement != *confirmation.Placement {
+				t.Fatalf("active replay returned %+v, want its original placement %+v", repeated.Placement, confirmation.Placement)
+			}
+			body.Revision = next
+			wantStatus(t, "refuse to rewrite the active worker's checkout", rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusConflict)
+		})
+	}
+}
+
+func TestTaskLaunchRetirementRecordsCheckoutMismatch(t *testing.T) {
+	const mismatch = "checkout_mismatch"
+	rig := newTaskWorkflowRig(t)
+	rig.setPlan(t, map[string]any{"id": "mismatch", "role": "implementer", "workspace": "worktree"},
+		map[string]any{"id": "plain", "role": "implementer", "workspace": "worktree"},
+		map[string]any{"id": "reported", "role": "implementer", "workspace": "worktree"},
+		map[string]any{"id": "shared", "role": "implementer", "workspace": "issue"})
+	team := uuid.NewString()
+	confirm := func(task, session string) (string, string, string) {
+		t.Helper()
+		attempt := rig.take(t, task, team)
+		path := "/runs/" + attempt + "/launches/1"
+		binding := uuid.NewString()
+		body := report.Binding{BindingID: binding, TeamRun: team, Session: session, Repository: "acme/widgets",
+			Revision: taskWorkflowHead, ReadinessRevision: rig.launchRevision(t, attempt)}
+		wantStatus(t, "confirm "+task, rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusOK)
+		return attempt, path, binding
+	}
+	retire := func(path, binding string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := rig.requestFor(t, http.MethodDelete, path+"?result="+mismatch, rig.daemon, nil)
+		request.Header.Set("X-Dispatch-Task-Binding", binding)
+		return rig.serve(request)
+	}
+	mismatchAttempt, path, binding := confirm("mismatch", "")
+	wantStatus(t, "another binding cannot end the launch", retire(path, uuid.NewString()), http.StatusConflict)
+	wantStatus(t, "the binding cannot end a different launch number", retire("/runs/"+mismatchAttempt+"/launches/2", binding), http.StatusNotFound)
+	type retired struct {
+		Result  string          `json:"result"`
+		Receipt *report.Receipt `json:"receipt"`
+	}
+	for _, name := range []string{"record checkout mismatch", "replay checkout mismatch"} {
+		got := decodeBody[retired](t, wantStatus(t, name, retire(path, binding), http.StatusOK))
+		if got.Result != mismatch || got.Receipt != nil {
+			t.Fatalf("%s returned %+v, want the stored checkout mismatch alone", name, got)
+		}
+	}
+	wantStatus(t, "another binding cannot claim this exact retirement", retire(path, uuid.NewString()), http.StatusConflict)
+	_, sharedPath, sharedBinding := confirm("shared", "")
+	shared := decodeBody[retired](t, wantStatus(t, "record the missing requested revision in an issue workspace",
+		retire(sharedPath, sharedBinding), http.StatusOK))
+	if shared.Result != mismatch || shared.Receipt != nil {
+		t.Fatalf("shared-workspace retirement = %+v, want the stored checkout mismatch", shared)
+	}
+	type launchEnd struct {
+		Attempt string `json:"attempt"`
+		Number  int64  `json:"number"`
+		Result  string `json:"result"`
+	}
+	type release struct {
+		ID       string      `json:"release_id"`
+		Launches []launchEnd `json:"launches"`
+	}
+	closed := decodeBody[release](t, wantStatus(t, "close the task", rig.call(t, http.MethodPost, "/tasks/mismatch/release/close", rig.daemon,
+		map[string]any{"team_run": team, "attempt": mismatchAttempt}), http.StatusOK))
+	if len(closed.Launches) != 0 {
+		t.Fatalf("release requires proof for already ended launch %+v", closed.Launches)
+	}
+	opened := decodeBody[release](t, wantStatus(t, "open without an active launch to prove ended", rig.call(t, http.MethodPost,
+		"/tasks/mismatch/release/open", rig.daemon, map[string]any{"team_run": team, "release_id": closed.ID, "ended": []any{}}), http.StatusOK))
+	if want := []launchEnd{{Attempt: mismatchAttempt, Number: 1, Result: mismatch}}; !slices.Equal(opened.Launches, want) {
+		t.Errorf("release result = %+v, want the recorded end %+v", opened.Launches, want)
+	}
+	_, plainPath, plainBinding := confirm("plain", "")
+	wantStatus(t, "retire with the old form", rig.call(t, http.MethodDelete, plainPath, rig.daemon, nil), http.StatusOK)
+	wantStatus(t, "refuse changing an earlier retirement into a checkout mismatch", retire(plainPath, plainBinding), http.StatusConflict)
+	worker := rig.worker(t, "session-task-reported")
+	reportedAttempt, reportedPath, reportedBinding := confirm("reported", worker.Token)
+	facts := report.Facts{Summary: "Completed the exact checkout", Commit: taskWorkflowHead, Body: "{}"}
+	first := decodeBody[report.Receipt](t, wantStatus(t, "accept the task's report", rig.submit(t, reportedAttempt, reportedBinding, worker, facts), http.StatusOK))
+	got := decodeBody[retired](t, wantStatus(t, "retain the standing receipt", retire(reportedPath, reportedBinding), http.StatusOK))
+	if got.Result != "" || got.Receipt == nil || got.Receipt.ID != first.ID {
+		t.Fatalf("retire a reported launch = %+v, want the original receipt %s", got, first.ID)
+	}
+}
+
+func TestBuiltInJoinerAcceptsItsBoundImplementationReport(t *testing.T) {
+	const resultHead = "abcdef0123456789abcdef0123456789abcdef01"
+	rig := newTaskWorkflowRig(t)
+	rig.setPlan(t, map[string]any{"id": "join", "role": "joiner", "workspace": "worktree"},
+		map[string]any{"id": "observe", "role": "observer"})
+	team := uuid.NewString()
+	worker := rig.worker(t, "session-bound-joiner")
+	attempt := rig.take(t, "join", team)
+	binding := report.Binding{BindingID: uuid.NewString(), TeamRun: team, Session: worker.Token,
+		Repository: "acme/widgets", Revision: taskWorkflowHead, ReadinessRevision: rig.launchRevision(t, attempt)}
+	confirmed := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the joiner's exact checkout", rig.call(t, http.MethodPut,
+		"/runs/"+attempt+"/launches/1", rig.daemon, binding), http.StatusOK))
+	if got := confirmed.Placement; got == nil || got.Workspace != "worktree" || got.Repository != "acme/widgets" || got.Revision != taskWorkflowHead {
+		t.Fatalf("joiner checkout = %+v, want acme/widgets at %s in its worktree", got, taskWorkflowHead)
+	}
+	facts := report.Facts{Summary: "Joined the inputs", Commit: resultHead,
+		Body: fmt.Sprintf(`{"head":%q,"summary":"Joined the inputs"}`, resultHead)}
+	observer := rig.worker(t, "session-bound-observer")
+	other := rig.take(t, "observe", team)
+	otherBinding := rig.confirm(t, other, team, observer)
+	wantStatus(t, "refuse implementation JSON from a role with no handoff phase",
+		rig.submit(t, other, otherBinding, observer, facts), http.StatusBadRequest)
+	wantStatus(t, "refuse the same JSON with a different launch binding",
+		rig.submit(t, attempt, uuid.NewString(), worker, facts), http.StatusConflict)
+
+	received := decodeBody[report.Receipt](t, wantStatus(t, "accept implementing JSON from the exact bound joiner",
+		rig.submit(t, attempt, binding.BindingID, worker, facts), http.StatusOK))
+	if !received.ForLaunch(rig.issue.Key, attempt, 1, worker.Token) || received.Status != report.Accepted ||
+		received.Commit != resultHead || received.Body != facts.Body || received.HandoffID == "" {
+		t.Fatalf("receipt = %+v, want the accepted joiner report, its result head, and its implementation handoff", received)
+	}
+	path := "/api/v1/issues/" + rig.issue.Key + "/handoffs/implement/latest"
+	handoff := decodeBody[model.Handoff](t, wantStatus(t, "read the joined result as an implementation handoff",
+		dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice"), http.StatusOK))
+	if handoff.ID != received.HandoffID || handoff.Body != facts.Body {
+		t.Fatalf("implementation handoff = %+v, want receipt handoff %s with the original body", handoff, received.HandoffID)
 	}
 }

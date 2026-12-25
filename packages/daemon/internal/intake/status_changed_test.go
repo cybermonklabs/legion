@@ -1,6 +1,7 @@
 package intake
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"slices"
@@ -225,5 +226,44 @@ func TestTheNewestStatusChangeNamesItsStatusAndItsActorsKind(t *testing.T) {
 	}
 	if got, err := NewestStatusChangeTo(nil); err != nil || got != nil {
 		t.Fatalf("an empty page answers %+v, %v; want nil", got, err)
+	}
+}
+
+func TestTaskIssueLifecycleUsesOnlyTheMatchingDispatchReceipt(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-1"
+	for _, row := range []struct {
+		name, actor, payload string
+		next                 TaskIssueLifecycle
+		refused              bool
+	}{
+		{name: "label removed", actor: `{"kind":"user","id":"operator"}`,
+			payload: `{"key":"LEGION-1","status":"in_progress","changed":["labels"],"legion_label_change":"removed"}`,
+			next:    TaskIssueLifecycle{RemovedLabel: true}},
+		{name: "unlabeled metadata edit", actor: `{"kind":"user","id":"operator"}`,
+			payload: `{"key":"LEGION-1","status":"in_progress","labels":[],"changed":["labels"]}`},
+		{name: "controller resumes", actor: `{"kind":"session","id":"controller"}`,
+			payload: `{"key":"LEGION-1","status":"todo","changed":["status"],"status_role":"controller"}`,
+			next:    TaskIssueLifecycle{Resumed: true}},
+		{name: "unqualified session parks", actor: `{"kind":"session","id":"worker"}`,
+			payload: `{"key":"LEGION-1","status":"backlog","changed":["status"]}`},
+		{name: "payload names another issue", actor: `{"kind":"user","id":"operator"}`,
+			payload: `{"key":"LEGION-2","status":"backlog","changed":["status"]}`,
+			refused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			event := json.RawMessage(`{"id":21,"seq":3,"type":"issue.updated","issue_key":"LEGION-1","actor":` + row.actor + `,"payload":` + row.payload + `}`)
+			read := func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+				if key != issue || id != 21 {
+					t.Fatalf("read %s event %d, want %s event 21", key, id, issue)
+				}
+				return event, true, nil
+			}
+			got, err := ReadTaskIssueLifecycle(t.Context(), read, IssueHint{Issue: issue, Revision: 3, Event: 21, Kind: "issue.updated", Lifecycle: true})
+			if got != row.next || (err != nil) != row.refused {
+				t.Fatalf("receipt gave %+v, %v, want %+v and refused=%t", got, err, row.next, row.refused)
+			}
+		})
 	}
 }

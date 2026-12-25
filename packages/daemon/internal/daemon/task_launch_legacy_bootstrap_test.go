@@ -1,0 +1,98 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+)
+
+func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.deps.TaskClaim = st.HasTaskClaim
+	const bootstrap = "bootstrap"
+	r.sup.deps.StepStands = func(_ context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+		return c.Issue == custodyTestIssue && d.Phase == phase.Admitted && d.Generation == 1 && d.PlanTask == bootstrap, nil
+	}
+	owner, err := claim.NewToken(r.project, custodyTestIssue, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifetime, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	architect := supervise.Claim{Token: owner, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue,
+		TreeEpoch: lifetime.Epoch, Role: claim.RoleArchitect, State: supervise.StateQueued}
+	machine, _, err := createPinnedForTest(t, r.sup, ctx, architect, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: owner}); err != nil {
+		t.Fatal(err)
+	}
+	r.sayReady(owner, machine)
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	client := &taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}
+	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
+			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: "owner"}, Current: true}}}
+	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
+	if err != nil || !found || launch.Claim != owner || launch.Session == "" || launch.ProcessGeneration == 0 {
+		t.Fatalf("the original architect's exact task was not delivered: %+v, found %t, %v", launch, found, err)
+	}
+	snapshot.Attempts[0].Report = &report.Receipt{ID: "the-architects-implementation-receipt", Issue: custodyTestIssue,
+		Run: launch.Attempt, Launch: launch.Launch, Session: launch.Session, Status: report.Accepted}
+	if err := w.settleTaskDeliveries(ctx, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if p := machine.View().Claim.Pending; p != nil {
+		t.Fatalf("the exact task's delivery remained queued after its receipt: %+v", p)
+	}
+	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	if err := machine.StopTaskProcess(ctx, launch.ProcessGeneration); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskProcessExit(ctx, launch); err != nil {
+		t.Fatal(err)
+	}
+
+	start := supervise.StartWork{Phase: phase.Admitted, Generation: 2, PlanTask: bootstrap}
+	if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: owner, Reason: "a superseded bootstrap", Start: start}); !errors.Is(err, supervise.ErrStartLeft) {
+		t.Fatalf("resume a superseded phase = %v, want refusal before launch", err)
+	}
+	if c := machine.View().Claim; c.Generation != launch.ProcessGeneration || c.State != supervise.StateSuspended {
+		t.Fatalf("a superseded bootstrap changed the architect to generation %d, state %s", c.Generation, c.State)
+	}
+	start.Generation = 1
+	if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: owner, Reason: "the standing old phase needs its architect", Start: start}); err != nil {
+		t.Fatal(err)
+	}
+	if c := machine.View().Claim; c.Generation == launch.ProcessGeneration || c.Locator == nil || c.State != supervise.StateLaunching {
+		t.Fatalf("the standing legacy bootstrap left the architect at generation %d, state %s, locator %+v", c.Generation, c.State, c.Locator)
+	}
+}

@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	testplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -57,7 +57,7 @@ func seedFirstMessageTasks(t *testing.T, r *rig, client *dispatch.HTTPClient, is
 	t.Helper()
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]string{"repo": repo.name}, nil)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
-	roles := plan.BuiltinRoles()
+	roles := testplan.BuiltinRoles()
 	tasks := make([]dispatch.WorkflowTask, 0, 3)
 	for _, role := range []string{"implementer", "tester", "reviewer"} {
 		task := dispatch.WorkflowTask{ID: role, Role: role, Type: string(roles[role].Type), Agent: role, Needs: []string{}, Merges: new(false)}
