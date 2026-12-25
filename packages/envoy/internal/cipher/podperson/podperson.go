@@ -1,6 +1,7 @@
 package podperson
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -277,8 +278,12 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 		return "", fmt.Errorf("%w (the owner of the pod %s/%s)", err, namespace, review.PodName)
 	}
 	if sandbox != nil {
-		_ = bounded
-		*sandbox = p.assignment(ctx, held, namespace, p.SandboxAttestedAfter[namespace])
+		read, cancel := ctx, context.CancelFunc(func() {})
+		if bounded {
+			read, cancel = context.WithTimeout(ctx, cmp.Or(p.SandboxReadBound, DefaultSandboxReadBound))
+		}
+		*sandbox = p.assignment(read, held, namespace, p.SandboxAttestedAfter[namespace])
+		cancel()
 	}
 	return person, nil
 }

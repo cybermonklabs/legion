@@ -1044,7 +1044,15 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 			return Renewal{}, err
 		}
 		if s.Persons.Rostered(claims.Issuer, claims.Subject) {
-			podOwner, podErr = s.Persons.PersonOfPod(ctx, podToken, claims)
+			var unrecorded bool
+			if err := s.Store.Pool.QueryRow(ctx, `select coalesce(bool_or(recorded_session is null), false) from enrollments where id=$1`, id).Scan(&unrecorded); err != nil {
+				return Renewal{}, err
+			}
+			if unrecorded {
+				podOwner, sandbox, podErr = s.Persons.PersonAndSandboxOfPod(ctx, podToken, claims)
+			} else {
+				podOwner, podErr = s.Persons.PersonOfPod(ctx, podToken, claims)
+			}
 			podChecked = true
 		}
 	}
