@@ -1,7 +1,9 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
+  createReadStream,
   existsSync,
   mkdirSync,
   openSync,
@@ -14,9 +16,16 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { goOutput } from "@legion/test-fixtures/go-command";
 
+import { previousPgDigestVariable, previousPgKeyVariable } from "./cross-build-channel";
 import { buildStallLibrary, diskStallDir, stallEnvironment } from "./disk-stall";
 import { reapIfAbandoned, startTimeOf, stopReaping } from "./harness-reaper";
-import { announceWait, Interrupted, interruptedBefore } from "./local-instance-support";
+import {
+  announceWait,
+  Interrupted,
+  interruptedBefore,
+  Supervisor,
+  watchOutput,
+} from "./local-instance-support";
 import { sqlAt } from "./psql";
 
 const execFileAsync = promisify(execFile);
@@ -96,6 +105,71 @@ export interface StackDatabase {
 export interface StackPostgres {
   readonly name: string;
   start(index: number, signal?: AbortSignal): Promise<StackDatabase>;
+}
+
+interface PreviousArchive {
+  readonly path: string;
+  readonly key: string;
+  readonly digest: string;
+  readonly commit: string;
+}
+
+async function fileSha256(path: string, signal?: AbortSignal): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path, { signal })) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+async function restorePreviousPostgres(
+  bin: string,
+  data: string,
+  archive: PreviousArchive,
+  signal?: AbortSignal
+): Promise<void> {
+  const since = Date.now();
+  try {
+    const expected = readFileSync(archive.key, "utf8");
+    const [commit, postgresHash] = expected.split("\n", 2);
+    if (commit !== archive.commit) {
+      throw new Error(`the archive key names Dispatch B ${commit}, expected ${archive.commit}`);
+    }
+    const actualPostgresHash = await fileSha256(join(bin, "postgres"), signal);
+    if (postgresHash !== `${actualPostgresHash}  -`) {
+      throw new Error("the archive key names a different PostgreSQL binary");
+    }
+    const actualArchiveHash = await fileSha256(archive.path, signal);
+    if (readFileSync(archive.digest, "utf8") !== `${actualArchiveHash}  -\n`) {
+      throw new Error("the previous Dispatch PostgreSQL archive digest does not match");
+    }
+    mkdirSync(data);
+    await execFileAsync("tar", ["-xzf", archive.path, "-C", data], { signal });
+    if (readFileSync(join(data, "dispatch-e2e-template-key"), "utf8") !== expected) {
+      throw new Error("the previous Dispatch PostgreSQL archive key does not match");
+    }
+    const { stdout, stderr } = await execFileAsync(join(bin, "pg_controldata"), [data], {
+      env: { ...process.env, LC_ALL: "C" },
+      signal,
+    });
+    if (
+      stderr ||
+      existsSync(join(data, "postmaster.pid")) ||
+      !/^Database cluster state:\s+shut down$/m.test(stdout)
+    ) {
+      throw new Error(
+        `the database was not cleanly shut down${stderr ? `: ${stderr.trim()}` : ""}`
+      );
+    }
+  } catch (error) {
+    throw new Error(
+      `Cannot restore the previous Dispatch PostgreSQL archive ${archive.path}: ${error}`,
+      {
+        cause: error,
+      }
+    );
+  }
+  console.error(
+    `e2e/harness-postgres.ts: restored a private B database in ${Date.now() - since} ms`
+  );
 }
 
 function socketUrl(user: string, database: string, socketDirectory: string): string {
@@ -341,6 +415,55 @@ async function startCluster(
   }
 }
 
+async function startRestoredCluster(
+  bin: string,
+  data: string,
+  dir: string,
+  env: NodeJS.ProcessEnv,
+  server: NodeJS.ProcessEnv,
+  signal?: AbortSignal
+): Promise<StackDatabase> {
+  const url = socketUrl("postgres", databaseName, dir);
+  const settings = await serverSettings(env);
+  if (signal?.aborted) throw new Interrupted("interrupted before starting the restored Postgres");
+  // Own the postmaster as a direct child. Cleanup does not depend on pg_ctl or its pid file.
+  const supervisor = new Supervisor();
+  const argv = [
+    join(bin, "postgres"),
+    "-D",
+    data,
+    "-p",
+    String(socketPort),
+    "-k",
+    dir,
+    "-c",
+    "listen_addresses=",
+    ...settings.flatMap((setting) => ["-c", setting]),
+  ];
+  const running = supervisor.startPiped("the private Postgres", argv, dir, server);
+  const log = join(dir, "postgres.log");
+  const output = watchOutput(running, log, () => {});
+  const stop = async (): Promise<void> => {
+    await supervisor.stopOne(running.child, 2_000, "SIGQUIT");
+    await output.drained;
+  };
+  try {
+    await Promise.race([
+      ready(
+        url,
+        "the restored Postgres",
+        () => running.child.exitCode !== null || running.child.signalCode !== null,
+        signal
+      ),
+      supervisor.firstExit(),
+    ]);
+    return { socketDirectory: dir, url, stop };
+  } catch (error) {
+    await stop();
+    throw new Error(`The restored Postgres did not start (${log}): ${error}`, { cause: error });
+  }
+}
+
 interface Stall {
   readonly dir: string;
   readonly environment: Readonly<Record<string, string>>;
@@ -378,6 +501,16 @@ function binariesProvider(
   }
   const server: NodeJS.ProcessEnv =
     stall === undefined ? process.env : { ...process.env, ...stall.environment };
+  const previousKey = env[previousPgKeyVariable];
+  const previousDigest = env[previousPgDigestVariable];
+  let previousArchive: PreviousArchive | undefined;
+  if (previousKey || previousDigest) {
+    const commit = env.DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE;
+    if (!previousKey || !previousDigest || !templateArchive || !commit) {
+      throw new Error("the previous Dispatch PostgreSQL archive needs its key, digest and release");
+    }
+    previousArchive = { path: templateArchive, key: previousKey, digest: previousDigest, commit };
+  }
   let template: Promise<string> | undefined;
   const makeTemplate = async (signal?: AbortSignal): Promise<string> => {
     const templateDir = join(dir, "template");
@@ -433,10 +566,14 @@ function binariesProvider(
     name: `the Postgres binaries in ${bin}`,
     start: (index, signal) =>
       stackOf(signal, async (): Promise<StackDatabase> => {
-        template ??= makeTemplate(signal);
         const stackDir = join(dir, `worker-${index}`);
         const data = join(stackDir, "pgdata");
         mkdirSync(stackDir, { recursive: true });
+        if (previousArchive) {
+          await restorePreviousPostgres(bin, data, previousArchive, signal);
+          return startRestoredCluster(bin, data, stackDir, env, server, signal);
+        }
+        template ??= makeTemplate(signal);
         await execFileAsync("cp", ["-a", await template, data]);
         const what = `stack ${index}'s Postgres`;
         await startCluster(bin, data, stackDir, what, env, server, signal);
