@@ -181,10 +181,13 @@ func (k *controllerKeeper) ready(c supervise.Claim) {
 		return
 	}
 	k.confirmLaunch(c)
-	err := m.Handle(pg.Worker(k.ctx, pg.ClassSupervise), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartMessage, ResumesNothing: true})
+	err := m.Handle(pg.Worker(k.ctx, pg.ClassSupervise), supervise.RequestDeliver{Claim: c.Token, ClaimGeneration: c.Generation,
+		Task: ControllerStartMessage, ResumesNothing: true})
 	var refused *supervise.RefusedError
 	switch {
 	case err == nil:
+	case errors.Is(err, claim.StaleGeneration):
+		k.log.Info("controller: the claim began another generation before its start message, which went nowhere", "claim", c.Token, "generation", c.Generation)
 	case errors.Is(err, supervise.ErrDeliveryPending):
 		k.log.Info("controller: the start message waits behind the controller's pending delivery", "claim", c.Token)
 	case errors.As(err, &refused):

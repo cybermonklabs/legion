@@ -360,6 +360,7 @@ type RequestDeliver struct {
 	Branch               string
 	Phase                phase.Phase
 	Generation           uint64
+	ClaimGeneration      uint64
 	Entry                int64
 	Role                 claim.Role
 	PhaseAssignment      bool

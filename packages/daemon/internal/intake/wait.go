@@ -22,6 +22,8 @@ type WaitDeclared struct {
 
 func (f WaitDeclared) namedIssue() (string, bool) { return f.Run.Issue(), true }
 
+func (f WaitDeclared) claimGeneration() (claim.Token, uint64) { return f.Claim, f.Generation }
+
 type WaitNews struct {
 	Issue      string
 	Claim      claim.Token
@@ -31,6 +33,8 @@ type WaitNews struct {
 }
 
 func (f WaitNews) namedIssue() (string, bool) { return f.Issue, true }
+
+func (f WaitNews) claimGeneration() (claim.Token, uint64) { return f.Claim, f.Generation }
 
 type WaitDue struct {
 	Issue string

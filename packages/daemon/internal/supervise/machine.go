@@ -1816,6 +1816,14 @@ func (m *Machine) fenceAgentRequest(ev Event) (bool, error) {
 		return m.fenceRequest("exit", request.Generation, request.Session)
 	case PodUpdateSignalled:
 		return m.fenceRequest("ready_for_update", request.Generation, request.Session)
+	case RequestDeliver:
+		if request.ClaimGeneration == 0 {
+			return true, nil
+		}
+		if request.ClaimGeneration != m.claim.Generation {
+			return false, fmt.Errorf("deliver for %s at generation %d, the claim is at %d: %w",
+				request.Claim, request.ClaimGeneration, m.claim.Generation, claim.StaleGeneration)
+		}
 	}
 	return true, nil
 }

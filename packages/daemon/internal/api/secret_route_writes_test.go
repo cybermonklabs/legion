@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -80,7 +81,11 @@ func relaunchBeforeTheFact(t *testing.T, worker liveClaim, matches func(intake.F
 
 func TestAWaitWhoseGenerationEndsAfterItsSecretCheckRecordsNothing(t *testing.T) {
 	t.Run("a declaration", func(t *testing.T) {
-		_, _, worker := newWaitWorker(t)
+		h, _, worker := newWaitWorker(t)
+		seedIssueAt(t, h, "LEGION-209", phase.Implementing)
+		other := newLiveClaim(t, h, "LEGION-209", claim.RoleImplementer)
+		otherWait := declareWorkerWait(t, other, "the other worker's check")
+		before := apiProcessedEvents(t, h)
 		advanced := relaunchBeforeTheFact(t, worker, func(fact intake.Fact) bool {
 			declared, ok := fact.(intake.WaitDeclared)
 			return ok && declared.Claim == worker.token
@@ -97,13 +102,22 @@ func TestAWaitWhoseGenerationEndsAfterItsSecretCheckRecordsNothing(t *testing.T)
 		if run := storedWorkerRun(t, worker); run.Wait != nil {
 			t.Fatalf("the declaration of the generation that ended during the request stored the wait %+v, want none", *run.Wait)
 		}
+		if run := storedWorkerRun(t, other); run.Wait == nil || run.Wait.ID != otherWait.ID || run.Wait.EndedAt != nil {
+			t.Fatalf("the refused declaration left the other worker's wait %+v, want %s open: the fact settled waits it should not have reached",
+				run.Wait, otherWait.ID)
+		}
+		if after := apiProcessedEvents(t, h); after != before {
+			t.Fatalf("the refused declaration left %d of the api's processed events, want the %d it found: it is refused before intake records that it read the call, so nothing it would settle runs",
+				after, before)
+		}
 		if response.Code != http.StatusConflict {
 			t.Fatalf("the declaration of the generation that ended during the request = %d %s, want 409", response.Code, response.Body)
 		}
 	})
 	t.Run("news", func(t *testing.T) {
-		_, _, worker := newWaitWorker(t)
+		h, _, worker := newWaitWorker(t)
 		wait := declareWorkerWait(t, worker, "the check result")
+		before := apiProcessedEvents(t, h)
 		advanced := relaunchBeforeTheFact(t, worker, func(fact intake.Fact) bool {
 			news, ok := fact.(intake.WaitNews)
 			return ok && news.Claim == worker.token
@@ -118,6 +132,9 @@ func TestAWaitWhoseGenerationEndsAfterItsSecretCheckRecordsNothing(t *testing.T)
 		}
 		if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.ID != wait.ID || run.Wait.EndedAt != nil {
 			t.Fatalf("the news of the generation that ended during the request left the wait %+v, want %s open", run.Wait, wait.ID)
+		}
+		if after := apiProcessedEvents(t, h); after != before {
+			t.Fatalf("the news of the generation that ended during the request left %d of the api's processed events, want the %d it found", after, before)
 		}
 		var answer WaitNewsResponse
 		decodeInto(t, response, &answer)
@@ -153,4 +170,13 @@ func TestAWaitWhoseGenerationEndsAfterItsSecretCheckRecordsNothing(t *testing.T)
 			t.Fatalf("the wait after the news of generation %d = %+v, want it ended", advanced.next.Generation, run.Wait)
 		}
 	})
+}
+
+func apiProcessedEvents(t *testing.T, h *harness) int {
+	t.Helper()
+	var rows int
+	if err := h.store.Pool().QueryRow(t.Context(), "select count(*) from processed_events where source = 'api'").Scan(&rows); err != nil {
+		t.Fatalf("count the api's processed events: %v", err)
+	}
+	return rows
 }

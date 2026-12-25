@@ -349,28 +349,41 @@ func (r *projectReleaser) Answer(ctx context.Context, token claim.Token, session
 		return &supervise.RefusedError{State: held.State, Request: "ready_for_update",
 			Reason: "the project release " + projectReleaseRound(run.id) + " did not ask this claim; it holds no answer from it"}
 	}
-	if err := m.ReleaseAnswered(ctx, projectReleaseRound(run.id), generation, session); err != nil {
+	var (
+		bound    bool
+		asked    bool
+		nudgeOf  chan struct{}
+		answered = func() {
+			run.mu.Lock()
+			defer run.mu.Unlock()
+			ask, ok := run.askOfLocked(token)
+			if !ok {
+				return
+			}
+			asked = true
+			if ask.Bound {
+				bound = true
+				return
+			}
+			if ask.AnsweredAt == nil {
+				at := r.now().UTC()
+				ask.AnsweredAt = &at
+			}
+			nudgeOf = run.asked[token].nudge
+		}
+	)
+	if err := m.ReleaseAnswered(ctx, projectReleaseRound(run.id), generation, session, answered); err != nil {
 		return fmt.Errorf("record on %s that the release's ask ended its turn's assignment: %w", token, err)
 	}
-	run.mu.Lock()
-	ask, ok := run.askOfLocked(token)
-	if !ok {
-		run.mu.Unlock()
+	if !asked {
 		return &supervise.RefusedError{State: held.State, Request: "ready_for_update",
 			Reason: "the project release " + projectReleaseRound(run.id) + " did not ask this claim; it holds no answer from it"}
 	}
-	if ask.Bound {
-		run.mu.Unlock()
+	if bound {
 		r.log.Info("project release: an asked role answered after its pod's bound; the release keeps the bound",
 			"release", run.id, "claim", token, "head", head)
 		return nil
 	}
-	if ask.AnsweredAt == nil {
-		at := r.now().UTC()
-		ask.AnsweredAt = &at
-	}
-	nudgeOf := run.asked[token].nudge
-	run.mu.Unlock()
 	r.log.Info("project release: an asked role answered", "release", run.id, "claim", token, "head", head)
 	r.record(ctx, run)
 	nudge(nudgeOf)

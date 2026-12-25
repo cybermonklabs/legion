@@ -1942,6 +1942,12 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
 
+		if stale, err := staleClaimGeneration(ctx, tx, fact); err != nil {
+			return err
+		} else if stale != nil {
+			result = Result{Refusal: stale}
+			return nil
+		}
 		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution}
 		ctx = withRecording(ctx, rec)
 		if err := takePullRequestKeys(ctx, tx, rec, numbers); err != nil {
