@@ -61,24 +61,24 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush, 
 		return intake.Result{}, err
 	}
 	if e.cfg.ReadBaseMergeStates != nil {
-		pg.ReadOnCommit(ctx, "read which pull requests still need mergeability after a base push", func(ctx context.Context, tx pgx.Tx) error {
-			return e.readMovedPullRequestBases(ctx, tx, fact, moved)
-		})
+		if err := e.enqueueAt(ctx, tx, e.cfg.Project, record.BaseRecheck{Repo: fact.Repo, Branch: fact.Branch, Moved: moved}, appliedAt); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	return intake.Result{}, nil
 }
 
-func (e *Engine) readMovedPullRequestBases(ctx context.Context, tx pgx.Tx, fact intake.BasePush, moved []record.MovedPullRequestBase) error {
-	slices.SortFunc(moved, func(a, b record.MovedPullRequestBase) int {
+func (e *Engine) DiscoverBaseRechecks(ctx context.Context, tx pgx.Tx, work record.BaseRecheck) error {
+	slices.SortFunc(work.Moved, func(a, b record.MovedPullRequestBase) int {
 		return cmp.Or(cmp.Compare(a.Issue, b.Issue), cmp.Compare(a.Branch, b.Branch), cmp.Compare(a.Number, b.Number))
 	})
 	var owed []BaseRead
-	for _, row := range moved {
+	for _, row := range work.Moved {
 		pr, err := e.store.PullRequestByNumber(ctx, tx, row.Repo, row.Number)
 		if err != nil {
 			return err
 		}
-		if pr == nil || pr.Base != fact.Branch {
+		if pr == nil || pr.Base != work.Branch {
 			continue
 		}
 		read, issue, err := e.mergeStateOwed(ctx, tx, pr, true)
@@ -90,7 +90,7 @@ func (e *Engine) readMovedPullRequestBases(ctx context.Context, tx pgx.Tx, fact 
 		}
 	}
 	if len(owed) > 0 {
-		pg.OnCommit(ctx, func() { e.cfg.ReadBaseMergeStates(fact.Repo, fact.Branch, owed) })
+		pg.OnCommit(ctx, func() { e.cfg.ReadBaseMergeStates(work.Repo, work.Branch, owed) })
 	}
 	return nil
 }

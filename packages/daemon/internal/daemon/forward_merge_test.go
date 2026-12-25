@@ -425,6 +425,7 @@ func TestABasePushQueuesAForwardReadWithoutAMergeabilityAnswer(t *testing.T) {
 	if result, err := intake.ApplyFact(ctx, pool, "github", basePushEventID, basePushForwardReadFact(), rig.w.handlers...); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the base push: result %+v, error %v", result, err)
 	}
+	drainBaseRecheckRows(t, rig.w)
 	forwardReadWait := testwait.Bounded(t, 10*time.Second, time.Second)
 	testwait.WithinPolling(t, forwardReadWait, testwait.Poll, "GitHub's unanswered one-shot read to finish", func() bool {
 		return rig.queries.Load() != 0 && rig.ended()

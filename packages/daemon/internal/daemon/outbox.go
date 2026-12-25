@@ -1024,6 +1024,10 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.forwardMergeRead(ctx, row, value)
 	case record.BaseSettlement:
 		return r.baseSettlement(ctx, row)
+	case record.BaseRecheck:
+		return store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			return r.engine.DiscoverBaseRechecks(ctx, tx, value)
+		})
 	case record.StateChange, record.StateAdmission, record.StateBoot:
 		return r.stateEvents(ctx, row, payload)
 	case record.WorkerEvent:

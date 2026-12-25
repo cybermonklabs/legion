@@ -530,6 +530,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !claim.IsIssueKey(issue) {
 			return fmt.Errorf("a base settlement names an issue, got %q", issue)
 		}
+	case BaseRecheck:
+		if !claim.IsProjectKey(issue) || value.Repo == "" || value.Branch == "" || len(value.Moved) == 0 {
+			return fmt.Errorf("a base recheck names a project, pushed base and affected pull requests")
+		}
 	case AgentMessage:
 		if !claim.IsRole(value.Role) {
 			return fmt.Errorf("a message for a released agent names the agent's role on the issue; %q is no role", value.Role)

@@ -196,6 +196,9 @@ func TestABasePushDoesNotMakeAnUnrelatedFactWaitForSettlementPerPullRequest(t *t
 	if err := testwait.Receive(t, "the unrelated fact to finish", peerDone); err != nil {
 		t.Fatalf("apply the Dispatch fact for %s: %v", peer.Key, err)
 	}
+	if jobs := drainBaseRechecks(t, pool, engine); jobs != 1 {
+		t.Fatalf("the base push persisted %d recheck discovery jobs, want 1", jobs)
+	}
 	var updated, control, total, processed int
 	err = pool.QueryRow(ctx, `
 		select count(*) filter (where repo = $1 and base = $2 and state = 'open'
@@ -249,6 +252,51 @@ func TestABasePushDoesNotMakeAnUnrelatedFactWaitForSettlementPerPullRequest(t *t
 		t.Errorf("settling the base push made %d PostgreSQL calls while the Dispatch fact for %s waited on the fact gate, want fewer than one settlement call per open pull request (%d)",
 			got, peer.Key, openPullRequests)
 	}
+}
+
+func drainBaseRechecks(t *testing.T, pool *pgxpool.Pool, engine *Engine) int {
+	t.Helper()
+	ctx := t.Context()
+	now := engine.Now()
+	rows, err := store.ReadOnly(ctx, pool, "list base recheck jobs", func(ctx context.Context, tx pgx.Tx) ([]record.OutboxRow, error) {
+		return engine.store.DueRows(ctx, tx, engine.Project(), "", []record.OutboxKind{record.OutboxKindBaseRecheck}, now)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, due := range rows {
+		var job record.OutboxRow
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			var claimed bool
+			job, claimed, err = engine.store.ClaimRow(ctx, tx, due.ID, now, time.Minute)
+			if err == nil && !claimed {
+				return fmt.Errorf("did not claim base recheck job %d", due.ID)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		payload, err := record.DecodeOutboxPayload(job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		work, ok := payload.(record.BaseRecheck)
+		if !ok {
+			t.Fatalf("base recheck job %d decoded as %T", job.ID, payload)
+		}
+		if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			return engine.DiscoverBaseRechecks(ctx, tx, work)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			return engine.store.FinishLeasedOutbox(ctx, tx, job.ID, job.LeaseToken)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return len(rows)
 }
 
 type basePushSettlingKey struct{}

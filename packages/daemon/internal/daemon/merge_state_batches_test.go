@@ -276,6 +276,23 @@ func recordedPull(t *testing.T, pool *store.Pool, issue string) *record.PullRequ
 func pushOntoMain(t *testing.T, pool *store.Pool, w *workflowRuntime, after string) {
 	t.Helper()
 	applyFact(t, pool, "github", "push-onto-main-"+after, intake.BasePush{Repo: "acme/widgets", Branch: "main", After: after}, w.handlers...)
+	drainBaseRecheckRows(t, w)
+}
+
+func drainBaseRecheckRows(t *testing.T, w *workflowRuntime) {
+	t.Helper()
+	ctx := t.Context()
+	runner := w.newOutbox(nil, nil, nil, nil, false)
+	runner.engine = w.engine
+	rows, err := runner.listDue(ctx, "", []record.OutboxKind{record.OutboxKindBaseRecheck}, runner.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if err := runner.runRow(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
@@ -319,6 +336,86 @@ func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
 	read := loggedMessages(t, rig.logs.String(), "github: read the merge state of pull requests on a base by number")
 	if len(read) != 2 || read[0]["asked"] != float64(2) || read[1]["asked"] != float64(2) || read[0]["base"] != "main" {
 		t.Fatalf("the batch logged %v, want one line for each of its two queries on main", read)
+	}
+}
+
+type baseDiscoveryFailure struct {
+	record.Store
+	fail       bool
+	failedRead int
+}
+
+func (s *baseDiscoveryFailure) PullRequestByNumber(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {
+	if s.fail && number == 87 {
+		s.failedRead++
+		_, err := tx.Exec(ctx, "select 1 / 0")
+		return nil, err
+	}
+	return s.Store.PullRequestByNumber(ctx, tx, repo, number)
+}
+
+func TestABasePushKeepsDiscoveryDueWhenAReadFails(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	seedOnMain(t, pool, "CAPTURE-1", 86, phase.Reviewing, "needs_review", "U")
+	seedOnMain(t, pool, "CAPTURE-2", 87, phase.Reviewing, "needs_review", "V")
+	w := readRuntime(pool, "", quietLogger())
+	fault := &baseDiscoveryFailure{Store: record.NewStore(), fail: true}
+	w.engineOver(fault)
+	const eventID = "base-with-a-failed-discovery"
+	fact := intake.BasePush{Repo: "acme/widgets", Branch: "main", After: "main-2"}
+	result, err := intake.ApplyFact(ctx, pool, "github", eventID, fact, w.handlers...)
+	if err != nil || result.Duplicate || result.Refusal != nil || result.Unspent {
+		t.Fatalf("apply the base push: result %+v, error %v", result, err)
+	}
+	for _, key := range []string{"CAPTURE-1", "CAPTURE-2"} {
+		if pr := recordedPull(t, pool, key); pr == nil || pr.BaseMoved != fact.After || pr.MergeReadFence.IsZero() {
+			t.Fatalf("the spent push recorded %+v for %s, want the committed base fence", pr, key)
+		}
+	}
+	runner := w.newOutbox(nil, nil, nil, nil, false)
+	runner.engine = w.engine
+	kinds := []record.OutboxKind{"base_recheck"}
+	rows, err := runner.listDue(ctx, "", kinds, runner.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if err := runner.runRow(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fault.failedRead != 1 || len(w.baseReadOf) != 0 {
+		t.Fatalf("discovery hit %d injected errors and scheduled %v, want one error and no premature batch", fault.failedRead, w.baseReadOf)
+	}
+	result, err = intake.ApplyFact(ctx, pool, "github", eventID, fact, w.handlers...)
+	if err != nil || !result.Duplicate {
+		t.Fatalf("redeliver the committed push: result %+v, error %v, want duplicate", result, err)
+	}
+	var retryAt time.Time
+	var attempts int
+	if err := pool.QueryRow(ctx, `select next_at, attempts from outbox where kind = 'base_recheck'`).Scan(&retryAt, &attempts); err != nil || attempts != 1 {
+		t.Fatalf("after the discovery error and duplicate push, the outbox has %d attempts, error %v, want one pending retry", attempts, err)
+	}
+
+	fault.fail = false
+	runner.now = func() time.Time { return retryAt }
+	rows, err = runner.listDue(ctx, "", kinds, retryAt)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("at the recorded retry time got %d discovery rows, error %v, want 1", len(rows), err)
+	}
+	if err := runner.runRow(ctx, rows[0]); err != nil {
+		t.Fatal(err)
+	}
+	var pending int
+	if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'base_recheck'`).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("after retry have %d discovery rows, error %v, want none", pending, err)
+	}
+	for _, key := range []string{"CAPTURE-1", "CAPTURE-2"} {
+		if got := w.baseReadOf[ownWork(key)]; got != "acme/widgets:main" {
+			t.Fatalf("discovery retry scheduled %s for %q, want acme/widgets:main", key, got)
+		}
 	}
 }
 
@@ -1188,6 +1285,7 @@ func TestTwoBasesOfOneInstallationShareItsHold(t *testing.T) {
 
 	pushOntoMain(t, pool, rig.w, "main-2")
 	applyFact(t, pool, "github", "push-onto-release", intake.BasePush{Repo: "acme/widgets", Branch: "release", After: "release-2"}, rig.w.handlers...)
+	drainBaseRecheckRows(t, rig.w)
 	testwait.Eventually(t, "both bases answered and their batches ended", func() bool {
 		return recordedPull(t, pool, "CAPTURE-1").MergeState == record.MergeStateBlocked &&
 			recordedPull(t, pool, "CAPTURE-2").MergeState == record.MergeStateBlocked && rig.ended()

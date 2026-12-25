@@ -107,6 +107,7 @@ func TestABasePushRecoversAMissedTaskMerge(t *testing.T) {
 
 			onRelease := shape.push("release", "release-1", "release-2")
 			applyFact(t, rig.pool, "github", "push-onto-release", onRelease, rig.w.handlers...)
+			drainBaseRecheckRows(t, rig.w)
 			if running, waiting := ladders(rig.w); running != 0 || waiting != 0 || rig.requests.counts()["/graphql"] != 0 {
 				t.Fatalf("the push onto release left %d running and %d waiting merge-state reads and GitHub read %v, want no read: no pull request is recorded on release",
 					running, waiting, rig.requests.counts())
@@ -117,6 +118,7 @@ func TestABasePushRecoversAMissedTaskMerge(t *testing.T) {
 
 			onMain := shape.push("main", "main-1", "main-2")
 			applyFact(t, rig.pool, "github", "push-onto-main", onMain, rig.w.handlers...)
+			drainBaseRecheckRows(t, rig.w)
 			testwait.Eventually(t, "the read the push onto main asked for to record GitHub's merge of #86, and its batch to end", func() bool {
 				_, pr := capturePhase(t, rig.pool)
 				running, waiting := ladders(rig.w)

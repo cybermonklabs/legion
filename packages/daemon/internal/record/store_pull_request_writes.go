@@ -178,10 +178,10 @@ func (s *Postgres) SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo stri
 }
 
 type MovedPullRequestBase struct {
-	Repo   string
-	Number int
-	Issue  string
-	Branch string
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	Issue  string `json:"issue"`
+	Branch string `json:"branch"`
 }
 
 func (s *Postgres) MoveOpenPullRequestBases(ctx context.Context, tx pgx.Tx, project, base, head string, at time.Time, names []string, partners map[string]string) ([]MovedPullRequestBase, error) {
