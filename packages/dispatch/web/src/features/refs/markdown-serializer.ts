@@ -48,6 +48,7 @@ function pictureSerializer(schema: Schema, held = false): DOMSerializer {
         const { named, route } = picture;
         const placeholder = {
           "data-dispatch-picture": buildDispatchReference(route),
+          "data-picture-alt": String(node.attrs.alt ?? ""),
           "data-picture-caption": picture.caption,
           "data-picture-title": node.attrs.title || null,
         };

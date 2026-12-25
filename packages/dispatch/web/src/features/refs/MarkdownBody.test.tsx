@@ -116,6 +116,31 @@ describe("Dispatch pictures", () => {
     }
   });
 
+  for (const { alt, caption } of [
+    { alt: "", caption: "shot-png" },
+    { alt: "  shot.png  ", caption: "shot.png" },
+  ]) {
+    test(`an artifact picture displays ${JSON.stringify(caption)} while keeping raw alt ${JSON.stringify(alt)}`, async () => {
+      const view = render(
+        withQueries(
+          <MarkdownBody
+            markdown={`![${alt}](dispatch://CORE-1/artifact/shot-png@v1 "image title")`}
+            taskComments={WHOLE_TEXT}
+          />
+        )
+      );
+      try {
+        const image = await within(view.container).findByRole("img", { name: caption });
+        expect(image).toHaveAttribute("title", "image title");
+        const placeholder = image.closest("[data-dispatch-picture]");
+        expect(placeholder?.getAttribute("data-picture-alt")).toBe(alt);
+        expect(placeholder?.getAttribute("data-picture-caption")).toBe(caption);
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+
   for (const { name, markdown, href, reference } of [
     {
       name: "external",
@@ -333,7 +358,6 @@ describe("Dispatch pictures", () => {
 
     try {
       const v2 = await within(view.container).findByRole("img", { name: "shot.png" });
-      // A picture failing to load is an `error` event, which user-event has no form for.
       fireEvent.error(v2);
       await waitFor(() =>
         expect(
@@ -439,7 +463,6 @@ describe("Dispatch pictures", () => {
         );
         return image as HTMLImageElement;
       });
-      // A picture failing to load is an `error` event, which user-event has no form for.
       fireEvent.error(thumbnail);
       await waitFor(() => expect(link.querySelector("img")).toBeNull());
       expect(link.textContent).toBe("shot.png");
@@ -487,7 +510,6 @@ describe("Dispatch pictures", () => {
 
     try {
       const image = await within(view.container).findByRole("img", { name: "notes" });
-      // A picture failing to load is an `error` event, which user-event has no form for.
       fireEvent.error(image);
       const link = await within(view.container).findByRole("link", { name: "notes.pdf" });
       expect(link).toHaveAttribute("href", "/issues/CORE-1/artifacts/notes-pdf?v=1");
@@ -732,7 +754,6 @@ describe("Dispatch pictures", () => {
 
     try {
       const image = await within(view.container).findByRole("img", { name: "notes" });
-      // A picture failing to load is an `error` event, which user-event has no form for.
       fireEvent.error(image);
       const words = await within(view.container).findByText("CORE-1 notes-pdf");
       expect(words.tagName).toBe("SPAN");

@@ -865,11 +865,14 @@ export function useRenderedMarkdown(
 
   useLayoutEffect(() => {
     const element = root.current;
-    if (element === null || referenceAnchors.length === 0) {
+    for (const { anchor } of pictureAnchors) {
+      anchor.toggleAttribute("data-picture-held", held);
+    }
+    if (element === null || (referenceAnchors.length === 0 && pictureAnchors.length === 0)) {
       return;
     }
     return registerBodyReferences(element, referenceAnchors);
-  }, [referenceAnchors, root]);
+  }, [held, pictureAnchors, referenceAnchors, root]);
 
   const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
 

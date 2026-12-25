@@ -62,6 +62,7 @@ function copyReferences(event: ClipboardEvent): void {
   }
   const range = selection.getRangeAt(0);
   const copied = new Map<Element, CopiedReference>();
+  const pictures = new Map<Element, HTMLElement>();
   const whole = range.cloneRange();
   for (const [root, read] of registered) {
     if (!range.intersectsNode(root)) {
@@ -83,18 +84,71 @@ function copyReferences(event: ClipboardEvent): void {
         whole.setEndAfter(element);
       }
     }
+    for (const placeholder of root.querySelectorAll<HTMLElement>("[data-dispatch-picture]")) {
+      const image = placeholder.querySelector("img[data-picture-image][src]");
+      if (image === null && !placeholder.hasAttribute("data-picture-held")) continue;
+      const selected = document.createRange();
+      if (image === null) selected.selectNodeContents(placeholder);
+      else selected.selectNode(image);
+      if (
+        range.compareBoundaryPoints(Range.START_TO_START, selected) > 0 ||
+        range.compareBoundaryPoints(Range.END_TO_END, selected) < 0
+      ) {
+        continue;
+      }
+      const outer = placeholder.parentElement;
+      const link =
+        outer instanceof HTMLAnchorElement &&
+        outer.hasAttribute("href") &&
+        outer.childNodes.length === 1 &&
+        outer.firstChild === placeholder
+          ? outer
+          : undefined;
+      const element = link ?? placeholder;
+      pictures.set(element, copiedPicture(placeholder, link));
+    }
   }
-  if (copied.size === 0) {
+  if (copied.size === 0 && pictures.size === 0) {
     return;
   }
   data.setData(
     "text/plain",
     renderedText(cloneSelected(whole, (element) => plainReference(copied.get(element))))
   );
+  const rich = whole.cloneRange();
+  for (const element of pictures.keys()) {
+    if (element.contains(rich.startContainer)) rich.setStartBefore(element);
+    if (element.contains(rich.endContainer)) rich.setEndAfter(element);
+  }
   const markup = document.createElement("div");
-  markup.append(whole.cloneContents());
+  markup.append(cloneSelected(rich, (element) => pictures.get(element)));
   data.setData("text/html", absoluteAddresses(markup).innerHTML);
   event.preventDefault();
+}
+
+function copiedPicture(placeholder: HTMLElement, link: HTMLAnchorElement | undefined): HTMLElement {
+  const picture = document.createElement("img");
+  picture.setAttribute("src", placeholder.getAttribute("data-dispatch-picture") ?? "");
+  picture.setAttribute(
+    "alt",
+    placeholder.getAttribute("data-picture-alt") ??
+      placeholder.getAttribute("data-picture-caption") ??
+      ""
+  );
+  picture.setAttribute("title", placeholder.getAttribute("data-picture-title") ?? "");
+  const href =
+    link?.getAttribute("data-dispatch-href") ??
+    link?.getAttribute("data-dispatch-ref") ??
+    link?.getAttribute("href");
+  if (!href) return picture;
+  const title = link?.getAttribute("title") ?? "";
+  picture.setAttribute("data-link", href);
+  picture.setAttribute("data-link-title", title);
+  const anchor = document.createElement("a");
+  anchor.setAttribute("href", href);
+  anchor.setAttribute("title", title);
+  anchor.append(picture);
+  return anchor;
 }
 
 function holdsSelectedWords(range: Range, element: Element): boolean {

@@ -79,6 +79,7 @@ function BlockPicture({
     <img
       alt={caption}
       className={pictureClassName}
+      data-picture-image=""
       loading="lazy"
       onError={onError}
       ref={picture}
@@ -125,6 +126,7 @@ export function DispatchPicture({
       <img
         alt=""
         className={pictureThumbnailClassName}
+        data-picture-image=""
         loading="lazy"
         onError={() => setFailedSrc(src)}
         src={src}

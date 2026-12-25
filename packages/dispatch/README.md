@@ -235,6 +235,9 @@ The link's place moves with the document text.
 
 Pasting a URL over selected text links those words instead of replacing them.
 
+A quote or rich-text copy of a linked picture keeps its image source, alt text and title and its permitted outer link and title.
+Empty or padded alt text stays distinct from the picture's display caption.
+
 Type `[ ] ` at the start of an existing list item to make a task.
 The same conversion happens when plain Enter follows `[ ]` there.
 Press Mod+Enter in a task's text to toggle its checkbox.

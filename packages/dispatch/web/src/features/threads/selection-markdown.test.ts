@@ -1,6 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
+import { createHeadlessProof } from "@legion/proof-editor/headless";
 
 import { escapeLineStart, escapeMarkdownText, selectionMarkdown } from "./selection-markdown";
+
+const engine = createHeadlessProof();
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -132,6 +135,172 @@ test("a picture keeps its description and its address", () => {
     )
   ).toEqual(["![chart](dispatch://PANE/artifact/chart-png)"]);
 });
+
+for (const { name, before, content, expected } of [
+  {
+    name: "untitled linked picture",
+    before: "Wow!",
+    content: '<a href="https://u.com"><img alt="x" src="i.png"></a>',
+    expected: {
+      attrs: { alt: "x", link: "https://u.com", linkTitle: "", src: "i.png", title: null },
+      type: "image",
+    },
+  },
+  {
+    name: "linked picture",
+    before: "Wow!",
+    content:
+      '<a href="https://u.com" title="link title"><img alt="x" src="i.png" title="image title"></a>',
+    expected: {
+      attrs: {
+        alt: "x",
+        link: "https://u.com",
+        linkTitle: "link title",
+        src: "i.png",
+        title: "image title",
+      },
+      type: "image",
+    },
+  },
+  {
+    name: "linked picture after split text",
+    before: "<span>Wow</span><span>!</span>",
+    content: '<a href="https://u.com"><img alt="x" src="i.png"></a>',
+    expected: {
+      attrs: { alt: "x", link: "https://u.com", linkTitle: "", src: "i.png", title: null },
+      type: "image",
+    },
+  },
+  {
+    name: "text link",
+    before: "Wow!",
+    content: '<a href="https://u.com">read</a>',
+    expected: {
+      marks: [{ attrs: { href: "https://u.com", title: null }, type: "link" }],
+      text: "read",
+      type: "text",
+    },
+  },
+]) {
+  test(`a literal exclamation before a ${name} cannot become image syntax`, async () => {
+    const markdown = markdownOf(`<p>${before}${content}</p>`);
+    const { parseMarkdown } = await engine;
+    expect(parseMarkdown(markdown.join("\n\n")).toJSON()).toMatchObject({
+      content: [
+        {
+          content: [{ text: "Wow!", type: "text" }, expected],
+          type: "paragraph",
+        },
+      ],
+      type: "doc",
+    });
+  });
+}
+
+for (const page of ["activity", "log"]) {
+  for (const { name, content, source } of [
+    {
+      name: "web",
+      content: `<img alt="chart" src="https://images.example/chart.png" title="image title" data-link="dispatch://CORE-1/${page}">`,
+      source: "https://images.example/chart.png",
+    },
+    {
+      name: "held artifact",
+      content:
+        '<span data-dispatch-picture="dispatch://CORE-1/artifact/chart-png@v1" data-picture-alt="chart" data-picture-caption="chart" data-picture-title="image title">chart</span>',
+      source: "dispatch://CORE-1/artifact/chart-png@v1",
+    },
+    {
+      name: "released artifact",
+      content:
+        '<span data-dispatch-picture="dispatch://CORE-1/artifact/chart-png@v1" data-picture-alt="chart" data-picture-caption="chart" data-picture-title="image title"><img alt="chart" src="/api/v1/issues/CORE-1/artifacts/chart-png/versions/1" title="image title"></span>',
+      source: "dispatch://CORE-1/artifact/chart-png@v1",
+    },
+  ]) {
+    test(`a resolved ${name} picture keeps its authored ${page} destination`, async () => {
+      const markdown = markdownOf(
+        `<p><a data-dispatch-href="dispatch://CORE-1/${page}" data-dispatch-ref="dispatch://CORE-1" href="/issues/CORE-1/${page}" title="link title">${content}</a></p>`
+      );
+      const { parseMarkdown } = await engine;
+      expect(parseMarkdown(markdown.join("\n\n")).toJSON()).toMatchObject({
+        content: [
+          {
+            content: [
+              {
+                attrs: {
+                  alt: "chart",
+                  link: `dispatch://CORE-1/${page}`,
+                  linkTitle: "link title",
+                  src: source,
+                  title: "image title",
+                },
+                type: "image",
+              },
+            ],
+            type: "paragraph",
+          },
+        ],
+        type: "doc",
+      });
+    });
+  }
+
+  test(`an ordinary ${page} reference chip still quotes its canonical reference`, () => {
+    for (const content of [
+      "<span>CORE-1</span>",
+      '<img alt="" src="/api/v1/issues/CORE-1/artifacts/chart-png/versions/1">chart.png',
+    ]) {
+      expect(
+        markdownOf(
+          `<p><a data-dispatch-href="dispatch://CORE-1/${page}" data-dispatch-ref="dispatch://CORE-1" href="/issues/CORE-1/${page}">${content}</a></p>`
+        )
+      ).toEqual(["dispatch://CORE-1"]);
+    }
+  });
+}
+
+for (const { name, attributes, alt } of [
+  { name: "empty", attributes: 'data-picture-alt=""', alt: "" },
+  { name: "padded", attributes: 'data-picture-alt="  chart  "', alt: "  chart  " },
+  { name: "whitespace-only", attributes: 'data-picture-alt="   "', alt: "   " },
+  { name: "absent", attributes: "", alt: "chart" },
+]) {
+  for (const { state, content } of [
+    { state: "held", content: "chart" },
+    {
+      state: "released",
+      content:
+        '<img alt="chart" src="/api/v1/issues/CORE-1/artifacts/chart-png/versions/1" title="image title">',
+    },
+  ]) {
+    test(`a ${state} artifact picture quotes its ${name} raw alt with absent-only caption fallback`, async () => {
+      const markdown = markdownOf(
+        `<p><a href="https://docs.example/chart" title="link title"><span data-dispatch-picture="dispatch://CORE-1/artifact/chart-png@v1" ${attributes} data-picture-caption="chart" data-picture-title="image title">${content}</span></a></p>`
+      );
+      const { parseMarkdown } = await engine;
+      expect(parseMarkdown(markdown.join("\n\n")).toJSON()).toMatchObject({
+        content: [
+          {
+            content: [
+              {
+                attrs: {
+                  alt,
+                  link: "https://docs.example/chart",
+                  linkTitle: "link title",
+                  src: "dispatch://CORE-1/artifact/chart-png@v1",
+                  title: "image title",
+                },
+                type: "image",
+              },
+            ],
+            type: "paragraph",
+          },
+        ],
+        type: "doc",
+      });
+    });
+  }
+}
 
 for (const { name, attributes, expected } of [
   {

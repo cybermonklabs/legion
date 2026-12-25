@@ -1,20 +1,24 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { type ProseMirrorNode, Y } from "@legion/proof-editor/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { TEST_ORIGIN } from "../../__tests__/register-dom";
 import { ApiError, api } from "../../api/client";
 import type { CommentRead, IssueReferenceSummary } from "../../api/types";
+import { createEditor } from "../doc/editor";
+import { compiledBlockSchema } from "../doc/schema";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { Publisher, publishedNames } from "../issue-page/projection-fixture";
 import { RowText } from "../issue-page/RowText";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
-import { warmMarkdownRenderer } from "./markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "./markdown-engine";
 import type { CitedPost } from "./post-citation";
 import { ReferenceNamesProvider } from "./reference-names";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { WHOLE_TEXT } from "./task-comments";
 
 beforeAll(async () => {
@@ -415,5 +419,349 @@ test("a reference a row's own pass drew is copied as its address in the text, an
     expect(links[0]?.textContent).toBe(CITATION);
   } finally {
     view.unmount();
+  }
+});
+
+async function pasteCopied(copied: { html: string; text: string }) {
+  const root = document.body.appendChild(document.createElement("div"));
+  const ydoc = new Y.Doc();
+  const editor = await createEditor(root, {
+    blockSchema: compiledBlockSchema,
+    onAskBlockHosts: () => {},
+    user: { color: "#0369a1", name: "alice" },
+    watchPicture: () => () => {},
+    ydoc,
+  });
+  try {
+    editor.reveal();
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/html", copied.html);
+    clipboardData.setData("text/plain", copied.text);
+    const event = new ClipboardEvent("paste", { cancelable: true, clipboardData });
+    act(() => editor.view.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    const written = editor.getMarkdown();
+    const reparsed = loadedEngine()?.parse(written);
+    if (reparsed === undefined) throw new Error("the pasted document did not parse again");
+    return { document: editor.view.state.doc, reparsed };
+  } finally {
+    await editor.destroy();
+    ydoc.destroy();
+    root.remove();
+  }
+}
+
+function picturesIn(doc: ProseMirrorNode) {
+  const pictures: { attrs: ProseMirrorNode["attrs"]; marks: string[] }[] = [];
+  doc.descendants((node) => {
+    if (node.type.name === "image") {
+      pictures.push({ attrs: node.attrs, marks: node.marks.map((mark) => mark.type.name) });
+    }
+  });
+  return pictures;
+}
+
+const PICTURE = "dispatch://CORE-1/artifact/shot-png@v1";
+const PICTURE_BYTES = "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1";
+
+for (const { name, destination, link } of [
+  { name: "unlinked", destination: null, link: "" },
+  {
+    name: "external",
+    destination: "https://docs.example/chart",
+    link: "https://docs.example/chart",
+  },
+  { name: "Dispatch", destination: "dispatch://CORE-2", link: "dispatch://CORE-2" },
+  {
+    name: "activity",
+    destination: "dispatch://CORE-2/activity",
+    link: "dispatch://CORE-2/activity",
+  },
+  { name: "log", destination: "dispatch://CORE-2/log", link: "dispatch://CORE-2/log" },
+  { name: "unsafe", destination: "javascript:alert(1)", link: "" },
+  { name: "stripped", destination: "dispatch://CORE-2/unknown", link: "" },
+]) {
+  for (const besideReference of [false, true]) {
+    test(`copying a loaded ${name} artifact picture ${besideReference ? "beside a reference" : "alone"} pastes authored picture metadata`, async () => {
+      const image = `![  shot.png  ](${PICTURE} "image title")`;
+      const picture = destination === null ? image : `[${image}](${destination} "link title")`;
+      const view = body(besideReference ? `See ${picture} and ${COMMENT}.` : picture);
+      try {
+        const drawn = await view.findByRole("img", { name: "shot.png" });
+        expect(drawn).toHaveAttribute("src", PICTURE_BYTES);
+        if (besideReference) {
+          await waitFor(() => expect(view.container.textContent).toContain(CITATION));
+        }
+        const range = document.createRange();
+        if (besideReference) range.selectNodeContents(paragraph(view.container));
+        else range.selectNode(drawn);
+        const copied = copy(range);
+        expect(copied.prevented).toBe(true);
+        expect(copied.text).toBe(besideReference ? `See  and ${COMMENT}.` : "");
+        const html = markup(copied.html);
+        const restored = html.querySelector("img");
+        expect(restored?.getAttribute("src")).toBe(PICTURE);
+        expect(restored?.getAttribute("alt")).toBe("  shot.png  ");
+        expect(restored?.getAttribute("title")).toBe("image title");
+        expect(restored?.getAttribute("data-link") ?? "").toBe(link);
+        expect(restored?.closest("a")?.getAttribute("href") ?? "").toBe(link);
+        expect(restored?.closest("a")?.getAttribute("title") ?? "").toBe(
+          link === "" ? "" : "link title"
+        );
+        expect(view.container.querySelector("img")).toHaveAttribute("src", PICTURE_BYTES);
+        const pasted = await pasteCopied(copied);
+        for (const doc of [pasted.document, pasted.reparsed]) {
+          expect(picturesIn(doc)).toEqual([
+            {
+              attrs: {
+                alt: "  shot.png  ",
+                link,
+                linkTitle: link === "" ? "" : "link title",
+                src: PICTURE,
+                title: "image title",
+              },
+              marks: [],
+            },
+          ]);
+        }
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+}
+
+for (const held of [false, true]) {
+  for (const { name, alt, caption } of [
+    { name: "empty", alt: "", caption: "shot-png" },
+    { name: "padded", alt: "  shot.png  ", caption: "shot.png" },
+  ]) {
+    test(`copying a ${held ? "held" : "loaded"} artifact picture keeps ${name} raw alt without using its caption`, async () => {
+      const markdown = `[![${alt}](${PICTURE} "image title")](https://docs.example/chart "link title")`;
+      const view = page(
+        <ReferenceReadsHeld.Provider value={held}>
+          <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} />
+        </ReferenceReadsHeld.Provider>
+      );
+      try {
+        await waitFor(() =>
+          expect(view.container.querySelector("[data-dispatch-picture]")?.textContent).toBe(
+            held ? caption : ""
+          )
+        );
+        if (held) expect(view.container.querySelector("img")).toBeNull();
+        else await view.findByRole("img", { name: caption });
+        const copied = copy(whole(paragraph(view.container)));
+        expect(copied.prevented).toBe(true);
+        expect(copied.text).toBe(held ? caption : "");
+        const pasted = await pasteCopied(copied);
+        for (const doc of [pasted.document, pasted.reparsed]) {
+          expect(picturesIn(doc)).toEqual([
+            {
+              attrs: {
+                alt,
+                link: "https://docs.example/chart",
+                linkTitle: "link title",
+                src: PICTURE,
+                title: "image title",
+              },
+              marks: [],
+            },
+          ]);
+        }
+        expect(view.container.querySelector("img[src]") === null).toBe(held);
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+}
+
+test("an older artifact placeholder without raw-alt metadata copies its display caption", async () => {
+  const view = body(`![shot.png](${PICTURE} "image title")`);
+  try {
+    await view.findByRole("img", { name: "shot.png" });
+    view.container.querySelector("[data-dispatch-picture]")?.removeAttribute("data-picture-alt");
+    const copied = copy(whole(paragraph(view.container)));
+    expect(copied.prevented).toBe(true);
+    const pasted = await pasteCopied(copied);
+    expect(picturesIn(pasted.document)[0]?.attrs).toEqual({
+      alt: "shot.png",
+      link: "",
+      linkTitle: "",
+      src: PICTURE,
+      title: "image title",
+    });
+  } finally {
+    view.unmount();
+  }
+});
+
+test("selecting only some held picture caption words stays on the browser's copy path", async () => {
+  const view = page(
+    <ReferenceReadsHeld.Provider value={true}>
+      <MarkdownBody markdown={`![shot.png](${PICTURE})`} taskComments={WHOLE_TEXT} />
+    </ReferenceReadsHeld.Provider>
+  );
+  try {
+    await waitFor(() => expect(view.container.textContent).toBe("shot.png"));
+    const words = view.container.querySelector("[data-dispatch-picture]")?.firstChild;
+    if (!(words instanceof Text)) throw new Error("the held caption is not text");
+    const range = document.createRange();
+    range.setStart(words, 1);
+    range.setEnd(words, 4);
+    const copied = copy(range);
+    expect(copied.prevented).toBe(false);
+    expect(copied.types).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+for (const { name, source } of [
+  { name: "artifact", source: PICTURE },
+  { name: "web", source: "https://images.example/chart.png" },
+]) {
+  test(`copying a mixed text and ${name} picture link leaves the destination on text alone`, async () => {
+    const view = body(
+      `[before ![chart](${source} "image title") after](https://docs.example/chart "link title") and ${COMMENT}.`
+    );
+    try {
+      await view.findByRole("img", { name: "chart" });
+      await waitFor(() => expect(view.container.textContent).toContain(CITATION));
+      const copied = copy(whole(paragraph(view.container)));
+      expect(copied.text).toBe(`before  after and ${COMMENT}.`);
+      const pasted = await pasteCopied(copied);
+      expect(picturesIn(pasted.document)).toEqual([
+        {
+          attrs: { alt: "chart", link: "", linkTitle: "", src: source, title: "image title" },
+          marks: [],
+        },
+      ]);
+      const words: { text: string; href: unknown }[] = [];
+      pasted.document.descendants((node) => {
+        if (node.isText && node.marks.some((mark) => mark.type.name === "link")) {
+          words.push({
+            href: node.marks.find((mark) => mark.type.name === "link")?.attrs.href,
+            text: node.text ?? "",
+          });
+        }
+      });
+      expect(words).toContainEqual({ href: "https://docs.example/chart", text: "before " });
+      expect(words).toContainEqual({ href: "https://docs.example/chart", text: " after" });
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("a plain web picture alone keeps the browser's copy path", async () => {
+  const view = body('![chart](https://images.example/chart.png "image title")');
+  try {
+    const image = await view.findByRole("img", { name: "chart" });
+    const range = document.createRange();
+    range.selectNode(image);
+    const copied = copy(range);
+    expect(copied.prevented).toBe(false);
+    expect(copied.types).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a held unlinked artifact picture copies its authored image without a destination", async () => {
+  const view = page(
+    <ReferenceReadsHeld.Provider value={true}>
+      <MarkdownBody markdown={`![shot.png](${PICTURE} "image title")`} taskComments={WHOLE_TEXT} />
+    </ReferenceReadsHeld.Provider>
+  );
+  try {
+    await waitFor(() => expect(view.container.textContent).toBe("shot.png"));
+    expect(view.container.querySelector("img")).toBeNull();
+    const copied = copy(whole(paragraph(view.container)));
+    expect(copied.prevented).toBe(true);
+    expect(copied.text).toBe("shot.png");
+    const pasted = await pasteCopied(copied);
+    expect(picturesIn(pasted.document)).toEqual([
+      {
+        attrs: { alt: "shot.png", link: "", linkTitle: "", src: PICTURE, title: "image title" },
+        marks: [],
+      },
+    ]);
+    expect(view.container.querySelector("img")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a linked web picture beside a copied reference keeps its existing image attributes", async () => {
+  const view = body(
+    `[![chart](https://images.example/chart.png "image title")](https://docs.example/chart "link title") and ${COMMENT}.`
+  );
+  try {
+    await view.findByRole("img", { name: "chart" });
+    await waitFor(() => expect(view.container.textContent).toContain(CITATION));
+    const copied = copy(whole(paragraph(view.container)));
+    expect(copied.text).toBe(` and ${COMMENT}.`);
+    const pasted = await pasteCopied(copied);
+    expect(picturesIn(pasted.document)).toEqual([
+      {
+        attrs: {
+          alt: "chart",
+          link: "https://docs.example/chart",
+          linkTitle: "link title",
+          src: "https://images.example/chart.png",
+          title: "image title",
+        },
+        marks: [],
+      },
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a failed artifact picture keeps its fallback words on the browser's copy path", async () => {
+  const view = body(`[![shot.png](${PICTURE} "image title")](https://docs.example/chart)`);
+  try {
+    const image = await view.findByRole("img", { name: "shot.png" });
+    act(() => image.dispatchEvent(new Event("error")));
+    await view.findByText("CORE-1 shot-png");
+    expect(view.container.querySelector("img")).toBeNull();
+    const copied = copy(whole(paragraph(view.container)));
+    expect(copied.prevented).toBe(false);
+    expect(copied.types).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("copying an artifact picture whose outer target is missing does not restore its removed link", async () => {
+  const getComment = spyOn(api, "getComment").mockRejectedValue(
+    new ApiError(404, { code: "COMMENT_NOT_FOUND", error: "no comment" })
+  );
+  const view = body(`[![shot.png](${PICTURE} "image title")](${COMMENT} "link title")`);
+  try {
+    const image = await view.findByRole("img", { name: "shot.png" });
+    await waitFor(() =>
+      expect(image.closest("a")).toHaveAttribute("data-dispatch-missing", COMMENT)
+    );
+    expect(image.closest("a")).not.toHaveAttribute("href");
+    const range = document.createRange();
+    range.selectNode(image);
+    const copied = copy(range);
+    expect(copied.prevented).toBe(true);
+    expect(copied.text).toBe("");
+    expect(markup(copied.html).querySelector("img")?.getAttribute("data-link")).toBeNull();
+    const pasted = await pasteCopied(copied);
+    expect(picturesIn(pasted.document)).toEqual([
+      {
+        attrs: { alt: "shot.png", link: "", linkTitle: "", src: PICTURE, title: "image title" },
+        marks: [],
+      },
+    ]);
+  } finally {
+    view.unmount();
+    getComment.mockRestore();
   }
 });

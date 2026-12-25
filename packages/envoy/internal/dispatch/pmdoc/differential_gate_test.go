@@ -73,6 +73,47 @@ func judge(dump diffDump, source *Node, reading diffRenderings) diffSide {
 	return side
 }
 
+func TestDifferentialImageLinkDefaultsKeepTheWholeImageGate(t *testing.T) {
+	t.Parallel()
+	markdown := "[![x](i.png \"picture\")](https://u.test)\n"
+	tree, err := Parse(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := diffJSON(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, title, link, linkTitle string
+		correct                      bool
+	}{
+		{"empty link title", "picture", "https://u.test", "", true},
+		{"lost link", "picture", "", "", false},
+		{"changed link", "picture", "https://other.test", "", false},
+		{"changed link title", "picture", "https://u.test", "other", false},
+		{"changed picture title", "other", "https://u.test", "", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			reading := &diffReading{PM: fmt.Appendf(nil, `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"src":"i.png","alt":"x","title":%q,"link":%q,"linkTitle":%q}}]}]}`, row.title, row.link, row.linkTitle)}
+			source, refused := diffRead(reading)
+			if refused || source == nil {
+				t.Fatalf("diffRead refused browser JSON: %s", reading.PM)
+			}
+			side := judge(diffDump{Tree: raw, Render: &markdown, ReadsBack: true}, source, diffRenderings{Render: reading})
+			if side.correct != row.correct {
+				t.Errorf("whole-image document correct = %t, want %t", side.correct, row.correct)
+			}
+			if row.correct {
+				images, kept := linkedImages(source), linkedImages(side.tree)
+				if len(images) != 1 || len(kept) != 1 || !keepsLink(images[0], kept[0]) {
+					t.Error("the whole-image gate did not keep the browser image's link")
+				}
+			}
+		})
+	}
+}
+
 func differs(base, head *string) bool {
 	return base == nil || head == nil || *base != *head
 }

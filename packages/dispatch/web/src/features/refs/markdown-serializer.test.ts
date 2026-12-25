@@ -103,3 +103,27 @@ for (const { name, markdown, href } of [
     }
   });
 }
+
+for (const { name, alt, caption } of [
+  { name: "empty", alt: "", caption: "chart-png" },
+  { name: "padded", alt: "  chart  ", caption: "chart" },
+]) {
+  test(`an artifact placeholder keeps ${name} authored alt separate from its display caption`, async () => {
+    const engine = buildEngine(await createHeadlessProof());
+    const parsed = engine.parse(
+      `[![${alt}](dispatch://CORE-1/artifact/chart-png@v1 "image title")](https://docs.example/chart "link title")`
+    );
+    if (parsed === undefined) throw new Error("the artifact picture Markdown did not parse");
+    for (const serializer of [engine.serializer, engine.heldSerializer]) {
+      const root = document.createElement("div");
+      root.append(serializer.serializeFragment(parsed.content, { document }));
+      const placeholder = root.querySelector("[data-dispatch-picture]");
+      expect(placeholder?.getAttribute("data-picture-alt")).toBe(alt);
+      expect(placeholder?.getAttribute("data-picture-caption")).toBe(caption);
+      expect(placeholder?.getAttribute("data-picture-title")).toBe("image title");
+      expect(root.querySelector("img")).toBeNull();
+      expect(root.querySelector("a")?.getAttribute("href")).toBe("https://docs.example/chart");
+      expect(root.querySelector("a")?.getAttribute("title")).toBe("link title");
+    }
+  });
+}

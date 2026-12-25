@@ -75,7 +75,7 @@ export function escapeMarkdownText(text: string): string {
     if (char === "_") {
       const intraword = word.test(text.charAt(index - 1)) && word.test(text.charAt(index + 1));
       out += intraword ? "_" : "\\_";
-    } else if ("\\`*[]~".includes(char)) {
+    } else if ("\\`*[]~!".includes(char)) {
       out += `\\${char}`;
     } else if (char === "<" && /[A-Za-z/!?]/.test(text.charAt(index + 1))) {
       out += "\\<";
@@ -316,6 +316,7 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
       return;
     }
     const href =
+      (selectedPicture ? anchor.getAttribute("data-dispatch-href") : null) ??
       reference ??
       (selectedPicture ? anchor.getAttribute("data-dispatch-missing") : null) ??
       anchor.getAttribute("data-dispatch-href") ??
@@ -356,8 +357,11 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
       picture !== null &&
       (image === null ? selectedText(node) === node.textContent : range.intersectsNode(image))
     ) {
+      const alt = escapeMarkdownText(
+        node.getAttribute("data-picture-alt") ?? node.getAttribute("data-picture-caption") ?? ""
+      );
       writer.append(
-        `![${escapeMarkdownText(node.getAttribute("data-picture-caption") ?? "")}](${destination(picture, node.getAttribute("data-picture-title") ?? "")})`,
+        `![${alt}](${destination(picture, node.getAttribute("data-picture-title") ?? "")})`,
         ctx
       );
       return true;

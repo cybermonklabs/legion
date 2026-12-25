@@ -10,9 +10,10 @@ body: |-
   Linked pictures resolve pinned Dispatch versions and missing targets like text references,
   stay unloaded while their view is held, and keep their own link separate from surrounding
   text links on table-cell paste. GitHub source links around pictures keep their pictures instead
-  of becoming snippets, and quote replies keep both the picture's source and its outer link,
-  with their titles. Multiline link titles use bounded escaping context, and parsed images keep
-  the schema's string defaults for absent link attributes.
+  of becoming snippets. Quote replies and rich copy keep the picture's authored source, alt text
+  and title, and its outer link and title, including artifact pictures and activity or log links.
+  Multiline link titles use bounded escaping context, and parsed images keep the schema's string
+  defaults for absent link attributes.
   A stored document reads back as the tree that was written where five writers of the renderer
   (front matter, an inline HTML value, a code block's language, a link's title and a code span)
   wrote their text as it stands; a tree no markdown spells is stored in its nearest spelling, and
