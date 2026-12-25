@@ -7,7 +7,7 @@ import { http } from "msw";
 
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
-import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
+import { issueUnreadRepliesQuery } from "../../threads/waiting-rows";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
@@ -132,7 +132,7 @@ describe("load, failure, an older build and empty", () => {
           commentThreadsQuery(KEY).queryKey,
           messageThreadsQuery(KEY, "in").queryKey,
           threadEventsQuery(KEY).queryKey,
-          dashboardRepliesQuery(KEY).queryKey,
+          issueUnreadRepliesQuery(KEY).queryKey,
           ["user-state"],
         ]) {
           expect(client.getQueryData(queryKey), `${JSON.stringify(queryKey)} is out`).toBeDefined();

@@ -535,6 +535,12 @@ stop working at once.
   it is resolved or its suggestion is accepted or rejected, and a message thread is never
   closed. The filter opens on **All** every visit. A conversation holding something you have
   not read is marked **New**, and **Jump to latest** counts those and takes you to the top.
+- **Threads** lists the issue's discussions by their latest activity.
+  Filter the list with **Mine**, **Waiting on me**, **All**, or **Agents**.
+  The number next to Threads counts the discussions in **Waiting on me**.
+  Open a thread to read it, reply, or answer its question.
+  On a phone, use **Back to the list** to choose another thread.
+  Use **New thread** to send an agent a new message.
 - **Children** lists the issue's child issues, each with its status, how much of its own tree is
   done, and its latest activity. Above the list, a map draws the issue's children and
   grandchildren as cards in lanes, one lane for each child that has children of its own. An arrow
@@ -564,8 +570,8 @@ stop working at once.
   instead of listing nothing. An issue nobody has worked reads **No one has worked this issue
   yet.**
 
-Press `t` and then `s`, `k`, `p`, `e`, `c`, `h`, `a`, `v`, `d`, or `o` to switch to Spec,
-Verification, Plan, Steps, Conversation, Children, Artifacts, Activity, Decisions, or
+Press `t` and then `s`, `k`, `p`, `e`, `c`, `t`, `h`, `a`, `v`, `d`, or `o` to switch to Spec,
+Verification, Plan, Steps, Conversation, Threads, Children, Artifacts, Activity, Decisions, or
 Collaborators.
 
 An issue with no Verification document, or no plan document, shows on that tab the

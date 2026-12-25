@@ -1,5 +1,5 @@
 import type { MessageRead } from "../../../api/types";
-import { isDaemon } from "../../dashboard/useWaitingItems";
+import { isDaemon } from "../../threads/waiting-rows";
 import { isThreadsOnly } from "../agents-only";
 import type { ContinuedFollowing } from "../slots/following";
 import type { ThreadChoice } from "./ThreadChoices";
