@@ -150,15 +150,19 @@ func (c *comparisonReader) namedBasis(ctx context.Context, issueKey string) (mod
 
 // namedBasisHolds is whether result, recorded at basis's commit, is of either repository basis
 // names: its CommitRepo where it holds one, as the commit repository is spelled where a link names
-// it (commitRepositoryName), and else the basis's own, since a result recorded with no repository
-// is the read's own (B1).
+// it (commitRepositoryName), else the issue's own repository, and where the issue resolves to none
+// the basis's own, since a result recorded with no repository is the read's own.
 func (c *comparisonReader) namedBasisHolds(ctx context.Context, issueKey string, basis model.CheckBasis, result displaymodel.CheckResult) bool {
+	own := basis.Repo
+	if resolved, answered := c.repositoryOf(ctx, issueKey); answered && resolved != nil {
+		own = *resolved
+	}
 	named := ""
 	if result.CommitRepo != nil {
 		named = *result.CommitRepo
 	}
-	repo := cmp.Or(c.commitRepositoryName(ctx, issueKey, result.CommitRepo), named, basis.Repo)
-	return basisNames(basis, basis.Repo, repo)
+	repo := cmp.Or(c.commitRepositoryName(ctx, issueKey, result.CommitRepo), named, own)
+	return basisNames(basis, own, repo)
 }
 
 // headSubject is one head the results read derives a check at: its basis, the pull request's
