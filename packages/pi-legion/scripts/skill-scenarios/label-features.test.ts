@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
+import { hostToolsBin } from "@legion/test-fixtures/host-tools-bin";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import { hostToolsBin } from "../../../test-fixtures/src/host-tools-bin";
 import { OWN_CONTRACT, plantLabel } from "./daemon-standin-harness";
 import {
   attestPlan,
