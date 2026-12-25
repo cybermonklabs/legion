@@ -106,7 +106,7 @@ type checkedReplica struct {
 // newStartRig is a rig whose cluster also holds fan-out's bucket envoy_fanout.
 func newStartRig(t *testing.T) *rig {
 	t.Helper()
-	r := newRig(t, rigConfig{dispatchIdentities: []string{"readiness-refused"}})
+	r := newRig(t, rigConfig{daemonTokens: startCallers.daemonTokens, dispatchIdentities: append([]string{"readiness-refused"}, startCallers.dispatchIdentities...)})
 	catchuptest.Create(t, r.cluster, testnats.CatchupFanoutStore())
 	return r
 }
@@ -123,6 +123,7 @@ func (r *rig) startChecked(t *testing.T, config startConfig) *checkedReplica {
 	if config.dispatch != nil {
 		env = append(env, catchup.DispatchHealthURLSetting+"="+config.dispatch.server.URL)
 	}
+	slotRun := catchuptest.NewRunClock()
 	service := catchuptest.NewWith(t, r.cluster, func(c *catchup.Config) {
 		c.Logger = slog.New(slog.NewJSONHandler(logs, nil))
 		if config.clock != nil {
@@ -133,11 +134,12 @@ func (r *rig) startChecked(t *testing.T, config startConfig) *checkedReplica {
 			c.Settings.DispatchHealthURL = ""
 		}
 		catchup.SetHooks(c, catchup.Hooks{PinnedURLs: []string{pinned.URL()}})
+		catchup.SetSlotHooks(c, catchup.SlotHooks{Clock: slotRun.Clock(1)})
 	}, env...)
 	if err := service.Start(testnats.Context(t)); err != nil {
 		t.Fatalf("start the replica: %v", err)
 	}
-	return &checkedReplica{replica: &replica{name: "checked", proxy: proxy, pinned: pinned, service: service}, logs: logs}
+	return &checkedReplica{replica: &replica{name: "checked", proxy: proxy, pinned: pinned, service: service, slotRun: slotRun}, logs: logs}
 }
 
 // facts counts the start checks whose line named fact.
@@ -216,8 +218,9 @@ func startWrites(subjects []string) []string {
 // period of its wait, or for member 0, the member its connections reach, to list a subscription of
 // its endpoints, the reading of a replica that serves, and fails the test unless it serves nothing
 // and waits as the start check's rule says: member 0 lists no subscription of its endpoints or
-// under $SRV.; $SRV.PING.envoy-catchup has no responder; its connections published no write;
-// /healthz and /readyz each answer 200 healthy; and envoy_catchup_start_waiting is 1.
+// under $SRV.; $SRV.PING.envoy-catchup and a request of each type that catch-up answers have no
+// responder; its connections published no write; /healthz and /readyz each answer 200 healthy; and
+// envoy_catchup_start_waiting is 1.
 func (c *checkedReplica) requireServesNothing(t *testing.T, r *rig, fact string) {
 	t.Helper()
 	testwait.Until(t, "two start checks of the replica to name "+fact+", or the replica to subscribe to its endpoints", func() (string, bool) {
@@ -229,6 +232,7 @@ func (c *checkedReplica) requireServesNothing(t *testing.T, r *rig, fact string)
 	if answer, err := r.operator.RequestWithContext(testwait.Context(t), "$SRV.PING."+catchup.ServiceName, nil); !errors.Is(err, natsgo.ErrNoResponders) {
 		t.Errorf("while the replica waits at its start, $SRV.PING.%s answered %v (%v), want no responder", catchup.ServiceName, answer, err)
 	}
+	answersNoRequest(t, r, "while the replica waits at its start")
 	if err := catchup.FlushForTest(testwait.Context(t), c.service); err != nil {
 		t.Fatalf("flush the replica's connections: %v", err)
 	}
@@ -720,8 +724,8 @@ func (c *checkedReplica) requireWaitsOnRecord(t *testing.T, r *rig, record liste
 }
 
 // requireServing fails the test unless the replica serves: every member holds the interest of each
-// of its endpoints, $SRV.PING.envoy-catchup is answered, a registration is answered, and
-// envoy_catchup_start_waiting is 0.
+// of its endpoints, $SRV.PING.envoy-catchup is answered, a request of each type that catch-up
+// answers, the stored reads among them, gets its result, and envoy_catchup_start_waiting is 0.
 func (c *checkedReplica) requireServing(t *testing.T, r *rig) {
 	t.Helper()
 	for _, subject := range catchuptest.EndpointSubjects() {
@@ -735,9 +739,8 @@ func (c *checkedReplica) requireServing(t *testing.T, r *rig) {
 	if err := json.Unmarshal(ping.Data, &pong); err != nil || pong.Name != catchup.ServiceName {
 		t.Errorf("$SRV.PING.%s answered %s (%v), want the service's ping", catchup.ServiceName, ping.Data, err)
 	}
-	if answer := r.on(t).contextOf(0, rigSession, 1).register(); answer.Result == nil && answer.Challenge == nil && answer.Refusal == nil {
-		t.Errorf("the registration was answered %+v, want a result, a challenge or a refusal", answer)
-	}
+	r.on(t).cover(c.replica)
+	answersEachRequest(t, r, true)
 	if got := scrape(t, c.service).values[catchup.StartWaitingSeries]; got != 0 {
 		t.Errorf("while the replica serves, %s is %d, want 0", catchup.StartWaitingSeries, got)
 	}

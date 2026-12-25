@@ -73,7 +73,7 @@ func newSendingRigLife(t *testing.T, mode testnats.CatchupAnswerMode, hooks catc
 // when nil.
 func newSendingRigLogged(t *testing.T, mode testnats.CatchupAnswerMode, hooks catchup.Hooks, gate bus.HubGateMaker, life time.Duration, logger *slog.Logger) *sendingRig {
 	t.Helper()
-	r := newRig(t, rigConfig{daemonTokens: []string{infraToken}})
+	r := newRig(t, startCallers)
 	r.cluster.Callout().SetSendingMode(mode)
 	r.cluster.Callout().SetSendingLife(life)
 	closed := &recorder[leaseSocket]{}
@@ -141,6 +141,7 @@ func (r *sendingRig) requireStopped(t *testing.T) {
 		t.Errorf("after the start wait, start_waiting = %d, want 0", got)
 	}
 	requireNoAnswer(t, r.rig, "with no usable sender")
+	answersNoRequest(t, r.rig, "with no usable sender")
 }
 
 func TestServingStopsWhenTheLastSendingConnectionCloses(t *testing.T) {

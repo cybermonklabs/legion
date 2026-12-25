@@ -851,12 +851,14 @@ func TestADaemonPageAfterStreamReplacedTellsAGapAboveItsFirstItem(t *testing.T) 
 }
 
 // A read after stream_replaced whose predecessor check tells a retention gap above its first frame
-// before an item that cannot carry it, a rebuild marker R naming the removed copy B at a time past
-// its expiry, ends before R: it sends only the frames below B and answers stream_replaced with
-// bound_ended. A client that applies the answer, taking its identity and asking again from its
-// last frame, gets R with the retention gap in the answer and told counts it once. In the
-// own-mailbox read, copy A comes before B. In the merged view, copy A comes before B and a sibling
-// mailbox's copy S lies between B and R, so the read holds S back too: S would carry the read past B.
+// before an item R that cannot carry it, naming the removed copy B at a time past its expiry, ends
+// before R: it sends only the frames below B and answers stream_replaced with bound_ended. A client
+// that applies the answer, taking its identity and asking again from its last frame, gets the
+// retention gap before R in the answer and told counts it once. In the own-mailbox read, copy A
+// comes before B and R is a rebuild marker, whose frame the second read sends. In the merged view, R
+// is a term marker, which gives no frame, and the last item of the read; copy A, a sibling
+// mailbox's copy X, B, another sibling's copy D and R lie in that order, and the first read sends A
+// and X, and holds D back, whose frame would carry the read past B, for the second to send.
 func TestAReadAfterStreamReplacedEndsBeforeAGapItCannotCarry(t *testing.T) {
 	const mergedSession = "ses_link_replaced_merged"
 	base := newLinkRig(t, replicaConfig{}, mergedSession)
@@ -899,15 +901,16 @@ func TestAReadAfterStreamReplacedEndsBeforeAGapItCannotCarry(t *testing.T) {
 		lr := base.on(t)
 		lc := lr.scopedContext(mergedSession)
 		first := lc.copy(nil)
+		below := lr.linkCopy(lc.sid, newContext(), nil)
 		removed := lc.copy(lr.r.named(first))
 		between := lr.linkCopy(lc.sid, newContext(), nil)
-		marker := lc.rebuildMarkerNaming(native.MailboxPredecessor{Seq: removed, UnixMs: expiredMs()})
+		marker := lr.r.writer.TermMarker(lc.sid, lc.n, native.MailboxPredecessor{Seq: removed, UnixMs: expiredMs()})
 		lr.remove(removed)
 		earlier := lr.r.writer.MailboxIdentity()
 		lr.r.writer.SetMailboxIdentity(id.New())
 		before := mailboxMisses(t, lr.a.service)
-		what := fmt.Sprintf("the merged read after the restore of %d, the removed %d, the sibling's %d and the marker %d", first, removed, between, marker)
-		result := lc.read(func(id string) listenerwire.CatchupCatchupRequest { return merged(id, earlier, 0) }).delivered(t, what, []uint64{first})
+		what := fmt.Sprintf("the merged read after the restore of %d, a sibling's %d, the removed %d, a sibling's %d and the term marker %d", first, below, removed, between, marker)
+		result := lc.read(func(id string) listenerwire.CatchupCatchupRequest { return merged(id, earlier, 0) }).delivered(t, what, []uint64{first, below})
 		replacedAt(t, what, result, first)
 		requireMisses(t, what, lr.a.service, before, linkMisses{})
 		lr.r.writer.Position(lc.sid, lc.n, native.NativePosition{MailboxStreamID: result.MailboxStreamID, ReadSeq: result.LastFrameSeq, AccountedSeq: result.TailSeq, AccountedAt: time.Now()})
@@ -915,7 +918,7 @@ func TestAReadAfterStreamReplacedEndsBeforeAGapItCannotCarry(t *testing.T) {
 		again := lc.read(func(id string) listenerwire.CatchupCatchupRequest {
 			return merged(id, result.MailboxStreamID, result.LastFrameSeq)
 		})
-		toldInAnswer(t, what, again, again.delivered(t, what, []uint64{between, marker}))
+		toldInAnswer(t, what, again, again.delivered(t, what, []uint64{between}))
 		requireMisses(t, what, lr.a.service, before, linkMisses{told: 1})
 	})
 }

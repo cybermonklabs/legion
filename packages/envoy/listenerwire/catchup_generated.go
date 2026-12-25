@@ -1315,7 +1315,8 @@ type CatchupContextHead struct {
 	// The head key revision that the write's expectation named, which a scan compares with the
 	// revision of the head before it: a registration's commit names the creation record's revision or
 	// that of the head it replaces, and every other head write the revision it read and writes
-	// conditional on. A head with none reads as 0, which names no revision.
+	// conditional on. A head with none reads as 0, which names no revision, except in the loss mark
+	// that a restore writes over a key the restored bucket does not hold, whose write expects 0.
 	ExpectedRevision uint64 `json:"expected_revision,omitempty"`
 }
 

@@ -579,6 +579,22 @@ var gateRows = []gateRow{
 		g.activation(c, answer, key)
 		reads.next(g.t, g.sid, catchup.KeySightingCleared, 3*sightingWindow, catchup.KeySightingKept)
 	}},
+	{name: "open at the latch's place, below the newest move's", key: native.TransferOpen, alert: true, run: func(g *gate) {
+		latched, newest := id.New(), id.New()
+		chain := chainOf(g.t, g.histories, g.sid)
+		chain.toNative(latched, 10)
+		open := g.put(g.key(native.TransferOpen, latched, ""))
+		activated, answer := g.register(0, nil)
+		g.activation(activated, answer, open)
+		chain.toLegacy(15)
+		chain.toNative(newest, 20)
+		key := g.key(native.TransferOpen, newest, "")
+		key.Commit.Transition.Place = 10
+		g.put(key)
+		c, answer := g.register(1, nil)
+		g.refused(c, answer, listenerwire.CatchupRefusalTransferPending)
+		latchIs(g.t, g.r, "the registration under a key at the latch's place", g.sid, &listenerwire.CatchupSlotLatch{Transfer: latched, Place: 10})
+	}},
 	{name: "round trip, missing key", alert: true, run: func(g *gate) {
 		g.histories.Set(g.sid, roundTrip(g.t, id.New()))
 		c, answer := g.register(0, nil)
