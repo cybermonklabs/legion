@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/prtext"
+	"github.com/sjawhar/envoy/internal/prtext"
 )
 
 const noAttributionReason = "no source names an issue of the pull request's repository"
@@ -51,7 +51,7 @@ func (candidate attributionCandidate) decidingInput(url, headRef string, cited [
 		if texts == nil {
 			return "a Dispatch: trailer of the body names " + key
 		}
-		return fmt.Sprintf("the body's trailer %q", prtext.TrailerNaming(texts.bodyTrailers(), key))
+		return fmt.Sprintf("the body's trailer %q", trailerLineNaming(texts.bodyTrailerLines(), key))
 	case rankCommitTrailer:
 		if texts == nil || texts.commits != nil {
 			return "a Dispatch: trailer of a commit names " + key
@@ -85,4 +85,13 @@ func (candidate attributionCandidate) decidingInput(url, headRef string, cited [
 
 func mentionsIssue(text, key string) bool {
 	return slices.Contains(prtext.Keys(text), key)
+}
+
+func trailerLineNaming(lines []string, key string) string {
+	for _, line := range lines {
+		if named := prtext.TrailerNaming(line, key); named != "" {
+			return named
+		}
+	}
+	return ""
 }

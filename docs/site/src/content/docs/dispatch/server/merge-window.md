@@ -300,11 +300,22 @@ If GitHub answers that a lower layer is closed or merged, the window omits it fr
 This observation does not record a merge or change issue attribution.
 An authoritative open read or a newer event that says the pull request is open clears it.
 A head row written from an event holds the issue the event decides, read as the delivery reconcile would read it, though the listener cuts most bodies (`recordPullRequestHead`).
-The listener carries the attribution inputs of a body it cuts, read from the whole body: its issue keys, the GitHub issues it cites and its `Dispatch:` trailer lines (`prtext.ReadBody`, the envelope's `body_inputs`).
-An event with them is attributed as one with the whole body, and its merge-bot claim is read from those trailer lines; an envelope that cuts the body and carries no inputs, as an older listener's does, leaves the row unread for the delivery reconcile.
-A head whose repository GitHub no longer names, a deleted fork's, credits nobody, so such an event leaves the row read.
-The commit messages are read from GitHub only for a head and base whose keys no write stored: a write that read them stores the keys they name with the head and base it read them at (`storeCommitKeys`), and a later event of that head and base is attributed from them (`storedCommitKeys`).
-So an event that cannot change the issue, a review, a comment, an auto-merge change or an edit of prose, makes no GitHub read once a write has stored its head's commit keys, or where no commit can decide the issue, and an event that can change it lands the new issue at once.
+The listener carries the attribution inputs of a body it cuts, read from the whole body: its issue keys, the GitHub issues it cites and its `Dispatch:` trailer lines, with the version of the parser that read them (`prtext.ReadBody`, the envelope's `body_inputs`).
+An event with them is attributed as one with the whole body, and its merge-bot claim is read from those trailer lines.
+Three cut events read GitHub instead, each through the delivery reconcile and never on the event path:
+an envelope whose inputs pass the 48K cap of a carried body, which the listener then omits (the permanent case, and no body Dispatch has measured comes near it);
+an envelope of a listener of an earlier release, which carries no inputs at all (only while a rollout runs the two releases side by side, and over once both images carry the field);
+and an event of a row written before this release, whose stored read inputs the reconcile fills once (`ListStalePullRequestHeads`), after which that row's events read nothing.
+A cut envelope of this release within the cap, at a row this release wrote, reads GitHub neither at its event nor at the pass after it.
+A head whose repository GitHub names null, a deleted fork's (the envelope's `head_repo_deleted`), credits nobody, cut or not, so such an event leaves the row read and stores no merge-bot claim; a read of GitHub stores the same.
+The commit messages are read from GitHub only for a head and base whose keys no write stored: a write that read them stores the keys they name with the head and base they are proven to be of (`storeCommitKeys`), a merged pull request's own list, a list of one page whose last commit is the head, or else GitHub's comparison of the base and the head (`CommitMessageReads.readAt`).
+A later event of that head and base is attributed from them (`storedCommitKeys`).
+A complete write stores the digest of the inputs it read other than the commits (`read_inputs_digest`); an event at the row's head and base whose inputs have that digest reads no commit list and keeps the row's read (`keptHeadRead`), as does one at a row written before digests whose read credited the commits, where the event names no candidate of its own.
+A write that could not read the commit list stores no digest, so the next event of that head reads the list again: a row GitHub refuses the commits of owes the merge window nothing and is read by its own events.
+A write whose commit messages came from a list of a pair it could not name, which every intake read of a pull request's numbered commit list is, stores a mark that stands for no inputs: it keeps no event, and it does not read as a row written before digests, so no later write files that head's keys and every later event at that head reads the list again.
+So a pull request whose issue needs its commit messages reads that list at every one of its events, until a read of the reconcile's, whose base is GitHub's own answer, files its keys and digest; dispatch://INFRA-10045 removes that read by comparing the base and the head, which names both.
+An event that cannot change the issue of a pull request whose issue is decided without the commits, or of a row the reconcile last read, makes no GitHub read, and an event that can change the issue lands the new one at once.
+An intake's commit read ends 20 seconds before the message's deadline (`headWriteReserve`), so a read GitHub holds leaves the row written, incomplete and unread.
 An issue write that adds or removes a link to a pull request leaves its head row unread after its commit (`Attributor.LeaveLinkedHeadsUnread`), for the delivery reconcile.
 For a repository the window serves, `Attributor.QueueLinkedReads` records a new pending generation in the issue write's transaction and wakes the refresh and evaluator at commit.
 It records the change even if the first pull request head is not yet visible.
@@ -323,8 +334,9 @@ The window posts no new success from that rank, and a queued pull request keeps 
 Stamping a head row as checked does not settle an owed read.
 A read deletes the owed row only where it still holds the generation the read selected, and wakes the evaluator in the same statement, also where the issue did not change: each link change writes a newer generation, so a change made during the read keeps its own read owed.
 A read GitHub refuses puts the owed row a minute ahead with its generation (`windowLinkRetryAfter`), so no refresh asks for it again before then and the next repair pass asks for it once; a new link change brings it back to now; a rate limit or the deadline leaves it as it is.
-A response that supplies no attribution or omits a required input, such as unread commit messages, leaves the read owed.
-Only a read that completes attribution settles it.
+A response that supplies no attribution or omits an input a later read can get, such as a commit list GitHub failed to answer, leaves the read owed.
+A read that got every other input and whose commit list GitHub refuses for good (a status that is no outage, a page that does not decode, an answer too large, a repository it cannot read) stamps the row and owes the window nothing, since no later read of that head gets more: the window judges the row's peers on what it holds, and the next event at a new head reads the commits again.
+Only a read that completes attribution, or one whose last missing input is such a refusal, settles it.
 If a refused head lookup stamps an open head without an issue, the same write marks its attribution pending for the window.
 The delivery reconcile keeps its stamp.
 A targeted refresh waits until the retry is due.

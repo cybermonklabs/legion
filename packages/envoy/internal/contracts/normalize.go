@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -17,7 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/checknames"
-	"github.com/sjawhar/envoy/prtext"
+	"github.com/sjawhar/envoy/internal/prtext"
 )
 
 // LegionDaemonSessionPrefix mirrors oauthwire for packages that cannot import Cipher.
@@ -1340,8 +1339,10 @@ func githubPayload(event string, body map[string]any) string {
 			"reason":           stringValue(body["reason"]),
 		}
 		addPullRequestBody(data, repo, nestedString(body, "pull_request", "body"))
-		if action == "edited" {
-			data["changes"] = strings.Join(slices.Sorted(maps.Keys(mapValue(body["changes"]))), ",")
+		if head := mapValue(nested(body, "pull_request", "head")); head != nil {
+			if repository, present := head["repo"]; present && repository == nil {
+				data["head_repo_deleted"] = "true"
+			}
 		}
 		if _, ok := nested(body, "pull_request", "stack").(map[string]any); ok {
 			data["stack_number"] = nestedNumberString(body, "pull_request", "stack", "number")
@@ -1486,7 +1487,7 @@ func addPullRequestBody(data map[string]string, repo, body string) {
 	if data["body_truncated"] != "true" {
 		return
 	}
-	if inputs := prtext.ReadBody(repo, body).Encode(); utf8.RuneCountInString(inputs) <= maxEnvelopeTextRunes {
+	if inputs := prtext.ReadBody(repo, body).Encode(); utf8.RuneCountInString(inputs) <= maxEnvelopeInputsRunes {
 		data["body_inputs"] = inputs
 	}
 }
@@ -1870,8 +1871,11 @@ func payloadJSON(data map[string]string) string {
 			continue
 		}
 		limit := maxEnvelopeTextRunes
-		if key == "body" {
+		switch key {
+		case "body":
 			limit = maxEnvelopeBodyRunes
+		case "body_inputs":
+			limit = maxEnvelopeInputsRunes
 		}
 		data[key] = truncateWithEllipsis(value, limit)
 	}
@@ -1966,6 +1970,8 @@ func truncateWithEllipsis(s string, maxRunes int) string {
 const maxEnvelopeTextRunes = 2048
 
 const maxEnvelopeBodyRunes = 48 << 10
+
+const maxEnvelopeInputsRunes = maxEnvelopeBodyRunes
 
 func capBody(s string, maxRunes int) (string, bool) {
 	runes := []rune(s)

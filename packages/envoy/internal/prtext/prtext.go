@@ -3,7 +3,12 @@
 // keys they name (TrailerKeys), and the GitHub issues a body cites (CitedIssues). The Envoy
 // listener reads a pull request body's inputs whole (ReadBody) before it cuts the body for its
 // envelope, and Dispatch's attribution reads them with the same functions, from the whole body or
-// from the inputs an envelope carries (ParseBodyInputs), so the two cannot disagree.
+// from the inputs an envelope carries (ParseBodyInputs). Version names what these functions read,
+// and an input of another version reads as none (ParseBodyInputs), so a listener and a Dispatch
+// that parse differently never combine their readings.
+//
+// It imports nothing of Dispatch, since the webhook receiver links the listener's normalizer
+// (package contracts), which reads bodies with it.
 //
 // Every reading that finds nothing answers an empty list, never nil: Dispatch stores a nil input as
 // one it never read.
@@ -16,21 +21,43 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 )
+
+// Version is the version of what Keys, TrailerLines, TrailerKeys and CitedIssues read. A change to
+// what any of them answers for some text raises it, so inputs read by another version, which an
+// envelope carries (BodyInputs) or Dispatch stores, read as none.
+const Version = 1
 
 var issueKey = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
 
 var dispatchTrailer = regexp.MustCompile(`(?im)^[ \t]*dispatch:[ \t]+(.*)$`)
 
+type firstSeen struct {
+	list []string
+	seen map[string]struct{}
+}
+
+func newFirstSeen() *firstSeen {
+	return &firstSeen{list: []string{}, seen: map[string]struct{}{}}
+}
+
+func (s *firstSeen) add(values ...string) {
+	for _, value := range values {
+		if _, held := s.seen[value]; held {
+			continue
+		}
+		s.seen[value] = struct{}{}
+		s.list = append(s.list, value)
+	}
+}
+
 // Keys is the issue keys texts name, in the order they first appear.
 func Keys(texts ...string) []string {
-	keys := distinct.New()
+	keys := newFirstSeen()
 	for _, text := range texts {
-		keys.Add(issueKey.FindAllString(text, -1)...)
+		keys.add(issueKey.FindAllString(text, -1)...)
 	}
-	return keys.List()
+	return keys.list
 }
 
 // IsKey reports whether text is one issue key and nothing else.
@@ -47,13 +74,13 @@ func TrailerLines(text string) []string {
 // TrailerKeys is the issue keys the `Dispatch:` trailer lines of texts name, in the order they
 // first appear.
 func TrailerKeys(texts ...string) []string {
-	keys := distinct.New()
+	keys := newFirstSeen()
 	for _, text := range texts {
 		for _, line := range dispatchTrailer.FindAllStringSubmatch(text, -1) {
-			keys.Add(issueKey.FindAllString(line[1], -1)...)
+			keys.add(issueKey.FindAllString(line[1], -1)...)
 		}
 	}
-	return keys.List()
+	return keys.list
 }
 
 // TrailerNaming is the first `Dispatch:` trailer line of text that names key, trimmed of spaces,
@@ -129,11 +156,11 @@ func CitedIssues(repo string, body Body) []string {
 		citations = append(citations, citation{match[2], "https://github.com/" + repo + "/issues/" + body.span(match[2], match[3])})
 	}
 	slices.SortStableFunc(citations, func(a, b citation) int { return cmp.Compare(a.at, b.at) })
-	urls := distinct.New()
+	urls := newFirstSeen()
 	for _, c := range citations {
-		urls.Add(c.url)
+		urls.add(c.url)
 	}
-	return urls.List()
+	return urls.list
 }
 
 func citesGitHubIssue(text string, pathAt int) bool {
@@ -173,10 +200,12 @@ func isHostByte(b byte) bool {
 
 // BodyInputs is what a pull request body gives its attribution, as ReadBody reads it: the issue
 // keys it names (Keys), the GitHub issues it cites (CitedIssues) and its `Dispatch:` trailer lines
-// (TrailerLines). The trailer lines stand in for the body wherever the attribution reads a
-// trailer's text, its keys (TrailerKeys), the line that names a key (TrailerNaming) and the
-// merge bot's claim, since every one of those reads the trailer lines alone.
+// (TrailerLines), read by Version. The trailer lines stand in for the body wherever the
+// attribution reads a trailer's text, its keys (TrailerKeys), the line that names a key
+// (TrailerNaming) and the merge bot's claim, since every one of those reads the trailer lines
+// alone.
 type BodyInputs struct {
+	Version  int      `json:"version"`
 	Keys     []string `json:"keys"`
 	Cites    []string `json:"cites"`
 	Trailers []string `json:"trailers"`
@@ -184,21 +213,22 @@ type BodyInputs struct {
 
 // ReadBody reads the attribution inputs of body, the body of a pull request of repo.
 func ReadBody(repo, body string) BodyInputs {
-	return BodyInputs{Keys: Keys(body), Cites: CitedIssues(repo, NewBody(body, nil)), Trailers: TrailerLines(body)}
+	return BodyInputs{Version: Version, Keys: Keys(body), Cites: CitedIssues(repo, NewBody(body, nil)), Trailers: TrailerLines(body)}
 }
 
-// Encode is b as an envelope carries it: a JSON object of the three lists, `keys`, `cites` and
-// `trailers`, each present, empty or not.
+// Encode is b as an envelope carries it: a JSON object of its version and the three lists,
+// `version`, `keys`, `cites` and `trailers`, each list present, empty or not.
 func (b BodyInputs) Encode() string {
 	encoded, _ := json.Marshal(b)
 	return string(encoded)
 }
 
 // ParseBodyInputs is the BodyInputs text encodes (Encode), and false where text is not such an
-// object with all three lists, so a caller reads no inputs from it rather than partial ones.
+// object of this build's Version with all three lists, so a caller reads no inputs from it
+// rather than partial ones or ones another parser read.
 func ParseBodyInputs(text string) (BodyInputs, bool) {
 	var b BodyInputs
-	if json.Unmarshal([]byte(text), &b) != nil || b.Keys == nil || b.Cites == nil || b.Trailers == nil {
+	if json.Unmarshal([]byte(text), &b) != nil || b.Version != Version || b.Keys == nil || b.Cites == nil || b.Trailers == nil {
 		return BodyInputs{}, false
 	}
 	return b, true

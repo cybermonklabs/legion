@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -65,7 +66,10 @@ type PullStack struct {
 // latest opinions, one per reviewer, and Mergeable GitHub's mergeable answer (MERGEABLE,
 // CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one). MoreReviewPages leaves
 // the reviews incomplete by answering no pull request for their next page. Body and Commits, the
-// messages of its commits in order, are what the REST reads of it answer (ServePullReads).
+// messages of its commits in order, are what the REST reads of it answer (ServePullReads): the
+// commit list names Head as its last commit's SHA, as GitHub's list of the pull request's current
+// head does, and answers CommitsStatus instead where that is not zero. HeadRepoDeleted answers its
+// head repository as null, as GitHub answers a pull request whose fork was deleted.
 // UpdatedAt and LastEditedAt are GitHub's updatedAt, its last change of any kind, and
 // lastEditedAt, the last edit of its body, which the list read answers where they are not zero;
 // the REST read answers UpdatedAt as updated_at, and 2026-01-01T00:00:00Z where it is zero.
@@ -81,6 +85,8 @@ type Pull struct {
 	Mergeable                           string
 	ChangedFiles                        *int
 	UpdatedAt, LastEditedAt             time.Time
+	HeadRepoDeleted                     bool
+	CommitsStatus                       int
 }
 
 // PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took, and
@@ -417,6 +423,41 @@ func (g *GitHub) recordPullRead(r *http.Request) {
 	}
 }
 
+// compareAnswer serves GitHub's comparison of a base and a head
+// (GET /repos/o/r/compare/{base}...{head}), which the attribution reads to learn a head's own
+// commits where the pull request's numbered list proves another head or none (an empty list
+// included). It answers the commits of the pull request whose head is the comparison's head.
+// It takes no lock: serve holds g.mu across its whole switch, so a route that locks again
+// deadlocks the request rather than failing it, and every answer it calls, pullAnswer among them,
+// reads the fake's state under that one lock.
+func (g *GitHub) compareAnswer(w http.ResponseWriter, path string) {
+	spec := strings.TrimPrefix(path, "/repos/"+Repo+"/compare/")
+	_, head, found := strings.Cut(spec, "...")
+	if !found {
+		g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+		return
+	}
+	if unescaped, err := url.PathUnescape(head); err == nil {
+		head = unescaped
+	}
+	var messages []string
+	for _, p := range g.pulls {
+		if p.Head == head {
+			messages = p.Commits
+			break
+		}
+	}
+	commits := make([]any, len(messages))
+	for i, message := range messages {
+		sha := fmt.Sprintf("%040x", i+1)
+		if i == len(messages)-1 {
+			sha = head
+		}
+		commits[i] = map[string]any{"sha": sha, "commit": map[string]any{"message": message, "author": map[string]any{"date": "2026-01-01T00:00:00Z"}}}
+	}
+	g.encode(w, http.StatusOK, map[string]any{"total_commits": len(commits), "commits": commits})
+}
+
 func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 	number, tail, _ := strings.Cut(strings.TrimPrefix(path, "/repos/"+Repo+"/pulls/"), "/")
 	n, err := strconv.Atoi(number)
@@ -424,10 +465,16 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 	switch {
 	case !g.servePulls || err != nil || !held || (tail != "" && tail != "commits" && tail != "files"):
 		g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+	case tail == "commits" && p.CommitsStatus != 0:
+		g.encode(w, p.CommitsStatus, map[string]any{"message": http.StatusText(p.CommitsStatus)})
 	case tail == "commits":
 		commits := make([]any, len(p.Commits))
 		for i, message := range p.Commits {
-			commits[i] = map[string]any{"commit": map[string]any{"message": message, "author": map[string]any{"date": "2026-01-01T00:00:00Z"}}}
+			sha := fmt.Sprintf("%040x", i+1)
+			if i == len(p.Commits)-1 {
+				sha = p.Head
+			}
+			commits[i] = map[string]any{"sha": sha, "commit": map[string]any{"message": message, "author": map[string]any{"date": "2026-01-01T00:00:00Z"}}}
 		}
 		g.encode(w, http.StatusOK, commits)
 	case tail == "files" && g.changedFiles == nil:
@@ -445,9 +492,12 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 		}
 		g.encode(w, http.StatusOK, files)
 	default:
-		headRepo := Repo
+		var headRepo any = map[string]any{"full_name": Repo}
 		if p.Cross {
-			headRepo = "fork/r"
+			headRepo = map[string]any{"full_name": "fork/r"}
+		}
+		if p.HeadRepoDeleted {
+			headRepo = nil
 		}
 		var changed int
 		if p.ChangedFiles != nil {
@@ -469,7 +519,7 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 			"number": n, "title": p.Title, "body": p.Body, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n),
 			"state": "open", "merged": false, "updated_at": updated,
 			"changed_files": changed,
-			"head":          map[string]any{"ref": p.HeadRef, "sha": p.Head, "repo": map[string]any{"full_name": headRepo}},
+			"head":          map[string]any{"ref": p.HeadRef, "sha": p.Head, "repo": headRepo},
 			"base":          map[string]any{"ref": p.BaseRef},
 		})
 	}
@@ -1447,6 +1497,8 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 				"dismiss_stale_reviews_on_push": false, "required_review_thread_resolution": false}})
 		}
 		g.encode(w, http.StatusOK, rules)
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/"+Repo+"/compare/"):
+		g.compareAnswer(w, path)
 	case r.Method == http.MethodPost && strings.HasSuffix(path, "/check-runs"):
 		var run struct {
 			Name, Status, Conclusion string

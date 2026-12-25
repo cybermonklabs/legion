@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
-	"github.com/sjawhar/envoy/prtext"
+	"github.com/sjawhar/envoy/internal/prtext"
 )
 
 func appendUniqueByScan(list []string, values ...string) []string {

@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -14,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/prtext"
+	"github.com/sjawhar/envoy/internal/prtext"
 )
 
 func everyProject(string, bool) bool { return true }
@@ -229,7 +230,11 @@ func windowIssueKey(p WindowPullRequest) string {
 }
 
 func dispatchClaimKey(body string) string {
-	for line := range strings.SplitSeq(body, "\n") {
+	return dispatchClaimKeyOf(strings.SplitSeq(body, "\n"))
+}
+
+func dispatchClaimKeyOf(lines iter.Seq[string]) string {
+	for line := range lines {
 		key, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "Dispatch: ")
 		if ok && len(key) <= 21 && prtext.IsKey(key) {
 			return key

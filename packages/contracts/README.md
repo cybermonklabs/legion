@@ -275,10 +275,14 @@ A page built before the type existed reads it as an unknown event and offers a r
 ### Pull request bodies
 
 A `pull_request` payload carries the body's first 2,048 characters as `body`, with `body_truncated: "true"` where the body is longer.
-A cut body comes with `body_inputs`, a JSON object the listener read from the whole body: `keys`, the issue keys it names, `cites`, the GitHub issue URLs it cites, and `trailers`, its `Dispatch:` lines, each a list in body order and each present, empty or not.
-Dispatch attributes the pull request from these as from the whole body.
-The listener sends no `body_inputs` where the object would pass the 2,048-character field cap, and a listener of an earlier release sends none; Dispatch then reads the pull request from GitHub.
-An `edited` payload carries `changes`, the keys of GitHub's `changes` object (`base`, `body`, `title`), sorted and joined with commas, and none where GitHub names no change.
+A cut body comes with `body_inputs`, a JSON object the listener read from the whole body: `version`, the version of the parser that read it (1), then `keys`, the issue keys it names, `cites`, the GitHub issue URLs it cites, and `trailers`, its `Dispatch:` lines, each a list in body order and each present, empty or not.
+Dispatch attributes the pull request from these as from the whole body, and reads inputs of another version as none.
+Two envelopes of a cut body carry no `body_inputs`, and Dispatch reads each from GitHub as it did before the field, through its reconcile:
+- the listener sends none where the object would pass 49,152 characters (48K, the cap of a carried body), which no body Dispatch has measured comes near; this read is permanent;
+- a listener of an earlier release sends none; this read lasts only while the listener and Dispatch images of different releases run side by side during a rollout, and ends once both carry the field.
+An envelope whose `body_inputs` is within the cap is read from them alone, with no read of GitHub.
+A session's card does not show `body_inputs`.
+`head_repo_deleted: "true"` says GitHub named the head repository null, as it does for a deleted fork; the payload then carries no `head_repo`.
 
 ### CI check settlement
 

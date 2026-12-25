@@ -230,11 +230,11 @@ func TestALinkChangeLeavesThePullRequestsRowUnreadForOneRead(t *testing.T) {
 	read := now.Add(-time.Hour)
 	eventAt := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 	for number, state := range map[int]string{77: "open", 78: "merged", 79: "closed", 80: "open"} {
-		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		if err := UpsertPullRequestHead(ctx, pool, nil, withReadInputs(PullRequestHead{
 			Repo: "acme/widgets", Number: number, HeadSHA: head, HeadRef: "topic", BaseRef: "main", State: state,
 			AttributionSource: string(sourceNone), AttributionComplete: true, Title: "the work",
 			URL: url(number), EventAt: &eventAt, CheckedAt: &read,
-		}); err != nil {
+		})); err != nil {
 			t.Fatalf("store the %s row #%d: %v", state, number, err)
 		}
 	}
@@ -1448,11 +1448,12 @@ func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.
 		pullStatus   int
 		commitStatus int
 		answered     bool
+		complete     bool
 		pending      bool
 	}{
-		{"complete attribution", http.StatusOK, http.StatusOK, true, false},
-		{"unread commit messages", http.StatusOK, http.StatusForbidden, true, true},
-		{"refused head read", http.StatusNotFound, http.StatusOK, false, true},
+		{"complete attribution", http.StatusOK, http.StatusOK, true, true, false},
+		{"a commit list GitHub refuses for good", http.StatusOK, http.StatusForbidden, true, false, false},
+		{"refused head read", http.StatusNotFound, http.StatusOK, false, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1473,15 +1474,15 @@ func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.
 			})
 			fake.handle("GET /repos/acme/gadgets/pulls/533/commits", func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(row.commitStatus)
-				mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": issue + ": the work"}}})
+				mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": issue + ": the work"}}})
 			})
 			now := time.Now().Truncate(time.Microsecond)
 			head, answered, err := attributor.FreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, gadgetsRepo, number, now)
 			if err != nil || answered != row.answered {
 				t.Fatalf("fresh head: answered = %v, error = %v; want %v and no error", answered, err, row.answered)
 			}
-			if answered && head.AttributionComplete != !row.pending {
-				t.Fatalf("fresh head: attribution complete = %v, want %v", head.AttributionComplete, !row.pending)
+			if answered && head.AttributionComplete != row.complete {
+				t.Fatalf("fresh head: attribution complete = %v, want %v", head.AttributionComplete, row.complete)
 			}
 			var pending bool
 			var checkedAt *time.Time
@@ -1616,31 +1617,38 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 	}
 
 	t.Run("not found only stamps the row", func(t *testing.T) {
-		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		if err := UpsertPullRequestHead(ctx, pool, nil, withReadInputs(PullRequestHead{
 			Repo: gadgetsRepo, Number: notFound, HeadSHA: sha, HeadRef: "topic", BaseRef: "main",
 			State: "open", IssueKey: &issue, AttributionSource: string(sourceTitleBody),
 			AttributionComplete: true, Title: issue + ": the work", EventAt: &eventAt,
-		}); err != nil {
+		})); err != nil {
 			t.Fatalf("seed unread head: %v", err)
 		}
-		readRow := func() (row string, checkedAt *time.Time) {
+		readRow := func() (row string, checkedAt *time.Time, inputs string) {
 			t.Helper()
 			if err := pool.QueryRow(ctx, `
-				select (to_jsonb(h) - 'checked_at')::text, checked_at from pull_request_heads h where repo = $1 and number = $2
-			`, gadgetsRepo, notFound).Scan(&row, &checkedAt); err != nil {
+				select (to_jsonb(h) - 'checked_at' - 'read_inputs_digest')::text, checked_at, coalesce(read_inputs_digest, 'none')
+				from pull_request_heads h where repo = $1 and number = $2
+			`, gadgetsRepo, notFound).Scan(&row, &checkedAt, &inputs); err != nil {
 				t.Fatalf("read stored head: %v", err)
 			}
-			return row, checkedAt
+			return row, checkedAt, inputs
 		}
-		before, _ := readRow()
+		before, _, seeded := readRow()
+		if seeded == "" || seeded == "none" {
+			t.Fatalf("the seeded row stores the read inputs %q, want the digest a complete read stores", seeded)
+		}
 
 		_, ok, err := attributor.FreshPullRequestHead(ctx, pool, client, nil, gadgetsRepo, notFound, now)
 		if err != nil || ok {
 			t.Fatalf("missing head: answered = %v, error = %v; want false and no error", ok, err)
 		}
-		after, checkedAt := readRow()
+		after, checkedAt, inputs := readRow()
 		if checkedAt == nil || !checkedAt.Equal(now) || after != before {
 			t.Fatalf("missing head: checked_at = %v, row = %s; want %v and unchanged row %s", checkedAt, after, now, before)
+		}
+		if inputs != "" {
+			t.Fatalf("missing head: the stamp left the read inputs %q, want none: the row's issue stands for no inputs a later event can match", inputs)
 		}
 		if repos := headRepos(t, ctx, pool, notFound); len(repos) != 1 || repos[0] != gadgetsRepo {
 			t.Fatalf("missing head stored in %v, want only %s", repos, gadgetsRepo)

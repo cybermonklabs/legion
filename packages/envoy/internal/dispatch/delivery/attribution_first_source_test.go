@@ -113,10 +113,14 @@ func firstSourceEnvelope(t *testing.T, number int, action string, pull firstSour
 	})
 }
 
-func firstSourceCommitsJSON(pull firstSourcePull) []any {
+func firstSourceCommitsJSON(number int, pull firstSourcePull) []any {
 	commits := []any{}
-	for _, message := range pull.commits {
-		commits = append(commits, map[string]any{"commit": map[string]any{
+	for i, message := range pull.commits {
+		sha := fmt.Sprintf("%040x", i+1)
+		if i == len(pull.commits)-1 {
+			sha = firstSourceHead(number)
+		}
+		commits = append(commits, map[string]any{"sha": sha, "commit": map[string]any{
 			"message": message, "author": map[string]any{"date": firstSourceUpdated},
 		}})
 	}
@@ -140,7 +144,7 @@ func serveFirstSourcePullWith(t *testing.T, fake *fakeGitHub, number int, pull *
 		if beforeCommits != nil && beforeCommits(w) {
 			return
 		}
-		mustEncode(t, w, firstSourceCommitsJSON(*pull))
+		mustEncode(t, w, firstSourceCommitsJSON(number, *pull))
 	})
 	return &commitReads
 }
@@ -731,15 +735,14 @@ func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T)
 				t.Errorf("commit reads = %d, want 1", got)
 			}
 			if tc.wantChecked {
-				var dueInFuture bool
+				var owed bool
 				if err := pool.QueryRow(ctx, `
-					select due_at > clock_timestamp() from pull_request_link_reads
-					where repo = 'acme/gadgets' and number = $1
-				`, tc.number).Scan(&dueInFuture); err != nil {
-					t.Fatalf("read the link read's due time for #%d: %v", tc.number, err)
+					select exists (select from pull_request_link_reads where repo = 'acme/gadgets' and number = $1)
+				`, tc.number).Scan(&owed); err != nil {
+					t.Fatalf("read whether #%d owes the merge window a link read: %v", tc.number, err)
 				}
-				if !dueInFuture {
-					t.Error("the merge window's link read is due immediately, want a future retry")
+				if owed {
+					t.Error("the stamped row owes the merge window a link read, want none: no later read gets a commit list GitHub refuses for good")
 				}
 			}
 		})
