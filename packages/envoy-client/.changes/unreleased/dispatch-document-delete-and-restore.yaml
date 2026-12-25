@@ -4,4 +4,4 @@ body: |-
   A full document ID selects only that ID. If the document no longer exists, the command refuses instead of selecting a matching title or slug.
   Delete and restore report the document's observed state. The tool result no longer includes `details.changed`, because the reply cannot identify which request changed the document.
   Project comment reply commands use the exact document ID, or an explicit document reference when the event has no ID.
-  If `--artifact` and `--ref` name different documents, Dispatch refuses before reading document content. An unconfirmed delete result gives the exact document read to use before retrying.
+  If `--artifact` and `--ref` name different documents, the command line refuses before reading document content. An unconfirmed delete result gives the exact document read to use before retrying.

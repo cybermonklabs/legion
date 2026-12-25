@@ -109,7 +109,7 @@ If deletion would be permanent, the page refuses a project document or a closed 
 If a dialog opens, it asks `Delete <name>?` and says whether the delete is recoverable.
 Choose **Cancel** or close the dialog to stop its check before the page sends a new request.
 This includes the check before a retry you start.
-Closing the dialog cannot withdraw a request the page already sent.
+Closing the dialog cannot withdraw a request the page already sent or stop that request's automatic retries.
 
 Dispatch reads the `document_delete` flag from the file named by `DISPATCH_DOCUMENT_DELETE_FILE`.
 Its values are `off` for no projects (the default), `project:<KEY>` for one project, and `on` for all projects.
@@ -151,13 +151,13 @@ After `503 TRANSACTION_TIMEOUT`, the transaction stopped before commit and chang
 An HTTP client can send the same request again.
 After confirmation, the page checks the delete setting and count before the first send and before each retry.
 After an earlier send, the page stops without sending again if it confirms the document is gone or marked deleted, or sees a higher delete count.
-If the setting or count changes in another way and the new setting allows deletion, the open dialog says **Confirm again**.
-If the new setting disallows deletion, the dialog shows the refusal instead.
+If the setting or count changes in another way and deletion is still allowed, the open dialog says **Confirm again** and shows whether deletion is recoverable.
+If the new setting disallows deletion, the page closes the dialog and shows the refusal beside **Delete**.
 An earlier send without a count also needs fresh confirmation if the current count is above zero.
 If the check fails, the page reports that it could not check and sends nothing more.
 If the page sent a delete but could not confirm the result, it shows an unconfirmed notice.
 If the dialog closes but the document view stays open, the unconfirmed notice can stay beside **Delete**.
-When you leave the document view, the browser keeps an unconfirmed delete under **Pending changes**, even after a reload.
+When you leave the document view, the browser keeps an unconfirmed delete under **Pending changes**, even after a reload of that tab.
 The notice tells you to check the issue's **Artifacts** tab or the project's **Documents** list.
 If **Pending changes** asks for fresh confirmation, open the document and confirm again.
 After `503 TRANSACTION_OUTCOME_UNKNOWN`, the change may have committed.
