@@ -20,7 +20,7 @@ const productionGitHubLoopsFile = "testdata/production-github-loops.env"
 
 const approvalCheckFile = "testdata/infra-4843-approval-check.env"
 
-var gitHubLoopGroupAnchors = []string{"DISPATCH_APP_ID", "DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_BROKER_URL"}
+var gitHubLoopGroupAnchors = []string{"DISPATCH_APP_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_BROKER_URL"}
 
 var notGitHubLoopSettings = map[string]string{
 	"DISPATCH_GITHUB_WEB_ORIGIN":         "the GitHub account link's web origin: a person's link request reads it, no loop",

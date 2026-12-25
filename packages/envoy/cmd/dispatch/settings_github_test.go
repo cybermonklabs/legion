@@ -7,9 +7,8 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
 	"encoding/pem"
-	"log/slog"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -20,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
@@ -139,37 +137,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				own, primary, ownErr, primaryErr, stdout.String(), stderr.String())
 		}
 	},
-	"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
-		if boot := resolveWith(t, nil); boot.VerdictAppID != "" {
-			t.Errorf("unset: VerdictAppID = %q, want empty, which trusts no tester or architect run", boot.VerdictAppID)
-		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "  "}); boot.VerdictAppID != "" {
-			t.Errorf("blank: VerdictAppID = %q, want empty", boot.VerdictAppID)
-		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": " 05341240 "}); boot.VerdictAppID != "5341240" {
-			t.Errorf("VerdictAppID = %q, want %q", boot.VerdictAppID, "5341240")
-		}
-		for _, value := range []string{"x", "0", "-1", "5341240x", "5 341 240"} {
-			refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": value}, "DISPATCH_VERDICT_APP_ID")
-		}
-		refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "x", "DISPATCH_REVIEWER_APP_ID": "5341243"}, "DISPATCH_VERDICT_APP_ID")
-	},
-	"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) {
-		logged := &logtest.Recorder{}
-		logtest.SetDefault(t, logged)
-		if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": "5341243"}); boot.VerdictAppID != "" {
-			t.Errorf("DISPATCH_REVIEWER_APP_ID alone: VerdictAppID = %q, want empty", boot.VerdictAppID)
-		}
-		warned := 0
-		for _, record := range logged.Records() {
-			if record.Level == slog.LevelWarn && strings.Contains(record.Message, "DISPATCH_REVIEWER_APP_ID is no longer read") {
-				warned++
-			}
-		}
-		if warned != 1 {
-			t.Errorf("DISPATCH_REVIEWER_APP_ID set: %d warnings that it is no longer read in %v, want one", warned, logged.Records())
-		}
-	},
 	"DISPATCH_APP_SLUG": func(t *testing.T) {
 		app, _, err := loadAppCredentials(envGetter(map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_SLUG": "table-slug"}), t.TempDir())
 		if err != nil || app.Slug != "table-slug" {
@@ -180,27 +147,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		app, _, err := loadAppCredentials(envGetter(map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_NAME": "Table App"}), t.TempDir())
 		if err != nil || app.Name != "Table App" {
 			t.Errorf("app %+v, %v", app, err)
-		}
-	},
-	"DISPATCH_CANCEL_APP_CLIENT_ID": func(t *testing.T) {
-		key, pemText := githubtest.Key(t)
-		values := cancelEnvironment(pemText, map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": " Iv1.from-the-table "})
-		if issuer, _ := cancelAppSigns(t, values, &key.PublicKey); issuer != "Iv1.from-the-table" {
-			t.Errorf("the cancel App's JWT names %q, want Iv1.from-the-table", issuer)
-		}
-	},
-	"DISPATCH_CANCEL_APP_ID": func(t *testing.T) {
-		key, pemText := githubtest.Key(t)
-		values := cancelEnvironment(pemText, map[string]string{"DISPATCH_CANCEL_APP_ID": " 4343 "})
-		if _, appID := cancelAppSigns(t, values, &key.PublicKey); appID != 4343 {
-			t.Errorf("the cancel App's calls carry App ID %d, want 4343", appID)
-		}
-	},
-	"DISPATCH_CANCEL_APP_PEM_B64": func(t *testing.T) {
-		key, pemText := githubtest.Key(t)
-		values := cancelEnvironment(base64.StdEncoding.EncodeToString([]byte(pemText)), nil)
-		if issuer, _ := cancelAppSigns(t, values, &key.PublicKey); issuer != "Iv1.cancel" {
-			t.Errorf("the cancel App's JWT names %q, want Iv1.cancel", issuer)
 		}
 	},
 	"DISPATCH_GITHUB_API_BASE": func(t *testing.T) {
@@ -279,63 +225,33 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		}
 	},
-	"DISPATCH_REDELIVERY_HOOK": func(t *testing.T) {
-		if boot := resolveWith(t, nil); boot.RedeliveryHook != "" {
-			t.Errorf("unset: RedeliveryHook = %q, want the App hook's empty name", boot.RedeliveryHook)
+	"DISPATCH_TEST_RATE_READING_BEFORE_RESET": func(t *testing.T) {
+		const name = "DISPATCH_TEST_RATE_READING_BEFORE_RESET"
+		if boot := resolveWith(t, nil); boot.RateReadingBeforeReset != 0 {
+			t.Errorf("%s unset: RateReadingBeforeReset = %v, want 0 (the default lead)", name, boot.RateReadingBeforeReset)
 		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": " other-app "}); boot.RedeliveryHook != "other-app" {
-			t.Errorf("RedeliveryHook = %q, want other-app", boot.RedeliveryHook)
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "60s"}); boot.RateReadingBeforeReset != time.Minute {
+			t.Errorf("%s=60s: RateReadingBeforeReset = %v, want 60s", name, boot.RateReadingBeforeReset)
 		}
-		for _, value := range []string{"two.tokens", "a b", strings.Repeat("h", 65), "guid"} {
-			refusedWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": value}, "DISPATCH_REDELIVERY_HOOK")
-			var out bytes.Buffer
-			if code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
-				"DATABASE_URL":             "postgres://dispatch@127.0.0.1:1/nonexistent",
-				"DISPATCH_REDELIVERY_HOOK": value,
-			}), &out); code != 2 || !strings.Contains(out.String(), "redeliver-webhooks: DISPATCH_REDELIVERY_HOOK: ") {
-				t.Errorf("redeliver-webhooks with DISPATCH_REDELIVERY_HOOK=%q: exit %d, %q; want 2 and the refusal naming the setting", value, code, out.String())
-			}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
 		}
-		_, url := testnats.Start(t)
-		client := connectSettingsBus(t, url)
-		database := storetest.Open(t)
-		key, pemText := githubtest.Key(t)
-		app := &auth.AppConfig{ClientID: "Iv1.hooked", PEM: pemText}
-		sweeper, err := webhookSweeper(client, database, app, "", 1, resolveWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": "other-app"}).RedeliveryHook, 0, nil)
-		if err != nil || sweeper.Hook != "other-app" {
-			t.Fatalf("the server's sweep keeps the hook %q (%v), want other-app", sweeper.Hook, err)
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "61s"},
+			name+`="61s" (expected at most 1m0s`)
+		refusedWith(t, map[string]string{name: "60s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
+	"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD"
+		if boot := resolveWith(t, nil); boot.GitHubRatePublishPeriod != 0 {
+			t.Fatalf("without %s: period = %s, want the production default", name, boot.GitHubRatePublishPeriod)
 		}
-		state, err := redeliver.OpenState(t.Context(), client.Conn, client.JS(), 1)
-		if err != nil {
-			t.Fatalf("open the redelivery bucket: %v", err)
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1s"}); boot.GitHubRatePublishPeriod != time.Second {
+			t.Errorf("%s=1s: period = %s, want 1s", name, boot.GitHubRatePublishPeriod)
 		}
-		for key, guid := range map[string]string{"other-app.guid.guid-other": "guid-other", "guid.guid-app": "guid-app"} {
-			value, err := json.Marshal(map[string]any{"attempts": 0, "refusals": 0, "delivery": map[string]any{
-				"id": 7, "guid": guid, "delivered_at": time.Now().Add(-30 * time.Minute).UTC(), "redelivery": false,
-				"status": "Invalid HTTP Response: 503", "status_code": 503, "event": "check_run", "action": "completed", "repository_id": 1,
-			}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := state.Put(key, value); err != nil {
-				t.Fatalf("write the record of %s: %v", guid, err)
-			}
-		}
-		github := githubtest.NewWebhook(t, &key.PublicKey, "Iv1.hooked", nil)
-		var stdout logtest.Buffer
-		var stderr bytes.Buffer
-		code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
-			"NATS_URLS":                url,
-			"DATABASE_URL":             database.Pool.Config().ConnString(),
-			"XDG_CONFIG_HOME":          t.TempDir(),
-			"DISPATCH_APP_CLIENT_ID":   "Iv1.hooked",
-			"DISPATCH_APP_PEM_B64":     pemText,
-			"DISPATCH_GITHUB_API_BASE": github.URL(),
-			"DISPATCH_REDELIVERY_HOOK": "other-app",
-		}), &stdout, &stderr)
-		if code != 0 || !strings.Contains(stdout.String(), "guid-other") || strings.Contains(stdout.String(), "guid-app") {
-			t.Errorf("redeliver-webhooks over the hook other-app: exit %d, stdout %q, stderr %q; want 0 and guid-other decided alone", code, stdout.String(), stderr.String())
-		}
+		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "0s"}, "expected a positive Go duration")
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "61s"}, "expected at most 1m0s")
 	},
 })
 

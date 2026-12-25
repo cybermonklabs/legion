@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,13 +16,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
-	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/weborigin"
@@ -35,74 +30,41 @@ import (
 func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot := bootConfig{
 		DatabaseURL:           strings.TrimSpace(env.get("DATABASE_URL")),
-		ProjectOwnerFallback:  strings.TrimSpace(env.get("DISPATCH_PROJECT_OWNER_FALLBACK")),
-		NewIssueLabel:         strings.TrimSpace(env.get("DISPATCH_NEW_ISSUE_LABEL")),
-		NewIssueSession:       strings.TrimSpace(env.get("DISPATCH_NEW_ISSUE_SESSION")),
-		SpecRoots:             specRootsSetting(env),
-		GitHubAPIBase:         strings.TrimSpace(env.get("DISPATCH_GITHUB_API_BASE")),
-		SignInIssuer:          strings.TrimSpace(env.get("DISPATCH_SIGNIN_ISSUER")),
-		SignInClientID:        strings.TrimSpace(env.get("DISPATCH_SIGNIN_CLIENT_ID")),
-		SignInClientSecret:    strings.TrimSpace(env.get("DISPATCH_SIGNIN_CLIENT_SECRET")),
-		SignInGroup:           strings.TrimSpace(env.get("DISPATCH_SIGNIN_GROUP")),
-		SignInDomain:          strings.TrimSpace(env.get("DISPATCH_SIGNIN_DOMAIN")),
 		NATSDisabled:          env.get("DISPATCH_NATS_DISABLED") == "1",
 		TestHooksEnabled:      env.get("DISPATCH_TEST_HOOKS") == "1",
 		WebDist:               env.get("DISPATCH_WEB_DIST"),
 		FileStoreBucket:       strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")),
 		LargeFileStorage:      strings.TrimSpace(env.get(largeFileStorageVariable)),
-		DevSignInSharedKey:    env.get("DISPATCH_DEV_SIGNIN_SHARED_KEY"),
-		InsecureCookie:        env.get("DISPATCH_INSECURE_COOKIE") != "",
 		EnvoyToken:            env.get("ENVOY_TOKEN"),
 		EnvoyAccountTokenFile: strings.TrimSpace(env.get("ENVOY_ACCOUNT_TOKEN_FILE")),
 		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
-		LegionStateTokenDir:   strings.TrimSpace(env.get(legion.StateTokenDirVariable)),
 	}
+	boot = resolveBootIssuesCore(env, boot)
 	if boot.DatabaseURL == "" {
 		problems.add("DATABASE_URL", "required", errors.New("DATABASE_URL required"))
 	} else {
 		problems.invalid("DATABASE_URL", pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL))
 	}
 	boot.ConnectionBudget = collectConnectionBudget(env, problems)
-	if boot.GitHubAPIBase != "" {
-		problems.invalid("DISPATCH_GITHUB_API_BASE", gitHubAPIBaseRefusal(boot.GitHubAPIBase))
-	}
-	if fallback := boot.ProjectOwnerFallback; fallback != "" {
-		if err := principal.CheckPersonLogin(fallback); err != nil {
-			problems.invalid("DISPATCH_PROJECT_OWNER_FALLBACK", fmt.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email, the one a full member signed in with; got a value of %d characters", len(fallback)))
-		}
-	}
-	var err error
-	boot.Admins, err = adminsSetting(env)
-	problems.invalid("DISPATCH_ADMINS", err)
+	boot = collectBootGitHubAPIBase(env, boot, problems)
+	boot = collectBootProjectsCore(env, boot, problems)
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
 		err := errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
 		problems.group("conflict", err, "ENVOY_ACCOUNT_TOKEN_FILE", "ENVOY_ACCOUNT_GOOGLE_AUDIENCE")
 	}
 	problems.invalid(largeFileStorageVariable, largeFileStorageRefusal(boot.LargeFileStorage))
-	boot.GitHubLink = readGitHubLink(env, problems)
-	if agentTokens := env.get("DISPATCH_AGENT_TOKEN"); strings.TrimSpace(agentTokens) != "" {
-		if boot.AgentTokens, err = auth.ParseSharedAgentTokens(agentTokens); err != nil {
-			problems.invalid("DISPATCH_AGENT_TOKEN", fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err))
-		}
-	}
-	if boot.LegionStateTokenURLs, err = statetoken.Parse(env.get(statetoken.URLsVariable)); err != nil {
-		problems.invalid(statetoken.URLsVariable, err)
-	}
-	if setting := env.get("DISPATCH_SIGNING_KEY"); strings.TrimSpace(setting) != "" {
-		if boot.SigningKey, err = auth.ParseSigningKeys(setting); err != nil {
-			problems.invalid("DISPATCH_SIGNING_KEY", fmt.Errorf("DISPATCH_SIGNING_KEY %w", err))
-		}
-	}
+	boot = collectBootGitHubLink(env, boot, problems)
+	boot = collectBootIdentityCore(env, boot, problems)
+	boot = collectBootLegionCore(env, boot, problems)
+	boot = collectBootIdentitySigningKey(env, boot, problems)
 	if problems.stop() {
 		return boot
 	}
+	var err error
 	boot.ListenAddr, boot.ListenSocket = resolveListen(env, problems)
 	boot.PprofAddr, err = pprofAddress(env)
 	problems.invalid("DISPATCH_PPROF_PORT", err)
-	boot.MaxLiveRooms, err = positiveSetting(env, "DISPATCH_MAX_LIVE_ROOMS")
-	problems.invalid("DISPATCH_MAX_LIVE_ROOMS", err)
-	boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS")
-	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
+	boot = collectBootDocsCore(env, boot, problems)
 	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
 	problems.invalid(bus.ReplicasEnvVar, err)
 	if problems.stop() {
@@ -111,13 +73,9 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot.RoleHolderWindows = roleHolderWindows(env, problems)
 	boot.APIV1End, err = apiV1End(env)
 	problems.invalid("DISPATCH_API_V1_END", err)
-	boot.SearchFillOff, err = fillOff(env, "DISPATCH_SEARCH_FILL")
-	problems.invalid("DISPATCH_SEARCH_FILL", err)
-	boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL")
-	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
-	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
-	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
-	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
+	boot = collectBootTextversionsCore(env, boot, problems)
+	boot = collectBootDocumentsCore(env, boot, problems)
+	boot = collectBootSearchCore(env, boot, problems)
 	return boot
 }
 
@@ -207,23 +165,6 @@ func gitHubLinkCallbackRefusal(raw string) error {
 		return fmt.Errorf("%s=%q (expected an absolute http(s) URL, the callback the GitHub App registers)", setting, redact.URL(raw))
 	}
 	return nil
-}
-
-func adminsSetting(env settingValues) ([]string, error) {
-	var admins []string
-	for i, entry := range strings.Split(env.get("DISPATCH_ADMINS"), ",") {
-		email := strings.TrimSpace(entry)
-		if email == "" {
-			continue
-		}
-		if err := principal.CheckPersonLogin(email); err != nil {
-			return nil, fmt.Errorf("DISPATCH_ADMINS must be a comma-separated list of lowercase emails; entry %d is not one", i+1)
-		}
-		if !slices.Contains(admins, email) {
-			admins = append(admins, email)
-		}
-	}
-	return admins, nil
 }
 
 func parsePort(name, raw string) (int, error) {

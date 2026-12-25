@@ -19,13 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/pgdsn"
@@ -71,68 +67,10 @@ func outageIssueProjects(value string) ([]string, error) {
 }
 
 func collectBootFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	var err error
 	boot.Push = collectPushSettings(env, problems)
-	boot.VerdictAppID, err = verdictAppID(env)
-	problems.invalid("DISPATCH_VERDICT_APP_ID", err)
-	boot.RedeliveryHook, err = redeliveryHook(env)
-	problems.invalid("DISPATCH_REDELIVERY_HOOK", err)
-	boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled)
-	problems.invalid("DISPATCH_MERGE_WINDOW_REPOS", err)
-	mergeWindowReposValid := err == nil
-	boot.MergeWindowWorkerURL, err = mergeWindowWorkerURL(env, boot.MergeWindowRepos)
-	problems.invalid("DISPATCH_MERGE_WINDOW_WORKER_URL", err)
-	// A refused repository list withholds membership checks, not the settings' own syntax,
-	// values or uniqueness rules.
-	if mergeWindowReposValid {
-		boot.MergeWindowQueueCaps, err = mergeWindowQueueCaps(env, boot.MergeWindowRepos)
-	} else {
-		err = mergeWindowQueueCapsWithoutRepos(env)
-	}
-	problems.invalid("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", err)
-	if mergeWindowReposValid {
-		boot.MergeBotModes, err = mergeBotModes(env, boot.MergeWindowRepos)
-	} else {
-		err = mergeBotModesWithoutRepos(env)
-	}
-	problems.invalid("DISPATCH_MERGE_BOT_MODES", err)
-	if mergeWindowReposValid {
-		// A refused modes setting yields no recording repositories to require a size for;
-		// explicit sizes are still checked against the valid repository list.
-		boot.MergeBotGroupSizes, err = mergeBotGroupSizes(env, boot.MergeWindowRepos, boot.MergeBotModes)
-	} else {
-		err = mergeBotGroupSizesWithoutRepos(env)
-	}
-	problems.invalid("DISPATCH_MERGE_BOT_GROUP_SIZES", err)
-	if mergeWindowReposValid {
-		boot.MergeBotStacks, err = mergeBotStacks(env, boot.MergeWindowRepos)
-	} else {
-		err = mergeBotStacksWithoutRepos(env)
-	}
-	problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
-	if mergeWindowReposValid {
-		boot.MergeWindowCIGate, err = mergeWindowCIGate(env, boot.MergeWindowRepos)
-	} else {
-		err = mergeWindowCIGateWithoutRepos(env)
-	}
-	problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", err)
-	boot.MergeBotBroker = mergeBotBroker(env, boot.TestHooksEnabled, problems)
-	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
-	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
-	boot.CancelApp = cancelApp(env, boot.MergeGroupCancels, problems)
-	if mergeWindowReposValid {
-		boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos)
-	} else {
-		err = mergeWindowApprovalCheckWithoutRepos(env)
-	}
-	problems.group("invalid", err, "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
-	if value, set := env.lookup("DISPATCH_CLOSE_PULL_REQUESTS"); set {
-		if value != "on" {
-			problems.invalid("DISPATCH_CLOSE_PULL_REQUESTS", errors.New(`DISPATCH_CLOSE_PULL_REQUESTS must be unset or set to "on"`))
-		} else {
-			boot.ClosePullRequests = true
-		}
-	}
+	boot = collectBootChecksFeatures(env, boot, problems)
+	boot = collectBootRedeliverFeatures(env, boot, problems)
+	boot = collectBootDeliveryFeatures(env, boot, problems)
 	for _, setting := range []struct {
 		name   string
 		target *bool
@@ -159,26 +97,9 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			problems.invalid("DISPATCH_MIGRATE_STEP", fmt.Errorf("DISPATCH_MIGRATE_STEP=%q (expected on or off)", step))
 		}
 	}
-	boot.ParentStatusRuleProjects, err = parentStatusRuleProjects(env)
-	problems.invalid("DISPATCH_PARENT_STATUS_RULE_PROJECTS", err)
+	boot = collectBootIssuesParentStatusRule(env, boot, problems)
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
-	checkSignInSettings(boot, identityMode, problems)
-	var devSignIn bool
-	switch flag := env.get("DISPATCH_DEV_SIGNIN"); flag {
-	case "":
-	case "1":
-		devSignIn = true
-	default:
-		problems.invalid("DISPATCH_DEV_SIGNIN", fmt.Errorf("DISPATCH_DEV_SIGNIN=%q (expected 1 or unset)", flag))
-	}
-	// The shared key only ever replaces dev sign-in's per-process key; a server without the flag
-	// would ignore it, and a value an operator sets expecting it to sign their deployment's cookies
-	// would sign nothing.
-	if !devSignIn && boot.DevSignInSharedKey != "" && !problems.has("DISPATCH_DEV_SIGNIN") {
-		problems.add("DISPATCH_DEV_SIGNIN_SHARED_KEY", "conflict", errors.New("DISPATCH_DEV_SIGNIN_SHARED_KEY is read only with DISPATCH_DEV_SIGNIN=1, by the processes of one local harness; unset it, and set DISPATCH_SIGNING_KEY to give a deployment's processes one key"))
-	}
-
-	resolveIdentity(&boot, env, identityMode, problems)
+	boot, devSignIn := collectBootIdentityMode(env, boot, identityMode, problems)
 	envoyURL := strings.TrimSpace(env.get("ENVOY_URL"))
 	if envoyURL == "" {
 		envoyURL = defaultEnvoyURL
@@ -189,79 +110,14 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		boot.EnvoyURL = value
 	}
 
-	// The pair's both-or-neither rule lives in internal/oidc so the listener applies the same one,
-	// and the list's form is the broker's BROKER_K8S_OIDC_ISSUER's (oidc.ParseNamedIssuers); no
-	// verifier is built here, since this function reads the environment and returns errors and
-	// nothing else.
-	issuers, audience, err := oidc.PairFromEnv(env.get, "DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
-	issuerRequired := false
-	if err != nil {
-		if strings.TrimSpace(env.get("DISPATCH_OIDC_ISSUER")) == "" {
-			problems.add("DISPATCH_OIDC_ISSUER", "required", err)
-			issuerRequired = true
-		} else {
-			// The issuers are still judged beside the missing audience.
-			problems.add("DISPATCH_OIDC_AUDIENCE", "required", err)
-			issuers = strings.TrimSpace(env.get("DISPATCH_OIDC_ISSUER"))
-		}
-	}
-	boot.OIDCIssuers, err = oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", issuers)
-	problems.invalid("DISPATCH_OIDC_ISSUER", err)
-	boot.OIDCAudience = audience
-	// A missing or invalid issuer must not mask a list entry with no subject.
-	issuersJudged := err == nil && !issuerRequired
-	readers := strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS"))
-	if issuersJudged {
-		boot.ProjectRepositoryReaders, err = serviceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS", readers, boot.OIDCIssuers)
-	} else {
-		err = serviceSubjectShapes("DISPATCH_PROJECT_REPOSITORY_READERS", readers)
-	}
-	problems.invalid("DISPATCH_PROJECT_REPOSITORY_READERS", err)
-	consumers := strings.Fields(env.get("DISPATCH_SESSION_MOVE_CONSUMERS"))
-	if issuersJudged {
-		boot.SessionMoveConsumers, err = serviceSubjects("DISPATCH_SESSION_MOVE_CONSUMERS", consumers, boot.OIDCIssuers)
-	} else {
-		err = serviceSubjectShapes("DISPATCH_SESSION_MOVE_CONSUMERS", consumers)
-	}
-	problems.invalid("DISPATCH_SESSION_MOVE_CONSUMERS", err)
-	var accessAccounts []string
-	for entry := range strings.SplitSeq(env.get("DISPATCH_ACCESS_ACCOUNTS"), ",") {
-		if subject := strings.TrimSpace(entry); subject != "" {
-			accessAccounts = append(accessAccounts, subject)
-		}
-	}
-	if issuersJudged {
-		boot.AccessAccounts, err = serviceSubjects("DISPATCH_ACCESS_ACCOUNTS", accessAccounts, boot.OIDCIssuers)
-	} else {
-		err = serviceSubjectShapes("DISPATCH_ACCESS_ACCOUNTS", accessAccounts)
-	}
-	problems.invalid("DISPATCH_ACCESS_ACCOUNTS", err)
-	boot.PrivacyStores, err = privacyStores(env.get(privacyStoresSetting), boot.OIDCIssuers, issuersJudged)
-	problems.invalid(privacyStoresSetting, err)
-	boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS"))
-	problems.invalid("DISPATCH_EXCLUSION_ROSTER_READERS", err)
+	boot, issuersRead := collectBootIdentityServiceTokens(env, boot, problems)
+	boot = collectBootProjectsFeatures(env, boot, issuersRead, problems)
 
-	agentSecretsURL := strings.TrimSuffix(strings.TrimSpace(env.get("DISPATCH_AGENT_SECRETS_URL")), "/")
-	if agentSecretsURL != "" {
-		if err := agentSecretsURLRefusal(agentSecretsURL); err != nil {
-			problems.invalid("DISPATCH_AGENT_SECRETS_URL", err)
-		} else {
-			boot.AgentSecretsURL = agentSecretsURL
-			boot.AgentSecretsTokenFile = strings.TrimSpace(env.get(dispatchcipher.TokenFileSetting))
-			if boot.AgentSecretsTokenFile == "" {
-				problems.add(dispatchcipher.TokenFileSetting, "required", errors.New(dispatchcipher.TokenFileSetting+" is required when DISPATCH_AGENT_SECRETS_URL is set: Dispatch calls the broker with its own projected Kubernetes ServiceAccount token"))
-			}
-		}
-	}
+	boot = collectBootIdentityAgentSecrets(env, boot, problems)
 	collectResultsGitHub(env, &boot, problems)
-	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
-	// leave a deployment that meant to refuse issue creation taking it.
-	boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
-	problems.invalid("DISPATCH_ISSUE_CREATE_SCOPE", err)
-	boot.OutageIssueProjects, err = outageIssueProjects(env.get("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"))
-	problems.invalid("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", err)
-	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
-	problems.invalid("DISPATCH_PROOF_ORIGINS", err)
+	boot = collectBootIssuesCreateScope(env, boot, problems)
+	boot = collectBootIdentityProofOrigins(env, boot, problems)
+	var err error
 	// Their hosts beside the canonical origin's are checked once it is read (checkServedOrigins).
 	boot.ServedOrigins, err = parseOriginList("DISPATCH_SERVED_ORIGINS", env.get("DISPATCH_SERVED_ORIGINS"))
 	problems.invalid("DISPATCH_SERVED_ORIGINS", err)
@@ -275,25 +131,18 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	if problems.stop() {
 		return boot
 	}
-	boot.Embedder = resolveEmbedder(env, problems)
+	boot = collectBootEmbedqueueFeatures(env, boot, problems)
 	if problems.stop() {
 		return boot
 	}
-	boot.Decision = resolveDecisionModel(env, problems)
+	boot = collectBootGoingFeatures(env, boot, problems)
 	if problems.stop() {
 		return boot
 	}
-	boot.Writing = resolveWritingSettings(env, boot.TestHooksEnabled, problems)
+	boot = collectBootAPIFeatures(env, boot, problems)
 	signInHasNoReader(env, boot.Embedder.Place, boot.TestHooksEnabled, problems)
-	// The dev embedder's vectors mean nothing beyond the words a text and a query share, so a
-	// deployment that set it would answer meaning search with them and never know.
-	if !devSignIn && boot.Embedder.Place == embed.PlaceDev && !problems.has("DISPATCH_DEV_SIGNIN") {
-		problems.add("DISPATCH_DEV_EMBEDDER", "conflict", errors.New("DISPATCH_DEV_EMBEDDER is read only with DISPATCH_DEV_SIGNIN=1, by the processes of one local harness; unset it, and set DISPATCH_EMBEDDER to embed a deployment's text at a model service"))
-	}
-	if devSignIn && !problems.stop() {
-		devSignInFence(boot, env, problems)
-		boot.DevSignIn = true
-	}
+	boot = collectBootEmbedqueueDevEmbedder(boot, devSignIn, problems)
+	boot = collectBootIdentityDevSignIn(env, boot, devSignIn, problems)
 	// The test intake override is the one RUM setting refused: without a local fixture it conflicts
 	// with the listener and identity, and with one it must be a loopback origin.
 	localRUMFixture := boot.DevSignIn || (boot.IdentityHeader != "" && routes.LoopbackHostPort(boot.ListenAddr))
@@ -311,100 +160,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		}
 		problems.add("DISPATCH_TEST_RUM_INTAKE_ORIGIN", class, err)
 	}
-	boot.ClickHouse = clickHouseConfig(env, problems)
-	boot.PodView = podViewConfig(env, problems)
-	return boot
-}
-
-var podViewSettings = map[string]string{
-	"Project":    podViewProjectSetting,
-	"Locations":  podViewLocationsSetting,
-	"Evictions":  podViewEvictionsSetting,
-	"OOMKills":   podViewOOMKillsSetting,
-	"DiskVolume": podViewDiskVolumeSetting,
-	"SpendTable": podViewSpendTableSetting,
-	"CallsTable": podViewCallsTableSetting,
-}
-
-func podViewConfig(env settingValues, problems *settingProblems) podview.Config {
-	config := podview.Config{
-		Project:    strings.TrimSpace(env.get(podViewProjectSetting)),
-		OOMKills:   strings.TrimSpace(env.get(podViewOOMKillsSetting)),
-		DiskVolume: strings.TrimSpace(env.get(podViewDiskVolumeSetting)),
-		SpendTable: strings.TrimSpace(env.get(podViewSpendTableSetting)),
-		CallsTable: strings.TrimSpace(env.get(podViewCallsTableSetting)),
-	}
-	for name := range strings.SplitSeq(env.get(podViewEvictionsSetting), ",") {
-		if name = strings.TrimSpace(name); name != "" {
-			config.Evictions = append(config.Evictions, name)
-		}
-	}
-	for entry := range strings.SplitSeq(env.get(podViewLocationsSetting), ",") {
-		if entry = strings.TrimSpace(entry); entry != "" {
-			cluster, namespace, _ := strings.Cut(entry, "/")
-			config.Locations = append(config.Locations, podview.Location{Cluster: cluster, Namespace: namespace})
-		}
-	}
-	refusals := config.Refusals()
-	for _, refusal := range refusals {
-		name := podViewSettings[refusal.Field]
-		problems.invalid(name, fmt.Errorf("%s: %w", name, refusal.Err))
-	}
-	if len(refusals) > 0 {
-		return podview.Config{}
-	}
-	return config
-}
-
-// clickHouseConfig is the DISPATCH_CLICKHOUSE_* settings as the boot takes them: none set, no
-// ClickHouse; a URL, which must be an absolute http(s) URL naming no credential, with the schema
-// user beside it. Each setting that is missing or malformed is a problem of its own. The read
-// user, beside the URL alone, is the login Dispatch's reads of the store's views run as; a URL
-// with no read user runs the migrations and reads nothing (telemetry.Config.Reads). The passwords
-// and the read user are read once, here (fileSetting). A refusal names settings, never their
-// values.
-func clickHouseConfig(env settingValues, problems *settingProblems) telemetry.Config {
-	raw := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL"))
-	user := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_SCHEMA_USER"))
-	reader, readerErr := fileSetting(env, "DISPATCH_CLICKHOUSE_READ_USER")
-	if readerErr != nil {
-		problems.file(readerErr)
-	}
-	if raw == "" {
-		if user != "" {
-			problems.invalid("DISPATCH_CLICKHOUSE_SCHEMA_USER", errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is read only beside DISPATCH_CLICKHOUSE_URL; set the URL, or unset the user"))
-		}
-		if reader != "" {
-			problems.invalid("DISPATCH_CLICKHOUSE_READ_USER", errors.New("DISPATCH_CLICKHOUSE_READ_USER is read only beside DISPATCH_CLICKHOUSE_URL; set the URL, or unset the user"))
-		}
-		return telemetry.Config{}
-	}
-	base, urlErr := httpURLSetting("DISPATCH_CLICKHOUSE_URL", "ClickHouse's HTTP interface", raw)
-	problems.invalid("DISPATCH_CLICKHOUSE_URL", urlErr)
-	var userErr error
-	if user == "" {
-		userErr = errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL: the event store's migrations run as that user")
-		problems.add("DISPATCH_CLICKHOUSE_SCHEMA_USER", "required", userErr)
-	}
-	password, passwordErr := fileSetting(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")
-	if passwordErr != nil {
-		problems.file(passwordErr)
-	}
-	var readPassword string
-	var readPasswordErr *settingFileError
-	if reader != "" {
-		if readPassword, readPasswordErr = fileSetting(env, "DISPATCH_CLICKHOUSE_READ_PASSWORD"); readPasswordErr != nil {
-			problems.file(readPasswordErr)
-		}
-	}
-	if urlErr != nil || userErr != nil || passwordErr != nil || readerErr != nil || readPasswordErr != nil {
-		return telemetry.Config{}
-	}
-	config := telemetry.Config{URL: base, Schema: telemetry.Login{User: user, Password: password}}
-	if reader != "" {
-		config.Read = telemetry.Login{User: reader, Password: readPassword}
-	}
-	return config
+	boot = collectBootTelemetryFeatures(env, boot, problems)
+	return collectBootAgentsFeatures(env, boot, problems)
 }
 
 func strictOnOffSetting(env settingValues, name string) (bool, error) {

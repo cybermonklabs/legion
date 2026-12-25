@@ -12,4 +12,11 @@ paths:
   - packages/envoy/internal/dispatch/api/apicode/going_conditions.go
   - packages/envoy/dispatchwire/going
   - packages/envoy/dispatchwire/events/going.go
+  - packages/envoy/internal/dispatch/api/deps_going.go
+  - packages/envoy/internal/dispatch/api/server_going_state.go
+  - packages/envoy/internal/dispatch/api/testserver_going_test.go
+  - packages/envoy/cmd/dispatch/boot_config_going.go
+  - packages/envoy/cmd/dispatch/settings_command_bar.go
+  - packages/envoy/cmd/dispatch/settings_decision.go
+  - packages/envoy/cmd/dispatch/settings_command_bar_test.go
 ---

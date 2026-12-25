@@ -31,33 +31,22 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -178,110 +167,60 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 }
 
 type testServerOptions struct {
-	newIssueLabel            string
-	newIssueSession          string
-	specRoots                string
-	testHooks                bool
-	documentTestHooks        bool
-	searchItemsWorkerRuns    bool
-	servedOrigins            []string
-	formerOrigins            []string
-	pushPublicKey            string
-	pushEndpointOrigins      []string
-	store                    *store.Store
-	ciStamps                 CIStamps
-	telemetry                *telemetry.Reader
-	mergeWindowRepos         []string
-	mergeWindowQueueCaps     mergewindow.QueueCaps
-	noMergeBot               bool
-	conflictWorker           *conflicts.Client
-	app                      *auth.AppConfig
-	githubAPIBase            string
-	resultsGitHubTokenSource githubapp.RepositoryTokenSource
-	githubOAuth              *githuboauth.Client
-	settle                   time.Duration
-	deferBlockIndexBlocks    int
-	documentClock            clock.Clock
-	oidc                     ServiceTokenVerifier
-	admins                   []string
-	accessAccounts           []ServiceSubject
-	privacyStores            PrivacyStores
-	brokerTokens             func(*store.Store) *ciphertoken.Verifier
-	agentSecretsURL          string
-	identity                 identity.Identity
-	identityCache            *identity.Cache
-	identityCacheOff         bool
-	envoyURL                 string
-	envoyTimeout             time.Duration
-	persistence              func(*store.Store) docs.VersionedStore
-	documentSocket           bool
-	documentLogger           *slog.Logger
-	logger                   *slog.Logger
-	agentStream              agentstream.Source
-	agentPublisher           AgentPublisher
-	noAgentPublisher         bool
-	podView                  PodReader
-	embedder                 embed.Embedder
-	answerer                 Answerer
-	answerModel              string
-	files                    files.Store
-	largeFileStorage         string
-	lifetime                 context.Context
-	clock                    clock.Clock
-	credentialCheck          time.Duration
-	pageWaits                interface {
-		Sleep(ctx context.Context, d time.Duration) error
-	}
-	takeoverWindow               time.Duration
-	defineBound                  time.Duration
-	tracer                       pgx.QueryTracer
-	liveSocketAge                func() time.Duration
-	liveSocketClock              clock.Clock
-	liveSocketPingClock          clock.Clock
-	goingStreamPollClock         clock.Clock
-	bodyDrainClock               clock.Clock
-	liveKinds                    map[string]liveKind
-	dashboardEntry               string
-	rewriteDefine                *RewriteDefine
-	testModels                   map[string]reviewer.Model
-	buildCommit                  string
-	dashboardAssets              DashboardAssets
-	browserPeers                 bool
-	duplicateBound               time.Duration
-	referencesBound              time.Duration
-	issueMapWalkLimit            int
-	inboxStatementBound          time.Duration
-	searchHedgeAfter             time.Duration
-	slotWait                     time.Duration
-	cutStatementBound            time.Duration
-	claimWalkStatement           string
-	claimWalkBound               time.Duration
-	relay                        bool
-	processLiveWindow            time.Duration
-	afterIssueLoad               func(ctx context.Context, key string)
-	relatedBound                 time.Duration
-	metrics                      *metrics.Registry
-	shares                       *accesslog.Shares
-	issueCreateScope             bool
-	outageIssueProjects          []string
-	projectRepositoryReaders     []ServiceSubject
-	sessionMoveConsumers         []ServiceSubject
-	exclusionRosterReaders       map[string]string
-	parentStatusRuleProjects     []string
-	listenerRosterUncached       bool
-	notices                      *pglisten.Hub
-	outboxPublisher              outbox.Publisher
-	ciRecords                    delivery.CIRecords
-	checkStatesCurrentHeadExpiry bool
-	questionMapETagKeys          [][]byte
-	questionBlocksCache          *refs.QuestionBlocksCache
-	questionMapHooks             *questionMapReadHooks
-	graphExcerptLogs             *slog.Logger
-	ciRecord                     *ciRecordRig
-	ciEvidence                   cievents.Reader
-	dispatchChecks               cievents.DispatchChecks
-	githubRate                   *githubrate.Counter
-	stagedCI                     bool
+	testHooks              bool
+	servedOrigins          []string
+	formerOrigins          []string
+	pushPublicKey          string
+	pushEndpointOrigins    []string
+	store                  *store.Store
+	telemetry              *telemetry.Reader
+	settle                 time.Duration
+	documentClock          clock.Clock
+	identity               identity.Identity
+	identityCache          *identity.Cache
+	identityCacheOff       bool
+	envoyURL               string
+	envoyTimeout           time.Duration
+	logger                 *slog.Logger
+	files                  files.Store
+	largeFileStorage       string
+	lifetime               context.Context
+	clock                  clock.Clock
+	credentialCheck        time.Duration
+	takeoverWindow         time.Duration
+	defineBound            time.Duration
+	tracer                 pgx.QueryTracer
+	liveSocketAge          func() time.Duration
+	liveSocketClock        clock.Clock
+	liveSocketPingClock    clock.Clock
+	goingStreamPollClock   clock.Clock
+	bodyDrainClock         clock.Clock
+	liveKinds              map[string]liveKind
+	dashboardEntry         string
+	rewriteDefine          *RewriteDefine
+	testModels             map[string]reviewer.Model
+	buildCommit            string
+	dashboardAssets        DashboardAssets
+	relay                  bool
+	metrics                *metrics.Registry
+	shares                 *accesslog.Shares
+	listenerRosterUncached bool
+	notices                *pglisten.Hub
+	outboxPublisher        outbox.Publisher
+	issuesTestOptions
+	documentsTestOptions
+	searchTestOptions
+	checksTestOptions
+	deliveryTestOptions
+	githubTestOptions
+	docsTestOptions
+	identityTestOptions
+	agentsTestOptions
+	postsTestOptions
+	goingTestOptions
+	graphTestOptions
+	asksTestOptions
+	projectsTestOptions
 }
 
 const testTakeoverWindow = 750 * time.Millisecond
@@ -401,19 +340,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
 	broker := events.NewBroker()
-	var documentPersistence docs.VersionedStore
-	if options.persistence != nil {
-		documentPersistence = options.persistence(database)
-	}
-	var brokerTokens *ciphertoken.Verifier
-	if options.brokerTokens != nil {
-		brokerTokens = options.brokerTokens(database)
-	}
+	documentPersistence := docsTestPersistence(options.docsTestOptions, database)
+	brokerTokens := identityTestBrokerTokens(options.identityTestOptions, database)
 	origins := text.ServerOrigins(testServerURL, options.servedOrigins, options.formerOrigins)
-	var socketIdentity identity.Identity
-	if options.documentSocket || options.browserPeers {
-		socketIdentity = headerIdentity(database)
-	}
+	socketIdentity := docsTestSocketIdentity(options.docsTestOptions, database)
 	var safeDeleteHooks *safedeletehooks.Switches
 	if options.testHooks {
 		safeDeleteHooks = &safedeletehooks.Switches{}
@@ -433,103 +363,63 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if options.identity != nil {
 		people = options.identity
 	}
-	agentPublisher := options.agentPublisher
-	switch {
-	case options.noAgentPublisher:
-		agentPublisher = nil
-	case agentPublisher == nil:
-		agentPublisher = NewAgentPublishRecorder()
-	}
-	agentSecretsTokenFile := ""
-	if options.agentSecretsURL != "" {
-		agentSecretsTokenFile = accountTokenFile(t, credentialTestAccountToken)
-	}
-	questionMapKeys := options.questionMapETagKeys
-	if questionMapKeys == nil {
-		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
-	}
+	postsInput := postsTestInput(options.postsTestOptions)
+	identityInput := identityTestInput(t, options.identityTestOptions, brokerTokens)
+	graphInput := graphTestInput(options.graphTestOptions)
 	deps, err := NewDeps(DepsInput{
-		Store:                    database,
-		Identity:                 people,
-		IdentityCache:            options.identityCache,
-		IdentityCacheOff:         options.identityCacheOff,
-		AgentTokens:              sharedAgentTokens(t, "agent-token"),
-		CIStamps:                 options.ciStamps,
-		Telemetry:                options.telemetry,
-		NewIssueLabel:            options.newIssueLabel,
-		NewIssueSession:          options.newIssueSession,
-		SpecForm:                 specFormOn(t, options.specRoots, origins, documentService),
-		ServerURL:                testServerURL,
-		PushPublicKey:            options.pushPublicKey,
-		PushEndpointOrigins:      options.pushEndpointOrigins,
-		ServedOrigins:            options.servedOrigins,
-		FormerOrigins:            options.formerOrigins,
-		Docs:                     documentService,
-		Events:                   broker,
-		MergeWindowRepos:         options.mergeWindowRepos,
-		ConflictWorker:           options.conflictWorker,
-		App:                      options.app,
-		GitHubAPIBase:            options.githubAPIBase,
-		ResultsGitHubTokenSource: options.resultsGitHubTokenSource,
-		GitHubTokenKeys:          testSigningKey,
-		GitHubOAuth:              options.githubOAuth,
-		TestHooksEnabled:         options.testHooks,
-		CredentialCheck:          options.credentialCheck,
-		EnvoyURL:                 options.envoyURL,
-		EnvoyTimeout:             options.envoyTimeout,
-		SafeDeleteHooks:          safeDeleteHooks,
-		EnvoyAccountTokenFile:    testEnvoyAccountTokenFile(t, options.envoyURL),
-		ListenerTakeoverWindow:   cmp.Or(options.takeoverWindow, testTakeoverWindow),
-		DefineBound:              options.defineBound,
-		HorizonStallAfter:        horizontest.StallWarning,
-		HorizonWarnEvery:         horizontest.StallWarning,
-		OIDC:                     options.oidc,
-		Admins:                   options.admins,
-		AccessAccounts:           options.accessAccounts,
-		PrivacyStores:            options.privacyStores,
-		BrokerTokens:             brokerTokens,
-		AgentSecretsURL:          options.agentSecretsURL,
-		AgentSecretsTokenFile:    agentSecretsTokenFile,
-		AgentStream:              options.agentStream,
-		AgentPublisher:           agentPublisher,
-		Embedder:                 options.embedder,
-		Answerer:                 options.answerer,
-		AnswerModel:              options.answerModel,
-		Files:                    options.files,
-		PodView:                  options.podView,
-		LargeFileStorage:         options.largeFileStorage,
-		DashboardEntry:           options.dashboardEntry,
-		RewriteDefine:            options.rewriteDefine,
-		TestModels:               options.testModels,
-		BuildCommit:              options.buildCommit,
-		QuestionMapETagKeys:      questionMapKeys,
-		DashboardAssets:          options.dashboardAssets,
-		Metrics:                  options.metrics,
-		Shares:                   options.shares,
-		IssueCreateScope:         options.issueCreateScope,
-		OutageIssueProjects:      options.outageIssueProjects,
-		ProjectRepositoryReaders: options.projectRepositoryReaders,
-		SessionMoveConsumers:     options.sessionMoveConsumers,
-		ExclusionRosterReaders:   options.exclusionRosterReaders,
-		SearchHedgeAfter:         options.searchHedgeAfter,
-		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
-		ListenerRosterUncached:   options.listenerRosterUncached,
-		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
-		Clock:                    options.clock,
-		Logger:                   cmp.Or(options.logger, logs),
-		CIEvidence:               options.ciEvidence,
-		DispatchChecks:           options.dispatchChecks,
-		GitHubRate:               options.githubRate,
-
-		StagedCI:                     options.stagedCI,
-		CIRecords:                    options.ciRecords,
-		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
+		Store:                  database,
+		Identity:               people,
+		IdentityCache:          options.identityCache,
+		IdentityCacheOff:       options.identityCacheOff,
+		AgentTokens:            sharedAgentTokens(t, "agent-token"),
+		ChecksDepsInput:        checksTestInput(options.checksTestOptions),
+		Telemetry:              options.telemetry,
+		IssuesDepsInput:        issuesTestInput(options.issuesTestOptions),
+		DocumentsDepsInput:     documentsTestInput(t, options.documentsTestOptions, origins, documentService),
+		ServerURL:              testServerURL,
+		PushPublicKey:          options.pushPublicKey,
+		PushEndpointOrigins:    options.pushEndpointOrigins,
+		ServedOrigins:          options.servedOrigins,
+		FormerOrigins:          options.formerOrigins,
+		Docs:                   documentService,
+		Events:                 broker,
+		DeliveryDepsInput:      deliveryTestInput(options.deliveryTestOptions),
+		GitHubDepsInput:        githubTestInput(options.githubTestOptions),
+		TestHooksEnabled:       options.testHooks,
+		CredentialCheck:        options.credentialCheck,
+		EnvoyURL:               options.envoyURL,
+		EnvoyTimeout:           options.envoyTimeout,
+		SafeDeleteHooks:        safeDeleteHooks,
+		EnvoyAccountTokenFile:  testEnvoyAccountTokenFile(t, options.envoyURL),
+		ListenerTakeoverWindow: cmp.Or(options.takeoverWindow, testTakeoverWindow),
+		DefineBound:            options.defineBound,
+		HorizonStallAfter:      horizontest.StallWarning,
+		HorizonWarnEvery:       horizontest.StallWarning,
+		IdentityDepsInput:      identityInput,
+		AgentsDepsInput:        agentsTestInput(options.agentsTestOptions),
+		PostsDepsInput:         postsInput,
+		SearchDepsInput:        searchTestInput(options.searchTestOptions),
+		GoingDepsInput:         goingTestInput(options.goingTestOptions),
+		Files:                  options.files,
+		LargeFileStorage:       options.largeFileStorage,
+		DashboardEntry:         options.dashboardEntry,
+		RewriteDefine:          options.rewriteDefine,
+		TestModels:             options.testModels,
+		BuildCommit:            options.buildCommit,
+		GraphDepsInput:         graphInput,
+		DashboardAssets:        options.dashboardAssets,
+		Metrics:                options.metrics,
+		Shares:                 options.shares,
+		ProjectsDepsInput:      projectsTestInput(options.projectsTestOptions),
+		ListenerRosterUncached: options.listenerRosterUncached,
+		Clock:                  options.clock,
+		Logger:                 cmp.Or(options.logger, logs),
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	deps.LiveSocketAge = options.liveSocketAge
-	deps.SearchItemsWorkerRuns = options.searchItemsWorkerRuns
+	searchTestDeps(options.searchTestOptions, &deps)
 	deps.LiveSocketClock = options.liveSocketClock
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
@@ -541,12 +431,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		notices = newNoticeHub(database)
 	}
 	deps.Notices = options.notices
-	if options.pageWaits != nil {
-		deps.Attributor.WithPageWaits(options.pageWaits)
-	}
-	if options.noMergeBot {
-		deps.MergeBot = nil
-	}
+	deliveryTestDeps(options.deliveryTestOptions, &deps)
 	mux := http.NewServeMux()
 	registered := deps
 	registered.Docs = contentWriteRecorder{Service: documentService}
@@ -555,24 +440,16 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	served := register(routeCounting{mux}, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
-	served.duplicateBound = options.duplicateBound
-	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
-	if options.issueMapWalkLimit > 0 {
-		served.issueMapWalkLimit = options.issueMapWalkLimit
-	}
-	served.inboxStatementBound = options.inboxStatementBound
-	served.cutStatementBound = options.cutStatementBound
-	served.slotWait = options.slotWait
-	served.claimWalkStatement = options.claimWalkStatement
-	served.claimWalkBound = options.claimWalkBound
-	served.processLiveWindow = options.processLiveWindow
-	served.afterIssueLoad = options.afterIssueLoad
-	if options.questionBlocksCache != nil {
-		served.questionBlocksCache = options.questionBlocksCache
-	}
-	served.questionMapHooks = options.questionMapHooks
-	served.graphExcerptLogs = cmp.Or(options.graphExcerptLogs, logs)
-	served.withRelatedBound(options.relatedBound)
+	issuesTestServed(options.issuesTestOptions, served)
+	graphTestServed(options.graphTestOptions, served)
+	issuesTestIssueMapLimit(options.issuesTestOptions, served)
+	asksTestServed(options.asksTestOptions, served)
+	searchTestServed(options.searchTestOptions, served)
+	issuesTestClaimWalk(options.issuesTestOptions, served)
+	checksTestServed(options.checksTestOptions, served)
+	issuesTestIssueLoad(options.issuesTestOptions, served)
+	graphTestQuestionMaps(options.graphTestOptions, served, logs)
+	searchTestRelatedBound(options.searchTestOptions, served)
 	registerQuietServerUntil(atEnd, database, served, documentService, mux, relaying)
 	atEnd(func() { waitBackgroundOf(t, served) })
 	if relaying {

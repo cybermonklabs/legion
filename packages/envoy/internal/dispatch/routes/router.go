@@ -30,26 +30,20 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -93,102 +87,79 @@ type AppContext struct {
 // after deciding which storage / config sources to use. The router takes
 // what it's given; selection logic stays in cmd/dispatch/startup_services.go.
 type AppContextOptions struct {
-	SigningKey                   auth.SigningKeys
-	WebDistDir                   string
-	AssetStore                   AssetStore
-	RUM                          *RUMConfig
-	DashboardEntry               string
-	BuildCommit                  string
-	Sessions                     auth.SessionStore
-	People                       auth.PeopleStore
-	Identity                     identity.Identity
-	IdentityCache                *identity.Cache
-	SignIn                       *oidc.CodeFlow
-	SignInRule                   identity.SignInRule
-	GitHubLink                   GitHubLink
-	Store                        *store.Store
-	AgentTokens                  *auth.SharedAgentTokens
-	CIStamps                     api.CIStamps
-	Admins                       []string
-	AccessAccounts               []api.ServiceSubject
-	PrivacyStores                api.PrivacyStores
-	NewIssueLabel                string
-	NewIssueSession              string
-	SpecForm                     *api.SpecForm
-	ServerURL                    string
-	ServedOrigins                []string
-	FormerOrigins                []string
-	PushPublicKey                string
-	PushEndpointOrigins          []string
-	InsecureCookie               bool
-	EnvoyURL                     string
-	EnvoyToken                   string
-	EnvoyAccountTokenFile        string
-	EnvoyGoogleAudience          string
-	EnvoyCallDeadline            clock.Deadline
-	Docs                         docs.API
-	Embedder                     embed.Embedder
-	Answerer                     api.Answerer
-	AnswerModel                  string
-	RewriteDefine                *api.RewriteDefine
-	TestModels                   map[string]reviewer.Model
-	Events                       *events.Broker
-	Notices                      *pglisten.Hub
-	ResolveWriteDestinations     api.WriteDestinationResolver
-	App                          *auth.AppConfig
-	GitHubAPIBase                string
-	ResultsGitHubTokenSource     githubapp.RepositoryTokenSource
-	OIDC                         api.ServiceTokenVerifier
-	GitHubRate                   *githubrate.Counter
-	BrokerTokens                 *ciphertoken.Verifier
-	AgentStream                  agentstream.Source
-	AgentPublisher               api.AgentPublisher
-	Lifetime                     context.Context
-	MergeWindowRepos             []string
-	MergeWindowQueueCaps         mergewindow.QueueCaps
-	ConflictWorker               *api.ForwardMergeWorker
-	AgentSecretsURL              string
-	AgentSecretsTokenFile        string
-	IssueCreateScope             bool
-	OutageIssueProjects          []string
-	ProjectRepositoryReaders     []api.ServiceSubject
-	SessionMoveConsumers         []api.ServiceSubject
-	ExclusionRosterReaders       map[string]string
-	SearchHedgeAfter             time.Duration
-	SearchItemsWorkerRuns        bool
-	Files                        files.Store
-	PodView                      api.PodReader
-	LargeFileStorage             string
-	TestHooksEnabled             bool
-	BeforeDeliveryCommit         func(ctx context.Context, postKind, postID string) error
-	RouteRosterTTL               time.Duration
-	CredentialCheck              time.Duration
-	ListenerTakeoverWindow       time.Duration
-	DefineBound                  time.Duration
-	GoingFrozenSearch            *api.GoingFrozenSearch
-	GoingRunEvents               *api.GoingRunEventSignal
-	Decider                      *api.Decider
-	HorizonStallAfter            time.Duration
-	HorizonWarnEvery             time.Duration
-	ListenerRosterUncached       bool
-	StagedCI                     bool
-	CIRecords                    api.CIRecords
-	SafeDeleteHooks              *safedeletehooks.Switches
-	CheckStatesCurrentHeadExpiry bool
-	DispatchChecks               cievents.DispatchChecks
-	Metrics                      *metrics.Registry
-	Shares                       *accesslog.Shares
-	AnswersLatency               *sessionanswers.Latency
-	DevSignIn                    bool
-	APIV1End                     time.Time
-	ParentStatusRule             api.ParentStatusRule
-	Telemetry                    *telemetry.Reader
-	TrustedProxyRanges           []netip.Prefix
-	ConversationFrameOrigins     []string
+	SigningKey               auth.SigningKeys
+	WebDistDir               string
+	AssetStore               AssetStore
+	RUM                      *RUMConfig
+	DashboardEntry           string
+	BuildCommit              string
+	Sessions                 auth.SessionStore
+	People                   auth.PeopleStore
+	Identity                 identity.Identity
+	IdentityCache            *identity.Cache
+	SignIn                   *oidc.CodeFlow
+	SignInRule               identity.SignInRule
+	GitHubLink               GitHubLink
+	Store                    *store.Store
+	AgentTokens              *auth.SharedAgentTokens
+	ServerURL                string
+	ServedOrigins            []string
+	FormerOrigins            []string
+	PushPublicKey            string
+	PushEndpointOrigins      []string
+	InsecureCookie           bool
+	EnvoyURL                 string
+	EnvoyToken               string
+	EnvoyAccountTokenFile    string
+	EnvoyGoogleAudience      string
+	EnvoyCallDeadline        clock.Deadline
+	Docs                     docs.API
+	RewriteDefine            *api.RewriteDefine
+	TestModels               map[string]reviewer.Model
+	Events                   *events.Broker
+	Notices                  *pglisten.Hub
+	ResolveWriteDestinations api.WriteDestinationResolver
+	App                      *auth.AppConfig
+	GitHubAPIBase            string
+	ResultsGitHubTokenSource githubapp.RepositoryTokenSource
+	GitHubRate               *githubrate.Counter
+	Lifetime                 context.Context
+	Files                    files.Store
+	LargeFileStorage         string
+	TestHooksEnabled         bool
+	BeforeDeliveryCommit     func(ctx context.Context, postKind, postID string) error
+	RouteRosterTTL           time.Duration
+	CredentialCheck          time.Duration
+	ListenerTakeoverWindow   time.Duration
+	DefineBound              time.Duration
+	HorizonStallAfter        time.Duration
+	HorizonWarnEvery         time.Duration
+	ListenerRosterUncached   bool
+	SafeDeleteHooks          *safedeletehooks.Switches
+	Metrics                  *metrics.Registry
+	Shares                   *accesslog.Shares
+	DevSignIn                bool
+	APIV1End                 time.Time
+	Telemetry                *telemetry.Reader
+	TrustedProxyRanges       []netip.Prefix
+	ConversationFrameOrigins []string
 	// GitHubFacts is what the GitHub proxy answers from instead of GitHub: the pull requests and
 	// CI that Dispatch stores from GitHub's events (githubfacts.Store). Nil reads GitHub for every
 	// answer.
 	GitHubFacts githubapi.Facts
+	// Each module's part of api.DepsInput that the caller sets whole, which BuildAppContext hands to
+	// api.NewDeps. The github module's part it makes of App, GitHubAPIBase and GitHubRate with
+	// SigningKey and GitHubLink, and the graph module's of SigningKey alone.
+	api.ChecksDepsInput
+	api.IssuesDepsInput
+	api.DocumentsDepsInput
+	api.SearchDepsInput
+	api.GoingDepsInput
+	api.DeliveryDepsInput
+	api.IdentityDepsInput
+	api.AgentsDepsInput
+	api.PostsDepsInput
+	api.ProjectsDepsInput
 }
 
 // BuildAppContext bundles the shared HTTP-handler state.
@@ -235,88 +206,58 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		githubOAuth = githuboauth.New(link.ClientID, link.ClientSecret, link.WebOrigin, opts.GitHubAPIBase)
 	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
-		Store:                        opts.Store,
-		Identity:                     opts.Identity,
-		IdentityCache:                opts.IdentityCache,
-		AgentTokens:                  opts.AgentTokens,
-		CIStamps:                     opts.CIStamps,
-		Admins:                       opts.Admins,
-		AccessAccounts:               opts.AccessAccounts,
-		PrivacyStores:                opts.PrivacyStores,
-		NewIssueLabel:                opts.NewIssueLabel,
-		NewIssueSession:              opts.NewIssueSession,
-		SpecForm:                     opts.SpecForm,
-		ServerURL:                    opts.ServerURL,
-		ServedOrigins:                opts.ServedOrigins,
-		FormerOrigins:                opts.FormerOrigins,
-		WhoamiOrigins:                hosts.origins,
-		PushPublicKey:                opts.PushPublicKey,
-		PushEndpointOrigins:          opts.PushEndpointOrigins,
-		EnvoyURL:                     opts.EnvoyURL,
-		EnvoyToken:                   opts.EnvoyToken,
-		EnvoyAccountTokenFile:        opts.EnvoyAccountTokenFile,
-		EnvoyGoogleAudience:          opts.EnvoyGoogleAudience,
-		EnvoyCallDeadline:            opts.EnvoyCallDeadline,
-		Docs:                         opts.Docs,
-		Embedder:                     opts.Embedder,
-		Answerer:                     opts.Answerer,
-		AnswerModel:                  opts.AnswerModel,
-		Decider:                      opts.Decider,
-		RewriteDefine:                opts.RewriteDefine,
-		TestModels:                   opts.TestModels,
-		Events:                       opts.Events,
-		Notices:                      opts.Notices,
-		ResolveWriteDestinations:     opts.ResolveWriteDestinations,
-		MergeWindowRepos:             opts.MergeWindowRepos,
-		MergeWindowQueueCaps:         opts.MergeWindowQueueCaps,
-		ConflictWorker:               opts.ConflictWorker,
-		App:                          opts.App,
-		GitHubAPIBase:                opts.GitHubAPIBase,
-		ResultsGitHubTokenSource:     opts.ResultsGitHubTokenSource,
-		GitHubTokenKeys:              opts.SigningKey,
-		GitHubOAuth:                  githubOAuth,
-		GitHubRate:                   opts.GitHubRate,
-		OIDC:                         opts.OIDC,
-		BrokerTokens:                 opts.BrokerTokens,
-		AgentStream:                  opts.AgentStream,
-		AgentPublisher:               opts.AgentPublisher,
-		AgentSecretsURL:              opts.AgentSecretsURL,
-		AgentSecretsTokenFile:        opts.AgentSecretsTokenFile,
-		IssueCreateScope:             opts.IssueCreateScope,
-		OutageIssueProjects:          opts.OutageIssueProjects,
-		ProjectRepositoryReaders:     opts.ProjectRepositoryReaders,
-		SessionMoveConsumers:         opts.SessionMoveConsumers,
-		ExclusionRosterReaders:       opts.ExclusionRosterReaders,
-		SearchHedgeAfter:             opts.SearchHedgeAfter,
-		SearchItemsWorkerRuns:        opts.SearchItemsWorkerRuns,
-		Files:                        opts.Files,
-		PodView:                      opts.PodView,
-		LargeFileStorage:             opts.LargeFileStorage,
-		TestHooksEnabled:             opts.TestHooksEnabled,
-		BeforeDeliveryCommit:         opts.BeforeDeliveryCommit,
-		RouteRosterTTL:               opts.RouteRosterTTL,
-		CredentialCheck:              opts.CredentialCheck,
-		ListenerTakeoverWindow:       opts.ListenerTakeoverWindow,
-		DefineBound:                  opts.DefineBound,
-		GoingFrozenSearch:            opts.GoingFrozenSearch,
-		GoingRunEvents:               opts.GoingRunEvents,
-		HorizonStallAfter:            opts.HorizonStallAfter,
-		HorizonWarnEvery:             opts.HorizonWarnEvery,
-		ListenerRosterUncached:       opts.ListenerRosterUncached,
-		StagedCI:                     opts.StagedCI,
-		CIRecords:                    opts.CIRecords,
-		SafeDeleteHooks:              opts.SafeDeleteHooks,
-		CheckStatesCurrentHeadExpiry: opts.CheckStatesCurrentHeadExpiry,
-		DispatchChecks:               opts.DispatchChecks,
-		Metrics:                      opts.Metrics,
-		Shares:                       opts.Shares,
-		AnswersLatency:               opts.AnswersLatency,
-		DashboardEntry:               opts.DashboardEntry,
-		BuildCommit:                  opts.BuildCommit,
-		QuestionMapETagKeys:          opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
-		DashboardAssets:              dashboardAssets,
-		ParentStatusRule:             opts.ParentStatusRule,
-		Telemetry:                    opts.Telemetry,
+		Store:                    opts.Store,
+		Identity:                 opts.Identity,
+		IdentityCache:            opts.IdentityCache,
+		AgentTokens:              opts.AgentTokens,
+		ServerURL:                opts.ServerURL,
+		ServedOrigins:            opts.ServedOrigins,
+		FormerOrigins:            opts.FormerOrigins,
+		WhoamiOrigins:            hosts.origins,
+		PushPublicKey:            opts.PushPublicKey,
+		PushEndpointOrigins:      opts.PushEndpointOrigins,
+		EnvoyURL:                 opts.EnvoyURL,
+		EnvoyToken:               opts.EnvoyToken,
+		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
+		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
+		EnvoyCallDeadline:        opts.EnvoyCallDeadline,
+		Docs:                     opts.Docs,
+		RewriteDefine:            opts.RewriteDefine,
+		TestModels:               opts.TestModels,
+		Events:                   opts.Events,
+		Notices:                  opts.Notices,
+		ResolveWriteDestinations: opts.ResolveWriteDestinations,
+		Files:                    opts.Files,
+		LargeFileStorage:         opts.LargeFileStorage,
+		TestHooksEnabled:         opts.TestHooksEnabled,
+		BeforeDeliveryCommit:     opts.BeforeDeliveryCommit,
+		RouteRosterTTL:           opts.RouteRosterTTL,
+		CredentialCheck:          opts.CredentialCheck,
+		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,
+		DefineBound:              opts.DefineBound,
+		HorizonStallAfter:        opts.HorizonStallAfter,
+		HorizonWarnEvery:         opts.HorizonWarnEvery,
+		ListenerRosterUncached:   opts.ListenerRosterUncached,
+		SafeDeleteHooks:          opts.SafeDeleteHooks,
+		Metrics:                  opts.Metrics,
+		Shares:                   opts.Shares,
+		DashboardEntry:           opts.DashboardEntry,
+		BuildCommit:              opts.BuildCommit,
+		DashboardAssets:          dashboardAssets,
+		Telemetry:                opts.Telemetry,
+
+		ChecksDepsInput:    opts.ChecksDepsInput,
+		IssuesDepsInput:    opts.IssuesDepsInput,
+		DocumentsDepsInput: opts.DocumentsDepsInput,
+		SearchDepsInput:    opts.SearchDepsInput,
+		GoingDepsInput:     opts.GoingDepsInput,
+		GitHubDepsInput:    api.GitHubDepsInput{App: opts.App, GitHubAPIBase: opts.GitHubAPIBase, ResultsGitHubTokenSource: opts.ResultsGitHubTokenSource, GitHubTokenKeys: opts.SigningKey, GitHubOAuth: githubOAuth, GitHubRate: opts.GitHubRate},
+		DeliveryDepsInput:  opts.DeliveryDepsInput,
+		IdentityDepsInput:  opts.IdentityDepsInput,
+		AgentsDepsInput:    opts.AgentsDepsInput,
+		PostsDepsInput:     opts.PostsDepsInput,
+		ProjectsDepsInput:  opts.ProjectsDepsInput,
+		GraphDepsInput:     api.GraphDepsInput{QuestionMapETagKeys: opts.SigningKey.Derive(api.QuestionMapETagKeyInfo)},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)
