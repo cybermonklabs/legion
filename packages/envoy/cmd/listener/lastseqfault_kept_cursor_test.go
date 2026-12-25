@@ -149,11 +149,7 @@ func keptCursorCase(shape lastseqfault.Shape) lastseqfault.Case {
 				SendDeadline: publishGivesUp,
 				MayDecline:   true,
 				Name:         lastSeqSecondListener,
-				Write: func(ctx context.Context, answered func()) error {
-					race.answered = answered
-					defer func() { race.answered = nil }()
-					return race.walkSecond(ctx)
-				},
+				Write:        race.walkSecond,
 				Owns: func(data []byte) bool {
 					return slices.ContainsFunc(race.storedSecond(), func(m bus.StoredMessage) bool { return bytes.Equal(m.Data, data) })
 				},
@@ -210,7 +206,6 @@ type cursorRace struct {
 	// markedDrained is the Kept the planted walk marked the cursor at (markDrained), 0 where it
 	// marked none.
 	markedDrained uint64
-	answered      func()
 }
 
 // newCursorRace opens the two listeners on the rig, has the holder claim the role, and keeps
@@ -223,11 +218,6 @@ func newCursorRace(t *testing.T, rig *lastseqfault.Rig) *cursorRace {
 	race := &cursorRace{t: t, ctx: testwait.Context(t), first: first.config, second: second.config, secondTally: &lastSeqTally{}}
 	race.secondWalk = race.secondTally.tallied(t, race.second)
 	race.secondWalk.keptDrainMax = lsfWalked
-	setTakeoverFaults(t, race.second, takeoverFaultSet{keptCursorWritten: func(string) {
-		if race.answered != nil {
-			race.answered()
-		}
-	}})
 	for n := range lsfKeptCopies {
 		item := lastSeqRoleMessage(lsfKeptRole, n+1)
 		kept, err := keepRoleMessage(race.first, lsfKeptRole, item, bus.Keep{})
@@ -279,7 +269,9 @@ func (r *cursorRace) walkFirst(ctx context.Context) error {
 // which, as a handover's pass does, it starts only where the head holds a copy past the cursor
 // (keptLaneHandover.pass). It answers the walk's error, or, for a walk that ended before it
 // finished a copy, why it ended.
-func (r *cursorRace) walkSecond(ctx context.Context) error {
+func (r *cursorRace) walkSecond(ctx context.Context, answered func()) error {
+	r.second.takeoverFaults.set.Store(&takeoverFaultSet{keptCursorAnswered: func(string) { answered() }})
+	defer r.second.takeoverFaults.set.Store(nil)
 	lane := keptLane{role: lsfKeptRole}
 	head, err := readKeptLaneHead(ctx, r.second.client, lane)
 	switch {

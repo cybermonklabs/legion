@@ -250,9 +250,6 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	// publish is the first publish of its connection after it (Rig.order), and acked their count
 	// once the first record's write was acknowledged.
 	var started, acked int
-	// The faulted read is armed on every member, so it meets the second writer's read whichever
-	// member serves it, and taken back once that writer reaches its write or answers, so the read
-	// it fails is that writer's own and never a later reader's.
 	declined := func(where string) {
 		if second.ranOut() {
 			t.Fatalf("the second writer's send gave up before its write %s, so its answer shows neither a write nor a choice not to write: %s", where, answerText(second))
@@ -267,6 +264,9 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		}
 		wroteNothing = true
 	}
+	// The faulted read is armed on every member, so it meets the second writer's read whichever
+	// member serves it, and taken back once that writer reaches its write or answers, so the read
+	// it fails is that writer's own and never a later reader's.
 	startSecond := func() {
 		started = rig.Hooks.Mark()
 		if run.Variant == FaultedRead {

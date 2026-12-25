@@ -137,8 +137,8 @@ func (c *roleKeepLaneCursor) write(ctx context.Context, cursor bus.KeptRoleCurso
 		return fmt.Errorf("encode role %s's kept-lane cursor at %d: %w", c.role, cursor.Kept, err)
 	}
 	next, err := c.cfg.client.PublishCursorAt(ctx, c.subject, body, c.seq)
-	if written := c.cfg.takeoverFaults.faults().keptCursorWritten; written != nil {
-		written(c.role)
+	if answered := c.cfg.takeoverFaults.faults().keptCursorAnswered; answered != nil {
+		answered(c.role)
 	}
 	if err != nil {
 		if errors.Is(err, bus.ErrCursorMoved) {

@@ -157,7 +157,7 @@ type takeoverFaultSet struct {
 	withdrawPublish     func(role string) error
 	lateCopyPublish     func(role string, frameSeq uint64) error
 	lateMarkRead        func(role string, keptSeq uint64) error
-	keptCursorWritten   func(role string)
+	keptCursorAnswered  func(role string)
 }
 
 type takeoverFaultHooks struct {
