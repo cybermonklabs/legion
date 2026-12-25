@@ -3278,10 +3278,25 @@ func TestAnAuthorizationReloadWaitsForNATSCompletionBeforeSampling(t *testing.T)
 				t.Fatal(err)
 			}
 			applied := make(chan error, 1)
-			serving.Go(func() { applied <- w.applyAuth(applyCtx, next) })
+			events := &EventContext{SettleBound: time.Minute}
+			events.load.event = ScheduledEvent{Name: "revoke_credential"}
+			roleSend := func(status int, body string) bool {
+				return events.explained(ctx, actionRoleSend, "", time.Now(), &listenerclient.Refusal{Status: status, Body: []byte(body)})
+			}
+			const noResponder = `{"error":"envoy: the message bus did not answer: nats: no responders available for request"}`
+			if roleSend(http.StatusServiceUnavailable, noResponder) {
+				t.Error("a 503 before the reload is explained by it")
+			}
+			serving.Go(func() { applied <- w.applyAuth(applyCtx, events, next) })
 			testwait.Receive(t, "NATS to reach the authorization reload's missing-import boundary", gate.entered)
 			if _, err := w.conn.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+bus.Stream, nil); !errors.Is(err, nats.ErrNoResponders) {
 				t.Fatalf("the held reload's JetStream API answered %v, want no responders", err)
+			}
+			if !roleSend(http.StatusServiceUnavailable, noResponder) {
+				t.Error("the held reload does not explain a listener's 503 that found no responder")
+			}
+			if roleSend(http.StatusServiceUnavailable, `{"error":"the listener is stopping"}`) || roleSend(http.StatusForbidden, `{}`) {
+				t.Error("the held reload explains a refusal it does not cause")
 			}
 			if failMonitor {
 				err := testwait.Receive(t, "the reload's monitor read to fail", applied)
@@ -3322,6 +3337,9 @@ func TestAnAuthorizationReloadWaitsForNATSCompletionBeforeSampling(t *testing.T)
 			loadedAt, err := w.serverConfigLoadTime(ctx, w.opts.Servers[0])
 			if err != nil {
 				t.Fatal(err)
+			}
+			if roleSend(http.StatusServiceUnavailable, noResponder) {
+				t.Error("a 503 after the reload is explained by it")
 			}
 			if sample.err != nil || sample.start.Before(loadedAt) || w.consumerReads.Reads != 1 || w.consumerReads.Missed != 0 {
 				t.Fatalf("sample start=%v error=%v reads=%+v; want one successful read after reload completion %v",

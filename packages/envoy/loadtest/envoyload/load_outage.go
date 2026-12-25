@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -71,6 +72,13 @@ func credentialRevoked(sessions map[string]bool) func(LoadError) bool {
 	return func(failed LoadError) bool {
 		return failed.refused() && failed.SessionID != nil && sessions[*failed.SessionID]
 	}
+}
+
+// authReloading is an outage's rule while NATS reloads its authorization, which takes the account's
+// JetStream import away for an instant: it explains an action that found no responder, and a
+// server's refusal that says the server found none.
+func authReloading(failed LoadError) bool {
+	return failed.Status == loadNoResponder || strings.Contains(failed.Error, nats.ErrNoResponders.Error())
 }
 
 // roleLaneRevoked is an outage's rule where the event took the listeners' role lane away: it

@@ -731,9 +731,12 @@ func (w *loadWorkload) connectSession(id string) (*nats.Conn, error) {
 	return nats.Connect(w.natsURLs(user.Name), nats.Name(sessionConnectionName(id)), nats.Timeout(5*time.Second))
 }
 
-func (w *loadWorkload) applyAuth(ctx context.Context, next AuthClusterSpec) error {
+// applyAuth reloads each server with next. The reload is the harness's own, so the load errors it
+// causes are recorded against the event that runs in e.
+func (w *loadWorkload) applyAuth(ctx context.Context, e *EventContext, next AuthClusterSpec) error {
 	w.authReloadMu.Lock()
 	defer w.authReloadMu.Unlock()
+	defer e.away(authReloading)()
 	if err := WriteAuthDir(filepath.Join(w.oc.WorkDir, "nats", "auth"), next); err != nil {
 		return err
 	}
@@ -4006,7 +4009,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		if err != nil {
 			return nil, err
 		}
-		if err := w.applyAuth(ctx, next); err != nil {
+		if err := w.applyAuth(ctx, eventContext, next); err != nil {
 			return nil, err
 		}
 		return []EventEvidence{{Kind: "credential_revoked", At: time.Now().UTC(), Detail: id}}, nil
@@ -5433,7 +5436,7 @@ func stepHasDrive(events []ScheduledEvent) bool {
 }
 
 func (w *loadWorkload) driveHooks(e *EventContext, sessions *workloadSessions, bindRole func(context.Context, string, string) error) *DriveHooks {
-	hooks := &DriveHooks{Knobs: w.oc.Run.Run.Knobs, Interest: w.interestHooks(e), Handback: w.handbackHooks(e), RoleLane: w.roleLaneHooks()}
+	hooks := &DriveHooks{Knobs: w.oc.Run.Run.Knobs, Interest: w.interestHooks(e), Handback: w.handbackHooks(e), RoleLane: w.roleLaneHooks(e)}
 	for _, build := range w.oc.Run.Builds {
 		if build.Program == programListener {
 			hooks.Build = cmp.Or(build.Digest, build.Commit)
@@ -5465,7 +5468,7 @@ func (w *loadWorkload) driveHooks(e *EventContext, sessions *workloadSessions, b
 	hooks.HeldMention = func(ctx context.Context, refused AwaitRefusedPublish) (HeldMentionReads, error) {
 		return w.heldMention(ctx, e, sessions, refused)
 	}
-	hooks.TwoFailedRequests = w.twoFailedRequests
+	hooks.TwoFailedRequests = func(ctx context.Context) ([]DriveAnswer, error) { return w.twoFailedRequests(ctx, e) }
 	hooks.ResendInProcess = func(ctx context.Context) ([]DriveAnswer, error) {
 		return w.resendInProcess(ctx, e)
 	}
@@ -6248,7 +6251,7 @@ func (w *loadWorkload) heldMention(ctx context.Context, e *EventContext, session
 	}
 	comments := base + "/api/v1/issues/" + url.PathEscape(reads.Issue) + "/comments"
 	eventText, mentionText := marker+": the held event", marker+": the stored mention"
-	restore, err := w.refusePublish(ctx, programDispatch, contracts.LegacyAgentSubject(target))
+	restore, err := w.refusePublish(ctx, e, programDispatch, contracts.LegacyAgentSubject(target))
 	if err != nil {
 		return reads, err
 	}
@@ -6440,7 +6443,7 @@ func (w *loadWorkload) dispatchEventSeq(ctx context.Context, streamSeq uint64) (
 
 // refusePublish refuses program's publishes to subjects by a reload of the servers' authorization,
 // and answers what grants them again.
-func (w *loadWorkload) refusePublish(ctx context.Context, program string, subjects ...string) (restore func(context.Context) error, err error) {
+func (w *loadWorkload) refusePublish(ctx context.Context, e *EventContext, program string, subjects ...string) (restore func(context.Context) error, err error) {
 	var user string
 	for _, p := range w.oc.Run.Run.Programs {
 		if p.Program == program && len(p.Generations) > 0 {
@@ -6456,7 +6459,7 @@ func (w *loadWorkload) refusePublish(ctx context.Context, program string, subjec
 	if err != nil {
 		return nil, err
 	}
-	if err := w.applyAuth(ctx, next); err != nil {
+	if err := w.applyAuth(ctx, e, next); err != nil {
 		return nil, fmt.Errorf("refuse %s's publish to %v: %w", user, subjects, err)
 	}
 	return func(ctx context.Context) error {
@@ -6466,7 +6469,7 @@ func (w *loadWorkload) refusePublish(ctx context.Context, program string, subjec
 			return fmt.Errorf("the authorization has no user %s to grant its publishes again", user)
 		}
 		next.Users[i].Permissions = granted.Permissions
-		if err := w.applyAuth(ctx, next); err != nil {
+		if err := w.applyAuth(ctx, e, next); err != nil {
 			return fmt.Errorf("grant %s's publish to %v again: %w", user, subjects, err)
 		}
 		return nil
@@ -6672,7 +6675,7 @@ func (w *loadWorkload) handbackHooks(e *EventContext) HandbackDriveHooks {
 	return hooks
 }
 
-func (w *loadWorkload) roleLaneHooks() RoleLaneDriveHooks {
+func (w *loadWorkload) roleLaneHooks(e *EventContext) RoleLaneDriveHooks {
 	var user string
 	var granted AuthUserSpec
 	change := func(ctx context.Context, edit func(*AuthUserSpec) error) error {
@@ -6687,7 +6690,7 @@ func (w *loadWorkload) roleLaneHooks() RoleLaneDriveHooks {
 		if err := edit(&next.Users[i]); err != nil {
 			return err
 		}
-		return w.applyAuth(ctx, next)
+		return w.applyAuth(ctx, e, next)
 	}
 	return RoleLaneDriveHooks{
 		Refuse: func(ctx context.Context) error {
@@ -6730,14 +6733,14 @@ func (w *loadWorkload) roleLaneHooks() RoleLaneDriveHooks {
 	}
 }
 
-func (w *loadWorkload) twoFailedRequests(ctx context.Context) (answers []DriveAnswer, err error) {
+func (w *loadWorkload) twoFailedRequests(ctx context.Context, e *EventContext) (answers []DriveAnswer, err error) {
 	if _, ok := w.auth.User(driveRequestUser); !ok {
 		next := w.auth.clone()
 		next.Users = append(next.Users, AuthUserSpec{
 			Name: driveRequestUser, Password: w.secret, Account: AccountENVOY, Program: ProgramHarness, InboxPrefix: defaultInboxPrefix,
 			Permissions: natsgrant.Permissions{Publish: []string{driveUnansweredAPI + ".>"}, Subscribe: []string{authInboxes}},
 		})
-		if err := w.applyAuth(ctx, next); err != nil {
+		if err := w.applyAuth(ctx, e, next); err != nil {
 			return nil, fmt.Errorf("add user %s: %w", driveRequestUser, err)
 		}
 	}
