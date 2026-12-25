@@ -87,8 +87,8 @@ func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *tes
 		}
 	}
 	if got := judgeRun([]RunJob{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
-		{Name: PrivateNamesCheck, Status: "completed", Conclusion: "failure"}}, "sha"); got != RunGreen {
-		t.Fatalf("a green ci-ok beside a failed private-names = %s, want green", got)
+		{Name: PrivateNamesCheck, Status: "completed", Conclusion: "failure"}}, "sha"); got != RunIncomplete {
+		t.Fatalf("a green ci-ok beside a failed private-names = %s, want incomplete: only ci gives the verdict", got)
 	}
 }
 
@@ -144,8 +144,8 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 		jobs []RunJob
 		want RunState
 	}{
-		{"push run gates", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "success"), job("test-arm64 (1)", "success")}, RunGreen},
-		{"ci-ok alone", []RunJob{job(CIOKCheck, "success")}, RunGreen},
+		{"push run gates", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "success"), job("test-arm64 (1)", "success")}, RunIncomplete},
+		{"ci-ok alone", []RunJob{job(CIOKCheck, "success")}, RunIncomplete},
 		{"one-job workflow passes", []RunJob{job("ci", "success")}, RunGreen},
 		{"one-job workflow fails", []RunJob{job("ci", "failure")}, RunRed},
 		{"one-job workflow skipped", []RunJob{job(CICheck, "skipped")}, RunIncomplete},
@@ -153,8 +153,8 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 		{"one-job verdict with no head", []RunJob{{Name: CICheck, Status: "completed", Conclusion: "success"}}, RunIncomplete},
 		{"ci from another workflow layout", []RunJob{job("ci", "success"), job("lint", "success")}, RunIncomplete},
 		{"legacy verdict cannot be replaced by ci", []RunJob{job(CIOKCheck, "skipped"), job("ci", "success")}, RunIncomplete},
-		{"failed private names", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "failure")}, RunGreen},
-		{"failed ci-ok", []RunJob{job(CIOKCheck, "failure"), job(PrivateNamesCheck, "success")}, RunRed},
+		{"failed private names", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "failure")}, RunIncomplete},
+		{"failed ci-ok", []RunJob{job(CIOKCheck, "failure"), job(PrivateNamesCheck, "success")}, RunIncomplete},
 		{"wrong sole job cannot pass", []RunJob{job("ci (dispatch)", "success")}, RunIncomplete},
 		{"dispatch gates", []RunJob{job("ci-ok (dispatch)", "success"), job("private-names (dispatch)", "success")}, RunIncomplete},
 		{"push-mode gates", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "success")}, RunIncomplete},

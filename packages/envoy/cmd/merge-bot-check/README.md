@@ -27,13 +27,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   The check reads attempt 1 only. The run's `actor` and attempt 1's `triggering_actor` must each be App
   5341240's bot user, `legion-implementer[bot]` with id 343353655, by login and id: any other
   identity fails, and a missing or unreadable one gives UNKNOWN. The run and its verdict job
-  must pass. If the run has `ci-ok`, that job decides the verdict. Otherwise the run must
-  have exactly one job, `ci`. A `pr-title` job or a verdict job with a `(dispatch)` or
-  `(staging)` suffix fails the check.
-  For a one-job run, the check reads the root `bep.json` in `bazel-bep`. It does not read
-  `build.json` or test logs. For a run with `ci-ok`, it reads each `bazel-bep-<job>-<leg>`
-  artifact's `ordinary/bep.json` or `empty-part` marker. Each artifact must name this run
-  and head, and the run must have no later attempt that could replace the evidence.
+  must pass. The run must have exactly one job, `ci`, which decides the verdict: a run of the old
+  split workflow, whose verdict was `ci-ok`, or any other job beside `ci`, fails the check.
+  The check reads the root `bep.json` in the run's `bazel-bep` artifact. It does not read
+  `build.json` or test logs. The artifact must name this run and head, and the run must have no
+  later attempt that could replace the evidence.
   Missing, incomplete or replaced evidence gives UNKNOWN. Each Bazel invocation must name
   a remote cache and enable `--remote_upload_local_results`. Disabled cache reads or test-result
   reuse fail the check. The record keeps only the cache endpoint's scheme and host.
@@ -359,12 +357,13 @@ Both help forms accept `-h` and exit successfully without reading an API.
   Each event needs a decided row in `GET /api/v2/merge-window/decisions`, joined by `source_id`
   or else by number, kind, head and time within 2 seconds, and a Dispatch row must carry
   Dispatch's time: its source's own, or for a plan or acceptance write up to 2 seconds after it,
-  since the journal's trigger stamps the row a moment after the write. On a day the CI gate wrote
-  labels, a changed verdict that `merge-window:held` does not match needs that label's write by
-  App 5341240 after the decision. The labels route is read every day, and its writes are judged
-  whenever it answers. A 404 from it is read by cybermonklabs/legion#11123, which adds the label
-  writer: where #11123 had not merged when the day ended, no label write is judged; where it
-  merged before, or closed unmerged, the day is UNKNOWN. Any other failure of the route is UNKNOWN.
+  since the journal's trigger stamps the row a moment after the write. A changed verdict that
+  `merge-window:held` does not match needs that label's write by App 5341240 after the decision,
+  also on a day whose label writes are an empty list. The labels route is read every day, and its
+  writes are judged whenever it answers. A 404 from it is read by cybermonklabs/legion#11123, which
+  adds the label writer: where #11123 had not merged when the day ended, no label write is judged;
+  where it merged before, or closed unmerged, the day is UNKNOWN. Any other failure of the route is
+  UNKNOWN.
   An unread source, a fork that no longer exists or a day with no event gives
   UNKNOWN, and the check reads every source whatever another's read gave, so one run names each
   source it could not read. For an issue-scoped event, the checker reads all pull requests credited

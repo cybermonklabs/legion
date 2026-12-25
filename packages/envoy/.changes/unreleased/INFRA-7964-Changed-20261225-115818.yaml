@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `merge-bot-check verdict-time` judges the label writes of every day whose labels route answers.
+  A day whose label writes are an empty list no longer passes as a day on which the CI gate wrote
+  no label: each changed verdict that `merge-window:held` does not match needs that label's write
+  by App 5341240 after the decision, as on any other day. No CI run reads the label, and the CI
+  gate that read it is withdrawn (INFRA-7964, `d-ci-gate-withdrawn`). Its summary line reads
+  "Dispatch journalled N label writes that day", which counts every journalled write, whatever
+  its outcome.
+time: 2026-12-25T11:58:18Z
+custom:
+    Issue: INFRA-7964

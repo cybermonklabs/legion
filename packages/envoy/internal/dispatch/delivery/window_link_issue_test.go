@@ -141,7 +141,7 @@ func TestMergeBotSnapshotRequiresAnIssueClaim(t *testing.T) {
 			t.Parallel()
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 			ctx := t.Context()
-			seedWindowRepository(t, ctx, r.pool)
+			seedWindowRepositoryRequiringCI(t, ctx, r.pool)
 			seedLinkIssues(t, ctx, r.pool, 2)
 			seedGadgetsIssue(t, ctx, r.pool, 1)
 			number := tc.number
@@ -351,4 +351,13 @@ func windowRankBy(t *testing.T, ctx context.Context, pool *store.Pool, a *Attrib
 	}
 	t.Fatalf("#%d is not in the window's snapshot", number)
 	return ""
+}
+
+func seedWindowRepositoryRequiringCI(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	seedWindowRepository(t, ctx, pool)
+	if _, err := pool.Exec(ctx, `update merge_window_repositories set required_checks = '{ci}', required_check_apps = '{"ci": [15368]}'
+		where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
 }

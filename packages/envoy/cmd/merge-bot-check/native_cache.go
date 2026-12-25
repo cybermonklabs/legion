@@ -99,7 +99,6 @@ type cacheIdentity struct {
 
 type stagingCache struct {
 	Identity    cacheIdentity     `json:"identity"`
-	EmptyPart   bool              `json:"empty_part,omitempty"`
 	Invocations []cacheInvocation `json:"invocations"`
 }
 
@@ -144,56 +143,15 @@ func (c *apiClient) visitBazelBEP(ctx context.Context, repo string, a artifact, 
 
 func (c *apiClient) cacheEvidence(ctx context.Context, repo string, a artifact) (stagingCache, error) {
 	evidence := stagingCache{Identity: cacheIdentity{RunID: a.WorkflowRun.ID, HeadSHA: a.WorkflowRun.HeadSHA}}
-	read := func(r io.Reader) error {
+	err := c.visitBazelBEP(ctx, repo, a, func(r io.Reader) error {
 		invocation, err := decodeCacheInvocation(r)
 		if err != nil {
 			return fmt.Errorf("artifact %s: %w", a.Name, err)
 		}
 		evidence.Invocations = []cacheInvocation{invocation}
 		return nil
-	}
-	var err error
-	if a.Name == runner.BazelBEPArtifact {
-		err = c.visitBazelBEP(ctx, repo, a, read)
-	} else {
-		err = c.artifactArchive(ctx, repo, a, func(archive *zip.Reader) error {
-			bep, empty, err := legBEP(archive, a)
-			evidence.EmptyPart = empty
-			if err != nil || empty {
-				return err
-			}
-			return readBEPEntry(a, bep, inputLimit, read)
-		})
-	}
-	if err != nil {
-		return evidence, err
-	}
-	return evidence, nil
-}
-
-func legBEP(archive *zip.Reader, a artifact) (*zip.File, bool, error) {
-	var bep *zip.File
-	empty := false
-	for _, file := range archive.File {
-		switch file.Name {
-		case "empty-part":
-			empty = true
-		case "ordinary/bep.json":
-			if bep != nil {
-				return nil, false, fmt.Errorf("artifact %s has duplicate %s", a.Name, file.Name)
-			}
-			bep = file
-		}
-	}
-	switch {
-	case empty && bep == nil:
-		return nil, true, nil
-	case bep == nil:
-		return nil, false, fmt.Errorf("artifact %s holds neither ordinary/bep.json nor empty-part", a.Name)
-	case empty:
-		return nil, false, fmt.Errorf("artifact %s holds both ordinary/bep.json and empty-part", a.Name)
-	}
-	return bep, false, nil
+	})
+	return evidence, err
 }
 
 func checkNativeCache(name string, invocations []cacheInvocation, out *result) {

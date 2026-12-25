@@ -40,7 +40,7 @@ func contexts(required requiredSet) []string {
 // that pin no App is mergewindow.IsMergeOutputCheck, so a name added to that set leaves the
 // check's facts of a verdict too.
 func TestHoldsLeavesOutExactlyTheMergeOutputChecks(t *testing.T) {
-	names := []string{"ci-ok", "merge-windows", checknames.DispatchVerificationCheck, checknames.LegionVerificationCheck,
+	names := []string{"ci", "merge-windows", checknames.DispatchVerificationCheck, checknames.LegionVerificationCheck,
 		checknames.LegionVerdictCheck, checknames.MergeOrderCheck, checknames.MergeWindowCheck, checknames.MergeBotCheck}
 	required := requiredChecks(requiring(names...).Rules)
 	var held, left int
@@ -86,8 +86,8 @@ func TestRequiredAtReadsTheVersionInForce(t *testing.T) {
 	day := verdictDayAt("00:00")
 	r := verdictTimeRecord{Repo: "acme/widgets", Day: "2026-12-07", Rulesets: []dayRuleset{
 		{ID: 1, SourceType: "Repository", CreatedAt: day.AddDate(0, -1, 0), Versions: []rulesetVersion{
-			{VersionID: 1, UpdatedAt: day.AddDate(0, 0, -6), State: requiring("ci-ok")},
-			{VersionID: 2, UpdatedAt: verdictDayAt("12:00"), State: requiring("ci-ok", "lint")},
+			{VersionID: 1, UpdatedAt: day.AddDate(0, 0, -6), State: requiring("ci")},
+			{VersionID: 2, UpdatedAt: verdictDayAt("12:00"), State: requiring("ci", "lint")},
 		}},
 		{ID: 2, SourceType: "Repository", CreatedAt: verdictDayAt("15:00"), Versions: []rulesetVersion{
 			{VersionID: 3, UpdatedAt: verdictDayAt("15:00"), State: requiring("e2e")},
@@ -97,11 +97,11 @@ func TestRequiredAtReadsTheVersionInForce(t *testing.T) {
 		clock string
 		want  []string
 	}{
-		{"00:00", []string{"ci-ok"}},
-		{"11:59", []string{"ci-ok"}},
-		{"12:00", []string{"ci-ok", "lint"}},
-		{"14:59", []string{"ci-ok", "lint"}},
-		{"15:00", []string{"ci-ok", "lint", "e2e"}},
+		{"00:00", []string{"ci"}},
+		{"11:59", []string{"ci"}},
+		{"12:00", []string{"ci", "lint"}},
+		{"14:59", []string{"ci", "lint"}},
+		{"15:00", []string{"ci", "lint", "e2e"}},
 	} {
 		if got := contexts(r.requiredAt(verdictDayAt(tc.clock))); !slices.Equal(got, tc.want) {
 			t.Errorf("required at %s = %v, want %v", tc.clock, got, tc.want)
@@ -188,10 +188,10 @@ func TestOnMainAppliesTheConditions(t *testing.T) {
 func TestRulesetFaultsNameWhatTheDayCannotRead(t *testing.T) {
 	t.Parallel()
 	day := verdictDayAt("00:00")
-	cannot := requiring("ci-ok")
+	cannot := requiring("ci")
 	cannot.Conditions.RepositoryID = json.RawMessage(`{"repository_ids":[1]}`)
 	r := verdictTimeRecord{Repo: "acme/widgets", Day: "2026-12-07", Rulesets: []dayRuleset{
-		{ID: 1, CreatedAt: day.AddDate(0, -1, 0), Versions: []rulesetVersion{{VersionID: 1, UpdatedAt: verdictDayAt("05:00"), State: requiring("ci-ok")}}},
+		{ID: 1, CreatedAt: day.AddDate(0, -1, 0), Versions: []rulesetVersion{{VersionID: 1, UpdatedAt: verdictDayAt("05:00"), State: requiring("ci")}}},
 		{ID: 2, CreatedAt: day.AddDate(0, -1, 0), Versions: []rulesetVersion{{VersionID: 2, UpdatedAt: day.AddDate(0, 0, -1)}}},
 		{ID: 3, CreatedAt: verdictDayAt("15:00"), Versions: []rulesetVersion{{VersionID: 3, UpdatedAt: verdictDayAt("15:00"), State: cannot}}},
 	}}

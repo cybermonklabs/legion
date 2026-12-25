@@ -490,7 +490,8 @@
                 "parameters": {
                   "required_status_checks": [
                     {
-                      "context": "ci-ok"
+                      "context": "ci",
+                      "integration_id": 15368
                     }
                   ]
                 }
@@ -554,7 +555,7 @@
       "check_runs": [
         {
           "id": 900,
-          "name": "ci-ok",
+          "name": "ci",
           "status": "completed",
           "conclusion": "success",
           "completed_at": "2026-12-07T10:20:00Z",
@@ -565,7 +566,7 @@
         },
         {
           "id": 901,
-          "name": "ci-ok",
+          "name": "ci",
           "status": "completed",
           "conclusion": "success",
           "completed_at": "2026-12-07T10:40:00Z",

@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
 func readFixture[T any](t *testing.T, sub, name string) T {
@@ -101,36 +103,28 @@ func stagingCacheArchive(t *testing.T, w http.ResponseWriter, evidence stagingCa
 
 func writeStagingCacheEntries(t *testing.T, z *zip.Writer, evidence stagingCache) {
 	t.Helper()
-	create := func(name string) *json.Encoder {
-		f, err := z.Create(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return json.NewEncoder(f)
-	}
-	if err := create("runtime.bazelrc.sha256").Encode("leg"); err != nil {
-		t.Fatal(err)
-	}
-	if evidence.EmptyPart {
-		if err := create("empty-part").Encode("manifest"); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for _, invocation := range evidence.Invocations {
 		var list []map[string]any
 		for name, value := range invocation.Options {
 			list = append(list, map[string]any{"optionName": name, "optionValue": value})
 		}
-		bep := create("ordinary/bep.json")
-		if err := bep.Encode(map[string]any{"started": map[string]any{"uuid": invocation.ID, "command": invocation.Command}}); err != nil {
+		f, err := z.Create(runner.BazelBEPFile)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := bep.Encode(map[string]any{"structuredCommandLine": map[string]any{"commandLineLabel": "canonical", "sections": []any{map[string]any{"sectionLabel": "command options", "optionList": map[string]any{"option": list}}}}}); err != nil {
-			t.Fatal(err)
+		bep := json.NewEncoder(f)
+		events := []map[string]any{
+			{"started": map[string]any{"uuid": invocation.ID, "command": invocation.Command}},
+			{"structuredCommandLine": map[string]any{"commandLineLabel": "canonical", "sections": []any{map[string]any{"sectionLabel": "command options", "optionList": map[string]any{"option": list}}}}},
 		}
-	}
-	if err := create("ordinary/status").Encode(0); err != nil {
-		t.Fatal(err)
+		if invocation.BEPComplete {
+			events = append(events, map[string]any{"finished": map[string]any{"exitCode": map[string]any{"name": "SUCCESS"}}, "lastMessage": true})
+		}
+		for _, event := range events {
+			if err := bep.Encode(event); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 
@@ -156,11 +150,11 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	}
 	for name, want := range fixture.Caches {
 		got, ok := collected.Caches[name]
-		if !ok || got.Identity != want.Identity || got.EmptyPart != want.EmptyPart || len(got.Invocations) != len(want.Invocations) {
+		if !ok || got.Identity != want.Identity || len(got.Invocations) != len(want.Invocations) {
 			t.Fatalf("record lost %s's evidence: %+v, want %+v", name, got, want)
 		}
 		for i := range want.Invocations {
-			if got.Invocations[i].ID != want.Invocations[i].ID || !maps.Equal(got.Invocations[i].Options, want.Invocations[i].Options) {
+			if got.Invocations[i].ID != want.Invocations[i].ID || got.Invocations[i].BEPComplete != want.Invocations[i].BEPComplete || !maps.Equal(got.Invocations[i].Options, want.Invocations[i].Options) {
 				t.Fatalf("record lost %s's invocation %d: %+v, want %+v", name, i, got.Invocations[i], want.Invocations[i])
 			}
 		}
@@ -174,14 +168,14 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 
 func TestStagingLiveArtifactArchives(t *testing.T) {
 	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
-	evidence := fixture.Caches["bazel-bep-test-arm64-1"]
-	archive, err := os.Create(filepath.Join(t.TempDir(), "leg.zip"))
+	evidence := fixture.Caches["bazel-bep"]
+	archive, err := os.Create(filepath.Join(t.TempDir(), "bazel-bep.zip"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = archive.Close() })
 	z := zip.NewWriter(archive)
-	log, err := z.CreateHeader(&zip.FileHeader{Name: "ordinary/testlogs/test.log", Method: zip.Store})
+	log, err := z.CreateHeader(&zip.FileHeader{Name: "testlogs/test.log", Method: zip.Store})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,18 +208,18 @@ func TestStagingLiveArtifactArchives(t *testing.T) {
 		diagnostic string
 	}{
 		{"large ignored member", 0, func(w http.ResponseWriter, r *http.Request) {
-			http.ServeContent(w, r, "leg.zip", time.Time{}, io.NewSectionReader(archive, 0, info.Size()))
+			http.ServeContent(w, r, "bazel-bep.zip", time.Time{}, io.NewSectionReader(archive, 0, info.Size()))
 		}, 0, "PASS: staging"},
 		{"truncated zip", 0, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write(small.Body.Bytes()[:small.Body.Len()-22])
-		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1: invalid zip"},
+		}, 3, "UNKNOWN: artifact bazel-bep: invalid zip"},
 		{"corrupt zip", 0, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, "not a zip archive")
-		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1: invalid zip"},
+		}, 3, "UNKNOWN: artifact bazel-bep: invalid zip"},
 		{"declared archive past the disk bound", 0, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Length", "2147483649")
 			w.WriteHeader(http.StatusOK)
-		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1 (601) is 2147483649 bytes, exceeds 2147483648-byte limit"},
+		}, 3, "UNKNOWN: artifact bazel-bep (601) is 2147483649 bytes, exceeds 2147483648-byte limit"},
 		{"cut archive", 0, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Length", "1000")
 			_, _ = w.Write(make([]byte, 10))
@@ -239,7 +233,7 @@ func TestStagingLiveArtifactArchives(t *testing.T) {
 				}
 			}
 			<-r.Context().Done()
-		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1 (601) is more than 1048576 bytes, exceeds the limit"},
+		}, 3, "UNKNOWN: artifact bazel-bep (601) is more than 1048576 bytes, exceeds the limit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.limit != 0 {
@@ -689,7 +683,7 @@ func TestStagingLiveDefaultSHAUsesDispatchAssociation(t *testing.T) {
 func TestStagingLiveSlowArtifactOutlastsTheRequestTimeout(t *testing.T) {
 	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 	archive := httptest.NewRecorder()
-	stagingCacheArchive(t, archive, fixture.Caches["bazel-bep-test-arm64-1"])
+	stagingCacheArchive(t, archive, fixture.Caches["bazel-bep"])
 	timeout := requestTimeout
 	requestTimeout = 500 * time.Millisecond
 	t.Cleanup(func() { requestTimeout = timeout })

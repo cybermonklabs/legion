@@ -32,13 +32,13 @@ func TestMergeStatesFoldsRunsWithoutCloningEachInputMap(t *testing.T) {
 }
 
 const (
-	appsCIOK    = "ci-ok"
+	appsCI      = "ci"
 	appsActions = "15368"
 	appsOther   = "5341240"
 )
 
 func appsRun(id uint64, app, status, conclusion, observedAt string) contracts.CIObservation {
-	run := recordRunsCheck(appsCIOK, id, status, conclusion, observedAt)
+	run := recordRunsCheck(appsCI, id, status, conclusion, observedAt)
 	run.AppID = app
 	return run
 }
@@ -88,14 +88,14 @@ func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 				st.Generation != settled.Generation+1 || st.LastEventAt != fake.Now().UnixMilli() {
 				t.Fatalf("run %d of App %s did not change the record as a change does: before %+v, after %+v", row.then.CheckRunID, row.then.AppID, settled, st)
 			}
-			wantRuns := []CheckRunRef{{Name: "build", ID: 50, Conclusion: "success", AppID: 15368}, {Name: appsCIOK, ID: 200, Conclusion: "failure", AppID: 5341240}}
+			wantRuns := []CheckRunRef{{Name: "build", ID: 50, Conclusion: "success", AppID: 15368}, {Name: appsCI, ID: 200, Conclusion: "failure", AppID: 5341240}}
 			if got := SummaryOf(st).CheckRuns; !slices.Equal(got, wantRuns) {
 				t.Fatalf("the settlement's check_runs are %+v, want each name once, by its newest run: %+v", got, wantRuns)
 			}
 			wantByApp := []CheckRunRef{
 				{Name: "build", ID: 50, Conclusion: "success", AppID: 15368},
-				{Name: appsCIOK, ID: 100, Conclusion: "success", AppID: 15368},
-				{Name: appsCIOK, ID: 200, Conclusion: "failure", AppID: 5341240},
+				{Name: appsCI, ID: 100, Conclusion: "success", AppID: 15368},
+				{Name: appsCI, ID: 200, Conclusion: "failure", AppID: 5341240},
 			}
 			if got := settledRunsByApp(t, st); !slices.Equal(got, wantByApp) {
 				t.Fatalf("the settlement's check_runs_by_app are %+v, want the newest run of each name by each App: %+v", got, wantByApp)
@@ -133,8 +133,8 @@ func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
 	if err := json.Unmarshal(entry.Value(), &before); err != nil {
 		t.Fatalf("the release before cannot read the record: %v\n%s", err, entry.Value())
 	}
-	if len(before.Checks) != 1 || before.Checks[appsCIOK].CheckRunID != 200 {
-		t.Fatalf("the release before reads the record's checks as %+v, want ci-ok once, by run 200", before.Checks)
+	if len(before.Checks) != 1 || before.Checks[appsCI].CheckRunID != 200 {
+		t.Fatalf("the release before reads the record's checks as %+v, want ci once, by run 200", before.Checks)
 	}
 
 	var wire map[string]json.RawMessage
@@ -153,7 +153,7 @@ func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
 	}
 	waitCached(t, s, key, func(st State) bool { return settledRunsByApp(t, st) == nil })
 	st, _ := recordRunsStored(t, s)
-	wantRuns := []CheckRunRef{{Name: appsCIOK, ID: 200, Conclusion: "failure", AppID: 5341240}}
+	wantRuns := []CheckRunRef{{Name: appsCI, ID: 200, Conclusion: "failure", AppID: 5341240}}
 	if got := SummaryOf(st).CheckRuns; !slices.Equal(got, wantRuns) {
 		t.Fatalf("the record of the earlier form settles check_runs %+v, want %+v", got, wantRuns)
 	}
@@ -164,8 +164,8 @@ func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
 	recordAll(t, s, actionsPassed)
 	st, _ = recordRunsStored(t, s)
 	wantByApp := []CheckRunRef{
-		{Name: appsCIOK, ID: 100, Conclusion: "success", AppID: 15368},
-		{Name: appsCIOK, ID: 200, Conclusion: "failure", AppID: 5341240},
+		{Name: appsCI, ID: 100, Conclusion: "success", AppID: 15368},
+		{Name: appsCI, ID: 200, Conclusion: "failure", AppID: 5341240},
 	}
 	if got := settledRunsByApp(t, st); !slices.Equal(got, wantByApp) {
 		t.Fatalf("after the named App's run is written again, check_runs_by_app is %+v, want %+v", got, wantByApp)
@@ -346,28 +346,28 @@ func TestMergeStatesKeepsEachAppsNewestRunInAnyOrder(t *testing.T) {
 		return State{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA}
 	}
 	check := func(id checkRunID, app, observedAt string) Check {
-		return Check{Name: appsCIOK, CheckRunID: id, Status: "completed", Conclusion: "success", ObservedAt: observedAt, AppID: app}
+		return Check{Name: appsCI, CheckRunID: id, Status: "completed", Conclusion: "success", ObservedAt: observedAt, AppID: app}
 	}
 	twoApps := head()
-	twoApps.Checks = map[string]Check{appsCIOK: check(200, appsOther, "2026-12-20T00:05:00Z")}
-	twoApps.ChecksByApp = map[string]map[string]AppRun{appsCIOK: {appsActions: check(100, appsActions, "2026-12-20T00:04:00Z").appRun()}}
+	twoApps.Checks = map[string]Check{appsCI: check(200, appsOther, "2026-12-20T00:05:00Z")}
+	twoApps.ChecksByApp = map[string]map[string]AppRun{appsCI: {appsActions: check(100, appsActions, "2026-12-20T00:04:00Z").appRun()}}
 	noApp := head()
-	noApp.Checks = map[string]Check{appsCIOK: check(100, "", "2026-12-20T00:04:00Z")}
+	noApp.Checks = map[string]Check{appsCI: check(100, "", "2026-12-20T00:04:00Z")}
 	newer := head()
-	newer.Checks = map[string]Check{appsCIOK: check(150, appsActions, "2026-12-20T00:04:30Z")}
-	want := map[string]map[string]AppRun{appsCIOK: {appsActions: newer.Checks[appsCIOK].appRun()}}
+	newer.Checks = map[string]Check{appsCI: check(150, appsActions, "2026-12-20T00:04:30Z")}
+	want := map[string]map[string]AppRun{appsCI: {appsActions: newer.Checks[appsCI].appRun()}}
 	for _, order := range [][]State{
 		{twoApps, noApp, newer}, {twoApps, newer, noApp}, {noApp, twoApps, newer},
 		{noApp, newer, twoApps}, {newer, twoApps, noApp}, {newer, noApp, twoApps},
 	} {
 		ids := make([]checkRunID, len(order))
 		for k, st := range order {
-			ids[k] = st.Checks[appsCIOK].CheckRunID
+			ids[k] = st.Checks[appsCI].CheckRunID
 		}
 		merged := MergeStates(order...)
-		if !reflect.DeepEqual(merged.ChecksByApp, want) || merged.Checks[appsCIOK].CheckRunID != 200 {
-			t.Errorf("records whose own runs of ci-ok are %v, folded in that order, keep run %d and the runs by App %+v; want run 200 and %+v",
-				ids, merged.Checks[appsCIOK].CheckRunID, merged.ChecksByApp, want)
+		if !reflect.DeepEqual(merged.ChecksByApp, want) || merged.Checks[appsCI].CheckRunID != 200 {
+			t.Errorf("records whose own runs of ci are %v, folded in that order, keep run %d and the runs by App %+v; want run 200 and %+v",
+				ids, merged.Checks[appsCI].CheckRunID, merged.ChecksByApp, want)
 		}
 	}
 }
@@ -400,10 +400,10 @@ func TestAWriteWithoutAnAppCompletesAKnownSecondaryRun(t *testing.T) {
 	run.AppID, run.Status, run.Conclusion, run.ObservedAt = "", "completed", "success", "2026-12-20T00:06:00Z"
 	recordAll(t, s, run)
 	st, _ := recordRunsStored(t, s)
-	if got := st.ChecksByApp[appsCIOK][namedApp]; got.CheckRunID != 100 || got.Status != "completed" || got.Conclusion != "success" {
+	if got := st.ChecksByApp[appsCI][namedApp]; got.CheckRunID != 100 || got.Status != "completed" || got.Conclusion != "success" {
 		t.Fatalf("the write without an App left App %s's run %+v, want run 100 completed with success", namedApp, got)
 	}
-	if got := st.Checks[appsCIOK]; got.CheckRunID != 200 || got.AppID != appsOther {
+	if got := st.Checks[appsCI]; got.CheckRunID != 200 || got.AppID != appsOther {
 		t.Fatalf("the write without an App replaced the other App's newer run: %+v", got)
 	}
 }

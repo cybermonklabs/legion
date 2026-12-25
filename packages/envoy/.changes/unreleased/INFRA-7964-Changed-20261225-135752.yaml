@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The merge bot's staging judge takes a group run's verdict only from its one job `ci`. A run of
+  the old split `ci.yaml`, whose verdict was its `ci-ok` job, no longer reads as green or red: it
+  gives no verdict. The CI gate that posted `ci-ok` names is withdrawn (INFRA-7964,
+  `d-ci-gate-withdrawn`), and `ci.yaml` runs one job, `ci`. `merge-bot-check staging` judges a
+  staging run the same way: it passes only a run whose one job is `ci`, and reads only that run's
+  `bazel-bep` artifact; a run with `ci-ok`, or with any job beside `ci`, fails. The runner
+  package's old comparison of a GitHub run of the split `ci.yaml` against a runner run, which no
+  production code called, is removed with its recorded runs.
+time: 2026-12-25T13:57:52Z
+custom:
+    Issue: INFRA-7964

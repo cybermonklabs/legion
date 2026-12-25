@@ -15,15 +15,16 @@ import (
 func TestStagingNamedFixtures(t *testing.T) {
 	for _, tc := range []fixtureCase{
 		{"synthetic-pass", 0, ""},
+		{"split-ci-ok-run", 3, "the run's jobs are not exactly one job ci"},
 		{"bot-actor", 0, ""},
 		{"wrong-actor", 1, "run 101 actor is octocat (583231)"},
 		{"actor-missing", 3, "run 101 actor is missing or unreadable"},
 		{"empty", 3, "jobs"},
-		{"dispatch-verdict-name", 1, "ci-ok (dispatch)"},
-		{"dispatch-private-names", 1, "private-names (dispatch)"},
-		{"title-beside-verdict", 1, "pr-title"},
-		{"verdict-missing", 1, "missing job ci-ok"},
-		{"private-names-failed", 1, "completed with failure"},
+		{"dispatch-verdict-name", 1, "not exactly one job ci"},
+		{"dispatch-private-names", 1, "not exactly one job ci"},
+		{"title-beside-verdict", 1, "not exactly one job ci"},
+		{"verdict-missing", 1, "not exactly one job ci"},
+		{"private-names-failed", 1, "not exactly one job ci"},
 		{"required-job-cancelled", 1, "cancelled"},
 		{"required-job-failed", 1, "failure"},
 		{"required-job-no-conclusion", 3, "completed"},
@@ -38,17 +39,17 @@ func TestStagingNamedFixtures(t *testing.T) {
 		{"wrong-event", 1, "workflow_dispatch"},
 		{"other-workflow", 1, ".github/workflows/ci.yaml"},
 		{"merge-ci-workflow", 1, `workflow ".github/workflows/merge-ci.yaml"`},
-		{"no-cache-evidence", 3, "bazel-bep-"},
+		{"no-cache-evidence", 3, "uploaded no bazel-bep artifact"},
 		{"native-cache-unset", 1, "remote cache"},
 		{"native-invocations-unreadable", 3, "invocation"},
 		{"native-read-disabled", 1, "cache read"},
 		{"native-writes-absent", 1, "native writes"},
 		{"native-writes-disabled", 1, "native writes"},
-		{"one-invocation-without-writes", 1, "bazel-bep-test-x86_64-1"},
+		{"one-invocation-without-writes", 1, "artifact bazel-bep invocation"},
 		{"bep-other-run", 3, "not this run's"},
 		{"bep-other-head", 3, "not this run's"},
 		{"re-run-replaces-artifacts", 3, "latest attempt is 2"},
-		{"all-legs-empty", 3, "all empty legs"},
+		{"all-legs-empty", 3, "incomplete Bazel invocation evidence"},
 	} {
 		t.Run(tc.name, func(t *testing.T) { checkFixture(t, "staging", tc) })
 	}
@@ -58,12 +59,6 @@ func TestStagingDistinguishesThePushRunFromPullRequestCI(t *testing.T) {
 	t.Parallel()
 	r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 	r.Repo = "cybermonklabs/legion"
-	verdict := r.Jobs[slices.IndexFunc(r.Jobs, func(j job) bool { return j.Name == "ci-ok" })]
-	verdict.Name = "ci"
-	r.Jobs = []job{verdict}
-	cache := r.Caches["bazel-bep-test-arm64-1"]
-	cache.Invocations[0].BEPComplete = true
-	r.Caches = map[string]stagingCache{"bazel-bep": cache}
 	for _, event := range []string{"push", "pull_request"} {
 		t.Run(event, func(t *testing.T) {
 			r.Run.Event = event
@@ -79,17 +74,21 @@ func TestStagingDistinguishesThePushRunFromPullRequestCI(t *testing.T) {
 	}
 }
 
-func TestStagingJudgesARecordedPushRunOfCIYAMLByItsConclusionsAlone(t *testing.T) {
+// TestStagingTakesNoVerdictFromARecordedPushRunOfTheSplitCIYAML replays a recorded push run of the
+// old split ci.yaml, whose verdict was its ci-ok job: no job of it is the one job ci, so it gives no
+// verdict, and its leg artifacts are not read.
+func TestStagingTakesNoVerdictFromARecordedPushRunOfTheSplitCIYAML(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{"staging", "--from-file", filepath.Join("testdata", "staging", "push-recorded-jobs.json")}, &stdout, &stderr)
 	want := []string{
 		"FAIL: run 49673787694 completed with failure, not success",
 		"FAIL: run 49673787694 actor is sjawhar-agent[bot] (329211056), not legion-implementer[bot] (343353655)",
 		"FAIL: run 49673787694 triggering_actor is sjawhar-agent[bot] (329211056), not legion-implementer[bot] (343353655)",
-		"FAIL: required job ci-ok (153051277099) completed with failure, not success",
+		"FAIL: the run's jobs are not exactly one job ci, the one job whose verdict the merge bot takes",
+		"UNKNOWN: run 49673787694 uploaded no bazel-bep artifact, so its native cache use is unread",
 	}
-	if got := strings.Split(strings.TrimSpace(stderr.String()), "\n"); code != 1 || stdout.Len() != 0 || !slices.Equal(got, want) {
-		t.Fatalf("exit=%d stdout=%q stderr lines=%q, want exit 1 and exactly %q", code, &stdout, got, want)
+	if got := strings.Split(strings.TrimSpace(stderr.String()), "\n"); code != 3 || stdout.Len() != 0 || !slices.Equal(got, want) {
+		t.Fatalf("exit=%d stdout=%q stderr lines=%q, want exit 3 and exactly %q", code, &stdout, got, want)
 	}
 }
 
@@ -170,7 +169,7 @@ func TestStagingReRunByAnotherActorIsRefused(t *testing.T) {
 	defer server.Close()
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
-	want := "UNKNOWN: run 101's latest attempt is 2, so its bazel-bep- artifacts may be a later attempt's"
+	want := "UNKNOWN: run 101's latest attempt is 2, so its bazel-bep artifact may be a later attempt's"
 	if code != 3 || strings.Contains(stdout.String(), "PASS") || strings.TrimSpace(stderr.String()) != want {
 		t.Fatalf("exit=%d stdout=%q stderr=%q, want exit 3 and exactly %q", code, &stdout, &stderr, want)
 	}

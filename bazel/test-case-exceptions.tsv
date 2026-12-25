@@ -23783,12 +23783,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot/mergebotstore:mergebotstore_test	go	["TestTestedBasesKeepsOnlyRequestedGitHubGroupEvidence"]	300	-
 //packages/envoy/internal/dispatch/mergebot/mergebotstore:mergebotstore_test	go	["TestUnclassifiedEndingLeavesAPassedLandingInFlight"]	300	-
 //packages/envoy/internal/dispatch/mergebot/mergebotstore:mergebotstore_test	go	["TestUntoldReaderUsesSparseMarkersInsteadOfToldHistory"]	300	-
-//packages/envoy/internal/dispatch/mergebot/runner:compare_test	go	["TestCompareGroupAgreesWithAFaithfulRunner"]	300	-
-//packages/envoy/internal/dispatch/mergebot/runner:compare_test	go	["TestMutatedRunsAreRedAndDisagree"]	300	-
-//packages/envoy/internal/dispatch/mergebot/runner:compare_test	go	["TestNativeVerdictAdmitsWhatCiOkAdmits"]	300	-
-//packages/envoy/internal/dispatch/mergebot/runner:compare_test	go	["TestNativeVerdictJudgesEachGroupRouteAsCiOkDoes"]	300	-
-//packages/envoy/internal/dispatch/mergebot/runner:compare_test	go	["TestNativeVerdictReproducesCiOk"]	300	-
-//packages/envoy/internal/dispatch/mergebot/runner:expression_test	go	["TestAdmitsEvent"]	60	["//packages/envoy/internal/dispatch/mergebot/runner:checks_inventory_test","go",["TestAdmitsEvent"]]
 //packages/envoy/internal/dispatch/mergebot/runner:runner_test	go	["TestEventPayloadCarriesEveryFieldAndOnlyItsKindsKeys"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestABotTakesTheDeploymentsPausesForEachIntervalItLeavesZero"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestABotTakesTheDeploymentsPausesForEachIntervalItLeavesZero"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding"]]

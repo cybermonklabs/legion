@@ -429,10 +429,6 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 		out.summary = append(out.summary, labelsNote)
 		return out
 	}
-	if len(r.LabelWrites) == 0 {
-		out.summary = append(out.summary, "the CI gate wrote no label that day, so no label write is required")
-		return out
-	}
 	r.checkLabelWrites(day, end, pulls, &out)
 	return out
 }
@@ -675,7 +671,7 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 				row.Number, row.Verdict, decided.at.Format(time.RFC3339Nano), heldLabel, write, labelWriterAppID)
 		}
 	}
-	out.summary = append(out.summary, fmt.Sprintf("the CI gate wrote %d labels that day; %d changed decisions were held to its label", len(r.LabelWrites), len(checked)))
+	out.summary = append(out.summary, fmt.Sprintf("Dispatch journalled %d label writes that day; %d changed decisions were held to its label", len(r.LabelWrites), len(checked)))
 }
 
 func (p dayPull) labeledAt(at time.Time) bool {

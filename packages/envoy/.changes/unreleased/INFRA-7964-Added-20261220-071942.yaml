@@ -11,8 +11,8 @@ body: |-
   the same opaque revision while the list stays the same. The check reports UNKNOWN when it
   cannot read the complete capture or all pages at the same revision. It fails on a captured
   event missing from the timing inputs, a 95th percentile over 30 seconds, an event with no
-  decided row, a Dispatch row timed by GitHub's clock, or, while the CI gate writes labels, a
-  changed verdict with no label write of Dispatch's after it. Every `merge-bot-check` subcommand
+  decided row, a Dispatch row timed by GitHub's clock, or a changed verdict with no label write
+  of Dispatch's after it. Every `merge-bot-check` subcommand
   now names a Dispatch read in its errors
   by the read's path below `/api/v2/`, such as `Dispatch merge-bot/journal: HTTP 404`.
 time: 2026-12-20T07:19:42Z
