@@ -1,0 +1,172 @@
+name: INFRA-8350 source-bound registry behavior and resources
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
+env:
+  REPAIRED_HEAD: 9aa625b6c96cfc5e0fd6d6d4f5a149c4c7f84fa1
+  HARNESS_DIR: .scratch-registry-behavior
+jobs:
+  registry-behavior:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 45
+    steps:
+    - name: Free disk space
+      run: |
+        df -h /
+        sudo rm -rf -- \
+          /usr/share/dotnet \
+          /usr/local/lib/android \
+          /opt/ghc \
+          /usr/local/.ghcup \
+          /opt/hostedtoolcache/CodeQL
+        df -h /
+    - name: Check out scratch carrier
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        fetch-depth: 2
+        filter: blob:none
+        persist-credentials: false
+    - name: Stage scratch harness and verify carrier boundary
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [[ ! $REPAIRED_HEAD =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::REPAIRED_HEAD must be set to the approved 40-hex commit SHA R before running." >&2
+          exit 2
+        fi
+        if [[ $REPAIRED_HEAD == 52a719633be58224c744abe2fff02f1390024d0b ]]; then
+          echo "::error::Refusing H 52a719633be58224c744abe2fff02f1390024d0b; this route is for repaired head R only." >&2
+          exit 2
+        fi
+
+        artifacts="$RUNNER_TEMP/resource-artifacts"
+        harness="$RUNNER_TEMP/resource-harness"
+        provenance="$artifacts/provenance"
+        mkdir -p "$harness" "$provenance"
+
+        carrier_sha=$(git rev-parse HEAD)
+        printf 'carrier_sha=%s\nrepaired_head=%s\ngithub_ref=%s\ngithub_run_id=%s\ngithub_run_attempt=%s\n' \
+          "$carrier_sha" "$REPAIRED_HEAD" "${GITHUB_REF:-}" "${GITHUB_RUN_ID:-}" "${GITHUB_RUN_ATTEMPT:-}" \
+          > "$provenance/carrier.txt"
+
+        [[ $(git rev-list --parents -n 1 HEAD | wc -w) == 2 ]]
+        if [[ $(git rev-parse HEAD^) != "$REPAIRED_HEAD" ]]; then
+          echo "::error::Scratch carrier must be one child commit of the approved R." >&2
+          exit 2
+        fi
+        git diff --name-status "$REPAIRED_HEAD" HEAD > "$provenance/carrier-name-status.txt"
+        git diff --name-only "$REPAIRED_HEAD" HEAD > "$provenance/carrier-diff-from-R.txt"
+        if [[ -n $(git diff --diff-filter=CDMRTUXB --name-only "$REPAIRED_HEAD" HEAD) ]]; then
+          echo "::error::Scratch carrier may add files only; source changes are refused." >&2
+          exit 2
+        fi
+        while IFS= read -r path; do
+          [[ -n $path ]] || continue
+          case $path in
+            .github/workflows/infra-8350-registry-behavior.yaml|"$HARNESS_DIR"/*) ;;
+            *)
+              printf '::error::Scratch carrier modifies unexpected path outside harness/workflow: %s\n' "$path" >&2
+              exit 2
+              ;;
+          esac
+        done < "$provenance/carrier-diff-from-R.txt"
+
+        for file in registry-route.sh registry-evidence.py fill-evidence.py fill-observer.py fill-observer-preflight.py external_sampler.py test_launcher.py analyze_external.py namespace_preflight.py validate_fixture.py; do
+          cp "$HARNESS_DIR/$file" "$harness/$file"
+        done
+        chmod 755 "$harness/registry-route.sh" "$harness/fill-observer.py" "$harness/fill-observer-preflight.py" \
+          "$harness/external_sampler.py" "$harness/test_launcher.py" "$harness/analyze_external.py" \
+          "$harness/namespace_preflight.py" "$harness/validate_fixture.py"
+        sha256sum "$harness"/* > "$provenance/harness-sha256.txt"
+        cat "$provenance/harness-sha256.txt"
+        cp -a "$harness" "$artifacts/harness"
+        cp .github/workflows/infra-8350-registry-behavior.yaml "$provenance/workflow.yaml"
+    - name: Check out exact repaired head R
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.REPAIRED_HEAD }}
+        fetch-depth: 1
+        filter: blob:none
+        clean: true
+        persist-credentials: false
+    - name: Verify clean R source and resolve comparison base
+      shell: bash
+      run: |
+        set -euo pipefail
+        provenance="$RUNNER_TEMP/resource-artifacts/provenance"
+        head=$(git rev-parse HEAD)
+        if [[ $head != "$REPAIRED_HEAD" ]]; then
+          printf '::error::Checked out %s, expected exact R %s.\n' "$head" "$REPAIRED_HEAD" >&2
+          exit 2
+        fi
+        if [[ -n $(git status --porcelain) ]]; then
+          echo "::error::Checked out R working tree is not clean." >&2
+          git status --short >&2
+          exit 2
+        fi
+
+        bash bazel/fetch-main-history.sh
+        base=$(git merge-base HEAD origin/main)
+        if [[ ! $base =~ ^[0-9a-f]{40}$ ]]; then
+          printf '::error::Invalid comparison merge-base %s.\n' "$base" >&2
+          exit 2
+        fi
+
+        {
+          printf 'head=%s\n' "$head"
+          printf 'merge_base=%s\n' "$base"
+          printf 'uid=%s\n' "$(id -u)"
+          printf 'nproc=%s\n' "$(nproc)"
+          printf 'host_cpus=%s\n' "$(getconf _NPROCESSORS_ONLN)"
+          printf 'gomaxprocs=%s\n' "${GOMAXPROCS:-unset}"
+          printf 'uname=%s\n' "$(uname -a)"
+          printf 'affinity=%s\n' "$(taskset -pc $$)"
+          printf 'cpu_max=%s\n' "$(cat /sys/fs/cgroup/cpu.max 2>&1 || true)"
+          printf 'memory_max=%s\n' "$(cat /sys/fs/cgroup/memory.max 2>&1 || true)"
+          free -m
+        } > "$provenance/machine.txt"
+        cat "$provenance/machine.txt"
+
+        {
+          printf 'LEGION_BASE_SHA=%s\n' "$base"
+          printf 'LEGION_BASE_KIND=pull-request\n'
+          printf 'REGISTRY_MODE=head\n'
+          printf 'REGISTRY_BASE_SHA=%s\n' "$base"
+          printf 'REGISTRY_HEAD_SHA=%s\n' "$head"
+          printf 'TESTED_SHA=%s\n' "$head"
+        } >> "$GITHUB_ENV"
+    - name: Set up pinned Bazel without remote action-cache credentials
+      uses: ./.github/actions/setup-bazel
+      with:
+        host-go: 'true'
+        export-go-env: 'true'
+    - name: Stage comparison-base snapshots
+      shell: bash
+      run: |
+        set -euo pipefail
+        snapshots="$RUNNER_TEMP/change-base"
+        python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$snapshots"
+        printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
+    - name: Run ordinary/fold, observe first fill, measure formatter cold and warm, and run controls
+      shell: bash
+      env:
+        RESOURCE_OUT: ${{ runner.temp }}/resource-artifacts/out
+      run: |
+        set -euo pipefail
+        log="$RUNNER_TEMP/resource-artifacts/route.log"
+        bash "$RUNNER_TEMP/resource-harness/registry-route.sh" 2>&1 | tee "$log"
+    - name: Upload measurement artifacts
+      if: always()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: registry-resource-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/resource-artifacts
+        retention-days: 14
+        if-no-files-found: error
+'on':
+  push:
+    branches:
+    - scratch/INFRA-8350-registry-behavior-*
