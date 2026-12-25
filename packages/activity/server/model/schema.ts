@@ -227,6 +227,17 @@ const surfacePreparations: Migration = {
   ) WITHOUT ROWID, STRICT;`,
 };
 
+const surfaceHistoryStatus: Migration = {
+  id: "core.019",
+  sql: `CREATE TABLE surface_history_status (
+    surface TEXT PRIMARY KEY,
+    last_attempt_at INTEGER,
+    failed_waits INTEGER NOT NULL,
+    last_failed_at INTEGER,
+    reason TEXT
+  ) WITHOUT ROWID, STRICT;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -246,6 +257,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     stageMarksMissing,
     refreshTimes,
     surfacePreparations,
+    surfaceHistoryStatus,
     ...migrations,
   ];
   const ids = new Set<string>();

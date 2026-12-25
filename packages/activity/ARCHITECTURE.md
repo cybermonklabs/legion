@@ -53,8 +53,15 @@ That rule holds for the core's own reads.
 A surface's refresh step never stops the generation: when its preparation or its write fails, or both together take longer than the budget (`surfaceStepBudgetMs`, 60 s, counted from the start of the surface phase), the generation publishes without that surface's write, the surface's tables keep their last good preparation, and the next refresh tries again.
 Surfaces prepare at the same time, and each write runs in a savepoint of its own, so a write that fails half way leaves its tables as they were.
 The steps of one surface are kept or dropped together: when one fails, the others are stopped.
-`surface_preparations` keeps, for each surface, the generation of its last kept write, from which UTC day its data is complete, and its last failure; a surface page shows them in its coverage notice ("This page's data is from <time>: <reason>", or "Data from <day>; earlier days are loading").
-A first fill larger than the budget goes in parts, one UTC day at a time, newest first; a part is no failure.
+`surface_preparations` keeps, for each surface, the generation of its last kept write, the exact time from which its data is complete, and its last failure.
+A first fill larger than the budget goes in parts, newest first.
+Surfaces with a history step fill older data during the writer's wait, leaving 20 seconds before the next refresh.
+The partial surface whose last full turn was oldest fills first and keeps the wait until it completes or stops making progress.
+A completion can leave time for the next surface.
+History reads in short statements against the committed cut.
+Its short write and the earlier checkpoint commit together while the generation and previous checkpoint still match.
+History failure keeps current data and its age.
+Coverage shows the last history error after three full turns without a part.
 Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time (the store's view reaches its stored key only through a project predicate), and a project whose read fails publishes without its stage marks.
 The coverage then says "Stage marks of <project> are missing since <time> UTC: <cause>", with the time of the first refresh that failed and the cause of the last one, such as "the store refused the read because it ran out of memory (ClickHouse 241)"; the next refresh whose read works has the marks again.
 The note shows only in a selection that can hold that project's issues: that project, an issue scope with one of its issues, or all projects; the reader finds the note's project from `stage_marks_missing`, not from the sentence.
@@ -188,10 +195,14 @@ A session's inspector starts reading the first transcript page when it opens, an
    Pass the supplied abort signal to each read, and let its abort throw: it also aborts when the step passes the budget.
    `context.last` is the surface's last good preparation: an incremental step reads changes since it, not since the core's previous generation, so a failed refresh loses nothing.
    `context.db` is the read model, read only while steps prepare.
-   Return a synchronous function to write the prepared records to SQLite, or `{ write, completeFrom }` for one part of a fill that goes one UTC day at a time.
+   Return a synchronous function to write the prepared records to SQLite, or `{ write, completeFrom }` for one part of a fill.
    The writer runs that function in the transaction that publishes the core generation, in a savepoint of its own; write only the surface's own tables.
    The new core data and its generation stamps are visible to the surface steps inside that transaction.
    Do not call a source or retain the writer connection in that function; change state outside the database only in the step's `published(generation)`, which runs after the commit when the write was kept.
+   A surface with `prepareHistory` uses its foreground step to refresh current and already recorded data.
+   Register at most one history step per surface.
+   The step receives the current published cut and makes one checkpoint of earlier work or returns `null` when no part is ready.
+   Paginated and cached reads of a partial surface include its checkpoint as well as the generation.
    A surface page calls `markSurfaceAge(receipt, surfacePreparation(db, name))` so its coverage notice says when its data is older or still loading.
    A page that joins its tables with the core's checks that the surface's last kept write is in the receipt's generation; otherwise it computes from the current core tables (as the Timeline's issue ranks do) or says that it is behind.
    A fill in parts that a page joins with the core's tables stores what each part needs with the part, or joins at read time against the current core tables, so a page never mixes generations.

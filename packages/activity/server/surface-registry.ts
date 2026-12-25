@@ -1,4 +1,5 @@
 import { openModel, type TimeRange } from "./model";
+import { fillSurfaceHistory } from "./model/surface-history";
 import type { StoreReader } from "./sources/store";
 import type { Sources } from "./sources/types";
 import type {
@@ -11,11 +12,20 @@ import type {
 export function registerSurfaces(surfaces: readonly SurfaceModule[], store: StoreReader) {
   if (surfaces.length === 0) throw new Error("The Activity build has no registered surfaces.");
   const migrations = surfaces.flatMap((surface) => surface.migrations ?? []);
-  // Built at the first refresh, in the writer process: a surface may read its settings from the
-  // writer's environment, which the service process need not have.
-  let steps: ReturnType<NonNullable<SurfaceModule["refresh"]>>[number][] | undefined;
-  const refreshSteps = () =>
-    (steps ??= surfaces.flatMap((surface) => surface.refresh?.(store) ?? []));
+  let steps: ReturnType<NonNullable<SurfaceModule["refresh"]>> | undefined;
+  function refreshSteps() {
+    if (steps) return steps;
+    const configured = surfaces.flatMap((surface) => surface.refresh?.(store) ?? []);
+    const history = new Set<string>();
+    for (const { surface, prepareHistory } of configured) {
+      if (!prepareHistory) continue;
+      if (history.has(surface))
+        throw new Error(`Duplicate Activity history callback for ${surface}.`);
+      history.add(surface);
+    }
+    steps = configured;
+    return steps;
+  }
   const processes = new Map<string, SurfaceProcess>();
   for (const { surfaceProcess } of surfaces) {
     if (!surfaceProcess) continue;
@@ -46,6 +56,9 @@ export function registerSurfaces(surfaces: readonly SurfaceModule[], store: Stor
           onOperation?: (operation: string) => void
         ) {
           return model.refresh(sources, range, signal, refreshSteps, { onOperation });
+        },
+        fillHistory(budgetEndsAt: number, signal: AbortSignal) {
+          return fillSurfaceHistory(model, path, refreshSteps, budgetEndsAt, signal);
         },
       };
     },
