@@ -224,11 +224,166 @@ func snapshot(t *testing.T, service *Service, artifactID string) {
 	}
 }
 
+// roundTripGroups splits roundTripRows between top-level tests, each within one small Bazel target:
+// the rows of the byte bound run a few to a test, and each row of the decode cap is a test of its
+// own.
+var roundTripGroups = rowGroups{
+	"TestTheRenderersWritersRoundTripOnEveryWritePath": {
+		"a seed upload",
+		"a replacement upload",
+		"an insert over the unsettled room",
+		"an inline replace whose text holds a fence line",
+		"an inline delete that brings an HTML tag to the line a hard break opens",
+		"a suggestion accepted over the unsettled room",
+		"an ask block's write over the unsettled room",
+		"a browser's write settled",
+		"a snapshot of the unsettled room",
+		"a named-version of the unsettled room",
+		"a peer's edit during settlement",
+	},
+	"TestTheRenderersWritersRoundTripTheShrinkRuleAtTheByteBound": {
+		"the byte bound/the shrink rule",
+		"the byte bound/front matter x",
+	},
+	"TestTheRenderersWritersRoundTripANamedVersionOfATitleAtTheByteBound": {
+		"the byte bound/a named-version of a browser's title of many line breaks",
+		"the byte bound/a browser's edit of a title of many line breaks",
+		"the byte bound/a seed at the limit holding a title of many line breaks",
+	},
+	"TestTheRenderersWritersRoundTripASnapshotOfATitleAtTheByteBound": {
+		"the byte bound/a snapshot of a browser's title of many line breaks",
+		"the byte bound/an upload of a title of many line breaks",
+		"the byte bound/byte for byte at the bound",
+	},
+	"TestTheRenderersWritersRoundTripTheShortestSpellingsAtTheByteBound": {
+		"the byte bound/the shortest delimiter fits",
+		"the byte bound/the rule walks from the document's end",
+		"the byte bound/the shortest spelling of mixed line feeds fits",
+	},
+	"TestTheRenderersWritersRoundTripTheRulesLossesAtTheByteBound": {
+		"the byte bound/the rule loses more than the fewest",
+		"the byte bound/a browser's edit the fit brings within by writing a stepped title raw",
+		"the byte bound/an upload spelled at no rung loses near the bound",
+	},
+	"TestTheRenderersWritersRoundTripAnInsertPastTheCapWithNoRoomOpen": {
+		"the decode cap/an insert whose spelling would pass the cap, no room open",
+	},
+	"TestTheRenderersWritersRoundTripAnInsertPastTheCapWithARoomOpen": {
+		"the decode cap/an insert whose spelling would pass the cap, a room open",
+	},
+	"TestTheRenderersWritersRoundTripAnInsertAtTheByteBoundPastTheCapWithNoRoomOpen": {
+		"the decode cap/an insert at the byte bound whose spelling would pass the cap, no room open",
+	},
+	"TestTheRenderersWritersRoundTripAnInsertAtTheByteBoundPastTheCapWithARoomOpen": {
+		"the decode cap/an insert at the byte bound whose spelling would pass the cap, a room open",
+	},
+	"TestTheRenderersWritersRoundTripAnHTMLFallbackThenASnapshotAtTheCap": {
+		"the decode cap/an insert at the byte bound whose HTML value takes its fallback, then a snapshot",
+	},
+	"TestTheRenderersWritersRoundTripAnHTMLFallbackThenANamedVersionAtTheCap": {
+		"the decode cap/an insert at the byte bound whose HTML value takes its fallback, then a named-version",
+	},
+	"TestTheRenderersWritersRoundTripATitleOnlyFallbackPastTheCap": {
+		"the decode cap/an insert at the byte bound whose only shape is a title, its fallback past the cap",
+	},
+	"TestTheRenderersWritersRoundTripASettlementAtTheCap": {
+		"the decode cap/a settlement at the cap",
+		"the decode cap/a settlement whose history's clocks pass the cap and whose repair fits",
+	},
+	"TestTheRenderersWritersRoundTripASettlementAtTheCapPastTheByteBound": {
+		"the decode cap/a settlement at the cap of a document past the byte bound",
+	},
+	"TestTheRenderersWritersRoundTripAnEditPastTheCapAsWritten": {
+		"the decode cap/past the cap as written",
+	},
+}
+
 func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 	t.Parallel()
+	roundTripRows(t)
+}
+
+func TestTheRenderersWritersRoundTripTheShrinkRuleAtTheByteBound(t *testing.T) {
+	t.Parallel()
+	roundTripRows(t)
+}
+
+func TestTheRenderersWritersRoundTripANamedVersionOfATitleAtTheByteBound(t *testing.T) {
+	t.Parallel()
+	roundTripRows(t)
+}
+
+func TestTheRenderersWritersRoundTripASnapshotOfATitleAtTheByteBound(t *testing.T) {
+	t.Parallel()
+	roundTripRows(t)
+}
+
+func TestTheRenderersWritersRoundTripTheShortestSpellingsAtTheByteBound(t *testing.T) {
+	t.Parallel()
+	roundTripRows(t)
+}
+
+func TestTheRenderersWritersRoundTripTheRulesLossesAtTheByteBound(t *testing.T) {
+	t.Parallel()
+	roundTripRows(t)
+}
+
+//nolint:paralleltest // the decode-cap rows run alone (roundTripRows).
+func TestTheRenderersWritersRoundTripAnInsertPastTheCapWithNoRoomOpen(t *testing.T) {
+	roundTripRows(t)
+}
+
+//nolint:paralleltest // the decode-cap rows run alone (roundTripRows).
+func TestTheRenderersWritersRoundTripAnInsertPastTheCapWithARoomOpen(t *testing.T) {
+	roundTripRows(t)
+}
+
+//nolint:paralleltest // the decode-cap rows run alone (roundTripRows).
+func TestTheRenderersWritersRoundTripAnInsertAtTheByteBoundPastTheCapWithNoRoomOpen(t *testing.T) {
+	roundTripRows(t)
+}
+
+//nolint:paralleltest // the decode-cap rows run alone (roundTripRows).
+func TestTheRenderersWritersRoundTripAnInsertAtTheByteBoundPastTheCapWithARoomOpen(t *testing.T) {
+	roundTripRows(t)
+}
+
+//nolint:paralleltest // the decode-cap rows run alone (roundTripRows).
+func TestTheRenderersWritersRoundTripAnHTMLFallbackThenASnapshotAtTheCap(t *testing.T) {
+	roundTripRows(t)
+}
+
+//nolint:paralleltest // the decode-cap rows run alone (roundTripRows).
+func TestTheRenderersWritersRoundTripAnHTMLFallbackThenANamedVersionAtTheCap(t *testing.T) {
+	roundTripRows(t)
+}
+
+//nolint:paralleltest // the decode-cap rows run alone (roundTripRows).
+func TestTheRenderersWritersRoundTripATitleOnlyFallbackPastTheCap(t *testing.T) {
+	roundTripRows(t)
+}
+
+//nolint:paralleltest // the decode-cap rows run alone (roundTripRows).
+func TestTheRenderersWritersRoundTripASettlementAtTheCap(t *testing.T) {
+	roundTripRows(t)
+}
+
+//nolint:paralleltest // the decode-cap rows run alone (roundTripRows).
+func TestTheRenderersWritersRoundTripASettlementAtTheCapPastTheByteBound(t *testing.T) {
+	roundTripRows(t)
+}
+
+//nolint:paralleltest // the decode-cap rows run alone (roundTripRows).
+func TestTheRenderersWritersRoundTripAnEditPastTheCapAsWritten(t *testing.T) {
+	roundTripRows(t)
+}
+
+// roundTripRows runs t's rows of roundTripGroups.
+func roundTripRows(t *testing.T) {
+	rows := roundTripGroups.runner(t)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 
-	t.Run("a seed upload", func(t *testing.T) {
+	rows.run(t, "a seed upload", func(t *testing.T) {
 		t.Parallel()
 		service, artifactID, logs := roundTripService(t)
 		var written WrittenText
@@ -246,7 +401,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		requireLossLines(t, logs, "seed", "")
 	})
 
-	t.Run("a replacement upload", func(t *testing.T) {
+	rows.run(t, "a replacement upload", func(t *testing.T) {
 		t.Parallel()
 		service, artifactID, logs := roundTripService(t)
 		seedRoom(t, service, artifactID, "Start.\n", nil)
@@ -265,7 +420,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		requireLossLines(t, logs, "replace", "")
 	})
 
-	t.Run("an insert over the unsettled room", func(t *testing.T) {
+	rows.run(t, "an insert over the unsettled room", func(t *testing.T) {
 		t.Parallel()
 		service, artifactID, logs := roundTripService(t)
 		seedRoom(t, service, artifactID, "Start.\n", roundTripLossyRoom())
@@ -290,7 +445,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		requireLossLines(t, logs, "edit", "nearest-spelling", roundTripLosses...)
 	})
 
-	t.Run("an inline replace whose text holds a fence line", func(t *testing.T) {
+	rows.run(t, "an inline replace whose text holds a fence line", func(t *testing.T) {
 		t.Parallel()
 		for _, with := range []string{"x <!--\n~~~\n-->", "`a\n~~~\nb`"} {
 			service, artifactID, _ := roundTripService(t)
@@ -313,7 +468,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 
 	// The line a hard break opens is written four columns in, so HTML that the delete brings to
 	// its start stays inline HTML: the tree reads back as written, and nothing is lost.
-	t.Run("an inline delete that brings an HTML tag to the line a hard break opens", func(t *testing.T) {
+	rows.run(t, "an inline delete that brings an HTML tag to the line a hard break opens", func(t *testing.T) {
 		t.Parallel()
 		service, artifactID, logs := roundTripService(t)
 		seedRoom(t, service, artifactID, "Start.\n", &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{
@@ -333,7 +488,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		requireLossLines(t, logs, "edit", "")
 	})
 
-	t.Run("a suggestion accepted over the unsettled room", func(t *testing.T) {
+	rows.run(t, "a suggestion accepted over the unsettled room", func(t *testing.T) {
 		t.Parallel()
 		service, artifactID, logs := roundTripService(t)
 		seedRoom(t, service, artifactID, "The quick brown fox\n", nil)
@@ -351,7 +506,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		requireLossLines(t, logs, "suggestion", "nearest-spelling", "writer=html shape=not-one-construct")
 	})
 
-	t.Run("an ask block's write over the unsettled room", func(t *testing.T) {
+	rows.run(t, "an ask block's write over the unsettled room", func(t *testing.T) {
 		t.Parallel()
 		service, artifactID, logs := roundTripService(t)
 		seedServiceText(t, service, artifactID, askFixture+"\nContext.\n")
@@ -372,7 +527,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		requireLossLines(t, logs, "ask-block", "nearest-spelling", "writer=html shape=not-one-construct")
 	})
 
-	t.Run("a browser's write settled", func(t *testing.T) {
+	rows.run(t, "a browser's write settled", func(t *testing.T) {
 		t.Parallel()
 		service, artifactID, logs := roundTripService(t)
 		seedRoom(t, service, artifactID, "Start.\n", roundTripLossyRoom())
@@ -400,7 +555,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 	// A version of a room no settlement has repaired yet stores the room's shapes no markdown spells
 	// in their nearest spelling.
 	for _, version := range versionWrites {
-		t.Run("a "+version.path+" of the unsettled room", func(t *testing.T) {
+		rows.run(t, "a "+version.path+" of the unsettled room", func(t *testing.T) {
 			t.Parallel()
 			service, artifactID, logs := roundTripService(t)
 			seedRoom(t, service, artifactID, "Start.\n", roundTripLossyRoom())
@@ -414,7 +569,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		})
 	}
 
-	t.Run("a peer's edit during settlement", func(t *testing.T) {
+	rows.run(t, "a peer's edit during settlement", func(t *testing.T) {
 		t.Parallel()
 		lossyEdit := func(text string) func(*pmdoc.Node) *pmdoc.Node {
 			return func(tree *pmdoc.Node) *pmdoc.Node { return withHTMLParagraph(tree, text) }
@@ -472,7 +627,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 	// n bytes of paragraphs that every build writes as they are, each ending in a blank line; an
 	// upload's own bytes stay within the bound by references (referenced), each usage of which every
 	// build writes inline, longer than the upload sends it.
-	t.Run("the byte bound", func(t *testing.T) {
+	rows.within(t, "the byte bound", func(t *testing.T, rows rowRunner) {
 		t.Parallel()
 		plain := func(n int) string {
 			line := strings.Repeat("filler ", 13) + "end"
@@ -489,7 +644,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		breaks := strings.Repeat("a\n\n", 200) + "b"
 		spelledBreaks := strings.Repeat("a\n&#10;", 200) + "b"
 		spacedBreaks := strings.Repeat("a  ", 200) + "b"
-		t.Run("an upload of a title of many line breaks", func(t *testing.T) {
+		rows.run(t, "an upload of a title of many line breaks", func(t *testing.T) {
 			t.Parallel()
 			service, artifactID, logs := roundTripService(t)
 			seedRoom(t, service, artifactID, "Start.\n", nil)
@@ -513,7 +668,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			requireStored(t, service, artifactID, want, nil)
 			requireLossLines(t, logs, "replace", "bound", "writer=title shape=line-break")
 		})
-		t.Run("a browser's edit of a title of many line breaks", func(t *testing.T) {
+		rows.run(t, "a browser's edit of a title of many line breaks", func(t *testing.T) {
 			t.Parallel()
 			service, artifactID, logs := roundTripService(t)
 			filler := plain(pmdoc.MaxDocumentBytes - 2 - len(titled(breaks)))
@@ -525,7 +680,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		// A version of the room the browser left, which no settlement has repaired, stores it within
 		// the bound as the settlement would, the room as written.
 		for _, version := range versionWrites {
-			t.Run("a "+version.path+" of a browser's title of many line breaks", func(t *testing.T) {
+			rows.run(t, "a "+version.path+" of a browser's title of many line breaks", func(t *testing.T) {
 				t.Parallel()
 				service, artifactID, logs := roundTripService(t)
 				filler := plain(pmdoc.MaxDocumentBytes - 2 - len(titled(breaks)))
@@ -542,7 +697,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 				requireLossLines(t, logs, version.path, "bound", "writer=title shape=line-break")
 			})
 		}
-		t.Run("a seed at the limit holding a title of many line breaks", func(t *testing.T) {
+		rows.run(t, "a seed at the limit holding a title of many line breaks", func(t *testing.T) {
 			t.Parallel()
 			service, artifactID, logs := roundTripService(t)
 			filler := plain(pmdoc.MaxDocumentBytes - 1 - len(referenced.written) - len(titled(breaks)))
@@ -565,7 +720,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			requireStored(t, service, artifactID, want, nil)
 			requireLossLines(t, logs, "seed", "bound", "writer=title shape=line-break")
 		})
-		t.Run("the shortest spelling of mixed line feeds fits", func(t *testing.T) {
+		rows.run(t, "the shortest spelling of mixed line feeds fits", func(t *testing.T) {
 			t.Parallel()
 			service, artifactID, logs := roundTripService(t)
 			markdown := plain(pmdoc.MaxDocumentBytes-2-len(titled(spelledBreaks))) + titled(spelledBreaks)
@@ -582,7 +737,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			requireStored(t, service, artifactID, markdown, parsed(t, markdown))
 			requireLossLines(t, logs, "seed", "")
 		})
-		t.Run("the shortest delimiter fits", func(t *testing.T) {
+		rows.run(t, "the shortest delimiter fits", func(t *testing.T) {
 			t.Parallel()
 			service, artifactID, logs := roundTripService(t)
 			spelled := "see [x](https://u.test 'a\"\n&#10;b')\n"
@@ -608,7 +763,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		// which like the room holds no seed of a parse, is spelled within the bound (seedInForm):
 		// the fit writes the last stepped title raw again, which loses nothing. The settlement
 		// versions that spelling, the bytes the upload stores.
-		t.Run("a browser's edit the fit brings within by writing a stepped title raw", func(t *testing.T) {
+		rows.run(t, "a browser's edit the fit brings within by writing a stepped title raw", func(t *testing.T) {
 			t.Parallel()
 			service, artifactID, logs := roundTripService(t)
 			stepped := titled("a\n&#10;b") + "\n" + strings.Repeat("` &\n`` ` [x](https://u.test \"a\nb\")\n\n", 10)
@@ -673,7 +828,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		// the release before's double quotes, two bytes longer. The release before takes the upload,
 		// since it writes the two titles after it a byte shorter each, as they misread, and near the
 		// bound those two titles lose their line breaks, though the upload fit and read back.
-		t.Run("an upload spelled at no rung loses near the bound", func(t *testing.T) {
+		rows.run(t, "an upload spelled at no rung loses near the bound", func(t *testing.T) {
 			t.Parallel()
 			service, artifactID, logs := roundTripService(t)
 			heading := titled("a\n\\# b")
@@ -702,7 +857,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			requireStored(t, service, artifactID, want, nil)
 			requireLossLines(t, logs, "replace", "bound", "writer=title shape=line-break", "writer=title shape=line-break")
 		})
-		t.Run("front matter x", func(t *testing.T) {
+		rows.run(t, "front matter x", func(t *testing.T) {
 			t.Parallel()
 			service, artifactID, logs := roundTripService(t)
 			filler := strings.TrimSuffix(plain(pmdoc.MaxDocumentBytes-len("x\n\n")-3), "\n")
@@ -713,7 +868,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			requireStored(t, service, artifactID, "x\n\n"+filler, nil)
 			requireLossLines(t, logs, "settlement-repair", "bound", "writer=frontmatter shape=paragraph-text")
 		})
-		t.Run("the rule loses more than the fewest", func(t *testing.T) {
+		rows.run(t, "the rule loses more than the fewest", func(t *testing.T) {
 			t.Parallel()
 			service, artifactID, logs := roundTripService(t)
 			spelled := titled("a\n&#10;b\n&#10;c\n&#10;d")
@@ -723,7 +878,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			requireStored(t, service, artifactID, filler+titled("a  b  c  d"), nil)
 			requireLossLines(t, logs, "settlement-repair", "bound", "writer=title shape=line-break")
 		})
-		t.Run("the rule walks from the document's end", func(t *testing.T) {
+		rows.run(t, "the rule walks from the document's end", func(t *testing.T) {
 			t.Parallel()
 			service, artifactID, logs := roundTripService(t)
 			code := "```a&#10;b\nx\n```\n\n"
@@ -734,7 +889,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			requireStored(t, service, artifactID, code+filler+titled("a  b"), nil)
 			requireLossLines(t, logs, "settlement-repair", "bound", "writer=title shape=line-break")
 		})
-		t.Run("the shrink rule", func(t *testing.T) {
+		rows.run(t, "the shrink rule", func(t *testing.T) {
 			t.Parallel()
 			service, artifactID, _ := roundTripService(t)
 			seedRoom(t, service, artifactID, "Start.\n", parsed(t, plain(pmdoc.MaxDocumentBytes+64)+titled("a\n&#10;b")))
@@ -752,7 +907,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 				t.Fatalf("an edit growing the document = %v, want 413", err)
 			}
 		})
-		t.Run("byte for byte at the bound", func(t *testing.T) {
+		rows.run(t, "byte for byte at the bound", func(t *testing.T) {
 			t.Parallel()
 			service, artifactID, logs := roundTripService(t)
 			tail := "```a\tb\nx\n```\n\n" + titled("a\nb")
@@ -777,14 +932,14 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 
 	// The decode-cap rows hold a history within a few structs of maxUpdateItems each, and run alone:
 	// such a history peaked at 535 MiB resident (TestAnUploadPastTheDecodeCapRebuildsTheDocument).
-	t.Run("the decode cap", func(t *testing.T) {
+	rows.within(t, "the decode cap", func(t *testing.T, rows rowRunner) {
 		htmlLosses := slices.Repeat([]string{"writer=html shape=not-one-construct"}, nearCapHTML)
 		for _, open := range []bool{false, true} {
 			name := "no room open"
 			if open {
 				name = "a room open"
 			}
-			t.Run("an insert whose spelling would pass the cap, "+name, func(t *testing.T) {
+			rows.run(t, "an insert whose spelling would pass the cap, "+name, func(t *testing.T) {
 				service, artifactID, logs := roundTripService(t)
 				inserted := parsed(t, "Inserted.\n").Children[0]
 				written := nearCapHistory(t, service, artifactID, insertRoom(t, inserted))
@@ -843,7 +998,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			if open {
 				name = "a room open"
 			}
-			t.Run("an insert at the byte bound whose spelling would pass the cap, "+name, func(t *testing.T) {
+			rows.run(t, "an insert at the byte bound whose spelling would pass the cap, "+name, func(t *testing.T) {
 				service, artifactID, logs := roundTripService(t)
 				const title = "a\n\nb"
 				written := nearCapHistory(t, service, artifactID, insertRoom(t, parsed(t, "Inserted.\n").Children[0]), nearBoundText(), titledParagraph(title))
@@ -886,7 +1041,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		// keeps its faithful spelling. The write logs that value once, as removed, and a version in
 		// its transaction stores the write's rendering, so it logs no node the write logged.
 		for _, version := range versionWrites {
-			t.Run("an insert at the byte bound whose HTML value takes its fallback, then a "+version.path, func(t *testing.T) {
+			rows.run(t, "an insert at the byte bound whose HTML value takes its fallback, then a "+version.path, func(t *testing.T) {
 				service, artifactID, logs := roundTripService(t)
 				written := nearCapHistory(t, service, artifactID, insertRoom(t, parsed(t, "Inserted.\n").Children[0]), nearBoundText(), titledParagraph("a\n\nb"), htmlAfterText())
 				inserted := paddedParagraph(t, written, "Inserted", pmdoc.MaxDocumentBytes-2, namedLossRendering)
@@ -915,7 +1070,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		// cap too, versions that rendering of its read. Each logs the title once with both causes:
 		// the bound gave the store the fallback, and the decode cap left the room and the history the
 		// title as written.
-		t.Run("an insert at the byte bound whose only shape is a title, its fallback past the cap", func(t *testing.T) {
+		rows.run(t, "an insert at the byte bound whose only shape is a title, its fallback past the cap", func(t *testing.T) {
 			service, artifactID, logs := roundTripService(t)
 			const title = "a\n\nb"
 			written := nearCapHistoryHolding(t, service, artifactID, 0, titleFallbackRoom(t, parsed(t, "Inserted.\n").Children[0]), nearBoundText(), titledParagraph(title))
@@ -938,7 +1093,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			requireLossCauses(t, logs, "settlement", titleLoss)
 			requireHistoryKept(t, service, artifactID, head)
 		})
-		t.Run("a settlement at the cap", func(t *testing.T) {
+		rows.run(t, "a settlement at the cap", func(t *testing.T) {
 			service, artifactID, logs := roundTripService(t)
 			written := nearCapHistory(t, service, artifactID, nil)
 			want, err := pmdoc.Render(written)
@@ -966,7 +1121,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		// settlement versions that spelling, which fits as the base's own bytes do, the room as
 		// written, and logs what it stores: each HTML value at the decode cap, the title at both the
 		// bound and the decode cap.
-		t.Run("a settlement at the cap of a document past the byte bound", func(t *testing.T) {
+		rows.run(t, "a settlement at the cap of a document past the byte bound", func(t *testing.T) {
 			service, artifactID, logs := roundTripService(t)
 			written := nearCapHistory(t, service, artifactID, func(*pmdoc.Node) int { return 16 }, nearBoundText(), titledParagraph("a\n\nb"))
 			typed := paddedParagraph(t, written, "Typed", pmdoc.MaxDocumentBytes-2, namedLossRendering)
@@ -980,7 +1135,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			requireNamedLossVersion(t, service, artifactID, "a\n\nb", true)
 			requireBothCauses(t, logs, "settlement")
 		})
-		t.Run("a settlement whose history's clocks pass the cap and whose repair fits", func(t *testing.T) {
+		rows.run(t, "a settlement whose history's clocks pass the cap and whose repair fits", func(t *testing.T) {
 			service, artifactID, logs := roundTripService(t)
 			deletedText(t, service, artifactID)
 			settleBrowserWrite(t, service, artifactID)
@@ -995,7 +1150,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		})
 		// An edit whose tree as written passes the cap is stored as a fresh history where no room of
 		// the document may be open, as the base stores it (rebuildUpload).
-		t.Run("past the cap as written", func(t *testing.T) {
+		rows.run(t, "past the cap as written", func(t *testing.T) {
 			service, artifactID, _ := roundTripService(t)
 			nearCapHistory(t, service, artifactID, nil)
 			head := historyHeadOf(t, service, artifactID)

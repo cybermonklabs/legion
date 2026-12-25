@@ -13,14 +13,57 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A settlement's spelling repair is counted on the room's own state and written in one transaction
-// of the room's document (settlement.repairSpelling): a second update log the test opens on the
-// room's document records the updates in commit order, the hooks afterSettleRepairCounted and
-// afterSettleRepairChecked let a peer's update land after the count and inside the transaction,
-// and spellingRepairs counts the rounds and the counts they took.
-//
-//nolint:paralleltest // most rows hold a history of a million structs (nearCapHistory).
-func TestASettlementRepairIsCheckedOnTheUpdateItApplies(t *testing.T) {
+// settlementRepairGroups splits settlementRepairRows between top-level tests, each within one small
+// Bazel target: each row that holds a history near the decode cap is a test of its own.
+var settlementRepairGroups = rowGroups{
+	"TestASettlementRepairIsCheckedOnTheUpdateItApplies": {
+		"no peer",
+		"no peer, the room having authored an item",
+		"a peer during the transaction",
+		"a peer after the count",
+		"a parked arrival after the count",
+	},
+	"TestASettlementRepairThatTakesTheRoomToTheCapIsApplied":            {"a repair that takes the room to the cap"},
+	"TestASettlementRepairThatTakesTheRoomOneStructPastTheCapIsSkipped": {"a repair that takes the room one struct past the cap, on runs a replay joins"},
+	"TestASettlementRepairAfterADeleteOnlyPeerUpdateAtTheCapIsSkipped":  {"a delete-only peer update after a count at the cap"},
+	"TestASettlementRepairOfARoomWhoseEncodingPassesTheCapIsSkipped":    {"a room whose own encoding passes the cap"},
+	"TestASettlementRepairBesideAParkedPeerUpdateNearTheCapIsSkipped":   {"a parked peer update near the cap"},
+}
+
+//nolint:paralleltest // the rows of settlementRepairRows hold histories near the decode cap (nearCapHistory).
+func TestASettlementRepairIsCheckedOnTheUpdateItApplies(t *testing.T) { settlementRepairRows(t) }
+
+//nolint:paralleltest // the rows of settlementRepairRows hold histories near the decode cap (nearCapHistory).
+func TestASettlementRepairThatTakesTheRoomToTheCapIsApplied(t *testing.T) { settlementRepairRows(t) }
+
+//nolint:paralleltest // the rows of settlementRepairRows hold histories near the decode cap (nearCapHistory).
+func TestASettlementRepairThatTakesTheRoomOneStructPastTheCapIsSkipped(t *testing.T) {
+	settlementRepairRows(t)
+}
+
+//nolint:paralleltest // the rows of settlementRepairRows hold histories near the decode cap (nearCapHistory).
+func TestASettlementRepairAfterADeleteOnlyPeerUpdateAtTheCapIsSkipped(t *testing.T) {
+	settlementRepairRows(t)
+}
+
+//nolint:paralleltest // the rows of settlementRepairRows hold histories near the decode cap (nearCapHistory).
+func TestASettlementRepairOfARoomWhoseEncodingPassesTheCapIsSkipped(t *testing.T) {
+	settlementRepairRows(t)
+}
+
+//nolint:paralleltest // the rows of settlementRepairRows hold histories near the decode cap (nearCapHistory).
+func TestASettlementRepairBesideAParkedPeerUpdateNearTheCapIsSkipped(t *testing.T) {
+	settlementRepairRows(t)
+}
+
+// settlementRepairRows runs t's rows of settlementRepairGroups. A settlement's spelling repair is
+// counted on the room's own state and written in one transaction of the room's document
+// (settlement.repairSpelling): a second update log the test opens on the room's document records
+// the updates in commit order, the hooks afterSettleRepairCounted and afterSettleRepairChecked let a
+// peer's update land after the count and inside the transaction, and spellingRepairs counts the
+// rounds and the counts they took.
+func settlementRepairRows(t *testing.T) {
+	rows := settlementRepairGroups.runner(t)
 	// peerParagraph adds a paragraph of text with a block id of its own, as a browser's editor adds
 	// one.
 	peerParagraph := func(text string) func(*pmdoc.Node) *pmdoc.Node {
@@ -96,7 +139,7 @@ func TestASettlementRepairIsCheckedOnTheUpdateItApplies(t *testing.T) {
 		nearCapStoredTree(t, service, artifactID)
 	}
 
-	t.Run("no peer", func(t *testing.T) {
+	rows.run(t, "no peer", func(t *testing.T) {
 		service, artifactID, _ := roundTripService(t)
 		// The history's clocks pass the cap, and its structs are far within it.
 		deletedText(t, service, artifactID)
@@ -105,7 +148,7 @@ func TestASettlementRepairIsCheckedOnTheUpdateItApplies(t *testing.T) {
 		requireOneRepair(t, service, artifactID, room, log)
 	})
 
-	t.Run("no peer, the room having authored an item", func(t *testing.T) {
+	rows.run(t, "no peer, the room having authored an item", func(t *testing.T) {
 		service, artifactID, _ := roundTripService(t)
 		deletedText(t, service, artifactID)
 		liveTree(t, service, artifactID)
@@ -119,7 +162,7 @@ func TestASettlementRepairIsCheckedOnTheUpdateItApplies(t *testing.T) {
 		requireOneRepair(t, service, artifactID, room, log)
 	})
 
-	t.Run("a repair that takes the room to the cap", func(t *testing.T) {
+	rows.run(t, "a repair that takes the room to the cap", func(t *testing.T) {
 		service, artifactID, _ := roundTripService(t)
 		repair := 0
 		nearCapHistory(t, service, artifactID, func(last *pmdoc.Node) int {
@@ -137,7 +180,7 @@ func TestASettlementRepairIsCheckedOnTheUpdateItApplies(t *testing.T) {
 		}
 	})
 
-	t.Run("a repair that takes the room one struct past the cap, on runs a replay joins", func(t *testing.T) {
+	rows.run(t, "a repair that takes the room one struct past the cap, on runs a replay joins", func(t *testing.T) {
 		service, artifactID, logs := roundTripService(t)
 		// The room types the last structs it holds one struct a character, which a replay of its
 		// state joins into one, so the repair fits a replay and passes the room by one struct.
@@ -165,7 +208,7 @@ func TestASettlementRepairIsCheckedOnTheUpdateItApplies(t *testing.T) {
 		requireCapped(t, service, artifactID, logs)
 	})
 
-	t.Run("a peer during the transaction", func(t *testing.T) {
+	rows.run(t, "a peer during the transaction", func(t *testing.T) {
 		service, artifactID, _ := roundTripService(t)
 		deletedText(t, service, artifactID)
 		room, log := open(t, service, artifactID)
@@ -207,7 +250,7 @@ func TestASettlementRepairIsCheckedOnTheUpdateItApplies(t *testing.T) {
 		nearCapStoredTree(t, service, artifactID)
 	})
 
-	t.Run("a peer after the count", func(t *testing.T) {
+	rows.run(t, "a peer after the count", func(t *testing.T) {
 		service, artifactID, _ := roundTripService(t)
 		storeTrees(t, service, artifactID, htmlBeforeAParagraph())
 		room, log := open(t, service, artifactID)
@@ -228,7 +271,7 @@ func TestASettlementRepairIsCheckedOnTheUpdateItApplies(t *testing.T) {
 		nearCapStoredTree(t, service, artifactID)
 	})
 
-	t.Run("a parked arrival after the count", func(t *testing.T) {
+	rows.run(t, "a parked arrival after the count", func(t *testing.T) {
 		service, artifactID, _ := roundTripService(t)
 		storeTrees(t, service, artifactID, htmlBeforeAParagraph())
 		room, log := open(t, service, artifactID)
@@ -251,7 +294,7 @@ func TestASettlementRepairIsCheckedOnTheUpdateItApplies(t *testing.T) {
 		nearCapStoredTree(t, service, artifactID)
 	})
 
-	t.Run("a delete-only peer update after a count at the cap", func(t *testing.T) {
+	rows.run(t, "a delete-only peer update after a count at the cap", func(t *testing.T) {
 		service, artifactID, logs := roundTripService(t)
 		repair := 0
 		nearCapHistory(t, service, artifactID, func(last *pmdoc.Node) int {
@@ -286,7 +329,7 @@ func TestASettlementRepairIsCheckedOnTheUpdateItApplies(t *testing.T) {
 		requireCapped(t, service, artifactID, logs)
 	})
 
-	t.Run("a room whose own encoding passes the cap", func(t *testing.T) {
+	rows.run(t, "a room whose own encoding passes the cap", func(t *testing.T) {
 		service, artifactID, logs := roundTripService(t)
 		// The room types twice the room the history leaves, one struct a character, which a replay
 		// of its state joins into one.
@@ -305,7 +348,7 @@ func TestASettlementRepairIsCheckedOnTheUpdateItApplies(t *testing.T) {
 		requireCappedVersion(t, service, artifactID, logs)
 	})
 
-	t.Run("a parked peer update near the cap", func(t *testing.T) {
+	rows.run(t, "a parked peer update near the cap", func(t *testing.T) {
 		service, artifactID, logs := roundTripService(t)
 		// The room holds as many parked structs as the history leaves room for, less one for the
 		// skip struct its encoding writes before them: its structs with its parked ones are within

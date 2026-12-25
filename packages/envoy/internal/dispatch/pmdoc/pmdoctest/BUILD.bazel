@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "pmdoctest",
@@ -12,9 +12,44 @@ go_library(
     deps = ["//packages/envoy/internal/dispatch/pmdoc"],
 )
 
+# keep
+_PAST_BOUND = ["TestAPastBoundDocumentStopsItsSearchAndItsFitTogether"]
+
+# keep
+_NEAR_BOUND = ["TestANearBoundDocumentsStoppedTreeIsTheParseOfItsBytes"]
+
 go_test(
     name = "pmdoctest_test",
+    size = "small",  # keep
     srcs = ["crafted_documents_test.go"],
+    args = [
+        "-test.skip",
+        anchored(_PAST_BOUND + _NEAR_BOUND),
+    ],  # keep
     embed = [":pmdoctest"],
     deps = ["//packages/envoy/internal/dispatch/pmdoc"],
+)
+
+# keep
+go_test_part(
+    name = "pmdoctest_past_bound_test",
+    size = "small",
+    timeout = "short",
+    of = "pmdoctest_test",
+    args = [
+        "-test.run",
+        anchored(_PAST_BOUND),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "pmdoctest_near_bound_test",
+    size = "small",
+    timeout = "short",
+    of = "pmdoctest_test",
+    args = [
+        "-test.run",
+        anchored(_NEAR_BOUND),
+    ],
 )

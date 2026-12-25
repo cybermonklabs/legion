@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "decisionread_test",
+    size = "small",  # keep
     srcs = ["renderer_callers_crafted_test.go"],
     embed = [":decisionread"],
     deps = [

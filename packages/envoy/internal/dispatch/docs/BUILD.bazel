@@ -213,8 +213,30 @@ _CONDITIONAL_PLACEMENT_REBUILD = ["TestAConditionalInsertRefusedPastTheDecodeCap
 # keep
 _SPELLING_NORACE_TESTS = [
     "TestASettlementRepairIsCheckedOnTheUpdateItApplies",
+    "TestASettlementRepairThatTakesTheRoomToTheCapIsApplied",
+    "TestASettlementRepairThatTakesTheRoomOneStructPastTheCapIsSkipped",
+    "TestASettlementRepairAfterADeleteOnlyPeerUpdateAtTheCapIsSkipped",
+    "TestASettlementRepairOfARoomWhoseEncodingPassesTheCapIsSkipped",
+    "TestASettlementRepairBesideAParkedPeerUpdateNearTheCapIsSkipped",
     "TestAnEditNearTheDecodeCapIsTakenWhereTheBaseTakesIt",
+    "TestAnEditOfLinkedImagesNearTheDecodeCapIsTakenWhereTheBaseTakesIt",
+    "TestAnEditBelowTheDecodeCapKeepsThisBuildsForm",
     "TestTheRenderersWritersRoundTripOnEveryWritePath",
+    "TestTheRenderersWritersRoundTripTheShrinkRuleAtTheByteBound",
+    "TestTheRenderersWritersRoundTripANamedVersionOfATitleAtTheByteBound",
+    "TestTheRenderersWritersRoundTripASnapshotOfATitleAtTheByteBound",
+    "TestTheRenderersWritersRoundTripTheShortestSpellingsAtTheByteBound",
+    "TestTheRenderersWritersRoundTripTheRulesLossesAtTheByteBound",
+    "TestTheRenderersWritersRoundTripAnInsertPastTheCapWithNoRoomOpen",
+    "TestTheRenderersWritersRoundTripAnInsertPastTheCapWithARoomOpen",
+    "TestTheRenderersWritersRoundTripAnInsertAtTheByteBoundPastTheCapWithNoRoomOpen",
+    "TestTheRenderersWritersRoundTripAnInsertAtTheByteBoundPastTheCapWithARoomOpen",
+    "TestTheRenderersWritersRoundTripAnHTMLFallbackThenASnapshotAtTheCap",
+    "TestTheRenderersWritersRoundTripAnHTMLFallbackThenANamedVersionAtTheCap",
+    "TestTheRenderersWritersRoundTripATitleOnlyFallbackPastTheCap",
+    "TestTheRenderersWritersRoundTripASettlementAtTheCap",
+    "TestTheRenderersWritersRoundTripASettlementAtTheCapPastTheByteBound",
+    "TestTheRenderersWritersRoundTripAnEditPastTheCapAsWritten",
 ]
 
 # keep
@@ -515,6 +537,7 @@ go_test(
         "room_sync_test.go",
         "roomstate_lifecycle_test.go",
         "round_trip_test.go",
+        "row_groups_test.go",
         "schema_admission_test.go",
         "schema_repair_test.go",
         "schema_switch_socket_test.go",
@@ -784,17 +807,456 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "docs_spelling_norace_test",
-    size = "large",
-    timeout = "long",
-    of = "docs_test",
+    name = "docs_settlement_repair_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
     args = [
         "-test.run",
-        anchored(_SPELLING_NORACE_TESTS),
+        anchored(["TestASettlementRepairIsCheckedOnTheUpdateItApplies"]),
         "-test.v",
     ],
-    deadline = 900,
+    deadline = 60,
+    shared = True,
     tags = ["cpu:2"],
+)
+
+# keep
+go_test_part(
+    name = "docs_settlement_repair_to_the_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestASettlementRepairThatTakesTheRoomToTheCapIsApplied"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_settlement_repair_one_past_the_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestASettlementRepairThatTakesTheRoomOneStructPastTheCapIsSkipped"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_settlement_repair_delete_only_peer_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestASettlementRepairAfterADeleteOnlyPeerUpdateAtTheCapIsSkipped"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_settlement_repair_room_past_the_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestASettlementRepairOfARoomWhoseEncodingPassesTheCapIsSkipped"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_settlement_repair_parked_peer_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestASettlementRepairBesideAParkedPeerUpdateNearTheCapIsSkipped"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_edit_pictures_near_the_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestAnEditNearTheDecodeCapIsTakenWhereTheBaseTakesIt"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_edit_linked_images_near_the_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestAnEditOfLinkedImagesNearTheDecodeCapIsTakenWhereTheBaseTakesIt"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_edit_below_the_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestAnEditBelowTheDecodeCapKeepsThisBuildsForm"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripOnEveryWritePath"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["cpu:2"],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_shrink_rule_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripTheShrinkRuleAtTheByteBound"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["cpu:2"],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_named_version_title_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripANamedVersionOfATitleAtTheByteBound"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["cpu:2"],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_snapshot_title_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripASnapshotOfATitleAtTheByteBound"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["cpu:2"],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_shortest_spellings_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripTheShortestSpellingsAtTheByteBound"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["cpu:2"],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_rules_losses_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripTheRulesLossesAtTheByteBound"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["cpu:2"],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_insert_past_the_cap_closed_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripAnInsertPastTheCapWithNoRoomOpen"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_insert_past_the_cap_open_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripAnInsertPastTheCapWithARoomOpen"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_bound_insert_past_the_cap_closed_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripAnInsertAtTheByteBoundPastTheCapWithNoRoomOpen"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_bound_insert_past_the_cap_open_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripAnInsertAtTheByteBoundPastTheCapWithARoomOpen"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_html_fallback_snapshot_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripAnHTMLFallbackThenASnapshotAtTheCap"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_html_fallback_named_version_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripAnHTMLFallbackThenANamedVersionAtTheCap"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_title_fallback_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripATitleOnlyFallbackPastTheCap"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_settlement_at_the_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripASettlementAtTheCap"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_settlement_past_the_bound_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripASettlementAtTheCapPastTheByteBound"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_edit_past_the_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripAnEditPastTheCapAsWritten"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
 )
 
 # keep
