@@ -248,16 +248,19 @@ describe("zodSchemaApi", () => {
 });
 
 describe("dispatchToolSpecs", () => {
-  test("each tool states a positive whole order, and the catalogue runs by order, then name", () => {
+  test("each tool states its own positive whole order, and the catalogue runs by order, then name", () => {
     const names = dispatchToolSpecs.map((spec) => spec.name);
     expect(new Set(names).size).toBe(names.length);
+    const orders = dispatchToolSpecs.map((spec) => spec.order);
+    expect(new Set(orders).size).toBe(orders.length);
     for (const spec of dispatchToolSpecs) {
       expect(Number.isInteger(spec.order) && spec.order > 0, spec.name).toBe(true);
     }
-    const keys = dispatchToolSpecs.map(
-      (spec) => `${String(spec.order).padStart(9, "0")} ${spec.name}`
+    const byOrderThenName = [...dispatchToolSpecs].sort(
+      (left, right) =>
+        left.order - right.order || (left.name < right.name ? -1 : left.name > right.name ? 1 : 0)
     );
-    expect(keys).toEqual([...keys].sort());
+    expect(names).toEqual(byOrderThenName.map((spec) => spec.name));
   });
 
   // If this test fails because it is brittle, delete it.

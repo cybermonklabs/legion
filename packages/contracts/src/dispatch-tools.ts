@@ -41,10 +41,6 @@ import type { SchemaApi, SchemaNode, ToolArgumentsShape } from "./tool-schema";
 
 export interface DispatchToolSpec {
   readonly name: string;
-  /**
-   * Where the tool stands in the catalogue: tools sort by order, then by name. A new tool takes a
-   * free number between the two it goes between, so adding it changes no other tool.
-   */
   readonly order: number;
   readonly description: string;
   readonly arguments: <E extends SchemaNode<E>>(z: SchemaApi<E>) => ToolArgumentsShape;
