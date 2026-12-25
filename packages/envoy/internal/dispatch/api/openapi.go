@@ -768,6 +768,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 			codes = append(codes, apicode.DelegationOnlyToken)
 		}
 	}
+	if !route.DeploysScope {
+		codes = append(codes, apicode.DeploysOnlyToken)
+	}
 	if route.Auth == authBrowser || route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
 	}
