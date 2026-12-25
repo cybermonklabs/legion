@@ -65,27 +65,28 @@ const (
 // BuildEvent is one event of the build-service tester's journal. Repo, Staging and Push name the
 // run; a refusal can name no run.
 type BuildEvent struct {
-	Repo        string
-	Staging     uuid.UUID
-	Push        int
-	Kind        string
-	Job         string
-	Token       string            `json:",omitempty"`
-	Role        string            `json:",omitempty"`
-	Part        int               `json:",omitempty"`
-	Arch        string            `json:",omitempty"`
-	UID         string            `json:",omitempty"`
-	Worker      string            `json:",omitempty"`
-	Pod         *BuildPod         `json:",omitempty"`
-	Reason      string            `json:",omitempty"`
-	Result      string            `json:",omitempty"`
-	Labels      map[string]string `json:",omitempty"`
-	Digest      string            `json:",omitempty"`
-	Objects     []BuildObjectRef  `json:",omitempty"`
-	GroupExit   string            `json:",omitempty"`
-	FailedParts []BuildFailedPart `json:",omitempty"`
-	At          time.Time
-	RecordedAt  time.Time `json:"-"`
+	Repo                string
+	Staging             uuid.UUID
+	Push                int
+	Kind                string
+	Job                 string
+	Token               string            `json:",omitempty"`
+	Role                string            `json:",omitempty"`
+	Part                int               `json:",omitempty"`
+	Arch                string            `json:",omitempty"`
+	UID                 string            `json:",omitempty"`
+	Worker              string            `json:",omitempty"`
+	Pod                 *BuildPod         `json:",omitempty"`
+	Reason              string            `json:",omitempty"`
+	Result              string            `json:",omitempty"`
+	Labels              map[string]string `json:",omitempty"`
+	Digest              string            `json:",omitempty"`
+	Objects             []BuildObjectRef  `json:",omitempty"`
+	GroupExit           string            `json:",omitempty"`
+	FailedParts         []BuildFailedPart `json:",omitempty"`
+	TargetReportsDigest string            `json:"target_reports_digest,omitempty"`
+	At                  time.Time
+	RecordedAt          time.Time `json:"-"`
 }
 
 // BuildJournal is the build-service tester's journal.

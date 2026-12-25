@@ -1,0 +1,61 @@
+package mergebot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+type GroupTargetCheck struct {
+	ID, Target, Test, Config string
+}
+
+// GroupTargetEvidence is the complete batch of the exact accepted staging run.
+// Missing or mismatched evidence for a reached target must not look unselected.
+type GroupTargetEvidence interface {
+	Proves(number int, head string, check GroupTargetCheck) (selected, passed bool)
+}
+
+type memberGroupTargets struct {
+	member Member
+	checks []GroupTargetCheck
+}
+
+func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTargets) (bool, error) {
+	if l.b.GroupTargets == nil {
+		return false, errors.New("the bot has no group target report reader")
+	}
+	push, run := stagingPushPosition(l.s.Pushes)
+	evidence, err := l.b.GroupTargets(ctx, l.s, push)
+	if err != nil || evidence == nil {
+		return false, err
+	}
+	var departures []StagingLeft
+	var failures []string
+	for _, group := range members {
+		m := group.member
+		for _, check := range group.checks {
+			selected, passed := evidence.Proves(m.Number, m.Head, check)
+			if !selected || passed && check.Config == "" {
+				continue
+			}
+			left := stagingLeft(l.s, m, LeftOwnFailure, run, check.ID)
+			if left.IssueKey == "" {
+				left.IssueKey = l.b.issueKeyOf(l.s.Repo, m.Number)
+			}
+			departures = append(departures, left)
+			failures = append(failures, fmt.Sprintf("#%d's check %s", m.Number, check.ID))
+			break
+		}
+	}
+	if len(departures) == 0 {
+		return true, nil
+	}
+	for _, left := range withLayersAbove(l.s, departures, run) {
+		if err := l.store.RecordLandingDeparture(ctx, left); err != nil {
+			return false, err
+		}
+	}
+	return false, l.fail(ctx, "the staging run did not prove "+strings.Join(failures, ", "))
+}

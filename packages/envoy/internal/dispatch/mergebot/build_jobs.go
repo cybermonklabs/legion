@@ -163,6 +163,7 @@ func (s BuildSettings) command(req buildJobRequest) string {
 		{"MB_PART", fmt.Sprint(req.Part)}, {"MB_PARTS", fmt.Sprint(req.Parts)}, {"MB_ARCH", req.Arch},
 		{"MB_PLAN_JOB", req.PlanJob}, {"MB_BUCKET", s.Bucket}, {"MB_PREFIX", s.Prefix},
 		{"MB_BAZEL_OPTIONS", strings.Join(s.BazelOptions, " ")}, {"MB_CACHE_KEY_REF", s.CacheKeyRef},
+		{"MB_MAX_OBJECT_BYTES", fmt.Sprint(s.MaxObjectBytes)}, {"MB_MAX_RUN_BYTES", fmt.Sprint(s.MaxRunBytes)},
 	}
 	if pin, ok := s.WriterPin[req.Arch]; ok {
 		vars = append(vars, [2]string{"MB_WRITER_URL", pin.URL}, [2]string{"MB_WRITER_SHA256", pin.SHA256})

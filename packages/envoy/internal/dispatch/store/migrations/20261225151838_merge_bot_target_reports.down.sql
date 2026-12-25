@@ -1,0 +1,1 @@
+drop table merge_bot_target_report_chunks;

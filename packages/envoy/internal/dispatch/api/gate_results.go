@@ -91,6 +91,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		return mergebot.IssueResults{}, err
 	}
 	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)
+	results.GroupTargets = groupTargetChecks(atHead, repo)
 	for _, u := range unread {
 		g.s.log().Info("dispatch: merge gate: a read that failed decides a check, so the issue's results are not read",
 			"issue", issueKey, "repo", repo, "number", number, "head", head, "check", u.check, "read", gateReadAtHead, "cause", u.cause())
@@ -100,6 +101,23 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	}
 	results.AcceptanceRequired, results.AcceptancePassed = true, passed
 	return results, nil
+}
+
+func groupTargetChecks(checks []displaymodel.CheckBlock, repo string) []mergebot.GroupTargetCheck {
+	var targets []mergebot.GroupTargetCheck
+	for _, check := range checks {
+		target := strings.TrimSpace(check.CITarget)
+		if target == "" || check.CICheck != "" || check.When != docs.CheckWhenBeforeMerge {
+			continue
+		}
+		scoped, valid := checkapply.RepoScope(check.CIRepo)
+		if valid && (scoped == "" || strings.EqualFold(scoped, repo)) {
+			targets = append(targets, mergebot.GroupTargetCheck{
+				ID: check.BlockID, Target: target, Test: strings.TrimSpace(check.CITest), Config: strings.TrimSpace(check.CIConfig),
+			})
+		}
+	}
+	return targets
 }
 
 func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int, claims *gateOpenHeads) (delivery.AttributedHead, error) {

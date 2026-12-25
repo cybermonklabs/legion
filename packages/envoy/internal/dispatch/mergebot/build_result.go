@@ -189,8 +189,12 @@ func (t *BuildTester) trustJob(ctx context.Context, s Staging, j *buildJobState,
 		if _, seen := trusted.objects[o.Name]; seen {
 			return buildTrusted{}, fmt.Sprintf("the manifest names object %s more than once", o.Name), nil
 		}
-		if !slices.Contains(need, o.Name) && o.Name != BuildFailedObject {
+		reportObject := j.role == BuildRolePart && (o.Name == buildTargetTags || buildXMLPath(o.Name))
+		if !slices.Contains(need, o.Name) && o.Name != BuildFailedObject && !reportObject {
 			return buildTrusted{}, fmt.Sprintf("the manifest names object %s, which no Job of a run stores", o.Name), nil
+		}
+		if o.Generation <= 0 {
+			return buildTrusted{}, fmt.Sprintf("object %s gives no positive generation", o.Name), nil
 		}
 		if o.Size < 0 || o.Size > t.Settings.MaxObjectBytes {
 			return buildTrusted{}, fmt.Sprintf("object %s has size %d, and the limit is %d bytes", o.Name, o.Size, t.Settings.MaxObjectBytes), nil
@@ -281,7 +285,8 @@ const (
 type bepTargetEvent struct {
 	ID struct {
 		TargetCompleted *struct {
-			Label string `json:"label"`
+			Label  string `json:"label"`
+			Aspect string `json:"aspect"`
 		} `json:"targetCompleted"`
 		TargetConfigured *struct {
 			Label string `json:"label"`
@@ -289,21 +294,38 @@ type bepTargetEvent struct {
 		TestSummary *struct {
 			Label string `json:"label"`
 		} `json:"testSummary"`
+		TestResult *struct {
+			Label      string `json:"label"`
+			Run, Shard int
+		} `json:"testResult"`
 	} `json:"id"`
 	Completed *struct {
-		Success bool `json:"success"`
+		Success       bool `json:"success"`
+		FailureDetail *struct {
+			Message string `json:"message"`
+		} `json:"failureDetail"`
 	} `json:"completed"`
 	TestSummary *struct {
 		OverallStatus string `json:"overallStatus"`
 	} `json:"testSummary"`
 	Aborted *struct {
-		Reason string `json:"reason"`
+		Reason      string `json:"reason"`
+		Description string `json:"description"`
 	} `json:"aborted"`
+	TestResult *struct {
+		CachedLocally bool `json:"cachedLocally"`
+		ExecutionInfo struct {
+			CachedRemotely bool `json:"cachedRemotely"`
+		} `json:"executionInfo"`
+	} `json:"testResult"`
 }
 
 type bepTarget struct {
 	built, buildFailed, aborted  bool
 	passedSummary, failedSummary bool
+	status, failure              string
+	cached, ran                  bool
+	positions                    map[buildTestPosition]bool
 }
 
 func (b bepTarget) result(test bool) buildTargetResult {
@@ -341,18 +363,42 @@ func bepTargetResults(data []byte) (map[string]bepTarget, error) {
 		}
 		switch {
 		case e.Aborted != nil && e.ID.TargetCompleted != nil:
-			edit(e.ID.TargetCompleted.Label, func(t *bepTarget) { t.aborted = true })
+			edit(e.ID.TargetCompleted.Label, func(t *bepTarget) {
+				t.aborted = true
+				if e.ID.TargetCompleted.Aspect == "" {
+					t.failure = strings.TrimSpace(e.Aborted.Reason + ": " + e.Aborted.Description)
+				}
+			})
 		case e.Aborted != nil && e.ID.TargetConfigured != nil:
-			edit(e.ID.TargetConfigured.Label, func(t *bepTarget) { t.aborted = true })
+			edit(e.ID.TargetConfigured.Label, func(t *bepTarget) {
+				t.aborted = true
+				t.failure = strings.TrimSpace(e.Aborted.Reason + ": " + e.Aborted.Description)
+			})
 		case e.Aborted != nil && e.ID.TestSummary != nil:
-			edit(e.ID.TestSummary.Label, func(t *bepTarget) { t.aborted = true })
+			edit(e.ID.TestSummary.Label, func(t *bepTarget) {
+				t.aborted = true
+				t.failure = strings.TrimSpace(e.Aborted.Reason + ": " + e.Aborted.Description)
+			})
 		case e.TestSummary != nil && e.ID.TestSummary != nil:
 			edit(e.ID.TestSummary.Label, func(t *bepTarget) {
+				if t.status == "" || t.status == "PASSED" {
+					t.status = e.TestSummary.OverallStatus
+				}
 				if e.TestSummary.OverallStatus == "PASSED" {
 					t.passedSummary = true
 				} else {
 					t.failedSummary = true
 				}
+			})
+		case e.TestResult != nil && e.ID.TestResult != nil:
+			edit(e.ID.TestResult.Label, func(t *bepTarget) {
+				id := e.ID.TestResult
+				cached := e.TestResult.CachedLocally || e.TestResult.ExecutionInfo.CachedRemotely
+				t.cached, t.ran = t.cached || cached, t.ran || !cached
+				if t.positions == nil {
+					t.positions = map[buildTestPosition]bool{}
+				}
+				t.positions[buildTestPosition{run: max(id.Run, 1), shard: max(id.Shard, 1)}] = true
 			})
 		case e.Completed != nil && e.ID.TargetCompleted != nil:
 			edit(e.ID.TargetCompleted.Label, func(t *bepTarget) {
@@ -360,6 +406,12 @@ func bepTargetResults(data []byte) (map[string]bepTarget, error) {
 					t.built = true
 				} else {
 					t.buildFailed = true
+					if e.ID.TargetCompleted.Aspect == "" {
+						t.failure = "not built"
+						if detail := e.Completed.FailureDetail; detail != nil && detail.Message != "" {
+							t.failure = detail.Message
+						}
+					}
 				}
 			})
 		}
@@ -370,6 +422,7 @@ func bepTargetResults(data []byte) (map[string]bepTarget, error) {
 type buildPartOutcome struct {
 	failed   []string
 	evidence FailedTargetEvidence
+	reports  []BuildTargetReport
 }
 
 func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool, objects map[string][]byte) (buildPartOutcome, string) {
@@ -463,6 +516,11 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 			out.evidence = FailedTargetEvidence{File: file}
 		}
 	}
+	reports, why := partTargetReports(want, tests, results, objects)
+	if why != "" {
+		return buildPartOutcome{}, fmt.Sprintf("part %d: %s", part.Part, why)
+	}
+	out.reports = reports
 	return out, ""
 }
 

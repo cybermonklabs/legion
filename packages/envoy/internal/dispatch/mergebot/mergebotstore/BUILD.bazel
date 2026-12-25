@@ -25,6 +25,7 @@ go_library(
         "staging_halves.go",
         "staging_progress.go",
         "store.go",
+        "target_reports.go",
         "tells.go",
         "tested_bases.go",
         "unknown_stagings.go",

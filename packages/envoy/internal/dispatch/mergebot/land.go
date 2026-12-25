@@ -11,25 +11,25 @@ import (
 
 var errPeerReadPending = errors.New("the window is waiting for facts that decide admission")
 
-func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member) error {
+func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member) ([]GroupTargetCheck, error) {
 	idx := slices.IndexFunc(seen.snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == member.Number })
 	if idx < 0 {
-		return fmt.Errorf("member #%d is absent from the latest window read", member.Number)
+		return nil, fmt.Errorf("member #%d is absent from the latest window read", member.Number)
 	}
 	pr := seen.snapshot.PullRequests[idx]
 	if pr.Head != member.Head || pr.ChecksHead != member.Head {
-		return fmt.Errorf("member #%d head or checks changed", member.Number)
+		return nil, fmt.Errorf("member #%d head or checks changed", member.Number)
 	}
-	r, err := b.readStagedMember(ctx, s.Repo, &seen, pr, member, nil)
+	r, checks, err := b.readStagedMember(ctx, s.Repo, &seen, pr, member, nil)
 	switch {
 	case err == errPeerReadPending:
-		return err
+		return nil, err
 	case err == errNoWindowAdmission:
-		return fmt.Errorf("member #%d has no current window admission", member.Number)
+		return nil, fmt.Errorf("member #%d has no current window admission", member.Number)
 	case err != nil:
-		return fmt.Errorf("member #%d issue facts are unreadable: %w", member.Number, err)
+		return nil, fmt.Errorf("member #%d issue facts are unreadable: %w", member.Number, err)
 	case !r.Ready:
-		return fmt.Errorf("member #%d is not ready: %s", member.Number, readinessFact(r))
+		return nil, fmt.Errorf("member #%d is not ready: %s", member.Number, readinessFact(r))
 	}
-	return nil
+	return checks, nil
 }

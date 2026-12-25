@@ -160,6 +160,8 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\bfrom\s+merge_bot_groups\b`), status: http.StatusBadGateway},
 	"GET /api/v2/merge-bot/staging": {target: "/api/v2/merge-bot/staging?repo=" + driveWindowRepo + "&day=2026-12-07",
 		statement: statementOf(`\bfrom\s+merge_bot_stagings\b`)},
+	"GET /api/v2/merge-bot/target-reports": {target: "/api/v2/merge-bot/target-reports?repo=" + driveWindowRepo + "&commit=0123456789abcdef0123456789abcdef01234567",
+		statement: statementOf(`\bfrom\s+merge_bot_target_report_chunks\b`)},
 	"GET /api/v2/merge-bot/tree-checks": {target: "/api/v2/merge-bot/tree-checks?repo=" + driveWindowRepo + "&day=2026-12-07",
 		statement: statementOf(`\bfrom\s+merge_bot_tree_checks\b`)},
 	"GET /api/v2/merge-bot/journal": {target: "/api/v2/merge-bot/journal?repo=" + driveWindowRepo + "&day=2026-12-07",

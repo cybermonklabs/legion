@@ -59,6 +59,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Stagings:      records,
 		StagingGitHub: &stagingReads,
 		Results:       gate.ResultsAt,
+		GroupTargets:  records.GroupTargetReports,
 		Log:           slog.Default(),
 		Tokens:        mergeBotTokens{writer: writer},
 		Teller:        api.NewMergeBotTeller(deps),

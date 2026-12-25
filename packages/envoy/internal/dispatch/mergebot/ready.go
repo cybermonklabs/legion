@@ -27,6 +27,7 @@ type IssueResults struct {
 	DesignGateNotOpen  bool
 	StaleHead          *StaleHead
 	UnreadableCIRepo   []UnreadableCIRepo
+	GroupTargets       []GroupTargetCheck
 }
 
 type StaleHead struct {
