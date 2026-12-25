@@ -48,10 +48,23 @@ type claimKey struct {
 // settledClaims are the claims a replica settles, each by the stream's identity and the record, so
 // a second read of one makes no second scan: the first answer that settled each, kept while the
 // record can still be read, and each scan that runs, which a read of the same claim waits for.
+// Each scan takes a number as it begins, after the reading of its stream's identity that it was
+// begun under and before its own readings that check that identity, so a scan of an identity a
+// restore ended numbers below every scan of the identity that restore gave. generations holds, for
+// each stream, the identity whose answers are kept and the number of the scan that first kept one:
+// a scan of another identity that ends with a higher number retires the stream's kept answers, and
+// one that ends with a lower number keeps nothing and retires nothing.
 type settledClaims struct {
-	mu       sync.Mutex
-	kept     map[claimKey]claimResult
-	scanning map[claimKey]*claimScanning
+	mu          sync.Mutex
+	kept        map[claimKey]claimResult
+	scanning    map[claimKey]*claimScanning
+	scans       uint64
+	generations map[string]claimGeneration
+}
+
+type claimGeneration struct {
+	identity string
+	scan     uint64
 }
 
 type claimScanning struct {
@@ -59,6 +72,7 @@ type claimScanning struct {
 	result  claimResult
 	err     error
 	waiters int
+	number  uint64
 }
 
 func (c *settledClaims) begin(key claimKey) (result claimResult, ok bool, scan *claimScanning, mine bool) {
@@ -74,7 +88,8 @@ func (c *settledClaims) begin(key claimKey) (result claimResult, ok bool, scan *
 	if c.scanning == nil {
 		c.scanning = map[claimKey]*claimScanning{}
 	}
-	scan = &claimScanning{done: make(chan struct{})}
+	c.scans++
+	scan = &claimScanning{done: make(chan struct{}), number: c.scans}
 	c.scanning[key] = scan
 	return claimResult{}, false, scan, true
 }
@@ -88,11 +103,26 @@ func (c *settledClaims) end(key claimKey, scan *claimScanning, result claimResul
 	if err != nil || key.identity == "" {
 		return
 	}
+	switch generation := c.generations[key.stream]; {
+	case generation.identity == key.identity:
+	case scan.number > generation.scan:
+		for kept := range c.kept {
+			if kept.stream == key.stream {
+				delete(c.kept, kept)
+			}
+		}
+		if c.generations == nil {
+			c.generations = map[string]claimGeneration{}
+		}
+		c.generations[key.stream] = claimGeneration{identity: key.identity, scan: scan.number}
+	default:
+		return
+	}
 	if _, ok := c.kept[key]; ok {
 		return
 	}
 	for kept := range c.kept {
-		if kept.stream == key.stream && (kept.identity != key.identity || kept.x < first) {
+		if kept.stream == key.stream && kept.x < first {
 			delete(c.kept, kept)
 		}
 	}

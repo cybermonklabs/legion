@@ -516,7 +516,11 @@ func (s *Service) applyProgress(ctx context.Context, sid, cid string, report nat
 	if len(report) == 0 {
 		return nil
 	}
-	taken, err := s.captureTail(ctx, s.store)
+	conn, err := s.pinned()
+	if err != nil {
+		return err
+	}
+	taken, err := s.captureTail(ctx, conn)
 	if err != nil {
 		return err
 	}
@@ -524,5 +528,5 @@ func (s *Service) applyProgress(ctx context.Context, sid, cid string, report nat
 	if err != nil {
 		return err
 	}
-	return s.storeProgress(ctx, s.store, sid, cid, taken.identity, chain, report)
+	return s.storeProgress(ctx, conn, sid, cid, taken.identity, chain, report)
 }

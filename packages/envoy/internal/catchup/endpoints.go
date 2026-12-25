@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -31,6 +32,7 @@ type endpoint struct {
 type answering[Req, Ans listenerwire.CatchupWireType] struct {
 	requestID  func(Req) string
 	idField    string
+	decode     func(raw []byte) (Req, error)
 	refused    func(requestID string, refusal *listenerwire.CatchupRefusal) Ans
 	send       func(context.Context, bus.SubjectWrite) error
 	admit      func(req *bus.ServiceRequest, request Req) (release func(), refusal *listenerwire.CatchupRefusal)
@@ -97,6 +99,9 @@ func (s *Service) endpoints() []endpoint {
 	}
 	dispatchFollows := answering[listenerwire.CatchupDispatchFollowsRequest, listenerwire.CatchupDispatchFollowsAnswer]{
 		requestID: func(r listenerwire.CatchupDispatchFollowsRequest) string { return r.RequestID },
+		decode: func(raw []byte) (listenerwire.CatchupDispatchFollowsRequest, error) {
+			return listenerwire.DecodeCatchupDispatchFollowsRequest(raw, contracts.TopicOfForms)
+		},
 		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupDispatchFollowsAnswer {
 			return listenerwire.CatchupDispatchFollowsAnswer{RequestID: id, Refusal: refusal}
 		},
@@ -164,7 +169,7 @@ func (s *Service) storedReads() func(context.Context, *bus.ServiceRequest) error
 // does with serve's answer, or answers nothing where serve reports none is owed.
 func handler[Req, Ans listenerwire.CatchupWireType](a answering[Req, Ans], serve func(ctx context.Context, req *bus.ServiceRequest, request Req) (Ans, bool)) func(context.Context, *bus.ServiceRequest) error {
 	return func(ctx context.Context, req *bus.ServiceRequest) error {
-		request, err := listenerwire.DecodeCatchup[Req](req.Data())
+		request, err := a.decodeRequest(req.Data())
 		if err != nil {
 			return refuseBody(ctx, req, a)
 		}
@@ -184,6 +189,13 @@ func handler[Req, Ans listenerwire.CatchupWireType](a answering[Req, Ans], serve
 		}
 		return a.publish(ctx, req, answer)
 	}
+}
+
+func (a answering[Req, Ans]) decodeRequest(raw []byte) (Req, error) {
+	if a.decode != nil {
+		return a.decode(raw)
+	}
+	return listenerwire.DecodeCatchup[Req](raw)
 }
 
 func (a answering[Req, Ans]) publish(ctx context.Context, req *bus.ServiceRequest, answer Ans) error {

@@ -30,19 +30,9 @@ type Hooks struct {
 	// its token, and the slot clock's time and the replica's order of that token, before the read
 	// touches a store.
 	ReadAdmitted func(kind listenerwire.CatchupStoredReadKind, slots []int, at time.Duration, order uint64)
-	// ReadWaits is called when a stored or daemon read that found nothing is about to subscribe
-	// the subject it reads for its wait, with that subject.
+	// ReadWaits is called when a stored or daemon read that found nothing begins its wait, with the
+	// subject it reads.
 	ReadWaits func(ctx context.Context, subject string)
-	// ReadRechecking is called when such a read has read the store just after its subscription
-	// took or just after a notification it heard, finding nothing, with the subject it reads,
-	// before it waits ReadSettle to read again.
-	ReadRechecking func(ctx context.Context, subject string)
-	// ReadSettled is called the first time such a read has read the store again after ReadSettle,
-	// finding nothing, with the subject it reads: from here only a notification wakes it.
-	ReadSettled func(ctx context.Context, subject string)
-	// ReadHears is called when such a read takes a notification of a publish on the subject it
-	// reads, with that subject; the read drops the notification when it answers false.
-	ReadHears func(ctx context.Context, subject string) bool
 	// PagePassed is told of each pass a read makes of one page, with the subject, the first
 	// sequence the page reads, the pass's number from 1, and whether a pass after the first fell
 	// short of the first pass's last item.
@@ -218,9 +208,6 @@ func SetHooks(cfg *Config, h Hooks) {
 		answered:                h.Answered,
 		readAdmitted:            h.ReadAdmitted,
 		readWaits:               h.ReadWaits,
-		readRechecking:          h.ReadRechecking,
-		readSettled:             h.ReadSettled,
-		readHears:               h.ReadHears,
 		pagePassed:              h.PagePassed,
 		recordWriting:           h.RecordWriting,
 		bucketWriting:           h.BucketWriting,
@@ -401,6 +388,23 @@ func (k *KeptClaims) Settle(stream, identity string, x, first uint64, answer Cla
 	return answer, true
 }
 
+// Begin begins the scan of the claim of the record at x of stream under identity as a read that
+// finds no answer kept for it does, and returns the end of that scan, which ends it with answer and
+// first as the stream's first sequence (settledClaims.begin, settledClaims.end).
+func (k *KeptClaims) Begin(stream, identity string, x uint64) (end func(first uint64, answer ClaimResult)) {
+	key := claimKey{stream: stream, identity: identity, x: x}
+	_, _, scan, _ := k.claims.begin(key)
+	return func(first uint64, answer ClaimResult) { k.claims.end(key, scan, answer, nil, first) }
+}
+
+// KeepClaimForTest keeps answer as s's settled claim of the record at x of stream under identity,
+// as a read that settled it before does.
+func KeepClaimForTest(s *Service, stream, identity string, x uint64, answer ClaimResult) {
+	key := claimKey{stream: stream, identity: identity, x: x}
+	_, _, scan, _ := s.claims.begin(key)
+	s.claims.end(key, scan, answer, nil, 0)
+}
+
 // NewestPassForTest is s's read of the newest copy on ENVOY_CONTROL's pass subject for a request of
 // its own, on its storage connection (newestPass): the sequence of the message it read and of the
 // copy that message resolves to, 0 for none.
@@ -466,10 +470,6 @@ func storeOf(s *Service) *bus.Client {
 func ScopePermits(scope string, readOnly, approveOnly bool, projects []string, originProject, originSubject string, originVisibility native.ProjectVisibility) bool {
 	return contextScope{scope: scope, readOnly: readOnly, approveOnly: approveOnly, projects: projects}.permits(originProject, originSubject, originVisibility)
 }
-
-// ReadSettle is how long a waiting read waits, after a read that followed its setup or a
-// notification and found nothing, to read the store once more (readSettle).
-const ReadSettle = readSettle
 
 // SetSinglePageReadForTest makes s read each stored-read page in one pass where on is true, the
 // double read off, and in its passes again where false (readOnce). It is a switch for a test's run
@@ -587,6 +587,12 @@ func AppliedForTest(s *Service) AppliedCopy {
 func (a AppliedCopy) Visibility(project string) (native.ProjectVisibility, PassVerdict) {
 	visibility, verdict, _ := a.view.visibility(project)
 	return visibility, verdict
+}
+
+// NewestRead is the identity of ENVOY_CONTROL and the copy, 0 for none, that the replica's newest
+// read of the copies found (passView.read), below which a's copy decides nothing.
+func (a AppliedCopy) NewestRead() (identity string, tip uint64) {
+	return a.view.read.identity, a.view.read.tip
 }
 
 // DeadLetterOperationWait is how long a permanent-refusal request waits for its dead letter and

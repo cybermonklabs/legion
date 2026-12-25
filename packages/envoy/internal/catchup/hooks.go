@@ -38,27 +38,9 @@ type hooks struct {
 	// token, and the slot clock's time and the replica's order of that token (rateSlots.order); it
 	// runs before the read touches a store, so a test holds an admitted read there.
 	readAdmitted func(kind listenerwire.CatchupStoredReadKind, slots []int, at time.Duration, order uint64)
-	// readWaits is called when a stored read or a daemon read that found nothing to answer is
-	// about to subscribe the subject it reads for its wait, with that subject. A publish there
-	// before the subscription takes is heard by no notification, so a test publishes here to see
-	// the read find it all the same.
+	// readWaits is called when a stored read or a daemon read that found nothing to answer begins
+	// its wait, with the subject it reads. A message stored here is read only as the wait ends.
 	readWaits func(ctx context.Context, subject string)
-	// readRechecking is called when such a read holds its subscription and has read the store
-	// just after the server took the subscription, or just after a notification it heard, still
-	// finding nothing, with the subject it reads, before it waits readSettle to read the store once
-	// more. A message stored here that no notification announces, as one published through a
-	// server that has not yet learnt of the subscription, or one stored after its notification
-	// came, is found by that read.
-	readRechecking func(ctx context.Context, subject string)
-	// readSettled is called the first time such a read has read the store once more after
-	// readSettle and still found nothing, with the subject it reads: from here only a notification
-	// wakes it before its wait ends.
-	readSettled func(ctx context.Context, subject string)
-	// readHears is called when such a read takes a notification of a publish on the subject it
-	// reads, with that subject, and the read drops the notification when it answers false, as one
-	// a server that had not yet learnt of the subscription never sent; nil hears every
-	// notification.
-	readHears func(ctx context.Context, subject string) bool
 	// pagePassed is told of each pass a read makes of one page (readOnce), with the subject, the
 	// first sequence the page reads, the pass's number from 1, and whether a pass after the first
 	// fell short of the first pass's last item, so a test counts the leader passes of each page.
@@ -332,22 +314,6 @@ func (h hooks) readWaiting(ctx context.Context, subject string) {
 	if h.readWaits != nil {
 		h.readWaits(ctx, subject)
 	}
-}
-
-func (h hooks) readRecheckDue(ctx context.Context, subject string) {
-	if h.readRechecking != nil {
-		h.readRechecking(ctx, subject)
-	}
-}
-
-func (h hooks) readNotifiedOnly(ctx context.Context, subject string) {
-	if h.readSettled != nil {
-		h.readSettled(ctx, subject)
-	}
-}
-
-func (h hooks) notificationHeard(ctx context.Context, subject string) bool {
-	return h.readHears == nil || h.readHears(ctx, subject)
 }
 
 func (h hooks) pagePass(ctx context.Context, subject string, firstSeq uint64, pass int, short bool) {

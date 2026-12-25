@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -90,10 +91,18 @@ func (e *inheritedEntry) drop() int64 {
 	return size
 }
 
-func (e *inheritedEntry) cutAbove(seq uint64) {
-	for len(e.copies) > 0 && e.copies[len(e.copies)-1].Sequence > seq {
-		e.drop()
+func (e *inheritedEntry) trim(bytes, pageBytes int64, taken int, through uint64) (int64, int, bool) {
+	dropped := false
+	for len(e.copies) > 0 && (e.last > through || bytes > pageBytes && taken > 1) {
+		bytes -= e.drop()
+		taken--
+		dropped = true
 	}
+	return bytes, taken, dropped
+}
+
+func (e *inheritedEntry) cutAbove(seq uint64) {
+	e.trim(0, 0, 0, seq)
 }
 
 type inheritedStop struct {
@@ -110,7 +119,11 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 	if err != nil {
 		return native.InheritedReadAnswer{}, err
 	}
-	_, scope, err := s.scopeOf(ctx, sid, cid)
+	conn, err := s.pinned()
+	if err != nil {
+		return native.InheritedReadAnswer{}, err
+	}
+	_, scope, err := s.scopeOn(ctx, conn, sid, cid)
 	if err != nil {
 		return native.InheritedReadAnswer{}, err
 	}
@@ -165,6 +178,11 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 			ended = stop.wait
 		default:
 			ended = s.refusedItem(stop.msg, stop.refusal)
+		}
+		if ended != nil {
+			for i := range entries {
+				entries[i].cutAbove(stop.msg.Sequence)
+			}
 		}
 		covered := min(len(answer.Covered), len(entries))
 		answer.Covered, answer.Next = listed[:covered], ""
@@ -265,7 +283,7 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 		}
 		for _, sent := range listed[:covered] {
 			if sent.LastSeq != 0 {
-				if err := s.raiseSentThrough(ctx, s.store, sid, cid, sent.Session, taken.identity, sent.LastSeq); err != nil {
+				if err := s.raiseSentThrough(ctx, conn, sid, cid, sent.Session, taken.identity, sent.LastSeq); err != nil {
 					return native.InheritedReadAnswer{}, err
 				}
 			}
@@ -281,12 +299,15 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 }
 
 // selectInherited selects the copies of rows' predecessors an inherited read sends, within the
-// page's byte budget and the read's bound. A retention gap the predecessor check tells goes on the
-// frame of the copy it comes before where that copy is for the successor, and as a retention gap
-// item with no body in the place of a copy that is not, which the read's answer passes; before a
-// marker it waits for the next copy of the marker's mailbox, which a term marker's term writes
-// next. An item the frame builder refuses, or a copy whose decision waits, ends the selection
-// before it, and stop names it.
+// page's byte budget and the read's bound. It takes each batch of records a read of a
+// predecessor's mailboxes delivers whole, the records a re-read recovered among them, before it
+// drops the highest copies the page cannot hold, so the page stops at the first copy in stream
+// order that does not fit and passes over no copy below it. A retention gap the predecessor check
+// tells goes on the frame of the copy it comes before where that copy is for the successor, and as
+// a retention gap item with no body in the place of a copy that is not, which the read's answer
+// passes; before a marker it waits for the next copy of the marker's mailbox, which a term marker's
+// term writes next. An item the frame builder refuses, or a copy whose decision waits, ends the
+// selection before it, and stop names it.
 func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []ChainRow) (entries []inheritedEntry, stop *inheritedStop, err error) {
 	s.mu.Lock()
 	pageBytes := s.pageBytes
@@ -319,12 +340,12 @@ func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []C
 				from = records[len(records)-1].msg.Sequence + 1
 				for _, record := range records {
 					if record.wait != nil {
-						entry.cutAbove(record.msg.Sequence)
+						entry.trim(bytes, pageBytes, taken, record.msg.Sequence)
 						entries = append(entries, entry)
 						return entries, &inheritedStop{row: i, msg: record.msg, wait: record.wait}, nil
 					}
 					if record.refused != nil {
-						entry.cutAbove(record.msg.Sequence)
+						bytes, taken, _ = entry.trim(bytes, pageBytes, taken, record.msg.Sequence)
 						stop, ended = &inheritedStop{row: i, msg: record.msg, refusal: record.refused}, true
 						break
 					}
@@ -352,15 +373,10 @@ func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []C
 					entry.add(msg, size, item, due && !item)
 					bytes += size
 					taken++
-					for bytes > pageBytes && taken > 1 {
-						bytes -= entry.drop()
-						taken--
-						ended = true
-					}
-					if ended {
-						break
-					}
 				}
+				var dropped bool
+				bytes, taken, dropped = entry.trim(bytes, pageBytes, taken, math.MaxUint64)
+				ended = ended || dropped
 			}
 		}
 		if ended && len(entry.copies) == 0 {

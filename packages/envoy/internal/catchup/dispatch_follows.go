@@ -42,11 +42,7 @@ func (s *Service) initFollows() {
 }
 
 func (s *Service) admitFollows(request listenerwire.CatchupDispatchFollowsRequest) (release func(), refusal *listenerwire.CatchupRefusal) {
-	topic, ok := contracts.TopicOfForms(request.Forms)
-	if !ok {
-		s.logger.Warn("catch-up refuses Dispatch's followers read of forms of more than one topic", "request_id", request.RequestID, "forms", request.Forms)
-		return nil, &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalBadRequest}
-	}
+	topic, _ := contracts.TopicOfForms(request.Forms)
 	f := &s.follows
 	f.mu.Lock()
 	defer f.mu.Unlock()

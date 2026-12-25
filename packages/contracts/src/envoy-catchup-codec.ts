@@ -1160,7 +1160,7 @@ function decodeShape(
       fail(what, `an answer carries exactly one of ${arms.join(", ")}`);
     }
   }
-  RULES[shapeName]?.(what, out);
+  RULES[shapeName]?.(what, out, fields);
   return out;
 }
 
@@ -1222,8 +1222,10 @@ function recoveryRecordRule(what: string, out: Fields): void {
   if (record.previous_stream_id === record.stream_id) fail(what, "a restore replaces itself");
 }
 
-/** The rule of each shape beyond its fields' own. */
-const RULES: Record<string, (what: string, out: Fields) => void> = {
+/** The rule of each shape beyond its fields' own. `fields` is the object as read, before its
+ *  fields were read by `out`'s shape, so a tail arm holds a field of the other arm, which a body
+ *  drops, to that field's own rule first. */
+const RULES: Record<string, (what: string, out: Fields, fields: Fields) => void> = {
   CatchupRecoveryRecord: recoveryRecordRule,
   CatchupBucketRecoveryRecord: recoveryRecordRule,
   CatchupPredecessorProgress(what, out) {
@@ -1298,7 +1300,7 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
   CatchupTextsResult(what, out) {
     if (form(out, "texts", "missing") === 0) fail(what, "a result with neither texts nor missing");
   },
-  CatchupTailRegistration(what, out) {
+  CatchupTailRegistration(what, out, fields) {
     firstWatermarkRule(what, out);
     if ("registration_set" in out && out.registration_set !== true) {
       fail(what, "registration_set is not true");
@@ -1316,8 +1318,15 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
     onlyWhen(what, out, "newest_change", flagged, flagged);
     const transferred = "transfer" in out || "session_transfer" in out;
     onlyWhen(what, out, "follows", transferred, transferred);
+    onlyWhen(
+      what,
+      fields,
+      "transfer_topics",
+      flagged && !("transfer" in out) && "session_transfer" in out,
+      false
+    );
   },
-  CatchupTailChallenge(what, out) {
+  CatchupTailChallenge(what, out, fields) {
     if ("registration_set" in out && out.registration_set !== true) {
       fail(what, "registration_set is not true");
     }
@@ -1333,6 +1342,8 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
     if ("transfer_topics" in out && !("session_transfer" in out)) {
       fail(what, "transfer_topics requires session_transfer");
     }
+    const transferred = "transfer" in out || "session_transfer" in out;
+    onlyWhen(what, fields, "follows", out.registration_set === true && transferred, false);
   },
   CatchupResolutionResult(what, out) {
     const pair = (out as Named<"outcome">).outcome === "pair";
@@ -1462,11 +1473,26 @@ function catchupJson(type: string, text: string): unknown {
   }
 }
 
-function formJson(type: string, body: string | Uint8Array): unknown {
+function formJson(type: string, text: string): unknown {
   try {
-    return JSON.parse(typeof body === "string" ? body : new TextDecoder().decode(body));
+    return JSON.parse(text);
   } catch (error) {
     return fail(type, `not JSON: ${(error as Error).message}`);
+  }
+}
+
+/** Refuses `body`, a confirmation record of `shape`, with CatchupUnknownFormError unless the
+ *  object it holds names the one form `versionOf` gives, written as that whole number, as Go's
+ *  decoder reads the form's token: `3.0` and `3e0` are other forms. */
+function refuseOtherForm(type: string, shape: CatchupShape, body: string | Uint8Array): void {
+  const text = typeof body === "string" ? body : new TextDecoder().decode(body);
+  refuseOtherVersion(type, shape, asObject(type, formJson(type, text)));
+  const [name, version] = versionOf(shape) ?? [];
+  const token = jsonMembers(text)
+    .filter((member) => member.name === name)
+    .at(-1)?.value;
+  if (token !== String(version)) {
+    throw new CatchupUnknownFormError(`${type}: ${name} ${token} is not written as ${version}`);
   }
 }
 
@@ -1486,7 +1512,7 @@ export function decodeCatchup<K extends CatchupWireTypeName>(
 ): CatchupWireTypes[K] {
   const shape: CatchupShape = CATCHUP_SHAPES[type];
   if (shape.kind === "confirmation_record") {
-    refuseOtherVersion(type, shape, asObject(type, formJson(type, body)));
+    refuseOtherForm(type, shape, body);
   }
   const text = typeof body === "string" ? body : utf8Text(type, body);
   const size = typeof body === "string" ? utf8Bytes(body) : body.length;
