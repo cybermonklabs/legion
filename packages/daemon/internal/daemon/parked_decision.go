@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -145,7 +146,7 @@ func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row 
 const unheardTellingSource = "refresh-held-unheard"
 
 func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int64, notice record.Notice, key string,
-	architect claim.Token, why string) error {
+	architect claim.Token, why string, end func(context.Context, pgx.Tx) error) error {
 	if notice.Kind != record.RefreshHeldNotice {
 		return nil
 	}
@@ -155,6 +156,11 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
 	}
 	args := []any{"row", row, "issue", issue, "role", notice.Role, "claim", held, "architect", architect, "because", why, "key", key}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if end != nil {
+			if err := end(ctx, tx); err != nil {
+				return err
+			}
+		}
 		fresh, err := r.records.MarkProcessed(ctx, tx, unheardTellingSource, key)
 		if err != nil {
 			return err
@@ -186,10 +192,21 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
 			}
 		}
 		return nil
-	}); err != nil {
+	}); errors.Is(err, record.ErrOutboxLeaseLost) {
+		return wait.Routine(wait.Errorf("the %s notice of %s is not written on the issue: its row is no longer this run's: %w", notice.Kind, issue, err))
+	} else if err != nil {
 		return fmt.Errorf("write the %s notice of %s on the issue and alert it: %w", notice.Kind, issue, err)
 	}
 	return nil
+}
+
+func (r *outbox) endsTold(row record.OutboxRow) func(context.Context, pgx.Tx) error {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
+			return err
+		}
+		return r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken)
+	}
 }
 
 func (r *outbox) heldIsRoot(ctx context.Context, tx pgx.Tx, held claim.Token, role claim.Role, issue string) (bool, error) {

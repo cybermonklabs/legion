@@ -1,10 +1,14 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -12,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 type unheardEnding struct {
@@ -126,10 +131,9 @@ func (r *unheardRig) endAt(tc unheardEnding, told record.Notice) string {
 // alerted once, both with the telling's reason field by field, why its owner did not take it and
 // the operator's commands that end the hold; the alert topic takes the alert with the summary that
 // names the held role, its issue and the hold's start and the key of its row, and the owner's row
-// ends after the write. Each row runs with a registered, live controller, under `controller:
-// operator` and under `controller: daemon`, and the controller gets nothing. A run whose finish was
-// lost runs the ending twice, and the message and the alert are still made once; later runs make
-// none more. The once-only mark of the telling's key stands.
+// ends with the write. Each row runs with a registered, live controller, under `controller:
+// operator` and under `controller: daemon`, and the controller gets nothing. The message and the
+// alert are made once, and later runs make none more. The once-only mark of the telling's key stands.
 func TestAHeldRefreshTellsItsOwnerByAMessageAndAnAlertWhereItsDeliveryEndsUndelivered(t *testing.T) {
 	t.Parallel()
 	for _, tc := range unheardEndings() {
@@ -167,6 +171,146 @@ func TestAHeldRefreshTellsItsOwnerByAMessageAndAnAlertWhereItsDeliveryEndsUndeli
 				}
 			})
 		}
+	}
+}
+
+// A held role's refresh-held telling whose send ends undelivered reaches its issue, as one message
+// and one alert, or its owner, never both, though the attempt after a refusal goes out under a key
+// the listener has not refused (record.AfterRefusals) and a session that takes the telling holds the
+// owner's role by then. The message, the alert and the end of the telling's row are one write: where
+// the store refuses the row's end, and where another run took the row's lease while this one sent,
+// this run writes none of them, and leaves the row as the other run has it. A send the listener
+// could not confirm keeps its key, and the listener can forward it again, so the ending after the
+// last copy is written the same way. The listener is the HTTP stand-in that answers a key it refused
+// with that refusal, and the publisher is the daemon's own client.
+func TestAHeldRefreshReachesItsIssueOrItsOwnerAndNotBoth(t *testing.T) {
+	t.Parallel()
+	rootFailed := func(r *unheardRig) []supervise.Claim {
+		return []supervise.Claim{r.architectOf("LEGION-1", supervise.StateFailed, "")}
+	}
+	const recorded, lost, taken = "the row's end recorded", "the row's end lost", "the row's lease taken by another run"
+	for _, tc := range []struct {
+		answer  listenerAnswer
+		claims  func(*unheardRig) []supervise.Claim
+		resends int
+	}{
+		{answer: refusedMessage, claims: rootWorking},
+		{answer: refusedTooLarge, claims: rootWorking},
+		{answer: refusedCapability, claims: rootWorking},
+		{answer: refusedDenied, claims: rootWorking},
+		{answer: refusedUnclaimed, claims: rootFailed},
+		{answer: answeredUnconfirmed, claims: rootWorking, resends: len(noticeReholdDelays)},
+	} {
+		for _, run := range []string{recorded, lost, taken} {
+			t.Run(tc.answer.name+", "+run, func(t *testing.T) {
+				t.Parallel()
+				r := newUnheardRig(t, unheardOptions{})
+				r.withClaims(tc.claims(r))
+				listener := newListenerStandIn(t, 0, "")
+				service := listener.answersAsRoleService(tc.answer)
+				r.runner.notices = listener.publisher
+				told := unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
+				if tc.resends > 0 {
+					told.Resends, told.ResendOf = tc.resends, 77
+				}
+				row := r.queue("LEGION-2", told)
+				_, mark := told.Published(row.ID)
+				first := publishKey(t, r.pool, row.ID)
+				switch run {
+				case lost:
+					r.exec(`create function refuse_row_end() returns trigger language plpgsql as $$
+						begin raise exception 'the test refuses the end of the telling''s row'; end $$`)
+					r.exec(fmt.Sprintf(`create trigger refuse_row_end before delete on outbox for each row when (old.id = %d)
+						execute function refuse_row_end()`, row.ID))
+				case taken:
+					service.intercept(func(listenerwire.PublishRequest) (listenerAnswer, bool) {
+						if _, err := r.pool.Exec(r.ctx, `update outbox set lease_token = 'another-run', lease_until = now() + interval '1 hour'
+							where id = $1`, row.ID); err != nil {
+							t.Errorf("UNKNOWN: give the lease of row %d to another run: %v", row.ID, err)
+						}
+						return listenerAnswer{}, false
+					})
+				}
+				r.drain(1)
+				if keys := publishedKeys(listener); !slices.Equal(keys, []string{first}) {
+					t.Fatalf("UNKNOWN: publishes under %v, want the one that did not reach the owner, under %s", keys, first)
+				}
+				if marked, queued := r.unheardMarked(mark), len(r.messageIDs["LEGION-2"])+len(r.alertIDs["LEGION-2"]); marked != (run == recorded) || (queued == 2) != marked {
+					t.Errorf("after the run the telling is marked written: %t, with %d message and alert rows; want both, or neither where the row did not end", marked, queued)
+				}
+				if standing := len(r.tellings()) == 1; standing != (run != recorded) {
+					t.Errorf("after the run the telling's row stands: %t, want %t", standing, run != recorded)
+				}
+				if run == taken {
+					var lease string
+					var attempts, refusals int
+					if err := r.pool.QueryRow(r.ctx, `select lease_token, attempts, refusals from outbox where id = $1`, row.ID).Scan(&lease, &attempts, &refusals); err != nil {
+						t.Fatalf("read the row the other run holds: %v", err)
+					}
+					if lease != "another-run" || attempts != 0 || refusals != 0 {
+						t.Errorf("the row the other run holds has lease %q, %d attempts and %d refusals, want it untouched", lease, attempts, refusals)
+					}
+					if failures := slices.DeleteFunc(strings.Split(r.logged.String(), "\n"), func(line string) bool {
+						return !strings.Contains(line, `"level":"ERROR"`) && !strings.Contains(line, `"level":"WARN"`)
+					}); len(failures) != 0 {
+						t.Errorf("the run that lost its lease logged %q, want no warning and no error", failures)
+					}
+				}
+				if run == lost {
+					r.exec(`drop trigger refuse_row_end on outbox`)
+				}
+				service.intercept(nil)
+				r.exec(`update outbox set lease_token = '', lease_until = null`)
+				r.withClaims(rootWorking(r))
+				service.holderTakes()
+				r.drain(4)
+
+				owner, posts, alerts := service.takenKeys(), r.dispatch.postsTo("LEGION-2"), r.alertsOn("LEGION-2")
+				if len(owner)+len(posts) != 1 || len(alerts) != len(posts) {
+					t.Errorf("the owner took the telling under %v, Dispatch took %d messages and the alert topic %d alerts of LEGION-2; want the owner to take it once, or one message and one alert",
+						owner, len(posts), len(alerts))
+				}
+				if left := r.tellings(); len(left) != 0 {
+					t.Errorf("the telling's rows %v are still queued, want the row ended", left)
+				}
+			})
+		}
+	}
+}
+
+// Where the role notice of a telling's row is still owed to the worker lane when the telling's write
+// ends the row, that write records it, and the finish that follows records nothing more.
+func TestTheEndOfAHeldRefreshRecordsItsOwedRoleNoticeOnce(t *testing.T) {
+	t.Parallel()
+	r := newUnheardRig(t, unheardOptions{})
+	r.withClaims(rootWorking(r))
+	told := unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
+	row := r.queue("LEGION-2", told)
+	row.LeaseToken = leaseOutboxRow(t, r.pool, row.ID)
+	sent := record.FirstPublish{Message: "told", Payload: `{}`, DedupeKey: publishKey(t, r.pool, row.ID)}
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := r.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, sent, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("keep the first publish of row %d: %v", row.ID, err)
+	}
+	recorded := 0
+	r.runner.queueWorkerEvent = func(context.Context, pgx.Tx, workerevent.Event) error {
+		recorded++
+		return nil
+	}
+	r.runner.oweNotice(row.ID, roleNotice{lease: row.LeaseToken, sent: sent,
+		event: workerevent.Event{Kind: workerevent.Notice, Issue: row.Issue, Role: string(claim.RoleArchitect)}})
+	notice, key := told.Published(row.ID)
+	if err := r.runner.writeUnheardTelling(r.ctx, row.Issue, row.ID, notice, key, mustClaimToken(t, "LEGION-1", claim.RoleArchitect),
+		"the listener's NATS grant denied the forward to its architect", r.runner.endsTold(row)); err != nil {
+		t.Fatalf("write the telling and end its row: %v", err)
+	}
+	if err := r.runner.finish(r.ctx, row); err != nil {
+		t.Fatalf("finish the row the write ended: %v", err)
+	}
+	if _, stands := outboxRowOf(t, r.pool, row.ID); recorded != 1 || stands {
+		t.Errorf("the owed role notice was recorded %d times and the row stands: %t, want it recorded once and the row ended", recorded, stands)
 	}
 }
 
@@ -225,6 +369,13 @@ func TestAHeldRefreshIsWrittenOnceForEveryAttemptItsReportsName(t *testing.T) {
 				t.Errorf("no once-only mark of the telling under its row's key %s", record.OutboxKey(row.ID))
 			}
 		})
+	}
+}
+
+func (r *unheardRig) exec(statement string) {
+	r.t.Helper()
+	if _, err := r.pool.Exec(r.ctx, statement); err != nil {
+		r.t.Fatalf("run %q: %v", statement, err)
 	}
 }
 
