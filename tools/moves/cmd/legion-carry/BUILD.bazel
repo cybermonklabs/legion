@@ -236,3 +236,44 @@ genquery(
     expression = 'attr("tags", "\\b(no-sandbox|requires-network|local)\\b", deps(set(%s)))' % " ".join(_NATIVE_CLOCK_BUILDS),
     scope = _NATIVE_CLOCK_BUILDS,
 )
+
+# keep
+go_test_part(
+    name = "legion-carry_worst_deal_test",
+    of = "legion-carry_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestBazelFormatKeep",
+            "TestBazelFormatRename",
+            "TestRegistryComposedMap",
+            "TestLocalCarryFastForwardMergeCommit",
+            "TestLocalCarrySquashedParentExplicitBase",
+            "TestApplyMakesTheMoveAndTakesMainForward",
+            "TestApplyKeepsTheTransformRefusalWhenRefreshing",
+            "TestSignalBridgeHelper",
+            "TestCarryAndApplyAgreeOnIncompleteHistory",
+            "TestModuleMergeTidy",
+            "TestModuleMergeImports",
+            "TestNativeClockLeftOutParts",
+            "TestNativeClockCarriedIsPinned",
+            "TestNativeClockBuildIsSandboxed",
+            "TestNativeClockCarriedFixture",
+            "TestPatchCleanApply",
+            "TestPatchConflictGit",
+            "TestPatchOlderBranchBase",
+            "TestSpecifiersPrintsTheFixturesResolutions",
+            "TestSpecifiersPrintsAFileThePassRefusesAndExits1",
+            "TestPatchConflictLaterMap",
+        ]),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = [
+        "bun",
+        "carry_typescript",
+        "git",
+        "go_stdlib",
+        "jj",
+    ],
+)
