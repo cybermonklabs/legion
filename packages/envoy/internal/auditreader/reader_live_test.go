@@ -259,20 +259,25 @@ func (h hub) answer(t *testing.T, conn *nats.Conn, subject, body string) (code i
 
 func TestEachStreamWriteGivesItsLinesWithTheMakersVerdict(t *testing.T) {
 	t.Parallel()
-	h := startHub(t, nil)
+	h := startHub(t, func(settings *audithub.Settings) {
+		settings.Static = append(settings.Static, audithub.ObserverUser())
+	})
 	h.flow(t)
+	observer, err := h.Observe(h.ctx)
+	require.NoError(t, err)
+	t.Cleanup(observer.Close)
 	r := h.read(t, "reader-0", quick, h.URLs(0), time.Hour)
 	r.awaitReady(t)
 
-	find := func(t *testing.T, what string, is func(line) bool) line {
+	find := func(what string, is func(natsserver.JSAPIAudit) bool) natsserver.JSAPIAudit {
 		t.Helper()
-		return testwait.Until(t, what, func() (line, bool) {
-			for _, read := range r.out.lines(t, "write") {
-				if is(read) {
-					return read, true
+		return testwait.Until(t, what, func() (natsserver.JSAPIAudit, bool) {
+			for _, event := range observer.Events() {
+				if is(event) {
+					return event, true
 				}
 			}
-			return line{}, false
+			return natsserver.JSAPIAudit{}, false
 		})
 	}
 	const body = `{"name":%q,"num_replicas":3,"storage":"file","description":"%s"}`
@@ -282,43 +287,48 @@ func TestEachStreamWriteGivesItsLinesWithTheMakersVerdict(t *testing.T) {
 		stream string
 	}{{maker, config.NATSDispatch, "BY_A_MAKER"}, {outsider, config.NATSListener, "BY_AN_OUTSIDER"}} {
 		first := h.connect(t, 0, "first of "+row.user, h.as(t, row.kind))
-		code, leader := h.answer(t, first, "$JS.API.STREAM.CREATE."+row.stream, fmt.Sprintf(body, row.stream, "a body's words"))
+		code, _ := h.answer(t, first, "$JS.API.STREAM.CREATE."+row.stream, fmt.Sprintf(body, row.stream, "a body's words"))
 		require.Zero(t, code)
 
-		elsewhere := slices.IndexFunc([]string{"n1", "n2", "n3"}, func(name string) bool { return name != leader })
-		from := time.Now()
-		conn := h.connect(t, elsewhere, "envoy a release's commit, "+row.user, h.as(t, row.kind))
-		until := time.Now()
-		by := func(verb string, subject string) func(line) bool {
-			return func(read line) bool {
-				return read.Verb == verb && read.Subject == subject && read.StreamName == row.stream && read.Client.User == row.user && read.Client.Name == conn.Opts.Name
-			}
-		}
-		check := func(read line, server string) {
+		var conn *nats.Conn
+		var from, until time.Time
+		remote := false
+		check := func(verb, subject string) {
 			t.Helper()
+			event := find("the hub's "+verb+" answer on "+subject, func(event natsserver.JSAPIAudit) bool {
+				return event.Subject == subject && event.Client != nil && event.Client.User == row.user && event.Client.Name == conn.Opts.Name
+			})
+			read := r.wroteEvent(t, event)
+			require.Equal(t, []string{verb, subject, row.stream, row.user, conn.Opts.Name},
+				[]string{read.Verb, read.Subject, read.StreamName, read.Client.User, read.Client.Name})
 			require.Equal(t, "success", read.Answer)
 			require.Equal(t, row.user == maker, read.Maker, "%s's verdict", row.user)
 			require.NotEmpty(t, read.Client.Host)
 			require.False(t, read.Client.Start.Before(from.Add(-time.Second)) || read.Client.Start.After(until), "the connection started at %s, not in [%s, %s]", read.Client.Start, from, until)
-			if server != "" {
-				require.Equal(t, server, read.Server, "the stream's leader answers, and the requester is on %s", conn.ConnectedServerName())
-			}
+			require.NotEmpty(t, event.Client.Server)
+			remote = remote || event.Server != event.Client.Server
 		}
 
-		code, _ = h.answer(t, conn, "$JS.API.STREAM.UPDATE."+row.stream, fmt.Sprintf(body, row.stream, "a body's other words"))
-		require.Zero(t, code)
-		check(find(t, "the update's line", by("update", "$JS.API.STREAM.UPDATE."+row.stream)), leader)
+		for server := range audithub.Servers {
+			from = time.Now()
+			conn = h.connect(t, server, "envoy a release's commit, "+row.user+" via "+audithub.Name(server), h.as(t, row.kind))
+			until = time.Now()
+			code, _ = h.answer(t, conn, "$JS.API.STREAM.UPDATE."+row.stream, fmt.Sprintf(body, row.stream, "a body's other words"))
+			require.Zero(t, code)
+			check("update", "$JS.API.STREAM.UPDATE."+row.stream)
+		}
 
 		snapshot, err := testnats.SnapshotStream(h.ctx, conn, row.stream)
 		require.NoError(t, err)
 		code, _ = h.answer(t, conn, "$JS.API.STREAM.DELETE."+row.stream, "")
 		require.Zero(t, code)
-		check(find(t, "the delete's line", by("delete", "$JS.API.STREAM.DELETE."+row.stream)), leader)
+		check("delete", "$JS.API.STREAM.DELETE."+row.stream)
 
 		require.NoError(t, h.AwaitDeleted(h.ctx, row.stream))
 		require.NoError(t, testnats.RestoreStream(h.ctx, conn, row.stream, snapshot))
-		check(find(t, "the line of the restore's first answer, which has no subject", by("restore", "")), "")
-		check(find(t, "the line of the restore's end", by("restore", "$JS.API.STREAM.RESTORE."+row.stream)), "")
+		check("restore", "")
+		check("restore", "$JS.API.STREAM.RESTORE."+row.stream)
+		require.True(t, remote, "%s's observed answers must include a responder on another server than its requester", row.user)
 	}
 
 	for user, kind := range map[string]config.NATSServiceKind{drill: config.NATSAuditDrill, drillMaker: config.NATSAuditDrillControl} {
@@ -329,7 +339,10 @@ func TestEachStreamWriteGivesItsLinesWithTheMakersVerdict(t *testing.T) {
 		conn := h.connect(t, 0, "drill", h.as(t, kind), nats.CustomInboxPrefix(inbox))
 		code, _ := h.answer(t, conn, "$JS.API.STREAM.DELETE.audit/drill", "")
 		require.Equal(t, 10059, code)
-		read := find(t, "the drill's line", func(read line) bool { return read.Client.User == user })
+		event := find("the drill's answer", func(event natsserver.JSAPIAudit) bool {
+			return event.Subject == "$JS.API.STREAM.DELETE.audit/drill" && event.Client != nil && event.Client.User == user && event.Client.Name == conn.Opts.Name
+		})
+		read := r.wroteEvent(t, event)
 		require.Equal(t, []any{"delete", "audit/drill", "error", 10059, user == drillMaker}, []any{read.Verb, read.StreamName, read.Answer, read.ErrorCode, read.Maker})
 	}
 
@@ -378,31 +391,41 @@ func isPurge(event natsserver.JSAPIAudit) bool {
 	return strings.HasPrefix(event.Subject, "$JS.API.ACCOUNT.PURGE.") && json.Unmarshal([]byte(event.Response), &answer) == nil && answer.Type == natsserver.JSApiStreamDeleteResponseType
 }
 
+func (r *running) wroteEvent(t *testing.T, event natsserver.JSAPIAudit) line {
+	t.Helper()
+	read := testwait.Until(t, fmt.Sprintf("the line of the event %s on %q", event.ID, event.Subject), func() (line, bool) {
+		for _, read := range r.out.lines(t, "write") {
+			if read.EventID == event.ID {
+				return read, true
+			}
+		}
+		return line{}, false
+	})
+	require.NotEmpty(t, event.Server)
+	require.NotNil(t, event.Client)
+	require.Equal(t, []string{event.Server, event.Subject, event.Client.User, event.Client.Host, event.Client.Name},
+		[]string{read.Server, read.Subject, read.Client.User, read.Client.Host, read.Client.Name}, "the responder, subject and client metadata of event %s", event.ID)
+	var start time.Time
+	if event.Client.Start != nil {
+		start = *event.Client.Start
+	}
+	require.True(t, read.Client.Start.Equal(start), "the event says that %q started at %s, and its line says %s", event.Client.User, start, read.Client.Start)
+	require.Equal(t, read.Client.User == "", read.Client.Start.IsZero(), "a line names a user and its start, or neither")
+	return read
+}
+
 func (r *running) wroteAsTheyCame(t *testing.T, events []natsserver.JSAPIAudit) {
 	t.Helper()
 	for _, event := range events {
-		read := testwait.Until(t, fmt.Sprintf("the line of the event %s on %q as %q", event.ID, event.Subject, event.Client.User), func() (line, bool) {
-			for _, read := range r.out.lines(t, "write") {
-				if read.EventID == event.ID {
-					return read, true
-				}
-			}
-			return line{}, false
-		})
+		read := r.wroteEvent(t, event)
 		verb := "update"
 		if isPurge(event) {
 			verb = "delete"
 		} else if request, named := strings.CutPrefix(event.Subject, "$JS.API.STREAM."); named {
 			verb, _, _ = strings.Cut(strings.ToLower(request), ".")
 		}
-		require.Equal(t, []any{event.Client.User, event.Subject, verb, event.Client.User == maker && !isPurge(event)},
-			[]any{read.Client.User, read.Subject, read.Verb, read.Maker}, "the user, the subject, the verb and the verdict")
-		var start time.Time
-		if event.Client.Start != nil {
-			start = *event.Client.Start
-		}
-		require.True(t, read.Client.Start.Equal(start), "the event says that %q started at %s, and its line says %s", event.Client.User, start, read.Client.Start)
-		require.Equal(t, read.Client.User == "", read.Client.Start.IsZero(), "a line names a user and its start, or neither")
+		require.Equal(t, []any{verb, event.Client.User == maker && !isPurge(event)},
+			[]any{read.Verb, read.Maker}, "the verb and the verdict")
 	}
 }
 
