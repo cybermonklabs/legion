@@ -17,6 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -608,7 +609,12 @@ func TestSessionRegistry_Ping_ClosedConnReturnsError(t *testing.T) {
 func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
-	registry := givenUpRegistry(t, client)
+	held := &heldClock{now: time.Now()}
+	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0), WithSessionClock(held.Now), withSessionTimerClock(clocktest.New(held.Now())))
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
 	cacheReady(t, registry)
 
 	url := client.Conn.ConnectedUrl()
