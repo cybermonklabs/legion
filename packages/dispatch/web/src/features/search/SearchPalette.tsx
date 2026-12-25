@@ -9,9 +9,11 @@ import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-q
 import {
   Fragment,
   type KeyboardEvent,
+  lazy,
   type ReactNode,
   type Ref,
   type RefObject,
+  Suspense,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -20,7 +22,7 @@ import {
 } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { projectsQuery, whoAmIQuery } from "../../api/queries";
+import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Project, SearchResult } from "../../api/types";
 import { ControlRow, type FilterTriggerProps } from "../../components/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -50,6 +52,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { placeInView } from "../doc/readers-place";
+import { NO_MODEL_WORDS } from "../going/answer-status";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -65,6 +68,7 @@ import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/
 import { KeyHints } from "../shell/ShortcutHelp";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { signedInLogin } from "../writes/write-store";
+import { useAnswerCardPreview } from "./AnswerCardPreference";
 import { AskHitStatus } from "./AskHitStatus";
 import { NEW_ISSUE_GROUP_ID, useNewIssueOffer } from "./NewIssueOffer";
 import { barNoteClassName, type Offer, type OfferRow } from "./offer";
@@ -84,10 +88,14 @@ import {
   optionId,
   searchOperators,
   searchResultKind,
+  searchResultTitle,
+  snippetCut,
   stepActive,
 } from "./search-model";
 import { useBarScope } from "./useBarScope";
 import { useTieredSearch } from "./useTieredSearch";
+
+const GoingCard = lazy(() => import("./GoingCard"));
 
 const emptyResults: SearchResult[] = [];
 const emptyProjects: Project[] = [];
@@ -175,11 +183,13 @@ function ResultOption({
   active,
   muted,
   onSelect,
+  preview,
   result,
 }: {
   active: boolean;
   muted: boolean;
   onSelect: () => void;
+  preview: boolean;
   result: SearchResult;
 }): ReactNode {
   const source = snippetSegments(result.snippet)
@@ -192,6 +202,7 @@ function ResultOption({
     result.owner.kind === "issue" ? result.owner.key : undefined
   );
   const deleted = postDeletion(result);
+  const cut = snippetCut(result.snippet_tree);
 
   return (
     <PaletteOption
@@ -219,11 +230,14 @@ function ResultOption({
         <MarkdownPreview
           className={`mt-1 text-sm ${muted ? textMutedOnSelectedCard : textPrimaryOnSurface}`}
           highlightClassName={`rounded px-0.5 ${searchHitBg} ${searchHitText}`}
+          lead={preview && cut.start ? "…" : undefined}
           lines={2}
+          linkLook={preview ? "text" : undefined}
           markdown={source}
           source={record}
           surface="search-result"
           taskComments={cutScope(result.snippet_tree_task_comments ?? [])}
+          trail={preview && cut.end ? "…" : undefined}
           tree={result.snippet_tree}
           wholeText
         />
@@ -231,7 +245,12 @@ function ResultOption({
         <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
       )}
       {result.ask === undefined ? null : (
-        <AskHitStatus ask={result.ask} muted={muted} source={record} />
+        <AskHitStatus
+          ask={result.ask}
+          linkLook={preview ? "text" : undefined}
+          muted={muted}
+          source={record}
+        />
       )}
     </PaletteOption>
   );
@@ -541,6 +560,7 @@ function PaletteDialog({
   const narrowings = searchFilterChips(filters);
   const {
     asked,
+    pausedAt,
     search,
     waiting: waitingForQuery,
   } = useTieredSearch({ enabled: queryEnabled, request: narrowed, words: searchText });
@@ -551,6 +571,19 @@ function PaletteDialog({
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
   const groups = groupResults(results);
+  const keyOrTitle =
+    /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) ||
+    results.some((result) => searchResultTitle(result)?.toLowerCase() === needle);
+  const [answerCard] = useAnswerCardPreview();
+  const configured = useQuery({ ...goingCapabilityQuery(), enabled: answerCard }).data?.answer
+    .configured;
+  const answerAllowed = answerCard && queryEnabled && !keyOrTitle;
+  const login = whoAmI.data?.login;
+  const project = filters.project ?? "";
+  const [cardInput] = useState(() => ({ current: { context: scope.context, words: searchText } }));
+  cardInput.current.context = scope.context;
+  cardInput.current.words = searchText;
+  const stopAnswer = useRef<() => boolean>(undefined);
   const actionOptions = actions
     .filter((action) => action.label.toLowerCase().includes(needle))
     .map((action) => {
@@ -674,8 +707,9 @@ function PaletteDialog({
   const activeIndex = chosen === -1 && !reranked && rows.length > footRows ? 0 : chosen;
   const activeRow = rows[activeIndex];
   const shownId = activeRow?.id ?? null;
-  if (shownId !== active.id || listedQuery !== active.hits) {
-    setActive({ hits: listedQuery, id: shownId });
+  const highlightedQuery = !answerCard || shownId !== null || reranked ? listedQuery : "";
+  if (shownId !== active.id || highlightedQuery !== active.hits) {
+    setActive({ hits: highlightedQuery, id: shownId });
   }
   useLayoutEffect(() => {
     if (shownId === null) {
@@ -729,6 +763,11 @@ function PaletteDialog({
   const walkable = searchOut && activeIndex < firstMore ? firstMore : rows.length;
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (inputMethodKey(event)) {
+      return;
+    }
+    if (event.key === "Escape" && stopAnswer.current?.()) {
+      event.preventDefault();
+      event.stopPropagation();
       return;
     }
     if (scope.handleKey(event)) {
@@ -794,6 +833,31 @@ function PaletteDialog({
           <div className={`shrink-0 border-b ${borderDefault}`}>
             <SearchOperators inUse={operators} />
           </div>
+          {answerAllowed && configured === false ? (
+            <p className={barNoteClassName} data-testid="going-cannot-answer" role="status">
+              {NO_MODEL_WORDS}
+            </p>
+          ) : null}
+          {answerAllowed && configured && login !== undefined && pausedAt !== undefined ? (
+            <Suspense
+              fallback={
+                <p className={barNoteClassName} role="status">
+                  Answering…
+                </p>
+              }
+            >
+              <GoingCard
+                input={cardInput}
+                inputRef={inputRef}
+                key={`${project}\0${login}\0${searchText}`}
+                login={login}
+                project={project}
+                started={pausedAt}
+                stopRef={stopAnswer}
+                words={searchText}
+              />
+            </Suspense>
+          ) : null}
           {rows.length === 0 ? null : (
             <div
               aria-label="Search results"
@@ -864,6 +928,7 @@ function PaletteDialog({
                           muted={muted}
                           key={row.id}
                           onSelect={() => selectRow(row)}
+                          preview={answerCard}
                           result={row.result}
                         />
                       ))}
