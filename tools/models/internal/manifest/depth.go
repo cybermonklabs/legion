@@ -173,6 +173,7 @@ func (v validator) depths(value any, facts modelFacts) error {
 		return err
 	}
 	inTLC := make(set)
+	seeded, goTested := make(set), make(set)
 	for _, name := range depths.keys {
 		field := "depths." + name
 		if name == "sim" {
@@ -204,6 +205,14 @@ func (v validator) depths(value any, facts modelFacts) error {
 		}
 		if err := v.depthSettings(d, name, field); err != nil {
 			return err
+		}
+		if d.has("seeds") {
+			seeded[name] = true
+		}
+		for _, p := range facts.props {
+			if p.goTest && p.routing().ChecksAt(name) {
+				goTested[name] = true
+			}
 		}
 		if facts.kind == "lean" {
 			if d.has("faults") {
@@ -266,6 +275,13 @@ func (v validator) depths(value any, facts modelFacts) error {
 		if d.has("faults") {
 			if err := v.faultModule(d.get("faults"), facts, name, field+".faults"); err != nil {
 				return err
+			}
+		}
+	}
+	if facts.kind == "lean" && len(seeded) > 0 {
+		for _, name := range depths.keys {
+			if goTested[name] && !seeded[name] {
+				return v.error("depths."+name+".seeds", "another depth gives seeds, so a Go test here reads LEGION_MODEL_SEEDS and skips without them; give this depth seeds too")
 			}
 		}
 	}
