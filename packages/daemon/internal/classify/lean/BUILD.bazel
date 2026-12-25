@@ -18,9 +18,11 @@ filegroup(
 lake_library(
     name = "model",
     # Exactly the files the model's sources are: every .lean of the package, its lakefile and its
-    # toolchain, and the wire the lakefile's LeanWire library reads from the envoy package. The
-    # runner holds the build's verdict to that same set, so a file more, such as .gitignore, makes
-    # every leg refuse the verdict.
+    # toolchain, and the wire the lakefile's LeanWire library reads from the envoy package. Every
+    # model's lake_library must stage that same set and no more: the runner reads the model's
+    # sources itself (runner.leanSources) and refuses a verdict built from a file that is not one
+    # of them, so a wider glob, which takes .gitignore here, makes every leg refuse the verdict
+    # after the whole Lake build has run.
     srcs = glob([
         "**/*.lean",
         "lakefile.*",
