@@ -8,7 +8,7 @@ Two Jobs on the MultiKueue manager, in the namespace `builds`, and one program r
 
 - **Build** (`build-job.yaml`, `build.sh`): checks out the commit, installs the Bun, Go and
   Tailscale releases it pins, runs `bun install`, builds the contracts, the dashboard and the
-  server as `.github/workflows/dispatch-browser.yaml` builds them, and stores the whole tree as one
+  server, and stores the whole tree as one
   zstd tar in the build bucket, created once (`ifGenerationMatch=0`). It prints the archive's
   receipt: commit, object, generation, SHA-256.
 - **Serve** (`serve-job.yaml`, `serve-pod.sh`, `tailnet-join.sh`): in the same image, it restores

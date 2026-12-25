@@ -87,10 +87,9 @@ does not stop the run on Linux, where natsd serves that port on its own address;
 off Linux it fails the same way. The session opens no port: it registers with
 none, which a listener now refuses above 0, and takes its messages from its own
 NATS consumer. The NATS server is a process of this checkout's own build,
-stopped on exit with the listener and the two fake clients. CI runs
-`//packages/envoy/scripts:e2e_local` in a `test-arm64` leg of `.github/workflows/ci.yaml`
-with Bazel-built binaries and the pinned Bun install, in a sandbox with no network, so
-Bazel reuses its result until a file it declares changes.
+stopped on exit with the listener and the two fake clients. The Bazel test
+`//packages/envoy/scripts:e2e_local` runs in a sandbox with Bazel-built binaries and the
+pinned Bun install. Bazel reuses its result until a declared input changes.
 
 ## e2e-merge-state.sh
 
@@ -1011,7 +1010,7 @@ packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-s
 ```
 
 `--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/sjawhar/envoy/<dir>`); both are required, and events of any other package are not read.
-`database-skips-check.sh` converts the calling Go test target's own `test.log` with the Go SDK's `test2json` (`//bazel/go:test2json`, in the check target's data) and reads it in the target's sandbox, with no `go` command.
+`database-skips-check.sh` converts a Bazel test's own log with `//bazel/go:test2json` and checks the report in the sandbox.
 To read a local run, write its report with `go test -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
 `-run=PATTERN` and `-skip=PATTERN` say which tests the run that wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the rule the test groups list tests by.
 Any other shape (`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error.
@@ -1097,8 +1096,11 @@ on a compile error. It fails, naming the package, when a package declares no `Te
 test, or runs none because every one skipped. The script reads each package's verdict from its own
 events and replaces a skip-only package's `ok` with `FAIL`.
 `-tests <prefix>` runs the tests whose names begin with that prefix in place of `TestForcedOrder…`,
-with the same checks; the prefix is `Test` and letters, digits or underscores, and any other value
-is refused.
+with the same checks; the prefix is `Test` and letters, digits or underscores.
+`-tests <test>/<subtest path>` runs only the subtests under that path of the one test so named, each
+element of the path matched whole (`TestLastSeqFaultTheRoleClaim/leader-copy/after-reads`), and a
+package fails unless one of those subtests ran; a path element is letters, digits, underscores or
+hyphens. Any other value is refused.
 `-norace` builds the tests without the race detector, for rows whose outcomes no timing decides.
 Every build passes `-trimpath`, so the hooked copy's temporary directory stays out of the build cache's keys.
 `-build-only <dir>` builds each package's test binary into the directory and runs nothing, with a `manifest` (binary, import path and directory a line), `nats-version` and `test2json`; `-binaries <dir>` runs those binaries in place of a build, each in its package's directory with the packages side by side, through `test2json`, with the same checks of the prefix's tests and of skips, and refuses `-server`, `-drop` and `-norace`, which belong to the build.
@@ -1119,10 +1121,16 @@ Each case states what each of its controls must show (`lastseqfault.Case.Expect`
 Harm of Envoy's code is declared in one place, `internal/lastseqfault/asks`, a package with no build tag, so a service's check reads it at release time without the fault build: `asks.Declared` lists each trial whose harm a case declares, by row, owner, shape, fault and placement, with the link of the record it rests on; a trial that varies inside nats-server names, in `SeenIn`, a file under `internal/lastseqfault/asks/testdata/seen` holding the report lines of two recorded runs at one head, one with the harm and one without, which `asks`'s unit test, run by every pull request that reaches it, holds it to.
 `asks.Asks` holds, by that link, the record of each answered ask on a patched server, with the answer and the kinds of harm it covers, and the minimum record, keyed by its NATS release's page, which names that release's build and all three kinds; the pull request that first declares against a record copies it from Dispatch, whichever issue owns the harm.
 `lastseqfault.Run` adds a case's rows of `asks.Declared` to its controls' expectations and refuses a case whose own `Expect` names Envoy's code or a declaration whose writer is none of the listener, catch-up, fan-out and the role service; a harm whose kind the record does not name or whose link no record answers fails its trial, and so does one in a row a service writes declared against a patch unless `natsversion`'s hub rule holds that service on a listed patched build, or against a minimum record whose release the rule's own minimum does not pass (`packages/envoy/README.md`); a rule no release may carry fails every trial of Envoy's code, a varying trial's kinds meet each of these rules, and every declared harm fails once the run's own nats-server is a patched build the rule lists, by version and commit, or is at or above the rule's minimum or, with none set, a minimum record's release; each trial's line of the report carries its `ask` and `answer`.
-Two targets run them, `lastseqfault_test` (`./internal/lastseqfault/`) and `lastseqfault_listener_test` (`./cmd/listener/`), each through `forced-order.sh -binaries` on its package's test binary, which `hooked_test_binaries` (`hooked_binaries.bzl`) builds once with `-norace`, offline from `@go_module_proxy`, in an action Bazel caches; they are tagged `merge-group-placement`, which no route's selection reads: their `long` timeout and the `external` tag that `no-sandbox` adds keep them off a pull request's run, and, as Bazel caches no external test, every merge group runs them side by side.
+`lastseqfault_tests` (`lastseqfault.bzl`) makes their targets, `lastseqfault_<case>_<trial>_test` for `./internal/lastseqfault/` and `lastseqfault_listener_<case>_<trial>_test` for `./cmd/listener/`: each runs one trial of one case through `forced-order.sh -binaries -tests <case>/<trial>` on its package's test binary, which `hooked_test_binaries` (`hooked_binaries.bzl`) builds once with `-norace`, offline from `@go_module_proxy`, in an action Bazel caches.
+Every trial starts three servers of its own, and a target holds one trial because two of a listener case, or of the role claim, can pass the 30 s that `testwait` leaves on a loaded runner.
+The role claim's lasting faults before its second writer's reads, and after them in its before-landing case, wait out that writer's 15 s write and the restart of each member whose JetStream the fault turned off: its four every-copy trials of that kind take 30-54 s each, past a small target's budget, so no target runs them: `lastseqfault-outside.sh` runs the trials `lastseqfault-outside.txt` lists, with the same expectations and `LASTSEQFAULT_REQUIRE=1`, and the `outside` list of `lastseqfault_tests` makes no target for them. No CI job runs the script; run it as a user that is not root:
+`LASTSEQFAULT_REPORT=<file> packages/envoy/scripts/lastseqfault-outside.sh`.
+Each target is `small`, with go test's timeout at Bazel's own (`TEST_TIMEOUT`, which `checkout.sh` expands), as rules_go sets a Go test's, so `testwait` gives up with every goroutine's stack 30 s before it; it takes no deadline, since `forced-order.sh` keeps 60 s of one for a goroutine dump.
+Each package's `<name>_census_test` runs every case with `LASTSEQFAULT_SLICES` naming every target's trial, and `LASTSEQFAULT_OUTSIDE` naming `lastseqfault-outside.txt`, each line of which the census adds; `Run` then runs no trial and fails unless each trial of its case is in exactly one of them, so a new case or trial fails the census until a target or the script runs it, and so does a trial `outside` names that the file does not.
+The targets are tagged `merge-group-placement`, which no route's selection reads, and `no-sandbox`, whose `external` tag keeps them off a pull request's run; as Bazel caches no external test, every merge group runs them side by side.
 They run in the checkout, where the report reads `HEAD`.
 The merge group requires them from the merge that adds them on.
-The cases make a block unreadable by its mode, which root ignores, so they skip as root and without a report; the targets set `LASTSEQFAULT_REQUIRE=1`, which makes each skip fail, and under Bazel the report goes to the test's outputs, `lastseqfault-report.jsonl`, with the checkout's `HEAD` as its commit.
+The cases make a block unreadable by its mode, which root ignores, so they skip as root and without a report; the slice targets set `LASTSEQFAULT_REQUIRE=1`, which makes each skip fail, and under Bazel each target's report goes to its test's outputs, `lastseqfault-report.jsonl`, with the checkout's `HEAD` as its commit.
 Outside Bazel, run them as a user that is not root, with the report's file and the commit named:
 `LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -norace -timeout 60m -tests TestLastSeqFault ./internal/lastseqfault/ ./cmd/listener/`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
@@ -1164,7 +1172,7 @@ the refusal's text is proved in process only. It needs uv, curl, python3 and go.
 ## airlock-lean-axioms.sh
 
 This script holds the airlock model's theorems to the axioms Lean's own kernel admits.
-The airlock model's run (`//packages/envoy/internal/cipher/proxyrules:formal_model_airlock` in the `test-arm64` legs of `ci.yaml`, and the `formal-models` job of `ci-results.yaml`) and `k15` of `airlock-check.sh` both run it.
+The Bazel target `//packages/envoy/internal/cipher/proxyrules:formal_model_airlock` and `k15` of `airlock-check.sh` both run it.
 Both count the `#print axioms` lines of `Axioms.lean`, so both check each theorem added there.
 
 ```bash
@@ -1202,12 +1210,9 @@ beside a stamp file holding the version and the digest the script pins, and a st
 that matches is the install. `--dir DIR` installs elsewhere, `--force` fetches again,
 `--help` prints the usage, and a usage error exits 2.
 
-Every fetch is a download with a checksum, this repository's one toolchain pattern
-(`.github/actions/install-elan/install.sh`,
-`packages/daemon/docker/worker.Dockerfile`): the bytes are written to a temporary
-name, their SHA-256 is compared with the pinned digest, and only then are they
-unpacked or installed. A digest that does not match leaves nothing behind and ends the
-run. The two Python clients are pinned that way rather than by `uv run --with
+The script writes each download to a temporary file, compares its SHA-256 with the
+pinned digest, and only then unpacks or installs it. A mismatch ends the run and
+removes the temporary file. The two Python clients are pinned that way rather than by `uv run --with
 <package>==<version>`, which pins the version but checks no digest: their wheels are
 fetched and checked, then installed with `uv` into an environment of their own, so the
 client itself is the pinned and checked artifact and `uv` resolves its dependencies
@@ -2170,10 +2175,8 @@ An existing `<file>.scripts`, a failed copy, or an unwritable receipt fails the 
 Without `--receipt` it writes neither a receipt file nor a snapshot, since callers that build in parallel must not share one.
 `--resolve` rejects `--receipt`.
 
-`--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals and prints the full
-sha the script would build, which `dispatch-build-prepare.sh resolve` prints for the steps with id
-`builds` of `.github/workflows/ci.yaml` and of `.github/workflows/ci-caches.yaml`'s `dispatch-builds`
-fill, which key each cache entry of the build by it.
+`--resolve` in place of `--out <dir>` builds nothing.
+It applies the same validation and prints the full commit that it would build.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
@@ -2196,8 +2199,7 @@ first-rollout tag must still name it). `resolve` prints the full commit with
 `prepare` writes the build into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names
 restored cache entries (a colon-separated list), it copies the entry whose `COMMIT` is the resolved
 commit and lets `build-dispatch-build.sh` check the copy, building instead where the copy is
-incomplete; with no such entry it builds. A CI leg fetches the history before its tests
-(`.github/scripts/fetch-main-history.sh`) and pins `origin/main` to `LEGION_BASE_SHA`.
+incomplete; with no such entry it builds.
 Each command locks the repository's common directory and reads one snapshot of origin's release-tag
 refs with `git ls-remote --refs`. With `LEGION_BASE_SHA` set, it uses that commit as the release
 base and never fetches main. Otherwise it also reads origin's main and fetches it, if needed, into
@@ -2217,10 +2219,8 @@ fetches no objects, but still needs the remote ref read. A shallow checkout is f
 
 `dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback and
 rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend
-from. `dispatch-build-prepare.sh`, the steps with id `builds` of `.github/workflows/ci.yaml` and of
-`.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill (through `dispatch-build-prepare.sh
-resolve`) read the file itself, so the fill keys each entry by the commit the targets look for.
-`@dispatch_build_pins` (`bazel/dispatch_pins.bzl`) reads it for this package's BUILD file.
+from.
+`dispatch-build-prepare.sh` and the `@dispatch_build_pins` repository read the same file.
 
 The Go two-build tests read their builds as Bazel outputs. Each `dispatch_release_sources`
 repository fetches one pinned commit, archives its tree, installs its locked Bun dependencies
