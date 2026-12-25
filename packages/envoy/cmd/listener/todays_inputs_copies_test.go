@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -33,10 +35,59 @@ func newTodaysCopyRig(t *testing.T) todaysCopyRig {
 	t.Helper()
 	url := testnats.URL(t)
 	return todaysCopyRig{
-		harness: newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url, bus.WithMaxPayloadCap(todaysCap))),
-		writer:  setupPublishTestClientOn(t, url),
+		harness: newListenerDeliveryHarnessOn(t, todaysClient(t, url, bus.WithMaxPayloadCap(todaysCap))),
+		writer:  todaysClient(t, url),
 		url:     url,
 	}
+}
+
+const todaysDeliveryBound = 10 * time.Second
+
+func todaysBound(t *testing.T) time.Duration {
+	return testwait.Bounded(t, todaysDeliveryBound, testwait.Margin())
+}
+
+func todaysClient(t *testing.T, url string, options ...bus.ConnectOption) *bus.Client {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{url}, append(heldClient(t, bus.WithReplicas(1)), options...)...)
+	if err != nil {
+		t.Fatalf("connect to %s: %v", url, err)
+	}
+	bustest.Fixture(client.Conn)
+	t.Cleanup(func() {
+		closed := make(chan struct{})
+		go func() {
+			client.Close()
+			close(closed)
+		}()
+		if _, ok := testwait.Within(closed, todaysBound(t)); !ok {
+			t.Errorf("the NATS client did not close within %s", todaysDeliveryBound)
+		}
+	})
+	return client
+}
+
+func todaysReached(t *testing.T, in *todaysInput, subscriber string, reached func() bool) bool {
+	t.Helper()
+	began := time.Now()
+	if !testwait.Holds(todaysBound(t), testwait.Poll, reached) {
+		in.add("no copy reached %s within the bound", subscriber)
+		return false
+	}
+	t.Logf("a copy reached %s after %s", subscriber, time.Since(began))
+	return true
+}
+
+func todaysFrame(t *testing.T, in *todaysInput, standIn *sessionStandIn, subscriber string) (relayedFrame, bool) {
+	t.Helper()
+	began := time.Now()
+	frame, ok := testwait.Within(standIn.frames, todaysBound(t))
+	if !ok {
+		in.add("no copy reached %s within the bound", subscriber)
+		return relayedFrame{}, false
+	}
+	t.Logf("a copy reached %s after %s", subscriber, time.Since(began))
+	return frame, true
 }
 
 func (rig todaysCopyRig) nextSeq(t *testing.T) uint64 {
@@ -123,17 +174,20 @@ func TestTodaysInputsTakeoverPass(t *testing.T) {
 
 func TestTodaysInputsHandover(t *testing.T) {
 	t.Parallel()
-	const project = "a direct copy on a project agent subject"
+	const project = "a hand-over with the replaced session's floor known, of a three-token message and then a direct and a role-marked message on a project agent subject"
+	const private = "a direct copy on a private project's agent subject, to a successor whose token lacks the project"
 	kinds := append([]string{}, todaysKinds...)
 	for _, kind := range todaysKinds {
 		kinds = append(kinds, "direct "+kind)
 	}
-	runTodaysCopyRow(t, "7", kinds, todaysSizes, []string{project}, func(t *testing.T, in *todaysInput, kind string, size todaysSize) {
+	runTodaysCopyRow(t, "7", kinds, todaysSizes, []string{project, private}, func(t *testing.T, in *todaysInput, kind string, size todaysSize) {
 		switch direct, ok := strings.CutPrefix(kind, "direct "); {
 		case kind == project:
-			todaysHandedDirectCopy(t, in, "session", todaysSize{name: "a small copy"}, "ACME")
+			todaysKnownFloorHandover(t, in)
+		case kind == private:
+			todaysPrivateHandover(t, in, "corpus-handed")
 		case ok:
-			todaysHandedDirectCopy(t, in, direct, size, "")
+			todaysHandedDirectCopy(t, in, direct, size)
 		default:
 			todaysTakenRoleCopy(t, in, kind, size, true)
 		}
@@ -206,7 +260,7 @@ func todaysPasses(t *testing.T, in *todaysInput, rig todaysCopyRig, cfg listener
 	awaitKeptHandoversIdle(t, &cfg, role)
 }
 
-func todaysHandedDirectCopy(t *testing.T, in *todaysInput, kind string, size todaysSize, project string) {
+func todaysHandedDirectCopy(t *testing.T, in *todaysInput, kind string, size todaysSize) {
 	t.Helper()
 	const role = "corpus-handed"
 	rig := newTodaysCopyRig(t)
@@ -218,9 +272,6 @@ func todaysHandedDirectCopy(t *testing.T, in *todaysInput, kind string, size tod
 		t.Fatalf("claim %s for the successor: %v", role, err)
 	}
 	agent := contracts.LegacyAgentSubject(todaysPrevious)
-	if project != "" {
-		agent = contracts.AgentSubject(project, todaysPrevious)
-	}
 	seq := rig.nextSeq(t)
 	input := in.copyOf(kind, agent, "the input")
 	if size.name != "a small copy" {
@@ -246,6 +297,85 @@ func todaysHandedDirectCopy(t *testing.T, in *todaysInput, kind string, size tod
 	rig.record(t, in)
 }
 
+func todaysKnownFloorHandover(t *testing.T, in *todaysInput) {
+	t.Helper()
+	const role = "corpus-handed"
+	consumers := newSessionConsumerRig(t)
+	consumers.subscribe(t, consumerRegistration(todaysPrevious, "epoch-1"))
+	if err := consumers.harness.sessions.Delete(testwait.Context(t), todaysPrevious); err != nil {
+		t.Fatalf("delete %s's registration: %v", todaysPrevious, err)
+	}
+	rig := todaysCopyRig{harness: consumers.harness, writer: consumers.harness.client}
+	cfg := rig.harness.config
+	cfg.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
+	registerScoped(t, cfg.known, "person:ada@example.com", nil, todaysPrevious, todaysHolder)
+	if _, _, err := rig.harness.registry.SetRole(todaysHolder, cfg.machineID, role, false); err != nil {
+		t.Fatalf("claim %s for the successor: %v", role, err)
+	}
+	agent, project := contracts.LegacyAgentSubject(todaysPrevious), contracts.AgentSubject("ACME", todaysPrevious)
+	rig.store(t, agent, in.copyOf("session", agent, "the three-token message"), "", bus.Keep{})
+	seq := rig.store(t, project, in.copyOf("session", project, "the input"), "", bus.Keep{})
+	roleCopy := roleForward{item: in.copyOf("session", contracts.RoleTopicPrefix+role, "the role copy on the project form"), sessionID: todaysPrevious, holderEpoch: 1}
+	rig.store(t, project, roleCopy.forwarded(), roleCopy.msgID(project), bus.Keep{})
+	after := rig.store(t, agent, in.copyOf("session", agent, "the next copy"), "", bus.Keep{})
+	record := bus.TakeoverRecord{Role: role, Previous: todaysPrevious, ClaimedAt: cfg.now().UnixMilli()}
+	if err := rig.harness.client.WriteHandoverRecord(testwait.Context(t), bus.HandoverSubject(role, todaysPrevious, todaysHolder), record); err != nil {
+		t.Fatalf("write the handover record: %v", err)
+	}
+	todaysPasses(t, in, rig, cfg, role, seq, after)
+	rig.record(t, in)
+}
+
+func todaysPrivateHandover(t *testing.T, in *todaysInput, role string) {
+	t.Helper()
+	const project, principal = "PRIV", "named:INFRA:fleet@example.com"
+	rig := newPrivateRig(t)
+	rig.makePrivate(t, project)
+	registerScoped(t, rig.deps.known, principal, []string{project}, todaysPrevious)
+	registerScoped(t, rig.deps.known, principal, []string{"INFRA"}, todaysHolder)
+	standIn := startSessionStandIn(t, rig.url, todaysHolder, answerDone)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(todaysHolder, "INFRA"), todaysHolder), http.StatusOK, "the successor's registration")
+	(&outcomeRig{relayRig: rig.relayRig}).awaitStarted(t, todaysHolder)
+	cfg := rig.harness.config
+	cfg.known = rig.deps.known
+	if _, _, err := rig.harness.registry.SetRole(todaysHolder, cfg.machineID, role, false); err != nil {
+		t.Fatalf("claim %s for the successor: %v", role, err)
+	}
+	copies := todaysCopyRig{harness: rig.harness, writer: rig.harness.client, url: rig.url}
+	subject := contracts.AgentSubject(project, todaysPrevious)
+	copies.store(t, subject, in.copyOf("session", subject, "the input"), "", bus.Keep{})
+	copies.store(t, subject, in.copyOf("session", subject, "the next copy"), "", bus.Keep{})
+	record := bus.TakeoverRecord{Role: role, Previous: todaysPrevious, ClaimedAt: cfg.now().UnixMilli(), FloorMissed: true}
+	if err := rig.harness.client.WriteHandoverRecord(testwait.Context(t), bus.HandoverSubject(role, todaysPrevious, todaysHolder), record); err != nil {
+		t.Fatalf("write the handover record: %v", err)
+	}
+	records, err := rig.harness.client.TakeoverRecords(testwait.Context(t), role)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("read the takeover record of %s: %v, %v", role, records, err)
+	}
+	stored := records[0]
+	for range 2 {
+		result, err := runTakeoverPass(testwait.Context(t), cfg, stored)
+		if err != nil {
+			t.Fatalf("run the handover pass: %v", err)
+		}
+		stored = result.record
+	}
+	awaitKeptHandoversIdle(t, &cfg, role)
+	marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(todaysHolder))
+	in.label(marker.EventID, "the marker")
+	for {
+		frame, ok := todaysFrame(t, in, standIn, todaysHolder)
+		if !ok {
+			return
+		}
+		in.add("relayed to the successor: %s on %s", in.ref(frame.item.EventID), frame.msg.Subject)
+		if frame.item.EventID == marker.EventID {
+			return
+		}
+	}
+}
+
 func TestTodaysInputsLiveHolderForward(t *testing.T) {
 	t.Parallel()
 	runTodaysCopyRow(t, "8", todaysKinds, todaysSizes, nil, func(t *testing.T, in *todaysInput, kind string, size todaysSize) {
@@ -267,11 +397,9 @@ func TestTodaysInputsLiveHolderForward(t *testing.T) {
 		})
 		next := in.copyOf(kind, topic, "the next copy")
 		rig.publishOnLane(t, rig.harness.coreHandler, topic, input, next)
-		testwait.Until(t, "the next copy's forward to reach the holder", func() (int, bool) {
-			sent := sentTo(t, rig.harness.client, todaysHolder)
-			return len(sent), todaysHolds(sent, next.EventID)
-		})
-		rig.harness.config.roleForwards.settled(t)
+		if todaysReached(t, in, todaysHolder, func() bool { return todaysHolds(sentTo(t, rig.harness.client, todaysHolder), next.EventID) }) {
+			rig.harness.config.roleForwards.settled(t)
+		}
 		rig.record(t, in)
 	})
 }
@@ -320,16 +448,17 @@ func TestTodaysInputsRoleLaneKeep(t *testing.T) {
 		})
 		next := in.copyOf(kind, topic, "the next copy")
 		rig.publishOnLane(t, rig.harness.coreHandler, topic, input, next)
-		testwait.Until(t, "the next copy to be kept", func() (int, bool) {
-			kept := storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role))
-			for _, message := range kept {
+		kept := func() bool {
+			for _, message := range storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)) {
 				if message.item.EventID == next.EventID {
-					return len(kept), true
+					return true
 				}
 			}
-			return len(kept), false
-		})
-		awaitKeptHandoversIdle(t, &rig.harness.config, role)
+			return false
+		}
+		if todaysReached(t, in, bus.KeptRoleSubject(role), kept) {
+			awaitKeptHandoversIdle(t, &rig.harness.config, role)
+		}
 		rig.record(t, in)
 	})
 }
@@ -380,9 +509,6 @@ func TestTodaysInputsKeptDrain(t *testing.T) {
 func todaysWalks(t *testing.T, in *todaysInput, rig todaysCopyRig, role string) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	// A walk that meets a late frame starts the role's drain, which retries a copy too large to
-	// forward for as long as it runs. Held to the test's end, the guard keeps that drain's retries
-	// out of the transcript and leaves only the walks' own outcomes in it.
 	release, held := rig.harness.config.roleKeepDrains.hold(ctx, role)
 	if !held {
 		t.Fatalf("take role %s's drain guard", role)

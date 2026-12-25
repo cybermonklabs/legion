@@ -142,6 +142,7 @@ func TestTodaysInputsConsumerFilters(t *testing.T) {
 			rig := newRelayRig(t)
 			standIn := startSessionStandIn(t, rig.url, session, answerDone)
 			rig.subscribe(t, consumerRegistration(session, "epoch-1", topics...))
+			(&outcomeRig{relayRig: rig}).awaitStarted(t, session)
 			for _, subject := range battery {
 				if _, err := rig.harness.client.JS().Publish(subject, todaysMarshal(t, in.envelopeOn(subject, "on "+subject))); err != nil {
 					in.add("the stream refused a message on %s: %s", subject, in.text(err.Error()))
@@ -154,7 +155,10 @@ func TestTodaysInputsConsumerFilters(t *testing.T) {
 				t.Fatalf("store the marker: %v", err)
 			}
 			for {
-				frame := standIn.receive(t, 1)[0]
+				frame, ok := todaysFrame(t, in, standIn, session)
+				if !ok {
+					return
+				}
 				in.frame("frame", frame, true)
 				if frame.item.EventID == marker.EventID {
 					break
@@ -198,9 +202,9 @@ func TestTodaysInputsFirstOwnMessage(t *testing.T) {
 				rig.store(t, subject, in.copyOf("session", subject, label), "", bus.Keep{})
 			}
 			first := rig.nextSeq(t)
+			direct(contracts.AgentSubject("ACME", todaysPrevious), "a direct message on a project agent subject")
 			direct(agent, "the first direct message")
 			forward("the first role copy")
-			direct(contracts.AgentSubject("ACME", todaysPrevious), "a direct message on a project agent subject")
 			forward("the second role copy")
 			direct(agent, "the last direct message")
 			record := bus.TakeoverRecord{Role: role, Previous: todaysPrevious, ClaimedAt: cfg.now().UnixMilli(), FloorMissed: true}
@@ -218,6 +222,9 @@ func TestTodaysInputsFirstOwnMessage(t *testing.T) {
 	runTodaysInputs(t, "17", []todaysCase{
 		{"a takeover pass whose record missed the previous holder's floor", pass(false)},
 		{"a handover pass whose record missed the replaced session's floor", pass(true)},
+		{"a handover pass to a successor whose token lacks the previous session's private project", func(t *testing.T, in *todaysInput) {
+			todaysPrivateHandover(t, in, "corpus-first")
+		}},
 	})
 }
 

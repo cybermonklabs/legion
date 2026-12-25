@@ -124,6 +124,7 @@ func todaysPrivateFrames(t *testing.T, in *todaysInput, subject string, data []b
 	rig.makePrivate(t, "PRIV")
 	standIn := startSessionStandIn(t, rig.url, privIntruder, answerDone)
 	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder), http.StatusOK, "the session's registration")
+	(&outcomeRig{relayRig: rig.relayRig}).awaitStarted(t, privIntruder)
 	if _, err := rig.harness.client.JS().Publish(subject, data); err != nil {
 		t.Fatalf("store the input on %s: %v", subject, err)
 	}
@@ -134,7 +135,10 @@ func todaysPrivateFrames(t *testing.T, in *todaysInput, subject string, data []b
 		t.Fatalf("store the marker: %v", err)
 	}
 	for {
-		frame := standIn.receive(t, 1)[0]
+		frame, ok := todaysFrame(t, in, standIn, privIntruder)
+		if !ok {
+			return
+		}
 		in.frame("frame", frame, true)
 		if frame.item.EventID == marker.EventID {
 			break
@@ -174,17 +178,21 @@ func newTodaysRedelivery(t *testing.T, session string, proxied bool) (*relayRig,
 	rig.relays.setOwned(true)
 	standIn := startSessionStandIn(t, rig.url, session, answerDone)
 	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	(&outcomeRig{relayRig: rig}).awaitStarted(t, session)
 	first, firstSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
 	requireFrames(t, standIn.receive(t, 1), first)
 	awaitAcked(t, rig.consumers, session, firstSeq)
 	return rig, standIn, proxy
 }
 
-func todaysRedelivered(t *testing.T, in *todaysInput, standIn *sessionStandIn, seq uint64, body bool) relayedFrame {
+func todaysRedelivered(t *testing.T, in *todaysInput, standIn *sessionStandIn, session string, seq uint64, body bool) (relayedFrame, bool) {
 	t.Helper()
 	var first relayedFrame
 	for {
-		frame := standIn.receive(t, 1)[0]
+		frame, ok := todaysFrame(t, in, standIn, session)
+		if !ok {
+			return relayedFrame{}, false
+		}
 		if frame.seq != seq {
 			continue
 		}
@@ -203,7 +211,7 @@ func todaysRedelivered(t *testing.T, in *todaysInput, standIn *sessionStandIn, s
 		if first.msg != nil {
 			in.add("the redelivery carries the first delivery's event id: %t", frame.item.EventID == first.item.EventID)
 		}
-		return frame
+		return frame, true
 	}
 }
 
@@ -212,7 +220,10 @@ func todaysSilentRedelivery(t *testing.T, in *todaysInput, session string, store
 	rig, standIn, _ := newTodaysRedelivery(t, session, false)
 	standIn.silent.Store(true)
 	seq := store(rig, contracts.LegacyAgentSubject(session))
-	redelivered := todaysRedelivered(t, in, standIn, seq, body)
+	redelivered, ok := todaysRedelivered(t, in, standIn, session, seq, body)
+	if !ok {
+		return
+	}
 	standIn.silent.Store(false)
 	standIn.reply(redelivered, bus.RelayReplyReceived)
 	standIn.reply(redelivered, bus.RelayReplyDone)
@@ -243,7 +254,9 @@ func TestTodaysInputsServerRedelivery(t *testing.T) {
 			own := contracts.LegacyAgentSubject(session)
 			seq := storeData(t, rig, own, todaysMarshal(t, in.envelopeOn(own, "the input")))
 			testwait.Receive(t, "the relay's acknowledgement of the first delivery to stand behind the proxy", held.Held())
-			todaysRedelivered(t, in, standIn, seq, true)
+			if _, ok := todaysRedelivered(t, in, standIn, session, seq, true); !ok {
+				return
+			}
 			held.Release()
 			awaitAcked(t, rig.consumers, session, seq)
 		}},
@@ -272,7 +285,10 @@ func TestTodaysInputsServerRedelivery(t *testing.T) {
 			stored := deletedSession(t, rig, session)
 			requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, session, stored[0]-1)), true)
 			rig.relays.setOwned(true)
-			redelivered := todaysRedelivered(t, in, standIn, stored[2], false)
+			redelivered, ok := todaysRedelivered(t, in, standIn, session, stored[2], false)
+			if !ok {
+				return
+			}
 			in.label(redelivered.item.EventID, "the input")
 			standIn.reply(redelivered, bus.RelayReplyReceived)
 			standIn.reply(redelivered, bus.RelayReplyDone)

@@ -636,11 +636,17 @@ pass 1: error "hand ses_corpus_previous's message <the input> over to ses_corpus
 pass 2: error "hand ses_corpus_previous's message <the input> over to ses_corpus_holder: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes\nbus: the takeover record changed under this write: notifications.envoy.takeover.corpus-handed.ses_corpus_previous.handover-ses_corpus_holder after 3: nats: wrong last sequence: 4", next 0, finished false
 stored notifications.agent.ses_corpus_previous: event=<the input> source=dispatch source_event=source-event topic=notifications.agent.ses_corpus_previous key=publish.<the input key> summary="the input" payload={7768 x}
 stored notifications.agent.ses_corpus_previous: event=<the next copy> source=dispatch source_event=source-event topic=notifications.agent.ses_corpus_previous key=publish.<the next copy key> summary="the next copy" payload=""
-input a direct copy on a project agent subject
-pass 1: no error, next 0, finished false
-pass 2: no error, next 0, finished false
+input a hand-over with the replaced session's floor known, of a three-token message and then a direct and a role-marked message on a project agent subject
+pass 1: no error, next the next copy + 1, finished false
+pass 2: no error, next the next copy + 1, finished false
+stored notifications.agent.ses_corpus_previous: event=<the three-token message> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_previous key=publish.<the three-token message key> summary="the three-token message" payload=""
 stored notifications.agent.ACME.ses_corpus_previous: event=<the input> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ACME.ses_corpus_previous key=publish.<the input key> summary="the input" payload=""
-stored notifications.agent.ACME.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ACME.ses_corpus_previous key=publish.<the next copy key> summary="the next copy" payload=""
+stored notifications.agent.ACME.ses_corpus_previous: event=<the role copy on the project form> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-handed key=envoy.role.forward.publish.<the role copy on the project form key> summary="the role copy on the project form" payload=""
+stored notifications.agent.ses_corpus_previous: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_previous key=publish.<the next copy key> summary="the next copy" payload=""
+stored notifications.agent.ses_corpus_holder: event=<the three-token message> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_holder key=publish.<id> summary="the three-token message" payload=""
+stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_holder key=publish.<id> summary="the next copy" payload=""
+input a direct copy on a private project's agent subject, to a successor whose token lacks the project
+relayed to the successor: <the marker> on notifications.envoy.deliver.ses_corpus_holder
 == row 8
 input a copy of a session sender at the max minus 1
 stored notifications.agent.ses_corpus_holder: event=<the next copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-forward key=envoy.role.forward.publish.<the next copy key> summary="the next copy" payload=""
@@ -2516,9 +2522,9 @@ frame: shown=notifications.agent.ses_corpus_follower event=<the marker> delivere
 input a takeover pass whose record missed the previous holder's floor
 pass 1: no error, next at the next copy, finished false
 pass 2: no error, next at the next copy, finished false
+stored notifications.agent.ACME.ses_corpus_previous: event=<a direct message on a project agent subject> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ACME.ses_corpus_previous key=publish.<a direct message on a project agent subject key> summary="a direct message on a project agent subject" payload=""
 stored notifications.agent.ses_corpus_previous: event=<the first direct message> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_previous key=publish.<the first direct message key> summary="the first direct message" payload=""
 stored notifications.agent.ses_corpus_previous: event=<the first role copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-first key=envoy.role.forward.publish.<the first role copy key> summary="the first role copy" payload=""
-stored notifications.agent.ACME.ses_corpus_previous: event=<a direct message on a project agent subject> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ACME.ses_corpus_previous key=publish.<a direct message on a project agent subject key> summary="a direct message on a project agent subject" payload=""
 stored notifications.agent.ses_corpus_previous: event=<the second role copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-first key=envoy.role.forward.publish.<the second role copy key> summary="the second role copy" payload=""
 stored notifications.agent.ses_corpus_previous: event=<the last direct message> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_previous key=publish.<the last direct message key> summary="the last direct message" payload=""
 kept notifications.envoy.kept.role.corpus-first: event=<the first role copy> source_event=source-event payload=""
@@ -2526,15 +2532,17 @@ kept notifications.envoy.kept.role.corpus-first: event=<the second role copy> so
 input a handover pass whose record missed the replaced session's floor
 pass 1: no error, next at the next copy, finished false
 pass 2: no error, next at the next copy, finished false
+stored notifications.agent.ACME.ses_corpus_previous: event=<a direct message on a project agent subject> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ACME.ses_corpus_previous key=publish.<a direct message on a project agent subject key> summary="a direct message on a project agent subject" payload=""
 stored notifications.agent.ses_corpus_previous: event=<the first direct message> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_previous key=publish.<the first direct message key> summary="the first direct message" payload=""
 stored notifications.agent.ses_corpus_previous: event=<the first role copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-first key=envoy.role.forward.publish.<the first role copy key> summary="the first role copy" payload=""
-stored notifications.agent.ACME.ses_corpus_previous: event=<a direct message on a project agent subject> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ACME.ses_corpus_previous key=publish.<a direct message on a project agent subject key> summary="a direct message on a project agent subject" payload=""
 stored notifications.agent.ses_corpus_previous: event=<the second role copy> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.role.corpus-first key=envoy.role.forward.publish.<the second role copy key> summary="the second role copy" payload=""
 stored notifications.agent.ses_corpus_previous: event=<the last direct message> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_previous key=publish.<the last direct message key> summary="the last direct message" payload=""
 stored notifications.agent.ses_corpus_holder: event=<the first direct message> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_holder key=publish.<id> summary="the first direct message" payload=""
 kept notifications.envoy.kept.role.corpus-first: event=<the first role copy> source_event=source-event payload=""
 kept notifications.envoy.kept.role.corpus-first: event=<the second role copy> source_event=source-event payload=""
 stored notifications.agent.ses_corpus_holder: event=<the last direct message> source=agent source_event=source-event source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_holder key=publish.<id> summary="the last direct message" payload=""
+input a handover pass to a successor whose token lacks the previous session's private project
+relayed to the successor: <the marker> on notifications.envoy.deliver.ses_corpus_holder
 == row 18
 input a reaper pass over a gone, a stalled and a live session
 the pass reaped 1 records

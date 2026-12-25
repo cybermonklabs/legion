@@ -110,6 +110,7 @@ func (route todaysRoute) last(t *testing.T, subject string) bus.StoredMessage {
 
 func (route todaysRoute) record(t *testing.T) {
 	t.Helper()
+	awaitNoWakeInFlight(t, route.rig.deps.wakes)
 	route.in.stream(t, route.rig.harness.client, 1)
 	route.in.errorLines(route.rig.harness.logs.String())
 	route.in.counters(t, route.rig.harness.metrics, []string{"test_"}, "reason", "kind")
