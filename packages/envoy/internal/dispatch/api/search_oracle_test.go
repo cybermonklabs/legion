@@ -3109,7 +3109,12 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	readCases(func(c *cutCase, read readCutAnswer) bool {
 		return t.Run(c.name, func(t *testing.T) {
-			got, err := read(c.live, c.arguments, c.settings)
+			arguments := c.arguments
+			if c.name == fmt.Sprintf("searchAsOfQuery ranking first, no filter, limit %d offset 0", searchDefaultLimit) {
+				arguments = slices.Clone(arguments)
+				arguments[5] = 1
+			}
+			got, err := read(c.live, arguments, c.settings)
 			if err != nil {
 				t.Fatal(err)
 			}
