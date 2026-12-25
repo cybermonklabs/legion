@@ -967,7 +967,7 @@ test("a page identity change at an unchanged location leaves the focus on the bo
         })
       );
     });
-    await screen.findByRole("heading", { name: "Page not found" });
+    await screen.findByRole("heading", { name: "Issue not found" });
     expect(routerAddress.pathname).toBe("/issues/CORE-1/threads");
     expect(navigation.isConnected).toBe(false);
     expect(document.body).toHaveFocus();
