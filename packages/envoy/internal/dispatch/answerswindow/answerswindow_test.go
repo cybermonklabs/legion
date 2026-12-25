@@ -54,6 +54,10 @@ func TestTheWindowReadsADeliveryOnEitherFormOnceForItsSession(t *testing.T) {
 		{newest.Add(-5 * time.Hour), []string{owner, contracts.LegacyAgentSubject(other)}},
 		{newest.Add(-6 * time.Hour), []string{owner, contracts.AgentSubject("AN", other)}},
 		{newest.Add(-7 * time.Hour), []string{owner, contracts.LegacyAgentSubject(subagent)}},
+		{newest.Add(-8 * time.Hour), []string{owner, dispatchForm(t, "INFRA", "five-session")}},
+		{newest.Add(-9 * time.Hour), []string{owner, dispatchForm(t, "ABCDEFGHIJ", "ten-session")}},
+		{newest.Add(-10 * time.Hour), []string{owner, dispatchForm(t, "A1", "digit-session")}},
+		{newest.Add(-11 * time.Hour), []string{owner, dispatchForm(t, "AN", "eq=session")}},
 	}
 	for _, malformed := range []string{
 		"notifications.dispatch.agent.aN.session-reader",
@@ -101,9 +105,13 @@ func TestTheWindowReadsADeliveryOnEitherFormOnceForItsSession(t *testing.T) {
 	}
 	wantCounted := []answerswindow.Subject{
 		{Session: "AN." + other, InWindow: 1, BeforeWindow: 0},
+		{Session: "digit-session", InWindow: 1, BeforeWindow: 0},
+		{Session: "eq=session", InWindow: 1, BeforeWindow: 0},
+		{Session: "five-session", InWindow: 1, BeforeWindow: 0},
 		{Session: other, InWindow: 2, BeforeWindow: 0},
 		{Session: reader, InWindow: 4, BeforeWindow: 1},
 		{Session: subagent, InWindow: 1, BeforeWindow: 0},
+		{Session: "ten-session", InWindow: 1, BeforeWindow: 0},
 	}
 	if !reflect.DeepEqual(counted, wantCounted) {
 		t.Errorf("SessionsQuery counts %+v, want %+v", counted, wantCounted)
@@ -113,7 +121,7 @@ func TestTheWindowReadsADeliveryOnEitherFormOnceForItsSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the window: %v", err)
 	}
-	want := answerswindow.Subjects{Since: since.UTC(), Old: wantCounted[2], Most: wantCounted[1], Fewest: wantCounted[0]}
+	want := answerswindow.Subjects{Since: since.UTC(), Old: wantCounted[5], Most: wantCounted[4], Fewest: wantCounted[0]}
 	if !reflect.DeepEqual(subjects, want) {
 		t.Errorf("Read answers %+v, want %+v", subjects, want)
 	}

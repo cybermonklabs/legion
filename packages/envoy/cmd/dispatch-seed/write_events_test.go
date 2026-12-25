@@ -45,8 +45,10 @@ func TestTheEventCountersOnTheSeedsPoolWaitOutALockPastTheRolesDefault(t *testin
 	}
 	testcleanup.Add(t, seeding.Pool.Close)
 	run := &seedRun{database: seeding}
+	stepCtx, cancelStep := context.WithCancel(ctx)
+	testcleanup.Add(t, cancelStep)
 	settled := make(chan error, 1)
-	go func() { settled <- run.settleEventCounters(ctx) }()
+	go func() { settled <- run.settleEventCounters(stepCtx) }()
 	testwait.UntilBeforeAnswer(t, "it queued behind the project's held row", "the event counters' step", settled, func() (int, bool) {
 		waiting, err := storetest.LockWaiters(ctx, holder)
 		if err != nil {

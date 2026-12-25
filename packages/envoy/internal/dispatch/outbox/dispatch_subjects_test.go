@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,20 +23,25 @@ import (
 )
 
 // TestEveryDispatchSubjectParsesUnderAContractsRow holds every subject Dispatch writes to a row
-// of contracts.SubjectProject whose family contracts.SubjectProjectFamilies declares, so Dispatch
-// writes no subject of a family the rows leave out: the owner subjects of every event type
+// of contracts.SubjectProject whose family contracts.SubjectProjectFamilies declares, read as the
+// project Dispatch wrote it for, and to no empty token: the owner subjects of every event type
 // (contracts.DispatchEventTypes) on an issue with and without its project, a document and a
-// project (Envelope, ownerSubjects), a record type's on its issue, the subject of a role route and
-// of a session route (addRoute, routeTopic), Dispatch's form of a session's copy with and without a
-// project (native.DispatchAgentSubject), the topic of Dispatch's publish for a role through the
-// listener's publish route (PublishToRole), and Dispatch's start announcement (startup.Subject).
+// project (Envelope, ownerSubjects), a record type's on its issue and that issue's project, which
+// every record row names (readBatchSQL reads it off the issue's row, whose project_key is never
+// null), the subject of a role route and of a session route (addRoute, routeTopic), a role
+// route's forward to its holder (roleForward.forward) and its copy kept on the role's kept lane,
+// a first keep or a keep again (roleForward.keep), Dispatch's form of a session's copy with and
+// without a project (native.DispatchAgentSubject), the topic of Dispatch's publish for a role
+// through the listener's publish route (PublishToRole), the copy Dispatch's API queues for a
+// session (contracts.AgentSendEnvelope), and Dispatch's start announcement (startup.Subject).
 func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 	t.Parallel()
 	const project, session, role = "ACME", "s-subjects", "legion-acme-acme-1-tester"
-	built := map[string]string{}
-	build := func(what string, subjects ...string) {
+	type writer struct{ what, project string }
+	built := map[string]writer{}
+	build := func(what, project string, subjects ...string) {
 		for _, subject := range subjects {
-			built[subject] = what
+			built[subject] = writer{what: what, project: project}
 		}
 	}
 	owners := []struct {
@@ -48,7 +55,7 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 	}
 	for _, eventType := range contracts.DispatchEventTypes {
 		for _, owner := range owners {
-			if slices.Contains(model.RecordEventTypes, eventType) && owner.event.IssueKey == nil {
+			if slices.Contains(model.RecordEventTypes, eventType) && (owner.event.IssueKey == nil || owner.event.Project == "") {
 				continue
 			}
 			event := owner.event
@@ -58,40 +65,57 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the envelope of a %s on %s: %v", eventType, owner.name, err)
 			}
-			build("one of the owner subjects of "+eventType+" on "+owner.name, subjects...)
+			build("one of the owner subjects of "+eventType+" on "+owner.name, project, subjects...)
 		}
 	}
 	routed := &destinations{seen: map[string]struct{}{}}
+	routeProjects := map[string]string{"role:" + role: project, "session:" + session: contracts.NoProject}
 	for _, route := range []string{"role:" + role, "session:" + session} {
 		if err := addRoute(routed, &route); err != nil {
 			t.Fatalf("add route %s: %v", route, err)
 		}
-		build("routeTopic("+route+")", routeTopic(route))
+		build("routeTopic("+route+")", routeProjects[route], routeTopic(route))
 	}
 	if len(routed.list) != 2 {
 		t.Fatalf("the two routes added %d destinations, want 2", len(routed.list))
 	}
 	for _, dest := range routed.list {
-		build("the destination of route "+dest.id, dest.subject)
+		build("the destination of route "+dest.id, routeProjects[dest.id], dest.subject)
 	}
+	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "m"}, contracts.RoleTopicPrefix+role, "dispatch-1")
+	forwarded, kept := &subjectsSent{}, &subjectsSent{}
+	(&roleForward{holder: session, resolvedAt: Deps{}.now()}).forward(Deps{}, forwarded, item)
+	for _, attempt := range []int{1, 2} {
+		(&roleForward{keptFor: role, keepAttempt: attempt}).keep(context.Background(), Deps{}, kept, item, newKeptHandovers())
+	}
+	if len(forwarded.subjects) != 1 || len(kept.subjects) != 2 {
+		t.Fatalf("the role route's forward sent on %v and its two keeps on %v, want one subject and two", forwarded.subjects, kept.subjects)
+	}
+	build("a role route's forward to its holder", contracts.NoProject, forwarded.subjects...)
+	build("a role route's copy kept on the role's kept lane, a first keep or a keep again", project, kept.subjects...)
 	for _, formProject := range []string{project, contracts.NoProject} {
 		form, err := native.DispatchAgentSubject(formProject, session)
 		if err != nil {
 			t.Fatalf("Dispatch's form of %s under %s: %v", session, formProject, err)
 		}
-		build("Dispatch's form of a session's copy", form)
+		build("Dispatch's form of a session's copy", formProject, form)
 	}
-	build("Dispatch's publish for a role", publishedRoleTopic(t, role))
-	build("Dispatch's start announcement", startup.Subject)
-
+	build("Dispatch's publish for a role", project, publishedRoleTopic(t, role))
+	build("the copy Dispatch's API queues for a session", contracts.NoProject,
+		contracts.AgentSendEnvelope(session, "k", contracts.Message{Source: "dispatch", Text: "m"}).Topic)
+	build("Dispatch's start announcement", contracts.NoProject, startup.Subject)
 	families := contracts.SubjectProjectFamilies()
 	for _, subject := range slices.Sorted(maps.Keys(built)) {
+		want := built[subject]
 		if !slices.ContainsFunc(families, func(family string) bool { return underFamily(subject, family) }) {
-			t.Errorf("%s is %s, under no family of contracts.SubjectProjectFamilies()", built[subject], subject)
+			t.Errorf("%s is %s, under no family of contracts.SubjectProjectFamilies()", want.what, subject)
 			continue
 		}
-		if _, _, ok := contracts.SubjectProject(subject); !ok {
-			t.Errorf("%s is %s, which contracts.SubjectProject does not parse", built[subject], subject)
+		if slices.Contains(strings.Split(subject, "."), "") {
+			t.Errorf("%s is %s, which holds an empty token", want.what, subject)
+		}
+		if read, _, ok := contracts.SubjectProject(subject); !ok || read != want.project {
+			t.Errorf("%s is %s, which contracts.SubjectProject reads as project %q (parsed %t), want %q", want.what, subject, read, ok, want.project)
 		}
 	}
 }
@@ -102,6 +126,23 @@ func underFamily(subject, family string) bool {
 		return subject == family
 	}
 	return len(subject) > len(prefix) && strings.HasPrefix(subject, prefix)
+}
+
+// subjectsSent records the subject of each request and stored publish made through it, and answers
+// each with an error, so a caller that goes on only after an acknowledgement goes no further.
+type subjectsSent struct {
+	bus.Sender
+	subjects []string
+}
+
+func (s *subjectsSent) Request(subject string, _ contracts.Envelope, _ bus.RequestOptions) <-chan error {
+	s.subjects = append(s.subjects, subject)
+	return answered(errors.New("recorded, not sent"))
+}
+
+func (s *subjectsSent) PublishStoredAsync(subject string, _ contracts.Envelope, _ string) <-chan error {
+	s.subjects = append(s.subjects, subject)
+	return answered(errors.New("recorded, not sent"))
 }
 
 // publishedRoleTopic is the topic Dispatch's client names in its publish for role through the

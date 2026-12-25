@@ -338,10 +338,19 @@ func TestEachPerSessionSubjectParserAnswersTheSharedParserVectors(t *testing.T) 
 			Bytes  int    `json:"bytes"`
 			Valid  bool   `json:"valid"`
 		} `json:"merge_state_bound"`
+		Bound struct {
+			Fill    string `json:"fill"`
+			Parsers []struct {
+				Fn      string   `json:"fn"`
+				Subject string   `json:"subject"`
+				Want    []string `json:"want"`
+			} `json:"parsers"`
+		} `json:"session_id_bound"`
 	}
 	readVectors(t, "subjects", &vectors)
 	atLeast(t, "parser rows", len(vectors.Parsers), 48)
 	atLeast(t, "merge-state bound rows", len(vectors.MergeStateBound), 4)
+	atLeast(t, "session-id bound parser rows", len(vectors.Bound.Parsers), 4)
 	parsers := map[string]func(string) ([]string, bool){
 		"parseBrokerWakeSubject":    brokerWake,
 		"parseNoticeSubject":        notice,
@@ -368,6 +377,31 @@ func TestEachPerSessionSubjectParserAnswersTheSharedParserVectors(t *testing.T) 
 	for _, fn := range slices.Sorted(maps.Keys(parsers)) {
 		if !accepted[fn] || !refused[fn] {
 			t.Errorf("the shared parser rows of %s hold an accepted row: %t, a refused row: %t; want both", fn, accepted[fn], refused[fn])
+		}
+	}
+	bounded := map[string]bool{}
+	for _, row := range vectors.Bound.Parsers {
+		bounded[row.Fn] = true
+		parse, ok := parsers[row.Fn]
+		if !ok {
+			t.Errorf("the shared vectors name a parser, %s, with no Go twin", row.Fn)
+			continue
+		}
+		for _, bytes := range []int{native.NativeSessionIDMaxBytes, native.NativeSessionIDMaxBytes + 1} {
+			sid := strings.Repeat(vectors.Bound.Fill, bytes)
+			want := make([]string, len(row.Want))
+			for i, token := range row.Want {
+				want[i] = strings.ReplaceAll(token, "{sid}", sid)
+			}
+			accepted := bytes <= native.NativeSessionIDMaxBytes
+			if got, ok := parse(strings.ReplaceAll(row.Subject, "{sid}", sid)); ok != accepted || (ok && !slices.Equal(got, want)) {
+				t.Errorf("%s(%s) with a %d-byte session id = %t, or other tokens than its want's; want %t", row.Fn, row.Subject, bytes, ok, accepted)
+			}
+		}
+	}
+	for _, fn := range slices.Sorted(maps.Keys(parsers)) {
+		if !bounded[fn] {
+			t.Errorf("the shared session-id bound holds no parser row of %s", fn)
 		}
 	}
 	valid := map[bool]bool{}

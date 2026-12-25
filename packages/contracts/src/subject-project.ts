@@ -240,8 +240,8 @@ const PER_SESSION_FORMS: readonly {
 ];
 
 /**
- * The Go twin, `contracts.PerSessionFormOf`, reads the forms through the native parsers;
- * fixtures/subject-project.json holds both to one answer.
+ * Which of the four per-session forms `subject` is and the session it names; undefined for every
+ * other subject, including one under a form's prefix that is not well formed.
  */
 export function perSessionForm(
   subject: string

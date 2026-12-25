@@ -72,9 +72,12 @@ const (
 	LegacySessionIDMaxBytes   = 253
 )
 
-// sessionIDPattern is the characters of a session id of either path, which a NATS KV key token
-// holds. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives its derivation.
-var sessionIDPattern = regexp.MustCompile(`^[-/_=A-Za-z0-9]+$`)
+// SessionIDPattern is the characters of a session id of either path, which a NATS KV key token
+// holds, and sessionIDPattern compiles it. Generated from ENVOY_SESSION_ID_PATTERN, whose comment
+// gives its derivation.
+const SessionIDPattern = "^[-/_=A-Za-z0-9]+$"
+
+var sessionIDPattern = regexp.MustCompile(SessionIDPattern)
 
 // CatchupVerbMaxBytes is the most bytes a catch-up verb holds, so that no session service subject
 // is longer than the presence key subject that sets NativeSessionIDMaxBytes, and catchupVerbPattern

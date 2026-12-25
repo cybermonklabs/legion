@@ -316,7 +316,7 @@ func (m *moModel) batchEvents(s *moState) []*batchEvent {
 		}
 		for _, bit := range moBitsInOrder {
 			if e.reached&bit != 0 {
-				be.delivered[moSubjects[bit]] = struct{}{}
+				be.delivered.add(moSubjects[bit])
 			}
 		}
 		d := m.dests(s, e.kind)

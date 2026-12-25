@@ -69,7 +69,7 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 		{
 			name: "the session's own subject, reached on Dispatch's form by an earlier batch",
 			event: batchEvent{
-				delivered:      publishedDestinationSet([]string{topic, noProjectForm}),
+				delivered:      recordedSetOf([]string{topic, noProjectForm}),
 				destinationsOf: []destination{{subject: topic}, {subject: s1}},
 			},
 			want: []string{},
@@ -77,7 +77,7 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 		{
 			name: "Dispatch's form under a project, reached on the session's own subject by an earlier batch",
 			event: batchEvent{
-				delivered:      publishedDestinationSet([]string{s1}),
+				delivered:      recordedSetOf([]string{s1}),
 				destinationsOf: []destination{{subject: projectForm}},
 			},
 			want: []string{},

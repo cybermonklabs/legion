@@ -49,9 +49,9 @@ var perSessionForms = []perSessionFormRule{
 	}},
 }
 
-// PerSessionFormOf is the hand-written twin of perSessionForm in packages/contracts'
-// subject-project.ts, and packages/contracts/fixtures/subject-project.json holds both to one
-// answer.
+// PerSessionFormOf reports which of the four per-session forms subject is and the session it
+// names. It reports false for every other subject, including one under a form's prefix that is
+// not well formed.
 func PerSessionFormOf(subject string) (PerSessionForm, bool) {
 	for _, form := range perSessionForms {
 		if sid, ok := form.session(subject); ok {

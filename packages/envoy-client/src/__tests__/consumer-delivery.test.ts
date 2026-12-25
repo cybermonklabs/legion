@@ -1648,6 +1648,32 @@ describe("follow filter", () => {
     }
   });
 
+  test("a malformed per-session form that names the session's own id is no session's, whatever the follows cover", () => {
+    const wideFollows = [
+      "notifications.dispatch.>",
+      "notifications.github.>",
+      "notifications.envoy.>",
+    ];
+    for (const followed of [[], wideFollows]) {
+      for (const subject of [
+        "notifications.dispatch.agent.priv.ses_a",
+        "notifications.dispatch.agent.PRIV.ses_a.x",
+        "notifications.github._._.merge_state.ses_a.acme.widgets.07",
+        "notifications.envoy.brokerwake.ses_a.x",
+        "notifications.envoy.notice.priv.ses_a",
+      ]) {
+        const { delivery, handed } = setup();
+        delivery.setFollowed(followed);
+        delivery.receive(relay({ seq: 1, subject, storedAt: T0 + MINUTE }));
+        delivery.receive(relay({ seq: 2, subject: ISSUE, storedAt: T0 + MINUTE }));
+
+        expect(seqs(handed), `${subject} following [${followed.join(", ")}]`).toEqual(
+          followed.length === 0 ? [] : [2]
+        );
+      }
+    }
+  });
+
   test("a topic's follow time survives a restart, and an unfollow forgets it", () => {
     const { delivery, clock } = setup();
     delivery.setFollowed([ISSUE_TOPIC]);

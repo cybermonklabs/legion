@@ -43,6 +43,12 @@ type subjectProjectFixture struct {
 		Kind    PerSessionFormKind `json:"kind"`
 		Session string             `json:"session"`
 	} `json:"perSessionFormBound"`
+	PerSessionFormSessionBound []struct {
+		Subject string             `json:"subject"`
+		Fill    string             `json:"fill"`
+		Repeat  int                `json:"repeat"`
+		Kind    PerSessionFormKind `json:"kind"`
+	} `json:"perSessionFormSessionBound"`
 	CanonicalTopic []struct {
 		Topic     string `json:"topic"`
 		Canonical string `json:"canonical"`
@@ -92,19 +98,20 @@ func readSubjectProjectFixture(t *testing.T) subjectProjectFixture {
 		t.Fatalf("read the shared cases: %v", err)
 	}
 	for section, count := range map[string][2]int{
-		"builders":            {len(fixture.Builders), 7},
-		"issueProject":        {len(fixture.IssueProject), 8},
-		"roleProject":         {len(fixture.RoleProject), 10},
-		"subjectProject":      {len(fixture.SubjectProject), 85},
-		"perSessionForm":      {len(fixture.PerSessionForm), 43},
-		"perSessionFormBound": {len(fixture.PerSessionFormBound), 4},
-		"canonicalTopic":      {len(fixture.CanonicalTopic), 23},
-		"legacyTwin":          {len(fixture.LegacyTwin), 20},
-		"canonicalRole":       {len(fixture.CanonicalRole), 8},
-		"topicForms":          {len(fixture.TopicForms), 7},
-		"roleClaimKey":        {len(fixture.RoleClaimKey), 9},
-		"issueEventKey":       {len(fixture.IssueEventKey), 13},
-		"claimProject":        {len(fixture.ClaimProject), 12},
+		"builders":                   {len(fixture.Builders), 7},
+		"issueProject":               {len(fixture.IssueProject), 8},
+		"roleProject":                {len(fixture.RoleProject), 10},
+		"subjectProject":             {len(fixture.SubjectProject), 85},
+		"perSessionForm":             {len(fixture.PerSessionForm), 43},
+		"perSessionFormBound":        {len(fixture.PerSessionFormBound), 4},
+		"perSessionFormSessionBound": {len(fixture.PerSessionFormSessionBound), 8},
+		"canonicalTopic":             {len(fixture.CanonicalTopic), 23},
+		"legacyTwin":                 {len(fixture.LegacyTwin), 20},
+		"canonicalRole":              {len(fixture.CanonicalRole), 8},
+		"topicForms":                 {len(fixture.TopicForms), 7},
+		"roleClaimKey":               {len(fixture.RoleClaimKey), 9},
+		"issueEventKey":              {len(fixture.IssueEventKey), 13},
+		"claimProject":               {len(fixture.ClaimProject), 12},
 	} {
 		if count[0] < count[1] {
 			t.Fatalf("the shared cases' %s section holds %d rows, want at least %d", section, count[0], count[1])
@@ -132,6 +139,15 @@ func readSubjectProjectFixture(t *testing.T) subjectProjectFixture {
 	}
 	if !names[true] || !names[false] {
 		t.Fatalf("the shared cases' perSessionFormBound section holds a row that names a session: %t, one that names none: %t; want both", names[true], names[false])
+	}
+	bounded := map[PerSessionFormKind]bool{}
+	for _, row := range fixture.PerSessionFormSessionBound {
+		bounded[row.Kind] = true
+	}
+	for _, kind := range []PerSessionFormKind{PerSessionFormDispatch, PerSessionFormMergeState, PerSessionFormBrokerWake, PerSessionFormNotice, ""} {
+		if !bounded[kind] {
+			t.Fatalf("the shared cases' perSessionFormSessionBound section holds no row of kind %q", kind)
+		}
 	}
 	return fixture
 }

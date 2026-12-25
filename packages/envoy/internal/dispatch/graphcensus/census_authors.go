@@ -3,12 +3,10 @@ package graphcensus
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -325,7 +323,7 @@ func storedOwners(authors string) string {
 // session a delivery reached - a comment mention's and a targeted message's attempt alike,
 // whether the outbox's record states it (outbox.deliveredGraph) or the attempt's own settle does
 // (graphstore.QueueReached), and a fallback copy the outbox published to a session's own topic or
-// on Dispatch's form of its copy (outbox.fallbackDelivered, model.DispatchFormSessionSQL); an ask
+// on Dispatch's form of its copy (outbox.fallbackDelivered, model.SessionOfTopicSQL); an ask
 // a session opened, every session that follows an ask now, and every session an ask.follower_added event
 // ever named (asks.Follow), so a follower added and removed before the store existed is held to a
 // node as well. A node is history and never goes, so a session that once followed still owes it.
@@ -377,9 +375,7 @@ func recordedSessions(authors string) string {
 		select d.session_id, null, d.created_at from message_deliveries d
 		where coalesce(d.session_id, '') <> '' and d.state in ` + model.DeliveryTakenStatesSQL + `
 		union all
-		select case when f.destination like '` + contracts.AgentTopicPrefix + `%'
-		            then substring(f.destination from ` + strconv.Itoa(len(contracts.AgentTopicPrefix)+1) + `)
-		            else ` + model.DispatchFormSessionSQL("f.destination") + ` end, null, f.created_at
+		select ` + model.SessionOfTopicSQL("f.destination") + `, null, f.created_at
 		from comment_fallback_copies f
 		where f.published
 		union all

@@ -975,7 +975,7 @@ func TestAResumedMentionsHeldCopyFollowsItsResend(t *testing.T) {
 			if err := json.Unmarshal(raw, &decoded); err != nil {
 				t.Fatalf("decode the event: %v", err)
 			}
-			if err := publish(ctx, deps, decoded, "", routing{route: &route}, publishedDestinationSet(destinationsBefore)); err != nil {
+			if err := publish(ctx, deps, decoded, "", routing{route: &route}, recordedSetOf(destinationsBefore)); err != nil {
 				t.Fatalf("publish the event again: %v", err)
 			}
 			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, wantTopics) {

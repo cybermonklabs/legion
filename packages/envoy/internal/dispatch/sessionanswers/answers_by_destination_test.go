@@ -301,6 +301,69 @@ func TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers(t *testing.T) {
 	})
 }
 
+// TestTheAnswersReadListsACopyOnDispatchsFormForTheSessionTheSQLReadersName holds the forms the
+// answers read reads (dispatchForms) to the session model.DispatchFormSessionSQL names on each,
+// which every other reader of a recorded subject reads: a person's comment recorded on Dispatch's
+// form of a session's copy under a registered project's key of five characters, one of ten and one
+// with a digit after its first letter, and for a session id with an equals sign, is listed for the
+// session the builder names. A comment on the form under a well-formed key that no project holds
+// is listed for no session, though the builder names one: the answers read builds the forms of the
+// registered projects alone.
+func TestTheAnswersReadListsACopyOnDispatchsFormForTheSessionTheSQLReadersName(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	for _, project := range []string{"AN", "INFRA", "ABCDEFGHIJ", "A1"} {
+		f.exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, project)
+	}
+	f.issue("AN-1", 1, "The queue's database", nil, nil)
+	at := f.now.Add(-time.Hour)
+	copies := []struct {
+		project, session string
+		listed           bool
+	}{
+		{project: "INFRA", session: "session-five", listed: true},
+		{project: "ABCDEFGHIJ", session: "session-ten", listed: true},
+		{project: "A1", session: "session-digit", listed: true},
+		{project: "AN", session: "session=equals", listed: true},
+		{project: "TT", session: "session-unregistered"},
+	}
+	subjects, comments := make([]string, len(copies)), make([]string, len(copies))
+	for i, c := range copies {
+		subject, err := native.DispatchAgentSubject(c.project, c.session)
+		if err != nil {
+			t.Fatalf("build Dispatch's form of %s under %s: %v", c.session, c.project, err)
+		}
+		comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: fmt.Sprintf("Copy %d.", i), at: at.Add(time.Duration(i) * time.Second)})
+		f.commentCreated(comment, subject)
+		subjects[i], comments[i] = subject, comment.ID
+	}
+	f.send()
+	for i, c := range copies {
+		var named *string
+		if err := f.database.Pool.QueryRow(t.Context(), `select `+model.DispatchFormSessionSQL("$1::text"), subjects[i]).Scan(&named); err != nil {
+			t.Fatalf("read the session %s names: %v", subjects[i], err)
+		}
+		if named == nil || *named != c.session {
+			t.Errorf("model.DispatchFormSessionSQL reads %s as session %v, want %q", subjects[i], named, c.session)
+		}
+		items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, c.session, at.Add(-time.Minute), false)
+		if err != nil {
+			t.Fatalf("list %s's answers: %v", c.session, err)
+		}
+		listed := []string{}
+		for _, item := range items {
+			listed = append(listed, item.Kind+" "+item.ID)
+		}
+		want := []string{}
+		if c.listed {
+			want = append(want, model.SessionAnswerKindComment+" "+comments[i])
+		}
+		if !slices.Equal(listed, want) {
+			t.Errorf("%s's list holds %v, want %v: the comment is recorded on %s", c.session, listed, want, subjects[i])
+		}
+	}
+}
+
 func recordOnDispatchsForm(f *answersFixture) {
 	f.exec(`
 		update events e set published_destinations = array(

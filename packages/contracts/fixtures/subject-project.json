@@ -525,6 +525,41 @@
     { "fill": "é", "repeat": 1991, "bytes": 4032, "kind": "merge_state", "session": "ses_a" },
     { "fill": "é", "repeat": 1992, "bytes": 4034 }
   ],
+  "perSessionFormSessionBoundDescription": "Each row puts fill repeated repeat times, a session id of repeat bytes, in place of {sid} in subject, which stays well within the subject bound of 4,032 bytes. The subject names that session, as kind, only where kind is present: a session id of at most 1,905 bytes (ENVOY_NATIVE_SESSION_ID_MAX_BYTES), and none a byte past it.",
+  "perSessionFormSessionBound": [
+    {
+      "subject": "notifications.dispatch.agent.PRIV.{sid}",
+      "fill": "s",
+      "repeat": 1905,
+      "kind": "dispatch"
+    },
+    { "subject": "notifications.dispatch.agent.PRIV.{sid}", "fill": "s", "repeat": 1906 },
+    {
+      "subject": "notifications.github._._.merge_state.{sid}.acme.widgets.7",
+      "fill": "s",
+      "repeat": 1905,
+      "kind": "merge_state"
+    },
+    {
+      "subject": "notifications.github._._.merge_state.{sid}.acme.widgets.7",
+      "fill": "s",
+      "repeat": 1906
+    },
+    {
+      "subject": "notifications.envoy.brokerwake.{sid}",
+      "fill": "s",
+      "repeat": 1905,
+      "kind": "broker_wake"
+    },
+    { "subject": "notifications.envoy.brokerwake.{sid}", "fill": "s", "repeat": 1906 },
+    {
+      "subject": "notifications.envoy.notice.PRIV.{sid}",
+      "fill": "s",
+      "repeat": 1905,
+      "kind": "notice"
+    },
+    { "subject": "notifications.envoy.notice.PRIV.{sid}", "fill": "s", "repeat": 1906 }
+  ],
   "canonicalTopic": [
     {
       "topic": "notifications.dispatch.issue.INFRA-12.>",

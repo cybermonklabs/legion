@@ -60,6 +60,11 @@
     },
     {
       "source": "github",
+      "origin_subject": "notifications.github._._.merge_state.ses_a.acme.widget.7",
+      "allowed": true
+    },
+    {
+      "source": "github",
       "origin_subject": "notifications.dispatch.issue.INFRA.INFRA-12.updated",
       "allowed": false
     },
