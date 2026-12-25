@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,9 +56,11 @@ type releaseDeliveryRig struct {
 type releaseDeliveryListener struct {
 	holderPublisher
 	lookupErr error
+	lookups   atomic.Int32
 }
 
 func (l *releaseDeliveryListener) RoleHolder(ctx context.Context, role string) (string, string, error) {
+	l.lookups.Add(1)
 	holder, state, err := l.holderPublisher.RoleHolder(ctx, role)
 	if l.lookupErr != nil {
 		err = l.lookupErr
@@ -87,6 +90,13 @@ func (r *releaseDeliveryRig) boot(t *testing.T, claims ...supervise.Claim) {
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Clock = r.clock
+	sup.deps.CurrentRoleGrant = func(ctx context.Context, role string) (string, uint64, error) {
+		holder, state, err := r.publisher.RoleHolder(ctx, role)
+		if state != notify.StateLive {
+			return "", 0, err
+		}
+		return holder, 1, err
+	}
 	stopped, err := readReleaseStoppedClaims(context.Background(), r.st, "legion", claims, quietLogger())
 	if err != nil {
 		t.Fatalf("read the claims the project release stopped: %v", err)
@@ -327,6 +337,9 @@ func TestADeliveryHeldThroughAProjectReleaseGoesOnceTheClaimSaysItIsReadyWithNoH
 			rig.enqueue(t, tc.payload(stored.Token))
 
 			rig.run(t)
+			if reads := rig.publisher.lookups.Load(); reads != 0 {
+				t.Fatalf("ordinary release read the holder %d times, want zero", reads)
+			}
 			attempts, delivered := rig.publisher.snapshot()
 			if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].holder != stored.Session {
 				_, lastError, _ := outboxRowState(t, rig.pool, "LEGION-208")
@@ -476,6 +489,9 @@ func TestADeliveryHeldThroughAProjectReleaseGoesToARestoredClaimWithNoHolderRead
 				rig.enqueue(t, tc.payload(held.Token))
 
 				rig.run(t)
+				if reads := rig.publisher.lookups.Load(); reads != 0 {
+					t.Fatalf("after release and restart the notice read the holder %d times, want zero", reads)
+				}
 				attempts, delivered := rig.publisher.snapshot()
 				if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].holder != held.Session {
 					t.Fatalf("after restart with the correct live holder: %d publish attempts delivered %+v, want one publish to %s for %s",

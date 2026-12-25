@@ -1,0 +1,7 @@
+kind: Added
+body: >-
+  The listener reports grants of Legion roles with the holder's session ID and epoch, so the
+  project daemon can send pending tasks when their recipients acquire the role.
+time: 2026-12-25T03:42:52Z
+custom:
+    Issue: INFRA-3570

@@ -66,13 +66,26 @@ func TestARetirementAlreadyMadeKeepsItsCompletedPhase(t *testing.T) {
 	delete(h.store.deliveries, testToken)
 	h.store.mu.Unlock()
 
+	var wakes []string
 	h.m.mu.Lock()
+	h.m.deps.DeliveryHoldEnds = func(_ Claim, source string) {
+		wakes = append(wakes, source)
+		if got := h.store.load(testToken); got.Pending != nil || got.CompletedPhase != want {
+			t.Errorf("hold ended before retirement committed: pending=%+v, completion=%+v", got.Pending, got.CompletedPhase)
+		}
+	}
 	err := h.m.retirePending(h.ctx)
 	h.m.mu.Unlock()
 	if err != nil {
 		t.Fatalf("read the committed retirement: %v", err)
 	}
+	if !slices.Equal(wakes, []string{PendingTaskHold}) {
+		t.Errorf("after reading the committed retirement, hold wakes = %q, want one from the pending task", wakes)
+	}
 	h.observe(runtime.Alive)
+	if !slices.Equal(wakes, []string{PendingTaskHold}) {
+		t.Errorf("after repairing the later claim write, hold wakes = %q, want the original wake alone", wakes)
+	}
 	if got := h.store.load(testToken).CompletedPhase; got != want {
 		t.Fatalf("the stored completion after a committed retirement is %+v, want %+v", got, want)
 	}

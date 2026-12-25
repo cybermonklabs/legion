@@ -103,6 +103,83 @@ func TestAHeldTaskEndsTheHoldItTookThoughATakeBackTookItBack(t *testing.T) {
 	}
 }
 
+func TestTheDeliveryHoldEndsOnlyWhenTheOwedRetirementCommits(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "test the change", Phase: phase.Testing,
+		Generation: 1, Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
+	type observed struct {
+		source     string
+		pending    bool
+		completion PhaseCompletion
+	}
+	var wakes []observed
+	h.m.mu.Lock()
+	h.m.deps.DeliveryHoldEnds = func(_ Claim, source string) {
+		_, pending := h.store.delivery(h.token)
+		wakes = append(wakes, observed{source: source, pending: pending, completion: h.store.load(h.token).CompletedPhase})
+	}
+	h.m.mu.Unlock()
+	h.store.fail("RetireDelivery", errBoom)
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); !errors.Is(err, errBoom) {
+		t.Fatalf("the first retirement returned %v, want the forced write failure", err)
+	}
+	if _, pending := h.store.delivery(h.token); !pending || len(wakes) != 0 {
+		t.Fatalf("after the refused retirement, pending=%t, wakes=%+v; want the stored task and no wake", pending, wakes)
+	}
+	h.store.fail("RetireDelivery", nil)
+	h.observe(runtime.Alive)
+	if len(wakes) != 1 || wakes[0].source != PendingTaskHold || wakes[0].pending ||
+		wakes[0].completion.Phase != phase.Testing || wakes[0].completion.Entry != 4 {
+		t.Fatalf("after the owed retirement, wakes=%+v; want one wake seeing the completed phase and no pending task", wakes)
+	}
+}
+
+type retirementWithLostReply struct{ Store }
+
+func (s retirementWithLostReply) RetireDelivery(ctx context.Context, c Claim, delivery string) error {
+	if err := s.Store.RetireDelivery(ctx, c, delivery); err != nil {
+		return err
+	}
+	return errBoom
+}
+
+func TestTheDeliveryHoldEndsOnceWhenARetirementReplyIsLost(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "test the change", Phase: phase.Testing,
+		Generation: 1, Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
+	var wakes []string
+	h.m.mu.Lock()
+	h.m.deps.Store = retirementWithLostReply{h.m.deps.Store}
+	h.m.deps.DeliveryHoldEnds = func(_ Claim, source string) {
+		wakes = append(wakes, source)
+		_, pending := h.store.delivery(h.token)
+		completion := h.store.load(h.token).CompletedPhase
+		if pending || completion.Phase != phase.Testing || completion.Entry != 4 {
+			t.Errorf("hold ended before retirement committed: pending=%t, completion=%+v", pending, completion)
+		}
+	}
+	h.m.mu.Unlock()
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); !errors.Is(err, errBoom) {
+		t.Fatalf("retirement reply = %v, want the forced reply error after commit", err)
+	}
+	if _, pending := h.store.delivery(h.token); pending || len(wakes) != 0 {
+		t.Fatalf("after the lost reply, pending=%t, wakes=%q; want a committed retirement and no wake until it is known", pending, wakes)
+	}
+	h.observe(runtime.Alive)
+	h.observe(runtime.Alive)
+	if !slices.Equal(wakes, []string{PendingTaskHold}) {
+		t.Fatalf("after the repair found the committed row, hold wakes = %q, want one from the pending task", wakes)
+	}
+}
+
 // The retirement of a stopped phase's task holds to the rules a standing publication, a turn that
 // took the task and a relaunch's record keep, in each state those rules leave the task in. A task
 // whose publish is still leaving waits for the send (ErrTaskSending) and goes once it has settled.

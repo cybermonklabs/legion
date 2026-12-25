@@ -126,16 +126,17 @@ func TestARefusedAskedTurnEndsTheOwedRetirementOfTheTaskItTakesBack(t *testing.T
 
 func TestARefusedAskedTurnTakesItsTaskBack(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		after      bool
-		carried    string
-		cleanFirst bool
+		name     string
+		after    bool
+		carried  string
+		cleanKey string
 	}{
-		{"its own report in the turn", false, askedDelivery.ID, false},
-		{"its own report after the turn's end", true, askedDelivery.ID, false},
-		{"an unrelated late refusal in the turn", false, "", false},
-		{"an unrelated late refusal after the turn's end", true, "", false},
-		{"a refusal numbered before the asked turn's clean report", true, askedDelivery.ID, true},
+		{"its own report in the turn", false, askedDelivery.ID, ""},
+		{"its own report after the turn's end", true, askedDelivery.ID, ""},
+		{"an unrelated late refusal in the turn", false, "", ""},
+		{"an unrelated late refusal after the turn's end", true, "", ""},
+		{"a refusal numbered before the asked turn's clean report", true, askedDelivery.ID, askedDelivery.ID},
+		{"its own report after a newer clean report about another task", true, askedDelivery.ID, "unrelated-task"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, text := promptNoTurnTook(t)
@@ -159,8 +160,8 @@ func TestARefusedAskedTurnTakesItsTaskBack(t *testing.T) {
 			if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 				t.Fatalf("end the asked turn: %v", err)
 			}
-			if tc.cleanFirst {
-				clean := RequestTurnOutcome{Claim: h.token, Generation: h.claim().Generation, Sequence: 2, Unprompted: true, Carried: askedDelivery.ID}
+			if tc.cleanKey != "" {
+				clean := RequestTurnOutcome{Claim: h.token, Generation: h.claim().Generation, Sequence: 2, Unprompted: true, Carried: tc.cleanKey}
 				if err := h.handle(clean); err != nil {
 					t.Fatalf("the clean report: %v", err)
 				}
@@ -170,7 +171,7 @@ func TestARefusedAskedTurnTakesItsTaskBack(t *testing.T) {
 					t.Fatalf("the refused report: %v", err)
 				}
 			}
-			if tc.carried == "" || tc.cleanFirst {
+			if tc.carried == "" || tc.cleanKey == askedDelivery.ID {
 				if p := h.claim().Pending; p != nil {
 					t.Fatalf("after %s the claim holds %+v, want the task retired at the asked turn's end", tc.name, p)
 				}

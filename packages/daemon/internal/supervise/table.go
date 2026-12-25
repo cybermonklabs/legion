@@ -44,6 +44,23 @@ type StreamTurnEnd struct {
 	Continues bool
 }
 
+type StreamLegacyPrompt struct {
+	Claim        claim.Token
+	Generation   uint64
+	ConnSequence uint64
+	Delivery     string
+	Send         string
+	Worked       bool
+}
+
+type StreamTaskIdle struct {
+	Claim        claim.Token
+	Generation   uint64
+	ConnSequence uint64
+	Delivery     string
+	Key          string
+}
+
 // StreamCardTaken is the agent writing an Envoy card into its session (stream.CardTaken): the
 // card's message_end, naming the Envoy message it shows by event id. A card whose event id is the
 // one the pending task's publication was stored under is the agent taking that task (cardTaken).
@@ -53,6 +70,12 @@ type StreamCardTaken struct {
 }
 
 type ProjectReleaseCleared struct{ Claim claim.Token }
+
+type RoleGranted struct {
+	Claim   claim.Token
+	Session string
+	Epoch   uint64
+}
 
 // (runtime.Conn.Sequence). A frame that arrived on a connection
 type StreamToolStep struct {
@@ -397,6 +420,7 @@ type RequestTurnOutcome struct {
 	Unprompted bool
 	Code       string
 	Carried    string
+	waiting    **taskRefusal
 }
 
 type RequestCompact struct{ Claim claim.Token }
@@ -411,7 +435,10 @@ func (RuntimeObservation) isEvent()    {}
 func (StreamHello) isEvent()           {}
 func (StreamTurnStart) isEvent()       {}
 func (StreamTurnEnd) isEvent()         {}
+func (StreamLegacyPrompt) isEvent()    {}
+func (StreamTaskIdle) isEvent()        {}
 func (ProjectReleaseCleared) isEvent() {}
+func (RoleGranted) isEvent()           {}
 func (StreamToolStep) isEvent()        {}
 func (StreamAnswered) isEvent()        {}
 func (StreamClosed) isEvent()          {}
@@ -512,6 +539,9 @@ const (
 
 	onResumePause           eventKind = "resume_pause"
 	onProjectReleaseCleared eventKind = "project_release_cleared"
+	onRoleGranted           eventKind = "role_granted"
+	onLegacyPrompt          eventKind = "legacy_prompt"
+	onTaskIdle              eventKind = "task_idle"
 
 	onMessageMarked   eventKind = "message_marked"
 	onSignOffMarked   eventKind = "sign_off_marked"
@@ -530,8 +560,14 @@ func kindOf(ev Event) eventKind {
 		return onTurnStart
 	case StreamTurnEnd:
 		return onTurnEnd
+	case StreamLegacyPrompt:
+		return onLegacyPrompt
+	case StreamTaskIdle:
+		return onTaskIdle
 	case ProjectReleaseCleared:
 		return onProjectReleaseCleared
+	case RoleGranted:
+		return onRoleGranted
 	case StreamToolStep:
 		return onToolStep
 	case StreamAnswered:
@@ -750,6 +786,10 @@ func fillTable(t *builder) {
 	t.ignore(onCardTaken, "no process of this claim's is connected", StateQueued, StateLaunchUncertain, StateLaunching)
 	t.ignore(onCardTaken, noProcess, gone...)
 
+	t.row(onLegacyPrompt, "read the result of a prompt sent by an earlier daemon", legacyPrompt, nil, live...)
+	t.ignore(onLegacyPrompt, noProcess, processless...)
+	t.row(onTaskIdle, "the worker is idle after the stream delivered its earlier frames", taskIdle, nil, live...)
+	t.ignore(onTaskIdle, noProcess, processless...)
 	t.row(onTurnStart, "a turn started", turnStarted, []ClaimState{StateWorking}, prompted...)
 	t.row(onTurnStart, "a turn is already in flight; the start of a turn the agent reported is decided as any start is, and a turn under a compaction is recorded for its end", turnStartedWhileBusy, nil, StateWorking)
 	t.row(onTurnStart, "a run started before the agent said ready: it reads what the stream showed it, a card kept for the ready among them", runBeforeReady,
@@ -769,6 +809,11 @@ func fillTable(t *builder) {
 		projectReleaseCleared, []ClaimState{StateWorking}, StateReady, StateIdle, StateWorking)
 	t.ignore(onProjectReleaseCleared, noSend, unready...)
 	t.ignore(onProjectReleaseCleared, noSend, gone...)
+
+	t.row(onRoleGranted, "the current holder took the role: reconsider its pending task",
+		roleGranted, []ClaimState{StateWorking}, StateReady, StateIdle, StateWorking)
+	t.ignore(onRoleGranted, noSend, unready...)
+	t.ignore(onRoleGranted, noSend, gone...)
 
 	t.row(onToolStep, "the agent stepped: record the call its stream reports", toolStepped, nil, live...)
 	t.ignore(onToolStep, noProcess, processless...)
@@ -1067,9 +1112,6 @@ func helloed(m *Machine, ctx context.Context, _ Event) error {
 func enrolledOnly(m *Machine, ctx context.Context, _ Event) error { return m.ensureEnrolled(ctx) }
 
 func reconnected(m *Machine, ctx context.Context, _ Event) error {
-	if m.send != nil {
-		m.helloDuringSend = true
-	}
 	if err := m.ensureEnrolled(ctx); err != nil {
 		return err
 	}
@@ -1077,9 +1119,6 @@ func reconnected(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func reconnectedMidTurn(m *Machine, ctx context.Context, _ Event) error {
-	if m.send != nil {
-		m.helloDuringSend = true
-	}
 	if err := m.ensureEnrolled(ctx); err != nil {
 		return err
 	}
@@ -1136,8 +1175,6 @@ func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded
 
 func refused(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(TaskPublishFailed)
-	resend := m.helloDuringSend
-	m.helloDuringSend = false
 	p := m.claim.Pending
 	p.SendFailures++
 	p.LastSendFailureAt = m.deps.Clock.Now()
@@ -1176,7 +1213,10 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	default:
 		m.resetPublishRetry()
 	}
-	if resend {
+	if definite && p.EventID == "" && p.EarlierEventID == "" && m.asked.delivery == "" {
+		m.forgetTaskRefusals()
+	}
+	if holderRefused && r.send != nil && r.send.holderEpoch < m.holderEpoch {
 		return m.sendPending(ctx)
 	}
 	return nil
@@ -1190,16 +1230,10 @@ func turnStarted(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func (m *Machine) beginTurn(ctx context.Context, dateStart func(delivery string)) error {
-	m.askRetired = nil
 	p := m.claim.Pending
 	if p != nil && p.ConfirmedAt.IsZero() && m.asked.delivery == p.ID && m.asked.carried {
 		dateStart(p.ID)
 		if err := m.durableWrite(ctx, StateWorking, m.confirmAsked); err != nil {
-			return err
-		}
-	} else if p != nil && m.ackedPromptStands(p) {
-		dateStart(p.ID)
-		if err := m.durableWrite(ctx, StateWorking, m.confirmAckedPrompt); err != nil {
 			return err
 		}
 	} else {
@@ -1209,13 +1243,6 @@ func (m *Machine) beginTurn(ctx context.Context, dateStart func(delivery string)
 		}
 	}
 	return m.putStep(ctx, StepRecord{TurnStartedAt: m.deps.Clock.Now()})
-}
-
-func (m *Machine) confirmAckedPrompt(ctx context.Context) error {
-	p := m.claim.Pending
-	m.log.Info("supervise: the agent began a turn holding the prompt an earlier release acknowledged; that turn takes the task, and no Envoy message of it goes",
-		"delivery", p.ID, "generation", m.claim.Generation)
-	return m.confirmCarrying(ctx, p.Carried)
 }
 
 func toolStepped(m *Machine, ctx context.Context, ev Event) error {
@@ -1353,20 +1380,12 @@ func blindTurnEnded(m *Machine, ctx context.Context, ev Event) error {
 	if ev.(StreamTurnEnd).Continues {
 		return nil
 	}
-	stopReason := m.runStopReason
 	m.runStopReason = ""
 	m.reviewTurnEnded(ctx)
 	p := m.claim.Pending
-	if p != nil && m.ackedPromptStands(p) {
-		m.log.Info("supervise: a turn this daemon never saw begin has ended while the agent held the prompt an earlier release acknowledged; that turn took the task",
-			"delivery", p.ID, "generation", m.claim.Generation)
-		if err := m.confirmCarrying(ctx, p.Carried); err != nil {
-			return err
-		}
-		if err := m.endTaskTurn(ctx, classifyTaskTurnEnd(stopReason)); err != nil {
-			return err
-		}
-		return m.settle(ctx)
+	if p != nil && (m.ackedPromptStands(p) || m.readRestoredTask(p)) {
+		m.checkTaskState(*p)
+		return nil
 	}
 	if p == nil || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 		return nil
@@ -1528,9 +1547,6 @@ func finishReady(m *Machine, ctx context.Context) error {
 }
 
 func reready(m *Machine, ctx context.Context, _ Event) error {
-	if m.send != nil {
-		m.helloDuringSend = true
-	}
 	if m.held != nil {
 		return m.suspendHeld(ctx)
 	}

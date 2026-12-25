@@ -618,7 +618,7 @@ test("a regain whose claims/ready fails after the host's signal aborted writes n
   expect(control.readies).toHaveLength(5);
   expect(control.lines).toHaveLength(4);
   expect(control.lines.at(-1)).toStartWith(
-    `claims/ready after role ${claimToken} was reclaimed failed;`
+    `claims/ready after role ${claimToken} was reclaimed failed:`
   );
 });
 

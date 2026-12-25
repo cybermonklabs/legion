@@ -121,6 +121,8 @@ go_test(
         "judged_death_test.go",
         "kept_decision_test.go",
         "kept_pod_refusal_test.go",
+        "keyed_copy_orders_test.go",
+        "keyed_refusal_replay_test.go",
         "launch_caller_test.go",
         "launch_failure_window_test.go",
         "leakcheck_test.go",

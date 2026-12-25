@@ -23,6 +23,12 @@ func (w *workflowRuntime) messageMarked(token claim.Token, mark time.Time) {
 	}
 }
 
+func (w *workflowRuntime) roleGranted(token claim.Token, session string, epoch uint64) {
+	if r := w.outboxWake.Load(); r != nil {
+		r.supervisor.post(token, supervise.RoleGranted{Claim: token, Session: session, Epoch: epoch})
+	}
+}
+
 func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState) {
 	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
 	f := terminalFact(c, state)
@@ -82,6 +88,14 @@ func (w *workflowRuntime) claimReady(c supervise.Claim) {
 		return
 	}
 	w.readied.add(c.Token)
+}
+
+func (w *workflowRuntime) reofferCompletedTask(ctx context.Context, c supervise.Claim, key string) error {
+	fact := intake.ClaimReady{Issue: c.Issue, Role: c.Role, Claim: intake.NamedClaim(c), Launch: c.Generation,
+		Reoffer: &intake.CompletedTaskRefusal{Key: key, Session: c.Session, Operation: c.WorkRevisionOp}}
+	id := fmt.Sprintf("reoffer:%s:%d:%d", c.Token, c.Generation, c.WorkRevision)
+	_, err := intake.ApplyFact(ctx, w.pool, terminalSource, id, fact, w.handlers...)
+	return err
 }
 
 func (w *workflowRuntime) taskConfirmed(ctx context.Context, c supervise.Claim) {

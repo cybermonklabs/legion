@@ -103,9 +103,7 @@ export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClai
         host.log(`re-ran claims/ready after role ${role} was ${reason}`);
       } catch (error) {
         if (stopped()) return;
-        host.log(
-          `claims/ready after role ${role} was ${reason} failed; the daemon's queued task stays undelivered until the next regain or boot: ${messageFor(error)}`
-        );
+        host.log(`claims/ready after role ${role} was ${reason} failed: ${messageFor(error)}`);
       }
     });
   } catch (error) {
@@ -144,9 +142,7 @@ async function claimReadyRole(
     await callReadyWithRetry("claims/ready after the role claim", ready, host);
   } catch (error) {
     if (host.signal?.aborted) return;
-    host.log(
-      `claims/ready after the claim of role ${role} failed; the daemon's queued task stays undelivered until the plugin asks for it, the next regain or boot: ${messageFor(error)}`
-    );
+    host.log(`claims/ready after the claim of role ${role} failed: ${messageFor(error)}`);
   }
 }
 

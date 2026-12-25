@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { legionTaskKey } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
@@ -116,8 +117,6 @@ import {
 const PI_LEGION_USER_AGENT = `pi-legion/${pkg.version}`;
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
-
-const LEGION_TASK_KEY = /^(?:envoy\.role\.forward\.)?legion-task:(.+)$/;
 
 const skillCollections = new SkillCollections(path.resolve(import.meta.dir, ".."));
 process.once("exit", () => skillCollections.dispose());
@@ -742,7 +741,14 @@ export default function legionExtension(pi: PiApi): void {
           ? details.dedupe_key
           : undefined;
       await phaseReminder.news(key);
-      const taskKey = key === undefined ? undefined : LEGION_TASK_KEY.exec(key)?.[1];
+      const eventId =
+        typeof details === "object" &&
+        details !== null &&
+        "legionTaskEventId" in details &&
+        typeof details.legionTaskEventId === "string"
+          ? details.legionTaskEventId
+          : undefined;
+      const taskKey = legionTaskKey(key) ?? eventId;
       if (taskKey !== undefined) phaseReminder.cardTaken(taskKey);
     } else if (isInbound(message)) phaseReminder.apply({ kind: "inbound" });
     else {

@@ -143,6 +143,17 @@ func (c *Conn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	return runtime.ConnState{IsStreaming: *data.IsStreaming}, nil
 }
 
+func (c *Conn) ReadTaskState(ctx context.Context, delivery, key string) error {
+	state, err := c.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	if !state.IsStreaming {
+		c.events.push(TaskIdle{Claim: c.claim, Generation: c.generation, ConnSequence: c.seq, Delivery: delivery, Key: key})
+	}
+	return nil
+}
+
 func (c *Conn) Compact(ctx context.Context, customInstructions string, bound time.Duration) error {
 	if err := c.Negotiate(ctx); err != nil {
 		return err
@@ -477,6 +488,22 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 		c.answer(frame.ID, frame)
 	case shimwire.Raw:
 		switch frame.Type {
+		case "prompt_result":
+			var result struct {
+				ID           string          `json:"id"`
+				AgentInvoked bool            `json:"agentInvoked"`
+				Status       string          `json:"status"`
+				Error        json.RawMessage `json:"error"`
+			}
+			if json.Unmarshal(frame.JSON, &result) == nil {
+				if at := strings.LastIndexByte(result.ID, '.'); at > 0 && at+1 < len(result.ID) {
+					delivery := result.ID[:at]
+					worked := result.AgentInvoked && result.Status == "completed" &&
+						(len(result.Error) == 0 || string(result.Error) == "null")
+					c.events.push(LegacyPrompt{Claim: c.claim, Generation: c.generation, ConnSequence: c.seq,
+						Delivery: delivery, Send: result.ID, Worked: worked})
+				}
+			}
 		case "extension_error":
 			var event struct {
 				ExtensionPath string `json:"extensionPath"`
