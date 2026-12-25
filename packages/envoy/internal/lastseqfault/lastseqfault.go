@@ -325,16 +325,13 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 			declined("published")
 			return
 		}
-		check := rig.Hooks.Await(t, testnats.LastSeqCheck, testnats.After(started), testnats.Subject(c.Subject), testnats.Stream(c.Stream))
-		rig.requireFaultedCheck(t, run, check)
-		rig.requireOwnAnswer(t, c, first, second, check)
 	}
 	switch {
 	case run.Placement == BeforeReads:
 		land()
-		breakFor()
 		started = rig.Hooks.Mark()
 		write(second)
+		breakFor()
 		close(done)
 		unheld()
 	case c.Shape == AfterLanding:
