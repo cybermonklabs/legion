@@ -535,10 +535,13 @@ def build_ledger(sessions, out_dir, *, start, end, exposures=(), git_history=Non
     if not stats['sessions']:
         raise SourceError('No session inventory rows: ledger coverage is unknown')
     if not stats['turns']:
-        unread = '; '.join(f'{reason} ({count})' for reason, count in sorted(gaps['raw_error'].items()))
-        raise SourceError('No eligible assistant turns: no session was read from its journal'
-                          + (f' ({unread})' if unread else '') if stats['sessions_without_journal']
-                          else 'No eligible assistant turns: ledger coverage is unknown')
+        unread = stats['sessions_without_journal']
+        reasons = '; '.join(f'{reason} ({count})' for reason, count in sorted(gaps['raw_error'].items()))
+        if not unread:
+            raise SourceError('No eligible assistant turns: ledger coverage is unknown')
+        which = ('no session was read from its journal' if unread == stats['sessions'] else
+                 f'{unread} of {stats["sessions"]} sessions were not read from their journal')
+        raise SourceError(f'No eligible assistant turns: {which} ({reasons})')
     with _artifact_writer(out_dir, 'catalog.jsonl', compress) as catalog_out:
         for key, item in catalog.entries.items():
             if key in used_passages:

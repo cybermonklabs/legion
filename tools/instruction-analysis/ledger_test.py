@@ -574,8 +574,15 @@ class LoadedLedgerTest(unittest.TestCase):
             self.assertEqual((receipt['sessions'], receipt['sessions_without_journal'],
                               receipt['sessions_without_output_turns']), (2, 1, 1))
             self.assertEqual(receipt['source_gaps']['raw_error'], {'inventoried local journal is missing': 1})
-            with self.assertRaisesRegex(ledger.SourceError, 'No eligible assistant turns'):
-                ledger.build_ledger([store], root / 'store', start='2026-01-01', end='2026-01-02')
+            for case, sessions, message in (
+                    ('all unread', [store], 'no session was read from its journal'),
+                    ('one read, outside the window', [dict(journal, events=[dict(e, ts='2025-12-31T01:00:00Z')
+                                                                            for e in journal['events']]), store],
+                     '1 of 2 sessions were not read from their journal')):
+                with self.subTest(case=case), self.assertRaises(ledger.SourceError) as refused:
+                    ledger.build_ledger(sessions, root / case.replace(' ', '-'), start='2026-01-01', end='2026-01-02')
+                self.assertEqual(str(refused.exception), f'No eligible assistant turns: {message} '
+                                                         '(inventoried local journal is missing (1))')
 
     def test_git_revert_keeps_latest_matching_edit_before_observation(self):
         ledger = module(self)
