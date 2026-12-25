@@ -1,0 +1,3 @@
+kind: Changed
+body: |-
+  When Dispatch allows deletion for a project, `dispatch artifact-delete` reports a recoverable deletion and gives the `dispatch artifact-restore` command. It still reports permanent removal for an untouched document removed outside the flag.
