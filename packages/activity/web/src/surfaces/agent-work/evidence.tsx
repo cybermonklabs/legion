@@ -165,24 +165,21 @@ const rowNouns = {
   between: "delivery",
 } as const;
 
-function Transcript(request: TranscriptRequest) {
-  const [open, setOpen] = useState(false);
-  return (
-    <details className="agent-work-record" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>{transcriptLabels[request.event.kind]}</summary>
-      {open && <TranscriptText {...request} />}
-    </details>
-  );
-}
-
 function EventRow({
   event,
   coverage,
   selection,
   query,
   reloadSummary,
+  transcriptOpen,
+  setTranscriptOpen,
   onFocus,
-}: TranscriptRequest & { coverage: MeasureCoverage; onFocus?: (event: WorkEvent) => void }) {
+}: TranscriptRequest & {
+  coverage: MeasureCoverage;
+  transcriptOpen: boolean;
+  setTranscriptOpen: (open: boolean) => void;
+  onFocus?: (event: WorkEvent) => void;
+}) {
   const delivered = event.kind === "between" || event.kind === "message";
   const sessionLabel = `${event.host} / ${event.session}`;
   const name = event.kind === "command" ? commandLabel(event.name) : event.name;
@@ -259,7 +256,21 @@ function EventRow({
           )}
         </p>
       )}
-      <Transcript event={event} selection={selection} query={query} reloadSummary={reloadSummary} />
+      <details
+        className="agent-work-record"
+        open={transcriptOpen}
+        onToggle={(change) => setTranscriptOpen(change.currentTarget.open)}
+      >
+        <summary>{transcriptLabels[event.kind]}</summary>
+        {transcriptOpen && (
+          <TranscriptText
+            event={event}
+            selection={selection}
+            query={query}
+            reloadSummary={reloadSummary}
+          />
+        )}
+      </details>
       {onFocus && (
         <button
           className="text-link agent-work-inline-action"
@@ -305,6 +316,16 @@ export function Evidence({
     if (stale) reloadSummary();
   }, [stale, reloadSummary]);
   const rows = pages.data?.pages.flatMap((page) => page.events.rows) ?? [];
+  const [openTranscripts, setOpenTranscripts] = useState<ReadonlySet<string>>(() => new Set());
+  function setTranscriptOpen(key: string, open: boolean) {
+    setOpenTranscripts((previous) => {
+      if (previous.has(key) === open) return previous;
+      const next = new Set(previous);
+      if (open) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }
   const headingId = `${evidenceId(section)}-heading`;
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -332,17 +353,22 @@ export function Evidence({
       )}
       {!stale && rows.length > 0 && (
         <ol className="agent-work-events" aria-label={label}>
-          {rows.map((event) => (
-            <EventRow
-              key={JSON.stringify([event.at, event.host, event.session, event.id])}
-              event={event}
-              coverage={coverage}
-              selection={selection}
-              query={query}
-              reloadSummary={reloadSummary}
-              onFocus={onFocus}
-            />
-          ))}
+          {rows.map((event) => {
+            const key = JSON.stringify([event.at, event.host, event.session, event.id]);
+            return (
+              <EventRow
+                key={key}
+                event={event}
+                coverage={coverage}
+                selection={selection}
+                query={query}
+                reloadSummary={reloadSummary}
+                transcriptOpen={openTranscripts.has(key)}
+                setTranscriptOpen={(open) => setTranscriptOpen(key, open)}
+                onFocus={onFocus}
+              />
+            );
+          })}
         </ol>
       )}
       {pages.isSuccess && rows.length === 0 && (
