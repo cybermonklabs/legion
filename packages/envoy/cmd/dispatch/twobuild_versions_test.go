@@ -679,6 +679,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	previousReading := readEvery(reads, readThrough(t, previous))
 	var problems []string
 	currentLines, additions := manifest.differences(currentReading, acrossBuilds)
+	logBodyDifferences(t, "read-back", reads, manifest, currentReading)
 	for _, line := range currentLines {
 		problems = append(problems, "the "+builds.currentName()+": "+line)
 	}
@@ -1073,6 +1074,7 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 			previousReading, currentReading = readerReading, writerReading
 		}
 		lines, additions := previousReading.differences(currentReading, acrossBuilds)
+		logBodyDifferences(t, "each-build "+group.writer.name, reads, previousReading, currentReading)
 		for _, line := range lines {
 			t.Errorf("the %s reads otherwise than the %s, which wrote it, with the %s's answers as the manifest: %s", group.reader.name, group.writer.name, previousSide.name, line)
 		}
@@ -1144,4 +1146,16 @@ func schemaVersionText(recorded *int) string {
 		return "none"
 	}
 	return strconv.Itoa(*recorded)
+}
+
+func logBodyDifferences(t *testing.T, label string, reads []versionRead, base, other versionManifest) {
+	t.Helper()
+	for _, read := range reads {
+		b, o := base.answers[read.key()], other.answers[read.key()]
+		if bytes.Equal(b.body, o.body) && b.header.Get("Content-Encoding") == o.header.Get("Content-Encoding") {
+			continue
+		}
+		t.Logf("DIAG %s %s %s\nDIAG-ENC base=%q other=%q\nDIAG-BASE %s\nDIAG-OTHER %s", label, read.subject, read.String(),
+			b.header.Get("Content-Encoding"), o.header.Get("Content-Encoding"), b.body, o.body)
+	}
 }
