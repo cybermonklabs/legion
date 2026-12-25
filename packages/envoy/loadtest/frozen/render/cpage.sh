@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # render/cpage.sh <line>: one of c-page's 27 timed queue lines (c1-c5, i1-i5, k3c-k9i, p, v25ct,
-# v25cn, v25it, v25in, v25fct, v25fcn, v25fit, v25fin, v25w10c, v25w10i) as fzsubmit.sh renders it,
+# v25cn, v25it, v25in, v25fct, v25fcn, v25fit, v25fin, v25w10c, v25w10i) or its four trace lines
+# (trc1, trc2, tri1, tri2) as fzsubmit.sh renders it,
 # written to $OUT; creates nothing. Its preamble is M9's (fz-M9-<line>.pre: the line's plan, made by
 # prepare-H.py and prepare-v25.sh) with HEAD_SHA set to CPAGE_HEAD (the c-page harness at the frozen
 # head), BASE_SHA to BASE, FROZEN_HEAD to HEAD, and each control's commit to the one CPAGE_CONTROLS
@@ -11,6 +12,9 @@
 # CPAGE_FIRST_SAVE_POOL_IDLE, which is less than the pause between paced runs, so that the timed
 # window holds first saves; under CPAGE_POOL_IDLE=production, every other line's setting, they fall
 # in the warm-ups.
+# trc1, trc2 (1440 px), tri1 and tri2 (390 px) trace one act, today's comment edit, whose requests
+# race in main's own page about once in 100 runs: 600 runs a side at each width, untimed, joining
+# that act's runs in the request gate and deciding nothing else (JUDGES=requests).
 # render/cpage.sh shard|ctl7 renders the queue's two Bazel lines: the first-drawing row in its shard
 # and control 7's query of that shard's tags, as submit-hx-shard18.sh and ctl7-query-hx.sh do with
 # DRY=1. The row's shard is the one full-lane shard target (//packages/dispatch:e2e_full_shard_<n>)
@@ -167,8 +171,9 @@ judges=all pool_idle=$CPAGE_POOL_IDLE plan=$line
 case $line in
   v25fct | v25fcn | v25fit | v25fin) judges=first-save plan=v25${line#v25f} ;;
   v25w10c | v25w10i) judges=first-save ;;
+  trc[12] | tri[12]) judges=requests ;;
 esac
-[ "$judges" = all ] || pool_idle=$CPAGE_FIRST_SAVE_POOL_IDLE
+[ "$judges" != first-save ] || pool_idle=$CPAGE_FIRST_SAVE_POOL_IDLE
 template=$dir/fz-M9-$plan.pre
 [ -f "$template" ] || { echo "cpage.sh: no preamble $template" >&2; exit 1; }
 pre=$prefix.pre

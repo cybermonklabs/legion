@@ -39,7 +39,8 @@
 #                DATABASE_URL's idle time and health check, else pgxpool's 30m and 1m, as production does
 #                <n>s passes that idle close to every server
 #   JUDGES       all (the default), or first-save: the Job decides the status move's first-save mean alone
-#                (analyze_v29.py), under a POOL_IDLE that closes connections between its paced runs
+#                (analyze_v29.py), under a POOL_IDLE that closes connections between its paced runs;
+#                or requests: the Job traces one act, untimed, and decides its request gate alone
 # Lines start $P-.
 set -uo pipefail
 P=${P:-CPF}
@@ -60,7 +61,8 @@ esac
 case ${JUDGES:=all} in
   all) ;;
   first-save) [ "$POOL_IDLE" != production ] || fail "a Job that decides the first-save bound needs connections that close: POOL_IDLE is production" ;;
-  *) fail "JUDGES is all or first-save, not $JUDGES" ;;
+  requests) ;;
+  *) fail "JUDGES is all, first-save or requests, not $JUDGES" ;;
 esac
 say "POOL-IDLE $POOL_IDLE"
 say "JUDGES $JUDGES"

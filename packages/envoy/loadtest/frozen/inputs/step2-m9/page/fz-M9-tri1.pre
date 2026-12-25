@@ -1,0 +1,15 @@
+HEAD_SHA=3759b37539be166c9478e33f63cd391d41f450c6
+BASE_SHA=ccd91893fa34555c182f7d76a900ce083359971d
+CTL_SERVER=$(cat <<'CTL_EOF'
+CTL_EOF
+)
+CTL_WEB=$(cat <<'CTL_EOF'
+CTL_EOF
+)
+HELD=
+PLAN=$(cat <<'PLAN_EOF'
+pair|i_t_edit_tr1|AwaitedSave/today/Edit a comment that adds or removes a citation|iphone|head|cpage100|
+pair|i_t_edit_tr2|AwaitedSave/today/Edit a comment that adds or removes a citation|iphone|head|cpage100|
+pair|i_t_edit_tr3|AwaitedSave/today/Edit a comment that adds or removes a citation|iphone|head|cpage100|
+PLAN_EOF
+)

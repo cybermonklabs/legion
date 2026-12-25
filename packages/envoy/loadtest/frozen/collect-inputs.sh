@@ -22,7 +22,7 @@ src=${INPUTS_SOURCE:-/legion/scratch/tmp/i7290}
 repo=${REPO_GIT:-/legion/repos/github.com/cybermonklabs/legion/.git}
 list=$here/inputs/SOURCES
 declare -A record=(
-  [step2-m9/page/analyze_v29.py]=440c4804ac7a44ddce06c4f4c472bf6fc3a7a396:measure/c-page/analyze_v29.py
+  [step2-m9/page/analyze_v29.py]=c9b36f21501f929282531b23bdf58931f00e9b29:measure/c-page/analyze_v29.py
   [step1-m9/gate-record.py]=886985ed09a43f1e7eb6687097589b39a703c658:packages/envoy/loadtest/frozen/step1/gate-record.py
   [step1-m9/shard-of.py]=886985ed09a43f1e7eb6687097589b39a703c658:packages/envoy/loadtest/frozen/step1/shard-of.py
 )

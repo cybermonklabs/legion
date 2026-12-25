@@ -51,7 +51,8 @@ for role in record control calibration; do
   done
 done
 
-# c-page: the 27 timed queue lines and the two Bazel lines.
+# c-page: the 27 timed queue lines, the four trace lines and the two Bazel lines. A trace Job decides
+# no time, but it is marked timed so that it is placed on no node that runs a timed Job.
 for line in v25ct v25cn v25it v25in; do part "cpage-$line" c-page "status move at 100 turns ($line)" 5500 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
 for line in v25fct v25fcn v25fit v25fin; do part "cpage-$line" c-page "the status move's first saves ($line)" 5500 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
 for line in v25w10c v25w10i; do part "cpage-$line" c-page "control 10, on the first saves ($line)" 5200 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
@@ -59,6 +60,7 @@ for line in k3c k3i k8c k8i k9c k9i; do part "cpage-$line" c-page "control ${lin
 for line in c1 c2 i1 i2; do part "cpage-$line" c-page "today's page ($line)" 5100 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
 for line in c3 i3 c4 i4; do part "cpage-$line" c-page "the new page's acts ($line)" 1900 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
 for line in c5 i5; do part "cpage-$line" c-page "request changes, controls 2 and 4 ($line)" 1600 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
+for line in trc1 trc2 tri1 tri2; do part "cpage-$line" c-page "the comment edit's requests, 300 runs a side ($line)" 5200 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
 part cpage-p c-page "the pages case, controls 1 and 6" 989 3 true "bash $F/render/cpage.sh p" gcs "$rt_end"
 part cpage-shard c-page "the first-drawing row in the full-lane shard whose declared specs hold it" 1031 1 false "bash $F/render/cpage.sh shard" gcs "$rt_end"
 part cpage-ctl7 c-page "control 7's query" 300 1 false "bash $F/render/cpage.sh ctl7" gcs "$rt_end"
