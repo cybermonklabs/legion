@@ -621,6 +621,18 @@
     {
       "package": "github.com/sjawhar/envoy/cmd/listener",
       "function": "main",
+      "call": "(*github.com/nats-io/nats.go.Conn).Request",
+      "store": "ENVOY_CI_EVENTS",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "main",
       "call": "(*github.com/sjawhar/envoy/internal/bus.Client).StreamInfoTime",
       "store": "ENVOY_NOTIFICATIONS",
       "ordinal": 0,
