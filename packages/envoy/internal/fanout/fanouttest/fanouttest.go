@@ -266,6 +266,10 @@ type Users struct {
 	// auth callout admits until catchupExpiry.
 	catchupToken  string
 	catchupExpiry time.Time
+	// listenerTokens are the projected tokens of the rig's listener entries (RigListener,
+	// RigDispatchListener), by entry, each of which the rig's auth callout admits as its entry until
+	// catchupExpiry (Rig.ListenerTokenFile).
+	listenerTokens map[nativeaccounts.ListenerEntry]string
 	// Sessions are the session users of RigConfig.Sessions, in nativeaccounts.SessionAccount, by
 	// session id, each taking native.SessionInboxPrefix and its id as its inbox prefix.
 	Sessions map[string]testnats.CatchupUser
@@ -323,6 +327,10 @@ func newUsers(t testing.TB, config RigConfig) Users {
 	_, u.ready = testnats.User(t)
 	u.catchupExpiry = time.Now().Add(catchupTokenLife)
 	u.catchupToken = testnats.CatchupToken(t, u.catchupExpiry)
+	u.listenerTokens = map[nativeaccounts.ListenerEntry]string{}
+	for _, entry := range rigListeners {
+		u.listenerTokens[entry] = testnats.CatchupToken(t, u.catchupExpiry)
+	}
 	return u
 }
 
@@ -369,6 +377,7 @@ func (u Users) authorization(t testing.TB) string {
 		Placement:        u.placement,
 		ClientsDirectGet: u.clientsDirectGet,
 		ClientsLiteral:   u.clientsLiteral,
+		Listeners:        rigListeners,
 	})
 	if err != nil {
 		t.Fatalf("the rig refuses to start: %v", err)

@@ -102,11 +102,13 @@ func (r *Rig) serveClientsCallout(t testing.TB) {
 }
 
 // answer answers msg, one authorization request, sealed to the member's curve key where the member
-// sent one: it admits a CONNECT as ClientsUser with a password into nativeaccounts.ClientsAccount
-// under the password's name, held to nativeaccounts.ClientsGrant of the rig's layout, and one as a
-// kind of catch-up's with the rig's catch-up token as its password into the kind's
-// nativeaccounts.CatchupAccount, under the kind's name, held to testnats.CatchupKindGrant's grant
-// until the token expires; it refuses every other.
+// sent one: it admits a CONNECT as ClientsUser with a listener entry's token as its password
+// (Rig.ListenerTokenFile) into nativeaccounts.ClientsAccount under the entry's name, held to the
+// entry's grant until the token expires, as Cipher's callout admits a listener; one as ClientsUser
+// with another password into nativeaccounts.ClientsAccount under the password's name, held to
+// nativeaccounts.ClientsGrant of the rig's layout; and one as a kind of catch-up's with the rig's
+// catch-up token as its password into the kind's nativeaccounts.CatchupAccount, under the kind's
+// name, held to testnats.CatchupKindGrant's grant until the token expires; it refuses every other.
 func (u Users) answer(msg *natsgo.Msg, issuer, xkey nkeys.KeyPair) {
 	serverXKey := msg.Header.Get("Nats-Server-Xkey")
 	data := msg.Data
@@ -126,9 +128,17 @@ func (u Users) answer(msg *natsgo.Msg, issuer, xkey nkeys.KeyPair) {
 	username, password := claims.ConnectOptions.Username, claims.ConnectOptions.Password
 	catchupAccount, catchup := nativeaccounts.CatchupAccount(username)
 	grant, kind := testnats.CatchupKindGrant(username)
+	entry, listener := u.listenerOf(password)
 	user := jwt.NewUserClaims(claims.UserNkey)
 	// In configuration mode the account a user's audience names is the account it joins.
 	switch {
+	case username == ClientsUser && listener && time.Now().Before(u.catchupExpiry):
+		permissions := entry.Grant()
+		user.Audience, user.Name, user.Expires = nativeaccounts.ClientsAccount, entry.Name(), u.catchupExpiry.Unix()
+		user.Pub.Allow.Add(permissions.Publish...)
+		user.Pub.Deny.Add(permissions.PublishDeny...)
+		user.Sub.Allow.Add(permissions.Subscribe...)
+		user.Sub.Deny.Add(permissions.SubscribeDeny...)
 	case username == ClientsUser && password != "":
 		user.Audience, user.Name = nativeaccounts.ClientsAccount, password
 		publish, subscribe := nativeaccounts.ClientsGrant(u.clientsDirectGet)
