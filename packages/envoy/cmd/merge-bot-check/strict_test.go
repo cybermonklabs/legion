@@ -1038,13 +1038,17 @@ func TestReadJUnitUnexpectedReportStructureLeavesPositionUnreadable(t *testing.T
 
 func TestReadJUnitKeepsXMLMetadataOutsideOutcomeDecision(t *testing.T) {
 	t.Parallel()
-	xml := `<testsuite><testcase name="case" xml:space="preserve" xml:lang="en"/></testsuite>`
+	xml := `<testsuite xmlns:xml="http://www.w3.org/XML/1998/namespace"><testcase name="case" xml:space="preserve" xml:lang="en"/></testsuite>`
 	if cases, err := readJUnit([]byte(xml)); err != nil || len(cases) != 1 || cases[0].Status != "PASSED" {
 		t.Errorf("read %+v, %v; XML metadata must keep the case readable", cases, err)
 	}
 	xml = `<testsuite xmlns:p="urn:fixture"><testcase name="case" p:space="preserve"/></testsuite>`
 	if cases, err := readJUnit([]byte(xml)); len(cases) != 0 || err == nil || !strings.Contains(err.Error(), "space") {
 		t.Errorf("read %+v, %v; the same local name outside the XML namespace is unsupported", cases, err)
+	}
+	xml = `<testsuite xmlns:p="http://www.w3.org/XML/1998/namespace"><testcase name="case" p:future-outcome="deferred"/></testsuite>`
+	if cases, err := readJUnit([]byte(xml)); len(cases) != 0 || err == nil || !strings.Contains(err.Error(), "reserved namespace") {
+		t.Errorf("read %+v, %v; only the xml prefix can bind the reserved XML namespace", cases, err)
 	}
 }
 
