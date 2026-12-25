@@ -261,8 +261,8 @@ type SourcedHead struct {
 
 // ErrUnknownEpoch is wrapped by the error of a head whose source's consumer names no epoch the
 // adapter knows, even after it read the epoch of the bucket's source again: the owner holds the
-// source and reads it again, a retry interval later, and reads no value of it meanwhile, since
-// that read needs the same epoch.
+// head's session from it and resolves it again each retry interval, and reads no value of it,
+// since that read needs the same epoch.
 var ErrUnknownEpoch = errors.New("store: a head stored by a source of an epoch the owner does not know")
 
 // sourced is what header says of a message on a head subject, and false where the message is no

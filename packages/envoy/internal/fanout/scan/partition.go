@@ -203,7 +203,6 @@ type heldSource struct {
 	before   *snapshot
 	backfill *store.Backfill
 	head     bool
-	retryAt  time.Time
 }
 
 // owed is a decided source and the copies and markers it owes, in order: stored of them are
@@ -1857,14 +1856,10 @@ func (p *Partition) enqueue(o *owed) {
 // repository event, the first pass record after it, the index that pass names and the record it
 // names (store.Owner.ReadPass), or a registration's backfill through the backfill executor
 // (store.Backfill). Where the read finds no pass record yet, the source stays held, and the next
-// turn reads again. A held head is decided again; one whose value the owner could not read, not
-// before a retry interval has passed since it was held, however many turns come first.
+// turn reads again.
 func (p *Partition) resolve(ctx context.Context) error {
 	h := p.held
 	if h.head {
-		if p.clock.Now().Before(h.retryAt) {
-			return nil
-		}
 		p.held = nil
 		return p.decide(ctx, h.src)
 	}

@@ -6,11 +6,7 @@ body: |-
   (store.ReadContextEpoch, through the new store.ContextBucket.SourceEpoch) and takes each epoch up
   to the one the rule now gives. Before, an owner that activated between a restore and the attach
   of the next epoch's source held every head that source lands until its next activation: its
-  rebuild stopped at the first such head and never passed its restore boundary. A head whose epoch
-  the rule still does not give (store.ErrUnknownEpoch), or whose read of the rule fails, of a
-  context the owner holds no state of, holds the partition's source as before, and the owner now
-  decides it again, reading the rule again and logging the hold, once each retry interval rather
-  than at each turn.
+  rebuild stopped at the first such head and never passed its restore boundary.
 time: 2026-12-25T12:00:00Z
 custom:
   Issue: INFRA-8633

@@ -300,9 +300,7 @@ func (p *Partition) holdHead(ctx context.Context, src protocol.Source, cls proto
 			if stop := p.stopped(ctx); stop != nil {
 				return stop
 			}
-			p.log.Warn("the owner could not read a head it cannot resolve; the source is held and read again", "seq", src.Seq, "subject", src.Subject, "error", cmp.Or(err, why))
-			p.held = &heldSource{src: src, head: true, retryAt: p.clock.Now().Add(p.retryEvery())}
-			return nil
+			v = listenerwire.FanoutContextState{Accepted: []string{}, Follows: []string{}}
 		}
 		value = &v
 	}

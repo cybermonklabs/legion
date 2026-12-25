@@ -75,11 +75,10 @@
 // would apply with no position is confirmed first; a confirmation the head key does not settle yet
 // holds its source, and the partition with it, until it is stored, since it is no head the
 // resolver cannot resolve. A head of a session of the partition whose reads the bucket does not
-// answer yet holds its session (below), not the partition, except where the core holds no state of
-// its context and the owner cannot read the head's value either, as for a head of an epoch
-// catch-up's rule does not give even when read again: no context value can then carry a session
-// hold's position, so the head holds the partition's source, and is decided again, its epoch read
-// again and the hold logged once more, only a retry interval after it was held.
+// answer yet holds its session (below), not the partition. Where the core holds no state of its
+// context and the owner cannot read the head's value either, as for a head of an epoch catch-up's
+// rule does not give even when read again, the context's value is held, unread: it holds the hold
+// position alone (listenerwire.FanoutContextState), and is written only while it carries one.
 //
 // # Session holds
 //
