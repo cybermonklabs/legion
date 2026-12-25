@@ -201,6 +201,15 @@ CONTAINER_PARTS = {
     "telemetry_containers_8_test": [
         "TestTimelineHistoryAndCredits",
     ],
+    "telemetry_containers_history_live_copy_test": [
+        "TestALiveDispatchEventOutranksItsHistoryCopy",
+    ],
+    "telemetry_containers_history_ranking_controls_test": [
+        "TestHistoryRankingControlsRejectTheWrongCopy",
+    ],
+    "telemetry_containers_history_visibility_test": [
+        "TestAVisibilityChangeOnlyInHistoryGuardsTheReaders",
+    ],
     "telemetry_containers_private_repository_migration_test": [
         "TestLegionReaderReadsNoCICopyOfAPrivateRepository",
     ],
@@ -280,6 +289,9 @@ _PART_BUDGETS = {
     "telemetry_containers_ci_unknown_attempt_test": ("small", 60),
     "telemetry_containers_ci_wait_volume_test": ("medium", 120),
     "telemetry_containers_document_versions_test": ("small", 60),
+    "telemetry_containers_history_live_copy_test": ("small", 60),
+    "telemetry_containers_history_ranking_controls_test": ("small", 60),
+    "telemetry_containers_history_visibility_test": ("small", 60),
     "telemetry_containers_issue_lives_starting_state_migration_test": ("small", 60),
     "telemetry_containers_issue_lives_starting_state_test": ("small", 60),
     "telemetry_containers_issue_prs_test": ("medium", 120),
@@ -334,6 +346,9 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_github_rate_contract_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_github_rate_visibility_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_github_use_volume_test": _EXPANDED_MIGRATED_CLICKHOUSE,
+    "telemetry_containers_history_live_copy_test": _EXPANDED_MIGRATED_CLICKHOUSE,
+    "telemetry_containers_history_ranking_controls_test": _EXPANDED_MIGRATED_CLICKHOUSE,
+    "telemetry_containers_history_visibility_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_issue_lives_starting_state_migration_test": ("clickhouse_before_starting_state", 1500),
     "telemetry_containers_issue_lives_starting_state_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_linear_views_claims_test": ("clickhouse_claims", 3000),
