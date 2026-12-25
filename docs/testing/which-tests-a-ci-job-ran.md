@@ -1,6 +1,6 @@
 # Which tests a CI job ran
 
-On a GitHub pull request, `ci` builds affected targets and runs affected small tests.
+On a GitHub pull request, `ci` builds affected non-test targets and builds and runs affected small tests.
 The `bazel-bep` artifact contains `bep.json`, Bazel's Build Event Protocol (BEP) records.
 Each `testSummary` event names the target and its overall status.
 Each `testResult` event names the target, run, shard and attempt.
@@ -23,8 +23,9 @@ Version 1 records `producer`, `run_id`, `head_sha` and `base_sha` (null if the j
 For the producer `github-actions`, `run_id` is `<repository>/<run ID>/<attempt>/<job>`.
 Readers must match the producer, run and revision and reject versions they do not know.
 The reader rejects a stream whose Bazel `COMMIT_SHA` metadata disagrees with `head_sha`.
-`command` identifies `build` or `test`, or is null before Bazel starts.
-`termination` is `exited`, `timed_out`, `interrupted` or `not_started`; `exit_code` is the observed code when available.
+`command` identifies `build` or `test`, or is null if neither command started.
+`termination` is `exited`, `timed_out`, `interrupted` or `not_started`.
+`exit_code` is the observed code when available, including when the query fails before the first build.
 `event_file` is `complete`, `incomplete` or `missing`.
 `complete` describes the event stream, not how many requested targets ran.
 An exited Bazel client with a cut event file can still report a confirmed result from the readable prefix.

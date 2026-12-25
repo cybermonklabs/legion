@@ -4,11 +4,14 @@ set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 python3 - "$script_dir/ci-failed-targets.py" <<'PY'
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+
+import yaml
 
 writer = sys.argv.pop(1)
 
@@ -78,6 +81,47 @@ class FailedTargets(unittest.TestCase):
         self.assertEqual(record['unjudged_targets'], [
             {'label': '//demo:unrun', 'configuration': None, 'status': 'ABORTED:INCOMPLETE'},
         ])
+
+    def test_query_failure_writes_a_pre_build_report(self):
+        workspace = Path(writer).absolute().parents[2]
+        for job in ('ci', 'main-cache'):
+            workflow = yaml.safe_load((workspace / f'.github/workflows/{job}.yaml').read_text())
+            steps = {step.get('name'): step for step in workflow['jobs'][job]['steps']}
+            for status, termination in ((7, 'not_started'), (124, 'timed_out')):
+                with self.subTest(job=job, status=status), tempfile.TemporaryDirectory() as directory:
+                    temp = Path(directory)
+                    bazel = temp / 'bazel'
+                    bazel.write_text(
+                        '#!/bin/sh\n'
+                        'printf "%s\\n" "$1" >> "$RUNNER_TEMP/bazel-commands"\n'
+                        '[ "$1" = query ] || exit 99\n'
+                        f'exit {status}\n'
+                    )
+                    bazel.chmod(0o755)
+                    (temp / 'affected-targets.txt').write_text('//demo:missing\n')
+                    env = dict(os.environ, RUNNER_TEMP=directory, BEP_DIR=str(temp / 'bazel-bep'),
+                               PATH=f'{directory}:{os.environ["PATH"]}', BAZEL=str(bazel),
+                               GITHUB_WORKSPACE=str(workspace), GITHUB_REPOSITORY='fixture/demo',
+                               GITHUB_RUN_ID='1', GITHUB_RUN_ATTEMPT='1', GITHUB_JOB=job,
+                               LEGION_BASE_SHA='b' * 40, LEGION_BASE_KIND='pull-request',
+                               REGISTRY_MODE='pull-request', REGISTRY_BASE_SHA='b' * 40,
+                               REGISTRY_HEAD_SHA='a' * 40, TESTED_SHA='a' * 40,
+                               LEGION_SELECTION_COMPLETE='a' * 40)
+                    build = subprocess.run(['bash', '-c', steps['Build and test']['run']], cwd=workspace,
+                                           env=env, capture_output=True, text=True)
+                    self.assertEqual(build.returncode, status, build.stderr)
+                    self.assertEqual((temp / 'bazel-commands').read_text(), 'query\n')
+                    record = subprocess.run(
+                        ['bash', '-c', steps['Record failed targets and how Bazel ended']['run']],
+                        cwd=workspace, env=env, capture_output=True, text=True)
+                    self.assertEqual(record.returncode, 0, record.stderr)
+                    report = json.loads((temp / 'bazel-bep/ci-failed-targets.json').read_text())
+                    self.assertIsNone(report['command'])
+                    self.assertEqual(report['termination'], termination)
+                    self.assertEqual(report['exit_code'], status)
+                    self.assertEqual(report['event_file'], 'missing')
+                    self.assertEqual(report['tests_judged'], 0)
+                    self.assertEqual(report['failed_targets'], [])
 
     def test_timeout_rejects_teardown_failures_even_in_parseable_tail(self):
         false_failure = event('completed', {}, '//demo:teardown-artifact')

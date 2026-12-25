@@ -625,8 +625,21 @@ jobs:
         env:
           CI_TEST_HEAD: ${{ github.event.pull_request.head.sha || github.event.after }}
         run: |
-          if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
-            bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
+          scripts="$GITHUB_WORKSPACE/.github/scripts"
+          state="$RUNNER_TEMP/ci-build-and-test"
+          run_id="$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
+          if [[ -s "$state/command" && $(<"$state/command") == query ]]; then
+            outcome=(--termination not_started)
+            if [[ -s "$state/deadline-exit" ]]; then
+              outcome=(--termination timed_out --exit-code "$(<"$state/deadline-exit")")
+            elif [[ -s "$state/query.exit" ]]; then
+              outcome+=(--exit-code "$(<"$state/query.exit")")
+            fi
+            python3 -I "$scripts/ci-failed-targets.py" "$BEP_DIR/bep.json" "$BEP_DIR/ci-failed-targets.json" \
+              --producer github-actions --run-id "$run_id" --head-sha "${TESTED_SHA:-$CI_TEST_HEAD}" \
+              --base-sha "$LEGION_BASE_SHA" "${outcome[@]}"
+          elif [[ -f "$scripts/ci-build-and-test.sh" ]]; then
+            bash "$scripts/ci-build-and-test.sh" record github-actions "$run_id"
           elif [[ ! -f "$RUNNER_TEMP/bazel-bep/bep.json" && -f "$RUNNER_TEMP/bazel-bep/build.json" ]]; then
             mv -- "$RUNNER_TEMP/bazel-bep/build.json" "$RUNNER_TEMP/bazel-bep/bep.json"
           fi
