@@ -1,7 +1,6 @@
 package gcp
 
 import (
-	"cmp"
 	"fmt"
 	"net/url"
 	"slices"
@@ -142,8 +141,8 @@ type ClusteredHubCatchupArgs struct {
 	// The limit on the messages each agent session sends, which the service's sender budget
 	// keeps: how many a minute, from 1 to 60000, and how many at once, at least 1 and only with a
 	// rate, as the session listener's. Unset, there is no limit, and a rate with no burst takes
-	// the rate as its burst. The effective burst is at most listenerwire.CatchupSenderBurstMax,
-	// 2000, since envoy-catchup refuses to start above it.
+	// the rate as its burst. The rate refills the burst in at most bus.MaxSenderRefillTime,
+	// 1,000,000,000 seconds, since envoy-catchup refuses to start on a longer refill time.
 	SenderMessagesPerMinute *int `pulumi:"senderMessagesPerMinute,optional"`
 	SenderMessageBurst      *int `pulumi:"senderMessageBurst,optional"`
 	// landing_wait, ENVOY_CATCHUP_LANDING_WAIT, a Go duration from 1ms to 10s: the component renders
@@ -319,20 +318,17 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 	if err != nil {
 		return nil, err
 	}
-	// envoy-catchup refuses to start on an effective burst above the budget's largest, an unset
-	// burst being the rate, so the component refuses it rather than render pods that exit at start.
-	if effective := cmp.Or(burst, rate); effective > listenerwire.CatchupSenderBurstMax {
-		input, given := "catchup.senderMessageBurst", strconv.Itoa(burst)
-		if burst == 0 {
-			input, given = "catchup.senderMessagesPerMinute", "unset, which takes the rate"
-		}
-		return nil, core.InputErrorf(input, "catchup.senderMessagesPerMinute %d with catchup.senderMessageBurst %s is an effective burst of %d, above %d, which envoy-catchup refuses to start on: set a burst of %d or less",
-			rate, given, effective, listenerwire.CatchupSenderBurstMax, listenerwire.CatchupSenderBurstMax)
-	}
 	if rate > 0 {
 		env = append(env, bus.SenderMessagesPerMinuteEnvVar+"="+strconv.Itoa(rate))
 	}
 	if burst > 0 {
+		// envoy-catchup refuses to start on a burst the rate refills in more than the longest refill
+		// time, so the component refuses it rather than render pods that exit at start. An unset
+		// burst is the rate, which refills in a minute.
+		if _, ok := bus.SenderRefillTime(rate, burst); !ok {
+			return nil, core.InputErrorf("catchup.senderMessageBurst", "catchup.senderMessageBurst %d takes more than %d seconds to refill at catchup.senderMessagesPerMinute %d, which envoy-catchup refuses to start on: set a lower burst or a higher rate",
+				burst, bus.MaxSenderRefillTime/time.Second, rate)
+		}
 		env = append(env, bus.SenderMessageBurstEnvVar+"="+strconv.Itoa(burst))
 	}
 	if c.LandingWait != nil {

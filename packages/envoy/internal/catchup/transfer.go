@@ -138,7 +138,7 @@ func (r ProfileReading) moveGate() profileGate {
 }
 
 // readProfile reads the verified transition history of session sid (verifiedReading), for a
-// registration and for a reservation of the sender budget alike. A read that fails, or a reading
+// registration and for a charge of the sender budget alike. A read that fails, or a reading
 // that does not hold together, is refused unavailable with its retry: it is never taken as a history
 // with no move. A session whose verified current profile is legacy is refused transfer_pending, as
 // the parent design refuses a context of an unmoved session. A session whose history holds no move

@@ -662,30 +662,30 @@ func TestEveryTransferStateHasAnAdmissionRow(t *testing.T) {
 	}
 }
 
-// A reservation reads the session's cohort record through the test profile reader, as context
-// admission does, before it reserves, and gets the refusal admission gives that session's
+// A charge reads the session's cohort record through the test profile reader, as context admission
+// does, before it takes a message, and gets the refusal admission gives that session's
 // registration, with no fallback: a session whose verified profile is legacy is answered
 // transfer_pending with its retry, and one whose history read fails is answered unavailable with
 // its retry and no reason. Neither writes the sender's budget record, nor sends a write of it. A
-// session created native, under the same rate and burst, reserves and is counted, and its record is
+// session created native, under the same rate and burst, is charged and counted, and its record is
 // written.
-func TestAReservationReadsTheSessionsCohortRecordAsAdmissionDoes(t *testing.T) {
+func TestAChargeReadsTheSessionsCohortRecordAsAdmissionDoes(t *testing.T) {
 	const (
-		legacySession = "ses_reserve_legacy"
-		unreadSession = "ses_reserve_unread"
-		nativeSession = "ses_reserve_native"
+		legacySession = "ses_charge_legacy"
+		unreadSession = "ses_charge_unread"
+		nativeSession = "ses_charge_native"
 	)
 	r := newRig(t, rigConfig{sessions: []string{legacySession, unreadSession, nativeSession}})
 	histories := catchuptest.NewHistories()
 	histories.Set(legacySession, emptyHistory(catchup.ProfileLegacy))
 	histories.Fail(unreadSession, errors.New("the chain's store did not answer"))
 	a := r.start("a", 0, replicaConfig{histories: histories, env: []string{bus.SenderMessagesPerMinuteEnvVar + "=60", bus.SenderMessageBurstEnvVar + "=2"}})
-	reserve := func(sid string) listenerwire.CatchupReserveAnswer {
+	charge := func(sid string) listenerwire.CatchupChargeAnswer {
 		t.Helper()
-		request := listenerwire.CatchupReserveRequest{RequestID: newRequestID(), PublicationID: id.New(), Source: senderbudget.AgentSource}
-		answer := ask[listenerwire.CatchupReserveAnswer](r.contextOf(1, sid, 0), listenerwire.CatchupVerbReserve, encode(t, request))
+		request := listenerwire.CatchupChargeRequest{RequestID: newRequestID(), Source: senderbudget.AgentSource}
+		answer := ask[listenerwire.CatchupChargeAnswer](r.contextOf(1, sid, 0), listenerwire.CatchupVerbCharge, encode(t, request))
 		if answer.RequestID != request.RequestID {
-			t.Fatalf("the reservation %s of %s was answered for request %s", request.RequestID, sid, answer.RequestID)
+			t.Fatalf("the charge %s of %s was answered for request %s", request.RequestID, sid, answer.RequestID)
 		}
 		return answer
 	}
@@ -709,20 +709,17 @@ func TestAReservationReadsTheSessionsCohortRecordAsAdmissionDoes(t *testing.T) {
 		{"a session whose verified profile is legacy", legacySession, listenerwire.CatchupRefusalTransferPending},
 		{"a session whose history read fails", unreadSession, listenerwire.CatchupRefusalUnavailable},
 	} {
-		answer := reserve(row.sid)
+		answer := charge(row.sid)
 		if want := (listenerwire.CatchupRefusal{Code: row.want, RetryAfterMs: &retry}); answer.Refusal == nil || !reflect.DeepEqual(*answer.Refusal, want) {
 			raw, _ := json.Marshal(answer)
-			t.Errorf("the reservation of %s was answered %s, want %s with retry_after_ms %d and nothing else", row.what, raw, row.want, retry)
+			t.Errorf("the charge of %s was answered %s, want %s with retry_after_ms %d and nothing else", row.what, raw, row.want, retry)
 		}
 		if recorded(row.sid) || a.count(t, budgetKey(row.sid)) != 0 {
-			t.Errorf("the reservation of %s wrote its sender's budget record, want no write", row.what)
+			t.Errorf("the charge of %s wrote its sender's budget record, want no write", row.what)
 		}
 	}
-	if answer := reserve(nativeSession); answer.Result == nil || !answer.Result.Counted || answer.Result.Instance == "" {
-		raw, _ := json.Marshal(answer)
-		t.Fatalf("the reservation of a session created native was answered %s, want it counted with an instance", raw)
-	}
+	requireCounted(t, "the charge of a session created native", charge(nativeSession))
 	if !recorded(nativeSession) {
-		t.Errorf("the counted reservation of a session created native left no budget record of it")
+		t.Errorf("the counted charge of a session created native left no budget record of it")
 	}
 }

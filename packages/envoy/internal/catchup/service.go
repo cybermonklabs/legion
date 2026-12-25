@@ -269,8 +269,8 @@ type Service struct {
 	refunds            contextRefunds
 
 	// Start sets budget before it serves the endpoints and starts the queue's consumption, and it
-	// does not change after: the sender budget the reserve and settle endpoints draw on, through the
-	// storage client, of the Settings' rate and burst.
+	// does not change after: the sender budget the charge endpoint draws on, through the storage
+	// client, of the Settings' rate and burst.
 	budget *senderbudget.Budget
 
 	mu       sync.Mutex
@@ -782,7 +782,7 @@ func (s *Service) awaitStores(ctx context.Context, store *bus.Client) error {
 				return err
 			}
 			if !budget.AllowsMessageTTL {
-				return &startRefusal{fmt.Errorf("the bucket %s allows no per-message TTL: every write of a sender's budget record carries one (Nats-TTL), which its stream refuses, so no reservation could be counted",
+				return &startRefusal{fmt.Errorf("the bucket %s allows no per-message TTL: every write of a sender's budget record carries one (Nats-TTL), which its stream refuses, so no charge could be counted",
 					topology.SenderBudgetBucket)}
 			}
 			return nil

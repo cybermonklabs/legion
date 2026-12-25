@@ -18,8 +18,8 @@ import (
 // ENVOY_CATCHUP_TEST_TIME_DIVISOR, and holds them at its start to the table's rules with the stored
 // read's wait bound and the drain's margin past request_time divided alike: at the table's
 // defaults and a divisor of 3, New takes the divided values, which it refuses under the program's
-// own bound and margin. A value that is no whole number of at least 1, no Go duration or no rate
-// above 0 is refused, naming its variable.
+// own bound and margin. A value that is no whole number of at least 1, no Go duration, no rate
+// above 0 or no history it knows is refused, naming its variable.
 func TestTheTestBuildDividesRequestTimeLandingWaitAndTheDrainAlike(t *testing.T) {
 	environ := environList(validSettings(t))
 	values, err := catchup.ReadSettings(environ)
@@ -42,7 +42,7 @@ func TestTheTestBuildDividesRequestTimeLandingWaitAndTheDrainAlike(t *testing.T)
 	if _, err := catchup.New(serviceConfig(divided, nil)); err == nil || !strings.Contains(err.Error(), catchup.RequestTimeSetting) {
 		t.Errorf("New under the program's own wait bound answered %v for the divided settings, want a refusal naming %s", err, catchup.RequestTimeSetting)
 	}
-	for _, setting := range []string{TestTimeDivisorEnv + "=0", TestTimeDivisorEnv + "=1.5", TestClockOffsetEnv + "=10", TestSlotRateEnv + "=0", TestSlotRateEnv + "=-1", TestSlotRateEnv + "=+Inf", TestSlotRateEnv + "=2.5", TestSlotRateEnv + "=3"} {
+	for _, setting := range []string{TestTimeDivisorEnv + "=0", TestTimeDivisorEnv + "=1.5", TestClockOffsetEnv + "=10", TestSlotRateEnv + "=0", TestSlotRateEnv + "=-1", TestSlotRateEnv + "=+Inf", TestSlotRateEnv + "=2.5", TestSlotRateEnv + "=3", TestHistoryEnv + "=legacy"} {
 		config := serviceConfig(values, quiet)
 		name, _, _ := strings.Cut(setting, "=")
 		if err := readTestSettings(append(environ, setting), &config); err == nil || !strings.Contains(err.Error(), name) {
@@ -63,13 +63,14 @@ func TestTheTestBuildDividesRequestTimeLandingWaitAndTheDrainAlike(t *testing.T)
 }
 
 // The program ships without the tag natslive, and a build without it has no code that reads
-// ENVOY_CATCHUP_TEST_TIME_DIVISOR, ENVOY_CATCHUP_TEST_CLOCK_OFFSET or ENVOY_CATCHUP_TEST_SLOT_RATE:
-// started with one of them set to a value the natslive build stops on at its start, exiting 2 with
-// an error line that names the variable, the plain build boots, and /healthz answers 200.
+// ENVOY_CATCHUP_TEST_TIME_DIVISOR, ENVOY_CATCHUP_TEST_CLOCK_OFFSET, ENVOY_CATCHUP_TEST_SLOT_RATE or
+// ENVOY_CATCHUP_TEST_HISTORY: started with one of them set to a value the natslive build stops on at
+// its start, exiting 2 with an error line that names the variable, the plain build boots, and
+// /healthz answers 200.
 func TestOnlyTheNatsliveBuildReadsTheTestSettings(t *testing.T) {
 	plain := cmdtest.Build(t, name)
 	tagged := cmdtest.Build(t, name, "natslive")
-	for _, setting := range []string{TestTimeDivisorEnv, TestClockOffsetEnv, TestSlotRateEnv} {
+	for _, setting := range []string{TestTimeDivisorEnv, TestClockOffsetEnv, TestSlotRateEnv, TestHistoryEnv} {
 		t.Run(setting, func(t *testing.T) {
 			environ := validSettings(t)
 			environ[setting] = "never"

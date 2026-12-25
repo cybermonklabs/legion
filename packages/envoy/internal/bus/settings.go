@@ -22,6 +22,28 @@ const (
 
 const MaxSenderMessagesPerMinute = 60000
 
+// MaxSenderRefillTime is the longest refill time (SenderRefillTime) a sender budget takes. Each write
+// of a budget record carries it as its Nats-TTL, and nats-server v2.15.4 adds a message's TTL to its
+// store time in int64 nanoseconds (server/filestore.go, storeRawMsg), which this bound keeps in
+// range.
+const MaxSenderRefillTime = 1_000_000_000 * time.Second
+
+// SenderRefillTime is how long an empty budget of burst messages takes to refill at perMinute
+// messages a minute, rounded up to whole seconds: at least 1 second for a rate from 1 to
+// MaxSenderMessagesPerMinute and a burst of at least 1, and 0 for a rate of 0, which limits nothing.
+// It answers false for a refill time above MaxSenderRefillTime.
+func SenderRefillTime(perMinute, burst int) (time.Duration, bool) {
+	if perMinute == 0 {
+		return 0, true
+	}
+	const longest = int64(MaxSenderRefillTime / time.Second)
+	rate, messages := int64(perMinute), int64(burst)
+	if messages > longest*rate/60 {
+		return 0, false
+	}
+	return time.Duration((60*messages+rate-1)/rate) * time.Second, true
+}
+
 // ParseSenderLimit reads SenderMessagesPerMinuteEnvVar and SenderMessageBurstEnvVar through lookup:
 // perMinute messages a minute and burst of them at once, both 0 where the operator set no limit.
 // Each value is trimmed and a blank one is unset, as ParseStreamMaxBytes reads its own. An unset
