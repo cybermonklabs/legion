@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync/atomic"
+	"time"
 
 	"github.com/nats-io/nats.go"
 )
@@ -96,6 +97,8 @@ func (socket *relaySocket) pump() {
 						slog.String("session_id", socket.session), slog.String("error", err.Error()))
 					socket.end(0, "")
 				}
+				println("FORCED 584-pump: the pump waits 3 s before it returns on a failed write")
+				time.Sleep(3 * time.Second)
 				return
 			}
 		}
