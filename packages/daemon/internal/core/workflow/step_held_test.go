@@ -135,8 +135,9 @@ func TestAPassedTasksOpenPullRequestMovesAndTellsNothing(t *testing.T) {
 		}
 		running := passed
 		running.Tasks = []Task{{ID: "a", Line: []LineStep{implementing}, At: 1, State: TaskRunning, PullState: PullRequestOpen, PullHead: head}}
-		if _, effects := Step(running, pullRequestAt(300, open)); len(effects) == 0 {
-			t.Errorf("the pull request of a running task open at %s emitted nothing; want the other head told or the task moved on", head)
+		_, effects = Step(running, pullRequestAt(300, open))
+		if moved := len(effects) != 0; moved != (head == "a1") {
+			t.Errorf("the pull request of a running task open at %s emitted\n%s\nwant the task moved on at its completion's commit a1 alone", head, encoded(effects))
 		}
 	}
 }
