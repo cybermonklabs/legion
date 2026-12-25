@@ -334,11 +334,7 @@ export function useListedReplies(
   comments: readonly ({ readonly id: string } & DeletablePost)[],
   stale: ReadonlySet<string> = new Set()
 ): ListedReplies {
-  const listed = useMemo(() => {
-    const answered = listedReplies(messages ?? [], comments);
-    for (const id of stale) answered.delete(id);
-    return answered;
-  }, [comments, messages, stale]);
+  const listed = useMemo(() => listedReplies(messages ?? [], comments), [comments, messages]);
   const deleted = useRef({ ids: new Set<string>(), issueKey });
   if (deleted.current.issueKey !== issueKey) {
     deleted.current = { ids: new Set<string>(), issueKey };
@@ -348,11 +344,13 @@ export function useListedReplies(
     for (const [id, state] of listed) {
       if (state === "deleted") kept.add(id);
     }
-    if (kept.size === 0) return listed;
     const held = new Map(listed);
+    for (const id of stale) {
+      if (!kept.has(id)) held.delete(id);
+    }
     for (const id of kept) held.set(id, "deleted");
     return held;
-  }, [kept, listed]);
+  }, [kept, listed, stale]);
 }
 
 export function matchesFilter(conversation: Conversation, filter: ConversationFilter): boolean {

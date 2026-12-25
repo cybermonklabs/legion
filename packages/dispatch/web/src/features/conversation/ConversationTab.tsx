@@ -320,7 +320,7 @@ export const ConversationTab = memo(function ConversationTab({
           lead={
             <GoneReply
               actor={phone.replyTo.actor}
-              deleted={parkedFor === "deleted"}
+              listing={parkedFor ?? "unknown"}
               parentKind={phone.replyTo.parentKind}
             />
           }

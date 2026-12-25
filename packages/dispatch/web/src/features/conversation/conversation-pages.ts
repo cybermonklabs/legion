@@ -6,7 +6,7 @@ import {
   skipToken,
   useInfiniteQuery,
 } from "@tanstack/react-query";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 
 import { api, isNotOfferedYet } from "../../api/client";
 import { pageRetry } from "../../api/query-client";
@@ -169,19 +169,26 @@ export function useConversationThreadPages(issueKey: string) {
     lastAsk?.last_activity_at === undefined
       ? undefined
       : { at: lastAsk.last_activity_at, id: conversationItemId("ask", lastAsk.id) };
+  const unknown = useRef({ ids: new Set<string>(), issueKey });
+  if (unknown.current.issueKey !== issueKey) {
+    unknown.current = { ids: new Set<string>(), issueKey };
+  }
+  const unknownIds = unknown.current.ids;
   const carriedIds = useMemo(() => {
     const carried = new Set<string>();
-    if (!comments.hasNextPage) return carried;
+    const answered = new Set<string>();
     for (const page of comments.data?.pages ?? []) {
       for (const row of page.threads ?? []) {
-        if (row.carried) {
-          carried.add(row.comment.id);
-          for (const reply of row.replies ?? []) carried.add(reply.id);
-        }
+        const ids = [row.comment.id, ...(row.replies ?? []).map((reply) => reply.id)];
+        for (const id of ids) (row.carried ? carried : answered).add(id);
       }
     }
-    return carried;
-  }, [comments.data, comments.hasNextPage]);
+    for (const id of answered) unknownIds.delete(id);
+    for (const id of carried) {
+      if (comments.hasNextPage || unknownIds.has(id)) unknownIds.add(id);
+    }
+    return new Set(unknownIds);
+  }, [comments.data, comments.hasNextPage, unknownIds]);
   const frontier = newestFrontier(
     comments.isFetchNextPageError ? undefined : commentFrontier,
     asks.isFetchNextPageError ? undefined : askFrontier

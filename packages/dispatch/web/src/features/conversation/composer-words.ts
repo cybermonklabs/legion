@@ -61,7 +61,11 @@ export const KEPT_REPLY_NOTE = {
 
 export const GONE_REPLY_WORDS = {
   answered: " that your reply answered ",
-  became: { deleted: "was deleted, so it takes no reply", gone: "is no longer listed" },
+  became: {
+    deleted: "was deleted, so it takes no reply",
+    gone: "is no longer listed",
+    unknown: "is not in the conversation you have loaded, so its reply waits",
+  },
   before: { ask: "The ask by ", comment: "The comment by ", message: "The message by " },
   end: ":",
   kept: ". Your reply is kept here",

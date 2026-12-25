@@ -211,7 +211,18 @@ export interface Lists {
   handoffs?: Handoff[];
   head?: DispatchEvent[];
   messages?: MessageRead[];
+  messagesFail?: boolean;
   unread?: DispatchEvent[];
+}
+
+function compareInstants(left: string, right: string): number {
+  const parts = (at: string): [number, number] => {
+    const match = /^(.*?)(?:\.(\d+))?Z$/.exec(at);
+    return [Date.parse(`${match?.[1] ?? at}Z`), Number((match?.[2] ?? "").padEnd(9, "0"))];
+  };
+  const [leftSeconds, leftFraction] = parts(left);
+  const [rightSeconds, rightFraction] = parts(right);
+  return leftSeconds - rightSeconds || leftFraction - rightFraction;
 }
 
 export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => void } {
@@ -228,16 +239,17 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
     spyOn(api, "listCommentThreads").mockImplementation(async (_key, query = {}) => {
       const rows = [...(commentThreadPage(lists.comments ?? []).threads ?? [])].sort(
         (left, right) =>
-          right.last_activity_at.localeCompare(left.last_activity_at) ||
+          compareInstants(right.last_activity_at, left.last_activity_at) ||
           left.comment.id.localeCompare(right.comment.id)
       );
       const cursor = (row: { last_activity_at: string; comment: { id: string } }) =>
         `${row.last_activity_at},${row.comment.id}`;
-      const [at, id] = (query.before ?? "").split(",");
-      const qualifies = (row: { last_activity_at: string; comment: { id: string } }) =>
-        query.before === undefined ||
-        row.last_activity_at < (at ?? "") ||
-        (row.last_activity_at === at && row.comment.id > (id ?? ""));
+      const [at = "", id = ""] = (query.before ?? "").split(",");
+      const qualifies = (row: { last_activity_at: string; comment: { id: string } }) => {
+        if (query.before === undefined) return true;
+        const order = compareInstants(row.last_activity_at, at);
+        return order < 0 || (order === 0 && row.comment.id > id);
+      };
       const after = rows.filter(qualifies);
       const threads = after.slice(0, query.limit ?? after.length);
       const remaining = after.length - threads.length;
@@ -248,7 +260,11 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
         threads,
       };
     }),
-    spyOn(api, "listIssueMessages").mockImplementation(async () => lists.messages ?? []),
+    spyOn(api, "listIssueMessages").mockImplementation(async () => {
+      if (lists.messagesFail === true)
+        throw new ApiError(503, { error: "the messages read failed" });
+      return lists.messages ?? [];
+    }),
     spyOn(api, "listHandoffs").mockImplementation(async () => lists.handoffs ?? []),
     spyOn(api, "getHandoff").mockImplementation(async (id) => {
       const found = lists.handoffs?.find((row) => row.id === id);
