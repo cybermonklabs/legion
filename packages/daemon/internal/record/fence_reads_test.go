@@ -181,7 +181,7 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return err
 		},
 		"record Postgres.MarkPauseHeldRows": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.MarkPauseHeldRows(ctx, tx, "TEST", 1, time.Now())
+			_, err := records.MarkPauseHeldRows(ctx, tx, "TEST", 1, time.Now(), time.Now())
 			return err
 		},
 		"record Postgres.StartsWaitingForPodSince": func(ctx context.Context, tx pgx.Tx) error {

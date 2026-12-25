@@ -160,6 +160,10 @@ func TestAFailedAgeReadLeavesBothGaugesUnchanged(t *testing.T) {
 			t.Errorf("%s read the pause %d times, want once", what, reads)
 		}
 	}
+	key := record.LaneKey{Issue: "LEGION-208", Lane: record.LaneLifecycle}
+	lane := &outboxLane{key: key, wake: make(chan struct{}, 1)}
+	r.running = true
+	r.lanes = map[record.LaneKey]*outboxLane{key: lane}
 	*now = now.Add(time.Minute)
 	assertOutboxAge(t, r, 60)
 	lastRun := outboxSample(t, r, stamp)
@@ -173,11 +177,20 @@ func TestAFailedAgeReadLeavesBothGaugesUnchanged(t *testing.T) {
 	}
 	for i := range 2 {
 		*now = now.Add(time.Minute)
+		select {
+		case <-lane.wake:
+		default:
+		}
 		sweepReadsPauseOnce("the age-faulted sweep "+strconv.Itoa(i+1), func() {
 			if r.sweep(t.Context()) {
 				t.Fatal("the enabled age fault still allowed the sweep to complete")
 			}
 		})
+		select {
+		case <-lane.wake:
+		default:
+			t.Errorf("the age-faulted sweep %d did not wake lane %v; want the lane read to answer before the age read fails", i+1, key)
+		}
 		if got := outboxSample(t, r, failures); got != float64(i+1) {
 			t.Errorf("age read failures after sweep %d = %g", i+1, got)
 		}
@@ -581,42 +594,62 @@ func TestAClearedSlotBindingStartsAnUnmaskedRowsOverdueClock(t *testing.T) {
 	}
 }
 
-func TestAGenerationClearStartsAnUnmaskedRowsOverdueClock(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		clear func(context.Context, pgx.Tx, *workflow.Engine, time.Time) error
-	}{
-		{name: "the issue's clear", clear: func(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, at time.Time) error {
-			issue, err := record.NewStore().Issue(ctx, tx, "LEGION-208")
-			if err != nil {
-				return err
-			}
-			return engine.ClearGeneration(ctx, tx, *issue, at)
-		}},
-		{name: "the tree's clear", clear: func(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, at time.Time) error {
-			return engine.ClearTreeGeneration(ctx, tx, "LEGION-208", 1, at)
-		}},
+// reenteringChildGaugeFixture makes the slot-bound start's issue a child of a live root, so a
+// re-entry advances its generation.
+func reenteringChildGaugeFixture(t *testing.T) (*outbox, *time.Time, int64) {
+	t.Helper()
+	r, now, id := boundStartGaugeFixture(t)
+	outboxTreeStore(t, r.pool, "LEGION-207")
+	for _, stmt := range []string{
+		`insert into issues (key, tree, project, title, phase, generation, status, dispatch_status, rank, last_dispatch_seq,
+			repo, github_repo, default_branch)
+			values ('LEGION-207', 'LEGION-207', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'in_progress', 'A', 1,
+			'acme/widgets', 'acme/widgets', 'main')`,
+		`update issues set tree = 'LEGION-207', parent = 'LEGION-207', phase = 'merging', dispatch_status = 'in_progress',
+			repo = 'acme/widgets', github_repo = 'acme/widgets', default_branch = 'main', slot_binding_tree = 'LEGION-207'
+			where key = 'LEGION-208'`,
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r, now, id := boundStartGaugeFixture(t)
-			assertBindingState(t, r, true)
-			assertOutboxAge(t, r, 0)
-			engine := workflow.New(r.records, workflow.Config{Project: r.dispatchProject, Repositories: testRepositories, Clock: r.now},
-				quietLogger(), workflowtest.Core)
-			var clearedAt time.Time
-			if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := tx.QueryRow(ctx, `select now()`).Scan(&clearedAt); err != nil {
-					return err
-				}
-				return tc.clear(ctx, tx, engine, clearedAt)
-			}); err != nil {
-				t.Fatal(err)
-			}
-			assertUnmaskedStartAges(t, r, now, id, clearedAt, nil)
-		})
+		if _, err := r.pool.Exec(t.Context(), stmt); err != nil {
+			t.Fatal(err)
+		}
 	}
+	return r, now, id
+}
+
+func TestAGenerationChangeStartsAnUnmaskedRowsOverdueClock(t *testing.T) {
+	t.Parallel()
+	r, now, id := reenteringChildGaugeFixture(t)
+	assertBindingState(t, r, true)
+	assertOutboxAge(t, r, 0)
+	engine := workflow.New(r.records, workflow.Config{Project: r.dispatchProject, Repositories: testRepositories, Clock: r.now},
+		quietLogger(), workflowtest.Core)
+	var clearedAt time.Time
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `select now()`).Scan(&clearedAt); err != nil {
+			return err
+		}
+		*now = clearedAt
+		child, err := r.records.Issue(ctx, tx, "LEGION-208")
+		if err != nil {
+			return err
+		}
+		if child == nil {
+			return errors.New("LEGION-208 is not recorded")
+		}
+		fact := workflow.RecordedFact(*child)
+		fact.Status = "todo"
+		return engine.ReenterChild(ctx, tx, *child, fact)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var generation uint64
+	if err := r.pool.QueryRow(t.Context(), `select generation from issues where key = 'LEGION-208'`).Scan(&generation); err != nil {
+		t.Fatal(err)
+	}
+	if generation != 2 {
+		t.Fatalf("LEGION-208's generation after its re-entry = %d, want 2", generation)
+	}
+	assertUnmaskedStartAges(t, r, now, id, clearedAt, nil)
 }
 
 func assertUnmaskedStartAges(t *testing.T, r *outbox, now *time.Time, id int64, clearedAt time.Time, failure *time.Time) {

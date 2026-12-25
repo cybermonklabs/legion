@@ -234,7 +234,9 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 	var held []record.PauseHeldRow
 	req := store.ResumeRequest{Project: s.project, By: by, At: at, MarkHeld: func(ctx context.Context, tx pgx.Tx, pause store.Pause) error {
 		var err error
-		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, at)
+		// The pause stays open while this transaction waits for its lock, so a row that falls due in
+		// that wait is still held by it. The release stamp is the recorded end all the same.
+		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, s.now(), at)
 		return err
 	}}
 	if tell {

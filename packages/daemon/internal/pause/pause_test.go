@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -915,5 +916,76 @@ func TestARefreshWaitsForAPauseUnderWay(t *testing.T) {
 	}
 	if got, ok := r.svc.Paused(); !ok || got != pause.ID || got != id {
 		t.Fatalf("Paused after both = %d, %t; want pause %d", got, ok, pause.ID)
+	}
+}
+
+func TestAResumeMarksARowThatFellDueWhileItWaitedForThePause(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newRig(t)
+	began, err := r.svc.Pause(ctx, operator, "the model provider is down")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.clock.Advance(time.Hour)
+	end := r.clock.Now()
+	var row int64
+	if err := r.st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, next_at, attempts, last_error)
+		values ('wait_due', 'LEGION-208', '{"id":"due-in-the-wait"}', $1, 0, '') returning id`, end.Add(3*time.Second)).Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := r.st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `select id from project_pauses where id = $1 for update`, began.ID); err != nil {
+		t.Fatal(err)
+	}
+	type resumed struct {
+		ended store.Pause
+		held  []record.PauseHeldRow
+		err   error
+	}
+	done := make(chan resumed, 1)
+	go func() {
+		ended, held, err := r.svc.Resume(ctx, operator)
+		done <- resumed{ended, held, err}
+	}()
+	testwait.Eventually(t, "the resume to wait for the pause's row", func() bool {
+		var waiting bool
+		err := r.st.Pool().QueryRow(ctx, `select exists (select 1 from pg_stat_activity
+			where datname = current_database() and `+lockwaittest.Waiting+`)`).Scan(&waiting)
+		return err == nil && waiting
+	})
+	r.clock.Advance(5 * time.Second)
+	stillHeld, err := record.NewStore().PauseHeldRows(ctx, holder, "LEGION", r.clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(stillHeld, func(h record.PauseHeldRow) bool { return h.ID == row }) {
+		t.Fatalf("before the resume took the pause's row, the open pause held %v; want row %d, due during the wait", stillHeld, row)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := <-done
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if !got.ended.EndedAt.Equal(end) {
+		t.Fatalf("the resume recorded its end at %v, want %v, its clock before the wait", got.ended.EndedAt, end)
+	}
+	if len(got.held) != 1 || got.held[0].ID != row {
+		t.Errorf("the resume released %v, want only row %d", got.held, row)
+	}
+	var heldBy int64
+	var releasedAt *time.Time
+	if err := r.st.Pool().QueryRow(ctx, `select coalesce(held_by_pause, 0), hold_released_at from outbox where id = $1`, row).
+		Scan(&heldBy, &releasedAt); err != nil {
+		t.Fatal(err)
+	}
+	if heldBy != began.ID || releasedAt == nil || !releasedAt.Equal(end) {
+		t.Fatalf("row %d is marked held by pause %d and released at %v; want pause %d and its recorded end %v", row, heldBy, releasedAt, began.ID, end)
 	}
 }

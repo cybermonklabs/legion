@@ -355,11 +355,11 @@ func (s *Postgres) PauseHeldRows(ctx context.Context, tx pgx.Tx, project string,
 	return pauseHeldRows(ctx, tx, string(pauseHeldRowsSQL), project, now)
 }
 
-func (s *Postgres) MarkPauseHeldRows(ctx context.Context, tx pgx.Tx, project string, pause int64, now time.Time) ([]PauseHeldRow, error) {
+func (s *Postgres) MarkPauseHeldRows(ctx context.Context, tx pgx.Tx, project string, pause int64, now, releasedAt time.Time) ([]PauseHeldRow, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	return pauseHeldRows(ctx, tx, string(markPauseHeldRowsSQL), project, now, pause)
+	return pauseHeldRows(ctx, tx, string(markPauseHeldRowsSQL), project, now, pause, releasedAt)
 }
 
 func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, now time.Time, more ...any) ([]PauseHeldRow, error) {

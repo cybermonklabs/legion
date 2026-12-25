@@ -522,13 +522,14 @@ func TestARecordedReleaseAndAResumeOfThePauseAtOnceBothCommit(t *testing.T) {
 			}})
 		recorded <- err
 	}()
+	resumedAt := time.Now().UTC()
 	go func() {
-		_, err := store.Resume(runCtx, ResumeRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator}, At: time.Now().UTC(),
+		_, err := store.Resume(runCtx, ResumeRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator}, At: resumedAt,
 			MarkHeld: func(ctx context.Context, tx pgx.Tx, held Pause) error {
 				resumeOnce.Do(func() { close(resumeIn) })
 				meet(recordIn, "the record to write the held wake's resume")
 				defer markedOnce.Do(func() { close(resumeMarked) })
-				_, err := record.NewStore().MarkPauseHeldRows(ctx, tx, "LEGION", held.ID, time.Now().UTC())
+				_, err := record.NewStore().MarkPauseHeldRows(ctx, tx, "LEGION", held.ID, time.Now().UTC(), resumedAt)
 				return err
 			}})
 		resumed <- err

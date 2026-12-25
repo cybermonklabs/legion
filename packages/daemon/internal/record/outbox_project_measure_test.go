@@ -496,7 +496,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		{"HeldRows", func(tx pgx.Tx) error { _, e := s.HeldRows(ctx, tx, projectKey, "", now); return e }, []outboxStatementPlan{dueProject}},
 		{"PauseHeldRows", func(tx pgx.Tx) error { _, e := s.PauseHeldRows(ctx, tx, projectKey, now); return e }, []outboxStatementPlan{dueProject}},
 		{"MarkPauseHeldRows", func(tx pgx.Tx) error {
-			rows, e := s.MarkPauseHeldRows(ctx, tx, projectKey, pauseID, now)
+			rows, e := s.MarkPauseHeldRows(ctx, tx, projectKey, pauseID, now, now)
 			if e == nil && len(rows) == 0 {
 				return fmt.Errorf("MarkPauseHeldRows marked no fixture rows")
 			}
