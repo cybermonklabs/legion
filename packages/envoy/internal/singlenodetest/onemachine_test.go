@@ -187,12 +187,12 @@ func (s *scenario) databaseUser(t *testing.T) {
 }
 
 func (s *scenario) tokenFile(t *testing.T) {
-	session := "token-file-" + word(t)
-	called := s.call(t, session)
+	session := s.startSession(t)
+	called := s.call(t, session, "token-file-"+word(t))
 	require.Equal(t, 2, called.Status/100, "the listener refused the session's broker token: %d %s", called.Status, called.Body)
 
 	var listed filesReply
-	s.session.do(t, map[string]any{"op": "files", "dir": "/home/" + sessionsUser}, &listed)
+	session.do(t, map[string]any{"op": "files", "dir": "/home/" + sessionsUser}, &listed)
 	uid := s.uid(t, sessionsUser)
 	modes := map[string]string{}
 	for _, entry := range listed.Entries {
@@ -245,14 +245,14 @@ func (s *scenario) tokenFile(t *testing.T) {
 		require.Contains(t, held, file, "the setup holds no file %s", file)
 	}
 	var read readReply
-	s.session.do(t, map[string]any{"op": "read", "paths": held}, &read)
+	session.do(t, map[string]any{"op": "read", "paths": held}, &read)
 	require.Len(t, read.Results, len(held))
 	for _, result := range read.Results {
 		require.Equal(t, "EACCES", result.Code, "the session's read of %s, a file a service of the setup mounts", result.Path)
 	}
 
 	var reached codeReply
-	s.session.do(t, map[string]any{"op": "reach", "path": s.socketPath()}, &reached)
+	session.do(t, map[string]any{"op": "reach", "path": s.socketPath()}, &reached)
 	require.Equal(t, "connected", reached.Code, "the session reaches the issuer's socket")
 	probe := s.startAs(t, probeUser)
 	probe.do(t, map[string]any{"op": "reach", "path": s.socketPath()}, &reached)
@@ -277,19 +277,18 @@ func (s *scenario) tokenFile(t *testing.T) {
 }
 
 func (s *scenario) localUser(t *testing.T) {
-	probe := s.startAs(t, probeUser)
-	t.Run("Postgres", func(t *testing.T) { s.postgresSignIn(t, probe) })
-	t.Run("Docker-group", func(t *testing.T) { s.dockerGroup(t, probe) })
-	t.Run("port-squat", func(t *testing.T) { s.portSquat(t, probe) })
+	t.Run("Postgres", s.postgresSignIn)
+	t.Run("Docker-group", s.dockerGroup)
+	t.Run("port-squat", s.portSquat)
 	t.Run("port-refusal", s.portRefusal)
 	t.Run("token-scan", s.tokenScan)
-	s.publishedRefusals(t, probe)
+	s.publishedRefusals(t, s.startAs(t, probeUser))
 
 	var traded struct {
 		OtherKey tradeReply `json:"otherKey"`
 		OwnKey   tradeReply `json:"ownKey"`
 	}
-	s.session.do(t, map[string]any{"op": "other-key", "session": "other-key-" + word(t)}, &traded)
+	s.startSession(t).do(t, map[string]any{"op": "other-key", "session": "other-key-" + word(t)}, &traded)
 	require.Equal(t, 200, traded.OtherKey.SocketStatus, "the issuer's socket did not answer the session a pod token: %s", traded.OtherKey.Said)
 	require.False(t, traded.OtherKey.Traded, "the auth service traded the session's pod token for a holder of another key")
 	require.GreaterOrEqual(t, traded.OtherKey.Status, 400, "the trade with another key failed without the auth service's refusal: %s", traded.OtherKey.Said)
@@ -376,9 +375,9 @@ func (s *scenario) publishedRefusals(t *testing.T, probe *process) {
 	require.ErrorIs(t, err, nats.ErrAuthorization, "the hub's answer to Dispatch's listener token, whose audience is not the callout's")
 }
 
-func (s *scenario) postgresSignIn(t *testing.T, probe *process) {
+func (s *scenario) postgresSignIn(t *testing.T) {
 	database := s.address(t, "postgres")
-	for user, p := range map[string]*process{sessionsUser: s.session, probeUser: probe} {
+	for user, p := range map[string]*process{sessionsUser: s.startSession(t), probeUser: s.startAs(t, probeUser)} {
 		for _, role := range [][2]string{{"postgres", "postgres"}, {"broker", "broker"}, {"role_generation", "role_generation"}, {"role_service", "role_generation"}} {
 			var answer postgresReply
 			p.do(t, map[string]any{"op": "postgres", "host": database, "port": "5432", "user": role[0], "database": role[1]}, &answer)
@@ -390,7 +389,7 @@ func (s *scenario) postgresSignIn(t *testing.T, probe *process) {
 	}
 }
 
-func (s *scenario) dockerGroup(t *testing.T, probe *process) {
+func (s *scenario) dockerGroup(t *testing.T) {
 	socket := strings.TrimPrefix(os.Getenv("DOCKER_HOST"), "unix://")
 	if socket == "" {
 		socket = "/var/run/docker.sock"
@@ -398,7 +397,7 @@ func (s *scenario) dockerGroup(t *testing.T, probe *process) {
 	info, err := os.Stat(socket)
 	require.NoError(t, err)
 	group := strconv.FormatUint(uint64(info.Sys().(*syscall.Stat_t).Gid), 10)
-	for user, p := range map[string]*process{sessionsUser: s.session, probeUser: probe} {
+	for user, p := range map[string]*process{sessionsUser: s.startSession(t), probeUser: s.startAs(t, probeUser)} {
 		require.NotContains(t, strings.Fields(must(t, "id", "-G", user)), group, "%s is in the group %s, which owns the Docker socket, by the account files", user, group)
 		var running struct {
 			UID    int      `json:"uid"`
@@ -410,7 +409,8 @@ func (s *scenario) dockerGroup(t *testing.T, probe *process) {
 	}
 }
 
-func (s *scenario) portSquat(t *testing.T, probe *process) {
+func (s *scenario) portSquat(t *testing.T) {
+	probe := s.startAs(t, probeUser)
 	floor, err := os.ReadFile("/proc/sys/net/ipv4/ip_unprivileged_port_start")
 	require.NoError(t, err)
 	hubPort := s.published(t, "nats", "4222/tcp")
@@ -436,28 +436,46 @@ func (s *scenario) portSquat(t *testing.T, probe *process) {
 }
 
 func (s *scenario) tokenScan(t *testing.T) {
-	session := "token-scan-" + word(t)
-	called := s.call(t, session)
+	session := s.startSession(t)
+	id := "token-scan-" + word(t)
+	called := s.call(t, session, id)
 	require.Equal(t, 2, called.Status/100, "the listener refused the session's broker token: %d %s", called.Status, called.Body)
 	var current struct {
 		AccessToken string `json:"accessToken"`
 	}
-	s.session.do(t, map[string]any{"op": "token", "session": session}, &current)
+	session.do(t, map[string]any{"op": "token", "session": id}, &current)
 	require.NotEmpty(t, current.AccessToken)
-	scanner := s.startAs(t, sessionsUser)
 	var scanned struct {
-		Files  int      `json:"files"`
-		JWT    []string `json:"jwt"`
-		Held   []string `json:"held"`
-		Unread []string `json:"unread"`
+		Dirs    int      `json:"dirs"`
+		Files   int      `json:"files"`
+		JWT     []string `json:"jwt"`
+		Held    []string `json:"held"`
+		Skipped []struct {
+			Path string `json:"path"`
+			Why  string `json:"why"`
+		} `json:"skipped"`
+		ListedMs int `json:"listedMs"`
+		WalkedMs int `json:"walkedMs"`
+		Ms       int `json:"ms"`
 	}
-	scanner.doWithin(t, scanBound, map[string]any{"op": "scan", "roots": []string{"/", "/dev/shm", "/run", "/tmp", "/var/tmp"}, "tokens": []string{current.AccessToken}}, &scanned)
-	t.Logf("the sessions' user can write %d files; %d were not read: %s", scanned.Files, len(scanned.Unread), strings.Join(scanned.Unread, ", "))
-	require.Positive(t, scanned.Files, "the scan found no file the sessions' user can write")
+	// Every file the sessions' user owns, and every file of another owner it can write whose
+	// ctime is past the setup's start, which the setup's users did not exist before, in the
+	// directories that user owns or can write: the files a client of that user could have made
+	// or written in this run.
+	session.doWithin(t, scanBound, map[string]any{
+		"op": "scan", "roots": []string{"/", "/dev/shm", "/run", "/tmp", "/var/tmp"},
+		"since": s.started.Unix() - 1, "tokens": []string{current.AccessToken},
+	}, &scanned)
+	t.Logf("the scan listed %d directories the sessions' user owns or can write in %d ms, found %d files in them by %d ms, and read them by %d ms",
+		scanned.Dirs, scanned.ListedMs, scanned.Files, scanned.WalkedMs, scanned.Ms)
+	for _, skipped := range scanned.Skipped {
+		t.Logf("the scan did not read %s: %s", skipped.Path, skipped.Why)
+	}
+	require.Positive(t, scanned.Files, "the scan found no file the sessions' user owns or wrote")
 	require.Empty(t, scanned.JWT, "files the sessions' user can write hold a JWT")
 	require.Empty(t, scanned.Held, "files the sessions' user can write hold the session's current access token")
 	var keys filesReply
-	s.session.do(t, map[string]any{"op": "files", "dir": s.keyDir()}, &keys)
+	session.do(t, map[string]any{"op": "files", "dir": s.keyDir()}, &keys)
 	var names []string
 	for _, entry := range keys.Entries {
 		names = append(names, entry.Path)
@@ -488,8 +506,9 @@ func (s *scenario) provisioningRerun(t *testing.T) {
 }
 
 func (s *scenario) renewal(t *testing.T) {
+	client := s.startSession(t)
 	session := "renewal-" + word(t)
-	first := s.call(t, session)
+	first := s.call(t, client, session)
 	require.Equal(t, 2, first.Status/100, "the listener refused the session's first broker token: %d %s", first.Status, first.Body)
 	traded := time.Now()
 	registered := s.registrationEnd(t, session)
@@ -504,7 +523,7 @@ func (s *scenario) renewal(t *testing.T) {
 	waitPast(t, end.Add(5*time.Second),
 		"the end of the session's first access token and pod token, of every service's first token and of the listener's first two tokens")
 
-	second := s.call(t, session)
+	second := s.call(t, client, session)
 	require.Equal(t, 2, second.Status/100, "after every first token ended, the listener refused the session's current broker token: %d %s", second.Status, second.Body)
 	require.NotEqual(t, first.Token, second.Token, "the session presented its first access token again, after it ended")
 	renewed := s.registrationEnd(t, session)
@@ -512,13 +531,13 @@ func (s *scenario) renewal(t *testing.T) {
 
 	cleared := "renewal-cleared-" + word(t)
 	require.Zero(t, s.registrationEnd(t, cleared), "the session id %s is registered before its first trade", cleared)
-	switched := s.call(t, cleared)
+	switched := s.call(t, client, cleared)
 	require.Equal(t, 2, switched.Status/100, "the listener refused the broker token of the session's new id: %d %s", switched.Status, switched.Body)
 	require.NotEqual(t, second.Token, switched.Token, "the session's new id presented its old id's access token")
 	require.Positive(t, s.registrationEnd(t, cleared), "the trade under the new id registered no session %s", cleared)
 
 	var listed filesReply
-	s.session.do(t, map[string]any{"op": "files", "dir": "/home/" + sessionsUser}, &listed)
+	client.do(t, map[string]any{"op": "files", "dir": "/home/" + sessionsUser}, &listed)
 	held := false
 	for _, entry := range listed.Entries {
 		held = held || entry.Path == s.signInPath
@@ -527,8 +546,9 @@ func (s *scenario) renewal(t *testing.T) {
 }
 
 func (s *scenario) restart(t *testing.T) {
+	client := s.startSession(t)
 	session := "restart-" + word(t)
-	before := s.call(t, session)
+	before := s.call(t, client, session)
 	require.Equal(t, 2, before.Status/100, "the listener refused the session's broker token before the stop: %d %s", before.Status, before.Body)
 	accessEnd := parseTime(t, before.ExpiresAt, "the end of the access token the session traded before the stop")
 	containers := s.containers(t)
@@ -556,7 +576,7 @@ func (s *scenario) restart(t *testing.T) {
 	s.waitReady(t, readyBound, "after the restart")
 	waitPast(t, accessEnd.Add(5*time.Second), "the end of the access token the session traded before the stop")
 
-	after := s.call(t, session)
+	after := s.call(t, client, session)
 	require.Equal(t, 2, after.Status/100, "after the restart, the listener refused the session's current broker token: %d %s", after.Status, after.Body)
 	require.NotEqual(t, before.Token, after.Token, "the session presented the access token it traded before the stop")
 	now := s.containers(t)
@@ -566,10 +586,10 @@ func (s *scenario) restart(t *testing.T) {
 	}
 }
 
-func (s *scenario) call(t *testing.T, session string) callReply {
+func (s *scenario) call(t *testing.T, p *process, session string) callReply {
 	t.Helper()
 	var called callReply
-	s.session.do(t, map[string]any{"op": "call", "session": session, "url": s.listenerURL(t, "/v1/sessions")}, &called)
+	p.do(t, map[string]any{"op": "call", "session": session, "url": s.listenerURL(t, "/v1/sessions")}, &called)
 	t.Logf("session %s: the listener answered %d to access token %s, which ends at %s", session, called.Status, called.Token, called.ExpiresAt)
 	return called
 }

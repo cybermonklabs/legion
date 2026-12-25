@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { connect, createConnection, createServer } from "node:net";
 import { join } from "node:path";
@@ -15,8 +15,10 @@ const JWT = /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+/;
 const ANSWER_CHARS = 2000;
 const SAID_CHARS = 300;
 const WAIT_MS = 30_000;
-const SCAN_MS = 15 * 60_000;
-const LARGEST_READ = 64 << 20;
+const SCAN_MS = 5 * 60_000;
+const DIRS_PER_FIND = 500;
+const LARGEST_READ = 1 << 20;
+const PRUNED = ["/proc", "/sys"];
 
 type Op = Readonly<Record<string, unknown>>;
 type Reply = Record<string, unknown>;
@@ -115,43 +117,101 @@ async function files(op: Op): Promise<Reply> {
   return { entries };
 }
 
-function writable(roots: string[]): Promise<string[]> {
+function found(args: string[]): Promise<string[]> {
   const { promise, resolve, reject } = Promise.withResolvers<string[]>();
-  execFile(
-    "find",
-    [...roots, "-xdev", "-type", "f", "-writable", "-print0"],
-    { maxBuffer: 256 << 20, timeout: SCAN_MS },
-    (error, stdout) => {
-      if (error !== null && (error.killed || stdout === "")) {
-        reject(new Error(`find found no file it could list: ${error.message}`));
-        return;
-      }
-      resolve(stdout.split("\0").filter((path) => path !== ""));
+  execFile("find", args, { maxBuffer: 256 << 20, timeout: SCAN_MS }, (error, stdout) => {
+    // find exits 1 where it may not enter a directory, which an unprivileged scan always meets.
+    if (error !== null && (error.killed || error.code !== 1)) {
+      reject(new Error(`find failed: ${error.message}`));
+      return;
     }
-  );
+    resolve(stdout.split("\0").filter((record) => record !== ""));
+  });
   return promise;
 }
 
+// The files this process's user could have made or written in this run, read up to LARGEST_READ
+// each. It makes a file only in a directory it can write, and it can take write away from no
+// directory but its own, so its files are in the directories it can write or owns: the first pass
+// lists those, which reads directory entries alone and stats no file. In them the second pass
+// takes each file the user owns, and each file of another owner it can write whose ctime is past
+// `since`, since a write moves a file's ctime and nobody can set it back: a machine's thousands of
+// files every user may write, but nobody wrote in this run, are not read.
 async function scan(op: Op): Promise<Reply> {
   const tokens = texts(op, "tokens");
-  const found = await writable(texts(op, "roots"));
+  const since = op["since"];
+  if (typeof since !== "number" || !Number.isInteger(since))
+    throw new Error("the op's since is no whole number of seconds");
+  const uid = process.getuid?.();
+  if (uid === undefined) throw new Error("this process has no uid");
+  const owned = ["-uid", String(uid)];
+  const roots = texts(op, "roots");
+  for (const root of roots) {
+    // find answers a missing root as it answers a directory it may not enter, which would shrink
+    // the scan without a word.
+    if (!(await lstat(root)).isDirectory()) throw new Error(`the root ${root} is no directory`);
+  }
+  const began = Date.now();
+  const pruned = PRUNED.flatMap((path, at) => [...(at === 0 ? [] : ["-o"]), "-path", path]);
+  const listing = await found([
+    ...roots,
+    ...["-xdev", "(", ...pruned, ")", "-prune", "-o"],
+    ...["-type", "d", "(", ...owned, "-o", "-writable", ")", "-print0"],
+  ]);
+  // A root on the file system of another, such as /tmp on that of /, lists its directories twice.
+  const dirs = [...new Set(listing)];
+  const listed = Date.now() - began;
+  const sizes = new Map<string, number>();
+  for (let at = 0; at < dirs.length; at += DIRS_PER_FIND) {
+    const records = await found([
+      ...dirs.slice(at, at + DIRS_PER_FIND),
+      ...[
+        "-maxdepth",
+        "1",
+        "-type",
+        "f",
+        "(",
+        ...owned,
+        "-o",
+        "-newerct",
+        `@${since}`,
+        "-writable",
+        ")",
+      ],
+      ...["-printf", "%s\\t%p\\0"],
+    ]);
+    for (const record of records) {
+      const tab = record.indexOf("\t");
+      if (tab > 0) sizes.set(record.slice(tab + 1), Number(record.slice(0, tab)));
+    }
+  }
+  const walked = Date.now() - began;
   const jwt: string[] = [];
   const held: string[] = [];
-  const unread: string[] = [];
-  for (const path of found) {
+  const skipped: Reply[] = [];
+  for (const [path, size] of [...sizes].sort(([a], [b]) => a.localeCompare(b))) {
+    if (size > LARGEST_READ) {
+      skipped.push({ path, why: `${size} bytes, over the ${LARGEST_READ}-byte read bound` });
+      continue;
+    }
     try {
-      if ((await stat(path)).size > LARGEST_READ) {
-        unread.push(path);
-        continue;
-      }
       const bytes = await readFile(path, "latin1");
       if (JWT.test(bytes)) jwt.push(path);
       if (tokens.some((value) => bytes.includes(value))) held.push(path);
-    } catch {
-      unread.push(path);
+    } catch (error) {
+      skipped.push({ path, why: errorCode(error) });
     }
   }
-  return { files: found.length, jwt, held, unread };
+  return {
+    dirs: dirs.length,
+    files: sizes.size,
+    jwt,
+    held,
+    skipped,
+    listedMs: listed,
+    walkedMs: walked,
+    ms: Date.now() - began,
+  };
 }
 
 async function read(op: Op): Promise<Reply> {
@@ -368,6 +428,7 @@ async function http(op: Op): Promise<Reply> {
 }
 
 const OPS: Readonly<Record<string, (op: Op) => Promise<Reply>>> = {
+  pid: async () => ({ pid: process.pid }),
   call,
   token,
   "sign-in": signIn,

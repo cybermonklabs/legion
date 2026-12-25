@@ -52,7 +52,7 @@ const (
 	commandBound       = 5 * time.Minute
 	upBound            = 15 * time.Minute
 	opBound            = 3 * time.Minute
-	scanBound          = 20 * time.Minute
+	scanBound          = 6 * time.Minute
 	readyBound         = 5 * time.Minute
 )
 
@@ -118,7 +118,7 @@ type scenario struct {
 	settings    map[string]string
 	config      composeConfig
 	ids         map[string]string
-	session     *process
+	started     time.Time
 	signInPath  string
 }
 
@@ -273,6 +273,7 @@ func bringUp(t *testing.T) *scenario {
 		stateDir:   "/var/lib/" + project,
 		override:   filepath.Join(work, "override.json"),
 		envoyImage: envoyRepository + ":" + project,
+		started:    time.Now(),
 	}
 	s.composeDir, s.binDir = s.root+"/compose", s.root+"/bin"
 	s.composeFile, s.envFile = s.composeDir+"/single-node.compose.yml", s.composeDir+"/.env"
@@ -357,12 +358,12 @@ func bringUp(t *testing.T) *scenario {
 	}
 
 	home := "/home/" + sessionsUser
-	s.session = s.start(t, sessionsUser, s.sessionEnv(t))
-	t.Cleanup(func() { s.session.stop(t) })
+	signer := s.startSession(t)
 	var signedIn struct {
 		Path string `json:"path"`
 	}
-	s.session.do(t, map[string]any{"op": "sign-in", "person": signInPerson}, &signedIn)
+	signer.do(t, map[string]any{"op": "sign-in", "person": signInPerson}, &signedIn)
+	signer.stop(t)
 	require.True(t, strings.HasPrefix(signedIn.Path, home+"/"), "the sign-in record %s is outside the sessions' user's home", signedIn.Path)
 	s.signInPath = signedIn.Path
 	return s
@@ -559,6 +560,7 @@ func startOrder(services map[string]composeService) []string {
 
 type process struct {
 	user    string
+	pid     int
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
 	replies chan string
@@ -584,11 +586,16 @@ func (b *syncBuffer) String() string {
 	return b.buffer.String()
 }
 
+// start runs session.js as user in a session of its own (setsid), so its pid is its process
+// group's and stop can kill it and every find it started without touching another process of that
+// user, such as another case's session. The process stops when t ends.
 func (s *scenario) start(t *testing.T, user string, env []string) *process {
 	t.Helper()
-	args := []string{"-n", "-u", user, "--", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0", "DO_NOT_TRACK=1"}
+	args := []string{"-n", "-u", user, "--", "/usr/bin/setsid", "-w", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0", "DO_NOT_TRACK=1"}
 	args = append(append(args, env...), s.binDir+"/bun", s.binDir+"/session.js")
-	p := &process{user: user, cmd: exec.Command("sudo", args...), replies: make(chan string), exited: make(chan struct{})}
+	// The channel holds a reply that arrives after its op timed out, so the reader never blocks
+	// and the process's exit is always seen.
+	p := &process{user: user, cmd: exec.Command("sudo", args...), replies: make(chan string, 16), exited: make(chan struct{})}
 	var err error
 	p.stdin, err = p.cmd.StdinPipe()
 	require.NoError(t, err)
@@ -609,14 +616,26 @@ func (s *scenario) start(t *testing.T, user string, env []string) *process {
 		}
 		_ = p.cmd.Wait()
 	}()
+	t.Cleanup(func() { p.stop(t) })
+	var started struct {
+		PID int `json:"pid"`
+	}
+	p.do(t, map[string]any{"op": "pid"}, &started)
+	require.Positive(t, started.PID, "%s's process named no pid", user)
+	p.pid = started.PID
 	return p
 }
 
 func (s *scenario) startAs(t *testing.T, user string, env ...string) *process {
 	t.Helper()
-	p := s.start(t, user, append([]string{"HOME=/home/" + user}, env...))
-	t.Cleanup(func() { p.stop(t) })
-	return p
+	return s.start(t, user, append([]string{"HOME=/home/" + user}, env...))
+}
+
+// startSession starts a session process of the sessions' user for t alone, so a case that fails
+// leaves the next case's session whole.
+func (s *scenario) startSession(t *testing.T) *process {
+	t.Helper()
+	return s.start(t, sessionsUser, s.sessionEnv(t))
 }
 
 func (p *process) do(t *testing.T, op map[string]any, reply any) {
@@ -660,10 +679,18 @@ func (p *process) stop(t *testing.T) {
 	select {
 	case <-p.exited:
 	case <-timer.C:
-		if stdout, stderr, err := command(nil, commandBound, "sudo", "-n", "pkill", "-KILL", "-u", p.user); err != nil {
-			t.Logf("sudo pkill -u %s: %v\n%s%s", p.user, err, stdout, stderr)
+		if p.pid > 0 {
+			if stdout, stderr, err := command(nil, commandBound, "sudo", "-n", "kill", "-KILL", "--", "-"+strconv.Itoa(p.pid)); err != nil {
+				t.Logf("sudo kill -KILL -- -%d, %s's process group: %v\n%s%s", p.pid, p.user, err, stdout, stderr)
+			}
+		} else {
+			_ = p.cmd.Process.Kill()
 		}
-		<-p.exited
+		select {
+		case <-p.exited:
+		case <-time.After(15 * time.Second):
+			t.Logf("%s's process (pid %d) did not end within 15s of its kill", p.user, p.pid)
+		}
 	}
 	if t.Failed() {
 		t.Logf("%s's process wrote:\n%s", p.user, p.output.String())
