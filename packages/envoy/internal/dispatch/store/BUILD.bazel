@@ -8,27 +8,23 @@ ISOLATED = {
 }
 
 # keep
-ISSUE_POLICY = [
-    "TestAStatementUnderAViewerCostsOneRoundTrip",
-    "TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack",
-    "TestEveryViewReadsAsItsCaller",
-    "TestIndependentTransactionViewersAndImportedSnapshots",
-    "TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects",
-    "TestIssuePolicyEnforcesUnfilteredReadsAndWrites",
-    "TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking",
-    "TestNoOwnerRunFunctionIsOpenToTheReadLogin",
-    "TestOwnerReadProviderPreservesTransactionDecorator",
-    "TestRequestPoolKeepsUTCAndCancellation",
-    "TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed",
-    "TestRequestPriorityWritesKeepHiddenMemberships",
-    "TestRequestViewerObserverReadsActualDatabaseState",
-    "TestRequestWritesResolveHiddenAncestorsAndDescendants",
-    "TestTheRequestRolesApplyAsALoginThatMakesNoRole",
-    "TestTheRolesHoldWhatTheMigrationGives",
-    "TestTheServerRefusesARequestRoleThatRowSecurityDoesNotHold",
-    "TestTheViewerFunctionsReadTheViewerAndFailClosed",
-    "TestTransactionViewerFailureRollsBackBeforeReturning",
-    "TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext",
+ROW_KEYS = [
+    "TestACopiedKeyReachesARowThatAnotherTransactionWasKeying",
+    "TestABlockWalkKeepsItsPlaceWhenCommitFails",
+    "TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText",
+    "TestAKeyFillGoesOnFromTheBatchThatCommittedLast",
+    "TestAKeyFillIsDoneOnlyAfterAWalkThatFindsNothing",
+    "TestAKeyFillLeavesARowThatNothingPlaces",
+    "TestAKeyFillTriesABatchThatRanOutOfTimeAgainAtHalfItsSize",
+    "TestAPullRequestsNewIssueReachesItsRows",
+    "TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey",
+    "TestARepositorysNewOwnerReachesItsRows",
+    "TestASessionUseRecordsItsProjectAndItsOnlyUser",
+    "TestAWorkflowNodesNewPlaceReachesItsTuples",
+    "TestCopyKeysRefusesAnUnknownParentOrAnUnnamedRow",
+    "TestEveryTableIsClassedForRowSecurity",
+    "TestTheKeyOfEveryTableCanBeReadFromItsParents",
+    "TestTheSessionFillStoresEachSessionThatWroteBeforeItsRow",
 ]
 
 go_library(
@@ -74,7 +70,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + ISSUE_POLICY),
+        anchored(ISOLATED.values() + ROW_KEYS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -195,16 +191,17 @@ go_test(
 
 # keep
 go_test_part(
-    name = "store_issue_policy_test",
+    name = "store_row_keys_test",
     size = "small",
     timeout = "short",
     of = "store_test",
     args = [
         "-test.run",
-        anchored(ISSUE_POLICY),
+        anchored(ROW_KEYS),
     ],
     deadline = 60,
     shared = True,
+    tags = ["cpu:3"],
     tools = ["postgresql"],
 )
 

@@ -1,5 +1,5 @@
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -163,6 +163,14 @@ ACCESS_CASES = [
 
 ARCHITECTURE_NOTES = ["TestTheHeadsNotesImportWithTheirKinds"]
 
+SESSION_USE = [
+    "TestASessionOfAHiddenProjectIsHidden",
+    "TestACredentialThatOnlyNamesASessionCountsAsAUser",
+    "TestALimitedMembersSingleProjectTokenGivesItsSessionItsProject",
+    "TestANamedTokenGivesItsSessionItsProject",
+    "TestASessionKeepsItsFirstProject",
+]
+
 NORACE_COUNTED = [
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
@@ -181,193 +189,6 @@ BOARD_TELEMETRY = [
     "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
 ]
 
-ISSUE_SURFACE = [
-    "TestARowSecurityRefusalAnswersAsAMissingRow",
-    "TestForeignChildRefusalHidesPrivateKeysFromViewerWithoutProject",
-    "TestHiddenIssueEdgesRemainInEventsAndLeaveProjectedChangeAnswers",
-    "TestIssueAdvancesKeepHiddenInheritanceUnderRLS",
-    "TestIssueAndClaimWriteEventsKeepTheWholeHiddenAncestorChain",
-    "TestIssueHistoryKeepsHiddenInheritanceUnderRLS",
-    "TestIssueMapLinksHaveTwoVisibleEnds",
-    "TestIssueOwnerOperationsPreserveHiddenChecksAndEffects",
-    "TestIssueProjectionPreservesTheCallersRelationshipSlices",
-    "TestIssueRankMovesKeepHiddenGlobalNeighboursAndTiedRows",
-    "TestIssueSurfaceHidesUnseenIssuesUnderRLS",
-    "TestIssueWriteBodyTargetsStayMissingBeforeOtherInvalidFields",
-    "TestIssueWriteOwnerRulesAreRequired",
-    "TestIssueWriteSurfaceHidesUnseenTargetsUnderRLS",
-    "TestIssueWriterVisibilityDoesNotChangeStoredInheritance",
-    "TestKeptIssueRepliesFilterRelationshipsMadePrivate",
-    "TestKeptIssueRepliesOmitUnverifiedRelationshipArrays",
-    "TestKeptStatusChangeRepliesOmitChildrenMadePrivate",
-    "TestListedIssueCloseKeepsItsAdmittedPrechecks",
-    "TestNewIssueRankCountsVisibleDescendantsAcrossAHiddenBranch",
-    "TestStatusChangeConflictsAndCascadesProjectHiddenBranches",
-    "TestStatusChangeReplayProjectsRelationshipsWithTheCurrentViewer",
-]
-
-ISSUE_SNAPSHOT = [
-    "TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot",
-    "TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot",
-    "TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot",
-    "TestAQuestionMapHoldsItsDocumentToTheGrantsOfItsOwnSnapshot",
-    "TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot",
-    "TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot",
-    "TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld",
-    "TestConcurrentSnapshotBoundariesKeepTheirContextsAndAccessTiming",
-    "TestEveryRequestRepeatableReadSnapshotRefreshesItsViewer",
-    "TestIssueTreeSnapshotExcludesRevokedAccess",
-    "TestRequestSnapshotBoundaryAbortsOnGrantAndSettingsFailures",
-    "TestSnapshotFallbackOverwritesAllSettingsAndKeepsCancellation",
-    "TestSnapshotRefreshInstallsFreshRLSViewer",
-]
-
-REQUEST_COMPATIBILITY = {
-    "api_request_compatibility_test": [
-        "TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsToken",
-        "TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList",
-        "TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed",
-        "TestAnUndeclaredOwnerRuleIsRefused",
-        "TestBatchedIssueReadAnswersTheSequentialLoadersBytes",
-        "TestEveryWriteCompatibilityDriveHasExactlyOnePartPerMode",
-        "TestMakingARestrictedMemberIsNotYetAvailable",
-        "TestProjectListedDeliveryRankKeepsItsDecisionUnderIssueRLS",
-        "TestTextDerivesTheSameReferencesAcrossProjectPolicies",
-        "TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement",
-        "TestTheServersOwnWorkRunsAsSystemWork",
-        "TestTheSwitchToPrivateIsNotYetAvailable",
-    ],
-    "api_request_public_reads_test": ["TestAllPublicDeploymentUnchanged"],
-    "api_request_public_sockets_test": ["TestSocketsSendWhatMainSendsWithNoPrivateProject"],
-    "api_request_route_viewer_test": ["TestEveryRouteResolvesItsViewer"],
-}
-
-REQUEST_WRITE_COMPATIBILITY = {
-    "api_request_public_writes_agents_1_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAgents1",
-    "api_request_public_writes_artifacts_1_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts1",
-    "api_request_public_writes_artifacts_2_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts2",
-    "api_request_public_writes_artifacts_3_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts3",
-    "api_request_public_writes_artifacts_4_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts4",
-    "api_request_public_writes_artifacts_5_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts5",
-    "api_request_public_writes_artifacts_6_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts6",
-    "api_request_public_writes_artifacts_7_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts7",
-    "api_request_public_writes_artifacts_8_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts8",
-    "api_request_public_writes_artifacts_9_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts9",
-    "api_request_public_writes_artifacts_10_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts10",
-    "api_request_public_writes_artifacts_11_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts11",
-    "api_request_public_writes_artifacts_12_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts12",
-    "api_request_public_writes_artifacts_13_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts13",
-    "api_request_public_writes_artifacts_14_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts14",
-    "api_request_public_writes_artifacts_15_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts15",
-    "api_request_public_writes_artifacts_16_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts16",
-    "api_request_public_writes_artifacts_17_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts17",
-    "api_request_public_writes_artifacts_18_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts18",
-    "api_request_public_writes_asks_1_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks1",
-    "api_request_public_writes_asks_2_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks2",
-    "api_request_public_writes_asks_3_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks3",
-    "api_request_public_writes_asks_4_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks4",
-    "api_request_public_writes_asks_5_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks5",
-    "api_request_public_writes_asks_6_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks6",
-    "api_request_public_writes_asks_7_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks7",
-    "api_request_public_writes_asks_8_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks8",
-    "api_request_public_writes_comments_1_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments1",
-    "api_request_public_writes_comments_2_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments2",
-    "api_request_public_writes_comments_3_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments3",
-    "api_request_public_writes_comments_4_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments4",
-    "api_request_public_writes_comments_5_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments5",
-    "api_request_public_writes_comments_6_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments6",
-    "api_request_public_writes_comments_7_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments7",
-    "api_request_public_writes_comments_8_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments8",
-    "api_request_public_writes_issues_1_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues1",
-    "api_request_public_writes_issues_2_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues2",
-    "api_request_public_writes_issues_3_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues3",
-    "api_request_public_writes_issues_4_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues4",
-    "api_request_public_writes_issues_5_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues5",
-    "api_request_public_writes_issues_6_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues6",
-    "api_request_public_writes_issues_7_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues7",
-    "api_request_public_writes_issues_8_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues8",
-    "api_request_public_writes_issues_9_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues9",
-    "api_request_public_writes_issues_10_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues10",
-    "api_request_public_writes_issues_11_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues11",
-    "api_request_public_writes_issues_12_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues12",
-    "api_request_public_writes_issues_13_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues13",
-    "api_request_public_writes_issues_14_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues14",
-    "api_request_public_writes_issues_15_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues15",
-    "api_request_public_writes_issues_16_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues16",
-    "api_request_public_writes_issues_17_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues17",
-    "api_request_public_writes_issues_18_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues18",
-    "api_request_public_writes_issues_19_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues19",
-    "api_request_public_writes_issues_20_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues20",
-    "api_request_public_writes_issues_21_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues21",
-    "api_request_public_writes_issues_22_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues22",
-    "api_request_public_writes_issues_23_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues23",
-    "api_request_public_writes_issues_24_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues24",
-    "api_request_public_writes_me_1_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe1",
-    "api_request_public_writes_me_2_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe2",
-    "api_request_public_writes_me_3_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe3",
-    "api_request_public_writes_me_4_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe4",
-    "api_request_public_writes_me_5_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe5",
-    "api_request_public_writes_me_6_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe6",
-    "api_request_public_writes_messages_1_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMessages1",
-    "api_request_public_writes_messages_2_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMessages2",
-    "api_request_public_writes_messages_3_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMessages3",
-    "api_request_public_writes_messages_4_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMessages4",
-    "api_request_public_writes_projects_1_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerProjects1",
-    "api_request_public_writes_projects_2_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerProjects2",
-    "api_request_public_writes_projects_3_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerProjects3",
-    "api_request_public_writes_projects_4_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerProjects4",
-    "api_request_public_writes_other_1_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerOther1",
-    "api_request_public_writes_other_2_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerOther2",
-    "api_request_public_writes_other_3_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerOther3",
-    "api_request_public_writes_other_4_test": "TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerOther4",
-    "api_request_session_writes_agents_1_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicAgents1",
-    "api_request_session_writes_artifacts_1_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts1",
-    "api_request_session_writes_artifacts_2_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts2",
-    "api_request_session_writes_artifacts_3_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts3",
-    "api_request_session_writes_artifacts_4_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts4",
-    "api_request_session_writes_artifacts_5_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts5",
-    "api_request_session_writes_artifacts_6_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts6",
-    "api_request_session_writes_artifacts_7_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts7",
-    "api_request_session_writes_artifacts_8_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts8",
-    "api_request_session_writes_artifacts_9_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts9",
-    "api_request_session_writes_asks_1_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicAsks1",
-    "api_request_session_writes_asks_2_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicAsks2",
-    "api_request_session_writes_asks_3_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicAsks3",
-    "api_request_session_writes_asks_4_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicAsks4",
-    "api_request_session_writes_comments_1_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicComments1",
-    "api_request_session_writes_comments_2_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicComments2",
-    "api_request_session_writes_comments_3_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicComments3",
-    "api_request_session_writes_comments_4_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicComments4",
-    "api_request_session_writes_issues_1_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues1",
-    "api_request_session_writes_issues_2_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues2",
-    "api_request_session_writes_issues_3_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues3",
-    "api_request_session_writes_issues_4_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues4",
-    "api_request_session_writes_issues_5_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues5",
-    "api_request_session_writes_issues_6_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues6",
-    "api_request_session_writes_issues_7_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues7",
-    "api_request_session_writes_issues_8_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues8",
-    "api_request_session_writes_issues_9_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues9",
-    "api_request_session_writes_issues_10_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues10",
-    "api_request_session_writes_issues_11_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues11",
-    "api_request_session_writes_issues_12_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues12",
-    "api_request_session_writes_me_1_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMe1",
-    "api_request_session_writes_me_2_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMe2",
-    "api_request_session_writes_me_3_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMe3",
-    "api_request_session_writes_me_4_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMe4",
-    "api_request_session_writes_messages_1_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMessages1",
-    "api_request_session_writes_messages_2_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMessages2",
-    "api_request_session_writes_projects_1_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicProjects1",
-    "api_request_session_writes_projects_2_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicProjects2",
-    "api_request_session_writes_other_1_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicOther1",
-    "api_request_session_writes_other_2_test": "TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicOther2",
-}
-
-REQUEST_COMPATIBILITY_TESTS = [
-    test
-    for tests in REQUEST_COMPATIBILITY.values()
-    for test in tests
-] + REQUEST_WRITE_COMPATIBILITY.values()
-
 _API_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
 }
@@ -378,11 +199,13 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY + ISSUE_SURFACE + ISSUE_SNAPSHOT + REQUEST_COMPATIBILITY_TESTS),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + SESSION_USE + APPEND_COST + BOARD_TELEMETRY),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
+        "//packages/envoy/cmd/dispatch:tree",  # keep
+        "//packages/envoy/internal/dispatch:tree",  # keep
         "//packages/contracts:files_fixtures_dispatch_api_all",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
@@ -681,49 +504,6 @@ go_test_part(
 )
 
 # keep
-[
-    go_test_part(
-        name = name,
-        size = "small",
-        timeout = "short",
-        of = "api_test",
-        args = [
-            "-test.run",
-            anchored(tests),
-        ],
-        check = "//packages/envoy/scripts:database_skips_check",  # keep
-        deadline = 60,
-        services = ["postgres"],
-        shared = True,
-        tags = _API_PART_TAGS,
-    )
-    for name, tests in [
-        ("api_issue_surface_test", ISSUE_SURFACE),
-        ("api_issue_snapshot_test", ISSUE_SNAPSHOT),
-    ] + REQUEST_COMPATIBILITY.items()
-]
-
-# keep
-[
-    go_test_part(
-        name = name,
-        size = "small",
-        timeout = "short",
-        of = "api_test",
-        args = [
-            "-test.run",
-            anchored([test]),
-        ],
-        check = "//packages/envoy/scripts:database_skips_check",  # keep
-        deadline = 60,
-        services = ["postgres"],
-        shared = True,
-        tags = _API_PART_TAGS,
-    )
-    for name, test in REQUEST_WRITE_COMPATIBILITY.items()
-]
-
-# keep
 go_test_part(
     name = "api_dispatch_cli_test",
     size = "small",
@@ -760,6 +540,22 @@ go_test_part(
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = ["//:dispatch_architecture"],
+    deadline = 60,
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_session_use_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(SESSION_USE),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     shared = True,
     tags = _API_PART_TAGS,
@@ -999,4 +795,12 @@ filegroup(
 exports_files(
     ["status_change.go"],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+go_tagged_inner(
+    name = "api_content_cutover_fixture_inner",
+    of = "api_norace_test",
+    tag = "basebuild",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )

@@ -4,11 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/projects/{key}/access", Auth: authAny,
+		OwnerRules: []store.OwnerRule{store.OwnerManagesProjectAccess},
+		Method:     http.MethodPut, Pattern: "/projects/{key}/access", Auth: authAny,
 		Sight: sightPath, AdminsReach: true,
 		Description: "Change the project's visibility, its owner, or both, in one write, as its owner or an administrator " +
 			"(DISPATCH_ADMINS), each a full member. An administrator's agent credential writes only a project its own list " +

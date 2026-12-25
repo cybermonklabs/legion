@@ -10,7 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/broadcasts",
 	Auth:        authAny,
-	Sight:       sightUntilPrivate,
+	Sight:       sightFiltered,
 	Description: "Recent broadcasts, newest first, with their recipient and reply counts.",
 	Handler:     (*server).listBroadcasts,
 	Successor:   successorIs(http.MethodGet, "/broadcasts"),

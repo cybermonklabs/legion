@@ -1,14 +1,13 @@
 package api
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"net/http"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
+		OwnerRules: []store.OwnerRule{store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph, store.OwnerWritesTextReferences},
 		Method:     http.MethodPut, Pattern: "/comments/{id}/body", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Replace a comment's body with {body, blocks, actor}, blocks and actor optional, " +
