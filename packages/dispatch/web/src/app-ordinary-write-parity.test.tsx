@@ -154,13 +154,21 @@ function rows(writes: Writes) {
   }));
 }
 
-function recordParity(name: string, wire: OrdinaryWire, writes: Writes): void {
+const stopException = "Stop: no further sends for that write";
+
+function recordParity(
+  name: string,
+  wire: OrdinaryWire,
+  writes: Writes,
+  exception?: typeof stopException
+): void {
   if (process.env.DISPATCH_ORDINARY_PARITY_TRACE !== "1") return;
   // A managed hold can make its own identity read; count only ordinary writes as attempts.
   const requests = wire.requests.filter(({ method }) => method !== "GET");
   console.log(
     `PARITY ${JSON.stringify({
       name,
+      exception,
       requests,
       attempts: requests.length,
       rows: rows(writes),
@@ -487,9 +495,133 @@ test("Stop leaves late issue PATCH and session-group DELETE replies in force", (
     }
   }));
 
+const transientWrites = [
+  {
+    kind: "issue",
+    pressWrite: pressIssue,
+    request: issuePatch,
+    label: "Close CORE-1",
+    answer: { ...issue, status: "done" },
+  },
+  {
+    kind: "group",
+    pressWrite: pressGroup,
+    request: groupDelete,
+    label: "Delete session group",
+    answer: undefined,
+  },
+] as const;
+const transientCases = transientWrites.flatMap((write) => [
+  { ...write, stop: false },
+  { ...write, stop: true },
+]);
+
+test.each(transientCases)(
+  "$kind Stop=$stop after a late transient reply under a sign-out hold",
+  ({ kind, pressWrite, request, label, answer, stop }) =>
+    asAlice(async ({ wire, writes }) => {
+      const tab = noticeTab(`late-transient-${kind}`);
+      const lost = Promise.withResolvers<Response>();
+      const retry = Promise.withResolvers<Response>();
+      wire.answerWrites(
+        () => lost.promise,
+        () => retry.promise,
+        () => (answer === undefined ? new Response(null, { status: 204 }) : Response.json(answer))
+      );
+      const attempts = () => wire.requests.filter(({ method }) => method !== "GET");
+      try {
+        const outcome = pressWrite(writes);
+        expect(attempts()).toEqual([request]);
+        const lostAt = KEYED_SEND_ATTEMPT_MS - FIRST_BACKOFF_MS / 2;
+        await tick(lostAt);
+        await act(async () => lost.reject(new TypeError("The network lost the first reply")));
+        await tick(FIRST_BACKOFF_MS);
+        expect(attempts()).toEqual([request, request]);
+
+        await tick(SEND_DEADLINE_MS - lostAt - FIRST_BACKOFF_MS);
+        expect(writes.rows()).toMatchObject([
+          { label, status: "late", sent: true, stopping: false },
+        ]);
+        const late = writes.rows()[0];
+        if (late === undefined) throw new Error("The second write attempt never became late.");
+        const saved = keptWrites();
+        await tab.tell({ signingOut: "alice" });
+        expect(writes.heldSignOut("alice")).toBeDefined();
+        if (stop) act(() => expect(writes.stop(late.id)).toBe(true));
+        expect(writes.rows()).toMatchObject([{ status: "late", stopping: stop }]);
+        expect(outcome).toEqual([]);
+
+        await act(async () =>
+          retry.resolve(
+            Response.json(
+              { code: "TRANSACTION_OUTCOME_UNKNOWN", error: "Late transient failure." },
+              { status: 503 }
+            )
+          )
+        );
+        await onRealTurns(
+          () => writes.rows().every(({ status }) => status !== "late"),
+          "the held write to process the transient reply"
+        );
+        expect(writes.heldSignOut("alice")).toBeDefined();
+        expect(attempts()).toEqual([request, request]);
+        const heldRows = rows(writes);
+
+        await tab.tell({ stillSignedIn: "alice" });
+        expect(writes.heldSignOut("alice")).toBeUndefined();
+        await tick(FIRST_BACKOFF_MS);
+        await onRealTurns(() => outcome.length > 0, "the ordinary write to settle");
+        const resumes = !stop || process.env.DISPATCH_ORDINARY_PARITY_BASELINE === "1";
+        if (resumes) {
+          expect(attempts()).toEqual([request, request, request]);
+          expect(heldRows).toEqual([{ label, status: "queued", sent: true }]);
+          expect(outcome).toEqual([answer]);
+          expect(rows(writes)).toEqual([]);
+          expect(keptWrites()).toEqual([]);
+        } else {
+          expect(attempts()).toEqual([request, request]);
+          expect(outcome).toEqual([expect.any(SendStoppedError)]);
+          if (kind === "issue") {
+            const stopped = [{ label, status: "refused", sent: true }] satisfies ReturnType<
+              typeof rows
+            >;
+            expect(heldRows).toEqual(stopped);
+            expect(rows(writes)).toEqual(stopped);
+            expect(writes.rows()).toMatchObject([
+              { id: late.id, key: late.key, refusal: outcome[0] },
+            ]);
+            expect(saved).toHaveLength(1);
+            expect(keptWrites()).toEqual(saved);
+          } else {
+            expect(heldRows).toEqual([]);
+            expect(rows(writes)).toEqual([]);
+            expect(keptWrites()).toEqual([]);
+          }
+        }
+        expect(screen.getByRole("link", aliceLink)).toBeInTheDocument();
+        recordParity(
+          `${kind}-${stop ? "stop" : "no-stop"}-late-503`,
+          wire,
+          writes,
+          stop ? stopException : undefined
+        );
+      } finally {
+        await act(async () => {
+          lost.resolve(new Response(null, { status: 204 }));
+          retry.resolve(new Response(null, { status: 204 }));
+        });
+        try {
+          await tab.tell({ gone: true });
+        } finally {
+          tab.close();
+        }
+      }
+    })
+);
+
 const priorityCases = [
   { name: "no-Stop control: a late INVALID_JSON sends the scalar fallback", stop: false },
-  { name: "Stop exception: a late INVALID_JSON does not send the scalar fallback", stop: true },
+  { name: `${stopException} after a late INVALID_JSON`, stop: true },
 ] as const;
 
 test.each([...priorityCases])("$name", ({ stop }) =>
@@ -568,7 +700,12 @@ test.each([...priorityCases])("$name", ({ stop }) =>
         expect(keptWrites()).toEqual([]);
       }
       expect(screen.getByRole("link", aliceLink)).toBeInTheDocument();
-      recordParity(stop ? "priority-stop" : "priority-fallback", wire, writes);
+      recordParity(
+        stop ? "priority-stop" : "priority-fallback",
+        wire,
+        writes,
+        stop ? stopException : undefined
+      );
     } finally {
       await act(async () => {
         stream?.close();
