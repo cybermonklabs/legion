@@ -166,7 +166,7 @@ func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.
 	if err != nil {
 		return "", err
 	}
-	if _, err := mergeGo(ctx, scratch, append([]string{"mod", "edit"}, args...)...); err != nil {
+	if err := os.WriteFile(filepath.Join(scratch, "go.mod"), mergedGoMod(args), 0o666); err != nil {
 		return "", err
 	}
 	if _, err := mergeGo(ctx, scratch, "mod", "tidy"); err != nil {
@@ -268,4 +268,28 @@ func mergeGo(ctx context.Context, dir string, args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("go %s: %w\n%s%s", strings.Join(args, " "), err, out, stderr.Bytes())
 	}
 	return out, nil
+}
+
+func mergedGoMod(args []string) []byte {
+	var b strings.Builder
+	for _, a := range args {
+		flag, value, _ := strings.Cut(strings.TrimPrefix(a, "-"), "=")
+		switch flag {
+		case "module":
+			b.WriteString("module " + value + "\n\n")
+		case "go", "toolchain":
+			b.WriteString(flag + " " + value + "\n")
+		case "require":
+			mod, version, _ := strings.Cut(value, "@")
+			b.WriteString("require " + mod + " " + version + "\n")
+		case "replace":
+			old, target, _ := strings.Cut(value, "=")
+			b.WriteString("replace " + strings.Replace(old, "@", " ", 1) + " => " + strings.Replace(target, "@", " ", 1) + "\n")
+		case "tool":
+			b.WriteString("tool " + value + "\n")
+		case "ignore":
+			b.WriteString("ignore " + value + "\n")
+		}
+	}
+	return []byte(b.String())
 }
