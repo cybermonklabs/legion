@@ -783,12 +783,10 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	takeTask := func() {
 		t.Helper()
 		machine, _ := sup.Machine(token)
-		for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-			if p := machine.Claim().Pending; p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
-				if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: p.ID}); err != nil {
-					t.Fatalf("start the turn: %v", err)
-				}
-				return
+		testwait.Returns(t, "the worker's sends", machine.Wait)
+		if p := machine.Claim().Pending; p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
+			if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: p.ID}); err != nil {
+				t.Fatalf("start the turn: %v", err)
 			}
 		}
 	}

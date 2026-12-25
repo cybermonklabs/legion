@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -116,12 +117,25 @@ type handoffRow struct {
 	first   shimwire.Prompt
 }
 
-func newHandoffRow(t *testing.T, answer func(id string) shimwire.Response) *handoffRow {
+type compactionRow struct {
+	*handoffRow
+	sup   *atomic.Pointer[supervisor]
+	clock *waveClock
+}
+
+func newHandoffRow(t *testing.T, answer func(id string) shimwire.Response) *compactionRow {
 	t.Helper()
 	cfg := testConfig(t)
 	rt := fake.NewRuntime()
 	var record built
-	d := startDaemon(t, cfg, fakeRuntime(rt, &record))
+	var sup atomic.Pointer[supervisor]
+	o := fakeRuntime(rt, &record)
+	clock := newWaveClock()
+	o.clock = clock
+	o.bootSupervisor = func(s *supervisor) {
+		sup.Store(s)
+	}
+	d := startDaemon(t, cfg, o)
 	spawn := architect()
 	spawn.Task = handoffRowTask
 	token := d.spawn(spawn)
@@ -156,7 +170,7 @@ func newHandoffRow(t *testing.T, answer func(id string) shimwire.Response) *hand
 	if r.first.DeliveryID == "" {
 		t.Fatalf("the claim was prompted %+v, want its task under a delivery id", r.first)
 	}
-	return r
+	return &compactionRow{handoffRow: r, sup: &sup, clock: clock}
 }
 
 func (r *handoffRow) awaitPrompts(what string, count int) []shimwire.Prompt {
@@ -272,7 +286,7 @@ func (r *handoffRow) wantOneHandoff() {
 	}
 }
 
-func (r *handoffRow) wantTheOwedTaskSentOnceAfter() {
+func (r *compactionRow) wantTheOwedTaskSentOnceAfter() {
 	r.t.Helper()
 	prompts := r.awaitPrompts("the owed task to be sent again after the compaction", 2)
 	c := r.d.claim(r.token)
@@ -282,10 +296,31 @@ func (r *handoffRow) wantTheOwedTaskSentOnceAfter() {
 	if c.Pending == nil || prompts[1].DeliveryID != c.Pending.ID || !strings.Contains(prompts[1].Message, handoffRowTask) {
 		r.t.Fatalf("the prompt after the compaction is %+v and the claim holds %+v, want the task it owes", prompts[1], c.Pending)
 	}
-	time.Sleep(handoffQuiet)
-	if _, prompts, _ := r.peer.seen(); len(prompts) != 2 {
+	r.settled()
+	r.clock.advance(handoffQuiet)
+	r.settled()
+	if testwait.Holds(handoffQuiet, testwait.Poll, func() bool {
+		_, prompts, _ = r.peer.seen()
+		return len(prompts) != 2
+	}) {
 		r.t.Fatalf("the claim was prompted %d times, %+v, want twice: the first send and the one after the compaction", len(prompts), prompts)
 	}
+}
+
+func (r *compactionRow) settled() {
+	r.t.Helper()
+	sup := r.sup.Load()
+	if sup == nil {
+		r.t.Fatal("the daemon's boot handed the row no supervisor (overrides.bootSupervisor)")
+	}
+	handled := make(chan struct{})
+	sup.drained(r.token, handled)
+	testwait.Receive(r.t, "the events posted to "+string(r.token)+" handled", handled)
+	machine, ok := sup.Machine(r.token)
+	if !ok {
+		r.t.Fatalf("the daemon supervises no machine of %s", r.token)
+	}
+	testwait.Returns(r.t, "the work of "+string(r.token)+"'s machine ended", machine.Wait)
 }
 
 const handoffQuiet = time.Second
@@ -329,8 +364,14 @@ func TestATaskWhosePromptIsAcceptedWhenTheHandoffIsAskedForIsSentOnce(t *testing
 			if answer.Compacted || answer.Reason != handoffRefusedInATurn {
 				t.Errorf("the compaction answered %+v, want it not shortened because %q", answer, handoffRefusedInATurn)
 			}
-			time.Sleep(handoffQuiet)
-			if _, prompts, _ := r.peer.seen(); len(prompts) != 1 {
+			r.settled()
+			r.clock.advance(handoffQuiet)
+			r.settled()
+			var prompts []shimwire.Prompt
+			if testwait.Holds(handoffQuiet, testwait.Poll, func() bool {
+				_, prompts, _ = r.peer.seen()
+				return len(prompts) != 1
+			}) {
 				t.Errorf("the task was prompted %d times, %+v, want once: the handoff aborts no turn, and the turn of its first prompt still runs", len(prompts), prompts)
 			}
 			r.wantOneHandoff()

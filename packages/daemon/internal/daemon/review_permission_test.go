@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
@@ -293,7 +294,7 @@ func TestAReviewersPermissionIsReadOncePerWindow(t *testing.T) {
 		w.permissionTTL = time.Millisecond
 		for range 2 {
 			read(t, w, "a-reader", false)
-			time.Sleep(2 * w.permissionTTL)
+			testwait.Eventually(t, "a-reader's kept answer to pass its window", func() bool { return noKeptPermissionStands(w) })
 		}
 		if got := count(); got != 2 {
 			t.Fatalf("GitHub was asked %d times for two reviews a window apart, want twice", got)
@@ -323,12 +324,28 @@ func TestAReviewersPermissionIsReadOncePerWindow(t *testing.T) {
 		if got := count(); got != 1 {
 			t.Fatalf("GitHub was asked %d times while its limit stood, want once: the limit itself", got)
 		}
-		time.Sleep(1100 * time.Millisecond)
+		testwait.Until(t, "GitHub's rate limit to pass; the reading is when it ends", func() (time.Time, bool) {
+			w.permissionsMu.Lock()
+			defer w.permissionsMu.Unlock()
+			return w.limitedUntil, !time.Now().Before(w.limitedUntil)
+		})
 		read(t, w, "a-writer", true)
 		if got := count(); got != 2 {
 			t.Fatalf("GitHub was asked %d times once the wait had passed, want twice", got)
 		}
 	})
+}
+
+func noKeptPermissionStands(w *workflowRuntime) bool {
+	w.permissionsMu.Lock()
+	defer w.permissionsMu.Unlock()
+	now := time.Now()
+	for _, until := range w.permissions {
+		if now.Before(until) {
+			return false
+		}
+	}
+	return true
 }
 
 func TestAReviewMintThatFailsTransientlyHoldsTheLimitWithoutMintingAgain(t *testing.T) {
