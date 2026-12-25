@@ -409,17 +409,6 @@ go_tagged_inner(
 daemon_test_parts(_DAEMON_TEST_ENV)
 
 # keep
-filegroup(
-    name = "reads_scripts_e2e_lib",
-    srcs = [
-        "approved_version_news_live_test.go",
-        "approved_version_news_part_one_steps_live_test.go",
-        "approved_version_news_seed_live_test.go",
-    ],
-    visibility = ["//scripts/e2e/lib:__pkg__"],
-)
-
-# keep
 go_srcs(
     name = "test_go_srcs",
     testonly = True,
