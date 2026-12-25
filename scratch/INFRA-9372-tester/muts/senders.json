@@ -750,5 +750,22 @@
    "changed the later release's attempt or the intent that names it"
   ],
   "notes": "From S29 (edits unchanged; batch tE). Expect adds each delete subtest's --- FAIL line."
+ },
+ {
+  "id": "tkeyx",
+  "check": "c-senders-skip",
+  "control": "Extra (verdict cross-check): the comment relay sends under a recomputed mention key in place of its intent's own key (c.intent.DedupeID). The row 'The release-1 reply's intent is relayed once, under its comment intent's key' must fail; V34 names no control for it.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/relay_comment_intent.go",
+    "old": "idempotencyKey: c.intent.DedupeID,",
+    "new": "idempotencyKey: model.CommentMentionIdempotencyKey(c.intent.PostID, c.intent.Target, c.read.Delivery),"
+   }
+  ],
+  "expect": [
+   "want one send"
+  ]
  }
 ]

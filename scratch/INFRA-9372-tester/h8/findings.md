@@ -1,0 +1,1 @@
+- Clean guard (h8/clean.log, -count=1): 3 passed, 0 failed, 0 skipped: TestEveryCommentRouteRefusesAnOwnerlessComment 29.60 s, TestTheReferenceReadsSkipAnOwnerlessComment 7.75 s, TestAShortIDSkipsAnOwnerlessComment 3.86 s.

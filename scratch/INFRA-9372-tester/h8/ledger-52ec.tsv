@@ -1,0 +1,27 @@
+k01	g1	ownerless_comment_walk_test.go:663: the keyed edit of the ownerless comment: status=400 body={"code":"OWNER_INVALID","error":"owner requires exactly one issue or artifact"}
+k02	g1	ownerless_comment_walk_test.go:284: PUT /api/v2/comments/{id}/state accepted of d7ac1ec2-eb4e-47f7-9276-e17b7263af8c under its own credential: status=400 body={"code":"OWNER_INVALI
+k03	g1	ownerless_comment_guard_test.go:575: /api/v1/issues/TOUR1-1/references as a person: status=200, and the answer holds "Heronsong": {"members":[{"artifact":{"id":"ffe1f5e9-65b1-4eeb-
+k04	g1	ownerless_comment_guard_test.go:555: GET /api/v1/references?to=dispatch%3A%2F%2FTOUR1-1%2Fcomment%2F3a728849-2bb9-4488-8757-594f35778d29 as a person: status=200, and the answer hol
+k05	g1	ownerless_comment_guard_test.go:533: GET /api/v1/references?to=dispatch%3A%2F%2FTOUR1-1%2Fcomment%2F08073d47-b4df-4482-822b-f883b4e2cabd as a person: status=200, and the answer hol
+k06	g1	ownerless_comment_guard_test.go:689: /api/v1/comments/391c7782-8332 as a person: status=409, and the answer holds "Heronsong": {"candidates":[{"kind":"comment","id":"391c7782-8332-
+k07	g1	ownerless_comment_walk_test.go:70: GET /api/v1/comments/{id}/blocks starts /comments/{id}, and its table entry does not name its {id} a comment
+k08	g2	ownerless_comment_walk_test.go:653: GET /api/v1/asks/{id} of a63e57f5-e154-4eca-ad85-ec78d429b92b: status=200, and the answer holds "Heronsong": Heronsong opens this comment.
+k09	g2	ownerless_comment_walk_test.go:292: DELETE /api/v2/comments/{id}  of ebe25df4-2fec-434f-9b55-9dde4b567975 naming a run no one recorded: status=404 body={"code":"GOING_REQUEST_NOT_F
+k10	g2	ownerless_comment_guard_test.go:643: the read of several records on /api/v1 as a person: status=200 body={"items":[{"read":"/api/v1/comments/d308583b-fabd-44a6-87bd-ca9835028727","
+k11	g2	ownerless_comment_walk_test.go:318: DELETE /api/v1/comments/{id} of 03420993-a4a7-4053-9cef-63ac5c239f24: status=403 body={"code":"THREAD_FORBIDDEN","error":"comment 03420993-a4a7-
+k12	g2	ownerless_comment_walk_test.go:608: GET /api/v1/agents/session-tour-recipient/answers: status=200, and the answer holds "Heronsong": {"session_id":"session-tour-recipient","since":
+k13	g2	ownerless_comment_walk_test.go:284: DELETE /api/v1/comments/{id} of a23cf40f-98ec-4b07-a9e2-a8fac1e3d2b9 under a session's token that names a project: status=403 body={"code":"THRE
+k14	g2	ownerless_comment_walk_test.go:596: PUT /api/v1/me/threads/{id}/read of the ownerless thread: status=403 body={"code":"THREAD_FORBIDDEN","error":"comment 78fde64f-fdd7-4b3c-a2cb-07
+k15	g3	ownerless_comment_walk_test.go:284: DELETE /api/v1/comments/{id} of 405e070b-994e-4562-9b3b-5775237dba97 under its own credential, beside a private project: status=404 body={"code"
+k16	g3	ownerless_comment_walk_test.go:280: DELETE /api/v1/comments/{id} of 12d18399-14d2-4871-bf22-dcdfa091e592 under no credential answers otherwise than an id no row has:
+k17	g3	ownerless_comment_walk_test.go:492: DELETE /api/v1/comments/{id} under a person's token and an empty object, without a key, sent the message 2dbcff38-26f3-4474-a8e7-7595b139cfde he
+k18	g3	ownerless_comment_body_test.go:100: DELETE /api/v1/comments/{id} of a comment on an issue with a body cut short of its declared length: status=500 body={"code":"INTERNAL","error":"
+k19	g3	ownerless_comment_body_test.go:169: PATCH /api/v1/comments/{id} of a comment on an issue under a key of its own, its whole body sent and its sender's side then closed: first answer
+k20	g3	ownerless_comment_body_test.go:169: PATCH /api/v1/comments/{id} of a comment on an issue under a key in flight, a different whole body sent and its sender's side then closed: first
+k21	g3	ownerless_comment_probe_test.go:94: GET /api/v1/comments/{id} of the message whose copy committed after the first run: status=200 body={"comment":{"id":"894d559f-54e7-44c1-b9c1-d3e
+k22	g4	ownerless_comment_walk_test.go:346: DELETE /api/v1/comments/{id} under a person's credential answers a message's id that no comment holds otherwise than an id no row holds:
+k22x	g4	ownerless_comment_walk_test.go:346: DELETE /api/v2/comments/{id}  under a person's credential and a key answers a message's id that no comment holds otherwise than an id no row hol
+k23a	g4	ownerless_comment_probe_test.go:144: request_keys holds 1 rows under ownerless-probe-claimed-156957cc-6069-474a-b352-b6d42196e205 after the refusal, want none
+k23b	g4	ownerless_comment_probe_test.go:136: the refusal names the key "ownerless-probe-claimed-2fadac8e-a5d4-47b4-aa73-b23c41ee7fdc", want no key named on it
+k24	g5	ownerless_comment_walk_test.go:346: DELETE /api/v1/comments/{id} under a person's credential answers a message's id that no comment holds otherwise than an id no row holds:
+k25	g5	ownerless_comment_walk_test.go:280: POST /api/v1/comments/{id}/reply of a2586f31-639e-4fb4-9ead-88cfe2276cc6 under a browser's sign-in with no bearer, the X-Dispatch-User the test 
