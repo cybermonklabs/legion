@@ -199,6 +199,7 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 		"DISPATCH_WEB_DIST=" + t.TempDir(),
 		"DISPATCH_SERVER_URL=http://127.0.0.1:" + port,
 		"GOGC=25",
+		"GOMEMLIMIT=off",
 		memoryTestCollectEnv + "=1",
 	}
 	command.Env = append(command.Env, h.env...)
