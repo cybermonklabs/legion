@@ -115,9 +115,6 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.followKeptMerge(ctx, tx, started.Key); err != nil {
 		return nil, err
 	}
-	if err := e.rereadLinks(ctx, tx, started.Key); err != nil {
-		return nil, err
-	}
 	if err := e.publishWait(ctx, tx, started); err != nil {
 		return nil, err
 	}

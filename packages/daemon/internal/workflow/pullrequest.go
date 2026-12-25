@@ -34,13 +34,7 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if notice := pr.ConflictNotice; notice != nil && (notice.Head != pr.HeadSHA || (recorded != nil && recorded.HeadSHA != pr.HeadSHA)) {
 		pr.ConflictNotice = nil
 	}
-	recording := false
 	if recorded == nil {
-		other, err := linkedRow(ctx, e.store, e.cfg.RepositoryRenames, tx, pr.Repo, pr.Number)
-		if err != nil {
-			return err
-		}
-		recording = other == nil
 		issue, err := e.store.Issue(ctx, tx, pr.Issue)
 		if err != nil {
 			return err
@@ -72,11 +66,6 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	}
 	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
 		return err
-	}
-	if recording {
-		if err := e.noteRecorded(ctx, tx, pr); err != nil {
-			return err
-		}
 	}
 	if recorded != nil && !pullRequestNews(*recorded, pr) {
 		return nil
@@ -229,7 +218,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		if err != nil || left {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.readUnrecordedLink(ctx, tx, fact.Repo, fact.Number, "merged")
+		return intake.Result{}, nil
 	}
 	if pr.State == record.PullRequestMerged {
 		return intake.Result{}, nil

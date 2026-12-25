@@ -201,17 +201,6 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 			submitted.Repo, submitted.Number, err))
 		return
 	}
-	submitted.ReviewID, submitted.SubmittedAt = review.ID, review.SubmittedAt
-	fact := intake.PullRequestReview{Repo: submitted.Repo, Number: submitted.Number, ID: review.ID, SubmittedAt: review.SubmittedAt,
-		State: githubReviewStates[submitted.Event], CommitID: review.CommitID, HeadSHA: submitted.Head, Author: review.User.Login, Body: review.Body,
-		Submitted: &submitted}
-	if _, err := s.apply(ctx, "api", "review-submitted:"+submitted.Request, fact,
-		submissionRecorder{records: s.records, submitted: submitted, assignment: target.assignment}); err != nil {
-		s.logRequestFailure(r, err, "api: apply a review the daemon submitted", "issue", grant.Issue, "review", review.ID)
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", fmt.Sprintf(
-			"GitHub took review %d, and the daemon could not record it; submit the same review again to recover the earlier review", review.ID))
-		return
-	}
 	s.writeAnswer(w, r, AnswerReviewSubmit, http.StatusOK, ReviewSubmitResponse{ReviewID: review.ID, Head: submitted.Head})
 }
 
@@ -480,17 +469,4 @@ func sameReviewComments(got, want []ReviewComment) bool {
 		counts[comment]--
 	}
 	return true
-}
-
-type submissionRecorder struct {
-	records    record.Store
-	submitted  record.SubmittedReview
-	assignment *record.ReviewAssignment
-}
-
-func (h submissionRecorder) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
-	if err := h.records.PutSubmittedReview(ctx, tx, h.submitted); err != nil || h.assignment == nil {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, h.records.CompleteReviewAssignment(ctx, tx, *h.assignment)
 }

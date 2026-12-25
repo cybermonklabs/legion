@@ -5326,28 +5326,28 @@ func (r *outbox) mergedHeadFromGitHub(ctx context.Context, issue record.Issue) (
 	return pull.Head.SHA, nil
 }
 
-func (r *outbox) pullRequestOnGitHub(ctx context.Context, issue record.Issue, number int) (githubrest.PullRequest, ghrepo.Repository, error) {
+func (r *outbox) pullRequestOnGitHub(ctx context.Context, issue record.Issue, number int) (githubPullRequest, ghrepo.Repository, error) {
 	recorded, err := issue.Repository()
 	if err != nil {
-		return githubrest.PullRequest{}, ghrepo.Repository{}, err
+		return githubPullRequest{}, ghrepo.Repository{}, err
 	}
 	return r.pullRequestOnGitHubIn(ctx, recorded, number)
 }
 
-func (r *outbox) pullRequestOnGitHubIn(ctx context.Context, recorded ghrepo.Repository, number int) (githubrest.PullRequest, ghrepo.Repository, error) {
+func (r *outbox) pullRequestOnGitHubIn(ctx context.Context, recorded ghrepo.Repository, number int) (githubPullRequest, ghrepo.Repository, error) {
 	if r.tokens == nil {
-		return githubrest.PullRequest{}, ghrepo.Repository{}, errors.New("the outbox has no GitHub App token manager")
+		return githubPullRequest{}, ghrepo.Repository{}, errors.New("the outbox has no GitHub App token manager")
 	}
 	reading, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
 	repo := r.repositories.serving(recorded)
 	github, err := implementClient(reading, r.tokens, r.githubAPI, repo)
 	if err != nil {
-		return githubrest.PullRequest{}, ghrepo.Repository{}, fmt.Errorf("mint the implement App token for %s: %w", repo, err)
+		return githubPullRequest{}, ghrepo.Repository{}, fmt.Errorf("mint the implement App token for %s: %w", repo, err)
 	}
-	var pull githubrest.PullRequest
+	var pull githubPullRequest
 	if err := github.Get(reading, fmt.Sprintf("/pulls/%d", number), &pull); err != nil {
-		return githubrest.PullRequest{}, ghrepo.Repository{}, err
+		return githubPullRequest{}, ghrepo.Repository{}, err
 	}
 	return pull, repo, nil
 }
