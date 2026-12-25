@@ -635,6 +635,7 @@ go_test(
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
+        "//packages/envoy/oplimit",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
@@ -901,8 +902,10 @@ go_tagged_test(
             "TestTheAgentHoldsNoSecret",
         ]),
     ],
-    deadline = 120,
+    deadline = 60,
+    size = "small",
     tag = "multiprocess",
+    timeout = "short",
 )
 
 # keep
