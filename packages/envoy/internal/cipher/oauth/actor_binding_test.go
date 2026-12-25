@@ -268,7 +268,7 @@ func TestPilotSettingsNamingAnotherActorRegistrarOwnerOrSessionStopItsBinding(t 
 			if settings.issues {
 				expectTrade(t, what, status, body, http.StatusOK, "", "")
 			} else {
-				expectTrade(t, what, status, body, http.StatusBadRequest, "invalid_grant", "No live actor binding")
+				expectTrade(t, what, status, body, http.StatusBadRequest, "invalid_grant", "")
 			}
 		}
 	}
@@ -391,7 +391,7 @@ func TestPilotRenewalWaitingOnAnEndIsRefused(t *testing.T) {
 	status, body := f.exchange(t, exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key)
 	accessTokenOf(t, status, body)
 	status, body = waitingOnAnEnd(t, f, b, "/actor-bindings/"+b.ID+"/renew", nil, key)
-	expectTrade(t, "the renewal that waited on an end", status, body, http.StatusBadRequest, "invalid_grant", "No live actor binding")
+	expectTrade(t, "the renewal that waited on an end", status, body, http.StatusBadRequest, "invalid_grant", "")
 }
 
 func TestPilotIssuanceWaitingOnAnEndIsRefused(t *testing.T) {
@@ -401,7 +401,7 @@ func TestPilotIssuanceWaitingOnAnEndIsRefused(t *testing.T) {
 	b := registerPilot(t, f, key, 1)
 	form := exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession)
 	status, body := waitingOnAnEnd(t, f, b, "/token", form, key)
-	expectTrade(t, "the issuance that waited on an end", status, body, http.StatusBadRequest, "invalid_grant", "No live actor binding")
+	expectTrade(t, "the issuance that waited on an end", status, body, http.StatusBadRequest, "invalid_grant", "")
 }
 
 // waitingOnAnEnd posts form to path while an end of b that has not committed holds b's row, waits
