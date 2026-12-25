@@ -1,3 +1,16 @@
+diff --git a/toolchain/private/defs.bzl b/toolchain/private/defs.bzl
+index f900205..4f0ac2a 100644
+--- a/toolchain/private/defs.bzl
++++ b/toolchain/private/defs.bzl
+@@ -67,7 +67,7 @@ def _target_macos(gocpu, zigcpu):
+         includes = [
+             "libunwind/include",
+             "libc/darwin",
+-            "libc/include/any-macos-any",
++            "libc/include/any-darwin-any",
+         ] + _INCLUDE_TAIL,
+         linkopts = ["-Wl,-headerpad_max_install_names"],
+         dynamic_library_linkopts = ["-Wl,-undefined=dynamic_lookup"],
 diff --git a/toolchain/private/zig_sdk.bzl b/toolchain/private/zig_sdk.bzl
 index c7b8129..c3e40e9 100644
 --- a/toolchain/private/zig_sdk.bzl
