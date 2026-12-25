@@ -84,8 +84,11 @@ func TestTheMarkPopulationConstantsNameTheirTerms(t *testing.T) {
 	if topology.MarkStandingMax != 21_700 || topology.MarkWindowMinutes != 216*60 || topology.MarkTombstoneKeepMinutes != 96*60 {
 		t.Errorf("M, W and the tombstone keep are %d, %d and %d minutes, want 21,700, 216 hours and 96 hours", topology.MarkStandingMax, topology.MarkWindowMinutes, topology.MarkTombstoneKeepMinutes)
 	}
-	if topology.RestoredRecordWindow+topology.RepairReportPoll != 61*time.Minute {
-		t.Errorf("the restored-record window %s and the repair report's poll %s bound a repair's follow-up at %s, want 61 minutes", topology.RestoredRecordWindow, topology.RepairReportPoll, topology.RestoredRecordWindow+topology.RepairReportPoll)
+	if topology.RestoredRecordWindow != 60*time.Minute {
+		t.Errorf("the restored-record window is %s, want 60 minutes", topology.RestoredRecordWindow)
+	}
+	if topology.RepairReportPoll != time.Minute {
+		t.Errorf("the repair report's poll is %s, want one minute", topology.RepairReportPoll)
 	}
 }
 
