@@ -2923,27 +2923,32 @@ fake Dispatch, with the real curl, in about a second; the `test-x86_64` legs run
 ## Measuring Dispatch's statements and its write routes on the seeded database
 
 These are INFRA-325's own measurements: every changed statement's plan and time (A8), and the
-median wall time of the six write routes the new triggers slow (A9). Both run against the seeded
-measurement database `cmd/dispatch-seed` fills, never against a test database and never against
-production. `DISPATCH_BENCH_DATABASE_URL` is the one gate: CI leaves it unset, so CI runs no
-measurement.
+median wall time of the six write routes the new triggers slow (A9).
+The shared-corpus measurements use the `cmd/dispatch-seed` database named by `DISPATCH_BENCH_DATABASE_URL`, never production.
 
 ### The statement timings
 
 `internal/dispatch/benchtime` is the runner, and each package that owns statement texts carries
 its own `statement_timing_test.go`, all named `TestStatementTimings`: `internal/dispatch/api`,
-`internal/dispatch/refs`, `internal/dispatch/docs`, `internal/dispatch/sessionanswers` and
+`internal/dispatch/refs`, `internal/dispatch/docs` and
 `internal/dispatch/legion/metrics`, whose one run takes a database `main`'s seeder filled and migrates it itself (its doc comment says how).
 `Pair` takes a named pair of statement texts with their arguments, runs `EXPLAIN (ANALYZE, BUFFERS)` of each alternately on one connection, reports planning plus execution as the median of runs 2 to 12, prints both plans and fails when the after text's median is not below the before text's.
 `Report` is that same two-sided reading with no bound, for a statement whose gain is real but smaller than the run-to-run spread of the parts it shares a statement with: the gate then sits on the piece whose text differs, as a pair of its own.
 `PairBuffers` reads the shared buffers of each side's top plan node, under the plan made for its values and under the generic plan, prints each count with its plan, and fails when the after text does not read fewer under each plan.
 The runner records the server settings it found and the subjects it bound (the largest project, its most heavily linked issue, the most anchored document, five sessions, an embedding, three words, and the start of the agents' answers window with its three sessions), each read from the database at run time, so a re-seed moves them with it.
-A database seeded before the seed wrote deliveries holds no answers subjects, so every package's `TestStatementTimings` then fails when it binds its subjects: seed the database again with this checkout's `cmd/dispatch-seed`.
+A database seeded before the seed wrote deliveries holds no answers subjects, so this shared-corpus run fails when it binds its subjects: seed the database again with this checkout's `cmd/dispatch-seed`.
 
 ```bash
 cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> \
   go test -run TestStatementTimings -v -count=1 -timeout 90m \
-  ./internal/dispatch/api ./internal/dispatch/refs ./internal/dispatch/docs ./internal/dispatch/sessionanswers
+  ./internal/dispatch/api ./internal/dispatch/refs ./internal/dispatch/docs
+```
+
+For the session-answers SQL comparison, run the manual Bazel target.
+It seeds its own database with deliveries inside and outside the answers window.
+
+```bash
+bazel test --config=ci //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_measurements_test
 ```
 
 A statement whose gain needs a table a migration of this release adds has no such pair, because one schema cannot hold both sides of it.

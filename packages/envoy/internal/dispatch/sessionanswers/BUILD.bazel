@@ -1,8 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The measurement on a seeded database that benchtime.DatabaseURLEnv names, which no CI
-# configuration gives: sessionanswers_test skips it and sessionanswers_measurements_test, tagged
-# manual, runs it by hand, so no CI run reports its skip as a pass.
 # keep
 MEASUREMENTS = ["TestStatementTimings"]
 
@@ -37,6 +34,7 @@ go_test(
         "changes_test.go",
         "latency_test.go",
         "main_query_test.go",
+        "measurement_fixture_test.go",
         "pause_test.go",
         "sessionanswers_test.go",
         "statement_timing_test.go",
@@ -54,6 +52,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/answerswindow",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/model",
@@ -67,7 +66,6 @@ go_test(
     ],
 )
 
-# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
 # keep
 go_test_part(
     name = "sessionanswers_measurements_test",
@@ -77,7 +75,7 @@ go_test_part(
         anchored(MEASUREMENTS),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/sessionanswers/sessionanswers_measurements_test.tsv",
-    env_inherit = ["DISPATCH_BENCH_DATABASE_URL"],
+    services = ["postgres"],
     tags = [
         "ci-excluded",
         "manual",

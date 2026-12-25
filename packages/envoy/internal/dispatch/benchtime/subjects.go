@@ -124,6 +124,13 @@ func bindSubjects(t *testing.T, conn *pgx.Conn) Subjects {
 	return subjects
 }
 
+func (r *Runner) AnswerSubjects(t *testing.T) (time.Time, []AnswerSession) {
+	t.Helper()
+	since, sessions := answerSubjects(t, r.conn)
+	t.Logf("measurement subjects: answers_since=%s answer_sessions=%v", since.Format(time.RFC3339Nano), sessions)
+	return since, sessions
+}
+
 func answerSubjects(t *testing.T, conn *pgx.Conn) (time.Time, []AnswerSession) {
 	t.Helper()
 	answers, err := answerswindow.Read(context.Background(), conn)
