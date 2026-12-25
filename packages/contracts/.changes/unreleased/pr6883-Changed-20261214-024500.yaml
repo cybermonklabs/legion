@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  The OpenAPI documents of the search routes no longer name `503 SEARCH_ITEMS_NOT_FILLED` or
-  `503 SEARCH_COVERAGE_NOT_FILLED`: the search items fill and the coverage counts' first fill left
-  the server, so no search of the present and no read of `GET /api/v1/search/coverage` or
-  `GET /api/v2/search-coverage` answers either.
-time: 2026-12-14T02:45:00Z
-custom:
-    Issue: pr6883

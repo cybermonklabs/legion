@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Delivery-rank answers, issue and project events, and the issue and project reads carry revisions
+  for the rank inputs. A status change advances an issue's revision only into or out of done.
+  Unrelated issue changes no longer make a revision-aware daemon discard a current delivery-rank
+  decision.
+time: 2026-12-12T07:50:11Z
+custom:
+  Issue: INFRA-9068

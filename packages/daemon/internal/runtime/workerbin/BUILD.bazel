@@ -14,10 +14,12 @@ go_library(
 
 go_test(
     name = "workerbin_test",
+    size = "medium",
     srcs = [
         "workerbin_fork_test.go",
         "workerbin_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/workerbin/workerbin_test.tsv",
     data = [
         "//packages/daemon:docker/gh",  # keep
     ],
@@ -26,6 +28,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/testwait",
         "//packages/envoy/testexec",
     ],
 )

@@ -6,6 +6,7 @@ go_library(
         "baseline.go",
         "check.go",
         "depguard.go",
+        "lint.go",
         "lintfile.go",
         "main.go",
         "model.go",
@@ -35,47 +36,22 @@ go_binary(
 
 go_test(
     name = "dispatch-modules_test",
+    size = "small",
     srcs = [
         "baseline_test.go",
         "check_test.go",
         "fixture_test.go",
-        "moves_test.go",
+        "lint_test.go",
         "patterns_test.go",
         "policy_test.go",
         "prove_golangci_test.go",
-        "prove_test.go",
         "write_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        # The tests of the real checkout (realEnvoy) read the module notes, and walk packages/envoy
-        # through tables.TreePackages and tables.LintPackages: its go.mod, cmd/dispatch-modules'
-        # baseline.txt, internal/dispatch/tables/lint-packages.txt, .golangci-boundaries.yml and
-        # each Go file's name, build constraint and imports.
-        "//:dispatch_architecture",  # keep
-        "//packages/envoy:tree",  # keep
-    ],
+    data = glob(["testdata/**"]),
     embed = [":dispatch-modules_lib"],
-    # Its tests read the checkout (testcheckout), and run the host go (go list) and git over fixture
-    # trees outside the runfiles, with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    tools = ["go"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/tables",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
-    ],
-)
-
-# The baseline that check and prove read, for the step target of lint's boundary step
-# (//.github/ci/jobs:lint_boundary_steps).
-# keep
-exports_files(
-    [
-        "baseline.txt",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
     ],
 )

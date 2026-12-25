@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -561,8 +560,9 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 // embedder has answered (decideIdentitySteps), it drops each vector another identity made and
 // re-admits each other row dead under another identity; and it logs one line with what it
 // changed, whether it skipped those two steps, which identity is active, and the coverage that
-// leaves (Coverage). A report that fails while ctx is live is logged at WARN with what the
-// pass changed and fails nothing: the steps before it are done, and a pass that failed on its report alone would
+// leaves (Coverage). A report that fails while ctx is live is logged with what the pass changed,
+// at INFO when the counts are not filled yet (ErrCoverageNotFilled) and otherwise at WARN, and
+// fails nothing: the steps before it are done, and a pass that failed on its report alone would
 // be run again whole every identityRecheckInterval for as long as the report failed
 // (runCoverage).
 // Every step is a statement of at most coverageStatementRows rows in its own short transaction,
@@ -624,6 +624,12 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 		if ctx.Err() != nil {
 			return identityRun{}, fmt.Errorf("coverage pass: %w", err)
 		}
+		// The counts loop fills the counts only once the server listens, after this pass has
+		// started, so the first start after the migration that made them finds them not filled.
+		if errors.Is(err, ErrCoverageNotFilled) {
+			slog.Info("dispatch embedqueue: coverage pass; the search coverage counts are not filled yet, so it reports no coverage", changed...)
+			return steps, nil
+		}
 		slog.Warn("dispatch embedqueue: coverage pass report failed", append([]any{"error", err}, changed...)...)
 		return steps, nil
 	}
@@ -658,8 +664,8 @@ func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 	return steps, nil
 }
 
-// runCoverage runs Cover once at start, and the identity steps and the step that records issue
-// sources (recordIssueSources) every identityRecheckInterval (jittered) after it, for as long as
+// runCoverage runs the coverage pass (Cover) once at start, then repeats the identity and
+// recordIssueSources steps after each duty.Jittered(identityRecheckInterval) wait, for as long as
 // the process runs. Writes reach the queue through their triggers in their own transactions, so
 // the rest of the pass - what no trigger saw - has nothing new to find until the next boot.
 //
@@ -804,6 +810,12 @@ const coverageDeltaBound = 100000
 // CoverageDeltaBound returns the most unfolded delta rows the search coverage report reads.
 func CoverageDeltaBound() int { return coverageDeltaBound }
 
+// ErrCoverageNotFilled is what Coverage answers while no fill of the coverage counts has ended
+// since the migration that made them (search_coverage_filled holds no row): the counts loop fills
+// them in the background after the server listens (RunCounts), and until a fill ends the counts
+// hold nothing to answer. The route answers it 503 SEARCH_COVERAGE_NOT_FILLED.
+var ErrCoverageNotFilled = errors.New("the search coverage counts are not filled yet")
+
 // ErrCoverageFoldBehind is what Coverage answers when it read more than coverageDeltaBound delta
 // rows: the counts are the base rows plus every delta row not yet folded into them, and the report
 // refuses rather than read more. The route answers it 503 SEARCH_COVERAGE_FOLD_BEHIND with its
@@ -815,6 +827,8 @@ var ErrCoverageFoldBehind = fmt.Errorf(
 // now() answer every count and every age. $1 is the identity, the empty string when none is
 // configured, and then no item is current. It reads:
 //
+//   - search_coverage_filled's one row, by its key: whether a fill has ended
+//     (ErrCoverageNotFilled);
 //   - every base row (search_coverage_counts) and at most coverageDeltaBound + 1 delta rows
 //     (search_coverage_deltas), with how many delta rows it read (ErrCoverageFoldBehind), summed by
 //     class: a class is (kind, model, matched, dead), as the counting triggers and the recount
@@ -885,7 +899,7 @@ var coverageReadStatement = func() string {
 			      select kind, model, matched, dead, items from deltas) kept
 			group by kind, model, matched, dead
 		)
-		select (select count(*) from deltas), counted.*
+		select (select count(*) from deltas), exists (select 1 from search_coverage_filled where id), counted.*
 		from (` + strings.Join(arms, "\n\t\tunion all ") + `) counted`
 }()
 
@@ -924,8 +938,7 @@ func CoverageStatementTimeout() string {
 // coverageStatementTimeout's doing, or an operator's pg_cancel_backend, which counted nothing
 // either. A caller whose own context ended gets the error of that, not a timeout of the server's.
 func coverageFailed(ctx context.Context, err error) error {
-	var pgErr *pgconn.PgError
-	if ctx.Err() == nil && errors.As(err, &pgErr) && pgErr.Code == "57014" {
+	if store.ReadCancellation(ctx, err) == store.TimedOut {
 		return fmt.Errorf("search coverage: %w: %w", ErrCoverageTimedOut, err)
 	}
 	return fmt.Errorf("search coverage: %w", err)
@@ -1032,8 +1045,8 @@ func planCoverage(ctx context.Context, tx pgx.Tx) error {
 // theirs. An uncovered kind is in no total: it has no vector to be behind on.
 //
 // It reads the counts the writes keep (coverageRead), in one statement, and never counts an item's
-// rows: it answers ErrCoverageFoldBehind when more than coverageDeltaBound delta rows
-// wait for the fold, and otherwise the counts.
+// rows: it answers ErrCoverageNotFilled while no fill has ended, ErrCoverageFoldBehind when more
+// than coverageDeltaBound delta rows wait for the fold, and otherwise the counts.
 //
 // It reads in a read-only transaction whose statement runs under coverageStatementTimeout, and a
 // statement Postgres ends at that bound while ctx is live answers ErrCoverageTimedOut
@@ -1073,10 +1086,10 @@ func Coverage(ctx context.Context, database *store.Store, identity string) (mode
 // transaction its caller holds and has set as the statement runs under: Coverage's read-only
 // transaction, once it has bounded the statement and planCoverage has set its settings, and the
 // repeatable-read transaction of a test that compares the answer with main's coverage statements
-// at one snapshot. It answers ErrCoverageFoldBehind when the statement read more than
-// coverageDeltaBound delta rows, and otherwise the report: each covered kind's counts with
-// lacking computed here, an oldest lacking age past the statement's now() read as 0,
-// each not-indexed kind's items, and the totals.
+// at one snapshot. It answers ErrCoverageNotFilled while no fill has ended, ErrCoverageFoldBehind
+// when the statement read more than coverageDeltaBound delta rows, and otherwise the report: each
+// covered kind's counts with lacking computed here, an oldest lacking age past the statement's
+// now() read as 0, each not-indexed kind's items, and the totals.
 func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.SearchCoverage, error) {
 	var report model.SearchCoverage
 	if identity != "" {
@@ -1100,11 +1113,12 @@ func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.Search
 	}
 	defer rows.Close()
 	var deltaRows int64
+	var filled bool
 	for rows.Next() {
 		var kind string
 		var indexed bool
 		var counts model.SearchCoverageCounts
-		if err := rows.Scan(&deltaRows, &kind, &indexed, &counts.Items, &counts.Current, &counts.Failed, &counts.OldestLackingSeconds); err != nil {
+		if err := rows.Scan(&deltaRows, &filled, &kind, &indexed, &counts.Items, &counts.Current, &counts.Failed, &counts.OldestLackingSeconds); err != nil {
 			return model.SearchCoverage{}, coverageFailed(ctx, err)
 		}
 		if !indexed {
@@ -1130,7 +1144,10 @@ func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.Search
 	if err := rows.Err(); err != nil {
 		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}
-	if deltaRows > coverageDeltaBound {
+	switch {
+	case !filled:
+		return model.SearchCoverage{}, ErrCoverageNotFilled
+	case deltaRows > coverageDeltaBound:
 		return model.SearchCoverage{}, ErrCoverageFoldBehind
 	}
 	for _, counts := range kinds {

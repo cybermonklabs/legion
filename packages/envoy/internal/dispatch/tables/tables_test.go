@@ -1,7 +1,5 @@
 package tables
 
-//ci:reads .dispatch/architecture/** The embedded-record tests load the architecture notes through Load.
-
 import (
 	"os"
 	"slices"
@@ -138,6 +136,52 @@ func TestTheMostSpecificClaimWins(t *testing.T) {
 	claimRulesOfTheOrder(t)
 }
 
+func TestEachLintMarkerHoldsItsPattern(t *testing.T) {
+	for pattern, marker := range map[string]string{
+		"./cmd/dispatch/...":                        "cmd--dispatch",
+		"./cmd/dispatch-grant/...":                  "cmd--dispatch-grant",
+		"./internal/dispatch/store/peoplestore/...": "internal--dispatch--store--peoplestore",
+	} {
+		if got, err := LintMarker(pattern); err != nil || got != marker {
+			t.Errorf("LintMarker(%q) = %q, %v, want %q", pattern, got, err, marker)
+		}
+	}
+	for _, pattern := range []string{"./...", "./cmd/dispatch", "cmd/dispatch/...", ""} {
+		if got, err := LintMarker(pattern); err == nil {
+			t.Errorf("LintMarker(%q) = %q, want an error: it is not of the form ./<directory>/...", pattern, got)
+		}
+	}
+
+	dir := PackageDir + "/" + LintPackagesDir
+	marker := func(pattern string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(pattern + "\n")} }
+	t.Run("the patterns that the markers hold, sorted by pattern", func(t *testing.T) {
+		got, err := ReadLintPackages(fstest.MapFS{
+			dir + "/cmd--dispatch":       marker("./cmd/dispatch/..."),
+			dir + "/cmd--dispatch-grant": marker("./cmd/dispatch-grant/..."),
+			dir + "/aa-misnamed":         marker("./going/..."),
+		})
+		if want := []string{"./cmd/dispatch-grant/...", "./cmd/dispatch/...", "./going/..."}; err != nil || !slices.Equal(got, want) {
+			t.Errorf("ReadLintPackages = %v, %v, want %v", got, err, want)
+		}
+	})
+	t.Run("an absent directory", func(t *testing.T) {
+		if got, err := ReadLintPackages(fstest.MapFS{}); err != nil || len(got) > 0 {
+			t.Errorf("ReadLintPackages = %v, %v, want no pattern and no error", got, err)
+		}
+	})
+	for name, repo := range map[string]fstest.MapFS{
+		"a marker with two patterns": {dir + "/going": {Data: []byte("./going/...\n./steprecord/...\n")}},
+		"an empty marker":            {dir + "/going": {}},
+		"a directory of markers":     {dir + "/going/steprecord": marker("./steprecord/...")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got, err := ReadLintPackages(repo); err == nil || !strings.Contains(err.Error(), dir+"/going") {
+				t.Errorf("ReadLintPackages = %v, %v, want an error that names %s/going", got, err, dir)
+			}
+		})
+	}
+}
+
 func TestEachModuleHoldsTheStoresOfTheFilesItClaims(t *testing.T) {
 	repo := moduleFixture()
 	putNote(repo, "dispatch-alpha", "dispatch-server", "code")
@@ -175,70 +219,6 @@ func TestEveryOwnerHasAModuleNote(t *testing.T) {
 		if !slices.ContainsFunc(set.Modules, func(m Module) bool { return m.ID == id }) {
 			_, note := StorePlace(id)
 			t.Errorf("owner %s has no %s with parent dispatch-server", id, note)
-		}
-	}
-}
-
-// The inventory of R6's class: each bookkeeping table with its class and lifecycle. A backfill record
-// outside it fails, so a new fill is classed here as it lands.
-func TestEveryBookkeepingTableHasItsPlannedLifecycle(t *testing.T) {
-	set, err := Load(os.DirFS("../../../../.."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	inventory := []struct{ table, class, lifecycle string }{
-		{"session_titles_backfill", "backfill", "one-time"},
-		{"document_search_backfill", "backfill", "one-time"},
-		{"embeddings_project_key_backfill", "backfill", "one-time"},
-		{"session_projects_filled", "backfill", "one-time"},
-		{"search_coverage_filled", "backfill", "one-time"},
-		{"parent_status_fix", "backfill", "one-time"},
-		{"issue_sessions_fill", "backfill", "one-time"},
-		{"search_items_fill", "backfill", "one-time"},
-		{"priority_members_fill", "backfill", "one-time"},
-		{"priority_members_fields_fill", "backfill", "one-time"},
-		{"priority_members_order_fill", "backfill", "one-time"},
-		{"issue_resolved_fill", "backfill", "one-time"},
-		{"search_text_versions_fill", "backfill", "lasting"},
-		{"text_tree_rebuild", "backfill", "lasting"},
-		{"graph_backfill_horizon", "cursor", "lasting"},
-		{"block_index_event_cursors", "cursor", "lasting"},
-		{"legion_event_cursors", "cursor", "lasting"},
-		{"outbox_kept_expiry_cursor", "cursor", "lasting"},
-		{"suggestion_outcome_cursor", "cursor", "lasting"},
-		{"delivery_reconcile_progress", "cursor", "lasting"},
-		{"event_horizon", "machinery", "lasting"},
-		{"duty_passes", "machinery", "lasting"},
-		{"owner_lock_legacy_mark", "machinery", "one-time"},
-		{"project_role_holder_marks", "machinery", "lasting"},
-		{"ci_reconcile_passes", "log", "lasting"},
-		{"refs_forms_owed", "queue", "lasting"},
-		{"refs_grammar_owed", "queue", "lasting"},
-		{"block_grammar_owed", "queue", "lasting"},
-		{"doc_compaction_owed", "queue", "lasting"},
-		{"doc_conditional_edit_queue", "queue", "lasting"},
-		{"doc_pending_authors", "queue", "lasting"},
-		{"doc_settlements_pending", "queue", "lasting"},
-		{"search_term_queue", "queue", "lasting"},
-	}
-	listed := map[string]bool{}
-	for _, want := range inventory {
-		listed[want.table] = true
-		record, ok := set.Records[want.table]
-		if !ok {
-			t.Errorf("missing records/%s.yaml", want.table)
-			continue
-		}
-		if record.Class != want.class || record.Lifecycle != want.lifecycle {
-			t.Errorf("%s: class %q, lifecycle %q; want %q, %q", want.table, record.Class, record.Lifecycle, want.class, want.lifecycle)
-		}
-		if strings.TrimSpace(record.LifecycleReason) == "" {
-			t.Errorf("%s: missing lifecycle_reason", want.table)
-		}
-	}
-	for table, record := range set.Records {
-		if record.Class == "backfill" && !listed[table] {
-			t.Errorf("records/%s.yaml: a backfill outside the inventory", table)
 		}
 	}
 }

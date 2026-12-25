@@ -21,30 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sideQuestionKillSweepInterval is the maintenance loop's period
-// (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL) in the two Dispatch processes the test starts, in
-// place of a deployment's minute; the test's own process sets no period. The side question has a
-// minute to be answered, so a successor must have passes within that wait; 100 ms gives it those
-// passes soon after it starts without changing the side question's own wait.
 const sideQuestionKillSweepInterval = 100 * time.Millisecond
 
-// A process killed after a Define commits but before its side question reaches the asking session
-// leaves the question for its successor. The listener holds the first process's send without
-// reading its frame, and closes that connection only after SIGKILL, so neither a graceful drain
-// nor send-error cleanup can settle the question. The successor serves the same database without
-// another Define: it sends the question once under the definition's key while its wait is open,
-// or clears it when the wait has ended. A completed maintenance pass after the frame arrived, or
-// halfway through the wait when no frame arrives, decides when to read the outcome, so a missing
-// send fails on the frames, the person's read and the stored row rather than a wait for that send.
-//
-// Both processes use the same DISPATCH_SIGNING_KEY, as a deployment does: the killed process's
-// registry row is still live when its successor starts, and a different key would make that
-// successor wait for the row to lapse (processes.Register).
 func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
-	// sideQuestionWait is the wait api's sideQuestionWait and cmd/dispatch/README.md give a side
-	// question, independent of when the delivery sweep considers a question ready to send.
 	const sideQuestionWait = time.Minute
 	const writer = "s-define-writer"
 
@@ -70,9 +51,6 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 				case held <- struct{}{}:
 				default:
 				}
-				// With an unread body, a client's close alone does not cancel r.Context().
-				// Hijacking after release closes the connection without reading that body,
-				// including the bytes net/http would otherwise discard when the handler ends.
 				<-release
 				connection, _, err := w.(http.Hijacker).Hijack()
 				if err != nil {
@@ -167,13 +145,14 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	type definitionRow struct {
 		id, writer, question string
 		createdAt            time.Time
+		claimedAt            *time.Time
 	}
 	ctx := testwait.Context(t)
 	readRow := func() (definitionRow, error) {
 		var row definitionRow
 		err := database.Pool.QueryRow(ctx, `
-			select id::text, coalesce(writer, ''), coalesce(agent_question, ''), created_at
-			from definitions where ask_id = $1::uuid`, ask.ID).Scan(&row.id, &row.writer, &row.question, &row.createdAt)
+			select id::text, coalesce(writer, ''), coalesce(agent_question, ''), created_at, side_question_claimed_at
+			from definitions where ask_id = $1::uuid`, ask.ID).Scan(&row.id, &row.writer, &row.question, &row.createdAt, &row.claimedAt)
 		return row, err
 	}
 	type beforeKill struct {
@@ -193,8 +172,11 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 		read := beforeKill{row: row, held: len(held) > 0}
 		return readWith(read, killed.Output), err == nil && read.held
 	}).read.row
-	if committed.writer != writer || committed.question == "" {
-		t.Fatalf("the definition before SIGKILL = %+v, want the writer %q and a non-empty side question", committed, writer)
+	if committed.writer != writer || committed.question == "" || committed.claimedAt == nil {
+		t.Fatalf("the definition before SIGKILL = %+v, want the writer %q and a claimed side question", committed, writer)
+	}
+	if n := len(stand.Requests()); n != 0 {
+		t.Fatalf("the stopped process already made %d model calls, want none while the side question's send is held", n)
 	}
 	wantKey := "definition:" + committed.id
 	if err := killed.Cmd.Process.Kill(); err != nil {
@@ -206,12 +188,11 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	}
 	t.Logf("the killed process's Define request ended with: %v", testwait.Receive(t, "the killed process's Define request to end", posted))
 
-	// The delivery sweep leaves a side question younger than the listener client's window
-	// (dispatchenvoy.CallWindow) to its own process's send. That process is killed, so the test
-	// ages the row past the window instead of waiting it out.
 	const agedBy = dispatchenvoy.CallWindow + time.Second
 	if err := database.Pool.QueryRow(ctx, `
-		update definitions set created_at = created_at - make_interval(secs => $2)
+		update definitions set created_at = created_at - make_interval(secs => $2),
+			heartbeat_at = now() - interval '20 seconds', started_at = now() - interval '20 seconds',
+			side_question_claimed_at = now() - interval '20 seconds'
 		where id = $1::uuid
 		returning created_at`, committed.id, agedBy.Seconds()).Scan(&committed.createdAt); err != nil {
 		t.Fatalf("age definition %s by %s, past the listener client's window: %v", committed.id, agedBy, err)
@@ -296,6 +277,25 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 		t.Fatalf("the successor neither sent the side question once nor cleared it after its wait: frames=%+v; GET=%s decoded=%+v request_error=%v decode_error=%v; row=%+v row_error=%v; created_at=%s successor_healthy=%s qualifying_due=%s wait_until=%s",
 			received, read, defined, readErr, decodeErr, row, rowErr,
 			committed.createdAt.Format(time.RFC3339Nano), healthyAt.Format(time.RFC3339Nano), qualifying.Format(time.RFC3339Nano), until.Format(time.RFC3339Nano))
+	}
+	testwait.Until(t, "the successor defines the words", func() (string, bool) {
+		var meaning, failure string
+		err := database.Pool.QueryRow(ctx, `
+			select coalesce(definitions->0->>'meaning', ''), coalesce(failure, '')
+			from definitions where id = $1::uuid`, committed.id).Scan(&meaning, &failure)
+		if err != nil {
+			t.Fatalf("read the recovered definition: %v", err)
+		}
+		if failure != "" {
+			t.Fatalf("the recovered definition failed: %s", failure)
+		}
+		return meaning, meaning == "The table that keeps the drafts."
+	})
+	if row, err := readRow(); err != nil || row.claimedAt != nil {
+		t.Fatalf("the successor did not settle the sending claim: %+v, %v", row, err)
+	}
+	if n := len(stand.Requests()); n != 1 {
+		t.Fatalf("the successor made %d model calls, want one", n)
 	}
 	t.Logf("the successor's side question was %s: created_at=%s successor_healthy=%s qualifying_due=%s wait_until=%s",
 		branch, committed.createdAt.Format(time.RFC3339Nano), healthyAt.Format(time.RFC3339Nano), qualifying.Format(time.RFC3339Nano), until.Format(time.RFC3339Nano))

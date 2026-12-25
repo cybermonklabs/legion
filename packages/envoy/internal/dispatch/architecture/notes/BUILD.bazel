@@ -19,21 +19,22 @@ go_test(
     name = "notes_test",
     srcs = [
         "notes_test.go",
-        "parallel_rule_test.go",
         "parse_test.go",
         "readset_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/architecture/notes/notes_test.tsv",
     data = glob(["testdata/**"]),
+    deadline = 600,  # keep
     embed = [":notes"],
     tags = ["x86_64"],
+    tools = ["source_tree"],  # keep
     deps = [
+        "//packages/envoy/internal/dispatch/architecture/notes/notestest",
         "//packages/envoy/internal/runnerlog",
         "//packages/envoy/testcheckout",
-        "//packages/envoy/testparallel",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_all",

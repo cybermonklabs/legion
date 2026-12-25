@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An architect merging or enqueuing a pull request follows the base repository's approval rules as GitHub counts them. A standing approval no longer needs to name the current head or be requested again solely because the head moved.
+time: 2026-12-20T16:29:54Z
+custom:
+    Issue: pr11247

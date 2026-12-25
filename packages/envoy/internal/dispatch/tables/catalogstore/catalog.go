@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 )
 
 // DB is the part of a pool or transaction the catalog reads use.
@@ -83,24 +82,6 @@ func ReadFunctions(ctx context.Context, db DB) ([]Function, error) {
 		where n.nspname = 'public' and p.prokind = 'f'
 		order by p.proname, l.lanname, p.oid`)
 	return collect[Function](rows, err, "functions")
-}
-
-// BuiltinFunction is the catalog row for all overloads of a qualified name.
-type BuiltinFunction = sqltree.BuiltinFunction
-
-// ReadBuiltinFunctions lists the functions owned by PostgreSQL or an installed
-// extension, in schema and name order.
-func ReadBuiltinFunctions(ctx context.Context, db DB) ([]BuiltinFunction, error) {
-	// The C collation sorts the catalog's letters in volatility order: i < s < v.
-	rows, err := db.Query(ctx, `
-		select n.nspname::text collate "C" as schema, obj.proname::text collate "C" as name,
-		       max(obj.provolatile::text collate "C") as volatility
-		from pg_catalog.pg_proc obj
-		join pg_catalog.pg_namespace n on n.oid = obj.pronamespace
-		where n.nspname = 'pg_catalog' or `+extensionMember+`
-		group by schema, name
-		order by schema, name`)
-	return collect[BuiltinFunction](rows, err, "built-in and extension functions")
 }
 
 // ReadFunctionDefinitions returns each SQL or PL/pgSQL function's CREATE FUNCTION

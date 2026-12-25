@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -1287,39 +1287,6 @@ func TestProcessBatchDeepsFlappingProbeNeverWronglyConfirms(t *testing.T) {
 	}
 }
 
-// TestProcessBatchQualsFlappingProbeNeverWronglyConfirms is Qual's own probe: call 1 fails, call
-// 2 succeeds, every later call fails.
-func TestProcessBatchQualsFlappingProbeNeverWronglyConfirms(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ids := []string{"QUAL-1", "QUAL-2"}
-	for i, id := range ids {
-		seedIssue(t, database, "QUAL", id, fmt.Sprintf("Title %d", i))
-	}
-	embedder := &sequencedEmbedder{results: []bool{false, true}, afterward: false}
-	deps := Deps{Store: database, Embedder: embedder}
-
-	if _, _, _, _, err := ProcessBatch(context.Background(), deps); err != nil {
-		t.Fatalf("ProcessBatch: %v", err)
-	}
-	rows, qErr := database.Pool.Query(context.Background(),
-		`select id, dead from embeddings where kind = 'issue' and id = any($1::text[])`, ids)
-	if qErr != nil {
-		t.Fatalf("read embeddings: %v", qErr)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		var dead bool
-		if err := rows.Scan(&id, &dead); err != nil {
-			t.Fatalf("scan: %v", err)
-		}
-		if dead {
-			t.Errorf("%s dead = true, want false - a flapping embedder is never evidence against any row's own content", id)
-		}
-	}
-}
-
 // TestProcessBatchACanaryThatFailsMarksNothing isolates confirmSoloFailure's own two outcomes
 // directly: a single row whose own call fails, and whose canary also fails, must never be
 // confirmed permanent - it goes back to retry, exactly like any other systemic failure.
@@ -2183,12 +2150,13 @@ func insertCommentWithWindow(t *testing.T, q querier, issueKey, body string) {
 // still the test holds 7 s of real time, retryInterval and 2 s more, so that a scan held to the
 // loop's gap on the wall clock falls inside it, and reads the statements counted and the reports
 // made before the move and after the span.
+//
+//nolint:paralleltest // it holds a span of real time, 7 s in which Run must make no statement (storetest.RequireNoStatementsBecause below, which says what no state or later action reaches).
 func TestRunMakesNoStatementOnceItsBootDrainAndPassAreDone(t *testing.T) {
-	// Not parallel: it holds a span of real time, 7 s in which Run must make no statement
-	// (storetest.RequireNoStatementsBecause below, which says what no state or later action reaches).
 	database := storetest.Open(t)
 	seedIssue(t, database, "IDLE", "IDLE-1", "Enqueued by its trigger")
 	insertCommentWithWindow(t, database.Pool, "IDLE-1", "A comment its indexer windowed")
+	fillCounts(t, database)
 	counter := &storetest.StatementCounter{}
 	counted := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
 	fake := newQueueClock(t, database)

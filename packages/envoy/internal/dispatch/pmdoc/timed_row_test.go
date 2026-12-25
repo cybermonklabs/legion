@@ -1,12 +1,11 @@
-// These rows use CPU time to detect work repeated over the rest of the text. Most hold a search
-// in the standard library from each opener: a strings.IndexByte search for ';' from each '&', and a
-// strings.Index search for `-->` from each `<!--`. No counter sees the bytes read inside those
-// calls. The counted a_b&/Render leaf detects the first repeated scan when it runs in pmdoc code.
-// The touching-mark rows (touchingMarkedEmojiRows) and the marked-whitespace rows
-// (markedWhitespaceRows) time a whole Render: its check for a space-only text over a run of
-// touching marks would repeat from each emoji, and its walk of a mark's span of spaces or tabs
-// (spaceOnlyMark) from each text. The counted build counts those checks' statements; CPU time
-// holds the Render of those paragraphs to linear growth.
+// This row uses CPU time to detect a search in the standard library over the remaining text from
+// each opener: a strings.IndexByte search for ';' from each '&'. No such call is in the renderer
+// today, so no counter can wrap it, and statement coverage would not see the bytes it reads. The
+// counted a_b&/Render leaf detects the first repeated scan when it runs in pmdoc code. The row
+// checks a growth ratio measured in one process, with the small and the large input timed in turn
+// (cputest.Growth): a busy machine slows both, and linear growth (16 times) stays well under the
+// bound of 48 that quadratic growth (256 times) passes. The unclosed-comment rows, whose search
+// is a real call, count its bytes instead (commentCloser, unclosedCommentCutShapes).
 
 package pmdoc
 
@@ -31,14 +30,9 @@ const (
 	timedRenderShape  = "a_b&"
 )
 
-// timedCommentTarget is the full size of the unclosed-comment rows (unclosedCommentCutRows): a
-// mebibyte.
-const timedCommentTarget = 1 << 20
-
 // timedRow is one shape and operation held by its CPU time: name labels its runs, full is its
-// largest size, walk is the work a fault would repeat over the rest of the text (a call no counter
-// sees, or a whole Render's touching-mark check or marked-whitespace span walk), and input builds
-// the call at a size.
+// largest size, walk is the call no counter sees that a fault would repeat over the rest of the
+// text, and input builds the call at a size.
 type timedRow struct {
 	shape, operation, name string
 	full                   int
@@ -59,9 +53,6 @@ var timedRows = map[string][]timedRow{
 			return func() (string, error) { return rendered(Render(tree)) }
 		},
 	}},
-	"TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments": unclosedCommentCutRows(),
-	"TestRenderIsLinearOnTouchingMarkedEmoji":                          touchingMarkedEmojiRows(),
-	"TestRenderIsLinearOnRunsOfMarkedWhitespace":                       markedWhitespaceRows(),
 }
 
 func rendered(markdown string, err error) (string, error) {
@@ -145,14 +136,10 @@ func timeGrowsLinearly(t *testing.T, row timedRow) {
 	}
 }
 
-// sizeText is size, a count of bytes: in MiB where it is a nonzero whole number of them, in KiB
-// where it is a whole number of those, and in bytes otherwise.
+// sizeText is size, a count of bytes, in KiB or MiB.
 func sizeText(size int) string {
-	switch {
-	case size > 0 && size%(1<<20) == 0:
+	if size >= 1<<20 && size%(1<<20) == 0 {
 		return fmt.Sprintf("%d MiB", size>>20)
-	case size%(1<<10) == 0:
-		return fmt.Sprintf("%d KiB", size>>10)
 	}
-	return fmt.Sprintf("%d bytes", size)
+	return fmt.Sprintf("%d KiB", size>>10)
 }

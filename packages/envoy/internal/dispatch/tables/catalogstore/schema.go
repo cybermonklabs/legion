@@ -17,7 +17,6 @@ type Schema struct {
 	Tables    []Table
 	Triggers  []Trigger
 	Functions []Function
-	Builtins  []BuiltinFunction
 	Effects   map[uint32]Effects
 }
 
@@ -54,9 +53,6 @@ func ReadSchema(ctx context.Context, db DB) (Schema, error) {
 	if schema.Functions, err = ReadFunctions(ctx, db); err != nil {
 		return Schema{}, err
 	}
-	if schema.Builtins, err = ReadBuiltinFunctions(ctx, db); err != nil {
-		return Schema{}, err
-	}
 	bodies, err := ReadFunctionDefinitions(ctx, db)
 	if err != nil {
 		return Schema{}, err
@@ -65,26 +61,11 @@ func ReadSchema(ctx context.Context, db DB) (Schema, error) {
 	if err != nil {
 		return Schema{}, err
 	}
-	builtin := make([]sqltree.Builtin, 0, len(schema.Builtins))
-	for _, fn := range schema.Builtins {
-		key := fn.NameKey()
-		entry := sqltree.Builtin{FunctionName: key, Volatility: fn.Volatility}
-		if fn.Volatility == sqltree.Volatile {
-			if file, ok := sqltree.LookupBuiltin(key); ok {
-				entry.Reason = file.Reason
-			}
-		}
-		builtin = append(builtin, entry)
-	}
 	definitions := make([]Definition, len(schema.Functions))
 	for i, fn := range schema.Functions {
 		definitions[i] = Definition{Function: fn, SQL: bodies[fn.OID]}
 	}
-	index := sqltree.IndexBuiltins(builtin)
-	schema.Effects = analyzeFunctions(definitions, func(name sqltree.FunctionName) (sqltree.Builtin, bool) {
-		fn, ok := index[name]
-		return fn, ok
-	}, targets)
+	schema.Effects = analyzeFunctions(definitions, targets)
 	return schema, nil
 }
 
@@ -98,23 +79,11 @@ type parsedFunction struct {
 // AnalyzeFunctions reads every SQL/PLpgSQL definition and follows calls in public.
 // The raw AST does not resolve SQL types. For an overloaded name, include every overload
 // rather than hide a write by guessing which one PostgreSQL will choose at runtime.
-func AnalyzeFunctions(definitions []Definition, builtinNames []string) map[uint32]Effects {
-	builtins := make(map[string]bool, len(builtinNames))
-	for _, name := range builtinNames {
-		builtins[name] = true
-	}
-	return analyzeFunctions(definitions, func(name sqltree.FunctionName) (sqltree.Builtin, bool) {
-		if b, found := sqltree.LookupBuiltin(name); found {
-			return b, true
-		}
-		// Callers can provide the names of built-ins represented by a captured fixture.
-		return sqltree.Builtin{FunctionName: name, Volatility: sqltree.Immutable}, (name.Schema == "" || name.Schema == "pg_catalog") && builtins[name.Name]
-	}, nil)
+func AnalyzeFunctions(definitions []Definition) map[uint32]Effects {
+	return analyzeFunctions(definitions, nil)
 }
 
-type builtinLookup func(sqltree.FunctionName) (sqltree.Builtin, bool)
-
-func analyzeFunctions(definitions []Definition, builtin builtinLookup, targets map[relationMutation]objectTarget) map[uint32]Effects {
+func analyzeFunctions(definitions []Definition, targets map[relationMutation]objectTarget) map[uint32]Effects {
 	parsed := make([]parsedFunction, len(definitions))
 	public := make(map[string][]*parsedFunction)
 	for i, definition := range definitions {
@@ -129,7 +98,7 @@ func analyzeFunctions(definitions []Definition, builtin builtinLookup, targets m
 	effects := make(map[uint32]Effects)
 	for i := range parsed {
 		if fn := &parsed[i]; fn.HasSQLBody() {
-			effects[fn.OID] = readEffects(fn, public, builtin, targets)
+			effects[fn.OID] = readEffects(fn, public, targets)
 		}
 	}
 	return effects
@@ -141,7 +110,7 @@ func sortedCalls(calls map[sqltree.FunctionName]struct{}) []sqltree.FunctionName
 	})
 }
 
-func readEffects(root *parsedFunction, public map[string][]*parsedFunction, builtin builtinLookup, targets map[relationMutation]objectTarget) Effects {
+func readEffects(root *parsedFunction, public map[string][]*parsedFunction, targets map[relationMutation]objectTarget) Effects {
 	visited := map[*parsedFunction]bool{}
 	reachable, writes, notifies := map[string]struct{}{}, map[string]struct{}{}, map[string]struct{}{}
 	var sequences map[string]struct{}
@@ -162,19 +131,11 @@ func readEffects(root *parsedFunction, public map[string][]*parsedFunction, buil
 		maps.Copy(writes, fn.writes)
 		maps.Copy(notifies, fn.notifies)
 		for _, call := range fn.calls {
-			callKind, callees, b := sqltree.ResolveFunction(call, public, builtin)
-			if callKind == sqltree.CallRecorded {
+			if callees, ok := sqltree.ResolveFunction(call, public); ok {
 				queue = append(queue, callees...)
 				continue
 			}
-			if callKind != sqltree.CallBuiltin {
-				return Effects{Err: fmt.Errorf("function %s: unreadable body of %s: unresolved function %s", root.Name, fn.Name, call)}
-			}
-			kind, err := sqltree.BuiltinCallRule(b)
-			if err != nil {
-				return Effects{Err: fmt.Errorf("function %s: unreadable body of %s: %w", root.Name, fn.Name, err)}
-			}
-			if kind != pg.ObjectType_OBJECT_TYPE_UNDEFINED {
+			if kind := sqltree.ObjectCall(call); kind != pg.ObjectType_OBJECT_TYPE_UNDEFINED {
 				for _, object := range fn.objects[call] {
 					var name string
 					if object != nil {

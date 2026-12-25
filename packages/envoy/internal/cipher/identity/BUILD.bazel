@@ -17,6 +17,7 @@ go_library(
 
 go_test(
     name = "identity_test",
+    size = "small",
     srcs = ["registry_test.go"],
     deps = [
         ":identity",

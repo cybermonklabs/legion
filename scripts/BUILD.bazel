@@ -1,45 +1,302 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
-load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load("//scripts/e2e/lib:delivery-rank.bzl", "delivery_rank_tests")  # keep
+load("//scripts/e2e/lib:proofs.bzl", "daemon_proof_test", "live_proofs")
 
-# Job daemon-go (unit daemon-go/legs): the Stage 1 live proof (`bash
-# scripts/e2e/stage1-skeleton.sh`). It builds the daemon's legion with the host go, checks its vcs
-# stamp against the checkout's HEAD and boots it on the job's Postgres (LEGION_E2E_PG_DSN) with
-# tmux, in the checkout: no-sandbox. Its data is legion's sources (go_srcs) and the files its
-# lines read.
+live_proofs()
+
 # keep
-harness_test(
-    name = "stage1_skeleton_test",
-    timeout = "long",
-    src = "e2e/stage1-skeleton.sh",
-    checkout = True,
+delivery_rank_tests()
+
+# gazelle:exclude nats-census
+# gazelle:exclude red-at-base
+
+bun_script_test(
+    name = "check_biome_design",
+    size = "small",
+    command = [
+        "bash",
+        "scripts/check-biome-design.sh",
+    ],
     data = [
-        "daemon-contract.sh",
-        ":stage1_go_srcs",
-        "//:bun_install_inputs",
-        "//:go_work",
-        "//packages/contracts:daemon_api_fixtures",
-        "//packages/daemon/internal/api:all_files",
-        "//scripts/e2e/lib:all_files",
-    ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+        "check-biome-design.sh",
+        "//:.gitignore",
+        "//:biome.design.jsonc",
+        "//packages/dispatch:design_lint_sources",
+        "//packages/proof-editor:design_lint_sources",
+        "@design_lint_base//:base",
+    ] + glob(["biome-design/*.grit"]),
+    directory = "",
+    env = {"DESIGN_LINT_BASE_STATE": "$(rlocationpath @design_lint_base//:base)"},
+    tools = [
+        "git",
+        "node",
     ],
 )
 
-# The daemon's legion, which stage1-skeleton.sh builds.
+bun_script_test(
+    name = "check_biome_design_test",
+    size = "small",
+    command = [
+        "bash",
+        "scripts/check-biome-design.test.sh",
+    ],
+    data = [
+        "check-biome-design.sh",
+        "check-biome-design.test.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    directory = "",
+    tools = [
+        "git",
+        "node",
+    ],
+)
+
 # keep
-go_srcs(
-    name = "stage1_go_srcs",
-    deps = ["//packages/daemon/cmd/legion"],
+tool_harness_test(
+    name = "stage1_skeleton_test",
+    size = "medium",
+    src = "e2e/stage1-skeleton.sh",
+    data = [
+        "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legiond",
+        "//packages/envoy/scripts:lib/pg-url.sh",
+        "//packages/pi-envoy:package.json",
+        "//packages/pi-legion:package.json",
+        "//scripts/e2e/lib:reads_stage1_skeleton",
+    ],
+    env = {
+        "LEGION_STAGE1_BIN": "$(rlocationpath //packages/daemon/cmd/legion)",
+        "LEGION_STAGE1_DAEMON_BIN": "$(rlocationpath //packages/daemon/cmd/legiond)",
+    },
+    services = ["postgres"],
+    tags = ["x86_64"],
+    tools = [
+        "jq",
+        "postgresql",
+        "tmux",
+    ],
 )
 
-# Job test (unit test/test): the daemon contract order script's test. Its cases read scratch git
-# repositories and run a copy of bazel/go/contract-order-status.sh beside the order script.
+tool_harness_test(
+    name = "epoch_gate_two_daemons_test",
+    size = "small",
+    src = "e2e/epoch-gate-two-daemons.sh",
+    data = [
+        "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legiond",
+        "//packages/envoy/scripts:lib/pg-url.sh",
+        "//packages/pi-envoy:package.json",
+        "//packages/pi-legion:package.json",
+        "//scripts/e2e/lib:reads_stage1_skeleton",
+    ],
+    deadline = 60,
+    env = {
+        "LEGION_EPOCH_BIN": "$(rlocationpath //packages/daemon/cmd/legion)",
+        "LEGION_EPOCH_DAEMON_BIN": "$(rlocationpath //packages/daemon/cmd/legiond)",
+    },
+    services = ["postgres"],
+    tools = [
+        "jj",
+        "jq",
+        "postgresql",
+        "tmux",
+    ],
+)
+
+# keep
+daemon_proof_test(
+    size = "small",
+    data = [
+        "//packages/pi-legion:forward_count_proof_bundle",
+        "//packages/pi-legion:scripts/forward-count/control-readings.jsonl",
+    ],
+    deadline = 60,
+    env = {"FORWARD_COUNT_RUNFILE": "$(rlocationpath //packages/pi-legion:forward_count_proof_bundle)/forward-count.js"},
+    envoy = [
+        "LEGION_TEST_BUILD_DISPATCH",
+        "LEGION_TEST_BUILD_FIXTUREBUCKETS",
+        "LEGION_TEST_BUILD_LISTENER",
+    ],
+    script = "forward-count-control.sh",
+    tools = [
+        "bun",
+        "git",
+        "tmux",
+    ],
+)
+
+# keep
+with_tools_test(
+    name = "nats_callout_sessions_test",
+    size = "medium",
+    args = ["scripts/e2e/nats-callout-sessions.sh"],
+    data = [
+        "e2e/nats-callout-sessions.sh",
+        "//:bazel_pins",
+        "//packages/claude-envoy:callout_plugin",
+        "//packages/envoy:callout_binaries",
+        "//packages/envoy/scripts:callout_stack",
+        "//packages/pi-envoy:callout_clients",
+        "//scripts/e2e/lib:callout_helpers",
+    ],
+    deadline = 120,
+    env = {"LEGION_CALLOUT_BIN": "$(rlocationpath //packages/envoy:callout_binaries)"},
+    services = ["postgres"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "bun",
+        "bun_checkout",
+        "jq",
+        "postgresql",
+        "source_tree",
+    ],
+)
+
+_VERIFICATION_RESULTS_CASES = {
+    "bases": ["k-compared-commit-the-bases-each-check-names"],
+    "attribution": [
+        "k-attribution-what-decides-a-pull-request-issue",
+        "k-explicit-trailer-ownership",
+    ],
+    "quoted_evidence": ["k-quoted-evidence-moves-nothing"],
+}
+
+# keep
+bun_build(
+    name = "verification_results_bundle",
+    srcs = [
+        "e2e/testdata/quoted-metadata-neutral.json",
+        "e2e/verification-results.sh",
+        "e2e/verification-results.ts",
+        "//packages/contracts:srcs",
+        "//packages/dispatch:verification_results_proof",
+        "//scripts/e2e/lib:dispatch-results-rig.ts",
+    ],
+    command = [
+        "bash",
+        "scripts/e2e/verification-results.sh",
+        "--bundle",
+        "bundle",
+    ],
+    directory = ".",
+    out_dir = "bundle",
+)
+
+# keep
+[
+    with_tools_test(
+        name = "verification_results_" + part + "_test",
+        size = "small",
+        data = [
+            ":verification_results_bundle",
+            "//:bazel_pins",
+            "//packages/dispatch:e2e/fake-listener-account-token",
+            "//packages/envoy-client:dispatch_cli_bundle",
+            "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+            "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
+            "//scripts/e2e/lib:reads_verification_results",
+        ],
+        deadline = 60,
+        env = {
+            "VERIFICATION_RESULTS_BUNDLE_RUNFILE": "$(rlocationpath :verification_results_bundle)",
+            "VERIFICATION_RESULTS_CLI_RUNFILE": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)/dispatch.js",
+            "VERIFICATION_RESULTS_DISPATCH_RUNFILE": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+            "VERIFICATION_RESULTS_E2E_CASES": ",".join(cases),
+            "VERIFICATION_RESULTS_NATSD_RUNFILE": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
+        },
+        services = ["postgres"],
+        test = ":e2e/verification-results.sh",
+        tools = [
+            "bun",
+            "git",
+            "postgresql",
+        ],
+    )
+    for part, cases in _VERIFICATION_RESULTS_CASES.items()
+]
+
+test_suite(
+    name = "verification_results_test",
+    tests = [":verification_results_" + part + "_test" for part in _VERIFICATION_RESULTS_CASES],
+)
+
+# keep
+bun_build(
+    name = "dispatch_broker_clients_bundle",
+    srcs = [
+        "e2e/dispatch-broker-clients.ts",
+        "//packages/envoy-client:srcs",
+        "//packages/pi-envoy:dispatch_broker_proof",
+    ],
+    command = [
+        "bun",
+        "build",
+        "e2e/dispatch-broker-clients.ts",
+        "--target=bun",
+        "--format=esm",
+        "--outfile=bundle/dispatch-broker-clients.js",
+    ],
+    out_dir = "bundle",
+)
+
+_BROKER_PROOFS = {
+    "daemon": "TestTheDaemonWritesAsItselfOnlyInItsProject",
+    "controller": "TestBrokerDaemonPublishesProjectController",
+    "tmux_pane": "TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession",
+}
+
+# keep
+[
+    with_tools_test(
+        name = "dispatch_broker_" + part + "_test",
+        size = "small",
+        args = [test_name],
+        data = [
+            ":dispatch_broker_clients_bundle",
+            "//:bazel_pins",
+            "//packages/daemon/internal/daemon:rig_binary",
+            "//packages/daemon/internal/runtime/sandbox:testdata/golden/pod-with-dispatch-broker.json",
+            "//packages/envoy-client:dispatch_cli_bundle",
+            "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+            "//scripts/e2e/lib:reads_live_daemon_proof",
+        ],
+        deadline = 60,
+        env = {
+            "LEGION_E2E_BROKER_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)/dispatch.js",
+            "LEGION_E2E_BROKER_CLIENTS": "$(rlocationpath :dispatch_broker_clients_bundle)/dispatch-broker-clients.js",
+            "LEGION_E2E_DRIVER": "$(rlocationpath //packages/daemon/internal/daemon:rig_binary)",
+            "LEGION_TEST_BUILD_BAZEL": "1",
+            "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+        },
+        services = [
+            "postgres",
+            "nats_jetstream",
+        ],
+        test = ":e2e/dispatch-broker.sh",
+        tools = [
+            "bun",
+            "git",
+            "jj",
+            "postgresql",
+            "tmux",
+        ],
+    )
+    for part, test_name in _BROKER_PROOFS.items()
+]
+
+test_suite(
+    name = "dispatch_broker_test",
+    tests = [":dispatch_broker_" + part + "_test" for part in _BROKER_PROOFS],
+)
+
 harness_test(
     name = "daemon_contract_order_test",
+    size = "small",
     src = "daemon-contract-order.test.sh",
     data = [
         "daemon-contract-order.sh",
@@ -47,60 +304,21 @@ harness_test(
     ],
 )
 
-# Job test (unit test/test): the leak-guard image Job harness's test (`bash
-# scripts/leak-guard-image-job.test.sh`). It runs the harness against a stand-in kubectl, a
-# python3 program it writes, that answers as a MultiKueue manager and the worker that deletes the
-# Job's pod as its container ends, and as a cluster that runs its Job itself.
 harness_test(
-    name = "leak_guard_image_job_test",
-    src = "leak-guard-image-job.test.sh",
+    name = "daemon_api_contract_checker_test",
+    size = "small",
+    src = "check-daemon-api-contract.test.sh",
+    cacheable = True,
     data = [
-        "e2e/leak-guard-image-job.sh",
-        "e2e/leak-guard-image-probe.sh",
+        "check-daemon-api-contract.sh",
+        "//bazel:fetch-main-history.sh",
+        "//bazel/sh:test-lib.sh",
     ],
 )
 
-# Job test (unit test/test): the load cell's GitHub mix counter's unittest module in scripts/e2e.
-harness_test(
-    name = "test_github_mix",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "scripts/e2e",
-        "test_github_mix",
-    ],
-    data = [
-        "e2e/github_mix.py",
-        "e2e/test_github_mix.py",
-    ],
-)
-
-# Job test (unit test/test): the red-at-base tool's test (`bash
-# scripts/red-at-base.test.sh`). The tool builds its two Go programs out of scripts/red-at-base
-# with the host go and runs go test and bun test over a scratch repository, with GOPROXY=off and
-# GOWORK=off, under the job's build cache (GOCACHE), which the sandbox mounts read-only, so
-# no-sandbox; the Go and the Bun it runs are the ones the job installs from the daemon's go.mod
-# and .bun-version (both in its data).
-harness_test(
-    name = "red_at_base_test",
-    timeout = "long",
-    src = "red-at-base.test.sh",
-    data = [
-        "red-at-base.sh",
-        "//:.bun-version",
-        "//packages/daemon:go.mod",
-        "//scripts/red-at-base:srcs",
-    ],
-    tags = ["no-sandbox"],
-)
-
-# Not a target: daemon-contract-convert.test.sh, which no job runs (bazel/test-inventory.sh's
-# EXCLUDED).
-
-# Job test (unit test/test): the third-party notices' test (`bun test
-# scripts/third-party-notices.test.ts` from the root). It lists the typeface the Dispatch web app
-# ships and reads its package.json and license.
 bun_test(
     name = "bun_test_third_party_notices",
+    size = "small",
     srcs = [
         "bundled-dependencies.test.ts",
         "third-party-notices.test.ts",
@@ -112,16 +330,14 @@ bun_test(
     data = [
         "bundled-dependencies.ts",
         "third-party-notices.ts",
-        "//packages/dispatch:reads_scripts",
     ],
     directory = "",
     script = None,
 )
 
-# Job test (unit test/test): the semantic line-break checker's test (`bun test
-# scripts/semantic-line-breaks.test.ts` from the root), which spawns the checker.
 bun_test(
     name = "bun_test_semantic_line_breaks",
+    size = "small",
     srcs = ["semantic-line-breaks.test.ts"],
     bun_args = ["scripts/semantic-line-breaks.test.ts"],
     data = ["semantic-line-breaks.ts"],
@@ -129,68 +345,152 @@ bun_test(
     script = None,
 )
 
-# Job tooling-checks (unit tooling-checks/tooling-checks): the guides' semantic line breaks (`bun
-# test scripts/semantic-line-breaks.guides.test.ts` from the root), over the guides it enumerates.
 bun_test(
-    name = "bun_test_semantic_line_breaks_guides",
-    srcs = ["semantic-line-breaks.guides.test.ts"],
-    bun_args = ["scripts/semantic-line-breaks.guides.test.ts"],
+    name = "bun_test_same_code",
+    size = "small",
+    srcs = ["same-code.test.ts"],
+    bun_args = ["scripts/same-code.test.ts"],
     data = [
-        "e2e/README.md",
-        "semantic-line-breaks.ts",
-        ":e2e_files",
-        "//:reads_scripts_guides",
-        "//packages/envoy:reads_scripts_guides",
-        "//packages/envoy/cmd/dispatch:reads_scripts_guides",
+        "same-code.ts",
+        "//packages/test-fixtures:srcs",
     ],
     directory = "",
     script = None,
 )
 
-# Job tooling-checks (unit tooling-checks/tooling-checks): the typecheck of the guides' layout
-# checker and its tests (`bunx tsc --noEmit -p scripts/tsconfig.guide-layout.json` from the root).
-# Its data are the files that project includes, whose two kubernetes patterns may match none.
+bun_test(
+    name = "bun_test_single_node_project_key",
+    size = "small",
+    srcs = ["e2e/single-node-project-key.test.ts"],
+    bun_args = ["scripts/e2e/single-node-project-key.test.ts"],
+    data = [
+        "e2e/single-node-acceptance.sh",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:all_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_single_node_toolchain_homes",
+    size = "small",
+    srcs = ["e2e/single-node-toolchain-homes.test.ts"],
+    bun_args = ["scripts/e2e/single-node-toolchain-homes.test.ts"],
+    data = [
+        "e2e/single-node-acceptance.sh",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:all_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_semantic_line_breaks_guides",
+    size = "small",
+    srcs = ["semantic-line-breaks.guides.test.ts"],
+    bun_args = ["scripts/semantic-line-breaks.guides.test.ts"],
+    data = [
+        "e2e/README.md",
+        "markdown-tree.ts",
+        "semantic-line-breaks.ts",
+        ":e2e_files",
+        "//:reads_scripts_guides",
+        "//docs/site:reads_scripts_guides",
+        "//packages/cipher-client:ARCHITECTURE.md",
+        "//packages/claude-envoy:ARCHITECTURE.md",
+        "//packages/contracts:ARCHITECTURE.md",
+        "//packages/daemon:ARCHITECTURE.md",
+        "//packages/dispatch:ARCHITECTURE.md",
+        "//packages/envoy:ARCHITECTURE.md",
+        "//packages/envoy:reads_scripts_guides",
+        "//packages/envoy-client:ARCHITECTURE.md",
+        "//packages/envoy/cmd/dispatch:reads_scripts_guides",
+        "//packages/pi-envoy:ARCHITECTURE.md",
+        "//packages/pi-legion:ARCHITECTURE.md",
+        "//packages/pi-shared:ARCHITECTURE.md",
+        "//packages/proof-editor:ARCHITECTURE.md",
+        "//packages/test-fixtures:ARCHITECTURE.md",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_e2e_guide_links",
+    size = "small",
+    srcs = ["e2e-guide-links.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "scripts/e2e-guide-links.test.ts",
+    ],
+    data = [
+        "e2e/README.md",
+        "markdown-tree.ts",
+        ":e2e_files",
+        "//scripts/e2e/lib:all_files",
+    ],
+    directory = "",
+    script = None,
+)
+
 bun_script_test(
     name = "typecheck_guide_layout",
+    size = "small",
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
         "-p",
         "scripts/tsconfig.guide-layout.json",
     ],
-    data = ["tsconfig.guide-layout.json"] + glob(["semantic-line-breaks*.ts"]) + glob(
-        [
-            "kubernetes-guide-*.ts",
-            "kubernetes-rollback-layout*.ts",
-        ],
-        allow_empty = True,
-    ),
+    data = ["tsconfig.guide-layout.json"] + glob([
+        "e2e-guide-links.test.ts",
+        "markdown-tree.ts",
+        "semantic-line-breaks*.ts",
+    ]),
     directory = "",
+    tools = ["node"],
 )
 
-# The files of scripts/e2e beside its lib package, which the suites and the typecheck of
-# //scripts/e2e/lib read: the drivers its tsconfig.json includes (../*.ts) and the scripts its
-# readers scan (scripts/e2e/*.sh).
 filegroup(
     name = "e2e_files",
     srcs = glob(["e2e/**"]),
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# The live proofs under scripts/e2e, which the e2e proof selector's harness holds to
-# .github/e2e-scripts.json (//.github/scripts:select_e2e_proofs_test).
-filegroup(
-    name = "e2e_proofs",
-    srcs = glob(["e2e/*.sh"]),
-    visibility = ["//.github/scripts:__pkg__"],
+exports_files(
+    ["e2e/dispatch-live-stop.sh"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# The plugin pack's scripts: scripts/pi-plugin-prepack.sh (each plugin's prepack, which writes
-# the notices with third-party-notices.ts and stages the skills) and the daemon API contract a
-# pack writes into its manifest (daemon-contract.sh); the image builds that copy them too
-# (//packages/daemon:worker_image, //packages/envoy:smoke_image).
+filegroup(
+    name = "fetch_ci_tool",
+    srcs = [
+        "fetch-ci-tool.sh",
+        "//:.github/ci-tools.yaml",
+        "//:.github/scripts/ci-tools.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+tool_harness_test(
+    name = "fetch_ci_tool_test",
+    size = "small",
+    src = "fetch-ci-tool.test.sh",
+    data = [
+        ":fetch_ci_tool",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = [
+        "pyyaml",
+        "tar",
+    ],
+)
+
 exports_files(
     [
         "bundled-dependencies.ts",
@@ -199,6 +499,7 @@ exports_files(
         "third-party-notices.ts",
     ],
     visibility = [
+        "//docs/site:__pkg__",
         "//packages/claude-envoy:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
@@ -210,7 +511,24 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    [
+        "e2e/daemon-go-job.sh",
+        "e2e/daemon-go-job.yaml",
+    ],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
+exports_files(
+    ["daemon-contract-order.sh"],
+    visibility = ["//:__pkg__"],
+)
+
 exports_files(
     [
         "e2e/step-models-check.sh",
@@ -220,7 +538,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 exports_files(
     [
         "e2e/consumer-lag-judge.sh",
@@ -230,56 +547,46 @@ exports_files(
     ],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
+exports_files(
+    glob([
+        "e2e/controls/**/*.patch",
+        "e2e/testdata/**/*.patch",
+    ]) + [
+        "e2e/composed-workflows.sh",
+        "e2e/issue-create-clients.sh",
+        "e2e/issue-create-receiver.sh",
+    ],
+    visibility = [
+        "//packages/daemon/internal/dispatch:__pkg__",
+        "//packages/daemon/internal/prompts:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/cipher/identity/kubernetes:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+    ],
 )
 
-# Files the step targets of //.github/ci/jobs read (the worker image's contract-order step, the
-# files .github/scripts/check-ci-images.sh reads image references out of), and the scripts the
-# image targets' builds copy (//packages/daemon:worker_image, //packages/envoy:merge_window_image,
-# //packages/envoy:smoke_image).
+exports_files(
+    [
+        "e2e/issue-create-clients.ts",
+        "e2e/issue-create-receiver.ts",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+all_files()
+
+workspace_sources(name = "tree")
+
 # keep
 exports_files(
     [
         "assemble-third-party-notices.sh",
-        "daemon-contract-order.sh",
-        "e2e/automatic-upgrade-kind.sh",
-        "e2e/broker-boot-recovery.sh",
-        "e2e/burstable-kind.sh",
-        "e2e/claude-backend-tmux.sh",
-        "e2e/controller-sweep-kind.sh",
-        "e2e/issue-pod-start-kind.sh",
-        "e2e/role-profile-kind.sh",
-        "e2e/share-volumes-kind.sh",
-        "e2e/stage1-skeleton.sh",
-        "e2e/tar-pin.sh",
         "go-third-party-notices.sh",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
     ],
-)
-
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-        "//scripts/conflicts:all_files",
-        "//scripts/dispatch:all_files",
-        "//scripts/e2e/lib:all_files",
-        "//scripts/github-apps:all_files",
-        "//scripts/red-at-base:all_files",
-        "//scripts/search-measure:all_files",
-        "//scripts/sessions:all_files",
-    ],
-    visibility = ["//visibility:public"],
 )

@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// openLabelTestStore is a freshly migrated database holding one project and one issue.
 func openLabelTestStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
@@ -18,6 +17,7 @@ func openLabelTestStore(t *testing.T) *Store {
 		{"seed the issue", `
 			insert into issues (key, project_key, number, title, created_by, rank)
 			values ('LABL-1', 'LABL', 1, 'An issue to label', '{"kind":"user","id":"alice"}', '00000001')`},
+		{"record the fill finished", `update embeddings_project_key_backfill set done = true`},
 		{"take away the row the issue's trigger wrote", `delete from embeddings where kind = 'issue' and id = 'LABL-1'`},
 	} {
 		if _, err := database.Pool.Exec(ctx, statement.sql); err != nil {
@@ -27,7 +27,6 @@ func openLabelTestStore(t *testing.T) *Store {
 	return database
 }
 
-// projectKeyOf is the project a row carries, and whether it carries one at all.
 func projectKeyOf(t *testing.T, database *Store, kind, id string) (string, bool) {
 	t.Helper()
 	var key *string
@@ -41,17 +40,6 @@ func projectKeyOf(t *testing.T, database *Store, kind, id string) (string, bool)
 	return *key, true
 }
 
-// The one writer that can insert an embeddings row carrying no project is the release before
-// this one: it serves beside this one for the whole of a roll's drain and for as long as a
-// rollback to it lasts, and its coverage insert is its own Go rather than one of the two enqueue
-// functions this database has replaced. At 0bf41f394392caa9451ab8d6973e14d4d98c8e1d
-// (embedqueue/coverage.go, insertMissingIssues) that statement names
-// (kind, id, text_snapshot, content_hash) and no project_key, so the row it adds for an issue
-// that has none would otherwise be left unlabelled.
-//
-// So the rule sits in the database (migration 20261110064913): a row inserted with no project
-// takes its owner's. The statement below is that release's, word for word but for the issue it
-// names, and the label is read back from the row it wrote.
 func TestARowInsertedAsTheReleaseBeforeThisOneInsertsItCarriesItsProject(t *testing.T) {
 	t.Parallel()
 	database := openLabelTestStore(t)
@@ -77,11 +65,6 @@ func TestARowInsertedAsTheReleaseBeforeThisOneInsertsItCarriesItsProject(t *test
 	}
 }
 
-// A row whose owner resolves to no project keeps a null and the insert stands: the trigger
-// answers what embeddings_owner_project_key answers, and that is null for a comment that was
-// never stored, for an id in no shape a uuid cast takes, and for the retired whole-text kinds.
-// No rule can give such a row a project, and no meaning arm would have returned it either
-// (20261109120000), so the insert must not fail over it.
 func TestARowWhoseOwnerIsGoneIsInsertedWithNoProject(t *testing.T) {
 	t.Parallel()
 	database := openLabelTestStore(t)

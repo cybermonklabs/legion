@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,22 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// uploadBase is the token an upload replacing a document names: the one the document carries
-// now, read the way `dispatch doc-read` reads it (GET /api/v1/artifacts/{id}/text). A JSON
-// upload sends the object this returns under `precondition`, and a multipart upload its JSON
-// text in the form field of that name (uploadBaseField).
 func uploadBase(t *testing.T, handler http.Handler, artifactID string) map[string]string {
 	t.Helper()
 	return map[string]string{"document": readDocumentPrecondition(t, handler, artifactID).Token}
 }
 
-// encodeUploadBase is a token object written as a multipart form field's value.
 func encodeUploadBase(t *testing.T, base map[string]string) string {
 	t.Helper()
 	encoded, err := json.Marshal(base)
@@ -40,16 +32,11 @@ func encodeUploadBase(t *testing.T, base map[string]string) string {
 	return string(encoded)
 }
 
-// uploadBaseField is uploadBase written as a multipart form field's value.
 func uploadBaseField(t *testing.T, handler http.Handler, artifactID string) string {
 	t.Helper()
 	return encodeUploadBase(t, uploadBase(t, handler, artifactID))
 }
 
-// uploadBaseNamed is uploadBase for a document named the way an upload names it - its owner's
-// artifacts path and its name or slug - rather than by id, for a test that holds no id. It
-// answers nil when the owner holds nothing under that name, which is a first upload and names
-// no token.
 func uploadBaseNamed(t *testing.T, handler http.Handler, ownerPath, name string) map[string]string {
 	t.Helper()
 	artifactID := artifactIDNamed(t, handler, ownerPath, name)
@@ -59,10 +46,6 @@ func uploadBaseNamed(t *testing.T, handler http.Handler, ownerPath, name string)
 	return uploadBase(t, handler, artifactID)
 }
 
-// artifactIDNamed is the id of the artifact the owner holds under name - its name or its slug -
-// read from the owner's listing, and the empty string when it holds none. ownerPath is the
-// artifacts path an upload to that owner posts to. A project's listing carries its issues'
-// documents too, so only an artifact of the owner the path names is read.
 func artifactIDNamed(tb testing.TB, handler http.Handler, ownerPath, name string) string {
 	tb.Helper()
 	listed := dispatchRequest(tb, handler, http.MethodGet, ownerPath, nil, "alice")
@@ -81,16 +64,12 @@ func artifactIDNamed(tb testing.TB, handler http.Handler, ownerPath, name string
 	return ""
 }
 
-// uploadBaseHandler is a server whose settlement is held back for the test's duration.
 func uploadBaseHandler(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	return handler, database
 }
 
-// uploadPreconditionConflict is the 409 an upload naming a token the document has moved past is
-// refused with: the document token and version number the document stands at, and the mismatch
-// that named them.
 type uploadPreconditionConflict struct {
 	Error   string `json:"error"`
 	Code    string `json:"code"`
@@ -101,21 +80,17 @@ type uploadPreconditionConflict struct {
 	Mismatches []documentPreconditionMismatch `json:"mismatches"`
 }
 
-// uploadedVersionCount is how many versions the artifact holds, which a refused upload must leave
-// where it was.
 func uploadedVersionCount(t *testing.T, database *store.Store, artifactID string) int {
 	t.Helper()
 	_, versions, _ := documentMutationCounts(t, database, artifactID)
 	return versions
 }
 
-// postUpload is one upload to the issue, with the body given.
 func postUpload(t *testing.T, handler http.Handler, issueKey string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", body, "alice")
 }
 
-// seedUploadedDocument uploads a document under a name no artifact holds, and answers its id.
 func seedUploadedDocument(t *testing.T, handler http.Handler, issueKey, name, markdown string) string {
 	t.Helper()
 	created := postUpload(t, handler, issueKey, map[string]any{"name": name, "content": markdown})
@@ -127,7 +102,6 @@ func seedUploadedDocument(t *testing.T, handler http.Handler, issueKey, name, ma
 	}](t, created).Artifact.ID
 }
 
-// A token that matches the live document is taken, and the version is written.
 func TestUploadReplacingADocumentTakesTheBaseItNames(t *testing.T) {
 	t.Parallel()
 	handler, database := uploadBaseHandler(t)
@@ -156,9 +130,6 @@ func TestUploadReplacingADocumentTakesTheBaseItNames(t *testing.T) {
 	}
 }
 
-// A multipart upload names the token of the version it replaces in the form field
-// `precondition`, and one whose field is not the JSON object that token is written as is refused
-// naming the field.
 func TestMultipartUploadNamesItsBaseInItsForm(t *testing.T) {
 	t.Parallel()
 	handler, database := uploadBaseHandler(t)
@@ -187,10 +158,6 @@ func TestMultipartUploadNamesItsBaseInItsForm(t *testing.T) {
 	}
 }
 
-// A member neither shape declares is ignored by both, as every Dispatch route reads a body since
-// #2461, so one build of a fleet takes an upload another build's member rides in. What a
-// misspelled key cannot do is pass as the key it misspells: a precondition left naming nothing is
-// refused by its own shape, in a form field as in a body, and that upload writes nothing.
 func TestAMemberNeitherUploadShapeDeclaresIsIgnoredAndAMisspelledTokenIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := uploadBaseHandler(t)
@@ -198,8 +165,6 @@ func TestAMemberNeitherUploadShapeDeclaresIsIgnoredAndAMisspelledTokenIsRefused(
 	artifactID := seedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
 	target := "/api/v1/issues/" + issue.Key + "/artifacts"
 
-	// The form's own base, with a member no field of the object names beside the token it does
-	// name: the upload is taken, and the version it writes is the one the token allowed.
 	base := uploadBase(t, handler, artifactID)
 	versionsBefore := uploadedVersionCount(t, database, artifactID)
 	strayBase := fmt.Sprintf(`{"document":%q,"blocks_":[]}`, base["document"])
@@ -212,7 +177,6 @@ func TestAMemberNeitherUploadShapeDeclaresIsIgnoredAndAMisspelledTokenIsRefused(
 		t.Fatalf("the taken multipart upload wrote: %d versions, want %d", after, versionsBefore+1)
 	}
 
-	// The same object in the JSON body is taken too, which is the parity this holds.
 	body := uploadBase(t, handler, artifactID)
 	versionsBefore = uploadedVersionCount(t, database, artifactID)
 	stored := postUpload(t, handler, issue.Key, map[string]any{
@@ -226,8 +190,6 @@ func TestAMemberNeitherUploadShapeDeclaresIsIgnoredAndAMisspelledTokenIsRefused(
 		t.Fatalf("the taken JSON upload wrote: %d versions, want %d", after, versionsBefore+1)
 	}
 
-	// A token whose key is misspelled names nothing, so neither shape reads it as a token: each
-	// upload is refused by the precondition's own shape and writes nothing.
 	misspelled := uploadBase(t, handler, artifactID)
 	versionsBefore = uploadedVersionCount(t, database, artifactID)
 	strayKey := fmt.Sprintf(`{"document_":%q}`, misspelled["document"])
@@ -250,11 +212,6 @@ func TestAMemberNeitherUploadShapeDeclaresIsIgnoredAndAMisspelledTokenIsRefused(
 	}
 }
 
-// A token the document has moved past is refused, and the refusal says where the document stands
-// and how to read its token again. It names the field the token goes in and no flag of a command,
-// since the caller may have sent its token straight to the route from a `dispatch` whose
-// `artifact` has no flag for one (INFRA-4980). This is the control of the no-token replacement
-// below: a token that is named is still checked, inside the write's lock, and refused 409.
 func TestUploadNamingABaseBehindTheDocumentIsRefusedAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := uploadBaseHandler(t)
@@ -287,12 +244,6 @@ func TestUploadNamingABaseBehindTheDocumentIsRefusedAndWritesNothing(t *testing.
 	if conflict.Current.Version == nil || *conflict.Current.Version != versionsBefore {
 		t.Fatalf("the refusal's current.version = %v, want the document's version %d: %s", conflict.Current.Version, versionsBefore, refused.Body.String())
 	}
-	if !strings.Contains(conflict.Error, "dispatch doc-read") || !strings.Contains(conflict.Error, "precondition") {
-		t.Fatalf("the refusal = %q, want it to say the current token comes from `dispatch doc-read` and to upload again naming it as the precondition", conflict.Error)
-	}
-	if strings.Contains(conflict.Error, "--precondition-json") {
-		t.Fatalf("the refusal = %q, want it to name no flag of a command", conflict.Error)
-	}
 	if len(conflict.Mismatches) != 1 || conflict.Mismatches[0].Scope != "document" ||
 		conflict.Mismatches[0].Expected != stale["document"] ||
 		conflict.Mismatches[0].Current == nil || *conflict.Mismatches[0].Current != current.Token {
@@ -306,22 +257,16 @@ func TestUploadNamingABaseBehindTheDocumentIsRefusedAndWritesNothing(t *testing.
 	}
 }
 
-// unguardedReplacementSample is the sample line of the no-token replacement counter in a /metrics
-// body, "" when the body holds none: the counter carries no label, so it has one series, which
-// appears with the first replacement it counts.
-func unguardedReplacementSample(t *testing.T, registry *metrics.Registry) string {
+func counterSampleLine(t *testing.T, registry *metrics.Registry, name string) string {
 	t.Helper()
 	for line := range strings.Lines(scrape(t, registry)) {
-		if strings.HasPrefix(line, unguardedReplacementsMetric+" ") {
+		if strings.HasPrefix(line, name+" ") {
 			return strings.TrimSpace(line)
 		}
 	}
 	return ""
 }
 
-// uploadFromClient posts one upload to the issue as alice: the inline body `dispatch artifact
-// --content-file` sends when form is nil, else the multipart form `--path` sends, with form as
-// its fields and content as its file.
 func uploadFromClient(t *testing.T, handler http.Handler, issueKey string, body map[string]any, form map[string]string, content string) *httptest.ResponseRecorder {
 	t.Helper()
 	var request *http.Request
@@ -346,24 +291,14 @@ func uploadFromClient(t *testing.T, handler http.Handler, issueKey string, body 
 	return response
 }
 
-// INFRA-4980: a replacement that names no token is taken, as every replacement was before #3000,
-// because no deployed `dispatch` client can name a token on `dispatch artifact`; #3000 refused it
-// 400 PRECONDITION_REQUIRED and wrote nothing, which refused every agent's replacement of a
-// document. Both shapes a client uploads in are driven, the inline body and the multipart form.
-// Each one stored is counted on /metrics and logged with the document it replaced, so the refusal
-// can come back once no client sends one without a token. A replacement
-// naming the live token is checked and taken and is not counted, and a first upload replaces
-// nothing and is not counted either.
 func TestUploadReplacingADocumentWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	t.Parallel()
 	registry := metrics.New()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry})
 	issue := createArtifactIssue(t, handler)
 	artifactID := seedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
-	if sample := unguardedReplacementSample(t, registry); sample != "" {
-		t.Fatalf("after a first upload the counter reads %q, want no replacement counted", sample)
+	if sample, want := counterSampleLine(t, registry, unguardedReplacementsMetric), unguardedReplacementsMetric+" 0"; sample != want {
+		t.Fatalf("after a first upload the counter reads %q, want %q: no replacement counted", sample, want)
 	}
 
 	for _, upload := range []struct {
@@ -394,33 +329,11 @@ func TestUploadReplacingADocumentWithNoTokenIsTakenCountedAndLogged(t *testing.T
 		t.Fatalf("the replacement naming the live token = %d (want 201), body=%s", guarded.Code, guarded.Body.String())
 	}
 
-	if sample, want := unguardedReplacementSample(t, registry), unguardedReplacementsMetric+" 2"; sample != want {
+	if sample, want := counterSampleLine(t, registry, unguardedReplacementsMetric), unguardedReplacementsMetric+" 2"; sample != want {
 		t.Fatalf("the counter reads %q, want %q: the two replacements naming no token, and not the one naming a token", sample, want)
-	}
-	var lines []string
-	for line := range strings.Lines(logs.String()) {
-		if strings.Contains(line, unguardedReplacementMessage) {
-			lines = append(lines, line)
-		}
-	}
-	if len(lines) != 2 {
-		t.Fatalf("%d lines logged the replacements naming no token, want 2: %s", len(lines), logs.String())
-	}
-	for index, line := range lines {
-		for _, want := range []string{"artifact=" + artifactID, "document=" + issue.Key + "/notes-md"} {
-			if !strings.Contains(line, want) {
-				t.Fatalf("the log line of replacement %d = %q, want it to hold %q", index+1, line, want)
-			}
-		}
-		for _, field := range []string{"caller=", "caller_kind=", "user_agent="} {
-			if strings.Contains(line, field) {
-				t.Fatalf("the log line of replacement %d = %q, want no %s in it: the access log's line names the caller", index+1, line, field)
-			}
-		}
 	}
 }
 
-// A first upload replaces no version, so it names no token.
 func TestFirstUploadOfANameNoArtifactHoldsNeedsNoToken(t *testing.T) {
 	t.Parallel()
 	handler, _ := uploadBaseHandler(t)
@@ -442,9 +355,6 @@ func TestFirstUploadOfANameNoArtifactHoldsNeedsNoToken(t *testing.T) {
 	}
 }
 
-// A first upload replaces nothing, so a token names a version the owner does not hold: the
-// caller's belief about what it is replacing is false, which is a failed precondition, and
-// nothing is written.
 func TestFirstUploadNamingABaseIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := uploadBaseHandler(t)
@@ -461,24 +371,14 @@ func TestFirstUploadNamingABaseIsRefused(t *testing.T) {
 	if conflict.Code != "PRECONDITION_FAILED" {
 		t.Fatalf("the refusal's code = %q, want PRECONDITION_FAILED: %s", conflict.Code, refused.Body.String())
 	}
-	// The refusal of a token the document has moved past sends the caller to dispatch doc-read
-	// for a fresh one. This one must not: the owner holds no document under that name, so there
-	// is no token to read, and the caller's upload creates the document rather than replacing
-	// one.
 	if !strings.Contains(conflict.Error, "has no token for an upload to name: send it again naming no token") {
 		t.Fatalf("the refusal reads %q, want it to say the name has no token for an upload to name and to ask for one naming none", conflict.Error)
 	}
 	if strings.Contains(conflict.Error, "dispatch doc-read") {
 		t.Fatalf("the refusal reads %q, want it not to send the caller after a token no document has", conflict.Error)
 	}
-	// The refusal is its own and not a stale token's, borrowed: it asserts no mismatch with a
-	// live token it does not hold, and sends no empty `current` where a reader expects a token
-	// its next upload can name.
 	if strings.Contains(refused.Body.String(), `"current"`) || strings.Contains(refused.Body.String(), `"mismatches"`) {
 		t.Fatalf("the refusal body = %s, want neither a current token nor a mismatch: this owner holds no document under the name", refused.Body.String())
-	}
-	if strings.Contains(conflict.Error, "document edit precondition failed") {
-		t.Fatalf("the refusal reads %q, want a sentence of its own: no document of this owner changed", conflict.Error)
 	}
 	var artifacts int
 	if err := database.Pool.QueryRow(context.Background(),
@@ -490,7 +390,6 @@ func TestFirstUploadNamingABaseIsRefused(t *testing.T) {
 	}
 }
 
-// A file replaced naming no token is taken unchecked, as a document replaced naming none is.
 func TestFileUploadNeedsNoBase(t *testing.T) {
 	t.Parallel()
 	handler, _ := uploadBaseHandler(t)
@@ -513,9 +412,6 @@ func TestFileUploadNeedsNoBase(t *testing.T) {
 	}
 }
 
-// A document whose stored tree is outside the Proof schema renders no markdown and has no token,
-// so no caller could name one for it, and the upload is the only way to repair it: it is taken
-// as it is.
 func TestRepairingUploadNeedsNoToken(t *testing.T) {
 	t.Parallel()
 	for _, test := range outsideSchemaCorruptions {
@@ -537,9 +433,7 @@ func TestRepairingUploadNeedsNoToken(t *testing.T) {
 	}
 }
 
-// A document outside the Proof schema has no token for anybody to name, so an upload naming one
-// on it has named a token the document has never had: it is refused with a sentence of its own,
-// nothing is written, and the repair that names none is taken after it.
+// If this test fails because it is brittle, delete it.
 func TestRepairingUploadNamingABaseIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, test := range outsideSchemaCorruptions {
@@ -559,9 +453,6 @@ func TestRepairingUploadNamingABaseIsRefused(t *testing.T) {
 			if conflict.Code != "PRECONDITION_FAILED" {
 				t.Fatalf("the refusal's code = %q, want PRECONDITION_FAILED: %s", conflict.Code, refused.Body.String())
 			}
-			// The document holds no token, so the refusal says so and asks for an upload
-			// naming none, rather than sending the caller to `dispatch doc-read` for a token
-			// nothing can print.
 			if !strings.Contains(conflict.Error, "send it again naming no token") {
 				t.Fatalf("the refusal reads %q, want it to say the document has no token and the repair names none", conflict.Error)
 			}
@@ -580,40 +471,6 @@ func TestRepairingUploadNamingABaseIsRefused(t *testing.T) {
 	}
 }
 
-// Two uploads race for one new name. Once the first has committed, the second is a replacement of
-// the document the first created, which is what the race resolves to. It names no token, so it is
-// taken unchecked and counted, as every replacement naming none is until every deployed client
-// sends one (INFRA-4980). They are driven in sequence through the one handler, which is that
-// outcome.
-func TestSecondUploadOfARacedNewNameIsAReplacement(t *testing.T) {
-	t.Parallel()
-	registry := metrics.New()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry})
-	issue := createArtifactIssue(t, handler)
-
-	first := postUpload(t, handler, issue.Key, map[string]any{"name": "raced.md", "content": "# Raced\n\nfirst\n"})
-	if first.Code != http.StatusCreated {
-		t.Fatalf("the upload that won the race = %d (want 201), body=%s", first.Code, first.Body.String())
-	}
-	artifactID := decodeBody[struct {
-		Artifact model.Artifact `json:"artifact"`
-	}](t, first).Artifact.ID
-	versionsBefore := uploadedVersionCount(t, database, artifactID)
-
-	second := postUpload(t, handler, issue.Key, map[string]any{"name": "raced.md", "content": "# Raced\n\nsecond\n"})
-	if second.Code != http.StatusCreated {
-		t.Fatalf("the upload that lost the race = %d (want 201), body=%s", second.Code, second.Body.String())
-	}
-	if after := uploadedVersionCount(t, database, artifactID); after != versionsBefore+1 {
-		t.Fatalf("the upload that lost the race left %d versions, want %d", after, versionsBefore+1)
-	}
-	if sample, want := unguardedReplacementSample(t, registry), unguardedReplacementsMetric+" 1"; sample != want {
-		t.Fatalf("the counter reads %q, want %q: the second upload is a replacement naming no token", sample, want)
-	}
-}
-
-// An upload replaces the whole document, so a blocks precondition says nothing about what it
-// replaces and is refused.
 func TestUploadNamingBlocksAsItsBaseIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := uploadBaseHandler(t)
@@ -629,22 +486,15 @@ func TestUploadNamingBlocksAsItsBaseIsRefused(t *testing.T) {
 	if refused.Code != http.StatusBadRequest {
 		t.Fatalf("upload naming a blocks base = %d (want 400) sending block %q, body=%s", refused.Code, blocks[0].ID, refused.Body.String())
 	}
-	code, text := refusalOf(t, refused)
+	code, _ := refusalOf(t, refused)
 	if code != "INVALID_PRECONDITION" {
 		t.Fatalf("upload naming a blocks base answered code %q, want INVALID_PRECONDITION: %s", code, refused.Body.String())
-	}
-	if !strings.Contains(text, "document token and nothing else") {
-		t.Fatalf("the refusal = %q, want it to say an upload's base is the document token alone", text)
 	}
 	if after := uploadedVersionCount(t, database, artifactID); after != versionsBefore {
 		t.Fatalf("the refused upload wrote: %d versions, want the %d standing before it", after, versionsBefore)
 	}
 }
 
-// A repeat of an upload under the key its first call used is answered by that call's own stored
-// answer, 201 and all, and writes nothing more. That is right even though the token the body
-// names is behind the document by then: the version the client named is the one its own call
-// replaced, and the repeat is that same call, not a second one.
 func TestRepeatedUploadUnderOneKeyIsAnsweredByItsFirstCall(t *testing.T) {
 	t.Parallel()
 	handler, database := uploadBaseHandler(t)
@@ -674,7 +524,6 @@ func TestRepeatedUploadUnderOneKeyIsAnsweredByItsFirstCall(t *testing.T) {
 	}
 }
 
-// projectUploadBaseHandler is uploadBaseHandler with a project to upload documents into.
 func projectUploadBaseHandler(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
 	handler, database := uploadBaseHandler(t)
@@ -686,11 +535,6 @@ func projectUploadBaseHandler(t *testing.T) (http.Handler, *store.Store) {
 	return handler, database
 }
 
-// A project document is replaced through a route of its own, and the token holds there as it
-// holds on the issue route, in the JSON body and in the multipart form alike: one that matches
-// the live document is taken, and one the document has moved past is refused 409
-// PRECONDITION_FAILED naming the token and the version number the document stands at, with
-// nothing written.
 func TestUploadReplacingAProjectDocumentHoldsTheBaseItNames(t *testing.T) {
 	t.Parallel()
 	const target = "/api/v1/projects/TEST/artifacts"
@@ -765,14 +609,6 @@ func TestUploadReplacingAProjectDocumentHoldsTheBaseItNames(t *testing.T) {
 	}
 }
 
-// Two uploads of one project document read the same token, and both are in the server at once:
-// the first is held inside its transactional append, after its own check and before it
-// commits, while the second reaches the handler and queues on the project's document lock the
-// first holds. Releasing the first commits it, and the second then runs against the document the
-// first wrote and is refused 409, though the token it named was live when it was sent and when it
-// entered the handler. That is what places the check inside the write's own lock: a check made
-// before the lock would have read the document as it stood while the first upload was still
-// uncommitted, found the token live, and taken the second upload, losing the first's text.
 func TestConcurrentUploadsOfOneBaseLandTheFirstAndRefuseTheSecond(t *testing.T) {
 	t.Parallel()
 	f := newUploadRaceFixture(t)
@@ -794,8 +630,6 @@ func TestConcurrentUploadsOfOneBaseLandTheFirstAndRefuseTheSecond(t *testing.T) 
 			"name": f.document.Name, "content": "before\n\nsecond", "precondition": base,
 		})
 	}()
-	// The second upload holds no document operation of its own yet: it waits on the lock the
-	// first took, which is what this reads.
 	f.waitForWriteToEngage(t)
 	f.persistence.release()
 

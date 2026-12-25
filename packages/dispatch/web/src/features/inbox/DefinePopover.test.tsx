@@ -7,6 +7,8 @@ import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
 import type { Definition } from "../../api/types";
+import * as rum from "../../lib/rum";
+import { TIMING_MARK } from "../../lib/timing-contract";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import type { DefinitionPlace } from "./ask-rewrite";
 import { DefinePopover } from "./DefinePopover";
@@ -116,8 +118,6 @@ test("a scroll of the page moves the popover with the words while they are in vi
   restores.push(
     spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim on a shard."))
   );
-  // happy-dom lays nothing out, so the words' range is a stub that stands where the page has
-  // scrolled them, at first where Define was pressed.
   let words = new DOMRect(40, 40, 80, 20);
   const range = {
     commonAncestorContainer: document.body,
@@ -128,10 +128,8 @@ test("a scroll of the page moves the popover with the words while they are in vi
   const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
   expect(await within(dialog).findByText("A timed claim on a shard.")).toBeTruthy();
   const placed = () => [dialog.style.left, dialog.style.top];
-  // On the column's left edge, 6 px under the words.
   expect(placed()).toEqual(["16px", "66px"]);
 
-  // The page scrolls by itself, and the words stay in view: the popover follows them.
   words = new DOMRect(200, 300, 80, 20);
   act(() => {
     window.dispatchEvent(new Event("scroll"));
@@ -140,7 +138,6 @@ test("a scroll of the page moves the popover with the words while they are in vi
   expect(placed()).toEqual(["200px", "326px"]);
   expect(onClose).not.toHaveBeenCalled();
 
-  // A scroll that takes the words above the window closes it.
   words = new DOMRect(200, -60, 80, 20);
   act(() => {
     window.dispatchEvent(new Event("scroll"));
@@ -258,7 +255,6 @@ test("a press at another document version, document or ask sends and shows its o
       places.map((place) => ({ ...place, words: ["gate"] }));
     const defining = (dialog: HTMLElement) =>
       within(dialog).getByRole("status", { name: "Defining “gate”…" });
-    // Each press opens a popover of its own at its own box; its portal lands last on the page.
     const press = (place: DefinitionPlace, top: number): HTMLElement => {
       const open = screen.queryAllByRole("dialog").length;
       renderPopover({ client, place, rect: new DOMRect(40, top, 80, 20), words: "gate" });
@@ -287,11 +283,8 @@ test("a press at another document version, document or ask sends and shows its o
     try {
       const atA1 = press(a1, 40);
       expect(sent()).toEqual(asked(a1));
-      // The same words in the same document at the same version: that Define, nothing sent.
       const againAtA1 = press(a1, 100);
       expect(sent()).toEqual(asked(a1));
-      // Another version of the document, another document, an ask at the same version: each its
-      // own Define, sent with its own place and version while the first is still out.
       const atA2 = press(a2, 160);
       expect(sent()).toEqual(asked(a1, a2));
       const atB1 = press(b1, 220);
@@ -302,7 +295,6 @@ test("a press at another document version, document or ask sends and shows its o
         expect(defining(dialog)).toBeTruthy();
       }
 
-      // Each answer reaches its own popover alone, while the Define at the first version is out.
       await answer(answerA2.resolve, "def-a-2", meaningA2);
       expect(within(atA2).getByText(meaningA2)).toBeTruthy();
       expect(within(atA2).queryByRole("status")).toBeNull();
@@ -316,7 +308,6 @@ test("a press at another document version, document or ask sends and shows its o
       expect(within(atAsk).queryByRole("status")).toBeNull();
       for (const dialog of [atA1, againAtA1]) expect(defining(dialog)).toBeTruthy();
 
-      // The first version's answer reaches both of its popovers, and no other.
       await answer(answerA1.resolve, "def-a-1", meaningA1);
       const shown = [
         [atA1, meaningA1],
@@ -362,4 +353,86 @@ test("an unanswered Define shows its timeout reason in the popover at 145 second
       view.unmount();
     }
   });
+});
+
+function watchModelAid() {
+  const clock = { now: 1_000 };
+  restores.push(spyOn(performance, "now").mockImplementation(() => clock.now));
+  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  restores.push(mark);
+  return {
+    clock,
+    marks: () =>
+      mark.mock.calls
+        .filter(([name]) => name === TIMING_MARK.modelAid)
+        .map(([, context]) => context),
+  };
+}
+
+test("a press of Define sends one model-aid action, shown, timed from the press to the render that draws the meaning", async () => {
+  const watch = watchModelAid();
+  const held = Promise.withResolvers<Definition>();
+  restores.push(spyOn(api, "defineWords").mockReturnValue(held.promise));
+  const view = renderPopover({ strict: true });
+  try {
+    await act(async () => {});
+    expect(watch.marks()).toEqual([]);
+    watch.clock.now = 1_640;
+    await act(async () => {
+      held.resolve(definitionOf("lease", "A timed claim on a shard."));
+    });
+    expect(await screen.findByText("A timed claim on a shard.")).toBeTruthy();
+    expect(watch.marks()).toEqual([
+      { aid: "define", first_word_ms: 640, outcome: "shown", whole_ms: 640 },
+    ]);
+  } finally {
+    view.unmount();
+  }
+  await act(async () => {});
+  expect(watch.marks()).toHaveLength(1);
+});
+
+test("a Define that fails sends one model-aid action, failed, with no time", async () => {
+  const watch = watchModelAid();
+  restores.push(
+    spyOn(api, "defineWords").mockRejectedValue(
+      new ApiError(422, { code: "DEFINITION_INPUT", error: "Cannot define" })
+    )
+  );
+  renderPopover();
+  await screen.findByText("Dispatch could not define these words. Press d to try again.");
+  expect(watch.marks()).toEqual([{ aid: "define", outcome: "failed" }]);
+});
+
+test("a Define whose popover closes before its meaning is drawn sends one model-aid action, abandoned", async () => {
+  const watch = watchModelAid();
+  const held = Promise.withResolvers<Definition>();
+  restores.push(spyOn(api, "defineWords").mockReturnValue(held.promise));
+  const view = renderPopover();
+  screen.getByRole("status", { name: "Defining “lease”…" });
+  view.unmount();
+  await act(async () => {
+    held.resolve(definitionOf("lease", "A timed claim on a shard."));
+  });
+  expect(watch.marks()).toEqual([{ aid: "define", outcome: "abandoned" }]);
+});
+
+test("a popover opened again on words still being defined sends nothing more for that press", async () => {
+  const watch = watchModelAid();
+  const held = Promise.withResolvers<Definition>();
+  const define = spyOn(api, "defineWords").mockReturnValue(held.promise);
+  restores.push(define);
+  const client = newClient();
+  const first = renderPopover({ client });
+  screen.getByRole("status", { name: "Defining “lease”…" });
+  first.unmount();
+  await act(async () => {});
+  renderPopover({ client });
+  watch.clock.now = 1_640;
+  await act(async () => {
+    held.resolve(definitionOf("lease", "A timed claim on a shard."));
+  });
+  expect(await screen.findByText("A timed claim on a shard.")).toBeTruthy();
+  expect(define).toHaveBeenCalledTimes(1);
+  expect(watch.marks()).toEqual([{ aid: "define", outcome: "abandoned" }]);
 });

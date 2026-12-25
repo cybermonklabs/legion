@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -20,10 +21,15 @@ func TestDecodeProjectUpdatedRankOrder(t *testing.T) {
 		payload string
 		want    Fact
 	}{
+		{"revision", "project.updated", `{"key":"CAPTURE","rank_order":"board_rank_alone","rank_revision":3}`,
+			ProjectUpdated{Project: "CAPTURE", Seq: 6, RankRevision: new(int64(3))}},
 		{"setting", "project.updated", `{"key":"CAPTURE","rank_order":"board_rank_alone"}`, update},
 		{"older Dispatch", "project.updated", `{"key":"CAPTURE"}`, update},
 		{"unknown", "project.updated", `{"rank_order":"something_else"}`, update},
 		{"null", "project.updated", `{"rank_order":null}`, update},
+		{"visibility change", "project.access_changed", `{"project":"CAPTURE","change":"visibility","rank_revision":4}`,
+			ProjectUpdated{Project: "CAPTURE", Seq: 6, RankRevision: new(int64(4))}},
+		{"access change from an older Dispatch", "project.access_changed", `{"project":"CAPTURE","change":"owner"}`, update},
 		{"other type", "project.created", `{"rank_order":"something_else"}`, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -68,8 +74,6 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 			t.Errorf("decoded delivery identity = %+v, want raw dispatch-301 and the watched event's foreign key and sequence", got)
 		}
 	}
-	// Another project's message is never this daemon's give-up: one that does not decode is no
-	// fact, with or without the watch.
 	for _, watch := range []func(string, []string) bool{nil, func(string, []string) bool { return true }} {
 		if got, err := decodeMessage(subject, "CAPTURE", nil, nil, []byte("not an envelope"), watch); err != nil || got.Fact != nil {
 			t.Errorf("watch %t: decoded %+v, %v, want no fact and no error", watch != nil, got, err)
@@ -77,11 +81,28 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 	}
 }
 
-// A project's update and another project's watched issue event are applied by every daemon that
-// hears them, and the processed events of the daemons of one database share one table, so each
-// daemon's fact is recorded under an id of its own: the first daemon to apply the event does not
-// make it a duplicate for the next. Both daemons consume the captured cues through their stored
-// event readers, then consume a duplicate with no further read.
+func TestRankRevisionIsReadFromAnIssueEvent(t *testing.T) {
+	t.Parallel()
+	raw := []byte(`{"id":301,"issue_key":"OTHER-7","project":"OTHER","seq":31,"type":"issue.updated","payload":{"key":"OTHER-7","status":"todo","blocked_by":[],"rank_revision":4}}`)
+	decoded, err := decodeForeignIssueEvent("OTHER-7", raw, func(string, []string) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	fact, ok := decoded.fact.(ForeignIssue)
+	if !ok || fact.RankRevision == nil || *fact.RankRevision != 4 {
+		t.Fatalf("foreign event = %#v, want rank revision 4", decoded.fact)
+	}
+	own := []byte(`{"id":302,"issue_key":"CAPTURE-7","project":"CAPTURE","seq":32,"notify":false,"type":"issue.updated","payload":{"key":"CAPTURE-7","status":"todo","rank_revision":5}}`)
+	observed, _, err := DecodeDispatchEvent("CAPTURE", "CAPTURE-7", own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue, ok := observed.(DispatchIssue)
+	if !ok || issue.RankRevision == nil || *issue.RankRevision != 5 {
+		t.Fatalf("own event = %#v, want rank revision 5", observed)
+	}
+}
+
 func TestARankInputIsProcessedOncePerDaemon(t *testing.T) {
 	t.Parallel()
 	alpha := newRankReadBack(t, "ALPHA")
@@ -146,7 +167,7 @@ func TestRankProjectFiltersKeepAnIssueOnlyDurablesPosition(t *testing.T) {
 	}
 	last := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
 
-	consumers, err := OpenConsumers(ctx, js, pool, spec)
+	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("upgrade the issue-only consumer: %v", err)
 	}
@@ -163,15 +184,17 @@ func TestRankProjectFiltersKeepAnIssueOnlyDurablesPosition(t *testing.T) {
 	}
 	const issueFilter = "notifications.dispatch.issue.>"
 	const ownFilter = "notifications.dispatch.project.CAPTURE.project.updated"
-	check(issueFilter, ownFilter)
+	const ownAccess = "notifications.dispatch.project.CAPTURE.project.access_changed"
+	check(issueFilter, ownFilter, ownAccess)
 	if err := consumers.SetRankProjects(ctx, []string{"OTHER", spec.Project, "ALPHA", "OTHER"}); err != nil {
 		t.Fatal(err)
 	}
-	check(issueFilter, "notifications.dispatch.project.ALPHA.project.updated", ownFilter, "notifications.dispatch.project.OTHER.project.updated")
+	check(issueFilter, "notifications.dispatch.project.ALPHA.project.updated", "notifications.dispatch.project.ALPHA.project.access_changed",
+		ownFilter, ownAccess, "notifications.dispatch.project.OTHER.project.updated", "notifications.dispatch.project.OTHER.project.access_changed")
 	if err := consumers.SetRankProjects(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	check(issueFilter, ownFilter)
+	check(issueFilter, ownFilter, ownAccess)
 
 	stop := runConsumers(t, consumers)
 	defer stop()

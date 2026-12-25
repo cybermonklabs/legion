@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/catalogstore"
-	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 )
 
 func main() {
@@ -25,8 +24,7 @@ func run(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("tables", flag.ContinueOnError)
 	update := flags.Bool("update", false, "update generated fields in existing table records")
 	create := flags.Bool("new", false, "write missing table records with owner: TODO")
-	builtins := flags.String("builtins", "", "write the PostgreSQL and extension function inventory to this file")
-	migrate := flags.Bool("migrate", false, "apply Dispatch migrations before -new, -update, or -builtins")
+	migrate := flags.Bool("migrate", false, "apply Dispatch migrations before -new or -update")
 	dsn := flags.String("dsn", "", "connection string for the database")
 	records := flags.String("records-dir", "internal/dispatch/tables/records", "table records directory")
 	owners := flags.String("owners-dir", "internal/dispatch/tables/owners", "function owners directory")
@@ -36,25 +34,16 @@ func run(ctx context.Context, args []string) error {
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
-	modes := 0
-	for _, selected := range []bool{*create, *update, *builtins != ""} {
-		if selected {
-			modes++
-		}
-	}
-	if modes != 1 {
-		return errors.New("specify exactly one of -new, -update, or -builtins")
+	if *create == *update {
+		return errors.New("specify one of -new and -update")
 	}
 	if *dsn == "" {
-		return errors.New("-new, -update, and -builtins require -dsn")
+		return errors.New("-new and -update require -dsn")
 	}
 	if *migrate {
 		if err := migrateDatabase(ctx, *dsn); err != nil {
 			return err
 		}
-	}
-	if *builtins != "" {
-		return writeBuiltins(ctx, *dsn, *builtins)
 	}
 	return writeRecords(ctx, *dsn, *records, *owners, *create)
 }
@@ -69,35 +58,6 @@ func migrateDatabase(ctx context.Context, dsn string) error {
 		return fmt.Errorf("migrate database: %w", err)
 	}
 	return nil
-}
-
-func writeBuiltins(ctx context.Context, dsn, path string) error {
-	functions, err := catalogstore.ReadBuiltinFunctionsFromDSN(ctx, dsn)
-	if err != nil {
-		return err
-	}
-	if len(functions) == 0 {
-		return errors.New("the catalog returned no built-in functions")
-	}
-	reasons := make(map[sqltree.FunctionName]string)
-	if previous, err := os.ReadFile(path); err == nil {
-		entries, err := sqltree.ParseBuiltinInventory(string(previous))
-		if err != nil {
-			return fmt.Errorf("read reasons from %s: %w", path, err)
-		}
-		for _, entry := range entries {
-			if entry.Reason != "" {
-				reasons[entry.FunctionName] = entry.Reason
-			}
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	text := sqltree.FormatBuiltinFunctions(functions, reasons)
-	if _, err := sqltree.ParseBuiltinInventory(text); err != nil {
-		return err
-	}
-	return os.WriteFile(path, []byte(text), 0o644)
 }
 
 func writeRecords(ctx context.Context, dsn, recordsDir, ownersDir string, create bool) error {

@@ -3,18 +3,21 @@ package embedqueue
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The coverage counts are kept by triggers as delta rows (migration
@@ -22,42 +25,49 @@ import (
 // row for each class it moved, in its own transaction, and the report sums the base rows and the
 // delta rows not yet folded (coverageRead). This file is what keeps the base: the fold, which moves
 // the delta rows into it every 10 s; the recount, which counts every class from its rows again, so
-// a write that fired no trigger is followed; and the loop that runs them (RunCounts).
+// a write that fired no trigger is followed; the fill, which is the recount over counts that hold
+// nothing yet and records that it ended; and the loop that runs them (RunCounts).
 //
-// The fold and the recount each take one advisory lock inside their own transaction
-// (countsLock), as api/issue_rank.go's lockProjectRankAllocation takes its lock, never a session
+// The fold, the recount and the fill each take one advisory lock inside their own transaction
+// (countsLock), as boardrank.Lock takes a project's board rank lock, never a session
 // lock on a pooled connection, so the lock ends with the transaction. So no fold and no recount
 // run at once, in this process or in another one during a roll, and a fold never adds to a base
 // row that a recount is replacing.
 
 // The counts loop's periods and bounds (RunCounts): a fold every 10 s, plus a jitter of up to 1 s;
-// and after a failed recount, a wait whose first bound is 10 s, each later bound twice the one
-// before, and no bound past 10 minutes (CountsDeps.backoff). coverageFoldTimeout bounds one fold:
-// a fold still running when the next would start has failed, and the next period runs it again.
+// and after a failed fill, or a failed recount, a wait whose first bound is 10 s, each later bound
+// twice the one before, and no bound past 10 minutes (CountsDeps.backoff). coverageFoldTimeout
+// bounds one fold: a fold still running when the next would start has failed, and the next period
+// runs it again.
 const (
 	coverageFoldInterval = 10 * time.Second
 	coverageFoldJitter   = time.Second
 	coverageFoldTimeout  = coverageFoldInterval
-	// coverageFirstBackoff is the first bound of the wait after a failed recount, the backoff's
-	// base (CountsDeps.backoff): the first retry comes within 10 s, one fold period, so a failure
-	// that clears at once leaves the counts not recounted at most that much longer.
-	coverageFirstBackoff = 10 * time.Second
-	// coverageBackoffCeiling is the backoff's cap, the most a bound grows to: a recount that keeps
-	// failing is tried again within 10 minutes, 5 minutes apart on average (full jitter draws each
-	// wait from 0 up to its bound), so the counts are recounted within 10 minutes of a lasting
-	// failure's end, about the regular gap between two recounts (recountSchedule).
+	// coverageBackoffCeiling is the backoff's cap, the most a bound grows to: a fill or recount that
+	// keeps failing is tried again within 10 minutes, 5 minutes apart on average (full jitter draws
+	// each wait from 0 up to its bound), so the counts are filled or recounted within 10 minutes of
+	// a lasting failure's end, about the regular gap between two recounts (recountSchedule).
 	coverageBackoffCeiling = 10 * time.Minute
 )
 
-// The recount's bound is the larger of two times. The first is four times the recount's
-// longest time in the coverage-scale Job, rounded up to the next 10 s. The second is four
+// CoverageFirstBackoff is the first bound of the wait after a failed fill or recount, which
+// coverageFirstBackoff starts at: the first retry comes within 10 s, one fold period, so a failure
+// that clears at once leaves the counts unfilled, or not recounted, at most that much longer. A
+// test can shorten it (ShortenCoverageBackoffForTest) but not lengthen it, so cmd/dispatch refuses
+// DISPATCH_TEST_COVERAGE_FILL_BACKOFF above it.
+const CoverageFirstBackoff = 10 * time.Second
+
+// coverageFillTimeout and coverageRecountTimeout are the fill's timeout and the recount's bound.
+// Each is sized as the larger of two times. The first is four times the fill's, or the recount's,
+// own longest time in the coverage-scale Job, rounded up to the next 10 s. The second is four
 // times the longer of two production runs of main's coverage statement, a first run and a second
 // run right after it, through a production read-only login; where that login's 30 s statement
 // bound cut a run, the bound is at least 120 s.
 //
 // The scale run at 4c73bcc9 (2026-11-24), at scale 3.6 of scripts/coverage-scale.sh's corpus,
-// held 3,582,232 items, 2.2 times production's 1,622,093 on 2026-11-24.
-// Its longest whole recount took 18,167 ms, in the state where no
+// held 3,582,232 items, 2.2 times production's 1,622,093 on 2026-11-24. Its longest fill was the
+// server's own at its first start, 39,039 ms; the scale test's fill took 19,212 ms. Four times
+// 39,039 ms, rounded up, is 160 s. Its longest whole recount took 18,167 ms, in the state where no
 // page of embeddings is all-visible ("all"), and the server's recount at its second start
 // 8,472 ms. Four times 18,167 ms, rounded up, is 80 s. A raise of the recount's bound lengthens
 // the span coverageDeltaBound is sized over, one recount bound and one fold period.
@@ -65,6 +75,24 @@ const (
 // coverageRecountTimeout is T, the one deadline of a whole recount (CountsDeps.recount); the
 // recounts' spacing follows from it (recountGap).
 const coverageRecountTimeout = 80 * time.Second
+
+var (
+	// coverageFillTimeout bounds the whole fill (CountsDeps.fill); a fill that reaches it fails. It
+	// is a var for one writer, ShortenCoverageFillTimeoutForTest, which cmd/dispatch calls under a
+	// test's hook in a server process of its own, before the counts loop starts. No test of this
+	// package writes it.
+	coverageFillTimeout = 160 * time.Second
+	// coverageFirstBackoff is the first bound of the wait after a failed fill or recount, the
+	// backoff's base (CountsDeps.backoff), CoverageFirstBackoff unless a test shortened it. It is a
+	// var for one writer, ShortenCoverageBackoffForTest, which cmd/dispatch calls under a test's
+	// hook in a server process of its own, before the counts loop starts. No test of this package
+	// writes it.
+	coverageFirstBackoff = CoverageFirstBackoff
+	// coverageFillFailures is how many fills from now on fail before their first statement
+	// (errFillMadeToFail): 0 but under cmd/dispatch's DISPATCH_TEST_COVERAGE_FILL_FAILURES
+	// (FailCoverageFillsForTest), which a test of a failed fill sets.
+	coverageFillFailures atomic.Int64
+)
 
 // recountSchedule is the recount's interval and jitter for T, the recount's deadline: the
 // interval is 10 minutes and the jitter one minute less T while T is under one minute, and
@@ -78,9 +106,16 @@ func recountSchedule(timeout time.Duration) (interval, jitter time.Duration) {
 	return 11*time.Minute - timeout, 0
 }
 
-// countsLock takes the one transaction-scoped advisory lock the fold and the recount
+// countsLock takes the one transaction-scoped advisory lock the fold, the recount and the fill
 // share (pg_advisory_xact_lock), which ends with the transaction that took it.
 const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
+
+func lockCounts(ctx context.Context, tx pgx.Tx) error {
+	if err := store.ExecLockWait(ctx, tx, countsLock); err != nil {
+		return fmt.Errorf("take the counts lock: %w", err)
+	}
+	return nil
+}
 
 // foldDeltas moves every delta row its snapshot sees into the base: it deletes them and adds their
 // sums to the base rows of their classes, in one statement, so a reader sees the delta rows or the
@@ -199,17 +234,29 @@ const goneIssueKeys = `
 // else.
 const refreshIssues = `select count(*) from (select search_coverage_issue_refresh(k) from unnest($1::text[]) as k order by k) refreshed`
 
+// markFilled records that a fill has ended, in the transaction of the fill's last group.
+const markFilled = `insert into search_coverage_filled (done_at) values (now()) on conflict (id) do nothing`
+
+// countsFilled reads whether a fill has ended since the migration that made the counts.
+const countsFilled = `select exists (select 1 from search_coverage_filled where id)`
+
+// errFillTimedOut is what a fill that reached its bound (coverageFillTimeout, or
+// CountsDeps.fillBound) answers, wrapped around the error of the statement the bound ended.
+var errFillTimedOut = errors.New("the search coverage counts fill ran past its timeout")
+
+// errFillMadeToFail is what a fill answers while coverageFillFailures is above 0.
+var errFillMadeToFail = errors.New("the search coverage counts fill was made to fail (DISPATCH_TEST_COVERAGE_FILL_FAILURES)")
+
 // countsTransaction runs fn in a transaction of its own whose statements each run under the time
-// left on c until deadline, the deadline of ctx that every caller sets on c, after taking
-// countsLock when locked. The deadline comes as a value, not
+// left on c until deadline, the deadline of ctx that every caller sets on c (the recount's, the
+// fill's, the fold's), after taking countsLock when locked. The deadline comes as a value, not
 // from ctx: a context a clocktest.Fake made keeps its deadline to itself. It commits when fn
 // answers nil. The rollback runs on a context ctx's end does not end, so a loop stopped
 // mid-statement still hands its connection back to the pool.
 //
-// The bound and the lock go in one Exec: they carry no argument, so pgx sends them over the simple
-// protocol, which takes a statement list, and Postgres bounds each statement of a list by the
-// statement_timeout in force when it starts, so the lock's wait is bounded too. The error of a
-// failed Exec names the two together.
+// The bound is one Exec, which carries no argument, so pgx sends it over the simple protocol
+// whatever its value. The lock comes after it, in a round trip of its own (lockCounts), so the
+// bound set before it bounds its wait too.
 func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, locked bool, fn func(pgx.Tx) error) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -220,12 +267,13 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	setup, failed := store.StatementTimeoutSetting(deadline.Sub(c.Now())), "bound the statements"
-	if locked {
-		setup, failed = setup+"; "+countsLock, "bound the statements and take the counts lock"
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(c.Now()))); err != nil {
+		return fmt.Errorf("bound the statements: %w", err)
 	}
-	if _, err := tx.Exec(ctx, setup); err != nil {
-		return fmt.Errorf("%s: %w", failed, err)
+	if locked {
+		if err := lockCounts(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if err := fn(tx); err != nil {
 		return err
@@ -310,12 +358,14 @@ func refreshIssueStates(ctx context.Context, c clock.Clock, deadline time.Time, 
 
 // recountGroups counts every group (countsGroups), each in a transaction of its own under the
 // counts lock, after refreshing the issues' state rows, each statement bound by what is left on c
-// until deadline (countsTransaction).
-func recountGroups(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store) error {
+// until deadline (countsTransaction); with fill, the last group's transaction records that the
+// fill ended (markFilled).
+func recountGroups(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, fill bool) error {
 	if err := refreshIssueStates(ctx, c, deadline, database); err != nil {
 		return err
 	}
-	for _, group := range countsGroups {
+	for position, group := range countsGroups {
+		last := fill && position == len(countsGroups)-1
 		if err := countsTransaction(ctx, c, deadline, database, true, func(tx pgx.Tx) error {
 			if group.planned {
 				if err := planCoverage(ctx, tx); err != nil {
@@ -324,6 +374,11 @@ func recountGroups(ctx context.Context, c clock.Clock, deadline time.Time, datab
 			}
 			if _, err := tx.Exec(ctx, group.statement, group.kinds); err != nil {
 				return err
+			}
+			if last {
+				if _, err := tx.Exec(ctx, markFilled); err != nil {
+					return fmt.Errorf("record the fill: %w", err)
+				}
 			}
 			return nil
 		}); err != nil {
@@ -345,11 +400,48 @@ func (d CountsDeps) recount(ctx context.Context) error {
 	ctx, cancel := c.WithDeadline(ctx, deadline)
 	defer cancel()
 	d.log().Info("dispatch embedqueue: coverage counts recount started", "timeout", bound)
-	if err := recountGroups(ctx, c, deadline, d.Store); err != nil {
+	if err := recountGroups(ctx, c, deadline, d.Store, false); err != nil {
 		return err
 	}
 	d.log().Info("dispatch embedqueue: coverage counts recounted", "elapsed_ms", c.Now().Sub(started).Milliseconds())
 	return nil
+}
+
+// FillCoverage fills the coverage counts on database as the counts loop's first run does
+// (CountsDeps.fill), on the wall clock, under coverageFillTimeout, and logging to slog.Default().
+func FillCoverage(ctx context.Context, database *store.Store) error {
+	return CountsDeps{Store: database}.fill(ctx)
+}
+
+// fill fills the coverage counts: the recount over counts that hold nothing yet, so it stays
+// exact beside live writes as the recount does, which records in its last group's transaction
+// that the fill ended, so a fill cut off before then leaves the counts not filled
+// (ErrCoverageNotFilled) and the next fill runs whole. The whole fill runs under one deadline on
+// d's clock, coverageFillTimeout (or d.fillBound), and a fill that reaches it fails with
+// errFillTimedOut. It logs when it starts and, with its length on d's clock, when it ends.
+func (d CountsDeps) fill(ctx context.Context) error {
+	c, bound := d.clock(), cmp.Or(d.fillBound, coverageFillTimeout)
+	started := c.Now()
+	deadline := started.Add(bound)
+	fillCtx, cancel := c.WithDeadline(ctx, deadline)
+	defer cancel()
+	d.log().Info("dispatch embedqueue: coverage counts fill started", "timeout", bound)
+	if coverageFillFailures.Load() > 0 && coverageFillFailures.Add(-1) >= 0 {
+		return errFillMadeToFail
+	}
+	if err := recountGroups(fillCtx, c, deadline, d.Store, true); err != nil {
+		return fillFailed(ctx, fillCtx, bound, err)
+	}
+	d.log().Info("dispatch embedqueue: coverage counts filled", "elapsed_ms", c.Now().Sub(started).Milliseconds())
+	return nil
+}
+
+// fillFailed marks a fill timeout only while the counts loop is still running.
+func fillFailed(ctx, fillCtx context.Context, bound time.Duration, err error) error {
+	if ctx.Err() == nil && (errors.Is(fillCtx.Err(), context.DeadlineExceeded) || store.ReadCancellation(ctx, err) == store.TimedOut) {
+		return fmt.Errorf("%w (%s): %w", errFillTimedOut, bound, err)
+	}
+	return err
 }
 
 // CountsDeps are what the counts loop runs with.
@@ -359,24 +451,27 @@ type CountsDeps struct {
 	// processes admitted it (cmd/dispatch). RunCounts takes nothing and writes nothing before.
 	Serving <-chan struct{}
 	// Clock is the time the counts loop reads and waits on: its schedule and its one wait
-	// (CountsDeps.wait), the bounds of the recount and the fold, and the lengths they
+	// (CountsDeps.wait), the bounds of the fill, the recount and the fold, and the lengths they
 	// log. clock.Real() when nil; a test sets a clocktest.Fake, whose timers fire only where the
 	// test moves it. No deployment sets it. The statement_timeout of each counts transaction is
 	// what is left on it until the bound (countsTransaction), a server timer no fake reaches, and
 	// a counts transaction's rollback (coverageRollbackTimeout) stays on the wall clock.
 	Clock clock.Clock
-	// Logger is where the counts loop and its recount and fold log (CountsDeps.log):
+	// Logger is where the counts loop and its fill, recount and fold log (CountsDeps.log):
 	// slog.Default() when nil. No deployment sets it, and cmd/dispatch leaves it nil. A test of
 	// this package sets a recorder of its own, so it reads the loop's lines without the process's
 	// default logger and runs beside the package's other tests.
 	Logger *slog.Logger
-	// recountBound, when above 0, overrides coverageRecountTimeout for a scale test
-	// that measures the whole recount. 0 in production.
-	recountBound time.Duration
+	// fillBound and recountBound, when above 0, bound the fill and the recount in place of
+	// coverageFillTimeout and coverageRecountTimeout. TestCoverageStatementScale alone sets them,
+	// to a bound past any run it times, so what it reads is each one's whole length; a field
+	// rather than a package variable, so no test beside it runs under that bound. 0 in
+	// production.
+	fillBound, recountBound time.Duration
 	// foldRandom, recountRandom and backoffRandom are the random sources of the fold's jitter
-	// (foldGap), of the recount's jitter (recountGap) and of the backoff after a failed recount
-	// (CountsDeps.backoff), each a fraction in [0, 1): rand.Float64 when nil, as in production. A
-	// test of this package sets them to read each wait it draws exactly.
+	// (foldGap), of the recount's jitter (recountGap) and of the backoff after a failed fill or
+	// recount (CountsDeps.backoff), each a fraction in [0, 1): rand.Float64 when nil, as in
+	// production. A test of this package sets them to read each wait it draws exactly.
 	foldRandom, recountRandom, backoffRandom func() float64
 	// waiting, when set, is told the moment the loop's one wait is for (CountsDeps.wait), on the
 	// loop's goroutine, before that wait's timer is armed: the loop arms it (Sleep) once waiting
@@ -394,7 +489,7 @@ func (d CountsDeps) clock() clock.Clock {
 	return d.Clock
 }
 
-// log is where the counts loop and its recount and fold log: Logger, or slog.Default() when
+// log is where the counts loop and its fill, recount and fold log: Logger, or slog.Default() when
 // it is nil.
 func (d CountsDeps) log() *slog.Logger {
 	if d.Logger == nil {
@@ -411,28 +506,40 @@ func orFloat64(random func() float64) func() float64 {
 	return random
 }
 
-// RunCounts keeps the coverage counts until ctx ends. It waits for deps.Serving, so nothing of it
-// runs before the server listens and no start waits for a count. It recounts at start, then
-// folds every coverageFoldInterval plus up to coverageFoldJitter (foldGap, CountsDeps.fold), and starts each
-// recount the gap its bound's schedule names after the one before started (recountGap,
-// CountsDeps.recount), one fold or one recount at a time. Its schedule and its waits run on
-// deps' clock (CountsDeps.Clock).
+// RunCounts waits for deps.Serving, after the server listens and its process registry admits
+// it. Startup does not wait for the counts. It fills if no fill has finished (fillUnlessFilled)
+// or recounts at once otherwise, folds deltas after coverageFoldInterval plus up to
+// coverageFoldJitter, and schedules each recount from the preceding start (recountGap and
+// coverageRecountTimeout). A successful recount includes writes the triggers missed. Fill,
+// fold and recount take turns across processes on countsLock, not a duty lease. Waits use
+// deps' clock (CountsDeps.Clock); ctx ending stops the loop.
 //
-// A failed recount is logged at ERROR and retried after a capped exponential backoff with full
-// jitter (CountsDeps.backoff). A recount that ends resets the backoff; the folds continue in the
-// meantime. A failed fold is logged at ERROR and runs again at the next period. Cmd/dispatch starts it at every start, with an embedder
-// or with none, since the counts follow every write whatever embeds.
+// A fill that fails, or that reaches its timeout, is logged at ERROR and run again after a capped
+// exponential backoff with full jitter (CountsDeps.backoff), until one ends; a stop that cuts a
+// fill off leaves the counts not filled, and the next start fills again. A failed recount is logged
+// at ERROR and run again after the same backoff, which a recount that ends resets, so a recount its
+// bound outgrows runs at most every 10 minutes; the folds go on meanwhile. A failed fold is logged
+// at ERROR and runs again at the next period. Cmd/dispatch starts it at every start, with an
+// embedder or with none, since the counts follow every write whatever embeds.
 func RunCounts(ctx context.Context, deps CountsDeps) {
 	select {
 	case <-ctx.Done():
 		return
 	case <-deps.Serving:
 	}
-	ctx = store.ForConcurrentWorker(ctx)
+	ctx = poolguard.ForConcurrentWorker(ctx)
 	c := deps.clock()
 	foldRandom, recountRandom, backoff := orFloat64(deps.foldRandom), orFloat64(deps.recountRandom), deps.backoff()
+	filledAt, ok := deps.fillUnlessFilled(ctx)
+	if !ok {
+		return
+	}
 	nextFold := c.Now().Add(foldGap(foldRandom))
+	// A start whose counts were filled already recounts at once; a fill was a recount.
 	nextRecount := c.Now()
+	if !filledAt.IsZero() {
+		nextRecount = filledAt.Add(recountGap(recountRandom, coverageRecountTimeout))
+	}
 	recountFailures := 0
 	for {
 		recount := !nextRecount.After(nextFold)
@@ -470,8 +577,41 @@ func RunCounts(ctx context.Context, deps CountsDeps) {
 	}
 }
 
-// backoff is the schedule of the wait after the failures'th failed recount in a row, read by
-// attempt (Wait(failures)): capped exponential backoff with full jitter
+// fillUnlessFilled is the counts loop's first run where no fill has ended: the fill, run again
+// after its backoff until one ends. It answers when the fill that ended started, on d's clock, the
+// zero time when the counts were filled already, and false once ctx has ended.
+func (d CountsDeps) fillUnlessFilled(ctx context.Context) (filledAt time.Time, ok bool) {
+	c, backoff := d.clock(), d.backoff()
+	for failures := 0; ; {
+		started := c.Now()
+		var filled bool
+		err := d.Store.Pool.QueryRow(ctx, countsFilled).Scan(&filled)
+		switch {
+		case err == nil && filled:
+			return time.Time{}, true
+		case err == nil:
+			err = d.fill(ctx)
+		default:
+			err = fmt.Errorf("read whether the coverage counts are filled: %w", err)
+		}
+		if ctx.Err() != nil {
+			return time.Time{}, false
+		}
+		if err == nil {
+			return started, true
+		}
+		failures++
+		wait := backoff.Wait(failures)
+		d.log().Error("dispatch embedqueue: coverage counts fill failed; it runs again later",
+			"error", err, "elapsed_ms", c.Now().Sub(started).Milliseconds(), "timed_out", errors.Is(err, errFillTimedOut), "retryIn", wait)
+		if !d.wait(ctx, c.Now().Add(wait)) {
+			return time.Time{}, false
+		}
+	}
+}
+
+// backoff is the schedule of the wait after the failures'th failed fill, or failed recount, in a
+// row, read by attempt (Wait(failures)): capped exponential backoff with full jitter
 // (https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/). The first bound is
 // coverageFirstBackoff, each later one twice the one before, and none passes
 // coverageBackoffCeiling; the wait is backoffRandom's fraction of its bound, a random time from 0

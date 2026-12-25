@@ -2,30 +2,24 @@ package api
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"net/http"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// embeddingProjectKinds is every kind of embeddings row this release writes: the four window
-// kinds the block-index tick's window arm writes (refs.WriteItemWindows,
-// refs.WriteDocumentWindows) and the whole-text row the issue arm reads, which 0140's two
-// triggers write. Each is read by a meaning arm under `e.project_key = $2` when the search
-// names a project (searchQueryMeaningScoped), so a row of any of them left unlabelled is a row
-// no project-scoped meaning search can return.
 var embeddingProjectKinds = []string{"comment_block", "document_block", "message_block", "ask_part", "issue"}
 
-// A write of each kind, and then no row of any of them carries a null project_key. This is what
-// holds every write path to the column: the two enqueue functions migration 20261109120000
-// replaced (embeddings_enqueue and embeddings_enqueue_window, which every window and every
-// issue row goes through) and the coverage pass's own insert (embedqueue's insertMissingIssues).
-// A path added later that writes a row by hand, or an enqueue that stops setting the column,
-// fails here with the kind it left behind.
-//
-// It also reads the value, not merely its presence: a window labelled with another project's
-// key would be as invisible to the project that owns it as a null one, and no count of nulls
-// would say so.
 func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 	t.Parallel()
 	const project = "LABL"
@@ -36,9 +30,6 @@ func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 	createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message to window."}, "alice")
 	createIssueAsk(t, handler, issue.Key, "A question to window?")
 	uploadSearchDocument(t, handler, issue.Key, "notes.md", "A document to window.\n")
-	// A project document and a comment on it: both stand on no issue, so their project is the
-	// document's own rather than an issue's, which is the other half of
-	// embeddings_owner_project_key's rule for each of those two kinds.
 	loose := createProjectDocument(t, handler, project, "Design notes", "# Design notes\n\nA passage to window.\n")
 	onDocument := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+loose.ID+"/comments", map[string]any{
 		"body":   "A remark on the document, standing on no issue.",
@@ -49,7 +40,6 @@ func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 		t.Fatalf("comment on the project document: status=%d body=%s", onDocument.Code, onDocument.Body.String())
 	}
 	documentComment := decodeBody[model.Comment](t, onDocument)
-	// The writes record each owner's blocks; the windows of those blocks are the tick's.
 	windowOwedOwners(t, deps)
 
 	ctx := context.Background()
@@ -68,8 +58,6 @@ func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 				labelled, rows, kind, project)
 		}
 	}
-	// Named on their own, so a rule that labelled only the owners reached through an issue
-	// would fail here rather than passing on the counts above.
 	for _, owner := range []struct{ kind, key string }{
 		{"document_block", loose.ID},
 		{"comment_block", "comment/" + documentComment.ID},
@@ -85,5 +73,222 @@ func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 			t.Errorf("%s %s holds %d windows, %d of them labelled %q; it stands on no issue, so its project is the document's",
 				owner.kind, owner.key, windows, labelled, project)
 		}
+	}
+}
+
+func TestTheFillLabelsEveryEmbeddingRowStoredBeforeTheColumn(t *testing.T) {
+	t.Parallel()
+	const project = "FILL"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	issue := createInteractionIssue(t, handler, project, "A fill subject", "Body text.")
+	createThreadComment(t, handler, issue.Key, map[string]any{"body": "A remark to label."}, "alice")
+	createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message to label."}, "alice")
+	createIssueAsk(t, handler, issue.Key, "A question to label?")
+	uploadSearchDocument(t, handler, issue.Key, "notes.md", "A document to label.\n")
+	windowOwedOwners(t, deps)
+
+	ctx := context.Background()
+	stored := countRows(t, database, "select count(*) from embeddings where kind = any($1)", embeddingProjectKinds)
+	if stored == 0 {
+		t.Fatal("the fixture stored no embeddings row of a searched kind, so this test proves nothing")
+	}
+	if _, err := database.Pool.Exec(ctx, "update embeddings set project_key = null"); err != nil {
+		t.Fatalf("unlabel the stored rows: %v", err)
+	}
+
+	labelled, err := database.FillEmbeddingProjectKeys(ctx)
+	if err != nil {
+		t.Fatalf("label the stored rows: %v", err)
+	}
+	if labelled != stored {
+		t.Errorf("the fill labelled %d rows, want the %d of a searched kind it was given", labelled, stored)
+	}
+	if left := countRows(t, database,
+		"select count(*) from embeddings where kind = any($1) and project_key is null", embeddingProjectKinds); left != 0 {
+		t.Errorf("%d rows are still unlabelled after the fill", left)
+	}
+	if mislabelled := countRows(t, database,
+		"select count(*) from embeddings where kind = any($1) and project_key is distinct from $2",
+		embeddingProjectKinds, project); mislabelled != 0 {
+		t.Errorf("%d rows carry a project other than %q", mislabelled, project)
+	}
+
+	var done bool
+	if err := database.Pool.QueryRow(ctx, "select done from embeddings_project_key_backfill").Scan(&done); err != nil {
+		t.Fatalf("read the fill's progress: %v", err)
+	}
+	if !done {
+		t.Error("the fill did not record itself finished, so every later boot would read the table again")
+	}
+	again, err := database.FillEmbeddingProjectKeys(ctx)
+	if err != nil {
+		t.Fatalf("run the finished fill again: %v", err)
+	}
+	if again != 0 {
+		t.Errorf("a second run labelled %d rows, want none: the pass is finished", again)
+	}
+}
+
+var fillClockStart = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+func anotherFillTry(t *testing.T, fake *clocktest.Fake) {
+	t.Helper()
+	armed := fake.AwaitArmed(t, "the fill's wait before its next try", 1)
+	fake.Set(armed[0])
+}
+
+func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolderDies(t *testing.T) {
+	t.Parallel()
+	const project = "LEAS"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	issue := createInteractionIssue(t, handler, project, "A leased fill", "Body text.")
+	createThreadComment(t, handler, issue.Key, map[string]any{"body": "A remark to label."}, "alice")
+	uploadSearchDocument(t, handler, issue.Key, "notes.md", "A document to label.\n")
+	windowOwedOwners(t, deps)
+
+	ctx := context.Background()
+	stored := countRows(t, database, "select count(*) from embeddings where kind = any($1)", embeddingProjectKinds)
+	if stored == 0 {
+		t.Fatal("the fixture stored no embeddings row of a searched kind, so this test proves nothing")
+	}
+	if _, err := database.Pool.Exec(ctx, "update embeddings set project_key = null"); err != nil {
+		t.Fatalf("unlabel the stored rows: %v", err)
+	}
+	fake := clocktest.New(fillClockStart)
+
+	dying := storetest.SecondProcess(t, database)
+	dyingCallers, err := dying.Pool.Leases()
+	if err != nil {
+		t.Fatalf("open the dying process's lease pool: %v", err)
+	}
+	dyingLeases, err := dyingCallers.For("embeddings project key fill test hold")
+	if err != nil {
+		t.Fatalf("reserve a caller of the dying process's lease pool: %v", err)
+	}
+	taken, release := make(chan struct{}), make(chan struct{})
+	releaseHolder := sync.OnceFunc(func() { close(release) })
+	testcleanup.Add(t, releaseHolder)
+	held := make(chan bool, 1)
+	go func() {
+		held <- duty.Exclusive(ctx, nil, dyingLeases, embeddingProjectKeyFillLease, time.Time{}, 0, func(context.Context) {
+			close(taken)
+			<-release
+		})
+	}()
+	testwait.Receive(t, "the other process's take of the embeddings-project-key-fill lease", taken)
+
+	leases := sweepLeases(t, database)
+	fillCtx, stopFill := context.WithCancel(ctx)
+	defer stopFill()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		runEmbeddingProjectKeyFillOn(fillCtx, fake, database, leases)
+	}()
+
+	for range 20 {
+		anotherFillTry(t, fake)
+	}
+	afterTheLastSkip := fake.AwaitArmed(t, "the fill's wait after the last try the held lease turned away", 1)
+	if labelled := countRows(t, database, "select count(*) from embeddings where project_key is not null"); labelled != 0 {
+		t.Errorf("the fill labelled %d rows under a lease held elsewhere; want none", labelled)
+	}
+	var kind, id string
+	var done bool
+	if err := database.Pool.QueryRow(ctx,
+		"select kind, id, done from embeddings_project_key_backfill").Scan(&kind, &id, &done); err != nil {
+		t.Fatalf("read the fill's progress: %v", err)
+	}
+	if kind != "" || id != "" || done {
+		t.Errorf("the skipped fill left the cursor at (%q, %q) done=%v; want the cursor where it was and the pass unfinished",
+			kind, id, done)
+	}
+	select {
+	case <-returned:
+		t.Fatal("the fill gave up while another process held the lease, which is the whole of what it must not do")
+	default:
+	}
+
+	releaseHolder()
+	if !testwait.Receive(t, "the dying holder's pass to return once the test released it", held) {
+		t.Fatal("the other process never held the lease, so the tries above were free to label and this test proves nothing")
+	}
+	testwait.Returns(t, "every connection of the dying holder's pool to come back, so the pool closes", dying.Pool.Close)
+
+	fake.Set(afterTheLastSkip[0])
+	testwait.Receive(t, "the process that skipped to take the lease the dead holder left, label the rows and return", returned)
+	if left := countRows(t, database,
+		"select count(*) from embeddings where kind = any($1) and project_key is null", embeddingProjectKinds); left != 0 {
+		t.Errorf("%d rows are still unlabelled after the fill that took the lease; want none", left)
+	}
+	if mislabelled := countRows(t, database,
+		"select count(*) from embeddings where kind = any($1) and project_key is distinct from $2",
+		embeddingProjectKinds, project); mislabelled != 0 {
+		t.Errorf("%d rows carry a project other than %q", mislabelled, project)
+	}
+	if err := database.Pool.QueryRow(ctx, "select done from embeddings_project_key_backfill").Scan(&done); err != nil {
+		t.Fatalf("read the fill's progress: %v", err)
+	}
+	if !done {
+		t.Error("the fill that took the lease did not record itself finished, so every later boot would read the table again")
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault, fillStopsWhenItsProgressIsGone).
+func TestTheEmbeddingProjectKeyFillStopsWhenItsProgressRowIsGone(t *testing.T) {
+	fillStopsWhenItsProgressIsGone(t, "delete from embeddings_project_key_backfill")
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault, fillStopsWhenItsProgressIsGone).
+func TestTheEmbeddingProjectKeyFillStopsWhenItsProgressTableIsGone(t *testing.T) {
+	fillStopsWhenItsProgressIsGone(t, "drop table embeddings_project_key_backfill")
+}
+
+func fillStopsWhenItsProgressIsGone(t *testing.T, gone string) {
+	t.Helper()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, gone); err != nil {
+		t.Fatalf("take the fill's progress away with %q: %v", gone, err)
+	}
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+
+	leases := sweepLeases(t, database)
+	fake := clocktest.New(fillClockStart)
+	fillCtx, stopFill := context.WithCancel(ctx)
+	defer stopFill()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		runEmbeddingProjectKeyFillOn(fillCtx, fake, database, leases)
+	}()
+	errorLines := func() []string {
+		var failures []string
+		for _, record := range records.Records() {
+			if record.Level >= slog.LevelError {
+				failures = append(failures, record.Message)
+			}
+		}
+		return failures
+	}
+	stopped := testwait.Until(t, fmt.Sprintf("the fill to return after %q, or to arm its wait before another try (whether it returned)", gone), func() (bool, bool) {
+		select {
+		case <-returned:
+			return true, true
+		default:
+			return false, len(fake.Armed()) > 0
+		}
+	})
+	if !stopped {
+		t.Fatalf("the fill wrote the error lines %v after %q and armed its wait for another try at %v rather than return, so it takes the lease every interval for the life of the process",
+			errorLines(), gone, fake.Armed())
+	}
+
+	failures := errorLines()
+	if len(failures) != 1 {
+		t.Errorf("the fill logged %d errors after %q, want the one line that says so: %v", len(failures), gone, failures)
 	}
 }

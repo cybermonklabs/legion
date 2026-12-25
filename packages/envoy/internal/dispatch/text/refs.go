@@ -32,7 +32,22 @@ var referencePattern = regexp.MustCompile(`(?:dispatch://|https?://(?:\[[0-9A-Fa
 // reassign the pattern.
 func ReferenceSpans(body string) [][]int { return referencePattern.FindAllStringIndex(body, -1) }
 
-var issueKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$`)
+// IssueNumberShape is an issue key's number: from 1 up, with no leading zero, as Dispatch numbers
+// its issues.
+const IssueNumberShape = `[1-9][0-9]*`
+
+// IssueKeyShape is an issue's key as Dispatch writes one, unanchored: a project key of two to ten
+// capital letters and digits, a letter first, a hyphen and its number (IssueNumberShape). Go's
+// regular expressions and Postgres's read it alike, so a Postgres pattern takes it as it is
+// (api's duplicateTitleKeyPattern); and lower-casing its text changes its letters alone, so the
+// lower-cased text matches a key lower-cased (api's duplicateIssueKeyLexeme).
+const IssueKeyShape = `[A-Z][A-Z0-9]{1,9}-` + IssueNumberShape
+
+var issueKeyPattern = regexp.MustCompile(`^` + IssueKeyShape + `$`)
+
+// IsIssueKey reports whether key is a whole issue key as Dispatch writes one (IssueKeyShape).
+func IsIssueKey(key string) bool { return issueKeyPattern.MatchString(key) }
+
 var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
 var artifactSlugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
@@ -73,6 +88,9 @@ var roleTokenPattern = regexp.MustCompile(`^[a-z0-9-]+$`)
 // owner tag is written in (policy.ValidPersonOwner). A login written any other way - with an
 // upper-case letter, or without a domain - is no login Dispatch holds, so it names nobody.
 var personLoginPattern = regexp.MustCompile(`^[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$`)
+
+// IsPersonLogin reports whether login is a bare canonical Dispatch person login.
+func IsPersonLogin(login string) bool { return personLoginPattern.MatchString(login) }
 
 func hasControl(value string) bool {
 	return strings.ContainsFunc(value, unicode.IsControl)
@@ -125,16 +143,23 @@ type Ref struct {
 }
 
 // Located is a parsed reference, the byte offset of its first character in the body it
-// was extracted from, and whether that body writes it in a code context.
+// was extracted from, whether that body writes it in a code context, and whether it writes it as
+// an address.
 type Located struct {
 	Ref
 	Offset int
 	// InCode says the reference sits in a code context - a fenced code block, an indented code
 	// block or a code span, the three codeRanges reads - where it names nobody: a party
-	// reference there is delivered to no one and joins no party set
-	// (api.commentPartiesOf), while the reference itself is read and indexed as every other
-	// one is.
+	// reference there is delivered to no one and joins no party set (api.commentPartiesOf), and
+	// a reference the text writes bare there is held by no index, since the text shows the key
+	// rather than writing the reference (Address, Indexed, which every indexer reads its scan
+	// through).
 	InCode bool
+	// Address distinguishes an explicit address from a bare key or short block ID.
+	Address bool
+	// PersonMention marks a person's picker link outside code and inline image alt text.
+	// ExtractAtWithReferenceImages also excludes links drawn inside reference images.
+	PersonMention bool
 }
 
 // Extract parses Dispatch links from body. A dashboard URL of any of origins is the reference its
@@ -156,10 +181,56 @@ func Refs(located []Located) []Ref {
 	return refs
 }
 
+// Indexed is the references of located an index holds: every one but a reference a code context
+// holds that the text writes bare (Located.InCode and not Located.Address), in the order and
+// with the offsets the scan gave them. A bare key or a `#id` in a code span, a fenced block or
+// an indented block is shown rather than written, so it makes no edge, no backlink and no block
+// mention; an address written there is a reference as one written in prose is, since an address
+// names its target wherever it stands. Server indexers read their scans through
+// refs.Reader.Mentions. The seed scans addresses only, all of which this rule keeps.
+// What still reads the whole scan is delivery, which tells a party in code from one in prose by
+// the fact itself (api.commentPartiesOf), and the readers of a text that index nothing:
+// Extract, ExtractAt and mentions.Mentions answer every reference,
+// marked.
+//
+// It answers located itself where the body writes none it drops, which is the common text, so no
+// write copies a scan it keeps whole.
+func Indexed(located []Located) []Located {
+	kept := 0
+	for _, mention := range located {
+		if mention.indexed() {
+			kept++
+		}
+	}
+	if kept == len(located) {
+		return located
+	}
+	indexed := make([]Located, 0, kept)
+	for _, mention := range located {
+		if mention.indexed() {
+			indexed = append(indexed, mention)
+		}
+	}
+	return indexed
+}
+
+// indexed reports whether an index holds the reference: every one the text writes outside code,
+// and inside code the ones it writes as an address (Indexed).
+func (l Located) indexed() bool {
+	return !l.InCode || l.Address
+}
+
 // ExtractAt is Extract with each reference's byte offset into body, so a caller can find the
 // block a mention sits in. Trailing punctuation the grammar trims never moves the start.
 func ExtractAt(body string, origins Origins) []Located {
 	return extractAt(body, origins, true)
+}
+
+// ExtractAtWithReferenceImages extracts references as ExtractAt does, with the positions of
+// drawn reference images supplied by the renderer when a picker link might be in image alt text.
+func ExtractAtWithReferenceImages(body string, origins Origins, drawnImages func(string) map[int]struct{}) []Located {
+	located, _ := extractSpans(body, origins, referencePattern.FindAllStringIndex(body, -1), true, drawnImages)
+	return located
 }
 
 // ParseRef reads value, the one reference a request names - an API route's `?to=` or `?from=`, or
@@ -190,20 +261,243 @@ func extractAt(body string, origins Origins, bounded bool) []Located {
 // so a reader that walks the gaps between them as well - mentions.Mentions, reading what a text writes
 // bare - scans body for them once. It reads body's code contexts once here too (codeRanges),
 // marking each reference that sits in one, and hands them back for that same reader to mark what
-// it finds in the gaps: no consumer reads them a second time.
+// it finds in the gaps: no consumer reads them a second time. Every reference it builds is one
+// the text writes as an address (Located.Address), a span of referencePattern being a
+// `dispatch://` address or a URL, which is what keeps an address written in code a reference
+// (Indexed).
 func ExtractSpans(body string, origins Origins, spans [][]int, bounded bool) ([]Located, []CodeRange) {
+	return extractSpans(body, origins, spans, bounded, nil)
+}
+
+func extractSpans(body string, origins Origins, spans [][]int, bounded bool, drawnImages func(string) map[int]struct{}) ([]Located, []CodeRange) {
 	refs := []Located{}
-	code := codeRanges(body)
+	firstPicker := -1
+	var pickerOnly []int
 	for _, span := range spans {
 		raw := SpanReference(body, span[0], span[1])
 		if raw == "" {
 			continue
 		}
-		if ref, ok := LocateSpan(raw, origins, bounded); ok {
-			refs = append(refs, Located{Ref: ref, Offset: span[0], InCode: InCode(code, span[0])})
+		start, end := span[0], span[1]
+		ref, ok := LocateSpan(raw, origins, bounded)
+		if !ok {
+			raw = personPickerApostropheAddress(body, start, end)
+			if raw == "" {
+				continue
+			}
+			ref, ok = LocateSpan(raw, origins, bounded)
+			if !ok {
+				continue
+			}
+			pickerOnly = append(pickerOnly, len(refs))
+		}
+		if firstPicker < 0 && ref.Kind == "person" && hasPersonPickerTail(body, start, raw) {
+			firstPicker = len(refs)
+		}
+		refs = append(refs, Located{Ref: ref, Offset: start, Address: true})
+	}
+	var code []CodeRange
+	if firstPicker < 0 {
+		code = codeRanges(body)
+	} else {
+		// Ask the code reader for bracket pairs only when there is a candidate. It already
+		// handles escaping, paragraph boundaries, code and inline HTML. Do not consume
+		// any link tails: this must still return exactly the reference reader's code ranges.
+		next, tailStart, tailEnd := firstPicker, 0, 0
+		var firstPending [1]int
+		pending := firstPending[:0]
+		var referenceImages []pickerReferenceImage
+		code = CodeRangesBesideLinks(body, func(opener, closer, end int) int {
+			// Ignore brackets opened in a destination or title, not an enclosing
+			// image label whose opener precedes that tail.
+			if opener >= tailStart && opener < tailEnd || closer+1 >= end {
+				return closer + 1
+			}
+			if body[closer+1] != '(' {
+				// A label with an inline link needs an explicit reference label; its
+				// nested brackets cannot themselves be the reference definition's label.
+				if drawnImages != nil && body[closer+1] == '[' && len(pending) > 0 &&
+					refs[pending[len(pending)-1]].Offset > opener && personPickerImage(body, opener) {
+					referenceImages = append(referenceImages, pickerReferenceImage{opener: opener - 1, closer: closer})
+				}
+				return closer + 1
+			}
+			start := closer + 2
+			for next < len(refs) && refs[next].Offset < start {
+				next++
+			}
+			if next < len(refs) && refs[next].Offset == start && refs[next].Kind == "person" {
+				ref := &refs[next]
+				stop := start + len("dispatch://person/") + len(ref.ID)
+				if stop < end && body[stop] == ')' && personPickerWords(body, opener, closer) &&
+					!personPickerImage(body, opener) {
+					ref.PersonMention = true
+					pending = append(pending, next)
+					tailStart, tailEnd = closer+1, stop+1
+					return closer + 1
+				}
+			}
+			if stop := enclosingLinkTail(body[:end], start); stop != 0 {
+				tailStart, tailEnd = closer+1, stop
+				// A link in an image label is rendered as alt text, not as a link.
+				if personPickerImage(body, opener) {
+					for len(pending) > 0 && refs[pending[len(pending)-1]].Offset > opener {
+						refs[pending[len(pending)-1]].PersonMention = false
+						pending = pending[:len(pending)-1]
+					}
+				}
+			}
+			return closer + 1
+		})
+		if len(referenceImages) > 0 && strings.Contains(body, "]:") {
+			suppressReferenceImageMentions(refs, referenceImages, drawnImages(body))
 		}
 	}
+	for i := range refs {
+		ref := &refs[i]
+		ref.InCode = InCode(code, ref.Offset)
+		ref.PersonMention = ref.PersonMention && !ref.InCode
+	}
+	if len(pickerOnly) != 0 {
+		kept := refs[:0]
+		for i, ref := range refs {
+			if len(pickerOnly) != 0 && i == pickerOnly[0] {
+				pickerOnly = pickerOnly[1:]
+				if !ref.PersonMention {
+					continue
+				}
+			}
+			kept = append(kept, ref)
+		}
+		refs = kept
+	}
 	return refs, code
+}
+
+// hasPersonPickerTail checks the destination exactly as written, before reference trimming can
+// turn a malformed destination into a valid citation.
+func hasPersonPickerTail(body string, start int, raw string) bool {
+	stop := start + len(raw)
+	return start >= 2 && body[start-2:start] == "](" && stop < len(body) && body[stop] == ')'
+}
+
+// A picker writes its login literally. The general span stops at an apostrophe so that quoted
+// prose still ends at the quote. Try the complete destination for picker classification only.
+func personPickerApostropheAddress(body string, start, end int) string {
+	if end == len(body) || body[end] != '\'' || start < 2 || body[start-2:start] != "](" ||
+		!strings.HasPrefix(body[start:end], "dispatch://person/") {
+		return ""
+	}
+	width := strings.IndexAny(body[end:], "():/ \t\r\n\\<>{}[]\"")
+	if width < 0 || body[end+width] != ')' {
+		return ""
+	}
+	return body[start : end+width]
+}
+
+// personPickerWords accepts the picker's literal @ label, including the backslash escapes that
+// partyLink in the web composer writes for Markdown punctuation in a person's name.
+func personPickerWords(body string, opener, closer int) bool {
+	if opener+1 == closer || body[opener+1] != '@' {
+		return false
+	}
+	for at := opener + 2; at < closer; at++ {
+		switch body[at] {
+		case '[', ']', '*', '_', '`', '~', '<', '&', '\r', '\n':
+			return false
+		case '\\':
+			at++
+			if at == closer || !pickerPunctuation(body[at]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func personPickerImage(body string, opener int) bool {
+	if opener == 0 || body[opener-1] != '!' {
+		return false
+	}
+	at := opener - 1
+	for at > 0 && body[at-1] == '\\' {
+		at--
+	}
+	return (opener-1-at)%2 == 0
+}
+
+// enclosingLinkTail reads the end of a Markdown destination and optional title. The
+// code reader still walks them as before; only mention classification ignores them.
+func enclosingLinkTail(body string, start int) int {
+	at := pickerLinkSpace(body, start)
+	if at < len(body) && body[at] == '<' {
+		at = pickerDelimitedEnd(body, at+1, '>', '<')
+		if at == 0 {
+			return 0
+		}
+	} else {
+		depth := 0
+		for ; at < len(body); at++ {
+			b := body[at]
+			if b <= ' ' || b == ')' && depth == 0 {
+				break
+			}
+			if b == '\\' && at+1 < len(body) && pickerPunctuation(body[at+1]) {
+				at++
+			} else if b == '(' {
+				depth++
+			} else if b == ')' {
+				depth--
+			}
+		}
+		if depth != 0 {
+			return 0
+		}
+	}
+	beforeSpace := at
+	at = pickerLinkSpace(body, at)
+	if at > beforeSpace && at < len(body) {
+		switch body[at] {
+		case '\'', '"':
+			at = pickerDelimitedEnd(body, at+1, body[at], 0)
+		case '(':
+			at = pickerDelimitedEnd(body, at+1, ')', '(')
+		}
+		if at == 0 {
+			return 0
+		}
+		at = pickerLinkSpace(body, at)
+	}
+	if at < len(body) && body[at] == ')' {
+		return at + 1
+	}
+	return 0
+}
+
+func pickerLinkSpace(body string, at int) int {
+	for at < len(body) && strings.IndexByte(" \t\r\n", body[at]) >= 0 {
+		at++
+	}
+	return at
+}
+
+func pickerDelimitedEnd(body string, at int, closing, forbidden byte) int {
+	for ; at < len(body); at++ {
+		b := body[at]
+		switch {
+		case b == closing:
+			return at + 1
+		case b == forbidden || closing == '>' && (b == '\r' || b == '\n'):
+			return 0
+		case b == '\\' && at+1 < len(body) && pickerPunctuation(body[at+1]):
+			at++
+		}
+	}
+	return 0
+}
+
+func pickerPunctuation(b byte) bool {
+	return '!' <= b && b <= '/' || ':' <= b && b <= '@' || '[' <= b && b <= '`' || '{' <= b && b <= '~'
 }
 
 // LocateSpan is what raw, one reference span as SpanReference leaves it, names as Extract reads
@@ -410,7 +704,7 @@ func parseDispatch(value string) (Ref, bool) {
 		return Ref{Kind: "role", ID: tail}, true
 	}
 	if key == "person" {
-		if !personLoginPattern.MatchString(tail) {
+		if !IsPersonLogin(tail) {
 			return Ref{}, false
 		}
 		return Ref{Kind: "person", ID: tail}, true
@@ -504,6 +798,31 @@ func parseArtifactSlug(value string) (string, bool) {
 		return "", false
 	}
 	return slug, true
+}
+
+// DocumentReferenceVersion reads a version pin from an artifact reference, not
+// an API request. Callers first use ParseRef to resolve the referenced artifact.
+// A link with no pin returns zero; a supplied pin must be a positive integer.
+func DocumentReferenceVersion(ref string) (int, bool) {
+	parsed, err := url.Parse(ref)
+	if err != nil {
+		return 0, false
+	}
+	query := parsed.Query()
+	version := query.Get("version")
+	if version == "" {
+		version = query.Get("v")
+	}
+	if version == "" && parsed.Scheme == "dispatch" {
+		if _, suffix, found := strings.Cut(parsed.Path, "@v"); found {
+			version = suffix
+		}
+	}
+	if version == "" {
+		return 0, true
+	}
+	number, err := strconv.Atoi(version)
+	return number, err == nil && number > 0
 }
 
 // MaxBlockIDBytes bounds a block id, decoded, in UTF-8 bytes. The reference graph keys a block by

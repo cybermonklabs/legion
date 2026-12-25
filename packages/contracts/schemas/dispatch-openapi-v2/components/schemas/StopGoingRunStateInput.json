@@ -1,0 +1,8 @@
+{
+  "properties": {
+    "state": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

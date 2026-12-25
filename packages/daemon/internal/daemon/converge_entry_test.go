@@ -12,16 +12,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// sweptStart is one supervise start row the entry sweep left: its id, which a second run writing
-// the row again would change (record.Store.EnqueueStart writes a replacement as a row of its
-// own), with the role it starts, the task it carries and the entry that task is of.
 type sweptStart struct {
 	id    int64
 	role  claim.Role
@@ -29,7 +28,6 @@ type sweptStart struct {
 	entry int64
 }
 
-// sweptStarts is every supervise start row of issue, oldest first.
 func sweptStarts(t *testing.T, pool *store.Pool, issue string) []sweptStart {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, coalesce(payload->>'role', ''), coalesce(payload->>'task', ''),
@@ -55,20 +53,6 @@ func sweptStarts(t *testing.T, pool *store.Pool, issue string) []sweptStart {
 	return starts
 }
 
-// The runtime's entry sweep is what converges a role behind its entry when nothing else does: on
-// its own period it applies an intake.EntrySweep, and admission sends the role the work the entry
-// its phases row names stands for. Nothing else happens here — no Dispatch event, no completion,
-// no boot — which is the whole point: an admission pass runs on the facts the pass rule names
-// (admit's Admission.Apply), and this project raises none.
-//
-// The fixture is the difference the sweep exists to close: a tree whose member stands mid-phase
-// holding one of the cap's slots, its tester's phases row at the entry a transition raised with
-// the work of it, and no claim of that tester at all — a role given nothing, so it is behind that
-// entry.
-//
-// The sweep then runs again, and the row it wrote the first time is the row the issue still
-// holds: the start carries that entry, so the role is owed nothing (workflow.OwedEntry), the
-// gate reads that and the later sweeps write no row and apply no fact of their own.
 func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -93,32 +77,35 @@ func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
 	}
 	const entry = 2
 	task := "Continue the member. Issue: " + member.Key + ". Phase: testing."
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, root); err != nil {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, member); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, member, member.Phase); err != nil {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: member.Key, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
 			return err
 		}
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: member.Key, Role: claim.RoleTester, Claim: token,
-			Entry: entry, EntryTask: task, EntryRaisedAt: time.Now().UTC()})
+		if err := openTreeTx(ctx, tx, sweepProject, root.Key); err != nil {
+			return err
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: member.Key, Role: claim.RoleTester, Claim: token})
 	}); err != nil {
 		t.Fatalf("seed the member behind its entry: %v", err)
 	}
+	seedEntryRun(t, pool, member.Key, claim.RoleTester, record.RunEntry{Entry: entry, Task: task}, time.Time{})
 	if starts := sweptStarts(t, pool, member.Key); len(starts) != 0 {
 		t.Fatalf("the start rows of %s before the sweep = %+v, want none: the row's own premise", member.Key, starts)
 	}
 
-	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log)
-	admission := admit.New(records, engine, 1, sweepProject, log)
 	w := &workflowRuntime{
-		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},
-		dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweep: 10 * time.Millisecond,
+		pool: pool, records: tickRecords(), dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweep: 10 * time.Millisecond,
 	}
+	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, log, w.workflowCore)
+	admission := admit.New(records, engine, 1, sweepProject, log)
+	w.engine, w.admission, w.handlers = engine, admission, []intake.Handler{engine, admission}
 	swept := func() (n int) {
 		t.Helper()
 		if err := pool.QueryRow(ctx, `select count(*) from processed_events
@@ -128,32 +115,21 @@ func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
 		return n
 	}
 
-	// The sweep loop runs on one hold mark, as workflowRuntime.run starts it
-	// (store.ForConcurrentWorker(running)), and every sweep the loop applies reuses that mark, one
-	// after another on the loop's goroutine, so the pool's guard sees each sweep as it does in
-	// production: on an unmarked context the guard refuses nothing, so a sweep that asked the pool
-	// for a second connection while it held one would pass this test and be refused in production
-	// (INFRA-3169). The sweeps driven by hand below take a fresh mark each, which the guard reads
-	// the same way: a sweep gives back every connection it took before it returns, so the loop's one
-	// mark is clear whenever its next sweep begins.
 	sweeping, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
-	go func() { w.tickEntrySweep(store.ForConcurrentWorker(sweeping)); close(done) }()
+	go func() { w.tickEntrySweep(pg.Worker(sweeping, pg.ClassSupervise)); close(done) }()
 	testwait.Eventually(t, "the sweep to send the entry's work", func() bool { return len(sweptStarts(t, pool, member.Key)) == 1 })
 	first := sweptStarts(t, pool, member.Key)[0]
 	stop()
-	<-done
-	// The ticker is stopped and the sweeps that follow are driven by hand, since the gate answers
-	// that nothing is owed once the tick above sent the work: what a later sweep does is read
-	// from these three calls rather than from a period that now applies nothing.
+	testwait.Receive(t, "the entry sweep loop to return after its cancel", done)
 	applied := swept()
 	for i := range 3 {
-		w.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now().Add(time.Duration(i+1)*time.Second))
+		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i+1)*time.Second))
 	}
 
 	want := sweptStart{id: first.id, role: claim.RoleTester, task: task, entry: entry}
 	if first != want {
-		t.Fatalf("the start the sweep wrote for %s = %+v, want %+v: the sweep sends the work the role's phases row names, at that entry",
+		t.Fatalf("the start the sweep wrote for %s = %+v, want %+v: the sweep sends the work the role's run names, at that entry",
 			member.Key, first, want)
 	}
 	if starts := sweptStarts(t, pool, member.Key); len(starts) != 1 || starts[0] != first {
@@ -166,12 +142,6 @@ func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
 	}
 }
 
-// The sweep is what sends a role the work its entry names when no fact of the project arrives,
-// so its period is the longest such a role waits, and a daemon with no override must sweep at
-// least once a minute. Every other test of the sweep shortens the period, so this one reads the
-// choice tickEntrySweep makes (entrySweepPeriod) with no override, as the shipped binary runs
-// it, rather than the constant behind it; and with an override, which is how every other test
-// and the live proof reach the sweep at all.
 func TestTheEntrySweepConvergesAtLeastEveryMinuteWithNoOverride(t *testing.T) {
 	t.Parallel()
 	if got := entrySweepPeriod(0); got <= 0 || got > time.Minute {
@@ -184,15 +154,6 @@ func TestTheEntrySweepConvergesAtLeastEveryMinuteWithNoOverride(t *testing.T) {
 	}
 }
 
-// The sweep asks one read-only question before it applies anything, and it is the pass's own
-// selection: which roles of this project are owed the work of the entry their phases rows name
-// (admit's OwesEntryWork). A project with nothing owed takes neither the fact's lock nor a row
-// of processed_events, which nothing prunes — one row a minute per project, for the life of a
-// daemon, where no role is waiting for work. The same sweep applies its fact as soon as a role
-// is owed that work.
-//
-// What is driven is the one call each tick of tickEntrySweep makes (applyEntrySweep), so the
-// count below is of sweeps, not of elapsed periods.
 func TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -217,26 +178,26 @@ func TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry(t *testing.T) {
 	}
 	const entry = 2
 	task := "Continue the member. Issue: " + member.Key + ". Phase: testing."
-	phaseRow := func(at int64) {
+	raise := func(at int64) {
 		t.Helper()
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			return records.PutPhase(ctx, tx, record.PhaseRow{Issue: member.Key, Role: claim.RoleTester, Claim: token,
-				Entry: at, EntryTask: task, EntryRaisedAt: time.Now().UTC()})
-		}); err != nil {
-			t.Fatalf("record the tester's phases row at entry %d: %v", at, err)
-		}
+		seedEntryRun(t, pool, member.Key, claim.RoleTester, record.RunEntry{Entry: at, Task: task}, time.Time{})
 	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, root); err != nil {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, member); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, member, member.Phase); err != nil {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: member.Key, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
 			return err
 		}
-		// The tester's claim holds the entry its row names: nothing of this project is behind.
+		if err := openTreeTx(ctx, tx, sweepProject, root.Key); err != nil {
+			return err
+		}
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: member.Key, Role: claim.RoleTester, Claim: token}); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry)
 			values ($1, $2, $3, $4, 'tester', 1, 'ses', '/sessions/ses.jsonl', 'idle', 1, 0, 0, 0, 0, $5)`,
@@ -245,10 +206,10 @@ func TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed the member level with its entry: %v", err)
 	}
-	phaseRow(entry)
+	raise(entry)
 
 	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log)
+		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, sweepProject, log)
 	w := &workflowRuntime{
 		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},
@@ -263,9 +224,8 @@ func TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry(t *testing.T) {
 		return n
 	}
 
-	// On a hold mark of its own, as the sweep runs in production (the first test of this file).
 	for i := range 3 {
-		w.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now().Add(time.Duration(i)*time.Second))
+		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i)*time.Second))
 	}
 
 	if n := swept(); n != 0 {
@@ -275,31 +235,18 @@ func TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry(t *testing.T) {
 		t.Fatalf("the start rows of %s = %+v, want none: no role is behind", member.Key, starts)
 	}
 
-	phaseRow(entry + 1)
-	w.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now().Add(4*time.Second))
+	raise(entry + 1)
+	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(4*time.Second))
 
 	if n := swept(); n != 1 {
 		t.Fatalf("the sweep over a role behind its entry applied %d facts, want the one that closes the difference", n)
 	}
 	starts := sweptStarts(t, pool, member.Key)
 	if len(starts) != 1 || starts[0].entry != entry+1 || starts[0].task != task {
-		t.Fatalf("the start rows after the sweep = %+v, want the one of entry %d carrying the row's own task", starts, entry+1)
+		t.Fatalf("the start rows after the sweep = %+v, want the one of entry %d carrying the run's own task", starts, entry+1)
 	}
 }
 
-// A role whose phase its issue has left is no part of the sweep's gate, because the pass the
-// sweep's fact makes leaves it out. That pass reads the role that works each slotted issue's
-// current phase and nothing else (admit's owedEntryRoles). At step that is the role of the running
-// step, and at any other phase the role phase.RoleFor names (record.Issue.WorkerAt). So the pass
-// would never send such a role anything. The past role's phases row stands where the last
-// transition that handed it work left it, above the entry its claim was given — here a claim
-// retired with its delivery unconfirmed — and a gate reading the phases rows of the issue rather
-// than asking the pass would read true for the life of the slot: a fact and a row of
-// processed_events a minute over a project where no role waits for work.
-//
-// The role of the issue's own phase is level while that is so, and the sweep applies nothing,
-// pass after pass. The moment that role goes behind, the same sweep applies its fact and sends
-// its work.
 func TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -328,14 +275,9 @@ func TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn(t *testi
 	}
 	const entry = 2
 	task := "Continue the member. Issue: " + member.Key + ". Phase: testing."
-	testerRow := func(at int64) {
+	testerEntry := func(at int64) {
 		t.Helper()
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			return records.PutPhase(ctx, tx, record.PhaseRow{Issue: member.Key, Role: claim.RoleTester, Claim: tester,
-				Entry: at, EntryTask: task, EntryRaisedAt: time.Now().UTC()})
-		}); err != nil {
-			t.Fatalf("record the tester's phases row at entry %d: %v", at, err)
-		}
+		seedEntryRun(t, pool, member.Key, claim.RoleTester, record.RunEntry{Entry: at, Task: task}, time.Time{})
 	}
 	held := func(token claim.Token, role claim.Role, state supervise.ClaimState, given int64) {
 		t.Helper()
@@ -349,30 +291,34 @@ func TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn(t *testi
 			t.Fatalf("record the %s's claim: %v", role, err)
 		}
 	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, root); err != nil {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, member); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, member, member.Phase); err != nil {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: member.Key, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
 			return err
 		}
-		// The implementer is the past role: the member is in testing, so no pass reads this row,
-		// which names an entry above the one the implementer's claim was given.
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: member.Key, Role: claim.RoleImplementer, Claim: implementer,
-			Entry: 3, EntryTask: "Implement the member. Issue: " + member.Key + ". Phase: implementing.",
-			EntryRaisedAt: time.Now().UTC()})
+		if err := openTreeTx(ctx, tx, sweepProject, root.Key); err != nil {
+			return err
+		}
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: member.Key, Role: claim.RoleImplementer, Claim: implementer}); err != nil {
+			return err
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: member.Key, Role: claim.RoleTester, Claim: tester})
 	}); err != nil {
 		t.Fatalf("seed the member with a past role behind its entry: %v", err)
 	}
+	seedEntryRun(t, pool, member.Key, claim.RoleImplementer, record.RunEntry{Entry: 3,
+		Task: "Implement the member. Issue: " + member.Key + ". Phase: implementing."}, time.Time{})
 	held(implementer, claim.RoleImplementer, supervise.StateRetired, 1)
 	held(tester, claim.RoleTester, supervise.StateIdle, entry)
-	testerRow(entry)
+	testerEntry(entry)
 
 	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log)
+		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, sweepProject, log)
 	w := &workflowRuntime{
 		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},
@@ -387,9 +333,8 @@ func TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn(t *testi
 		return n
 	}
 
-	// On a hold mark of its own, as the sweep runs in production (the first test of this file).
 	for i := range 3 {
-		w.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now().Add(time.Duration(i)*time.Second))
+		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i)*time.Second))
 	}
 
 	if n := swept(); n != 0 {
@@ -399,8 +344,8 @@ func TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn(t *testi
 		t.Fatalf("the start rows of %s = %+v, want none: the role of its phase is level and its past role is sent nothing", member.Key, starts)
 	}
 
-	testerRow(entry + 1)
-	w.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now().Add(4*time.Second))
+	testerEntry(entry + 1)
+	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(4*time.Second))
 
 	if n := swept(); n != 1 {
 		t.Fatalf("the sweep over the role of the issue's own phase behind its entry applied %d facts, want the one that closes the difference", n)

@@ -14,32 +14,26 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const coverageRecountedLine = `msg="dispatch embedqueue: coverage counts recounted"`
+const (
+	coverageFilledLine     = `msg="dispatch embedqueue: coverage counts filled"`
+	coverageRecountedLine  = `msg="dispatch embedqueue: coverage counts recounted"`
+	coverageFillFailedLine = `level=ERROR msg="dispatch embedqueue: coverage counts fill failed; it runs again later"`
+)
 
-// embedqueueTestdata is the directory of embedqueue's tests that holds its frozen coverage texts,
-// each a file those tests embed: the statement before the kept counts (main_coverage_query.sql,
-// mainCoverageQuery there), main's route statement (main_route_coverage_statement.sql,
-// mainRouteCoverageStatement) and the settings main ran it under
-// (main_route_coverage_settings.sql, mainRouteCoverageSettings).
 const embedqueueTestdata = "../../internal/dispatch/embedqueue/testdata"
 
-// coverageOracles are embedqueue's two frozen coverage statements, which every answer of the
-// route is compared with: before, the statement before the kept counts (mainCoverageQuery); route,
-// main's route statement (mainRouteCoverageStatement); and routeSettings, the settings main ran it
-// under (mainRouteCoverageSettings).
 type coverageOracles struct {
 	before, route, routeSettings string
 }
 
-// readCoverageOracles reads the two frozen statements and the route's settings from the files
-// embedqueue's tests embed (embedqueueTestdata), so the server's answers are held to the one
-// frozen text the package's own tests hold the report to, and not to a second copy.
 func readCoverageOracles(t *testing.T) coverageOracles {
 	t.Helper()
 	read := func(name string) string {
@@ -56,8 +50,6 @@ func readCoverageOracles(t *testing.T) coverageOracles {
 	}
 }
 
-// coverageDatabase is a database of the test's own holding an item of the issue and window kinds
-// and a component, written with their triggers.
 func coverageDatabase(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -80,11 +72,6 @@ func coverageDatabase(t *testing.T) *store.Store {
 	return database
 }
 
-// coverageHold is a lock the test takes on its own connection: table in access exclusive mode.
-// components, which the not-indexed group's statement reads, is one a fill or a recount waits on
-// where it runs and the route's read does not take; search_coverage_counts, which the route's read
-// sums, is one that read waits on. It answers the holding transaction; committing it ends the
-// hold.
 func coverageHold(t *testing.T, database *store.Store, table string) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -99,7 +86,6 @@ func coverageHold(t *testing.T, database *store.Store, table string) pgx.Tx {
 	return hold
 }
 
-// endHold commits hold.
 func endHold(t *testing.T, hold pgx.Tx) {
 	t.Helper()
 	if err := hold.Commit(context.Background()); err != nil {
@@ -107,24 +93,17 @@ func endHold(t *testing.T, hold pgx.Tx) {
 	}
 }
 
-// requireHeld waits until a session of the server waits on hold: the fill or the recount it holds
-// (what names it). Its one bound is the test binary's deadline (storetest.WaitForLockWaiters).
 func requireHeld(t *testing.T, hold pgx.Tx, what string) {
 	t.Helper()
 	t.Logf("waiting for the server's %s to wait on the hold", what)
 	storetest.WaitForLockWaiters(t, hold, 1)
 }
 
-// coverageServer is a process a coverage test started, with the Host its requests name: empty for
-// the address they reach, and the dashboard origin's host for a dev sign-in server, which answers a
-// request naming any other 421 HOST_MISMATCH.
 type coverageServer struct {
 	*dispatchProcess
 	host string
 }
 
-// coverage is what GET /api/v1/search/coverage answers now, asked with the agent token, which the
-// route admits, failing the test when no answer comes within 30 s, three of the route's bounds.
 func (s coverageServer) coverage(t *testing.T) httpAnswer {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -149,10 +128,6 @@ func (s coverageServer) coverage(t *testing.T) httpAnswer {
 	return httpAnswer{status: response.StatusCode, header: response.Header, body: body}
 }
 
-// requireCoverageRefused fails the test unless the route answers 503 with code and an error that
-// is not empty and contains mention, the value the spec names in it ("" when it names none beyond
-// the code), as api's requireSearchTimedOut holds SEARCH_TIMEOUT: the code and that value are
-// what a client reads, and the sentence around them may be reworded.
 func requireCoverageRefused(t *testing.T, server coverageServer, code, mention string) {
 	t.Helper()
 	answer := server.coverage(t)
@@ -170,7 +145,6 @@ func requireCoverageRefused(t *testing.T, server coverageServer, code, mention s
 	}
 }
 
-// requireHealthy fails the test unless /healthz answers 200 at once: the server serves.
 func requireHealthy(t *testing.T, p *dispatchProcess) {
 	t.Helper()
 	if answer := p.send(t, http.MethodGet, "/healthz", "", nil); answer.status != http.StatusOK {
@@ -178,11 +152,6 @@ func requireHealthy(t *testing.T, p *dispatchProcess) {
 	}
 }
 
-// coverageDifference compares report, the route's answer, with embedqueue's two frozen statements
-// (coverageOracles) read now for the report's identity, both at one snapshot: a REPEATABLE READ
-// transaction reads the statement before the kept counts, then sets main's route settings and
-// reads main's route statement. It answers how report differs from each, one line per kind, ""
-// when it differs from neither (statementDifference).
 func coverageDifference(t *testing.T, database *store.Store, oracles coverageOracles, report model.SearchCoverage) string {
 	t.Helper()
 	identity := ""
@@ -203,11 +172,6 @@ func coverageDifference(t *testing.T, database *store.Store, oracles coverageOra
 	return strings.Join(differences, "\n")
 }
 
-// statementDifference compares report with what statement, the frozen statement named side,
-// answers for identity in tx, and answers one line for each kind they differ on: none when every
-// covered kind's items, current, failed and lacking and every not-indexed count are the same, each
-// oldest lacking age is within 2 s of the statement's (the route read a moment before), and every
-// covered kind the statement answers no row for, which holds no item, the route answers all zeros.
 func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity string, report model.SearchCoverage) []string {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), statement, identity)
@@ -262,9 +226,6 @@ func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity stri
 	return differences
 }
 
-// requireCoverageIsMains requires a 200 response with the kept counts and waits for them to
-// match both of main's statements (coverageDifference). The dev embedder can write between the
-// route's read and the statements' snapshot while its queue drains.
 func requireCoverageIsMains(t *testing.T, server coverageServer, database *store.Store) {
 	t.Helper()
 	oracles := readCoverageOracles(t)
@@ -282,8 +243,15 @@ func requireCoverageIsMains(t *testing.T, server coverageServer, database *store
 	})
 }
 
-// devEmbedderOptions is a process that embeds meaning search's text with the dev embedder
-// (DISPATCH_DEV_EMBEDDER=1), which only a dev sign-in server, signing its own cookies, may run.
+func filled(t *testing.T, database *store.Store) bool {
+	t.Helper()
+	var done bool
+	if err := database.Pool.QueryRow(context.Background(), `select exists (select 1 from search_coverage_filled)`).Scan(&done); err != nil {
+		t.Fatalf("read search_coverage_filled: %v", err)
+	}
+	return done
+}
+
 var devEmbedderOptions = dispatchOptions{Env: map[string]string{
 	"DISPATCH_DEV_SIGNIN":              "1",
 	"DISPATCH_DEV_EMBEDDER":            "1",
@@ -293,10 +261,7 @@ var devEmbedderOptions = dispatchOptions{Env: map[string]string{
 	"DISPATCH_SERVER_URL":              "http://127.0.0.1",
 }}
 
-// On a fresh database, the trigger-kept deltas already answer coverage while the first
-// recount waits for a table lock. The recount leaves the same counts as the frozen statements,
-// both with and without an embedder.
-func TestTheServerReadsCoverageCountsBeforeItsFirstRecountEnds(t *testing.T) {
+func TestTheServerFillsTheCoverageCountsAfterItListens(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
 		name, host string
@@ -308,40 +273,135 @@ func TestTheServerReadsCoverageCountsBeforeItsFirstRecountEnds(t *testing.T) {
 			hold := coverageHold(t, database, "components")
 			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), run.options)
 			server := coverageServer{process, run.host}
-			process.waitHealthy(t)
-			if !process.logged(process.listeningLine(), "since_start_ms=") {
-				t.Errorf("the listening line names no since_start_ms:\n%s", process.Output.String())
-			}
-			requireHeld(t, hold, "recount")
+			requireHeld(t, hold, "fill")
 			requireHealthy(t, process)
-			var report model.SearchCoverage
-			answer := server.coverage(t)
-			if answer.status != http.StatusOK || json.Unmarshal(answer.body, &report) != nil ||
-				report.Kinds.Issue.Items != 3 || report.Kinds.DocumentBlock.Items != 2 {
-				t.Fatalf("coverage before the recount ended: %s, want 200 with three issues and two document windows", answer)
-			}
-			if process.logged(coverageRecountedLine) {
-				t.Fatal("the recount ended while it was held")
+			requireCoverageRefused(t, server, "SEARCH_COVERAGE_NOT_FILLED", "")
+			if filled(t, database) {
+				t.Fatal("the fill ended while it was held")
 			}
 
 			endHold(t, hold)
-			process.awaitLog(t, coverageRecountedLine)
+			testwait.Eventually(t, "the released fill to commit its completion marker", func() bool {
+				return filled(t, database)
+			})
 			requireCoverageIsMains(t, server, database)
 		})
 	}
 }
 
-// TestTheCoverageRouteAnswersFoldBehindPastTheBound starts a server with coverage counts,
-// with the fold held by the counts lock on the test's own connection
-// (pg_advisory_lock, which the fold's transaction lock waits on) and 100,001 delta rows unfolded,
-// the route answers 503 SEARCH_COVERAGE_FOLD_BEHIND naming the bound of 100,000.
+func TestAFillCutOffByAStopFillsAgainAtTheNextStart(t *testing.T) {
+	t.Parallel()
+	database := coverageDatabase(t)
+	hold := coverageHold(t, database, "components")
+	first := startDispatchProcess(t, database.Pool.Config().ConnString())
+	first.waitHealthy(t)
+	requireHeld(t, hold, "fill")
+	first.Terminate(t)
+	first.WaitExit(t, "SIGTERM")
+	if first.logged(coverageFilledLine) || filled(t, database) {
+		t.Fatalf("a fill cut off by a stop recorded its end:\n%s", first.Output.String())
+	}
+	endHold(t, hold)
+
+	second := startDispatchProcess(t, database.Pool.Config().ConnString())
+	second.waitHealthy(t)
+	second.awaitLog(t, coverageFilledLine)
+	if !filled(t, database) {
+		t.Fatal("the next start's fill ended and left done_at unset")
+	}
+	requireCoverageIsMains(t, coverageServer{dispatchProcess: second}, database)
+}
+
+func TestAFilledStartListensBeforeItsRecountEnds(t *testing.T) {
+	t.Parallel()
+	database := coverageDatabase(t)
+	if err := embedqueue.FillCoverage(context.Background(), database); err != nil {
+		t.Fatalf("fill the counts before the start: %v", err)
+	}
+	hold := coverageHold(t, database, "components")
+	process := startDispatchProcess(t, database.Pool.Config().ConnString())
+	server := coverageServer{dispatchProcess: process}
+	process.waitHealthy(t)
+	requireHeld(t, hold, "recount")
+	requireHealthy(t, process)
+	if answer := server.coverage(t); answer.status != http.StatusOK {
+		t.Fatalf("while the recount is held the coverage route answers %s, want 200 with the kept counts", answer)
+	}
+	if process.logged(coverageRecountedLine) {
+		t.Fatal("the recount ended while it was held")
+	}
+
+	endHold(t, hold)
+	process.awaitLog(t, coverageRecountedLine)
+	if process.logged(coverageFilledLine) {
+		t.Errorf("a start on filled counts filled them:\n%s", process.Output.String())
+	}
+	requireCoverageIsMains(t, server, database)
+}
+
+const coverageFillTestBackoff = 100 * time.Millisecond
+
+func requireFirstCoverageFillRetry(t *testing.T, process *dispatchProcess) {
+	t.Helper()
+	line := process.logLines(coverageFillFailedLine)[0]
+	retryIn, found := horizontest.Field(line, "retryIn")
+	if !found {
+		t.Fatalf("the first failed fill logged no retryIn: %s", line)
+	}
+	retry, err := time.ParseDuration(retryIn)
+	if err != nil {
+		t.Fatalf("read retryIn from the first failed fill: %v\n%s", err, line)
+	}
+	if retry > coverageFillTestBackoff {
+		t.Fatalf("the first failed fill logged retryIn=%s, want at most %s:\n%s", retry, coverageFillTestBackoff, line)
+	}
+}
+
+func TestAFailedFillKeepsServingAndRefusesUntilAFillEnds(t *testing.T) {
+	t.Parallel()
+	database := coverageDatabase(t)
+	hold := coverageHold(t, database, "components")
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
+		"DISPATCH_TEST_COVERAGE_FILL_FAILURES": "1",
+		"DISPATCH_TEST_COVERAGE_FILL_BACKOFF":  coverageFillTestBackoff.String(),
+	}})
+	process.waitHealthy(t)
+	process.awaitLog(t, coverageFillFailedLine, "fill was made to fail")
+	requireFirstCoverageFillRetry(t, process)
+	requireHealthy(t, process)
+	requireCoverageRefused(t, coverageServer{dispatchProcess: process}, "SEARCH_COVERAGE_NOT_FILLED", "")
+
+	endHold(t, hold)
+	process.awaitLog(t, coverageFilledLine)
+	requireCoverageIsMains(t, coverageServer{dispatchProcess: process}, database)
+}
+
+func TestAFillPastItsTimeoutIsAFailedFill(t *testing.T) {
+	t.Parallel()
+	database := coverageDatabase(t)
+	hold := coverageHold(t, database, "components")
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
+		"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT": "1s",
+		"DISPATCH_TEST_COVERAGE_FILL_BACKOFF": coverageFillTestBackoff.String(),
+	}})
+	process.waitHealthy(t)
+	process.awaitLog(t, coverageFillFailedLine, "timed_out=true")
+	requireFirstCoverageFillRetry(t, process)
+	requireHealthy(t, process)
+	requireCoverageRefused(t, coverageServer{dispatchProcess: process}, "SEARCH_COVERAGE_NOT_FILLED", "")
+
+	endHold(t, hold)
+	process.awaitLog(t, coverageFilledLine)
+	requireCoverageIsMains(t, coverageServer{dispatchProcess: process}, database)
+}
+
 func TestTheCoverageRouteAnswersFoldBehindPastTheBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := coverageDatabase(t)
 	process := startDispatchProcess(t, database.Pool.Config().ConnString())
 	process.waitHealthy(t)
-	process.awaitLog(t, coverageRecountedLine)
+	process.awaitLog(t, coverageFilledLine)
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire the connection that holds the counts lock: %v", err)
@@ -360,10 +420,6 @@ func TestTheCoverageRouteAnswersFoldBehindPastTheBound(t *testing.T) {
 	requireCoverageRefused(t, coverageServer{dispatchProcess: process}, "SEARCH_COVERAGE_FOLD_BEHIND", "100,000")
 }
 
-// TestTheCoverageRouteAnswersItsTimeoutAt503 holds R7p's server row: a server whose route's
-// statement is bound to 200 ms (DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT), with
-// search_coverage_counts held in access exclusive mode by the test after the first recount,
-// answers the route 503 SEARCH_COVERAGE_TIMEOUT naming 200ms.
 func TestTheCoverageRouteAnswersItsTimeoutAt503(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)
@@ -371,7 +427,7 @@ func TestTheCoverageRouteAnswersItsTimeoutAt503(t *testing.T) {
 		"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT": "200ms",
 	}})
 	process.waitHealthy(t)
-	process.awaitLog(t, coverageRecountedLine)
+	process.awaitLog(t, coverageFilledLine)
 	coverageHold(t, database, "search_coverage_counts")
 	requireCoverageRefused(t, coverageServer{dispatchProcess: process}, "SEARCH_COVERAGE_TIMEOUT", "200ms")
 }

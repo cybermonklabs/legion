@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "ghconfig",
     srcs = [
-        "budget.go",
         "bundle.go",
         "ghconfig.go",
     ],
@@ -24,8 +23,10 @@ go_test(
         "bundle_test.go",
         "ghconfig_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghconfig/ghconfig_test.tsv",
     embed = [":ghconfig"],
     tags = ["x86_64"],
+    tools = ["gh"],  # keep
     deps = [
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/paneuser",

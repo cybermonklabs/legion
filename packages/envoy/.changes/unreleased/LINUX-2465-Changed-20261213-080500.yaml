@@ -1,0 +1,31 @@
+kind: Changed
+body: |-
+  `GET /api/v1/issues/{key}/comments` and `GET /api/v1/artifacts/{id}/comments` no longer build a
+  list whole after each change to it. The server keeps each list it built, and the next build
+  reads the comments written since, which migration `20261213074229_comment_list_marks` marks
+  (one row per comment per list, written by the triggers that raise the list's watermark), and
+  reads again the block each kept reply to a block shows. Two triggers of that migration refuse a
+  list's watermark set back or deleted and a comment's mark lowered, moved or deleted. A kept
+  list is built from only while its watermark, the transaction that raised it, the start of the
+  database server and the identity of the comment tables and their triggers stand as it read
+  them, so a database restored, truncated or rewritten under a running server gets each list
+  built whole again. The marking triggers and both guards fire in every session,
+  `session_replication_role = replica` included; after a data-only restore with
+  `--disable-triggers`, which turns them back on for ordinary sessions only, every list is built
+  whole on each read until they are enabled always again. The ETags of these two lists and of
+  `GET /api/v2/issues/{key}/comments` and `GET /api/v2/artifacts/{id}/comments` now also name the
+  transaction that last raised the list's watermark, the start of the database server and that
+  identity: each client's first read of a list after the deploy, and after each restart,
+  restore or rewrite of those tables, is answered in full rather than 304. The server also
+  compresses the answer in pieces and compresses again only the pieces that changed. Every answer
+  is the same, byte for byte, once inflated; the compressed bytes are one gzip stream of several
+  deflate pieces. The display trees, the kept list answers and the kept lists are each bounded by
+  a sixteenth of the process's memory limit (its Go memory limit, else its cgroup's
+  `memory.max`), between 64 MiB and 1 GiB; the display trees and the kept list answers were each
+  held to 64 MiB. `GET /api/v1/asks/{id}`
+  reads the ask's inbound count and its parts' ids in one round trip, and takes the count's generic
+  plan from a connection's first read instead of planning it afresh for each of the first five.
+  A process that starts builds the browser's comment list of each issue with an event in the last
+  7 days and at least 10 comments, the largest first and at most 200 of them, one at a time with a
+  pause as long as each build, so their first reads after a deploy build from the kept list.
+time: 2026-12-13T08:05:00Z

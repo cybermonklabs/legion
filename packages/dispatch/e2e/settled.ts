@@ -1,36 +1,9 @@
-/** What the page shows, read once the page has settled on it, for a helper or a row whose next
- *  step depends on what the page shows.
- *
- * A branch on what the page shows reads that state after the page has settled on one of the
- * states it chooses between, never with one zero-wait probe such as `isVisible()`. A probe
- * answers at once, and a page that has not drawn its layout yet answers no to every question, so
- * the helper takes the wrong path and the row fails later, at a line that has nothing to do with
- * the branch. That is how "the rail row, the Agents row and the live view each unpin"
- * (`agent-rail.e2e.ts`) failed at a phone width: `openRail` asked whether the Menu control showed
- * while `/auth/whoami` was still pending and the page was `ShellSkeleton`, which has no Menu
- * control, so the sheet was never opened and the rail's rows read 0 for the whole wait after it.
- *
- * The probes are read inside one `expect.poll`, so each one is a read the poll retries until a
- * state holds, under the project's expect timeout, rather than one answer taken too early. Every
- * state is read in the same callback, because waiting for one of them alone costs its whole
- * timeout whenever the page is in another. The first state that shows wins, so the order is a
- * priority: two states can show at once, as the rail's Menu control does under its open sheet.
- *
- * A measurement has no list of states to choose between - a gap in pixels, the heights of a
- * toolbar's controls - so `settledValue` reads it until two reads a poll apart agree: the page
- * has come to rest on that answer, and a loop over it runs over a settled state.
- */
-
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { expectTimeout } from "./expect-timeout";
 
-/** The name of the first of `states` whose locator is visible, read until one is or the project's
- *  expect timeout ends. No page is passed: each locator already reads its own. `what` names what
- *  is read, for the failure, which names every state: `the rail: none of open sheet, closed
- *  sheet, column showed`. */
 export async function settledState<Name extends string>(
   what: string,
   states: readonly (readonly [Name, Locator])[]
@@ -48,18 +21,13 @@ export async function settledState<Name extends string>(
         }
         return false;
       },
-      // Playwright's own web-first retry schedule, so a page that draws early is read early.
       { intervals: [20, 50, 100, 100, 500], message: failure }
     )
     .toBe(true);
-  // A poll whose row has already ended passes without reading, and leaves no state behind.
   if (shown === undefined) throw new Error(failure);
   return shown;
 }
 
-/** Whether the panel `control` opens is open, by the control's own `aria-expanded`, read once
- *  the page shows the control: a count taken while the page still loads finds no panel, and
- *  takes it for a shut one. `what` names the control, for the failure. */
 export function expandedState(what: string, control: Locator): Promise<"open" | "shut"> {
   const page = control.page();
   return settledState(what, [
@@ -68,38 +36,42 @@ export function expandedState(what: string, control: Locator): Promise<"open" | 
   ]);
 }
 
-const preflightWindowMs = 1_000;
-// A busy renderer is not a stopped renderer. Each probe and real click is capped by the suite's
-// expect timeout and, after the trial, the shared deadline. The click watchdog always leaves
-// Playwright 250 ms to report its own timeout, a click capped by the deadline included.
-const clickWatchdogMarginMs = 250;
-const clickActionTimeoutMs = expectTimeout;
-const clickCompletionTimeoutMs = clickActionTimeoutMs + clickWatchdogMarginMs;
-const rendererProbeTimeoutMs = expectTimeout;
-const landingTimeoutMs = 1_000;
-const landingCompletionTimeoutMs = landingTimeoutMs + 250;
-const postTrialTimeoutMs = 40_000;
-
-/** How long a probe or a click after the trial may take: its own bound, capped by the time left
- *  before `deadline`. Less than one probe window counts as none. A watchdog capped to the deadline
- *  can fire a few milliseconds before `performance.now()` reaches it, and a probe given that
- *  remainder measures no silence, so it may not name a stopped renderer. */
-function remainingTime(deadline: number, timeoutMs: number): number {
-  const left = Math.floor(deadline - performance.now());
-  return left < preflightWindowMs ? 0 : Math.min(timeoutMs, left);
+export interface ClickBounds {
+  readonly clickActionTimeoutMs: number;
+  readonly judgmentTimeoutMs: number;
+  readonly landingTimeoutMs: number;
+  readonly postTrialTimeoutMs: number;
+  readonly preflightWindowMs: number;
+  readonly rendererProbeTimeoutMs: number;
 }
 
-type Bounded<Value> =
+export const clickBounds: ClickBounds = {
+  clickActionTimeoutMs: expectTimeout,
+  judgmentTimeoutMs: expectTimeout,
+  landingTimeoutMs: 1_000,
+  postTrialTimeoutMs: 40_000,
+  preflightWindowMs: 1_000,
+  rendererProbeTimeoutMs: expectTimeout,
+};
+
+const clickWatchdogMarginMs = 250;
+const landingWatchdogMarginMs = 250;
+
+function remainingTime(bounds: ClickBounds, deadline: number, timeoutMs: number): number {
+  const left = Math.floor(deadline - performance.now());
+  return left < bounds.preflightWindowMs ? 0 : Math.min(timeoutMs, left);
+}
+
+export type Bounded<Value> =
   | { readonly state: "finished"; readonly value: Value }
   | { readonly state: "failed"; readonly error: unknown }
   | { readonly state: "timed-out" };
 
-async function settlesWithin<Value>(
+export async function settlesWithin<Value>(
   action: Promise<Value>,
   timeoutMs: number
 ): Promise<Bounded<Value>> {
   const cancellation = new AbortController();
-  // The watchdog ends an action whose renderer ignores Playwright's own deadline.
   const deadline = sleep(timeoutMs, { state: "timed-out" } as const, {
     signal: cancellation.signal,
   });
@@ -116,45 +88,34 @@ async function settlesWithin<Value>(
   }
 }
 
-async function rendererProbe(
-  page: Page,
-  timeoutMs = rendererProbeTimeoutMs
-): Promise<Bounded<void>> {
+async function rendererProbe(page: Page, timeoutMs: number): Promise<Bounded<void>> {
   return settlesWithin(
     page.evaluate(() => 1 + 1).then(() => undefined),
     timeoutMs
   );
 }
 
-/** What `action`, a wait made before `what`'s click, answers. After each `preflightWindowMs` it
- *  has not settled in, the page must answer a probe, so a page that stops answering fails here
- *  rather than at the end of `action`'s own timeout. `settlesWithin` handles `action`'s rejection,
- *  so an action still pending when this throws leaves no unhandled rejection. */
 async function waitBeforeClick<Value>(
   what: string,
   page: Page,
-  action: Promise<Value>
+  action: Promise<Value>,
+  bounds: ClickBounds
 ): Promise<Value> {
-  let settled = await settlesWithin(action, preflightWindowMs);
+  let settled = await settlesWithin(action, bounds.preflightWindowMs);
   while (settled.state === "timed-out") {
-    const probe = await rendererProbe(page);
+    const probe = await rendererProbe(page, bounds.rendererProbeTimeoutMs);
     if (probe.state === "timed-out") {
       throw new Error(
         `${what}: the renderer stopped answering before its click; page.evaluate(() => 1 + 1) ` +
-          `did not answer within ${rendererProbeTimeoutMs} ms`
+          `did not answer within ${bounds.rendererProbeTimeoutMs} ms`
       );
     }
-    // A probe that fails, as when a navigation destroys its context, leaves the action to decide.
-    settled = await settlesWithin(action, preflightWindowMs);
+    settled = await settlesWithin(action, bounds.preflightWindowMs);
   }
   if (settled.state === "failed") throw settled.error;
   return settled.value;
 }
 
-/** Whether Playwright ended `click` before it sent its input, the one failed click a second
- *  click cannot double. Playwright 1.64.1 logs `performing click action` immediately before
- *  input dispatch, so only a timeout whose call log lacks that line proves that no input was
- *  sent that could arrive late. */
 function endedBeforeDispatch(click: Bounded<void>): boolean {
   return (
     click.state === "failed" &&
@@ -165,11 +126,10 @@ function endedBeforeDispatch(click: Bounded<void>): boolean {
   );
 }
 
-/** Clicks `control` within `completionTimeoutMs`, a budget the caller read from the deadline and
- *  found above one probe window, so every attempt it starts is a real click. */
 async function boundedClick(
   what: string,
   control: Locator,
+  bounds: ClickBounds,
   deadline: number,
   completionTimeoutMs: number
 ): Promise<Bounded<void>> {
@@ -187,7 +147,7 @@ async function boundedClick(
     throw click.error;
   }
 
-  const probeTimeoutMs = remainingTime(deadline, rendererProbeTimeoutMs);
+  const probeTimeoutMs = remainingTime(bounds, deadline, bounds.rendererProbeTimeoutMs);
   if (probeTimeoutMs === 0) return click;
   const probe = await rendererProbe(page, probeTimeoutMs);
   if (probe.state === "timed-out") {
@@ -206,17 +166,19 @@ async function boundedClick(
   return click;
 }
 
-/** Diagnoses a failed click within 40 s after its normal actionability trial passes.
- *  Each wait keeps its own bound and the time left before that shared deadline.
- *  It clicks once more only when Playwright ended the first click before it sent its input. */
-export async function clickWithRendererDiagnosis(what: string, control: Locator): Promise<void> {
-  await waitBeforeClick(what, control.page(), control.click({ trial: true }));
-  const deadline = performance.now() + postTrialTimeoutMs;
-  let clickBudgetMs = remainingTime(deadline, clickCompletionTimeoutMs);
+export async function clickWithRendererDiagnosis(
+  what: string,
+  control: Locator,
+  bounds: ClickBounds = clickBounds
+): Promise<void> {
+  await waitBeforeClick(what, control.page(), control.click({ trial: true }), bounds);
+  const deadline = performance.now() + bounds.postTrialTimeoutMs;
+  const clickCompletionTimeoutMs = bounds.clickActionTimeoutMs + clickWatchdogMarginMs;
+  let clickBudgetMs = remainingTime(bounds, deadline, clickCompletionTimeoutMs);
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const click = await boundedClick(what, control, deadline, clickBudgetMs);
+    const click = await boundedClick(what, control, bounds, deadline, clickBudgetMs);
     if (click.state === "finished") return;
-    clickBudgetMs = remainingTime(deadline, clickCompletionTimeoutMs);
+    clickBudgetMs = remainingTime(bounds, deadline, clickCompletionTimeoutMs);
     if (attempt === 0 && endedBeforeDispatch(click) && clickBudgetMs > 0) continue;
     const reason =
       click.state === "failed" && click.error instanceof Error
@@ -229,50 +191,37 @@ export async function clickWithRendererDiagnosis(what: string, control: Locator)
   }
 }
 
-/**
- * Clicks an `aria-expanded` control toward `expected`, but reports a renderer that stops
- * answering instead of spending the suite's full action timeout at the click.
- *
- * A click that may have sent its input is judged by `expected` until the suite's expect timeout
- * or the post-trial deadline ends, whichever comes first, so a state that arrives late still
- * passes. A retry is sound only after Playwright ended the first action before it sent its input
- * (`endedBeforeDispatch`). One retry distinguishes a transient pre-action delay from a stable
- * fault. More retries hide that fault.
- */
 export async function clickExpandedControl(
   what: string,
   control: Locator,
   expected: "open" | "shut",
-  expectedElement: Locator = control
+  expectedElement: Locator = control,
+  bounds: ClickBounds = clickBounds
 ): Promise<void> {
   const expectedAttribute = expected === "open" ? "true" : "false";
-  await waitBeforeClick(what, control.page(), control.click({ trial: true }));
-  const deadline = performance.now() + postTrialTimeoutMs;
-  let clickBudgetMs = remainingTime(deadline, clickCompletionTimeoutMs);
+  await waitBeforeClick(what, control.page(), control.click({ trial: true }), bounds);
+  const deadline = performance.now() + bounds.postTrialTimeoutMs;
+  const clickCompletionTimeoutMs = bounds.clickActionTimeoutMs + clickWatchdogMarginMs;
+  let clickBudgetMs = remainingTime(bounds, deadline, clickCompletionTimeoutMs);
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const click = await boundedClick(what, control, deadline, clickBudgetMs);
+    const click = await boundedClick(what, control, bounds, deadline, clickBudgetMs);
     const beforeDispatch = endedBeforeDispatch(click);
-    // A click that Playwright ended before its input gets one window, then its retry.
     const judgedUntil = Math.min(
       deadline,
-      performance.now() + (beforeDispatch ? 0 : expectTimeout)
+      performance.now() + (beforeDispatch ? 0 : bounds.judgmentTimeoutMs)
     );
     do {
-      // Unlike a probe, a state read is right however short its window, so it has no 1 s floor.
-      // Its timeout and watchdog come from one clock reading, so the watchdog is never shorter.
       const leftMs = Math.floor(deadline - performance.now());
       if (leftMs < 1) break;
       const reached = await settlesWithin(
         expect(expectedElement).toHaveAttribute("aria-expanded", expectedAttribute, {
-          timeout: Math.min(landingTimeoutMs, leftMs),
+          timeout: Math.min(bounds.landingTimeoutMs, leftMs),
         }),
-        Math.min(landingCompletionTimeoutMs, leftMs)
+        Math.min(bounds.landingTimeoutMs + landingWatchdogMarginMs, leftMs)
       );
       if (reached.state === "finished") return;
 
-      // A completed click (or an earlier successful probe) does not prove the renderer is still
-      // answering after the state check: a handler can schedule work that wedges it afterwards.
-      const probeTimeoutMs = remainingTime(deadline, rendererProbeTimeoutMs);
+      const probeTimeoutMs = remainingTime(bounds, deadline, bounds.rendererProbeTimeoutMs);
       if (probeTimeoutMs === 0) break;
       const probe = await rendererProbe(control.page(), probeTimeoutMs);
       if (probe.state === "timed-out") {
@@ -291,7 +240,7 @@ export async function clickExpandedControl(
       }
     } while (performance.now() < judgedUntil);
 
-    clickBudgetMs = remainingTime(deadline, clickCompletionTimeoutMs);
+    clickBudgetMs = remainingTime(bounds, deadline, clickCompletionTimeoutMs);
     if (beforeDispatch && attempt === 0 && clickBudgetMs > 0) continue;
 
     if (click.state === "finished") {
@@ -325,19 +274,19 @@ export async function setExpanded(
   what: string,
   control: Locator,
   expected: "open" | "shut",
-  expectedElement: Locator = control
+  expectedElement: Locator = control,
+  bounds: ClickBounds = clickBounds
 ): Promise<void> {
-  const shown = await waitBeforeClick(what, control.page(), expandedState(what, expectedElement));
+  const shown = await waitBeforeClick(
+    what,
+    control.page(),
+    expandedState(what, expectedElement),
+    bounds
+  );
   if (shown === expected) return;
-  await clickExpandedControl(what, control, expected, expectedElement);
+  await clickExpandedControl(what, control, expected, expectedElement, bounds);
 }
 
-/** What `read` answers once two reads of it a poll apart agree, read until they do or the
- *  project's expect timeout ends: a page still laying itself out answers differently from one
- *  read to the next. The answers are compared as JSON, so `read` answers plain data. `what`
- *  names what is read, for the failure: `the tables' lines: two reads a poll apart never agreed`.
- *  `options` can set a measurement's polling intervals and timeout; omitted, both keep
- *  Playwright's defaults. */
 export async function settledValue<Value>(
   what: string,
   read: () => Promise<Value>,
@@ -358,7 +307,25 @@ export async function settledValue<Value>(
       { ...options, message: failure }
     )
     .toBe(true);
-  // A poll whose row has already ended passes without reading, and leaves no answer behind.
   if (!agreed || last === undefined) throw new Error(failure);
   return last.value;
+}
+
+export async function standingValue<Value>(
+  what: string,
+  read: () => Promise<Value | null>
+): Promise<Value> {
+  const failure = `${what} never stood on the page for one read`;
+  let last: Value | null | undefined;
+  await expect
+    .poll(
+      async () => {
+        last = await read();
+        return last;
+      },
+      { message: failure }
+    )
+    .not.toBeNull();
+  if (last === undefined || last === null) throw new Error(failure);
+  return last;
 }

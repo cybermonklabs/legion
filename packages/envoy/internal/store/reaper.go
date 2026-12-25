@@ -9,53 +9,21 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 const (
-	// InterestReapGrace is the grace window the listener passes to StartReaper: a dead
-	// session's interest row stays as it is at least this long, plus InterestRefreshAge, after
-	// the later of the row's last write and the session's last heartbeat, before the reaper
-	// stops or deletes it.
-	InterestReapGrace = 10 * time.Minute
-	// InterestRefreshAge is the most an interest row's UpdatedAt may lag its session's last
-	// heartbeat: a writer may skip rewriting an unchanged row younger than this, and must
-	// rewrite it once it reaches this age. Reap adds it to the grace window, so where the
-	// listener knows no heartbeat of the session and the grace counts from the row's last write
-	// alone, a skipped rewrite never shortens the grace a paused session gets after its last
-	// heartbeat.
-	InterestRefreshAge = 5 * time.Minute
-	// StoppedInterestRetention is the session's life as Envoy counts it. Reap stops a dead
-	// session's row, keeping its subscriptions, while the later of the row's last write and the
-	// session's last heartbeat is at most this value plus InterestRefreshAge in the past, and the
-	// stop writes that later time as the row's UpdatedAt. Where the listener knows no heartbeat
-	// of the session, Reap stops the row however old its last write is, and the stop writes its
-	// own time. Reap keeps the stopped row until its UpdatedAt is more than this value plus
-	// InterestRefreshAge in the past. Neither a later heartbeat, a later pass nor unsubscribing
-	// from some of its topics moves that time. It is the known-session record's retention too
-	// (session.KnownSessionRetention); both outlast the 72 hours the stream keeps a message. A
-	// Legion pod's idle release, whose backstop wakes it within the hour, is well inside it.
+	InterestReapGrace        = 10 * time.Minute
+	InterestRefreshAge       = 5 * time.Minute
 	StoppedInterestRetention = bus.KnownSessionBucketMaxAge
 )
 
-// InterestReapAllowance is the age past which Reap stops or deletes a dead session's interest
-// row that is not stopped, counted from the later of the row's last write and the session's last
-// heartbeat: grace, the window the session is given after its last heartbeat, plus
-// InterestRefreshAge, the most the row's last write may lag that heartbeat. A row exactly that
-// old is left as it is. The session copy keeps a departed session's last heartbeat for
-// session.LastSeenMemory (2 hours) unless the listener sets another retention
-// (session.WithLastSeenRetention), which outlasts this allowance, so the reaper knows the last
-// heartbeat of a session that left while the listener ran. A listener that started after the
-// session's entry left the session bucket knows none, and Reap then counts from the row's last
-// write alone.
 func InterestReapAllowance(grace time.Duration) time.Duration {
 	return grace + InterestRefreshAge
 }
 
-// InterestSweep is what one pass of Reap did: Reaped, the rows it deleted, and Stopped, the rows
-// it stopped, keeping their sessions' subscriptions (stopInterest).
 type InterestSweep struct {
 	Reaped  int
 	Stopped int
@@ -106,7 +74,11 @@ type InterestSweep struct {
 // the copy holds no revision for it, the row and the revision come from the bucket instead, and
 // the delete is made only for the very row this pass judged. A stop is fenced on the revision
 // the bucket answers for the row the pass judged (stopInterest) and skips a competing write too.
-func (r *Registry) Reap(live func(sessionID string) (bool, error), heartbeat func(string) int64, graceWindow time.Duration) (InterestSweep, error) {
+//
+// Each bucket call a stop or a delete makes waits no longer than ctx, and each write is sent under
+// it (stopInterest, reapInterest): once ctx has ended, the pass sends no further write and returns
+// the error of the first call ctx ended, and a write already sent may still land, on its fence.
+func (r *Registry) Reap(ctx context.Context, live func(sessionID string) (bool, error), heartbeat func(string) int64, graceWindow time.Duration) (InterestSweep, error) {
 	now := r.now().UnixMilli()
 	allowanceMs := InterestReapAllowance(graceWindow).Milliseconds()
 	lifetimeMs := InterestReapAllowance(StoppedInterestRetention).Milliseconds()
@@ -128,10 +100,6 @@ func (r *Registry) Reap(live func(sessionID string) (bool, error), heartbeat fun
 
 	var sweep InterestSweep
 	for _, c := range candidates {
-		// basis is the time the row's age counts from. A row not yet stopped counts from the later
-		// of its last write and its session's last heartbeat, and inside the allowance of that time
-		// it is kept with no question asked of its session. A stopped row counts from the time its
-		// stop wrote, whatever heartbeat answers.
 		basis, heartbeatKnown := c.updatedAt, false
 		if !c.stopped {
 			last := heartbeat(c.sessionID)
@@ -150,14 +118,9 @@ func (r *Registry) Reap(live func(sessionID string) (bool, error), heartbeat fun
 		}
 		item, ok := r.Cached(c.sessionID)
 		if !ok || item.UpdatedAt != c.updatedAt || item.Stopped != c.stopped {
-			continue // removed, stopped, or written again, since it was collected
+			continue
 		}
-		ctx := context.Background()
 		var stopRefusal error
-		// A row not yet stopped with subscriptions to keep is stopped while basis is inside the
-		// session's life, and always where its session's heartbeat is unknown, since the row's age
-		// then says nothing of the session's. The stop writes basis, or the pass's time where the
-		// heartbeat is unknown.
 		if !c.stopped && (!heartbeatKnown || now-basis <= lifetimeMs) && slices.ContainsFunc(item.Topics, func(topic string) bool {
 			return keepsTopic(c.sessionID, topic)
 		}) {
@@ -175,7 +138,6 @@ func (r *Registry) Reap(live func(sessionID string) (bool, error), heartbeat fun
 			if !errors.Is(err, bus.ErrRefused) {
 				return InterestSweep{}, err
 			}
-			// Retrying a refused stop would fail again. Delete the row instead.
 			stopRefusal = err
 		}
 		deleted, err := r.reapInterest(ctx, c.sessionID, c.updatedAt, c.stopped)
@@ -197,30 +159,6 @@ func (r *Registry) Reap(live func(sessionID string) (bool, error), heartbeat fun
 	return sweep, nil
 }
 
-// reapInterest deletes sessionID's interest, which this pass judged past its allowance or life at
-// judged, its UpdatedAt when the pass collected it, and reports whether the bucket took the
-// delete; each bucket call waits no longer than ctx (bus.BoundedOn). A delete the bucket took is
-// one row off the pass's count (InterestSweep.Reaped); a delete it refused, and a row this call
-// keeps, are counted nowhere, and the next pass judges whatever the bucket holds then. An error
-// other than bus.ErrRefused is the pass's: Reap returns it with no count at all, since a bucket
-// that failed this call fails the candidates behind it too.
-//
-// The delete is fenced on the revision the copy holds for the key (deleteInterestAt), and a
-// write since then makes JetStream refuse it with wrong last sequence (bus.IsCASConflict): the
-// interest is kept, false and no error. The chunks of the row the copy holds go with a delete the
-// bucket took. Each delete it sends, the row's and each chunk's, moves the reaper's Deleted
-// counter (ReaperCounters) as it is sent.
-//
-// A copy that holds no revision for the key, because a watch moved the epoch since its read
-// began (kvwatch.Copy.FenceFor), names no revision for the delete to be fenced on, and that
-// window is a recreated bucket, whose rows a registration on another listener is writing. So the
-// row and its revision are read from the bucket (readRow) and the delete is fenced on
-// that revision, and only the row this pass judged is deleted: a row with another UpdatedAt
-// or stopped mark is a row this pass did not judge, and deleting it could take a session's
-// live registration away and count it reaped. That check also applies to the cached row when
-// the pass takes its revision. A key the bucket holds no row for is already gone, and a row
-// this build cannot decode is not the row the pass judged either, since the copy holds no
-// record it cannot decode; neither is counted.
 func (r *Registry) reapInterest(ctx context.Context, sessionID string, judged int64, stopped bool) (bool, error) {
 	r.mu.RLock()
 	_, epoch := r.watcher.Handle()
@@ -246,24 +184,6 @@ func (r *Registry) reapInterest(ctx context.Context, sessionID string, judged in
 	return r.deleteInterestAt(ctx, sessionID, revision, layout, r.reaperCounters.Deleted)
 }
 
-// stopInterest stops sessionID's interest row, which this pass judged past its allowance at
-// judged, its UpdatedAt when the pass collected it, and reports whether the bucket took the
-// write. The row the bucket holds is written again naming no listener, marked stopped, its topics
-// cut to the session's subscriptions (keptTopics), its UpdatedAt set to stamp, the time Reap
-// counts the row's life from, and its directory left as it is. Its caller sends a row with no
-// subscription to keep to reapInterest instead.
-//
-// The row is read whole from the bucket with its revision and chunk layout (readRow). Only the
-// row this pass judged is written under that revision: a row the bucket answers with another
-// UpdatedAt, one already stopped, or one that keeps nothing is not the row the pass judged;
-// a key the bucket holds no row for is already gone; and a row this build cannot decode is not
-// the row the pass judged either. Each is left as the bucket holds it, and none is counted. A
-// write since the read makes JetStream refuse this one (putInterestAt), and the row that won is
-// kept, counted nowhere. A successful write removes the chunks of the old layout. Each bucket
-// write the stop sends (kvchunk.Write) moves the reaper's Stopped counter (ReaperCounters) as it
-// is sent. The one bucket read is the cost of building the stopped row from the row the bucket
-// holds rather than a copy that may trail it, and a session's row is stopped once per
-// registration.
 func (r *Registry) stopInterest(ctx context.Context, sessionID string, judged, stamp int64) (bool, error) {
 	read, revision, err := r.readRow(ctx, sessionID, readBucket)
 	switch {
@@ -294,15 +214,6 @@ func (r *Registry) stopInterest(ctx context.Context, sessionID string, judged, s
 	return true, nil
 }
 
-// RoleClaimSweep is what one pass of ReapRoleClaims did: Reaped, the claims it released or
-// deleted, and Skipped, the roles a stored record this build cannot decode, a delete or a release
-// that failed left for the next pass. The counts travel together because neither reads on its
-// own: a pass that reaped one claim is an idle fleet or a bucket refusing most of its calls, and
-// only the pair tells those apart. A claim stored under a key NATS refuses on every call is not
-// counted skipped: no pass will ever read or delete it. Skipped is otherwise the count of what a
-// later pass can still do, short of the stored record this build cannot decode
-// (ErrMalformedRoleClaim), which reads the same every pass and so is counted and logged on each
-// of them for as long as it is stored.
 type RoleClaimSweep struct {
 	Reaped  int
 	Skipped int
@@ -484,73 +395,32 @@ func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool
 	return sweep, nil
 }
 
-// StartReaper runs Reap in a background goroutine at the given interval until ctx ends, and returns
-// a channel closed once it has returned: a pass in flight when ctx ends finishes first. A pass
-// lists the bucket through watchers whose consumers nats.go creates and deletes, so the listener's
-// shutdown waits for it before it drains NATS (kvwatch.Watcher.End says what a drain does to such
-// a delete). Each pass then collects the chunks no interest record names (collectInterestChunks),
-// within ctx, whether or not the reap failed, since the collection reads only the cache and the
-// reap's failure says nothing about it. Each pass logs how many interests it reaped, how many
-// it stopped, how many chunks it collected and how long it took (elapsed_ms). Its ticks come on
-// the registry's timer clock (WithTimerClock, everyInterval).
 func (r *Registry) StartReaper(ctx context.Context, live func(sessionID string) (bool, error), heartbeat func(string) int64, interval, graceWindow time.Duration) <-chan struct{} {
 	return everyInterval(ctx, r.timerClock(), interval, func() {
 		started := time.Now()
-		sweep, reapErr := r.Reap(live, heartbeat, graceWindow)
+		sweep, reapErr := r.Reap(ctx, live, heartbeat, graceWindow)
 		collected, err := r.collectInterestChunks(ctx)
+		stopping := ctx.Err() != nil
 		if err != nil {
-			r.logger().Error("reaper could not collect the chunks no interest record names",
+			failed := r.logger().Error
+			if stopping {
+				failed = r.logger().Info
+			}
+			failed("reaper could not collect the chunks no interest record names",
 				slog.Int("chunks_collected", collected), slog.String("error", err.Error()))
 		}
-		if reapErr != nil {
+		switch {
+		case reapErr != nil && stopping:
+			r.logger().Info("reaper cycle ended with its loop", slog.String("error", reapErr.Error()), slog.Int("chunks_collected", collected))
+		case reapErr != nil:
 			r.logger().Error("reaper cycle failed", slog.String("error", reapErr.Error()), slog.Int("chunks_collected", collected))
-			return
+		default:
+			r.logger().Info("reaper cycle", slog.Int("reaped", sweep.Reaped), slog.Int("stopped", sweep.Stopped),
+				slog.Int("chunks_collected", collected), slog.Int64("elapsed_ms", time.Since(started).Milliseconds()))
 		}
-		r.logger().Info("reaper cycle", slog.Int("reaped", sweep.Reaped), slog.Int("stopped", sweep.Stopped),
-			slog.Int("chunks_collected", collected), slog.Int64("elapsed_ms", time.Since(started).Milliseconds()))
 	})
 }
 
-// StartRoleClaimReaper expires role holders that stop answering for their claims and fail to
-// re-register after a listener restart. It is independent of interest reaping because a role is
-// a point-to-point route rather than a general subscription. It runs until ctx ends, and the
-// channel it returns is closed once it has returned, as StartReaper's is: a pass in flight when
-// ctx ends finishes first, its scan's Stop included (ReapRoleClaims). Each pass keeps a
-// claim renewed inside liveWindow, a lapsed claim no hand-back marked whose holder session
-// isAlive reports alive, and a restored claim no hand-back marked inside sessionTTL
-// (ReapRoleClaims), and logs what it reaped beside what it skipped, since only a reaper whose
-// failures are visible from its own line can be read as the backstop it is (RoleClaimSweep). Its
-// ticks come on the registry's timer clock (WithTimerClock, everyInterval).
-//
-// isAlive is given the holder session id of every claim whose renewal has lapsed, and it
-// decides each of them but one: a claim its holder handed back (RoleClaim.HandedBack) is freed
-// one live window after its last renewal though that session answers, because the mark is the
-// holder's own word that it gave the role up and no registration renews a marked claim. A
-// holder that is merely out of touch keeps its role, which is what every other reader of a
-// session's state says too.
-//
-// A pass that skipped anything logs that line at WARN, because a pass goes on past the failures
-// that once ended it with an ERROR: a sweep that read nothing it swept - every role failed, the
-// backstop doing nothing at all - is otherwise an INFO line every interval and nothing above it
-// anywhere.
-//
-// The pass is given this loop's own ctx, so a pass still running when the listener ends it stops
-// at its next failed call rather than writing a WARN for every role left (ReapRoleClaims). Its
-// failure line carries reaped and skipped beside the error, because a pass cut short that way
-// has already done work, and a line that named only the error would read as a pass that did
-// nothing.
-//
-// A pass that ends on an error logs at ERROR, except where this loop's own ctx has ended under
-// it: the listener ends that ctx to shut down, and the pass that fails because the listener is
-// stopping is part of an ordered shutdown rather than a failure of the reaper's, so it is logged
-// at INFO with the same reaped and skipped. The level turns on this loop's ctx rather than on
-// the error's identity because neither direction of that identity holds. A scan the shutdown cut
-// short answers the scan's own idle bound when the bucket delivered it nothing
-// (kvwatch.ScanIdleTimeout, roleClaimsUntil), which is no context error; and the per-call deadline
-// inside that scan answers context.DeadlineExceeded against a bus too slow to serve it
-// (bus.KeyValue.ReadStreamState) while this loop runs on, which is the outage an operator must
-// see. What makes a failed pass an ordered shutdown is that this loop's ctx has ended, so that
-// is what the level reads.
 func (r *Registry) StartRoleClaimReaper(ctx context.Context, isAlive func(string) bool, interval, sessionTTL, liveWindow time.Duration) <-chan struct{} {
 	return everyInterval(ctx, r.timerClock(), interval, func() {
 		sweep, err := r.ReapRoleClaims(ctx, isAlive, sessionTTL, liveWindow)
@@ -578,11 +448,6 @@ func (r *Registry) StartRoleClaimReaper(ctx context.Context, isAlive func(string
 	})
 }
 
-// everyInterval runs pass in a background goroutine at each tick of interval on c until ctx ends,
-// and returns a channel closed once the goroutine has returned. c is the registry's timer clock
-// (WithTimerClock): clock.Real() unless a test hands it a clocktest fake, which the test moves past
-// a tick once the loop has armed it. Each tick after the first is armed only once the pass before
-// it has returned (clock.Ticker), so a test that sees it armed knows that pass is done.
 func everyInterval(ctx context.Context, c clock.Clock, interval time.Duration, pass func()) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
@@ -596,7 +461,6 @@ func everyInterval(ctx context.Context, c clock.Clock, interval time.Duration, p
 			case <-ticks.C():
 				ticks.Took()
 			}
-			// A tick and the end can both be ready, and select picks either.
 			if ctx.Err() != nil {
 				return
 			}

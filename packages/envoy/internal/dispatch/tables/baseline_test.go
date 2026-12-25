@@ -9,7 +9,7 @@ import (
 func TestParseBaseline(t *testing.T) {
 	known := func(rule string) bool { return rule == "owner" || rule == "place" || rule == "dynamic" }
 	t.Run("sort lines and tables", func(t *testing.T) {
-		b, err := ParseBaseline(strings.NewReader("# Comment\nplace func Find sites=1 writes=\n\nowner decl put sites=2 writes=z,a\n"), known)
+		b, err := ParseBaselineFile("api.txt", strings.NewReader("# Comment\nplace func Find sites=1 writes=\n\nowner decl put sites=2 writes=z,a\n"), known)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -29,7 +29,7 @@ func TestParseBaseline(t *testing.T) {
 		"place function Find writes=a",
 		"place func Find sites=2 writes=\nplace func Find sites=1 writes=a",
 	} {
-		if _, err := ParseBaseline(strings.NewReader(bad), known); err == nil {
+		if _, err := ParseBaselineFile("api.txt", strings.NewReader(bad), known); err == nil {
 			t.Errorf("accepted malformed baseline %q", bad)
 		}
 	}

@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "yamlerr_test",
+    size = "small",
     srcs = ["yamlerr_test.go"],
     embed = [":yamlerr"],
     tags = ["x86_64"],

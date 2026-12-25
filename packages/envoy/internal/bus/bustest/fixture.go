@@ -10,38 +10,83 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topology"
 )
 
-// MarkerStream is the stream Provision leaves on a server it provisioned, which marks the server as
-// a fixture's own: refillrig's commands that create or recreate a copied bucket refuse a server
-// without it (RequireFixtureServer). No deployment creates it.
 const MarkerStream = "ENVOY_TEST_FIXTURE"
 
-// markerSubject is the one subject MarkerStream captures; nothing publishes to it.
 const markerSubject = "envoy.test.fixture"
 
-// Connect is testnats.Connect, a connection to the test's own server at uri, marked as a fixture's
-// (Fixture): a store opened through it creates a copied bucket it finds missing.
 func Connect(t testing.TB, uri string) *natsgo.Conn {
 	t.Helper()
 	return Fixture(testnats.Connect(t, uri))
 }
 
-// Fixture marks conn, a connection to a test's own server, as a fixture's
-// (bus.CreateCopiedBucketsOn), and returns it.
 func Fixture(conn *natsgo.Conn) *natsgo.Conn {
 	bus.CreateCopiedBucketsOn(conn)
 	return conn
 }
 
-// Provision creates every bucket a listener copies on the server conn reaches, with its
-// configuration at replicas copies (bus.CreateCopiedBucket), and the marker stream that says the
-// server is a fixture's (MarkerStream). A rig runs it on its own server before it starts a listener,
-// which creates none of those buckets. It acts once per server: a server that holds the marker
-// already is left as it is, so a test that deletes a bucket and starts a listener again on the same
-// server finds the bucket still missing.
 func Provision(conn *natsgo.Conn, replicas int) error {
-	js, err := conn.JetStream()
+	return provision(context.Background(), conn, replicas, createCopied)
+}
+
+func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
+	for _, row := range topology.Declared() {
+		if row.Name() == "KV_"+topology.PrivateProjectsBucket {
+			config := row.Config()
+			config.Replicas = replicas
+			_, err := js.AddStream(&config)
+			return err
+		}
+	}
+	return fmt.Errorf("topology does not declare %s", topology.PrivateProjectsBucket)
+}
+
+func ProvisionCIEvidence(js natsgo.JetStreamContext, replicas int) error {
+	return ProvisionCIEvidenceWithLimit(js, replicas, 64<<20)
+}
+
+func ProvisionCIEvidenceWithLimit(js natsgo.JetStreamContext, replicas int, maxBytes int64) error {
+	for _, row := range topology.Declared() {
+		switch row.Name() {
+		case topology.CICopiesStream, topology.CIReceiptsStream:
+			config := row.Config()
+			config.Replicas = replicas
+			config.MaxBytes = maxBytes
+			if _, err := js.AddStream(&config); err != nil {
+				return fmt.Errorf("provision fixture stream %s: %w", row.Name(), err)
+			}
+			for _, consumer := range row.Consumers {
+				cfg := consumer.Config
+				if _, err := js.AddConsumer(row.Name(), &cfg); err != nil {
+					return fmt.Errorf("provision fixture consumer %s on %s: %w", cfg.Durable, row.Name(), err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+type copiedOpen func(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamContext, bucket string, replicas int) error
+
+func createCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamContext, bucket string, replicas int) error {
+	_, err := bus.CreateCopiedBucket(ctx, conn, js, bucket, replicas)
+	return err
+}
+
+func ensureCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamContext, bucket string, replicas int) error {
+	config, ok := bus.CopiedBucketConfig(bucket, replicas)
+	if !ok {
+		return fmt.Errorf("%s is no bucket a listener copies", bucket)
+	}
+	_, err := bus.EnsureKeyValue(ctx, conn, js, &config)
+	return err
+}
+
+func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copiedOpen, jsOpts ...natsgo.JSOpt) error {
+	js, err := conn.JetStream(jsOpts...)
 	if err != nil {
 		return err
 	}
@@ -51,7 +96,7 @@ func Provision(conn *natsgo.Conn, replicas int) error {
 		return fmt.Errorf("read %s: %w", MarkerStream, err)
 	}
 	for _, bucket := range bus.CopiedBuckets() {
-		if _, err := bus.CreateCopiedBucket(context.Background(), conn, js, bucket, replicas); err != nil {
+		if err := open(ctx, conn, js, bucket, replicas); err != nil {
 			return fmt.Errorf("create %s: %w", bucket, err)
 		}
 	}
@@ -61,22 +106,16 @@ func Provision(conn *natsgo.Conn, replicas int) error {
 	return nil
 }
 
-// ProvisionURL is Provision of the server at uri, a test's own, through a connection of its own
-// (testnats.Connect, with opts) that it closes before it returns, so the server's connections are
-// as the test left them. A server that admits no client without a credential is given one in opts
-// (testnats.SeedOption). A failed provisioning fails t.
-func ProvisionURL(t testing.TB, uri string, replicas int, opts ...natsgo.Option) {
+func ProvisionURL(t testing.TB, uri string, replicas int, options ...bus.ConnectOption) {
 	t.Helper()
-	conn := testnats.Connect(t, uri, opts...)
-	defer conn.Close()
-	if err := Provision(conn, replicas); err != nil {
+	client := started(t, uri, Answered(t, append([]bus.ConnectOption{bus.WithName("bustest-provision"), bus.WithEnvironment(testnats.SeedOnly(""))}, options...)...))
+	defer Close(t, client)
+	testnats.AwaitJetStream(t, client.Connection())
+	if err := provision(testwait.Context(t), Fixture(client.Connection()), replicas, ensureCopied, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("provision %s with the buckets a listener copies: %v", uri, err)
 	}
 }
 
-// RequireFixtureServer answers an error unless the server js reaches holds the marker Provision
-// leaves (MarkerStream): a command that creates or deletes a copied bucket outside `envoy-infra
-// buckets` runs only on a server a fixture provisioned.
 func RequireFixtureServer(js natsgo.JetStreamContext) error {
 	if _, err := js.StreamInfo(MarkerStream); err != nil {
 		return fmt.Errorf("the server holds no %s stream, so no fixture provisioned it (bustest.Provision, the fixturebuckets command): refusing to create or recreate a bucket a listener copies on it: %w", MarkerStream, err)

@@ -3,6 +3,7 @@ package sqltree
 import (
 	"encoding/json"
 	"errors"
+	"regexp"
 
 	pg "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
@@ -26,9 +27,13 @@ func FunctionBody(fn *pg.CreateFunctionStmt) (language, quoted string, ok bool) 
 	return language, quoted, ok
 }
 
+// The parser has no catalog, so it knows no field of a variable declared as a table's row type. It
+// reads the fields of a record.
+var rowType = regexp.MustCompile(`(?i)[\w$."]+%rowtype\b`)
+
 // ParsePLpgSQLFunction parses a PL/pgSQL function, procedure or DO block.
 func ParsePLpgSQLFunction(source string) (map[string]any, error) {
-	encoded, err := pgquery.ParsePlPgSqlToJSON(source)
+	encoded, err := pgquery.ParsePlPgSqlToJSON(rowType.ReplaceAllString(source, "record"))
 	if err != nil {
 		return nil, err
 	}

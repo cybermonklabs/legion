@@ -1,16 +1,9 @@
 name: Setup Bun
 description: >-
-  Install the Bun version .bun-version locks. Every job installs Bun through this action, and
-  .github/scripts/check-bun-version.sh fails any workflow that reaches for oven-sh/setup-bun
-  directly, so a new input — a literal bun-version, a bun-download-url — cannot quietly win over
-  the file.
+  Install the Bun version in .bun-version and refuse a binary that does not match its pinned digest.
 
-  Bun is a toolchain, so CI runs the version this repository locks rather than whatever is
-  latest: an unpinned runner moved to 1.4.2 and segfaulted `bun test` intermittently (8 crashes
-  in 60 runs against 2 in 60 on the pinned version, same tree, four cores). Raising Bun is two
-  commits: the new version's row in .github/ci-images.yaml first, then .bun-version, the
-  `ARG BUN_VERSION` default of packages/daemon/docker/worker.Dockerfile and every `FROM`, with
-  the three bun-* rows of .github/ci-tools.yaml moving in that second commit beside .bun-version.
+  Keep the previous `oven/bun` entries while any pin refers to them.
+  When raising Bun, update .bun-version, every Bun image pin and the three bun-* tool rows together.
 
   Bun has a second source, because oven-sh/setup-bun reads one: the npm package upstream
   publishes the same binary in, which needs no copy of ours and which every job already reaches
@@ -46,21 +39,8 @@ description: >-
   ~/.bun/bin is on this job's PATH from the second step, so either way no later step of the job
   runs a bun no digest answers for, under either name.
 
-  A run off main passes no-cache, so only a run on main saves: an entry a pull request writes is
-  readable by no other pull request.
-  ci.yaml runs on no push, so the entry comes from the workflows that do run on main —
-  ci-caches.yaml (its dispatch-builds job), claude-envoy-rebuild.yaml, docs-pages.yaml (through
-  docs-site.yaml), e2e.yaml (its nightly schedule, which GitHub starts from the default branch
-  alone), release.yaml and release-envoy-listener.yaml — and from a dispatch of ci.yaml on main
-  and ci.yaml's daily scheduled run, which GitHub starts on main too.
-  no-cache is setup-bun's only cache input and also skips the restore, so a run off main
-  downloads Bun (about 34 MB) instead of restoring it.
-  ci.yaml's tool-fallback and tool-fallback-arm jobs pass it on every ref and every event as
-  well, which is the second term of that expression: both prove what an install reads when the
-  release asset serves nothing, and a Bun the Actions cache restored would be bytes no case of
-  theirs installed.
-  `github.job` is the id of the job that called this action, so those two are held out of the
-  cache by their own ids and no other job loses an entry.
+  A run on main may restore and save Bun in the repository's Actions cache.
+  Off main, the action downloads Bun instead of restoring or saving a cache entry.
 
 runs:
   using: composite
@@ -97,15 +77,12 @@ runs:
     # either way.
     # This step is also where a cached Bun arrives: it restores one into ~/.bun/bin/bun inside
     # itself, from Actions cache hosts no fault proxy of this repository holds.
-    # That is why ci.yaml's two proof jobs turn the cache off here rather than by taking a bun
-    # away before this step: every case of theirs reads what an install served, and a Bun this
-    # step restored is one no case of theirs installed.
     - id: setup-bun
       uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       continue-on-error: true
       with:
         bun-version-file: .bun-version
-        no-cache: ${{ github.ref != 'refs/heads/main' || startsWith(github.job, 'tool-fallback') }}
+        no-cache: ${{ github.ref != 'refs/heads/main' }}
 
     - id: bun-second-source
       name: Install Bun from npm when the release asset did not serve it
@@ -200,12 +177,8 @@ runs:
         fi
         echo "setup-bun: checking $bun"
         # The one check this action cannot run before the install: the bytes it must hold are
-        # the ones oven-sh/setup-bun already put at ~/.bun/bin, and that action puts ~/.bun/bin
-        # on the job's PATH itself, before it downloads them. A refused binary left there is one
-        # a later step of the same job runs — .github/workflows/dispatch-browser.yaml runs
-        # `bunx playwright merge-reports` in a step whose `if:` is `always()` — so the refusal
-        # takes the binary away. ci_tools_verify leaves the file where it is, by design, and
-        # this is the call site that owns it.
+        # oven-sh/setup-bun puts ~/.bun/bin on PATH before the verify step can refuse its bytes.
+        # Remove a refused binary so no later step can use it.
         if ! ci_tools_verify "${{ steps.bun-second-source.outputs.row }}" "$bun" "${{ steps.bun-second-source.outputs.source }}"; then
           # Every bun this refusal takes away: the one it refused, at the path it was found at,
           # the bunx beside it, and the pair in ~/.bun/bin where the refused one came from

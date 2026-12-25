@@ -17,51 +17,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// storedJSONFile is a file a person saved as JSON whose bytes spell what a document version's JSON
-// answers: Markdown "", version 1 and no blocks. Dispatch serves it as the file it is, its bytes
-// under its own type, application/json, with Content-Disposition: attachment (serveFileVersion),
-// so that header alone tells it from a document version that holds "".
 const storedJSONFile = `{"markdown":"","number":1,"version":{"number":1},"blocks":[]}`
 
-// storedTextFile is a plan typed in an editor and saved as text: a file that is no JSON at all.
 const storedTextFile = "The plan, typed in an editor and saved as plan.txt.\n"
 
-// convertedPlanMarkdown is the Markdown upload under plan.md that makes a stored file the issue's
-// plan document at version 2. It holds one plan task, so a plan read from it holds a block.
 const convertedPlanMarkdown = "# Plan\n\n:::plan_task{#t1 steps=\"implementer reviewer\"}\nRead each version by what it stores.\n:::\n"
 
-// The daemon's two readers of a document version, DocumentVersion and PlanDocument, read no version
-// that stores no Markdown as an empty document or an empty plan. They run against a real Dispatch
-// built from this tree, with no file store, serving a database of the test's own. A document keeps
-// the versions of the file it was before a Markdown upload under its role's name made it the
-// issue's plan (storeArtifact), and Dispatch serves each such version as the file's bytes. The
-// upload route refuses a file under a role's name, so SQL seeds plan.md on an issue as a file with
-// no role, as envoy's apitest.SeedRoleDocumentAsFile does; every other version is written through
-// Dispatch's own uploads:
-//
-//   - a file saved as JSON (storedJSONFile), which reads as a document version's JSON holding "":
-//     each reader answers dispatch.ErrStoredFile, never "" and never a plan with no blocks;
-//   - a file saved as text, stored in its row with no hash, which the schema allows:
-//     dispatch.ErrStoredFile;
-//   - a version whose row records no Markdown, no bytes and no hash: Dispatch's own 503
-//     FILE_STORE_UNAVAILABLE, the answer it gives such a row with no file store;
-//   - a version the plan lacks: Dispatch's 404 (Missing);
-//   - the Markdown version 2: its text, and its plan task with the task's steps and its body;
-//   - a version recorded as "", which an upload of an empty Markdown file writes: "" and a plan
-//     with no blocks, since "" is a document's text.
-//
-// The change sets of the same pairs are Dispatch's own refusals, never ErrDocumentNotFound, which
-// the daemon reads as a deleted document: 400 NOT_DOCUMENT from the JSON file to its Markdown, 404
-// NOT_FOUND to a version the plan lacks, and 503 from the row that stores nothing to "", never an
-// unchanged change set.
-//
-// The fault is a reader that decodes every successful answer as JSON: the JSON file then reads as
-// an empty document and as a plan with no blocks. The test logs what Dispatch serves for that
-// version first, its status, type, disposition and bytes, so a failure shows the answer the
-// readers were given.
 func TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -72,7 +37,6 @@ func TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatc
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 
-	// An issue holds one plan.md, so each stored file is the plan of an issue of its own.
 	jsonIssue := createScratchDispatchIssue(t, d.base)
 	issueOf := func(title string) string {
 		t.Helper()
@@ -110,7 +74,7 @@ func TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatc
 
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
-	client := dispatch.New(d.base, dispatch.BearerTransport(d.token, transport))
+	client := dispatch.New(d.base, api.DaemonAPIVersion(), dispatch.BearerTransport(d.token, transport))
 	for _, stored := range []struct{ what, artifact string }{
 		{what: "the file saved as JSON", artifact: jsonPlan},
 		{what: "the file saved as text", artifact: textPlan},
@@ -163,9 +127,6 @@ func TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatc
 		http.StatusServiceUnavailable, "FILE_STORE_UNAVAILABLE", 0)
 }
 
-// requireDispatchRefusal fails the test unless err is Dispatch's refusal with status and code,
-// whose message names version where it is not 0, the version Dispatch refused, and is not
-// ErrDocumentNotFound, which the daemon reads as a deleted document.
 func requireDispatchRefusal(t *testing.T, what string, err error, status int, code string, version int) {
 	t.Helper()
 	var refusal *dispatch.Error
@@ -175,12 +136,6 @@ func requireDispatchRefusal(t *testing.T, what string, err error, status int, co
 	}
 }
 
-// seedPlanFile stores plan.md on issueKey by SQL as a file with no role, a row the upload route
-// refuses to write under a role's name: an artifact of kind file whose version 1 holds content in
-// its row under contentType, with its hash beside it where hashed says so. A nil content stores no
-// bytes and no hash: a row that records nothing. The statements are envoy's
-// apitest.SeedRoleDocumentAsFile's (packages/envoy/internal/dispatch/api/apitest/role_file.go). It
-// answers the artifact's id.
 func seedPlanFile(t *testing.T, ctx context.Context, conn *pgx.Conn, issueKey, contentType string, content []byte, hashed bool) string {
 	t.Helper()
 	var id string
@@ -205,9 +160,6 @@ func seedPlanFile(t *testing.T, ctx context.Context, conn *pgx.Conn, issueKey, c
 	return id
 }
 
-// emptyMarkdownUpload is the multipart body of an empty plan.md, typed text/markdown, and the
-// Content-Type to send it with: an upload Dispatch records as "", where a JSON upload with no
-// content onto an artifact that exists is refused.
 func emptyMarkdownUpload(t *testing.T) ([]byte, string) {
 	t.Helper()
 	var body bytes.Buffer
@@ -227,13 +179,11 @@ func emptyMarkdownUpload(t *testing.T) ([]byte, string) {
 	return body.Bytes(), form.FormDataContentType()
 }
 
-// convertPlanFile posts body, an upload of contentType under plan.md, to the upload route of
-// issueKey on the scratch Dispatch at baseURL as the person, and fails the seeding unless Dispatch
-// answers that it made plan, the file seedPlanFile stored there, the issue's plan document at
-// version 2.
 func convertPlanFile(t *testing.T, baseURL, issueKey, plan, contentType string, body []byte) {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodPost, baseURL+"/api/v1/issues/"+issueKey+"/artifacts", bytes.NewReader(body))
+	replies, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(replies, http.MethodPost, baseURL+"/api/v1/issues/"+issueKey+"/artifacts", bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("seed: build the upload onto %s: %v", issueKey, err)
 	}
@@ -265,11 +215,11 @@ func convertPlanFile(t *testing.T, baseURL, issueKey, plan, contentType string, 
 	}
 }
 
-// scratchVersionAnswer is GET /api/v1/artifacts/{artifactID}/versions/{number} on the scratch
-// Dispatch d as its agent token, as Dispatch answers it: the status, the headers and the body.
 func scratchVersionAnswer(t *testing.T, d *scratchDispatch, artifactID string, number int) (int, http.Header, []byte) {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/api/v1/artifacts/%s/versions/%d", d.base, artifactID, number), nil)
+	replies, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(replies, http.MethodGet, fmt.Sprintf("%s/api/v1/artifacts/%s/versions/%d", d.base, artifactID, number), nil)
 	if err != nil {
 		t.Fatalf("build the read of version %d of %s: %v", number, artifactID, err)
 	}

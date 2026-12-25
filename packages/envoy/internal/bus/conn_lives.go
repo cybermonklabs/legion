@@ -1,126 +1,88 @@
-// The lives of a NATS connection, as nats.go itself reports them (connLife), for a check that must
-// not wait for nats.go's connection lock.
-
 package bus
 
 import (
+	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
-// lifeCheckEvery is how often connLife reads the connection's state itself, on a goroutine of its
-// own: to stop following a connection nats.go closed without reporting it, and to end a life whose
-// report nats.go dropped (connLife.check). The period runs on the clock of the client that owns the
-// connection as it is first followed (WithClock, clockOwning), and on the wall clock for a
-// connection no client owns, so a row whose client's clock it never moves keeps the watch quiet and
-// drives the check itself.
 const lifeCheckEvery = 10 * time.Second
 
-// connLife follows one NATS connection through its lives. A life ends when nats.go reports the
-// connection reconnecting, disconnected or closed, which it does from inside its own status change
-// (changeConnStatus sends to a status listener under its connection lock, before it starts any
-// reconnect attempt), and not from its callback goroutine, where the client hears of the same
-// events behind any callback queued before them. A goroutine of the listener's own (drain) takes
-// each report and ends the current life at once, so a check of whether a life has ended
-// (window.current) takes no lock nats.go holds and waits for nothing.
-//
-// nats.go sends a report to a listener only when its channel has room, and drops the report
-// otherwise; it removes a listener only once that listener's channel is closed (nats.go@v1.55.0
-// sendStatusEvent and notifyStatusListener, nats.go:6877-6900). The channel holds ten reports
-// (StatusChanged) and the drain does nothing but take them, so it normally has room. The listener
-// stays registered while the connection is open, so a report nats.go dropped is followed by the
-// reports the full channel held, each of which the drain takes after the drop. The watch is the
-// check that does not count on them: the first window pinned in a life records nats.go's reconnect
-// count after it has read CONNECTED. A later count means that connection has reconnected in that
-// pinned life, whether the drain took the report or not, so the life ends. A new window then records
-// the count of the new life. The watch holds no window lock while it reads nats.go, and hands the
-// count it read to the drain, which ends a life at it only between two reports (check).
 type connLife struct {
-	conn *nats.Conn
-	// reports is the listener the drain takes nats.go's reports from, and checks carries the
-	// watch's reads of the reconnect count to the drain. quit closes when the connection closes, and
-	// ends the drain.
+	conn    *nats.Conn
 	reports chan nats.Status
 	checks  chan reconnectRead
+	settles chan chan struct{}
 	quit    chan struct{}
+	states  chan nats.Status
 
-	mu sync.Mutex
-	// life is closed when the current life ends; end makes the next one at once.
-	life chan struct{}
-	// reconnects is nats.go's count when the first window pinned life. pinned is false until a
-	// window has read CONNECTED and recorded that count (pin).
-	reconnects uint64
-	pinned     bool
-	closed     bool
+	mu           sync.Mutex
+	life         chan struct{}
+	reconnects   uint64
+	pinned       bool
+	closed       bool
+	status       nats.Status
+	sure         bool
+	statusTaken  uint64
+	closing      bool
+	stateReading reportReading
 
-	// checkRead, when set, runs once check has read nats.go's reconnect count and before the drain
-	// acts on it. It is nil outside the row that ends the life and pins the next one in that gap.
-	checkRead atomic.Pointer[func()]
-	// reportTaken, when set, runs when the drain has taken a report of nats.go's and before it ends
-	// the life at that report. It is nil outside the row that holds the end of a lost connection's
-	// life (BeforeReportEndsLife, export_test.go). Its cost in production is one atomic load for
-	// each status report nats.go sends, which comes only on a change of the connection's status.
+	checkRead   atomic.Pointer[func()]
 	reportTaken atomic.Pointer[func()]
+	follows     uint64
 }
 
-// reconnectRead is the reconnect count check read, and the channel the drain closes once it has
-// acted on that count.
 type reconnectRead struct {
 	reconnects uint64
 	acted      chan struct{}
 }
 
-// connLives holds the life of every connection a window or a request follows (lifeOf), until
-// nats.go closes it.
 var connLives struct {
 	mu sync.Mutex
 	of map[*nats.Conn]*connLife
 }
 
-// lifeOf returns conn's life, following it from now on when nothing follows it yet. Registering the
-// status listener can wait for nats.go's connection lock, so a caller that must not wait for that
-// lock makes it inside a bound (Bounded), as window.pinFirst does. A request the client builds
-// itself registers it on its caller's goroutine, right before its inbox's subscribe, which waits
-// for that lock too (requestConfirmedOn, RequestCore, StartRequestStoredTo). connLives' lock is not
-// held across that registration.
 func lifeOf(conn *nats.Conn) *connLife {
 	connLives.mu.Lock()
 	life := connLives.of[conn]
+	if life != nil {
+		life.follows++
+	}
 	connLives.mu.Unlock()
 	if life != nil {
 		return life
 	}
-	reports := conn.StatusChanged(nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
+	reports := conn.StatusChanged(nats.CONNECTING, nats.CONNECTED, nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
+	states := conn.StatusChanged(nats.CONNECTING, nats.CONNECTED, nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
 	connLives.mu.Lock()
 	if existing := connLives.of[conn]; existing != nil {
+		existing.follows++
 		connLives.mu.Unlock()
 		go conn.RemoveStatusListener(reports)
+		go conn.RemoveStatusListener(states)
 		return existing
 	}
 	if connLives.of == nil {
 		connLives.of = map[*nats.Conn]*connLife{}
 	}
-	life = &connLife{conn: conn, reports: reports, checks: make(chan reconnectRead), quit: make(chan struct{}), life: make(chan struct{})}
+	life = &connLife{conn: conn, reports: reports, states: states, checks: make(chan reconnectRead), settles: make(chan chan struct{}), quit: make(chan struct{}), life: make(chan struct{}), follows: 1}
 	connLives.of[conn] = life
 	connLives.mu.Unlock()
 	go func() {
 		life.drain()
-		// The drain returns once the connection is closed, and nats.go keeps a status listener
-		// registered on a closed connection until it is removed.
 		conn.RemoveStatusListener(reports)
+		conn.RemoveStatusListener(states)
 	}()
 	go life.watch(clockOwning(conn))
 	return life
 }
 
-// pinIf records reconnects for ch's life only while ch is still current and unpinned. pinFirst
-// takes ch before it reads the connection as CONNECTED, so a drop between those reads closes ch and
-// refuses the pin rather than letting it cross the reconnect.
 func (l *connLife) pinIf(ch <-chan struct{}, reconnects uint64) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -138,37 +100,110 @@ func (l *connLife) pinIf(ch <-chan struct{}, reconnects uint64) bool {
 	return true
 }
 
-// current is the channel closed when the connection's current life ends.
 func (l *connLife) current() <-chan struct{} {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.life
 }
 
-// CurrentLife is the channel closed when conn's current life ends: when nats.go next reports conn
-// reconnecting, disconnected or closed (connLife). A caller that takes it before it subscribes on
-// conn holds a channel that a loss between the two closes too, as StartRequestStoredTo takes it
-// before its inbox's subscribe. It follows conn from now on when nothing follows it yet, and that
-// registration can wait for nats.go's connection lock (lifeOf). A connection nats.go has closed
-// has no life left and is not followed again: CurrentLife returns a closed channel for it, so a
-// caller asking again and again over a connection that is never redialled adds no listener.
+func followedLife(conn *nats.Conn) <-chan struct{} {
+	life := followed(conn)
+	if life == nil {
+		return nil
+	}
+	return life.settled()
+}
+
+func followed(conn *nats.Conn) *connLife {
+	connLives.mu.Lock()
+	defer connLives.mu.Unlock()
+	return connLives.of[conn]
+}
+
+func followStatus(conn *nats.Conn) {
+	if conn.IsClosed() {
+		return
+	}
+	life := lifeOf(conn)
+	mark := life.statusMark()
+	life.observed(mark, conn.Status())
+}
+
+func followStatusWithin(ctx context.Context, conn *nats.Conn) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		followStatus(conn)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+func markClosing(conn *nats.Conn) {
+	life := followed(conn)
+	if life == nil {
+		return
+	}
+	life.mu.Lock()
+	defer life.mu.Unlock()
+	life.closing, life.sure = true, false
+}
+
+func (l *connLife) takeStates() {
+	for {
+		select {
+		case status, open := <-l.states:
+			if !open {
+				return
+			}
+			_, gap := l.stateReading.take(status, len(l.states), cap(l.states))
+			l.statusTaken++
+			l.status, l.sure = status, !gap && !l.closing
+		default:
+			return
+		}
+	}
+}
+
+func (l *connLife) statusMark() uint64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.takeStates()
+	return l.statusTaken
+}
+
+func (l *connLife) observed(mark uint64, status nats.Status) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.takeStates()
+	if l.statusTaken != mark || l.closing {
+		return
+	}
+	l.status, l.sure = status, true
+}
+
+func (l *connLife) reportsUp() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.takeStates()
+	return l.sure && l.status == nats.CONNECTED
+}
+
 func CurrentLife(conn *nats.Conn) <-chan struct{} {
 	if conn.IsClosed() {
 		return endedLife
 	}
-	return lifeOf(conn).current()
+	return lifeOf(conn).settled()
 }
 
-// endedLife is the life CurrentLife returns for a closed connection: closed from the start.
 var endedLife = func() <-chan struct{} {
 	ch := make(chan struct{})
 	close(ch)
 	return ch
 }()
 
-// lifeCurrent reports whether life, a channel current returned, is still open: nats.go has
-// reported its connection neither reconnecting, disconnected nor closed since. It takes no lock
-// nats.go holds.
 func lifeCurrent(life <-chan struct{}) bool {
 	select {
 	case <-life:
@@ -178,11 +213,9 @@ func lifeCurrent(life <-chan struct{}) bool {
 	}
 }
 
-// drain takes each report on reports and ends the current life at it, and acts on each count the
-// watch read (endReconnected), one at a time, until the connection closes. A listener removed while
-// the connection is open ends the reports and not the drain, which still acts on the watch's reads.
 func (l *connLife) drain() {
 	reports := l.reports
+	var reading reportReading
 	for {
 		select {
 		case <-l.quit:
@@ -192,24 +225,86 @@ func (l *connLife) drain() {
 				reports = nil
 				continue
 			}
-			if taken := l.reportTaken.Load(); taken != nil {
-				(*taken)()
-			}
-			if l.end(status) {
+			if l.takeReport(&reading, status, reports) {
 				return
 			}
 		case read := <-l.checks:
 			l.endReconnected(read.reconnects)
 			close(read.acted)
+		case taken := <-l.settles:
+			closed := false
+			for range len(reports) {
+				if closed = l.takeReport(&reading, <-reports, reports); closed {
+					break
+				}
+			}
+			close(taken)
+			if closed {
+				return
+			}
 		}
 	}
 }
 
-// endReconnected ends the current life when the first window pinned in it read a reconnect count
-// below reconnects, the count the watch read: nats.go reconnected in that life. The drain calls it
-// between two reports. A report still waiting in the listener ends the current life when the drain
-// takes it, so the life is left to that report: ending it here as well would leave the report to
-// end the next life, which a window may have pinned on the reconnected connection by then.
+func (l *connLife) takeReport(reading *reportReading, status nats.Status, reports chan nats.Status) (closed bool) {
+	endsLife, _ := reading.take(status, len(reports), cap(reports))
+	if status != nats.CONNECTING && status != nats.CONNECTED {
+		if taken := l.reportTaken.Load(); taken != nil {
+			(*taken)()
+		}
+	}
+	if !endsLife {
+		return false
+	}
+	return l.end(status)
+}
+
+func (l *connLife) settle() {
+	taken := make(chan struct{})
+	select {
+	case l.settles <- taken:
+		<-taken
+	case <-l.quit:
+	}
+}
+
+func (l *connLife) settled() <-chan struct{} {
+	l.settle()
+	return l.current()
+}
+
+type reportReading struct {
+	taken      uint64
+	connecting uint64
+	gapAfter   []uint64
+}
+
+func (r *reportReading) take(status nats.Status, queued, capacity int) (ends, gap bool) {
+	r.taken++
+	n := r.taken
+	gapBefore := slices.Contains(r.gapAfter, n-1)
+	afterConnecting := r.connecting != 0 && r.connecting == n-1 && !gapBefore
+	r.connecting = 0
+	r.gapAfter = slices.DeleteFunc(r.gapAfter, func(after uint64) bool { return after < n })
+	if capacity > 0 && queued >= capacity-1 {
+		for after := n + uint64(capacity) - 1; after <= n+uint64(queued); after++ {
+			r.gapAfter = append(r.gapAfter, after)
+		}
+	}
+	ends = true
+	switch status {
+	case nats.CONNECTING:
+		r.connecting = n
+		ends = false
+	case nats.CONNECTED:
+		ends = false
+	case nats.RECONNECTING:
+		ends = !afterConnecting
+	}
+	gap = gapBefore || slices.Contains(r.gapAfter, n)
+	return ends || slices.Contains(r.gapAfter, n), gap
+}
+
 func (l *connLife) endReconnected(reconnects uint64) {
 	if len(l.reports) > 0 {
 		return
@@ -221,13 +316,15 @@ func (l *connLife) endReconnected(reconnects uint64) {
 	}
 }
 
-// watch runs check every lifeCheckEvery on c until the connection is closed: each period is a tick
-// of a clock.Ticker on c, armed once the check of the tick before it has returned.
 func (l *connLife) watch(c clock.Clock) {
 	ticks := clock.NewTicker(c, lifeCheckEvery, false)
 	defer ticks.Stop()
 	for {
-		<-ticks.C()
+		select {
+		case <-ticks.C():
+		case <-l.quit:
+			return
+		}
 		ticks.Took()
 		if l.check() {
 			return
@@ -236,17 +333,13 @@ func (l *connLife) watch(c clock.Clock) {
 	}
 }
 
-// check reads the connection itself and reports whether it is closed, which ends the following. It
-// reads nats.go's reconnect count on the watch's goroutine, since the read waits for nats.go's
-// connection lock, and the drain acts on that count between two reports (endReconnected). So the
-// life the count is compared with is the one current when the drain acts, not one a report or a
-// window's pin has replaced since the read, and no report the drain has already taken is left to
-// end a life the count ended.
 func (l *connLife) check() (closed bool) {
 	if l.conn.IsClosed() {
 		l.end(nats.CLOSED)
 		return true
 	}
+	mark := l.statusMark()
+	l.observed(mark, l.conn.Status())
 	read := reconnectRead{reconnects: l.conn.Stats().Reconnects, acted: make(chan struct{})}
 	if hook := l.checkRead.Load(); hook != nil {
 		(*hook)()
@@ -260,8 +353,6 @@ func (l *connLife) check() (closed bool) {
 	}
 }
 
-// end ends the current life at status, nats.go's report, and starts the next, or, once the
-// connection is closed, stops following it and reports true.
 func (l *connLife) end(status nats.Status) bool {
 	l.mu.Lock()
 	closed := status == nats.CLOSED
@@ -281,7 +372,6 @@ func (l *connLife) end(status nats.Status) bool {
 	return closed
 }
 
-// endLocked closes the current life and makes the next, unless the connection is closed.
 func (l *connLife) endLocked() {
 	select {
 	case <-l.life:

@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  The controller session no longer installs a read-back of the daemon's notices: pi-envoy shows a
+  daemon's message to the controller as Envoy delivered it. Plugin interface version 11, so the
+  daemon's boot gate refuses this pi-legion beside a pi-envoy of an earlier release.
+time: 2026-12-14T17:25:00Z
+custom:
+  Issue: VLX-4413

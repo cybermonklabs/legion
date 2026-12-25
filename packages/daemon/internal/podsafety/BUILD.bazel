@@ -11,13 +11,19 @@ go_library(
 go_test(
     name = "podsafety_test",
     srcs = ["podsafety_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/podsafety/podsafety_test.tsv",
     data = [
         "//packages/daemon:docker/worker.Dockerfile",  # keep
     ],
     embed = [":podsafety"],
+    env_inherit = [
+        "LEGION_TEST_OMP",
+    ],  # keep
     tags = ["x86_64"],
+    tools = ["gh"],  # keep
     deps = [
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testwait",
     ],
 )

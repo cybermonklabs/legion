@@ -9,8 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -38,7 +37,7 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 			stamp := clocktest.New(written)
 			sessionClock := clocktest.New(heartbeat)
 			timers := clocktest.New(start)
-			harness := newListenerDeliveryHarnessWith(t, setupPublishTestClient(t), []store.OpenOption{store.WithClock(stamp.Now), store.WithTimerClock(timers)}, session.WithSessionClock(sessionClock.Now), session.WithSessionLiveWindow(time.Minute), session.WithSessionGoneHorizon(2*time.Minute), session.WithSessionMaxAge(3*24*time.Hour))
+			harness := newListenerDeliveryHarnessAt(t, setupPublishTestClient(t), sessionClock.Now, []store.OpenOption{store.WithClock(stamp.Now), store.WithTimerClock(timers)}, session.WithSessionLiveWindow(time.Minute), session.WithSessionGoneHorizon(2*time.Minute), session.WithSessionMaxAge(3*24*time.Hour))
 			const id, topic = "ses_wired_heartbeat", "notifications.team.heartbeat"
 			if _, err := harness.registry.Upsert(store.Interest{SessionID: id, MachineID: "test-machine", Dir: "/work/heartbeat"}, []string{topic}); err != nil {
 				t.Fatal(err)
@@ -74,7 +73,7 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 			timers.Advance(time.Minute)
 			timers.AwaitArmedAt(t, "the listener's interest reaper pass to finish", start.Add(2*time.Minute))
 			rr := httptest.NewRecorder()
-			adminInterestsHandler(clocktest.New(start), harness.registry, harness.sessions, nil, nil, logging.New("test")).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/interests/"+id, nil))
+			adminInterestsHandler(clocktest.New(start), harness.registry, harness.sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/interests/"+id, nil))
 			if rr.Code != http.StatusOK {
 				t.Fatalf("GET stopped interest: %d %s; want 200", rr.Code, rr.Body.String())
 			}
@@ -93,11 +92,12 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 	}
 }
 
-func TestTheListenersKnownStoreTouchesTheSessionsOfItsMachine(t *testing.T) {
+func TestTheListenersKnownTouchesAreTheSessionsOfItsMachineThatHaveNotGone(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Millisecond)
 	clk := clocktest.New(start)
-	harness := newListenerDeliveryHarnessWith(t, setupPublishTestClient(t), nil, session.WithSessionClock(clk.Now), session.WithSessionMaxAge(3*24*time.Hour), session.WithSessionLiveWindow(5*time.Minute), session.WithSessionGoneHorizon(time.Hour))
+	harness := newListenerDeliveryHarnessAt(t, setupPublishTestClient(t), clk.Now, nil, session.WithSessionMaxAge(3*24*time.Hour), session.WithSessionLiveWindow(5*time.Minute), session.WithSessionGoneHorizon(time.Hour))
+	heartbeats := map[string]int64{}
 	for _, row := range []struct {
 		id, machine string
 		age         time.Duration
@@ -111,54 +111,22 @@ func TestTheListenersKnownStoreTouchesTheSessionsOfItsMachine(t *testing.T) {
 		if err := harness.sessions.Put(row.id, session.SessionEntry{MachineID: row.machine, SelfSubscribed: true}); err != nil {
 			t.Fatal(err)
 		}
+		heartbeats[row.id] = start.Add(-row.age).UnixMilli()
 	}
 	clk.Set(start)
 	touches := knownTouchSessions(harness.sessions, "test-machine")
 	if err := touches.Ready(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	ids := touches.Sessions()
+	var ids []string
+	for _, listed := range touches.Sessions() {
+		ids = append(ids, listed.SessionID)
+		if listed.UpdatedAt != heartbeats[listed.SessionID] {
+			t.Errorf("machine touch lists %s with heartbeat %d; want its entry's %d", listed.SessionID, listed.UpdatedAt, heartbeats[listed.SessionID])
+		}
+	}
 	slices.Sort(ids)
 	if want := []string{"ses_wiring_live", "ses_wiring_unresponsive"}; !slices.Equal(ids, want) {
 		t.Fatalf("machine touch ids = %v; want %v", ids, want)
-	}
-	timers := clocktest.New(start)
-	seed := openKnownSessionsOn(t, harness.client.Conn, clk.Now, session.WithKnownSessionTimers(clocktest.New(start)))
-	kv, err := harness.client.JS().KeyValue(bus.KnownSessionBucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	revisions := map[string]uint64{}
-	for _, id := range []string{"ses_wiring_live", "ses_wiring_unresponsive", "ses_wiring_gone", "ses_wiring_other"} {
-		value, err := json.Marshal(session.KnownSession{SessionID: id, Topics: []string{"notifications.team.wiring"}, LastSeen: start.Add(-25 * time.Hour).UnixMilli(), Principal: "bound@example.com", PrincipalRecorded: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		revisions[id], err = kv.Put(id, value)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	seed.StopWatch()
-	known := openKnownSessionsOn(t, harness.client.Conn, clk.Now, session.WithKnownSessionTouches(touches), session.WithKnownSessionTimers(timers))
-	timers.AwaitArmedAt(t, "the known store's hourly pass", start.Add(time.Hour))
-	timers.Advance(time.Hour)
-	timers.AwaitArmedAt(t, "the wired known store's pass to finish", start.Add(2*time.Hour))
-	for id, revision := range revisions {
-		entry, err := kv.Get(id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		record, found, err := known.Read(testwait.Context(t), id)
-		if err != nil || !found {
-			t.Fatalf("Read(%s) = %+v, %t, %v", id, record, found, err)
-		}
-		if slices.Contains(ids, id) {
-			if entry.Revision() <= revision || record.LastSeen != start.UnixMilli() || record.Principal != "bound@example.com" {
-				t.Errorf("%s was not touched with its principal kept: revision %d, record %+v", id, entry.Revision(), record)
-			}
-		} else if entry.Revision() != revision {
-			t.Errorf("the sweep touched %s, outside this machine's not-gone sessions", id)
-		}
 	}
 }

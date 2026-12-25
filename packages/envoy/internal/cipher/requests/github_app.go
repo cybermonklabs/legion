@@ -1,13 +1,3 @@
-// packages/envoy/internal/cipher/requests/github_app.go
-// The github_app field an agent-secrets of a release before --target sends with --github-owner,
-// --github-repo, --github-read-only and --github-token: the narrowing of a release of a stored
-// github-app secret, which legion-envoy-v33.7.0 applied and the profiles release refused. Until
-// every Legion project runs a client with --target, the broker answers it again, on both routes,
-// from the profiles file's own rules: the request is served as the profile of that secret the file
-// grants the caller at once whose scope holds the narrowing (gitHubAppProfile), narrowed to the
-// account and repositories the body names, and its release is minted in the installations form
-// that client reads and handed over outside the airlock, as v33.7.0 handed it over
-// (narrowedServed). BROKER_GITHUB_APP_FIELD=off (Machine.GitHubAppFieldOff) refuses the field.
 package requests
 
 import (
@@ -48,11 +38,13 @@ const GitHubAppFieldAnsweredMessage = "broker: answered the github_app field of 
 
 // GitHubAppNarrowing is a github_app field as a released client sends it: the one account whose
 // installation it asks for, lowercased, the repositories of that account it names, sorted and each
-// once (nil for every repository the installation reaches), and whether it asks to read alone.
+// once (nil for every repository the installation reaches), and whether it asks to read alone. It
+// encodes as the field's own JSON, which is how a request.created detail names it
+// (newRequest.auditDetail).
 type GitHubAppNarrowing struct {
-	Owner        string
-	Repositories []string
-	ReadOnly     bool
+	Owner        string   `json:"owner"`
+	Repositories []string `json:"repositories"`
+	ReadOnly     bool     `json:"read_only"`
 }
 
 // target is the narrowing as a request's target, the form a profile's scope is cut by.
@@ -75,11 +67,7 @@ func (m *Machine) GitHubAppNarrowing(raw json.RawMessage) (GitHubAppNarrowing, e
 	if m.GitHubAppFieldOff {
 		return GitHubAppNarrowing{}, ErrGitHubAppFieldRefused
 	}
-	var sent struct {
-		Owner        string   `json:"owner"`
-		Repositories []string `json:"repositories"`
-		ReadOnly     bool     `json:"read_only"`
-	}
+	var sent GitHubAppNarrowing
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&sent); err != nil {
@@ -112,11 +100,11 @@ func (m *Machine) GitHubAppNarrowing(raw json.RawMessage) (GitHubAppNarrowing, e
 // same way, since the record a person decides holds the signed object, which names neither the
 // profile nor the target. With replaces, it is a successor request of that grant
 // (CreateReplacing).
-func (m *Machine) CreateNarrowed(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing GitHubAppNarrowing, replaces string) (Request, error) {
+func (m *Machine) CreateNarrowed(ctx context.Context, principal SessionPrincipal, compactRequest, sessionID string, narrowing GitHubAppNarrowing, replaces string) (Request, error) {
 	if m.GitHubAppFieldOff {
 		return Request{}, ErrGitHubAppFieldRefused
 	}
-	return m.create(ctx, enrollmentID, compactRequest, sessionID, &narrowing, replaces)
+	return m.create(ctx, principal, compactRequest, sessionID, &narrowing, replaces)
 }
 
 // checkNarrowedObject refuses a request object a github_app field cannot narrow: one naming other
@@ -144,7 +132,7 @@ func (m *Machine) gitHubAppFieldServes(requester policy.Requester, owner string)
 	if owner != "" && requester.Operator != "" && owner == record.CanonicalLogin(requester.Operator) {
 		return true
 	}
-	for entry := range strings.FieldsSeq(strings.ReplaceAll(m.GitHubAppFieldRequesters, ",", " ")) {
+	for _, entry := range m.GitHubAppFieldRequesters {
 		if requester.Service != "" && entry == requester.Service ||
 			requester.Operator != "" && record.CanonicalLogin(entry) == record.CanonicalLogin(requester.Operator) {
 			return true
@@ -160,23 +148,18 @@ func (m *Machine) gitHubAppFieldServes(requester policy.Requester, owner string)
 // token past the proxy, so the Apps that may leave it are named one by one rather than taken
 // from the requester list, which bounds who asks and not which App.
 func (m *Machine) gitHubAppFieldSecret(name string) bool {
-	for entry := range strings.FieldsSeq(strings.ReplaceAll(m.GitHubAppFieldSecrets, ",", " ")) {
-		if entry == name {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(m.GitHubAppFieldSecrets, name)
 }
 
 // gitHubAppServable reports whether served, a name of the policy snapshot set, is one the old
-// body may be served as: a github-app profile of source, outside the airlock's reach of a
-// private project's channels (policy.ReasonProjectChannelsNeedAirlock holds such a name to the
-// proxy, which this answer hands the token past). gitHubAppCandidates is its one caller, and
-// Create's choice and every release read it through checkGitHubAppField, so no route serves
-// what another refuses.
+// body may be served as: a profile of source, a github-app or github-app-kms secret
+// (policy.ActsAsGitHubApp), outside the airlock's reach of a private project's channels
+// (policy.ReasonProjectChannelsNeedAirlock holds such a name to the proxy, which this answer hands
+// the token past). gitHubAppCandidates is its one caller, and Create's choice and every release read
+// it through checkGitHubAppField, so no route serves what another refuses.
 func gitHubAppServable(served policy.Secret, source string) bool {
 	return served.Profile != nil && served.Profile.GitHub != nil && served.Profile.Source == source &&
-		served.Type() == policy.TypeGitHubApp && served.ProjectChannels == ""
+		policy.ActsAsGitHubApp(served.Type()) && served.ProjectChannels == ""
 }
 
 // gitHubAppCandidates is every profile of the stored secret name the old body may be served as,
@@ -219,17 +202,12 @@ func (m *Machine) checkGitHubAppField(set *policy.Set, name string, requester po
 	return candidates, nil
 }
 
-// gitHubAppProfile is the name a request for the stored secret name carrying narrowing is served
-// as: of the profiles the one gate answers (checkGitHubAppField), in the profiles file's order
-// with name's own entry first, one the policy grants requester at once and whose scope holds
-// narrowing's target. Where none is, and where the gate refuses, the request is refused
-// (ErrGitHubAppFieldRefused): there is no wider path. A name served as a profile of another
-// source is refused too: a released client names the stored secret.
-func (m *Machine) gitHubAppProfile(ctx context.Context, enr enrollmentRow, set *policy.Set, facts projectFacts, name string, narrowing GitHubAppNarrowing, reason string) (string, error) {
+// gitHubAppProfile selects the highest-permission profile granted for the requested target.
+func (m *Machine) gitHubAppProfile(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, set *policy.Set, facts projectFacts, name string, narrowing GitHubAppNarrowing, reason string) (string, error) {
 	if served, ok := set.Secrets[name]; ok && served.Profile != nil && served.Profile.Source != name {
 		return "", gitHubAppFieldRefused(name + " is a profile of " + served.Profile.Source + ", and the field narrows a stored github-app secret")
 	}
-	requester, err := m.requester(ctx, m.Store.Pool, enr, facts)
+	requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
 	if err != nil {
 		return "", err
 	}
@@ -239,25 +217,20 @@ func (m *Machine) gitHubAppProfile(ctx context.Context, enr enrollmentRow, set *
 	}
 	best, bestWrites, bestAll := "", -1, -1
 	for _, candidate := range candidates {
-		served := set.Secrets[candidate]
 		if e, err := m.evaluate(set, []string{candidate}, requester, reason); err != nil || e.state != "granted" {
 			continue
 		}
-		scope, err := gitHubScope(candidate, narrowedServed(served, narrowing), narrowing.target())
-		if err != nil {
+		served := narrowedServed(set.Secrets[candidate], narrowing)
+		if _, err := gitHubScope(candidate, served, narrowing.target()); err != nil {
 			continue
 		}
 		writes, all := 0, 0
-		for _, level := range scope.Permissions {
+		for _, level := range served.Profile.GitHub.Permissions {
 			if githubname.LevelRank(level) > githubname.LevelRank("read") {
 				writes++
 			}
 			all += githubname.LevelRank(level)
 		}
-		// The score is the count of permissions above read, then the sum of every permission's
-		// level (githubname.LevelRank). Only a strictly higher score replaces the best so far,
-		// and the stored secret's own name is read first, so it wins a tie before every profile
-		// of it and each profile before the ones after it in the file.
 		if writes > bestWrites || writes == bestWrites && all > bestAll {
 			best, bestWrites, bestAll = candidate, writes, all
 		}
@@ -358,14 +331,18 @@ func (m *Machine) narrowedRelease(ctx context.Context, checked grantRelease, nar
 
 // logGitHubAppAnswer writes GitHubAppFieldAnsweredMessage for one answer at at, "request" or
 // "release", of name served as profile to enr, with ids, the request's or the grant's fields. It
-// names two services, as the grant log does (store.GrantLogEvent's Service and ClaimedService):
-// service, the one enr asks as and the policy decided under (serviceOf), and claimed_service, the
-// one its launcher credential claims. They differ for a pod a login enrolled under a
-// BROKER_SERVICE_ENROLLERS pair, and service is empty where the account proves no service.
-func (m *Machine) logGitHubAppAnswer(ctx context.Context, at, name, profile string, enr enrollmentRow, narrowing GitHubAppNarrowing, ids ...any) {
+// names the enrollment and its person as the grant log does (store.GrantLogEvent.Person): person is
+// the operator enr recorded, at both answers, so the request's line and its grant's release lines
+// name one person, and a person's pod that BROKER_POD_OPERATORS no longer maps still names the
+// person whose login enrolled it. It names two services, as the grant log does
+// (store.GrantLogEvent's Service and ClaimedService): service, principal's service, the one the
+// policy decided the answer under, and claimed_service, the one its launcher credential claims.
+// They differ for a pod a login enrolled under a BROKER_SERVICE_ENROLLERS pair, and service is
+// empty where the account proves no service.
+func (m *Machine) logGitHubAppAnswer(ctx context.Context, at, name, profile string, principal SessionPrincipal, enr enrollmentRow, narrowing GitHubAppNarrowing, ids ...any) {
 	attrs := append([]any{"at", at, "name", name, "profile", profile}, ids...)
-	attrs = append(attrs, "enrollment", enr.ID, "kind", enr.Kind, "person", deref(enr.Operator),
-		"service", m.serviceOf(enr), "claimed_service", deref(enr.Service),
+	attrs = append(attrs, "enrollment", principal.Enrollment, "kind", enr.Kind, "person", deref(enr.Operator),
+		"service", principal.Service, "claimed_service", deref(enr.Service),
 		"owner", narrowing.Owner, "repositories", narrowing.Repositories, "read_only", narrowing.ReadOnly)
 	answer.FromContext(ctx).NoteSecrets(name)
 	m.logger().Info(GitHubAppFieldAnsweredMessage, attrs...)

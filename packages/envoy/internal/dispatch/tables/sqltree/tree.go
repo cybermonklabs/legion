@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	pg "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -137,42 +138,53 @@ func (n FunctionName) String() string {
 	return n.Schema + "." + n.Name
 }
 
-// MayBePublic reports whether Dispatch's public functions can resolve this name.
-func (n FunctionName) MayBePublic() bool { return n.Schema == "" || n.Schema == "public" }
-
-// CallKind distinguishes recorded functions, builtins and the two unreadable cases.
-type CallKind uint8
-
-const (
-	CallUnreadable CallKind = iota
-	CallUnresolved
-	CallRecorded
-	CallBuiltin
-)
-
-// ResolveCall resolves the function's name against the owner functions' write map
-// and the builtin inventory (ResolveFunction). A recorded function may write no tables.
-func ResolveCall(fn *pg.FuncCall, functions map[string][]string) (FunctionName, []string, CallKind, Builtin) {
-	name, ok := CallName(fn)
-	if !ok {
-		return name, nil, CallUnreadable, Builtin{}
+// ResolveFunction finds the caller's public function that a call of name runs. A call of any other
+// name is of a function of PostgreSQL's own, which writes no table but where ObjectCall names its
+// index or sequence. PostgreSQL searches pg_catalog first, so such a name is never the public one.
+func ResolveFunction[T any](name FunctionName, public map[string]T) (T, bool) {
+	if name.Schema != "" && name.Schema != "public" || ObjectCall(name) != pg.ObjectType_OBJECT_TYPE_UNDEFINED {
+		var none T
+		return none, false
 	}
-	kind, writes, builtin := ResolveFunction(name, functions, LookupBuiltin)
-	return name, writes, kind, builtin
+	fn, ok := public[name.Name]
+	return fn, ok
 }
 
-// ResolveFunction resolves a name against the caller's public functions and
-// builtins. A builtin with an index or sequence target (ObjectCall) precedes a
-// public function of its name, as PostgreSQL searches pg_catalog before public.
-func ResolveFunction[T any](name FunctionName, public map[string]T, lookup func(FunctionName) (Builtin, bool)) (CallKind, T, Builtin) {
-	if name.MayBePublic() && ObjectCall(name) == pg.ObjectType_OBJECT_TYPE_UNDEFINED {
-		if recorded, ok := public[name.Name]; ok {
-			return CallRecorded, recorded, Builtin{}
-		}
+// ObjectCall is the kind of the one index or sequence that a function of PostgreSQL's own writes.
+func ObjectCall(name FunctionName) pg.ObjectType {
+	if name.Schema != "" && name.Schema != "pg_catalog" {
+		return pg.ObjectType_OBJECT_TYPE_UNDEFINED
 	}
-	var zero T
-	if builtin, ok := lookup(name); ok {
-		return CallBuiltin, zero, builtin
+	switch name.Name {
+	case "nextval", "setval":
+		return pg.ObjectType_OBJECT_SEQUENCE
+	case "brin_summarize_new_values", "brin_desummarize_range", "gin_clean_pending_list":
+		return pg.ObjectType_OBJECT_INDEX
 	}
-	return CallUnresolved, zero, Builtin{}
+	return pg.ObjectType_OBJECT_TYPE_UNDEFINED
+}
+
+// RelationArgument reads a static regclass name, not a computed string or OID.
+func RelationArgument(fn *pg.FuncCall) *pg.RangeVar {
+	if len(fn.Args) == 0 {
+		return nil
+	}
+	arg := fn.Args[0]
+	if cast := arg.GetTypeCast(); cast != nil {
+		arg = cast.Arg
+	}
+	value := arg.GetAConst().GetSval()
+	if value == nil {
+		return nil
+	}
+	// Both indexes and sequences use this qualified relation-name grammar.
+	parsed, err := pgquery.Parse("ALTER SEQUENCE " + value.Sval + " RESTART")
+	if err != nil || len(parsed.Stmts) != 1 {
+		return nil
+	}
+	seq := parsed.Stmts[0].Stmt.GetAlterSeqStmt()
+	if seq == nil || len(seq.Options) != 1 || seq.Options[0].GetDefElem().GetDefname() != "restart" {
+		return nil
+	}
+	return seq.Sequence
 }

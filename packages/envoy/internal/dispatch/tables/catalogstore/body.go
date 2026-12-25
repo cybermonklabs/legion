@@ -34,31 +34,6 @@ func readBodyFrom(stmt *pg.Node, source string) (body, error) {
 	return b, err
 }
 
-// SequenceCall is a direct nextval or setval call. A nil target cannot be attributed.
-type SequenceCall struct {
-	Function string
-	Target   *pg.RangeVar
-}
-
-// ReadStoredSequenceCalls reads a migration's function definition with the same body walker
-// as the catalog. The caller follows schema calls and resolves sequence ownership in its history.
-func ReadStoredSequenceCalls(stmt *pg.Node, source string) ([]sqltree.FunctionName, []SequenceCall, error) {
-	b, err := readBodyFrom(stmt, source)
-	if err != nil {
-		return nil, nil, err
-	}
-	calls := sortedCalls(b.calls)
-	var sequences []SequenceCall
-	for _, call := range calls {
-		if sqltree.ObjectCall(call) == pg.ObjectType_OBJECT_SEQUENCE {
-			for _, target := range b.objects[call] {
-				sequences = append(sequences, SequenceCall{Function: call.Name, Target: target})
-			}
-		}
-	}
-	return calls, sequences, nil
-}
-
 func (b *body) readSQL(sql string) error {
 	tree, err := pgquery.Parse(sql)
 	if err != nil {

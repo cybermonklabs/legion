@@ -39,6 +39,10 @@ var mainStatementsDir = filepath.Join("testdata", "main-6fe28d84")
 // 20261204124950_issue_sessions.up.sql through 20261204124954_events_issue_status_marks.up.sql.
 const firstIssueSessionsMigration = 20261204124950
 
+// lastIssueSessionsMigration includes the table, triggers, fill row and both read indexes, but no
+// unrelated later migration.
+const lastIssueSessionsMigration = 20261204124954
+
 // dropNewPartialIndexes drops the two partial indexes added by this change inside a rolled-back
 // transaction so main's frozen statements run as they run on main's schema.
 var dropNewPartialIndexes = []string{
@@ -152,8 +156,7 @@ func beforeIssueSessionsFrom() storetest.From {
 }
 
 // openBeforeIssueSessions opens a clone of the schema before this change's first migration, so a
-// test can write pre-trigger events before issue_sessions exists and apply this change's
-// migrations one by one (Store.MigrateThrough).
+// test can write pre-trigger events before issue_sessions exists and apply the real migrations.
 func openBeforeIssueSessions(t *testing.T) *store.Store {
 	t.Helper()
 	from := beforeIssueSessionsFrom()
@@ -349,26 +352,38 @@ func runOnMainSchema(t *testing.T, ctx context.Context, pool *store.Pool, fn fun
 // answers the exact rows main's frozen statement (testdata/main-6fe28d84/) answers, for every
 // caller and key set — a narrow pass (ReadIssues: P = placedKeys(scope) and Q = scope), every key
 // of the project (ReadProject), and the board's keys (legion.PhaseWorkOf over the issues the
-// daemon reports nothing of, api/legion_board.go:861-879) — over events written after the
-// migrations, so that 20261204124951's triggers write every pair: the fixture's own history, three
-// extra events, the writes of WriteOneTreeCases, updates of created_at, actor and issue_key, and
-// deferred-constraint transactions combining inserts and updates.
+// daemon reports nothing of, api/legion_board.go:861-879) — after pre-trigger events populated by
+// store.FillIssueSessions at IssueSessionsFillRows = 3, post-trigger writes (WriteOneTreeCases),
+// updates of created_at, actor and issue_key, and deferred-constraint transactions combining
+// inserts and updates.
 //
 // Controls (each required to fail): for each of the four reads, dropping one row, adding a fresh
 // extra row, and repeating an existing row (proving duplicates fail the multiset check); plus a
 // moved first_at for readRoleEvents and a moved created_at for readAskTurns and readStatusMarks.
 func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	ctx := t.Context()
-	database := storetest.Open(t)
+	database := openBeforeIssueSessions(t)
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 
-	// The fixture's history, written with issue_sessions and its triggers in place.
+	// Seed pre-trigger history before issue_sessions and its triggers exist.
 	fixture := legiontest.SeedOneTree(t, database.Pool, now)
 
-	// Find issues the daemon reports nothing of (the board's PhaseWorkOf walk climbs onto these).
-	current, err := legion.ReadCurrent(ctx, database.Pool, fixture.Project)
+	// Find issues the daemon reports nothing of (the board's PhaseWorkOf walk climbs onto these),
+	// by legion.ReadCurrent's rule for a reported issue. The schema here stops before
+	// issue_sessions, so it has no legion_current.changed_at, which legion.ReadCurrent reads.
+	reportedRows, err := database.Pool.Query(ctx,
+		`select distinct issue_key from legion_current where project = $1 and (value <> 'null' or field = 'phase')`,
+		fixture.Project)
 	if err != nil {
 		t.Fatalf("read daemon-reported issues: %v", err)
+	}
+	reportedKeys, err := pgx.CollectRows(reportedRows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read daemon-reported issues: %v", err)
+	}
+	current := struct{ Reported map[string]bool }{Reported: map[string]bool{}}
+	for _, key := range reportedKeys {
+		current.Reported[key] = true
 	}
 	var unobserved []string
 	for _, key := range fixture.Keys {
@@ -414,17 +429,39 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 		return id
 	}
 
-	// Three extra events:
+	// Three extra pre-trigger events:
 	// (1) a session whose id is '';
 	appendPoolEvent(u0, "comment.created", `{"kind":"session","id":""}`, `{}`, now.Add(-12*time.Hour))
 	// (2) the daemon's session;
 	daemonActor := fmt.Sprintf(`{"kind":"session","id":%q}`, ciphertoken.LegionDaemonSessionPrefix+fixture.Project)
 	appendPoolEvent(u0, "comment.created", daemonActor, `{}`, now.Add(-11*time.Hour))
-	// (3) a pair whose later event carries an earlier created_at, so the insert trigger's guard
-	// lowers the pair's first_at.
-	loweredActor := `{"kind":"session","id":"s-lowered-first-at"}`
-	appendPoolEvent(u1, "comment.created", loweredActor, `{}`, now.Add(-10*time.Hour))
-	appendPoolEvent(u1, "comment.created", loweredActor, `{}`, now.Add(-14*time.Hour))
+	// (3) a pair whose events lie in two fill batches (batch size 3 -> 4 seq steps apart, with the
+	// later seq carrying an earlier created_at so the second batch lowers first_at).
+	splitActor := `{"kind":"session","id":"s-split-batch"}`
+	appendPoolEvent(u1, "comment.created", splitActor, `{}`, now.Add(-10*time.Hour))
+	for i := range 3 {
+		appendPoolEvent(u1, "comment.created", `{"kind":"user","id":"alice"}`, `{}`, now.Add(-10*time.Hour).Add(time.Duration(i+1)*time.Minute))
+	}
+	appendPoolEvent(u1, "comment.created", splitActor, `{}`, now.Add(-14*time.Hour))
+
+	// Apply this change's migrations and run the boot fill at IssueSessionsFillRows = 3.
+	if err := database.MigrateThrough(ctx, lastIssueSessionsMigration); err != nil {
+		t.Fatalf("migrate through issue_sessions and its read indexes: %v", err)
+	}
+	// The reads below read legion_current.changed_at through legion.ReadCurrentOf, a column a later
+	// migration (20261222194300_legion_current_changed_at) adds; it holds null on these rows, which
+	// the reads take as observed_at, so the schema here gains the column alone.
+	if _, err := database.Pool.Exec(ctx, `alter table legion_current add column changed_at timestamptz`); err != nil {
+		t.Fatalf("add legion_current.changed_at: %v", err)
+	}
+	database.IssueSessionsFillRows = 3
+	written, err := database.FillIssueSessions(ctx)
+	if err != nil {
+		t.Fatalf("fill issue_sessions: %v", err)
+	}
+	if written == 0 {
+		t.Fatal("FillIssueSessions wrote 0 rows over pre-trigger history")
+	}
 
 	// Post-trigger writes with the triggers active.
 	cases := legiontest.WriteOneTreeCases(t, database.Pool, fixture)
@@ -486,7 +523,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	// Capture real callers' statements and arguments on traced pools.
 	narrowTracer := &metricsStatementTracer{}
 	narrowPool := storetest.Traced(t, database.Pool, narrowTracer, nil)
-	if _, err := ReadIssues(ctx, narrowPool, fixture.Project, []string{cases.Child}, fixture.Keys, now); err != nil {
+	if _, err := ReadIssues(ctx, narrowPool, fixture.Project, []string{cases.Child}, fixture.Keys, now, nil); err != nil {
 		t.Fatalf("ReadIssues: %v", err)
 	}
 	narrowSessionIssues := narrowTracer.find(t, "ReadIssues", headReadSessionIssuesSQL)

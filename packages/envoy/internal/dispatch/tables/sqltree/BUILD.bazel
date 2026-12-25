@@ -3,11 +3,9 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "sqltree",
     srcs = [
-        "builtins.go",
         "plpgsql.go",
         "tree.go",
     ],
-    embedsrcs = ["builtins.txt"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/tables/sqltree",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

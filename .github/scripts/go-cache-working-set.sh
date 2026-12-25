@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Keeps in Go's build cache only the entries one fill's build used, and in its module cache no
-# module zip, so the entry .github/workflows/ci-caches.yaml saves holds that build's working set
-# and does not grow.
+# Keep the Go build-cache entries the build used and remove module ZIPs from the module cache
+# before saving the release job's cache.
 #
 #   go-cache-working-set.sh begin <state-dir>
 #   go-cache-working-set.sh end <state-dir>
@@ -17,12 +16,11 @@
 # how large. Go reads a module from the tree it extracted it to; the zip is read only to extract
 # that tree again when it is missing, and by `go mod download` and `go mod verify`. No job that
 # restores these entries runs `go mod verify`, and the one script that ran `go mod download` on a
-# module they hold, packages/envoy/scripts/forced-order.sh (daemon-go's leg 2, envoy-go-race),
+# module they hold, packages/envoy/scripts/forced-order.sh (the forced-order targets),
 # reads that module's tree through `go list -m` instead. The .ziphash, .mod
 # and .info files beside each zip stay: a build checks the .ziphash
 # (cmd/go/internal/modfetch/fetch.go, DownloadDir). A zip does not
-# compress again, so it is stored at its full size (.github/ci-notes/ci-caches.md, "Why the fills
-# delete the module zips", has the measurements).
+# compress again, so it is stored at its full size.
 #
 # Why: a fill restores the newest entry of its family, builds on it and saves the result. Each
 # build adds the objects of every package whose inputs changed since that entry, and nothing

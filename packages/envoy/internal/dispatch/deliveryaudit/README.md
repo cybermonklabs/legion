@@ -9,16 +9,19 @@ sessions they were owed to (sjawhar/legion#2366):
   `tq receipts` (example-org/deployment `transcript-store/`).
 - `trace.sql` shows everything Dispatch recorded about one comment's delivery. Its
   `transaction_events` rows give each event's `published_destinations`, the subjects the outbox
-  sent it to, and its `refused_destinations`, the subjects NATS refused for good, each with its
-  error.
+  sent it to, and `refused_destinations`, the subjects it could not send to, each with its reason.
 
-Neither script writes.
-Each run below uses one read-only transaction, so the database refuses any write.
-`envoy-dispatch delivery-audit` runs the scripts this binary embeds; psql runs the files here, and `-q` keeps psql's `SET` line out of the CSV.
-Both write the same bytes: the subcommand binds each psql variable as a parameter and writes each result as `psql --csv` does (`deliveryaudit.go`, `Run`).
-The test (`deliveryaudit_test.go`) runs the subcommand's runner over rows captured from the API and restored into a freshly migrated database.
-It runs the real outbox before adding the rows captured after publication.
-It checks that the runner's CSV matches the bytes psql wrote (`testdata/psql-csv.csv`).
+Neither script writes. Each run below is one read-only transaction anyway, so a mistake cannot
+write. `envoy-dispatch delivery-audit` runs the scripts this binary embeds; psql runs the files
+here, and `-q` keeps psql's `SET` line out of the CSV. Each script opens with
+`set local statement_timeout = 0`, which holds only inside that one transaction
+(`--single-transaction`), and `-q` keeps its `SET` tag out of the output too. Both write the same
+bytes: the subcommand binds each psql variable as a parameter and writes each result as
+`psql --csv` does (`deliveryaudit.go`, `Run`). The package's test (`deliveryaudit_test.go`) runs
+the subcommand's runner over records the real API handlers and outbox wrote, and holds its CSV to
+the bytes psql wrote (`testdata/psql-csv.csv`). `statement_timeout_test.go` holds each script to
+answer past the role's default, and its output to what psql wrote for it
+(`testdata/comments-psql.csv`, `testdata/trace-psql.csv`).
 
 ## Running
 
@@ -36,8 +39,9 @@ It migrates nothing and holds one connection. It exits 2 on a usage error (`--he
 usage), and 1 when `DATABASE_URL` is missing or the database cannot be reached or read, saying why
 on stderr with no password.
 
-With psql, from this directory (example-org/deployment's `transcript-store/comment-delivery/run.sh`
-runs this form):
+With psql, from this directory. A psql runner, example-org/deployment's
+`transcript-store/comment-delivery/run.sh` included, must pass `-q`, as these commands do: without
+it, each script's `set local statement_timeout = 0` writes a leading `SET` line into the output.
 
 ```bash
 psql "$DATABASE_URL" --single-transaction -q -X -v ON_ERROR_STOP=1 --csv \
@@ -81,9 +85,10 @@ are the union of two sets:
     the role's target, and `mention_session_id` names the session the role resolved to.
 - **Addressed.** These are the targets the comment did reach: every `notifications.agent.<id>`
   subject (target `session:<id>`) and every `notifications.role.<token>` subject (target
-  `role:<token>`) in the `published_destinations` of the comment's `comment.created` event. A
-  subject in the event's `refused_destinations` was not reached: NATS refused it for good, and
-  `trace.sql` prints it with its error.
+  `role:<token>`) in the `published_destinations` of the comment's `comment.created` event.
+  `trace.sql` shows invalid direct addresses rejected during destination selection and permanent NATS failures recorded on the event in `refused_destinations`.
+  `comments.csv` still lists these targets as owed and not addressed; use `trace.sql` to see the recorded reason.
+  If a queued fallback has an invalid address, the outbox settles that row without sending, and logs the refusal without changing the event's `refused_destinations`.
 
 "At the time" means when the outbox published the event: its `published_at`, or its `created_at`
 while it is unpublished. The outbox reads the route and the followers at that moment. The route and
@@ -117,8 +122,8 @@ for `report.ts` (`scripts/dispatch/comment-delivery/`) and for people.
 | `reopened` | `true` when the comment's own transaction reopened its resolved thread, that is, when it also wrote `comment.reopened` for the thread's root. That event has the same owner and the same `created_at`, and it comes one sequence number before. Otherwise `false`. |
 | `target` | A target the comment was owed or addressed to: `session:<id>` or `role:<token>`. Empty on the one row of a comment that has no target. (`comment_id`, `target`) is unique. |
 | `owed_reasons` | Why the comment was owed to the target: `route`, `claimant`, `follower`, `asker` and `mention`, sorted and joined with `;`. `addressed-only` when the comment reached the target without being owed to it. Empty when `target` is empty. |
-| `addressed` | `true` when the target's subject is in the event's `published_destinations`, that is, when the outbox sent the comment to it. Otherwise `false`. A subject NATS refused for good is in the event's `refused_destinations` instead, so its target is `false`; `trace.sql` prints that column with each refusal's error. A mention is not sent by the outbox, so a mention's target can be `false` here and still have a sent or queued attempt. |
-| `mention_session_id` | When a mention named this target: the session the mention resolved to when the comment was created (`comment_mentions.resolved_session_id`). Empty when no mention named the target, or when the mention did not resolve to a session Envoy knows. |
+| `addressed` | `true` when the target's subject is in the event's `published_destinations`, that is, when the outbox sent the comment to it. Otherwise `false`. `trace.sql` shows whether the outbox recorded a permanent refusal, with its reason. A mention is not sent by the outbox, so a mention's target can be `false` here and still have a sent or queued attempt. |
+| `mention_session_id` | When a mention named this target: the session the mention names (`comment_mentions.resolved_session_id`), or, for a role mention whose `resolved_session_id` is null, the session named by the newest of its delivery attempts that names one (`comment_deliveries.session_id`). Empty when no mention named the target, or when no attempt resolved to a session Envoy knows. |
 | `mention_envelope_ids` | When a mention named this target: the envelope id of each of its delivery attempts, by attempt number, joined with `,`. The envelope id is the id the Envoy listener minted when it accepted the send. An attempt that has none (it failed, it is pending, or the stream already held the message) is an empty element, so this column always has one element per element of `mention_modes`: `,abc` means attempt 1 has no envelope id and attempt 2 has `abc`. Empty when no mention named the target. |
 | `mention_btw_reply_id` | The `reply_id` of the newest `btw` attempt that has one: the comment the session's side turn posted as its answer. Empty when there is none. |
 | `mention_modes` | When a mention named this target: the delivery mode (`btw`, `aside` or `steer`) of each of its attempts, by attempt number, joined with `,`, in the same order as `mention_envelope_ids`. Empty when no mention named the target. |

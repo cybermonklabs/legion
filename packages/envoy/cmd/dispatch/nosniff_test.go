@@ -5,28 +5,18 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Every answer the server writes carries X-Content-Type-Options: nosniff, whichever mount wrote
-// it. The rows are one answer from each writer the server holds: the two probes dispatchHandler
-// mounts above the router, the JSON 404 of a path under /api that no route answers, a route of
-// /auth, the refusal the router answers before any route (enforceCookieOrigin), and the GitHub
-// proxy. The API table's own rows carry the header through their compression layer
-// (api.compressAnswers); nothing else did, and a browser that reads one of these bodies as a type
-// it guessed can run the text in it as a page of Dispatch's own origin.
-//
-// The handler is the one main serves: the router routes.New builds, under dispatchHandler's
-// probes.
 func TestEveryAnswerOfTheServerRefusesContentSniffing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	router := routerFor(t, resolveWith(t, nil), routes.AppContextOptions{Store: database})
-	handler := dispatchHandler(router, metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(router, metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
 	const person = "alice@example.com"
 	for _, row := range []struct {
 		name    string

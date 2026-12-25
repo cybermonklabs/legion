@@ -9,12 +9,14 @@ go_library(
         "plan.go",
         "slug.go",
         "validate.go",
+        "validate_steps.go",
         "words.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/plan",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/dispatch/blockref",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/redact",
         "//packages/envoy/steprecord",
@@ -23,6 +25,7 @@ go_library(
 
 go_test(
     name = "plan_test",
+    size = "small",
     srcs = [
         "compare_test.go",
         "issue_test.go",
@@ -35,6 +38,7 @@ go_test(
         "plan_test.go",
         "rig_refusals_test.go",
         "slug_test.go",
+        "staged_join_test.go",
         "validate_test.go",
         "words_test.go",
     ],

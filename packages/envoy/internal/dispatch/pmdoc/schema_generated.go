@@ -71,6 +71,10 @@ type BlockAttributeSchema struct {
 	// other kind carries it.
 	Targets []string            `json:"targets,omitempty"`
 	Scope   BlockAttributeScope `json:"scope,omitempty"`
+	// IssueTreeCreatableSince is the first block schema version whose structured writer may introduce
+	// a reference to another issue of the same parent tree. An attribute without it keeps its ordinary
+	// scope. Earlier readers keep existing references and do not gain permission to introduce them.
+	IssueTreeCreatableSince int `json:"issue_tree_creatable_since,omitempty"`
 	// ChoiceVersions is the versions of each choice that has some, by choice: an enum's choices stay
 	// plain strings, since the editors of earlier builds compare a value against them. A choice the
 	// manifest gives no versions is read and created from version 1.
@@ -109,12 +113,10 @@ type BlockElementVersions struct {
 }
 
 // BlockAttributeScope limits where a `block[]` attribute may point. `document` points only at a
-// block of the document holding it: a plan task's `needs` orders the tasks of one plan, so it names
-// a task of its own document and never another plan's. An attribute declaring no scope points at a
-// block of its document's own issue or of any issue above it, which every pointer is held to
-// anyway. It is a server rule, which the server checks on a write it accepts (pmdoc's
-// CheckBlockPointers), not something an editor draws, so declaring it leaves the schema version
-// alone.
+// block of the document holding it, apart from the cross-issue extension an attribute may declare
+// separately. An attribute declaring no scope points at a block of its document's own issue or of
+// any issue above it. The server checks scope on the structured write, not when the editor draws
+// the pointer.
 type BlockAttributeScope string
 
 const (
@@ -134,13 +136,24 @@ const (
 // points at blocks: canonical block references (parseBlockPointerValue in @legion/contracts'
 // dispatch-block-ref.ts), each making an edge of the attribute's name. An `ask` attribute names one
 // ask of the block's own issue, as `dispatch://<ISSUE>/ask/<id>`, never a part of one. A `minutes`
-// attribute holds a non-negative whole number of minutes, at most 9007199254740991. Its written
-// form is ASCII digits followed by `h`, `m`, or both in that order (45m, 2h, 1h30m), with no
-// spaces, signs, fractions or days; writers normalize it to total minutes followed by `m`. Leading
-// zeros and minute components above 59 are accepted. JSON and Yjs store numeric minute counts, not
-// unit-bearing strings. An `issue` attribute names exactly one issue as canonical
-// `dispatch://<KEY>`, without a path, pin, query or fragment. It may name another issue; writing it
-// creates no execution assignment.
+// attribute holds a whole number of minutes. Its written form is a base-10 integer, ASCII digits
+// alone (90): leading zeros read as the number they spell, and a unit, a fraction, a sign and a
+// space are refused. Every read of a stored document also takes ASCII digits followed by exactly
+// one `m` (90m) as that many minutes, and takes any whole count a document holds as that count. An
+// API or markdown write keeps a value it leaves unchanged and may remove one. Where the build
+// creates the attribute, a write sets or changes a value only to a whole number of minutes from 1
+// to MINUTES_ATTRIBUTE_MAX (@legion/contracts' dispatch-api-limits.ts), refuses the `m` form, as
+// any unit, and writes the plain integer. Where the build reads the attribute but does not create
+// it yet, as it reads a plan task's `size` before the block schema version that creates it, an API
+// or markdown write sets and changes a value in the grammar of the version-16 build that stored the
+// `m` form, whole hours, whole minutes or both (45m, 2h, 1h30m), and as the plain count (90), which
+// that build refuses, any whole count, and the server writes each value as its count followed by
+// one `m`, the form that build reads. The document's room takes a browser's Yjs update unchecked,
+// so a page of an earlier build may set or change a value too, and the server stores each as its
+// count followed by one `m`. A stored document may hold the `m` form. JSON and Yjs store the
+// number, and each API read of a block's attributes gives it as a JSON number. An `issue` attribute
+// names exactly one issue as canonical `dispatch://<KEY>`, without a path, pin, query or fragment.
+// It may name another issue; writing it creates no execution assignment.
 type BlockAttributeKind string
 
 const (

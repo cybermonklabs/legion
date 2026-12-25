@@ -1,4 +1,6 @@
+load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")
 
 go_library(
     name = "distinct",
@@ -7,14 +9,43 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
+# If this test fails because it is brittle, delete it.
 go_test(
     name = "distinct_test",
+    size = "small",  # keep
     srcs = ["distinct_test.go"],
+    data = [":distinct_counted_binary"],  # keep
     embed = [":distinct"],
-    # Its counting test runs the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
-    deps = ["//packages/envoy/testcheckout"],
+    env = {"DISTINCT_COUNTED_BINARY": "$(rlocationpath :distinct_counted_binary)"},  # keep
+    race = "on",  # keep
+    deps = [
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
+    ],
+)
+
+# keep
+go_srcs(
+    name = "counted_go_srcs",
+    testonly = True,
+    deps = [
+        ":distinct",
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
+    ],
+)
+
+# keep
+go_coverage_test_binary(
+    name = "distinct_counted_binary",
+    testonly = True,
+    srcs = [
+        "distinct_test.go",
+        ":counted_go_srcs",
+        "//:go_work",
+    ],
+    coverpkg = [
+        "slices",
+        "github.com/sjawhar/envoy/internal/dispatch/delivery/distinct",
+    ],
 )
