@@ -483,6 +483,20 @@ func TestMarksVCopy15CR59(t *testing.T) {
 	}
 	f := r.StartFanout(t, 0, crcNoneOptions(t, r, "fanout-a", CopyHooks{}))
 	marked, absent := crcContext(t, r, "ses_cr59_marked"), crcContext(t, r, "ses_cr59_absent")
+	marksID, fanoutID := r.StreamIdentity(t, "KV_"+native.MarksBucket), r.StreamIdentity(t, "KV_"+native.FanoutBucket)
+	testwait.Until(t, "the never-on settle without forwarding the planted copy or raising a generation", func() (native.MarksReconciled, bool) {
+		if rec, _, ok := r.RecordAt(t, copySID); ok {
+			t.Fatalf("a record of %s, %+v, stands beside the planted keys", copySID, rec)
+		}
+		if g, ok := r.Generation(t); ok && g.Generation != 0 {
+			t.Fatalf("reconcile-gen moved to %+v beside the planted keys under none, want generation 0", g)
+		}
+		m, ok := r.Reconciled(t)
+		if ok && m.Generation != 0 {
+			t.Fatalf("marks-reconciled moved to %+v beside the planted keys under none, want generation 0", m)
+		}
+		return m, ok && m == (native.MarksReconciled{MarksStreamID: marksID, FanoutStreamID: fanoutID})
+	})
 	crcAwaitNeverOnSettle(t, r, 0)
 	crcAwaitPlanted(t, f, "planted_key naming the planted wake-key and copy", native.WakeKeyKey, copyKey)
 	crcAwaitGuard(t, f, 0)

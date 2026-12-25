@@ -101,9 +101,24 @@ func TestAPlantedKeyIsNeverTakenAsAMark(t *testing.T) {
 		sid := w.sessionIn(t, "ses_planted", 0)
 		w.owned(t, sid, ctxN(1), 1)
 		w.plantFanout(t, native.WakeKeyKey, plantedWakeKey(t, false))
-		copyKey := native.MarkCopyKeyPrefix + "ses_planted_copy_0"
-		w.plantFanout(t, copyKey, copyValue(t, "ses_planted_copy_0", 1))
+		const copySID = "ses_planted_copy_0"
+		copyKey := native.MarkCopyKeyPrefix + copySID
+		w.plantFanout(t, copyKey, copyValue(t, copySID, 1))
 		r := w.start(t, 0, w.marksConfig("replica-0", w.marks(t, true)), 0, nil)
+		marksID, fanoutID := w.streamIdentity(t, "KV_"+native.MarksBucket), w.streamIdentity(t, "KV_"+native.FanoutBucket)
+		testwait.Until(t, "the never-on settle without forwarding the planted copy or raising a generation", func() (native.MarksReconciled, bool) {
+			if rec, _, ok := w.record(t, copySID); ok {
+				t.Fatalf("a record of %s, %+v, was written forward from the planted copy beside a planted wake-key", copySID, rec)
+			}
+			if g, _, ok := w.generation(t); ok && g.Generation != 0 {
+				t.Fatalf("reconcile-gen moved to %+v beside a planted wake-key under none, want generation 0", g)
+			}
+			m, ok := w.reconciled(t)
+			if ok && m.Generation != 0 {
+				t.Fatalf("marks-reconciled moved to %+v beside a planted wake-key under none, want generation 0", m)
+			}
+			return m, ok && m == (native.MarksReconciled{MarksStreamID: marksID, FanoutStreamID: fanoutID})
+		})
 		w.requireNeverOnSettle(t, 0)
 		awaitPlanted(t, r.Partition, "planted_key naming the planted keys", copyKey, native.WakeKeyKey)
 		id, _ := w.mark(t, sid, 1, 1)

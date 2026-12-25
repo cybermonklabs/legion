@@ -1,8 +1,8 @@
 Control mm-vcopy-cr64-branch-stops-retirements of marks-v-copy (15), CR64: the branch before the mark
 buckets exist stops the partition's absence retirements, each request kept unsent while the gate
 answers off for the missing buckets, so a release's first deploy on such a stack retires nothing.
-It must fail TestBeforeTheBucketsMarksAreRefusedOff, then TestMarksVCopy15CR64:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestBeforeTheBucketsMarksAreRefusedOff$' ./internal/fanout/scan/
+It must fail TestBeforeTheBucketsMarksAreRefusedOffKeepsDeliveryAndAbsence, then TestMarksVCopy15CR64:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestBeforeTheBucketsMarksAreRefusedOffKeepsDeliveryAndAbsence$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_absence.go
 +++ b/packages/envoy/internal/fanout/scan/marks_absence.go

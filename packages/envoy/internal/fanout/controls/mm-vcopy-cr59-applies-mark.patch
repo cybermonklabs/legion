@@ -1,17 +1,18 @@
-Control mm-vcopy-cr59-applies-mark of marks-v-copy (15), CR59: the marks gate takes any wake-key that
-reads as fan-out's own, a planted one under none among them, so a mark beside a planted wake-key and
-copy applies.
-It must fail TestAPlantedKeyIsNeverTakenAsAMark, then TestMarksVCopy15CR59:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestAPlantedKeyIsNeverTakenAsAMark$' ./internal/fanout/scan/
+Control mm-vcopy-cr59-applies-mark of marks-v-copy (15), CR59: ownWake takes any wake-key that
+reads as fan-out's own, dropping the !objectNone guard so a planted wake-key under none reads as
+own for zero, reconcile and mark decisions alike and a mark beside a planted wake-key and copy
+applies.
+It must fail TestAPlantedKeyIsNeverTakenAsAMark, its planted-wake row, then TestMarksVCopy15CR59:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestAPlantedKeyIsNeverTakenAsAMark$/^a_planted_wake-key_and_copy_under_none_hold_no_gate_until_the_held_purge$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go
-@@ -331,7 +331,7 @@ func (l *marksLoop) markState(ctx context.Context) GateAnswer {
- 	if err != nil {
- 		return Held{}
- 	}
--	if l.ownWake(w) {
-+	if w.state == wakeReads {
- 		if _, err := l.markStore(ctx); err != nil {
- 			return Held{}
- 		}
+@@ -244,7 +244,7 @@
+ // ownWake reports whether w is a wake-key fan-out takes as its own: one that reads, under a setting
+ // that names the object.
+ func (l *marksLoop) ownWake(w wakeKeyRead) bool {
+-	return w.state == wakeReads && !l.objectNone()
++	return w.state == wakeReads
+ }
+ 
+ // markFamily is whether fan-out takes envoy_fanout's mark-family keys as its own now.
