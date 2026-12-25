@@ -29,7 +29,7 @@ and tmux, so it too builds nothing and reaches no network.
 """
 
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
-load("//packages/envoy/scripts:release_build.bzl", "composed_readers")
+load(":composed-readers.bzl", "composed_readers")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
 _NATS_SERVER = "//bazel/tools:nats_server_2_15_4"

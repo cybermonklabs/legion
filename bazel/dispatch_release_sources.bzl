@@ -49,7 +49,7 @@ if [[ $GO_MODULES == own ]]; then
 fi
 """
 
-_BUILD = """load("@@//packages/envoy/scripts:release_build.bzl", "dispatch_release_inputs")
+_BUILD = """load("@@//packages/envoy/scripts:defs.bzl", "dispatch_release_inputs")
 
 exports_files(["source.tar", "node_modules.tar"])
 
