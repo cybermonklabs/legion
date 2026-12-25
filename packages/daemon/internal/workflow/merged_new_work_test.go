@@ -780,7 +780,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		icebox.Status, icebox.Type = "icebox", "issue.updated"
 		rig.observe(icebox)
 		if got := checkerEnds(); got != ended {
-			t.Errorf("the session ends of %s's checking role after a-person's icebox = %d, want %d: the production check retains its work across the stop (R42)", waitChild, got, ended)
+			t.Errorf("the session ends of %s's checking role after a-person's icebox = %d, want %d: the icebox keeps its running check", waitChild, got, ended)
 		}
 		if got := len(issueSuspensions(t, rig.pool, waitChild)); got != pods {
 			t.Errorf("the issue suspensions of %s after a-person's icebox = %d, want %d: the running check keeps the pod", waitChild, got, pods)
