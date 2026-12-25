@@ -20,8 +20,11 @@ func writeWindowMergeableRead(ctx context.Context, tx pgx.Tx, repo string, numbe
 			conflicting_base_ref = case $5::text when 'CONFLICTING' then $4 when 'MERGEABLE' then null else conflicting_base_ref end,
 			mergeable_head = case $5::text when 'MERGEABLE' then $3 else null end,
 			mergeable_base_ref = case $5::text when 'MERGEABLE' then $4 else null end,
-			mergeable_read_at = $6
-		where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, base, answer, started)
+			mergeable_read_at = $6, mergeable_read_head = $3, mergeable_read_base_ref = $4
+		where repo = $1 and number = $2 and head_sha = $3
+			and (mergeable_read_head is distinct from head_sha or mergeable_read_base_ref is distinct from $4
+				or mergeable_read_at is null or mergeable_read_at <= $6)`,
+		repo, number, head, base, answer, started)
 	return err
 }
 
