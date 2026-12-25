@@ -79,6 +79,9 @@ func (r refusalReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.Strea
 // (createsMissing).
 func (r refusalReads) missing(stream string, err error) error {
 	own, operatorMade := operatorMadeOn(r.conn)
+	if clientOwning(r.conn) == nil {
+		operatorMade = false
+	}
 	if !operatorMade || !BucketMissing(err) || errors.Is(err, ErrStreamNotMade) || errors.Is(err, ErrBucketMissing) {
 		return err
 	}
