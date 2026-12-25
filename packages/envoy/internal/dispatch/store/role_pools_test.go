@@ -199,7 +199,7 @@ func TestATestBudgetHoldsEachPoolOfARoleSetToTheLesserSize(t *testing.T) {
 func TestEachPoolOpensAtTheSizeItsSettingGives(t *testing.T) {
 	t.Parallel()
 	sizes := PoolSizes{
-		Shared: new(12), Rooms: new(2), RoomAppends: new(3), Compaction: new(3),
+		Shared: new(16), Rooms: new(2), RoomAppends: new(3), Compaction: new(3),
 		EventHorizon: new(3), Outbox: new(3), TextTrees: new(3), Leases: new(LeaseCallersFor(roles.All) + 1),
 	}
 	p := openRolePoolStore(t, testDatabaseURL(t), WithPoolSizes(sizes)).Pool
