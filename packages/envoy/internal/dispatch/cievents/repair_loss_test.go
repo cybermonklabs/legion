@@ -359,16 +359,17 @@ func TestDedicatedLossRejectsAReplacementReceiptStream(t *testing.T) {
 // The listener stores a receipt before its copy, naming the sequence it expects the copy to take,
 // and a later receipt naming the copy's own sequence where the copy landed elsewhere: later, or
 // earlier where a redelivery found its copy already stored. Dispatch keeps one debt for the delivery
-// and takes the copy sequence of the latest receipt the receipt stream stored, by its store time and
-// then its sequence, so the loss scan looks for the copy where it was stored; a receipt stream
-// created again numbers its receipts from 1, and its later receipt still wins. A receipt the stream
-// stored before the one the debt holds moves nothing, nor does a second receipt of a notification
-// stream copy, which is stored after its copy and names it.
+// and takes the copy sequence of the latest receipt the receipt stream stored, by the receipt
+// stream's incarnation and then the receipt's sequence, so the loss scan looks for the copy where it
+// was stored: a later receipt wins though a new stream leader stamped it with an earlier time, and a
+// receipt stream created again numbers its receipts from 1 and its later receipt still wins. A
+// receipt the stream stored before the one the debt holds moves nothing, nor does a second receipt
+// of a notification stream copy, which is stored after its copy and names it.
 // Mutants: the later receipt dropped on conflict (the debt keeps copy 5; fails); the move taken only
 // to a greater sequence (copy 6 never replaces 8; fails); the move taken from an earlier receipt
-// (the replayed receipt 2 moves it back to 8; fails); receipts ordered by receipt sequence alone
-// (the re-created stream's receipt 1 loses; fails); the move applied to a notification stream copy
-// (fails).
+// (the replayed receipt 2 moves it back to 8; fails); receipts ordered by store time (receipt 4,
+// stamped earlier, loses; fails); receipts ordered by sequence alone (the re-created stream's
+// receipt 1 loses; fails); the move applied to a notification stream copy (fails).
 func TestALaterReceiptMovesTheDebtToTheCopysSequence(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -399,11 +400,15 @@ func TestALaterReceiptMovesTheDebtToTheCopysSequence(t *testing.T) {
 	if raw, receipt := debt("moved"); raw != 6 || receipt != 3 {
 		t.Fatalf("receipt 2 applied again moved the debt to copy %d from receipt %d, want copy 6 from receipt 3", raw, receipt)
 	}
-	restarted := splitReceipt(t, 91, "moved", 700, 7, 1, 901)
-	restarted.PublishedAt = published(10)
-	apply(restarted)
+	stampedEarlier := splitReceipt(t, 91, "moved", 700, 9, 4, 900)
+	stampedEarlier.PublishedAt = published(1)
+	apply(stampedEarlier)
+	if raw, receipt := debt("moved"); raw != 9 || receipt != 4 {
+		t.Fatalf("receipt 4, stamped before receipt 3, left the debt at copy %d from receipt %d, want copy 9 from receipt 4", raw, receipt)
+	}
+	apply(splitReceipt(t, 91, "moved", 700, 7, 1, 901))
 	if raw, receipt := debt("moved"); raw != 7 || receipt != 1 {
-		t.Fatalf("a re-created receipt stream's later receipt left the debt at copy %d from receipt %d, want copy 7 from receipt 1", raw, receipt)
+		t.Fatalf("a re-created receipt stream's receipt 1 left the debt at copy %d from receipt %d, want copy 7 from receipt 1", raw, receipt)
 	}
 	legacy := func(rawSeq, seq uint64) Raw {
 		t.Helper()
