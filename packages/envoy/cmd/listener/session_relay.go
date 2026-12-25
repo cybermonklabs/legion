@@ -3038,7 +3038,12 @@ func (m *sessionRelays) scheduleReMark(sessionID string) {
 	}()
 }
 
+var storedEnvelopeDecoded func(data []byte)
+
 func decodeStoredEnvelope(data []byte, item *contracts.Envelope) error {
+	if observe := storedEnvelopeDecoded; observe != nil {
+		observe(data)
+	}
 	if err := json.Unmarshal(data, item); err != nil {
 		return err
 	}

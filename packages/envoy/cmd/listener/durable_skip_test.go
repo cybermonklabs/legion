@@ -1,15 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 )
@@ -122,7 +125,8 @@ func TestTheListenerDurableDoesNotReceivePrivateProjectWakes(t *testing.T) {
 	if !bus.IsReaderOwnLane(private) {
 		t.Fatalf("%s is not a lane the stream carries for another reader, so the durable takes it for the fan-out", private)
 	}
-	row, err := json.Marshal(store.Interest{SessionID: sessionID, MachineID: harness.config.machineID, Topics: []string{private, bus.LegionWakeTopic}, UpdatedAt: time.Now().UnixMilli()})
+	const followed = "notifications.dispatch.issue.ACME.ACME-1.comment.created"
+	row, err := json.Marshal(store.Interest{SessionID: sessionID, MachineID: harness.config.machineID, Topics: []string{private, followed}, UpdatedAt: time.Now().UnixMilli()})
 	if err != nil {
 		t.Fatalf("encode the row: %v", err)
 	}
@@ -131,23 +135,72 @@ func TestTheListenerDurableDoesNotReceivePrivateProjectWakes(t *testing.T) {
 		t.Fatalf("open the interest bucket: %v", err)
 	}
 	if _, err := interests.Put(sessionID, row); err != nil {
-		t.Fatalf("store the row following %s and %s: %v", private, bus.LegionWakeTopic, err)
+		t.Fatalf("store the row following %s and %s: %v", private, followed, err)
 	}
 	waitFor(t, "the registry's copy to hold the stored row", func() bool {
 		cached, ok := harness.registry.Cached(sessionID)
 		return ok && slices.Contains(cached.Topics, private)
 	})
+	if err := harness.sessions.Put(sessionID, session.SessionEntry{SelfSubscribed: true, MachineID: harness.config.machineID}); err != nil {
+		t.Fatalf("register the session: %v", err)
+	}
 	if verdict, skipped := durableNeedsDelivery(harness.config, private, 1, false); verdict != durableAcknowledge || skipped != 0 {
 		t.Errorf("durableNeedsDelivery(%s) = %v, %d; want it acknowledged (%v), counting no skipped delivery", private, verdict, skipped, durableAcknowledge)
 	}
-	decoded := func() int { return strings.Count(harness.logs.String(), "listener decode failed") }
-	undecodable := []byte("not an envelope")
-	harness.handler(&natsgo.Msg{Subject: private, Data: undecodable})
-	if got := decoded(); got != 0 {
-		t.Fatalf("the private wake reached the listener's fan-out: decoded %d times, want none:\n%s", got, harness.logs.String())
+	privateWake := listenerTestEnvelope(private, "private-wake-filter."+id.New())
+	control := listenerTestEnvelope(followed, "private-wake-control."+id.New())
+	decodesOfPrivate := watchStoredDecodes(t, privateWake.EventID)
+	decodesOfControl := watchStoredDecodes(t, control.EventID)
+	harness.handler(&natsgo.Msg{Subject: private, Data: marshalListenerEnvelope(t, privateWake)})
+	harness.handler(&natsgo.Msg{Subject: followed, Data: marshalListenerEnvelope(t, control)})
+	if got := decodesOfPrivate(); got != 0 {
+		t.Fatalf("the durable decoded the private wake %d times, want none: it reached the listener's delivery path", got)
 	}
-	harness.handler(&natsgo.Msg{Subject: bus.LegionWakeTopic, Data: undecodable})
-	if got := decoded(); got != 1 {
-		t.Fatalf("the shared wake under the same row was decoded %d times, want once: the row never reached the fan-out", got)
+	if got := decodesOfControl(); got != 1 {
+		t.Fatalf("the message on %s under the same row was decoded %d times, want once: the row never reached the fan-out", followed, got)
+	}
+	reached := func(item contracts.Envelope) bool {
+		key := bus.MsgIDKey(item)
+		return harness.config.attemptCache.Seen(key, sessionID) || harness.config.dedupeCache.Seen(key, sessionID)
+	}
+	waitFor(t, "the message on "+followed+" under the same row to reach "+sessionID+" through the fan-out", func() bool {
+		return reached(control)
+	})
+	if reached(privateWake) {
+		t.Fatalf("the private wake reached a delivery to %s, which a row that names it does not earn", sessionID)
+	}
+}
+
+var storedDecodes = struct {
+	sync.Mutex
+	counts map[string]int
+}{counts: map[string]int{}}
+
+func init() {
+	storedEnvelopeDecoded = func(data []byte) {
+		storedDecodes.Lock()
+		defer storedDecodes.Unlock()
+		for marker := range storedDecodes.counts {
+			if bytes.Contains(data, []byte(marker)) {
+				storedDecodes.counts[marker]++
+			}
+		}
+	}
+}
+
+func watchStoredDecodes(t *testing.T, marker string) func() int {
+	t.Helper()
+	storedDecodes.Lock()
+	storedDecodes.counts[marker] = 0
+	storedDecodes.Unlock()
+	t.Cleanup(func() {
+		storedDecodes.Lock()
+		delete(storedDecodes.counts, marker)
+		storedDecodes.Unlock()
+	})
+	return func() int {
+		storedDecodes.Lock()
+		defer storedDecodes.Unlock()
+		return storedDecodes.counts[marker]
 	}
 }
