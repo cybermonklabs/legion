@@ -56,7 +56,7 @@ type forcedCensus struct {
 func startForcedCensus(t *testing.T) *forcedCensus {
 	t.Helper()
 	f := &forcedCensus{hub: startHub(t, 3, natsgrant.Operator(natsgrant.OperatorPhaseHeld))}
-	f.makeDeclared(t, streamset.Settings{})
+	f.makeDeclared(t, streamset.Settings{Replicas: 1})
 	var err error
 	f.records, err = f.js.CreateKeyValue(&natsgo.KeyValueConfig{
 		Bucket: bus.SessionConsumersBucket, Replicas: 3, Storage: natsgo.FileStorage,
@@ -156,7 +156,8 @@ func (f *forcedCensus) census(t *testing.T, barrier bool) censusRun {
 			if !barrier {
 				return nil
 			}
-			return holdrecord.Barrier(ctx, js, bucket, barrierHoldID)
+			_, err := holdrecord.Barrier(ctx, js, bucket, barrierHoldID)
+			return err
 		},
 		MetaBarrier: func(ctx context.Context, listing func(context.Context) error) error { return listing(ctx) },
 		Consumers:   streams.DeclaredConsumers(streams.ConsumerSet{}),

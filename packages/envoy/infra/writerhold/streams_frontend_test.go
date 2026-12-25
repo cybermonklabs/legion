@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// `envoy-infra streams update|census` parse their flags as `envoy-infra hold` and `buckets` do
+// `envoy-infra streams update|lower|census` parse their flags as `envoy-infra hold` and `buckets` do
 // (flagerr.Parse): a flag value that holds an nkey seed is refused naming the flag, never the
 // value (infra/AGENTS.md: a seed is refused where it enters), and every line the words write names
 // the command that wrote it, `envoy-infra streams <word>`. The control is words that parse with
@@ -31,13 +31,13 @@ func TestTheStreamsWordsRefuseASeedAndNameThemselves(t *testing.T) {
 	}
 	run := func(args ...string) (int, string) {
 		full := append(append([]string{}, args...), commonArgs...)
-		full = append(full, "--nats", "nats://127.0.0.1:1", "--probe-token-file", "/dev/null", "--replicas", "3")
+		full = append(full, "--nats", "nats://127.0.0.1:1", "--probe-token-file", "/dev/null")
 		var stdout, stderr bytes.Buffer
 		code := StreamsCommand(context.Background(), full, &stdout, &stderr, unreachable)
 		return code, stderr.String()
 	}
 
-	for _, word := range []string{"update", "census"} {
+	for _, word := range []string{"update", "lower", "census"} {
 		code, stderr := run(word, "--family", "session", "--reason", "for "+seed)
 		require.Equal(t, 2, code, "streams %s with a seed in --reason", word)
 		require.Contains(t, stderr, "envoy-infra streams "+word+": --reason: an nkey seed, which is never an argument (not echoed)")
@@ -86,7 +86,7 @@ func TestTheHoldAndStreamsWordsRefuseANATSURLTheyCannotReadBeforeAnyDial(t *test
 			{"envoy-infra hold set", Command, append([]string{actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "a reason",
 				"--probe-token-file", "/dev/null"}, brokerArgs(selected(brokerClusterA, oldBroker))...)},
 			{"envoy-infra streams update", StreamsCommand, []string{"update", "--family", "session", "--reason", "a reason",
-				"--probe-token-file", "/dev/null", "--replicas", "3"}},
+				"--probe-token-file", "/dev/null"}},
 		} {
 			args := append(append(append([]string{}, word.args...), commonArgs...), "--nats", c.url)
 			var stdout, stderr bytes.Buffer

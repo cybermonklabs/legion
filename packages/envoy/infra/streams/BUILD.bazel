@@ -6,9 +6,12 @@ load(":test_parts.bzl", "PART_TESTS", "streams_test_parts")  # keep
 go_library(
     name = "streams",
     srcs = [
+        "capture.go",
         "census.go",
         "command.go",
         "jsapi.go",
+        "limits.go",
+        "lower.go",
         "streams.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/streams",
@@ -18,6 +21,7 @@ go_library(
         "//packages/envoy/infra/topology",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/holdrecord",
         "//packages/envoy/internal/intake/stores",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/streamset",
@@ -40,6 +44,7 @@ go_test(
         "command_test.go",
         "export_test.go",
         "forcedorder_test.go",
+        "lower_test.go",
         "request_test.go",
         "stop_test.go",
         "streams_test.go",

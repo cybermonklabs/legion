@@ -123,14 +123,20 @@ func MissingAccepted(w holdrecord.Workflow) []string {
 }
 
 // startHold moves a released row to prepare under a new hold id and inserts the hold's journal
-// (its done record) for workflow, with the step-1 map: for hub-restore, each claim's disk id and
+// (its done record) for workflow, with the limit ledger of the hold before it
+// (holdrecord.PreviousLimits) and the step-1 map: for hub-restore, each claim's disk id and
 // volume, read before the row turns held, so every later comparison with a target's step-1 disk
 // reads this record and never a fresh read. A claim it cannot read is UNKNOWN, with the row still
-// released. A second hold is refused: a prepare is accepted only from released.
+// released, and so is a ledger the broker does not answer. A second hold is refused: a prepare is
+// accepted only from released.
 func startHold(ctx context.Context, records *holdrecord.Client, op *Operator, w holdrecord.Workflow, reason string) (string, error) {
 	row, err := releasedRow(ctx, records)
 	if err != nil {
 		return "", err
+	}
+	limits, err := records.PreviousLimits(ctx, row)
+	if err != nil {
+		return "", unknownf(StepPreflight, err, "the limits the hold before this one recorded")
 	}
 	var step1 map[string]string
 	if w == holdrecord.WorkflowHubRestore {
@@ -142,7 +148,7 @@ func startHold(ctx context.Context, records *holdrecord.Client, op *Operator, w 
 	if _, err := records.MoveRow(ctx, row.Gen, natsgrant.OperatorPhasePrepare, id, reason); err != nil {
 		return "", err
 	}
-	if err := records.StartJournal(ctx, id, w, step1); err != nil {
+	if err := records.StartJournal(ctx, id, w, step1, limits); err != nil {
 		return id, fmt.Errorf("hold %s is prepared, and its journal was not written (hold abort --hold %s releases it): %w", id, id, err)
 	}
 	return id, nil

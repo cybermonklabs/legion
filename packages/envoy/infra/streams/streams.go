@@ -34,6 +34,7 @@ import (
 
 	deny "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -265,17 +266,23 @@ func checkRow(ctx context.Context, conn Requester, row topology.Store, report *R
 // the stream and the setting, and leaves that stream as it is. A missing copied bucket
 // (streamset.Stream.Copied) it does not make: it reports it missing, naming `envoy-infra buckets
 // create`, and goes on, since only that command makes one, with no hold, and only the hold's
-// `buckets recreate` and `buckets restore` make one again. Before it sends any create or update it
-// refuses the run where a row adds a capture of a protected family (gatedCaptures). An error that
-// stops a create or update is a failure or UNKNOWN as Report.stop reads it. A stream of the
-// topology table is missing when Apply's own read of its info finds none; any other is read from
-// the account's stream names (presentStreams). It runs as the operator inside a hold, whose grant
-// holds those creates and updates, and refuses to run unless phase reads the hold row held
+// `buckets recreate` and `buckets restore` make one again.
+//
+// It lowers no limit. Before it sends any create or update it refuses the run where a declaration
+// lowers a limit below the last ledger records (loweredDeclarations), as `streams lower` alone may,
+// and where a row adds a capture of a protected family (gatedCaptures). It records in ledger the
+// limits it is about to set before the first of them, and those of each stream it applied whole
+// once the hub has taken them.
+//
+// An error that stops a create or update is a failure or UNKNOWN as Report.stop reads it. A stream
+// of the topology table is missing when Apply's own read of its info finds none; any other is read
+// from the account's stream names (presentStreams). It runs as the operator inside a hold, whose
+// grant holds those creates and updates, and refuses to run unless phase reads the hold row held
 // (ErrWrongPhase). No grant outside a hold holds a stream create or update, ENVOY_MEASURE's
 // included: a create or an update carries a configuration of the caller's choosing, whose republish
 // could write any subject, so once the topology service loses its stream calls
 // (natsgrant.ForCallout) this is the one maker of the table's streams.
-func Update(ctx context.Context, conn *nats.Conn, declared []streamset.Stream, phase Phase) (Report, error) {
+func Update(ctx context.Context, conn *nats.Conn, declared []streamset.Stream, phase Phase, ledger Ledger) (report Report, err error) {
 	if err := requirePhase(ctx, "streams update", phase, natsgrant.OperatorPhaseHeld); err != nil {
 		return Report{}, err
 	}
@@ -287,21 +294,43 @@ func Update(ctx context.Context, conn *nats.Conn, declared []streamset.Stream, p
 	if unknown != "" {
 		return Report{Unknown: []string{unknown}}, nil
 	}
+	recorded, err := ledger.Limits(ctx)
+	if err != nil {
+		return Report{}, fmt.Errorf("streams update: read the limits the hold journals record: %w", err)
+	}
 	refused, unknown := gatedCaptures(ctx, conn, declared)
 	if unknown != "" {
 		return Report{Unknown: []string{unknown}}, nil
 	}
-	report := Report{Failures: refused}
-	if len(refused) > 0 {
+	report = Report{Failures: append(refused, loweredDeclarations(declared, present, recorded)...)}
+	if len(report.Failures) > 0 {
 		return report, nil
 	}
+	intended, confirmed := map[string]holdrecord.Limits{}, map[string]holdrecord.Limits{}
+	for _, stream := range declared {
+		left := !present[stream.Name] && (stream.Copied || stream.Row != nil && stream.Row.Unresolved())
+		if !stream.Transient && !left {
+			intended[stream.Name] = DeclaredLimits(stream)
+		}
+	}
+	if err := ledger.Intend(ctx, intended); err != nil {
+		return Report{}, fmt.Errorf("streams update: record the limits it is about to set: %w", err)
+	}
+	defer func() {
+		if recording := ledger.Applied(ctx, confirmed); recording != nil {
+			err = errors.Join(err, fmt.Errorf("streams update: record the limits it set: %w", recording))
+		}
+	}()
 	for _, stream := range declared {
 		if stream.Transient {
 			continue
 		}
 		if stream.Row != nil {
-			if !applyRow(ctx, conn, *stream.Row, &report) {
+			switch applyRow(ctx, conn, *stream.Row, &report) {
+			case rowStopped:
 				return report, nil
+			case rowApplied:
+				confirmed[stream.Name] = DeclaredLimits(stream)
 			}
 			continue
 		}
@@ -316,14 +345,14 @@ func Update(ctx context.Context, conn *nats.Conn, declared []streamset.Stream, p
 				return report, nil
 			}
 		}
-		if !before.missing && len(before.drift) == 0 {
-			continue
+		if before.missing || len(before.drift) > 0 {
+			if err := streamset.Ensure(ctx, conn, js, stream); err != nil {
+				report.stop(stream.Name, err, &write{before: before, read: func() (reading, string) { return readAgain(ctx, conn, stream) }})
+				return report, nil
+			}
+			report.Changes = append(report.Changes, changeFrom(stream.Name, before, reading{}))
 		}
-		if err := streamset.Ensure(ctx, conn, js, stream); err != nil {
-			report.stop(stream.Name, err, &write{before: before, read: func() (reading, string) { return readAgain(ctx, conn, stream) }})
-			return report, nil
-		}
-		report.Changes = append(report.Changes, changeFrom(stream.Name, before, reading{}))
+		confirmed[stream.Name] = DeclaredLimits(stream)
 	}
 	return report, nil
 }
@@ -356,21 +385,30 @@ func gatedCaptures(ctx context.Context, conn *nats.Conn, declared []streamset.St
 	return refused, ""
 }
 
+type rowOutcome int
+
+const (
+	rowStopped rowOutcome = iota
+	rowAbsent
+	rowApplied
+)
+
 // applyRow applies row, a store of the topology table, on conn by the topology service's own rules
 // (reconcile.Apply), with no consumer, and adds to report each change Apply made, each it left owed
 // (Report.Left), then each error Apply joined (reconcile.Errors) as Report.stop reads it. An error
 // that is no refusal beside a change Apply made is a read after the write landed, so it is UNKNOWN,
-// whatever the hub answered it. It reports whether update goes on past the row, as it does past a
-// missing copied bucket.
-func applyRow(ctx context.Context, conn *nats.Conn, row topology.Store, report *Report) bool {
+// whatever the hub answered it. Update goes on past an absent store: a missing copied bucket, and one
+// whose limits are owed.
+func applyRow(ctx context.Context, conn *nats.Conn, row topology.Store, report *Report) rowOutcome {
 	row.Consumers = nil
 	changes, err := reconcile.Apply(ctx, conn, []topology.Store{row}, provision)
-	landed := false
+	landed, outcome := false, rowApplied
 	for _, change := range changes {
 		finding := Finding{Stream: change.Stream, What: change.String()}
 		switch {
 		case change.Owed != "" && change.Field == "":
 			report.owedMissing(change.Stream, change.String())
+			outcome = rowAbsent
 			continue
 		case change.Owed != "":
 			report.Left = append(report.Left, finding)
@@ -385,8 +423,9 @@ func applyRow(ctx context.Context, conn *nats.Conn, row topology.Store, report *
 		var missing *reconcile.MissingBucket
 		if errors.As(failure, &missing) {
 			report.Failures = append(report.Failures, Finding{Stream: row.Name(), What: copiedMissing})
-			return true
+			return rowAbsent
 		}
+		outcome = rowStopped
 		var refusal *reconcile.Refusal
 		if landed && !errors.As(failure, &refusal) {
 			report.Unknown = append(report.Unknown, row.Name()+": "+failure.Error()+"; its write landed")
@@ -394,7 +433,7 @@ func applyRow(ctx context.Context, conn *nats.Conn, row topology.Store, report *
 		}
 		report.stop(row.Name(), failure, nil)
 	}
-	return err == nil
+	return outcome
 }
 
 // reading is how update reads a stream: missing from the account's stream names, or present with

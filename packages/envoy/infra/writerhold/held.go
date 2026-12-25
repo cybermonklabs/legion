@@ -14,8 +14,8 @@ import (
 
 // HeldCommand is a command that runs inside a hold, each admitted by the workflow's row of
 // holdrecord's table: `envoy-infra buckets recreate` and `restore`, and `envoy-infra
-// streams update` and `census`, which change the hub's protected streams, and `envoy-infra buckets
-// backup`, which changes no stream and writes only its archive.
+// streams update`, `lower` and `census`, which change the hub's protected streams, and `envoy-infra
+// buckets backup`, which changes no stream and writes only its archive.
 type HeldCommand struct {
 	// Workflow is the workflow it runs in, and the one RunHeld prepares when HoldID is empty.
 	// Empty with a HoldID, it runs in that hold's own workflow, the table admitting it or not (a
@@ -39,6 +39,9 @@ type HeldCommand struct {
 	// Reads, when set, is what Change has read so far, which a stop after an UNKNOWN names
 	// (unknownLeft) beside RunHeld's own readings.
 	Reads func() []string
+	// Next is what the done line names after hold id's command, for one that does not complete the
+	// hold's record; nil names hold release.
+	Next func(id string) string
 }
 
 // RunHeld runs c inside its hold and returns the hold's id. With no HoldID it prepares a hold of
@@ -142,7 +145,11 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 	if err := records.AppendDone(ctx, id, c.Command, outputs); err != nil {
 		return id, stop(err, describeChanges(changes))
 	}
-	fmt.Fprintf(stdout, "%s done in hold %s: release it with envoy-infra hold release --hold %s --reason R --nats URL...\n", c.Command, id, id)
+	next := "release it with envoy-infra hold release --hold " + id + " --reason R --nats URL..."
+	if c.Next != nil {
+		next = c.Next(id)
+	}
+	fmt.Fprintf(stdout, "%s done in hold %s: %s\n", c.Command, id, next)
 	return id, nil
 }
 

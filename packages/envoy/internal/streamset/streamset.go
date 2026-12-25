@@ -8,6 +8,7 @@
 package streamset
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -23,14 +24,11 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// Settings are the deployment's settings a declared stream's configuration takes, which every
-// program of one deployment reads alike.
+// Settings are what a deployment, or a fixture, sets of the declared streams' configuration.
 type Settings struct {
-	// Replicas is ENVOY_NATS_REPLICAS, the copies of every stream; 0 is 1.
+	// Replicas is every stream's copies in place of its row's, for a server that keeps fewer than the
+	// table's, as a test's or a dev stack's one node does; 0 keeps each row's.
 	Replicas int
-	// StreamMaxBytes is ENVOY_STREAM_MAX_BYTES, the notification stream's byte limit in place of its
-	// row's; 0 keeps the row's.
-	StreamMaxBytes int64
 	// SessionMaxAge is ENVOY_SESSION_MAX_AGE, the session bucket's age, the topology table's one
 	// input (topology.Inputs); 0 is the table's default.
 	SessionMaxAge time.Duration
@@ -39,7 +37,7 @@ type Settings struct {
 	NotificationsAllowMsgTTL bool
 }
 
-func (s Settings) replicas() int { return max(s.Replicas, 1) }
+func (s Settings) replicas(row int) int { return cmp.Or(s.Replicas, row) }
 
 // MeasureStream is ENVOY_MEASURE (natsgrant.MeasureStream), a stream on subjects of its own,
 // envoy-measure.>, which no grant publishes on, declared by the topology table. The operator makes
@@ -70,7 +68,7 @@ type Stream struct {
 	// stamps among it (topology.Store.Config), and any other bucket's the stream nats.go makes for
 	// Bucket (BucketStreamConfig).
 	Config nats.StreamConfig
-	// Row is the topology table's row the stream comes from, at the deployment's copies, and nil for
+	// Row is the topology table's row the stream comes from, at Config's copies, and nil for
 	// a stream the table does not declare: streams update applies a row by the topology service's own
 	// rules (internal/topology.Apply), and streams check compares it by them (internal/topology.Check).
 	Row *topology.Store
@@ -91,9 +89,9 @@ func Declared(s Settings) []Stream {
 // DeclaredFrom is the declared set under s whose rows are table, in a fixed order: each row in the
 // table's order, then each bucket the build's programs open that the table does not declare
 // (unlistedBuckets), and the hold's barrier. A row is a stream, a bucket's KV_ stream or an object
-// store's OBJ_ stream, named and configured as the table gives it (topology.Store.Name and Config)
-// at the deployment's copies, and ENVOY_NOTIFICATIONS' also at the deployment's byte limit and
-// per-message TTL where s sets them. It changes no row of table.
+// store's OBJ_ stream, named and configured as the table gives it (topology.Store.Name and Config),
+// at s's copies where s sets them, and ENVOY_NOTIFICATIONS' with per-message TTL where s allows it.
+// It changes no row of table.
 func DeclaredFrom(table []topology.Store, s Settings) []Stream {
 	streams := make([]Stream, 0, len(table)+2)
 	for _, row := range table {
@@ -108,21 +106,18 @@ func under(row topology.Store, s Settings) topology.Store {
 	switch {
 	case row.Stream != nil:
 		stream := *row.Stream
-		stream.Replicas = s.replicas()
+		stream.Replicas = s.replicas(stream.Replicas)
 		if stream.Name == bus.Stream {
 			stream.AllowMsgTTL = s.NotificationsAllowMsgTTL
-			if s.StreamMaxBytes > 0 {
-				stream.MaxBytes = s.StreamMaxBytes
-			}
 		}
 		row.Stream = &stream
 	case row.Bucket != nil:
 		bucket := *row.Bucket
-		bucket.Replicas = s.replicas()
+		bucket.Replicas = s.replicas(bucket.Replicas)
 		row.Bucket = &bucket
 	case row.Object != nil:
 		object := *row.Object
-		object.Replicas = s.replicas()
+		object.Replicas = s.replicas(object.Replicas)
 		row.Object = &object
 	}
 	return row
@@ -156,14 +151,14 @@ func HoldStreams() []string {
 }
 
 // unlistedBuckets are the buckets the build's programs open that no row of table declares, at s's
-// copies: the merge-state records, on file, with one revision, no age and no byte limit
+// copies or the table's: the merge-state records, on file, with one revision, no age and no byte limit
 // (internal/mergestate), until their owner adds their row.
 func unlistedBuckets(table []topology.Store, s Settings) []Stream {
 	name := "KV_" + bus.MergeStateBucket
 	if slices.ContainsFunc(table, func(row topology.Store) bool { return row.Name() == name }) {
 		return nil
 	}
-	bucket := &nats.KeyValueConfig{Bucket: bus.MergeStateBucket, Storage: nats.FileStorage, Replicas: s.replicas()}
+	bucket := &nats.KeyValueConfig{Bucket: bus.MergeStateBucket, Storage: nats.FileStorage, Replicas: s.replicas(topology.Replicas)}
 	return []Stream{{Name: name, Protected: true, Bucket: bucket, Config: BucketStreamConfig(bucket)}}
 }
 

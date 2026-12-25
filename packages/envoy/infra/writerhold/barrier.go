@@ -326,7 +326,10 @@ func bucketBarrier(ctx context.Context, js jetstream.JetStream, bucket, holdID, 
 	within, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	for {
-		err := jsCall(within, func(ctx context.Context) error { return holdrecord.Barrier(ctx, js, bucket, holdID) })
+		err := jsCall(within, func(ctx context.Context) error {
+			_, err := holdrecord.Barrier(ctx, js, bucket, holdID)
+			return err
+		})
 		if err == nil {
 			return nil
 		}

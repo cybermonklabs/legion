@@ -11,11 +11,13 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func (c *Client) StartJournal(ctx context.Context, holdID string, w Workflow, step1 map[string]string) error {
+// StartJournal writes the first journal of hold holdID, with limits, the limit ledger of the hold
+// before it (PreviousLimits), so what a held command recorded of a store's limits outlasts its hold.
+func (c *Client) StartJournal(ctx context.Context, holdID string, w Workflow, step1 map[string]string, limits map[string]StoreLimits) error {
 	if len(current.rows[w]) == 0 {
 		return fmt.Errorf("holdrecord: %q is no workflow of the hold's table", w)
 	}
-	return c.writeJournal(ctx, holdID, 0, Done{Workflow: w, Step1: step1})
+	return c.writeJournal(ctx, holdID, 0, Done{Workflow: w, Step1: step1, Limits: limits})
 }
 
 func (c *Client) Journal(ctx context.Context, holdID string) (Done, uint64, error) {
@@ -23,6 +25,10 @@ func (c *Client) Journal(ctx context.Context, holdID string) (Done, uint64, erro
 	if err != nil {
 		return Done{}, 0, err
 	}
+	return journalOf(holdID, records)
+}
+
+func journalOf(holdID string, records []Record) (Done, uint64, error) {
 	for _, record := range records {
 		if record.Key != journalKey {
 			continue

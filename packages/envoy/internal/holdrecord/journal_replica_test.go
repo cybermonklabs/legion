@@ -208,7 +208,7 @@ func TestHoldJournalReplicaRowFloor(t *testing.T) {
 			t.Fatal(err)
 		}
 		saved := savedHoldRow(t, r)
-		if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowCutover, nil); err != nil {
+		if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowCutover, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := c.Admit(ctx, holdID, cmd(holdrecord.CommandSet), nil); err != nil {
@@ -240,7 +240,7 @@ func TestHoldJournalReplicaRowFloor(t *testing.T) {
 			t.Fatal(err)
 		}
 		saved := savedHoldRow(t, r)
-		if err := c.StartJournal(ctx, "h-shared-floor", holdrecord.WorkflowCutover, nil); err != nil {
+		if err := c.StartJournal(ctx, "h-shared-floor", holdrecord.WorkflowCutover, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := c.Admit(ctx, "h-shared-floor", cmd(holdrecord.CommandSet), nil); err != nil {

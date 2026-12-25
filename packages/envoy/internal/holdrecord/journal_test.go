@@ -88,7 +88,11 @@ func prepare(t *testing.T, c *holdrecord.Client, holdID string, w holdrecord.Wor
 	if err != nil {
 		t.Fatalf("move the row to prepare: %v", err)
 	}
-	if err := c.StartJournal(ctx, holdID, w, step1); err != nil {
+	limits, err := c.PreviousLimits(ctx, current)
+	if err != nil {
+		t.Fatalf("read the limits of the hold before %s: %v", holdID, err)
+	}
+	if err := c.StartJournal(ctx, holdID, w, step1, limits); err != nil {
 		t.Fatalf("start the journal: %v", err)
 	}
 	if _, err := c.Admit(ctx, holdID, holdrecord.Request{Command: holdrecord.CommandSet}, nil); err != nil {
@@ -301,7 +305,7 @@ func TestHoldJournalAdmission(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := c.StartJournal(ctx, "h-set", holdrecord.WorkflowBucketsRestore, nil); err != nil {
+		if err := c.StartJournal(ctx, "h-set", holdrecord.WorkflowBucketsRestore, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		_, err = c.Admit(ctx, "h-set", cmd("buckets restore"), nil)

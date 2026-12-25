@@ -1,7 +1,7 @@
 # writerhold: the NATS writer hold
 
 `writerhold` is `envoy-infra hold` and the held commands of `envoy-infra buckets` and
-`envoy-infra streams update|census`. It works on the clustered hub only, the StatefulSet
+`envoy-infra streams update|lower|census`. It works on the clustered hub only, the StatefulSet
 `envoy-nats` in namespace `envoy`.
 
 While a hold is set, three things are true:
@@ -297,7 +297,7 @@ A hold has one workflow. Its journal admits only that workflow's commands, in or
 | `selection-recovery` | `create-bucket --after-loss`, `replay` (repeatable), `replay --final` |
 | `buckets-recreate` | `buckets backup`, `buckets recreate`, which deletes only buckets the backup's signed done entry covers, each archive there and hashing to the sha256 it records |
 | `buckets-restore` | `buckets backup`, `buckets restore --from` |
-| `streams-update` | `streams update` |
+| `streams-update` | `streams update --barrier-capture` (repeatable), `streams lower`, which runs only after it, then `streams update`, which runs with or without the two |
 | `streams-census` | `streams census` |
 | `hub-restore` | `hold prove` (repeatable), `streams census`, `hold abort` |
 
@@ -327,6 +327,55 @@ stores' stream-id writer) are `envoy-infra consumer-names`', which this build do
 every `streams census` ends UNKNOWN (exit 2), naming the reader it lacks, before it sets or takes a
 hold, and a hub-restore abort with daemon stores to reconcile ends UNKNOWN (see "Abort"). Both stay
 UNKNOWN until a build sets those readers.
+
+## Lowering a limit: `envoy-infra streams lower`
+
+`streams update` makes and raises, and lowers no limit. `streams lower` takes each store that is
+there down to its topology row's byte, message-count and per-message size limits and copies, and a
+declared consumer down to its row's `max_ack_pending` where the held grant holds that consumer's
+create, never `clickhouse-notifications`. It changes no other setting, writes no topology stamp, and
+decides on every store before it lowers any: a refusal of one lowers none.
+
+With no `--hold`, one process runs the whole route in one `streams-update` hold and ends it: `streams
+update --barrier-capture`, `streams lower`, the final `streams update`, then `hold release`, or `hold
+abort` when one of them fails. When the abort fails too, the hold stays set and the command names
+it. With `--hold ID` each word runs alone, for a person's rerun, and the hold stays set. The final
+update applies the table version and inputs that the lower's done entry records, or refuses.
+
+It refuses, naming the store:
+
+- a lower age, unlimited to finite included, and a lower per-subject limit, since the server deletes
+  stored messages by them;
+- a byte or message limit that does not hold what the store stores with a reserve for later hold
+  barriers: three barrier records on a store of more than one copy, two on a store of one;
+- a byte or message limit of a store on which the hold puts no barrier (any but a barrier bucket,
+  `ENVOY_NOTIFICATIONS` and `ENVOY_MAILBOXES`), and of one the server itself writes: a source, a
+  mirror, a message schedule or a delete marker. No reading says what such a store stores;
+- every run while a row's `max_msg_size` waits for its owner's input, before it sets a hold. In this
+  build `ENVOY_NOTIFICATIONS`' row does, so every `streams lower` is refused.
+
+It reads what a store stores behind the hold's own barrier on it, and an answer whose last sequence
+is below the acknowledged barrier is no answer: the command ends UNKNOWN and lowers nothing. The held
+grant holds no publish of the barrier subjects on `ENVOY_NOTIFICATIONS` and `ENVOY_MAILBOXES`, so a
+byte or message lowering of either ends there.
+
+`streams update --barrier-capture` adds the capture of `notifications.envoy.hold.barrier` to
+`ENVOY_NOTIFICATIONS`, and nothing else, once it has read that the deployed auth service denies the
+subject to every other client (`Deps.BarrierDeny`). This build has no such read, so on a hub whose
+stream lacks the capture it refuses, and `streams lower` does not start.
+
+### The limits the journals record
+
+A hold's journal records, per store, the limits a held command last confirmed on it and any it
+intended after them (`holdrecord.StoreLimits`). Each command records its intent before its first
+store update and the confirmed limits after, so a run cut between the two leaves the record no lower.
+Each new hold copies the record from the hold that the released row names. When that journal is
+missing or does not verify, the new hold records no limit of any store.
+
+`streams update` compares each row with the larger of the two, never with the hub's answer, which a
+server that has not applied the newest update gives from an older configuration. It refuses a run
+with a row below that, or with any finite limit of a store that has no confirmed one, before it
+writes any store. Only `streams lower` records a store for the first time on a hub that has it.
 
 ## Abort
 

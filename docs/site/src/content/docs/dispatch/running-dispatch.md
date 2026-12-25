@@ -65,7 +65,7 @@ Set `ENVOY_STREAM_MAX_BYTES` on the listener alone.
 Dispatch ignores the setting and warns at startup if it is set.
 
 With `ENVOY_STREAMS_OPERATOR_MADE=1`, Dispatch opens the existing redelivery bucket without creating it or raising its replicas.
-Provision the notification stream and the redelivery bucket first with the held operator's `envoy-infra streams update` workflow, using the deployment's replica count and notification-stream byte limit.
+Provision the notification stream and the redelivery bucket first with the held operator's `envoy-infra streams update` workflow, which takes their copies and limits from the topology table.
 Then start Dispatch with `ENVOY_STREAMS_OPERATOR_MADE=1`.
 Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the NATS auth service starts in this mode.
 The auth service then removes stream create, update, delete and restore permissions from every non-operator client's grant.

@@ -3,9 +3,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "holdrecord",
     srcs = [
+        "barrier.go",
         "client.go",
         "client_journal.go",
         "journal.go",
+        "limits.go",
         "table.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/holdrecord",
@@ -15,6 +17,7 @@ go_library(
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/serverwait",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//jetstream",
     ],
 )
@@ -26,6 +29,7 @@ go_test(
     srcs = [
         "barrier_test.go",
         "client_test.go",
+        "export_test.go",
         "journal_answers_test.go",
         "journal_bind_test.go",
         "journal_clock_test.go",
@@ -44,6 +48,7 @@ go_test(
         "journal_strict_test.go",
         "journal_test.go",
         "journal_wayout_test.go",
+        "limits_test.go",
         "table_test.go",
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -57,6 +62,7 @@ go_test(
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",

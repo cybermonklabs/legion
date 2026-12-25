@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -288,12 +289,12 @@ func TestStreamsCheckChangesNothing(t *testing.T) {
 // ENVOY_NOTIFICATIONS' stored subjects, where a private issue key appears.
 func TestStreamsCheckListsNoSubjects(t *testing.T) {
 	h := startHub(t, 1, natsgrant.ForCallout(natsgrant.Measure()))
-	h.makeDeclared(t, streamset.Settings{})
+	h.makeDeclared(t, streamset.Settings{Replicas: 1})
 	requests, err := h.admin.SubscribeSync("$JS.API.STREAM.INFO.>")
 	require.NoError(t, err)
 	require.NoError(t, h.admin.Flush())
 
-	streams.Check(t.Context(), h.connect(t, measureInbox, nil), streamset.Settings{})
+	streams.Check(t.Context(), h.connect(t, measureInbox, nil), streamset.Settings{Replicas: 1})
 	require.NoError(t, h.admin.Flush())
 	seen := 0
 	for {
@@ -330,7 +331,7 @@ func TestStreamsUpdateMakesAndRaisesTheMeasureStream(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 
-	report, err := streams.Update(ctx, conn, streamset.Declared(settings), phase(natsgrant.OperatorPhaseHeld))
+	report, err := heldUpdate(ctx, conn, streamset.Declared(settings))
 	require.NoError(t, err)
 	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
 	require.ElementsMatch(t, []string{"$JS.API.STREAM.CREATE." + streamset.MeasureStream, "$JS.API.STREAM.CREATE.KV_" + legiontasks.Bucket}, h.writes.Take(t))
@@ -349,14 +350,14 @@ func TestStreamsUpdateMakesAndRaisesTheMeasureStream(t *testing.T) {
 	_, err = h.js.AddStream(&oneCopy)
 	require.NoError(t, err)
 	h.writes.Take(t)
-	report, err = streams.Update(ctx, conn, streamset.Declared(settings), phase(natsgrant.OperatorPhaseHeld))
+	report, err = heldUpdate(ctx, conn, streamset.Declared(settings))
 	require.NoError(t, err)
 	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
 	require.Equal(t, []string{"$JS.API.STREAM.UPDATE." + streamset.MeasureStream}, h.writes.Take(t))
 	info := testnats.AwaitStreamCopies(t, h.js, streamset.MeasureStream, 3)
 	require.Equal(t, 3, info.Config.Replicas, "update left ENVOY_MEASURE below the deployment's copies")
 
-	report, err = streams.Update(ctx, conn, streamset.Declared(settings), phase(natsgrant.OperatorPhaseHeld))
+	report, err = heldUpdate(ctx, conn, streamset.Declared(settings))
 	require.NoError(t, err)
 	requireUnchanged(t, report)
 	require.Empty(t, h.writes.Take(t), "a second update sent a write")
@@ -370,7 +371,7 @@ func TestStreamsUpdateMakesAndRaisesTheMeasureStream(t *testing.T) {
 // table's, and the limit stays as the hub holds it.
 func TestStreamsUpdateAppliesATableStreamsByteLimit(t *testing.T) {
 	h := startHub(t, 1, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
-	settings := streamset.Settings{}
+	settings := streamset.Settings{Replicas: 1}
 	h.makeDeclared(t, settings)
 	measure, ok := streamset.Find(streamset.Declared(settings), streamset.MeasureStream)
 	require.True(t, ok)
@@ -383,7 +384,7 @@ func TestStreamsUpdateAppliesATableStreamsByteLimit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 
-	report, err := streams.Update(ctx, conn, streamset.Declared(settings), phase(natsgrant.OperatorPhaseHeld))
+	report, err := heldUpdate(ctx, conn, streamset.Declared(settings))
 	require.NoError(t, err)
 	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
 	require.Contains(t, report.Lines(), "CHANGED ENVOY_MEASURE: stream ENVOY_MEASURE: set max_bytes from 524288 to 1048576")
@@ -393,7 +394,7 @@ func TestStreamsUpdateAppliesATableStreamsByteLimit(t *testing.T) {
 	require.Equal(t, int64(1<<20), info.Config.MaxBytes)
 	window := info.Config.Duplicates
 
-	report, err = streams.Update(ctx, conn, streamset.Declared(settings), phase(natsgrant.OperatorPhaseHeld))
+	report, err = heldUpdate(ctx, conn, streamset.Declared(settings))
 	require.NoError(t, err)
 	requireUnchanged(t, report)
 	require.Empty(t, h.writes.Take(t), "a second update sent a write")
@@ -404,7 +405,7 @@ func TestStreamsUpdateAppliesATableStreamsByteLimit(t *testing.T) {
 	_, err = h.js.UpdateStream(&above)
 	require.NoError(t, err)
 	h.writes.Take(t)
-	report, err = streams.Update(ctx, conn, streamset.Declared(settings), phase(natsgrant.OperatorPhaseHeld))
+	report, err = heldUpdate(ctx, conn, streamset.Declared(settings))
 	require.NoError(t, err)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
 	require.Equal(t, []string{"$JS.API.STREAM.UPDATE." + streamset.MeasureStream}, h.writes.Take(t))
@@ -425,7 +426,7 @@ func TestStreamsUpdateAppliesATableStreamsByteLimit(t *testing.T) {
 // lacks, it sends no consumer request for, leaves missing and names nowhere.
 func TestStreamsUpdateAppliesATableStreamsSubjects(t *testing.T) {
 	h := startHub(t, 1, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
-	settings := streamset.Settings{}
+	settings := streamset.Settings{Replicas: 1}
 	h.makeDeclared(t, settings)
 	measure, ok := streamset.Find(streamset.Declared(settings), streamset.MeasureStream)
 	require.True(t, ok)
@@ -447,7 +448,7 @@ func TestStreamsUpdateAppliesATableStreamsSubjects(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 
-	report, err := streams.Update(ctx, conn, streamset.Declared(settings), phase(natsgrant.OperatorPhaseHeld))
+	report, err := heldUpdate(ctx, conn, streamset.Declared(settings))
 	require.NoError(t, err)
 	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
 	requireFinding(t, report.Changes, topology.CICopiesStream, "", "set subjects")
@@ -465,10 +466,71 @@ func TestStreamsUpdateAppliesATableStreamsSubjects(t *testing.T) {
 		require.NotContains(t, line, cievidence.CopiesDurable)
 	}
 
-	report, err = streams.Update(ctx, conn, streamset.Declared(settings), phase(natsgrant.OperatorPhaseHeld))
+	report, err = heldUpdate(ctx, conn, streamset.Declared(settings))
 	require.NoError(t, err)
 	requireUnchanged(t, report)
 	require.Empty(t, h.writes.Take(t), "a second update sent a write")
+}
+
+// update compares each declared limit with the larger of the last its hold journals record as applied
+// and any intended after it, never with what the hub answers: where that is higher, or no apply is
+// recorded, it refuses the run before any write, naming the store, the limit and `streams lower`,
+// though the hub answers the declared limit already. A store the hub lacks has nothing to lower. An
+// update it lets through records each store applied at its declared limits.
+//
+// Controls: an update that compares with the hub's configuration; one that reads the applied limits
+// alone.
+func TestStreamsUpdateComparesItsLimitsWithTheJournals(t *testing.T) {
+	h := startHub(t, 1, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	settings := streamset.Settings{Replicas: 1}
+	h.makeDeclared(t, settings)
+	h.writes.Take(t)
+	conn := h.connect(t, operatorInbox, nil)
+	declared := streamset.Declared(settings)
+	store := "KV_" + bus.InterestBucket
+	stream, ok := streamset.Find(declared, store)
+	require.True(t, ok)
+	limits := streams.DeclaredLimits(stream)
+	higher := limits
+	higher.MaxBytes *= 2
+	run := func(ledger *memoryLedger) streams.Report {
+		t.Helper()
+		report, err := streams.Update(t.Context(), conn, declared, phase(natsgrant.OperatorPhaseHeld), ledger)
+		require.NoError(t, err)
+		return report
+	}
+	for _, c := range []struct {
+		name   string
+		record holdrecord.StoreLimits
+		want   string
+	}{
+		{"a higher limit applied", holdrecord.StoreLimits{Applied: &higher}, fmt.Sprintf("the last the hold journals record is %d", higher.MaxBytes)},
+		{"a higher limit intended after the applied one", holdrecord.StoreLimits{Applied: &limits, Intended: &higher}, fmt.Sprintf("the last the hold journals record is %d", higher.MaxBytes)},
+		{"no limit applied", holdrecord.StoreLimits{Intended: &limits}, "the hold journals record no applied limit of this store"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ledger := asDeclared(declared)
+			ledger.set(store, c.record)
+			report := run(ledger)
+			require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
+			requireFinding(t, report.Failures, store, "", fmt.Sprintf("max_bytes: its declaration sets %d, and %s", limits.MaxBytes, c.want))
+			requireFinding(t, report.Failures, store, "", "streams lower")
+			require.Empty(t, h.writes.Take(t), "a refused update sent a write")
+			require.Equal(t, c.record, ledger.limits[store])
+		})
+	}
+
+	require.NoError(t, h.js.DeleteStream("KV_"+bus.DPoPProofBucket))
+	h.writes.Take(t)
+	ledger := asDeclared(declared)
+	delete(ledger.limits, "KV_"+bus.DPoPProofBucket)
+	report := run(ledger)
+	require.Zero(t, report.ExitCode(), "%v", report.Lines())
+	require.Equal(t, []string{"$JS.API.STREAM.CREATE.KV_" + bus.DPoPProofBucket}, h.writes.Take(t))
+	proofs, ok := streamset.Find(declared, "KV_"+bus.DPoPProofBucket)
+	require.True(t, ok)
+	made := streams.DeclaredLimits(proofs)
+	require.Equal(t, holdrecord.StoreLimits{Applied: &made}, ledger.limits["KV_"+bus.DPoPProofBucket])
 }
 
 // without is the held operator's grant less the publish of subject, so the hub answers that
@@ -490,7 +552,7 @@ func TestStreamsUpdateIsUnknownWhenAWriteDrawsNoAnswer(t *testing.T) {
 		setUp                 func(t *testing.T, h *hub)
 	}{
 		{"the topology table's update", streamset.MeasureStream, "$JS.API.STREAM.UPDATE." + streamset.MeasureStream, func(t *testing.T, h *hub) {
-			measure, ok := streamset.Find(streamset.Declared(streamset.Settings{}), streamset.MeasureStream)
+			measure, ok := streamset.Find(streamset.Declared(streamset.Settings{Replicas: 1}), streamset.MeasureStream)
 			require.True(t, ok)
 			lowered := measure.Config
 			lowered.MaxBytes = 512 << 10
@@ -504,13 +566,13 @@ func TestStreamsUpdateIsUnknownWhenAWriteDrawsNoAnswer(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := startHub(t, 1, without(row.refused))
-			h.makeDeclared(t, streamset.Settings{})
+			h.makeDeclared(t, streamset.Settings{Replicas: 1})
 			row.setUp(t, h)
 			// The deadline is how long the unanswered write waits; the reads before it are answered.
 			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 			defer cancel()
 
-			report, err := streams.Update(ctx, h.connect(t, operatorInbox, nil), streamset.Declared(streamset.Settings{}), phase(natsgrant.OperatorPhaseHeld))
+			report, err := heldUpdate(ctx, h.connect(t, operatorInbox, nil), streamset.Declared(streamset.Settings{Replicas: 1}))
 			require.NoError(t, err)
 			require.Equal(t, 2, report.ExitCode(), "%v", report.Lines())
 			require.True(t, slices.ContainsFunc(report.Unknown, func(unknown string) bool { return strings.HasPrefix(unknown, row.stream+": ") }), "no UNKNOWN names %s: %v", row.stream, report.Lines())
@@ -549,13 +611,13 @@ func TestStreamsUpdateStopsAtALimitAboveItsRow(t *testing.T) {
 	h.writes.Take(t)
 	conn := h.connect(t, operatorInbox, nil)
 
-	_, err = streams.Update(t.Context(), conn, declared, phase(natsgrant.OperatorPhaseReleased))
+	_, err = streams.Update(t.Context(), conn, declared, phase(natsgrant.OperatorPhaseReleased), asDeclared(declared))
 	require.ErrorIs(t, err, streams.ErrWrongPhase)
 	require.Empty(t, h.writes.Take(t), "update outside a hold asked for a write")
 
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
-	report, err := streams.Update(ctx, conn, declared, phase(natsgrant.OperatorPhaseHeld))
+	report, err := heldUpdate(ctx, conn, declared)
 	require.NoError(t, err)
 	require.Empty(t, report.Unknown)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
@@ -588,7 +650,7 @@ func mustJSON(t *testing.T, value any) []byte {
 // fixture leaves to update, each with its one create.
 func TestStreamsUpdateMakesNoCopiedBucket(t *testing.T) {
 	h := startHub(t, 1, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
-	h.makeDeclared(t, streamset.Settings{})
+	h.makeDeclared(t, streamset.Settings{Replicas: 1})
 	for _, bucket := range append(bus.CopiedBuckets(), bus.DPoPProofBucket) {
 		require.NoError(t, h.js.DeleteKeyValue(bucket))
 	}
@@ -596,7 +658,7 @@ func TestStreamsUpdateMakesNoCopiedBucket(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	report, err := streams.Update(ctx, h.connect(t, operatorInbox, nil), streamset.Declared(streamset.Settings{}), phase(natsgrant.OperatorPhaseHeld))
+	report, err := heldUpdate(ctx, h.connect(t, operatorInbox, nil), streamset.Declared(streamset.Settings{Replicas: 1}))
 	require.NoError(t, err)
 	require.Empty(t, report.Unknown)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
@@ -615,13 +677,13 @@ func TestStreamsUpdateMakesNoCopiedBucket(t *testing.T) {
 // setting it cannot turn off.
 func TestStreamsUpdateAllowsMessageTTLOnTheNotificationStreamOnlyUnderTheSetting(t *testing.T) {
 	h := startHub(t, 1, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
-	h.makeDeclared(t, streamset.Settings{})
+	h.makeDeclared(t, streamset.Settings{Replicas: 1})
 	conn := h.connect(t, operatorInbox, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	on := streamset.Settings{NotificationsAllowMsgTTL: true}
 
-	report, err := streams.Update(ctx, conn, streamset.Declared(on), phase(natsgrant.OperatorPhaseHeld))
+	report, err := heldUpdate(ctx, conn, streamset.Declared(on))
 	require.NoError(t, err)
 	require.Empty(t, report.Unknown)
 	require.Empty(t, report.Failures, "%v", report.Lines())
@@ -639,7 +701,7 @@ func TestStreamsUpdateAllowsMessageTTLOnTheNotificationStreamOnlyUnderTheSetting
 		}
 	}
 
-	report, err = streams.Update(ctx, conn, streamset.Declared(on), phase(natsgrant.OperatorPhaseHeld))
+	report, err = heldUpdate(ctx, conn, streamset.Declared(on))
 	require.NoError(t, err)
 	require.Empty(t, report.Unknown)
 	require.Empty(t, report.Failures, "%v", report.Lines())
@@ -647,7 +709,7 @@ func TestStreamsUpdateAllowsMessageTTLOnTheNotificationStreamOnlyUnderTheSetting
 		require.NotEqual(t, bus.Stream, change.Stream, "the second update changed the notification stream: %v", report.Lines())
 	}
 
-	report, err = streams.Update(ctx, conn, streamset.Declared(streamset.Settings{}), phase(natsgrant.OperatorPhaseHeld))
+	report, err = heldUpdate(ctx, conn, streamset.Declared(streamset.Settings{Replicas: 1}))
 	require.NoError(t, err)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
 	requireFinding(t, report.Failures, bus.Stream, "", "allow_msg_ttl")
@@ -659,14 +721,14 @@ func TestStreamsUpdateAllowsMessageTTLOnTheNotificationStreamOnlyUnderTheSetting
 // names envoy-infra buckets create; the spent-proof bucket's names no such command.
 func TestStreamsCheckAsksNoInfoOfAMissingStream(t *testing.T) {
 	h := startHub(t, 1, natsgrant.ForCallout(natsgrant.Measure()))
-	h.makeDeclared(t, streamset.Settings{})
+	h.makeDeclared(t, streamset.Settings{Replicas: 1})
 	require.NoError(t, h.js.DeleteKeyValue(bus.RoleClaimBucket))
 	require.NoError(t, h.js.DeleteKeyValue(bus.DPoPProofBucket))
 	infos, err := h.admin.SubscribeSync("$JS.API.STREAM.INFO.>")
 	require.NoError(t, err)
 	require.NoError(t, h.admin.Flush())
 
-	report := streams.Check(t.Context(), h.connect(t, measureInbox, nil), streamset.Settings{})
+	report := streams.Check(t.Context(), h.connect(t, measureInbox, nil), streamset.Settings{Replicas: 1})
 	require.Empty(t, report.Unknown)
 	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "", "missing")
 	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "", "envoy-infra buckets create")
@@ -723,7 +785,7 @@ func TestStreamsUpdateKeepsARefusedCreatesCode(t *testing.T) {
 			defer cancel()
 			declared, ok := streamset.Find(streamset.Declared(streamset.Settings{Replicas: 5}), row.stream)
 			require.True(t, ok)
-			report, err := streams.Update(ctx, conn, []streamset.Stream{declared}, phase(natsgrant.OperatorPhaseHeld))
+			report, err := heldUpdate(ctx, conn, []streamset.Stream{declared})
 			require.NoError(t, err)
 			require.Empty(t, report.Unknown)
 			require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
@@ -831,7 +893,7 @@ func TestStreamsUpdateRecordsAWriteThatLandedBeforeAnAnsweredRead(t *testing.T) 
 			api, url := startLandedAPI(t, name, row.stream)
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
-			report, err := streams.Update(ctx, connectPlain(t, url), []streamset.Stream{row.declared}, phase(natsgrant.OperatorPhaseHeld))
+			report, err := heldUpdate(ctx, connectPlain(t, url), []streamset.Stream{row.declared})
 			require.NoError(t, err)
 			api.mu.Lock()
 			asked := slices.Clone(api.asked)
@@ -858,7 +920,7 @@ func TestStreamsNameALostStreamItsRowLeavesOwed(t *testing.T) {
 	require.NoError(t, h.js.DeleteStream(bus.Stream))
 	h.writes.Take(t)
 	conn := h.connect(t, operatorInbox, nil)
-	updated, err := streams.Update(t.Context(), conn, streamset.Declared(settings), phase(natsgrant.OperatorPhaseHeld))
+	updated, err := heldUpdate(t.Context(), conn, streamset.Declared(settings))
 	require.NoError(t, err)
 	require.NotContains(t, h.writes.Take(t), "$JS.API.STREAM.CREATE."+bus.Stream)
 	for name, report := range map[string]streams.Report{"check": streams.Check(t.Context(), conn, settings), "update": updated} {
@@ -876,7 +938,7 @@ func TestStreamsNameALostStreamItsRowLeavesOwed(t *testing.T) {
 func TestStreamsUpdateAddsNoGatedCapture(t *testing.T) {
 	const barrier = "notifications.envoy.hold.barrier"
 	h := startHub(t, 1, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
-	h.makeDeclared(t, streamset.Settings{})
+	h.makeDeclared(t, streamset.Settings{Replicas: 1})
 	info, err := h.js.StreamInfo(bus.Stream)
 	require.NoError(t, err)
 	without := info.Config
@@ -888,7 +950,7 @@ func TestStreamsUpdateAddsNoGatedCapture(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	report, err := streams.Update(ctx, h.connect(t, operatorInbox, nil), streamset.Declared(streamset.Settings{}), phase(natsgrant.OperatorPhaseHeld))
+	report, err := heldUpdate(ctx, h.connect(t, operatorInbox, nil), streamset.Declared(streamset.Settings{Replicas: 1}))
 	require.NoError(t, err)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
 	require.Len(t, report.Failures, 1)

@@ -26,6 +26,7 @@ go_library(
         "check.go",
         "create.go",
         "filestore.go",
+        "reading.go",
         "topology.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/topology",

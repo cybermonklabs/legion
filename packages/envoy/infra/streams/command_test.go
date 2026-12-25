@@ -67,9 +67,9 @@ func run(t *testing.T, args ...string) (int, string, string) {
 // identity, fails naming a missing stream and is clean once every declared stream is made.
 func TestTheStreamsCommandWords(t *testing.T) {
 	for name, args := range map[string][]string{
-		"no NATS URL":               {"--token-file", "x"},
-		"no credential":             {"--nats-url", "nats://127.0.0.1:1"},
-		"a replica count past five": {"--nats-url", "nats://127.0.0.1:1", "--token-file", "x", "--replicas", "6"},
+		"no NATS URL":                         {"--token-file", "x"},
+		"no credential":                       {"--nats-url", "nats://127.0.0.1:1"},
+		"copies, which the table's rows give": {"--nats-url", "nats://127.0.0.1:1", "--token-file", "x", "--replicas", "3"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			code, _, stderr := run(t, args...)
@@ -87,8 +87,8 @@ func TestTheStreamsCommandWords(t *testing.T) {
 		admin, err := natsgo.Connect(url)
 		require.NoError(t, err)
 		defer admin.Close()
-		makeDeclaredOn(t, admin, streamset.Settings{})
-		measure, _ := streamset.Find(streamset.Declared(streamset.Settings{}), streamset.MeasureStream)
+		makeDeclaredOn(t, admin, streamset.Settings{Replicas: 1})
+		measure, _ := streamset.Find(streamset.Declared(streamset.Settings{Replicas: 1}), streamset.MeasureStream)
 		_, err = js.AddStream(&measure.Config)
 		require.NoError(t, err)
 		code, stdout, stderr = run(t, "--nats-url", url, "--token-file", token)

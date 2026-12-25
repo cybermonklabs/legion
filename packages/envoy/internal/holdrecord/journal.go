@@ -41,6 +41,9 @@ type Done struct {
 	Complete bool              `json:"complete"`
 	HoldGen  uint64            `json:"hold_gen"`
 	Step1    map[string]string `json:"step1,omitempty"`
+	// Limits are what this hold's commands and those of the holds before it recorded of each store's
+	// limits, by its stream's name.
+	Limits map[string]StoreLimits `json:"limits,omitempty"`
 }
 
 type Proof struct {

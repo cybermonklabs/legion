@@ -15,8 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nats-io/nats.go/jetstream"
-
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/serverwait"
@@ -113,22 +111,6 @@ func (c *Client) VerifyKeys() []ed25519.PublicKey {
 		out[i] = append(ed25519.PublicKey(nil), key...)
 	}
 	return out
-}
-
-func Barrier(ctx context.Context, js jetstream.JetStream, bucket, holdID string) error {
-	if js == nil {
-		return errors.New("holdrecord: the barrier needs a JetStream context")
-	}
-	for name, token := range map[string]string{"bucket": bucket, "hold id": holdID} {
-		if token == "" || strings.ContainsAny(token, ".*> \t\r\n") {
-			return fmt.Errorf("holdrecord: the barrier's %s %q is not one subject token", name, token)
-		}
-	}
-	subject := "$KV." + bucket + ".hold.barrier"
-	if _, err := js.Publish(ctx, subject, []byte(holdID)); err != nil {
-		return fmt.Errorf("holdrecord: the barrier put to %s: %w", subject, err)
-	}
-	return nil
 }
 
 func (c *Client) Row(ctx context.Context) (Row, error) {

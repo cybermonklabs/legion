@@ -254,7 +254,7 @@ func TestHoldJournalInterruptedEnd(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := c.StartJournal(ctx, "h-1", holdrecord.WorkflowBucketsRestore, nil); err != nil {
+			if err := c.StartJournal(ctx, "h-1", holdrecord.WorkflowBucketsRestore, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			admit(t, c, "h-1", holdrecord.CommandSet)
@@ -359,7 +359,7 @@ func TestHoldJournalEveryEnding(t *testing.T) {
 		{"abort from prepare, journal started, hold set's intent pending", func(t *testing.T, _ rig, c *holdrecord.Client) {
 			p, err := c.MoveRow(ctx, row(t, c).Gen, natsgrant.OperatorPhasePrepare, "A", "prepare")
 			must(t, "prepare", err)
-			must(t, "start journal", c.StartJournal(ctx, "A", holdrecord.WorkflowStreamsUpdate, nil))
+			must(t, "start journal", c.StartJournal(ctx, "A", holdrecord.WorkflowStreamsUpdate, nil, nil))
 			_, err = c.Admit(ctx, "A", cmd(holdrecord.CommandSet), nil)
 			must(t, "admit set", err)
 			must(t, "delete cohort", c.DeleteCohort(ctx, "A"))
@@ -376,7 +376,7 @@ func TestHoldJournalEveryEnding(t *testing.T) {
 		{"lost in prepare with a journal, restored released, aborted", func(t *testing.T, r rig, c *holdrecord.Client) {
 			_, err := c.MoveRow(ctx, row(t, c).Gen, natsgrant.OperatorPhasePrepare, "A", "prepare")
 			must(t, "prepare", err)
-			must(t, "start journal", c.StartJournal(ctx, "A", holdrecord.WorkflowStreamsUpdate, nil))
+			must(t, "start journal", c.StartJournal(ctx, "A", holdrecord.WorkflowStreamsUpdate, nil, nil))
 			loseRow(t, r)
 			restoreOf(t, r, natsgrant.OperatorPhaseReleased, "A")
 			fresh := r.client(t)
