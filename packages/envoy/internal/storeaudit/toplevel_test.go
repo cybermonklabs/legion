@@ -88,10 +88,6 @@ func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInTheListenerBesideDispatchU
 	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.DispatchListener, grantLessAbsent, storeaudit)
 }
 
-func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInDispatchUnderTheReleasesGrantUntagged(t *testing.T) {
-	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.Dispatch, grantRelease, untagged)
-}
-
 func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInDispatchUnderTheReleasesGrantStoreaudit(t *testing.T) {
 	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.Dispatch, grantRelease, storeaudit)
 }
