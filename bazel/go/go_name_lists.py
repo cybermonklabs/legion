@@ -77,10 +77,12 @@ BAZEL names the Bazel command to run (default: bazel). Prints each problem, and 
 
 import ast
 from functools import cache
+import io
 import itertools
 import json
 import re
 import sys
+import tokenize
 from pathlib import Path
 from typing import NamedTuple
 
@@ -295,30 +297,83 @@ def literal_default(node) -> bool:
     return isinstance(node, (ast.List, ast.Tuple)) and all(literal_default(item) for item in node.elts)
 
 
-def load_refusal(call) -> str | None:
-    """Why Starlark refuses this load() call, or None where it takes it. Starlark's rule: the first
+def load_calls(text: str) -> list:
+    """(line, the tokens of its arguments, the span it covers) for each load() that starts a
+    top-level statement. Python's grammar takes no positional argument after a keyword one, which
+    Starlark's load() does, so a load() is read from its tokens and left out of what Python parses."""
+    starts, offset = [], 0
+    for line in text.splitlines(keepends=True):
+        starts.append(offset)
+        offset += len(line)
+    skipped = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT,
+               tokenize.ENCODING}
+    tokens = [token for token in tokenize.generate_tokens(io.StringIO(text).readline)
+              if token.type not in skipped]
+    calls, at = [], 0
+    while at + 1 < len(tokens):
+        token = tokens[at]
+        if not (token.type == tokenize.NAME and token.string == "load" and token.start[1] == 0
+                and tokens[at + 1].string == "("):
+            at += 1
+            continue
+        depth, end = 0, at + 1
+        while end < len(tokens):
+            depth += tokens[end].string in ("(", "[", "{")
+            if tokens[end].string in (")", "]", "}"):
+                depth -= 1
+                if depth == 0:
+                    break
+            end += 1
+        if end == len(tokens):
+            break
+        calls.append((token.start[0], tokens[at + 2:end],
+                      (starts[token.start[0] - 1] + token.start[1],
+                       starts[tokens[end].start[0] - 1] + tokens[end].start[1] + 1)))
+        at = end + 1
+    return calls
+
+
+def load_refusal(tokens) -> str | None:
+    """Why Starlark refuses the load() whose argument tokens these are, or None where it takes it.
+    Starlark's rule (its specification's load statement, and Bazel's): the first positional
     argument is a string label of the file to load, every other positional argument is a string
-    naming a symbol of that file, and a keyword argument binds a local name to such a string. A
-    symbol beginning with an underscore is private and loads nowhere, a load() that names no symbol
-    is an error, and neither *args nor **kwargs is a load()."""
-    if any(isinstance(argument, ast.Starred) for argument in call.args):
-        return "a load() takes no *args"
-    if any(keyword.arg is None for keyword in call.keywords):
-        return "a load() takes no **kwargs"
-    if not call.args or not (isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str)):
-        return "its first argument is no string label"
-    if not call.args[0].value.startswith(("//", "@", ":")):
-        return f"its first argument {call.args[0].value!r} is no label"
-    if len(call.args) + len(call.keywords) < 2:
-        return "it names no symbol to load"
-    for symbol in [*call.args[1:], *(keyword.value for keyword in call.keywords)]:
-        if not (isinstance(symbol, ast.Constant) and isinstance(symbol.value, str)):
-            return f"the symbol {ast.unparse(symbol)} is no string"
-        if not symbol.value:
+    naming one of that file's symbols, and a keyword argument binds a local name to such a string.
+    A keyword argument may stand before a positional one. A symbol that begins with an underscore
+    is private and loads nowhere, and a load() that names no symbol is an error."""
+    arguments, held = [], []
+    for token in [*tokens, tokenize.TokenInfo(tokenize.OP, ",", (0, 0), (0, 0), "")]:
+        if token.string == "," and token.type == tokenize.OP:
+            if held:
+                arguments.append(held)
+            held = []
+        else:
+            held.append(token)
+    label, symbols = None, 0
+    for argument in arguments:
+        if len(argument) == 1 and argument[0].type == tokenize.STRING:
+            value, name = ast.literal_eval(argument[0].string), None
+        elif (len(argument) == 3 and argument[0].type == tokenize.NAME and argument[1].string == "="
+                and argument[2].type == tokenize.STRING):
+            value, name = ast.literal_eval(argument[2].string), argument[0].string
+        else:
+            return f"the argument {' '.join(token.string for token in argument)} is no string and no name = string"
+        if name is None and label is None:
+            label = value
+            if not label.startswith(("//", "@", ":")):
+                return f"its first argument {label!r} is no label"
+            continue
+        symbols += 1
+        if not value:
             return "a symbol is empty"
-        if symbol.value.startswith("_"):
-            return f"the symbol {symbol.value!r} is private, so it loads nowhere"
+        if value.startswith("_"):
+            return f"the symbol {value!r} is private, so it loads nowhere"
+    if label is None:
+        return "its first argument is no string label"
+    if not symbols:
+        return "it names no symbol to load"
     return None
+
+
 
 
 def strings_in(value) -> set:
@@ -338,26 +393,40 @@ def group_names(path: Path) -> tuple:
     build counts. The file is never run, as Python or as Starlark.
 
     Four top-level forms are read, and no other: a docstring; a load() of the shape Starlark takes
-    (load_refusal); a def that carries no decorator and whose parameter defaults are literals
+    (load_calls, which reads each one from its tokens, and load_refusal); a def that carries no decorator and whose parameter defaults are literals
     (literal_default); and an assignment to plain names of a value this reader reads whole
     (group_value). Every other statement is refused with its file, line and construct, since a name
     it gives a group would otherwise go unchecked: an assignment to a subscript or an attribute, an
     augmented assignment, an annotated assignment, a loop, a conditional, a bare call, a pass, a
     decorator, a load() Starlark refuses, and a parameter default that is no literal, which
-    Starlark evaluates where its def stands. SyntaxError where Python, whose
-    grammar holds Starlark's, cannot parse the file."""
+    Starlark evaluates where its def stands. A statement Python's parser cannot read is refused
+    too, and the names its lines hold are reported all the same, so no refusal hides a name."""
     text = path.read_text()
-    tree = ast.parse(text, str(path))
+    names = {(number, found.group(1)) for number, line in enumerate(text.splitlines(), 1)
+             if (found := GROUP_LINE.match(line))}
+    unread, rest = [], text
+    try:
+        calls = load_calls(text)
+    except (tokenize.TokenError, IndentationError, SyntaxError, ValueError):
+        calls = []
+    for line, tokens, (start, end) in calls:
+        refusal = load_refusal(tokens)
+        if refusal is not None:
+            unread.append((line, f"the load() of line {line}, which Starlark refuses: {refusal}"))
+        rest = rest[:start] + "".join(" " if letter != "\n" else "\n" for letter in rest[start:end]) + rest[end:]
+    try:
+        tree = ast.parse(rest, str(path))
+    except SyntaxError as error:
+        unread.append((error.lineno or 1, f"a statement Python's parser, whose grammar holds Starlark's, "
+                                          f"cannot read ({error.msg})"))
+        return sorted(names), unread
     docstrings = {id(node.body[0].value) for node in ast.walk(tree)
                   if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and node.body
                   and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant)}
-    names = {(node.lineno, node.value) for node in ast.walk(tree)
-             if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings
-             and GROUP_NAME.fullmatch(node.value)}
-    names |= {(number, found.group(1)) for number, line in enumerate(text.splitlines(), 1)
-              if (found := GROUP_LINE.match(line))}
+    names |= {(node.lineno, node.value) for node in ast.walk(tree)
+              if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings
+              and GROUP_NAME.fullmatch(node.value)}
     literal = {name for _, name in names}
-    unread = []
     for statement in tree.body:
         if isinstance(statement, ast.FunctionDef):
             unread += [(decorator.lineno, f"the decorator {ast.unparse(decorator)} of {statement.name}")
@@ -369,13 +438,6 @@ def group_names(path: Path) -> tuple:
             continue
         if isinstance(statement, ast.Expr):
             if id(statement.value) in docstrings:
-                continue
-            if (isinstance(statement.value, ast.Call) and isinstance(statement.value.func, ast.Name)
-                    and statement.value.func.id == "load"):
-                refusal = load_refusal(statement.value)
-                if refusal is not None:
-                    unread.append((statement.lineno, f"the load() of line {statement.lineno}, which Starlark "
-                                                     f"refuses: {refusal}"))
                 continue
             unread.append((statement.lineno, f"the statement {ast.unparse(statement)}"))
             continue
@@ -852,12 +914,7 @@ def main():
 
     for groups in group_files:
         package = groups.parent.as_posix()
-        try:
-            listed, unread = group_names(groups)
-        except SyntaxError as error:
-            problems.append(f"{groups}: Python's parser, whose grammar holds Starlark's, cannot read it "
-                            f"({error.msg}, line {error.lineno}), so no name of its groups is checked")
-            continue
+        listed, unread = group_names(groups)
         for number, construct in unread:
             problems.append(f"{groups}:{number}: this check does not read {construct}, so a name it gives a group is "
                             "unchecked: write the group as lists of names")

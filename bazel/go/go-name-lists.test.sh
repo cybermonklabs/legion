@@ -609,11 +609,14 @@ for at in 9:TestGoneOne 10:TestGoneTwo 11:TestGoneThree 13:TestGoneFour 15:TestG
     "$(contains "$out" "^$dir/test_groups.bzl:${at%%:*}: its group names ${at#*:}, which no _test.go file of $dir")"
 done
 check "names nothing else" "$(is "$(grep -c . <<<"$out")" 6)"
-printf 'GROUPS = [\n    "TestA",\n' > "$root/$dir/test_groups.bzl"
+printf 'GROUPS = [\n    "TestGoneBroken",\n' > "$root/$dir/test_groups.bzl"
 run_check groups_unparsed
 check "fails a group file Python's parser cannot read" "$(is "$status" 1)"
-check "names the file and that its names are unchecked" \
-  "$(contains "$out" "^$dir/test_groups.bzl: Python's parser, whose grammar holds Starlark's, cannot read it (.*), so no name of its groups is checked")"
+check "names the statement it cannot read" \
+  "$(contains "$out" "^$dir/test_groups.bzl:1: this check does not read a statement Python's parser, whose grammar holds Starlark's, cannot read")"
+check "names the missing test its lines hold all the same, so the refusal hides none" \
+  "$(contains "$out" "^$dir/test_groups.bzl:2: its group names TestGoneBroken, which no _test.go file of $dir")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 2)"
 rm "$root/$dir/test_groups.bzl"
 
 echo "case: rule 1 reads a name two literals build, and refuses each statement it does not read"
@@ -712,6 +715,7 @@ rm "$root/$dir/test_groups.bzl"
 echo "case: rule 1 takes a load() of Starlark's shape and refuses each one Starlark does not"
 cat > "$root/$dir/test_groups.bzl" <<'BZL'
 load("//bazel/go:defs.bzl", "anchored", part = "go_test_part")
+load("//bazel/go:defs.bzl", part2 = "go_test_part", "anchored")
 load("defs.bzl", "anchored")
 load("//a:b.bzl", anchored)
 load("//a:b.bzl", "_private")
@@ -725,18 +729,20 @@ run_check groups_load
 check "exits 1" "$(is "$status" 1)"
 check "takes a load of a label with a symbol and an alias" \
   "$(is "$(contains "$out" "test_groups.bzl:1: ")" false)"
+check "takes an alias written before a bare symbol, which Starlark takes" \
+  "$(is "$(contains "$out" "test_groups.bzl:2: ")" false)"
 check "refuses a first argument that is no label" \
-  "$(contains "$out" "^$dir/test_groups.bzl:2: this check does not read the load() of line 2, which Starlark refuses: its first argument 'defs.bzl' is no label")"
+  "$(contains "$out" "^$dir/test_groups.bzl:3: this check does not read the load() of line 3, which Starlark refuses: its first argument 'defs.bzl' is no label")"
 check "refuses a symbol that is no string" \
-  "$(contains "$out" "^$dir/test_groups.bzl:3: this check does not read the load() of line 3, which Starlark refuses: the symbol anchored is no string")"
+  "$(contains "$out" "^$dir/test_groups.bzl:4: this check does not read the load() of line 4, which Starlark refuses: the argument anchored is no string and no name = string")"
 check "refuses a private symbol" \
-  "$(contains "$out" "^$dir/test_groups.bzl:4: this check does not read the load() of line 4, which Starlark refuses: the symbol '_private' is private")"
+  "$(contains "$out" "^$dir/test_groups.bzl:5: this check does not read the load() of line 5, which Starlark refuses: the symbol '_private' is private")"
 check "refuses an alias bound to no string" \
-  "$(contains "$out" "^$dir/test_groups.bzl:5: this check does not read the load() of line 5, which Starlark refuses: the symbol anchored is no string")"
+  "$(contains "$out" "^$dir/test_groups.bzl:6: this check does not read the load() of line 6, which Starlark refuses: the argument name = anchored is no string and no name = string")"
 check "refuses a load that names no symbol" \
-  "$(contains "$out" "^$dir/test_groups.bzl:6: this check does not read the load() of line 6, which Starlark refuses: it names no symbol to load")"
+  "$(contains "$out" "^$dir/test_groups.bzl:7: this check does not read the load() of line 7, which Starlark refuses: it names no symbol to load")"
 check "refuses a pass, which no group file of this repository writes" \
-  "$(contains "$out" "^$dir/test_groups.bzl:8: this check does not read the statement pass")"
+  "$(contains "$out" "^$dir/test_groups.bzl:9: this check does not read the statement pass")"
 check "names nothing else" "$(is "$(grep -c . <<<"$out")" 6)"
 rm "$root/$dir/test_groups.bzl"
 
