@@ -129,6 +129,8 @@ jobs:
         run: |
           set -euo pipefail
           settings=$(bash bazel/tools/test-docker.sh start)
+          net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
+          echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
           if [[ -z "$settings" ]]; then
             echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
             exit 1
