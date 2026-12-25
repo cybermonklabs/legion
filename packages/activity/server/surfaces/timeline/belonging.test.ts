@@ -727,6 +727,55 @@ test("after an older writer's generation, the next publish prepares the numbers 
   }
 });
 
+// Fails if a Timeline read counts from session spans that a rolled-back writer left from another
+// generation, with prepared rows (all projects, a project, an issue's markers) or without them (a
+// root set, experiments, roles, sessions, a transcript), or if the refusal changes its answer or
+// comes after the scope check.
+test("each Timeline read of a generation whose session spans are stale answers 503", async () => {
+  const model = openModel(":memory:", migrations);
+  try {
+    const { id } = await model.refresh(fixture(), cut, new AbortController().signal, refresh());
+    const handle = createHandler(routes({ model, sources: fixture() }));
+    const detail = `project=DEMO&${day.query}&generation=${id}`;
+    const reads: [string, string, number][] = [
+      ["timeline", `scope=all&${day.query}`, 200],
+      ["timeline", `project=DEMO&${day.query}`, 200],
+      ["timeline", `root=DEMO-1&related=DEMO-2&${day.query}`, 200],
+      ["timeline", `experiment=trial-legacy&experiment=trial-modern&${day.query}`, 200],
+      ["timeline/summary", `scope=all&${day.query}`, 200],
+      ["timeline/roles", `${detail}&issue=DEMO-1`, 200],
+      ["timeline/roles", `${detail}&issue=OTHER-1`, 404],
+      ["timeline/sessions", `${detail}&issue=DEMO-1&role=lead`, 200],
+      ["timeline/markers", `${detail}&issue=DEMO-1`, 200],
+      ["timeline/transcript", `${detail}&issue=DEMO-1&host=${host}&session=stale`, 200],
+    ];
+    const answer = async (path: string, query: string) => {
+      const response = await handle(
+        new Request(`http://localhost/api/${path}?${query}`, { headers: header })
+      );
+      return { path, query, status: response.status, body: await response.json() };
+    };
+    // While the spans describe the generation, each read answers as usual.
+    for (const [path, query, status] of reads)
+      expect(await answer(path, query)).toMatchObject({ path, query, status });
+    model.db.run("UPDATE generation SET session_spans_generation_id = 'older-generation'");
+    for (const [path, query] of reads)
+      expect(await answer(path, query)).toEqual({
+        path,
+        query,
+        status: 503,
+        body: {
+          error: {
+            code: "model_unavailable",
+            message: "The Timeline needs the next refresh before it can count sessions.",
+          },
+        },
+      });
+  } finally {
+    model.close();
+  }
+});
+
 type WorkSession = {
   id: string;
   host?: string;

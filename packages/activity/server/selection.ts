@@ -12,7 +12,7 @@ import { firstDataSetRetrySeconds, firstDataSetWords } from "./first-generation"
 import { ageLimitSeconds } from "./freshness";
 import { HttpError } from "./http";
 import { type ReadModel, type SurfacePreparation, stageMarksMissingStart } from "./model";
-import { belongingPeriods } from "./model/session-spans";
+import { belongingPeriods, StaleSessionSpansError, sessionSpans } from "./model/session-spans";
 import { workDayMs } from "./model/work-comparison";
 import { currentWorkHistory, readWork, remeasurementOverlaps, workHourMs } from "./model/work-sums";
 
@@ -97,6 +97,9 @@ export function readHostCoverage(
   window: { from: number; to: number },
   members: { sql: string; bindings: Bindings; periods?: string }
 ): Coverage[] {
+  // The spans of the generation this transaction reads, or a refusal when they are stale.
+  const generation = db.query<{ id: string }, []>("SELECT id FROM generation").get()?.id ?? "";
+  const spans = sessionSpans(db, generation);
   const bindings = { ...members.bindings, from: window.from, to: window.to };
   let notMeasured = 0;
   const coverage = db
@@ -131,7 +134,7 @@ export function readHostCoverage(
       -- Only a host whose import is older than idleHostMs before the window's end can be idle,
       -- so only such a host's records are read for its newest one.
       CASE WHEN s.source = 'transcripts' AND c.complete_through < $to - ${idleHostMs}
-        THEN (SELECT max(sp.to_at) FROM session_spans sp WHERE sp.host = h.host) END AS newest
+        THEN (SELECT max(sp.to_at) FROM ${spans} sp WHERE sp.host = h.host) END AS newest
     FROM (SELECT DISTINCT host FROM member_hosts) h CROSS JOIN host_sources s
     LEFT JOIN coverage c ON c.source = s.source AND c.host = h.host
     LEFT JOIN classifier_coverage v ON c.source = 'intervals' AND v.host = c.host
@@ -342,8 +345,8 @@ export function iso(ms: number): string {
 
 /**
  * Says on a surface page's receipt how its own data stands (see surface-steps.ts): from when it
- * is and why, when it was not prepared in the receipt's generation; and from which UTC day it is
- * complete, when a first fill is still loading earlier days inside the window.
+ * is and why, when it was not prepared in the receipt's generation; and from which UTC time it
+ * is complete, when a first fill is still loading earlier data inside the window.
  */
 export function markSurfaceAge(
   receipt: Receipt,
@@ -359,6 +362,9 @@ export function markSurfaceAge(
     reason: behind ? (preparation.reason ?? "the last refresh did not prepare it") : null,
     completeFrom:
       loading && preparation.completeFrom !== null ? iso(preparation.completeFrom) : null,
+    ...(!behind && loading && preparation.historyError
+      ? { historyError: preparation.historyError }
+      : {}),
   };
   return receipt;
 }
@@ -445,12 +451,16 @@ function stageMarksNotesIn(db: Database, scope: Scope, rows: CoverageRow[]): Cov
 /** Defines `scoped_experiment_members`: the rows of `experiment_memberships` for the selected
  * experiments whose sessions belong to them in the window, with their `from_at` and `to_at`. */
 export function experimentScopeSql(
+  db: Database,
+  generation: string,
   scope: Extract<Scope, { kind: "experiments" }>,
   from: number,
   to: number
 ): { members: string; bindings: Bindings } {
   return {
     members: `scoped_experiment_members AS (SELECT * FROM (${belongingPeriods(
+      db,
+      generation,
       "SELECT * FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))",
       "experiment"
     )}) WHERE from_at < $to AND to_at > $from)`,
@@ -468,23 +478,35 @@ export type SelectionRead = {
 };
 
 // Read the selection and its data in the same SQLite transaction so the receipt describes those rows.
+// A read of session spans that the generation's writer did not write (`StaleSessionSpansError`)
+// answers 503; a reader that must answer it otherwise catches the error inside `read`.
 export function withSelection<T>(
   model: ReadModel,
   selection: Selection,
   read: (selection: SelectionRead) => T,
   expectedGeneration?: string
 ): T {
-  return model.db.transaction(() => {
-    const result = read(resolveSelection(model, selection, expectedGeneration));
-    if (
-      result != null &&
-      (typeof result === "object" || typeof result === "function") &&
-      "then" in result &&
-      typeof result.then === "function"
-    )
-      throw new TypeError("The selection reader must return synchronously.");
-    return result;
-  })();
+  try {
+    return model.db.transaction(() => {
+      const result = read(resolveSelection(model, selection, expectedGeneration));
+      if (
+        result != null &&
+        (typeof result === "object" || typeof result === "function") &&
+        "then" in result &&
+        typeof result.then === "function"
+      )
+        throw new TypeError("The selection reader must return synchronously.");
+      return result;
+    })();
+  } catch (cause) {
+    if (cause instanceof StaleSessionSpansError)
+      throw new HttpError(
+        503,
+        "model_unavailable",
+        "The Timeline needs the next refresh before it can count sessions."
+      );
+    throw cause;
+  }
 }
 
 function resolveSelection(

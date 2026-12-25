@@ -1,5 +1,5 @@
 import { Button } from "@legion/design/ui";
-import { useEffect, useState } from "react";
+import { type Ref, useEffect, useState } from "react";
 import type { Coverage, Receipt } from "../../shared/contract";
 import { dataAge } from "./data-age";
 
@@ -18,7 +18,7 @@ const surfaceDay = new Intl.DateTimeFormat("en-GB", {
 
 /**
  * The sentences that say how a surface page's own data stands: from when and why, when it is
- * older than the generation; and from which day it is complete, while earlier days load.
+ * older than the generation; and from which time it is complete, while earlier data loads.
  */
 export function surfaceDataText(data: Receipt["surfaceData"]) {
   if (!data) return { age: null, loading: null };
@@ -28,10 +28,15 @@ export function surfaceDataText(data: Receipt["surfaceData"]) {
       : data.dataFrom === null
         ? `This page has no data yet: ${data.reason}.`
         : `This page's data is from ${receiptTime.format(Date.parse(data.dataFrom))} UTC: ${data.reason}.`;
-  const loading =
-    data.completeFrom === null
-      ? null
-      : `Data from ${surfaceDay.format(Date.parse(data.completeFrom))}; earlier days are loading.`;
+  if (data.completeFrom === null) return { age, loading: null };
+  const at = Date.parse(data.completeFrom);
+  const from =
+    at % 86_400_000 === 0
+      ? surfaceDay.format(at)
+      : `${receiptTime.format(Math.ceil(at / 60_000) * 60_000)} UTC`;
+  const loading = data.historyError
+    ? `Data from ${from}. Earlier days could not be loaded: ${data.historyError}.`
+    : `Data from ${from}; earlier days are loading.`;
   return { age, loading };
 }
 
@@ -84,16 +89,22 @@ function DataAge({ receipt }: { receipt: Receipt }) {
 export function CoverageNotice({
   receipt,
   selectionIncomplete,
+  id,
+  panelRef,
+  notices,
 }: {
   receipt: Receipt;
   selectionIncomplete?: boolean;
+  id?: string;
+  panelRef?: Ref<HTMLDetailsElement>;
+  notices?: readonly string[];
 }) {
   const unknown =
     selectionIncomplete === undefined && receipt.coverage.every((item) => item.state === "unknown");
   const partial = selectionIncomplete ?? receipt.coverage.some((item) => item.state !== "complete");
   const surface = surfaceDataText(receipt.surfaceData);
   return (
-    <details className="coverage">
+    <details className="coverage" id={id} ref={panelRef}>
       <summary>
         <span className="coverage-toggle" data-incomplete={partial || undefined}>
           {unknown ? "Unknown coverage" : partial ? "Partial coverage" : "Source coverage"}
@@ -114,6 +125,13 @@ export function CoverageNotice({
       <div className="coverage-detail">
         {receipt.refreshError && (
           <p className="form-error">Refresh failed: {receipt.refreshError}</p>
+        )}
+        {notices && notices.length > 0 && (
+          <ul className="coverage-notices">
+            {notices.map((notice) => (
+              <li key={notice}>{notice}</li>
+            ))}
+          </ul>
         )}
         {receipt.workRule && <p className="coverage-rule">{receipt.workRule}</p>}
         <ul>

@@ -27,9 +27,10 @@ import {
 import { type Migration, migrate, rawWorkTables, tableColumns, tables } from "./schema";
 import {
   createSpanStager,
-  hasSessionSpans,
   mergeClaimPeriods,
   publishSessionSpans,
+  StaleSessionSpansError,
+  sessionSpans,
   stageSessionSpansSql,
 } from "./session-spans";
 import {
@@ -311,6 +312,17 @@ export function openReadModel(path: string, { preload = true } = {}): ReadModel 
     return readModel(db, preload);
   } catch (error) {
     db.close();
+    throw error;
+  }
+}
+
+/** Whether the session spans describe `generation`: the checked reader refuses them otherwise. */
+function spansDescribe(db: Database, generation: string) {
+  try {
+    sessionSpans(db, generation);
+    return true;
+  } catch (error) {
+    if (error instanceof StaleSessionSpansError) return false;
     throw error;
   }
 }
@@ -684,10 +696,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       ? Math.ceil(Math.max(cut.from, previous.from) / workDayMs) * workDayMs
       : 0;
     const toDay = previous ? Math.floor(Math.min(cut.to, previous.to) / workDayMs) * workDayMs : 0;
-    const compare = fromDay < toDay && previous !== null && hasSessionSpans(db, previous.id);
-    if (compare) {
+    const compare = fromDay < toDay && previous !== null && spansDescribe(db, previous.id);
+    if (compare && previous) {
       stageCommonWorkMembers(db);
-      stageProjectWorkDays(db, fromDay, toDay, 0);
+      stageProjectWorkDays(db, fromDay, toDay, 0, previous.id);
     }
     stageKeptRows(db, !incremental);
     for (const table of names) {
@@ -727,7 +739,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     // Surface steps use the same generation checks as readers. The stamps become visible
     // outside the writer only when this transaction commits.
     checkpoint.run(id, cut.from, cut.to, cut.observedAt, Date.now());
-    if (compare) stageProjectWorkDays(db, fromDay, toDay, 1);
+    if (compare) stageProjectWorkDays(db, fromDay, toDay, 1, id);
     publishProjectWorkFalls(db, id);
     for (const write of apply) {
       if (write(db, id) !== undefined) throw new Error("A refresh step must write synchronously.");

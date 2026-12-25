@@ -47,6 +47,7 @@ import {
   roundedHoursTitle,
   rowEffortLabel,
   stamp,
+  timelineCoverage,
   unknownTimeLabel,
   words,
   workCoverageLabel,
@@ -660,6 +661,14 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
   // The first page has the totals and the density; later pages have only rows.
   const head = query.data?.pages[0];
   const first = head && "totals" in head ? head : undefined;
+  const coverageRef = useRef<HTMLDetailsElement>(null);
+  const coverage = first && timelineCoverage(first.receipt, first.totals);
+  const openCoverage = () => {
+    const panel = coverageRef.current;
+    if (!panel) return;
+    panel.open = true;
+    panel.querySelector("summary")?.focus();
+  };
   const availableWindow = first?.receipt.window;
   useEffect(() => {
     if (availableWindow) onWindowRead({ selection, window: availableWindow });
@@ -727,8 +736,14 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                 : "Issues, roles, and sessions")}
           </p>
         </div>
-        {first && (
-          <CoverageNotice receipt={first.receipt} selectionIncomplete={selectionIncomplete} />
+        {coverage && (
+          <CoverageNotice
+            id="timeline-coverage"
+            panelRef={coverageRef}
+            receipt={coverage.receipt}
+            selectionIncomplete={selectionIncomplete}
+            notices={coverage.notices}
+          />
         )}
       </header>
       {query.isPending && (
@@ -755,12 +770,22 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
               )}
             </span>
             <span>{countLabel(first.totals.sessions, "linked session")}</span>
-            <ActiveEffort receipt={first.receipt} totals={first.totals} />
+            <ActiveEffort
+              receipt={first.receipt}
+              totals={first.totals}
+              coverageId="timeline-coverage"
+              onOpenCoverage={openCoverage}
+            />
             <span>Classified waiting: {classifiedWaitingLabel(first.totals)}</span>
             <span className="window-caption">
               {stamp(first.receipt.window.from)} – {stamp(first.receipt.window.to)} UTC
             </span>
           </div>
+          {coverage?.alarm && (
+            <p className="timeline-work-warning" role="alert">
+              {coverage.alarm}
+            </p>
+          )}
           <section
             className="timeline-card"
             aria-label="Activity timeline"

@@ -53,8 +53,15 @@ That rule holds for the core's own reads.
 A surface's refresh step never stops the generation: when its preparation or its write fails, or both together take longer than the budget (`surfaceStepBudgetMs`, 60 s, counted from the start of the surface phase), the generation publishes without that surface's write, the surface's tables keep their last good preparation, and the next refresh tries again.
 Surfaces prepare at the same time, and each write runs in a savepoint of its own, so a write that fails half way leaves its tables as they were.
 The steps of one surface are kept or dropped together: when one fails, the others are stopped.
-`surface_preparations` keeps, for each surface, the generation of its last kept write, from which UTC day its data is complete, and its last failure; a surface page shows them in its coverage notice ("This page's data is from <time>: <reason>", or "Data from <day>; earlier days are loading").
-A first fill larger than the budget goes in parts, one UTC day at a time, newest first; a part is no failure.
+`surface_preparations` keeps, for each surface, the generation of its last kept write, the exact time from which its data is complete, and its last failure.
+A first fill larger than the budget goes in parts, newest first.
+Surfaces with a history step fill older data during the writer's wait, leaving 20 seconds before the next refresh.
+The partial surface whose last full turn was oldest fills first and keeps the wait until it completes or stops making progress.
+A completion can leave time for the next surface.
+History reads in short statements against the committed cut.
+Its short write and the earlier checkpoint commit together while the generation and previous checkpoint still match.
+History failure keeps current data and its age.
+Coverage shows the last history error after three full turns without a part.
 Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time (the store's view reaches its stored key only through a project predicate), and a project whose read fails publishes without its stage marks.
 The coverage then says "Stage marks of <project> are missing since <time> UTC: <cause>", with the time of the first refresh that failed and the cause of the last one, such as "the store refused the read because it ran out of memory (ClickHouse 241)"; the next refresh whose read works has the marks again.
 The note shows only in a selection that can hold that project's issues: that project, an issue scope with one of its issues, or all projects; the reader finds the note's project from `stage_marks_missing`, not from the sentence.
@@ -80,6 +87,9 @@ The writer stores those periods (`membership_claims`) and stamps them with the g
 The start and end that the store keeps with a membership row do not move when the session continues, so no window or row reads them to place the session in time.
 A link enters a generation when its stored span or its session's transcript overlaps the window, so a session that works on after its stored end is still read.
 `belongingPeriods` in `server/model/session-spans.ts` is the one definition of that period, and each receipt states it in `workRule`.
+The writer stamps the observed spans (`session_spans`) with the generation that it publishes.
+`belongingPeriods(db, generation, members, kind)` and `sessionSpans(db, generation)` give SQL that reads the spans only when that stamp is the generation that the caller reads; otherwise they throw `StaleSessionSpansError`.
+Every read of the spans for a page goes through them, so a page cannot count from the spans of another generation because it did not check the stamp.
 Each Timeline row counts a session once, for the period when it belongs to that row.
 This rule applies to session and coverage counts, density, state totals, roles, session rows, Timeline totals, and the sessions of the host receipt.
 At publish, Timeline stores each issue, experiment, project and all projects with its sessions' merged periods and its state totals per UTC hour, with work clipped to each session's measured frontier.
@@ -87,7 +97,9 @@ A read sums the whole hours of any window and decodes only the two partial hours
 A root set, a role and a session row apply the same rule at read time, and so does a read of a generation whose prepared rows another writer wrote.
 A session row shows the session's observed span, not the start and end of its membership row.
 A total counts a session once, so it equals its issue rows less the sessions and the work that more than one of them count.
-The reader refuses a generation that a writer without observed spans published, until the next refresh.
+A rolled-back writer publishes without new spans.
+Until the next refresh, each read of its generation that needs the spans fails: `withSelection` answers `StaleSessionSpansError` with 503 `model_unavailable` ("The Timeline needs the next refresh before it can count sessions.").
+A Timeline read checks the stamp before it reads anything else, also when it uses prepared rows.
 
 The Timeline roles response groups the issue row's measured active effort and counts its working sessions by issue membership.
 A title or claim counts as the issue's own tie. A parent tie counts as inherited even when the subagent also shares the folder.
@@ -194,12 +206,20 @@ A session's inspector starts reading the first transcript page when it opens, an
    Pass the supplied abort signal to each read, and let its abort throw: it also aborts when the step passes the budget.
    `context.last` is the surface's last good preparation: an incremental step reads changes since it, not since the core's previous generation, so a failed refresh loses nothing.
    `context.db` is the read model, read only while steps prepare.
-   Return a synchronous function to write the prepared records to SQLite, or `{ write, completeFrom }` for one part of a fill that goes one UTC day at a time.
+   Return a synchronous function to write the prepared records to SQLite, or `{ write, completeFrom }` for one part of a fill.
    The writer runs that function in the transaction that publishes the core generation, in a savepoint of its own; write only the surface's own tables.
    The new core data and its generation stamps are visible to the surface steps inside that transaction.
    Do not call a source or retain the writer connection in that function; change state outside the database only in the step's `published(generation)`, which runs after the commit when the write was kept.
+   A surface with `prepareHistory` uses its foreground step to refresh current and already recorded data.
+   A foreground write keeps the earlier known checkpoint while history is incomplete.
+   A partial write can move it later by returning `invalidates: true` when it withholds previously prepared data.
+   Register at most one history step per surface.
+   The step receives the current published cut and makes one checkpoint of earlier work or returns `null` when no part is ready.
+   Pass the supplied abort signal to each history read, and keep each synchronous history write within a few seconds.
+   Pass the surface name to `withPage` so the reader checks the checkpoint and generation together before reading the next page.
+   Cache partial pages by the checkpoint as well as the generation.
    A surface page calls `markSurfaceAge(receipt, surfacePreparation(db, name))` so its coverage notice says when its data is older or still loading.
-   A page that joins its tables with the core's checks that the surface's last kept write is in the receipt's generation; otherwise it computes from the current core tables (as the Timeline's issue ranks do) or says that it is behind.
+   A page that joins its tables with the core's checks that the surface's last kept write is in the receipt's generation; otherwise it computes from the current core tables (as the Timeline's prepared periods and sums do) or says that it is behind.
    A fill in parts that a page joins with the core's tables stores what each part needs with the part, or joins at read time against the current core tables, so a page never mixes generations.
 
 5. Export `mainRoutes(deps)` from the server surface entry for routes that keep state between requests, such as a job.
@@ -223,6 +243,7 @@ Windows include the start and exclude the end.
 A rolling window ends at the data cut of the generation that the request reads, not at the caller's clock.
 Read a selection through `withSelection` from `server/selection.ts`, or `withPage` from `server/pages.ts` for a list.
 They resolve the window and read the rows in one SQLite transaction, and `receipt.window` reports the bounds read.
+Read session spans and belonging periods only through `sessionSpans` and `belongingPeriods`, with the generation of the read; `withSelection` answers their refusal, and a route that must answer it in another way catches `StaleSessionSpansError` inside its read.
 The server binds the scope and verifies detail membership before a live transcript read.
 The request signal carries cancellation and the request deadline to the reader.
 The reader limits each live store query to the whole seconds left in the request.
@@ -246,6 +267,7 @@ Each of its read model reads uses one generation in one transaction, and a newer
 The name checks and the answer's reads are separate reads, so a publish between them can change the generation the answer reports.
 Model-written SQL runs in the child on an in-memory copy of the tables that SQLite's plan for it opens.
 `admit` in `server/surfaces/ask/read.ts` accepts it only when it compiles as a subquery and its plan uses only read opcodes; `readModel` admits it again before it runs.
+While the generation's session spans are stale, each read of session links (the transcript route, the session-name check, a session read and the session tables of model SQL) answers 503 `source_unavailable`; the transcript coverage of the linked hosts is unknown, and a question that reads no session link still answers.
 The copy keeps temporary data in memory, and the result holds at most 50 rows and about 1 MB.
 Bun's SQLite does not enforce `PRAGMA hard_heap_limit`, so the main process kills a question's process when its resident memory passes 2 GiB.
 Cancel and the 90 s deadline also kill the child.
