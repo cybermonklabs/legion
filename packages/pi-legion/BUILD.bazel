@@ -302,13 +302,12 @@ bun_test(
 )
 
 bun_test(
-    name = "bun_test_controller_p0",
+    name = "bun_test_controller_p0_t36",
     size = "small",
     srcs = _CONTROLLER_P0_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = _CONTROLLER_P0_TESTS + [
-        "-t",
-        "'^(?!controller-p0 T37:)'",
+        "--test-name-pattern=^controller-p0.T36:",
     ],
     data = _GO_DATA + _RIG_BINARIES.values(),
     deadline = 60,
@@ -325,13 +324,12 @@ bun_test(
 )
 
 bun_test(
-    name = "bun_test_controller_p0_capture",
+    name = "bun_test_controller_p0_t37",
     size = "small",
     srcs = _CONTROLLER_P0_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = _CONTROLLER_P0_TESTS + [
-        "-t",
-        "'^controller-p0 T37:'",
+        "--test-name-pattern=^controller-p0.T37:",
     ],
     data = _GO_DATA + _RIG_BINARIES.values(),
     deadline = 60,
