@@ -7,14 +7,30 @@ import (
 )
 
 func TestGuardKeepsTheDeadlinesOfTheRunAndClearsTheOtherGuardedVariables(t *testing.T) {
-	// Guard also unsets inherited guarded variables and sets the git fences, which t.Setenv does
-	// not restore.
-	environ := os.Environ()
+	saved := map[string]*string{}
+	for _, entry := range os.Environ() {
+		key, value, _ := strings.Cut(entry, "=")
+		if guarded(key) {
+			saved[key] = &value
+		}
+	}
+	for _, entry := range fences {
+		key, _, _ := strings.Cut(entry, "=")
+		if value, set := os.LookupEnv(key); set {
+			saved[key] = &value
+		} else {
+			saved[key] = nil
+		}
+	}
 	t.Cleanup(func() {
-		os.Clearenv()
-		for _, entry := range environ {
-			key, value, _ := strings.Cut(entry, "=")
-			if err := os.Setenv(key, value); err != nil {
+		for key, value := range saved {
+			var err error
+			if value == nil {
+				err = os.Unsetenv(key)
+			} else {
+				err = os.Setenv(key, *value)
+			}
+			if err != nil {
 				t.Errorf("restore %s: %v", key, err)
 			}
 		}

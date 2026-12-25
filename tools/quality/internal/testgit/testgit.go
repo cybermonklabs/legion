@@ -66,8 +66,8 @@ var fences = []string{
 
 // Guard unsets the process's variables that Env withholds from git commands, other than HOME and
 // the XDG directories, and sets Env's git fences. It keeps GITHUB_ACTIONS, LEGION_TEST_*,
-// LEGION_E2E* and the deadlines a test wrapper hands the binary, LEGION_DEADLINE_END and
-// LEGION_ACTION_DEADLINE_MS, so that testwait.Run, which Main calls after Guard, can read them.
+// LEGION_E2E* and the deadlines the test wrapper hands the binary, LEGION_DEADLINE_END and
+// LEGION_ACTION_DEADLINE_MS, for the tests that Main runs after Guard.
 func Guard() error {
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
