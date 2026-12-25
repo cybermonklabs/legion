@@ -101,6 +101,33 @@ func TestATurnOutcomeFromAReplacedLaunchIsRefusedAndRecordsNothing(t *testing.T)
 	}
 }
 
+func TestASecretTurnOutcomeForAnotherGenerationIsRefusedAndRecordsNothing(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	token, _ := h.launch("LEGION-209", claim.RoleImplementer)
+	current := h.registered(h.relaunch(token), "ses_implementer")
+	report := claim.TurnOutcomeRequest{
+		ClaimToken: token, SessionID: "ses_implementer", Secret: current.Secret,
+		Generation: current.Generation, Sequence: 1, Outcome: claim.TurnRefused,
+	}
+	if recorder, answer := h.turnOutcome(report); recorder.Code != http.StatusOK || answer.RefusedRun != 1 {
+		t.Fatalf("the live generation returned HTTP %d %+v, want HTTP 200 with a run of 1", recorder.Code, answer)
+	}
+
+	report.Sequence = 2
+	for _, generation := range []uint64{current.Generation - 1, current.Generation + 1} {
+		report.Generation = generation
+		recorder, _ := h.turnOutcome(report)
+		wantRefusal(t, recorder, claim.StaleGeneration.Status, claim.StaleGeneration.Message)
+	}
+
+	stored := h.stored(token)
+	if len(stored.TurnOutcomes) != 1 || len(stored.TurnReceipts) != 1 || stored.RefusedRun() != 1 {
+		t.Fatalf("reports from other generations changed the stored history: outcomes %+v, receipts %+v",
+			stored.TurnOutcomes, stored.TurnReceipts)
+	}
+}
+
 func TestATurnOutcomeTheRouteCannotActOnIsRefusedAndRecordsNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

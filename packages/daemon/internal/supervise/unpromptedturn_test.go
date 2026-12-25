@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -372,15 +373,26 @@ func TestAPluginTurnReportOfAGenerationTheClaimLeftIsNotJudged(t *testing.T) {
 		t.Fatalf("generation %d, want the relaunch's 2", h.generation())
 	}
 
-	h.must(RequestTurnOutcome{
-		Claim: h.token, Generation: 1, Sequence: 9, Refused: true, Message: "400 from the process that is gone",
-		HTTPStatus: 400, Unprompted: true,
-	})
+	h.report(1, true, "a refusal of the live generation")
+	for _, generation := range []uint64{1, 3} {
+		answer, err := h.m.HandleTurnOutcome(h.ctx, RequestTurnOutcome{
+			Claim: h.token, Generation: generation, Sequence: 9, Refused: true,
+			Message: "400 from a process of another generation", HTTPStatus: 400, Unprompted: true,
+		})
+		if !errors.Is(err, claim.StaleGeneration) {
+			t.Fatalf("the generation %d report returned %+v, %v, want a stale-generation refusal", generation, answer, err)
+		}
+	}
 
 	if c := h.claim(); c.State == StateFailed || c.ProviderErrorRun != 0 {
 		t.Fatalf("the claim is %s with a run of %d after a report of the generation it left, want it live with none", c.State, c.ProviderErrorRun)
 	}
 	h.wantRefusedRun(1)
+	stored := h.store.load(h.token)
+	if len(stored.TurnOutcomes) != 1 || len(stored.TurnReceipts) != 1 || stored.TurnOutcomes[0].Generation != h.generation() {
+		t.Fatalf("reports from other generations changed the stored history: outcomes %+v, receipts %+v",
+			stored.TurnOutcomes, stored.TurnReceipts)
+	}
 }
 
 func TestTheNoticeOfARunSaysOnlyATaskTheLastTurnTookGoesAgain(t *testing.T) {

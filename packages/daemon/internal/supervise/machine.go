@@ -993,6 +993,9 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return m.awaitRead(ctx, ev)
 	}
 	if report, ok := ev.(RequestTurnOutcome); ok {
+		if err := fenceClaimGeneration(&m.claim, "turn outcome", report.Generation); err != nil {
+			return err
+		}
 		if _, committed := m.claim.CommittedTurnAnswer(report.Generation, report.Sequence); committed {
 			return nil
 		}
@@ -1753,10 +1756,17 @@ func (m *Machine) fenceRequest(request string, generation uint64, session string
 	return fenceClaimRequest(&m.claim, request, generation, session)
 }
 
-func fenceClaimRequest(c *Claim, request string, generation uint64, session string) (bool, error) {
+func fenceClaimGeneration(c *Claim, request string, generation uint64) error {
 	if generation != c.Generation {
-		return false, fmt.Errorf("%s for %s at generation %d, the claim is at %d: %w",
+		return fmt.Errorf("%s for %s at generation %d, the claim is at %d: %w",
 			request, c.Token, generation, c.Generation, claim.StaleGeneration)
+	}
+	return nil
+}
+
+func fenceClaimRequest(c *Claim, request string, generation uint64, session string) (bool, error) {
+	if err := fenceClaimGeneration(c, request, generation); err != nil {
+		return false, err
 	}
 	if c.Session != "" && !c.HoldsSession(session) {
 		return false, fmt.Errorf("%s for %s as session %q, the claim resumes %q: %w",
