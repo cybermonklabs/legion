@@ -478,7 +478,8 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 			observer.releaseReady(registered)
 			wakePluginAwait(r, "registered-worker-ready-on-its-process", time.Minute, func() bool {
 				c := r.claim(registered)
-				return c.State == string(api.ClaimRunning) && oldRegistered.running() && r.rt.current(registered) == oldRegistered &&
+				return c.LastReady != nil && c.LastReady.After(measured) && (c.State == string(api.ClaimStarting) || c.State == string(api.ClaimRunning)) &&
+					oldRegistered.running() && r.rt.current(registered) == oldRegistered &&
 					c.Generation == registeredBefore.Generation && c.Session == registeredBefore.Session && c.PluginContract == oldContract
 			})
 			if !slices.ContainsFunc(observer.callsSince(measured, registeredBefore.Session), func(call wakePluginHTTPCall) bool {
