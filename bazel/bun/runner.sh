@@ -206,7 +206,25 @@ fi
 
 export HOME="$TEST_TMPDIR/home"
 mkdir -p "$HOME"
-TMPDIR=$(mktemp -d /tmp/bun-test.XXXXXX)
+memory_root=${BUN_RUNNER_TEST_ONLY_MEMORY_ROOT:-/dev/shm}
+disk_root=${BUN_RUNNER_TEST_ONLY_DISK_ROOT:-/tmp}
+# Measured TMPDIR peaks were 292 MiB for one target and 346 MiB at concurrency seven;
+# 1 GiB leaves headroom and excludes the 64 MiB /dev/shm default.
+memory_need_kib=$((1024 * 1024))
+memory_free() {
+  local fields
+  fields=$(df -PkT -- "$TMPDIR") || return 1
+  read -r _ memory_type _ _ memory_free_kib _ memory_mount <<<"${fields##*$'\n'}"
+}
+tmpdir_in_memory=false
+if TMPDIR=$(mktemp -d "$memory_root/bun-test.XXXXXX" 2>/dev/null); then
+  if memory_free && ((memory_free_kib >= memory_need_kib)); then
+    tmpdir_in_memory=true
+  else
+    rmdir -- "$TMPDIR"
+  fi
+fi
+[ "$tmpdir_in_memory" = true ] || TMPDIR=$(mktemp -d "$disk_root/bun-test.XXXXXX")
 trap 'rm -rf -- "$TMPDIR"' EXIT
 export TMPDIR
 export PWTEST_CACHE_DIR="$TMPDIR/playwright-transform-cache"
@@ -285,6 +303,10 @@ else
   env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
 fi
 trap - TERM INT HUP
+if [ "$status" -ne 0 ] && [ "$tmpdir_in_memory" = true ] && memory_free && ((memory_free_kib < 1024)); then
+  printf 'runner.sh: command failed; TMPDIR=%s; filesystem=%s mounted on %s; free=%s KiB (near full; possible ENOSPC)\n' \
+    "$TMPDIR" "$memory_type" "$memory_mount" "$memory_free_kib" >&2
+fi
 if [ "$junit" = true ]; then
   if [ "$status" -eq 0 ]; then
     # Bun applies its command, preload and file defaults while the case runs. The
