@@ -1827,6 +1827,105 @@ func TestAFileListReadOfAHolderThatLostItsLeaseKeepsItsSuccessorsList(t *testing
 	}
 }
 
+// A former holder's file list of a pull request's head, answered after its successor's refresh
+// stored the list of the head the pull request moved to, records nothing, though that refresh read
+// no queue: with the queue read both stand on, and with no queue read recorded at all.
+func TestAFileListReadOfAHolderThatLostItsLeaseKeepsItsSuccessorsRefreshedList(t *testing.T) {
+	t.Parallel()
+	for _, standing := range []bool{true, false} {
+		name := "a standing queue read"
+		if !standing {
+			name = "no queue read"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const repo, oldPath, newPath = "acme/widgets", "skills/old/SKILL.md", "skills/new/SKILL.md"
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
+				files: map[int][]any{9: {file(oldPath, "")}}, withoutRateLedger: true}
+			r := newCodeOwnersReconcile(t, g)
+			codeOwnersPass(t, r)
+			if !standing {
+				if _, err := r.pool.Exec(ctx, `delete from merge_window_queue_reads where repo = $1`, repo); err != nil {
+					t.Fatal(err)
+				}
+			}
+			seedWindowHead(t, ctx, r.pool, repo, 9, "main")
+			g.mu.Lock()
+			g.pulls = append(g.pulls, windowTestPull(9, "main"))
+			g.mu.Unlock()
+			if _, err := RecordWindowEnvelope(ctx, r.pool, []string{repo}, windowReviewOfNine); err != nil {
+				t.Fatal(err)
+			}
+			entered, release := make(chan struct{}), make(chan struct{})
+			answer := sync.OnceFunc(func() { close(release) })
+			var held atomic.Bool
+			g.mu.Lock()
+			g.slowFiles = func(number int) {
+				if number == 9 && held.CompareAndSwap(false, true) {
+					close(entered)
+					<-release
+				}
+			}
+			g.mu.Unlock()
+			done := make(chan error, 1)
+			go func() {
+				defer close(done)
+				done <- r.Refresh(ctx)
+			}()
+			defer func() {
+				cancel()
+				answer()
+				if err, ok := <-done; ok && err != nil && !errors.Is(err, context.Canceled) {
+					t.Errorf("cancel the former holder's refresh: %v", err)
+				}
+			}()
+			testwait.Receive(t, "the former holder's file read of head-9", entered)
+
+			g.mu.Lock()
+			g.pulls[2]["headRefOid"], g.files[9] = "head-9b", []any{file(newPath, "")}
+			g.mu.Unlock()
+			if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{Repo: repo, Number: 9, HeadSHA: "head-9b", HeadRef: "branch-9", BaseRef: "main", State: "open"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := RecordWindowEnvelope(ctx, r.pool, []string{repo},
+				`{"kind":"review","action":"submitted","repo":"acme/widgets","number":"9","head_sha":"head-9b","author":"bob","state":"approved","review_id":"91","commit_id":"head-9b","submitted_at":"2026-01-01T00:01:00Z"}`); err != nil {
+				t.Fatal(err)
+			}
+			successor := NewWindowReconcile(r.pool, r.github, &windowTestCI{}, r.repos, nil)
+			successor.clock = clocktest.New(windowTestStart)
+			if err := successor.Refresh(ctx); err != nil {
+				t.Fatalf("the successor's refresh: %v", err)
+			}
+			recorded := func() string {
+				t.Helper()
+				var head string
+				var files []string
+				if err := r.pool.QueryRow(ctx, `select head_sha, files from pull_request_window_files where repo = $1 and number = 9`, repo).Scan(&head, &files); err != nil {
+					t.Fatalf("read #9's file list: %v", err)
+				}
+				return fmt.Sprintf("head %s, files %v", head, files)
+			}
+			want := "head head-9b, files [" + newPath + "]"
+			if got := recorded(); got != want {
+				t.Fatalf("control: the successor's refresh recorded %s, want %s", got, want)
+			}
+
+			g.mu.Lock()
+			g.files[9], g.moved = []any{file(oldPath, "")}, map[int]string{9: "head-9"}
+			g.mu.Unlock()
+			answer()
+			if err := testwait.Receive(t, "the former holder's refresh", done); err != nil {
+				t.Fatalf("the former holder's refresh: %v", err)
+			}
+			if got := recorded(); got != want {
+				t.Fatalf("after the former holder's late list of head-9: %s, want its successor's %s", got, want)
+			}
+		})
+	}
+}
+
 // A refresh of a repository whose queue no pass has recorded a read of stores the file lists it
 // reads: no queue read stands that a later one could supersede.
 func TestARefreshWithNoRecordedQueueReadStoresItsFileLists(t *testing.T) {

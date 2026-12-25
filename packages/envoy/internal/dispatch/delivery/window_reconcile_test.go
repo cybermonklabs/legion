@@ -108,6 +108,7 @@ type windowTestGitHub struct {
 	beforeDirect         func()
 	beforeDirectContext  func(context.Context)
 	beforeDirectOf       func(repo string)
+	beforeReviews        func()
 	beforeREST           func()
 	queue                []any
 	directReads          int
@@ -223,7 +224,7 @@ func windowTestReconcile(t *testing.T, ci cievents.Reader, rateLedger bool, repo
 		}
 		state.mu.Lock()
 		beforeQuery, beforeQueue, beforeQueueOf, beforeDirect, beforeDirectContext, beforeDirectOf, holdReviews := state.beforeQuery, state.beforeQueue, state.beforeQueueOf, state.beforeDirect, state.beforeDirectContext, state.beforeDirectOf, state.holdReviews
-		beforeList := state.beforeList
+		beforeList, beforeReviews := state.beforeList, state.beforeReviews
 		queueOf := state.nameWithOwner(body.Variables)
 		state.mu.Unlock()
 		if beforeQuery != nil {
@@ -246,6 +247,9 @@ func windowTestReconcile(t *testing.T, ci cievents.Reader, rateLedger bool, repo
 		}
 		if beforeDirectOf != nil && strings.Contains(body.Query, "pullRequest(number:$n0)") {
 			beforeDirectOf(queueOf)
+		}
+		if beforeReviews != nil && strings.Contains(body.Query, "pullRequest(number:$number)") {
+			beforeReviews()
 		}
 		if holdReviews != nil && strings.Contains(body.Query, "pullRequest(number:$number)") {
 			holdReviews()

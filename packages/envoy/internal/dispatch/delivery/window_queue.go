@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -235,19 +236,28 @@ func lockQueueRead(ctx context.Context, tx pgx.Tx, repo windowRepo, started time
 	return current, err
 }
 
-func (r *WindowReconcile) queueReadSuperseded(ctx context.Context, tx pgx.Tx, repo string, started time.Time, read string, facts ...any) (bool, error) {
+func (r *WindowReconcile) execUnlessSuperseded(ctx context.Context, repo string, queueStarted time.Time, read []any, statement string, args ...any) (pgconn.CommandTag, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
 	var superseded bool
-	switch err := tx.QueryRow(ctx, `select started > $2 from merge_window_queue_reads where repo = $1 for share`, repo, started).Scan(&superseded); {
+	switch err := tx.QueryRow(ctx, `select started > $2 from merge_window_queue_reads where repo = $1 for share`, repo, queueStarted).Scan(&superseded); {
 	case errors.Is(err, pgx.ErrNoRows):
-		return false, nil
 	case err != nil:
-		return false, err
+		return pgconn.CommandTag{}, err
 	}
 	if superseded {
 		r.logger.Info("dispatch: a newer merge window queue read stands; the read is not recorded",
-			append([]any{"repo", repo, "read", read, "started", started}, facts...)...)
+			append([]any{"repo", repo, "started", queueStarted}, read...)...)
+		return pgconn.CommandTag{}, nil
 	}
-	return superseded, nil
+	tag, err := tx.Exec(ctx, statement, args...)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return tag, tx.Commit(ctx)
 }
 
 func (r *WindowReconcile) markQueueUnread(ctx context.Context, repo windowRepo, cost *windowPassCost, started time.Time, cause string, delay time.Duration) error {

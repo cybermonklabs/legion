@@ -219,6 +219,145 @@ func TestARepositoryReadOfAHolderThatLostItsLeaseKeepsItsSuccessorsRules(t *test
 	}
 }
 
+// A former holder's read of a pull request's reviews that fails after its successor's refresh
+// confirmed them leaves them read, whether a later page of the reviews or the direct read failed:
+// the failed read's mark does not pass a facts row written after that read began.
+func TestAFailedReviewReadOfAHolderThatLostItsLeaseLeavesItsSuccessorsReviewsRead(t *testing.T) {
+	t.Parallel()
+	for _, page := range []bool{true, false} {
+		name := "a later page of the reviews"
+		if !page {
+			name = "the direct read"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			r, fake := newWindowTestReconcileWithoutRateLedger(t, &windowTestCI{present: true})
+			if err := r.Pass(ctx); err != nil {
+				t.Fatalf("the first pass: %v", err)
+			}
+			entered, release := make(chan struct{}), make(chan struct{})
+			answer := sync.OnceFunc(func() { close(release) })
+			var held atomic.Bool
+			stall := func() {
+				if held.CompareAndSwap(false, true) {
+					close(entered)
+					<-release
+				}
+			}
+			former := r.Refresh
+			fake.mu.Lock()
+			fake.direct[7] = windowTestPull(7, "main")
+			if page {
+				former = r.Pass
+				fake.pulls[0]["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-1"}
+				fake.beforeReviews = stall
+			} else {
+				fake.beforeDirect = stall
+			}
+			fake.mu.Unlock()
+			if !page {
+				recordWindowApproval(t, r, "alice", 7, 70)
+			}
+			done := make(chan error, 1)
+			go func() {
+				defer close(done)
+				done <- former(ctx)
+			}()
+			defer func() {
+				cancel()
+				answer()
+				<-done
+			}()
+			testwait.Receive(t, "the former holder's read of #7's reviews", entered)
+
+			if page {
+				recordWindowApproval(t, r, "alice", 7, 70)
+			}
+			successor := NewWindowReconcile(r.pool, r.github, r.ci, r.repos, r.logger)
+			successor.clock = clocktest.New(windowTestStart)
+			if err := successor.Refresh(ctx); err != nil {
+				t.Fatalf("the successor's refresh: %v", err)
+			}
+			read := func() string {
+				t.Helper()
+				return fmt.Sprintf("reviews unread %t, reviews %q", slices.Contains(windowFactsOf(t, r, 7).Facts.Unread, mergewindow.UnreadReviews), windowReviewLines(t, r))
+			}
+			const want = `reviews unread false, reviews ["#7 alice APPROVED"]`
+			if got := read(); got != want {
+				t.Fatalf("control: the successor's refresh left %s, want %s", got, want)
+			}
+
+			fake.mu.Lock()
+			fake.reviewsRefused, fake.directRefused = true, true
+			fake.mu.Unlock()
+			answer()
+			testwait.Receive(t, "the former holder's failed read", done)
+			if got := read(); got != want {
+				t.Fatalf("after the former holder's late failed read: %s, want its successor's %s", got, want)
+			}
+		})
+	}
+}
+
+// A former holder's read of a pull request's head row that answers after its successor marked the
+// pull request's state unread leaves that mark: the read clears only a mark no newer than its own
+// write of the facts row.
+func TestALateHeadRowReadOfAHolderThatLostItsLeaseKeepsItsSuccessorsStateMark(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r, fake := newWindowTestReconcileWithoutRateLedger(t, &windowTestCI{present: true})
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("the first pass: %v", err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	answer := sync.OnceFunc(func() { close(release) })
+	var held atomic.Bool
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPullAt(7, "main", "head-7b")}
+	fake.rest[7] = windowRESTPullAt(7, "an approved change", "main", "head-7b")
+	fake.beforeREST = func() {
+		if held.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
+	}
+	fake.mu.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		done <- r.Pass(ctx)
+	}()
+	defer func() {
+		cancel()
+		answer()
+		<-done
+	}()
+	testwait.Receive(t, "the former holder's read of #7's head row", entered)
+
+	recordWindowApproval(t, r, "bob", 7, 70)
+	successor := NewWindowReconcile(r.pool, r.github, r.ci, r.repos, r.logger)
+	successor.clock = clocktest.New(windowTestStart)
+	_ = successor.Refresh(ctx)
+	marked := func() bool {
+		t.Helper()
+		return slices.Contains(windowFactsOf(t, r, 7).Facts.Unread, mergewindow.UnreadState)
+	}
+	if !marked() {
+		t.Fatal("control: the successor's refresh, which GitHub answered no pull request #7, left #7's state read")
+	}
+
+	answer()
+	if err := testwait.Receive(t, "the former holder's pass", done); err != nil {
+		t.Fatalf("the former holder's pass: %v", err)
+	}
+	if !marked() {
+		t.Fatal("the former holder's late head row read cleared the state mark its successor's later read left")
+	}
+}
+
 func TestAReconcileWriteDoesNotUndoANewerEvent(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -265,7 +404,7 @@ func TestAReconciledRetargetInvalidatesTheLastQueuePlace(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				wrote, err := r.writePull(t.Context(), repo, windowGitHubPull{
+				wrote, _, err := r.writePull(t.Context(), repo, windowGitHubPull{
 					Number: 7, Head: "head-7", BaseRef: base, StackUnread: stackUnread,
 				}, true, started, nil, false)
 				if err != nil || !wrote {

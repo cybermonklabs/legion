@@ -605,7 +605,7 @@ func TestAnEventWrittenAfterAReadStartsSurvivesThatRead(t *testing.T) {
 			if err := testwait.Receive(t, "committed event", written); err != nil {
 				t.Fatal(err)
 			}
-			_, err = r.writePull(t.Context(), repo, windowGitHubPull{Number: 7, Head: "head-7", BaseRef: "main"}, true, started, nil, false)
+			_, _, err = r.writePull(t.Context(), repo, windowGitHubPull{Number: 7, Head: "head-7", BaseRef: "main"}, true, started, nil, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -649,7 +649,11 @@ func TestAMarkAnEventFencesWhileItWaitsOnTheRowAsksForOneRefresh(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := r.markReviewsUnread(t.Context(), repo, &windowPassCost{}, "the read of page 2 of its reviews failed", 7); err != nil {
+			started, err := r.windowClock(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.markReviewsUnread(t.Context(), repo, &windowPassCost{}, started, "the read of page 2 of its reviews failed", 7); err != nil {
 				t.Fatal(err)
 			}
 		}, true, true, 0, true, true},
