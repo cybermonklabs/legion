@@ -628,6 +628,12 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 // RowWords is the description policy refusals and the profiles command use for an allow row.
 func RowWords(row proxyrules.Allow) string {
 	words := row.Method + " " + row.PathPrefix
+	if row.PathExact != "" {
+		words = fmt.Sprintf("%s exact path %q", row.Method, row.PathExact)
+		if query, set := row.QueryExact.Value(); set {
+			words += fmt.Sprintf(" with raw query %q", query)
+		}
+	}
 	if row.Host != "" {
 		words += " on " + row.Host
 	}
