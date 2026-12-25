@@ -14,19 +14,22 @@ create table task_issue_custody (
 );
 
 create table task_take_requests (
-    issue text not null references task_issue_custody(issue) on delete cascade,
+    issue text not null,
+    team_run uuid not null references task_issue_custody(team_run) on delete cascade,
     task_key text not null,
     refused boolean not null default false,
     request_id uuid not null unique default gen_random_uuid(),
     readiness_revision bigint not null check (readiness_revision > 0),
+    outside_basis jsonb,
     attempt uuid,
-    primary key (issue, task_key, readiness_revision)
+    primary key (issue, task_key, team_run, readiness_revision)
 );
 
-create unique index unconfirmed_task_take on task_take_requests (issue, task_key) where attempt is null and not refused;
+create unique index unconfirmed_task_take on task_take_requests (issue, task_key, team_run) where attempt is null and not refused;
 
 create table task_agent_launches (
-    issue text not null references task_issue_custody(issue) on delete cascade,
+    issue text not null,
+    team_run uuid not null references task_issue_custody(team_run) on delete cascade,
     task_key text not null,
     attempt uuid not null,
     launch bigint not null check (launch > 0),

@@ -510,6 +510,7 @@ type Deps struct {
 	PaneDataDirs            func(c Claim) []string
 	TaskConfirmed           func(c Claim)
 	RecordStartFailure      func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)
+	BindTaskProcess         func(context.Context, Claim) error
 	LaunchStarted           func(c Claim) bool
 	SessionLost             func(c Claim, cause SessionLoss, detail string)
 	SessionStoreFault       func(c Claim, detail string)
@@ -2498,6 +2499,9 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 	if err != nil {
 		return runtime.Locator{}, wayNone, ghrepo.Repository{}, err
 	}
+	if err := m.bindTaskProcess(ctx, m.claim.Pending); err != nil {
+		return runtime.Locator{}, wayNone, ghrepo.Repository{}, err
+	}
 	if m.claim.SessionFile == "" && m.claim.Session == "" {
 		loc, err := m.spawn(ctx, spec)
 		return loc, wayNone, spec.Repository, err
@@ -2535,6 +2539,18 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
 	}
 	return loc, wayFile, spec.Repository, err
+}
+
+func (m *Machine) bindTaskProcess(ctx context.Context, delivery *Delivery) error {
+	if delivery == nil || delivery.TaskLaunch == nil {
+		return nil
+	}
+	if m.deps.BindTaskProcess == nil {
+		return fmt.Errorf("the launch of %s has no task process writer", m.claim.Token)
+	}
+	worker := m.claim
+	worker.Pending = delivery
+	return m.deps.BindTaskProcess(ctx, worker)
 }
 
 func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.SpawnSpec) (runtime.Locator, resumeWay, ghrepo.Repository, error) {

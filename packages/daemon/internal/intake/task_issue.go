@@ -18,9 +18,9 @@ type IssueHint struct {
 	Reload   bool
 }
 
-func taskIssueHint(project string, message jetstream.Msg) (IssueHint, bool, error) {
+func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(string) bool) (IssueHint, bool, error) {
 	key, _, named := subjectforms.IssueEventKey(message.Subject())
-	if !named || !projectIssueKey(key, project) {
+	if !named || !projectIssueKey(key, project) && (outsideIssue == nil || !outsideIssue(key)) {
 		return IssueHint{}, false, nil
 	}
 	var envelope envoyEnvelope
@@ -40,18 +40,18 @@ func taskIssueHint(project string, message jetstream.Msg) (IssueHint, bool, erro
 	}
 	hint := IssueHint{Issue: key, Revision: event.Seq, Event: id, Kind: event.Type}
 	switch event.Type {
-	case "workflow.task.changed", "check.state_changed", "issue.pull_request_attribution_changed":
+	case "workflow.task.changed", "workflow.task.dependency_changed", "check.state_changed", "issue.pull_request_attribution_changed":
 		hint.Reload = true
 	}
 	return hint, true, nil
 }
 
-func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, progress *consumerProgress) bool {
+func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, progress *consumerProgress, legacy func()) bool {
 	handoff := c.spec.HandoffIssue
 	if handoff == nil || progress != c.progress.dispatch {
 		return false
 	}
-	hint, ours, err := taskIssueHint(c.spec.Project, message)
+	hint, ours, err := taskIssueHint(c.spec.Project, message, c.spec.OutsideIssue)
 	if !ours {
 		return false
 	}
@@ -73,6 +73,10 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, pro
 			logMessage(c.spec.Logger, slog.LevelWarn, "intake: the issue worker could not settle the notification", message,
 				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "error", err)
 			c.returnIssueMessage(message)
+			return
+		}
+		if !projectIssueKey(hint.Issue, c.spec.Project) {
+			legacy()
 			return
 		}
 		if ackMessage(c.spec.Logger, message) {

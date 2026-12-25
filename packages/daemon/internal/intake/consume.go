@@ -84,9 +84,10 @@ type ConsumerSpec struct {
 
 	DispatchGivenUp func(issue string)
 
-	DispatchGap func()
+	DispatchGap  func()
 	HandoffIssue func(context.Context, IssueHint, func(error)) bool
-	GitHubGap   func(context.Context) error
+	OutsideIssue func(string) bool
+	GitHubGap    func(context.Context) error
 
 	HandlerLimit time.Duration
 	Logger       *slog.Logger
@@ -751,13 +752,15 @@ func (c *Consumers) beginConsumer(ctx context.Context, consumer jetstream.Consum
 			metadata = nil
 		}
 		lag.observe(message, metadata)
-		if c.handoffIssue(ctx, message, progress) {
-			return
+		legacy := func() {
+			run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
+				remade: c.remade, refused: refused, applied: applied}
+			if consumeMessage(ctx, message, metadata, run, handlers) {
+				progress.handle(c.spec.Clock.Now())
+			}
 		}
-		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
-			remade: c.remade, refused: refused, applied: applied}
-		if consumeMessage(ctx, message, metadata, run, handlers) {
-			progress.handle(c.spec.Clock.Now())
+		if !c.handoffIssue(ctx, message, progress, legacy) {
+			legacy()
 		}
 	}, jetstream.PullMaxMessages(consumerFetchBatch))
 }

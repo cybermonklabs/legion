@@ -2138,6 +2138,18 @@ export const LegionTaskStopRequest = z.strictObject({
   task: nonEmptyString,
 });
 
+export const LegionTaskTakeRequest = z.strictObject({
+  grantId: nonEmptyString,
+  issue: nonEmptyString,
+  task: nonEmptyString,
+});
+
+export const LegionTaskTakeResponse = z.object({
+  issue: nonEmptyString,
+  task: nonEmptyString,
+  attempt: nonEmptyString,
+});
+
 export const LegionDefectReportRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

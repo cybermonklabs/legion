@@ -94,6 +94,7 @@ type Options struct {
 	AwaitRecovery           func(repo, tree, child, parent string) bool
 	Record                  record.Store
 	Dispatch                dispatch.Client
+	TakeTask                TaskTaker
 	ClaimReady              func(c supervise.Claim)
 	HandoffCompleted        func(issue, task string)
 	ConfirmReportedMerge    func(ctx context.Context, pr record.PullRequest, head, mergeCommit string) (bool, error)
@@ -187,6 +188,7 @@ type server struct {
 	await                     func(repo, tree, child, parent string) bool
 	records                   record.Store
 	dispatch                  dispatch.Client
+	taskTaker                 TaskTaker
 	claimReady                func(c supervise.Claim)
 	handoffCompleted          func(issue, task string)
 	confirmReportedMerge      func(context.Context, record.PullRequest, string, string) (bool, error)
@@ -282,6 +284,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		await:                    opts.AwaitRecovery,
 		records:                  opts.Record,
 		dispatch:                 opts.Dispatch,
+		taskTaker:                opts.TakeTask,
 		claimReady:               opts.ClaimReady,
 		handoffCompleted:         opts.HandoffCompleted,
 		confirmReportedMerge:     opts.ConfirmReportedMerge,
@@ -408,6 +411,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/agents/resume", s.resumeAgent},
 		{"POST /legion/v1/gates/register", s.gateRegister},
 		{"POST /legion/v1/plans/register", s.registerPlan},
+		{"POST " + taskTakePath, s.takeTask},
 		{"POST /legion/v1/tasks/stop", s.stopTask},
 		{"POST /legion/v1/waves/release", s.waveRelease},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},

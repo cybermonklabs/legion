@@ -60,6 +60,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var claimTasks api.ClaimTaskReader
 	var completions workflowcore.CompletionRunner
 	var workingCopyArg func(record.Issue, string) string
+	var takeTask api.TaskTaker
 	var repositoryRoles func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error)
 	if workflow != nil {
 		catchUps = workflow.catchUps
@@ -85,6 +86,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		claimTasks = workflow.engine
 		workingCopyArg = workflow.engine.WorkingCopyArg
 		repositoryRoles = workflow.repositoryRoleDefinitions()
+		takeTask = s.taskTaker(workflow)
 	}
 	var keeper *controllerKeeper
 	if cfg.ControllerLaunch == config.ControllerLaunchDaemon {
@@ -142,6 +144,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		AwaitRecovery:           await,
 		Record:                  records,
 		Dispatch:                client,
+		TakeTask:                takeTask,
 		Tokens:                  tokens,
 		RepositoryVisibility:    visibility.read,
 		Served:                  p.repositories.servesRepository,

@@ -203,6 +203,11 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		WorkingCopy:             p.workingCopy,
 		TreeClosable:            p.treeClosable,
 		ClaimActivity:           st.ClaimActivity,
+		BindTaskProcess: func(ctx context.Context, worker supervise.Claim) error {
+			pending := worker.Pending
+			return st.BindTaskProcess(ctx, store.SavedTaskLaunch{TaskLaunch: *pending.TaskLaunch,
+				TaskLaunchProof: pending.TaskLaunchProof, Claim: worker.Token}, worker.Generation)
+		},
 		LaunchStarted:           p.launchStarted,
 		SessionLost:             p.sessionLost,
 		SessionStoreFault:       p.sessionStoreFault,

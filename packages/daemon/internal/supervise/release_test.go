@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -16,6 +17,67 @@ type cancelAtCheckLaunch struct {
 func (s cancelAtCheckLaunch) CheckLaunch(ctx context.Context, _ Claim) error {
 	s.cancel()
 	return ctx.Err()
+}
+
+func TestTaskLaunchBindsItsExactProcessBeforeSpawn(t *testing.T) {
+	t.Parallel()
+	for _, refused := range []bool{true, false} {
+		h := newBareHarness(t)
+		c := queuedClaim()
+		c.Generation = 1
+		launch := claim.TaskLaunch{Issue: c.Issue, Task: "work", Attempt: "attempt", Launch: 1}
+		proof := claim.TaskLaunchProof{TeamRun: "executing-team", BindingID: "binding"}
+		c.Pending = &Delivery{ID: "task", Task: "Do work", TaskLaunch: &launch, TaskLaunchProof: proof}
+		errReleased := errors.New("the task launch ended before binding")
+		h.deps.BindTaskProcess = func(_ context.Context, worker Claim) error {
+			h.wantCalls("Spawn", 0)
+			if worker.Generation != c.Generation || worker.Pending.TaskLaunch == nil || *worker.Pending.TaskLaunch != launch ||
+				worker.Pending.TaskLaunchProof != proof {
+				t.Fatalf("process binding changed the task launch: %+v", worker.Pending)
+			}
+			if refused {
+				return errReleased
+			}
+			return nil
+		}
+		h.start(c)
+		_, _, _, err := h.m.start(h.ctx, "boot-token")
+		if refused {
+			if !errors.Is(err, errReleased) {
+				t.Fatalf("binding for an ended launch returned %v", err)
+			}
+			h.wantCalls("Spawn", 0)
+		} else {
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.wantCalls("Spawn", 1)
+		}
+	}
+}
+
+func TestTaskDeliveryBindsAReusedProcessBeforePublishingWork(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	c := fixture(StateReady)
+	launch := claim.TaskLaunch{Issue: c.Issue, Task: "work", Attempt: "attempt", Launch: 1}
+	proof := claim.TaskLaunchProof{TeamRun: "executing-team", BindingID: "binding"}
+	refused := errors.New("the task launch was closed")
+	h.deps.BindTaskProcess = func(_ context.Context, worker Claim) error {
+		if worker.Generation != c.Generation || worker.Pending.TaskLaunch == nil || *worker.Pending.TaskLaunch != launch ||
+			worker.Pending.TaskLaunchProof != proof {
+			t.Fatalf("the existing worker was bound to another launch: %+v", worker.Pending)
+		}
+		return refused
+	}
+	h.start(c)
+	request := RequestDeliver{Claim: c.Token, Task: "Do work", TaskLaunch: &launch, TaskLaunchProof: proof}
+	if err := h.m.queue(h.ctx, request); !errors.Is(err, refused) {
+		t.Fatalf("delivery for a closed launch returned %v", err)
+	}
+	if _, published := h.store.delivery(c.Token); published {
+		t.Fatal("a delivery was published for a closed launch on a reused process")
+	}
 }
 
 func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGeneration(t *testing.T) {

@@ -373,6 +373,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/agents/suspend":                           stops,
 		"POST /legion/v1/gates/register":                           rolesOwn,
 		"POST /legion/v1/plans/register":                           rolesOwn,
+		"POST /legion/v1/tasks/take":                               "the task scheduler checks the project's launch permission before the take and again before a task starts",
 		"POST /legion/v1/tasks/stop":                               rolesOwn,
 		"POST /legion/v1/waves/release":                            rolesOwn,
 		"POST /legion/v1/phase/backward":                           rolesOwn,

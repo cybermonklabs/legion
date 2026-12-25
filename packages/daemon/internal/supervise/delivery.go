@@ -369,6 +369,11 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	if request.TaskLaunch != nil {
 		launch := *request.TaskLaunch
 		d.TaskLaunch, d.TaskLaunchProof = &launch, request.TaskLaunchProof
+		if m.claim.Locator != nil {
+			if err := m.bindTaskProcess(ctx, &d); err != nil {
+				return err
+			}
+		}
 	}
 	if request.Row > 0 || request.Entry > 0 || request.PhaseAssignment {
 		stored := m.stored()
