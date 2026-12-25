@@ -479,6 +479,7 @@ Each is filed by the signature of the value: a method value's has no receiver, a
 A method expression given to the blank identifier is the body `ssa.Program.MethodValue` gives the method on the expression's receiver type, entered with the first argument as the receiver; one of an interface's method, and a generic function given to the blank identifier, whose instance SSA does not build, are values the walk cannot see.
 A candidate outside the repository is classified as a callee outside it, as a call of it would be.
 Each round of a fixpoint reads every call it files candidates for, and every call whose results then do not resolve, before it walks any of them.
+A test's own fixpoint reads, in each round and once it is quiet, every call of a body it or a layer under it reached, and of the seed's bodies only the calls it changed: a call it gave a callee, a call of a method of an interface whose receiver location it added a value to, and a start of a `synctest` bubble; the seed's own fixpoint settled every other call of its bodies, and a test's fixpoint only adds to the seed, so such a call reads there what it read in the seed.
 The binary's own fixpoint, which the walks read, takes no candidates.
 A candidate matters only to a call that does not resolve in a bubble, in a logic package whose test binary links NATS, or whose candidates can start a bubble, and each of those gives the test its own fixpoint.
 

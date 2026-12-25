@@ -821,7 +821,7 @@ func (g *generator) site(instr ssa.CallInstruction) *callSite {
 	saved := g.node
 	g.node = owner
 	defer func() { g.node = saved }()
-	s := &callSite{holder: owner}
+	s := &callSite{holder: owner, index: len(owner.tmpl.calls)}
 	g.sites[instr] = s
 	owner.tmpl.calls = append(owner.tmpl.calls, s)
 	s.call = g.callExpr(instr)

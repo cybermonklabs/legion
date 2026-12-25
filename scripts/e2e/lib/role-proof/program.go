@@ -276,7 +276,9 @@ type write struct {
 }
 
 type callSite struct {
-	holder   *funcNode
+	holder *funcNode
+	// index is the site's place among its holder template's calls.
+	index    int
 	call     *ast.CallExpr
 	callee   []source
 	iface    types.Type
