@@ -68,6 +68,7 @@ import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/
 import { KeyHints } from "../shell/ShortcutHelp";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { signedInLogin } from "../writes/write-store";
+import { useAnswerCardPreview } from "./AnswerCardPreference";
 import { AskHitStatus } from "./AskHitStatus";
 import { NEW_ISSUE_GROUP_ID, useNewIssueOffer } from "./NewIssueOffer";
 import { barNoteClassName, type Offer, type OfferRow } from "./offer";
@@ -566,8 +567,10 @@ function PaletteDialog({
   const keyOrTitle =
     /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) ||
     results.some((result) => searchResultTitle(result)?.toLowerCase() === needle);
-  const configured = useQuery(goingCapabilityQuery()).data?.answer.configured;
-  const answerAllowed = queryEnabled && !keyOrTitle;
+  const [answerCard] = useAnswerCardPreview();
+  const configured = useQuery({ ...goingCapabilityQuery(), enabled: answerCard }).data?.answer
+    .configured;
+  const answerAllowed = answerCard && queryEnabled && !keyOrTitle;
   const login = whoAmI.data?.login;
   const project = filters.project ?? "";
   const [cardInput] = useState(() => ({ current: { context: scope.context, words: searchText } }));

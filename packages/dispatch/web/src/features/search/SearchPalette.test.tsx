@@ -2640,3 +2640,45 @@ test("a hit's snippet hides only the comments the server names as the task form'
     view.queryClient.clear();
   }
 });
+
+const ANSWER_CARD_KEY = "dispatch.search.answer-card:alice";
+
+async function askAfterAPause(answerCard: boolean) {
+  const user = userOnFakeClock();
+  if (answerCard) window.localStorage.setItem(ANSWER_CARD_KEY, "on");
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
+    answer: { configured: false, model: "" },
+    model_configured: false,
+  });
+  const view = renderPalette({ queryClient: signedInClient() });
+  try {
+    await searchFor(user, "where does the astrolabe log stand");
+    await tick(MEANING_PAUSE_MS);
+    await settle();
+    return {
+      capabilityReads: capability.mock.calls.length,
+      card: screen.queryByTestId("going-answer"),
+      note: screen.queryByTestId("going-cannot-answer"),
+    };
+  } finally {
+    window.localStorage.removeItem(ANSWER_CARD_KEY);
+    search.mockRestore();
+    capability.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+}
+
+test("with the answer card preview off, a paused question draws no card and reads no capability", async () => {
+  const off = await askAfterAPause(false);
+  expect(off.capabilityReads).toBe(0);
+  expect(off.card).toBeNull();
+  expect(off.note).toBeNull();
+});
+
+test("with the answer card preview on, the same question reads the capability and says no model answers", async () => {
+  const on = await askAfterAPause(true);
+  expect(on.capabilityReads).toBe(1);
+  expect(on.note?.textContent).toBe("Answers are off on this Dispatch: it has no answering model.");
+});

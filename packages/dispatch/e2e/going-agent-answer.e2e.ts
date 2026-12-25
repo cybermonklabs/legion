@@ -1,4 +1,5 @@
 /** @stack real The bar searches a real Dispatch; these rows supply fixed answer frames at the HTTP boundary. */
+import { withAnswerCard } from "./answer-card-option";
 import { createIssue, createProject } from "./api";
 import { modKey } from "./keyboard-palette";
 import { expect, test } from "./test";
@@ -6,12 +7,13 @@ import { asUser } from "./users";
 
 for (const [name, text] of [
   ["brief", "The quasar log is ready."],
-  ["longer", "The quasar log is ready. ".repeat(24) + "The final entry is here."],
+  ["longer", `${"The quasar log is ready. ".repeat(24)}The final entry is here.`],
 ] as const) {
   test(`a ${name} answer streams above the hits without opening a panel`, async ({ browser }) => {
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", title: "Quasar log" });
     const context = await asUser(browser, "alice");
+    await withAnswerCard(context, "alice");
     try {
       const page = await context.newPage();
       const writes: string[] = [];
@@ -74,7 +76,8 @@ for (const [name, text] of [
       expect(resumed).toEqual(name === "longer" ? ["0", "1"] : ["0"]);
       const cardBox = await card.boundingBox();
       const hitBox = await hit.boundingBox();
-      expect(cardBox!.y + cardBox!.height).toBeLessThanOrEqual(hitBox!.y);
+      if (cardBox === null || hitBox === null) throw new Error("the card or the hit drew no box");
+      expect(cardBox.y + cardBox.height).toBeLessThanOrEqual(hitBox.y);
       await expect(bar.locator("#search-option-line")).toHaveCount(0);
       await expect(card.getByRole("button", { name: "Open in panel" })).toHaveCount(0);
       expect(writes).toEqual([]);
