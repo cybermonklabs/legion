@@ -461,7 +461,7 @@ func (s *supervision) readAct(ctx context.Context, r store.PodReplacement, name 
 		return runtime.ActUncertain, nil
 	}
 	state := runtime.ActUncertain
-	err := reader.ReadAct(ctx, r.Issue, name, r.Act, func(ctx context.Context, read runtime.ActState) error {
+	decide := func(ctx context.Context, read runtime.ActState) error {
 		state = read
 		if read != runtime.ActNotMade {
 			return nil
@@ -470,6 +470,12 @@ func (s *supervision) readAct(ctx context.Context, r store.PodReplacement, name 
 			return err
 		}
 		return s.supervisor.store.ForgetPodReplacement(ctx, s.plan.project, r.Issue, r.Operation)
-	})
+	}
+	var err error
+	if name == "" {
+		err = reader.ReadSharedAct(ctx, r.Issue, r.Act, decide)
+	} else {
+		err = reader.ReadAct(ctx, r.Issue, name, r.Act, decide)
+	}
 	return state, err
 }

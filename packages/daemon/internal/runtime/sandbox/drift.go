@@ -408,6 +408,19 @@ func (r *Runtime) ReadAct(ctx context.Context, issue, name string, act runtime.R
 			return decide(ctx, runtime.ActUncertain)
 		}
 	}
+	return r.readActAt(ctx, issue, name, act, decide)
+}
+
+// ReadSharedAct reads records whose format only permits the issue's shared Sandbox.
+func (r *Runtime) ReadSharedAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+	name, err := r.issueSandbox(issue)
+	if err != nil {
+		return fmt.Errorf("sandbox runtime: read an act on the pod of %s: %w", issue, err)
+	}
+	return r.readActAt(ctx, issue, name, act, decide)
+}
+
+func (r *Runtime) readActAt(ctx context.Context, issue, name string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
 	release, free := r.tryLockPod(name)
 	if !free {
 		return runtime.ErrTurnBusy

@@ -141,6 +141,7 @@ const (
 
 type ActReader interface {
 	ReadAct(ctx context.Context, issue, sandbox string, act RecordedAct, decide func(context.Context, ActState) error) error
+	ReadSharedAct(ctx context.Context, issue string, act RecordedAct, decide func(context.Context, ActState) error) error
 }
 
 var ErrTurnBusy = errors.New("another holds the pod's launch turn")

@@ -174,6 +174,10 @@ func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(cont
 	return nil
 }
 
+func (r *Runtime) ReadSharedAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+	return r.ReadAct(ctx, issue, "", act, decide)
+}
+
 func (r *Runtime) ReadAct(ctx context.Context, issue, _ string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
 	if !r.turn.TryLock() {
 		return runtime.ErrTurnBusy
