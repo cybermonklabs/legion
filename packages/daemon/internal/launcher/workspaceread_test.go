@@ -76,7 +76,7 @@ func TestWorkspaceReadHelper(t *testing.T) {
 		os.Exit(2)
 	}
 	roleSystemRoot, virtualRoot, virtualStateDir = plan.SystemRoot, plan.VirtualRoot, plan.VirtualStateDir
-	if err := WorkspaceRead(plan.Cover, plan.MicroVM, plan.Dir, plan.Issue, time.Duration(plan.BudgetMs)*time.Millisecond, plan.AllHeads, plan.MergedHeads, os.Stdout); err != nil {
+	if err := WorkspaceRead(plan.Cover, plan.MicroVM, plan.Dir, plan.Issue, time.Duration(plan.BudgetMs)*time.Millisecond, plan.AllHeads, plan.MergedHeads, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
@@ -93,6 +93,82 @@ func newReadFixture(t *testing.T, root, home string) readFixture {
 	run := fixturegit.Isolated(t, home)
 	clone, ws := layIssueDisk(t, run, root)
 	return readFixture{root: root, clone: clone, ws: ws, run: run}
+}
+
+func readWith(ctx context.Context, start procgroup.Starter, dir, issue, home string, budget time.Duration, allHeads bool, mergedHeads []string) (string, bool, []string, error) {
+	answer, err := readWithOrigin(ctx, start, dir, home, budget, shimwire.WorkspaceWork{Issue: issue, AllHeads: allHeads, MergedHeads: mergedHeads})
+	return answer.Head, answer.Changed, answer.Work, err
+}
+
+//nolint:paralleltest // The contained case replaces workspaceReadLaunch.
+func TestTheLauncherReadsAChunkedOriginSnapshot(t *testing.T) {
+	requireAllHeadsGit(t)
+	root := namespaceScratch(t, "")
+	f := newReadFixture(t, root, filepath.Join(root, "home"))
+	base := f.run.Run(f.clone, "git", "rev-parse", "refs/remotes/origin/main")
+	tree := f.run.Run(f.clone, "git", "rev-parse", base+"^{tree}")
+	ancestor := f.run.Run(f.clone, "git", "commit-tree", tree, "-p", base, "-m", "ancestor of published work")
+	published := f.run.Run(f.clone, "git", "commit-tree", tree, "-p", ancestor, "-m", "published work")
+	originTip := f.run.Run(f.clone, "git", "commit-tree", tree, "-p", published, "-m", "published descendant without a local ref")
+	local := f.run.Run(f.clone, "git", "commit-tree", tree, "-p", base, "-m", "unpublished work")
+	f.run.Run(f.clone, "git", "update-ref", "refs/archive/published", published)
+	f.run.Run(f.clone, "git", "update-ref", "refs/archive/local", local)
+
+	for _, contained := range []bool{false, true} {
+		t.Run(fmt.Sprintf("contained=%t", contained), func(t *testing.T) {
+			var conn *roleConn
+			if contained {
+				requireRoleNamespaces(t)
+				useContainedWorkspaceRead(t)
+				conn = newFleetOf(t, Config{Workspace: f.ws}, "tester").role("tester")
+			} else {
+				conn = newSessionRig(t, Config{Workspace: f.ws}).roleConn
+			}
+			if !conn.hello.ComparesOrigin {
+				t.Fatalf("launcher %s did not advertise origin comparison", conn.hello.LauncherID)
+			}
+			read := shimwire.WorkspaceWork{ID: "without-origin", Issue: "LEGION-208", TimeoutMs: 120_000, AllHeads: true}
+			control, ok := conn.answer(read).(shimwire.WorkspaceWorkResult)
+			if !ok || !control.OK || control.OriginCompared || control.Count != 3 || !slices.Contains(control.Commits, ancestor) ||
+				!slices.Contains(control.Commits, published) || !slices.Contains(control.Commits, local) {
+				t.Fatalf("workspace without origin tips = %+v, want the ancestor %s, published tip %s and unpublished sibling %s", control, ancestor, published, local)
+			}
+
+			read.ID = "empty-origin"
+			read.OriginTips = []string{}
+			empty, ok := conn.answer(read).(shimwire.WorkspaceWorkResult)
+			if !ok || !empty.OK || !empty.OriginCompared || empty.Count != 4 || !slices.Contains(empty.Commits, base) ||
+				!slices.Contains(empty.Commits, ancestor) || !slices.Contains(empty.Commits, published) || !slices.Contains(empty.Commits, local) {
+				t.Fatalf("workspace with a verified empty origin = %+v, want the cached base %s and all three local commits", empty, base)
+			}
+
+			read.ID = "invalid-origin"
+			read.OriginTips = []string{"--all"}
+			refused, ok := conn.answer(read).(shimwire.WorkspaceWorkResult)
+			if !ok || refused.OK || refused.ID != read.ID || refused.Error == "" {
+				t.Fatalf("workspace read with a non-object ID = %+v, want a refusal", refused)
+			}
+
+			read.ID = "with-origin"
+			read.OriginTips = []string{originTip, strings.Repeat("f", 64)}
+			for i := range 30_000 {
+				read.OriginTips = append(read.OriginTips, fmt.Sprintf("%040x", i+1))
+			}
+			if err := conn.writer.WriteFrame(read); !errors.Is(err, shimwire.ErrLineTooLong) {
+				t.Fatalf("send the test snapshot on one line: %v, want it to exceed the line limit", err)
+			}
+			if err := conn.writer.WriteChunkableFrame(t.Context(), read.ID, read); err != nil {
+				t.Fatal(err)
+			}
+			got, ok := conn.reply().(shimwire.WorkspaceWorkResult)
+			wantHeld := []string{base, ancestor, published}
+			if !ok || !got.OK || !got.AllHeads || !got.OriginCompared || got.ID != read.ID || got.Changed ||
+				got.Count != 1 || !slices.Equal(got.Commits, []string{local}) ||
+				!slices.Equal(slices.Sorted(slices.Values(got.OriginHeld)), slices.Sorted(slices.Values(wantHeld))) {
+				t.Fatalf("workspace with origin tips = %+v, want only %s as work and %v held by origin", got, local, wantHeld)
+			}
+		})
+	}
 }
 
 //nolint:paralleltest // it writes the package variable workspaceReadLaunch.
@@ -516,7 +592,8 @@ func TestAMicroVMLaunchersWorkspaceReadEndsEveryProcessItStarted(t *testing.T) {
 	fixture := newReadFixture(t, root, filepath.Join(root, "home"))
 	cover := coverUnder(t, filepath.Join(root, "cover"))
 	read := func() (string, bool, []string, error) {
-		return workspaceReadInNamespace(context.Background(), &pidGuard{}, true, cover, fixture.ws, "LEGION-208", time.Minute, false, nil)
+		answer, err := workspaceReadInNamespace(context.Background(), &pidGuard{}, true, cover, fixture.ws, shimwire.WorkspaceWork{Issue: "LEGION-208"}, time.Minute)
+		return answer.Head, answer.Changed, answer.Work, err
 	}
 	if head, changed, work, err := read(); err != nil || head == "" || changed || len(work) != 0 {
 		t.Fatalf("a microVM pod's read of a clean workspace = %q, %v, %q, %v; want its working copy and no work", head, changed, work, err)

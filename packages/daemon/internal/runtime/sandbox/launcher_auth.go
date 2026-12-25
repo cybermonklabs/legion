@@ -145,7 +145,11 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		if err != nil || r.sandboxOf(token) != hello.Sandbox {
 			return nil, shimwire.LauncherHelloAck{}, "launcher credential does not name this pod's role"
 		}
-		return r.launchers.accept(token, credential.issue, keptVolumeSince(view.sandbox), hello), r.launcherHelloAck(kind, hello), ""
+		session := r.launchers.accept(token, credential.issue, keptVolumeSince(view.sandbox), hello)
+		if pod := r.storedPod(hello.Sandbox); pod == nil || string(pod.UID) != hello.PodUID {
+			r.launchers.forgetPod(hello.PodUID)
+		}
+		return session, r.launcherHelloAck(kind, hello), ""
 	}
 }
 

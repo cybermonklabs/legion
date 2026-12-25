@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  An update round can replace a paused pod when its launcher supports the full origin comparison and all workspace commits are published. If a size limit or an older reader's merged-head limit prevents a complete comparison, the log and any keep notice name the limit.
+time: 2026-12-25T09:11:59Z
+custom:
+  Issue: INFRA-3570

@@ -407,13 +407,14 @@ func (e *NoWorkspaceReaderError) Error() string {
 func (e *NoWorkspaceReaderError) Is(target error) bool { return target == ErrNoWorkspaceReader }
 
 type WorkspaceWork struct {
-	Head        string
-	Changed     bool
-	Commits     []string
-	Count       int
-	PodUID      string
-	MergedHeads []string
-	OriginHeld  []string
+	Head                  string
+	Changed               bool
+	Commits               []string
+	Count                 int
+	PodUID                string
+	MergedHeads           []string
+	OriginHeld            []string
+	OriginComparisonLimit string
 }
 
 func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
@@ -428,9 +429,13 @@ func ReadAttrs(by string, allHeads bool, pod string, work WorkspaceWork, err err
 	if work.HoldsWork() {
 		found = "found work"
 	}
-	return []any{"workspaceRead", found, "workspaceReadBy", by, "workspaceReadScope", scope, "workspaceReadPod", pod,
+	attrs := []any{"workspaceRead", found, "workspaceReadBy", by, "workspaceReadScope", scope, "workspaceReadPod", pod,
 		"workspaceHead", work.Head, "workspaceChanged", work.Changed, "workspaceCommits", work.Commits, "workspaceCommitCount", work.Count,
 		"workspaceMergedHeads", work.MergedHeads, "workspaceOriginHeld", work.OriginHeld}
+	if work.OriginComparisonLimit != "" {
+		attrs = append(attrs, "workspaceOriginComparisonLimit", work.OriginComparisonLimit)
+	}
+	return attrs
 }
 
 var ErrWorkspaceSideHeadsNotRead = errors.New("workspace reader did not affirm that its read counted side heads")
@@ -445,7 +450,7 @@ func WorkspaceWorkOf(answer shimwire.WorkspaceWorkResult) (work WorkspaceWork, r
 	if !answer.SideHeads && !answer.AllHeads && !answer.Changed && answer.Count == 0 {
 		return WorkspaceWork{}, "", ErrWorkspaceSideHeadsNotRead
 	}
-	return WorkspaceWork{Head: answer.Head, Changed: answer.Changed, Commits: answer.Commits, Count: answer.Count}, "", nil
+	return WorkspaceWork{Head: answer.Head, Changed: answer.Changed, Commits: answer.Commits, Count: answer.Count, OriginHeld: answer.OriginHeld}, "", nil
 }
 
 type KeptPodStart func(ctx context.Context, issue, podUID string, keptSince time.Time) error

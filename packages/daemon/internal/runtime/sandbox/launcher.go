@@ -39,8 +39,9 @@ type LeakCheckReader interface {
 func (r *Runtime) LeakCheck() LeakCheckReader { return r.launchers.leakCheck }
 
 type launchers struct {
-	mu       sync.Mutex
-	sessions map[claim.Token]*launcherSession
+	mu                sync.Mutex
+	sessions          map[claim.Token]*launcherSession
+	podComparesOrigin map[string]bool
 
 	leakCheckSetting leakguard.Setting
 	leakCheck        LeakCheckReader
@@ -62,6 +63,7 @@ type launcherSession struct {
 	podUID           string
 	resumesBySession bool
 	readsWorkspace   bool
+	comparesOrigin   bool
 	credentialWait   bool
 
 	mu                 sync.Mutex
@@ -77,18 +79,20 @@ type launcherSession struct {
 
 func newLaunchers(setting leakguard.Setting, leakCheck LeakCheckReader, keptStart runtime.KeptPodStart, guardKilled runtime.MemoryGuardKilled,
 	controllerKilled runtime.ControllerMemoryGuardKilled, volume runtime.VolumeReported, log *slog.Logger) *launchers {
-	return &launchers{sessions: map[claim.Token]*launcherSession{}, leakCheckSetting: setting, leakCheck: leakCheck, leakCheckHop: leakCheckHopBound,
-		keptStart: keptStart, memoryKills: newMemoryKillQueues(guardKilled, controllerKilled, log), volume: volume, log: log}
+	return &launchers{sessions: map[claim.Token]*launcherSession{}, podComparesOrigin: map[string]bool{},
+		leakCheckSetting: setting, leakCheck: leakCheck, leakCheckHop: leakCheckHopBound, keptStart: keptStart,
+		memoryKills: newMemoryKillQueues(guardKilled, controllerKilled, log), volume: volume, log: log}
 }
 
 func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello) *launcherSession {
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
+		readsWorkspace: hello.ReadsWorkspace, comparesOrigin: hello.ComparesOrigin, credentialWait: hello.CredentialWait}
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s
+	d.podComparesOrigin[hello.PodUID] = d.podComparesOrigin[hello.PodUID] || hello.ComparesOrigin
 	d.mu.Unlock()
 	if old != nil {
 		old.close()
@@ -192,6 +196,19 @@ func (d *launchers) remove(token claim.Token, session *launcherSession) {
 	}
 }
 
+func (d *launchers) forgetPod(podUID string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.podComparesOrigin, podUID)
+}
+
+func (d *launchers) knownLegacyPod(podUID string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	compares, known := d.podComparesOrigin[podUID]
+	return known && !compares
+}
+
 func (d *launchers) state(token claim.Token, podUID string) (shimwire.LauncherState, bool) {
 	d.mu.Lock()
 	session := d.sessions[token]
@@ -249,7 +266,7 @@ func (d *launchers) podLaunchers(issue, podUID string) (reader *launcherSession,
 		switch {
 		case !session.readsWorkspace:
 			silent = append(silent, session.token)
-		case reader == nil:
+		case reader == nil || (!reader.comparesOrigin && session.comparesOrigin):
 			reader = session
 		}
 	}
@@ -270,21 +287,33 @@ func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads b
 }
 
 func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	work, err := r.launcherWorkspaceRead(ctx, issue, pod, allHeads, mergedHeads)
-	if err != nil {
-		return work, err
-	}
-	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
-		return r.launcherWorkspaceRead(ctx, issue, pod, allHeads, heads)
-	}), nil
+	return r.launcherWorkspaceRead(ctx, issue, pod, allHeads, mergedHeads, func(heads []string) (runtime.WorkspaceWork, error) {
+		return r.launcherWorkspaceRead(ctx, issue, pod, allHeads, heads, nil)
+	})
 }
 
-func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string, reread workspaceReread) (runtime.WorkspaceWork, error) {
 	session, silent := r.launchers.podLaunchers(issue, pod)
 	if session == nil {
 		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent, nil, nil)
 	}
-	return r.launcherRead(ctx, issue, pod, session, allHeads, mergedHeads)
+	return r.readLauncherWorkspace(ctx, issue, pod, session, allHeads, mergedHeads, reread)
+}
+
+func (r *Runtime) readLauncherWorkspace(ctx context.Context, issue, pod string, session *launcherSession, allHeads bool, mergedHeads []string, reread workspaceReread) (runtime.WorkspaceWork, error) {
+	if session.comparesOrigin && r.originTips != nil {
+		return r.compareLauncherOrigin(ctx, issue, pod, session, allHeads, mergedHeads)
+	}
+	work, err := r.launcherRead(ctx, issue, pod, session, allHeads, mergedHeads, nil)
+	if errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead) && !allHeads {
+		allHeads = true
+		work, err = r.launcherRead(ctx, issue, pod, session, allHeads, mergedHeads, nil)
+	}
+	if err != nil || reread == nil {
+		return work, err
+	}
+	work = r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, reread)
+	return r.workspaceReadWithoutComparison(issue, work)
 }
 
 func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, unasked []claim.Token) error {
@@ -310,11 +339,11 @@ func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, una
 	return &runtime.NoWorkspaceReaderError{Issue: issue, PodUID: pod, Evidence: evidence, ShimRefused: len(shims) > 0}
 }
 
-func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *launcherSession, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *launcherSession, allHeads bool, mergedHeads, originTips []string) (runtime.WorkspaceWork, error) {
 	none := runtime.WorkspaceWork{PodUID: pod}
 	id := rand.Text()
 	budget := runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout)
-	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(budget.Milliseconds()), AllHeads: allHeads, MergedHeads: mergedHeads}
+	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(budget.Milliseconds()), AllHeads: allHeads, MergedHeads: mergedHeads, OriginTips: originTips}
 	if err := frame.Validate(); err != nil {
 		return none, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
@@ -331,10 +360,11 @@ func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *
 	if result.OK && allHeads && !result.AllHeads {
 		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher did not make the all-head read a disk a pause holds needs: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
 	}
+	if result.OK && result.OriginCompared != (originTips != nil) {
+		return none, fmt.Errorf("read %s's workspace through launcher %s: its reply did not match the requested origin comparison", issue, session.token)
+	}
 	work, refused, err := runtime.WorkspaceWorkOf(result)
 	switch {
-	case errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead) && !allHeads:
-		return r.launcherRead(ctx, issue, pod, session, true, mergedHeads)
 	case err != nil:
 		return none, fmt.Errorf("read %s's workspace through launcher %s: %w", issue, session.token, err)
 	case refused != "":
@@ -433,7 +463,12 @@ func (d *launchers) writeFrame(ctx context.Context, session *launcherSession, fr
 		defer close(cut)
 		_ = session.conn.SetWriteDeadline(time.Now())
 	})
-	err := session.write.WriteFrame(frame)
+	var err error
+	if read, ok := frame.(shimwire.WorkspaceWork); ok && len(read.OriginTips) > 0 {
+		err = session.write.WriteChunkableFrame(ctx, read.ID, read)
+	} else {
+		err = session.write.WriteFrame(frame)
+	}
 	if !stop() {
 		<-cut
 	}

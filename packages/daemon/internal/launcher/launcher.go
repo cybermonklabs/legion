@@ -297,7 +297,7 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
-		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true,
+		ResumesBySession: true, ReadsWorkspace: true, ComparesOrigin: true, ActsAfterGiveUp: true,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -397,7 +397,7 @@ func newCommandQueue() *commandQueue {
 
 func (q *commandQueue) read(reader *shimwire.Reader, decoded func(shimwire.Frame)) {
 	for {
-		frame, err := readFrame(reader)
+		frame, err := reader.ReadLauncherCommand()
 		if decoded != nil && err == nil {
 			decoded(frame)
 		}

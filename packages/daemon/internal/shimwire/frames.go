@@ -124,6 +124,7 @@ type LauncherHello struct {
 	LeakCheckInstalled bool   `json:"leakCheckInstalled,omitempty"`
 	ResumesBySession   bool   `json:"resumesBySession,omitempty"`
 	ReadsWorkspace     bool   `json:"readsWorkspace,omitempty"`
+	ComparesOrigin     bool   `json:"comparesOrigin,omitempty"`
 	CredentialWait     bool   `json:"credentialWait,omitempty"`
 	ActsAfterGiveUp    bool   `json:"actsAfterGiveUp,omitempty"`
 	Pool               bool   `json:"pool,omitempty"`
@@ -463,6 +464,7 @@ type WorkspaceWork struct {
 	TimeoutMs   int      `json:"timeoutMs"`
 	AllHeads    bool     `json:"allHeads,omitempty"`
 	MergedHeads []string `json:"mergedHeads,omitempty"`
+	OriginTips  []string `json:"originTips,omitzero"`
 }
 
 const MaxWorkspaceWorkMergedHeads = 100
@@ -470,15 +472,17 @@ const MaxWorkspaceWorkMergedHeads = 100
 const MaxWorkspaceWorkCommits = 20
 
 type WorkspaceWorkResult struct {
-	ID        string   `json:"id"`
-	OK        bool     `json:"ok"`
-	Error     string   `json:"error,omitempty"`
-	Head      string   `json:"head,omitempty"`
-	Changed   bool     `json:"changed"`
-	Commits   []string `json:"commits,omitempty"`
-	Count     int      `json:"count"`
-	AllHeads  bool     `json:"allHeads,omitempty"`
-	SideHeads bool     `json:"sideHeads,omitempty"`
+	ID             string   `json:"id"`
+	OK             bool     `json:"ok"`
+	Error          string   `json:"error,omitempty"`
+	Head           string   `json:"head,omitempty"`
+	Changed        bool     `json:"changed"`
+	Commits        []string `json:"commits,omitempty"`
+	Count          int      `json:"count"`
+	AllHeads       bool     `json:"allHeads,omitempty"`
+	SideHeads      bool     `json:"sideHeads,omitempty"`
+	OriginCompared bool     `json:"originCompared,omitempty"`
+	OriginHeld     []string `json:"originHeld,omitempty"`
 }
 
 type LauncherRestored struct {
@@ -821,7 +825,10 @@ func (f WorkspaceWork) Validate() error {
 	case f.TimeoutMs <= 0:
 		return fmt.Errorf("%w: workspace-work timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
 	}
-	return validateWorkspaceMergedHeads("workspace-work", f.MergedHeads)
+	if err := validateWorkspaceMergedHeads("workspace-work", f.MergedHeads); err != nil {
+		return err
+	}
+	return ValidateOriginTips(f.OriginTips)
 }
 
 func validateWorkspaceMergedHeads(kind string, heads []string) error {
@@ -831,6 +838,15 @@ func validateWorkspaceMergedHeads(kind string, heads []string) error {
 	for i, head := range heads {
 		if !commitIDShape.MatchString(head) {
 			return fmt.Errorf("%w: %s mergedHeads %d, %q, is not a commit id", ErrMalformedFrame, kind, i, cutForError(head))
+		}
+	}
+	return nil
+}
+
+func ValidateOriginTips(tips []string) error {
+	for i, tip := range tips {
+		if !commitIDShape.MatchString(tip) && !digestShape.MatchString(tip) {
+			return fmt.Errorf("%w: workspace-work originTips %d, %q, is not an object id", ErrMalformedFrame, i, cutForError(tip))
 		}
 	}
 	return nil
@@ -850,10 +866,19 @@ func (f WorkspaceWorkResult) Validate() error {
 		return fmt.Errorf("%w: workspace-work-result lists %d commits, limit %d", ErrMalformedFrame, len(f.Commits), MaxWorkspaceWorkCommits)
 	case f.Count < len(f.Commits):
 		return fmt.Errorf("%w: workspace-work-result counts %d commits and lists %d", ErrMalformedFrame, f.Count, len(f.Commits))
+	case f.OriginCompared && !f.OK:
+		return fmt.Errorf("%w: workspace-work-result refuses and still affirms an origin comparison", ErrMalformedFrame)
+	case len(f.OriginHeld) > MaxWorkspaceWorkCommits || (len(f.OriginHeld) > 0 && !f.OriginCompared):
+		return fmt.Errorf("%w: workspace-work-result has an invalid origin-held sample", ErrMalformedFrame)
 	}
 	for i, commit := range f.Commits {
 		if !commitIDShape.MatchString(commit) {
 			return fmt.Errorf("%w: workspace-work-result commit %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(commit))
+		}
+	}
+	for i, commit := range f.OriginHeld {
+		if !commitIDShape.MatchString(commit) {
+			return fmt.Errorf("%w: workspace-work-result originHeld %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(commit))
 		}
 	}
 	return nil

@@ -378,9 +378,11 @@ func waitingLaunchKept(issue, pod string, waiting []supervise.Claim, work runtim
 			readError(failed), pods.DeclineUnreadRetry.Minutes())
 		remedy = "If the launcher still cannot read the disk, see “Carrying unpushed work out of an issue's pod” in docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md. Repeating replace_pod will not make the same read succeed."
 	} else {
-		found = "The read found work that no branch or tag on origin holds. " +
-			strings.Join(workSentences(work, "held", "that no branch or tag on origin holds"), " ")
-		remedy = "Push the work from the pod's disk before you request another round with replace_pod. That round replaces the pod only if the read finds nothing that origin lacks."
+		found = strings.Join(workSentences(work, "held", "that no branch or tag on origin holds"), " ")
+		if work.OriginComparisonLimit == "" {
+			found = "The read found work that no branch or tag on origin holds. " + found
+		}
+		remedy = workspaceKeepAdvice(work, "Push the work from the pod's disk before you request another round with replace_pod. That round replaces the pod only if the read finds nothing that origin lacks.")
 	}
 	return fmt.Sprintf("A project's pause held pod %s of %s. The launch of %s waits for this pod's update round. The round tried to read every head of the pod's disk. %s The round kept the pod and its disk, and ended. The daemon pushes and saves nothing. %s",
 		pod, issue, strings.Join(namesOf(waiting), ", "), found, remedy)
@@ -458,13 +460,16 @@ func turnsSince(group []supervise.Claim, at time.Time) []string {
 }
 
 func podKeptMessage(issue, pod, reasons string, work runtime.WorkspaceWork) string {
-	opening := fmt.Sprintf("The daemon did not replace this issue's pod (pod %s) for an update round. "+
-		"The read of the workspace before the replacement found work that no branch or tag on origin holds.", pod)
+	opening := fmt.Sprintf("The daemon did not replace this issue's pod (pod %s) for an update round.", pod)
+	if work.OriginComparisonLimit == "" {
+		opening += " The read of the workspace before the replacement found work that no branch or tag on origin holds."
+	}
 	found := append([]string{opening}, workFound(work)...)
 	found = append(found, keptEnded("The pod and its disk stay, and you keep working in this pod on its old image and settings.", reasons),
-		fmt.Sprintf("The daemon does not push for you. Push the work that you keep to legion/%s, and abandon the work that you do not keep. "+
-			"After each turn of a role of this issue, the daemon reads the workspace again before it releases the idle pod. "+
-			"You are told this once.", issue))
+		"The daemon does not push for you. "+
+			workspaceKeepAdvice(work, fmt.Sprintf("Push the work that you keep to legion/%s, and abandon the work that you do not keep.", issue))+
+			" After each turn of a role of this issue, the daemon reads the workspace again before it releases the idle pod. "+
+			"You are told this once.")
 	return strings.Join(found, " ")
 }
 
@@ -479,10 +484,10 @@ func roundKeptMessage(issue, pod, reasons string, claims store.ClaimStates, work
 			"one hour after the read if the read failed, or when the pod moves. "+
 			"If no role waited before this read, a role that starts to wait after it opens that round at once. "+
 			"The project's controller can also ask for a round. "+
-			"Each round, the daemon's or the controller's, keeps the pod again while its read finds work that origin does not hold, or while the read fails. "+
+			"Each round, the daemon's or the controller's, keeps the pod again while its read reports work or while the read fails. "+
 			"After a role of the issue starts or runs a turn, the daemon reads the workspace again before it releases the idle pod.",
-		fmt.Sprintf("To keep the work, have a role of %s push it to legion/%s. If no role of %s runs, start one in this pod, for example with `legion claims resume` or `legion claims retry`. "+
-			"You are told this once for this pod.", issue, issue, issue))
+		workspaceKeepAdvice(work, fmt.Sprintf("To keep the work, have a role of %s push it to legion/%s. If no role of %s runs, start one in this pod, for example with `legion claims resume` or `legion claims retry`.",
+			issue, issue, issue))+" You are told this once for this pod.")
 }
 
 func keptEnded(stays, reasons string) string {
@@ -567,7 +572,10 @@ func readFound(work runtime.WorkspaceWork, failed error, origin string) string {
 		return fmt.Sprintf("No read of the workspace could be made before the replacement. The error of the read, in quotes, is: %s. The daemon does not know if the workspace held work %s.",
 			readError(failed), held)
 	}
-	found := append([]string{"Before the replacement, the daemon read the issue workspace. The read found work " + held + "."},
-		workSentences(work, "held", held)...)
+	opening := "Before the replacement, the daemon read the issue workspace."
+	if work.OriginComparisonLimit == "" {
+		opening += " The read found work " + held + "."
+	}
+	found := append([]string{opening}, workSentences(work, "held", held)...)
 	return strings.Join(found, " ")
 }

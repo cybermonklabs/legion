@@ -29,6 +29,43 @@ func (r *Reader) ReadLine() ([]byte, error) {
 	return line, err
 }
 
+func (r *Reader) ReadLauncherCommand() (Frame, error) {
+	var chunks Reassembler
+	for {
+		line, err := r.ReadLine()
+		if err != nil {
+			return nil, err
+		}
+		frame, err := Decode(line)
+		if err != nil {
+			return nil, err
+		}
+		chunk, ok := frame.(RPCChunk)
+		if !ok {
+			if err := chunks.Interrupt(); err != nil {
+				return nil, err
+			}
+			return frame, nil
+		}
+		payload, err := chunks.Push(chunk)
+		if err != nil {
+			return nil, err
+		}
+		if payload == nil {
+			continue
+		}
+		assembled, err := Decode(payload)
+		if err != nil {
+			return nil, err
+		}
+		work, ok := assembled.(WorkspaceWork)
+		if !ok || len(work.OriginTips) == 0 || work.ID != chunk.ChunkID {
+			return nil, fmt.Errorf("%w: launcher chunks must carry an origin comparison with their request id", ErrChunkPayload)
+		}
+		return work, nil
+	}
+}
+
 func (r *Reader) ReadLineWithOriginal() ([]byte, []byte, error) {
 	if r.err != nil {
 		return nil, nil, r.err

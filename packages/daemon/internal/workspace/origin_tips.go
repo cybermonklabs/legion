@@ -25,6 +25,16 @@ type OriginTips func(ctx context.Context, repository ghrepo.Repository) (map[str
 
 const originTipsAnswerBytes = 32 << 20
 
+type OriginRefListingLimitError struct {
+	Bytes int
+}
+
+func (e *OriginRefListingLimitError) Error() string {
+	return fmt.Sprintf("origin's ref listing exceeded its %d MiB limit", e.Bytes>>20)
+}
+
+var ErrOriginNotes = errors.New("read origin's notes")
+
 const originTipsTimeout = time.Minute
 
 var originTransport = http.DefaultTransport.(*http.Transport).Clone()
@@ -53,7 +63,7 @@ func NewOriginTips(start procgroup.Starter, origin GitOrigin, ca []byte, token f
 		}
 		if refs.hasNotes {
 			if err := readOriginNotes(ctx, start, url, secret, ca, refs.tips); err != nil {
-				return refs.tips, fmt.Errorf("read origin's notes of %s: %w", repository, err)
+				return refs.tips, fmt.Errorf("%w of %s: %w", ErrOriginNotes, repository, err)
 			}
 		}
 		return refs.tips, nil
@@ -130,7 +140,15 @@ func lsRefs(ctx context.Context, client *http.Client, url, token string) (origin
 	if response.StatusCode != http.StatusOK {
 		return originRefs{}, fmt.Errorf("origin answered %s", response.Status)
 	}
-	return lsRefsAnswer(io.LimitReader(response.Body, originTipsAnswerBytes))
+	bounded := &io.LimitedReader{R: response.Body, N: originTipsAnswerBytes}
+	refs, err := lsRefsAnswer(bounded)
+	if bounded.N == 0 && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+		var extra [1]byte
+		if _, readErr := io.ReadFull(response.Body, extra[:]); readErr == nil {
+			return originRefs{}, &OriginRefListingLimitError{Bytes: originTipsAnswerBytes}
+		}
+	}
+	return refs, err
 }
 
 func lsRefsAnswer(answer io.Reader) (originRefs, error) {

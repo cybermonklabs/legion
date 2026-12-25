@@ -54,6 +54,14 @@ func (w *Writer) WriteFrame(f Frame) error {
 }
 
 func (w *Writer) WriteFrameContext(ctx context.Context, f Frame) error {
+	return w.writeFrame(ctx, "", f)
+}
+
+func (w *Writer) WriteChunkableFrame(ctx context.Context, chunkID string, f Frame) error {
+	return w.writeFrame(ctx, chunkID, f)
+}
+
+func (w *Writer) writeFrame(ctx context.Context, chunkID string, f Frame) error {
 	if err := w.take(ctx); err != nil {
 		return fmt.Errorf("the %s frame waited for the writer: %w", f.FrameType(), err)
 	}
@@ -61,6 +69,23 @@ func (w *Writer) WriteFrameContext(ctx context.Context, f Frame) error {
 	w.buf.Reset()
 	if err := w.json.Encode(f); err != nil {
 		return fmt.Errorf("encode the %s frame: %w", f.FrameType(), err)
+	}
+	if chunkID != "" && w.buf.Len() > MaxFrameBytes {
+		chunks, err := SplitChunks(chunkID, w.buf.Bytes()[:w.buf.Len()-1])
+		w.buf = bytes.Buffer{}
+		if err != nil {
+			return err
+		}
+		for _, chunk := range chunks {
+			w.buf.Reset()
+			if err := w.json.Encode(chunk); err != nil {
+				return err
+			}
+			if err := w.writeHeld(ctx); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	return w.writeHeld(ctx)
 }

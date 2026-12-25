@@ -471,6 +471,50 @@ func TestAKeptPodIsReadAgainAfterARoleOfItRanAgain(t *testing.T) {
 	}
 }
 
+func TestACappedOriginReadTellsTheRecipientWhatStillNeedsChecking(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	const pod = "pod-a"
+	const commit = "4444444444444444444444444444444444444444"
+	limits := []string{"37 merged heads", "29 MiB for the ref list", "51 MiB for snapshot reassembly"}
+	work := runtime.WorkspaceWork{Count: 1, Commits: []string{commit}}
+	linksGuide := func(message string) bool {
+		return slices.ContainsFunc(strings.Fields(message), func(word string) bool {
+			return strings.HasPrefix(word, "docs/") && strings.HasSuffix(strings.TrimSuffix(word, "."), ".md")
+		})
+	}
+	for name, notice := range map[string]func(runtime.WorkspaceWork) string{
+		"controller":     func(w runtime.WorkspaceWork) string { return waitingLaunchKept(issue, pod, nil, w, nil) },
+		"architect":      func(w runtime.WorkspaceWork) string { return roundKeptMessage(issue, pod, "", nil, w, nil) },
+		"idle worker":    func(w runtime.WorkspaceWork) string { return declineMessage(issue, w) },
+		"idle architect": func(w runtime.WorkspaceWork) string { return keptMessage(issue, pod, nil, w, nil) },
+		"phase worker":   func(w runtime.WorkspaceWork) string { return podKeptMessage(issue, pod, "", w) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, limit := range limits {
+				capped := work
+				capped.OriginComparisonLimit = limit
+				limited := notice(capped)
+				if !strings.Contains(limited, commit) || !strings.Contains(limited, limit) || !linksGuide(limited) ||
+					strings.Contains(limited, "legion/"+issue) {
+					t.Errorf("the limited read's notice = %q, want the commit, %s and recovery guidance", limited, limit)
+				}
+				if reason := declineReason(capped); !strings.Contains(reason, limit) {
+					t.Errorf("the limited read's decline reason = %q, want %s", reason, limit)
+				}
+			}
+			ordinary := notice(work)
+			wantBranch := name != "controller"
+			hasLimit := slices.ContainsFunc(limits, func(limit string) bool { return strings.Contains(ordinary, limit) })
+			if !strings.Contains(ordinary, commit) || linksGuide(ordinary) || hasLimit ||
+				strings.Contains(ordinary, "legion/"+issue) != wantBranch {
+				t.Errorf("the ordinary read's notice = %q, want the unpublished commit, branch advice only for issue roles, and no limit or recovery guidance", ordinary)
+			}
+		})
+	}
+}
+
 func TestAFailedReadsErrorKeepsItsEnd(t *testing.T) {
 	t.Parallel()
 	const end = "The launcher removes the git lock /legion/repos/github.com/acme/widgets/.git/index.lock in about 16 minutes."
