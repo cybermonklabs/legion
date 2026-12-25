@@ -15,10 +15,7 @@ const (
 	campaignSwapShape = "n4-48-inrow"
 	campaignSwapStep  = "swap-index"
 	campaignSwapFile  = "swap-index.json"
-	// campaignSwapBound runs from the start of putting main's index back to the replay's stop.
 	campaignSwapBound = 2 * time.Hour
-	// campaignSwapStart is the servers' start's own bound, cluster.sh's READY_SECONDS, which comes
-	// before the swap's bound.
 	campaignSwapStart = 15 * time.Minute
 	swapModeSwap      = "swap"
 	swapModeFirst     = "first-commands"
@@ -75,8 +72,6 @@ func (j *campaignJob) swapping() bool {
 	return j.Swap != nil && j.Swap.Answer == swapGo && j.Swap.Ended == ""
 }
 
-// freesItsPlace: a run told to end its step 4 or its swap ends soon, but not one whose swap goes on
-// after its step 4 ended.
 func (j *campaignJob) freesItsPlace() bool {
 	return (j.Yielded != "" && !j.swapping()) || (j.Swap != nil && j.Swap.Ended != "")
 }
@@ -136,7 +131,6 @@ func (c *campaign) swapRefusal(j *campaignJob, jobs []*campaignJob) string {
 		switch {
 		case rc.WaitHost == j.Name:
 			return fmt.Sprintf("its copy %s's recall check waits on this run's kept instance for its version's dry run", cp.Key)
-		// A dry run's checks gate no verdict, so nothing in it waits for that fix or decision.
 		case !c.st.Config.DryRun && (waitsForFix(rc) || rc.FixWaits != ""):
 			return fmt.Sprintf("a recall result of its copy %s waits for INFRA-7302's fix or decision, whose check keeps the time of the instance's life", cp.Key)
 		}
@@ -149,9 +143,6 @@ func (c *campaign) swapRefusal(j *campaignJob, jobs []*campaignJob) string {
 	return ""
 }
 
-// answerSwap answers run j's ask for the swap after its last step, once: go where the swap may start
-// now, else skip with why, which sends the swap to the next such run. A recorded answer is sent again
-// where the run still asks, as after the campaign's pod was replaced.
 func (c *campaign) answerSwap(ctx context.Context, j *campaignJob, jobs []*campaignJob) error {
 	asked, err := c.kube.SwapAsked(ctx, j.Name)
 	if err != nil || !asked {
@@ -181,8 +172,6 @@ func (c *campaign) answerSwap(ctx context.Context, j *campaignJob, jobs []*campa
 	return c.kube.SwapAnswer(ctx, j.Name, answer)
 }
 
-// swapDryRunEnd fails a dry run that ended with no host having run the swap's first commands, which
-// c-dry-run posts, naming each host's refusal or end.
 func (c *campaign) swapDryRunEnd() error {
 	if !c.st.Config.DryRun {
 		return nil

@@ -265,9 +265,6 @@ func (f *fakeCampaignCluster) Status(_ context.Context, name string) (campaignJo
 	return campaignJobStatus{State: jobSucceeded}, nil
 }
 
-// swapping: a run given --swap-index whose outcome is a swap's, or any host of the dry run's first
-// commands, asks for it after its last step and runs until it is answered, and one poll more where it
-// is answered go, unless told to end sooner.
 func (f *fakeCampaignCluster) swapping(j *fakeCampaignJob) bool {
 	if mode := argAfter(j.args, "--swap-index"); mode == "" || (mode != swapModeFirst && !strings.HasPrefix(j.outcome, "swap-")) {
 		return false
@@ -517,18 +514,17 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 }
 
 type fakeCampaignJob struct {
-	args      []string
-	role      string
-	shape     string
-	kind      shapeRunKind
-	outcome   string
-	reads     int
-	createdAt time.Time
-	ended     bool
-	endedAt   time.Time
-	pausedAt  time.Time
-	resumed   bool
-	// The swap's ask after the run's last step, the campaign's answer and the end it told a started one.
+	args       []string
+	role       string
+	shape      string
+	kind       shapeRunKind
+	outcome    string
+	reads      int
+	createdAt  time.Time
+	ended      bool
+	endedAt    time.Time
+	pausedAt   time.Time
+	resumed    bool
 	swapAsked  bool
 	swapAnswer string
 	swapPolls  int
@@ -1452,9 +1448,6 @@ func testNextDump(tc *testCampaign, head string) []string {
 
 const testAfterHourLost = "no restarted Dispatch pod was ready within the start's own bound, 900 s from the scale-up"
 
-// fakeAfterHourFiles: a head run's item 1, 2 and 4 records as its Job ships them: item 2's counts with
-// none marked, its search_items_queue marked not drained at the bound (outcome after-hour-mark) or
-// item 2 lost (after-hour-lost).
 func fakeAfterHourFiles(outcome string, created time.Time) map[string]any {
 	ready := created.Add(2 * time.Hour)
 	at := func(d time.Duration) *time.Time { return new(ready.Add(d)) }
@@ -1496,10 +1489,6 @@ const (
 	testSwapBuiltLine  = `time=2026-12-20T13:20:00Z level=INFO msg="dispatch: built the search indexes in the background; a search of the present now reads them" built=1 took=1h10m0s`
 )
 
-// fakeSwapRecord: the swap-index.json a host ships: its not_run where the campaign refused it; else
-// main's index put back 20 minutes after the servers' start, and the build's start line 30 minutes
-// on, then its first failure line 55 minutes later (outcome swap-failed), its end line (swap-built),
-// or the first commands alone (swap-first, the dry run's).
 func fakeSwapRecord(j *fakeCampaignJob) swapIndexRecord {
 	mode := argAfter(j.args, "--swap-index")
 	if j.swapAnswer != swapGo {

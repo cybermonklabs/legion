@@ -31,7 +31,6 @@ const (
 	keywordTookMessage = "dispatch: the keyword index took a write"
 )
 
-// keptRule keeps the lines whose msg is msg, or begins with it where prefix is set, with fields alone.
 type keptRule struct {
 	msg    string
 	prefix bool
@@ -129,7 +128,6 @@ type keptLinesRecord struct {
 
 var openKeptLog = func(path string) (io.ReadCloser, error) { return os.Open(path) }
 
-// keptLog is one pod's log, read once for every period that reads it.
 type keptLog struct {
 	path        string
 	first, last time.Time
@@ -269,8 +267,6 @@ func coverageOf(p keptPeriod, u *keptUse) keptCoverage {
 	if p.GapAfterS > 0 && u.longest.S > 0 {
 		c.LongestSilence = new(u.longest)
 	}
-	// A pod that serves no request, such as a worker under --layout split, can be silent for minutes with
-	// nothing missed; only a serving pod's request lines make a silence lines the follow missed.
 	if u.requests > 0 {
 		for _, s := range u.silences {
 			c.Gaps = append(c.Gaps, keptGap{From: s.From, To: s.To, Why: fmt.Sprintf("no line for %s in a period of request lines by the second: a rotation of the log the follow missed", s.To.Sub(s.From).Round(time.Second))})

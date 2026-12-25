@@ -19,9 +19,6 @@ const (
 	meaningConstantsDispatch   = "packages/envoy/internal/dispatch/"
 )
 
-// meaningGraphKindsSource is the store's kinds file as the server commit 541b57b2 declares it, and
-// meaningResidencySource the residency read there with the comparison it calls, so the tests read
-// the shapes a build holds.
 const meaningGraphKindsSource = `package store
 
 // MeaningGraphKind is one of the HNSW graphs that each project's partition of meaning_vectors
@@ -203,8 +200,6 @@ func meaningBoundsGit(t *testing.T) (dir string, git func(args ...string) string
 	return dir, git, write
 }
 
-// meaningEdited is src with each pair of edits, an old text and its new one, replaced in turn, the
-// first of each old text alone.
 func meaningEdited(t *testing.T, src string, edits ...string) string {
 	t.Helper()
 	for i := 0; i+1 < len(edits); i += 2 {
@@ -216,8 +211,6 @@ func meaningEdited(t *testing.T, src string, edits ...string) string {
 	return src
 }
 
-// meaningStoreRepo answers a repository and a commit function that commits the store's kinds file
-// and residency file as given and answers the commit.
 func meaningStoreRepo(t *testing.T) (dir string, commit func(kinds, residency string) string) {
 	t.Helper()
 	dir, git, write := meaningBoundsGit(t)
@@ -317,7 +310,6 @@ func meaningBoundsOutput(t *testing.T, args ...string) (string, error) {
 	return string(out), runErr
 }
 
-// meaningRefused fails t unless out is empty and err names every one of want.
 func meaningRefused(t *testing.T, what, out string, err error, want ...string) {
 	t.Helper()
 	named := err != nil
@@ -548,8 +540,6 @@ type meaningConstantRecord struct {
 	Symbol string `json:"symbol"`
 }
 
-// meaningConstantsOutput runs meaning-bounds with each of refs as -constant and answers the record's
-// constants, failing t unless its first line is the bounds as without -constant.
 func meaningConstantsOutput(t *testing.T, dir, commit string, refs ...string) map[string]meaningConstantRecord {
 	t.Helper()
 	args := []string{"-repo", dir, "-commit", commit}

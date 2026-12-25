@@ -16,8 +16,6 @@ import (
 
 const testSwapHost = "c1a2c-d1-w1-r5"
 
-// testSwapCampaign: a campaign at at whose n4-48-inrow first run, made with --swap-index swap, has
-// asked for the swap after its last step, its copy's check passed.
 func testSwapCampaign(t *testing.T, at time.Time) (*campaign, *fakeCampaignCluster) {
 	t.Helper()
 	clock := &fakeCampaignClock{at: at}

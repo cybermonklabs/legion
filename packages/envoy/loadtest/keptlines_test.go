@@ -287,8 +287,6 @@ func TestKeptLinesNamesASilenceAGapOnlyInALogThatServesRequests(t *testing.T) {
 	}
 }
 
-// keptLogReads counts each kept log's opens and, once a file's last byte is read, takes the live
-// heap, collected first.
 type keptLogReads struct {
 	mu       sync.Mutex
 	opens    map[string]int

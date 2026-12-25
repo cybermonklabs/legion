@@ -4145,8 +4145,6 @@ func afterHourQueueText(table string, q *afterHourQueue) string {
 	return s
 }
 
-// queueCountShipped reads item 1's count from queue-count.json, which a run with item 2 ships with the
-// count through item 2's reads, or else from judge-input.json, which holds the window's count alone.
 func queueCountShipped(dir string) (pgQueueCountThrough, string) {
 	count, found, err := readStepFile[pgQueueCountThrough](filepath.Join(dir, queueCountFile), "item 1", "a "+queueCountFile, true)
 	switch {

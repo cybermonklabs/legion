@@ -219,17 +219,11 @@ func wholeNumberLiteral(e ast.Expr) (int64, bool) {
 	return n, exact && n >= 0
 }
 
-// meaningComparison is when meaningSliceExact reads a slice exactly: token.LSS, below the bound,
-// or token.LEQ, up to it. With a field, set holds where the kind's field is not "" and unset where
-// it is; with none, set holds for every kind.
 type meaningComparison struct {
 	field      string
 	set, unset token.Token
 }
 
-// readMeaningComparison reads the comparison from the function the residency read calls, since
-// the kinds' literal gives each bound but not which side of it is large: a change to that function
-// is then read or refused, never assumed.
 func readMeaningComparison(file *ast.File) (meaningComparison, error) {
 	funcs := map[string]*ast.FuncDecl{}
 	for _, decl := range file.Decls {
@@ -338,8 +332,6 @@ func (f meaningComparisonFunc) emptiness(cond ast.Expr) (field string, set bool,
 	return "", false, fmt.Errorf("%s branches on %s, not on whether a field of %s is \"\"", meaningResidencyComparison, gotypes.ExprString(cond), f.kind)
 }
 
-// largeWhen is the side of k's bound that is large: a slice read exactly below its bound is large
-// at it, and one read exactly up to its bound is large above it.
 func (c meaningComparison) largeWhen(k meaningGraphKind) (string, error) {
 	exact := c.set
 	if c.field != "" {
