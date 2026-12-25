@@ -746,12 +746,15 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_anchor_refresh_cost_test",
+    size = "small",
+    timeout = "short",
     of = "docs_norace_test",
     args = [
         "-test.run",
         anchored(_ANCHOR_REFRESH_COST),
         "-test.v",
     ],
+    deadline = 60,
     shared = True,
 )
 
