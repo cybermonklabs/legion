@@ -355,7 +355,7 @@ func (n *Names) Ensure(ctx context.Context, logical string, req CreateRequest) (
 			return sel, false, err
 		}
 		created, err := n.reserve(ctx, sel, start, req.Create, OperationCreate)
-		if errors.Is(err, ErrConflict) {
+		if errors.Is(err, ErrConflict) || errors.Is(err, ErrWriteUnknown) {
 			if conflicts++; conflicts > MaxConflicts {
 				return created, false, err
 			}

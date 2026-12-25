@@ -151,3 +151,59 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 		}
 	})
 }
+
+type overtakenCreate struct {
+	nats.KeyValue
+	refused error
+}
+
+func (kv *overtakenCreate) Update(key string, value []byte, revision uint64) (uint64, error) {
+	if revision != 0 {
+		return kv.KeyValue.Update(key, value, revision)
+	}
+	if _, err := kv.Put(key, []byte(`{}`)); err != nil {
+		return 0, fmt.Errorf("another writer stores %s: %w", key, err)
+	}
+	if err := kv.Delete(key); err != nil {
+		return 0, fmt.Errorf("another writer deletes %s: %w", key, err)
+	}
+	written, err := kv.KeyValue.Update(key, value, revision)
+	kv.refused = err
+	return written, err
+}
+
+func TestARecordsCreateRefusedOverAnotherWritersCreateAndDeleteIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	conn := testnats.Connect(t, testnats.URL(t))
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Open(testwait.Context(t), mergeConnection{conn, js}, 1); err != nil {
+		t.Fatal(err)
+	}
+	base, err := bus.OpenKeyValue(testwait.Context(t), conn, js, bus.MergeStateBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raced := &overtakenCreate{KeyValue: base.Legacy()}
+	bucket := KV{KV: bus.NewKeyValue(raced, base.WatchHandle(), base.Streams()), JS: js}
+
+	_, written, err := update(bucket, testPR, true, func(r *Record) error {
+		r.Base = "main"
+		return nil
+	})
+	if !errors.Is(raced.refused, nats.ErrKeyExists) {
+		t.Fatalf("the record's first create answered %v, want the server's refusal over another writer's create and delete", raced.refused)
+	}
+	if err != nil || !written {
+		t.Fatalf("the update after the refused create answered written %t, %v; want the record written", written, err)
+	}
+	value, _, err := bucket.Get(Key(testPR))
+	if err != nil {
+		t.Fatalf("read the record after the update: %v", err)
+	}
+	if r, err := decode(Key(testPR), value); err != nil || r.PullRequest != testPR || r.Base != "main" {
+		t.Fatalf("the bucket holds %s (%v), want %+v's record on main", value, err, testPR)
+	}
+}

@@ -49,6 +49,7 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 	id := checkRunID(job.JobID)
 	unlock := s.pendingLock(key)
 	defer unlock()
+	var refused error
 	for attempt := range pendingJobsAttempts {
 		if attempt > 0 {
 			if err := s.clock.Sleep(ctx, casBackoff(attempt-1)); err != nil {
@@ -91,11 +92,12 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 			}
 			return kv.UpdateWithin(ctx, key, buf, rev)
 		})
-		if err == nil || !bus.IsCASConflict(err) && !errors.Is(err, bus.ErrSubjectExists) {
+		if err == nil || !bus.IsCASConflict(err) && !errors.Is(err, bus.ErrSubjectExists) && !errors.Is(err, bus.ErrWriteUnknown) {
 			return err
 		}
+		refused = err
 	}
-	return fmt.Errorf("cistore: the pending jobs of %s lost every race for the entry", key)
+	return fmt.Errorf("cistore: the pending jobs of %s were not noted in %d attempts: %w", key, pendingJobsAttempts, refused)
 }
 
 func (s *Store) takePendingJobs(ctx context.Context, owner, repo, number, sha string) {

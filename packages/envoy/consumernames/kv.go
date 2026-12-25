@@ -79,6 +79,7 @@ func untilAnswered(ctx context.Context, bucket string, attempt func() ([]byte, u
 // write that expects its subject empty (the bus's CreateIfAbsent): it sends write only where the
 // stream's leader finds subject empty, at expected 0 where it lists no message and at a delete or
 // purge marker's sequence over one, and answers an error matching ErrConflict where subject holds a
+// value and one matching ErrWriteUnknown where the stream refused write and subject then holds no
 // value; a subject the leader lists but cannot read sends nothing and answers another error.
 type Requester interface {
 	Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error)

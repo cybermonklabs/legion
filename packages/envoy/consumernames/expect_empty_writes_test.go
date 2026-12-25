@@ -1,6 +1,7 @@
 package consumernames_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -140,4 +142,93 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 			t.Fatalf("the series of the consumer-name writer reads %d, want 1", count)
 		}
 	})
+}
+
+type overtakenRequester struct {
+	bus.ConnRequester
+	subject        string
+	store, removed func()
+	refusal        string
+}
+
+func (r *overtakenRequester) Request(ctx context.Context, msg *natsgo.Msg) (*natsgo.Msg, error) {
+	if msg.Subject != r.subject || r.refusal != "" {
+		return r.ConnRequester.Request(ctx, msg)
+	}
+	r.store()
+	reply, err := r.ConnRequester.Request(ctx, msg)
+	if err != nil {
+		return nil, err
+	}
+	r.removed()
+	r.refusal = string(reply.Data)
+	return reply, nil
+}
+
+type noConsumers struct{}
+
+func (noConsumers) Info(_ context.Context, name string) (*jetstream.ConsumerInfo, error) {
+	return nil, fmt.Errorf("%w: %s", consumernames.ErrNotFound, name)
+}
+
+func (noConsumers) Delete(context.Context, string) (bool, error) { return false, nil }
+
+func TestAFirstRecordRefusedOverAnotherWritersCreateAndDeleteIsReservedAgain(t *testing.T) {
+	t.Parallel()
+	const logical = "ses-overtaken"
+	conn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(conn.Close)
+	ctx := testwait.Context(t)
+	if _, err := consumernames.CreateSessionBucket(ctx, conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		t.Fatalf("create %s: %v", consumernames.SessionBucket, err)
+	}
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket, err := js.Stream(ctx, "KV_"+consumernames.SessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject := "$KV." + consumernames.SessionBucket + "." + logical
+	raced := &overtakenRequester{ConnRequester: bus.ConnRequester{Conn: conn}, subject: subject,
+		store: func() {
+			if _, err := js.Publish(ctx, subject, []byte(`{"key":"ses-overtaken","start":1}`)); err != nil {
+				t.Errorf("another writer stores %s: %v", subject, err)
+			}
+		},
+		removed: func() {
+			if err := bucket.Purge(ctx, jetstream.WithPurgeSubject(subject)); err != nil {
+				t.Errorf("another writer deletes %s: %v", subject, err)
+			}
+		}}
+	store := consumernames.NewKVStore(raced)
+	names := consumernames.New(consumernames.Config{
+		Store:       store,
+		Server:      noConsumers{},
+		Prefix:      func(string) string { return "session" },
+		Fixed:       func(string) string { return "session" },
+		CreateBound: time.Minute,
+	})
+	var created []string
+	sel, made, err := names.Ensure(ctx, logical, consumernames.CreateRequest{
+		Create: func(_ context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
+			created = append(created, name)
+			return &jetstream.ConsumerInfo{Name: name, Config: jetstream.ConsumerConfig{DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: start.Seq}}, nil
+		},
+		First: func(context.Context) (consumernames.Start, error) { return consumernames.Start{Seq: 1}, nil },
+	})
+	if !strings.Contains(raced.refusal, `"err_code":10071`) {
+		t.Fatalf("the record's first write answered %q, want the server's wrong last sequence over another writer's record", raced.refusal)
+	}
+	if err != nil || !made {
+		t.Fatalf("Ensure after the refused write answered %+v, created %t, %v; want the consumer created", sel, made, err)
+	}
+	record, _, err := store.Read(ctx, logical)
+	if err != nil {
+		t.Fatalf("read the record of %s: %v", logical, err)
+	}
+	if len(created) != 1 || record.Current != created[0] || record.Op != nil || record.Start != 1 {
+		t.Fatalf("the consumers created are %v and the record is %+v, want one consumer, the record's current, from sequence 1", created, record)
+	}
 }
