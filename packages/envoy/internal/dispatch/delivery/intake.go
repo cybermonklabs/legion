@@ -76,8 +76,9 @@ const IntakeCaller = "webhook_intake"
 // without changing last_event_at or writing issue.deployed. A failed hand-off
 // (errPushNotHandedOver) is handed back for redelivery, logged at WARN, until the deliveries
 // allowed are spent (headWriteMaxDeliveries); then it is logged at ERROR and acknowledged, and
-// architecture.Run's pass reads the source once its latest sync, if it succeeded or refused the
-// source's notes, is older than architecture's syncCover.
+// architecture.Run's pass reads a source whose latest sync succeeded once that sync is older than
+// architecture's syncCover; a source whose latest sync refused its notes stays as it is until its
+// next push or a person's sync.
 //
 // StartIntakes wires the consumer, GitHub App, database, event broker and optional importer.
 type Intake struct {
@@ -511,7 +512,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		return
 	case errors.Is(err, errPushNotHandedOver):
 		notStored = in.notStoredHandBack(msg, err,
-			"dispatch delivery: a push of a branch could not be handed to the architecture importer in the deliveries allowed; acknowledging the envelope, whose sources the importer's pass reads once an hour has passed since their last successful sync",
+			"dispatch delivery: a push of a branch could not be handed to the architecture importer in the deliveries allowed; acknowledging the envelope, whose sources the importer's pass reads once an hour has passed since their last successful sync, and a source whose last sync refused its notes at its next push or a person's sync",
 			"dispatch delivery: a push of a branch was not handed to the architecture importer; handing the envelope back")
 		return
 	case errors.Is(err, errMergedHeadCINotKept):

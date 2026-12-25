@@ -20,7 +20,7 @@ const (
 	importedAfterPushMessage     = "dispatch architecture: imported after a push"
 	importAfterPushFailedMessage = "dispatch architecture: import after a push failed"
 	pushesUncoveredMessage       = "dispatch architecture: the process stopped before an import covered these pushes; the next process's five-minute import repairs them"
-	markDueFailedMessage         = "dispatch architecture: the sources of a push no import covered could not be marked for the next five-minute import; each is imported again once an hour has passed since its last successful sync or its last sync that refused its notes"
+	markDueFailedMessage         = "dispatch architecture: the sources of a push no import covered could not be marked for the next five-minute import; each is imported again once an hour has passed since its last successful sync, and one whose last sync refused its notes at its next push or a person's sync"
 )
 
 const markDueTimeout = 5 * time.Second
@@ -68,7 +68,7 @@ func (i *Importer) readAtNextPass(repo, branch string) {
 	ctx, cancel := context.WithTimeout(context.Background(), markDueTimeout)
 	defer cancel()
 	if _, err := i.store.Pool.Exec(ctx, `
-		update architecture_sources set succeeded_at = null, failed_tree_at = null
+		update architecture_sources set succeeded_at = null, failed_tree_due = true
 		where enabled and lower(repo) = lower($1) and branch = $2
 	`, repo, branch); err != nil {
 		slog.Warn(markDueFailedMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch), "error", err)
@@ -104,6 +104,9 @@ func (i *Importer) importPushes(source EnabledSource) {
 		newest, branch := pending.at[len(pending.at)-1], pending.branch
 		i.pushMu.Unlock()
 		synced, servedAt, err := i.syncAfter(owner, source.Project, source.Repo, newest)
+		if i.afterPushSync != nil {
+			i.afterPushSync()
+		}
 		var refused *contentFailure
 		read := err == nil || errors.Is(err, ErrNoSource) || errors.As(err, &refused)
 		covered, uncovered, stopping, again := i.coverPushes(key, servedAt, read)

@@ -2,10 +2,12 @@ package architecture
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
@@ -209,26 +211,85 @@ func TestAPushReadsAFailingTreeOnceAndThePassLeavesItOut(t *testing.T) {
 }
 
 // A process started after the failure was recorded, such as one a restart or a move of the
-// import's lease starts, reads none of the unchanged failing tree's notes.
+// import's lease starts, reads none of the unchanged failing tree's notes, whichever refusal of
+// what the notes hold the failure is.
 func TestAnotherProcessDoesNotReadAnUnchangedFailingTree(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		files   func() map[string]string
+		failure string
+	}{{
+		name:    "notes that do not parse",
+		files:   unparsableFiles,
+		failure: "duplicate component id",
+	}, {
+		name: "a note over the size limit",
+		files: func() map[string]string {
+			files := validFiles()
+			files["big.md"] = strings.Repeat("a", notes.MaxFileSize+1)
+			return files
+		},
+		failure: notes.ErrFileTooLarge.Error(),
+	}, {
+		name: "more notes than a set holds",
+		files: func() map[string]string {
+			files := validFiles()
+			for i := range notes.MaxFiles {
+				files[fmt.Sprintf("extra-%04d.md", i)] = "# Extra\n"
+			}
+			return files
+		},
+		failure: notes.ErrSetTooLarge.Error(),
+	}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			fake := &fakeSource{t: t, files: row.files()}
+			importer, database := newImporterFixture(t, fake)
+
+			first := syncCore(ctx, importer)
+			if first.err == nil || !strings.Contains(first.lastError, row.failure) {
+				t.Fatalf("the first sync = last_error %q, %v; want %q recorded and returned", first.lastError, first.err, row.failure)
+			}
+			trees, blobs := fake.reads()
+
+			again := syncCore(ctx, restartedImporter(t, importer))
+			if again.err == nil || again.lastError != first.lastError {
+				t.Fatalf("the sync by another process = last_error %q, %v; want %q", again.lastError, again.err, first.lastError)
+			}
+			requireReadsSince(t, fake, "the sync by another process", trees, blobs, 1, 0)
+			if got := syncFailedEvents(projectEvents(t, database)); got != 1 {
+				t.Fatalf("two syncs of one failing tree appended %d architecture.sync_failed events, want 1", got)
+			}
+		})
+	}
+}
+
+// A push that no import covered makes the next pass sync the source, and that sync of an unchanged
+// failing tree reads the head and the .dispatch listing and none of the notes; the pass after it
+// sends GitHub nothing.
+func TestThePassAfterAnUncoveredPushReadsNoNoteOfAnUnchangedFailingTree(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: unparsableFiles()}
 	importer, database := newImporterFixture(t, fake)
+	holdPushIntake(t, database, false)
+	syncAll(ctx, importer)
+	requirePassSendsNothing(t, fake, importer, "the pass after the failure")
 
-	first := syncCore(ctx, importer)
-	requireParseFailure(t, "the first sync", first)
+	importer.readAtNextPass(archRepo, "main")
+	_, heads := fake.lookups()
 	trees, blobs := fake.reads()
-
-	again := syncCore(ctx, restartedImporter(t, importer))
-	requireParseFailure(t, "the sync by another process", again)
-	if again.lastError != first.lastError {
-		t.Fatalf("the sync by another process recorded %q, want %q", again.lastError, first.lastError)
+	syncAll(ctx, importer)
+	if _, moreHeads := fake.lookups(); moreHeads-heads != 1 {
+		t.Fatalf("the pass after the uncovered push looked up %d heads, want 1", moreHeads-heads)
 	}
-	requireReadsSince(t, fake, "the sync by another process", trees, blobs, 1, 0)
-	if got := syncFailedEvents(projectEvents(t, database)); got != 1 {
-		t.Fatalf("two syncs of one failing tree appended %d architecture.sync_failed events, want 1", got)
+	requireReadsSince(t, fake, "the pass after the uncovered push", trees, blobs, 1, 0)
+	if recorded := recordedImport(t, database); !strings.Contains(recorded, "duplicate component id") {
+		t.Fatalf("after the pass the source records %s; want the parse failure", recorded)
 	}
+	requirePassSendsNothing(t, fake, importer, "the pass after that")
 }
 
 // A process of another build reads the unchanged failing tree's notes once, since its parser or
@@ -266,5 +327,53 @@ func requirePassSendsNothing(t *testing.T, fake *fakeSource, importer *Importer,
 	if sent != 0 {
 		t.Fatalf("%s sent GitHub %d requests (%d installations, %d heads, %d trees, %d blobs); want none",
 			what, sent, moreInstallations-installations, moreHeads-heads, moreTrees-trees, moreBlobs-blobs)
+	}
+}
+
+// A failure this release recorded and the release before then replaced with a GitHub failure is
+// not a recorded refusal of the notes for the pass: with the delivery intake's hold live, the pass
+// syncs the source and reads its notes in full.
+func TestThePassReadsASourceWhoseRefusalTheReleaseBeforeReplaced(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := &fakeSource{t: t, files: unparsableFiles()}
+	importer, database := newImporterFixture(t, fake)
+	holdPushIntake(t, database, false)
+	syncAll(ctx, importer)
+	requirePassSendsNothing(t, fake, importer, "the pass after the refusal")
+	if _, err := database.Pool.Exec(ctx, `
+		update architecture_sources
+		set last_sync_at = now(), last_error = $3
+		where project_key = $1 and repo = $2
+	`, "CORE", archRepo, "GET /repos/legion/arch/git/trees/x: status 502"); err != nil {
+		t.Fatalf("record a failure as the release before does: %v", err)
+	}
+
+	_, heads := fake.lookups()
+	trees, blobs := fake.reads()
+	syncAll(ctx, restartedImporter(t, importer))
+	if _, moreHeads := fake.lookups(); moreHeads-heads != 1 {
+		t.Fatalf("the pass after the release before replaced the refusal looked up %d heads, want 1", moreHeads-heads)
+	}
+	requireReadsSince(t, fake, "the pass after the release before replaced the refusal", trees, blobs, 2, len(unparsableFiles()))
+}
+
+// A push whose import records a refusal of the notes is covered by that import, also when the
+// importer begins to close as the import ends: the source is not marked for the next pass, which
+// leaves it out while the delivery intake holds its durable.
+func TestAPushWhoseImportRefusesTheNotesAsTheImporterClosesIsCovered(t *testing.T) {
+	t.Parallel()
+	fake := &fakeSource{t: t, files: unparsableFiles()}
+	importer, database := newImporterFixture(t, fake)
+	holdPushIntake(t, database, false)
+	importer.afterPushSync = importer.abandon
+
+	pushImport(t, importer)
+	if recorded := recordedImport(t, database); !strings.Contains(recorded, "duplicate component id") {
+		t.Fatalf("after the push the source records %s; want the parse failure", recorded)
+	}
+	sources, err := importer.scheduledSources(context.Background())
+	if err != nil || len(sources) != 1 || sources[0].due {
+		t.Fatalf("after the push the schedule is %+v (err %v); want the source not due, since its import covered the push", sources, err)
 	}
 }

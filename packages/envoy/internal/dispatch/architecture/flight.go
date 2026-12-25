@@ -220,8 +220,8 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if current && source.LastTreeSha != nil && *source.LastTreeSha == archTreeSHA {
 		return i.touch(ctx, source, commit, mapWrite)
 	}
-	if source.LastError != nil && source.failedTree != nil && source.failedKind != nil && *source.failedTree == archTreeSHA {
-		recorded := &contentFailure{kind: *source.failedKind, tree: archTreeSHA, err: errors.New(*source.LastError)}
+	if source.LastError != nil && source.failedTree != nil && *source.failedTree == archTreeSHA {
+		recorded := &contentFailure{kind: source.failedKind, tree: archTreeSHA, err: errors.New(*source.LastError)}
 		return i.failed(ctx, parent, source, recorded, flight, mapWrite)
 	}
 	files := map[string][]byte{}

@@ -172,7 +172,7 @@ func holdPushIntake(t *testing.T, database *store.Store, lapsed bool) {
 	}
 }
 
-func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSyncOrARefusalOfItsNotes(t *testing.T) {
+func TestAnImportPassReadsASourceHourlyAfterASuccessAndNotAfterARefusalOfItsNotes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
@@ -230,7 +230,14 @@ func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSyncOrARefusalOfIts
 			syncAll(context.Background(), importer)
 			ageSync(t, database, "61 minutes")
 		},
-		read: true,
+	}, {
+		name: "a source whose notes a process of the build before refused",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
+			fake.files = unparsableFiles()
+			importer.ServesBuild(commitOne)
+			syncAll(context.Background(), importer)
+			importer.ServesBuild(commitTwo)
+		},
 	}, {
 		name: "a source whose notes failed to parse, after a push that no import covered",
 		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
@@ -301,8 +308,8 @@ func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSyncOrARefusalOfIts
 }
 
 // While the delivery intake holds its durable, a push imports a source whose notes do not parse,
-// so the pass sends GitHub nothing for it within the hour after that failure was recorded, in the
-// process that recorded it and in one started after it.
+// so the pass sends GitHub nothing for it however long ago that failure was recorded, in the
+// process that recorded it and in one of another build started after it.
 func TestAnImportPassSendsNothingForARecordedFailureOfTheNotes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -319,9 +326,10 @@ func TestAnImportPassSendsNothingForARecordedFailureOfTheNotes(t *testing.T) {
 	for range 3 {
 		requirePassSendsNothing(t, fake, importer, "a later pass")
 	}
-	next := restartedImporter(t, importer)
+	ageSync(t, database, "2 hours")
+	next := restartedImporter(t, importer).ServesBuild(commitTwo)
 	next.ScheduledLog = importer.ScheduledLog
-	requirePassSendsNothing(t, fake, next, "a pass of another process")
+	requirePassSendsNothing(t, fake, next, "a pass of a process of another build, 2 hours after the failure")
 
 	var lines []map[string]any
 	for _, line := range logtest.JSONLines(t, logged.String()) {

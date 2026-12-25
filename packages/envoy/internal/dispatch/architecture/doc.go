@@ -9,6 +9,9 @@
 // the same build records the failure again without reading the notes. A failure that another
 // build, or a later write of the source's sync, recorded does not count. It does not remember a
 // failed GitHub read or a failed projection. While the delivery intake holds its durable, a push
-// imports the source, so the five-minute pass leaves out a source whose latest sync succeeded or
-// refused its notes for an hour after that sync.
+// imports the source, so the five-minute pass leaves out a source whose latest sync succeeded for
+// an hour after that sync, and one whose latest sync refused its notes, of any build, until a push
+// that no import covered marks it. A push whose hand-off to the importer the delivery intake gave
+// up on leaves such a source as it is until its next push or a person's sync (the Refresh button
+// or `dispatch architecture-sync`).
 package architecture
