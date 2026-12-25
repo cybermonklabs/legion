@@ -31,6 +31,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Free disk space
+        id: free-disk
+        background: true
         run: |
           df -h /
           sudo rm -rf -- \
@@ -199,13 +201,18 @@ jobs:
           fi
           printf '%s\n' "$settings" >> "$GITHUB_ENV"
 
+      - wait: free-disk
+
+      - name: Report free space before build
+        run: df -h /
+
       - name: Build and test
         # Leave time in the job to upload the Build Event Protocol even when this step times out.
         timeout-minutes: 20
         run: |
-          set -euo pipefail
-          mkdir -p "$BEP_DIR"
-          .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
+          source .github/scripts/ci-build-and-test.sh
+          ci_bazel_prepare 1190
+          bazel() { ci_bazel_run "$@"; }
           # A remote cache lookup holds a job slot without reserving local execution resources.
           bazel_flags=(--config=ci --remote_download_minimal
             --skip_incompatible_explicit_targets
@@ -253,10 +260,6 @@ jobs:
           if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
             .github/scripts/ci-oom-kills.sh "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"
           fi
-          # Keep the last Bazel invocation at bep.json even when a PR fails before it can test.
-          if [[ ! -f "$BEP_DIR/bep.json" && -f "$BEP_DIR/build.json" ]]; then
-            mv -- "$BEP_DIR/build.json" "$BEP_DIR/bep.json"
-          fi
           [[ -f "$BEP_DIR/bep.json" ]] || exit 0
           [[ -s "$RUNNER_TEMP/testlogs-path" ]] || exit 0
           TESTLOGS=$(<"$RUNNER_TEMP/testlogs-path")
@@ -303,8 +306,13 @@ jobs:
                   cache.close()
                   partial.unlink(missing_ok=True)
 
+          def report_key(identity):
+              return (identity['label'], *(identity.get(key, 1) for key in ('run', 'shard', 'attempt')))
+
           failed = set()
           attempts = []
+          report_keys = set()
+          repeated_keys = set()
           with (dest / 'bep.json').open() as events:
               for line in events:
                   try:
@@ -319,7 +327,12 @@ jobs:
                       failed.add(event['id']['testSummary']['label'])
                   result = event.get('testResult')
                   if result:
-                      attempts.append((event['id']['testResult'], result))
+                      identity = event['id']['testResult']
+                      key = report_key(identity)
+                      if key in report_keys:
+                          repeated_keys.add(key)
+                      report_keys.add(key)
+                      attempts.append((identity, result))
 
           def collect(entry):
               identity, result = entry
@@ -339,6 +352,9 @@ jobs:
                   return
               # Only the first unsharded attempt uses the historical unsuffixed path.
               suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) else Path()
+              if report_key(identity) in repeated_keys:
+                  suffix /= hashlib.sha256(identity.get('configuration', {}).get('id', '').encode()).hexdigest()
+              xml = None
               for output in result.get('testActionOutput', []):
                   name = output.get('name')
                   if name not in reports or (name == 'test.log' and not failed_attempt):
@@ -346,20 +362,33 @@ jobs:
                   uri = output.get('uri', '')
                   report = root / relative / suffix / name
                   parsed = urlsplit(uri)
+                  copied = False
                   if parsed.scheme == 'file' and not parsed.netloc:
                       source = Path(unquote(parsed.path)).resolve()
                       if source.is_relative_to(logs) and source.is_file():
                           report.parent.mkdir(parents=True, exist_ok=True)
                           shutil.copyfile(source, report)
-                          continue
-                  if not copy_cached_report(uri, report):
+                          copied = True
+                  if not copied and not copy_cached_report(uri, report):
                       print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')
+                      continue
+                  if name == 'test.xml':
+                      xml = (uri, report.relative_to(dest).as_posix())
+              return xml
 
           # Fetch independent XML blobs concurrently without downloading passing logs.
           with ThreadPoolExecutor(max_workers=12) as workers:
-              for _ in workers.map(collect, attempts):
-                  pass
+              xml_index = dict(row for row in workers.map(collect, attempts) if row is not None)
+          (dest / 'test-xml-index.json').write_text(json.dumps(xml_index, sort_keys=True) + '\n')
           PY
+
+      - name: Record failed targets and how Bazel ended
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          CI_TEST_HEAD: ${{ github.event.pull_request.head.sha || github.event.after }}
+        run: bash .github/scripts/ci-build-and-test.sh record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
