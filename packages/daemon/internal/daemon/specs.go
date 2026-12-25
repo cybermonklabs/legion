@@ -157,14 +157,10 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	var prepareBranch string
-	if s.branchPreparation != nil && c.Role != claim.RoleController && c.Role != claim.RoleMerger {
-		prepareBranch, err = s.branchPreparation(ctx, c.Issue, c.Role, c.Token)
-		if err != nil {
-			return runtime.SpawnSpec{}, fmt.Errorf("the branch that %s prepares: %w", c.Token, err)
-		}
+	commits, prepareBranch, err := supervise.StepWork(ctx, resolved.commits, s.branchPreparation, c.Issue, c.Role, c.Token)
+	if err != nil {
+		return runtime.SpawnSpec{}, fmt.Errorf("the branch that %s prepares: %w", c.Token, err)
 	}
-	commits := resolved.commits || prepareBranch != ""
 	reviews := stepplan.ReviewWorker(c.Role, commits)
 	spec := runtime.SpawnSpec{
 		Env:           map[string]string{},

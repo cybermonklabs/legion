@@ -100,7 +100,8 @@ The daemon is one pipeline, and each stage has one home:
 - The plan is the issue's `plan.md`.
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
-  A task with no needs must include the built-in implementer. A task with needs can use a custom implementation role in its place.
+  A task with no needs must include the built-in implementer.
+  A task with needs can use a custom implementation role in its place.
   If the task names the built-in implementer, custom implementation steps precede it and built-in testing, review, and acceptance follow it.
   A plan may omit testing and review steps.
   When a plan has them, the engine uses the stored step type to decide which steps attest.
@@ -108,7 +109,8 @@ The daemon is one pipeline, and each stage has one home:
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own;
   the issue's phase sums up where its tasks stand rather than naming one task its only work.
-  The daemon pins a task's input revisions and names them in the branch preparation brief. An implementation step prepares its task's branch.
+  The daemon pins a task's input revisions and names them in the branch preparation brief.
+  An implementation step prepares its task's branch.
   In a task without implementation that merges or joins several inputs, step 1 prepares, as does a later step whose recorded start found no pull request.
   When a saved start predates the recorded pull-request selection, Legion uses the task's current pull request to decide what to prepare, without changing the saved selection.
   That step prepares the branch on origin, merges those revisions and opens the pull request.

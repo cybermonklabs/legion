@@ -142,5 +142,5 @@ func preparationOfRun(ctx context.Context, tx pgx.Tx, records record.Store, plan
 	if planned.PreparesAt(task, place, given) != place.Position {
 		return "", nil
 	}
-	return row.Branch, nil
+	return row.BranchOf(run.Ref.Issue()), nil
 }

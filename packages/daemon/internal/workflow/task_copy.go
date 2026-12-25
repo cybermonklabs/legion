@@ -58,11 +58,7 @@ func (e *Engine) StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.I
 		task, _ := s.plan.TaskOf(id)
 		restart = &task.WaitedStart
 	}
-	pull, err := e.waitedPull(ctx, tx, s, *restart)
-	if err != nil {
-		return err
-	}
-	return e.startWith(ctx, tx, s, s.walk.endingRole(s.walk.placePhase()), *restart, startMarks{freshSession: restart.StartFresh}, pull)
+	return e.startWaited(ctx, tx, s, s.walk.endingRole(s.walk.placePhase()), *restart, startMarks{freshSession: restart.StartFresh})
 }
 
 func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoined) (intake.Result, error) {

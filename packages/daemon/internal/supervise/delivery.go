@@ -1236,10 +1236,8 @@ func (m *Machine) roleCommits(ctx context.Context) (bool, error) {
 	}
 	reading, cancel := m.bounded(ctx)
 	commits, err := m.deps.RoleCommits.InPhase(reading, m.claim.Issue, m.claim.Role)
-	if err == nil && !commits && m.deps.BranchPreparation != nil {
-		var branch string
-		branch, err = m.deps.BranchPreparation(reading, m.claim.Issue, m.claim.Role, m.claim.Token)
-		commits = branch != ""
+	if err == nil {
+		commits, _, err = StepWork(reading, commits, m.deps.BranchPreparation, m.claim.Issue, m.claim.Role, m.claim.Token)
 	}
 	cancel()
 	if err != nil {
@@ -1247,6 +1245,18 @@ func (m *Machine) roleCommits(ctx context.Context) (bool, error) {
 	}
 	m.committing = rolePhase{generation: m.claim.Generation, entry: entry, commits: commits, read: true}
 	return commits, nil
+}
+
+// StepWork reads the task branch that a claim's open step prepares, and whether the claim commits in
+// that step: a step that prepares its task's branch commits, whatever its role's type.
+func StepWork(ctx context.Context, roleCommits bool, prepares runtime.BranchPreparation, issue string, role claim.Role, token claim.Token) (commits bool, branch string, err error) {
+	if prepares == nil || role == claim.RoleController || role == claim.RoleMerger {
+		return roleCommits, "", nil
+	}
+	if branch, err = prepares(ctx, issue, role, token); err != nil {
+		return false, "", err
+	}
+	return roleCommits || branch != "", branch, nil
 }
 
 func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {

@@ -153,8 +153,9 @@ func TestATesterStartsWithTwoInputRevisionsAndStaysStarted(t *testing.T) {
 	}
 	starts := roleStartsOf(t, f.pool, f.issue.Key, claim.RoleTester)
 	if len(starts) != 1 || !strings.Contains(starts[0].Task, "`legion working-copy --branch legion/LEGION-208.x --from head-a`") ||
-		!strings.Contains(starts[0].Task, "head-b") {
-		t.Fatalf("tester starts = %+v, want one start that prepares x's branch from a's head and merges b's head", starts)
+		!strings.Contains(starts[0].Task, " Input revisions: a at `head-a`. b at `head-b`.") ||
+		!strings.Contains(starts[0].Task, "Merge each listed commit the branch does not contain") {
+		t.Fatalf("tester starts = %+v, want one start that prepares x's branch from a's head and merges both input revisions", starts)
 	}
 }
 

@@ -415,6 +415,101 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 	}
 }
 
+func TestAConflictNoticeToAReviewRoleThatPreparesItsTasksBranchIsNotHeldForItsPod(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	ctx := context.Background()
+	publisher := &holderPublisher{}
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
+		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "critic", Type: planwords.TypeReview},
+	})
+	critic := mustClaimToken(t, key, claim.Role(steps[0].Agent))
+	architect := mustClaimToken(t, key, claim.RoleArchitect)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: architect, GivenAt: time.Now().UTC()}
+		task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Check the widget.", State: record.TaskWaiting}
+		return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps)
+	}); err != nil {
+		t.Fatalf("seed the plan of %s: %v", key, err)
+	}
+	runner, sup := runnerOn(t, pool, records, phase.Step, "in_progress", publisher, quietLogger())
+	sup.deps.RoleCommits = roleCommits(planRolesFixture(key, map[claim.Role]planwords.Type{"critic": planwords.TypeReview}, nil))
+	sup.deps.BranchPreparation = func(_ context.Context, issue string, _ claim.Role, token claim.Token) (string, error) {
+		if issue == key && token == critic {
+			return "legion/" + key, nil
+		}
+		return "", nil
+	}
+	pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
+	sup.deps.DeliveryWaits = pods.waits
+
+	pr := record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 86, Branch: "legion/" + key, Base: "main",
+		HeadSHA: "sha-2", HeadUpdatedAt: time.Now(), Failing: []string{}, CheckRuns: []record.AttemptRun{}, ConflictingHead: "sha-2",
+		ConflictNotice: &record.ConflictNoticeState{Head: "sha-2", Generation: 1, Phase: phase.Step, Owner: critic}}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		open, err := runner.records.OpenRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		for _, run := range open {
+			if _, _, err := runner.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+				return err
+			}
+		}
+		taskID := storedTaskID(t, tx, runner.records, key, 1, "a")
+		place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+		if err := runner.records.MoveTask(ctx, tx, taskID, place, record.TaskRunning); err != nil {
+			return err
+		}
+		if _, err := runner.records.AssignTaskBranch(ctx, tx, taskID); err != nil {
+			return err
+		}
+		if err := runner.records.PutPullRequest(ctx, tx, pr); err != nil {
+			return err
+		}
+		at := time.Now().UTC()
+		if _, err := runner.records.StartRun(ctx, tx, taskID, place, record.RunStart{
+			Claim: critic, StartedAt: at, Entry: record.RunEntry{Entry: 1},
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: "a", Step: 1, Kind: record.PlaceStep, Role: "critic",
+					Agent: string(critic), Generation: 1, StartedAt: &at}
+			},
+		}); err != nil {
+			return err
+		}
+		return runner.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: "critic", Claim: critic, StepTask: "a", StepPlace: 1})
+	}); err != nil {
+		t.Fatalf("seed the critic's step of %s and the conflict of its pull request: %v", key, err)
+	}
+
+	live := liveClaim(1, critic, sup.deps.PluginContract)
+	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = critic, "legion", key, key, "critic", supervise.StateIdle
+	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
+	if err != nil {
+		t.Fatalf("create the critic's claim: %v", err)
+	}
+	sup.deps.Conns.(*fake.Conns).Register(critic, fake.NewConn())
+	publisher.holdBy(func() string { return machine.Claim().Session })
+
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, key, record.RoleMessage{Role: string(critic), Body: record.ConflictNotice(&pr),
+		Conflict: &record.ConflictDelivery{Generation: 1, Phase: phase.Step, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA}}, time.Now().Add(-time.Minute)))
+	later := time.Now().Add(2 * time.Minute)
+	runner.now = func() time.Time { return later }
+	row := claimedRow(t, runner, noticeRowID(t, pool))
+	err = runner.execute(ctx, row)
+	runner.settle(ctx, row, err)
+	testwait.Returns(t, "the critic's machine's decisions in flight to end", machine.Wait)
+	if err != nil {
+		t.Fatalf("the notice to %s, whose step prepares its task's branch, in a pod below the review-commits capability = %v, want it published: the step commits and reviews no recorded head", critic, err)
+	}
+	topic := notify.RoleTopicPrefix + string(critic)
+	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != record.ConflictNotice(&pr) {
+		t.Fatalf("delivered %+v, want the conflict notice once, to %s", delivered, topic)
+	}
+}
+
 func TestADeliveryWhoseRoleStoppedReviewingEndsItsHold(t *testing.T) {
 	t.Parallel()
 	pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
