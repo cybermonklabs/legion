@@ -15,6 +15,25 @@ note() {
   printf 'version-pass-beside: %s\n' "$*" >&2
 }
 
+declare -A subtests=(
+  [TestEveryVersionThePreviousReleaseWroteReadsBackTheSame]="restore
+restore_control:_the_restored_database_with_its_version_forms'_rows_emptied_reads_each_version_the_pass_made_a_delta_otherwise,_naming_it
+control:_a_manifest_entry_changed_by_one_byte_fails_the_comparison,_naming_its_version_and_route
+control:_a_member_the_manifest's_answer_holds,_removed_from_this_build's_answer,_fails_the_comparison,_naming_its_version_and_route
+control:_one_byte_of_a_member's_value,_changed_in_this_build's_answer,_fails_the_comparison,_naming_its_version_and_route
+control:_this_build's_answer_with_no_ETag,_where_the_manifest's_answer_carries_one,_fails_the_comparison,_naming_its_version_and_route
+control:_a_header_this_build's_answer_adds,_which_the_manifest's_answer_lacks,_fails_the_comparison,_naming_its_version_and_route
+control:_this_build's_gzipped_answer_with_no_Content-Encoding_fails_the_comparison,_naming_the_header,_its_version_and_route
+control:_one_byte_of_a_stored_delta_changed_fails_the_comparison,_naming_its_version_and_route"
+  [TestEachBuildReadsEveryVersionTheOtherWrites]=""
+  [TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites]="control:_with_its_own_text_function,_the_reading_build's_read_of_a_run's_member_fails,_naming_malformed_delta_metadata"
+  [TestTheReadingBuildReadsEveryDeltaRowOfUploadsAlone]=""
+  [TestTheReadingBuildReadsEveryDeltaRowOfInterleavedSaves]=""
+  [TestARollbackBuildReadsEveryDeltaRowThisBuildWrote]=""
+  [TestARollbackBuildReadsEveryDeltaRowOfUploadsAlone]=""
+  [TestARollbackBuildReadsEveryDeltaRowOfInterleavedSaves]=""
+)
+
 tools_only=
 case "${1:-}" in
 --tools)
@@ -32,6 +51,10 @@ case "${1:-}" in
   tests=${tests#\(}
   tests=${tests%\)}
   IFS='|' read -r -a names <<<"$tests"
+  for name in "${names[@]}"; do
+    [[ ${subtests[$name]+listed} ]] ||
+      fail "$name is not a test this script holds the list of subtests of: add it, with each control subtest go test -v names, to subtests"
+  done
   ;;
 esac
 dsn=${LEGION_TEST_PG_DSN:?the test server is LEGION_TEST_PG_DSN, which legion-remote-test sets}
@@ -109,12 +132,11 @@ failed=()
 ((status == 0)) || failed+=("go test exited $status")
 for name in "${names[@]}"; do
   grep -q -- "^--- PASS: $name " "$log" || failed+=("no --- PASS line of $name")
-  if [[ $name == TestEveryVersionThePreviousReleaseWroteReadsBackTheSame ]]; then
-    grep -q -- "^    --- PASS: $name/restore " "$log" || failed+=("no --- PASS line of $name/restore")
-    grep -q -- "^    --- PASS: $name/restore_control:" "$log" || failed+=("no --- PASS line of $name/restore_control")
-  fi
-  while IFS= read -r control; do
-    grep -q -F -- "--- PASS: $control (" "$log" || failed+=("no --- PASS line of $control")
+  while IFS= read -r subtest; do
+    [[ -z "$subtest" ]] || grep -q -F -- "    --- PASS: $name/$subtest (" "$log" || failed+=("no --- PASS line of $name/$subtest")
+  done <<<"${subtests[$name]}"
+  while IFS= read -r ran; do
+    grep -q -x -F -- "${ran#"$name/"}" <<<"${subtests[$name]}" || failed+=("$ran ran, and is not on this script's list of $name's subtests")
   done < <(grep -o -E "^=== RUN +$name/(restore_)?control[^ ]*" "$log" | sed -E 's/^=== RUN +//' | sort -u)
 done
 if grep -q -- '--- SKIP' "$log"; then

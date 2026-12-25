@@ -2272,7 +2272,9 @@ previous release the read-back test runs no restore subtest and no control of it
 `version-pass-beside.sh <commit> <test pattern>` runs the named tests of `twobuild_versions_test.go`
 (tag `twobuild`) outside Bazel beside a build of `<commit>`, which `dispatch-build-prepare.sh prepare
 previous` builds: the read-back test beside a build of the merge base, and a control beside a release
-before the reading build. `<test pattern>` is `go test`'s `-run`: `^<Test>$` or `^(<Test>|<Test>...)$`.
+before the reading build. `<test pattern>` is `go test`'s `-run`: `^<Test>$` or `^(<Test>|<Test>...)$`,
+naming only tests the script holds a list of subtests for (`subtests`: each test's control subtests,
+and the read-back test's restore subtest), and it refuses any other test before any build.
 Run it with agent-infra's `legion-remote-test` (`--script packages/envoy/scripts/version-pass-beside.sh
 <commit> '<test pattern>'`) with `--mem 16Gi` and `--work-disk 64Gi`: it builds `<commit>`'s server,
 web app and CLI beside this checkout's, the read-back test runs three servers at once, and it reads
@@ -2288,9 +2290,9 @@ version or later run: `PATH`'s, else those of `@postgresql//:psql`, which it bui
 on `PATH`. `--tools` makes those checks alone and stops. It runs `go test` with
 `DISPATCH_TEST_DATABASE_URL` and `DISPATCH_PREVIOUS_BUILD` set and `DISPATCH_BUILD_CACHE` unset. It
 keeps `go test`'s whole output in a file it names, and fails unless `go test` passed, each test the
-pattern names printed its `--- PASS` line, each `control` or `restore_control` subtest of those
-tests that ran printed its own, the read-back test's restore subtest and its control printed theirs
-where the pattern names that test, and no `--- SKIP` line appears.
+pattern names and each subtest on that test's list printed its `--- PASS` line, no `control` or
+`restore_control` subtest ran that the list lacks, and no `--- SKIP` line appears, so a control left
+out by any means, which `go test` passes over with no line, fails the run.
 
 ## capture-stored-formats.sh
 
