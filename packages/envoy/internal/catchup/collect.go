@@ -1829,12 +1829,12 @@ func (p *collectionPass) sourcedThrough(ctx context.Context, revision uint64) (u
 // the head key, all at the leader, and writes the marker conditional on the collection record's
 // revision R alone, only when no key holds a value and the head key still holds that record at R. A
 // write of any other key between those reads and the marker refuses nothing. A key that holds a
-// value or a moved head keeps the head key for a later pass. A refused marker starts again from new
-// reads, never from the earlier ones; an unacknowledged one is resolved by reading the head key.
-// Once the head key holds a marker, the session's read-fence key and slot record go where no other
-// head of the session holds a value (deleteSessionKeys). A full bucket's refusal of the entry's
-// removal or of the marker is returned, not waited out: the head keeps its collection record, so
-// the next pass deletes it.
+// value or a moved head keeps the head key for a later pass, and so does a refused removal of the
+// context's slot entry. A refused marker starts again from new reads, never from the earlier ones;
+// an unacknowledged one is resolved by reading the head key. Once the head key holds a marker, the
+// session's read-fence key and slot record go where no other head of the session holds a value
+// (deleteSessionKeys). A full bucket's refusal of the entry's removal or of the marker is returned,
+// not waited out: the head keeps its collection record, so the next pass deletes it.
 func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 	s := p.c.s
 	a.state = collectionDone
@@ -1863,8 +1863,13 @@ func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 			return err
 		}
 		if h.value != nil && h.value.Status == listenerwire.CatchupStatusRetired {
-			if err := p.removeSlotEntry(ctx, conn, a); err != nil {
+			gone, err := p.removeSlotEntry(ctx, conn, a)
+			if err != nil {
 				return err
+			}
+			if !gone {
+				a.state = collectionLeft
+				return nil
 			}
 		}
 		if p.c.collectorDeletes != nil {
@@ -1994,40 +1999,43 @@ func (p *collectionPass) deleteSessionKeys(ctx context.Context, conn *bus.Client
 	return nil
 }
 
-func (p *collectionPass) removeSlotEntry(ctx context.Context, conn *bus.Client, a *collection) error {
+// removeSlotEntry removes a's entry from its session's slot record, conditional on the revision it
+// read, and reports whether the record lists a no more: false where the stream refused the removal.
+// An unacknowledged removal is resolved by reading the record again.
+func (p *collectionPass) removeSlotEntry(ctx context.Context, conn *bus.Client, a *collection) (bool, error) {
 	s := p.c.s
 	key, err := native.ContextSlotKey(a.sid)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return false, err
 		}
 		slots, revision, err := s.readSlots(ctx, conn, a.sid)
 		if err != nil {
-			return err
+			return false, err
 		}
 		h, err := s.readHead(ctx, conn, a.sid, a.cid)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if h.revision != a.recorded.revision {
-			return errHeadMoved
+			return false, errHeadMoved
 		}
 		index := slices.IndexFunc(slots.Slots, func(slot listenerwire.CatchupSlot) bool { return slot.Context == a.cid })
 		if index < 0 {
-			return nil
+			return true, nil
 		}
 		entry := slots.Slots[index]
 		if h.value == nil || h.value.Status != listenerwire.CatchupStatusRetired ||
 			h.value.Registration.ID != entry.Change && registrationRevision(h) <= revision {
-			return errHeadMoved
+			return false, errHeadMoved
 		}
 		slots.Slots = slices.Delete(slots.Slots, index, index+1)
 		body, err := listenerwire.EncodeCatchup(slots)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if p.c.slotWriting != nil {
 			p.c.slotWriting(ctx, keyPrefix()+key)
@@ -2039,11 +2047,11 @@ func (p *collectionPass) removeSlotEntry(ctx context.Context, conn *bus.Client, 
 		cancel()
 		switch {
 		case err == nil:
-			return nil
-		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrUnacknowledged):
-			continue
-		default:
-			return err
+			return true, nil
+		case errors.Is(err, bus.ErrWrongLastSequence):
+			return false, nil
+		case !errors.Is(err, bus.ErrUnacknowledged):
+			return false, err
 		}
 	}
 }

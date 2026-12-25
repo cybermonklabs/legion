@@ -1073,8 +1073,9 @@ func registrationHead(h head, change, origin string, accepted []string, parts ui
 // A batch the stream refused while another write of its subjects was in flight or at its limit of
 // open batches is sent again after batchBusyWait, until ctx ends. It answers the head's revision,
 // or errHeadMoved where the batch must be decided again from fresh reads: an expectation it carried
-// was refused or the guard found a value. The full bucket's refusal is answered unavailable
-// (fullBucket), and a batch whose answer was lost is bus.ErrUnacknowledged, which the caller
+// was refused or the guard found a value. A slot record the guard cannot read, a first write
+// refused at sequence 0 included, and the full bucket's refusal (fullBucket) are answered
+// unavailable, and a batch whose answer was lost is bus.ErrUnacknowledged, which the caller
 // resolves by reading the head again. answered, where not nil, is told how each send of the batch
 // ended, the stream's answer or the refusal that kept it unsent, as the send returns, before a read
 // again can end the commit with another error.
