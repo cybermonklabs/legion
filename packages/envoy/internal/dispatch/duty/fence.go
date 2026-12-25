@@ -82,7 +82,8 @@ func BeginFenced(ctx context.Context, db Writer, options pgx.TxOptions) (pgx.Tx,
 	}
 	held, fenced := ctx.Value(fenceKey{}).(heldFence)
 	if !fenced {
-		return tx, nil
+		rollback(ctx, tx)
+		return nil, ErrFenced
 	}
 	var generation int64
 	err = tx.QueryRow(ctx, `
