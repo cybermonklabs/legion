@@ -566,8 +566,10 @@ three targets, each a part of its rows by name:
 `bun_test_envoy_host_switches`, `bun_test_envoy_a_rows` and `bun_test_envoy`.
 
 The lifecycle model's generated test (`extensions/agent-stream-lifecycle-model.test.ts`) runs in a
-process of its own too, `bun run test:lifecycle-model` (`//packages/pi-envoy:bun_test_lifecycle_model`):
-600 sequences from its fixed seed and its 83 fixed rows, about 80 s in an issue pod and under 1 GiB.
+process of its own too, `bun run test:lifecycle-model`: 600 sequences from its fixed seed and its
+fixed rows, under 1 GiB. Bazel runs it as two `small` targets that split the 600 sequences by seed:
+`bun_test_lifecycle_model_first_seeds` runs the first 300 sequences alone, and
+`bun_test_lifecycle_model` the other 300 and the fixed rows.
 `LIFECYCLE_SEED` and `LIFECYCLE_RUNS` run another seed or more sequences, a run kept to a pod, not CI.
 
 ## Published package
