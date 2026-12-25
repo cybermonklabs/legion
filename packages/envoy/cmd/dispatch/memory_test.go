@@ -741,37 +741,80 @@ func TestTheMarginStaysWithinTheMemoryBound(t *testing.T) {
 	}
 }
 
-var fullMarginLastBuilds = []string{"hard breaks of a backslash", "footnote references", "empty quotes"}
+type fullMarginPart string
+
+const (
+	fullMarginHeaviest           fullMarginPart = "heaviest"
+	fullMarginOther              fullMarginPart = "other"
+	fullMarginLast               fullMarginPart = "last"
+	fullMarginDelimiters         fullMarginPart = "delimiters"
+	fullMarginTablesAndLinks     fullMarginPart = "tables and links"
+	fullMarginBreaksAndFootnotes fullMarginPart = "breaks and footnotes"
+)
+
+func fullMarginPartOf(index int, name string) fullMarginPart {
+	if index%2 == 0 {
+		return fullMarginHeaviest
+	}
+	switch name {
+	case "a_b*":
+		return fullMarginDelimiters
+	case "a four-column table", "autolinks":
+		return fullMarginTablesAndLinks
+	case "hard breaks of a backslash", "footnote references":
+		return fullMarginBreaksAndFootnotes
+	case "empty quotes":
+		return fullMarginLast
+	default:
+		return fullMarginOther
+	}
+}
 
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, 0, false)
+	requireFullMarginMemoryBound(t, fullMarginHeaviest, 8)
 }
 
 func TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, 1, false)
+	requireFullMarginMemoryBound(t, fullMarginOther, 1)
 }
 
 func TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, 1, true)
+	requireFullMarginMemoryBound(t, fullMarginLast, 1)
 }
 
-func requireFullMarginMemoryBound(t *testing.T, part int, last bool) {
+func TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginDelimiters, 1)
+}
+
+func TestFourColumnTablesAndAutolinksWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginTablesAndLinks, 2)
+}
+
+func TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginBreaksAndFootnotes, 2)
+}
+
+func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 	t.Helper()
-	var builds []admittedBuild
-	for index, build := range heaviestAdmittedBuilds() {
-		if index%2 == part && slices.Contains(fullMarginLastBuilds, build.name) == last {
-			builds = append(builds, build)
+	builds := heaviestAdmittedBuilds()
+	selected := builds[:0]
+	for index, build := range builds {
+		if fullMarginPartOf(index, build.name) == part {
+			selected = append(selected, build)
 		}
 	}
-	if last && len(builds) != len(fullMarginLastBuilds) {
-		t.Fatalf("part %d of heaviestAdmittedBuilds holds %d of %q", part, len(builds), fullMarginLastBuilds)
+	if len(selected) != want {
+		t.Fatalf("full-margin part %q has %d of %d shapes, want %d", part, len(selected), len(builds), want)
 	}
 	replacement := strings.Repeat("a", 255_000)
 	edit := map[string]any{"op": "replace", "find": "word", "with": "wore", "occurrence": 0}
-	for _, build := range builds {
+	for _, build := range selected {
 		t.Run(build.name, func(t *testing.T) {
 			t.Parallel()
 			markdown, units, err := heaviestAdmitted(build)

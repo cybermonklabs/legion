@@ -777,11 +777,16 @@ with_tools_test(
 )
 
 # keep
-_FULL_MARGIN_MEMORY = [
-    "TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
-    "TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
-    "TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
-]
+_FULL_MARGIN_MEMORY = ["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"]
+
+# keep
+_FULL_MARGIN_MEMORY_SMALL = {
+    "dispatch_full_margin_memory_other_test": "TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
+    "dispatch_full_margin_memory_other_test_shard_2": "TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
+    "dispatch_full_margin_memory_delimiters_test": "TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound",
+    "dispatch_full_margin_memory_tables_links_test": "TestFourColumnTablesAndAutolinksWithAFullMarginStayWithinTheMemoryBound",
+    "dispatch_full_margin_memory_breaks_footnotes_test": "TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound",
+}
 
 # keep
 _MEMORY_HISTORY = ["TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves"]
@@ -804,7 +809,7 @@ go_tagged_test(
     of = "dispatch_test",
     args = [
         "-test.skip",
-        anchored(_FULL_MARGIN_MEMORY + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS),
+        anchored(_FULL_MARGIN_MEMORY + _FULL_MARGIN_MEMORY_SMALL.values() + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
@@ -831,7 +836,7 @@ go_tagged_test(
     for name, cases in [
         (
             "dispatch_full_margin_memory_test",
-            _FULL_MARGIN_MEMORY[:1],
+            _FULL_MARGIN_MEMORY,
         ),
         ("dispatch_memory_history_test", _MEMORY_HISTORY),
         ("dispatch_memory_decode_cap_test", _MEMORY_DECODE_CAP),
@@ -847,25 +852,29 @@ go_test_part(
     of = "dispatch_memory_test",
     args = [
         "-test.run",
-        anchored(_FULL_MARGIN_MEMORY[1:2]),
+        anchored([_FULL_MARGIN_MEMORY_SMALL["dispatch_full_margin_memory_other_test"]]),
     ],
     deadline = 60,
     shared_inner = True,
 )
 
 # keep
-go_test_part(
-    name = "dispatch_full_margin_memory_other_test_shard_2",
-    size = "small",
-    timeout = "short",
-    of = "dispatch_full_margin_memory_other_test",
-    args = [
-        "-test.run",
-        anchored(_FULL_MARGIN_MEMORY[2:]),
-    ],
-    deadline = 60,
-    shared = True,
-)
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "dispatch_full_margin_memory_other_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for name, case in _FULL_MARGIN_MEMORY_SMALL.items()
+    if name != "dispatch_full_margin_memory_other_test"
+]
 
 # keep
 go_tagged_test(
