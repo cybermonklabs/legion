@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
 )
 
@@ -20,12 +21,14 @@ type link struct {
 type links struct {
 	Links       []link   `json:"links"`
 	TypeListers []string `json:"type_listers"`
+	Unfollowed  []string `json:"unfollowed"`
 }
 
 var (
-	linkname  = regexp.MustCompile(`//go:linkname(?:std)?[ \t]+\S+[ \t]+(\S+)`)
-	asmSymbol = regexp.MustCompile(`[^\s(),$<>]+·\w+`)
-	asmPath   = strings.NewReplacer("·", ".", "∕", "/")
+	linkname     = regexp.MustCompile(`//go:linkname(?:std)?[ \t]+\S+[ \t]+(\S+)`)
+	asmSymbol    = regexp.MustCompile(`[^\s(),$<>]+·\w+`)
+	asmPath      = strings.NewReplacer("·", ".", "∕", "/")
+	dottedSymbol = regexp.MustCompile(`[\w-]+\.[\w.-]+(?:/[\w.~-]+)+\.\w+`)
 )
 
 var harmlessLinks = regexp.MustCompile(`^(syscall\.\w+|` +
@@ -41,8 +44,8 @@ func (r *run) dependencyReason(ctx context.Context) string {
 	lists := false
 	for _, st := range r.states {
 		lists = lists || st.pkg.Module == auditedTypeLister
-		if i := slices.IndexFunc(st.pkg.Others, isObject); i >= 0 && !st.pkg.Std {
-			return st.pkg.Path + " compiles " + filepath.Base(st.pkg.Others[i]) + ", an object file whose symbols testkeys does not read"
+		if i := slices.IndexFunc(st.pkg.Others, isUnread); i >= 0 && !st.pkg.Std {
+			return st.pkg.Path + " compiles " + filepath.Base(st.pkg.Others[i]) + ", a file whose contents testkeys does not read"
 		}
 		for _, d := range st.deps {
 			if !st.pkg.Own && d.pkg.Own {
@@ -53,6 +56,9 @@ func (r *run) dependencyReason(ctx context.Context) string {
 	found, err := r.links(ctx)
 	if err != nil {
 		return err.Error()
+	}
+	if len(found.Unfollowed) > 0 {
+		return found.Unfollowed[0]
 	}
 	for _, l := range found.Links {
 		slash := strings.LastIndexByte(l.Symbol, '/') + 1
@@ -84,10 +90,16 @@ func (r *run) dependencyReason(ctx context.Context) string {
 	return ""
 }
 
-func isObject(name string) bool { return filepath.Ext(name) == ".syso" }
+func isUnread(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".syso", ".swig", ".swigcxx", ".f", ".for", ".f90":
+		return true
+	}
+	return false
+}
 
 func (r *run) links(ctx context.Context) (links, error) {
-	parts := []string{"links/v1", r.e.Analyser}
+	parts := []string{"links/v2", r.e.Analyser}
 	var deps []*pkgState
 	for _, st := range r.states {
 		if !st.pkg.Own && !st.pkg.Std && st.pkg.Module != auditedTypeLister {
@@ -95,6 +107,13 @@ func (r *run) links(ctx context.Context) (links, error) {
 			parts = append(parts, st.pkg.ID, st.pkg.Module)
 			for _, name := range slices.Concat(st.pkg.GoFiles, st.pkg.Others) {
 				parts = append(parts, filepath.Base(name))
+			}
+			for _, dir := range st.pkg.IncludeDirs {
+				rel, err := filepath.Rel(st.pkg.Root, dir)
+				if err != nil {
+					return links{}, err
+				}
+				parts = append(parts, "-I", filepath.ToSlash(rel))
 			}
 		}
 	}
@@ -105,29 +124,57 @@ func (r *run) links(ctx context.Context) (links, error) {
 	}
 	l = links{}
 	for _, st := range deps {
-		for _, name := range slices.Concat(st.pkg.GoFiles, st.pkg.Others) {
-			if isObject(name) {
-				continue
-			}
-			src, err := os.ReadFile(name)
-			if err != nil {
-				return links{}, err
-			}
-			for _, m := range linkname.FindAllSubmatch(src, -1) {
-				l.Links = append(l.Links, link{st.pkg.Path, string(m[1])})
-			}
-			if filepath.Ext(name) != ".go" {
-				for _, m := range asmSymbol.FindAll(src, -1) {
-					l.Links = append(l.Links, link{st.pkg.Path, asmPath.Replace(string(m))})
-				}
-			}
-			if listsTypes.Match(src) {
-				l.TypeListers = append(l.TypeListers, st.pkg.Path)
-			}
+		if err := l.read(st.pkg); err != nil {
+			return links{}, err
 		}
 	}
 	if b, err := json.Marshal(l); err == nil {
 		r.put(ctx, key, b)
 	}
 	return l, nil
+}
+
+func (l *links) read(pkg *golist.Package) error {
+	queue := slices.Concat(pkg.GoFiles, pkg.Others)
+	seen := map[string]bool{}
+	for i := 0; i < len(queue); i++ {
+		name := queue[i]
+		if seen[name] || isUnread(name) {
+			continue
+		}
+		seen[name] = true
+		src, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		for _, m := range linkname.FindAllSubmatch(src, -1) {
+			l.Links = append(l.Links, link{pkg.Path, string(m[1])})
+		}
+		if listsTypes.Match(src) {
+			l.TypeListers = append(l.TypeListers, pkg.Path)
+		}
+		if filepath.Ext(name) == ".go" {
+			if !slices.Contains(pkg.CgoFiles, name) {
+				continue
+			}
+			if src, err = preamble(name, src); err != nil {
+				return err
+			}
+		}
+		source := code(src)
+		if filepath.Ext(name) != ".go" {
+			for _, m := range asmSymbol.FindAll(source, -1) {
+				l.Links = append(l.Links, link{pkg.Path, asmPath.Replace(string(m))})
+			}
+		}
+		for _, m := range dottedSymbol.FindAll(source, -1) {
+			l.Links = append(l.Links, link{pkg.Path, string(m)})
+		}
+		found, why := includes(pkg, name, source)
+		if why != "" {
+			l.Unfollowed = append(l.Unfollowed, pkg.Path+" "+why+", and testkeys does not run the C preprocessor")
+		}
+		queue = append(queue, found...)
+	}
+	return nil
 }

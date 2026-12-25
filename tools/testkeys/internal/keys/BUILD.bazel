@@ -7,6 +7,7 @@ go_library(
         "engine.go",
         "explain.go",
         "groups.go",
+        "includes.go",
         "load.go",
         "reach.go",
         "record.go",

@@ -12,10 +12,11 @@
 // repository's declarations is enough.
 //
 // Where that does not hold, no test of the binary has a key. A module dependency breaks it when it
-// imports a package of the repository, names one of its symbols in a //go:linkname or in assembly,
-// compiles an object file (.syso), whose symbols nothing here reads, or links into the runtime
-// other than to the functions harmlessLinks holds, through which it could find a type that nothing
-// mentions. One version of one module is excepted from the last: its code was read, and it reads
+// imports a package of the repository, names one of its symbols in a //go:linkname, in assembly or
+// in C, compiles a file whose contents nothing here reads (.syso, SWIG, Fortran), compiles C or
+// assembly that includes what cannot be placed in its module or the toolchain's and system's
+// include directories, or links into the runtime other than to the functions harmlessLinks holds,
+// through which it could find a type that nothing mentions. One version of one module is excepted from the last: its code was read, and it reads
 // the runtime's table of types only in two functions it exports, so it counts when their names
 // stand in any source of the binary. What the dependencies link to is stored under their modules
 // and the names of the files that the build tags and the cgo mode chose.
