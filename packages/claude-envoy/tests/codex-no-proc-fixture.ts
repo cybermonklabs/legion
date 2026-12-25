@@ -9,9 +9,9 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 const packageRoot = resolve(import.meta.dir, "..")
 
 /**
- * Each SessionStart test that holds the hook for its whole ps or config budget (12.5 s or 8 s)
- * is a test file of its own, so the four workers of bun_test_codex run those waits side by side
- * inside the label's 60 s.
+ * Each SessionStart test that holds the hook for seconds is a test file of its own: three hold it
+ * for its whole ps budget (12.5 s), and one until the test's own config writer has slept 8 s. The
+ * four workers of bun_test_codex then run those waits side by side inside the label's 60 s.
  */
 export function noProcFixture() {
   const root = temporaryDirectory("codex-no-proc")
