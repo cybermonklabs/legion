@@ -34,8 +34,9 @@
 #    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
 #    a later step.
 # 4. Native pushes to main alone use the production queue; the newest waiting run takes its slot.
-#    The packages workflow calls both other publishers with the run's event SHA, only their existing
-#    scopes, and exactly the release Environment secrets their jobs read, each passed by its own name.
+#    The packages workflow calls the signers with exactly their permissions and named release
+#    secrets. The Listener call includes artifact read because GitHub validates the skipped
+#    workflow_run job's permissions too; the production job's own scope does not include it.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
 #    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
 #    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its
@@ -1013,10 +1014,11 @@ def check_production() -> None:
                 if names and job.get("secrets") != expected:
                     problem(path, job.lines.get("secrets", job.lines.get("uses", 1)),
                             f"job '{name}' must pass exactly the {signer_label[signer]} release secrets by name")
+                scopes = publishing_scopes | ({"actions": "read"} if signer == LISTENER else {})
                 if (path not in callers or uses != f"./{signer}" or (not names and "secrets" in job)
-                        or "concurrency" in job or job.get("permissions") != publishing_scopes):
+                        or "concurrency" in job or job.get("permissions") != scopes):
                     problem(path, job.lines.get("uses", 1),
-                            f"job '{name}' must call the signer from its production workflow with publishing scopes only")
+                            f"job '{name}' must call the signer from its production workflow with only its allowed scopes")
                 if path == RELEASE:
                     check_job_guard(RELEASE, name, job, job.lines.get("uses", 1), (PRODUCTION,))
 

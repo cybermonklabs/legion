@@ -283,6 +283,7 @@ jobs:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
       DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     permissions:
+      actions: read
       contents: write
       packages: write
       id-token: write
@@ -1042,6 +1043,14 @@ mutate "$root/$RELEASE" "$listener_secrets" ''
 run_check "$root"
 check "rejects a caller that does not pass the release secrets" "$(is "$status" 1)"
 check "names the exact secret contract" "$(contains "$out" "job 'listener' must pass exactly the Listener release secrets by name")"
+
+echo "case: the called Listener workflow has no artifact-read allowance"
+root=$(fixture listener-no-artifact-read)
+mutate "$root/$RELEASE" "$listener_secrets"$'    permissions:\n      actions: read\n' \
+  "$listener_secrets"$'    permissions:\n'
+run_check "$root"
+check "rejects the insufficient Listener caller scope" "$(is "$status" 1)"
+check "names the caller with the wrong scope" "$(contains "$out" "job 'listener' must call the signer from its production workflow with only its allowed scopes")"
 
 echo "case: the worker publisher call adds an unrelated release secret"
 root=$(fixture worker-extra-secret)
