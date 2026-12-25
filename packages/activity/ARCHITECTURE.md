@@ -183,7 +183,8 @@ A session's inspector starts reading the first transcript page when it opens, an
    The new core data and its generation stamps are visible to the surface steps inside that transaction.
    Do not call a source or retain the writer connection in that function; change state outside the database only in the step's `published(generation)`, which runs after the commit when the write was kept.
    A surface page calls `markSurfaceAge(receipt, surfacePreparation(db, name))` so its coverage notice says when its data is older or still loading.
-   A page that joins its tables with the core's checks that the surface's last kept write is in the receipt's generation; otherwise it computes from the current core tables (as the Timeline's issue ranks do) or says that it is behind (as issue time does).
+   A page that joins its tables with the core's checks that the surface's last kept write is in the receipt's generation; otherwise it computes from the current core tables (as the Timeline's prepared periods and sums do) or says that it is behind (as issue time does).
+   A page may join older rows that only lack what was added since: the Timeline left-joins its stored issue ranks, and an issue that they lack ranks 0 until the next kept write.
    A fill in parts that a page joins with the core's tables stores what each part needs with the part, or joins at read time against the current core tables, so a page never mixes generations.
 
 5. Export `mainRoutes(deps)` from the server surface entry for routes that keep state between requests, such as a job.
