@@ -160,6 +160,9 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 			records[i].Fields = map[string]any{}
 		}
 		records[i].Fields["load_errors"] = byAction
+		if reloads := e.load.reloads[i]; len(reloads) > 0 {
+			records[i].Fields["harness_reloads"] = reloads
+		}
 	}
 	if opts.Kept != nil {
 		opts.Kept.Errors = loadErrors

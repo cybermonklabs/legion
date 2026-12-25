@@ -649,7 +649,8 @@ So a maker relies on nothing standing still (`load_events.go`):
 | each event that reloads the NATS authorization, while a server reloads | an action that found no responder, or a refusal that says so |
 
 The run's NATS users are static, so an event that changes a grant reloads each server, and a reloading server answers "no responders" for an instant.
-Production admits its clients through an auth callout and reloads no server for one, so these errors are the harness's.
+Production admits its clients through an auth callout and reloads no server for one, so these errors are the harness's and never production's.
+The event's record holds each such reload in `harness_reloads`, with its `started_at` and `ended_at`, beside the `load_errors` it explains.
 
 The window closes at the event's own waits at the latest (`eventWaitTime`).
 
@@ -1324,14 +1325,15 @@ The sample in flight when the window opens gives up its API read, keeps none of 
 A server serves one of the sampler's `/jsz` reads at a time.
 A read waits for its server's answer past its sample's bound, with no client timeout, since nats-server goes on building an answer its client gave up on, and a read still unanswered when the next sample is due fails that sample, which begins no read.
 The sample is complete once every server read answered and the answers together name as many consumers of the stream as any answer's `consumer_count`.
-A server that does not answer, a consumer no answer names, and a sample past 10 s each make the sample one `missed` read that fails the step, as an API sample's failure does.
+A server counts a stream's consumers before it lists them, so a consumer that ends in between is counted and not named: the sample then reads each server again, 250 ms later, within the same 10 s, and is the last of those reads.
+A server that does not answer, a consumer no answer names in any of them, and a sample past 10 s each make the sample one `missed` read that fails the step, as an API sample's failure does.
 `values` holds each consumer the answered pages name, once, by name, as the first server read that names it answered it, with `num_pending`, `num_waiting` and `cluster.leader` null: a follower's values of those are not the leader's.
 The window ends at the first complete sample whose answers name, for every consumer, the same leader on a live server; the next sample reads the API again.
 A live server is one the kill left running, or the killed server once the harness's restart of it has completed (`kill_nats_server` after its `down_for`) and the server has answered a read of its own since then: during an election a follower's `cluster.leader` can still name the killed server, so a name alone ends nothing.
 No read the harness already makes is that server's own and timed between its restart and the next sample, so each `/jsz` sample after the restart reads `/varz` of the restarted server alone, beside the `/jsz` reads, until one answer comes from it (its `server_name`) by the sample's cut, the time its last `/jsz` read answered; that read's failure fails nothing, and the restarted server's `/jsz` is never read.
 An answer that comes after the cut is kept in `restart_reads` with its own times and counts in no sample, so the next sample reads that `/varz` again.
-A `/jsz` sample's line has `source` `jsz`, no `requests`, `pages` or `direct_reads`, and `jsz_reads` and `kill_window`, and `restart_reads` where it read a restarted server.
-Each `jsz_reads` entry names its `server` and holds each page the read began, with `started_at`, `completed_at`, `object` and `error` as a step read holds them and its reply stored unchanged after the timed read, and the read's `error`, null where it answered.
+A `/jsz` sample's line has `source` `jsz`, no `requests`, `pages` or `direct_reads`, and `jsz_rounds`, how many times it read its servers, `jsz_reads` and `kill_window`, and `restart_reads` where it read a restarted server.
+`jsz_reads` holds each read of the sample, in order: an entry names its `server` and holds each page the read began, with `started_at`, `completed_at`, `object` and `error` as a step read holds them and its reply stored unchanged after the timed read, and the read's `error`, null where it answered.
 `kill_window` holds `killed`, the servers the window's kills took down, `started_at`, when the harness asked for the kill, `ended_at`, when the last answer of the sample that ended the window came, null in the samples before it, and `restarted` once a restart completed: each restarted server with `restarted_at`, when the harness's restart of it completed, and `answered_at`, when its `/varz` first answered since then, null until it has.
 Each `restart_reads` entry names its `server` and holds its `read`, timed as a step read with its answer stored unchanged after the timed read.
 A run with no planted kill reads the API in every sample.

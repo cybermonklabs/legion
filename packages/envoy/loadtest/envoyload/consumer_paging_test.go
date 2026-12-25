@@ -1010,8 +1010,37 @@ func TestAJszSampleRecordsTheLeadersOwnFieldsAsNullAndEveryOtherFieldAsAnswered(
 	})
 }
 
+// A server counts a stream's consumers before it lists them, so one that ends in between is counted
+// and named by no answer. The sample reads the survivors again within its bound, and is the read
+// that names every consumer it counts; each read stays in its record.
+func TestAKillWindowSampleReadsAgainWhereAConsumerEndsWhileAServerAnswers(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ended := windowAnswer{delay: time.Second, consumers: windowLed[:2]}
+		ending := ended
+		ending.count = 3
+		monitors := &windowMonitors{script: map[string][]windowAnswer{"nats-0": {ended, ended}, "nats-1": {ending, ended}}}
+		w, store := windowSampler(t, &sampledConsumerServer{}, monitors)
+		defer w.conn.Close()
+		plantKill(t, w)
+		start, err := w.sampleConsumers(t.Context(), time.Time{})
+		if took := time.Since(start); err != nil || took != 2*time.Second+jszReadAgain {
+			t.Fatalf("sample = %v after %v, want the second read's answer", err, took)
+		}
+		record := sampledRecords(t, store, 1)[0]
+		if record.Error != "" || !slices.Equal(sampledNames(record), []string{"load-a", "load-b"}) || len(record.JszReads) != 4 || record.JszRounds != 2 ||
+			record.KillWindow == nil || record.KillWindow.EndedAt == nil {
+			t.Fatalf("sample = %+v, want both reads of each survivor, the two consumers left and its window ended", record)
+		}
+		if w.consumerReads.Reads != 1 || w.consumerReads.Missed != 0 {
+			t.Fatalf("consumer reads = %+v, want one read and none missed", w.consumerReads)
+		}
+	})
+}
+
 // Each control fails a sample in a kill window: a survivor that does not answer within the
-// ten-second bound, and a consumer the stream's consumer_count holds that no answer names.
+// ten-second bound, and a consumer the stream's consumer_count holds that no answer names in any
+// read the bound leaves room for.
 func TestAKillWindowSampleFailsWhereASurvivorDoesNotAnswerOrNoAnswerNamesAConsumer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1020,13 +1049,14 @@ func TestAKillWindowSampleFailsWhereASurvivorDoesNotAnswerOrNoAnswerNamesAConsum
 		deadline bool
 		took     time.Duration
 		values   []string
+		unnamed  bool
 	}{
 		{name: "control: a survivor that does not answer", script: map[string][]windowAnswer{"nats-0": {{delay: time.Second, consumers: windowLed}}},
 			deadline: true, took: bus.RequestTimeout, values: []string{"load-a", "load-b", "load-c"}},
 		{name: "control: a consumer no answer names", script: map[string][]windowAnswer{
-			"nats-0": {{delay: time.Second, consumers: windowLed[:2], count: 3}},
-			"nats-1": {{delay: time.Second, consumers: windowLed[:2], count: 3}},
-		}, took: time.Second, values: []string{"load-a", "load-b"}},
+			"nats-0": slices.Repeat([]windowAnswer{{delay: 900 * time.Millisecond, consumers: windowLed[:2], count: 3}}, 9),
+			"nats-1": slices.Repeat([]windowAnswer{{delay: 900 * time.Millisecond, consumers: windowLed[:2], count: 3}}, 9),
+		}, deadline: true, took: bus.RequestTimeout, values: []string{"load-a", "load-b"}, unnamed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -1043,7 +1073,13 @@ func TestAKillWindowSampleFailsWhereASurvivorDoesNotAnswerOrNoAnswerNamesAConsum
 				if record.Source != "jsz" || record.Error != err.Error() || !slices.Equal(sampledNames(record), tc.values) || record.KillWindow == nil || record.KillWindow.EndedAt != nil {
 					t.Fatalf("sample = %+v, want the missed /jsz sample with %v from the answers, its window still open", record, tc.values)
 				}
-				if tc.deadline {
+				if (record.JszRounds == 9) != tc.unnamed {
+					t.Fatalf("the sample made %d reads, want nine where a consumer went unnamed and one otherwise", record.JszRounds)
+				}
+				if errors.Is(err, errConsumerUnnamed) != tc.unnamed {
+					t.Fatalf("sample = %v, want it to say a consumer went unnamed: %t", err, tc.unnamed)
+				}
+				if !tc.unnamed {
 					if read := record.JszReads[1]; read.Server != "nats-1" || read.Error == nil || len(read.Pages) != 1 || read.Pages[0].CompletedAt != nil {
 						t.Fatalf("nats-1 read = %+v, want its one page unanswered", read)
 					}

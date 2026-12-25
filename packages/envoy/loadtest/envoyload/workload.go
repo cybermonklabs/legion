@@ -736,7 +736,7 @@ func (w *loadWorkload) connectSession(id string) (*nats.Conn, error) {
 func (w *loadWorkload) applyAuth(ctx context.Context, e *EventContext, next AuthClusterSpec) error {
 	w.authReloadMu.Lock()
 	defer w.authReloadMu.Unlock()
-	defer e.away(authReloading)()
+	defer e.reloading()()
 	if err := WriteAuthDir(filepath.Join(w.oc.WorkDir, "nats", "auth"), next); err != nil {
 		return err
 	}
@@ -1755,6 +1755,7 @@ type consumerSampleRecord struct {
 	Source       string                     `json:"source"`
 	Pages        []consumerPageRecord       `json:"pages"`
 	DirectReads  []consumerDirectReadRecord `json:"direct_reads"`
+	JszRounds    int                        `json:"jsz_rounds,omitempty"`
 	JszReads     []consumerJszRead          `json:"jsz_reads,omitempty"`
 	RestartReads []consumerRestartRead      `json:"restart_reads,omitempty"`
 	KillWindow   *consumerKillWindow        `json:"kill_window,omitempty"`
@@ -1834,7 +1835,7 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 	}
 	if window != nil {
 		read = consumerRead{}
-		survivors, err = w.readKillWindow(ctx, readCtx, window)
+		survivors, err = w.readSurvivors(ctx, readCtx, window)
 	}
 	ended := time.Now()
 	duration := ended.Sub(start)
@@ -1887,8 +1888,8 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 			w.closeKillWindow()
 			window.EndedAt = &survivors.answered
 		}
-		record.Source, record.KillWindow, record.Values = "jsz", window, survivors.values()
-		for _, answer := range survivors.answers {
+		record.Source, record.KillWindow, record.JszRounds, record.Values = "jsz", window, survivors.rounds, survivors.values()
+		for _, answer := range survivors.reads {
 			evidence := consumerJszRead{Server: answer.server, Pages: make([]TimedRead, 0, len(answer.pages))}
 			if answer.err != nil {
 				text := answer.err.Error()
@@ -2003,6 +2004,8 @@ func (w *loadWorkload) restartAnswered(server string, at time.Time) {
 
 type killWindowRead struct {
 	answers  []jszServerAnswer
+	reads    []jszServerAnswer
+	rounds   int
 	restarts []restartReply
 	led      bool
 	answered time.Time
@@ -2035,6 +2038,30 @@ type restartReply struct {
 type restartRead struct {
 	mu    sync.Mutex
 	reply restartReply
+}
+
+// jszReadAgain spaces a sample's reads of the survivors.
+const jszReadAgain = 250 * time.Millisecond
+
+var errConsumerUnnamed = errors.New("consumer sample incomplete")
+
+// readSurvivors reads the survivors' /jsz until its answers together name every consumer that one of
+// them counts, or ctx ends. A server counts a stream's consumers before it lists them, so one that
+// ends in between is counted and not named, which the next read settles.
+func (w *loadWorkload) readSurvivors(caller, ctx context.Context, window *consumerKillWindow) (killWindowRead, error) {
+	read, err := w.readKillWindow(caller, ctx, window)
+	read.reads, read.rounds = read.answers, 1
+	for errors.Is(err, errConsumerUnnamed) && workloadSleep(ctx, jszReadAgain) == nil {
+		again, againErr := w.readKillWindow(caller, ctx, window)
+		again.reads, again.rounds = slices.Concat(read.reads, again.answers), read.rounds+1
+		again.restarts = slices.Concat(read.restarts, again.restarts)
+		if againErr != nil && !errors.Is(againErr, errConsumerUnnamed) {
+			read.reads, read.rounds, read.restarts = again.reads, again.rounds, again.restarts
+			return read, errors.Join(err, againErr)
+		}
+		read, err = again, againErr
+	}
+	return read, err
 }
 
 func (w *loadWorkload) readKillWindow(caller, ctx context.Context, window *consumerKillWindow) (killWindowRead, error) {
@@ -2220,7 +2247,7 @@ func (w *loadWorkload) readKillWindow(caller, ctx context.Context, window *consu
 		return result, fmt.Errorf("consumer sample incomplete: no /jsz answer holds stream %s", bus.Stream)
 	}
 	if len(leaders) < counted {
-		return result, fmt.Errorf("consumer sample incomplete: the /jsz answers together name %d consumers of stream %s, and an answer counts %d", len(leaders), bus.Stream, counted)
+		return result, fmt.Errorf("%w: the /jsz answers together name %d consumers of stream %s, and an answer counts %d", errConsumerUnnamed, len(leaders), bus.Stream, counted)
 	}
 	result.led = true
 	for _, leader := range leaders {

@@ -111,12 +111,15 @@ func listenerRefusal(status int) error {
 // A load error ends its step unless it overlaps the window in which an event has a service away
 // and is one that event explains. A server killed for 3 seconds explains a refused connection and
 // a 503 inside those seconds; it explains no error before or after them, and none a dead server
-// does not cause, such as a 403. A revoked credential explains a refusal of its own session alone.
+// does not cause, such as a 403. A revoked credential explains a refusal of its own session alone,
+// and the harness's reload of NATS for it an answer that no responder was there, while it lasts.
 // Each explained error is kept with the event's name and counted in the event's record.
 func TestAnEventExplainsOnlyTheLoadErrorsItCauses(t *testing.T) {
 	t.Parallel()
 	kill := ScheduledEvent{Name: "kill_nats_server", At: 2 * time.Second, Params: map[string]any{"server": "nats-0", "down_for": "3s"}}
 	revoke := ScheduledEvent{Name: "revoke_credential", At: 2 * time.Second, Params: map[string]any{"sessions": 1}}
+	noResponder := &listenerclient.Refusal{URL: "http://listener.example/v1/messages/publish", Status: http.StatusServiceUnavailable,
+		Body: []byte(`{"error":"envoy: the message bus did not answer: nats: no responders available for request"}`)}
 	webhook := func(at time.Duration) func(*Schedule) {
 		return func(s *Schedule) { s.Webhooks = []ProfileWebhook{{At: at, Route: "github", Event: "push"}} }
 	}
@@ -135,6 +138,8 @@ func TestAnEventExplainsOnlyTheLoadErrorsItCauses(t *testing.T) {
 		{"a 403 while the server is away", kill, webhook(3 * time.Second), listenerRefusal(http.StatusForbidden), "", "", true},
 		{"a connection refused before the kill", kill, webhook(time.Second), syscall.ECONNREFUSED, "", "", true},
 		{"a connection refused once the server is back", kill, webhook(6 * time.Second), syscall.ECONNREFUSED, "", "", true},
+		{"a 503 that found no responder while the harness reloads NATS", revoke, webhook(3 * time.Second), noResponder, actionWebhook, "503", false},
+		{"a 503 that found no responder once the reload is over", revoke, webhook(6 * time.Second), noResponder, "", "", true},
 		{"a 403 of an action on no session while a credential is revoked", revoke, webhook(3 * time.Second), listenerRefusal(http.StatusForbidden), "", "", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -143,6 +148,7 @@ func TestAnEventExplainsOnlyTheLoadErrorsItCauses(t *testing.T) {
 				e, s, _ := newLaneTestContext(t)
 				e.NATSController = eventTestNATS{log: s.log}
 				e.RevokeCredential = func(ctx context.Context, _ string) ([]EventEvidence, error) {
+					defer e.reloading()()
 					return nil, sleepContext(ctx, 3*time.Second)
 				}
 				sched := Schedule{Seed: 1, Duration: 10 * time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 1}}}
@@ -163,6 +169,10 @@ func TestAnEventExplainsOnlyTheLoadErrorsItCauses(t *testing.T) {
 					t.Errorf("the explained errors are %+v, want one %s of %s with status %s", kept.Errors, row.action, row.event.Name, row.status)
 				}
 				counts, _ := records[0].Fields["load_errors"].(map[string]map[string]int)
+				reloads, _ := records[0].Fields["harness_reloads"].([]HarnessReload)
+				if want := row.event.Name == "revoke_credential"; (len(reloads) == 1 && reloads[0].EndedAt.Sub(reloads[0].StartedAt) == 3*time.Second) != want {
+					t.Errorf("the event's record holds the reloads %+v, want the revocation's one of 3 s: %t", reloads, want)
+				}
 				if counts[row.action][row.status] != 1 {
 					t.Errorf("the event's record counts %v, want one %s with status %s", counts, row.action, row.status)
 				}

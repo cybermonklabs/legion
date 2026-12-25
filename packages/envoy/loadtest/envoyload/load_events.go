@@ -25,6 +25,14 @@ type eventLoad struct {
 	// event is the event that runs, and record the place its record will have in the step's.
 	event  ScheduledEvent
 	record int
+	// reloads holds the harness's own reloads of the NATS servers in each event, by its record.
+	reloads map[int][]HarnessReload
+}
+
+// HarnessReload is one reload of the NATS servers' authorization that an event of the harness made.
+type HarnessReload struct {
+	StartedAt time.Time `json:"started_at"`
+	EndedAt   time.Time `json:"ended_at"`
 }
 
 // placedSessions is a sessions driver that settles a session's spec itself: the listener it placed
@@ -132,6 +140,19 @@ func (e *EventContext) away(explains func(LoadError) bool) (back func()) {
 	bound := eventWaitTime(e.load.event, EventRun{Settle: e.bound(), Listeners: len(machines)})
 	end := e.load.outages.open(e.load.event.Name, e.load.record, now, now.Add(bound), explains)
 	return func() { end(e.now()) }
+}
+
+// reloading opens the window of the harness's reload of the NATS servers' authorization in the
+// running event, and records it there when the function it returns is called.
+func (e *EventContext) reloading() (done func()) {
+	began, back := e.now().UTC(), e.away(authReloading)
+	return func() {
+		back()
+		if e.load.reloads == nil {
+			e.load.reloads = map[int][]HarnessReload{}
+		}
+		e.load.reloads[e.load.record] = append(e.load.reloads[e.load.record], HarnessReload{StartedAt: began, EndedAt: e.now().UTC()})
+	}
 }
 
 // explained answers whether an event explains why a load action failed with err, and records the
