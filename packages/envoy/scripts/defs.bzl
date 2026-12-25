@@ -189,6 +189,12 @@ DispatchReleaseSourceInfo = provider(
     fields = {"archive": "The commit's source.tar.", "commit": "The full sha.", "files": "The archive, frozen install and Go proxy files.", "install": "The commit's node_modules.tar."},
 )
 
+def _release_build_resources(_os, _inputs_size):
+    return {"cpu": 3, "memory": 7200}
+
+def _next_release_build_resources(_os, _inputs_size):
+    return {"cpu": 3, "memory": 3600}
+
 def _dispatch_release_inputs_impl(ctx):
     files = depset([ctx.file.archive, ctx.file.install] + ctx.files.proxy)
     return [
@@ -256,6 +262,7 @@ def _dispatch_release_build_impl(ctx):
         outputs = [output],
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "DispatchReleaseBuild",
+        resource_set = _release_build_resources,
         progress_message = "Building Dispatch at %s for %%{label}" % source.commit,
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
@@ -345,6 +352,7 @@ def _dispatch_next_release_build_impl(ctx):
         outputs = [out],
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "DispatchNextReleaseBuild",
+        resource_set = _next_release_build_resources,
         progress_message = "Building release N+1 of this tree for %{label}",
     )
     return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]

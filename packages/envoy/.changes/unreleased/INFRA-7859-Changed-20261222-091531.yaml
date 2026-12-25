@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch's previous, same-build and base two-build targets build this tree's servers and broker
+  under their inner test's tag set (`testhooks` with `twobuild`, or with `basebuild` for the base
+  scenario), so each package of the server compiles once for both. Bazel runs only as many release
+  builds at once as CI's memory holds, since each release build action reserves its measured memory.
+time: 2026-12-22T09:15:31Z
+custom:
+    Issue: INFRA-7859
