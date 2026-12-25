@@ -190,7 +190,7 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 	const controlLockTimeout = time.Second
 	name := fmt.Sprintf("%d_control_%s.up.sql", freeVersionsBelow(t, migrations[0].Version, 1)[0], c.name)
 	control := controlMigration(t, name, c.statement)
-	store.locking = threeAttempts
+	store.locking.RetryBudget = threeAttempts
 	fake := underLocking(store, controlLockTimeout)
 
 	locks := migrationLocks(t, store, control)
