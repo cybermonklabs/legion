@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load(":preview.bzl", "activity_preview_targets")
 
 # The read pool, its store lane and the service tests start worker processes and wait on their
 # restarts, so each runs as its own lane to keep every run inside a small test's 60 seconds.
@@ -99,6 +100,8 @@ bun_script_test(
     data = _APP,
     tools = ["node"],
 )
+
+activity_preview_targets()
 
 exports_files(
     ["package.json"],
