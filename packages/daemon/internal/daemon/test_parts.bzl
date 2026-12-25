@@ -242,8 +242,8 @@ def daemon_test_parts(daemon_test_env):
         ],
         shared = True,
         tags = [
-            "cpu:2",
-            "resources:memory:572",
+            "cpu:16",
+            "exclusive-if-local",
             "x86_64",
         ],
         tools = ["jj"],
