@@ -82,6 +82,9 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 				select 1 from ci_receipt_debts o where o.repo = $1 and o.head_sha = $3 and o.kind = $4 and o.object_id = $5
 					and o.context = $6 and o.attempt = $7 and o.delivery_guid = $8 and o.stream_epoch <> $9
 					and o.raw_seq <= o.answered_through)
+			and not exists (
+				select 1 from ci_receipt_settlements s where s.delivery_guid = $8 and s.repo = $1 and s.head_sha = $3
+					and s.kind = $4 and s.object_id = $5 and s.context = $6 and s.attempt = $7)
 		on conflict (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid) do update
 			set raw_seq = case when ci_receipt_debts.raw_seq > greatest(ci_receipt_debts.answered_through, ci_receipt_debts.claimed_through)
 					and excluded.raw_seq < ci_receipt_debts.raw_seq then excluded.raw_seq else ci_receipt_debts.raw_seq end,
@@ -168,17 +171,26 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 	if !matches {
 		return nil
 	}
-	tag, err := tx.Exec(ctx, `update ci_receipt_debts set answered_through = greatest(answered_through, $8)
-		where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
-			and stream_epoch = $7 and answered_through < $8 and raw_seq <= $8
-			and (status_created_at is null or ($15::timestamptz is not null and (status_created_at < $15 or
-				(status_created_at = $15 and ($16::bigint is null or coalesce(status_id, 0) <= $16)))))
-			and ((raw_stream = $9 and $10) or (raw_stream = $11 and $14) or
-				(raw_stream = $11 and $12 and claimed_through = $8 and exists (select 1 from ci_event_positions
-					where durable = $13 and worker = 0 and stream_epoch = $7)))`,
+	var settled int
+	err := tx.QueryRow(ctx, `with settled as (
+			update ci_receipt_debts set answered_through = greatest(answered_through, $8)
+			where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
+				and stream_epoch = $7 and answered_through < $8 and raw_seq <= $8
+				and (status_created_at is null or ($15::timestamptz is not null and (status_created_at < $15 or
+					(status_created_at = $15 and ($16::bigint is null or coalesce(status_id, 0) <= $16)))))
+				and ((raw_stream = $9 and $10) or (raw_stream = $11 and $14) or
+					(raw_stream = $11 and $12 and claimed_through = $8 and exists (select 1 from ci_event_positions
+						where durable = $13 and worker = 0 and stream_epoch = $7)))
+			returning delivery_guid, repo, head_sha, kind, object_id, context, attempt
+		), recorded as (
+			insert into ci_receipt_settlements (delivery_guid, repo, head_sha, kind, object_id, context, attempt)
+			select distinct delivery_guid, repo, head_sha, kind, object_id, context, attempt from settled
+			on conflict do nothing
+		)
+		select count(*) from settled`,
 		r.Repo, r.HeadSHA, r.Kind, r.ObjectID, r.ObjectName, r.Attempt, r.BoundaryEpoch, int64(r.Boundary),
-		bus.Stream, legacy, cievidence.CopiesStream, dedicated, copyPositionKey(cievidence.CopiesStream), coldStatus, newest, newestID)
-	if err == nil && tag.RowsAffected() > 0 {
+		bus.Stream, legacy, cievidence.CopiesStream, dedicated, copyPositionKey(cievidence.CopiesStream), coldStatus, newest, newestID).Scan(&settled)
+	if err == nil && settled > 0 {
 		applied[i].Changed = true
 	}
 	return err

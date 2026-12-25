@@ -183,6 +183,52 @@ func (l *bootReadsLane) awaitApplied(seq uint64) {
 	})
 }
 
+func (s *bootReadsServer) proveReceiptCoverage() {
+	s.t.Helper()
+	ctx := testwait.Context(s.t)
+	if _, err := s.database.Pool.Exec(ctx, `update ci_lane_receipt_first set migrated_at = migrated_at - interval '1 hour'`); err != nil {
+		s.t.Fatalf("move the receipt-first migration an hour back: %v", err)
+	}
+	bootReadsAwait(s.t, "the receipt intake to start its ledger", func() (string, bool) {
+		var started bool
+		err := s.database.Pool.QueryRow(ctx, `select exists (select from ci_event_positions where durable = $1 and worker = 0 and ledger_from is not null)`,
+			cievidence.ReceiptsDurable).Scan(&started)
+		return fmt.Sprintf("started=%t, err=%v", started, err), err == nil && started
+	})
+	l := s.lane
+	raw, decoded := l.encode(map[string]any{"id": 1, "sha": strings.Repeat("e", 40), "context": "ci/receipt", "state": "success", "repository": bootReadsRepository()})
+	input := l.input(contracts.GithubStatusKind, decoded)
+	copied, carried := contracts.GithubCICopy(input, raw)
+	if !carried {
+		s.t.Fatalf("GitHub's lane carries no copy of the status delivery %s", raw)
+	}
+	copied.Topic = contracts.GitHubCICopyReferenceStreamSubject(copied.Topic)
+	copies, err := l.js.StreamInfo(cievidence.CopiesStream)
+	if err != nil {
+		s.t.Fatalf("read %s: %v", cievidence.CopiesStream, err)
+	}
+	receipt, err := contracts.GitHubCIReceiptForCopy(input, copies.State.LastSeq+1, bus.StreamEpoch(copies.Created))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	receipt = contracts.GitHubCIReceiptForDispatch(copied, receipt)
+	data, err := json.Marshal(receipt)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	ack, err := l.js.Publish(receipt.Topic, data)
+	if err != nil || ack.Stream != cievidence.ReceiptsStream {
+		s.t.Fatalf("publish a receipt on %s: ack=%+v, err=%v", cievidence.ReceiptsStream, ack, err)
+	}
+	bootReadsAwait(s.t, "the receipt intake to commit the receipt", func() (string, bool) {
+		info, err := l.js.ConsumerInfo(cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("floor %d, want %d", info.AckFloor.Stream, ack.Sequence), info.AckFloor.Stream >= ack.Sequence
+	})
+}
+
 type bootReadsRepair struct {
 	seq  uint64
 	id   string

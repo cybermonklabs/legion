@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -441,6 +442,53 @@ type receiptCoverage struct {
 	coveredAt    time.Time
 }
 
+// ReceiptStreams reads the CI receipt stream and its durable; a *bus.Client is one.
+type ReceiptStreams interface {
+	CIStreamInfo(ctx context.Context, stream string) (bus.NotificationStreamState, error)
+	CIConsumerInfoOn(ctx context.Context, stream, durable string) (bus.CIConsumerState, error)
+}
+
+func receiptDurableDeclared(consumer bus.CIConsumerState) bool {
+	return consumer.Exists && consumer.Created > 0 && consumer.Config.FilterSubject == cievidence.ReceiptsSubjects &&
+		len(consumer.Config.FilterSubjects) == 0 && consumer.Config.DeliverPolicy == nats.DeliverAllPolicy &&
+		consumer.Config.AckPolicy == nats.AckExplicitPolicy && consumer.Config.MaxDeliver <= 0
+}
+
+func receiptLedgerRefusal(ctx context.Context, q store.Queryer, streams ReceiptStreams) (string, error) {
+	stream, err := streams.CIStreamInfo(ctx, cievidence.ReceiptsStream)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", cievidence.ReceiptsStream, err)
+	}
+	consumer, err := streams.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+	if err != nil {
+		return "", fmt.Errorf("read the durable %s: %w", cievidence.ReceiptsDurable, err)
+	}
+	if stream.Epoch <= 0 || !receiptDurableDeclared(consumer) {
+		return fmt.Sprintf("the durable %s of %s is not the one the topology declares (all receipts, explicit acknowledgements, no delivery limit): create it again from the topology",
+			cievidence.ReceiptsDurable, cievidence.ReceiptsStream), nil
+	}
+	var ledgerFrom *int64
+	var unproved *time.Time
+	err = q.QueryRow(ctx, `select ledger_from, ack_unproved_at from ci_event_positions
+		where durable = $1 and worker = 0 and stream_epoch = $2 and consumer_created = $3`,
+		cievidence.ReceiptsDurable, stream.Epoch, consumer.Created).Scan(&ledgerFrom, &unproved)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return fmt.Sprintf("the receipt intake holds no position on this %s and this %s: wait for it to watch them", cievidence.ReceiptsStream, cievidence.ReceiptsDurable), nil
+	case err != nil:
+		return "", fmt.Errorf("read the receipt intake's position: %w", err)
+	case unproved != nil:
+		return fmt.Sprintf("the acknowledgement floor of %s passed a receipt the intake never committed (at %s): create the durable again from the topology",
+			cievidence.ReceiptsDurable, unproved.UTC().Format(time.RFC3339)), nil
+	case ledgerFrom == nil:
+		return "the receipt intake has not started its ledger of committed receipts: wait for it to watch the durable", nil
+	case stream.FirstSeq > math.MaxInt64 || *ledgerFrom >= int64(stream.FirstSeq):
+		return fmt.Sprintf("the ledger of committed receipts starts at sequence %d, not before the first receipt %s retains (%d): create %s again from the topology, or wait out the stream's retention",
+			*ledgerFrom, cievidence.ReceiptsStream, stream.FirstSeq, cievidence.ReceiptsDurable), nil
+	}
+	return "", nil
+}
+
 func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, error) {
 	b := s.Publisher.Bus
 	before, err := b.CIStreamInfo(ctx, cievidence.ReceiptsStream)
@@ -456,10 +504,8 @@ func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, 
 		return receiptCoverage{}, err
 	}
 	r := receiptCoverage{stream: after, epochChanged: before.Epoch != after.Epoch}
-	if r.epochChanged || after.Epoch <= 0 || before.LastSeq > math.MaxInt64 || after.LastSeq < before.LastSeq || !consumer.Exists ||
-		consumer.Created <= 0 || consumer.Config.FilterSubject != cievidence.ReceiptsSubjects ||
-		len(consumer.Config.FilterSubjects) != 0 || consumer.Config.DeliverPolicy != nats.DeliverAllPolicy ||
-		consumer.Config.AckPolicy != nats.AckExplicitPolicy || consumer.Config.MaxDeliver > 0 || consumer.AckFloorStreamSeq < before.LastSeq {
+	if r.epochChanged || after.Epoch <= 0 || before.LastSeq > math.MaxInt64 || after.LastSeq < before.LastSeq ||
+		!receiptDurableDeclared(consumer) || consumer.AckFloorStreamSeq < before.LastSeq {
 		return r, nil
 	}
 	err = s.Pool.QueryRow(ctx, `select exists (select 1 from ci_event_positions

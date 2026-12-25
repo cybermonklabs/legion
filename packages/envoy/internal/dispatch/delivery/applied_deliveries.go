@@ -122,6 +122,11 @@ func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.T
 				select 1 from ci_receipt_uncovered u where
 					(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid) =
 					(d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid))
+		), forget as (
+			delete from ci_receipt_settlements s where s.settled_at < $2 and not exists (
+				select 1 from ci_receipt_debts d where
+					(d.delivery_guid, d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt) =
+					(s.delivery_guid, s.repo, s.head_sha, s.kind, s.object_id, s.context, s.attempt))
 		)
 		select count(*) from removed`, before, receiptBefore).Scan(&pruned)
 	return pruned, err
