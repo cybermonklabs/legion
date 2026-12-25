@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,18 +28,6 @@ func splitReceipt(t *testing.T, id int64, delivery string, epoch int64, rawSeq, 
 	t.Helper()
 	subject := cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.check_run.completed"
 	payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"check_run","object_id":%d,"raw_stream":%q,"raw_epoch":%d,"raw_sequence":%d}`,
-		readerSHA, id, cievidence.CopiesStream, epoch, rawSeq)
-	item := contracts.Envelope{Source: "envoy", SourceEventID: delivery, Topic: subject, Payload: payload,
-		DedupeKey: contracts.GitHubCIReceiptDedupeKey(delivery)}
-	raw := envelopeRaw(t, item, receiptEpoch, receiptSeq)
-	raw.Stream = cievidence.ReceiptsStream
-	return raw
-}
-
-func provisionalReceipt(t *testing.T, id int64, delivery string, epoch int64, rawSeq, receiptSeq uint64, receiptEpoch int64) Raw {
-	t.Helper()
-	subject := cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.check_run.completed"
-	payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"check_run","object_id":%d,"raw_stream":%q,"raw_epoch":%d,"raw_sequence":%d,"provisional":true}`,
 		readerSHA, id, cievidence.CopiesStream, epoch, rawSeq)
 	item := contracts.Envelope{Source: "envoy", SourceEventID: delivery, Topic: subject, Payload: payload,
 		DedupeKey: contracts.GitHubCIReceiptDedupeKey(delivery)}
@@ -78,6 +67,15 @@ func TestDedicatedReceiptKeepsCopyCoordinates(t *testing.T) {
 	}
 }
 
+// A receipt names a lower bound of its copy's sequence, so a loss range of the copy stream reads
+// every object whose delivery is still uncovered and whose receipt names a sequence at or before the
+// range's last copy: one named just before the range may have lost its copy in it. It reads them only
+// once the copy intake has applied every copy the stream retained when the range was recorded, so a
+// copy that landed just after the range has been applied, and its delivery covered, by then. An
+// applied delivery, a receipt of another copy stream incarnation and one naming a retained copy are
+// not read, and each object is read once.
+// Mutants: the range read as the receipts it holds alone (check run 94, named at copy 4 before the
+// range 5-7, is not read; fails); no wait for the copy intake (the range is read at copy 4; fails).
 func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -122,7 +120,8 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 		epoch int64
 		seq   uint64
 	}{{91, "lost-first", copyInfo.Epoch, 5}, {91, "lost-same-object", copyInfo.Epoch, 6},
-		{92, "old-incarnation", copyInfo.Epoch - 1, 7}, {93, "still-present", copyInfo.Epoch, 9}} {
+		{92, "old-incarnation", copyInfo.Epoch - 1, 7}, {93, "still-present", copyInfo.Epoch, 9},
+		{94, "bound-before-range", copyInfo.Epoch, 4}, {95, "applied-before-range", copyInfo.Epoch, 3}} {
 		raw := splitReceipt(t, row.id, row.guid, row.epoch, row.seq, uint64(len(raws)+1), receiptInfo.Epoch)
 		if ack, err := js.Publish(raw.Subject, raw.Data); err != nil || ack.Sequence != raw.StreamSeq {
 			t.Fatalf("store receipt %s: %v, %v", row.guid, ack, err)
@@ -138,9 +137,9 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"token":"ghs_cievents","expires_at":%q,"permissions":{"checks":"read","metadata":"read"}}`,
 				time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
-		case "GET /repos/octo-org/octo-repo/check-runs/91":
+		case "GET /repos/octo-org/octo-repo/check-runs/91", "GET /repos/octo-org/octo-repo/check-runs/94":
 			reads.Add(1)
-			fmt.Fprintf(w, `{"id":91,"head_sha":%q,"status":"completed"}`, readerSHA)
+			fmt.Fprintf(w, `{"id":%s,"head_sha":%q,"status":"completed"}`, path.Base(r.URL.Path), readerSHA)
 		default:
 			reads.Add(1)
 			t.Errorf("unexpected recovery request: %s %s", r.Method, r.URL.Path)
@@ -161,6 +160,9 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 		if r.Refused != "" || r.Parked != "" || len(r.Applied) != 1 {
 			t.Fatalf("commit retained receipt: %+v", r)
 		}
+	}
+	if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect) values ('applied-before-range', 'ci_check_run')`); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
 		values ($1,0,$2,4,now(),now())`, bus.DispatchCIDurable, copyInfo.Epoch); err != nil {
@@ -197,11 +199,11 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	}
 	pass(0) // The broker has caught up, but the durable receipt checkpoint has not.
 	consumer, err := client.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
-	if err != nil || consumer.AckFloorStreamSeq != 4 {
+	if err != nil || consumer.AckFloorStreamSeq != uint64(len(raws)) {
 		t.Fatalf("receipt durable before recording checkpoint: %+v, %v", consumer, err)
 	}
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at,consumer_created,ledger_from)
-		values ($1,0,$2,4,now(),now(),$3,0)`, cievidence.ReceiptsDurable, receiptInfo.Epoch, consumer.Created); err != nil {
+		values ($1,0,$2,$3,now(),now(),$4,0)`, cievidence.ReceiptsDurable, receiptInfo.Epoch, len(raws), consumer.Created); err != nil {
 		t.Fatal(err)
 	}
 	pass(0) // A notification checkpoint cannot authorize a dedicated copy repair, even at the same epoch and sequence.
@@ -209,35 +211,41 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 		values ($1,0,$2,4,now(),now())`, bus.DispatchCICopiesPosition, copyInfo.Epoch); err != nil {
 		t.Fatal(err)
 	}
-	pass(1)
-	pass(1)
-	var data []byte
-	answer, err := js.GetMsg(bus.Stream, 1)
-	if err == nil {
-		data = answer.Data
-	}
-	var envelope contracts.Envelope
-	if err != nil || json.Unmarshal(data, &envelope) != nil {
-		t.Fatalf("read repair response from notification stream: %s, %v", data, err)
-	}
-	r, err := contracts.DecodeCIRepair([]byte(envelope.Payload))
-	if err != nil || r.Boundary != 9 || r.BoundaryEpoch != copyInfo.Epoch {
-		t.Fatalf("repair answer has %+v, %v; want copy boundary epoch %d, sequence 9", r, err, copyInfo.Epoch)
-	}
-	msg := envelopeRaw(t, envelope, copyInfo.Epoch+100, 1)
-	msg.Stream = bus.Stream
-	decoded, err := Decode(msg)
-	if err != nil {
+	pass(0) // The copy intake has not applied the copies the stream retained when the loss was recorded.
+	if _, err := pool.Exec(ctx, `update ci_event_positions set last_applied_seq = 9 where durable = $1`, bus.DispatchCICopiesPosition); err != nil {
 		t.Fatal(err)
 	}
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return finishReceipt(ctx, tx, decoded, []Applied{{Repo: "octo-org/octo-repo", SHA: readerSHA}})
-	}); err != nil {
-		t.Fatal(err)
+	pass(2)
+	pass(2)
+	for seq := uint64(1); seq <= 2; seq++ {
+		var data []byte
+		answer, err := js.GetMsg(bus.Stream, seq)
+		if err == nil {
+			data = answer.Data
+		}
+		var envelope contracts.Envelope
+		if err != nil || json.Unmarshal(data, &envelope) != nil {
+			t.Fatalf("read repair response %d from notification stream: %s, %v", seq, data, err)
+		}
+		r, err := contracts.DecodeCIRepair([]byte(envelope.Payload))
+		if err != nil || r.Boundary != 9 || r.BoundaryEpoch != copyInfo.Epoch {
+			t.Fatalf("repair answer %d has %+v, %v; want copy boundary epoch %d, sequence 9", seq, r, err, copyInfo.Epoch)
+		}
+		msg := envelopeRaw(t, envelope, copyInfo.Epoch+100, seq)
+		msg.Stream = bus.Stream
+		decoded, err := Decode(msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			return finishReceipt(ctx, tx, decoded, []Applied{{Repo: "octo-org/octo-repo", SHA: readerSHA}})
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var answered int
-	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&answered); err != nil || answered != 2 {
-		t.Fatalf("settled %d receipt debts (err=%v), want both lost copies of the one read object", answered, err)
+	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&answered); err != nil || answered != 3 {
+		t.Fatalf("settled %d receipt debts (err=%v), want both lost copies of check run 91 and the one of 94", answered, err)
 	}
 }
 
@@ -556,30 +564,19 @@ func TestDedicatedLossRejectsAReplacementReceiptStream(t *testing.T) {
 	}
 }
 
-// The listener stores a receipt before its copy, naming the sequence it expects the copy to take,
-// and a later receipt naming the copy's own sequence where the copy landed elsewhere: later, or
-// earlier where a redelivery found its copy already stored. Dispatch keeps one debt for the delivery
-// and takes the copy sequence of the latest receipt the receipt stream stored, by the receipt
-// stream's incarnation and then the receipt's sequence, so the loss scan looks for the copy where it
-// was stored: a later receipt wins though a new stream leader stamped it with an earlier time, and a
-// receipt stream created again numbers its receipts from 1 and its later receipt still wins. A
-// receipt the stream stored before the one the debt holds moves nothing, nor does a second receipt
-// of a notification stream copy, which is stored after its copy and names it. A debt the repair has
-// answered, or whose read it has claimed, stays where it is: a retry of the same delivery carries
-// nothing newer, and moving it would reopen the answer or let a second read claim it. A receipt of
-// an answered delivery into a replaced copy stream adds no debt either. A provisional receipt, which
-// names the sequence the listener expected, moves a debt only from another provisional receipt: an
-// exact receipt names where the copy was stored, and a retry's guess must not replace it, whichever
-// of the two the intake applies first.
-// Mutants: the later receipt dropped on conflict (the debt keeps copy 5; fails); the move taken only
-// to a greater sequence (copy 6 never replaces 8; fails); the move taken from an earlier receipt
-// (the replayed receipt 2 moves it back to 8; fails); receipts ordered by store time (receipt 4,
-// stamped earlier, loses; fails); receipts ordered by sequence alone (the re-created stream's
-// receipt 1 loses; fails); an answered or claimed debt moved (fails); an answered delivery given a
-// debt in a replaced copy stream (fails); a provisional receipt moving an exact debt (fails); an
-// exact receipt applied after a later provisional one refused (fails); the move applied to a
-// notification stream copy (fails).
-func TestALaterReceiptMovesTheDebtToTheCopysSequence(t *testing.T) {
+// The listener stores one receipt each time it takes a delivery, before the copy, naming the
+// sequence after the copy stream's last as it read it: a lower bound of the sequence the copy takes,
+// for the attempt that stores the copy and for every earlier one, and past the copy for an attempt
+// that finds it stored already. Dispatch keeps one debt for the delivery and the lowest copy sequence
+// any of its receipts names, with that receipt's sequence, so the loss scan holds a lower bound of
+// the copy whatever order the receipts arrive in. A debt the repair has answered, or whose read it
+// has claimed, stays where it is, and a receipt of an answered delivery into a replaced copy stream
+// adds no debt.
+// Mutants: a lower receipt dropped on conflict (the debt keeps copy 8; fails); a higher receipt
+// taken (copy 9 replaces 5; fails); an answered or claimed debt moved (fails); an answered delivery
+// given a debt in a replaced copy stream (fails); the move applied to a notification stream copy
+// (fails).
+func TestADeliverysLowestReceiptBoundsItsCopy(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	debt := func(guid string) (rawSeq, receiptSeq int64) {
@@ -596,76 +593,48 @@ func TestALaterReceiptMovesTheDebtToTheCopysSequence(t *testing.T) {
 			t.Fatalf("apply the receipt at %d: %+v", raw.StreamSeq, r)
 		}
 	}
-	apply(splitReceipt(t, 91, "moved", 700, 5, 1, 900))
-	apply(splitReceipt(t, 91, "moved", 700, 8, 2, 900))
-	if raw, receipt := debt("moved"); raw != 8 || receipt != 2 {
-		t.Fatalf("after the receipt naming copy 8 the debt names copy %d from receipt %d, want copy 8 from receipt 2", raw, receipt)
+	apply(splitReceipt(t, 91, "bounded", 700, 8, 1, 900))
+	apply(splitReceipt(t, 91, "bounded", 700, 5, 2, 900))
+	if raw, receipt := debt("bounded"); raw != 5 || receipt != 2 {
+		t.Fatalf("an earlier attempt's receipt naming copy 5 left the debt at copy %d from receipt %d, want copy 5 from receipt 2", raw, receipt)
 	}
-	apply(splitReceipt(t, 91, "moved", 700, 6, 3, 900))
-	if raw, receipt := debt("moved"); raw != 6 || receipt != 3 {
-		t.Fatalf("a later receipt naming the earlier copy 6 left the debt at copy %d from receipt %d, want copy 6 from receipt 3", raw, receipt)
+	apply(splitReceipt(t, 91, "bounded", 700, 9, 3, 900))
+	if raw, receipt := debt("bounded"); raw != 5 || receipt != 2 {
+		t.Fatalf("a later attempt's receipt naming copy 9 moved the debt to copy %d from receipt %d, want copy 5 from receipt 2", raw, receipt)
 	}
-	apply(splitReceipt(t, 91, "moved", 700, 8, 2, 900))
-	if raw, receipt := debt("moved"); raw != 6 || receipt != 3 {
-		t.Fatalf("receipt 2 applied again moved the debt to copy %d from receipt %d, want copy 6 from receipt 3", raw, receipt)
+	apply(splitReceipt(t, 91, "bounded", 700, 5, 1, 901))
+	if raw, receipt := debt("bounded"); raw != 5 || receipt != 2 {
+		t.Fatalf("a receipt naming the same copy 5 moved the debt to copy %d from receipt %d, want copy 5 from receipt 2", raw, receipt)
 	}
-	stampedEarlier := splitReceipt(t, 91, "moved", 700, 9, 4, 900)
-	stampedEarlier.PublishedAt = published(1)
-	apply(stampedEarlier)
-	if raw, receipt := debt("moved"); raw != 9 || receipt != 4 {
-		t.Fatalf("receipt 4, stamped before receipt 3, left the debt at copy %d from receipt %d, want copy 9 from receipt 4", raw, receipt)
-	}
-	apply(splitReceipt(t, 91, "moved", 700, 7, 1, 901))
-	if raw, receipt := debt("moved"); raw != 7 || receipt != 1 {
-		t.Fatalf("a re-created receipt stream's receipt 1 left the debt at copy %d from receipt %d, want copy 7 from receipt 1", raw, receipt)
-	}
-	if _, err := pool.Exec(t.Context(), `update ci_receipt_debts set answered_through = 7 where delivery_guid = 'moved'`); err != nil {
+	if _, err := pool.Exec(t.Context(), `update ci_receipt_debts set answered_through = 5 where delivery_guid = 'bounded'`); err != nil {
 		t.Fatal(err)
 	}
-	apply(splitReceipt(t, 91, "moved", 700, 12, 2, 901))
+	apply(splitReceipt(t, 91, "bounded", 700, 3, 4, 901))
 	var uncovered bool
-	if err := pool.QueryRow(t.Context(), `select exists (select 1 from ci_receipt_uncovered where delivery_guid = 'moved')`).Scan(&uncovered); err != nil {
+	if err := pool.QueryRow(t.Context(), `select exists (select 1 from ci_receipt_uncovered where delivery_guid = 'bounded')`).Scan(&uncovered); err != nil {
 		t.Fatal(err)
 	}
-	if raw, receipt := debt("moved"); raw != 7 || receipt != 1 || uncovered {
-		t.Fatalf("a retry's receipt after the repair answered copy 7 left the debt at copy %d from receipt %d, uncovered %t; want copy 7 from receipt 1, answered", raw, receipt, uncovered)
+	if raw, receipt := debt("bounded"); raw != 5 || receipt != 2 || uncovered {
+		t.Fatalf("a receipt naming copy 3 after the repair answered copy 5 left the debt at copy %d from receipt %d, uncovered %t; want copy 5 from receipt 2, answered", raw, receipt, uncovered)
 	}
-	apply(splitReceipt(t, 91, "moved", 702, 3, 3, 901))
+	apply(splitReceipt(t, 91, "bounded", 702, 3, 5, 901))
 	var debts int
-	if err := pool.QueryRow(t.Context(), `select count(*) from ci_receipt_debts where delivery_guid = 'moved'`).Scan(&debts); err != nil {
+	if err := pool.QueryRow(t.Context(), `select count(*) from ci_receipt_debts where delivery_guid = 'bounded'`).Scan(&debts); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(t.Context(), `select exists (select 1 from ci_receipt_uncovered where delivery_guid = 'moved')`).Scan(&uncovered); err != nil {
+	if err := pool.QueryRow(t.Context(), `select exists (select 1 from ci_receipt_uncovered where delivery_guid = 'bounded')`).Scan(&uncovered); err != nil {
 		t.Fatal(err)
 	}
 	if debts != 1 || uncovered {
-		t.Fatalf("a retry's receipt into a replaced copy stream after the repair answered the delivery left %d debts, uncovered %t; want the one answered debt", debts, uncovered)
+		t.Fatalf("a receipt into a replaced copy stream after the repair answered the delivery left %d debts, uncovered %t; want the one answered debt", debts, uncovered)
 	}
-	apply(splitReceipt(t, 96, "claimed", 700, 5, 3, 901))
-	if _, err := pool.Exec(t.Context(), `update ci_receipt_debts set claimed_through = 5 where delivery_guid = 'claimed'`); err != nil {
+	apply(splitReceipt(t, 96, "claimed", 700, 7, 6, 901))
+	if _, err := pool.Exec(t.Context(), `update ci_receipt_debts set claimed_through = 7 where delivery_guid = 'claimed'`); err != nil {
 		t.Fatal(err)
 	}
-	apply(splitReceipt(t, 96, "claimed", 700, 12, 4, 901))
-	if raw, receipt := debt("claimed"); raw != 5 || receipt != 3 {
-		t.Fatalf("a retry's receipt while the repair's read of copy 5 is claimed moved the debt to copy %d from receipt %d, want copy 5 from receipt 3", raw, receipt)
-	}
-	apply(provisionalReceipt(t, 95, "guessed", 700, 5, 5, 901))
-	apply(provisionalReceipt(t, 95, "guessed", 700, 8, 6, 901))
-	if raw, receipt := debt("guessed"); raw != 8 || receipt != 6 {
-		t.Fatalf("a later provisional receipt over a provisional one left the debt at copy %d from receipt %d, want copy 8 from receipt 6", raw, receipt)
-	}
-	apply(splitReceipt(t, 95, "guessed", 700, 6, 7, 901))
-	if raw, receipt := debt("guessed"); raw != 6 || receipt != 7 {
-		t.Fatalf("an exact receipt over a provisional one left the debt at copy %d from receipt %d, want copy 6 from receipt 7", raw, receipt)
-	}
-	apply(provisionalReceipt(t, 95, "guessed", 700, 12, 8, 901))
-	if raw, receipt := debt("guessed"); raw != 6 || receipt != 7 {
-		t.Fatalf("a retry's provisional receipt over the exact one moved the debt to copy %d from receipt %d, want copy 6 from receipt 7", raw, receipt)
-	}
-	apply(provisionalReceipt(t, 97, "reordered", 700, 12, 9, 901))
-	apply(splitReceipt(t, 97, "reordered", 700, 11, 8, 901))
-	if raw, receipt := debt("reordered"); raw != 11 || receipt != 8 {
-		t.Fatalf("an exact receipt applied after a later provisional one left the debt at copy %d from receipt %d, want copy 11 from receipt 8", raw, receipt)
+	apply(splitReceipt(t, 96, "claimed", 700, 4, 7, 901))
+	if raw, receipt := debt("claimed"); raw != 7 || receipt != 6 {
+		t.Fatalf("a receipt naming copy 4 while the repair's read of copy 7 is claimed moved the debt to copy %d from receipt %d, want copy 7 from receipt 6", raw, receipt)
 	}
 	legacy := func(rawSeq, seq uint64) Raw {
 		t.Helper()

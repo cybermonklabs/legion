@@ -793,9 +793,8 @@ func TestTheListenerPublishesCICopiesOnlyWhenEnabled(t *testing.T) {
 			} else {
 				const receiptSubject = "envoy.ci.receipts.scrubbed-login-2.Hello-World.workflow_job.completed"
 				if len(raw) != 1 || raw[0].Subject != "envoy.ci.copies.scrubbed-login-2.Hello-World.workflow_job.completed" || raw[0].Header.Get("Nats-TTL") != "" ||
-					len(receipts) != 2 || receipts[0].Subject != receiptSubject || receipts[1].Subject != receiptSubject ||
-					receipts[0].Header.Get("Nats-TTL") != "" || receipts[1].Header.Get("Nats-TTL") != "" {
-					t.Fatalf("copying on stored %v, %v; want one raw workflow job and a provisional and an exact Dispatch receipt with no Nats-TTL", raw, receipts)
+					len(receipts) != 1 || receipts[0].Subject != receiptSubject || receipts[0].Header.Get("Nats-TTL") != "" || receipts[0].Header.Get("Nats-Msg-Id") != "" {
+					t.Fatalf("copying on stored %v, %v; want one raw workflow job and one Dispatch receipt with no Nats-TTL and no Nats-Msg-Id", raw, receipts)
 				}
 			}
 		})

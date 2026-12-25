@@ -270,7 +270,7 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 				}
 				return
 			}
-			wantTopics, failedTopic := []string{receiptTopic, topic, receiptTopic}, receiptTopic
+			wantTopics, failedTopic := []string{receiptTopic, topic}, receiptTopic
 			if row.copyErr != nil {
 				wantTopics = wantTopics[:1]
 			}

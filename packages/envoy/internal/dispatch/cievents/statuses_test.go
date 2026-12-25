@@ -3,6 +3,7 @@ package cievents
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -93,40 +94,63 @@ func TestAReadTakesFactsAndReceiptDebtsFromOneSnapshot(t *testing.T) {
 	}
 }
 
-// A delivery the record does not take, an older status of the context or the one it holds again,
-// says nothing of the time after a lane gap, so it leaves the context marked status_before_lane_gap;
-// a newer status delivered after the gap clears the mark.
-// Mutant: every delivery of the context advancing its last message time (the older status clears the
-// mark; fails).
-func TestAnOlderOrRepeatedStatusDeliveredAfterAGapLeavesItMarked(t *testing.T) {
+// Only evidence of the context's state after a lane gap clears status_before_lane_gap: a status
+// GitHub created after the gap's end, or a successful read begun after it that holds the context. A
+// delivery that arrives after the gap carries GitHub's state when it created that status, so an older
+// status, the held one again, or a newer one GitHub created before the gap's end leaves the mark, as
+// does a failed read; a newer status created after the gap's end, or a successful read of the context
+// begun after it, clears the mark.
+// Mutants: every delivery of the context advancing its freshness (the older status clears the mark;
+// fails); a newer status taken as fresh by its delivery time (the one created before the gap's end
+// clears it; fails); a failed read taken as fresh (fails); a successful read not taken as fresh (the
+// second head stays marked; fails).
+func TestOnlyAStatusCreatedOrReadAfterAGapClearsIt(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
 	var seq sequence
-	sha := strings.Repeat("c", 40)
+	sha, read := strings.Repeat("c", 40), strings.Repeat("e", 40)
 	insertPullRequest(t, pool, 1, sha, "open")
+	insertPullRequest(t, pool, 2, read, "open")
 	held := testStatus{sha, "ci/x", "success", 102, stamp(20), botA}
-	applyEach(t, pool, held.delivery(t, seq.take()))
+	readHeld := testStatus{read, "ci/x", "success", 202, stamp(20), botA}
+	applyEach(t, pool, held.delivery(t, seq.take()), readHeld.delivery(t, seq.take()))
 	insertLaneGap(t, pool, at(200))
-	marked := func() bool {
+	marked := func(sha string) bool {
 		t.Helper()
 		gap, ok := readHead(t, pool, testRepo, sha).Touched("ci/x")
 		return ok && gap.Reason == GapStatusBeforeLaneGap
 	}
-	if !marked() {
-		t.Fatalf("control: the status stored before the gap is not marked")
+	if !marked(sha) || !marked(read) {
+		t.Fatalf("control: a status stored before the gap is not marked")
 	}
 	seq.next = 300
 	applyEach(t, pool, testStatus{sha, "ci/x", "pending", 101, stamp(10), botA}.delivery(t, seq.take()))
-	if !marked() {
+	if !marked(sha) {
 		t.Errorf("an older status delivered after the gap cleared the mark")
 	}
 	applyEach(t, pool, held.delivery(t, seq.take()))
-	if !marked() {
+	if !marked(sha) {
 		t.Errorf("the held status delivered again after the gap cleared the mark")
 	}
 	applyEach(t, pool, testStatus{sha, "ci/x", "failure", 103, stamp(30), botA}.delivery(t, seq.take()))
-	if marked() {
-		t.Errorf("control: a newer status delivered after the gap left the mark")
+	if !marked(sha) {
+		t.Errorf("a newer status GitHub created before the gap's end, delivered after it, cleared the mark")
+	}
+	applyEach(t, pool, repairOf(t, contracts.RepairInput{
+		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", Need: "5", HeadSHA: sha,
+		Reason: contracts.RepairOverdue, Boundary: 300, BoundaryEpoch: testEpoch, ReadAt: at(310), Status: http.StatusBadGateway,
+		Phase: contracts.RepairPhaseObject,
+	}, seq.take()))
+	if !marked(sha) {
+		t.Errorf("a failed read begun after the gap cleared the mark")
+	}
+	applyEach(t, pool, testStatus{sha, "ci/x", "success", 104, stamp(250), botA}.delivery(t, seq.take()))
+	if marked(sha) {
+		t.Errorf("a newer status GitHub created after the gap's end left the mark")
+	}
+	applyEach(t, pool, statusAnswer(t, read, "ci/x", []testStatus{readHeld}, 300, at(305), seq.take()))
+	if marked(read) {
+		t.Errorf("a successful read of the context begun after the gap left the mark")
 	}
 }
 
@@ -290,8 +314,8 @@ func mergeGroupRun(t *testing.T, pool *store.Pool, run, suite int64, sha string,
 // A status context last stored before the greatest gap_to of the recorded lane gaps reads as an
 // incomplete read at an open pull request's current head and at a merge-group head (a merge_group
 // workflow run stored in the last 30 days), and not at a former head, a merged head, or a head whose
-// merge-group run is older than 30 days (plan D5). A newer delivery of that
-// context, or an answer for it, stored after the gap clears it; an answer for another context of the
+// merge-group run is older than 30 days (plan D5). A newer status of that context GitHub created
+// after the gap, or an answer for it begun after the gap, clears it; an answer for another context of the
 // head clears nothing for it (red team round 4, R4-2). Mutants: the gap rule removed (fails); the
 // rule kept to open pull requests' current heads (the merge-group head's context is not touched;
 // fails); the greatest gap_to read as the last row's (fails at the second gap row).
@@ -329,7 +353,7 @@ func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 	}
 
 	seq.next = 300
-	applyEach(t, pool, testStatus{heads["open current"], "ci/x", "success", 500, stamp(20), botA}.delivery(t, seq.take()),
+	applyEach(t, pool, testStatus{heads["open current"], "ci/x", "success", 500, stamp(250), botA}.delivery(t, seq.take()),
 		statusAnswer(t, heads["merge group"], "ci/x", []testStatus{{heads["merge group"], "ci/x", "success", 501, stamp(10), botA}},
 			300, at(301), seq.take()))
 	for _, name := range []string{"open current", "merge group"} {
@@ -579,11 +603,13 @@ func TestALossRangeFromAStreamsFirstCopyCountsFromTheStreamsCreation(t *testing.
 
 // A dedicated receipt with no receipt_first mark was stored by a listener of an earlier release,
 // which stores a copy before its receipt and so can store a copy that no receipt names. Dispatch
-// records the latest such receipt, and one stored at or after five minutes before the lane's latest
-// activation keeps every loss range under that activation from covering; one stored earlier, or a
-// marked receipt, changes nothing.
-// Mutants: the mark not read (the late copy-first receipt leaves the gap clear; fails); the
-// activation time not compared (the receipt from before the activation marks the gap; fails).
+// records the latest such receipt of any kind, a merge queue's pull request or merge group included,
+// though the repair reads no object of those kinds, and one stored at or after five minutes before
+// the lane's latest activation keeps every loss range under that activation from covering; one
+// stored earlier, or a marked receipt, changes nothing.
+// Mutants: the mark not read (fails); the mark read only for the kinds the repair reads (the late
+// pull request receipt leaves the gap clear; fails); the activation time not compared (the receipt
+// from before the activation marks the gap; fails).
 func TestAReceiptOfACopyFirstListenerAfterTheActivationKeepsTheGap(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)
@@ -635,11 +661,15 @@ func TestAReceiptOfACopyFirstListenerAfterTheActivationKeepsTheGap(t *testing.T)
 	if marked() {
 		t.Errorf("a receipt-first receipt stored after the activation marks the covered gap")
 	}
-	late := splitReceipt(t, 92, "copy-first-after", 700, 6, 3, 900)
-	late.PublishedAt = activated.Add(time.Hour)
+	pullRequest := cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.pull_request.enqueued"
+	late := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: "copy-first-after", Topic: pullRequest,
+		Payload: fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"pull_request","object_id":7,"raw_stream":%q,"raw_epoch":700,"raw_sequence":6}`,
+			readerSHA, cievidence.CopiesStream),
+		DedupeKey: contracts.GitHubCIReceiptDedupeKey("copy-first-after")}, 900, 3)
+	late.Stream, late.PublishedAt = cievidence.ReceiptsStream, activated.Add(time.Hour)
 	apply(late)
 	if !marked() {
-		t.Errorf("a copy-first receipt stored after the activation leaves the covered gap clear")
+		t.Errorf("a copy-first pull request receipt stored after the activation leaves the covered gap clear")
 	}
 }
 

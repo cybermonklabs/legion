@@ -55,6 +55,13 @@ func (b *recordingBus) PublishStoredEachWithin(ctx context.Context, item contrac
 	return uint64(b.calls), nil
 }
 
+func (b *recordingBus) PublishStoredOnceWithin(ctx context.Context, item contracts.Envelope, _ string) (uint64, error) {
+	if err := b.PublishEachWithin(ctx, item, nil); err != nil {
+		return 0, err
+	}
+	return uint64(b.calls), nil
+}
+
 func (b *recordingBus) CIStreamInfo(context.Context, string) (bus.NotificationStreamState, error) {
 	return bus.NotificationStreamState{}, nil
 }

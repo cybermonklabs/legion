@@ -468,6 +468,13 @@ func (l *ciParityListener) PublishStoredEachWithin(_ context.Context, item contr
 	return uint64(len(l.copies)), nil
 }
 
+func (l *ciParityListener) PublishStoredOnceWithin(_ context.Context, item contracts.Envelope, _ string) (uint64, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.copies = append(l.copies, item)
+	return uint64(len(l.copies)), nil
+}
+
 func (l *ciParityListener) CIStreamInfo(context.Context, string) (bus.NotificationStreamState, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
