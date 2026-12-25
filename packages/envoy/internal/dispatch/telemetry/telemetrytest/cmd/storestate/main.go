@@ -35,6 +35,7 @@ func run() error {
 	fixtureConfig := flag.String("fixture-config", "", "telemetrytest/clickhouse/legion.xml")
 	fixtureUsers := flag.String("fixture-users", "", "telemetrytest/clickhouse/users.xml")
 	before := flag.Int("before", 0, "apply the migrations older than this version; 0 applies all")
+	fill := flag.String("fill", "", "a file of statements the admin login runs after the migrations")
 	out := flag.String("out", "", "the directory that receives data, access and keeper")
 	flag.Parse()
 	paths := map[string]*string{"launcher": launcher, "clickhouse": clickhouse, "config": config, "users": users,
@@ -48,6 +49,13 @@ func run() error {
 			return err
 		}
 		*path = absolute
+	}
+	if *fill != "" {
+		absolute, err := filepath.Abs(*fill)
+		if err != nil {
+			return err
+		}
+		*fill = absolute
 	}
 	logs, err := os.MkdirTemp("", "storestate")
 	if err != nil {
@@ -80,12 +88,29 @@ func run() error {
 			return err
 		}
 		schema := telemetry.NewClient(url, telemetrytest.Schema)
+		var err error
 		if *before > 0 {
-			_, err := telemetry.MigrateBefore(ctx, schema, *before)
+			_, err = telemetry.MigrateBefore(ctx, schema, *before)
+		} else {
+			_, err = telemetry.Migrate(ctx, schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
+		}
+		if err != nil || *fill == "" {
 			return err
 		}
-		_, err := telemetry.Migrate(ctx, schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
-		return err
+		text, err := os.ReadFile(*fill)
+		if err != nil {
+			return err
+		}
+		statements, err := telemetry.Statements(string(text))
+		if err != nil {
+			return err
+		}
+		for _, statement := range statements {
+			if err := admin.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("fill the store from %s: %w", *fill, err)
+			}
+		}
+		return nil
 	}
 	settle := func() error {
 		deadline := time.Now().Add(2 * time.Minute)
