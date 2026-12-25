@@ -175,7 +175,7 @@ func (s *Service) renewContextHold(ctx context.Context, conn *bus.Client, held *
 		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
 			return context.DeadlineExceeded
 		}
-		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		s.hooks.bucketWrites(attempt, held.subject)
 		err := s.hooks.conditional(attempt, kindHoldRenewal, held.subject, held.revision)
 		if err == nil {
@@ -214,7 +214,7 @@ func (p *collectionPass) takeContextHold(ctx context.Context, conn *bus.Client, 
 	}
 	put := func(ctx context.Context, expected uint64) (uint64, error) {
 		s.hooks.bucketWrites(ctx, subject)
-		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
 		if err := s.hooks.conditional(attempt, kindHoldFirst, subject, expected); err != nil {
 			return 0, err
@@ -277,7 +277,7 @@ func (p *collectionPass) runHeldCollection(parent context.Context, conn *bus.Cli
 	end(nil)
 	<-renewed
 	outcome := s.heldOutcome(conn, held, err, cause, down)
-	deleteCtx, stop := context.WithTimeout(context.WithoutCancel(parent), recordAttemptWait)
+	deleteCtx, stop := context.WithTimeout(context.WithoutCancel(parent), s.hooks.recordAttemptWait())
 	defer stop()
 	if deadline, ok := parent.Deadline(); ok {
 		var cancel context.CancelFunc

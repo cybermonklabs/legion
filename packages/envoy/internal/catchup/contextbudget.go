@@ -26,7 +26,9 @@ const (
 // inFlightRetry is the retry an unavailable answer carries while a store of its change is in
 // flight: that store answers by recordAttemptWait from its send, so a retry past it reads the key
 // after the store's own answer and never charges it twice.
-const inFlightRetry = recordAttemptWait + listenerwire.CatchupUnavailableRetryAfterMs*time.Millisecond
+func (s *Service) inFlightRetry() time.Duration {
+	return s.hooks.recordAttemptWait() + listenerwire.CatchupUnavailableRetryAfterMs*time.Millisecond
+}
 
 func refillContextBudget(balance int64, at, now uint64, speed int64) (int64, uint64) {
 	if now <= at {
@@ -113,7 +115,7 @@ func (s *Service) writeContextBudget(ctx context.Context, conn *bus.Client, subj
 			ctx, cancel = headWriteContext(ctx)
 			defer cancel()
 		}
-		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
 		writeKind := kind
 		if expected == 0 {
@@ -488,7 +490,7 @@ func (s *Service) sendChargedStore(ctx context.Context, subjects []string, send 
 	s.refunds.inFlight++
 	s.refunds.signal()
 	s.refunds.mu.Unlock()
-	attempt, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordAttemptWait)
+	attempt, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.hooks.recordAttemptWait())
 	deadline, _ := attempt.Deadline()
 	answered := make(chan error, 1)
 	go func() {

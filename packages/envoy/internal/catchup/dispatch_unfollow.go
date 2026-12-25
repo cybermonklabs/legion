@@ -46,6 +46,9 @@ func (s *Service) serveDispatchUnfollow(ctx context.Context, req *bus.ServiceReq
 	slices.Sort(texts)
 	ctx, cancel := context.WithTimeout(ctx, s.operationWait())
 	defer cancel()
+	if cause, err := s.dispatchUnfollowFence(ctx, request.SessionID); err != nil {
+		return unavailable(cause, err)
+	}
 	for {
 		conn, err := s.pinned()
 		if err != nil {
@@ -119,6 +122,24 @@ func (s *Service) serveDispatchUnfollow(ctx context.Context, req *bus.ServiceReq
 		}
 		return listenerwire.CatchupDispatchUnfollowAnswer{RequestID: request.RequestID, Result: &result}, true
 	}
+}
+
+func (s *Service) dispatchUnfollowFence(ctx context.Context, sid string) (string, error) {
+	conn, err := s.pinned()
+	if err != nil {
+		return "it could not open its pinned connection to read the session's transfer key", err
+	}
+	key, held, err := s.transferKey(ctx, conn, sid)
+	if err != nil {
+		return "it could not read the session's transfer key", err
+	}
+	if !held || key.State != native.TransferActivated {
+		return "", nil
+	}
+	if _, err := s.readProfile(ctx, sid); err != nil {
+		return "the session's transfer key is activated and its verified current profile is legacy or could not be read", err
+	}
+	return "", nil
 }
 
 func namedForms(topics []string) (map[string]string, error) {

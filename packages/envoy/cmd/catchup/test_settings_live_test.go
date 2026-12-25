@@ -42,12 +42,16 @@ func TestTheTestBuildDividesRequestTimeLandingWaitAndTheDrainAlike(t *testing.T)
 	if _, err := catchup.New(serviceConfig(divided, nil)); err == nil || !strings.Contains(err.Error(), catchup.RequestTimeSetting) {
 		t.Errorf("New under the program's own wait bound answered %v for the divided settings, want a refusal naming %s", err, catchup.RequestTimeSetting)
 	}
-	for _, setting := range []string{TestTimeDivisorEnv + "=0", TestTimeDivisorEnv + "=1.5", TestClockOffsetEnv + "=10", TestSlotRateEnv + "=0", TestSlotRateEnv + "=-1", TestSlotRateEnv + "=+Inf"} {
+	for _, setting := range []string{TestTimeDivisorEnv + "=0", TestTimeDivisorEnv + "=1.5", TestClockOffsetEnv + "=10", TestSlotRateEnv + "=0", TestSlotRateEnv + "=-1", TestSlotRateEnv + "=+Inf", TestSlotRateEnv + "=2.5", TestSlotRateEnv + "=3"} {
 		config := serviceConfig(values, quiet)
 		name, _, _ := strings.Cut(setting, "=")
 		if err := readTestSettings(append(environ, setting), &config); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s was answered %v, want a refusal naming %s", setting, err, name)
 		}
+	}
+	config = serviceConfig(values, quiet)
+	if err := readTestSettings(append(environ, TestSlotRateEnv+"="+slotRate), &config); err != nil {
+		t.Errorf("%s=%s, the drain rows' rate, was refused: %v", TestSlotRateEnv, slotRate, err)
 	}
 	config = serviceConfig(values, quiet)
 	if err := readTestSettings(append(environ, TestClockOffsetEnv+"=10m2s"), &config); err != nil || config.Now == nil {

@@ -591,3 +591,21 @@ func TestServingWaitsForAWitnessAcknowledgement(t *testing.T) {
 		t.Fatal("the replica serves again with no new witness acknowledged")
 	}
 }
+
+// A replica whose start check passes within its start serves within half of storeRetryWait of its
+// Start's return: its sending loop dials once the start wait ends, with no pause of its own.
+func TestAReplicaServesOnceItsStartWaitEnds(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.made("a", 0, replicaConfig{})
+	if err := a.service.Start(testnats.Context(t)); err != nil {
+		t.Fatalf("start the replica: %v", err)
+	}
+	returned := time.Now()
+	testwait.Until(t, "the replica to serve", func() (bool, bool) {
+		serving := catchup.ServingForTest(a.service)
+		return serving, serving
+	})
+	if took := time.Since(returned); took >= catchup.RegistrationRetryWait/2 {
+		t.Fatalf("the replica served %s after its Start returned with its start check passed, want under %s", took, catchup.RegistrationRetryWait/2)
+	}
+}
