@@ -23,4 +23,5 @@ go_test(
     size = "small",
     srcs = ["main_test.go"],
     embed = [":seedcache_lib"],
+    tools = ["go"],  # keep
 )

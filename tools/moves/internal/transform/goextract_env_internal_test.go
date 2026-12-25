@@ -52,3 +52,24 @@ func TestExportsOnDiskNeedsEveryExportFile(t *testing.T) {
 		t.Error("a directory where an export file should be: want false")
 	}
 }
+
+func TestDecodeStandardExportsReportsAPackageError(t *testing.T) {
+	out := []byte(`{"ImportPath":"io","Export":"/cache/io.a","Standard":true}
+{"ImportPath":"unsafe","Standard":true}
+{"ImportPath":"fmt","Standard":true,"Error":{"Err":"GOCACHEPROG: put failed"}}
+`)
+	exports, failed, err := decodeStandardExports(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !failed {
+		t.Error("a package record with an Error: want failed, so go list runs again without the helper")
+	}
+	if len(exports) != 1 || exports["io"] != "/cache/io.a" {
+		t.Errorf("exports: %v", exports)
+	}
+	_, failed, err = decodeStandardExports([]byte(`{"ImportPath":"unsafe","Standard":true}`))
+	if err != nil || failed {
+		t.Errorf("unsafe, which has no export file and no error: failed %v, %v", failed, err)
+	}
+}

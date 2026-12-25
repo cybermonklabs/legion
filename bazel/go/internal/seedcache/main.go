@@ -15,10 +15,12 @@
 // rather than renames after a chmod, a cached file it exports with go build -o only when the
 // file's path starts with GOCACHE as written (moveOrCopyFile in cmd/go/internal/work/shell.go).
 //
-// A "put" streams its body, a base64 JSON string on the line after the request, into a temporary
+// A "put" streams its body, a base64 JSON string after the request and the blank line go writes
+// after every request (cmd/go/internal/cache/prog.go, writeToChild), into a temporary
 // file beside its output, and fails unless the body has BodySize bytes and its SHA-256 is the
-// OutputID. It then renames the file over the output, replacing whatever was there, and only
-// then writes the index entry, so an index entry never names an output that is not in place.
+// OutputID. A disk write error is answered as the request's error after the whole body is read,
+// so go keeps its helper. The put then renames the file over the output, replacing whatever was
+// there, and only then writes the index entry, so an index entry never names a missing output.
 //
 // Nothing writes to the seed: go sets the mtime of a cache entry it reuses only in its own disk
 // cache, never for a path a GOCACHEPROG returns.
@@ -152,22 +154,39 @@ func (q *quoted) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-func readBody(r *bufio.Reader, size int64, w io.Writer) ([]byte, error) {
-	if b, err := r.ReadByte(); err != nil || b != '"' {
-		return nil, fmt.Errorf("the body does not start with a JSON string (%q, %v)", b, err)
+type sticky struct {
+	w   io.Writer
+	err error
+}
+
+func (s *sticky) Write(p []byte) (int, error) {
+	if s.err == nil {
+		_, s.err = s.w.Write(p)
+	}
+	return len(p), nil
+}
+
+func readBody(r *bufio.Reader, size int64, w io.Writer) (sum []byte, writeErr, err error) {
+	b, err := r.ReadByte()
+	for err == nil && (b == '\n' || b == '\r' || b == ' ' || b == '\t') {
+		b, err = r.ReadByte()
+	}
+	if err != nil || b != '"' {
+		return nil, nil, fmt.Errorf("the body does not start with a JSON string (%q, %v)", b, err)
 	}
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(w, h), io.LimitReader(base64.NewDecoder(base64.StdEncoding, &quoted{r: r}), size+1))
+	sink := &sticky{w: w}
+	n, err := io.Copy(io.MultiWriter(sink, h), io.LimitReader(base64.NewDecoder(base64.StdEncoding, &quoted{r: r}), size+1))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if n != size {
-		return nil, fmt.Errorf("the body has %d or more bytes, not %d", n, size)
+		return nil, nil, fmt.Errorf("the body has %d or more bytes, not %d", n, size)
 	}
 	if b, err := r.ReadByte(); err != nil || b != '\n' {
-		return nil, fmt.Errorf("the body's line does not end after its string (%q, %v)", b, err)
+		return nil, nil, fmt.Errorf("the body's line does not end after its string (%q, %v)", b, err)
 	}
-	return h.Sum(nil), nil
+	return h.Sum(nil), sink.err, nil
 }
 
 func (s store) put(req request, r *bufio.Reader, now time.Time) (res response, err error) {
@@ -199,8 +218,12 @@ func (s store) put(req request, r *bufio.Reader, now time.Time) (res response, e
 	}()
 	sum := sha256.New().Sum(nil)
 	if req.BodySize > 0 {
-		if sum, err = readBody(r, req.BodySize, body); err != nil {
+		var writeErr error
+		if sum, writeErr, err = readBody(r, req.BodySize, body); err != nil {
 			return res, fmt.Errorf("seedcache: body of put %d: %w", req.ID, err)
+		}
+		if writeErr != nil && res.Err == "" {
+			res.Err = fmt.Sprintf("seedcache: put %d: writing its body: %v", req.ID, writeErr)
 		}
 	}
 	switch {

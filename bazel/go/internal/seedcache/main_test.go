@@ -59,16 +59,20 @@ func bodyLine(body []byte) string {
 
 func put(t *testing.T, s store, req request, body []byte) response {
 	t.Helper()
-	in := ""
+	in := "\n"
 	if req.BodySize > 0 {
-		in = bodyLine(body)
+		in += bodyLine(body)
 	}
 	r := bufio.NewReader(strings.NewReader(in + "next\n"))
 	res, err := s.put(req, r, time.Now())
 	if err != nil {
 		t.Fatalf("put %d: %v", req.ID, err)
 	}
-	if rest, _ := r.ReadString('\n'); rest != "next\n" {
+	rest, _ := r.ReadString('\n')
+	for rest == "\n" {
+		rest, _ = r.ReadString('\n')
+	}
+	if rest != "next\n" {
 		t.Fatalf("put %d left the stream at %q, not after its body", req.ID, rest)
 	}
 	return res
@@ -228,16 +232,42 @@ func TestPutRefusesMalformedRequestsAndKeepsTheStream(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("malformed puts wrote %v", entries)
 	}
-	r := bufio.NewReader(strings.NewReader(bodyLine([]byte("longer than said"))))
+	r := bufio.NewReader(strings.NewReader("\n" + bodyLine([]byte("longer than said"))))
 	if _, err := own.put(request{ID: 4, Command: "put", ActionID: id(1), OutputID: outputID(body), BodySize: 4}, r, time.Now()); err == nil {
 		t.Fatal("a body longer than its BodySize: want a protocol error")
+	}
+}
+
+type failingWriter struct{ writes int }
+
+func (f *failingWriter) Write(p []byte) (int, error) {
+	f.writes++
+	return 0, fmt.Errorf("no space left on device")
+}
+
+func TestReadBodyDrainsTheFrameAfterAWriteError(t *testing.T) {
+	body := bytes.Repeat([]byte("x"), 1<<20)
+	r := bufio.NewReader(strings.NewReader("\n" + bodyLine(body) + "next\n"))
+	w := &failingWriter{}
+	sum, writeErr, err := readBody(r, int64(len(body)), w)
+	if err != nil {
+		t.Fatalf("a disk write error became a protocol error, which ends the helper: %v", err)
+	}
+	if writeErr == nil || w.writes != 1 {
+		t.Fatalf("write error %v after %d writes: want the first error, and no write after it", writeErr, w.writes)
+	}
+	if !bytes.Equal(sum, outputID(body)) {
+		t.Fatal("the body's SHA-256 was not taken over the whole body")
+	}
+	if rest, _ := r.ReadString('\n'); rest != "next\n" {
+		t.Fatalf("the stream is at %q, not after the body", rest)
 	}
 }
 
 func TestPutStreamsTheBody(t *testing.T) {
 	const size = 32 << 20
 	body := bytes.Repeat([]byte("seedcache streams its puts\n"), size/27+1)[:size]
-	in := bodyLine(body) + "next\n"
+	in := "\n" + bodyLine(body) + "next\n"
 	own := store(t.TempDir())
 	req := request{ID: 1, Command: "put", ActionID: id(1), OutputID: outputID(body), BodySize: size}
 	r := bufio.NewReaderSize(strings.NewReader(in), 64<<10)
@@ -277,8 +307,10 @@ func TestServeSpeaksTheProtocolAndLeavesTheSeedAlone(t *testing.T) {
 		{ID: 3, Command: "get", ActionID: id(3)},
 		{ID: 4, Command: "close"},
 	} {
-		line, _ := json.Marshal(req)
-		in.Write(append(line, '\n'))
+		if err := json.NewEncoder(&in).Encode(req); err != nil {
+			t.Fatal(err)
+		}
+		in.WriteByte('\n')
 		if req.BodySize > 0 {
 			in.WriteString(bodyLine(body))
 		}
@@ -353,7 +385,7 @@ func snapshot(t *testing.T, root string) map[string]fileState {
 func TestGoExportsASeededArchiveWithoutTouchingTheSeed(t *testing.T) {
 	gobin, err := exec.LookPath("go")
 	if err != nil {
-		t.Fatalf("no go on PATH (the target names the go tool): %v", err)
+		t.Fatalf("no go on PATH (seedcache_test names the go tool, which with-tools.sh puts on PATH): %v", err)
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -415,6 +447,21 @@ func TestGoExportsASeededArchiveWithoutTouchingTheSeed(t *testing.T) {
 	}
 	if info, err := os.Stat(out); err != nil || info.Size() == 0 {
 		t.Fatalf("the exported archive: %v %v", info, err)
+	}
+	pkg := filepath.Join(dir, "p")
+	if err := os.Mkdir(pkg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkg, "p.go"), []byte("package p\n\nfunc F() int { return 42 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	put := gocmd([]string{"GOCACHE=" + cache, "GOCACHEPROG=" + self + " " + seed, "SEEDCACHE_TEST_AS_HELPER=1"},
+		"build", "-x", "-trimpath", "-o", filepath.Join(outDir, "p.a"), "./p")
+	if !strings.Contains(put, "compile") {
+		t.Fatalf("go did not compile ./p, so it sent no put with a body:\n%s", put)
+	}
+	if entries, _ := filepath.Glob(filepath.Join(cache, "seedcache", "*", "*-d")); len(entries) == 0 {
+		t.Fatalf("seedcache stored no output for ./p:\n%s", put)
 	}
 	after := snapshot(t, seed)
 	if len(after) != len(before) {

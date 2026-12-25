@@ -242,26 +242,51 @@ func exportsOnDisk(exports map[string]string) bool {
 }
 
 func (e *extraction) standardExports(ctx context.Context) map[string]string {
-	exports := e.listStandardExports(ctx, standardExportsEnv(os.Environ(), true))
-	if os.Getenv("GOCACHEPROG") != "" && (e.standardUnavailable || !exportsOnDisk(exports)) {
-		exports = e.listStandardExports(ctx, standardExportsEnv(os.Environ(), false))
+	exports, failed := e.listStandardExports(ctx, standardExportsEnv(os.Environ(), true))
+	if os.Getenv("GOCACHEPROG") != "" && (e.standardUnavailable || failed || !exportsOnDisk(exports)) {
+		exports, _ = e.listStandardExports(ctx, standardExportsEnv(os.Environ(), false))
 	}
 	return exports
 }
 
-func (e *extraction) listStandardExports(ctx context.Context, env []string) map[string]string {
+func decodeStandardExports(out []byte) (exports map[string]string, failed bool, err error) {
+	exports = map[string]string{}
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for {
+		var pkg struct {
+			ImportPath, Export string
+			Standard           bool
+			Error              *struct{ Err string }
+		}
+		err := dec.Decode(&pkg)
+		if err == io.EOF {
+			return exports, failed, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		if pkg.Error != nil {
+			failed = true
+		}
+		if pkg.Standard && filepath.IsAbs(pkg.Export) {
+			exports[pkg.ImportPath] = pkg.Export
+		}
+	}
+}
+
+func (e *extraction) listStandardExports(ctx context.Context, env []string) (map[string]string, bool) {
 	e.standardUnavailable = false
 	rootCmd := exec.CommandContext(ctx, "go", "env", "GOROOT")
 	rootCmd.Env = env
 	rawRoot, err := rootCmd.Output()
 	if err != nil {
 		e.standardUnavailable = true
-		return nil
+		return nil, false
 	}
 	root := strings.TrimSpace(string(rawRoot))
 	if !filepath.IsAbs(root) {
 		e.standardUnavailable = true
-		return nil
+		return nil, false
 	}
 	var pkgs []string
 	for p := range e.names {
@@ -277,7 +302,7 @@ func (e *extraction) listStandardExports(ctx context.Context, env []string) map[
 		}
 	}
 	if len(pkgs) == 0 {
-		return nil
+		return nil, false
 	}
 	slices.Sort(pkgs)
 	cmd := exec.CommandContext(ctx, "go", append([]string{"list", "-e", "-export", "-json", "--"}, pkgs...)...)
@@ -285,28 +310,14 @@ func (e *extraction) listStandardExports(ctx context.Context, env []string) map[
 	out, err := cmd.Output()
 	if err != nil {
 		e.standardUnavailable = true
-		return nil
+		return nil, false
 	}
-	exports := map[string]string{}
-	dec := json.NewDecoder(bytes.NewReader(out))
-	for {
-		var pkg struct {
-			ImportPath, Export string
-			Standard           bool
-		}
-		err := dec.Decode(&pkg)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			e.standardUnavailable = true
-			return nil
-		}
-		if pkg.Standard && filepath.IsAbs(pkg.Export) {
-			exports[pkg.ImportPath] = pkg.Export
-		}
+	exports, failed, err := decodeStandardExports(out)
+	if err != nil {
+		e.standardUnavailable = true
+		return nil, false
 	}
-	return exports
+	return exports, failed
 }
 
 func (e *extraction) typeConfig(ctx context.Context, standard types.Importer) types.Config {
