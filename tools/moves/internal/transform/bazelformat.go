@@ -289,7 +289,7 @@ func renameTargets(ctx context.Context, tools bazelTools, checkout string, m man
 		}
 		needles := append(slices.Clone(global), local[path.Dir(e.Path)]...)
 		slices.SortStableFunc(needles, func(a, b textNeedle) int { return len(b.old) - len(a.old) })
-		if rewritten := rewriteText(content, needles, labelFile, nil, nil); !bytes.Equal(rewritten, content) {
+		if rewritten := rewriteText(content, nil, labelFile, nil, nil); !bytes.Equal(rewritten, content) {
 			if err := os.WriteFile(file, rewritten, 0o644); err != nil {
 				return err
 			}
