@@ -6,8 +6,11 @@ body: |-
   with `exit -1, timed out 900ms` though runTmux had done nothing wrong. The first case now moves
   the fake clock past the client's deadline only after the client has been reaped and a process it
   started still holds its output pipes, then lets those pipes go. The second case runs on a fake
-  clock that never moves. The daemon still waits 1 s for a client's output pipes once the client
-  has ended.
+  clock that never moves. It records the result and elapsed time before waiting for the pipe
+  holder to start, so temporary-directory cleanup cannot race the holder's startup marker. Each
+  holder stops when released or when the test process closes its handle to the holder's directory,
+  including when that process dies without running test cleanup. The daemon still waits 1 s for a
+  client's output pipes once the client has ended.
 time: 2026-12-25T15:52:13Z
 custom:
   Issue: INFRA-8089

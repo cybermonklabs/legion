@@ -28,8 +28,14 @@ func TestRunTmuxReportsTheClientsOwnExitWhenSomethingHoldsItsPipesPastIt(t *test
 	heldClient := func(t *testing.T, exit int) (client, dir string) {
 		t.Helper()
 		dir = t.TempDir()
+		owner, err := os.Open(dir)
+		if err != nil {
+			t.Fatalf("open the pipe holder's lifetime directory: %v", err)
+		}
+		t.Cleanup(func() { _ = owner.Close() })
 		started := shellprefix.Literal(filepath.Join(dir, "started"))
-		client = fakeTmuxClient(t, dir, "echo $$ >"+started+"; echo answered; sh -c "+shellprefix.Literal(pipeHolder)+" sh "+shellprefix.Literal(dir)+" & exit "+strconv.Itoa(exit))
+		lifetime := shellprefix.Literal(fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), owner.Fd()))
+		client = fakeTmuxClient(t, dir, "echo $$ >"+started+"; echo answered; sh -c "+shellprefix.Literal(pipeHolder)+" sh "+shellprefix.Literal(dir)+" "+lifetime+" & exit "+strconv.Itoa(exit))
 		return client, dir
 	}
 
@@ -71,6 +77,11 @@ func TestRunTmuxReportsTheClientsOwnExitWhenSomethingHoldsItsPipesPastIt(t *test
 		started := time.Now()
 		res, err := r.runTmux(context.Background(), argv)
 		elapsed := time.Since(started)
+		holding := filepath.Join(dir, "holding")
+		testwait.Eventually(t, "the mark of the child holding the client's pipes ("+holding+")", func() bool {
+			_, err := os.Stat(holding)
+			return err == nil
+		})
 
 		if err != nil {
 			t.Fatalf("runTmux = %v after %s, want the client's own exit 0", err, elapsed)
@@ -439,7 +450,7 @@ func fakeTmuxClient(t *testing.T, dir, body string) string {
 	return path
 }
 
-const pipeHolder = `: >"$1/holding"; while [ ! -e "$1/release" ] && [ -d "$1" ]; do sleep 0.01; done`
+const pipeHolder = `{ :; } >"$1/holding" || exit 2; while [ ! -e "$1/release" ] && [ "$1" -ef "$2" ]; do sleep 0.01; done`
 
 func letGo(dir string) error {
 	return os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
