@@ -40,6 +40,7 @@ type subcommand struct {
 var subcommands = []subcommand{
 	{"ci-purge", ciPurge},
 	{"ci-backfill", ciBackfill},
+	{"results-fill", resultsFill},
 	{"ci-lane", ciLane},
 	{"backfill-block-ids", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		origins, err := rebuildRefsOrigins(env, loadServerURL(env))

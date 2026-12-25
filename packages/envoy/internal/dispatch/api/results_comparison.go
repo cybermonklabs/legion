@@ -55,6 +55,7 @@ type comparisonReader struct {
 	failedDiscoveries map[string]map[string][]readCause
 	ciCauses          map[string][]readCause
 	mergeCauses       map[[3]string][]readCause
+	pullUnreads       map[pullUnreadKey]delivery.EarlierRead
 	missing           []missedFact
 }
 
@@ -159,6 +160,7 @@ func newComparisonReader(ctx context.Context, s *server, at string, repos map[st
 		commits:      map[[3]string]heldAnswer[delivery.BranchAnswer]{},
 		spellings:    map[string]string{},
 		ciCauses:     map[string][]readCause{},
+		pullUnreads:  map[pullUnreadKey]delivery.EarlierRead{},
 	}
 }
 

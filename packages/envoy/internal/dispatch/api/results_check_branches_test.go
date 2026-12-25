@@ -156,6 +156,9 @@ func TestACheckThatNamesNoBranchWhosePullRequestsAreAllOnNamedBranchesComparesWi
 	if w := uploadVerification(t, noHead.handler, noHead.issue, text); w.Code != http.StatusCreated {
 		t.Fatalf("write verification.md: status %d: %s", w.Code, w.Body)
 	}
+	if err := delivery.RecordDefaultBranch(t.Context(), noHead.database.Pool, ciJobRepository, "main", time.Now(), "repository_read"); err != nil {
+		t.Fatal(err)
+	}
 	read = readResults(t, noHead.handler, noHead.issue)
 	comparedNothing(t, read, "whole", model.ReasonNoPullRequestOrBranch, model.PassStandsNo)
 	whole := checkOf(t, read, "whole")
@@ -549,71 +552,50 @@ func TestACheckCIProvesUsesOnlyItsScopedSubjects(t *testing.T) {
 	github.requireNoCIRead(t, "the reads of the part and the whole")
 }
 
+// TestAFailedDiscoveryLeavesABranchCheckNotKnown distinguishes a writer's
+// failed pull request read from a confirmed absence on the check's branches.
 func TestAFailedDiscoveryLeavesABranchCheckNotKnown(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
-	const (
-		branchCheck = ":::check{#b1 surface=\"cli\" run=\"go test ./...\" branches=\"" + partRef + "\"}\nThe server records a result against a check.\n:::\n"
-		branchPass  = "b1's pass at a commit no head names"
-	)
-	for _, row := range []struct {
-		name                  string
-		fails                 bool
-		attempts              int
-		nothing, pass, stands string
-	}{
-		{"control: the discovery answers, naming no pull request", false, 1, model.ReasonNoPullRequestOnBranches,
-			model.PassStandsNo + " (" + model.ReasonNoPullRequestOnBranches + ")", model.CommitOtherCommit},
-		{"commit-pulls answers 502 until its retries are spent", true, pageAttempts, model.ReasonReadFailed, notKnownPass, notKnownResult},
+	const recorded = "a pass at a commit no pull request heads"
+	for _, check := range []struct{ name, block, verification string }{
+		{"named branch", "b1", ciCheckBlock("b1", `branches="`+partRef+`"`)},
+		{"unnamed branch", "whole", ciCheckBlock("named", `branches="legion/work"`)+"\n"+ciCheckBlock("whole", "")},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			for _, caller := range discoveryCallers {
-				t.Run(caller.who, func(t *testing.T) {
-					rig := newDiscoveryRig(t, appKey, "FDR")
-					rig.upload(t, branchCheck)
-					storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
-					rig.record(t, branchPass, "b1", "pass", unheadedCommit)
-					if row.fails {
-						rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
+		t.Run(check.name, func(t *testing.T) {
+			for _, row := range []struct {
+				name                  string
+				answer                discoveryAnswer
+				attempts              int
+				nothing, pass, stands string
+			}{
+				{"no pull request", discoveryAnswered("[]"), 1, model.ReasonNoPullRequestOnBranches,
+					model.PassStandsNo + " (" + model.ReasonNoPullRequestOnBranches + ")", model.CommitOtherCommit},
+				{"pull request read failed", discoveryBadGateway, pageAttempts, model.ReasonReadFailed, notKnownPass, notKnownResult},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					for _, caller := range discoveryCallers {
+						t.Run(caller.who, func(t *testing.T) {
+							rig := newDiscoveryRig(t, appKey, "FDR")
+							rig.upload(t, check.verification)
+							storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+							pulls := pullsKey(parityRepo, unheadedCommit)
+							rig.github.answer(pulls, row.answer)
+							before := rig.github.snapshot()
+							rig.record(t, recorded, check.block, "pass", unheadedCommit)
+							if got := rig.github.since(before)[pulls]; got != row.attempts {
+								t.Errorf("the result writer attempted %d reads of %s, want %d", got, pulls, row.attempts)
+							}
+							read, asked := rig.read(t, caller, row.name)
+							wantAsked(t, asked, pulls, 0)
+							if nothing := checkOf(t, read, check.block).ComparedNothing; nothing != row.nothing {
+								t.Errorf("%s compares with nothing for %q, want %q", check.block, nothing, row.nothing)
+							}
+							wantComparedWith(t, read, check.block)
+							rig.wantStands(t, read, check.block, recorded, row.stands)
+							wantPass(t, read, check.block, row.pass)
+						})
 					}
-					read, asked := rig.read(t, caller, row.name)
-					wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), row.attempts)
-					if nothing := checkOf(t, read, "b1").ComparedNothing; nothing != row.nothing {
-						t.Errorf("b1 compares with nothing for %q, want %q", nothing, row.nothing)
-					}
-					wantComparedWith(t, read, "b1")
-					rig.wantStands(t, read, "b1", branchPass, row.stands)
-					wantPass(t, read, "b1", row.pass)
-				})
-			}
-		})
-	}
-	for _, row := range []struct {
-		name          string
-		fails         bool
-		attempts      int
-		nothing, pass string
-	}{
-		{"unnamed check with answered discovery", false, 1, model.ReasonNoPullRequestOnBranches, model.PassStandsNo + " (" + model.ReasonNoPullRequestOnBranches + ")"},
-		{"unnamed check with failed discovery", true, pageAttempts, model.ReasonReadFailed, notKnownPass},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			for _, caller := range discoveryCallers {
-				t.Run(caller.who, func(t *testing.T) {
-					rig := newDiscoveryRig(t, appKey, "FDR")
-					rig.upload(t, ciCheckBlock("named", `branches="legion/work"`)+"\n"+ciCheckBlock("whole", ""))
-					storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
-					rig.record(t, "whole pass", "whole", "pass", unheadedCommit)
-					if row.fails {
-						rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
-					}
-					read, asked := rig.read(t, caller, row.name)
-					wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), row.attempts)
-					if nothing := checkOf(t, read, "whole").ComparedNothing; nothing != row.nothing {
-						t.Errorf("whole compares with nothing for %q, want %q", nothing, row.nothing)
-					}
-					wantComparedWith(t, read, "whole")
-					wantPass(t, read, "whole", row.pass)
 				})
 			}
 		})

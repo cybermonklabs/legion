@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -61,7 +62,8 @@ func TestAFailedReadOfTheIssuesOwnRepositoryStillReadsTheLinks(t *testing.T) {
 	issue := issueInRepository(t, handler, "RELF", "acme/widgets", "Own repository unread").Key
 	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", afterMergeAndDefaultChecks)
 	linkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/9")
-	writeHeadOnBase(t, database, "acme/tools", 9, headCommit, "merged", "", "main")
+	writeKnownMergeOnBase(t, database, "acme/tools", 9, headCommit, "", "main", toolsMerge)
+	storeParityBranch(t, database, "acme/tools", toolsMerge, true, time.Now())
 
 	_, toolsAsksBefore := linked.counts("acme/tools")
 	_, widgetsAsksBefore := linked.counts("acme/widgets")
@@ -101,38 +103,40 @@ func TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository(t *testing
 	linked := &linkedGitHub{
 		held:  map[string][]string{"acme/widgets": {headCommit}, "acme/tools": {pushedCommit}},
 		pulls: map[string]string{"acme/tools#7": "open"},
-		heads: map[string]int{},
+		heads: map[string]int{"acme/tools@" + pushedCommit: 7},
 	}
 	handler, database := linkedRepositoriesGitHub(t, linked)
 	issue := issueInRepository(t, handler, "RELR", "acme/widgets", "Read through the linked repository").Key
 	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", twoChecks)
 	linkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/7")
 	writeHead(t, database, "acme/widgets", 5, headCommit, "open", issue)
+	_, toolsAsksBefore := linked.counts("acme/tools")
+	_, widgetsAsksBefore := linked.counts("acme/widgets")
 
 	result := recordStored(t, handler, issue, "k1", pushedCommit)
 	if repo := storedCommitRepo(t, database, result); repo == nil || *repo != "acme/tools" {
 		t.Fatalf("the result at a commit only acme/tools holds stored commit_repo %v, want acme/tools", repo)
 	}
-
-	linked.mu.Lock()
-	linked.heads["acme/tools@"+pushedCommit] = 7
-	linked.mu.Unlock()
-	_, toolsAsksBefore := linked.counts("acme/tools")
-	_, widgetsAsksBefore := linked.counts("acme/widgets")
+	_, toolsAsks := linked.counts("acme/tools")
+	_, widgetsAsks := linked.counts("acme/widgets")
+	if toolsAsks-toolsAsksBefore != 1 || widgetsAsks-widgetsAsksBefore != 0 {
+		t.Errorf("the record read the commit's pull requests through acme/tools %d times and acme/widgets %d times, want once and never",
+			toolsAsks-toolsAsksBefore, widgetsAsks-widgetsAsksBefore)
+	}
 
 	read := readResults(t, handler, issue)
 	stands := standsAt(t, read, "k1", result.ID,
-		"a before_merge result at a commit the linked pull request's head reached after the record",
+		"a before_merge result at a commit of the linked repository the record found its pull request at",
 		model.CommitAtBasis, false)
 	if basis := stands.Basis; basis == nil || basis.Kind != model.CheckBasisPullRequest || basis.Repo != "acme/tools" ||
 		basis.PullRequest == nil || *basis.PullRequest != 7 || basis.Commit != pushedCommit {
 		t.Fatalf("that result stands at %+v, want acme/tools#7 at %s", basis, pushedCommit)
 	}
-	_, toolsAsks := linked.counts("acme/tools")
-	_, widgetsAsks := linked.counts("acme/widgets")
-	if toolsAsks-toolsAsksBefore != 1 || widgetsAsks-widgetsAsksBefore != 0 {
-		t.Errorf("the read read the commit's pull requests through acme/tools %d times and acme/widgets %d times, want once and never",
-			toolsAsks-toolsAsksBefore, widgetsAsks-widgetsAsksBefore)
+	_, toolsAsksAfter := linked.counts("acme/tools")
+	_, widgetsAsksAfter := linked.counts("acme/widgets")
+	if toolsAsksAfter-toolsAsks != 0 || widgetsAsksAfter-widgetsAsks != 0 {
+		t.Errorf("the read read the commit's pull requests through acme/tools %d times and acme/widgets %d times, want never: it answers from the stored rows",
+			toolsAsksAfter-toolsAsks, widgetsAsksAfter-widgetsAsks)
 	}
 	for _, basis := range checkOf(t, read, "k1").ComparedWith {
 		if want := map[int]string{5: "", 7: "acme/tools"}[*basis.PullRequest]; basis.Repo != want {

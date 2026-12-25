@@ -367,12 +367,10 @@ func (c *requestStatements) TraceBatchStart(ctx context.Context, conn *pgx.Conn,
 // both in one statement, the one statement of the read that reads ci_check_map_heads or
 // ci_check_maps, whether or not either holds a map: the read sends one statement more than the
 // same read with the map read taken out. Dispatch's CI record of each head, which decides the
-// check, is read in statements that name neither table. Once the first read learned what later
-// reads keep, the read sends GitHub no request, with the maps stored as with none, though the map
-// then gives the check's name two others, whose runs decide it; and no read asks GitHub for CI.
-// An issue whose check is no check CI proves, and one whose check CI proves has no head, send no
-// statement that reads either table. Each count is of the statements the read's request sent
-// (requestStatements).
+// check, is read in statements that name neither table. The first read and later reads send
+// GitHub no request because the heads and CI are stored; the map gives the check two other names
+// whose runs decide it. A check CI does not prove, and a check CI proves with no head, send no
+// statement that reads either table. Each count is scoped to the request.
 func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T) {
 	t.Parallel()
 	record := newCIRecordRig(t)
@@ -381,18 +379,23 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 	options.ciRecord = record
 	statements := &requestStatements{}
 	options.tracer = statements
-	handler, database, _, _ := newRegisteredTestServer(t, options)
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	probeGitHubOf(t, served, "acme/widgets")
 	issue := issueInRepository(t, handler, "RESMS", "acme/widgets", "The cost of the rules")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
 	writeHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
 	writeHead(t, database, "acme/infra", 9, ciEachHeadH3, "open", issue.Key)
+	for _, repo := range []string{"acme/widgets", "acme/infra"} {
+		if err := delivery.RecordDefaultBranch(t.Context(), database.Pool, repo, "main", time.Now(), "repository_read"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	deliverCIRuns(t, record, "acme/widgets", ciEachHeadH1, []map[string]any{completedRun(91, ciMapUnit, "success"), completedRun(92, ciMapRace, "success")})
 	deliverCIRuns(t, record, "acme/infra", ciEachHeadH3, []map[string]any{completedRun(93, "go-checks", "success")})
 	plain := issueOfProject(t, handler, "RESMS", "No check CI proves", ciCheckBlock("k1", ciCheckOrdinary))
 	writeHead(t, database, "acme/widgets", 71, ciEachHeadH2, "open", plain)
 	deliverCIRuns(t, record, "acme/widgets", ciEachHeadH2, []map[string]any{completedRun(94, "go-checks", "success")})
 	headless := issueOfProject(t, handler, "RESMS", "A check CI proves with no head", ciEachHeadVerification)
-	readResults(t, handler, issue.Key)
 
 	read := func(key string) (issueResults, int, int) {
 		t.Helper()
@@ -424,8 +427,12 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 	}
 
 	for _, key := range []string{plain, headless} {
-		if _, mapReads, _ := read(key); mapReads != 0 {
+		_, mapReads, sends := read(key)
+		if mapReads != 0 {
 			t.Errorf("the read of %s sent %d statements that read the CI checks maps, want none", key, mapReads)
+		}
+		if sends != 0 {
+			t.Errorf("the read of %s sent GitHub %d requests, want none", key, sends)
 		}
 	}
 	requireNoCIReadOfGitHub(t, github, "the results reads of the three issues")

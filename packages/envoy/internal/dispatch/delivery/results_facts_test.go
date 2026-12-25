@@ -264,24 +264,19 @@ func TestStoreUnreadWritesEachKindsHome(t *testing.T) {
 	facts := []MissingFact{
 		{Kind: FactDefaultBranch, Repo: "acme/widgets"},
 		{Kind: FactCommitPulls, Repo: "acme/widgets", Commit: "4141414141414141414141414141414141414141"},
+		{Kind: FactPullRequest, Repo: "acme/widgets", Number: 46},
 		{Kind: FactOnBranch, Repo: "acme/widgets", Branch: "main", Commit: "4242424242424242424242424242424242424242", Tip: "4343434343434343434343434343434343434343"},
 		{Kind: FactHolds, Repo: "acme/widgets", Commit: "4444444444444444444444444444444444444444", Merge: "4545454545454545454545454545454545454545"},
 	}
+	seedReadMergedHead(t, ctx, pool, 46)
 	for _, fact := range facts {
 		mustStoreUnread(t, ctx, pool, fact, UnreadReadBound, "delivery-3", nil)
 	}
 	if listed := listUnread(t, ctx, pool); !slices.Equal(listed, facts) {
 		t.Fatalf("the unread results facts = %v, want %v, oldest first", listed, facts)
 	}
-
-	const number = 46
-	seedReadMergedHead(t, ctx, pool, number)
-	mustStoreUnread(t, ctx, pool, MissingFact{Kind: FactPullRequest, Repo: "acme/widgets", Number: number}, UnreadReadBound, "delivery-3", nil)
-	if !staleHeadListed(t, ctx, pool, number) {
-		t.Fatalf("the stale heads do not list #%d, want its merge state left unread for the stale heads pass", number)
-	}
-	if listed := listUnread(t, ctx, pool); !slices.Equal(listed, facts) {
-		t.Fatalf("the unread results facts after a pull request's = %v, want %v: its home is the stale heads pass's", listed, facts)
+	if staleHeadListed(t, ctx, pool, 46) {
+		t.Fatalf("the stale heads list #%d, want its merge state left to the home that keeps the reason", 46)
 	}
 }
 
@@ -302,6 +297,7 @@ func TestStoreUnreadKeepsItsReason(t *testing.T) {
 			{Kind: FactCommitPulls, Repo: repo, Commit: commit},
 			{Kind: FactOnBranch, Repo: repo, Branch: "main", Commit: commit, Tip: tip},
 			{Kind: FactHolds, Repo: repo, Commit: commit, Merge: merge},
+			{Kind: FactPullRequest, Repo: repo, Number: 48},
 		} {
 			mustStoreUnread(t, ctx, pool, fact, reason, failedBy, cause)
 		}
@@ -335,6 +331,12 @@ func TestStoreUnreadKeepsItsReason(t *testing.T) {
 			t.Fatalf("read the unread pair of %s: %v", repo, err)
 		}
 		kept("commit_holds_unread", EarlierRead{Reason: UnreadReason(stored), By: by, Cause: valueOf(failure)})
+		if err := pool.QueryRow(ctx, `
+			select unread_reason, failure, failed_by from pull_request_merge_unread where repo = $1 and number = 48
+		`, repo).Scan(&stored, &failure, &by); err != nil {
+			t.Fatalf("read the unread merge state of %s: %v", repo, err)
+		}
+		kept("pull_request_merge_unread", EarlierRead{Reason: UnreadReason(stored), By: by, Cause: valueOf(failure)})
 	}
 
 	fact := MissingFact{Kind: FactDefaultBranch, Repo: "acme/mismatched"}
@@ -343,19 +345,6 @@ func TestStoreUnreadKeepsItsReason(t *testing.T) {
 	}
 	if err := StoreUnread(ctx, pool, fact, UnreadReadBound, "delivery-9", errors.New("GitHub answered 502 Bad Gateway")); err == nil {
 		t.Error("a read past the bound stored with a cause, want it refused")
-	}
-}
-
-func TestAFailedMergeStateReadIsLeftToTheStaleHeadsPass(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	const number = 47
-	seedReadMergedHead(t, ctx, pool, number)
-	if err := MarkPullRequestHeadUnread(ctx, pool, "Acme/Widgets", number); err != nil {
-		t.Fatalf("leave #%d unread: %v", number, err)
-	}
-	if !staleHeadListed(t, ctx, pool, number) {
-		t.Fatalf("the stale heads do not list #%d after its read failed, want the stale heads pass to read it again", number)
 	}
 }
 

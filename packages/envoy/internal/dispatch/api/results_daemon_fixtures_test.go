@@ -23,7 +23,6 @@ var updateResultsFixtures = flag.Bool("update-results-fixtures", false,
 
 var resultsFixtureDir = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-results")
 
-// If this test fails because it is brittle, delete it.
 func TestTheResultsReadOfEachCodeState(t *testing.T) {
 	t.Parallel()
 	const codeCheck = ":::check{#k5 when=\"after_merge\"}\nProduction answers at the merged commit.\n:::\n"
@@ -61,7 +60,11 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 			rig.record(t, issue, "k5", "reviewer", "fail", afterMergeC1)
 			return issue
 		}},
-		{name: "code-no-result", check: "k5", answer: "no", reason: "no_result", build: merged},
+		{name: "code-no-result", check: "k5", answer: "no", reason: "no_result", build: func(t *testing.T, rig *afterMergeRig) string {
+			issue := merged(t, rig)
+			rig.settle(t, issue)
+			return issue
+		}},
 		{name: "code-no-merge", check: "k5", answer: "no", reason: "no_result", build: func(t *testing.T, rig *afterMergeRig) string {
 			return rig.issue(t, "A change with no merge", codeCheck)
 		}},
@@ -119,7 +122,9 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 		issue := issueInRepository(t, handler, afterMergeProject, "acme/widgets", "Work merged in the second repository").Key
 		uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", afterMergeAndDefaultChecks)
 		linkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/9")
-		writeHeadOnBase(t, database, "acme/tools", 9, toolsHead, "merged", "", "main")
+		writeKnownMergeOnBase(t, database, "acme/tools", 9, toolsHead, "", "main", toolsMerge)
+		seedAfterMergeMain(t, database, "acme/widgets")
+		seedAfterMergeMain(t, database, "acme/tools", toolsMerge)
 		recordAfterMerge(t, handler, issue, "k4", "tester", "pass", toolsMerge)
 		holdResultsFixture(t, "code-linked-merge-only", wantResultsAnswer(t, handler, issue, "", "k4", "yes", ""))
 	})
@@ -141,10 +146,9 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 		mergedSeventy(t, rig, issue, branch, m1)
 		if landed {
 			mergedAt := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
-			rig.github.setPull(5, afterMergePull("ACME-0", 5, f5, branch, "main", m2, mergedAt.Format(time.RFC3339)), 0)
 			if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, delivery.PullRequestHead{
 				Repo: "acme/widgets", Number: 5, HeadSHA: f5, HeadRef: branch, BaseRef: "main", State: "merged",
-				Title: "Land the integration branch", URL: "https://github.com/acme/widgets/pull/5", MergedAt: &mergedAt,
+				Title: "Land the integration branch", URL: "https://github.com/acme/widgets/pull/5", MergedAt: &mergedAt, MergeCommitSHA: m2,
 			}); err != nil {
 				t.Fatalf("store the merge of #5: %v", err)
 			}
@@ -222,7 +226,6 @@ func TestTheResultsReadOfAPartMergedFirst(t *testing.T) {
 	holdResultsFixture(t, "before-merge-part-merged-first", wantResultsAnswer(t, rig.handler, rig.issue, "", "part", "yes", ""))
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheResultsReadOfEachLiveState(t *testing.T) {
 	t.Parallel()
 	liveCheck := func(program string) string {
@@ -268,6 +271,7 @@ func TestTheResultsReadOfEachLiveState(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newAfterMergeRig(t)
 			issue := tc.build(t, rig)
+			rig.settle(t, issue)
 			holdResultsFixture(t, tc.name, wantResultsAnswer(t, rig.handler, issue, "", tc.check, tc.answer, tc.reason))
 		})
 	}

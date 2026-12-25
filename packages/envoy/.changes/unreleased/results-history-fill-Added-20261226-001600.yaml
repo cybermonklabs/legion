@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  The delivery reconcile reads again, under the `results_repair` share of 240 GitHub sends an
+  hour that every process counts against, each fact a results answer rests on that a writer could
+  not read and stored unread: a repository's default branch, a commit's pull requests, a branch's
+  history holding a commit, a merge-hold pair, and a merged pull request's merge state. While it
+  has rows to read it holds the share's priority, so the history fill, the share's last caller,
+  yields its sends to the rows a reader is waiting on. A read that answers replaces the unread
+  row; a read GitHub refuses leaves no row; any other failure restamps the row with the pass's
+  read for a later pass. A merged pull request's merge state a writer could not read now has a
+  home of its own, `pull_request_merge_unread`, which migration `20261225232431` adds and an image
+  rollback leaves unread; the head row's `checked_at` no longer carries that state.
+
+  `envoy-dispatch results-fill` stores, for each issue a results read answers for, every fact its
+  answer rests on, once: the open issues and the issues with an explicit link, then the issues
+  closed in the last 30 days that hold a merged pull request. It paces itself on the `results_repair`
+  share as the share's last caller, behind ready repair, pauses when a send is refused and settles
+  the same issue again once the hour frees, and keeps a cursor so a rerun starts at the issue the
+  last run left (`docs/site/src/content/docs/dispatch/server/results-history-fill.md`). It never
+  runs on the server; an operator runs it once after the stored-fact results read deploys.
+time: 2026-12-26T00:16:00Z
+custom:
+    Issue: results-history-fill

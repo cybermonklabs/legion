@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -30,8 +30,6 @@ type pastResultsGitHub struct {
 	t      *testing.T
 	shut   atomic.Bool
 	asked  atomic.Int64
-	mu     sync.Mutex
-	pulls  func(repo, sha string) string
 	record *ciRecordRig
 }
 
@@ -63,15 +61,8 @@ func newPastResultsRig(t *testing.T) (http.Handler, *pastResultsGitHub, *server)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"sha":%q}`, r.PathValue("sha"))
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
-		github.mu.Lock()
-		answer := github.pulls
-		github.mu.Unlock()
-		if answer == nil {
-			fmt.Fprint(w, `[]`)
-			return
-		}
-		fmt.Fprint(w, answer(r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("sha")))
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `[]`)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", heads.serveCommitList)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
@@ -99,15 +90,14 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	database := served.deps.Store
 	issue := issueInRepository(t, handler, "RPST", "acme/widgets", "Results read at a cut")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", pastResultsChecks+"\n"+ciCheckBlock("c1", ciCheckKept))
+	storeParityBranch(t, database, "acme/widgets", mergeCommit, true, time.Now())
 	for _, result := range []struct{ check, commit string }{{"k1", newHeadCommit}, {"k2", mergeCommit}} {
 		if recorded := recordResult(t, handler, issue.Key, resultBody(result.check, "pass", result.commit, nil)); recorded.Code != http.StatusCreated {
 			t.Fatalf("record a result of %s: status=%d body=%s", result.check, recorded.Code, recorded.Body.String())
 		}
 	}
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
-	github.mu.Lock()
-	github.pulls = openPullAt(91, issue.Key)
-	github.mu.Unlock()
+	writeKnownMergeOnBase(t, database, "acme/widgets", 91, newHeadCommit, issue.Key, "main", baseMergeCommit)
 	deliverCIRuns(t, github.record, "acme/widgets", headCommit, []map[string]any{completedRun(81, ciCheckRun, "success")})
 	deliverCIRuns(t, github.record, "acme/widgets", newHeadCommit, []map[string]any{completedRun(82, ciCheckRun, "success")})
 	cut := settledResultsCut(t, database, served)
@@ -120,6 +110,9 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		return response
+	}
+	if _, found, err := delivery.StoredCommitHolds(t.Context(), database.Pool, "acme/widgets", mergeCommit, baseMergeCommit); found || err != nil {
+		t.Fatalf("setup: the fixed-commit comparison must be missing (found %t, err %v)", found, err)
 	}
 	before := countStoredRows(t, database)
 	beforeRows := storedRowContents(t, database)
@@ -173,7 +166,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		}
 	}
 	if rows := storedRowContents(t, database); rows != beforeRows {
-		t.Errorf("the read at the cut changed the stored rows of pull_request_heads, branch_commits or events:\nbefore:\n%s\nafter:\n%s", beforeRows, rows)
+		t.Errorf("the read at the cut changed stored facts or events:\nbefore:\n%s\nafter:\n%s", beforeRows, rows)
 	}
 	if stored := countStoredRows(t, database); stored != before {
 		t.Errorf("the read at the cut moved the stored rows from %+v to %+v, want none moved", before, stored)
@@ -186,10 +179,10 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	if present := read(results); present.Code != http.StatusOK {
 		t.Fatalf("the present read: status=%d body=%s", present.Code, present.Body.String())
 	}
-	stored := countStoredRows(t, database)
-	if github.asked.Load() == asked || stored.heads <= before.heads || stored.branches <= before.branches || stored.events <= before.events {
-		t.Errorf("the present read asked GitHub %d times and moved the stored rows from %+v to %+v, want GitHub asked and a head, a branch answer and an event stored",
-			github.asked.Load()-asked, before, stored)
+	hold, found, err := delivery.StoredCommitHolds(t.Context(), database.Pool, "acme/widgets", mergeCommit, baseMergeCommit)
+	if err != nil || !found || hold != delivery.Holds || github.asked.Load() == asked {
+		t.Errorf("the present read asked GitHub %d times and stored the comparison as %v (found %t, err %v); want a GitHub call and a stored yes",
+			github.asked.Load()-asked, hold, found, err)
 	}
 }
 
@@ -561,6 +554,11 @@ func storedRowContents(t *testing.T, database *store.Store) string {
 	if err := database.Pool.QueryRow(t.Context(), `select concat_ws(E'\n--\n',
 		(select coalesce(string_agg(r::text, E'\n' order by r::text), '') from pull_request_heads r),
 		(select coalesce(string_agg(r::text, E'\n' order by r::text), '') from branch_commits r),
+		(select coalesce(string_agg(r::text, E'\n' order by r::text), '') from branch_tips r),
+		(select coalesce(string_agg(r::text, E'\n' order by r::text), '') from branch_commit_reads r),
+		(select coalesce(string_agg(r::text, E'\n' order by r::text), '') from repository_default_branches r),
+		(select coalesce(string_agg(r::text, E'\n' order by r::text), '') from commit_pull_coverage r),
+		(select coalesce(string_agg(r::text, E'\n' order by r::text), '') from commit_holds r),
 		(select coalesce(string_agg(r::text, E'\n' order by r::text), '') from events r))`).Scan(&contents); err != nil {
 		t.Fatalf("read the stored rows: %v", err)
 	}

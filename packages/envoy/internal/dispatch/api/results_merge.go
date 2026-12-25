@@ -35,11 +35,36 @@ func (c *comparisonReader) mergeTimesKnown(ctx context.Context, rows []delivery.
 		}
 		key := causeKey{dependency: dependencyMergedPull, repo: row.Repo, number: row.Number}
 		if row.AttributionRule < delivery.AttributionRuleVersion {
-			return false, []readCause{*c.pullCause(key, row.Repo, row.Number, delivery.EarlierRead{}, errNoMergeTime)}
+			return false, []readCause{*c.pullCause(key, row.Repo, row.Number, c.pullUnread(ctx, row.Repo, row.Number), errNoMergeTime)}
 		}
 		return false, []readCause{{key: key, err: c.noMergeTime(ctx, row.Repo, row.Number)}}
 	}
 	return true, nil
+}
+
+type pullUnreadKey struct {
+	repo   string
+	number int
+}
+
+// pullUnread is the unread row a writer left for the merge state of a merged pull request
+// (pull_request_merge_unread), and the zero EarlierRead where none is stored or the read fails.
+func (c *comparisonReader) pullUnread(ctx context.Context, repo string, number int) delivery.EarlierRead {
+	key := pullUnreadKey{repo: strings.ToLower(repo), number: number}
+	if unread, memoized := c.pullUnreads[key]; memoized {
+		return unread
+	}
+	unread, found, err := storedPullRequestMergeUnread(
+		c.server.resultsReadOn(ctx, dependencyMergedPull), c.server.deps.Store.Pool, repo, number)
+	if err != nil {
+		c.log.Warn("dispatch: read whether a writer left a pull request's merge state unread",
+			"repo", repo, "number", number, "error", err)
+	}
+	if err != nil || !found {
+		unread = delivery.EarlierRead{}
+	}
+	c.pullUnreads[key] = unread
+	return unread
 }
 
 func (c *comparisonReader) noMergeTime(ctx context.Context, repo string, number int) error {
@@ -50,7 +75,10 @@ func (c *comparisonReader) noMergeTime(ctx context.Context, repo string, number 
 	if err != nil || !found {
 		return errNoMergeTime
 	}
-	return earlierReadErr(errNoMergeTime, pull.Incomplete)
+	if pull.Incomplete != (delivery.EarlierRead{}) {
+		return earlierReadErr(errNoMergeTime, pull.Incomplete)
+	}
+	return earlierReadErr(errNoMergeTime, c.pullUnread(ctx, repo, number))
 }
 
 func newerMerge(a, b delivery.MergeTime) int {
@@ -182,7 +210,7 @@ func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch st
 		if !strings.EqualFold(pull.Repo, repo) {
 			continue
 		}
-		if !c.mergeBaseKnown(pull) {
+		if !c.mergeBaseKnown(ctx, pull) {
 			return unknown
 		}
 		if pull.BaseRef == branch {
@@ -204,19 +232,19 @@ func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch st
 	if !c.inMergeOrder(ctx, candidates) {
 		return unknown
 	}
-	commit, learned := c.mergeCommitOf(candidates[0])
+	commit, learned := c.mergeCommitOf(ctx, candidates[0])
 	if !learned {
 		return unknown
 	}
 	return mergeAnswer{state: mergeHeld, commit: commit}
 }
 
-func (c *comparisonReader) mergeBaseKnown(pull delivery.MergedPullRequest) bool {
+func (c *comparisonReader) mergeBaseKnown(ctx context.Context, pull delivery.MergedPullRequest) bool {
 	if pull.BaseRef != noMergedBranch {
 		return true
 	}
 	key := causeKey{dependency: dependencyMergedPull, repo: pull.Repo, number: pull.Number}
-	c.met(*c.pullCause(key, pull.Repo, pull.Number, delivery.EarlierRead{}, errNoBaseBranch))
+	c.met(*c.pullCause(key, pull.Repo, pull.Number, c.pullUnread(ctx, pull.Repo, pull.Number), errNoBaseBranch))
 	return false
 }
 
@@ -246,7 +274,7 @@ func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 				continue
 			}
 			if !sourceRead {
-				source, _ = c.mergeCommitOf(step.pull)
+				source, _ = c.mergeCommitOf(ctx, step.pull)
 				sourceRead = true
 			}
 			if source == "" {
@@ -260,7 +288,7 @@ func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 				states[landing.Number] = mergeUnknown
 				continue
 			}
-			if !c.mergeBaseKnown(landing) {
+			if !c.mergeBaseKnown(ctx, landing) {
 				return nil, false
 			}
 			states[landing.Number] = mergeHeld
@@ -305,11 +333,11 @@ func (c *comparisonReader) readMergeOn(ctx context.Context, issueKey, repo, bran
 
 func (c *comparisonReader) followMerge(ctx context.Context, repo, branch string, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, mergeState) {
 	for landed := 0; ; landed++ {
-		merge, learned := c.mergeCommitOf(pull)
+		merge, learned := c.mergeCommitOf(ctx, pull)
 		switch {
 		case !learned:
 			return delivery.MergedPullRequest{}, mergeUnknown
-		case !c.mergeBaseKnown(pull):
+		case !c.mergeBaseKnown(ctx, pull):
 			return delivery.MergedPullRequest{}, mergeUnknown
 		case pull.BaseRef == branch:
 			pull.MergeCommitSHA = merge
@@ -360,12 +388,12 @@ func (c *comparisonReader) landingsFrom(ctx context.Context, repo, branch string
 	return set
 }
 
-func (c *comparisonReader) mergeCommitOf(pull delivery.MergedPullRequest) (string, bool) {
+func (c *comparisonReader) mergeCommitOf(ctx context.Context, pull delivery.MergedPullRequest) (string, bool) {
 	if pull.MergeCommitSHA != "" {
 		return pull.MergeCommitSHA, true
 	}
 	key := causeKey{dependency: dependencyMergedPull, repo: pull.Repo, number: pull.Number}
-	c.met(*c.pullCause(key, pull.Repo, pull.Number, delivery.EarlierRead{}, errNoMergeCommit))
+	c.met(*c.pullCause(key, pull.Repo, pull.Number, c.pullUnread(ctx, pull.Repo, pull.Number), errNoMergeCommit))
 	return "", false
 }
 

@@ -72,7 +72,7 @@ const (
 	tourExclusionService = "roster-reader"
 )
 
-func newRouteTour(t *testing.T) *routeTour {
+func newRouteTour(t *testing.T, modelRules ...modeltest.Rule) *routeTour {
 	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
 	listenerURL := tourDeliveryListener(t, fakeURL)
@@ -81,10 +81,10 @@ func newRouteTour(t *testing.T) *routeTour {
 	secrets := newTourSecretsBroker(t)
 	brokerTokens := ciphertokentest.NewStubBroker(t)
 	pemText := fixtureAppPEM(t)
-	stand := modeltest.New(t,
+	stand := modeltest.New(t, append(modelRules,
 		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: `{"body":"Which way does the tour go?","options":[],"multiple":false}`}},
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
-	)
+	)...)
 	agentStream := agentstream.NewMemory()
 	statements := &statementCounter{}
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))

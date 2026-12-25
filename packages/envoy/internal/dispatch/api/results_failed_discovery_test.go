@@ -48,22 +48,25 @@ func TestAnUnreadDefaultBranchDoesNotHideAFailedLinkedMergeDiscovery(t *testing.
 	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 		rig := newDiscoveryRig(t, appKey, "FDAU")
 		rig.upload(t, parityBeforeMergeCheck+"\n"+parityAfterMergeCheck)
+		storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
 		rig.linksTools(t)
+		rig.github.answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryBadGateway)
 		rig.recordLinked(t)
 		writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 51, headCommit, rig.issue, "slice/one", mergeCommit)
-		ownRepositoryRead := parityRepository + " of " + parityRepo
-		rig.github.answer(ownRepositoryRead, discoveryAnswer{status: http.StatusNotFound, body: `{"message":"Not Found"}`})
-		rig.github.answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryBadGateway)
+		if err := delivery.RecordRepositoryRefused(t.Context(), rig.stack.rig.database.Pool, parityRepo,
+			"GitHub answered 404 for the repository", "repository_read"); err != nil {
+			t.Fatal(err)
+		}
 
 		read, asked := rig.read(t, caller, "the default branch is unread and discovery failed in a linked repository")
-		wantAsked(t, asked, ownRepositoryRead, 1)
-		wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), pageAttempts)
+		if len(asked) != 0 {
+			t.Errorf("the stored failures required GitHub calls %v, want none", asked)
+		}
 		comparedNothing(t, read, "m1", model.ReasonReadFailed, model.PassStandsUnknown)
 		wantPass(t, read, "m1", notKnownPass)
 	})
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -78,11 +81,11 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 			head := fmt.Sprintf("pull request 41 at %.7s", headCommit)
 			rig.stack.deliversRuns(headCommit, completedRun(11, ciCheckRun, "success"), completedRun(12, "go-vet", "success"))
 			rig.linksTools(t)
-			rig.recordLinked(t)
 			rig.github.answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryServerError)
+			rig.recordLinked(t)
 
 			read, asked := rig.read(t, caller, "the read whose discovery of the linked commit fails")
-			wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), 1)
+			wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), 0)
 			rig.wantStands(t, read, "k1", passAtLinked, notKnownResult+" of "+parityLinkedRepo)
 			wantPass(t, read, "k1", notKnownPass, head+": no (no_result)")
 			wantPass(t, read, "c1", notKnownPass, head+": yes")
@@ -108,25 +111,18 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 					rig := newDiscoveryRig(t, appKey, "FDS")
 					rig.linksTools(t)
 					rig.upload(t, parityBeforeMergeCheck+"\n"+ciCheckBlock(row.check, ciCheckOrdinary+" "+row.scope))
-					rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
 					const branchPass = "the scoped branch check's pass before the missed merge"
 					if row.recorded {
+						if row.check == "d1" {
+							storeParityBranch(t, rig.stack.rig.database, parityRepo, secondUnheadedCommit, true, rig.clock.now())
+						}
 						rig.record(t, branchPass, row.check, "pass", secondUnheadedCommit)
 					}
-					rig.stack.github.answersCompare(func(base, head string) (int, string) {
-						if base == "main" && head == secondUnheadedCommit {
-							return http.StatusOK, "behind"
-						}
-						return http.StatusOK, "diverged"
-					})
-					merged := strings.Replace(parityOpenPull(62, unheadedCommit, rig.issue),
-						`"state":"open","merged":false`,
-						fmt.Sprintf(`"state":"closed","merged":true,"merged_at":"2026-11-20T12:00:00Z","merge_commit_sha":%q`, mergeCommit), 1)
-					rig.stack.github.answersPulls(func(string) string { return merged })
 					rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
+					rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
 
 					read, asked := rig.read(t, caller, "the read whose failed discovery hides the issue's merge from a scoped check")
-					wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), pageAttempts)
+					wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
 					wantComparedWith(t, read, row.check, row.bases...)
 					if nothing := checkOf(t, read, row.check).ComparedNothing; nothing != row.nothing {
 						t.Errorf("%s compares with nothing for %q, want %q", row.check, nothing, row.nothing)
@@ -150,13 +146,13 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 			rig := newDiscoveryRig(t, appKey, "FDLB")
 			rig.upload(t, parityBeforeMergeCheck+"\n"+ciCheckBlock("d1", ciCheckOrdinary+` when="default_branch" ci_repo="`+parityLinkedRepo+`"`))
 			rig.linksTools(t)
-			rig.recordLinked(t)
-			rig.recordOfLinked(t, linkedTrunkPass, "d1", linkedUnheadedCommit)
-			rig.github.answer(parityLinkedCall(parityCompare), discoveryAnswered(`{"status":"behind"}`))
+			storeParityBranch(t, rig.stack.rig.database, parityLinkedRepo, linkedUnheadedCommit, true, rig.clock.now())
 			rig.github.answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryBadGateway)
+			rig.recordOfLinked(t, linkedTrunkPass, "d1", linkedUnheadedCommit)
+			rig.recordLinked(t)
 
 			read, asked := rig.read(t, caller, "the read whose failed linked discovery may hide the issue's first merge from a check scoped to that repository")
-			wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), pageAttempts)
+			wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), 0)
 			wantComparedWith(t, read, "d1", "branch main of "+parityLinkedRepo)
 			rig.wantStands(t, read, "d1", linkedTrunkPass, notKnownResult+" of "+parityLinkedRepo)
 			wantPass(t, read, "d1", notKnownPass)
@@ -168,14 +164,14 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 			rig := newDiscoveryRig(t, appKey, "FDO")
 			rig.upload(t, parityBeforeMergeCheck+"\n"+ciCheckBlock("d1", ciCheckOrdinary+` when="default_branch" ci_repo="`+parityRepo+`"`))
-			rig.stack.github.answersCompare(func(string, string) (int, string) { return http.StatusOK, "behind" })
 			rig.linksTools(t)
-			rig.recordLinked(t)
+			storeParityBranch(t, rig.stack.rig.database, parityRepo, secondUnheadedCommit, true, rig.clock.now())
 			rig.record(t, trunkPass, "d1", "pass", secondUnheadedCommit)
 			rig.github.answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryBadGateway)
+			rig.recordLinked(t)
 
 			read, asked := rig.read(t, caller, "the read whose only failed discovery is of the linked repository")
-			wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), pageAttempts)
+			wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), 0)
 			wantComparedWith(t, read, "d1", "branch main")
 			rig.wantStands(t, read, "d1", trunkPass, model.CommitAtBasis+" branch main")
 			wantPass(t, read, "d1", model.PassStandsYes)
@@ -189,9 +185,9 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 			rig.upload(t, ciCheckBlock("d1", ciCheckOrdinary+` when="default_branch" ci_repo="`+parityLinkedRepo+`"`))
 			rig.linksTools(t)
 			const branchPass = "the scoped linked branch's pass"
+			storeParityBranch(t, rig.stack.rig.database, parityLinkedRepo, linkedUnheadedCommit, true, rig.clock.now())
 			rig.recordOfLinked(t, branchPass, "d1", linkedUnheadedCommit)
 			rig.spellCommitRepo(t, branchPass, "Acme/Tools")
-			rig.github.answer(parityLinkedCall(parityCompare), discoveryAnswered(`{"status":"behind"}`))
 
 			read, _ := rig.read(t, caller, "the scoped linked branch read with a differently cased result repository")
 			compared := checkOf(t, read, "d1").ComparedWith
@@ -632,15 +628,27 @@ func TestARecheckFailureLeavesTheSecondCheckNotKnown(t *testing.T) {
 	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 		rig := newDiagnosticsRig(t, appKey, "RCK", nil)
 		rig.upload(t, siblingChecks)
-		rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
-		rig.record(t, failAtUnheaded, "k3", "fail", unheadedCommit)
+		recordDiagnosticKeyless(t, rig, passAtUnheaded, "k1", unheadedCommit)
+		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: rig.stack.rig.database})
+		response := recordResult(t, handler, rig.issue, resultBody("k3", "fail", unheadedCommit, map[string]any{"failed": 1}))
+		if response.Code != http.StatusCreated {
+			t.Fatalf("record k3's fail: status=%d body=%s", response.Code, response.Body)
+		}
+		rig.ids[failAtUnheaded] = decodeBody[recordedResult](t, response).Result.ID
 		rig.namesUnattributedPull()
 		rig.github.answer(messagesKey(parityRepo, 62), discoveryServerError)
-		read, logID, lines := rig.readLogged(t, caller, "the read whose recheck finds pull request 62 unattributed")
+		const writer = "the-commit-discovery-writer"
+		at := rig.clock.now()
+		if _, _, err := rig.served.deps.Attributor.ReadThroughCommitPulls(delivery.WithReadID(t.Context(), writer),
+			rig.stack.rig.database.Pool, rig.served.deps.resultsGitHub(), rig.served.deps.Events,
+			parityRepo, unheadedCommit, at); err != nil {
+			t.Fatalf("store the incomplete attribution: %v", err)
+		}
+		read, logID, lines := rig.readLogged(t, caller, "the read of the attribution the writer left incomplete")
 		rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
 		rig.wantStands(t, read, "k3", failAtUnheaded, notKnownResult)
-		history := causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, "500"}
-		wantCause(t, lines, logID, history)
+		history := causeWant{dependencyStoredHeads, map[string]any{"repo": parityRepo, "number": float64(62), "commit": unheadedCommit}, "incomplete"}
+		wantEarlier(t, lines, logID, history, earlierAt(writer, at, "500"))
 		for _, line := range causeLines(lines, logID, history) {
 			if checks, _ := line["checks"].([]any); !slices.Contains(checks, any("k1")) || !slices.Contains(checks, any("k3")) {
 				t.Errorf("the line of 62's history read serves the checks %v, want k1 and k3", line["checks"])

@@ -349,8 +349,8 @@ func ReadCommitOnBranchAt(ctx context.Context, pool *store.Pool, client *githuba
 // with reason UnreadReadFailed, cause is the read's failure; with UnreadReadBound, cause is nil. An
 // unread row never replaces an answer or a refusal: a yes on a branch, a merge-hold answer, a
 // stored default branch or coverage stay, and so does a no compared at the unread fact's own tip;
-// an earlier unread row of the fact is replaced. A pull request's merge state is left unread for
-// the reconcile's stale heads pass (MarkPullRequestHeadUnread), which records no reason.
+// an earlier unread row of the fact is replaced. A merged pull request's merge state has a home of
+// its own (pull_request_merge_unread), which the delivery reconcile reads again.
 func StoreUnread(ctx context.Context, db refs.Execer, fact MissingFact, reason UnreadReason, failedBy string, cause error) error {
 	var failure *string
 	switch {
@@ -401,7 +401,12 @@ func StoreUnread(ctx context.Context, db refs.Execer, fact MissingFact, reason U
 				failure = excluded.failure, failed_by = excluded.failed_by, failed_at = excluded.failed_at`
 		args = append(args, fact.Commit, fact.Merge, string(reason), failure, failedBy)
 	case FactPullRequest:
-		return MarkPullRequestHeadUnread(ctx, db, fact.Repo, fact.Number)
+		statement = `
+			insert into pull_request_merge_unread (repo, number, unread_reason, failure, failed_by, failed_at)
+			values (lower($1), $2, $3, $4, nullif($5, ''), now())
+			on conflict (repo, number) do update set unread_reason = excluded.unread_reason, failure = excluded.failure,
+				failed_by = excluded.failed_by, failed_at = excluded.failed_at`
+		args = append(args, fact.Number, string(reason), failure, failedBy)
 	default:
 		return fmt.Errorf("store %s unread: no home holds a fact of this kind", fact)
 	}
@@ -412,42 +417,48 @@ func StoreUnread(ctx context.Context, db refs.Execer, fact MissingFact, reason U
 }
 
 // ListUnreadResultsFacts is up to limit facts a writer stored unread (StoreUnread), oldest first,
-// from the four homes that record a reason: a repository's default branch, a commit's pull
-// requests, a branch's history holding a commit, and a merge-hold pair that no answer has
-// replaced. A pull request's merge state left unread is the stale heads pass's
-// (ListStalePullRequestHeads).
+// from their five homes: a repository's default branch, a commit's pull requests, a branch's
+// history holding a commit, a merge-hold pair that no answer has replaced, and a merged pull
+// request's merge state.
 func ListUnreadResultsFacts(ctx context.Context, q store.Queryer, limit int) ([]MissingFact, error) {
 	rows, err := q.Query(ctx, `
-		select kind, repo, sha, merge, branch, tip from (
-			select 'default_branch' as kind, repo, '' as sha, '' as merge, '' as branch, '' as tip, observed_at as failed_at
+		select kind, repo, sha, merge, branch, tip, number from (
+			select 'default_branch' as kind, repo, '' as sha, '' as merge, '' as branch, '' as tip, 0 as number,
+				observed_at as failed_at
 			from repository_default_branches where unread_reason is not null
 			union all
-			select 'commit_pulls', repo, sha, '', '', '', failed_at
+			select 'commit_pulls', repo, sha, '', '', '', 0, failed_at
 			from commit_pull_coverage where unread_reason is not null
 			union all
-			select 'on_branch', repo, sha, '', branch, coalesce(compared_tip, ''), read_at
+			select 'on_branch', repo, sha, '', branch, coalesce(compared_tip, ''), 0, read_at
 			from branch_commit_reads where unread_reason is not null
 			union all
-			select 'holds', unread.repo, unread.commit_sha, unread.merge_sha, '', '', unread.failed_at
+			select 'holds', unread.repo, unread.commit_sha, unread.merge_sha, '', '', 0, unread.failed_at
 			from commit_holds_unread unread
 			where not exists (
 				select from commit_holds answer
 				where answer.repo = unread.repo and answer.commit_sha = unread.commit_sha and answer.merge_sha = unread.merge_sha
 			)
+			union all
+			select 'pull_request', repo, '', '', '', '', number, failed_at
+			from pull_request_merge_unread
 		) unread
-		order by failed_at, kind, repo, sha, merge, branch
+		order by failed_at, kind, repo, sha, merge, branch, number
 		limit $1
 	`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list the unread results facts: %w", err)
 	}
 	defer rows.Close()
-	kinds := map[string]FactKind{"default_branch": FactDefaultBranch, "commit_pulls": FactCommitPulls, "on_branch": FactOnBranch, "holds": FactHolds}
+	kinds := map[string]FactKind{
+		"default_branch": FactDefaultBranch, "commit_pulls": FactCommitPulls, "on_branch": FactOnBranch,
+		"holds": FactHolds, "pull_request": FactPullRequest,
+	}
 	var facts []MissingFact
 	for rows.Next() {
 		var kind string
 		var fact MissingFact
-		if err := rows.Scan(&kind, &fact.Repo, &fact.Commit, &fact.Merge, &fact.Branch, &fact.Tip); err != nil {
+		if err := rows.Scan(&kind, &fact.Repo, &fact.Commit, &fact.Merge, &fact.Branch, &fact.Tip, &fact.Number); err != nil {
 			return nil, fmt.Errorf("list the unread results facts: %w", err)
 		}
 		fact.Kind = kinds[kind]
@@ -457,6 +468,15 @@ func ListUnreadResultsFacts(ctx context.Context, q store.Queryer, limit int) ([]
 		return nil, fmt.Errorf("list the unread results facts: %w", err)
 	}
 	return facts, nil
+}
+
+func clearMergeUnread(ctx context.Context, db refs.Execer, repo string, number int) error {
+	if _, err := db.Exec(ctx, `
+		delete from pull_request_merge_unread where repo = lower($1) and number = $2
+	`, repo, number); err != nil {
+		return fmt.Errorf("clear the unread merge state of %s#%d: %w", repo, number, err)
+	}
+	return nil
 }
 
 // FactReads reads from GitHub the facts a results answer rests on, and stores each answer where the
@@ -484,7 +504,8 @@ var ErrFactRefused = errors.New("GitHub refused the read of a fact a results ans
 //   - FactDefaultBranch: the repository (GET /repos/{o}/{r}), stored by RecordDefaultBranch;
 //   - FactCommitPulls: the commit's pull requests (Attributor.ReadThroughCommitPulls), then
 //     RecordCommitPullCoverage;
-//   - FactPullRequest: the pull request (Attributor.RefreshPullRequestHead);
+//   - FactPullRequest: the pull request (Attributor.RefreshPullRequestHead), whose answer deletes
+//     the row of pull_request_merge_unread;
 //   - FactOnBranch: the branch's stored tip, else its tip from GitHub (RecordBranchTip), then the
 //     compare at that tip (ReadCommitOnBranchAt);
 //   - FactHolds: ReadCommitHolds.
@@ -508,7 +529,7 @@ func (r *FactReads) Resolve(ctx context.Context, fact MissingFact) error {
 		}
 	case FactPullRequest:
 		if err = r.Attributor.RefreshPullRequestHead(ctx, r.Pool, r.GitHub, r.Events, nil, fact.Repo, fact.Number, now); err == nil {
-			return nil
+			return clearMergeUnread(ctx, r.Pool, fact.Repo, fact.Number)
 		}
 	case FactOnBranch:
 		var tip string

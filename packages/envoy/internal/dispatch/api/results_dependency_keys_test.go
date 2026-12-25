@@ -15,17 +15,19 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type dependencyRow struct {
-	name, route     string
-	pages, attempts int
-	applies         func(r *http.Request) bool
-	key             func(r *http.Request) string
+	name, route string
+	applies     func(r *http.Request) bool
+	key         func(r *http.Request) string
 }
 
 const (
@@ -41,24 +43,19 @@ const (
 	tokenRow         = "the installation's token"
 )
 
-const historyPages = 40
-
 const pageAttempts = 3
 
 var dependencyKeys = []dependencyRow{
 	{
 		name: commitPullsRow, route: parityPulls,
-		pages: 1, attempts: pageAttempts,
 		key: func(r *http.Request) string { return pullsKey(standInRepo(r), r.PathValue("sha")) },
 	},
 	{
 		name: pullRow, route: parityPull,
-		pages: 1, attempts: pageAttempts,
 		key: func(r *http.Request) string { return pullKey(standInRepo(r), r.PathValue("number")) },
 	},
 	{
 		name: pullCommitsRow, route: parityPullCommits,
-		pages: 3, attempts: pageAttempts,
 		key: func(r *http.Request) string {
 			number, _ := strconv.Atoi(r.PathValue("number"))
 			return messagesKey(standInRepo(r), number)
@@ -66,7 +63,6 @@ var dependencyKeys = []dependencyRow{
 	},
 	{
 		name: historyRow, route: parityCompare,
-		pages: historyPages, attempts: pageAttempts,
 		applies: func(r *http.Request) bool { return r.URL.Query().Get("per_page") == "250" },
 		key: func(r *http.Request) string {
 			base, head := compareSides(r)
@@ -75,7 +71,6 @@ var dependencyKeys = []dependencyRow{
 	},
 	{
 		name: onBranchRow, route: parityCompare,
-		pages: 1, attempts: 1,
 		applies: func(r *http.Request) bool { base, _ := compareSides(r); return !commitid.Valid(base) },
 		key: func(r *http.Request) string {
 			base, head := compareSides(r)
@@ -84,7 +79,6 @@ var dependencyKeys = []dependencyRow{
 	},
 	{
 		name: holdsRow, route: parityCompare,
-		pages: 1, attempts: 1,
 		applies: func(r *http.Request) bool {
 			base, _ := compareSides(r)
 			return commitid.Valid(base) && r.URL.Query().Get("per_page") == "1"
@@ -96,22 +90,18 @@ var dependencyKeys = []dependencyRow{
 	},
 	{
 		name: defaultBranchRow, route: parityRepository,
-		pages: 1, attempts: 1,
 		key: func(r *http.Request) string { return repositoryKey(standInRepo(r)) },
 	},
 	{
 		name: installationRow, route: parityInstallation,
-		pages: 1, attempts: 1,
 		key: func(r *http.Request) string { return installationKey(standInRepo(r)) },
 	},
 	{
 		name: grantRow, route: "GET /app/installations/{id}",
-		pages: 1, attempts: 1,
 		key: func(r *http.Request) string { return grantKey(r.PathValue("id")) },
 	},
 	{
 		name: tokenRow, route: parityToken,
-		pages: 1, attempts: 1,
 		key: func(r *http.Request) string { return tokenKey(r.PathValue("id")) },
 	},
 }
@@ -166,40 +156,73 @@ func rowOf(route string, r *http.Request) (string, string) {
 	return "", route + " " + r.URL.Path
 }
 
+// TestEveryGitHubRouteOfTheResultsReadHasAKeyRow counts the fixed-commit comparisons and
+// their authorization requests. Even when the tokens lapse, the grant serves both mints.
 func TestEveryGitHubRouteOfTheResultsReadHasAKeyRow(t *testing.T) {
 	t.Parallel()
 	fixture := newKeyedFixture(t, true)
+	fixture.leaveComparisonsMissing(t, true)
 	fixture.coldGrant(t)
-	_, requests := fixture.origin.read(t, fixture, discoveryWriter, "the full read")
-	ledger := ledgerOf(requests)
-	grant := ledger[keyedKey{row: grantRow, key: grantKey("77")}]
-	tokens := ledger[keyedKey{row: tokenRow, key: tokenKey("77")}]
-	if grant == nil || grant.fetches != 1 || grant.requests != 1 {
-		t.Errorf("the read asked GitHub for %s in %v, want once", grantKey("77"), grant)
-	}
-	if tokens == nil || tokens.requests < 2 {
-		t.Errorf("the read minted %v tokens of installation 77, want two or more, each needing the grant, since every token lapses at once", tokens)
-	}
+	read, requests := fixture.origin.read(t, fixture, discoveryWriter, "a read missing two fixed comparisons")
+	wantKeyedSends(t, requests,
+		standInRequest{row: grantRow, route: "GET /app/installations/{id}", key: grantKey("77"), status: http.StatusOK},
+		keyedTokenSend(),
+		keyedTokenSend(),
+		keyedCompareSend(keyedOnMain, http.StatusOK),
+		keyedCompareSend(keyedOffMain, http.StatusOK),
+	)
+	fixture.origin.wantComparisonCharges(t, 5, 5)
+	wantKeyedCommitStands(t, read, "d1", keyedOnMain, model.CommitAtBasis, "")
+	wantKeyedCommitStands(t, read, "m1", keyedOnMain, model.CommitAtBasis, "")
+	wantKeyedCommitStands(t, read, "d1", keyedOffMain, model.CommitOtherCommit, "")
+	wantKeyedStoredHold(t, fixture.origin.rig.database, keyedOnMain, delivery.Holds, true)
+	wantKeyedStoredHold(t, fixture.origin.rig.database, keyedOffMain, delivery.DoesNotHold, true)
+	requireNoCIReadOfGitHub(t, fixture.github.counter, "the read missing two fixed comparisons")
 }
 
+// TestOneResultsReadAsksGitHubEachKeyOnce reads non-comparison facts from the store.
+// A missing fixed comparison gets one attempt even when two checks need it; a failed
+// attempt can be retried by the next read, and a stored answer needs no request.
 func TestOneResultsReadAsksGitHubEachKeyOnce(t *testing.T) {
 	t.Parallel()
 	for _, caller := range discoveryCallers {
 		t.Run("one read by "+caller.who, func(t *testing.T) {
 			t.Parallel()
 			fixture := newKeyedFixture(t, false)
-			_, requests := fixture.process(t, fixture.origin.rig.database).read(t, fixture, caller, "the read")
+			database := fixture.origin.rig.database
+			process := fixture.process(t, database)
+			_, requests := process.read(t, fixture, caller, "the read without a fixed comparison to ask")
 			ledger := ledgerOf(requests)
 			for _, row := range dependencyKeys {
 				t.Run(row.name, func(t *testing.T) {
-					wantOneFetchEach(t, ledger, row, keyedTwice[row.name])
+					for _, key := range keyedReadKeys[row.name] {
+						wantNoKeyedFetch(t, ledger, keyedKey{row: row.name, key: key})
+					}
 				})
 			}
-			if counted := ledger[keyedKey{row: commitPullsRow, key: pullsKey(parityRepo, keyedUnheaded)}]; counted == nil || counted.requests != 2 {
-				t.Errorf("the read asked GitHub for %s in %v, want one fetch of two requests: a 502 and its retry",
-					pullsKey(parityRepo, keyedUnheaded), counted)
+			wantKeyedSends(t, requests)
+			process.wantComparisonCharges(t, 0, 0)
+
+			fixture.leaveComparisonsMissing(t, false)
+			fixture.github.mu.Lock()
+			fixture.github.faults[holdsKey(parityRepo, keyedOnMain, keyedMerge)] = []int{http.StatusBadGateway}
+			fixture.github.mu.Unlock()
+			failed, requests := process.read(t, fixture, caller, "the read whose fixed comparison gets a 502")
+			wantKeyedSends(t, requests, keyedInstallationSend(), keyedTokenSend(), keyedCompareSend(keyedOnMain, http.StatusBadGateway))
+			process.wantComparisonCharges(t, 3, 3)
+			for _, block := range []string{"d1", "m1"} {
+				wantKeyedCommitStands(t, failed, block, keyedOnMain, model.CommitUnknown, model.ReasonReadFailed)
 			}
-			requireNoCIReadOfGitHub(t, fixture.github.counter, "the read by "+caller.who)
+			wantKeyedStoredHold(t, database, keyedOnMain, delivery.HoldUnknown, false)
+
+			retried, requests := process.read(t, fixture, caller, "the next read retries the fixed comparison")
+			wantKeyedSends(t, requests, keyedCompareSend(keyedOnMain, http.StatusOK))
+			process.wantComparisonCharges(t, 4, 4)
+			for _, block := range []string{"d1", "m1"} {
+				wantKeyedCommitStands(t, retried, block, keyedOnMain, model.CommitAtBasis, "")
+			}
+			wantKeyedStoredHold(t, database, keyedOnMain, delivery.Holds, true)
+			requireNoCIReadOfGitHub(t, fixture.github.counter, "the reads by "+caller.who)
 		})
 	}
 	for _, fixture := range []struct {
@@ -225,12 +248,17 @@ func TestOneResultsReadAsksGitHubEachKeyOnce(t *testing.T) {
 				t.Run(caller.who, func(t *testing.T) {
 					t.Parallel()
 					refreshed := newRefreshedPullFixture(t, fixture.pastTheList)
-					_, requests := refreshed.origin.read(t, refreshed, caller, "the read that refreshes pull request 52 and discovers it")
+					read, requests := refreshed.origin.read(t, refreshed, caller, "the read with a missing merge time and no recorded pull requests for the commit")
 					ledger := ledgerOf(requests)
 					for _, asked := range fixture.keys {
-						if counted := ledger[asked]; counted == nil || counted.fetches != 1 || (asked.row == pullRow && counted.requests != 1) {
-							t.Errorf("the read fetched %s %v, want one fetch, of one request for the pull request: the refresh and the discovery each need it", asked.key, counted)
-						}
+						wantNoKeyedFetch(t, ledger, asked)
+					}
+					wantKeyedSends(t, requests)
+					wantKeyedCommitStands(t, read, "k1", refreshedResultCommit, model.CommitUnknown, model.ReasonNotRecorded)
+					pool := refreshed.origin.rig.database.Pool
+					pull, found, err := delivery.MergedPullRequestOf(t.Context(), pool, parityRepo, 52, delivery.HeadAnswers{})
+					if err != nil || !found || pull.HeadSHA != refreshedPullHead || pull.MergedAt != nil {
+						t.Fatalf("the read must leave pull request 52's stored head and missing merge time as they were: %+v, found=%t, err=%v", pull, found, err)
 					}
 				})
 			}
@@ -240,38 +268,101 @@ func TestOneResultsReadAsksGitHubEachKeyOnce(t *testing.T) {
 		t.Parallel()
 		fixture := newKeyedFixture(t, false)
 		database := fixture.origin.rig.database
-		fixture.process(t, database).read(t, fixture, discoveryWriter, "the writer's read")
-		_, requests := fixture.process(t, database).read(t, fixture, discoveryReadOnly, "a read-only read in a process of its own after it")
+		fixture.leaveComparisonsMissing(t, false)
+		writer := fixture.process(t, database)
+		read, requests := writer.read(t, fixture, discoveryWriter, "the writer's read of a missing fixed comparison")
+		wantKeyedSends(t, requests, keyedInstallationSend(), keyedTokenSend(), keyedCompareSend(keyedOnMain, http.StatusOK))
+		writer.wantComparisonCharges(t, 3, 3)
+		wantKeyedCommitStands(t, read, "m1", keyedOnMain, model.CommitAtBasis, "")
+		wantKeyedStoredHold(t, database, keyedOnMain, delivery.Holds, true)
+
+		reader := fixture.process(t, database)
+		read, requests = reader.read(t, fixture, discoveryReadOnly, "a read-only read in a fresh process after the comparison was stored")
 		ledger := ledgerOf(requests)
 		for _, stored := range keyedStored {
 			for counted, count := range ledger {
 				if counted.key == stored {
-					t.Errorf("the read asked GitHub for %s, which a stored fact answers, %d times (%+v), want none", stored, count.requests, count)
+					t.Errorf("the read asked GitHub for %s, which a stored fact answers, %d times, want none", stored, count)
 				}
 			}
+		}
+		wantKeyedSends(t, requests)
+		reader.wantComparisonCharges(t, 0, 3)
+		for _, block := range []string{"d1", "m1"} {
+			wantKeyedCommitStands(t, read, block, keyedOnMain, model.CommitAtBasis, "")
 		}
 	})
 }
 
-func wantOneFetchEach(t *testing.T, ledger map[keyedKey]*keyedCount, row dependencyRow, twice []string) {
+func wantNoKeyedFetch(t *testing.T, ledger map[keyedKey]int, key keyedKey) {
 	t.Helper()
-	for _, counted := range slices.SortedFunc(maps.Keys(ledger), keyedKey.compare) {
-		if counted.row != row.name {
-			continue
+	if count := ledger[key]; count != 0 {
+		t.Errorf("the results read sent GitHub %d requests for %s, want zero", count, key.key)
+	}
+}
+
+func wantKeyedSends(t *testing.T, got []standInRequest, want ...standInRequest) {
+	t.Helper()
+	count := func(requests []standInRequest) map[standInRequest]int {
+		counts := make(map[standInRequest]int, len(requests))
+		for _, request := range requests {
+			counts[request]++
 		}
-		count := ledger[counted]
-		t.Logf("%s: %s", counted.key, count)
-		if count.fetches != 1 {
-			t.Errorf("the read fetched %s %d times (%s), want once", counted.key, count.fetches, count)
-		}
-		for _, past := range count.past {
-			t.Errorf("a fetch of %s went past its route's bounds: %s", counted.key, past)
+		return counts
+	}
+	if !maps.Equal(count(got), count(want)) {
+		t.Errorf("the results read sent GitHub %+v, want exactly %+v", got, want)
+	}
+}
+
+func keyedInstallationSend() standInRequest {
+	return standInRequest{row: installationRow, route: parityInstallation, key: installationKey(parityRepo), status: http.StatusOK}
+}
+
+func keyedTokenSend() standInRequest {
+	return standInRequest{row: tokenRow, route: parityToken, key: tokenKey("77"), status: http.StatusCreated}
+}
+
+func keyedCompareSend(commit string, status int) standInRequest {
+	return standInRequest{row: holdsRow, route: parityCompare, key: holdsKey(parityRepo, commit, keyedMerge),
+		query: "per_page=1&page=2", status: status}
+}
+
+func wantKeyedCommitStands(t *testing.T, read issueResults, block, commit, answer, reason string) {
+	t.Helper()
+	for _, result := range checkOf(t, read, block).Results {
+		if result.CommitSHA == commit {
+			if stands := result.CommitStands; stands == nil || stands.Answer != answer || stands.Reason != reason {
+				t.Errorf("%s's result at %s stands %+v, want %s (reason %q)", block, commit, stands, answer, reason)
+			}
+			return
 		}
 	}
-	for _, key := range twice {
-		if ledger[keyedKey{row: row.name, key: key}] == nil {
-			t.Errorf("the read asked GitHub nothing for %s, which the fixture asks from two places", key)
-		}
+	t.Errorf("the read holds no result for %s at %s", block, commit)
+}
+
+func wantKeyedStoredHold(t *testing.T, database *store.Store, commit string, answer delivery.HoldAnswer, found bool) {
+	t.Helper()
+	got, held, err := delivery.StoredCommitHolds(t.Context(), database.Pool, parityRepo, commit, keyedMerge)
+	if err != nil || got != answer || held != found {
+		t.Fatalf("the stored comparison of %s with %s returned %v, found=%t, err=%v; want %v, found=%t",
+			commit, keyedMerge, got, held, err, answer, found)
+	}
+}
+
+func (p keyedProcess) wantComparisonCharges(t *testing.T, calls, spent int) {
+	t.Helper()
+	if got := p.calls.resultsOf("77"); got != calls {
+		t.Errorf("the process counted %d calls for installation 77 or the App under results, want %d: %s", got, calls, p.calls.text())
+	}
+	var got int
+	if err := p.rig.database.Pool.QueryRow(t.Context(), `
+		select coalesce((select cardinality(sends) from github_send_allowances where name = $1), 0)
+	`, delivery.ResultsComparisonAllowance).Scan(&got); err != nil {
+		t.Fatalf("read the comparison allowance: %v", err)
+	}
+	if got != spent {
+		t.Errorf("the comparison allowance counted %d sends, want %d", got, spent)
 	}
 }
 
@@ -283,59 +374,12 @@ func (k keyedKey) compare(other keyedKey) int {
 	return strings.Compare(k.row+"\x00"+k.key, other.row+"\x00"+other.key)
 }
 
-type keyedCount struct {
-	fetches, requests int
-	past              []string
-	last              *standInRequest
-	attempts          int
-}
-
-func (c *keyedCount) String() string {
-	return fmt.Sprintf("%d fetches, %d requests", c.fetches, c.requests)
-}
-
-func ledgerOf(requests []standInRequest) map[keyedKey]*keyedCount {
-	ledger := map[keyedKey]*keyedCount{}
-	for index := range requests {
-		request := &requests[index]
-		key := keyedKey{row: request.row, key: request.key}
-		count := ledger[key]
-		if count == nil {
-			count = &keyedCount{}
-			ledger[key] = count
-		}
-		count.requests++
-		pages, attempts := 1, 1
-		if row := dependencyRowNamed(request.row); row != nil {
-			pages, attempts = row.pages, row.attempts
-		}
-		switch last := count.last; {
-		case last != nil && last.page == request.page && (last.status == http.StatusBadGateway || last.status == http.StatusGatewayTimeout):
-			count.attempts++
-			if count.attempts > attempts {
-				count.past = append(count.past, fmt.Sprintf("try %d of page %d, past %d tries", count.attempts, request.page, attempts))
-			}
-		case last != nil && last.status == http.StatusOK && request.page == last.page+1:
-			count.attempts = 1
-			if request.page > pages {
-				count.past = append(count.past, fmt.Sprintf("page %d, past %d pages", request.page, pages))
-			}
-		default:
-			count.fetches++
-			count.attempts = 1
-		}
-		count.last = request
+func ledgerOf(requests []standInRequest) map[keyedKey]int {
+	ledger := make(map[keyedKey]int, len(requests))
+	for _, request := range requests {
+		ledger[keyedKey{row: request.row, key: request.key}]++
 	}
 	return ledger
-}
-
-func dependencyRowNamed(name string) *dependencyRow {
-	for index := range dependencyKeys {
-		if dependencyKeys[index].name == name {
-			return &dependencyKeys[index]
-		}
-	}
-	return nil
 }
 
 type keyedGitHub struct {
@@ -352,8 +396,8 @@ type keyedGitHub struct {
 }
 
 type standInRequest struct {
-	row, route, key string
-	page, status    int
+	row, route, key, query string
+	status                 int
 }
 
 type keyedHistory struct {
@@ -501,7 +545,7 @@ func newKeyedGitHub(t *testing.T, lapsing bool) *keyedGitHub {
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		route := r.Method + " " + r.URL.Path
-		g.keep(standInRequest{route: route, key: route, page: requestedPage(r), status: http.StatusNotFound})
+		g.keep(standInRequest{route: route, key: route, query: r.URL.RawQuery, status: http.StatusNotFound})
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"message":"Not Found"}`)
 	})
@@ -525,7 +569,7 @@ func (g *keyedGitHub) route(mux *http.ServeMux, pattern string, serve http.Handl
 		} else {
 			serve(answer, r)
 		}
-		g.keep(standInRequest{row: row, route: pattern, key: key, page: requestedPage(r), status: answer.served()})
+		g.keep(standInRequest{row: row, route: pattern, key: key, query: r.URL.RawQuery, status: answer.served()})
 	})
 }
 
@@ -596,7 +640,7 @@ var keyedVerification = siblingChecks + "\n" + ciCheckBlock("c1", ciCheckKept) +
 	ciCheckBlock("c2", `negative_control="`+ciCheckNegativeControl+`" ci_check="go-vet"`) + "\n" +
 	parityDefaultBranchCheck + "\n" + parityAfterMergeCheck
 
-var keyedTwice = map[string][]string{
+var keyedReadKeys = map[string][]string{
 	commitPullsRow:   {pullsKey(parityRepo, keyedUnheaded), pullsKey(parityRepo, keyedBehind)},
 	pullRow:          {pullKey(parityRepo, "51"), pullKey(parityRepo, "62")},
 	pullCommitsRow:   {messagesKey(parityRepo, 62)},
@@ -604,6 +648,8 @@ var keyedTwice = map[string][]string{
 	onBranchRow:      {onBranchKey(parityRepo, "main", keyedOnMain), onBranchKey(parityRepo, "main", keyedOffMain)},
 	holdsRow:         {holdsKey(parityRepo, keyedOnMain, keyedMerge)},
 	defaultBranchRow: {repositoryKey(parityRepo)},
+	installationRow:  {installationKey(parityRepo)},
+	grantRow:         {grantKey("77")},
 	tokenRow:         {tokenKey("77")},
 }
 
@@ -625,6 +671,7 @@ type keyedFixture struct {
 
 type keyedProcess struct {
 	rig           *brokerTokenRig
+	calls         *coldRateCalls
 	documentClock *clocktest.Fake
 }
 
@@ -655,7 +702,6 @@ func newKeyedFixture(t *testing.T, lapsing bool) *keyedFixture {
 	pull62 := "[" + parityOpenPullTitled(62, keyedUnheaded, "Tidy the build") + "]"
 	github.pulls[pullsKey(parityRepo, keyedUnheaded)] = pull62
 	github.pulls[pullsKey(parityRepo, keyedBehind)] = pull62
-	github.faults[pullsKey(parityRepo, keyedUnheaded)] = []int{http.StatusBadGateway}
 	history := keyedHistory{number: 62, base: keyedHistoryBase}
 	for i := range 298 {
 		history.commits = append(history.commits, fmt.Sprintf("d0%038x", i))
@@ -669,6 +715,30 @@ func newKeyedFixture(t *testing.T, lapsing bool) *keyedFixture {
 	github.carries[onBranchKey(parityRepo, "main", keyedOnMain)] = true
 	github.carries[holdsKey(parityRepo, keyedOnMain, keyedMerge)] = true
 	return fixture
+}
+
+func (f *keyedFixture) leaveComparisonsMissing(t *testing.T, two bool) {
+	t.Helper()
+	database := f.origin.rig.database
+	now := time.Now()
+	merge := time.Date(2026, time.November, 20, 12, 0, 0, 0, time.UTC)
+	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+		Repo: parityRepo, Number: 51, HeadSHA: keyedMergedHead, HeadRef: "legion/work", BaseRef: "main",
+		State: "merged", IssueKey: &f.issue, AttributionSource: "title", AttributionComplete: true,
+		Title: f.issue + ": the work", URL: "https://github.com/" + parityRepo + "/pull/51",
+		EventAt: &now, CheckedAt: &now, MergeCommitSHA: keyedMerge, MergedAt: &merge,
+	}); err != nil {
+		t.Fatalf("store the merge of pull request 51: %v", err)
+	}
+	writeResultsDefaultBranch(t, database, parityRepo, "main")
+	carried, absent := []string{keyedOnMain}, []string{keyedOffMain}
+	if two {
+		carried, absent = append(carried, keyedOffMain), nil
+	}
+	writeResultsBranchMembership(t, database, parityRepo, "main", keyedOnMain, carried, absent)
+	for _, commit := range carried {
+		wantKeyedStoredHold(t, database, commit, delivery.HoldUnknown, false)
+	}
 }
 
 const (
@@ -691,7 +761,8 @@ func newRefreshedPullFixture(t *testing.T, pastTheList bool) *keyedFixture {
 		`update pull_request_heads set merged_at = null, attribution_rule = 0 where repo = $1 and number = 52`, parityRepo); err != nil {
 		t.Fatalf("store %s#52 with no time of merge, judged by an older rule: %v", parityRepo, err)
 	}
-	if response := recordResult(t, handler, fixture.issue, resultBody("k1", "pass", refreshedResultCommit, nil)); response.Code != http.StatusCreated {
+	keyless, _, _ := newTestServer(t, testServerOptions{store: database})
+	if response := recordResult(t, keyless, fixture.issue, resultBody("k1", "pass", refreshedResultCommit, nil)); response.Code != http.StatusCreated {
 		t.Fatalf("record k1's pass at %s: status=%d body=%s", refreshedResultCommit, response.Code, response.Body.String())
 	}
 	settleAndQuiesce(t, fixture.origin.rig, fixture.origin.documentClock)
@@ -704,10 +775,11 @@ func newRefreshedPullFixture(t *testing.T, pastTheList bool) *keyedFixture {
 	}
 	if pastTheList {
 		history := keyedHistory{number: 52, base: refreshedHistoryBase, merge: &merge}
+		history.commits = append(history.commits, refreshedResultCommit)
 		for i := range 298 {
 			history.commits = append(history.commits, fmt.Sprintf("e0%038x", i))
 		}
-		history.commits = append(history.commits, refreshedResultCommit, refreshedPullHead)
+		history.commits = append(history.commits, refreshedPullHead)
 		github.histories[pullKey(parityRepo, "52")] = history
 	} else {
 		github.merged[pullKey(parityRepo, "52")] = merge
@@ -721,11 +793,14 @@ func newRefreshedPullFixture(t *testing.T, pastTheList bool) *keyedFixture {
 
 func (f *keyedFixture) process(t *testing.T, database *store.Store) keyedProcess {
 	t.Helper()
-	process := keyedProcess{documentClock: clocktest.New(time.Now())}
+	process := keyedProcess{documentClock: clocktest.New(time.Now()), calls: &coldRateCalls{}}
+	rate := githubrate.NewCounter()
+	rate.SetRecorder(process.calls.record)
 	options := testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: f.identity.appKey},
 		githubAPIBase: f.github.counter.URL(),
 		documentClock: process.documentClock,
+		githubRate:     rate,
 		store:         database,
 	}
 	if database == nil {
@@ -740,6 +815,10 @@ func (f *keyedFixture) process(t *testing.T, database *store.Store) keyedProcess
 
 func (f *keyedFixture) coldGrant(t *testing.T) {
 	t.Helper()
+	owner, repo, _ := strings.Cut(parityRepo, "/")
+	if _, err := f.origin.rig.deps.GitHub.RepositoryToken(t.Context(), owner, repo); err != nil {
+		t.Fatalf("prime the installation lookup for %s: %v", parityRepo, err)
+	}
 	f.github.mu.Lock()
 	f.github.refusals = 1
 	f.github.mu.Unlock()
@@ -752,15 +831,19 @@ func (p keyedProcess) read(t *testing.T, f *keyedFixture, caller discoveryCaller
 	t.Helper()
 	settleAndQuiesce(t, p.rig, p.documentClock)
 	mark := f.github.mark()
+	received := len(f.github.counter.Requests())
 	response := testwait.Receive(t, what, p.start(t, f, caller))
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s, by %s: status=%d body=%s", what, caller.who, response.Code, response.Body.String())
 	}
 	awaitBackgroundWrites(t, p.rig.served)
 	requests := f.github.since(mark)
+	if sent := len(f.github.counter.Requests()) - received; sent != len(requests) {
+		t.Fatalf("%s, by %s: the GitHub relay took %d requests, but the key recorder saw %d", what, caller.who, sent, len(requests))
+	}
 	ledger := ledgerOf(requests)
 	for _, counted := range slices.SortedFunc(maps.Keys(ledger), keyedKey.compare) {
-		t.Logf("%s, by %s: %s: %s", what, caller.who, counted.key, ledger[counted])
+		t.Logf("%s, by %s: %s: %d requests", what, caller.who, counted.key, ledger[counted])
 	}
 	return decodeBody[issueResults](t, response), requests
 }

@@ -745,8 +745,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"pull_request_heads.attribution_commit_keys_head": {meets: "pull_request_heads_commit_keys_check, the keys' head the row's own head", literal: seedCommitSHA},
 	"pull_request_heads.head_sha":                     {meets: "pull_request_heads_commit_keys_check, the row's head the keys' head", literal: seedCommitSHA},
 	"pull_request_heads.state":                        {meets: "pull_request_heads_state_check", literal: "'open'"},
-	"pull_request_reads_owed.reason":                  {meets: "pull_request_reads_owed_reason_check", literal: "'failure'"},
-	"pull_request_reviews.state":                      {meets: "pull_request_reviews_state_check", literal: "'APPROVED'"},
+	"pull_request_merge_unread": {
+		meets: "pull_request_merge_unread_unread_reason_check and pull_request_merge_unread_check: a failed read with its failure, " +
+			"and a merge state a writer's bound left unread",
+		rows: []map[string]string{{"unread_reason": "'read_failed'"}, {"unread_reason": "'read_bound'"}},
+	},
+	"pull_request_reads_owed.reason": {meets: "pull_request_reads_owed_reason_check", literal: "'failure'"},
+	"pull_request_reviews.state":     {meets: "pull_request_reviews_state_check", literal: "'APPROVED'"},
 	"question_owner_revisions": {
 		meets: "question_owner_revisions_one_owner, an issue's revision and an artifact's",
 		rows: []map[string]string{

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -150,7 +151,12 @@ func (s *server) missingResultsFacts(ctx context.Context, issueKey string, pendi
 		return nil, err
 	}
 	pool := s.deps.Store.Pool
-	checks, err := checkBlocksOf(ctx, pool, s.deps.Docs, artifact, nil)
+	var checks []displaymodel.CheckBlock
+	if pending == nil {
+		checks, err = checkBlocksOf(ctx, pool, s.deps.Docs, artifact, nil)
+	} else {
+		checks, err = savedChecksForResultWrite(ctx, pool, artifact)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -175,6 +181,27 @@ func (s *server) missingResultsFacts(ctx context.Context, issueKey string, pendi
 	return reader.missing, nil
 }
 
+// A result write settles facts against saved check words. Reading the live document here would
+// reread a check outside the access-checked retry that runs when the resolved words move.
+func savedChecksForResultWrite(ctx context.Context, q queryer, artifact model.Artifact) ([]displaymodel.CheckBlock, error) {
+	version, err := approvedVerificationVersion(ctx, q, artifact.ID)
+	if err != nil {
+		return nil, err
+	}
+	if version == 0 {
+		version, err = settledVersionNumber(ctx, q, artifact.ID)
+		if err != nil || version == 0 {
+			return nil, err
+		}
+	}
+	checks, err := approvedCheckBlocks(ctx, q, artifact.ID, version, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	addressChecks(checks, artifact)
+	return checks, nil
+}
+
 func storedHoldsUnread(ctx context.Context, q store.Queryer, repo, commit, merge string) (delivery.EarlierRead, bool, error) {
 	var reason string
 	var failure, by *string
@@ -188,6 +215,30 @@ func storedHoldsUnread(ctx context.Context, q store.Queryer, repo, commit, merge
 	}
 	if err != nil {
 		return delivery.EarlierRead{}, false, fmt.Errorf("read whether a writer left %s@%s holding %s unread: %w", repo, commit, merge, err)
+	}
+	unread := delivery.EarlierRead{At: at, Reason: delivery.UnreadReason(reason)}
+	if by != nil {
+		unread.By = *by
+	}
+	if failure != nil {
+		unread.Cause = *failure
+	}
+	return unread, true, nil
+}
+
+func storedPullRequestMergeUnread(ctx context.Context, q store.Queryer, repo string, number int) (delivery.EarlierRead, bool, error) {
+	var reason string
+	var failure, by *string
+	var at time.Time
+	err := q.QueryRow(ctx, `
+		select unread_reason, failure, failed_by, failed_at from pull_request_merge_unread
+		where repo = lower($1) and number = $2
+	`, repo, number).Scan(&reason, &failure, &by, &at)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return delivery.EarlierRead{}, false, nil
+	}
+	if err != nil {
+		return delivery.EarlierRead{}, false, fmt.Errorf("read whether a writer left the merge state of %s#%d unread: %w", repo, number, err)
 	}
 	unread := delivery.EarlierRead{At: at, Reason: delivery.UnreadReason(reason)}
 	if by != nil {

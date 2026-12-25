@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -22,7 +23,7 @@ const (
 	applicabilityLive    = "9494949494949494949494949494949494949494"
 )
 
-// If this test fails because it is brittle, delete it.
+// TestCheckRepositoryApplicabilityRoundTrips checks that edited and rebuilt checks retain their repository scope.
 func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 	t.Parallel()
 	t.Run("native writes and required heads", func(t *testing.T) {
@@ -142,6 +143,16 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 		if _, err := database.Pool.Exec(context.Background(), `update pull_request_heads set head_ref = 'source-release' where repo = $1 and number = 10`, applicabilitySource); err != nil {
 			t.Fatal(err)
 		}
+		now := time.Now()
+		if _, _, err := delivery.RecordBranchTip(t.Context(), database.Pool, applicabilitySource, "main", applicabilityOther, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := delivery.RecordCommitOnBranch(t.Context(), database.Pool, applicabilitySource, "main", applicabilityMerge, false, applicabilityOther, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := delivery.RecordCommitOnBranch(t.Context(), database.Pool, applicabilitySource, "main", applicabilityLive, true, "", now); err != nil {
+			t.Fatal(err)
+		}
 		writeHead(t, database, applicabilitySource, 11, applicabilityLive, "open", issue.Key)
 		recordStored(t, handler, issue.Key, "default", applicabilityLive)
 		check := checkOf(t, readResults(t, handler, issue.Key), "default")
@@ -167,6 +178,7 @@ func TestRepositoryScopedAfterMergeRequiresItsSourceMerge(t *testing.T) {
 	issue := issueInRepository(t, handler, "UNMERGED", applicabilityPrimary, "Source checks before any merge")
 	linkPullRequests(t, handler, issue.Key, "https://github.com/"+applicabilitySource+"/pull/9")
 	writeHead(t, database, applicabilitySource, 9, applicabilityLive, "open", "")
+	seedAfterMergeMain(t, database, applicabilitySource, applicabilityLive)
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		ciCheckBlock("after", `ci_repo="acme/legion" when="after_merge"`)+"\n"+
 			ciCheckBlock("default", `ci_repo="acme/legion" when="default_branch"`))
@@ -213,6 +225,7 @@ func TestRepositoryScopedLiveChecksUseTheirOwnDeploy(t *testing.T) {
 	linkPullRequests(t, handler, issue.Key, "https://github.com/"+applicabilitySource+"/pull/9")
 	writeKnownMergeOnBase(t, database, applicabilitySource, 9, applicabilityHead, "", "main", applicabilityOther)
 	writeKnownMergeOnBase(t, database, applicabilityPrimary, 70, headCommit, issue.Key, "main", baseMergeCommit)
+	seedAfterMergeMain(t, database, applicabilitySource, applicabilityLive)
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		ciCheckBlock("live", `ci_repo="acme/legion" when="after_merge" subject="production"`))
 	deploy := func(repo, program, commit string) {
@@ -253,6 +266,9 @@ func TestRepositoryScopedOwnBranchPreservesReadFailures(t *testing.T) {
 			handler, database := linkedRepositoriesGitHub(t, github)
 			issue := issueInRepository(t, handler, "OWNREAD", applicabilityPrimary, "Own branch read is unavailable")
 			writeKnownMergeOnBase(t, database, applicabilityPrimary, 70, headCommit, issue.Key, "", baseMergeCommit)
+			if err := delivery.RecordRepositoryRefused(t.Context(), database.Pool, applicabilityPrimary, "Not Found", "repository_read"); err != nil {
+				t.Fatal(err)
+			}
 			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 				ciCheckBlock("own", `ci_repo="`+applicabilityPrimary+`" when="`+when+`"`))
 			read := readResults(t, handler, issue.Key)

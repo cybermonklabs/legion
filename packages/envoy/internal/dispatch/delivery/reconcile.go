@@ -204,6 +204,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	now := r.clock.Now()
 	parentErr := r.ReadParentPullRequests(ctx, now)
 	headErr := r.reconcilePullRequestHeads(ctx, now)
+	resultsErr := r.reconcileResultsReads(ctx)
 	if _, err := PruneAppliedDeliveries(ctx, r.pool, now.Add(-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: prune the applied deliveries", "error", err)
 	}
@@ -223,6 +224,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 			err  error
 		}{
 			{"reconcile pull request heads", headErr},
+			{"read the unread results facts again", resultsErr},
 			{"reconcile parent pull requests", parentErr},
 			{"close pull requests", closeErr},
 			{"replay owed deliveries", replayErr},
@@ -282,6 +284,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 
 	recordRead("reconcile partial pull requests", r.reconcilePartialPullRequests(ctx))
 	recordRead("reconcile pull request heads", headErr)
+	recordRead("read the unread results facts again", resultsErr)
 	recordRead("reconcile parent pull requests", parentErr)
 	recordRead("close pull requests", closeErr)
 	recordRead("reconcile PR-checks workflow runs", r.reconcileChecksWorkflow(ctx, owner, repo, settings, now))

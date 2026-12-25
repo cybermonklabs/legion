@@ -2004,21 +2004,6 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 // the rows a reader meets now.
 const RejudgedHeadsPerPass = 50
 
-// MarkPullRequestHeadUnread leaves the row of pull request number of repo unread (checked_at
-// null), as a read of its merge state that failed, or that a writer's bound of reads left unmade,
-// leaves it: the reconcile's stale heads pass reads it again (ListStalePullRequestHeads). repo is
-// compared without case. A row that is neither open nor merged, or already unread, is left as it
-// is.
-func MarkPullRequestHeadUnread(ctx context.Context, db refs.Execer, repo string, number int) error {
-	if _, err := db.Exec(ctx, `
-		update pull_request_heads set checked_at = null
-		where lower(repo) = lower($1) and number = $2 and state in ('open', 'merged') and checked_at is not null
-	`, repo, number); err != nil {
-		return fmt.Errorf("leave %s#%d unread: %w", repo, number, err)
-	}
-	return nil
-}
-
 func listStaleHeads(ctx context.Context, pool *store.Pool, query string, args ...any) ([]PullRequestHead, error) {
 	rows, err := pool.Query(ctx, query, args...)
 	if err != nil {

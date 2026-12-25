@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 )
 
 type contentWriteRecorder struct {
@@ -296,7 +297,10 @@ func undeclaredDocumentRoutes() map[string]bool {
 // removal and an ask's Rewrite each need the Envoy listener or the model it fakes.
 func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	t.Parallel()
-	tour := newRouteTour(t)
+	const instructions = "Ask which way the tour goes."
+	const rewrittenQuestion = "Which way does the tour go?"
+	tour := newRouteTour(t, modeltest.Rule{Contains: instructionsBlock(instructions),
+		Reply: modeltest.Reply{Text: `{"body":"` + rewrittenQuestion + `","options":[],"multiple":false,"kept":[]}`}})
 	handler := tour.handler
 	const askBlock = ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich one?\n:::\n"
 	issue, askID := seedBlockAsk(t, handler, "Routes that write a document's text", "a1", askBlock, "Which one?")
@@ -325,8 +329,12 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	questions := uploadDocument(t, handler, owner, "questions.md", questionBlocks(
 		"answered", "declined", "resolved", "handed_on", "followed_v1", "followed_v2", "moved_v2", "snoozed")).Artifact
 	rewrites := uploadDocument(t, handler, owner, "rewrites.md", questionBlocks("rewritten_v1", "rewritten_v2")).Artifact
+	const instructedQuestion = "\nWhich way should the tour go?\n:::\n"
+	instructed := uploadDocument(t, handler, owner, "instructed.md",
+		":::ask{#instructed_v1 urgency=\"med\" multiple=\"false\"}"+instructedQuestion+
+		"\n:::ask{#instructed_v2 urgency=\"med\" multiple=\"false\"}"+instructedQuestion).Artifact
 	threads := uploadDocument(t, handler, owner, "threads.md", "Threads.\n\nA passage the comments quote.\n").Artifact
-	awaitSettled(t, tour.database, removedV1.ID, removedV2.ID, reviewed.ID, plan.ID, premortem.ID, choices.ID, questions.ID, rewrites.ID, threads.ID)
+	awaitSettled(t, tour.database, removedV1.ID, removedV2.ID, reviewed.ID, plan.ID, premortem.ID, choices.ID, questions.ID, rewrites.ID, instructed.ID, threads.ID)
 	question := func(block string) string { return askOfBlock(t, handler, owner+"/asks", questions.ID, block) }
 	rewritten := func(block string) string { return askOfBlock(t, handler, owner+"/asks", rewrites.ID, block) }
 	followedV1, followedV2, snoozed := question("followed_v1"), question("followed_v2"), question("snoozed")
@@ -334,6 +342,24 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	request := func(method, target string, body any) func(t *testing.T) *httptest.ResponseRecorder {
 		return func(t *testing.T) *httptest.ResponseRecorder {
 			return dispatchRequest(t, handler, method, target, body, "alice")
+		}
+	}
+	instructedRewrite := func(version, block string, want int) func(t *testing.T) *httptest.ResponseRecorder {
+		return func(t *testing.T) *httptest.ResponseRecorder {
+			t.Helper()
+			id := askOfBlock(t, handler, owner+"/asks", instructed.ID, block)
+			response := dispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/asks/"+id+"/instructed-rewrites",
+				map[string]string{"instructions": instructions}, "alice")
+			if response.Code == http.StatusAccepted {
+				if answer := decodeBody[askRewriteAnswer](t, response); !answer.Started || answer.Rewrite.Instructions != instructions {
+					t.Fatalf("%s instructed Rewrite answered %+v, want a new run with instructions %q", version, answer, instructions)
+				}
+				waitAskRewrite(t, tour.database, id, model.RewriteRewritten)
+				if got := strings.Count(documentMarkdown(t, handler, instructed.ID), rewrittenQuestion); got != want {
+					t.Errorf("%s instructed Rewrite left %d rewritten questions in the document, want %d", version, got, want)
+				}
+			}
+			return response
 		}
 	}
 	insert := func(words string) map[string]any {
@@ -497,6 +523,8 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodPost, "/api/v1/asks/"+rewritten("rewritten_v1")+"/rewrites", nil)},
 		{"POST /api/v2/asks/{id}/rewrites", rewrites.ID, http.StatusAccepted,
 			request(http.MethodPost, "/api/v2/asks/"+rewritten("rewritten_v2")+"/rewrites", nil)},
+		{"POST /api/v1/asks/{id}/instructed-rewrites", instructed.ID, http.StatusAccepted, instructedRewrite("v1", "instructed_v1", 1)},
+		{"POST /api/v2/asks/{id}/instructed-rewrites", instructed.ID, http.StatusAccepted, instructedRewrite("v2", "instructed_v2", 2)},
 
 		{"POST /api/v1/comments/{id}/accept", spec, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+suggest(t, "Context", "Background")+"/accept", map[string]any{}, "alice")

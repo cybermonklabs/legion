@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 const afterMergeC2 = newHeadCommit
@@ -239,6 +240,9 @@ func TestAGraphCheckReadsTheCurrentDeployAsProductionDoes(t *testing.T) {
 				t.Fatalf("an unchanged commit moved deployed_at from %s to %s", first.DeployedAt, same.DeployedAt)
 			}
 			requireLiveDecision(t, "the same deploy still counts its result", readLiveCheck(t, rig.handler, issue, ""), "yes", "", afterMergeC1, &first)
+			if err := delivery.RecordCommitOnBranch(t.Context(), rig.database.Pool, "acme/widgets", "main", afterMergeC2, true, "", time.Now()); err != nil {
+				t.Fatal(err)
+			}
 			second := postDeploy(t, rig.handler, deployBody("renderer", afterMergeC2), http.StatusCreated)
 			read = readLiveCheck(t, rig.handler, issue, "")
 			requireLiveDecision(t, "a new commit excludes the old deploy", read, "unknown", "no_result_from_deploy", "", &second)

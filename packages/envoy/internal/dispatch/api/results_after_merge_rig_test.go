@@ -1,11 +1,3 @@
-// results_after_merge_rig_test.go builds the Dispatch the tests of a check compared with a branch
-// drive (results_branch_newest_test.go, results_after_merge_test.go): issues of one repository,
-// acme/widgets, whose default branch is main, and a GitHub stand-in that answers each compare read
-// from the test's own table and each pull request read with the whole pull request. A test writes
-// a merged pull request's row with writeHeadOnBase, which stores no merge commit, and the stand-in
-// gives the read that refreshes it the merge commit and its time. The rig reads the route's answer
-// as JSON into the types of this file and is made of helpers older than the merge rule, so a test
-// on it builds at a commit before that rule and fails there on its own assertion.
 package api
 
 import (
@@ -20,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -35,7 +28,6 @@ type afterMergeGitHub struct {
 	pulls      map[int]map[string]any
 	pullStatus map[int]int
 	compares   map[string]int
-	pullReads  map[int]int
 }
 
 func (g *afterMergeGitHub) carry(branch string, commits ...string) {
@@ -73,10 +65,16 @@ func (g *afterMergeGitHub) comparesOf(base, head string) int {
 	return g.compares[base+"..."+head]
 }
 
-func (g *afterMergeGitHub) pullReadsOf(number int) int {
+func (g *afterMergeGitHub) branch(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.pullReads[number]
+	branch := r.PathValue("branch")
+	commits := g.carries[branch]
+	if len(commits) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, "refs/heads/"+branch, commits[len(commits)-1])
 }
 
 func (g *afterMergeGitHub) compare(w http.ResponseWriter, r *http.Request) {
@@ -84,10 +82,11 @@ func (g *afterMergeGitHub) compare(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	g.compares[base+"..."+head]++
 	failing := slices.Contains(g.failing, base) || slices.Contains(g.failing, head)
-	carried, branch := g.carries[base]
-	behind := slices.Contains(carried, head)
-	if !branch {
-		behind = slices.Contains(g.holds[base], head)
+	behind := slices.Contains(g.holds[base], head)
+	for branch, carried := range g.carries {
+		if len(carried) > 0 && (base == branch || base == carried[len(carried)-1]) {
+			behind = behind || slices.Contains(carried, head)
+		}
 	}
 	g.mu.Unlock()
 	switch {
@@ -108,7 +107,6 @@ func (g *afterMergeGitHub) pull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.mu.Lock()
-	g.pullReads[number]++
 	pull, held := g.pulls[number]
 	status := g.pullStatus[number]
 	g.mu.Unlock()
@@ -153,6 +151,7 @@ func afterMergePull(issue string, number int, head, headRef, base, merge, merged
 type afterMergeRig struct {
 	handler  http.Handler
 	database *store.Store
+	deps     Deps
 	github   *afterMergeGitHub
 	issues   int
 }
@@ -173,7 +172,7 @@ func newAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSo
 	github := &afterMergeGitHub{
 		carries: map[string][]string{}, holds: map[string][]string{},
 		pulls: map[int]map[string]any{}, pullStatus: map[int]int{},
-		compares: map[string]int{}, pullReads: map[int]int{},
+		compares: map[string]int{},
 	}
 	mux, heads := http.NewServeMux(), &pullHeads{}
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
@@ -186,6 +185,7 @@ func newAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSo
 	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
 	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/git/ref/heads/{branch}", github.branch)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"sha":%q}`, r.PathValue("sha"))
 	})
@@ -210,7 +210,28 @@ func newAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSo
 	if source != nil && deps.GitHub != nil {
 		t.Fatal("the results token source enabled the App client")
 	}
-	return &afterMergeRig{handler: handler, database: database, github: github}
+	return &afterMergeRig{handler: handler, database: database, deps: deps, github: github}
+}
+
+func (r *afterMergeRig) settle(t *testing.T, issue string) {
+	t.Helper()
+	if _, err := NewResultsFacts(r.deps).Settle(t.Context(), issue,
+		delivery.SettlePolicy{FailedBy: t.Name(), Writer: "test"}, delivery.NewReadCap(0)); err != nil {
+		t.Fatalf("settle the results facts of %s: %v", issue, err)
+	}
+}
+
+func seedAfterMergeMain(t *testing.T, database *store.Store, repo string, commits ...string) {
+	t.Helper()
+	ctx, pool, now := t.Context(), database.Pool, time.Now()
+	if err := delivery.RecordDefaultBranch(ctx, pool, repo, "main", now, "pull_request"); err != nil {
+		t.Fatal(err)
+	}
+	for _, commit := range commits {
+		if err := delivery.RecordCommitOnBranch(ctx, pool, repo, "main", commit, true, "", now); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func (r *afterMergeRig) issue(t *testing.T, title, verification string) string {
@@ -227,6 +248,12 @@ func (r *afterMergeRig) issue(t *testing.T, title, verification string) string {
 func (r *afterMergeRig) record(t *testing.T, issue, check, role, verdict, commit string) string {
 	t.Helper()
 	return recordAfterMerge(t, r.handler, issue, check, role, verdict, commit)
+}
+
+func (r *afterMergeRig) recordKeyless(t *testing.T, issue, check, role, verdict, commit string) string {
+	t.Helper()
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: r.database})
+	return recordAfterMerge(t, handler, issue, check, role, verdict, commit)
 }
 
 func (r *afterMergeRig) read(t *testing.T, issue string) map[string]afterMergeCheck {

@@ -2,21 +2,13 @@ package api
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
-	"net/http"
 	"slices"
-	"strconv"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -87,7 +79,6 @@ func seedCutListMerge(t *testing.T, database *store.Store, number int, head, mer
 			'https://github.com/' || $1 || '/pull/' || $2::integer::text, '2026-10-20T00:00:00Z', '2026-10-20T00:00:00Z', 14,
 			$5, '2026-10-19T12:00:00Z')`,
 		parityRepo, number, head, issue, merge)
-	writeBranchAnswer(t, database, parityRepo, "main", merge, true)
 }
 
 func cutListHistory(newest, older string) func(i int) string {
@@ -134,21 +125,8 @@ const (
 	defaultMergePass = "k5's pass at the merge commit"
 )
 
-// TestARowCreditedFromACutListIsNeverTrusted: pull request 62, open at unheadedCommit, was credited
-// to the issue before the migration from a commit trailer of the newest 250 commits GitHub listed,
-// while an older commit's trailer names another issue. After the migration a read that names no
-// commit never takes that credit. Where the issue's read's own read of the whole history answers,
-// the credit is the other issue's, so the issue holds no head and its pass at the commit stands at
-// another commit: a writer stores the credit and its marker, and a read-only caller answers alike
-// and stores nothing. Where the comparison fails at every try, the head stays a basis that reads not
-// known: the pass there is unknown for read_failed, and so is the head as a subject. Where GitHub
-// refuses the history for good, the writer's row is stamped, a read within an hour reads it again
-// nowhere, and the head reads not known. The other issue's read takes the row as unattributed, as
-// it takes any incomplete row: it asks GitHub about its own pass's commit, reads the history whole,
-// and the head is its own. Where the row is merged, the issue's after-merge and default-branch
-// checks and the head a check CI proves read from the merge the read corrects, no merge of the
-// issue once the whole history credits the other issue, or read not known where the comparison
-// fails, never from the cut list's credit.
+// TestARowCreditedFromACutListIsNeverTrusted checks open and merged rows after a writer reads
+// their history. Results use the corrected credit or show that the comparison is not known.
 func TestARowCreditedFromACutListIsNeverTrusted(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -158,9 +136,33 @@ func TestARowCreditedFromACutListIsNeverTrusted(t *testing.T) {
 		rig := newDiscoveryRig(t, appKey, project)
 		other := issueInRepository(t, rig.stack.rig.handler, project+"O", parityRepo, "Work an older commit names").Key
 		rig.upload(t, parityBeforeMergeCheck)
-		seedCutListHead(t, rig.stack.rig.database, 62, unheadedCommit, rig.issue)
 		rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+		seedCutListHead(t, rig.stack.rig.database, 62, unheadedCommit, rig.issue)
 		return rig, other
+	}
+	refresh := func(t *testing.T, rig *discoveryRig, comparisons int) {
+		t.Helper()
+		before := rig.github.snapshot()
+		ctx := delivery.WithReadID(t.Context(), "history-writer")
+		fact := delivery.MissingFact{Kind: delivery.FactPullRequest, Repo: parityRepo, Number: 62}
+		if err := rig.served.factReads().Resolve(ctx, fact); err != nil {
+			t.Fatalf("store the pull request's attribution: %v", err)
+		}
+		wantAsked(t, rig.github.since(before), parityCompare+" of "+parityRepo, comparisons)
+	}
+	readStored := func(t *testing.T, rig *discoveryRig, caller discoveryCaller) issueResults {
+		t.Helper()
+		read, asked := rig.read(t, caller, "the results read after the writer runs")
+		if len(asked) != 0 {
+			t.Errorf("the results read asked GitHub %v, want nothing", asked)
+		}
+		return read
+	}
+	wantCredit := func(t *testing.T, rig *discoveryRig, want string, complete bool) {
+		t.Helper()
+		if issue, proven := storedCredit(t, rig.stack.rig.database, 62); issue != want || proven != complete {
+			t.Errorf("#62 credits %q, proven %t, want %s, proven %t", issue, proven, want, complete)
+		}
 	}
 
 	t.Run("a whole history read credits the other issue", func(t *testing.T) {
@@ -168,20 +170,14 @@ func TestARowCreditedFromACutListIsNeverTrusted(t *testing.T) {
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 			rig, other := newRow(t, "UPA")
 			rig.answersLongHistory(cutListHistory(rig.issue, other), nil)
-			read, asked := rig.read(t, caller, "the read after the migration")
-			wantAsked(t, asked, parityCompare+" of "+parityRepo, 1)
+			refresh(t, rig, 1)
+			read := readStored(t, rig, caller)
 			if nothing := checkOf(t, read, "k1").ComparedNothing; nothing != model.ReasonNoPullRequestOrBranch {
 				t.Errorf("k1 compares with nothing for %q, want %q: the issue holds no head once the whole history credits %s", nothing, model.ReasonNoPullRequestOrBranch, other)
 			}
 			rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitOtherCommit)
 			wantPass(t, read, "k1", model.PassStandsNo)
-			issue, proven := storedCredit(t, rig.stack.rig.database, 62)
-			if caller == discoveryWriter && (issue != other || !proven) {
-				t.Errorf("the writer's row of #62 credits %q, proven %v, want %s with its marker", issue, proven, other)
-			}
-			if caller == discoveryReadOnly && (issue != rig.issue || proven) {
-				t.Errorf("the read-only caller's read left #62 crediting %q, proven %v, want the row as the migration left it", issue, proven)
-			}
+			wantCredit(t, rig, other, true)
 		})
 	})
 
@@ -190,31 +186,16 @@ func TestARowCreditedFromACutListIsNeverTrusted(t *testing.T) {
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 			rig, other := newRow(t, "UPB")
 			rig.answersLongHistory(cutListHistory(rig.issue, other), &discoveryBadGateway)
-			read, asked := rig.read(t, caller, "the read whose history read fails")
-			wantAsked(t, asked, parityCompare+" of "+parityRepo, pageAttempts)
+			refresh(t, rig, pageAttempts)
+			read := readStored(t, rig, caller)
+			wantCredit(t, rig, rig.issue, false)
 			wantComparedWith(t, read, "k1", head)
 			rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
 			wantPass(t, read, "k1", model.PassStandsUnknown, head+": unknown (read_failed)")
 		})
 	})
 
-	t.Run("a history refused for good is not read again within the hour", func(t *testing.T) {
-		t.Parallel()
-		rig, other := newRow(t, "UPC")
-		tooLong := discoveryAnswered(`{"status":"ahead","total_commits":20000,"commits":[]}`)
-		rig.answersLongHistory(cutListHistory(rig.issue, other), &tooLong)
-		read, asked := rig.read(t, discoveryWriter, "the read whose history GitHub refuses for good")
-		wantAsked(t, asked, parityCompare+" of "+parityRepo, 1)
-		rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
-		rig.clock.advance(time.Minute)
-		read, asked = rig.read(t, discoveryWriter, "the read a minute later")
-		wantAsked(t, asked, parityCompare+" of "+parityRepo, 0)
-		wantAsked(t, asked, parityPull+" of "+parityRepo, 0)
-		rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
-		wantPass(t, read, "k1", model.PassStandsUnknown, head+": unknown (read_failed)")
-	})
-
-	t.Run("the other issue reads the row as unattributed", func(t *testing.T) {
+	t.Run("the other issue uses the corrected credit", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 			rig, other := newRow(t, "UPD")
@@ -224,18 +205,18 @@ func TestARowCreditedFromACutListIsNeverTrusted(t *testing.T) {
 			view.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
 			rig.namesUnattributedPull()
 			rig.answersLongHistory(cutListHistory(rig.issue, other), nil)
-			read, asked := view.read(t, caller, "the other issue's read after the migration")
-			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
-			wantAsked(t, asked, parityCompare+" of "+parityRepo, 1)
+			before := rig.github.snapshot()
+			fact := delivery.MissingFact{Kind: delivery.FactCommitPulls, Repo: parityRepo, Commit: unheadedCommit}
+			if err := rig.served.factReads().Resolve(t.Context(), fact); err != nil {
+				t.Fatalf("store the pull requests of %.7s: %v", unheadedCommit, err)
+			}
+			written := rig.github.since(before)
+			wantAsked(t, written, pullsKey(parityRepo, unheadedCommit), 1)
+			wantAsked(t, written, parityCompare+" of "+parityRepo, 1)
+			read := readStored(t, &view, caller)
 			view.wantStands(t, read, "k1", passAtUnheaded, model.CommitAtBasis+" "+head)
 			wantPass(t, read, "k1", model.PassStandsYes, head+": yes")
-			issue, proven := storedCredit(t, rig.stack.rig.database, 62)
-			if caller == discoveryWriter && (issue != other || !proven) {
-				t.Errorf("the writer's row of #62 credits %q, proven %v, want %s with its marker", issue, proven, other)
-			}
-			if caller == discoveryReadOnly && (issue != rig.issue || proven) {
-				t.Errorf("the read-only caller's read left #62 crediting %q, proven %v, want the row as the migration left it", issue, proven)
-			}
+			wantCredit(t, rig, other, true)
 		})
 	})
 
@@ -256,8 +237,11 @@ func TestARowCreditedFromACutListIsNeverTrusted(t *testing.T) {
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 			rig, other := newMerge(t, "UPM")
 			answersHistoryAt(rig, unheadedCommit, mergeCommit, cutListHistory(rig.issue, other), nil)
-			read, asked := rig.read(t, caller, "the read after the migration of the merged row")
-			wantAsked(t, asked, parityCompare+" of "+parityRepo, 1)
+			refresh(t, rig, 1)
+			if err := delivery.RecordDefaultBranch(t.Context(), rig.stack.rig.database.Pool, parityRepo, "main", rig.clock.now(), "repository_read"); err != nil {
+				t.Fatalf("store the default branch for %s: %v", parityRepo, err)
+			}
+			read := readStored(t, rig, caller)
 			if nothing := checkOf(t, read, "k4").ComparedNothing; nothing != model.ReasonNotMerged {
 				t.Errorf("k4 compares with nothing for %q, want %q: the issue holds no merge once the whole history credits %s", nothing, model.ReasonNotMerged, other)
 			}
@@ -270,13 +254,7 @@ func TestARowCreditedFromACutListIsNeverTrusted(t *testing.T) {
 			if c1.CI == nil || c1.CI.State != model.CIStateNoResult || c1.CI.Case != ciCaseNoHead {
 				t.Errorf("c1's CI is %+v, want %s for %s: the merged head is the other issue's", c1.CI, model.CIStateNoResult, ciCaseNoHead)
 			}
-			issue, proven := storedCredit(t, rig.stack.rig.database, 62)
-			if caller == discoveryWriter && (issue != other || !proven) {
-				t.Errorf("the writer's row of #62 credits %q, proven %v, want %s with its marker", issue, proven, other)
-			}
-			if caller == discoveryReadOnly && (issue != rig.issue || proven) {
-				t.Errorf("the read-only caller's read left #62 crediting %q, proven %v, want the row as the migration left it", issue, proven)
-			}
+			wantCredit(t, rig, other, true)
 		})
 	})
 
@@ -285,8 +263,9 @@ func TestARowCreditedFromACutListIsNeverTrusted(t *testing.T) {
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 			rig, other := newMerge(t, "UPN")
 			answersHistoryAt(rig, unheadedCommit, mergeCommit, cutListHistory(rig.issue, other), &discoveryBadGateway)
-			read, asked := rig.read(t, caller, "the read whose history read of the merged row fails")
-			wantAsked(t, asked, parityCompare+" of "+parityRepo, pageAttempts)
+			refresh(t, rig, pageAttempts)
+			read := readStored(t, rig, caller)
+			wantCredit(t, rig, rig.issue, false)
 			for check, result := range map[string]string{"k4": afterMergePass, "k5": defaultMergePass} {
 				if nothing := checkOf(t, read, check).ComparedNothing; nothing != model.ReasonReadFailed {
 					t.Errorf("%s compares with nothing for %q, want %q: the issue's merges are not known", check, nothing, model.ReasonReadFailed)
@@ -303,92 +282,9 @@ func TestARowCreditedFromACutListIsNeverTrusted(t *testing.T) {
 	})
 }
 
-// TestUnprovenHeadsOfOneIssueAreReadSideBySide: three heads of one issue, each credited before the
-// migration from a cut list, are read again side by side: the stand-in holds each history read
-// until all three are under way, and answers each with a commit whose trailer names the issue, or
-// with a 502 after 15 seconds, so each head is proven, and a subject where the issue's pass stands,
-// only where the read reads them side by side.
-func TestUnprovenHeadsOfOneIssueAreReadSideBySide(t *testing.T) {
-	t.Parallel()
-	appKey := fixtureAppPEM(t)
-	heads := map[int]string{
-		62: "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2",
-		63: "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3",
-		64: "e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4",
-	}
-	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-		rig := newDiscoveryRig(t, appKey, "UPS")
-		rig.upload(t, parityBeforeMergeCheck)
-		var subjects []string
-		for number, commit := range heads {
-			seedCutListHead(t, rig.stack.rig.database, number, commit, rig.issue)
-			rig.record(t, fmt.Sprintf("k1's pass at #%d", number), "k1", "pass", commit)
-			subjects = append(subjects, fmt.Sprintf("pull request %d at %.7s: yes", number, commit))
-		}
-		var mu sync.Mutex
-		var once sync.Once
-		arrived := map[int]bool{}
-		all := make(chan struct{})
-		rig.github.holds(func(w http.ResponseWriter, r *http.Request, key string) bool {
-			number, _ := strconv.Atoi(r.PathValue("number"))
-			commit, held := heads[number]
-			if !held {
-				return false
-			}
-			switch {
-			case key == parityPull+" of "+parityRepo:
-				body, _ := json.Marshal(map[string]any{
-					"number": number, "title": "Tidy the build", "body": "", "state": "open", "merged": false,
-					"html_url":   fmt.Sprintf("https://github.com/%s/pull/%d", parityRepo, number),
-					"updated_at": "2026-11-05T07:15:08Z", "commits": 1,
-					"head": map[string]any{"ref": "legion/x", "sha": commit, "repo": map[string]any{"full_name": parityRepo}},
-					"base": map[string]any{"ref": "main", "sha": longHistoryBase, "repo": map[string]any{"full_name": parityRepo}},
-				})
-				_, _ = w.Write(body)
-				return true
-			case strings.HasPrefix(key, "the commit messages of "):
-				mu.Lock()
-				arrived[number] = true
-				if len(arrived) == len(heads) {
-					once.Do(func() { close(all) })
-				}
-				mu.Unlock()
-				select {
-				case <-all:
-				case <-time.After(15 * time.Second):
-					discoveryBadGateway.write(w)
-					return true
-				case <-r.Context().Done():
-					return true
-				}
-				body, _ := json.Marshal([]map[string]any{{"sha": commit, "commit": map[string]any{"message": "Tidy the build\n\nDispatch: " + rig.issue}}})
-				_, _ = w.Write(body)
-				return true
-			}
-			return false
-		})
-		read, _ := rig.read(t, caller, "the read of three unproven heads")
-		wantPass(t, read, "k1", model.PassStandsYes, subjects...)
-		if caller == discoveryWriter {
-			for number := range heads {
-				if issue, proven := storedCredit(t, rig.stack.rig.database, number); issue != rig.issue || !proven {
-					t.Errorf("the writer's row of #%d credits %q, proven %v, want %s with its marker", number, issue, proven, rig.issue)
-				}
-			}
-		}
-	})
-}
-
-// TestAReadOfOneIssueResolvesAnUnprovenRowOfAnother: the issue's pass of k1 is at unheadedCommit,
-// and pull request 62, open at pastHeadCommit past it, was credited before the migration to
-// another issue from a commit trailer of the newest 250 commits GitHub listed, while an older
-// commit's trailer names the issue; the release before also recorded its answer about
-// unheadedCommit's pull requests as settled, an answer it read from those cut lists. A read of the
-// issue, with no read of the other issue before it, asks GitHub about the commit again, reads the
-// pull request's whole history once, and answers from the corrected credit: the pull request is
-// the issue's head, which the pass does not stand at, so k1 answers no with no result there. A
-// writer stores the credit and its marker; a read-only caller answers alike and stores nothing.
-func TestAReadOfOneIssueResolvesAnUnprovenRowOfAnother(t *testing.T) {
+// TestAReadUsesTheStoredAttributionOfAnotherIssuesFormerHead checks both caller types after
+// a writer credits a head to this issue instead of the issue the cut commit list named.
+func TestAReadUsesTheStoredAttributionOfAnotherIssuesFormerHead(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
 	past := fmt.Sprintf("pull request 62 at %.7s", pastHeadCommit)
@@ -397,29 +293,30 @@ func TestAReadOfOneIssueResolvesAnUnprovenRowOfAnother(t *testing.T) {
 		other := issueInRepository(t, rig.stack.rig.handler, "UPY", parityRepo, "Work the newest commits name").Key
 		rig.upload(t, parityBeforeMergeCheck)
 		rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
-		seedBeforeTheMigration(t, rig.stack.rig.database, `
-			with head as (
-				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
-					title, url, event_at, checked_at, attribution_rule)
-				values ($1, 62, $2, 'legion/x', 'main', 'open', $3, 'commit_message', 'Tidy the build',
-					'https://github.com/' || $1 || '/pull/62', '2026-10-20T00:00:00Z', '2026-10-20T00:00:00Z', 14)
-				returning 1)
-			insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $4, $5, true)`,
-			parityRepo, pastHeadCommit, other, unheadedCommit, rig.clock.now().Add(delivery.CommitPullSettledFor))
+		database := rig.stack.rig.database
+		seedCutListHead(t, database, 62, pastHeadCommit, other)
+		if issue, proven := storedCredit(t, database, 62); issue != other || proven {
+			t.Fatalf("#62 credits %q, proven %t, want %s and unproven before the writer runs", issue, proven, other)
+		}
 		rig.namesPullPast()
 		answersHistoryAt(rig, pastHeadCommit, "", cutListHistory(other, rig.issue), nil)
-		read, asked := rig.read(t, caller, "the issue's read after the migration")
-		wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
-		wantAsked(t, asked, parityCompare+" of "+parityRepo, 1)
+		before := rig.github.snapshot()
+		fact := delivery.MissingFact{Kind: delivery.FactCommitPulls, Repo: parityRepo, Commit: unheadedCommit}
+		if err := rig.served.factReads().Resolve(t.Context(), fact); err != nil {
+			t.Fatalf("store the pull requests of %.7s: %v", unheadedCommit, err)
+		}
+		written := rig.github.since(before)
+		wantAsked(t, written, pullsKey(parityRepo, unheadedCommit), 1)
+		wantAsked(t, written, parityCompare+" of "+parityRepo, 1)
+		read, asked := rig.read(t, caller, "the issue's read after the writer stores the attribution")
+		if len(asked) != 0 {
+			t.Errorf("the results read asked GitHub %v, want nothing", asked)
+		}
 		wantComparedWith(t, read, "k1", past)
 		rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitOtherCommit)
 		wantPass(t, read, "k1", model.PassStandsNo, past+": no (no_result)")
-		issue, proven := storedCredit(t, rig.stack.rig.database, 62)
-		if caller == discoveryWriter && (issue != rig.issue || !proven) {
-			t.Errorf("the writer's row of #62 credits %q, proven %v, want %s with its marker", issue, proven, rig.issue)
-		}
-		if caller == discoveryReadOnly && (issue != other || proven) {
-			t.Errorf("the read-only caller's read left #62 crediting %q, proven %v, want the row as the migration left it", issue, proven)
+		if issue, proven := storedCredit(t, database, 62); issue != rig.issue || !proven {
+			t.Errorf("after the results read, #62 credits %q, proven %t, want %s with its marker", issue, proven, rig.issue)
 		}
 	})
 }
@@ -583,71 +480,6 @@ func TestAnUnprovenHeadInALinkedRepositoryLeavesTheOwnRepositorysHeadProven(t *t
 			wantPass(t, read, "k1", model.PassStandsUnknown, linked+": yes", own+": unknown (read_failed)")
 		})
 	})
-}
-
-// TestARefusedUnprovenRowNamesWhatGitHubRefused: pull request 7 of parityLinkedRepo, open at
-// headCommit, is credited to the issue by a commit trailer no whole read proved, and the App is not
-// installed on that repository. The read's read again of the pull request is refused, so k1, whose
-// pass is at that head alone, reads not known, and its cause is the refusal and names the read
-// GitHub refused: its log_id, its moment and its error. A writer's read stamps the row with that
-// read, so its read a minute later asks GitHub nothing for the row and names the first read; a
-// read-only caller's read stores nothing, so its read a minute later reads the row again, is refused
-// again and names itself.
-func TestARefusedUnprovenRowNamesWhatGitHubRefused(t *testing.T) {
-	t.Parallel()
-	appKey := fixtureAppPEM(t)
-	refusal := githubapp.ErrNoInstallation.Error()
-	linked := map[string]any{"repo": parityLinkedRepo, "number": float64(7)}
-	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-		var recorded logtest.Recorder
-		rig := newDiagnosticsRig(t, appKey, "UPR", func(options *testServerOptions) {
-			options.logger = slog.New(slog.NewMultiHandler(options.logger.Handler(), &recorded))
-		})
-		rig.upload(t, parityBeforeMergeCheck)
-		rig.record(t, passAtHead, "k1", "pass", headCommit)
-		storeUnprovenHead(t, rig.stack.rig.database, parityLinkedRepo, 7, "open", headCommit, rig.issue)
-
-		firstAt := rig.clock.now()
-		read, firstID, lines := rig.readLogged(t, caller, "the read whose read again GitHub refuses")
-		wantNotKnown(t, read, "k1")
-		wantEarlier(t, lines, firstID, causeWant{dependencyPull, linked, ""}, earlierAt(firstID, firstAt, refusal))
-		wantCauseIs(t, recorded.Records(), firstID, dependencyPull, githubapp.ErrNoInstallation)
-
-		rig.clock.advance(time.Minute)
-		secondAt := rig.clock.now()
-		read, secondID, lines := rig.readLogged(t, caller, "the read a minute later")
-		wantNotKnown(t, read, "k1")
-		if caller == discoveryWriter {
-			wantEarlier(t, lines, secondID, causeWant{dependencyPull, linked, ""}, earlierAt(firstID, firstAt, refusal))
-		} else {
-			wantEarlier(t, lines, secondID, causeWant{dependencyPull, linked, ""}, earlierAt(secondID, secondAt, refusal))
-			wantCauseIs(t, recorded.Records(), secondID, dependencyPull, githubapp.ErrNoInstallation)
-		}
-	})
-}
-
-func wantCauseIs(t *testing.T, records []slog.Record, logID, dependency string, target error) {
-	t.Helper()
-	var errs []error
-	for _, record := range records {
-		if record.Message != resultsCauseMessage {
-			continue
-		}
-		attrs := map[string]any{}
-		record.Attrs(func(attr slog.Attr) bool {
-			attrs[attr.Key] = attr.Value.Any()
-			return true
-		})
-		if attrs["log_id"] != logID || attrs["dependency"] != dependency {
-			continue
-		}
-		err, _ := attrs["error"].(error)
-		if errors.Is(err, target) {
-			return
-		}
-		errs = append(errs, err)
-	}
-	t.Errorf("no cause line of log_id %s and the dependency %q has an error that is %v; its lines of that dependency have %v", logID, dependency, target, errs)
 }
 
 // TestAnUnprovenRowThisReadDoesNotReadAgainNamesItsStamp: pull request 62 of the issue is credited
@@ -879,169 +711,4 @@ func TestAnIssueWithNoRepositoryKeepsTwoRepositoriesHeadsApart(t *testing.T) {
 			})
 		})
 	}
-}
-
-// TestACutBodyCopyOfTheRowsOwnSecondIsReadAgain: pull request 62, open at unheadedCommit, was read
-// ten minutes ago under the current rule and proven, credited to the issue by a commit trailer.
-// The intake's copy of an `edited` envelope of the row's own second whose body the listener cut
-// then leaves the row incomplete, unproven and stamped with the copy's own read, keeping the read
-// time and the rule of the read before it (delivery's headLaidRules). No read of the pull request
-// was refused, so the next read that names no commit reads it again, rather than answer it refused
-// within the hour. Two controls read again a row credited the same way that no whole read proved:
-//   - GitHub answers the read again 404. The writer's read leaves the row incomplete, stamped with
-//     the refusal, so its read a minute later asks GitHub nothing for it and names the first read
-//     as the one GitHub refused; a read-only caller's read stores no stamp, so its read a minute
-//     later asks again and names itself.
-//   - GitHub answers the pull request and 502 at every try of its history. The writer's read leaves
-//     the row incomplete with its own stamp, which records no refusal, so its read a minute later
-//     reads the row again, as a read-only caller's does.
-func TestACutBodyCopyOfTheRowsOwnSecondIsReadAgain(t *testing.T) {
-	t.Parallel()
-	appKey := fixtureAppPEM(t)
-	pull := parityPull + " of " + parityRepo
-	row := map[string]any{"repo": parityRepo, "number": float64(62)}
-	newRig := func(t *testing.T, project string) (*diagnosticsRig, *logtest.Recorder) {
-		t.Helper()
-		recorded := &logtest.Recorder{}
-		rig := newDiagnosticsRig(t, appKey, project, func(options *testServerOptions) {
-			options.logger = slog.New(slog.NewMultiHandler(options.logger.Handler(), recorded))
-		})
-		rig.upload(t, parityBeforeMergeCheck)
-		rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
-		return rig, recorded
-	}
-	t.Run("a cut body's copy of the row's own second", func(t *testing.T) {
-		t.Parallel()
-		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, _ := newRig(t, "UPX")
-			database := rig.stack.rig.database
-			ctx := context.Background()
-			eventAt := time.Date(2026, time.November, 1, 9, 0, 0, 0, time.UTC)
-			readAt := rig.clock.now().Add(-10 * time.Minute).Truncate(time.Microsecond)
-			head := delivery.PullRequestHead{
-				Repo: parityRepo, Number: 62, HeadSHA: unheadedCommit, HeadRef: "legion/x", BaseRef: "main", State: "open",
-				IssueKey: &rig.issue, AttributionSource: "commit_message", AttributionComplete: true, Title: "Tidy the build",
-				URL: "https://github.com/" + parityRepo + "/pull/62", EventAt: &eventAt, CheckedAt: &readAt,
-			}
-			if err := delivery.UpsertPullRequestHead(ctx, database.Pool, nil, head); err != nil {
-				t.Fatalf("store #62 read and proven: %v", err)
-			}
-			if _, proven := storedCredit(t, database, 62); !proven {
-				t.Fatal("setup: #62 is not proven after a complete read")
-			}
-			cut := head
-			cut.IssueKey, cut.AttributionSource, cut.AttributionComplete, cut.CheckedAt, cut.FromEvent = nil, "none", false, nil, true
-			if err := delivery.UpsertPullRequestHead(ctx, database.Pool, nil, cut); err != nil {
-				t.Fatalf("write the cut envelope's copy of #62: %v", err)
-			}
-			if _, err := database.Pool.Exec(ctx, `
-				update pull_request_heads set attribution_incomplete_by = 'the delivery of the cut envelope',
-					attribution_incomplete_cause = 'the envelope''s body was cut', attribution_incomplete_at = clock_timestamp()
-				where repo = $1 and number = 62`, parityRepo); err != nil {
-				t.Fatalf("stamp the copy of #62 with its delivery: %v", err)
-			}
-			var checkedAt *time.Time
-			var rule int
-			var complete bool
-			if err := database.Pool.QueryRow(ctx, `
-				select checked_at, attribution_rule, attribution_complete from pull_request_heads where repo = $1 and number = 62`,
-				parityRepo).Scan(&checkedAt, &rule, &complete); err != nil {
-				t.Fatalf("read #62 after the copy: %v", err)
-			}
-			if checkedAt == nil || !checkedAt.Equal(readAt) || rule != delivery.AttributionRuleVersion || complete {
-				t.Fatalf("#62 after the copy is read at %v under rule %d, complete %t; want read at %v under rule %d, incomplete",
-					checkedAt, rule, complete, readAt, delivery.AttributionRuleVersion)
-			}
-			read, asked := rig.read(t, caller, "the read after the copy")
-			wantAsked(t, asked, pull, 1)
-			rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
-		})
-	})
-
-	t.Run("control: a row whose read again GitHub answers 404", func(t *testing.T) {
-		t.Parallel()
-		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, recorded := newRig(t, "UPY")
-			database := rig.stack.rig.database
-			storeUnprovenHead(t, database, parityRepo, 62, "open", unheadedCommit, rig.issue)
-			firstAt, before := rig.clock.now(), rig.github.snapshot()
-			_, firstID, _ := rig.readLogged(t, caller, "the read whose read again GitHub answers 404")
-			wantAsked(t, rig.github.since(before), pull, 1)
-			wantCauseIs(t, recorded.Records(), firstID, dependencyPull, delivery.ErrPullRequestNotFound)
-			wantStamp := headStamp{}
-			if caller == discoveryWriter {
-				wantStamp = headStamp{by: firstID, refused: true}
-			}
-			if got := storedStamp(t, rig, 62); got != wantStamp {
-				t.Errorf("#62 after the first read holds %+v, want %+v", got, wantStamp)
-			}
-			rig.clock.advance(time.Minute)
-			secondAt, before := rig.clock.now(), rig.github.snapshot()
-			read, secondID, lines := rig.readLogged(t, caller, "the read a minute later")
-			if caller == discoveryWriter {
-				wantAsked(t, rig.github.since(before), pull, 0)
-				wantEarlier(t, lines, secondID, causeWant{dependencyPull, row, ""}, earlierAt(firstID, firstAt, delivery.ErrPullRequestNotFound.Error()))
-			} else {
-				wantAsked(t, rig.github.since(before), pull, 1)
-				wantEarlier(t, lines, secondID, causeWant{dependencyPull, row, ""}, earlierAt(secondID, secondAt, delivery.ErrPullRequestNotFound.Error()))
-			}
-			rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
-		})
-	})
-
-	t.Run("control: a row whose history GitHub answers 502 at every try", func(t *testing.T) {
-		t.Parallel()
-		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, _ := newRig(t, "UPZ")
-			database := rig.stack.rig.database
-			storeUnprovenHead(t, database, parityRepo, 62, "open", unheadedCommit, rig.issue)
-			rig.answersOneCommit("Tidy the build\n\nDispatch: "+rig.issue, rig.clock.now().Add(time.Minute))
-			rig.github.answer(messagesKey(parityRepo, 62), discoveryBadGateway)
-			before := rig.github.snapshot()
-			_, firstID, _ := rig.readLogged(t, caller, "the read whose read again of the history GitHub answers 502")
-			asked := rig.github.since(before)
-			wantAsked(t, asked, pull, 1)
-			if asked[messagesKey(parityRepo, 62)] == 0 {
-				t.Errorf("the first read asked GitHub nothing of #62's history, want its tries (all it asked: %v)", asked)
-			}
-			wantStamp := headStamp{}
-			if caller == discoveryWriter {
-				wantStamp = headStamp{by: firstID}
-			}
-			if got := storedStamp(t, rig, 62); got != wantStamp {
-				t.Errorf("#62 after the first read holds %+v, want %+v", got, wantStamp)
-			}
-			rig.clock.advance(time.Minute)
-			read, asked := rig.read(t, caller, "the read a minute later")
-			wantAsked(t, asked, pull, 1)
-			rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
-		})
-	})
-}
-
-type headStamp struct {
-	complete bool
-	by       string
-	refused  bool
-}
-
-func storedStamp(t *testing.T, rig *diagnosticsRig, number int) headStamp {
-	t.Helper()
-	pool := rig.stack.rig.database.Pool
-	var stamp headStamp
-	if err := pool.QueryRow(t.Context(), `
-		select attribution_complete, coalesce(attribution_incomplete_by, '')
-		from pull_request_heads where repo = $1 and number = $2`, parityRepo, number).Scan(&stamp.complete, &stamp.by); err != nil {
-		t.Fatalf("read the stamp of %s#%d: %v", parityRepo, number, err)
-	}
-	heads, err := rig.served.deps.Attributor.HeadsAttributedTo(t.Context(), pool, rig.issue, delivery.HeadAnswers{})
-	if err != nil {
-		t.Fatalf("read the heads of %s: %v", rig.issue, err)
-	}
-	index := slices.IndexFunc(heads, func(head delivery.AttributedHead) bool { return head.Repo == parityRepo && head.Number == number })
-	if index < 0 {
-		t.Fatalf("the heads of %s hold no %s#%d", rig.issue, parityRepo, number)
-	}
-	stamp.refused = heads[index].Refused
-	return stamp
 }

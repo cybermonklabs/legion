@@ -34,9 +34,7 @@ func newBranchNewestRig(t *testing.T) branchNewestRig {
 	issue := rig.issue(t, "A check of the deploy", branchNewestChecks)
 	rig.github.carry("main", branchNewestC, branchNewestX, branchNewestY, branchNewestZ)
 	rig.github.hold(branchNewestC, branchNewestX, branchNewestY, branchNewestZ)
-	rig.github.fail(branchNewestW)
-	rig.github.setPull(31, afterMergePull(issue, 31, branchNewestH, "legion/"+issue, "main", branchNewestC, "2026-11-20T12:00:00Z"), 0)
-	writeHeadOnBase(t, rig.database, "acme/widgets", 31, branchNewestH, "merged", issue, "main")
+	writeKnownMergeOnBase(t, rig.database, "acme/widgets", 31, branchNewestH, issue, "main", branchNewestC)
 	return branchNewestRig{rig: rig, issue: issue}
 }
 
@@ -107,7 +105,9 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		t.Parallel()
 		rig := newBranchNewestRig(t)
 		rig.record(t, "c9", "tester", "pass", branchNewestC)
-		atW := rig.record(t, "c9", "tester", "fail", branchNewestW)
+		atW := rig.rig.recordKeyless(t, rig.issue, "c9", "tester", "fail", branchNewestW)
+		rig.rig.github.fail(branchNewestW)
+		rig.rig.settle(t, rig.issue)
 		if got := rig.stands(t, "c9"); got.Answer != "unknown" || got.Reason != "not_placed" ||
 			!slices.Equal(got.Results, []string{atW}) || got.Commit != branchNewestW {
 			t.Fatalf("c9 answers %+v, want unknown for not_placed, as Dispatch could not place the newest result %s", got, atW)

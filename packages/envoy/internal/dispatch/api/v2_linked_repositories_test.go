@@ -31,7 +31,6 @@ func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 	linked := &linkedGitHub{
 		held:  map[string][]string{"acme/widgets": {headCommit}, "acme/tools": {linkedCommit}},
 		pulls: map[string]string{"acme/tools#7": "open"},
-		heads: map[string]int{},
 	}
 	handler, database := linkedRepositoriesGitHub(t, linked)
 	issue := issueInRepository(t, handler, "RELV", "acme/widgets", "A linked result on /api/v2").Key
@@ -53,9 +52,7 @@ func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 		t.Fatalf("the /api/v2 record stored commit_repo %v, want acme/tools", repo)
 	}
 
-	linked.mu.Lock()
-	linked.heads["acme/tools@"+linkedCommit] = 7
-	linked.mu.Unlock()
+	writeHead(t, database, "acme/tools", 7, linkedCommit, "open", "")
 	read := readChecksV2(t, handler, issue)
 	stands := standsAt(t, read, "k1", result.ID, "a before_merge result at the linked pull request's head, read through /api/v2",
 		model.CommitAtBasis, false)

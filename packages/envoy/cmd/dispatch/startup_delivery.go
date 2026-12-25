@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -72,7 +73,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
 			takeDeadline,
 			delivery.WithShortTestHolds(boot.DeliveryShortHolds),
-			delivery.WithTestStandbyReports(boot.DeliveryStandbyReports))
+			delivery.WithTestStandbyReports(boot.DeliveryStandbyReports),
+			delivery.WithResultsSettler(api.NewResultsFacts(appCtx.APIDeps())))
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			cancel()

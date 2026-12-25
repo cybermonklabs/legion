@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -624,9 +625,12 @@ func TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange(t *testing.T) {
 
 func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 	t.Parallel()
-	handler, _, _, _ := readThroughGitHub(t, "acme/widgets")
+	handler, database, _, _ := readThroughGitHub(t, "acme/widgets")
 	inRepository := issueInRepository(t, handler, "CMPR", "acme/widgets", "In a repository, no pull request")
 	uploadDocument(t, handler, "/api/v1/issues/"+inRepository.Key, "verification.md", twoChecks)
+	if err := delivery.RecordDefaultBranch(t.Context(), database.Pool, "acme/widgets", "main", time.Now(), "repository_read"); err != nil {
+		t.Fatal(err)
+	}
 	inNone := createInteractionIssue(t, handler, "CMPN", "In no repository", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+inNone.Key, "verification.md", twoChecks)
 

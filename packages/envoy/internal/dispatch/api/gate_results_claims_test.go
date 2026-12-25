@@ -212,13 +212,14 @@ func TestAPartWhoseEarlierClaimNamedTheIssueStaysTheIssuesUntilARead(t *testing.
 }
 
 // TestALearnedPartIsTheIssuesAndHoldsNoOtherPullRequest holds the gate to an open pull request
-// Dispatch learns from GitHub. #70, the issue's part on p1's branch, merged, and w1 stands at #71. A
-// pass of p1 is then recorded at a commit no pull request carries yet, and GitHub then names #73
-// for it: open on p1's branch, titled after the issue, its claim never read. The gate places
-// checks from the stored heads with no read of GitHub, so #71's gate leaves #73 unstored; the
-// issue's results read learns #73 for the issue, and #73's own gate then reads its stored head: p1
-// applies there and passed at its head. Under the one applicability rule (INFRA-4843) #73 holds no
-// check of #71, before Dispatch learns it or after: w1 stands there throughout.
+// Dispatch learns from GitHub through a writer. #70, the issue's part on p1's branch, merged, and
+// w1 stands at #71. A server without an App key records a pass of p1 at a commit no pull request
+// carries yet, without recording which pull requests carry it. GitHub then names #73 for it: open
+// on p1's branch, titled after the issue. #71's gate leaves #73 unstored, and the writer that
+// settles the issue's missing facts reads the commit's pull requests and learns #73 for the
+// issue, and #73's own gate then reads its stored head: p1 applies there and passed at its head.
+// Under the one applicability rule #73 holds no check of #71, before Dispatch learns it or after:
+// w1 stands there throughout.
 func TestALearnedPartIsTheIssuesAndHoldsNoOtherPullRequest(t *testing.T) {
 	t.Parallel()
 	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
@@ -233,16 +234,23 @@ func TestALearnedPartIsTheIssuesAndHoldsNoOtherPullRequest(t *testing.T) {
 	r.head(t, 70, partBranch, headCommit, &merged)
 	r.pass(t, "w1", newHeadCommit)
 	requireGateFailures(t, r, newHeadCommit, 71, nil)
-	r.pass(t, "p1", learned)
+	keyless, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: r.served.deps.Store})
+	recordStored(t, keyless, r.issue, "p1", learned)
 	if learnedBefore := gateHeadIssue(t, r, 73); learnedBefore != "" {
 		t.Fatalf("setup: #73 is stored before GitHub names it, for %q", learnedBefore)
 	}
 	pulls.set(73, r.issue+": the second part", partBranch, learned, r.repo, "", time.Now())
 	pulls.carry(learned, 73)
 	requireGateFailures(t, r, newHeadCommit, 71, nil)
-	readResults(t, r.handler, r.issue)
+	if issue := gateHeadIssue(t, r, 73); issue != "" {
+		t.Fatalf("the gate of #71 stored #73 for %q, want it left unstored", issue)
+	}
+	if _, err := NewResultsFacts(r.served.deps).Settle(t.Context(), r.issue,
+		delivery.SettlePolicy{FailedBy: t.Name(), Writer: "test"}, delivery.NewReadCap(0)); err != nil {
+		t.Fatalf("settle the facts the results of %s rest on: %v", r.issue, err)
+	}
 	if issue := gateHeadIssue(t, r, 73); issue != r.issue {
-		t.Fatalf("the issue's results read stored #73 for %q, want it learned for %s", issue, r.issue)
+		t.Fatalf("the writer stored #73 for %q, want it learned for %s", issue, r.issue)
 	}
 	requireGateFailures(t, r, learned, 73, nil)
 	requireGateFailures(t, r, newHeadCommit, 71, nil)

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -70,29 +71,23 @@ func (k *gitHubCallKinds) count() int {
 	return len(k.callers)
 }
 
-// TestEachGitHubCallOfAResultsReadCountsUnderTheResultsKind: on a server of its own for each
-// results route, whose GitHub client counts its calls on a githubrate.Counter, the issue holds c1,
-// a check CI proves that Dispatch's record passes at #7's head, and k1, whose recorded pass is at
-// an older commit, which the read compares with the head through GitHub. The read makes at least one
-// call to GitHub (else the counter shows nothing of it and the test fails rather than pass on an
-// empty count), and every call it makes counts under the caller kind results (ResultsCaller), none
-// under api (GitHubCaller, the route table's kind), so the rate reading and /metrics tell the
-// results reads apart. The calls the test's own writes made before the read are left out. Mutant:
-// readIssueChecks no longer tagging its context with ResultsCaller (its calls count as api; fails).
+// Both results routes read CI and head facts from the store. Only a missing comparison of two
+// fixed commits can send a request to GitHub, and every send for it counts under results.
 func TestEachGitHubCallOfAResultsReadCountsUnderTheResultsKind(t *testing.T) {
 	t.Parallel()
 	for _, route := range ciReadsRoutes {
 		t.Run(route.name, func(t *testing.T) {
 			t.Parallel()
 			kinds := &gitHubCallKinds{}
-			options, _ := resultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
-				func(string, string) (int, string) { return http.StatusOK, "diverged" })
+			options, github := resultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "behind" })
 			options.githubRate = githubrate.NewCounter()
 			options.githubRate.SetRecorder(kinds.record)
 			options.ciRecord = newCIRecordRig(t)
 			handler, database, _, _ := newRegisteredTestServer(t, options)
 			issue := issueInRepository(t, handler, "RESCK", "acme/widgets", "The results read's GitHub calls")
-			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept)+"\n"+twoChecks)
+			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+				ciCheckBlock("c1", ciCheckKept)+"\n"+twoChecks+"\n"+parityDefaultBranchCheck)
 			if recorded := recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil)); recorded.Code != http.StatusCreated {
 				t.Fatalf("record k1's pass at %s: status=%d body=%s", headCommit, recorded.Code, recorded.Body.String())
 			}
@@ -100,17 +95,48 @@ func TestEachGitHubCallOfAResultsReadCountsUnderTheResultsKind(t *testing.T) {
 			deliverCIRuns(t, options.ciRecord, "acme/widgets", newHeadCommit, []map[string]any{completedRun(71, ciCheckRun, "success")})
 
 			before := kinds.count()
+			sentBefore := len(github.Requests())
 			checks := route.checks(t, handler, issue.Key)
 			if ci := checks["c1"].CI; ci == nil || ci.State != model.CIStatePass {
 				t.Fatalf("%s: c1's ci is %+v, want the pass Dispatch's record holds", route.name, ci)
 			}
+			if sent, counted := len(github.Requests())-sentBefore, kinds.count()-before; sent != 0 || counted != 0 {
+				t.Fatalf("%s: stored heads and CI sent GitHub %d requests and counted %d, want zero of each", route.name, sent, counted)
+			}
+
+			keyless, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database})
+			recorded := recordStored(t, keyless, issue.Key, "d1", headCommit)
+			writeKnownMergeOnBase(t, database, "acme/widgets", 8, newHeadCommit, issue.Key, "main", mergeCommit)
+			storeParityBranch(t, database, "acme/widgets", headCommit, true, time.Now())
+			before, sentBefore = kinds.count(), len(github.Requests())
+			d1 := route.checks(t, handler, issue.Key)["d1"]
+			if len(d1.Results) != 1 || d1.Results[0].ID != recorded.ID || d1.Results[0].CommitStands == nil ||
+				d1.Results[0].CommitStands.Answer != model.CommitAtBasis {
+				t.Fatalf("%s: fixed comparison did not place d1's pass %s at basis: %+v", route.name, recorded.ID, d1)
+			}
+			wantPath := "/repos/acme/widgets/compare/" + headCommit + "..." + mergeCommit
+			sent := github.Requests()[sentBefore:]
+			compares := 0
+			for _, request := range sent {
+				switch {
+				case request.Method == http.MethodGet && request.Path == wantPath:
+					compares++
+				case request.Method == http.MethodGet && request.Path == "/repos/acme/widgets/installation":
+				case request.Method == http.MethodPost && request.Path == "/app/installations/77/access_tokens":
+				default:
+					t.Errorf("%s: the comparison sent an unexpected GitHub request: %+v", route.name, request)
+				}
+			}
+			if compares != 1 {
+				t.Fatalf("%s: GitHub took %d fixed comparisons, want one GET %s (all requests: %+v)", route.name, compares, wantPath, sent)
+			}
 			callers := kinds.since(before)
-			if len(callers) == 0 {
-				t.Fatalf("%s: the read made no call to GitHub that the counter saw, so it cannot say under which kind the read's calls count", route.name)
+			if len(callers) != len(sent) {
+				t.Fatalf("%s: GitHub took %d requests, but the counter saw %d: %q", route.name, len(sent), len(callers), callers)
 			}
 			for _, caller := range callers {
 				if caller != ResultsCaller {
-					t.Fatalf("%s: the read's calls to GitHub count under %q; want every one under %q", route.name, callers, ResultsCaller)
+					t.Errorf("%s: the read's calls to GitHub count under %q; want every one under %q", route.name, callers, ResultsCaller)
 				}
 			}
 		})

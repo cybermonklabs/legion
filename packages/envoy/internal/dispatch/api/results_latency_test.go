@@ -1,20 +1,15 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/http/httptest"
-	"slices"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func deadlineResults(t *testing.T, handler http.Handler, issue, path string) issueResults {
@@ -73,115 +68,5 @@ func assertLatencyResults(t *testing.T, read issueResults, check string, ids []s
 	t.Helper()
 	for _, id := range ids {
 		standsAt(t, read, check, id, "the historical result", answer, false)
-	}
-}
-
-func heldFetches(t *testing.T) (hold func(), arrived chan struct{}, free func()) {
-	t.Helper()
-	arrived = make(chan struct{}, 32)
-	release := make(chan struct{})
-	free = sync.OnceFunc(func() { close(release) })
-	testcleanup.Add(t, free)
-	hold = func() {
-		arrived <- struct{}{}
-		select {
-		case <-release:
-		case <-t.Context().Done():
-		}
-	}
-	return hold, arrived, free
-}
-
-type latencyCalls struct {
-	mu             sync.Mutex
-	counts         map[string]int
-	inFlight, most int
-}
-
-func (c *latencyCalls) begin(key string) func() {
-	c.mu.Lock()
-	c.counts[key]++
-	c.inFlight++
-	c.most = max(c.most, c.inFlight)
-	c.mu.Unlock()
-	return func() { c.mu.Lock(); c.inFlight--; c.mu.Unlock() }
-}
-
-func (c *latencyCalls) maximum() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.most
-}
-
-func (c *latencyCalls) exact(t *testing.T, keys []string) {
-	t.Helper()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	want := map[string]int{}
-	for _, key := range keys {
-		want[key] = 1
-	}
-	if !maps.Equal(c.counts, want) {
-		t.Errorf("fetch counts = %v, want each commit exactly once: %v", c.counts, want)
-	}
-}
-
-func TestConcurrentResultsReadsShareTheProcessBound(t *testing.T) {
-	t.Parallel()
-	handler, _, served, github := readThroughGitHub(t, parityRepo)
-	standingResultsClock(served)
-	var issues, commits []string
-	for index := range 12 {
-		issue := issueInRepository(t, handler, fmt.Sprintf("QB%c", 'A'+index), parityRepo, "Queued results")
-		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", parityBeforeMergeCheck)
-		sha := fmt.Sprintf("%040x", 0x900+index)
-		response := recordResult(t, handler, issue.Key, resultBody("k1", "pass", sha, nil))
-		if response.Code != http.StatusCreated {
-			t.Fatalf("record: %s", response.Body.String())
-		}
-		issues, commits = append(issues, issue.Key), append(commits, sha)
-	}
-	awaitBackgroundWrites(t, served)
-	hold, arrived, free := heldFetches(t)
-	calls := &latencyCalls{counts: map[string]int{}}
-	github.answers(func(_, sha string) string {
-		defer calls.begin(sha)()
-		hold()
-		return `[]`
-	})
-	responses := make(chan *httptest.ResponseRecorder, len(issues))
-	start := func(issue string, ctx context.Context, answers chan<- *httptest.ResponseRecorder) {
-		request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice").WithContext(ctx)
-		go func() { answer := httptest.NewRecorder(); handler.ServeHTTP(answer, request); answers <- answer }()
-	}
-	for _, issue := range issues[:8] {
-		start(issue, t.Context(), responses)
-	}
-	for range 8 {
-		testwait.Receive(t, "eight admitted reads to reach GitHub", arrived)
-	}
-	cancelled := make(chan *httptest.ResponseRecorder, 1)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	start(issues[8], ctx, cancelled)
-	for _, issue := range issues[9:] {
-		start(issue, t.Context(), responses)
-	}
-	testwait.Span(t, 500*time.Millisecond, "the fake sees only requests that reached GitHub, not reads queued on the process slot channel; an incorrectly admitted read needs a network trip to reveal itself, and network I/O cannot run in a synctest bubble")
-	if got := calls.maximum(); got != 8 {
-		t.Errorf("simultaneous results fetches = %d, want exactly 8", got)
-	}
-	cancel()
-	testwait.Receive(t, "a cancelled queued read to return while all slots remain held", cancelled)
-	free()
-	for range len(issues) - 1 {
-		response := testwait.Receive(t, "every queued results read to finish", responses)
-		if response.Code != http.StatusOK {
-			t.Errorf("results status=%d body=%s", response.Code, response.Body.String())
-		}
-	}
-	calls.exact(t, append(slices.Clone(commits[:8]), commits[9:]...))
-	if got := calls.maximum(); got != 8 {
-		t.Errorf("peak fetches = %d, want exactly 8", got)
 	}
 }

@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
-	"sync"
 	"testing"
 	"time"
 
@@ -26,43 +24,32 @@ const (
 
 var mergedOrderVerification = ciCheckBlock("c1", ciCheckKept) + "\n" + ciCheckBlock("k1", ciCheckOrdinary)
 
-type mergedOrderPulls struct {
-	mu    sync.Mutex
-	pulls map[string]map[string]any
-}
-
-func (p *mergedOrderPulls) set(number int, pull map[string]any) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.pulls[fmt.Sprint(number)] = pull
-}
-
-func (p *mergedOrderPulls) serve(w http.ResponseWriter, r *http.Request) {
-	p.mu.Lock()
-	pull, held := p.pulls[r.PathValue("number")]
-	p.mu.Unlock()
-	if !held {
-		w.WriteHeader(http.StatusNotFound)
-		fmt.Fprint(w, `{"message":"Not Found"}`)
-		return
+func writeOrderedMerge(t *testing.T, database *store.Store, number int, issue, head, commit, mergedAt string) {
+	t.Helper()
+	var merged *time.Time
+	if mergedAt != "" {
+		at, err := time.Parse(time.RFC3339, mergedAt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		merged = &at
 	}
-	body, err := json.Marshal(pull)
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
+	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+		Repo: "acme/widgets", Number: number, HeadSHA: head, HeadRef: "legion/" + issue,
+		BaseRef: "main", State: "merged", IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+		Title: issue + ": a change", URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+		MergedAt: merged, MergeCommitSHA: commit,
+	}); err != nil {
+		t.Fatalf("store the merge of acme/widgets#%d: %v", number, err)
 	}
-	_, _ = w.Write(body)
 }
 
-func mergedPull(issue string, number int, head, merge, mergedAt string) map[string]any {
-	return map[string]any{
-		"number": number, "title": issue + ": a change", "body": "",
-		"html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
-		"user":     map[string]any{"login": "alice"}, "labels": []any{},
-		"state": "closed", "merged": true, "merged_at": mergedAt, "merge_commit_sha": merge,
-		"created_at": "2026-11-20T09:00:00Z", "updated_at": mergedAt,
-		"head": map[string]any{"ref": "legion/" + issue, "sha": head, "repo": map[string]any{"full_name": "acme/widgets"}},
-		"base": map[string]any{"ref": "main"},
+func storeUnreadMergeTime(t *testing.T, database *store.Store, number int) {
+	t.Helper()
+	fact := delivery.MissingFact{Kind: delivery.FactPullRequest, Repo: "acme/widgets", Number: number}
+	if err := delivery.StoreUnread(t.Context(), database.Pool, fact, delivery.UnreadReadFailed, t.Name(),
+		fmt.Errorf("GitHub did not answer the merge of acme/widgets#%d", number)); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -86,30 +73,29 @@ func writeMergeWithNoTime(t *testing.T, database *store.Store, number int, head,
 
 type mergedOrderRig struct {
 	handler http.Handler
+	served  *server
 	github  *githubtest.Counter
 	issue   string
 }
 
 func newMergedOrderRig(t *testing.T, seventyGone bool) mergedOrderRig {
 	t.Helper()
-	pulls, heads := &mergedOrderPulls{pulls: map[string]map[string]any{}}, &pullHeads{}
 	options, github := resultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" },
-		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}", handler: heads.recording(http.HandlerFunc(pulls.serve)).ServeHTTP},
-		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", handler: heads.serveCommitList})
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.ciRecord = newCIRecordRig(t)
-	handler, database, _, _ := newRegisteredTestServer(t, options)
+	handler, database, _, served := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "RESMO", "acme/widgets", "Two merges").Key
 	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", mergedOrderVerification)
-	pulls.set(71, mergedPull(issue, 71, mergedOrderF71, mergedOrderM71, mergedOrderT1))
-	if !seventyGone {
-		pulls.set(70, mergedPull(issue, 70, mergedOrderF70, mergedOrderM70, mergedOrderT2))
+	writeOrderedMerge(t, database, 71, issue, mergedOrderF71, mergedOrderM71, mergedOrderT1)
+	if seventyGone {
+		writeOrderedMerge(t, database, 70, issue, mergedOrderF70, "", "")
+		storeUnreadMergeTime(t, database, 70)
+	} else {
+		writeOrderedMerge(t, database, 70, issue, mergedOrderF70, mergedOrderM70, mergedOrderT2)
 	}
-	writeMergeWithNoTime(t, database, 70, mergedOrderF70, issue)
-	writeMergeWithNoTime(t, database, 71, mergedOrderF71, issue)
 	deliverCIRuns(t, options.ciRecord, "acme/widgets", mergedOrderF70, []map[string]any{completedRun(170, ciCheckRun, "success")})
 	deliverCIRuns(t, options.ciRecord, "acme/widgets", mergedOrderF71, []map[string]any{completedRun(171, ciCheckRun, "success")})
-	return mergedOrderRig{handler: handler, github: github, issue: issue}
+	return mergedOrderRig{handler: handler, served: served, github: github, issue: issue}
 }
 
 type mergedOrderCheck struct {
@@ -159,7 +145,6 @@ func (r mergedOrderRig) read(t *testing.T) map[string]mergedOrderCheck {
 	return checks
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheNewestMergedSubjectIsTheLastToMerge(t *testing.T) {
 	t.Parallel()
 	rig := newMergedOrderRig(t, false)
@@ -179,6 +164,7 @@ func TestTheCIReadWithNoOpenHeadReadsTheLastToMerge(t *testing.T) {
 	if len(c1.Results) != 1 || c1.Results[0].ID != "ci-run:170" {
 		t.Fatalf("c1 holds the results %+v, want ci-run:170 of #70's head alone: #71's head is not read", c1.Results)
 	}
+	probeGitHubOf(t, rig.served, "acme/widgets")
 	requireNoCIReadOfGitHub(t, rig.github, "the read with no open head")
 }
 
@@ -210,6 +196,7 @@ func TestAMergedSubjectThatCannotBeOrderedReadsNotKnown(t *testing.T) {
 		if len(c1.Results) != 0 {
 			t.Fatalf("c1 holds the results %+v, want none: no head is read while the order is not known", c1.Results)
 		}
+		probeGitHubOf(t, rig.served, "acme/widgets")
 		requireNoCIReadOfGitHub(t, rig.github, "the read whose merges cannot be ordered")
 	})
 	t.Run("a pass at the older merged head", func(t *testing.T) {
@@ -242,8 +229,6 @@ func newMergeOrderBranchRig(t *testing.T) (*afterMergeRig, string) {
 	t.Helper()
 	rig := newAfterMergeRig(t)
 	issue := rig.issue(t, "Two merges into main", mergeOrderBranchChecks)
-	rig.github.setPull(5, afterMergePull(issue, 5, mergeOrderF5, "legion/"+issue, "main", mergeOrderM5, mergedOrderT2), 0)
-	rig.github.setPull(6, afterMergePull(issue, 6, mergeOrderF6, "legion/"+issue, "main", mergeOrderM6, mergedOrderT1), 0)
 	rig.github.carry("main", mergeOrderP)
 	rig.github.hold(mergeOrderM6, mergeOrderP)
 	return rig, issue
@@ -258,61 +243,35 @@ func wantMergeNotKnown(t *testing.T, what string, a1 afterMergeCheck, pass strin
 	wantStands(t, what, a1.PassStands, "unknown", "not_placed", []string{pass}, mergeOrderP)
 }
 
-func TestTwoMergesWithNoTimeAreReadInTheOrderTheyMerged(t *testing.T) {
+func TestTwoStoredMergesAreReadInTheOrderTheyMerged(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)
-	writeMergeWithNoTime(t, rig.database, 5, mergeOrderF5, issue)
-	writeMergeWithNoTime(t, rig.database, 6, mergeOrderF6, issue)
+	writeOrderedMerge(t, rig.database, 5, issue, mergeOrderF5, mergeOrderM5, mergedOrderT2)
+	writeOrderedMerge(t, rig.database, 6, issue, mergeOrderF6, mergeOrderM6, mergedOrderT1)
 	pass := rig.record(t, issue, "a1", "tester", "pass", mergeOrderP)
 	a1 := rig.read(t, issue)["a1"]
-	wantBases(t, "two merges with no time", a1, branchBasis("main", mergeOrderM5))
+	wantBases(t, "two stored merges", a1, branchBasis("main", mergeOrderM5))
 	if stands := a1.result(t, pass).CommitStands; stands.Answer != "other_commit" {
 		t.Fatalf("the pass at a commit that holds M6 and not M5 stands %+v, want other_commit", stands)
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)
 	writeMergeWithNoTime(t, rig.database, 5, mergeOrderF5, issue)
-	sixMerged, err := time.Parse(time.RFC3339, mergedOrderT1)
-	if err != nil {
-		t.Fatalf("read #6's time of merge: %v", err)
-	}
-	attributed := issue
-	if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, delivery.PullRequestHead{
-		Repo: "acme/widgets", Number: 6, HeadSHA: mergeOrderF6, HeadRef: "legion/" + issue, BaseRef: "main",
-		State: "merged", IssueKey: &attributed, AttributionSource: "title", AttributionComplete: true,
-		Title: issue + ": the work", URL: "https://github.com/acme/widgets/pull/6",
-		MergeCommitSHA: mergeOrderM6, MergedAt: &sixMerged,
-	}); err != nil {
-		t.Fatalf("store the merge of acme/widgets#6: %v", err)
-	}
+	writeOrderedMerge(t, rig.database, 6, issue, mergeOrderF6, mergeOrderM6, mergedOrderT1)
+	rig.github.setPull(5, afterMergePull(issue, 5, mergeOrderF5, "legion/"+issue, "main", mergeOrderM5, mergedOrderT2), 0)
+	rig.settle(t, issue)
 	wantBases(t, "a filled merge and an unfilled one", rig.read(t, issue)["a1"], branchBasis("main", mergeOrderM5))
 }
 
 func TestAMergeTimeThatCannotBeReadLeavesTheMergeNotKnown(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)
-	rig.github.setPull(5, nil, http.StatusBadGateway)
-	writeMergeWithNoTime(t, rig.database, 5, mergeOrderF5, issue)
-	writeMergeWithNoTime(t, rig.database, 6, mergeOrderF6, issue)
+	writeOrderedMerge(t, rig.database, 5, issue, mergeOrderF5, mergeOrderM5, "")
+	storeUnreadMergeTime(t, rig.database, 5)
+	writeOrderedMerge(t, rig.database, 6, issue, mergeOrderF6, mergeOrderM6, mergedOrderT1)
 	pass := rig.record(t, issue, "a1", "tester", "pass", mergeOrderP)
 	wantMergeNotKnown(t, "#5's time cannot be read", rig.read(t, issue)["a1"], pass)
-}
-
-func TestAMergeGitHubNoLongerAnswersLeavesTheOrderNotKnown(t *testing.T) {
-	t.Parallel()
-	rig, issue := newMergeOrderBranchRig(t)
-	writeMergeWithNoTime(t, rig.database, 5, mergeOrderF5, issue)
-	writeMergeWithNoTime(t, rig.database, 6, mergeOrderF6, issue)
-	if err := delivery.MarkPullRequestHeadChecked(context.Background(), slog.New(slog.DiscardHandler), rig.database.Pool, "acme/widgets", 5, time.Now(), nil); err != nil {
-		t.Fatalf("stamp #5 at this build's rule: %v", err)
-	}
-	pass := rig.record(t, issue, "a1", "tester", "pass", mergeOrderP)
-	wantMergeNotKnown(t, "#5 stamped with no time", rig.read(t, issue)["a1"], pass)
-	if reads := rig.github.pullReadsOf(5); reads != 0 {
-		t.Fatalf("the read asked GitHub for #5 %d times, want none: the current rule already offered it", reads)
-	}
 }

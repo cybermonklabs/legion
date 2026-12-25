@@ -247,28 +247,6 @@ func (r *poolRig) issue(t *testing.T, name, project, repo, verification, check s
 	return read
 }
 
-func (r *poolRig) fillers(t *testing.T) []poolRead {
-	t.Helper()
-	return []poolRead{
-		r.issue(t, "the first filler", "POOLFA", parityRepo, parityBeforeMergeCheck, "k1", resultsReadCallCap),
-		r.issue(t, "the second filler", "POOLFB", parityRepo, parityBeforeMergeCheck, "k1", resultsReadCallCap),
-	}
-}
-
-func (r *poolRig) fill(t *testing.T, fillers []poolRead) ([]string, []<-chan *httptest.ResponseRecorder) {
-	t.Helper()
-	answers := make([]<-chan *httptest.ResponseRecorder, len(fillers))
-	for index, filler := range fillers {
-		answers[index] = r.start(t, filler)
-	}
-	keys, full := r.github.awaitHeld(resultsCallPoolSize)
-	if !full {
-		r.github.letGo()
-		t.Fatalf("the two fillers held %d calls at GitHub, want every one of the pool's %d", len(keys), resultsCallPoolSize)
-	}
-	return keys, answers
-}
-
 func (r *poolRig) ciIssue(t *testing.T, name, project string, heads int) poolRead {
 	t.Helper()
 	read := r.issue(t, name, project, parityRepo, ciCheckBlock("c1", ciCheckKept), "c1", 0)
@@ -294,69 +272,34 @@ func (r *poolRig) start(t *testing.T, read poolRead) <-chan *httptest.ResponseRe
 	return answered
 }
 
-func (r *poolRig) finish(t *testing.T, read poolRead, check string, answered <-chan *httptest.ResponseRecorder) {
+func holdEveryCall(t *testing.T, served *server) func() {
 	t.Helper()
-	response := testwait.Receive(t, "the read of "+read.name+" to answer", answered)
-	if response.Code != http.StatusOK {
-		t.Fatalf("the read of %s: status=%d body=%s", read.name, response.Code, response.Body.String())
-	}
-	assertLatencyResults(t, decodeBody[issueResults](t, response), check, read.ids, model.CommitOtherCommit)
-}
-
-func (r *poolRig) wantWithinPool(t *testing.T, full bool, reads ...poolRead) {
-	t.Helper()
-	peak := r.github.mostInFlight()
-	if !full {
-		t.Errorf("the reads kept at most %d calls in flight at once within %s of the one before, want every one of the pool's %d",
-			peak, poolHoldBound, resultsCallPoolSize)
-	}
-	if peak > resultsCallPoolSize {
-		t.Errorf("%d of the process's results calls were in flight at once, want at most the pool's %d", peak, resultsCallPoolSize)
-	}
-	for _, read := range reads {
-		if most := r.github.peakOf(read.name); most > resultsReadCallCap {
-			t.Errorf("%d calls of %s were in flight at once, want at most its cap of %d", most, read.name, resultsReadCallCap)
+	pool := served.resultsCalls()
+	var releases []func()
+	for range resultsCallPoolSize {
+		release, err := pool.take(t.Context())
+		if err != nil {
+			t.Fatalf("take a call of the pool: %v", err)
 		}
+		releases = append(releases, release)
 	}
+	giveBack := sync.OnceFunc(func() {
+		for _, release := range releases {
+			release()
+		}
+	})
+	testcleanup.Add(t, giveBack)
+	return giveBack
 }
 
-// TestALoneReadUsesUpToItsCap: one read of forty planned commits, each asked of GitHub by a fetch of
-// its own and held there, keeps its cap of them in flight at once (resultsReadCallCap), and no
-// more, and answers once they are let go.
-func TestALoneReadUsesUpToItsCap(t *testing.T) {
-	// Not parallel: its read's fetches, 32 at once, each take a connection of the server's shared
-	// pool (store's shared pool) for their statements and the rate-limit ledger's read before each
-	// call, which held 36 connections in the pod, more than one slot of the test connection budget
-	// (testdb.SlotConnections). A serial test holds every test slot its binary took.
-	rig := newPoolRig(t)
-	lone := rig.issue(t, "the lone read", "POOLONE", parityRepo, parityBeforeMergeCheck, "k1", 40)
-	rig.github.reset()
-	rig.github.hold(lone.name)
-	answered := rig.start(t, lone)
-	_, full := rig.github.awaitHeld(resultsReadCallCap)
-	if full {
-		testwait.Span(t, poolQuietSpan, poolQuietWhy)
-	}
-	rig.github.letGo()
-	rig.finish(t, lone, "k1", answered)
-	if peak := rig.github.peakOf(lone.name); peak != resultsReadCallCap {
-		t.Errorf("%d of the lone read's calls were in flight at once, want its cap of %d", peak, resultsReadCallCap)
-	}
-}
-
-// TestCheckRunReadsTakeTheirCallsFromThePool: two reads hold every one of the pool's calls in their
-// comparisons while a third reads the check runs of a check CI proves at ciHeadReadConcurrency open
-// heads. Each head's read begins and takes no call while the pool is full, so no more of the
-// process's results calls than the pool holds are in flight, and once the calls are let go the
-// check-run read takes them and answers each head inside its bound (ciReadDeadline), which the
-// server's real clock runs.
+// TestCheckRunReadsTakeTheirCallsFromThePool: every one of the pool's calls is held while a read of
+// the check runs of a check CI proves at ciHeadReadConcurrency open heads runs. Each head's read
+// begins and takes no call while the pool is full, so none of the read's calls reaches GitHub, and
+// once the calls are let go the check-run read takes them and answers each head inside its bound
+// (ciReadDeadline), which the server's real clock runs.
 func TestCheckRunReadsTakeTheirCallsFromThePool(t *testing.T) {
-	// Not parallel: its fillers keep the pool's 64 calls in flight, and each call's fetch takes a
-	// connection of the server's shared pool (store's shared pool) for its statements and the
-	// rate-limit ledger's read, which held 36 connections in the pod, more than one slot of the test
-	// connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
+	t.Parallel()
 	rig := newPoolRig(t)
-	fillers := rig.fillers(t)
 	checks := rig.ciIssue(t, "the check-run read", "POOLCI", poolCIHeads)
 	ciEachHeadSubjectsOf(t, checks.issue, dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+checks.issue+"/results", nil, "alice"))
 	began := make(chan struct{}, 2*poolCIHeads)
@@ -365,22 +308,23 @@ func TestCheckRunReadsTakeTheirCallsFromThePool(t *testing.T) {
 		return rig.served.clock().WithTimeout(ctx, ciReadDeadline)
 	}
 	rig.github.reset()
-	rig.github.hold(fillers[0].name, fillers[1].name)
-	_, answers := rig.fill(t, fillers)
+	letGo := holdEveryCall(t, rig.served)
 	answered := rig.start(t, checks)
 	for range 1 + poolCIHeads {
 		testwait.Receive(t, "the check-run read and each head's read to begin", began)
 	}
 	testwait.Span(t, poolQuietSpan, poolQuietWhy)
-	rig.github.letGo()
-	for index, filler := range fillers {
-		rig.finish(t, filler, "k1", answers[index])
+	if made := rig.github.peakOf(checks.name); made != 0 {
+		t.Errorf("%d of the check-run read's calls reached GitHub while the pool was full, want none", made)
 	}
+	letGo()
 	subjects := ciEachHeadSubjectsOf(t, checks.issue, testwait.Receive(t, "the check-run read to answer", answered))
 	for _, head := range checks.commits {
 		ciEachHeadWants(t, "a head whose read took its call once the pool had one", subjects, head, "yes", "")
 	}
-	rig.wantWithinPool(t, true, fillers...)
+	if peak := rig.github.mostInFlight(); peak > resultsCallPoolSize {
+		t.Errorf("%d of the process's results calls were in flight at once, want at most the pool's %d", peak, resultsCallPoolSize)
+	}
 }
 
 // TestACheckRunWaitEndsAtItsOwnBound: the pool stays full, every call held by the test, until the

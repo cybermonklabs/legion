@@ -36,6 +36,9 @@ func (s *server) settleResultWrite(ctx context.Context, request *resultRequest) 
 		return nil, nil
 	}
 	issue := request.check.IssueKey
+	if err := refuseHiddenResultCheck(ctx, s.deps.Store.Pool, request.callerProject, issue, request.input.Check); err != nil {
+		return nil, err
+	}
 	pending := displaymodel.CheckResult{
 		IssueKey: request.issueKey, CheckIssueKey: issue, CheckArtifactID: request.check.ArtifactID,
 		CheckBlockID: request.check.BlockID, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
@@ -45,6 +48,9 @@ func (s *server) settleResultWrite(ctx context.Context, request *resultRequest) 
 	_, err := (&ResultsFacts{s: s}).settleWith(ctx, issue, &pending, skipOwnCommitPulls(request),
 		delivery.SettlePolicy{RefuseOnFailure: true, FailedBy: accesslog.LogID(ctx), Writer: resultWriteWriter}, reads)
 	if err != nil {
+		if accessErr := refuseHiddenResultCheck(ctx, s.deps.Store.Pool, request.callerProject, issue, request.input.Check); accessErr != nil {
+			return reads, accessErr
+		}
 		return reads, factReadRefusal(err)
 	}
 	return reads, nil
