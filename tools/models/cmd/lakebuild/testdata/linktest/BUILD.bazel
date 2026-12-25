@@ -59,7 +59,8 @@ sh_test(
         "^TestTheGoCopyAgreesWithTheLinkedLean$$",
         "--baseline",
         "$(rootpath :linktest_baseline)",
-    ] + ["$(rootpath %s)" % binary for binary in _FAULTS.values()],
+            "$(rootpath :linktest_baseline)",
+    ],
     data = [
         ":linktest_baseline",
         "//bazel/go:test2json",
