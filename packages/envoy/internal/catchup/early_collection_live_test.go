@@ -364,6 +364,27 @@ func TestALostRetirementRecordUnderAYoungHeadKeyIsCountedOnceAndKeepsTheHead(t *
 	})
 }
 
+// A retirement that the stopped source has not stored, of a context whose other records have left: its
+// head subject lists nothing under a young head key, which dates nothing and counts no fault, and the
+// head joins the pass's fallback sync by its keys older than 72 hours, as each unproved context does.
+// Once the source runs again the retirement's record dates the head.
+func TestAYoungHeadThatNoRecordShowsJoinsTheFallbackByItsOldKeys(t *testing.T) {
+	s := newRetirementRig(t, -96, 1)
+	c := s.register(0)
+	s.at(0)
+	retired := s.retireUnsourced(c)
+	before := syncPut(t, s.r)
+	s.keeps(1)
+	if syncPut(t, s.r) == before {
+		t.Fatalf("the pass left h.sync at %d, want a sync put for the unproved head, whose keys are 97 hours old", before)
+	}
+	resumeHeadSource(t, s.r, 1)
+	s.landed(c.contextSubject(), retired.Revision)
+	s.keeps(72.9)
+	s.goes(c, 73.1)
+	s.counted(0)
+}
+
 // A retirement that the stopped source had not stored when a restore of the bucket ended its epoch.
 // The next epoch's source starts above the retirement's revision and passes it, so the head's subject
 // lists nothing under a young head key though no store fault took a record: a pass that meets the

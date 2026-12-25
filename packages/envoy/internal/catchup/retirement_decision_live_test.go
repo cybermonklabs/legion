@@ -359,27 +359,29 @@ func TestTheRetirementDecisionDatesARetiredHead43c(t *testing.T) {
 }
 
 // A restore of ENVOY_NOTIFICATIONS ten hours after the retirement that keeps the retirement's
-// record, one that drops it and whose source stores a later copy, and one that drops it with the
-// commit's revision at or below the restore's start, so that no copy comes. The first pass after
-// each puts a sync, though the run that keeps the record put h.sync 36 minutes before: the copy of
-// that one carries the epoch before the restore's and proves nothing. Where no copy comes the stream
-// has stored nothing since the restore, and the pass puts its sync without waiting for a record. In
-// the last run a restore of the bucket follows before any pass, and the sync that its epoch's source
-// then copies counts, being of a later epoch than the restore's, so no pass puts another. The head
-// then waits until the first record stored after the restore, the copy or the sync's, has left by
-// age, and goes in the next pass.
+// record, one that drops it and whose source stores a later copy, and two that drop it with the
+// commit's revision at or below the restore's start, so that no copy comes, the second from an
+// archive that the registration's records had left too, so that the head subject lists nothing under
+// the young head. The first pass after each puts a sync, though the run that keeps the record put
+// h.sync 36 minutes before: the copy of that one carries the epoch before the restore's and proves
+// nothing. Where no copy comes the stream has stored nothing since the restore, and the pass puts its
+// sync without waiting for a record. In the last run a restore of the bucket follows before any pass,
+// and the sync that its epoch's source then copies counts, being of a later epoch than the restore's,
+// so no pass puts another. The head then waits until the first record stored after the restore, the
+// copy or the sync's, has left by age, and goes in the next pass.
 func TestTheRetirementDecisionDatesARetiredHead43d(t *testing.T) {
 	for _, run := range []struct {
-		name         string
-		archivedAt   float64
-		copied, sync bool
+		name                   string
+		registered, archivedAt float64
+		copied, sync           bool
 	}{
-		{"the restore keeps the record", 9.6, false, true},
-		{"the restore drops the record and its source stores a copy", -0.5, true, false},
-		{"the restore drops the record at or below its start", -0.5, false, false},
+		{"the restore keeps the record", -1, 9.6, false, true},
+		{"the restore drops the record and its source stores a copy", -1, -0.5, true, false},
+		{"the restore drops the record at or below its start", -1, -0.5, false, false},
+		{"the restore drops the record, and the registration's had left", -100, -0.5, false, false},
 	} {
 		t.Run(run.name, func(t *testing.T) {
-			s := newRetirementRig(t, -1, 1)
+			s := newRetirementRig(t, run.registered, 1)
 			c := s.register(0)
 			var archive testnats.StreamSnapshot
 			if run.archivedAt < 0 {

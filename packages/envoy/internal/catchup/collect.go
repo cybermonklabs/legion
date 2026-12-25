@@ -895,8 +895,9 @@ func (p *collectionPass) proveOne(ctx context.Context, a *collection) error {
 // older than deleteAge, or whose head is due, joins the pass's one fallback sync (fallbackSync) on an
 // attempt of its own, and so does each retired head, proved or not, whose decision needs a record of
 // the source that it does not find; once that sync has landed, the second step's reads prove each
-// joined head written before it. A sync that does not land within landing_wait leaves them to the
-// next pass, and the pass waits no more.
+// joined head written before it. A young retired head whose subject the stream's index lists nothing
+// of (errYoungHeadUnlisted) joins on the same grounds, and the fourth step leaves it. A sync that does
+// not land within landing_wait leaves them to the next pass, and the pass waits no more.
 func (p *collectionPass) fallback(ctx context.Context) error {
 	var unproved, retired []*collection
 	for _, a := range p.contexts {
@@ -939,11 +940,11 @@ func (p *collectionPass) fallback(ctx context.Context) error {
 		join := a.h.creation != nil && p.creationDue(a, now) || a.state == collectionMet && a.h.creation == nil && p.holdsOldKey(a)
 		if a.h.value != nil && a.h.value.Status == listenerwire.CatchupStatusRetired {
 			dated, err := p.dateRetirement(ctx, conn, a, bucket)
-			if err != nil {
+			join = dated.fallback || dated.due && a.state == collectionMet || join && (err == nil || errors.Is(err, errYoungHeadUnlisted))
+			if err != nil && !join {
 				left = append(left, p.leave(a, "dating its retirement", err))
 				continue
 			}
-			join = join || dated.fallback || dated.due && a.state == collectionMet
 			if dated.sync.epoch != 0 {
 				restored = dated.sync
 			}

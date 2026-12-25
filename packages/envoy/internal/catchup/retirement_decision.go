@@ -236,12 +236,13 @@ func decideRetirement(r retirementReads, deleteAge time.Duration) retirementDeci
 	if _, old := heldOldFormRecord(h.bucket); old || r.changed() != nil {
 		return retirementDecision{}
 	}
-	if !r.ended {
-		return retirementDecision{fault: r.unlisted != nil && r.landedSinceRestores()}
-	}
 	restore, restored := h.notifications.Restore()
 	recent := restored && r.firstSequence <= restore.RestoredThrough+1
 	decided := retirementDecision{fallback: recent && !r.syncLanded}
+	if !r.ended {
+		decided.fault = r.unlisted != nil && r.landedSinceRestores()
+		return decided
+	}
 	old := func(at time.Time) bool { return !recent && r.serverTime.Sub(at) > deleteAge }
 	commit := commitOf(r.change, r.headRevision)
 	governed := commit.origin != h.bucket.Identity
@@ -337,6 +338,9 @@ type retirementDating struct {
 	sync restoredSync
 }
 
+// dateRetirement decides whether the retired head of a is due. Beside errYoungHeadUnlisted, which
+// dates nothing, it answers the fallback sync that a restore of ENVOY_NOTIFICATIONS needs, since that
+// sync rests on the restore and not on the read of the head subject.
 func (p *collectionPass) dateRetirement(ctx context.Context, conn *bus.Client, a *collection, bucket bus.StreamStatus) (retirementDating, error) {
 	s := p.c.s
 	reads, sync, err := p.readRetirement(ctx, conn, a, bucket)
@@ -351,10 +355,7 @@ func (p *collectionPass) dateRetirement(ctx context.Context, conn *bus.Client, a
 		s.retirementRecordFaults.Inc()
 		s.logger.Warn("catch-up's collection pass found a retirement's own record gone from ENVOY_NOTIFICATIONS before its age", "session", a.sid, "context", a.cid, "origin", commit.origin, "revision", commit.revision)
 	}
-	if reads.unlisted != nil {
-		return retirementDating{}, reads.unlisted
-	}
-	return retirementDating{retirementDecision: decided, sync: sync}, nil
+	return retirementDating{retirementDecision: decided, sync: sync}, reads.unlisted
 }
 
 func (p *collectionPass) readRetirement(ctx context.Context, conn *bus.Client, a *collection, bucket bus.StreamStatus) (retirementReads, restoredSync, error) {
