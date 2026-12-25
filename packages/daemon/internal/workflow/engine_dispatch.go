@@ -220,7 +220,7 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 			return false, err
 		}
 		return true, e.everyClaim(ctx, tx, issue, "end_session", true, fmt.Sprintf("%s is %s", issue.Key, fact.Status))
-	case record.VerificationParked(issue) && fact.Status == "todo" && fact.ActorSession == "":
+	case record.VerificationParked(issue) && fact.Status != "" && !record.OutOfWorkflow(fact.Status) && fact.ActorSession == "":
 		issue.Status = PhaseStatus(phase.Verifying)
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 			return false, err

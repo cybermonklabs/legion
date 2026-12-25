@@ -1202,9 +1202,9 @@ Work that is owed after the merge and is no defect is a check of the Verificatio
 Legion keeps no second list.
 When merged work awaits verification, Legion sets back an agent session's `done`, `backlog`,
 `icebox` or `triage`, even when that session has no claim in the tree. The controller can pause
-verification with `backlog` or `icebox`. The pause keeps the agreed checks, and `todo` resumes
-verification. A controller cannot mark merged work done. The owning architect's `done` on a merged
-child is also set back.
+verification with `backlog` or `icebox`. The pause keeps the agreed checks, and `todo`, or a
+person's move to another status of the workflow, resumes verification. A controller cannot mark
+merged work done. The owning architect's `done` on a merged child is also set back.
 A child held with its task stopped before its merge does not await its merge, so the merge moves it
 nowhere, and its owning architect's `done` then stands it in `verifying` at that merge, where its
 checks decide its close.
