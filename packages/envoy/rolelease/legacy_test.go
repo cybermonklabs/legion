@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
@@ -210,7 +211,7 @@ func TestMoveDecidesEachOpenLegacyAction(t *testing.T) {
 					}
 					record, _, _ := w.record(key)
 					deadline := rolelease.LegacyActionDeadline(record.CreatedAt)
-					time.Sleep(deadline.Add(offset + 2*time.Millisecond).Sub(time.Now()))
+					synctest.Sleep(deadline.Add(offset + 2*time.Millisecond).Sub(time.Now()))
 					if err := w.moveSend(ctx, key, s3MoveAt(deadline.Add(offset)), rolelease.MoveSendEvidence{}); err != nil {
 						return err
 					}
@@ -586,7 +587,7 @@ func s3SendNotHeld(impl s3Impl) error {
 		if err := w.moveSend(ctx, key, s3MoveAt(time.Now()), rolelease.MoveSendEvidence{}); err != nil {
 			return err
 		}
-		time.Sleep(72*time.Hour + time.Minute)
+		synctest.Sleep(72*time.Hour + time.Minute)
 		if err := w.applyImported(ctx, key, nil); err != nil {
 			return err
 		}
@@ -594,7 +595,7 @@ func s3SendNotHeld(impl s3Impl) error {
 			return err
 		}
 		open, _, _ := w.record(key)
-		time.Sleep(time.Hour)
+		synctest.Sleep(time.Hour)
 		if err := w.pass(ctx, key); err != nil {
 			return err
 		}
@@ -614,7 +615,7 @@ func s3SendNotHeld(impl s3Impl) error {
 		if err := w.applyImported(ctx, key, nil); err != nil {
 			return err
 		}
-		time.Sleep(71 * time.Hour)
+		synctest.Sleep(71 * time.Hour)
 		if err := w.generationMoves(ctx, s3Gen, s3Gen+1); err != nil {
 			return err
 		}
@@ -623,7 +624,7 @@ func s3SendNotHeld(impl s3Impl) error {
 		if err != nil {
 			return err
 		}
-		time.Sleep(time.Hour + time.Minute)
+		synctest.Sleep(time.Hour + time.Minute)
 		if _, err := w.complete(ctx, next, ""); err != nil {
 			return err
 		}
@@ -631,7 +632,7 @@ func s3SendNotHeld(impl s3Impl) error {
 			return err
 		}
 		open, _, _ := w.record(next)
-		time.Sleep(time.Hour)
+		synctest.Sleep(time.Hour)
 		if err := w.pass(ctx, next); err != nil {
 			return err
 		}

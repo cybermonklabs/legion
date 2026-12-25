@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -22,7 +23,7 @@ func s2Expiring(ctx context.Context, w *s2World, project string, n int) ([]s2Msg
 	if err != nil {
 		return nil, err
 	}
-	time.Sleep(rolelease.ExpiryWindow)
+	synctest.Sleep(rolelease.ExpiryWindow)
 	for range n {
 		if _, err := w.expire(ctx, project); err != nil {
 			return sent, err
@@ -64,14 +65,14 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 					return err
 				}
 				m := sent[0]
-				time.Sleep(rolelease.EvidenceWindow)
+				synctest.Sleep(rolelease.EvidenceWindow)
 				if err := w.compact(ctx, recProject); err != nil {
 					return err
 				}
 				if err := errors.Join(s2Expect(w.state(recProject).Retention == nil, "a descriptor was installed at the evidence window's end"), s2Expect(w.stored(m.seq), "the original was deleted at the window's end")); err != nil {
 					return err
 				}
-				time.Sleep(time.Second)
+				synctest.Sleep(time.Second)
 				if err := w.compact(ctx, recProject); err != nil {
 					return err
 				}
@@ -95,7 +96,7 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				for range 2 {
 					if _, err := w.expire(ctx, recProject); err != nil {
 						return err
@@ -104,7 +105,7 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 				if w.state(recProject).Floor != old.seq {
 					return fmt.Errorf("the expiry left floor %d, want %d", w.state(recProject).Floor, old.seq)
 				}
-				time.Sleep(rolelease.EvidenceWindow - 2*time.Hour)
+				synctest.Sleep(rolelease.EvidenceWindow - 2*time.Hour)
 				if err := w.compact(ctx, recProject); err != nil {
 					return err
 				}
@@ -112,7 +113,7 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 					s2Expect(w.stored(young.seq) && w.stored(old.seq), "a copy was deleted before the young copy's window ended")); err != nil {
 					return err
 				}
-				time.Sleep(2*time.Hour + time.Second)
+				synctest.Sleep(2*time.Hour + time.Second)
 				if err := w.compact(ctx, recProject); err != nil {
 					return err
 				}
@@ -125,12 +126,12 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				w.notes.SetMaxBytes(w.notes.StoredBytes())
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
 				}
-				time.Sleep(rolelease.EvidenceWindow + time.Second)
+				synctest.Sleep(rolelease.EvidenceWindow + time.Second)
 				if err := w.compact(ctx, recProject); err != nil {
 					return err
 				}
@@ -154,7 +155,7 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.EvidenceWindow + time.Second)
+				synctest.Sleep(rolelease.EvidenceWindow + time.Second)
 				if err := w.compact(ctx, recProject); err != nil {
 					return err
 				}
@@ -172,7 +173,7 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 					if _, err := w.send(ctx, recProject, ""); err != nil {
 						return err
 					}
-					time.Sleep(rolelease.EvidenceWindow + time.Second)
+					synctest.Sleep(rolelease.EvidenceWindow + time.Second)
 					d, err := w.decideCompaction(recProject)
 					if err != nil || d.Write == nil {
 						return fmt.Errorf("the compaction decided %+v %v", d.Descriptor, err)
@@ -218,7 +219,7 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					time.Sleep(rolelease.EvidenceWindow + time.Second)
+					synctest.Sleep(rolelease.EvidenceWindow + time.Second)
 					d, err := w.decideCompaction(recProject)
 					if err != nil || d.Write == nil {
 						return fmt.Errorf("the compaction decided nothing: %v", err)
@@ -248,7 +249,7 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.EvidenceWindow + time.Second)
+				synctest.Sleep(rolelease.EvidenceWindow + time.Second)
 				w.leases.SetMaxBytes(w.leases.StoredBytes())
 				d, err := w.decideCompaction(recProject)
 				if err != nil || d.Write == nil {
@@ -283,7 +284,7 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.EvidenceWindow - rolelease.ExpiryWindow + time.Second)
+				synctest.Sleep(rolelease.EvidenceWindow - rolelease.ExpiryWindow + time.Second)
 				if err := w.compact(ctx, recProject); err != nil {
 					return err
 				}
@@ -291,7 +292,7 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 				if err := s2Descriptor(w, recProject, 0, first[0].seq+1); err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				if err := w.compact(ctx, recProject); err != nil {
 					return err
 				}
@@ -312,7 +313,7 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.EvidenceWindow + time.Second)
+				synctest.Sleep(rolelease.EvidenceWindow + time.Second)
 				if err := w.compact(ctx, recProject); err != nil {
 					return err
 				}
@@ -361,14 +362,14 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				for range 2 {
 					if _, err := w.expire(ctx, recProject); err != nil {
 						return err
 					}
 				}
 				cut := w.mailbox.Cut()
-				time.Sleep(rolelease.EvidenceWindow + time.Second)
+				synctest.Sleep(rolelease.EvidenceWindow + time.Second)
 				if err := w.compact(ctx, recProject); err != nil {
 					return err
 				}
@@ -543,7 +544,7 @@ func TestRetentionDescriptorKeepsAnchorUntilSuccessor(t *testing.T) {
 		if err != nil {
 			return 0, err
 		}
-		time.Sleep(rolelease.EvidenceWindow + time.Second)
+		synctest.Sleep(rolelease.EvidenceWindow + time.Second)
 		if err := w.compact(ctx, recProject); err != nil {
 			return 0, err
 		}

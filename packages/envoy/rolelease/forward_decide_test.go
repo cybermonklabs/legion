@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
@@ -99,7 +100,7 @@ func TestLegacyForwardBarrierDecisionsAreConservative(t *testing.T) {
 				again, err := f.start(s3Gen, start.Add(time.Minute), w.forwardRead(s3Gen))
 				record := w.forwardRead(s3Gen).Record
 				early := w.switchForward(ctx, f, s3Gen, start.Add(71*time.Hour), s3Evidence1)
-				time.Sleep(time.Hour)
+				synctest.Sleep(time.Hour)
 				later := time.Now().UTC()
 				second, err2 := f.start(s3Gen+1, later, w.forwardRead(s3Gen+1))
 				if err2 != nil || second == nil {
@@ -122,7 +123,7 @@ func TestLegacyForwardBarrierDecisionsAreConservative(t *testing.T) {
 		{"F3", func(f s3Forward) error {
 			return s3Bubble(f.s3Impl, func(ctx context.Context, w *s3World) error {
 				old := time.Now().UTC()
-				time.Sleep(10 * time.Hour)
+				synctest.Sleep(10 * time.Hour)
 				recovery := time.Now().UTC()
 				_, batch, err := f.rebuild(rolelease.ForwardRebuild{Generation: s3Gen, Source: &rolelease.ForwardRecord{Generation: s3Gen - 1, Barrier: old}, Lossy: true, RecoveryStart: recovery})
 				if err != nil {
@@ -190,7 +191,7 @@ func TestLegacyForwardBarrierDecisionsAreConservative(t *testing.T) {
 					if err := w.apply(ctx, batch); err != nil {
 						return err
 					}
-					time.Sleep(72 * time.Hour)
+					synctest.Sleep(72 * time.Hour)
 					early := w.switchForward(ctx, f, s3Gen+1, time.Now().UTC(), s3Evidence1)
 					for _, key := range moved {
 						if _, err := w.terminal(ctx, key, "own-copy", nil); err != nil {
@@ -221,7 +222,7 @@ func TestLegacyForwardBarrierDecisionsAreConservative(t *testing.T) {
 						return err
 					}
 					barrier := w.forwardRead(s3Gen).Record.Barrier
-					time.Sleep(72 * time.Hour)
+					synctest.Sleep(72 * time.Hour)
 					read := w.forwardRead(s3Gen)
 					_, creation, err := w.impl.admitAction(s3Key(1), s3Legacy("pub-1", rolelease.ActionForward), read)
 					if err != nil {
@@ -289,7 +290,7 @@ func s3F2(f s3Forward) error {
 				return err
 			}
 			barrier := w.forwardRead(s3Gen).Record.Barrier
-			time.Sleep(10 * time.Hour)
+			synctest.Sleep(10 * time.Hour)
 			observed := time.Now().UTC()
 			var duplicateAt *time.Time
 			want := barrier
@@ -363,7 +364,7 @@ func s3F7(f s3Forward) error {
 				return err
 			}
 		}
-		time.Sleep(72 * time.Hour)
+		synctest.Sleep(72 * time.Hour)
 		if err := w.switchForward(ctx, f, s3Gen, time.Now().UTC(), s3Evidence1); err != nil {
 			return err
 		}
@@ -375,7 +376,7 @@ func s3F7(f s3Forward) error {
 		w.exec.always = rolelease.ExecutionNoResponders
 		var ids []string
 		for range 2 {
-			time.Sleep(time.Minute)
+			synctest.Sleep(time.Minute)
 			if _, err := w.execute(ctx, s3Key(3), rolelease.CausePass, true); err != nil {
 				return err
 			}
@@ -395,7 +396,7 @@ func s3F7(f s3Forward) error {
 				return err
 			}
 			barrier := w.forwardRead(s3Gen).Record.Barrier
-			time.Sleep(73 * time.Hour)
+			synctest.Sleep(73 * time.Hour)
 			if err := w.switchForward(ctx, f, s3Gen, time.Now().UTC(), s3Evidence1); err != nil {
 				return err
 			}

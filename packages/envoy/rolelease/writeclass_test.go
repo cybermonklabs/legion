@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -166,7 +167,7 @@ func classClaims(ctx context.Context, rec *classRecorder) error {
 	if err := w.apply(ctx, rec.batch(handBack.Write)); err != nil {
 		return err
 	}
-	time.Sleep(rolelease.LiveWindow)
+	synctest.Sleep(rolelease.LiveWindow)
 	reap, err := rolelease.DecideReap(ctx, w.read(), w.presence, time.Now())
 	if err := classNeed("the reap", reap.Write, err); err != nil {
 		return err
@@ -260,7 +261,7 @@ func classSend(ctx context.Context, rec *classRecorder) error {
 	if err := w.receive(ctx, s2Msg{key: key, pub: send.PublicationID, project: recProject, seq: copy.Sequence, copy: stored}); err != nil {
 		return err
 	}
-	time.Sleep(rolelease.AnswerWindow)
+	synctest.Sleep(rolelease.AnswerWindow)
 	_, read, err = w.record(key)
 	if err != nil {
 		return err
@@ -318,13 +319,13 @@ func classExpiry(ctx context.Context, rec *classRecorder) error {
 		}
 		sent = append(sent, m)
 	}
-	time.Sleep(rolelease.ExpiryWindow)
+	synctest.Sleep(rolelease.ExpiryWindow)
 	for _, m := range sent {
 		if _, err := w.expireCopy(ctx, m.copy); err != nil {
 			return err
 		}
 	}
-	time.Sleep(rolelease.EvidenceWindow + time.Second)
+	synctest.Sleep(rolelease.EvidenceWindow + time.Second)
 	if _, err := w.send(ctx, recProject, ""); err != nil {
 		return err
 	}

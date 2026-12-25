@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -1305,7 +1306,7 @@ func TestAReceiptAtOrBelowThePositionChangesNothing(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
 				}
@@ -1437,11 +1438,11 @@ func s2Compacted(ctx context.Context, w *s2World) (s2Msg, error) {
 	if err != nil {
 		return m, err
 	}
-	time.Sleep(rolelease.ExpiryWindow)
+	synctest.Sleep(rolelease.ExpiryWindow)
 	if _, err := w.expire(ctx, recProject); err != nil {
 		return m, err
 	}
-	time.Sleep(rolelease.EvidenceWindow + time.Second)
+	synctest.Sleep(rolelease.EvidenceWindow + time.Second)
 	if _, err := w.send(ctx, s2Bravo, ""); err != nil {
 		return m, err
 	}
@@ -1525,7 +1526,7 @@ func TestReceiptPrefixContinuationSurvivesOtherProjectWrites(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				later, err := w.send(ctx, recProject, "")
 				if err != nil {
 					return err

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -203,7 +204,7 @@ func (w *rcWorld) recover(ctx context.Context, lossy bool) error {
 	if w.basis, err = w.rc.capture(read.Body.Generation, info, lossy, time.Now()); err != nil {
 		return err
 	}
-	time.Sleep(time.Minute)
+	synctest.Sleep(time.Minute)
 	steps := realMove.with(func(s *moveSteps) {
 		s.copy = func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
 			plan, err := rolelease.MoveCopy(copy, movingAck, listing, at)
@@ -526,13 +527,13 @@ func rcPosts(ctx context.Context, w *rcWorld, project string, n int) ([]s2Msg, e
 }
 
 func rcCompact(ctx context.Context, w *rcWorld) (rolelease.RetentionDescriptor, error) {
-	time.Sleep(rolelease.ExpiryWindow)
+	synctest.Sleep(rolelease.ExpiryWindow)
 	for range 2 {
 		if _, err := w.expire(ctx, recProject); err != nil {
 			return rolelease.RetentionDescriptor{}, err
 		}
 	}
-	time.Sleep(rolelease.EvidenceWindow + time.Second)
+	synctest.Sleep(rolelease.EvidenceWindow + time.Second)
 	if _, err := w.post(ctx, s2Bravo); err != nil {
 		return rolelease.RetentionDescriptor{}, err
 	}
@@ -722,7 +723,7 @@ func rcG2(impl rcImpl) error {
 		if err != nil {
 			return err
 		}
-		time.Sleep(rolelease.ExpiryWindow)
+		synctest.Sleep(rolelease.ExpiryWindow)
 		if _, err := w.expire(ctx, s2Bravo); err != nil {
 			return err
 		}
@@ -967,7 +968,7 @@ func rcG6(impl rcImpl) error {
 		if err != nil {
 			return err
 		}
-		time.Sleep(rolelease.ExpiryWindow)
+		synctest.Sleep(rolelease.ExpiryWindow)
 		committed, err := rcExpireOnly(ctx, w, m)
 		if err != nil {
 			return err
@@ -1031,7 +1032,7 @@ func rcG7(impl rcImpl) error {
 			return err
 		}
 		cut := w.mailbox.Cut()
-		time.Sleep(rolelease.ExpiryWindow)
+		synctest.Sleep(rolelease.ExpiryWindow)
 		if _, err := w.expire(ctx, recProject); err != nil {
 			return err
 		}
@@ -1067,7 +1068,7 @@ func rcG7(impl rcImpl) error {
 			return err
 		}
 		cut := w.notes.Cut()
-		time.Sleep(rolelease.ExpiryWindow)
+		synctest.Sleep(rolelease.ExpiryWindow)
 		if _, err := w.expire(ctx, recProject); err != nil {
 			return err
 		}
@@ -1131,7 +1132,7 @@ func rcG9(impl rcImpl) error {
 		if err != nil {
 			return err
 		}
-		time.Sleep(rolelease.ExpiryWindow)
+		synctest.Sleep(rolelease.ExpiryWindow)
 		if _, err := w.expire(ctx, recProject); err != nil {
 			return err
 		}
@@ -1548,7 +1549,7 @@ func rcICV8(impl rcImpl) error {
 		if err != nil {
 			return err
 		}
-		time.Sleep(rolelease.ExpiryWindow)
+		synctest.Sleep(rolelease.ExpiryWindow)
 		pending, err := rcExpireOnly(ctx, w, old)
 		if err != nil {
 			return err
@@ -1573,7 +1574,7 @@ func rcICV8(impl rcImpl) error {
 		if _, err := w.drain(ctx, recProject); err != nil {
 			return err
 		}
-		time.Sleep(rolelease.EvidenceWindow + time.Second)
+		synctest.Sleep(rolelease.EvidenceWindow + time.Second)
 		if _, err := w.post(ctx, s2Bravo); err != nil {
 			return err
 		}
@@ -1625,7 +1626,7 @@ func rcICV8(impl rcImpl) error {
 		if err != nil {
 			return err
 		}
-		time.Sleep(rolelease.ExpiryWindow)
+		synctest.Sleep(rolelease.ExpiryWindow)
 		if _, err := w.expire(ctx, recProject); err != nil {
 			return err
 		}

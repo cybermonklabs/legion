@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -132,7 +133,7 @@ func s2ICV1(impl s2Impl) error {
 		if err != nil {
 			return err
 		}
-		time.Sleep(rolelease.ExpiryWindow)
+		synctest.Sleep(rolelease.ExpiryWindow)
 		paused, err := impl.expire(w, w.read(), m.copy, w.recordOf(m.copy), time.Now())
 		if err != nil || paused.Write == nil {
 			return fmt.Errorf("the due expiry decided %q %v", paused.Outcome, err)
@@ -162,7 +163,7 @@ func s2ICV1(impl s2Impl) error {
 		if err != nil {
 			return err
 		}
-		time.Sleep(rolelease.ExpiryWindow)
+		synctest.Sleep(rolelease.ExpiryWindow)
 		if _, err := w.expire(ctx, recProject); err != nil {
 			return err
 		}
@@ -185,7 +186,7 @@ func s2ICV7(impl s2Impl) error {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				w.budget = crash
 				if _, err := w.expire(ctx, recProject); !errors.Is(err, errS3Crash) {
 					return fmt.Errorf("the pass with %d writes ended with %v, want the crash", crash, err)
@@ -242,14 +243,14 @@ func TestUnreadRoleMessageNotifiesSenderAt72Hours(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow - time.Second)
+				synctest.Sleep(rolelease.ExpiryWindow - time.Second)
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
 				}
 				if err := errors.Join(s2NoNotice(w, m), s2Expect(w.state(recProject).Floor == 0, "the floor moved before the deadline")); err != nil {
 					return fmt.Errorf("a second before the deadline: %w", err)
 				}
-				time.Sleep(time.Second)
+				synctest.Sleep(time.Second)
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
 				}
@@ -272,7 +273,7 @@ func TestUnreadRoleMessageNotifiesSenderAt72Hours(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					time.Sleep(rolelease.ExpiryWindow)
+					synctest.Sleep(rolelease.ExpiryWindow)
 					if _, err := w.expire(ctx, recProject); err != nil {
 						return err
 					}
@@ -297,7 +298,7 @@ func TestUnreadRoleMessageNotifiesSenderAt72Hours(t *testing.T) {
 				if len(read.Withheld) != 1 {
 					return fmt.Errorf("the live push withheld %d copies, want the BRAVO copy", len(read.Withheld))
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				if _, err := w.expire(ctx, s2Bravo); err != nil {
 					return err
 				}
@@ -326,12 +327,12 @@ func TestLiveHolderUnreadRoleMessageNotifiesSenderAt72Hours(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(71 * time.Hour)
+				synctest.Sleep(71 * time.Hour)
 				w.presence.Heartbeat(s2Holder, s2Proc, time.Now())
 				if d, err := w.receipt(ctx, w.req(read), false); err != nil || d.Outcome != rolelease.ReceiptCommitted {
 					return fmt.Errorf("the receipt at hour 71 answers %q %v", d.Outcome, err)
 				}
-				time.Sleep(time.Hour)
+				synctest.Sleep(time.Hour)
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
 				}
@@ -363,12 +364,12 @@ func TestReadRoleMessageSendsNoExpiryNotice(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(71 * time.Hour)
+				synctest.Sleep(71 * time.Hour)
 				if _, err := w.receipt(ctx, w.req(m), false); err != nil {
 					return err
 				}
 				for range 2 {
-					time.Sleep(rolelease.ExpiryWindow)
+					synctest.Sleep(rolelease.ExpiryWindow)
 					if _, err := w.expire(ctx, recProject); err != nil {
 						return err
 					}
@@ -419,7 +420,7 @@ func TestRoleExpiryRecordClearsAfterReceiptOrNotice(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
 				}
@@ -432,7 +433,7 @@ func TestRoleExpiryRecordClearsAfterReceiptOrNotice(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
 				}
@@ -444,7 +445,7 @@ func TestRoleExpiryRecordClearsAfterReceiptOrNotice(t *testing.T) {
 				); err != nil {
 					return err
 				}
-				time.Sleep(rolelease.OldRecordAge - rolelease.ExpiryWindow + time.Minute)
+				synctest.Sleep(rolelease.OldRecordAge - rolelease.ExpiryWindow + time.Minute)
 				_, read, _ := w.record(m.key)
 				batch, err := impl.endOld(m.key, read, time.Now())
 				if err != nil {
@@ -478,7 +479,7 @@ func TestRoleExpiryRecordClearsAfterReceiptOrNotice(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
 				}
@@ -568,7 +569,7 @@ func TestReceiptThenCrashBeforeSettleSendsNoNotice(t *testing.T) {
 							return err
 						}
 					}
-					time.Sleep(rolelease.ExpiryWindow)
+					synctest.Sleep(rolelease.ExpiryWindow)
 					if _, err := w.expire(ctx, recProject); err != nil {
 						return err
 					}
@@ -632,7 +633,7 @@ func TestStaleReceiptSettlesNothing(t *testing.T) {
 				); err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
 				}
@@ -648,7 +649,7 @@ func TestStaleReceiptSettlesNothing(t *testing.T) {
 				if err := impl.forward(w, ctx, m); err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
 				}
@@ -688,7 +689,7 @@ func TestReceiptAndExpiryDecisionRaceHaveOneResult(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					time.Sleep(rolelease.ExpiryWindow)
+					synctest.Sleep(rolelease.ExpiryWindow)
 					read := w.read()
 					receipt, err := impl.receipt(w, read, w.req(m), w.evidence(ctx, m.seq), rolelease.PrefixScan{})
 					if err != nil {
@@ -742,7 +743,7 @@ func TestReceiptAndExpiryDecisionRaceHaveOneResult(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				w.budget = 1
 				if _, err := w.expire(ctx, recProject); !errors.Is(err, errS3Crash) {
 					return fmt.Errorf("the pass with one write ended with %v", err)
@@ -762,7 +763,7 @@ func TestReceiptAndExpiryDecisionRaceHaveOneResult(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					time.Sleep(rolelease.ExpiryWindow)
+					synctest.Sleep(rolelease.ExpiryWindow)
 					w.budget = budget
 					if _, err := w.expire(ctx, recProject); err != nil && !errors.Is(err, errS3Crash) {
 						return err
@@ -794,7 +795,7 @@ func TestReceiptAndExpiryDecisionRaceHaveOneResult(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				w.mailbox.DuplicateOnce(other.seq)
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
@@ -808,7 +809,7 @@ func TestReceiptAndExpiryDecisionRaceHaveOneResult(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				w.budget = 1
 				if _, err := w.expire(ctx, recProject); !errors.Is(err, errS3Crash) {
 					return err
@@ -843,7 +844,7 @@ func TestReceiptAndExpiryDecisionRaceHaveOneResult(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				w.notes.SetMaxBytes(w.notes.StoredBytes())
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
@@ -919,18 +920,18 @@ func TestExpiryDeadlineComesFromStoredTime(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(2 * time.Hour)
+				synctest.Sleep(2 * time.Hour)
 				if m, err = w.store(ctx, m, ""); err != nil {
 					return err
 				}
-				time.Sleep(70 * time.Hour)
+				synctest.Sleep(70 * time.Hour)
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
 				}
 				if err := s2NoNotice(w, m); err != nil {
 					return fmt.Errorf("72 hours after the record's creation, 70 after the store: %w", err)
 				}
-				time.Sleep(2 * time.Hour)
+				synctest.Sleep(2 * time.Hour)
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
 				}
@@ -943,14 +944,14 @@ func TestExpiryDeadlineComesFromStoredTime(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(62*time.Hour - time.Second)
+				synctest.Sleep(62*time.Hour - time.Second)
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
 				}
 				if err := s2NoNotice(w, m); err != nil {
 					return fmt.Errorf("a second before the anchor's deadline: %w", err)
 				}
-				time.Sleep(time.Second)
+				synctest.Sleep(time.Second)
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
 				}
@@ -963,7 +964,7 @@ func TestExpiryDeadlineComesFromStoredTime(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(30 * time.Hour)
+				synctest.Sleep(30 * time.Hour)
 				released, err := rolelease.DecideRelease(ctx, w.read(), laneRelease(s2Holder, s2Proc, w.lease().Active.Pair), w.presence)
 				if err != nil {
 					return err
@@ -971,18 +972,18 @@ func TestExpiryDeadlineComesFromStoredTime(t *testing.T) {
 				if err := w.apply(ctx, released.Write); err != nil {
 					return err
 				}
-				time.Sleep(20 * time.Hour)
+				synctest.Sleep(20 * time.Hour)
 				w.change(func(a *rolelease.Active) {
 					a.Side, a.SideSeq, a.AdapterCut = rolelease.SideListener, 1, &rolelease.AdapterCut{Barrier: rolelease.StreamPosition{StreamID: s3MailboxStream, Sequence: m.seq}}
 				})
-				time.Sleep(22*time.Hour - time.Second)
+				synctest.Sleep(22*time.Hour - time.Second)
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
 				}
 				if err := s2NoNotice(w, m); err != nil {
 					return err
 				}
-				time.Sleep(time.Second)
+				synctest.Sleep(time.Second)
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
 				}
@@ -1059,7 +1060,7 @@ func TestPendingNoticeSurvivesCrashBeforePublish(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				w.budget = 1
 				if _, err := w.expire(ctx, recProject); err != nil && !errors.Is(err, errS3Crash) {
 					return err
@@ -1084,7 +1085,7 @@ func TestPendingNoticeSurvivesCrashBeforePublish(t *testing.T) {
 				if _, err := w.notes.Publish(ctx, rolelease.Publish{Subject: "notifications.agent.ses_02sender", MsgID: m.pub, Body: []byte("{}")}); err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				sessionNonce, err := crashThenRestart(w, ctx, recProject, 2)
 				if err != nil {
 					return err
@@ -1109,7 +1110,7 @@ func TestPendingNoticeSurvivesCrashBeforePublish(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				nonce, err := crashThenRestart(w, ctx, recProject, 2)
 				if err != nil {
 					return err
@@ -1129,7 +1130,7 @@ func TestPendingNoticeSurvivesCrashBeforePublish(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				w.leases.SetMaxBytes(w.leases.StoredBytes())
 				for range 2 {
 					if _, err := w.expire(ctx, recProject); err != nil {
@@ -1162,7 +1163,7 @@ func TestPendingNoticeSurvivesCrashBeforePublish(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				w.mailbox.SetMaxBytes(w.mailbox.StoredBytes())
 				for range 2 {
 					if _, err := w.expire(ctx, recProject); err != nil {
@@ -1188,7 +1189,7 @@ func TestPendingNoticeSurvivesCrashBeforePublish(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				w.notes.SetMaxBytes(w.notes.StoredBytes())
 				for range 2 {
 					if _, err := w.expire(ctx, recProject); err != nil {
@@ -1324,7 +1325,7 @@ func TestRetryAfterReceiptAndHolderChangeKeepsAnswer(t *testing.T) {
 				if err := w.apply(ctx, released.Write); err != nil {
 					return err
 				}
-				time.Sleep(71 * time.Hour)
+				synctest.Sleep(71 * time.Hour)
 				before := len(w.journal.Landed())
 				again, err := w.retrySend(ctx, m)
 				if err != nil {
@@ -1358,7 +1359,7 @@ func TestExpiryPassRepeatsItsDecisionAfterACrash(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					time.Sleep(rolelease.ExpiryWindow)
+					synctest.Sleep(rolelease.ExpiryWindow)
 					w.budget = budget
 					if _, err := w.expire(ctx, recProject); !errors.Is(err, errS3Crash) {
 						return fmt.Errorf("the pass with %d writes ended with %v", budget, err)
@@ -1387,7 +1388,7 @@ func TestExpiryPassRepeatsItsDecisionAfterACrash(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				w.mailbox.DuplicateOnce(other.seq)
 				if _, err := w.expire(ctx, recProject); err != nil {
 					return err
@@ -1410,7 +1411,7 @@ func TestAProjectsMessagesAreDecidedInStoredOrderWithOnePendingNotice(t *testing
 	rows := []recRow[s2Impl]{
 		{"stored-order", func(impl s2Impl) error {
 			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
-				time.Sleep(2 * time.Hour)
+				synctest.Sleep(2 * time.Hour)
 				var sent []s2Msg
 				for back := range 3 {
 					w.mailbox.NextStoredAt(time.Now().Add(-time.Duration(back) * time.Hour))
@@ -1421,7 +1422,7 @@ func TestAProjectsMessagesAreDecidedInStoredOrderWithOnePendingNotice(t *testing
 					sent = append(sent, m)
 				}
 				w.notes.SetMaxBytes(w.notes.StoredBytes())
-				time.Sleep(rolelease.ExpiryWindow)
+				synctest.Sleep(rolelease.ExpiryWindow)
 				for range 2 {
 					if _, err := w.expire(ctx, recProject); err != nil {
 						return err
@@ -1650,7 +1651,7 @@ func s2FullMailboxLostNotice(impl s2Impl) error {
 			return fmt.Errorf("the copy at a full mailbox answered %v, want the full store", err)
 		}
 		for range 5 {
-			time.Sleep(15 * time.Hour)
+			synctest.Sleep(15 * time.Hour)
 			if err := w.passOld(ctx, m); err != nil {
 				return err
 			}
@@ -1677,7 +1678,7 @@ func s2OldRecordLostAfterEachCrash(impl s2Impl) error {
 			if !errors.Is(err, rolelease.ErrStoreFull) {
 				return fmt.Errorf("the copy at a full mailbox answered %v, want the full store", err)
 			}
-			time.Sleep(rolelease.OldRecordAge + time.Minute)
+			synctest.Sleep(rolelease.OldRecordAge + time.Minute)
 			w.mailbox.SetMaxBytes(0)
 			w.budget = budget
 			if err := w.passOld(ctx, m); !errors.Is(err, errS3Crash) {
@@ -1709,11 +1710,11 @@ func s2OldRecordBehindBusySlot(impl s2Impl) error {
 		if !errors.Is(err, rolelease.ErrStoreFull) {
 			return fmt.Errorf("the copy at a full mailbox answered %v, want the full store", err)
 		}
-		time.Sleep(rolelease.ExpiryWindow)
+		synctest.Sleep(rolelease.ExpiryWindow)
 		if _, err := w.expire(ctx, recProject); err != nil {
 			return err
 		}
-		time.Sleep(rolelease.OldRecordAge - rolelease.ExpiryWindow + time.Minute)
+		synctest.Sleep(rolelease.OldRecordAge - rolelease.ExpiryWindow + time.Minute)
 		if err := w.passOld(ctx, b); err != nil {
 			return err
 		}
@@ -1747,7 +1748,7 @@ func s2DeadlineLostNotice(impl s2Impl) error {
 			}
 			w.byPub[pub] = key
 			deadline := rolelease.LegacyActionDeadline(record.CreatedAt)
-			time.Sleep(deadline.Add(offset + 2*time.Millisecond).Sub(time.Now()))
+			synctest.Sleep(deadline.Add(offset + 2*time.Millisecond).Sub(time.Now()))
 			decision, err := rolelease.DecideMoveSend(s3MoveAt(deadline.Add(offset)), record, recDigest, rolelease.MoveSendEvidence{})
 			if err != nil {
 				return err

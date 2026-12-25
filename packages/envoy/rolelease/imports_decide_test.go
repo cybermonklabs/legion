@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
@@ -56,7 +57,7 @@ func TestImportedDeadlineUsesOriginalStoredTime(t *testing.T) {
 	rows := []recRow[importDecide]{
 		{"original-stored-time", func(decide importDecide) error {
 			t0 := storedNow()
-			time.Sleep(2 * time.Hour)
+			synctest.Sleep(2 * time.Hour)
 			d, err := decide(3, importEvidence(t0), importTarget(t0))
 			if err != nil {
 				return err
@@ -73,7 +74,7 @@ func TestImportedDeadlineUsesOriginalStoredTime(t *testing.T) {
 			t0 := storedNow()
 			evidence := importEvidence(t0)
 			evidence.Occurrences = evidence.Occurrences[1:]
-			time.Sleep(2 * time.Hour)
+			synctest.Sleep(2 * time.Hour)
 			d, err := decide(3, evidence, importTarget(t0))
 			if err != nil {
 				return err
@@ -606,12 +607,12 @@ func TestReadUnknownStartsUnreadAndPreservesIdentity(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			time.Sleep(71 * time.Hour)
+			synctest.Sleep(71 * time.Hour)
 			d, err := w.receipt(ctx, w.req(m), true)
 			if err != nil || d.Outcome != rolelease.ReceiptCommitted {
 				return fmt.Errorf("the receipt of the imported target at hour 71 answers %q, %v", d.Outcome, err)
 			}
-			time.Sleep(2 * time.Hour)
+			synctest.Sleep(2 * time.Hour)
 			if _, err := w.expire(ctx, recProject); err != nil {
 				return err
 			}
@@ -624,7 +625,7 @@ func TestReadUnknownStartsUnreadAndPreservesIdentity(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			time.Sleep(72 * time.Hour)
+			synctest.Sleep(72 * time.Hour)
 			expired, err := w.expire(ctx, recProject)
 			lost := rcRun(rcReal(), s2Lease(true), func(ctx context.Context, rw *rcWorld) error {
 				cut := rw.mailbox.Cut()
