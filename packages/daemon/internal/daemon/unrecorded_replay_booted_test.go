@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -35,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const bootedReplayWait = 60 * time.Second
@@ -101,6 +103,10 @@ func (b *replayBoot) serveDispatch(w http.ResponseWriter, req *http.Request) {
 		b.board.ServeHTTP(w, req)
 		return
 	}
+	if issue := issueOfDispatchPath(req.URL.Path); issue != "" && req.URL.Path == "/api/v2/issues/"+issue+"/workflow" {
+		b.serveWorkflow(w, req, issue)
+		return
+	}
 	recorded := httptest.NewRecorder()
 	b.board.ServeHTTP(recorded, req)
 	var body any
@@ -123,6 +129,42 @@ func (b *replayBoot) serveDispatch(w http.ResponseWriter, req *http.Request) {
 	w.Header().Del("Content-Length")
 	w.WriteHeader(recorded.Code)
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+func (b *replayBoot) serveWorkflow(w http.ResponseWriter, req *http.Request, issue string) {
+	b.board.mu.Lock()
+	entry, found := b.board.issues[issue]
+	b.board.mu.Unlock()
+	if !found {
+		answerRefusal(w, http.StatusNotFound, dispatch.IssueNotFound, "no such issue")
+		return
+	}
+	b.mu.Lock()
+	var repository string
+	for _, r := range b.rows {
+		if r.key == issue {
+			repository = r.repo
+			break
+		}
+	}
+	b.mu.Unlock()
+	task := dispatch.WorkflowTask{ID: "implement", Role: "implementer", Type: "implementation", Needs: []string{}, Merges: new(false)}
+	snapshot := dispatch.WorkflowSnapshot{
+		Issue: issue, Project: b.cfg.Project, Revision: entry.seq, Status: entry.status, Open: entry.status != "done",
+		Labeled: entry.handed, Repository: &repository,
+		Approval: dispatch.WorkflowApprovalBasis{Required: true, Cited: []dispatch.WorkflowApprovalInput{}, Revision: entry.seq},
+		Admission: dispatch.WorkflowAdmission{Rank: &entry.rank, BlockedBy: []string{}},
+		Plan: &dispatch.WorkflowPlan{ID: workflow.PlanID(issue, 1), Generation: 1, Source: "default", Group: "owner",
+			Tasks: []dispatch.WorkflowTask{task}},
+		Tasks: []dispatch.WorkflowTaskSlot{{ID: task.ID, Key: task.ID, Role: task.Role, ReadinessRevision: entry.seq}},
+		Children: []dispatch.WorkflowChild{}, Asks: []dispatch.WorkflowAsk{}, Attempts: []dispatch.WorkflowAttempt{},
+		FailureRounds: []dispatch.WorkflowFailureRound{}, Checks: []dispatch.WorkflowCheckSet{}, PullRequests: []dispatch.WorkflowPull{},
+		Defects: []dispatch.WorkflowDefect{}, CIFailures: []dispatch.WorkflowCIFailure{},
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(snapshot); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write workflow snapshot of %s: %v", issue, err)
+	}
 }
 
 func (b *replayBoot) rewriteIssues(value any) {
@@ -334,11 +376,9 @@ func replaySHA(key, what string) string {
 
 func (b *replayBoot) boot(tune func(*overrides)) {
 	b.t.Helper()
-	before := b.bootMarks()
 	reads := len(loggedMessages(b.t, b.logs.String(), "boot_read_summary"))
 	started := b.start(tune)
-	testwait.WithinPolling(b.t, bootedReplayWait, 10*time.Millisecond, "the boot fact of this boot", func() bool { return b.bootMarks() > before })
-	testwait.WithinPolling(b.t, bootedReplayWait, 10*time.Millisecond, "completion of the startup reads", func() bool {
+	testwait.WithinPolling(b.t, bootedReplayWait, 10*time.Millisecond, "completion of this daemon's startup pull request reads", func() bool {
 		return len(loggedMessages(b.t, b.logs.String(), "boot_read_summary")) > reads
 	})
 	took := time.Since(started)
@@ -369,6 +409,7 @@ func TestAStartupPastTheGitHubConsumerGapReadsACurrentPullRequest(t *testing.T) 
 	}
 	b.stop()
 	r.pull.moveTold(r.live)
+	r.pull.touch()
 	b.boot(nil)
 	if got := r.record(); got.Head != "moved" {
 		t.Fatalf("normal restart with the existing durable read #%d at %q, want it left at moved", r.number, got.Head)
@@ -389,7 +430,11 @@ func TestAStartupPastTheGitHubConsumerGapReadsACurrentPullRequest(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := retained.CachedInfo().State.FirstTime.Add(-100 * time.Hour)
+	firstRetained := retained.CachedInfo().State.FirstTime
+	if firstRetained.IsZero() {
+		t.Fatal("the deliberately retained message did not establish a stream retention boundary")
+	}
+	old := firstRetained.Add(-100 * time.Hour)
 	if _, err := b.pool.Exec(ctx, `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, 1, $2)
 		on conflict (consumer) do update set stream_time = excluded.stream_time`, durable, old); err != nil {
 		t.Fatal(err)
@@ -423,6 +468,7 @@ func (b *replayBoot) start(tune func(*overrides)) time.Time {
 	o.githubAPI = b.gh.url
 	o.controllerTicks = make(chan time.Time)
 	o.entrySweep = time.Hour
+	o.outboxSweep = 100 * time.Millisecond
 	o.holdOutbox = func(row record.OutboxRow) bool {
 		b.mu.Lock()
 		defer b.mu.Unlock()
@@ -1287,8 +1333,25 @@ func (r *replayRow) awaitMark(source, eventID string) {
 	r.b.awaitMark(t, source, eventID)
 }
 
+func (r *replayRow) queueRetainedLinkRead() {
+	t := r.t()
+	t.Helper()
+	records := record.NewStore()
+	link := record.PullRequestLink{Issue: r.key, Repo: r.repo, Number: r.number}
+	read := mustOutboxRow(t, r.key, record.PullRequestLinkRead{Repo: link.Repo, Number: link.Number}, time.Now())
+	if err := store.Transact(t.Context(), r.b.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.ReplacePullRequestLinks(ctx, tx, r.key, []record.PullRequestLink{link}); err != nil {
+			return err
+		}
+		return records.Enqueue(ctx, tx, read)
+	}); err != nil {
+		t.Fatalf("seed the stored link and its pending GitHub read for %s#%d: %v", r.repo, r.number, err)
+	}
+}
+
 func (r *replayRow) linkTo(seq int64, linked bool) string {
-	r.t().Helper()
+	t := r.t()
+	t.Helper()
 	links := []map[string]string{}
 	if linked {
 		links = append(links, map[string]string{"url": fmt.Sprintf("https://github.com/%s/pull/%d", r.repo, r.number)})
@@ -1302,7 +1365,16 @@ func (r *replayRow) linkTo(seq int64, linked bool) string {
 			"status": r.status(), "changed": []string{"external_links"}, "project": r.b.cfg.Project, "last_seq": seq, "title": r.key,
 			"resolved_repo": r.repo, "external_links": links, "created_at": now, "updated_at": now},
 	})
-	r.b.publish("notifications.dispatch.issue."+r.key+".issue.updated", "dispatch", eventID, string(stored))
+	through := r.b.publish("notifications.dispatch.issue."+r.key+".issue.updated", "dispatch", eventID, string(stored))
+	if !linked {
+		testwait.Eventually(t, "the Dispatch receiver to acknowledge the unlink notice", func() bool {
+			consumer, err := r.b.js.Consumer(t.Context(), "ENVOY_NOTIFICATIONS", "legion-go-"+r.b.cfg.Project+"-dispatch")
+			return err == nil && consumer.CachedInfo().AckFloor.Stream >= through
+		})
+		if r.recorded() {
+			t.Fatalf("the task receiver acknowledged %s at sequence %d, but the old pull request #%d remains in the local record; the typed issue read does not remove legacy pull request rows", eventID, seq, r.number)
+		}
+	}
 	return eventID
 }
 
@@ -1344,6 +1416,13 @@ type replayAgent struct {
 func (r *replayRow) connectImplementer() {
 	t := r.t()
 	t.Helper()
+	stage, err := store.ReadTaskWorkflowImport(t.Context(), r.b.pool, r.key)
+	if err != nil {
+		t.Fatalf("read the retained implementation import for %s: %v", r.key, err)
+	}
+	if stage.ID == "" {
+		t.Fatalf("%s has no retained task import for its seeded positional claim; the live daemon no longer starts that claim or records a pull request from its positional handoff", r.key)
+	}
 	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, "a launch of "+r.key+"'s implementer", func() bool {
 		for _, call := range r.b.rt.Calls() {
 			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == r.implementer {

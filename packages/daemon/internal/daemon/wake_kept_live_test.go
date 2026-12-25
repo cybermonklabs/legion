@@ -12,18 +12,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
+
+func newKeptWakePacingLive(t *testing.T) *pacingLive {
+	t.Helper()
+	r := newPacingLive(t, time.Now())
+	r.o.bootSupervisor = func(s *supervisor) {
+		if _, out := s.deps.WakePace.Pacer.Join(wakepace.Second).Let(); !out {
+			t.Error("the boot's fresh bucket did not let its burst out")
+		}
+	}
+	return r
+}
 
 func TestAnEvictedStoppedClaimKeepsItsWaitingLaunchPlace(t *testing.T) {
 	t.Parallel()
-	r := newPacingLive(t, time.Now())
+	r := newKeptWakePacingLive(t)
 	priority := liveDispatchPriority{own: new(2), resolved: new(2)}
 	first := r.pacedWake(201, "first launch", priority, false, supervise.WakeLaunch, r.unfinished)
 	second := r.pacedWake(202, "second launch", priority, false, supervise.WakeLaunch, r.unfinished)
-	row := r.catchUp(second.issue)
-	burst := r.expect("burst catch-up", r.architectKey(second.issue), second.issue, pacingSecond, row)
 	r.boot()
-	r.lineOf(r.burstOut(burst))
 	due := r.checkpoint("both launches waiting")
 	stopped, later := first, second
 	if due[second.key].Before(due[first.key]) {
@@ -70,14 +79,11 @@ func TestAnEvictedStoppedClaimKeepsItsWaitingLaunchPlace(t *testing.T) {
 
 func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T) {
 	t.Parallel()
-	r := newPacingLive(t, time.Now())
+	r := newKeptWakePacingLive(t)
 	priority := liveDispatchPriority{own: new(2), resolved: new(2)}
 	first := r.pacedWake(201, "first launch", priority, false, supervise.WakeLaunch, r.unfinished)
 	second := r.pacedWake(202, "second launch", priority, false, supervise.WakeLaunch, r.unfinished)
-	row := r.catchUp(second.issue)
-	burst := r.expect("first boot catch-up", r.architectKey(second.issue), second.issue, pacingSecond, row)
 	r.boot()
-	r.lineOf(r.burstOut(burst))
 	due := r.checkpoint("both launches waiting")
 	stopped, later := first, second
 	if due[second.key].Before(due[first.key]) {
@@ -94,14 +100,10 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 	})
 	r.d.stop()
 	rebindHeldPorts(t, &r.cfg)
-	issue := r.root(203, priority)
-	row = r.catchUp(issue)
-	restartBurst := r.expect("second boot catch-up", r.architectKey(issue), issue, pacingSecond, row)
 	r.mu.Lock()
 	r.sup = nil
 	r.mu.Unlock()
 	r.boot()
-	r.lineOf(r.burstOut(restartBurst))
 	r.checkpoint("younger launch waiting after daemon restart")
 	controller = &p0StartLive{liveProof: r.liveProof}
 	controller.registerController()
@@ -118,7 +120,7 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 
 func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.T) {
 	t.Parallel()
-	r := newPacingLive(t, time.Now())
+	r := newKeptWakePacingLive(t)
 	ordinary := liveDispatchPriority{own: new(2), resolved: new(2)}
 	own := liveDispatchPriority{own: new(0), resolved: new(0)}
 	inherited := liveDispatchPriority{resolved: new(0), from: "LEGION-900"}
@@ -165,14 +167,9 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 		live[n] = c
 	}
 	catchChild := r.catchUpFamily(601, 602, ordinary)
-	row := r.catchUp(second[len(second)-1].issue)
-	burst := r.expect("the sole burst catch-up", r.architectKey(second[len(second)-1].issue),
-		second[len(second)-1].issue, pacingSecond, row)
 	r.boot()
 	refreshTurn := dialWaveTurn(t, waveStreamAddress(t, r.logs), heldBootToken, heldRefresh.Token)
 	r.awaitClaimState(heldRefresh.Token, supervise.StateWorking)
-	burstTurn := r.burstOut(burst)
-	r.lineOf(burstTurn)
 	bootEstimates := r.checkpoint("the full line before controller actions")
 	controller := &p0StartLive{liveProof: r.liveProof}
 	controller.registerController()

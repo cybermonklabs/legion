@@ -286,6 +286,92 @@ func plainCall(grant string, root scratchIssue, version int) map[string]any {
 	return map[string]any{"grantId": grant, "issue": root.Key, "artifactId": root.PrimaryArtifactID, "version": version, "step": string(record.DesignStepSpec)}
 }
 
+func (r *personHandoverRig) basisWorkflow(key string) dispatch.WorkflowSnapshot {
+	r.t.Helper()
+	var snapshot dispatch.WorkflowSnapshot
+	dispatchCallAs(r.t, r.baseURL, http.MethodGet, "/api/v2/issues/"+key+"/workflow", nil, &snapshot, asPerson)
+	if snapshot.Issue != key {
+		r.t.Fatalf("Dispatch returned the workflow of %q for %s", snapshot.Issue, key)
+	}
+	return snapshot
+}
+
+func (r *personHandoverRig) basisGateOpened(root, parent scratchIssue, rootVersion, basisVersion int) string {
+	t := r.t
+	t.Helper()
+	state, _ := settled(t, r.d, "open the spec gate of "+root.Key+" on the approval of "+parent.Key, func(s api.State) bool {
+		return stepOf(s, root.Key).Status == api.GatedStepOpenOnBasis
+	})
+	step := stepOf(state, root.Key)
+	if step.ApprovedVersion == nil || *step.ApprovedVersion != rootVersion || step.CurrentVersion != rootVersion ||
+		step.Basis == nil || step.Basis.Issue != parent.Key || step.Basis.ArtifactID != parent.PrimaryArtifactID ||
+		step.Basis.Version != basisVersion || step.Basis.Approver != "user:smoke" || step.Basis.ApprovedAt == nil {
+		t.Fatalf("the spec gate of %s = %+v (basis %+v), want its v%d open on %s's v%d approved by user:smoke",
+			root.Key, step, step.Basis, rootVersion, parent.Key, basisVersion)
+	}
+	if gate := state.Issues[root.Key].DesignGate; gate == nil || gate.ApprovedVersion == nil || *gate.ApprovedVersion != rootVersion {
+		t.Fatalf("the design gate of %s = %+v, want it open at its own version %d", root.Key, gate, rootVersion)
+	}
+	r.openOnBasisRow(root, parent, rootVersion, basisVersion)
+	if approved := r.notices(root.Key, "design-approved"); len(approved) != 1 ||
+		approved[0].Version != basisVersion || approved[0].Actor != "user:smoke" || approved[0].Ref != "dispatch://"+parent.Key+"/spec" {
+		t.Fatalf("design-approved notices of %s = %+v, want one for v%d of %s's spec approved by user:smoke", root.Key, approved, basisVersion, parent.Key)
+	}
+	return r.oneBasisMessage(root.Key)
+}
+
+func (r *personHandoverRig) basisOpenChild(parent, child string) {
+	t := r.t
+	t.Helper()
+	type blocker struct {
+		Rule string   `json:"rule"`
+		Keys []string `json:"keys"`
+	}
+	var close struct {
+		State    string    `json:"state"`
+		Blockers []blocker `json:"blockers"`
+	}
+	dispatchCallAs(t, r.baseURL, http.MethodGet, "/api/v2/issues/"+parent+"/close", nil, &close, asPerson)
+	if close.State != "open" || !slices.ContainsFunc(close.Blockers, func(b blocker) bool {
+		return b.Rule == "CLOSE_CHILD_OPEN" && slices.Contains(b.Keys, child)
+	}) {
+		t.Fatalf("Dispatch's close record for %s = %+v, want it open with child %s blocking close", parent, close, child)
+	}
+}
+
+func (r *personHandoverRig) selectBasisPlan(key string, grant func() string, markdown string) {
+	r.t.Helper()
+	document := r.writeDocument(key, "plan.md", markdown)
+	if answer := r.givePlan(key, document, grant); answer.status != http.StatusOK {
+		r.t.Fatalf("register task-form plan %s of %s = %d %+v, want 200", document, key, answer.status, answer.failure)
+	}
+}
+
+func (r *personHandoverRig) bindBasisChild(parent, child string, grant func() string) string {
+	r.t.Helper()
+	r.selectBasisPlan(parent, grant, ":::plan_task{#member role=\"tester\" merges=\"false\" issue=\"dispatch://"+child+"\"}\nKeep the member's work under its own issue.\n:::\n")
+	return r.basisChildBinding(parent, child)
+}
+
+func (r *personHandoverRig) basisChildBinding(parent, child string) string {
+	r.t.Helper()
+	snapshot := r.basisWorkflow(child)
+	if snapshot.Parent == nil || snapshot.Parent.Issue != parent || snapshot.Parent.TaskKey == "" || !snapshot.Open {
+		r.t.Fatalf("workflow of %s has parent %+v, want its live task binding to %s", child, snapshot.Parent, parent)
+	}
+	return snapshot.Parent.TaskKey
+}
+
+func (r *personHandoverRig) basisTaskAttempt(key string) string {
+	r.t.Helper()
+	for _, task := range r.basisWorkflow(key).Tasks {
+		if task.ID == "check" {
+			return task.Attempt
+		}
+	}
+	return ""
+}
+
 func (r *personHandoverRig) reopenedOnBasis(run basisRun) {
 	t := r.t
 	t.Helper()
@@ -335,7 +421,7 @@ func (r *personHandoverRig) openRun(held *outboxHold, names []string, opt stayin
 			t.Fatalf("the person approved %s at version %d, want %d", run.root.Key, approved.Version, second)
 		}
 		settled(t, r.d, "open the spec step of "+run.root.Key+" on the person's approval of version "+fmt.Sprint(second), func(s api.State) bool {
-			return stepOf(s, run.root.Key).Status == api.GatedStepApproved && s.Issues[run.root.Key].Phase == phase.Planning
+			return stepOf(s, run.root.Key).Status == api.GatedStepApproved
 		})
 		r.hear(run.root.Key, second)
 		run.ownApproval = &approved
@@ -366,7 +452,7 @@ func (r *personHandoverRig) openRun(held *outboxHold, names []string, opt stayin
 	if opt.approvedV2 {
 		r.reopenedOnBasis(run)
 	} else {
-		r.openedOnBasis(run.root, run.parent, run.rootVersion, run.basisVersion)
+		r.basisGateOpened(run.root, run.parent, run.rootVersion, run.basisVersion)
 	}
 	if opt.holdSeed && r.outboxCount(run.root.Key, record.OutboxKindGateSeed) == 0 {
 		t.Fatalf("no gate seed of %s is held in the outbox; the run reads the step while its seed is still due", run.root.Key)
@@ -472,6 +558,7 @@ func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 	r.stays("run 5, the person's approval of P again", five.root.Key, base)
 
 	fresh := r.openRun(held, []string{"Harpsichord string gauge", "Baroque instrument workshop"}, stayingOptions{})
+	beforeEdit := r.record(fresh.root.Key).Phase
 	version := r.editDocument(fresh.root.PrimaryArtifactID, insertParagraph("The gauge reads brass strings too."))
 	r.quiet(fresh.root.Key)
 	state, body := settled(t, r.d, "close the spec step of "+fresh.root.Key+" at its version "+fmt.Sprint(version), func(s api.State) bool {
@@ -484,8 +571,8 @@ func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 	if gate := r.gates(fresh.root.Key)[record.DesignStepSpec]; record.GateOpen(gate) || gate.Basis != nil || !slices.Equal(gate.RestsOn, []string{fresh.parent.Key}) {
 		t.Fatalf("after a new version the spec row of %s = %+v, want it closed with no basis, still resting on %s", fresh.root.Key, gate, fresh.parent.Key)
 	}
-	if standing := state.Issues[fresh.root.Key].Phase; standing != phase.Planning {
-		t.Fatalf("%s stands at %s after the new version, want planning: a closed step moves no phase back", fresh.root.Key, standing)
+	if standing := state.Issues[fresh.root.Key].Phase; standing != beforeEdit {
+		t.Fatalf("%s stands at %s after the new version, want its original %s", fresh.root.Key, standing, beforeEdit)
 	}
 	for _, kind := range []string{"design-changes-requested", "basis-ended"} {
 		if told := r.notices(fresh.root.Key, kind); len(told) != 0 {
@@ -704,11 +791,13 @@ type pendingOptions struct {
 
 type pendingRun struct {
 	basisRun
-	ask     string
-	place   pendingPlace
-	owner   scratchIssue
-	member  scratchIssue
-	sibling *basisRun
+	ask          string
+	place        pendingPlace
+	owner        scratchIssue
+	member       scratchIssue
+	sibling      *basisRun
+	childTask    string
+	checkAttempt string
 }
 
 func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pendingRun {
@@ -721,7 +810,7 @@ func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pen
 	fields := map[string]any{"labels": []string{"legion"}}
 	if opt.place == ancestorMember {
 		run.owner = r.create(asSession, names[2], labelled)
-		r.admit(run.owner.Key)
+		run.parentGrant = r.admit(run.owner.Key)
 		fields["parent"] = run.owner.Key
 	}
 	run.parent, _ = r.ancestor(names[1], fields, "p1", "p2", "p3")
@@ -735,6 +824,7 @@ func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pen
 	case ancestorLive:
 		run.parentGrant = r.admit(run.parent.Key)
 	case ancestorMember:
+		r.bindBasisChild(run.owner.Key, run.parent.Key, run.parentGrant)
 		r.setStatus(run.parent.Key, "todo")
 		testwait.Eventually(t, "the daemon to record "+run.parent.Key+" as a member of "+run.owner.Key+"'s tree", func() bool {
 			recorded := readIssue(t, r.pool, run.parent.Key)
@@ -757,18 +847,19 @@ func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pen
 	if opt.openedBefore || opt.member != "" {
 		r.writeDocument(run.root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(run.parent.Key, "p2")}}))
 		r.registerBasis(run.grant(), run.root, 1, run.parent, run.basisVersion, basisReason)
-		r.openedOnBasis(run.root, run.parent, 1, run.basisVersion)
+		r.basisGateOpened(run.root, run.parent, 1, run.basisVersion)
 		r.dispatchRowsDone(run.root.Key)
 		if opt.member != "" {
 			run.member = r.create(asPerson, opt.member, map[string]any{"labels": []string{"legion"}, "parent": run.root.Key})
-			r.setStatus(run.member.Key, "todo")
-			settled(t, r.d, "start the first phase of "+run.member.Key+", a member of "+run.root.Key+"'s tree, and move "+run.root.Key+" to awaiting_children", func(s api.State) bool {
-				return s.Issues[run.member.Key].Phase == phase.Planning && s.Issues[run.member.Key].Tree == run.root.Key &&
-					s.Issues[run.root.Key].Phase == phase.AwaitingChildren
-			})
+			run.childTask = r.bindBasisChild(run.root.Key, run.member.Key, run.grant)
+			r.basisOpenChild(run.root.Key, run.member.Key)
 		}
 		if opt.openedBefore {
-			r.moveRecord(run.root.Key, phase.Implementing)
+			r.selectBasisPlan(run.root.Key, run.grant, ":::plan_task{#check role=\"tester\" merges=\"false\"}\nCheck the design's working limits.\n:::\n")
+			testwait.Eventually(t, "Dispatch to grant the check's first attempt", func() bool {
+				run.checkAttempt = r.basisTaskAttempt(run.root.Key)
+				return run.checkAttempt != ""
+			})
 		}
 		run.rootVersion = r.editDocument(run.root.PrimaryArtifactID, insertParagraph("The second version narrows the work."))
 		r.quiet(run.root.Key)
@@ -814,6 +905,12 @@ func (r *personHandoverRig) pendingRegistered(run basisRun, ask string, standing
 	if gate := r.gates(run.root.Key)[record.DesignStepSpec]; !gate.PendingOnBasis() || record.GateOpen(gate) || gate.Basis.Pending.Ask != ask ||
 		gate.Basis.Version != run.basisVersion {
 		t.Fatalf("the spec row of %s = %+v, want it closed, pending on %s", run.root.Key, gate, ask)
+	}
+	snapshot := r.basisWorkflow(run.parent.Key)
+	if !slices.ContainsFunc(snapshot.Asks, func(a dispatch.WorkflowAsk) bool {
+		return a.ID == ask && a.Revision > 0
+	}) {
+		t.Fatalf("Dispatch workflow of %s lacks the exact approval request %s: %+v", run.parent.Key, ask, snapshot.Asks)
 	}
 	issue := state.Issues[run.root.Key]
 	slotted := issue.Slot != nil && slices.Contains(state.Admission.Active, run.root.Key)
@@ -958,8 +1055,8 @@ func testPendingBasisWaitResolution(t *testing.T) {
 		t.Fatalf("the state serves %s's treeRuns = %v while its tree runs, want true", approved.parent.Key, runs)
 	}
 	r.approve(approved.parent.PrimaryArtifactID)
-	_, message := r.openedOnBasis(approved.root, approved.parent, 1, approved.basisVersion)
-	r.openedOnBasis(approved.sibling.root, approved.parent, 1, approved.basisVersion)
+	message := r.basisGateOpened(approved.root, approved.parent, 1, approved.basisVersion)
+	r.basisGateOpened(approved.sibling.root, approved.parent, 1, approved.basisVersion)
 	t.Logf("the person's approval of version %d of %s opened %s and %s; the message on %s:\n%s", approved.basisVersion, approved.parent.Key,
 		approved.root.Key, approved.sibling.root.Key, approved.root.Key, message)
 }
@@ -994,25 +1091,18 @@ func testPendingBasisWaitEndings(t *testing.T, requestActions bool) {
 		{"P losing the legion label", []string{"Pothole report triage", "Pavement repair initiative"}, "", func(run pendingRun) {
 			r.patch(run.parent.Key, asPerson, map[string]any{"labels": []string{"waves"}})
 		}},
-		{"P in Dispatch's retro after the daemon refused its sign-off", []string{"Recycling bin sensor", "Citywide waste reduction"}, "", func(run pendingRun) {
-			r.refuseSignOff(run)
+		{"P in Dispatch's retro while its open child blocks verified close", []string{"Recycling bin sensor", "Citywide waste reduction"}, "", func(run pendingRun) {
+			r.basisOpenChild(run.parent.Key, run.root.Key)
 			r.setStatus(run.parent.Key, "retro")
 		}},
-		{"the daemon's move of P into merging", []string{"Fountain pump controller", "Public square renewal"}, "", func(run pendingRun) {
-			implementer := r.roleToken(run.parent.Key, claim.RoleImplementer)
-			r.moveRecord(run.parent.Key, phase.Retro)
-			if err := store.Transact(t.Context(), r.pool, func(_ context.Context, tx pgx.Tx) error {
-				return record.NewStore().PutPhase(t.Context(), tx, record.PhaseRow{Issue: run.parent.Key, Role: claim.RoleImplementer, Claim: implementer})
-			}); err != nil {
-				t.Fatalf("record the implementer's retro phase of %s: %v", run.parent.Key, err)
+		{"Dispatch rejects a fresh positional retro and P later enters retro", []string{"Fountain pump controller", "Public square renewal"}, "", func(run pendingRun) {
+			document := r.writeDocument(run.parent.Key, "plan.md", planOf("implementer", "tester"))
+			answer := r.givePlan(run.parent.Key, document, run.parentGrant)
+			if answer.status != http.StatusConflict || answer.failure.Code != "PLAN_REFUSED" || !strings.Contains(answer.failure.Error, "Give each runnable task one role") {
+				t.Fatalf("new positional plan on %s = %d %+v, want the task-form refusal", run.parent.Key, answer.status, answer.failure)
 			}
-			if done := r.applyAsTheDaemon("api", "retro-"+run.parent.Key, intake.HandoffComplete{Issue: run.parent.Key, Role: claim.RoleImplementer,
-				Claim: implementer, Generation: r.record(run.parent.Key).Generation, Summary: "Retro written.", Commit: "retro"}); done.Refusal != nil {
-				t.Fatalf("the retro completion of %s = %+v, want it applied", run.parent.Key, done.Refusal)
-			}
-			if standing := r.record(run.parent.Key).Phase; standing != phase.Merging {
-				t.Fatalf("%s stands at %s after its retro completed, want merging", run.parent.Key, standing)
-			}
+			r.pendingRegistered(run.basisRun, run.ask, phase.Admitted)
+			r.setStatus(run.parent.Key, "retro")
 		}},
 		{"the person's changes request on R's own document", []string{"Library return chute", "Neighbourhood reading rooms"}, "user:smoke", func(run pendingRun) {
 			r.requestChanges(run.root.PrimaryArtifactID, "Name the fallback.")
@@ -1048,7 +1138,7 @@ func testPendingBasisExistingTrees(t *testing.T) {
 	r.pendingRegistered(own.basisRun, own.ask, phase.Admitted)
 	r.approve(own.root.PrimaryArtifactID)
 	state, body := settled(t, r.d, "open the spec step of "+own.root.Key+" on the person's approval of its own document", func(s api.State) bool {
-		return stepOf(s, own.root.Key).Status == api.GatedStepApproved && s.Issues[own.root.Key].Phase == phase.Planning
+		return stepOf(s, own.root.Key).Status == api.GatedStepApproved
 	})
 	if step := stepOf(state, own.root.Key); step.Basis != nil {
 		t.Fatalf("the spec step of %s = %+v (basis %+v), want it open on the person's approval with no basis\nstate %s", own.root.Key, step, step.Basis, body)
@@ -1062,30 +1152,28 @@ func testPendingBasisExistingTrees(t *testing.T) {
 
 	before := r.pendingWorld([]string{"Bridge cable tensioner", "Estuary crossing works"}, pendingOptions{place: ancestorLive, openedBefore: true})
 	r.registerOn(before.basisRun)
-	r.pendingRegistered(before.basisRun, before.ask, phase.Implementing)
+	r.pendingRegistered(before.basisRun, before.ask, phase.Admitted)
 	r.approve(before.parent.PrimaryArtifactID)
-	r.reopenedOnPending(before.basisRun, phase.Implementing)
-	t.Logf("%s, implementing, opened again at its version %d on %s's version %d", before.root.Key, before.rootVersion, before.parent.Key, before.basisVersion)
+	r.reopenedOnPending(before.basisRun, phase.Admitted)
+	if after := r.basisTaskAttempt(before.root.Key); after != before.checkAttempt {
+		t.Fatalf("reopening the basis gate changed %s's check custody from %s to %s", before.root.Key, before.checkAttempt, after)
+	}
 
 	member := r.pendingWorld([]string{"Ski lift ticketing", "Mountain resort upgrade"}, pendingOptions{place: ancestorLive, member: "Gondola cabin heater"})
 	r.registerOn(member.basisRun)
-	r.pendingRegistered(member.basisRun, member.ask, phase.AwaitingChildren)
-	mark := r.markOpening(member.root.Key, member.member.Key, record.AudienceHolder, claim.Agent(claim.RolePlanner))
+	r.pendingRegistered(member.basisRun, member.ask, phase.Admitted)
 	r.approve(member.parent.PrimaryArtifactID)
-	r.reopenedOnPending(member.basisRun, phase.AwaitingChildren)
-	testwait.Eventually(t, "the daemon to tell the planner of "+member.member.Key+" the opening on the ancestor's approval", func() bool {
-		return r.openingTold(mark)
-	})
-	if standing := r.record(member.member.Key).Phase; standing != phase.Planning {
-		t.Fatalf("the member %s stands at %s after its root's step opened again, want planning", member.member.Key, standing)
+	r.reopenedOnPending(member.basisRun, phase.Admitted)
+	if binding := r.basisChildBinding(member.root.Key, member.member.Key); binding != member.childTask {
+		t.Fatalf("reopening the basis gate changed %s's child task from %s to %s", member.member.Key, member.childTask, binding)
 	}
-	t.Logf("%s opened again on version %d of %s with its member %s in planning, told the opening", member.root.Key, member.basisVersion, member.parent.Key, member.member.Key)
+	r.basisOpenChild(member.root.Key, member.member.Key)
 
 	nested := r.pendingWorld([]string{"Weather balloon tracker", "Atmospheric sampling", "National forecasting overhaul"}, pendingOptions{place: ancestorMember})
 	r.registerOn(nested.basisRun)
 	r.pendingRegistered(nested.basisRun, nested.ask, phase.Admitted)
 	r.approve(nested.parent.PrimaryArtifactID)
-	r.openedOnBasis(nested.root, nested.parent, 1, nested.basisVersion)
+	r.basisGateOpened(nested.root, nested.parent, 1, nested.basisVersion)
 
 	onBacklog := r.pendingWorld([]string{"Seed vault humidity", "Agricultural heritage archive"}, pendingOptions{place: ancestorOnBacklog})
 	r.registerOn(onBacklog.basisRun)
@@ -1093,8 +1181,8 @@ func testPendingBasisExistingTrees(t *testing.T) {
 	r.handovers.hold(onBacklog.parent.Key, 1)
 	r.approve(onBacklog.parent.PrimaryArtifactID)
 	started := r.launchedArchitect(onBacklog.parent.Key)
-	r.openedOnBasis(onBacklog.root, onBacklog.parent, 1, onBacklog.basisVersion)
-	r.restsOn(onBacklog.parent.Key, onBacklog.root.Key, phase.Planning)
+	r.basisGateOpened(onBacklog.root, onBacklog.parent, 1, onBacklog.basisVersion)
+	r.restsOn(onBacklog.parent.Key, onBacklog.root.Key, phase.Admitted)
 	t.Logf("the person's approval of %s on the backlog opened %s and admitted %s, whose architect holds its start task %s of generation %d while %s rests on it",
 		onBacklog.parent.Key, onBacklog.root.Key, onBacklog.parent.Key, started.ID, started.Generation, onBacklog.root.Key)
 }
@@ -1126,7 +1214,7 @@ func testPendingBasisRecoveryAndRegistration(t *testing.T) {
 	r.boot()
 	testwait.Eventually(t, "the consumer to deliver and drop the person's approval of "+restarted.parent.Key, func() bool { return drop.count() == dropped+1 })
 	r.applied(r.newestEvent(restarted.parent.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == downApproval.Version }))
-	r.openedOnBasis(restarted.root, restarted.parent, 1, restarted.basisVersion)
+	r.basisGateOpened(restarted.root, restarted.parent, 1, restarted.basisVersion)
 	t.Logf("the boot's pending-basis read opened %s on the approval the consumer dropped", restarted.root.Key)
 
 	window := r.pendingWorld([]string{"Reservoir level gauge", "Upland water security"}, pendingOptions{place: ancestorLive})
@@ -1145,7 +1233,7 @@ func testPendingBasisRecoveryAndRegistration(t *testing.T) {
 	}
 	r.pendingRegistered(window.basisRun, window.ask, phase.Admitted)
 	held.release(window.root.Key)
-	r.openedOnBasis(window.root, window.parent, 1, window.basisVersion)
+	r.basisGateOpened(window.root, window.parent, 1, window.basisVersion)
 	t.Logf("the approval inside the registration's window reached %s only through its pending seed", window.root.Key)
 
 	for _, tc := range []struct {
@@ -1159,7 +1247,7 @@ func testPendingBasisRecoveryAndRegistration(t *testing.T) {
 		r.registerOn(header.basisRun)
 		r.pendingRegistered(header.basisRun, header.ask, phase.Admitted)
 		r.approve(header.parent.PrimaryArtifactID)
-		r.openedOnBasis(header.root, header.parent, 1, header.basisVersion)
+		r.basisGateOpened(header.root, header.parent, 1, header.basisVersion)
 		r.dispatchRowsDone(header.root.Key)
 		asked := r.requestChanges(header.parent.PrimaryArtifactID, "Split p4 into two.")
 		r.quiet(header.parent.Key)
@@ -1180,12 +1268,12 @@ func testPendingBasisRecoveryAndRegistration(t *testing.T) {
 	if answer := releasedAnswer(t, answered); answer.err != nil || answer.status != http.StatusOK {
 		t.Fatalf("the held registration of %s = %d %s (%v), want 200", inside.root.Key, answer.status, answer.body, answer.err)
 	}
-	r.openedOnBasis(inside.root, inside.parent, 1, inside.basisVersion)
+	r.basisGateOpened(inside.root, inside.parent, 1, inside.basisVersion)
 	r.basisChangesTold(inside.basisRun, asked, true)
 
 	later := r.pendingWorld([]string{"Planetarium seat booking", "Science museum expansion"}, pendingOptions{place: ancestorLive, noV4: true})
 	r.registerOn(later.basisRun)
-	r.openedOnBasis(later.root, later.parent, 1, later.basisVersion)
+	r.basisGateOpened(later.root, later.parent, 1, later.basisVersion)
 	r.dispatchRowsDone(later.root.Key)
 	r.writeDocument(later.parent.Key, "verification.md", checksMarkdown(verificationCheck{id: "pk1", serves: []string{specBlock(later.parent.Key, "p1")}}))
 	request := r.requestApprovalWithVerification(later.parent.PrimaryArtifactID, "The Verification document is new; the spec stands at version 3.")
