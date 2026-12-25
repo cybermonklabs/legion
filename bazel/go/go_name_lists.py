@@ -424,12 +424,19 @@ def group_names(path: Path) -> tuple:
     and a failure of this reader, of Python's parser or of the file's own bytes becomes a refusal
     of its own (read_group_file, read_statement), so no input ends this check by raising and no
     refusal stands in for a name: the names a file's lines hold are reported whatever else it
-    holds."""
+    holds. A path the file system presents as something other than a readable file, a directory, a
+    dangling or looping symlink, a named pipe or a file this process cannot open, is one refusal of
+    that path, and the other files' findings stand."""
+    if not path.is_file():
+        return [], [(1, "a path that is no file this check can read (a directory, a dangling or looping symlink, "
+                        "a pipe or a device)")]
     try:
-        text = path.read_text()
+        text = path.read_bytes().decode()
     except UnicodeDecodeError as error:
         text = path.read_bytes().decode(errors="replace")
         return sorted(line_names(text)), [(1, f"bytes this check cannot read as UTF-8 text ({error.reason})")]
+    except OSError as error:
+        return [], [(1, f"a path this check cannot read as a file ({error.strerror or type(error).__name__})")]
     names = line_names(text)
     try:
         built, unread = read_group_file(text, path, {name for _, name in names})
