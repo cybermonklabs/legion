@@ -188,9 +188,17 @@ func (s *Postgres) MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by
 	return writeIssueStopSource(ctx, tx, keys, "", by)
 }
 
-// ResumeStopped clears the stop of each target held by the issue being resumed.
-func (s *Postgres) ResumeStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error) {
-	return writeIssueStopSource(ctx, tx, keys, by, "")
+// ResumeStopped clears the stop of the explicitly resumed issue.
+func (s *Postgres) ResumeStopped(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
+	tag, err := tx.Exec(ctx, `update issues set stopped_by = '' where key = $1 and stopped_by <> ''`, key)
+	if err != nil {
+		return nil, fmt.Errorf("clear the stop source of %s: %w", key, err)
+	}
+	noteRowsWritten(ctx, tag)
+	if tag.RowsAffected() == 0 {
+		return nil, nil
+	}
+	return []string{key}, nil
 }
 
 func writeIssueStopSource(ctx context.Context, tx pgx.Tx, keys []string, previous, source string) ([]string, error) {

@@ -371,15 +371,15 @@ func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.W
 	if !snapshot.Open || !stop && !resume {
 		return nil
 	}
-	targets, err := q.lifecycleIssues(ctx, hint.Issue)
+	event := intake.DispatchEventID(hint.Event)
+	var targets []string
+	if stop {
+		targets, err = q.lifecycleIssues(ctx, hint.Issue)
+	} else {
+		err = q.requireStopRelease(ctx, snapshot, event)
+	}
 	if err != nil {
 		return err
-	}
-	event := intake.DispatchEventID(hint.Event)
-	if resume {
-		if err := q.requireStopReleases(ctx, snapshot, targets, event); err != nil {
-			return err
-		}
 	}
 	records := q.work.records
 	var changed []string
@@ -391,7 +391,7 @@ func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.W
 		if stop {
 			changed, err = records.MarkStopped(ctx, tx, targets, hint.Issue)
 		} else {
-			changed, err = records.ResumeStopped(ctx, tx, targets, hint.Issue)
+			changed, err = records.ResumeStopped(ctx, tx, hint.Issue)
 		}
 		return err
 	}); err != nil {
@@ -409,58 +409,38 @@ func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.W
 	return nil
 }
 
-func (q *taskIssueQueue) requireStopReleases(ctx context.Context, source dispatch.WorkflowSnapshot, targets []string, event string) error {
-	type stopCustody struct {
-		Issue   string
-		TeamRun string
-	}
-	teams, err := store.ReadOnly(ctx, q.work.pool, "read local custody affected by the stop", func(ctx context.Context, tx pgx.Tx) ([]stopCustody, error) {
-		rows, err := tx.Query(ctx, `
-			select i.key, c.team_run::text from issues i
+func (q *taskIssueQueue) requireStopRelease(ctx context.Context, snapshot dispatch.WorkflowSnapshot, event string) error {
+	team, err := store.ReadOnly(ctx, q.work.pool, "read local custody affected by the stop", func(ctx context.Context, tx pgx.Tx) (string, error) {
+		var team string
+		err := tx.QueryRow(ctx, `
+			select c.team_run::text from issues i
 			join task_issue_custody c on c.issue = i.key
-			where i.key = any($1::text[]) and i.stopped_by = $2
-			  and not exists (select 1 from processed_events where source = 'dispatch' and event_id = $3)`,
-			targets, source.Issue, event)
-		if err != nil {
-			return nil, err
+			where i.key = $1 and i.stopped_by <> ''
+			  and not exists (select 1 from processed_events where source = 'dispatch' and event_id = $2)`,
+			snapshot.Issue, event).Scan(&team)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", nil
 		}
-		return pgx.CollectRows(rows, pgx.RowToStructByPos[stopCustody])
+		return team, err
 	})
-	if err != nil {
+	if err != nil || team == "" {
 		return err
 	}
-	var releasing []string
-	for _, team := range teams {
-		current := source
-		if team.Issue != source.Issue {
-			current, err = q.client.WorkflowSnapshot(ctx, team.Issue)
+	for _, slot := range snapshot.Tasks {
+		if slot.Cancelled || slot.Attempt == "" || slot.TeamRun != team {
+			continue
+		}
+		if slot.ClosedAt != nil {
+			ended, err := q.work.closedTaskGrantEnded(ctx, snapshot, slot)
 			if err != nil {
 				return err
 			}
-			if current.Issue != team.Issue || current.Project != source.Project {
-				return fmt.Errorf("received workflow %s from project %s while checking releases for %s", current.Issue, current.Project, team.Issue)
-			}
-		}
-		for _, slot := range current.Tasks {
-			if slot.Cancelled || slot.Attempt == "" || slot.TeamRun != team.TeamRun {
+			if ended {
 				continue
 			}
-			if slot.ClosedAt != nil {
-				ended, err := q.work.closedTaskGrantEnded(ctx, current, slot)
-				if err != nil {
-					return err
-				}
-				if ended {
-					continue
-				}
-			}
-			releasing = append(releasing, team.Issue)
-			q.wakeLifecycleIssue(ctx, team.Issue)
-			break
 		}
-	}
-	if len(releasing) != 0 {
-		return fmt.Errorf("resume of %s waits for local task custody to be released in %v", source.Issue, releasing)
+		q.wakeLifecycleIssue(ctx, snapshot.Issue)
+		return fmt.Errorf("resume of %s waits for its local task custody to be released", snapshot.Issue)
 	}
 	return nil
 }
