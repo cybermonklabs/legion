@@ -861,7 +861,7 @@ func TestStandsForUnstartedClaim(t *testing.T) {
 			var stands bool
 			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				var e error
-				stands, e = StandsForUnstartedClaim(ctx, tx, tc.issue, record.OutOfWorkflow, nil)
+				stands, e = StandsForUnstartedClaim(ctx, tx, tc.issue, record.OutOfWorkflow)
 				return e
 			}); err != nil {
 				t.Fatalf("read whether %s stands: %v", tc.issue, err)

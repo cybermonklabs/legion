@@ -3344,16 +3344,15 @@ func (r *outbox) leftWithUnstartedClaims(ctx context.Context, issue string, chec
 	if len(unstarted) == 0 {
 		return false, nil
 	}
-	var parked func(phase.Phase, string) bool
-	if checker {
-		parked = func(at phase.Phase, status string) bool {
-			return record.VerificationParked(record.Issue{Phase: at, Status: status})
-		}
-	}
 	var stands bool
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if checker {
+			at, status, found, err := store.IssuePhaseAndStatusForShare(ctx, tx, issue)
+			stands = found && !record.VerificationParked(record.Issue{Phase: at, Status: status})
+			return err
+		}
 		var err error
-		stands, err = store.StandsForUnstartedClaim(ctx, tx, issue, record.OutOfWorkflow, parked)
+		stands, err = store.StandsForUnstartedClaim(ctx, tx, issue, record.OutOfWorkflow)
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("read %s again for the %d claims of it no start has run against: %w", issue, len(unstarted), err)
