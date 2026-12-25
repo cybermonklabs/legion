@@ -19,6 +19,7 @@ go_library(
         "prove_plan.go",
         "prove_rows.go",
         "prove_tree.go",
+        "provenance.go",
         "shrink.go",
         "write.go",
     ],
@@ -52,14 +53,22 @@ go_test(
         "patterns_test.go",
         "policy_test.go",
         "prove_golangci_test.go",
+        "provenance_fixture_test.go",
+        "provenance_inputs_test.go",
+        "provenance_test.go",
         "shrink_test.go",
         "write_test.go",
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + ["//tools/moves/cmd/crossing-provenance"],  # keep
     embed = [":dispatch-modules_lib"],
-    tools = ["go", "git"],  # keep
+    env = {"DISPATCH_CROSSING_PROVENANCE": "$(rlocationpath //tools/moves/cmd/crossing-provenance)"},  # keep
+    tools = [
+        "git",
+        "go",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
     ],
 )
@@ -79,18 +88,21 @@ go_test(
         "//:go_work",
         "//bazel/go:go_build_tags.py",
         "//packages/envoy:go_import_tree",
-        "//tools/moves/registry:all_files",
+        "//tools/moves/registry:tree",
         "@dispatch_crossing_base//:base",
     ],
     embed = [":dispatch-modules_lib"],
     env = {"DISPATCH_CROSSING_BASE_STATE": "$(rlocationpath @dispatch_crossing_base//:base)"},
-    env_inherit = ["DISPATCH_CROSSING_ROOT"],
+    gotags = ["bazel"],
     package_test_files = False,
     tags = ["block-network"],
-    tools = ["go", "source_tree"],
+    tools = [
+        "go",
+        "source_tree",
+    ],
+    visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/dispatch/tables",
         "//packages/envoy/testcheckout",
     ],
-    visibility = ["//visibility:public"],
 )

@@ -191,9 +191,18 @@ The three share one module, which pins their dependency versions, and one image;
   It reads every eligible Go file, tests and the separate `infra/` module included, regardless of build constraints, and reads Linux arm64 and Darwin arm64 files under every derived tag set.
   Dispatch includes its module notes' claims and the future Dispatch trees named by `dispatchTrees`, except the shared sleep-rule tools.
   A crossing import needs an exact file/import/rule line in `cmd/dispatch-modules/crossing.txt`.
-  Shared kits in `cmd/dispatch-modules/shared-kits.txt` have importers in at least two products and no product owner; a component note's path claim alone makes no product owner.
-  Both lists only shrink against the staged `@dispatch_crossing_base` bytes; a missing comparison input fails.
-  A newly carried move map can rewrite only the list it names exactly in `non_go_targets`, preserving a crossing's rule and remover.
+  Shared kits in `cmd/dispatch-modules/shared-kits.txt` have independent importers in at least two products and no product owner; Dispatch need not be one of them.
+  A kit's own tests do not count as another product.
+  Another component's path claim alone makes no product owner, while Dispatch's module notes identify Dispatch-owned packages and explicit Cipher roots remain Cipher-owned.
+  Both lists only shrink against the staged `@dispatch_crossing_base` bytes; a missing comparison input or a base holding only one list fails.
+  A newly carried move map can transport only the list it names exactly in `non_go_targets`, using the actual ordered kind transforms before patches.
+  Every map invalidates consumed origins, even when it names neither list; only exact list authority grants successor identities.
+  Native comparisons and comparison-base staging invoke `tools/moves/cmd/crossing-provenance`, which uses the carry's transforms and emits versioned origin data.
+  The sandbox reads those staged records without Git or a tools-module Go import, and refuses missing records or mismatched base lists and registry inputs.
+  Registry inputs include files below Bazel subpackages.
+  A snapshot with map origins is bound to the independently selected `REGISTRY_HEAD_SHA`, so identical files from another history cannot reuse its ordering.
+  The crossing's identity is its file, import and rule; its remover is allocation metadata, not identity.
+  Renames replace identities, while split or extraction fanout needs the moved content's origin rather than a source/destination path match.
   The local command uses the same classifier and comparator with `check --exact --base <commit>`.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 

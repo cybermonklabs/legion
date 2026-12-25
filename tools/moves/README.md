@@ -84,7 +84,21 @@ In a jj workspace, it uses the name and email from jj for the merge commit.
 It does not run Git commit hooks or use jj's signing configuration.
 In a partial clone a blob the merge needs is fetched with the repository's own configuration alone: for a private repository, set its credential helper in the repository (`git config credential.helper <helper>`).
 
-The Bazel tests for the carry command, carry, check, transform and the TypeScript bridge use a read-only installation from the bridge's `bun.lock`. Only the bridge's reinstall test runs `bun install`, from declared download inputs. Routine split and join fixtures run as Bazel-built executables. Tests that compile or vet a moved Go tree or run a splitter from registry source use a private cache seeded by Bazel.
+The Bazel tests for the carry command, carry, check, transform and the TypeScript bridge use a read-only installation from the bridge's `bun.lock`.
+Only the bridge's reinstall test runs `bun install`, from declared download inputs.
+Routine split and join fixtures run as Bazel-built executables.
+Tests that compile or vet a moved Go tree or run a splitter from registry source use a private cache seeded by Bazel.
+
+### Import origins for crossing comparisons
+
+`go -C tools run ./moves/cmd/crossing-provenance [--no-lazy-fetch] <checkout> <base> <list path>...` emits versioned JSON for the crossing-list comparator.
+It records import origins from each newly added map's kind transform, then applies the map's patches to advance to the next map.
+Patches can remove an origin but cannot establish one for an added import.
+Committed maps follow carry history order; at most one uncommitted map can follow them.
+The output binds the selected base-list bytes and each map's registry inputs.
+Native `dispatch-modules --base` and comparison-base staging use this producer; the sandbox consumes the staged JSON without importing the tools module or running Git.
+`DISPATCH_CROSSING_PROVENANCE` can name a prebuilt executable in place of `go run`.
+`--no-lazy-fetch` refuses missing Git objects without contacting the configured promisor; staging passes it unless `--fetch-missing-blobs` was selected.
 
 ## The map
 

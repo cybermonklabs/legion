@@ -29,13 +29,29 @@ func stagedGitBase(t *testing.T, root, commit string) string {
 			files["named"] += file + "\x00"
 		}
 	}
+	c := &checker{repo: repository{root: root}, fsys: os.DirFS(root)}
+	base, err := c.loadCrossingBase(checkOptions{base: commit})
+	if err == nil && base.hasCrossing && base.hasKits {
+		added, err := c.addedMaps(base)
+		if err == nil && len(added) > 0 {
+			ensureProvenanceFixture(t)
+			data, err := produceCrossingOrigins(root, commit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files["origins.json"] = string(data)
+		}
+	}
 	putFiles(t, dir, files)
 	return filepath.Join(dir, "state")
 }
 
 func TestCheckBaseRejectsMissingOrMismatchedSnapshots(t *testing.T) {
 	t.Parallel()
-	root, commit := committedBase(t, crossingRepo(nil, nil), nil)
+	root, commit := committedBase(t, crossingRepo(nil, nil), func(root string) {
+		removeFiles(t, root, fixtureCrossingList, fixtureKits)
+	})
+	putFiles(t, root, map[string]string{fixtureCrossingList: "", fixtureKits: "internal/clock\n"})
 	for _, tc := range []struct {
 		name string
 		edit func(*testing.T, string)
@@ -55,7 +71,10 @@ func TestCheckBaseRejectsMissingOrMismatchedSnapshots(t *testing.T) {
 		}, "NUL-terminated"},
 		{"unsafe membership", func(t *testing.T, dir string) { putFiles(t, dir, map[string]string{"named": "../manifest.json\x00"}) }, "invalid, duplicate or unsorted"},
 		{"malformed base list", func(t *testing.T, dir string) {
-			putFiles(t, dir, map[string]string{"files/" + crossingBasePaths[0]: "bad\n"})
+			putFiles(t, dir, map[string]string{
+				"files/" + crossingBasePaths[0]: "bad\n",
+				"files/" + crossingBasePaths[1]: "internal/clock\n",
+			})
 		}, "at staged dispatch_crossing_base:1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -84,34 +103,37 @@ func TestCheckRefusesOwnedAndOneProductKits(t *testing.T) {
 		})
 	}
 }
-func TestCheckBaseBootstrapsOnlyTheMissingList(t *testing.T) {
+func TestCheckBaseRejectsPartialLists(t *testing.T) {
 	t.Parallel()
 	line := "cmd/listener/main_test.go internal/dispatch/asks " + stayRule + " rm-cut-listener\n"
-	for _, missing := range []string{fixtureCrossingList, fixtureKits} {
-		t.Run(missing, func(t *testing.T) {
-			root, commit := committedBase(t, crossingRepo(map[string]string{tables.EnvoyTree + "/cmd/listener/main_test.go": "internal/dispatch/asks"}, map[string]string{fixtureCrossingList: line}), func(root string) {
-				removeFiles(t, root, missing)
+	for _, tc := range []struct {
+		name     string
+		missing  string
+		crossing string
+		kits     string
+	}{
+		{"missing crossing list", fixtureCrossingList, line, "internal/clock\n"},
+		{"missing kit list", fixtureKits, line, "internal/clock\n"},
+		{"only empty crossing list", fixtureKits, "", "internal/clock\n"},
+		{"only empty kit list", fixtureCrossingList, line, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			imports := map[string]string{}
+			if tc.crossing != "" {
+				imports[tables.EnvoyTree+"/cmd/listener/main_test.go"] = "internal/dispatch/asks"
+			}
+			repo := crossingRepo(imports, map[string]string{fixtureCrossingList: tc.crossing, fixtureKits: tc.kits})
+			if tc.kits == "" {
+				repo[dispatchDir+"/asks/clock.go"] = "package asks\n"
+				repo[tables.EnvoyTree+"/cmd/listener/clock.go"] = "package main\n"
+			}
+			root, commit := committedBase(t, repo, func(root string) {
+				removeFiles(t, root, tc.missing)
 			})
-			putFiles(t, root, map[string]string{
-				fixtureCrossingList: line + "cmd/listener/added_test.go internal/dispatch/asks " + stayRule + " rm-cut-listener\n",
-				fixtureKits:         "internal/bus\ninternal/clock\n",
-				tables.EnvoyTree + "/cmd/listener/added_test.go": "package main\n\nimport _ \"" + fixtureMod + "/internal/dispatch/asks\"\n",
-				tables.EnvoyTree + "/cmd/listener/bus.go":        "package main\n\nimport _ \"" + fixtureMod + "/internal/bus\"\n",
-				dispatchDir + "/asks/bus_test.go":                "package asks\n\nimport _ \"" + fixtureMod + "/internal/bus\"\n",
-			})
+			putFiles(t, root, map[string]string{fixtureCrossingList: tc.crossing, fixtureKits: tc.kits})
 			mustWrite(t, root)
 			for _, result := range checkAgainst(t, root, commit) {
-				if missing == fixtureCrossingList {
-					requireFailure(t, result, "does not name the kit internal/bus")
-					if strings.Contains(result.stderr, "holds no line") {
-						t.Errorf("missing crossing list was not bootstrapped: %s", result.stderr)
-					}
-				} else {
-					requireFailure(t, result, "holds no line cmd/listener/added_test.go")
-					if strings.Contains(result.stderr, "does not name the kit") {
-						t.Errorf("missing kit list was not bootstrapped: %s", result.stderr)
-					}
-				}
+				requireFailure(t, result, "base "+commit+" is partial", "both "+crossingListFile+" and "+kitsFile, "or neither list")
 			}
 		})
 	}

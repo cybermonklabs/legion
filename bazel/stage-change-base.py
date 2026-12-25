@@ -30,12 +30,33 @@ def declarations(module):
         name = config.get("name", "")
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*", name) or name in repos:
             raise ValueError(f"{module}:{stmt.lineno}: invalid or duplicate change_base name {name!r}")
-        if config.keys() - {"name", "archive", "names", "paths"} or not config.get("paths"):
+        if config.keys() - {"name", "archive", "names", "paths", "move_origins"} or not config.get("paths"):
             raise ValueError(f"{module}:{stmt.lineno}: invalid change_base attributes for {name}")
         repos[name] = {"archive": False, "names": [], **config}
     if not repos:
         raise ValueError(f"{module}: no change_base declarations")
     return repos
+
+
+def move_origins(root, commit, payload, config, env):
+    present = [(payload / "files" / path).is_file() for path in config["paths"]]
+    if not any(present):
+        return
+    if not all(present):
+        raise ValueError("move_origins requires all selected base lists or none")
+    named = (payload / "named").read_bytes().split(b"\0")
+    base_maps = {os.fsdecode(path) for path in named}
+    added = [path for path in (root / "tools/moves/registry").glob("*/manifest.json")
+             if path.relative_to(root).as_posix() not in base_maps]
+    if not added:
+        return
+    program = os.environ.get("DISPATCH_CROSSING_PROVENANCE")
+    command = [program] if program else ["go", "-C", root / "tools", "run", "./moves/cmd/crossing-provenance"]
+    if env.get("GIT_NO_LAZY_FETCH") == "1":
+        command.append("--no-lazy-fetch")
+    data = subprocess.check_output([*command, root, commit, *config["paths"]], env=env)
+    json.loads(data)
+    (payload / "origins.json").write_bytes(data)
 
 
 def materialize(root, files, listing, env):
@@ -92,9 +113,18 @@ def stage(root, commit, destination, fetch_missing_blobs, repository):
                 args.extend(["--name", pattern])
             listing = subprocess.check_output([*args, root, commit, payload, *config["paths"]], env=env)
             materialize(root, payload / "files", listing, env)
+            if config.get("move_origins"):
+                head = subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], env=env).decode().strip()
+                move_origins(root, commit, payload, config, env)
             if config["archive"]:
                 subprocess.run(["bash", HERE / "change-base-archive.sh", payload], check=True)
-            (payload / "snapshot.json").write_text(json.dumps({"commit": commit, **config}) + "\n")
+            snapshot = {"commit": commit, **config}
+            if config.get("move_origins"):
+                current_head = subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], env=env).decode().strip()
+                if current_head != head:
+                    raise ValueError(f"HEAD changed from {head} to {current_head} during staging. Stage again with HEAD unchanged.")
+                snapshot["head"] = head
+            (payload / "snapshot.json").write_text(json.dumps(snapshot) + "\n")
             with tarfile.open(staged / f"{name}.tar", "w", format=tarfile.GNU_FORMAT) as output:
                 for path in sorted(payload.rglob("*"), key=lambda p: os.fsencode(p.relative_to(payload))):
                     if not path.is_file():
