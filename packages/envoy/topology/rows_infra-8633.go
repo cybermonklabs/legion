@@ -53,7 +53,7 @@ var (
 
 const fanoutAuthorityKeyBytes = 140
 
-const fanoutStateBatchHeaderBytes = 284
+const fanoutStateBatchHeaderBytes = 429
 
 const fanoutHeaderCounted = "since nats-server v2.15.4 counts a message's header block against max_msg_size (INFRA-8633's architect, Envoy 2026-12-24: f21c7397)"
 
@@ -484,7 +484,7 @@ func rowsINFRA8633() []Store {
 			Writer:      "fan-out's partition owners and, in the read-once layout, its router (internal/fanout/store at " + fanoutLeadCommit + ")",
 			WriteRule:   "each partition's owner.<partition>, checkpoint.<partition>, authority.<partition>.<project>, context.<partition>.<sid>.<ctx> and nonce.<partition>.<copy id>, and the router's owner.router, checkpoint.router and routing.router.<sid>.<ctx>, each written in an atomic state batch conditional on the owner key's revision; a settled nonce key leaves by a purge marker with a 1-second Nats-TTL",
 			BackedUp:    true,
-			Source:      "packages/envoy/topology/fixed_infra-8633.go at " + fanoutLeadCommit + ", FanoutStateFixedSettings: one history, no age, max_value_size the authority state's encoded maximum, the largest value, plus its " + strconv.Itoa(fanoutStateBatchHeaderBytes) + "-byte state-batch header and the header its import adds (RequestInfoHeaderMaxBytes), " + fanoutHeaderCounted + ", atomic batch publishes and per-message TTLs; backed up, since fan-out relies on the restore procedure after a restore of the bucket (this issue's architect, Envoy 2026-12-21T19:55Z); the byte limit is Sizing's floor while a number of it is owed",
+			Source:      "FanoutStateFixedSettings (packages/envoy/topology/fixed_infra-8633.go): one history, no age, max_value_size the largest authority state's encoded maximum plus the largest state-batch header (FanoutStateBatchHeader), " + strconv.Itoa(fanoutStateBatchHeaderBytes) + " bytes including a checkpoint's witness, and the header its import adds (RequestInfoHeaderMaxBytes), " + fanoutHeaderCounted + ", atomic batch publishes and per-message TTLs; backed up, since fan-out relies on the restore procedure after a restore of the bucket; the byte limit is Sizing's floor while a number of it is owed",
 			Sizing:      &Sizing{Terms: fanoutRowTerms("KV_" + fanoutState), Source: fanoutSizingSource},
 		},
 		{

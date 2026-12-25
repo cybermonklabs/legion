@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The `envoy_fanout` message limit counts the largest state-batch header, 429 bytes
+  including checkpoint witness fields, in addition to the authority value bound and
+  the service import's Request-Info allowance. Stored-byte sizing continues to count
+  each record's stored headers without the import allowance.
+time: 2026-12-25T18:20:00Z
+custom:
+  Issue: INFRA-7052
