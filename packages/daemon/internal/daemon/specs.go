@@ -190,7 +190,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		if err != nil {
 			return runtime.SpawnSpec{}, err
 		}
-		if spec.Place, err = taskPlace(task.Placement, task.Task, task.Definition, c.Issue); err != nil {
+		if spec.Place, err = taskPlace(task.Placement, task.Task, c.Issue); err != nil {
 			return runtime.SpawnSpec{}, err
 		}
 	}

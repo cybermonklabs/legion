@@ -39,3 +39,32 @@ func TestASlugIsTheIdOrAHashOfIt(t *testing.T) {
 		}
 	}
 }
+
+func TestAPlaceSlugNamesTheWholePlaceKey(t *testing.T) {
+	shape := regexp.MustCompile(`^([a-z0-9]+(-[a-z0-9]+)*-)?[0-9a-f]{12}$`)
+	key := "SNCNY4BTIO-1/SNCNY4BTIO-1/plan-md#a@1"
+	slug := PlaceSlug(key)
+	if !shape.MatchString(slug) || !claim.IsTaskSlug(slug) {
+		t.Errorf("PlaceSlug(%q) = %q, want a readable name before 12 hex that is a task slug", key, slug)
+	}
+	if again := PlaceSlug(key); again != slug {
+		t.Errorf("PlaceSlug(%q) = %q and then %q, want one name for one key", key, slug, again)
+	}
+	if want := "sncny4btio-1-sncny4btio-1-"; !strings.HasPrefix(slug, want) {
+		t.Errorf("PlaceSlug(%q) = %q, want it to open with %q, the key a person reads", key, slug, want)
+	}
+	ahead := strings.Repeat("ab/", 12)
+	if first, second := PlaceSlug(ahead+"one"), PlaceSlug(ahead+"two"); first == second {
+		t.Errorf("two keys that differ only past the readable part gave the one slug %q", first)
+	}
+	for _, key := range []string{"", "/", "#@/", "LOCK", "join", "removing", strings.Repeat("A-1/b#", 500),
+		"S1-2/build", "S1-3/build", strings.Repeat("z", 500)} {
+		got := PlaceSlug(key)
+		if !shape.MatchString(got) || !claim.IsTaskSlug(got) {
+			t.Errorf("PlaceSlug(%q) = %q, want a task slug of a readable name and 12 hex", key, got)
+		}
+	}
+	if PlaceSlug("S1-2/build") == PlaceSlug("S1-3/build") {
+		t.Error("one task id taken from two issues gave one slug")
+	}
+}

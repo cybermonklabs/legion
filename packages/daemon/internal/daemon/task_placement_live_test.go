@@ -22,7 +22,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -107,23 +106,23 @@ func TestTaskPlacementInKindLive(t *testing.T) {
 		t.Fatalf("pod %s did not record origin's default-branch revision", issuePod.Name)
 	}
 
-	bound := func(workspace, task, id string) runtime.Place {
+	bound := func(workspace, task string) runtime.Place {
 		placement := report.Placement{Workspace: workspace, PlaceKey: taskPlacementIssue, Repository: roots.repo.String(), Revision: revision}
 		if workspace != string(runtime.PlaceIssue) {
 			placement.PlaceKey += "/" + task
 		}
-		place, err := taskPlace(placement, task, dispatch.WorkflowTask{ID: id}, taskPlacementIssue)
+		place, err := taskPlace(placement, task, taskPlacementIssue)
 		if err != nil {
 			t.Fatalf("the place of task %s bound to %s: %v", task, workspace, err)
 		}
 		return place
 	}
-	worktree, pod := bound("worktree", "task-b", "b"), bound("pod", "task-d", "d")
+	worktree, pod := bound("worktree", "task-b"), bound("pod", "task-d")
 	if arm == "drop-worktree" {
-		worktree = bound("issue", "task-b", "b")
+		worktree = bound("issue", "task-b")
 	}
 	if arm == "drop-pod" {
-		pod = bound("issue", "task-d", "d")
+		pod = bound("issue", "task-d")
 	}
 	b := spawnTaskPlacement(roots, claim.RoleImplementer, worktree)
 	d := spawnTaskPlacement(roots, claim.RoleTester, pod)

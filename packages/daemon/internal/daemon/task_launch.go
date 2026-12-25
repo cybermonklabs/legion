@@ -391,7 +391,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		runs := runtime.Place{}
 		if !architects {
-			if place, err := taskPlace(*confirmed.Placement, launch.Task, taskLaunchDefinition(snapshot, attempt), issue); err == nil {
+			if place, err := taskPlace(*confirmed.Placement, launch.Task, issue); err == nil {
 				runs = place
 			}
 		}

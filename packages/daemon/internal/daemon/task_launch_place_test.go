@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -11,12 +13,15 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const placedRevision = "afc27ea4919b09d87d4eded8c9fd40ff2636f666"
@@ -48,7 +53,7 @@ func TestATaskLaunchStartsWhereItsBindingPlacedIt(t *testing.T) {
 	c := supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-2", Role: claim.RoleImplementer}
 	chose := func(workspace string) *string { return &workspace }
 	own := func(kind runtime.PlaceKind) runtime.Place {
-		return runtime.Place{Kind: kind, Task: "block-b", Branch: "legion/S1-2.b", At: placedRevision}
+		return runtime.Place{Kind: kind, Task: "block-b", Branch: claim.TaskBranch("S1-2", stepplan.PlaceSlug("S1-2/block-b")), At: placedRevision}
 	}
 	for _, tc := range []struct {
 		name   string
@@ -85,7 +90,7 @@ func TestATaskLaunchStartsWhereItsBindingPlacedIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnSpec of a task S1-9's team took: %v", err)
 	}
-	if want := (runtime.Place{Kind: runtime.PlaceWorktree, Task: "block-b", Branch: "legion/S1-9.b", At: placedRevision}); spec.Place != want {
+	if want := (runtime.Place{Kind: runtime.PlaceWorktree, Task: "block-b", Branch: claim.TaskBranch("S1-9", stepplan.PlaceSlug("S1-2/block-b")), At: placedRevision}); spec.Place != want {
 		t.Fatalf("the place of a task S1-9's team took = %+v, want %+v, a copy of the team's issue it runs in", spec.Place, want)
 	}
 }
@@ -292,7 +297,8 @@ func TestARelaunchOfAPlacedTaskStartsInItsBindingsPlace(t *testing.T) {
 	if len(spawns) != 2 {
 		t.Fatalf("the death and the next launch spawned %d processes in all, want 2", len(spawns))
 	}
-	want := runtime.Place{Kind: runtime.PlaceWorktree, Task: "build", Branch: "legion/" + custodyTestIssue + ".build", At: placedRevision}
+	want := runtime.Place{Kind: runtime.PlaceWorktree, Task: "build", At: placedRevision,
+		Branch: claim.TaskBranch(custodyTestIssue, stepplan.PlaceSlug(custodyTestIssue+"/build"))}
 	for i, spawn := range spawns {
 		if spawn.Spec.Place != want {
 			t.Errorf("launch %d started at %+v, want %+v", i+1, spawn.Spec.Place, want)
@@ -607,5 +613,69 @@ func TestAPlacedTaskTheOwnerOwnsRunsInTheArchitectsLiveSession(t *testing.T) {
 				t.Errorf("the daemon's record of the launch is %q, want a line naming the issue's copy and the session %s", recorded, live.Session)
 			}
 		})
+	}
+}
+
+// One team that takes a task of one id from two issues works in two copies: Dispatch binds each
+// placement to a place key of its own, and the place names the branch of the copy and the
+// directory that branch takes, so neither team's work lands in the other's copy. A place key that
+// is already a task branch of the issue, which the import of a legacy run binds its launches to,
+// names that branch, so such a run goes on in the copy that holds its work.
+func TestOneTeamTakingOneTaskIDFromTwoIssuesWorksInTwoCopies(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the shipped prompts: %v", err)
+	}
+	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners}
+	team, err := workspace.Location(t.TempDir(), ghrepo.MustParse("acme/widgets"), "S1-9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	worktree := "worktree"
+	branches, copies := map[string]string{}, map[string]string{}
+	for _, tc := range []struct {
+		name     string
+		source   string
+		placeKey string
+		branch   string
+	}{
+		{name: "taken from S1-2", source: "S1-2", placeKey: "S1-2/build"},
+		{name: "taken from S1-3", source: "S1-3", placeKey: "S1-3/build"},
+		{name: "imported on the branch it holds", source: "S1-9", placeKey: "legion/S1-9.build", branch: "legion/S1-9.build"},
+	} {
+		sum := sha256.Sum256([]byte(tc.source + "/build/task-x"))
+		token, err := claim.AgentToken("s1", "S1-9", claim.Agent(fmt.Sprintf("task-%x", sum[:12])))
+		if err != nil {
+			t.Fatal(err)
+		}
+		launch := taskLaunchSpec{Task: "build", Outside: tc.source != "S1-9", Snapshot: dispatch.WorkflowSnapshot{Issue: tc.source},
+			Placement:  report.Placement{Workspace: worktree, PlaceKey: tc.placeKey, Repository: "acme/widgets", Revision: placedRevision},
+			Definition: dispatch.WorkflowTask{ID: "build", BlockID: "build", Role: "implementer", Workspace: &worktree}}
+		spec, err := s.SpawnSpec(withTaskLaunch(t.Context(), launch), supervise.Claim{Token: token, Issue: "S1-9", Tree: "S1-9", Role: claim.RoleImplementer})
+		if err != nil {
+			t.Fatalf("SpawnSpec of the task %s: %v", tc.name, err)
+		}
+		if tc.branch != "" && spec.Place.Branch != tc.branch {
+			t.Errorf("the task %s runs on branch %s, want %s, the branch its launch binding names", tc.name, spec.Place.Branch, tc.branch)
+		}
+		made, err := workspace.TaskLocation(team, spec.Place.Branch)
+		if err != nil {
+			t.Fatalf("the working copy of %s, the branch of the task %s: %v", spec.Place.Branch, tc.name, err)
+		}
+		branches[tc.name], copies[tc.name] = spec.Place.Branch, made.Dir
+	}
+	for _, one := range []string{"taken from S1-2", "taken from S1-3"} {
+		for _, other := range []string{"taken from S1-3", "imported on the branch it holds"} {
+			if one == other {
+				continue
+			}
+			if branches[one] == branches[other] {
+				t.Errorf("the task build %s and %s both run on branch %s, want a branch each", one, other, branches[one])
+			}
+			if copies[one] == copies[other] {
+				t.Errorf("the task build %s and %s both run in %s, want a working copy each", one, other, copies[one])
+			}
+		}
 	}
 }
