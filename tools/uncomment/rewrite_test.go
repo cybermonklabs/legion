@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -109,7 +111,7 @@ func Example() {
 	// literal output
 }
 `
-	checkRewrite(t, "example_test.go", src, want)
+	checkRewrite(t, "example.go", src, want)
 }
 
 func TestCgoPreamble(t *testing.T) {
@@ -264,14 +266,128 @@ func TestKeepsBrittleTestMarker(t *testing.T) {
 func TestRepositoryCommentConsumers(t *testing.T) {
 	t.Parallel()
 	checkRewrite(t, "packages/daemon/internal/api/contract_20261222000000_sample.go", "// Contract fixture.\n", "// Contract fixture.\n")
-	checkRewrite(t, "packages/envoy/internal/dispatch/api/sample.go",
-		"package api\n\n// Delete.\n// Calls refuseClosed here.\nfunc sample() {}\n",
-		"package api\n\n// Calls refuseClosed here.\nfunc sample() {}\n")
 	checkRewrite(t, "packages/envoy/internal/session/sample.go",
 		"package session\n\n// Repair on the next\n// registration.\nfunc sample() {\n\t// Delete.\n}\n",
 		"package session\n\n// Repair on the next\n// registration.\nfunc sample() {\n}\n")
 	checkRewrite(t, "scripts/daemon-contract.sh", "#!/usr/bin/env bash\n# Help printed by the command.\nset -eu\n# Delete.\ntrue\n",
 		"#!/usr/bin/env bash\n# Help printed by the command.\nset -eu\ntrue\n")
+}
+
+func TestGoCommandDocumentationIsNotAFileHeader(t *testing.T) {
+	t.Parallel()
+	const src = "// Command example prints a probe result.\npackage main\n"
+	checkRewrite(t, "main.go", src, src)
+	const named = "// legiond runs the Legion daemon.\npackage main\n\nfunc main() {}\n"
+	checkRewrite(t, "entry.go", named, named)
+}
+
+func TestGoPackageClauseKeepsFileDirectivesWithoutKeepingHeaders(t *testing.T) {
+	t.Parallel()
+	const boundary = "//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-1\n"
+	const other = "//custom:check package\n"
+	const pkg = "package main\n"
+	checkRewrite(t, "boot_config.go", "// Remove this file header.\n"+boundary+other+pkg, boundary+other+pkg)
+}
+
+func TestKeepsPackageOverviewInPrimarySource(t *testing.T) {
+	t.Parallel()
+	const overview = "// Observations fold into a per-commit record before its summary is published.\npackage sample\n"
+	checkRewrite(t, "sample.go", overview, overview)
+}
+
+func TestKeepsDocumentationForATestOnlyPackage(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("BUILD_WORKSPACE_DIRECTORY", root)
+	const name = "rules_test.go"
+	const doc = "// Package rules holds the alert expression tests.\npackage rules\n"
+	if err := os.WriteFile(filepath.Join(root, name), []byte(doc), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "--", name}} {
+		if _, err := command(root, nil, "git", args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	if err := run([]string{"-check", name}, &out); err != nil || out.Len() != 0 {
+		t.Fatalf("check %s = %q, %v; want its package documentation kept", name, out.String(), err)
+	}
+}
+
+func TestGoGateCitationKeepsTheWholeCommentBlock(t *testing.T) {
+	t.Parallel()
+	const src = `package api
+
+type fixture struct {
+	// A restricted reader sees their own private
+	// project alone, a public one of another included: the project check (withinProjectScope)
+	// applies before the fixture reads its rows.
+	ask string
+}
+`
+	checkRewrite(t, "packages/envoy/internal/dispatch/api/example_test.go", src, src)
+	checkRewrite(t, "packages/envoy/internal/dispatch/elsewhere/example_test.go", src,
+		"package api\n\ntype fixture struct {\n\task string\n}\n")
+}
+
+func TestGoPackageDocumentationAndRemovableFileHeaders(t *testing.T) {
+	for _, tt := range []struct {
+		name, docFile string
+	}{
+		{"prefers doc.go", "doc.go"},
+		{"keeps one conventional package comment without doc.go", "a.go"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("BUILD_WORKSPACE_DIRECTORY", root)
+			if err := os.Mkdir(filepath.Join(root, "sample"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			files := map[string]string{
+				"sample/a.go":            "// Package sample implements the example.\npackage sample\n",
+				"sample/z.go":            "// Package sample is a second copy.\npackage sample\n",
+				"sample/helper.go":       "// An implementation note with no package documentation.\npackage sample\n",
+				"sample/example_test.go": "// Package sample has test setup notes.\npackage sample\n",
+			}
+			if tt.docFile == "doc.go" {
+				files["sample/doc.go"] = "// Documentation about the sample package.\npackage sample\n"
+			}
+			for name, text := range files {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, args := range [][]string{{"init", "-q"}, {"add", "--", "sample"}} {
+				if _, err := command(root, nil, "git", args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			for _, name := range []string{"sample/example_test.go", "sample/helper.go", "sample/z.go"} {
+				var out bytes.Buffer
+				if err := run([]string{"-check", name}, &out); err == nil || out.String() != name+"\n" {
+					t.Errorf("check %s = %q, %v; want it reported as removable", name, out.String(), err)
+				}
+			}
+			var out bytes.Buffer
+			if err := run([]string{"sample"}, &out); err != nil {
+				t.Fatal(err)
+			}
+			for name, original := range files {
+				want := "package sample\n"
+				if name == "sample/"+tt.docFile {
+					want = original
+				}
+				got, err := os.ReadFile(filepath.Join(root, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != want {
+					t.Errorf("%s = %q; want %q", name, got, want)
+				}
+			}
+		})
+	}
 }
 
 func TestPreservesShellLineNumbersAndStarlarkLineEndings(t *testing.T) {
@@ -284,14 +400,15 @@ func TestPreservesShellLineNumbersAndStarlarkLineEndings(t *testing.T) {
 
 func checkRewrite(t *testing.T, path, src, want string) {
 	t.Helper()
-	got, err := rewrite(path, []byte(src))
+	onlyFile := func(_, _ string) (bool, error) { return true, nil }
+	got, err := rewrite(path, []byte(src), onlyFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(got) != want {
 		t.Fatalf("%s:\ngot:\n%s\nwant:\n%s", path, got, want)
 	}
-	again, err := rewrite(path, got)
+	again, err := rewrite(path, got, onlyFile)
 	if err != nil || !bytes.Equal(again, got) {
 		t.Fatalf("%s: second pass changed the result: %v\n%s", path, err, again)
 	}

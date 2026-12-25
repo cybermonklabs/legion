@@ -33,12 +33,10 @@ func parseIssueParent(raw json.RawMessage) (parent *string, provided bool, err e
 	})
 }
 
-// would put an issue deeper is refused (refuseParentTooDeep), so it bounds every recursive issue
 const parentDepthCap = refs.IssueDepthCap
 
 var parentDepthCapSQL = strconv.Itoa(parentDepthCap)
 
-// that refuseParentTooDeep would have refused.
 var legionManagedStatusSQL = legionWalkSQL(`select i.key, i.parent_key, i.labels, i.project_key, 0 as depth from issues i where i.key = $1`)
 
 var legionManagedStatusOfRowSQL = legionWalkSQL(`select null::text as key, $1::text as parent_key, $2::text[] as labels, $3::text as project_key, 0 as depth`)
@@ -344,7 +342,6 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 	return refuseParentTooDeep(ctx, tx, key, parent)
 }
 
-// refuseParentTooDeep refuses a parent link that would put an issue, or the deepest issue under
 func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) error {
 	var above, below int
 	if err := tx.QueryRow(ctx, `
@@ -387,14 +384,12 @@ type foreignChildOpen struct {
 	private bool
 }
 
-// /api/v2/issues/{key} answer an acceptance write that refuseOpenForeignChildren refuses, naming
 type foreignChildOpenError struct {
 	Code   string             `json:"code"`
 	Error  string             `json:"error"`
 	Issues []foreignChildOpen `json:"issues"`
 }
 
-// openForeignChildrenError is refuseOpenForeignChildren's refusal, which the route answers with
 type openForeignChildrenError struct {
 	issue    string
 	children []foreignChildOpen
@@ -417,7 +412,6 @@ func (e openForeignChildrenError) body(code string) foreignChildOpenError {
 	return foreignChildOpenError{Code: code, Error: e.Error(), Issues: e.children}
 }
 
-// refuseOpenForeignChildren refuses an acceptance write - a status of retro or done that carries
 func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, caller string) error {
 	rows, err := tx.Query(ctx, `
 		select i.key, i.project_key, i.status, p.visibility = 'private'
@@ -486,7 +480,6 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 	return err
 }
 
-// refuseBlockedByTargets refuses waits' targets, keys a write links issue to, where one is issue
 func refuseBlockedByTargets(ctx context.Context, tx pgx.Tx, issue, project, caller string, waits issueWaitsInput) error {
 	targets := waits.targets
 	if slices.Contains(targets, issue) {
@@ -543,7 +536,6 @@ func mergeNeeds(held, adds, removes []string) (issueNeedsChange, error) {
 	return change, nil
 }
 
-// the keys adds names alone (refuseBlockedByTargets), not the links the issue already holds: such
 func writeNeedsChange(ctx context.Context, tx pgx.Tx, issue, project, caller string, adds []string, change issueNeedsChange) error {
 	if err := refuseBlockedByTargets(ctx, tx, issue, project, caller, needsAddWaits(adds)); err != nil {
 		return err

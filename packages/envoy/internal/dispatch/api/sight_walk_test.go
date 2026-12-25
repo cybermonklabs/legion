@@ -451,7 +451,6 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 							name, response.Code, response.Body.String(), missing.Code, missing.Body.String())
 					}
 				case route.Sight == sightPath || route.Sight == sightProjectSettings:
-					// hidden-target check holds (withinSeenTarget), the route's own answer of a
 					missingCall := f.missingCall(route, call)
 					missing := f.serve(route, missingCall, login)
 					hidden, absent := sightNormalized(response.Body.String(), call), sightNormalized(missing.Body.String(), missingCall)

@@ -88,7 +88,6 @@ func storedBlockNodes(t *testing.T, database *store.Store, refKey string) map[st
 	return nodes
 }
 
-// on the request's own context, which carries the run (withinGoingRun), and that settlement is
 func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})

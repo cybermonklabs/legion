@@ -74,7 +74,6 @@ func tokenRequest(t *testing.T, handler http.Handler, method, target string, bod
 	return response
 }
 
-// challenge refuseMissingScope gives it.
 func assertScopeRefused(t *testing.T, what string, response *httptest.ResponseRecorder, scope string) {
 	t.Helper()
 	code, text := refusalOf(t, response)

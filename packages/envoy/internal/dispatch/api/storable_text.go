@@ -69,7 +69,6 @@ func wildcardNames(pattern string) []string {
 	return stored.([]string)
 }
 
-// refuseUnstorableParameters serves handler only when none of the request's path or query
 func (s *server) refuseUnstorableParameters(pattern string, handler http.HandlerFunc) http.HandlerFunc {
 	wildcards := wildcardNames(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {

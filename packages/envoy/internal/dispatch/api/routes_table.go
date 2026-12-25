@@ -31,15 +31,12 @@ const (
 type writeScope string
 
 const (
-	scopeProject writeScope = "project"
-	//     `PUT /api/v1/me/agents/{session_id}/state` — are held to it by withinSessionScope,
-	//     credential past the session check (withinSessionScope).
+	scopeProject    writeScope = "project"
 	scopeSession    writeScope = "session"
 	scopeDeployment writeScope = "deployment"
 	// withinProjectScope passes the row through by this class rather than by a name it compares.
 	scopeProjectInBody writeScope = "project-in-body"
-	// answer belongs to, so the project check passes it through (withinProjectScope) and this
-	scopeNoWrite writeScope = "no-write"
+	scopeNoWrite       writeScope = "no-write"
 )
 
 type idRoute struct {
@@ -139,27 +136,16 @@ type routeDecl struct {
 
 	ID *idRoute
 
-	// priority of 0 on an issue whose own priority is not 0 (refuseP0WithoutScope or decidePatchP0),
-	// (refuseNewChildP0WithoutScope). Their personal tokens hold the set each token's row
-	// (CreatesCredential, refuseLimitedToken); and a Dispatch sign-in's token, which holds the ones
-	// caller must hold, and no person holds that one. The limited-token gate (refuseLimitedToken)
-	// call the route at all, or a results token may call it (refuseLimitedToken) - and it only
 	OAuthScopes      routeScopeSet
 	OAuthAlternative scopeRule
 
-	// (refuseLimitedToken) admits a read-only credential on a readWritesNothing route or a
-	// (refuseLimitedToken): 403 AS_OF_TOKEN_NOT_SERVED for one that carries a cut, 403
-	// (refuseDocumentSocketCredential).
-	// limited-token gate and the as_of gate read it (refuseLimitedToken, asOfGate), and routes()
 	Read readEntry
 
-	// (refuseLimitedToken), so a route added later stays closed to it until its declaration admits
 	ResultsScope bool
 
 	// (refuseLimitedToken). Lookup is included with the credential decisions it prepares.
 	CreatesCredential bool
 
-	// APPROVE_ONLY_TOKEN before anything else the route does (refuseLimitedToken), so a route added
 	ApproveOnly         bool
 	ApproveState        string
 	ApproveApprovalAsks bool
@@ -241,7 +227,6 @@ func namesRoute(name, method, pattern string) bool {
 		strings.HasPrefix(name, method) && strings.HasSuffix(name, pattern)
 }
 
-// the limited-token gate (refuseLimitedToken); it does not refuse one of those routes without the
 func readClassRefusals(routes []apiRoute) []string {
 	var refused []string
 	for _, route := range routes {

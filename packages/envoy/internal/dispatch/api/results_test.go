@@ -760,7 +760,6 @@ func resultsGitHub(t *testing.T, repos map[string]bool, compare func(base, head 
 	return resultsGitHubHolding(t, repos, nil, compare)
 }
 
-// drives `GET /repos/{owner}/{repo}/commits/{sha}`, the read refuseUnknownCommit turns on. A
 func resultsGitHubHolding(t *testing.T, repos, held map[string]bool, compare func(base, head string) string) (http.Handler, *store.Store) {
 	t.Helper()
 	return resultsGitHubWithDefaultBranch(t, repos, held, "main", compare)

@@ -92,7 +92,6 @@ type checkResultDryRun struct {
 	Line string `json:"line"`
 }
 
-// taken to be of (refuseUnknownCommit, nil where it is taken to be repo's), and the rule the
 type resultRequest struct {
 	issueKey         string
 	input            checkResultInput
@@ -264,11 +263,9 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	if err != nil {
 		return refused(err)
 	}
-	// such a check here, before anything is written (refuseUncoveredCheck).
 	if err := refuseUncoveredCheck(r.Context(), pool, callerProject, check.IssueKey, input.Check); err != nil {
 		return refused(err)
 	}
-	// A check CI proves takes no result from a role, refused here, before refuseUnknownCommit,
 	if err := refuseCheckProvedByCI(r.Context(), pool, check); err != nil {
 		return refused(err)
 	}
@@ -280,7 +277,6 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		checkRepo = checkIssueRepository(r.Context(), pool, check.IssueKey).repo
 	}
 
-	// (refuseUnknownCommit, results_linked.go).
 	linkedCommitRepo, err := s.refuseUnknownCommit(r.Context(), pool, check.IssueKey, checkRepo, input.Commit)
 	if err != nil {
 		if accessErr := refuseHiddenResultCheck(r.Context(), pool, callerProject, check.IssueKey, input.Check); accessErr != nil {
@@ -300,7 +296,6 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	}, true
 }
 
-// refuseUncoveredCheck asks, for a result on a check of the issue checkIssue, whether the
 func refuseUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue, check string) error {
 	if caller == "" {
 		return nil
@@ -848,7 +843,6 @@ func validCICheck(check displaymodel.CheckBlock, holdsRecordedResult bool) bool 
 	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !holdsRecordedResult
 }
 
-// refuseCheckProvedByCI refuses a result against a check CI proves (docs.CICheckRuleIn): 409
 func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) error {
 	if !docs.CarriesCICheck(check.Attributes) {
 		return nil
@@ -1071,7 +1065,6 @@ func nonNilStrings(values []string) []string {
 	return values
 }
 
-// refuseResultScreenshots holds a result's screenshots to image documents of the recording
 func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKey, checkIssueKey string, screenshots []string) error {
 	for _, screenshot := range screenshots {
 		ref, ok := text.ParseRef(screenshot, text.Origins{})
@@ -1095,7 +1088,6 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 	return nil
 }
 
-// commit is taken to be of: the linked repository refuseUnknownCommit answered before the write
 func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha string, repo *string) {
 	if repo == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return

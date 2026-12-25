@@ -165,7 +165,6 @@ func seededID(t *testing.T, rig *brokerTokenRig, kind, path string, body any) st
 	return id
 }
 
-// retraction admits (refuseRetractionBy), so a retraction by a token proving that session is the
 func seedCheckResult(t *testing.T, rig *brokerTokenRig, fixture projectFixture) projectFixture {
 	t.Helper()
 	uploadDocument(t, rig.handler, "/api/v1/issues/"+fixture.issue, "verification.md", twoChecks)

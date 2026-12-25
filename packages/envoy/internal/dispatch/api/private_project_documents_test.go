@@ -119,7 +119,6 @@ func (rig *privateDocumentRig) place(t *testing.T, project string) documentPlace
 	}](t, spec).Slug, document: document.ID, documentSlug: document.Slug}
 }
 
-// gate holds each such route on that row (sightPath), or the document check does (withinSeenDocument).
 func documentPathOf(route apiRoute) projectPath {
 	switch of := documentRowOf(route); {
 	case of == projectPathArtifact:
@@ -147,13 +146,12 @@ func targetWildcard(route apiRoute) string {
 }
 
 type documentCaller struct {
-	name      string
-	present   func(*http.Request)
-	anonymous bool
-	body      string
-	session   string
-	refuses   map[string]apicode.Code
-	// person on such a write alone (withinProjectScope). On a write that names the document by
+	name            string
+	present         func(*http.Request)
+	anonymous       bool
+	body            string
+	session         string
+	refuses         map[string]apicode.Code
 	writesByIDAlone bool
 }
 
@@ -167,7 +165,6 @@ func (rig *privateDocumentRig) deniedCallers(t *testing.T) []documentCaller {
 	}
 }
 
-// id, as a target that resolves to nothing, 403 PROJECT_SCOPE (withinProjectScope); the document
 func (rig *privateDocumentRig) credentialCallers(t *testing.T) []documentCaller {
 	t.Helper()
 	const personScoped = "the unlisted person's person-scoped token"

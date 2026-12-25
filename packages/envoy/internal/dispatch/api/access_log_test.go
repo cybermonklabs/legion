@@ -1690,7 +1690,6 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	}
 }
 
-// refuseLimitedToken and the two 400s from asOfGate also log no cut.
 func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()

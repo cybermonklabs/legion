@@ -1,7 +1,5 @@
 package api
 
-// place of the p0 scope (refuseP0WithoutScope, decidePatchP0, refuseNewChildP0WithoutScope), which
-
 import (
 	"context"
 	"fmt"
