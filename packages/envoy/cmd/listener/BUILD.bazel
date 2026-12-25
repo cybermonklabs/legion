@@ -847,6 +847,7 @@ go_test(
         "role_keep_outbox_expiry_test.go",
         "role_keep_outbox_mode_test.go",
         "role_keep_own_send_test.go",
+        "role_keep_read_back_test.go",
         "role_keep_reads_test.go",
         "role_keep_receipt_test.go",
         "role_keep_refusal_test.go",

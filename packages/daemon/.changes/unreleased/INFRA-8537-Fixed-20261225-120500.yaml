@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A durable consumer's open at boot no longer waits out the whole 30 s boot step on one JetStream
+  request that gets no answer, as one sent while the stream has no leader gets none. Each read
+  ends after 5 s and is sent again while the step lasts, and a create or update whose answer was
+  lost is settled by a read of the consumer and sent again only where it did not land.
+time: 2026-12-25T12:05:00Z
+custom:
+    Issue: pr9239

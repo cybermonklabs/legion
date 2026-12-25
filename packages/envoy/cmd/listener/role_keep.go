@@ -150,7 +150,7 @@ func (c *roleKeepLaneCursor) confirm(ctx context.Context, cursor bus.KeptRoleCur
 	if bus.RequestUnsent(err) {
 		return false, &unsentCursorWrite{lane: c, cursor: cursor, err: err}
 	}
-	stored, readErr := c.cfg.client.ReadKeptRoleCursorAt(ctx, c.role, c.subject)
+	stored, readErr := readBackKeptCursor(ctx, c.cfg.client, c.role, c.subject)
 	switch {
 	case lostConnection(readErr) != nil:
 		return false, &unsettledConfirm{role: c.role, holder: c.holder, subject: c.subject, kept: cursor.Kept, err: err, readErr: readErr}
@@ -173,6 +173,29 @@ func (c *roleKeepLaneCursor) confirm(ctx context.Context, cursor bus.KeptRoleCur
 		slog.Uint64("claiming", stored.Cursor.Claiming),
 		slog.String("error", err.Error()))
 	return true, fmt.Errorf("role %s's kept-lane cursor went on from kept %d, which this walk wrote: %w", c.role, cursor.Kept, bus.ErrCursorMoved)
+}
+
+// keptCursorReadTry bounds one try of the read-back of a kept lane's cursor after a cursor write
+// whose answer was lost. A read sent while the stream has no leader gets no answer, and the bus
+// client sends a read again only where it sent nothing, so one try would wait out the whole walk.
+const keptCursorReadTry = 5 * time.Second
+
+type keptCursorReader interface {
+	ReadKeptRoleCursorAt(ctx context.Context, role, subject string) (bus.StoredKeptRoleCursor, error)
+}
+
+// readBackKeptCursor reads a kept lane's cursor, again after each try that ended at its limit, while
+// ctx lasts. A try that ended so is no answer, never a cursor that is not there.
+func readBackKeptCursor(ctx context.Context, reader keptCursorReader, role, subject string) (bus.StoredKeptRoleCursor, error) {
+	for {
+		try, cancel := context.WithTimeout(ctx, keptCursorReadTry)
+		stored, err := reader.ReadKeptRoleCursorAt(try, role, subject)
+		unanswered := err != nil && try.Err() != nil && ctx.Err() == nil
+		cancel()
+		if !unanswered {
+			return stored, err
+		}
+	}
 }
 
 type unsettledConfirm struct {

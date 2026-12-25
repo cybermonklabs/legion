@@ -364,8 +364,76 @@ func (c *Consumers) Records() Records {
 	return Records{Pool: c.pool, Spec: c.spec, Repositories: c.repositories, links: c.links, created: c.created}
 }
 
+// jetStreamTry bounds one try of a JetStream request of a durable's open. A request sent while the
+// stream has no leader gets no answer, and nats.go's own 5 s default does not apply under a context
+// that has a deadline, as the boot step's has, so one try would otherwise wait out the whole step.
+const jetStreamTry = 5 * time.Second
+
+// tryOnce runs call under a context that ends at jetStreamTry, and reports whether the try ended
+// only because that limit passed while ctx lasts.
+func tryOnce[T any](ctx context.Context, call func(context.Context) (T, error)) (T, bool, error) {
+	try, cancel := context.WithTimeout(ctx, jetStreamTry)
+	defer cancel()
+	value, err := call(try)
+	return value, err != nil && try.Err() != nil && ctx.Err() == nil, err
+}
+
+// readEachTry runs a JetStream read again after each try that ended at its limit, while ctx lasts.
+// A try that ended so is no answer: only the stream's own answer that the consumer is not found
+// means it is absent.
+func readEachTry[T any](ctx context.Context, call func(context.Context) (T, error)) (T, error) {
+	for {
+		value, unanswered, err := tryOnce(ctx, call)
+		if !unanswered {
+			return value, err
+		}
+	}
+}
+
+// writeEachTry runs a JetStream write of the consumer config, and after a try that ended at its
+// limit, whose write may have landed, reads the consumer: it sends the write again only where the
+// read shows it did not land, and never otherwise.
+func writeEachTry(ctx context.Context, stream jetstream.Stream, config jetstream.ConsumerConfig, call func(context.Context) (jetstream.Consumer, error)) (jetstream.Consumer, error) {
+	for {
+		consumer, unanswered, err := tryOnce(ctx, call)
+		if !unanswered {
+			return consumer, err
+		}
+		stored, err := readEachTry(ctx, func(ctx context.Context) (jetstream.Consumer, error) { return stream.Consumer(ctx, config.Durable) })
+		switch {
+		case fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone:
+		case err != nil:
+			return nil, err
+		case consumerHolds(stored.CachedInfo().Config, config):
+			return stored, nil
+		}
+	}
+}
+
+// consumerHolds reports whether a stored consumer's config holds each field a durable's open writes.
+// Filters compare as one set of subjects, whichever of the two fields holds them.
+func consumerHolds(stored, written jetstream.ConsumerConfig) bool {
+	return stored.Durable == written.Durable && slices.Equal(filtersOf(stored), filtersOf(written)) &&
+		stored.AckPolicy == written.AckPolicy && stored.AckWait == written.AckWait &&
+		stored.DeliverPolicy == written.DeliverPolicy && stored.OptStartSeq == written.OptStartSeq &&
+		sameTime(stored.OptStartTime, written.OptStartTime)
+}
+
+func filtersOf(config jetstream.ConsumerConfig) []string {
+	filters := slices.Clone(config.FilterSubjects)
+	if config.FilterSubject != "" {
+		filters = append(filters, config.FilterSubject)
+	}
+	slices.Sort(filters)
+	return slices.Compact(filters)
+}
+
+func sameTime(a, b *time.Time) bool {
+	return a == nil && b == nil || a != nil && b != nil && a.Equal(*b)
+}
+
 func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error) {
-	existing, err := stream.Consumer(ctx, config.Durable)
+	existing, err := readEachTry(ctx, func(ctx context.Context) (jetstream.Consumer, error) { return stream.Consumer(ctx, config.Durable) })
 	if fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone {
 		return createConsumer(ctx, js, stream, pool, spec, remade, config)
 	}
@@ -379,7 +447,7 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.
 	}
 	created := existing.CachedInfo().Config
 	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
-	return stream.UpdateConsumer(ctx, config)
+	return writeEachTry(ctx, stream, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.UpdateConsumer(ctx, config) })
 }
 
 func recoverExistingGitHubGap(ctx context.Context, js jetstream.JetStream, pool store.TxPool, durable string, info *jetstream.ConsumerInfo, recoverReads func(context.Context) error) error {
@@ -387,7 +455,7 @@ func recoverExistingGitHubGap(ctx context.Context, js jetstream.JetStream, pool 
 	if err != nil {
 		return err
 	}
-	fresh, err := js.Stream(ctx, notificationStream)
+	fresh, err := readEachTry(ctx, func(ctx context.Context) (jetstream.Stream, error) { return js.Stream(ctx, notificationStream) })
 	if err != nil {
 		return fmt.Errorf("read %s retention before opening %s: %w", notificationStream, durable, err)
 	}
@@ -418,7 +486,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 			return nil, err
 		}
 		config.DeliverPolicy = jetstream.DeliverNewPolicy
-		consumer, err := stream.CreateConsumer(ctx, config)
+		consumer, err := writeEachTry(ctx, stream, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.CreateConsumer(ctx, config) })
 		if err == nil {
 			spec.toldOfGap(config.Durable)
 		}
@@ -427,7 +495,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 	if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, remade); err != nil {
 		return nil, err
 	}
-	fresh, err := js.Stream(ctx, notificationStream)
+	fresh, err := readEachTry(ctx, func(ctx context.Context) (jetstream.Stream, error) { return js.Stream(ctx, notificationStream) })
 	if err != nil {
 		return nil, fmt.Errorf("read %s info: %w", notificationStream, err)
 	}
@@ -440,7 +508,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 		}
 	}
 	config.DeliverPolicy, config.OptStartTime = jetstream.DeliverByStartTimePolicy, &start
-	consumer, err := stream.CreateConsumer(ctx, config)
+	consumer, err := writeEachTry(ctx, stream, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.CreateConsumer(ctx, config) })
 	if err != nil {
 		return nil, err
 	}

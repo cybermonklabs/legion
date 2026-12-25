@@ -163,6 +163,7 @@ go_test(
         "main_test.go",
         "no_transaction_test.go",
         "nul_consume_test.go",
+        "open_tries_test.go",
         "opened_read_test.go",
         "outdated_issue_fact_test.go",
         "outdated_redelivery_test.go",
