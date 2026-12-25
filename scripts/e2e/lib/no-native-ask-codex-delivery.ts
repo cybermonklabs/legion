@@ -115,11 +115,21 @@ export function observeLive(rig: Rig, thread: string, directory: string) {
 type Live = ReturnType<typeof observeLive>;
 
 type Send = { id: string; body: string; author: Fields };
-async function send(rig: Rig, thread: string, body: string, delivery = "steer"): Promise<Send> {
+async function send(
+  rig: Rig,
+  thread: string,
+  body: string,
+  delivery = "steer",
+  options: { connectedOnly?: boolean } = {}
+): Promise<Send> {
   const response = await fetch(`${rig.stack.url}/api/v1/agents/${thread}/messages`, {
     method: "POST",
     headers: { "X-Dispatch-User": rig.stack.person, "Content-Type": "application/json" },
-    body: JSON.stringify({ body, delivery }),
+    body: JSON.stringify({
+      body,
+      delivery,
+      ...(options.connectedOnly ? { connected_only: true } : {}),
+    }),
     signal: AbortSignal.timeout(20_000),
   });
   const reply = fields(await response.json());
@@ -142,20 +152,20 @@ async function attempt(rig: Rig, message: Send, thread: string) {
   return blocks(details.deliveries).find((row) => row.session_id === thread) ?? {};
 }
 
-async function waitUntilRegistered(rig: Rig, thread: string) {
-  await waitFor(
-    "the Codex receiver registration",
-    async () => {
-      const reply = await fetch(`${rig.stack.listener}/v1/sessions`, {
-        signal: AbortSignal.timeout(5_000),
-      });
-      requireCase(reply.ok, `Envoy sessions read failed: HTTP ${reply.status}`);
-      return blocks(await reply.json()).find(
-        (row) => row.session_id === thread && row.plugin === "@sjawhar/codex-envoy"
-      );
-    },
-    40_000
+async function codexReceiver(rig: Rig, thread: string) {
+  const reply = await fetch(`${rig.stack.listener}/v1/sessions?ids=${encodeURIComponent(thread)}`, {
+    signal: AbortSignal.timeout(5_000),
+  });
+  requireCase(reply.ok, `Envoy sessions read failed: HTTP ${reply.status}`);
+  const rows: unknown = await reply.json();
+  requireCase(Array.isArray(rows), "Envoy sessions did not return its registration list");
+  return blocks(rows).find(
+    (row) => row.session_id === thread && row.plugin === "@sjawhar/codex-envoy"
   );
+}
+
+function waitUntilRegistered(rig: Rig, thread: string) {
+  return waitFor("the Codex receiver registration", () => codexReceiver(rig, thread), 40_000);
 }
 
 export async function sendAndTake(
@@ -1437,29 +1447,83 @@ export function deliveryCases(rig: Rig): Case[] {
             "The elected successor is not a native standby process"
           );
           const working = await sendAndTake(rig, runtime, thread, tui);
-          const priorLog = existsSync(path) ? readFileSync(path, "utf8") : "";
+          const receiver = await waitUntilRegistered(rig, thread);
+          const receiverId = text(receiver.client_instance_id);
+          requireCase(receiverId, "The admitted standby receiver has no client instance ID");
           writeFileSync(join(launch.directory, thread), "refused");
-          const refused = await send(rig, thread, `Standby refused Send ${crypto.randomUUID()}`);
+          if (!control) {
+            await waitFor(
+              `standby to withdraw receiver ${receiverId} for ${thread}`,
+              async () => (await codexReceiver(rig, thread)) === undefined || undefined,
+              15_000
+            );
+          }
+          requireCase(
+            (await acceptingCodexOwner(owners))?.pid === successor.pid,
+            "The elected standby changed while applying the refused mark"
+          );
+          const refused = await send(
+            rig,
+            thread,
+            `Standby refused Send ${crypto.randomUUID()}`,
+            "steer",
+            { connectedOnly: true }
+          );
           const row = await waitFor(
-            "the standby's refused-thread decision",
+            `the connected-only Send ${refused.id} to settle`,
             async () => {
               const state = await attempt(rig, refused, thread);
-              if (control) return (await hasTaken(runtime, thread, refused.id)) ? state : undefined;
-              const logged =
-                existsSync(path) &&
-                readFileSync(path, "utf8").replace(priorLog, "").includes(refusal);
-              return logged || (state.state === "failed" && text(state.error).includes(refusal))
-                ? state
-                : undefined;
+              return state.state === "sent" || state.state === "failed" ? state : undefined;
             },
             45_000
           );
+          const receiverAfter = await codexReceiver(rig, thread);
+          writeFileSync(
+            join(runtime.evidence, "standby-refused-send.json"),
+            JSON.stringify({
+              receiverId,
+              receiverAfter: receiverAfter ?? null,
+              send: refused.id,
+              connectedOnly: true,
+              row,
+            })
+          );
+          if (control) {
+            requireCase(
+              row.state === "sent" && receiverAfter?.client_instance_id === receiverId,
+              "The standby control did not keep the elected receiver and deliver its Send"
+            );
+            await waitFor(
+              "the standby control's native take",
+              async () => (await hasTaken(runtime, thread, refused.id)) || undefined,
+              20_000
+            );
+          } else {
+            requireCase(
+              !receiverAfter &&
+                row.state === "failed" &&
+                row.error === "the session is stopped" &&
+                !row.accepted_at &&
+                !row.envelope_id,
+              `Dispatch did not refuse the connected-only Send for withdrawn receiver ${receiverId}: ${JSON.stringify(row)}`
+            );
+          }
           requireCase(
             (await hasTaken(runtime, thread, refused.id)) === control &&
               runtime.rollout(thread).includes(refused.body) === control,
             "Wrong standby delivery outcome on the refused thread"
           );
-          return `elected-mcp=${previous.pid} signalled=${previous.pid} signal=SIGTERM standby=${successor.pid} admitted=${working.id} refused-thread-send=${refused.id} taken=${control} delivery=${text(row.state)}`;
+          const queued = runtime.wire.backend.some(
+            ({ direction, packet }) =>
+              direction === "client" &&
+              packet.method === "thread/queue/add" &&
+              JSON.stringify(packet.params).includes(refused.body)
+          );
+          requireCase(
+            queued === control,
+            "The standby sent the wrong native queue traffic for the refused thread"
+          );
+          return `elected-mcp=${previous.pid} signalled=${previous.pid} signal=SIGTERM standby=${successor.pid} admitted=${working.id} receiver=${receiverId} registration=${receiverAfter ? "retained" : "withdrawn"} connected_only=true refused-thread-send=${refused.id} taken=${control} delivery=${text(row.state)}${row.error ? ` error=${JSON.stringify(row.error)}` : ""}`;
         } finally {
           if (existsSync(path))
             writeFileSync(join(runtime.evidence, "standby.log"), readFileSync(path));
