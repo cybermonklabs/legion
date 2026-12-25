@@ -157,6 +157,11 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	requireDatabaseInCI(t)
 	const (
 		open         = 17
+		wide         = 24
+		fullStalls   = 4
+		wavePass     = 6
+		beforeStall  = 7
+		firstWave    = 4
 		top          = open - 2
 		rival        = top - 1
 		firstMember  = open - 1
@@ -165,7 +170,7 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		secondHeld   = 3
 		batchSize    = 64
 	)
-	gaps := [...]time.Duration{6 * time.Second, 6 * time.Second, 7 * time.Second}
+	gaps := [...]time.Duration{6, 6, 7, 9, 10, 12, 9, 14}
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	o := h.Origin
 	churn := func(line int, edit string) string {
@@ -185,7 +190,7 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		commits = append(commits, mergewindowtest.ImportedCommit{Parent: fmt.Sprintf("#%d", k-1), Message: message,
 			Files: map[string]string{"churn.txt": churn(k, message)}})
 	}
-	for n := 1; n <= open; n++ {
+	for n := 1; n <= wide; n++ {
 		content := fmt.Sprintln(n)
 		files := map[string]string{fmt.Sprintf("f/%d.txt", n): content}
 		switch n {
@@ -220,8 +225,12 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		t.Fatalf("found %d churn.txt blobs for %d bases", len(blobs), len(bases))
 	}
 	holding := make([]<-chan struct{}, len(bases))
+	releaseFetch := make([]chan struct{}, len(bases))
 	for k, blob := range blobs {
-		holding[k] = origin.HoldOnce(blob)
+		if k >= fullStalls {
+			releaseFetch[k] = make(chan struct{})
+		}
+		holding[k] = origin.HoldOnce(blob, releaseFetch[k])
 	}
 
 	worker := conflicts.NewHandler(t.TempDir(), origin.URL, 16)
@@ -238,8 +247,10 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			mu.Unlock()
 			return
 		}
-		pausing = nil
-		close(p.paused)
+		if !p.beforeStall {
+			pausing = nil
+		}
+		p.ready.Do(func() { close(p.paused) })
 		mu.Unlock()
 		select {
 		case <-p.release:
@@ -253,6 +264,10 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		answers   []conflicts.Answer
 	}
 	requests := make(map[string][]exchange, len(bases))
+	waveBase := bases[wavePass-1]
+	waveArrivals := 0
+	var waveReplied bool
+	firstWaveArrived := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/conflicts" {
 			worker.ServeHTTP(w, r)
@@ -268,6 +283,29 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		wave, full := req.Base == waveBase, len(req.Questions) == batchSize
+		if wave && full {
+			mu.Lock()
+			waveArrivals++
+			if waveArrivals == firstWave {
+				close(firstWaveArrived)
+			}
+			mu.Unlock()
+			select {
+			case <-firstWaveArrived:
+			case <-r.Context().Done():
+				return
+			}
+		} else if wave {
+			mu.Lock()
+			second := waveArrivals == firstWave && waveReplied
+			mu.Unlock()
+			if !second {
+				t.Errorf("pass %d received its short request before any of its four full requests replied", wavePass)
+				http.Error(w, "the short request reached the first wave", http.StatusConflict)
+				return
+			}
+		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		rec := httptest.NewRecorder()
 		worker.ServeHTTP(rec, r)
@@ -278,6 +316,9 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			}
 		}
 		mu.Lock()
+		if wave && full && len(res.Answers) == batchSize {
+			waveReplied = true
+		}
 		requests[req.Base] = append(requests[req.Base], exchange{req.Questions, res.Answers})
 		mu.Unlock()
 		maps.Copy(w.Header(), rec.Header())
@@ -289,22 +330,23 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 
 	bot := &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{}}
 	var prs []mergewindow.PullRequest
-	for n := 1; n <= open; n++ {
+	for n := 1; n <= wide; n++ {
 		head := atHead(heads[n-1])
 		switch {
 		case n == firstMember || n == secondMember:
-			prs = append(prs, pull(n, issueAt("ACME", open-n+1), head))
+			prs = append(prs, pull(n, issueAt("ACME", wide-n+1), head))
 			bot.InFlight = append(bot.InFlight, mergewindow.HeadRef{Number: n, Head: heads[n-1]})
 		case n > 1:
-			prs = append(prs, pull(n, issueAt("ACME", open-n+1), head))
+			prs = append(prs, pull(n, issueAt("ACME", wide-n+1), head))
 			bot.Takes[n] = mergewindow.BotTake{Take: true}
 		default:
 			prs = append(prs, pull(n, issueAt("ACME", 100+n), head, changesRequested))
 		}
 	}
 	var base string
+	var active []mergewindow.PullRequest
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {
-		s := window(prs...)
+		s := window(active...)
 		s.Repo, s.BaseSHA, s.Bot = mergewindowtest.Repo, base, bot
 		return s, nil
 	}
@@ -338,9 +380,13 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	for k, at := range bases {
 		pass := k + 1
 		base, evaluation = at, mergewindow.Evaluation{}
+		active = prs[:open]
+		if pass == wavePass {
+			active = prs
+		}
 		var p *pausedWork
 		if pass < len(bases) {
-			p = &pausedWork{base: at, paused: make(chan struct{}), release: make(chan struct{})}
+			p = &pausedWork{base: at, beforeStall: pass == beforeStall, paused: make(chan struct{}), release: make(chan struct{})}
 			mu.Lock()
 			pausing = p
 			mu.Unlock()
@@ -358,15 +404,41 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			defer close(done)
 			h.Pass()
 		}()
+		await := func(event <-chan struct{}, witness string) bool {
+			select {
+			case <-event:
+				return true
+			case <-giveUp.Done():
+				return false
+			case <-done:
+				t.Fatalf("pass %d ended before %s", pass, witness)
+				return false
+			}
+		}
+		awaitFetch := func() bool {
+			if !await(hold, "its lazy fetch was held") {
+				return false
+			}
+			if release := releaseFetch[k]; release != nil {
+				close(release)
+			}
+			return true
+		}
 		if p != nil {
 			func() {
 				defer close(p.release)
-				select {
-				case <-hold:
-				case <-giveUp.Done():
+				if p.beforeStall {
+					if !await(p.paused, "its conflict work paused") {
+						return
+					}
+					select {
+					case <-hold:
+						t.Fatalf("pass %d held its lazy fetch before the independent comparison at base %d", pass, pass+1)
+					default:
+					}
+					t.Logf("pass %d: starting the independent comparison at base %d before its lazy fetch stalls", pass, pass+1)
+				} else if !awaitFetch() {
 					return
-				case <-done:
-					t.Fatalf("pass %d ended before its lazy fetch was held", pass)
 				}
 				paused := false
 				select {
@@ -383,8 +455,19 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 					t.Fatalf("pass %d ended without waiting for its paused conflict work", pass)
 				default:
 				}
+				if p.beforeStall {
+					select {
+					case <-hold:
+						t.Fatalf("pass %d held its lazy fetch before the independent comparison at base %d finished", pass, pass+1)
+					default:
+					}
+					t.Logf("pass %d: independent comparison finished before its lazy fetch stalled", pass)
+				}
 				t.Logf("pass %d: independent comparison installed base %d (%s) while the earlier request was paused", pass, pass+1, bases[k+1])
 			}()
+		}
+		if p == nil || p.beforeStall {
+			awaitFetch()
 		}
 		timedOut := waitForChurnPass(giveUp, done, func() { h.Clock.Advance(5 * time.Minute) })
 		held := origin.Held() - heldBefore
@@ -423,7 +506,7 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 				admitted = append(admitted, a.Number)
 			}
 		}
-		verdicts := make(map[int]mergewindow.PullRequestVerdict, open)
+		verdicts := make(map[int]mergewindow.PullRequestVerdict, len(active))
 		lateJudged := false
 		for _, v := range evaluation.Heads {
 			for _, p := range v.PullRequests {
@@ -432,7 +515,7 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			}
 		}
 		var missing []int
-		for n := 1; n <= open; n++ {
+		for n := 1; n <= len(active); n++ {
 			if v, ok := verdicts[n]; !ok || v.Kind == mergewindow.NotJudged {
 				missing = append(missing, n)
 			}
@@ -464,6 +547,13 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		if held != 1 {
 			t.Fatalf("pass %d: the origin held %d lazy fetches, want one", pass, held)
 		}
+		if pass == wavePass {
+			if fullServed != firstWave || len(exchanges) != firstWave+1 || !lateJudged {
+				t.Fatalf("pass %d did not judge a subject from the second request wave: %d full replies, %d requests, judged a subject from the final request: %t",
+					pass, fullServed, len(exchanges), lateJudged)
+			}
+			t.Logf("pass %d: judged a subject in the second request wave after %d full worker requests", pass, firstWave)
+		}
 		if len(asked) <= 2*batchSize || fullServed < 2 || len(late) == 0 {
 			t.Fatalf("pass %d at base %s: asked %d distinct questions in %d requests, served %d full requests and answered for %d subjects in the remaining request; want more than 128 questions and answers in all three requests",
 				pass, base, len(asked), len(exchanges), fullServed, len(late))
@@ -481,7 +571,7 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		}
 		previouslyMissing = missing
 		if pass < len(bases) {
-			h.Clock.Advance(gaps[k])
+			h.Clock.Advance(gaps[k] * time.Second)
 		}
 	}
 }
@@ -498,7 +588,9 @@ func waitForChurnPass(watchdog context.Context, done <-chan struct{}, advanceClo
 }
 
 type pausedWork struct {
-	base    string
-	paused  chan struct{}
-	release chan struct{}
+	base        string
+	beforeStall bool
+	ready       sync.Once
+	paused      chan struct{}
+	release     chan struct{}
 }

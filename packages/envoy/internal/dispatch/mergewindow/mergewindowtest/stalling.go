@@ -19,18 +19,23 @@ import (
 // serves a fetch, at URL, the root a conflict worker takes as its origin (URL()+"/o/r.git" is o/r).
 // It holds each upload-pack request that wants an object Stall named, and the first that wants an
 // object StallOnce or HoldOnce named: it reads the request and answers nothing, not a byte, until
-// Release or until the client hangs up, as GitHub answered the lazy blob fetches of the merge
-// window's four requests at a new base of cybermonklabs/legion on 2026-12-22. Every other request
+// Release, an individual release, or until the client hangs up, as GitHub answered the lazy blob
+// fetches of the merge window's four requests at a new base of cybermonklabs/legion on 2026-12-22. Every other request
 // it serves.
 type StallingOrigin struct {
 	URL string
 
 	mu       sync.Mutex
 	stalled  map[string]bool
-	once     map[string]chan struct{}
+	once     map[string]fetchHold
 	free     chan struct{}
 	freeOnce sync.Once
 	held     atomic.Int64
+}
+
+type fetchHold struct {
+	held    chan struct{}
+	release <-chan struct{}
 }
 
 // ServeStalling serves o over http (StallingOrigin) until t ends. Its cleanup lets every held
@@ -48,7 +53,7 @@ func (o *Origin) ServeStalling(t testing.TB) *StallingOrigin {
 		Env: []string{"GIT_PROJECT_ROOT=" + filepath.Join(o.root, "server"), "GIT_HTTP_EXPORT_ALL=1",
 			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + o.home},
 	}
-	s := &StallingOrigin{stalled: map[string]bool{}, once: map[string]chan struct{}{}, free: make(chan struct{})}
+	s := &StallingOrigin{stalled: map[string]bool{}, once: map[string]fetchHold{}, free: make(chan struct{})}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-upload-pack") {
 			body, err := requestBody(r)
@@ -56,13 +61,14 @@ func (o *Origin) ServeStalling(t testing.TB) *StallingOrigin {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			if holding, ok := s.stalls(body); ok {
+			if hold, ok := s.stalls(body); ok {
 				s.held.Add(1)
-				if holding != nil {
-					close(holding)
+				if hold.held != nil {
+					close(hold.held)
 				}
 				select {
 				case <-s.free:
+				case <-hold.release:
 				case <-r.Context().Done():
 				}
 				return
@@ -90,10 +96,10 @@ func requestBody(r *http.Request) ([]byte, error) {
 	return io.ReadAll(body)
 }
 
-func (s *StallingOrigin) stalls(body []byte) (chan struct{}, bool) {
+func (s *StallingOrigin) stalls(body []byte) (fetchHold, bool) {
 	select {
 	case <-s.free:
-		return nil, false
+		return fetchHold{}, false
 	default:
 	}
 	s.mu.Lock()
@@ -101,7 +107,7 @@ func (s *StallingOrigin) stalls(body []byte) (chan struct{}, bool) {
 	wants := func(object string) bool { return bytes.Contains(body, []byte("want "+object)) }
 	for object := range s.stalled {
 		if wants(object) {
-			return nil, true
+			return fetchHold{}, true
 		}
 	}
 	for object, holding := range s.once {
@@ -110,7 +116,7 @@ func (s *StallingOrigin) stalls(body []byte) (chan struct{}, bool) {
 			return holding, true
 		}
 	}
-	return nil, false
+	return fetchHold{}, false
 }
 
 // Stall makes the origin hold each later upload-pack request that wants one of objects.
@@ -128,17 +134,17 @@ func (s *StallingOrigin) StallOnce(objects ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, object := range objects {
-		s.once[object] = nil
+		s.once[object] = fetchHold{}
 	}
 }
 
 // HoldOnce makes the origin hold the next upload-pack request that wants object, as StallOnce does,
-// and returns a channel that it closes once it holds that request.
-func (s *StallingOrigin) HoldOnce(object string) <-chan struct{} {
+// and closes its returned channel when it holds that request. Closing release aborts only that request.
+func (s *StallingOrigin) HoldOnce(object string, release <-chan struct{}) <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	holding := make(chan struct{})
-	s.once[object] = holding
+	s.once[object] = fetchHold{held: holding, release: release}
 	return holding
 }
 
