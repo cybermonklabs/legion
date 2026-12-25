@@ -104,3 +104,37 @@ func TestASingletonWhoseRowLockHitsTheStatementTimeoutIsHandedBack(t *testing.T)
 		t.Errorf("A's ci/t is %s, want failure, the retry's", got)
 	}
 }
+
+// A 57014 an apply alone answers once the caller's own context has ended is no lock conflict: it
+// is the intake stopping, not a lock wait a statement_timeout ended. ApplyAlone takes the park,
+// whose rollback the ended context refuses, so it returns the context's end, not the 57014, and
+// parks nothing. Nothing reads the error's text, which lc_messages translates; the caller's context
+// is what tells the two apart.
+//
+// Mutant (fails): every 57014 read as a lock conflict, whatever the context (the 57014 is handed
+// back as a conflict and the context's end is lost).
+func TestAQueryCanceledOnceTheCallerLeftIsNoLockConflict(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	applyCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	canceled := &pgconn.PgError{Severity: "ERROR", Code: "57014", Message: "canceling statement due to user request"}
+	registry := NewRegistry(recordingHandler("ci_fake_canceled", &handlerCalls{}, func(Message) error {
+		cancel()
+		return canceled
+	}))
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	result, err := ApplyAlone(applyCtx, tx, registry, deliveryRaw(t, fakeKind, applyEpoch, 40, "delivery-canceled", `{}`))
+	if !errors.Is(err, context.Canceled) || errors.Is(err, canceled) || result.Parked != "" {
+		t.Errorf("ApplyAlone that answered 57014 once its caller left = parked %q, %v; want the context's end returned, not the 57014, and nothing parked",
+			result.Parked, err)
+	}
+	_ = tx.Rollback(ctx)
+	if got := parkedCount(t, pool); got != "0" {
+		t.Errorf("%s messages are parked, want none", got)
+	}
+}
