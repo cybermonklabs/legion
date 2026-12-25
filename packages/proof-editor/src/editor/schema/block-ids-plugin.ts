@@ -1,3 +1,4 @@
+import type { Ctx } from "@milkdown/kit/ctx";
 import type { Fragment, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import {
   type EditorState,
@@ -14,9 +15,28 @@ import {
   type Step,
 } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { $prose } from "@milkdown/kit/utils";
+import { type $NodeSchema, $prose } from "@milkdown/kit/utils";
+import {
+  blockquoteSchema,
+  bulletListSchema,
+  headingSchema,
+  hrSchema,
+  htmlSchema,
+  orderedListSchema,
+  paragraphSchema,
+} from "@milkdown/preset-commonmark";
+import {
+  extendListItemSchemaForTask,
+  footnoteDefinitionSchema,
+  tableCellSchema,
+  tableHeaderRowSchema,
+  tableHeaderSchema,
+  tableRowSchema,
+  tableSchema,
+} from "@milkdown/preset-gfm";
 import { decideClipboardBlockIds } from "../../clipboard-html";
 import { fragmentDiff } from "../../fragment-diff";
+import { codeBlockSchemaExt, frontmatterSchema } from "../../milkdown-plugins";
 import { isTheDocumentsOwn } from "../../progressive-build";
 import {
   type Arrival,
@@ -28,10 +48,11 @@ import {
 import { type UndrawnNode, undrawnOf } from "../../undrawn-blocks";
 import {
   BLOCK_ID_ATTR,
+  BLOCK_ID_NODES,
   blockIdOf,
-  blockIdSchemas,
   isIdentifiedBlock,
   mintBlockId,
+  withBlockIdSpec,
 } from "./block-ids";
 
 export const blockIdsPluginKey = new PluginKey<BlockIdCounts>("proof-block-ids");
@@ -579,4 +600,28 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
 
 export const blockIdsPlugin = $prose(() => createBlockIdsPlugin());
 
-export const blockIdPlugins = [...blockIdSchemas, blockIdsPlugin].flat();
+const editorSchemas: Record<(typeof BLOCK_ID_NODES)[number], $NodeSchema<string>> = {
+  code_block: codeBlockSchemaExt,
+  frontmatter: frontmatterSchema,
+  paragraph: paragraphSchema,
+  heading: headingSchema,
+  blockquote: blockquoteSchema,
+  bullet_list: bulletListSchema,
+  ordered_list: orderedListSchema,
+  list_item: extendListItemSchemaForTask,
+  hr: hrSchema,
+  html: htmlSchema,
+  table: tableSchema,
+  table_header_row: tableHeaderRowSchema,
+  table_row: tableRowSchema,
+  table_cell: tableCellSchema,
+  table_header: tableHeaderSchema,
+  footnote_definition: footnoteDefinitionSchema,
+};
+
+export const blockIdPlugins = [
+  ...BLOCK_ID_NODES.map((name) =>
+    editorSchemas[name].extendSchema((prev) => (ctx: Ctx) => withBlockIdSpec(prev(ctx)))
+  ),
+  blockIdsPlugin,
+].flat();
