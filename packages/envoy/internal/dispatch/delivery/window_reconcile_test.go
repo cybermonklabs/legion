@@ -515,8 +515,14 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		}
 		mustEncode(t, w, pull)
 	})
-	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{})
+	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, req *http.Request) {
+		number, _ := strconv.Atoi(req.PathValue("number"))
+		state.mu.Lock()
+		pull := state.rest[number]
+		state.mu.Unlock()
+		head, _ := pull["head"].(map[string]any)
+		sha, _ := head["sha"].(string)
+		mustEncode(t, w, headCommitJSON(sha))
 	})
 	options := []githubapp.Option{githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
 	if rateLedger {

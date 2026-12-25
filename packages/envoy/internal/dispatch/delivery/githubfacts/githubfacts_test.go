@@ -3,6 +3,7 @@ package githubfacts_test
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -260,7 +261,7 @@ func TestAPullRequestStampedByARefusedReadIsNoAnswer(t *testing.T) {
 		t.Fatalf("PullRequest before the refusal = %t, %v; want the stored head", ok, err)
 	}
 	refused := time.Now()
-	if err := delivery.MarkPullRequestHeadChecked(t.Context(), database.Pool, "acme/web", 709, refused); err != nil {
+	if err := delivery.MarkPullRequestHeadChecked(t.Context(), slog.New(slog.DiscardHandler), database.Pool, "acme/web", 709, refused, nil); err != nil {
 		t.Fatalf("stamp the refused read: %v", err)
 	}
 	if _, ok, err := store.PullRequest(t.Context(), "acme/web", 709); err != nil || ok {

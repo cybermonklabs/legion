@@ -358,8 +358,8 @@ func miscTourSteps() []tourStep {
 			Method: http.MethodGet, Pattern: "/covered-repositories", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				seedExec(t, tour.database, "a merged head of the tour", `
-					insert into pull_request_heads (repo, number, head_sha, state)
-					values ('acme/toured', 1, '0123456789abcdef0123456789abcdef01234567', 'merged')
+					insert into pull_request_heads (repo, number, head_sha, state, attribution_whole_read_at)
+					values ('acme/toured', 1, '0123456789abcdef0123456789abcdef01234567', 'merged', clock_timestamp())
 					on conflict do nothing
 				`)
 				caller := newBrokerCaller(t)

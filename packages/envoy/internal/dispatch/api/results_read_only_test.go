@@ -394,7 +394,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			return "[" + parityOpenPullMentioning(61, headCommit, issue) + "," +
 				parityOpenPullTitled(62, newHeadCommit, "Tidy the build") + "]"
 		})
-		pair.github.limitsCommitsOf(62)
+		pair.github.limitsCommitsOfAfter(62, 61)
 
 		read := pair.read(t, issue, "the first read")
 		read.calls(t, parityPulls, 1)
@@ -438,6 +438,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			}
 			return "[" + parityOpenPullUpdated(5, newHeadCommit, issue+" the work", "2026-11-05T07:15:08Z") + "]"
 		})
+		pair.github.headsAt(5, headCommit)
 
 		read := pair.read(t, issue, "the first read")
 		atHead := fmt.Sprintf("pull request 5 at %.7s", headCommit)
@@ -477,7 +478,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 					t.Errorf("%s: the writer's read after the read-only read made the GitHub reads %v, want those of a writer's read with none before it, %v",
 						state.row, got, want)
 				}
-				if got, want := parityStored(t, pair.readOnly.rig.database), parityStored(t, oracle.rig.database); got != want {
+				if got, want := parityStoredAcross(t, pair.readOnly.rig.database), parityStoredAcross(t, oracle.rig.database); got != want {
 					t.Errorf("%s: the writer's read after the read-only read left\n%s\nwant what a writer's read with none before it left\n%s",
 						state.row, got, want)
 				}
@@ -543,10 +544,11 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			return "[" + parityOpenPullMentioning(61, newHeadCommit, issue) + "," +
 				parityOpenPullTitled(62, strayCommit, "Tidy the build") + "]"
 		})
+		pair.github.headsAt(61, headCommit)
 		read := pair.read(t, issue, "the read that discards an attributed fetch")
 		fromPull61(t, pair, read)
 		read.calls(t, parityPulls, 2)
-		read.calls(t, parityPullCommits, 2)
+		read.calls(t, parityPullCommits, 3)
 		want := map[string]bool{fmt.Sprintf("pull request head %s#61 at %s, base main, open, issue %s", parityRepo, headCommit, issue): true}
 		if got := parityRows(t, pair.writer.rig.database); !maps.Equal(got, want) {
 			t.Errorf("the writer left %v, want %v", got, want)
@@ -566,7 +568,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		serial.writersRead(t, serialIssue, "the one-fetch serial state")
 		serial.record(t, serialIssue, "k3", headCommit)
 		settleAndQuiesce(t, serial.writer.rig, serial.writer.documentClock)
-		if got, want := parityStored(t, pair.writer.rig.database), parityStored(t, serial.writer.rig.database); got != want {
+		if got, want := parityStoredAcross(t, pair.writer.rig.database), parityStoredAcross(t, serial.writer.rig.database); got != want {
 			t.Errorf("speculative stored state\n%s\nserial state\n%s", got, want)
 		}
 		if got, want := parityInProcess(pair.writer), parityInProcess(serial.writer); got != want {
@@ -635,9 +637,9 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		pair.each(func(stack *parityStack) {
 			if _, err := stack.rig.database.Pool.Exec(context.Background(), `
 				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key,
-					event_at, checked_at, merge_commit_sha, merged_at, attribution_rule, attribution_complete)
-				values ($1, 51, $2, 'legion/work', 'main', 'merged', $3, $5, $5, $6, null, $7, false),
-					($1, 52, $4, 'legion/more', 'main', 'merged', $3, $5, $5, $6, $5, $8, true)
+					event_at, checked_at, merge_commit_sha, merged_at, attribution_rule, attribution_complete, attribution_whole_read_at)
+				values ($1, 51, $2, 'legion/work', 'main', 'merged', $3, $5, $5, $6, null, $7, false, null),
+					($1, 52, $4, 'legion/more', 'main', 'merged', $3, $5, $5, $6, $5, $8, true, clock_timestamp())
 			`, parityRepo, headCommit, issue, newHeadCommit, learned, mergeCommit,
 				delivery.AttributionRuleVersion-1, delivery.AttributionRuleVersion); err != nil {
 				t.Fatalf("store the merged heads on the stack of %s: %v", stack.who, err)
@@ -647,7 +649,11 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 
 		read := pair.read(t, issue, "the read that stamps the merged row")
 		read.calls(t, parityPull, 1)
-		standsAtBasis(t, read.writer, "k1", pair.writer.ids[0], fmt.Sprintf("pull request 51 at %.7s", headCommit))
+		stands := standsAt(t, read.writer, "k1", pair.writer.ids[0], "the writer's result at the head of the unproven merged row",
+			model.CommitUnknown, false)
+		if stands.Reason != model.ReasonReadFailed {
+			t.Errorf("the writer's result is unknown for %q, want %q", stands.Reason, model.ReasonReadFailed)
+		}
 		if parityAttributionComplete(t, pair.writer.rig.database, 51) {
 			t.Error("the writer's stamp left pull request 51's attribution complete, want the incomplete one its row held")
 		}
@@ -838,6 +844,7 @@ const (
 	parityPull         = "GET /repos/{owner}/{repo}/pulls/{number}"
 	parityPullCommits  = "GET /repos/{owner}/{repo}/pulls/{number}/commits"
 	parityCompare      = "GET /repos/{owner}/{repo}/compare/{basehead}"
+	parityCheckRuns    = "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"
 )
 
 func parityLinkedCall(route string) string {
@@ -880,9 +887,13 @@ type parityGitHub struct {
 	pulls       func(sha string) string
 	compare     func(base, head string) (int, string)
 	limited     map[int]bool
+	waits       map[int]chan struct{}
+	served      map[int]chan struct{}
 	details     map[int]string
+	heads       map[int]string
 	linked      *parityLinked
 	parentPulls map[string]string
+	runs        map[string][]map[string]any
 	intercept   func(w http.ResponseWriter, r *http.Request, route string) bool
 }
 
@@ -922,6 +933,40 @@ func (g *parityGitHub) limitsCommitsOf(number int) {
 		g.limited = map[int]bool{}
 	}
 	g.limited[number] = true
+}
+
+func (g *parityGitHub) limitsCommitsOfAfter(number, after int) {
+	g.limitsCommitsOf(number)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.served == nil {
+		g.served = map[int]chan struct{}{}
+	}
+	if g.served[after] == nil {
+		g.served[after] = make(chan struct{})
+	}
+	if g.waits == nil {
+		g.waits = map[int]chan struct{}{}
+	}
+	g.waits[number] = g.served[after]
+}
+
+func (g *parityGitHub) listsRuns(sha string, runs ...map[string]any) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.runs == nil {
+		g.runs = map[string][]map[string]any{}
+	}
+	g.runs[sha] = runs
+}
+
+func (g *parityGitHub) headsAt(number int, head string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.heads == nil {
+		g.heads = map[int]string{}
+	}
+	g.heads[number] = head
 }
 
 func (g *parityGitHub) loseRepository() {
@@ -970,12 +1015,16 @@ func (s parityScript) answersCompare(compare func(base, head string) (int, strin
 	s.pair.each(func(stack *parityStack) { stack.github.answersCompare(compare) })
 }
 
-func (s parityScript) limitsCommitsOf(number int) {
-	s.pair.each(func(stack *parityStack) { stack.github.limitsCommitsOf(number) })
+func (s parityScript) limitsCommitsOfAfter(number, after int) {
+	s.pair.each(func(stack *parityStack) { stack.github.limitsCommitsOfAfter(number, after) })
 }
 
 func (s parityScript) deliversRuns(sha string, runs ...map[string]any) {
 	s.pair.each(func(stack *parityStack) { stack.deliversRuns(sha, runs...) })
+}
+
+func (s parityScript) headsAt(number int, head string) {
+	s.pair.each(func(stack *parityStack) { stack.github.headsAt(number, head) })
 }
 
 func (s parityScript) loseRepository() {
@@ -1033,7 +1082,7 @@ func (c *parityCalls) since(before map[string]int) map[string]int {
 
 func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) *githubtest.Counter {
 	t.Helper()
-	mux := http.NewServeMux()
+	mux, heads := http.NewServeMux(), &pullHeads{}
 	repoOf := func(r *http.Request) string { return r.PathValue("owner") + "/" + r.PathValue("repo") }
 	route := func(pattern string, serve func(w http.ResponseWriter, r *http.Request)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -1162,15 +1211,57 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) *gith
 		number, _ := strconv.Atoi(r.PathValue("number"))
 		script.mu.Lock()
 		limited := repoOf(r) == parityRepo && script.limited[number]
+		wait := script.waits[number]
+		pinned := ""
+		var served chan struct{}
+		if repoOf(r) == parityRepo {
+			pinned = script.heads[number]
+			if !limited {
+				served = script.served[number]
+				delete(script.served, number)
+			}
+		}
 		script.mu.Unlock()
+		if served != nil {
+			defer close(served)
+		}
 		if limited {
+			if wait != nil {
+				select {
+				case <-wait:
+				case <-r.Context().Done():
+					return
+				}
+			}
 			w.Header().Set("X-RateLimit-Remaining", "0")
 			w.Header().Set("Retry-After", "60")
 			w.WriteHeader(http.StatusForbidden)
 			fmt.Fprint(w, `{"message":"API rate limit exceeded for installation ID 77."}`)
 			return
 		}
-		fmt.Fprint(w, `[]`)
+		if pinned != "" {
+			fmt.Fprint(w, commitListAt(pinned))
+			return
+		}
+		fmt.Fprint(w, heads.commitList(repoOf(r), r.PathValue("number")))
+	})
+	route(parityCheckRuns, func(w http.ResponseWriter, r *http.Request) {
+		if unread(w, r) {
+			return
+		}
+		script.mu.Lock()
+		listed := script.runs[r.PathValue("sha")]
+		script.mu.Unlock()
+		runs := []map[string]any{}
+		if repoOf(r) == parityRepo && r.URL.Query().Get("page") == "1" && listed != nil {
+			runs = listed
+		}
+		body, err := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs})
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write(body)
 	})
 	route(parityCompare, func(w http.ResponseWriter, r *http.Request) {
 		if unread(w, r) {
@@ -1198,7 +1289,7 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) *gith
 		}
 		fmt.Fprintf(w, `{"status":%q}`, comparison)
 	})
-	return githubtest.NewCounter(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	return githubtest.NewCounter(t, githubtest.Spec{Handle: heads.recording(mux).ServeHTTP})
 }
 
 func parityOpenPull(number int, head, issueKey string) string {
@@ -1303,18 +1394,27 @@ func newParityIdentity(t *testing.T, appKey string) *parityPair {
 
 func (p *parityPair) stack(t *testing.T, who, token string) *parityStack {
 	t.Helper()
+	return p.stackWith(t, who, token, nil)
+}
+
+func (p *parityPair) stackWith(t *testing.T, who, token string, configure func(*testServerOptions)) *parityStack {
+	t.Helper()
 	stack := &parityStack{t: t, who: who, token: token, github: &parityGitHub{}, calls: &parityCalls{counts: map[string]int{}},
 		record: newCIRecordRig(t), documentClock: clocktest.New(time.Now())}
 	stack.counter = parityStandIn(t, stack.github, stack.calls)
 	pageWaits := clocktest.New(time.Now())
 	pageWaits.MoveAtEachArm(t)
-	stack.rig = newBrokerTokenRigOn(t, testServerOptions{
+	options := testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: p.appKey},
 		githubAPIBase: stack.counter.URL(),
 		documentClock: stack.documentClock,
 		pageWaits:     pageWaits,
 		ciRecord:      stack.record,
-	})
+	}
+	if configure != nil {
+		configure(&options)
+	}
+	stack.rig = newBrokerTokenRigOn(t, options)
 	stack.rig.served.resultsClock = p.clock.now
 	stack.rig.broker.Says(parityWriterToken, p.writing)
 	stack.rig.broker.Says(parityReadOnlyToken, p.narrowed)
@@ -1498,17 +1598,29 @@ func parityInProcess(stack *parityStack) string {
 
 func parityStored(t *testing.T, database *store.Store) string {
 	t.Helper()
+	return parityStoredAs(t, database, "to_jsonb(head)", "to_jsonb(answer)")
+}
+
+func parityStoredAcross(t *testing.T, database *store.Store) string {
+	t.Helper()
+	return parityStoredAs(t, database,
+		`to_jsonb(head) || jsonb_build_object('attribution_whole_read_at', head.attribution_whole_read_at is not null)`,
+		`to_jsonb(answer) || jsonb_build_object('answered_whole_at', answer.answered_whole_at is not null)`)
+}
+
+func parityStoredAs(t *testing.T, database *store.Store, heads, reads string) string {
+	t.Helper()
 	var stored string
 	if err := database.Pool.QueryRow(context.Background(), `
 		select coalesce(string_agg(row, E'\n' order by row), '')
 		from (
-			select 'pull request head ' || to_jsonb(head)::text as row from pull_request_heads head
+			select 'pull request head ' || (`+heads+`)::text as row from pull_request_heads head
 			union all
 			select 'branch answer ' || to_jsonb(answer)::text from branch_commits answer
 			union all
 			select 'commit history answer ' || to_jsonb(answer)::text from commit_holds answer
 			union all
-			select 'commit pull read ' || to_jsonb(answer)::text from commit_pull_reads answer
+			select 'commit pull read ' || (`+reads+`)::text from commit_pull_reads answer
 			union all
 			select count(*)::text || ' events' from events
 		) held
@@ -1642,8 +1754,9 @@ func standsAtBranch(t *testing.T, read issueResults, check, resultID, branch str
 func storeParityHead(t *testing.T, database *store.Store, number int, sha, issueKey string, learned time.Time) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
-		values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $5)
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at,
+			attribution_whole_read_at)
+		values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $5, clock_timestamp())
 	`, parityRepo, number, sha, issueKey, learned); err != nil {
 		t.Fatalf("store the head of %s#%d: %v", parityRepo, number, err)
 	}
@@ -1652,8 +1765,9 @@ func storeParityHead(t *testing.T, database *store.Store, number int, sha, issue
 func storeParityParentHead(t *testing.T, database *store.Store, number int, sha, issueKey string, learned time.Time) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, read_via)
-		values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $5, $6)
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, read_via,
+			attribution_whole_read_at)
+		values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $5, $6, clock_timestamp())
 	`, parityParentRepo, number, sha, issueKey, learned, parityRepo); err != nil {
 		t.Fatalf("store the head of %s#%d: %v", parityParentRepo, number, err)
 	}

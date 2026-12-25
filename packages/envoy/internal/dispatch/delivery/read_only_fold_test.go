@@ -3,12 +3,19 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -23,22 +30,28 @@ type resultsHeadsRead struct {
 var resultsHeadsReads = []resultsHeadsRead{
 	{read: "headsAttributedQuery", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery", text: headsAttributedQuery},
 	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "headStoredAtQuery", text: headStoredAtQuery},
+	{read: "HeadsStoredAt", function: "HeadsStoredAt", statement: "headsStoredAtQuery", text: headsStoredAtQuery},
 	{read: "mergeOfIssueQuery", function: "Attributor.MergeOfIssue", statement: "mergeOfIssueQuery", text: mergeOfIssueQuery},
 	{read: "mergeInQuery", function: "Attributor.MergeIn", statement: "mergeInQuery", text: mergeInQuery},
 	{read: "NewestPullRequestHead", function: "NewestPullRequestHead", statement: "newestPullRequestHeadQuery", text: newestPullRequestHeadQuery},
 	{read: "LandingOf", function: "LandingOf", statement: "landingQuery", text: landingQuery},
 	{read: "MergedPullRequestOf", function: "MergedPullRequestOf", statement: "mergedPullRequestOfQuery", text: mergedPullRequestOfQuery},
 	{read: "headForRefresh", function: "headForRefresh", statement: "headForRefreshQuery", text: headForRefreshQuery},
+	{read: "storedHistoryKeysQuery", function: "storedHistoryKeys", statement: "storedHistoryKeysQuery", text: storedHistoryKeysQuery},
 }
 
 var answeredReads = []string{
 	"readMerged",
 	"Attributor.ReadPullRequestHead",
+	"Attributor.readPullRequestHead",
+	"headStandIn.judge",
 	"Branches.PrefetchDefaultBranchCommit",
 	"Branches.ObserveCommitOnBranch",
 	"Branches.ApplyCommitOnBranch",
 	"Branches.readCommitOnBranch",
 	"mergeLearnedOnBranch",
+	"Attributor.ReadCommitPulls",
+	"Attributor.readCommitPulls",
 }
 
 var answerShapes = []string{"HeadAnswers", "BranchCarry", "CommitPulls"}
@@ -46,6 +59,7 @@ var answerShapes = []string{"HeadAnswers", "BranchCarry", "CommitPulls"}
 var processHolds = map[string][]string{
 	"Branches":        {"mu", "known"},
 	"CommitPullReads": {"mu", "holds", "completions"},
+	"CommitHistories": {"mu", "held", "order", "size", "bound", "readBound"},
 }
 
 // If this test fails because it is brittle, delete it.
@@ -63,9 +77,10 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 				attributor := NewAttributor()
 				recorder := &storetest.StatementRecorder{}
 				traced := storetest.Traced(t, pool, recorder, nil)
+				stand := newFoldStandIn(t, pool, history)
 				for _, question := range foldQuestions(t, history.steps) {
 					before := len(recorder.Statements())
-					if _, err := foldRead(ctx, traced, attributor, answers, question); err != nil {
+					if _, err := foldRead(ctx, traced, attributor, answers, stand, question); err != nil {
 						t.Errorf("%s, given the request's answers: %v", question, err)
 						continue
 					}
@@ -89,10 +104,12 @@ const (
 type foldWriter string
 
 const (
-	foldDelivery    foldWriter = "a delivery"
-	foldReadThrough foldWriter = "a writer's read-through"
-	foldLegacyRule  foldWriter = "a row of rule 0"
-	foldAnswered    foldWriter = "an answer of the request"
+	foldDelivery       foldWriter = "a delivery"
+	foldReadThrough    foldWriter = "a writer's read-through"
+	foldLegacyRule     foldWriter = "a row of rule 0"
+	foldUnmarked       foldWriter = "a complete row with no marker"
+	foldAnswered       foldWriter = "an answer of the request"
+	foldRefusedRefresh foldWriter = "a refresh GitHub refused"
 )
 
 type foldStep struct {
@@ -112,7 +129,7 @@ func (q foldQuestion) String() string {
 // If this test fails because it is brittle, delete it.
 func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 	t.Parallel()
-	wants := foldStoredAtWants()
+	wants, stamps, refusals := foldStoredAtWants(), foldStampWants(), foldRefusedWants()
 	for _, history := range foldHistories() {
 		t.Run(history.name, func(t *testing.T) {
 			t.Parallel()
@@ -129,16 +146,17 @@ func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 					questions = append(questions, question)
 				}
 			}
+			stand := newFoldStandIn(t, pool, history)
 			got := map[string]string{}
 			for _, question := range questions {
-				answer, err := foldRead(ctx, pool, attributor, answers, question)
+				answer, err := foldRead(ctx, pool, attributor, answers, stand, question)
 				if err != nil {
 					t.Errorf("%s, the read-only read: %v", question, err)
 					continue
 				}
 				got[question.String()] = answer
 			}
-			want := foldOracle(t, ctx, pool, attributor, history.steps, questions)
+			want := foldOracle(t, ctx, pool, attributor, history.steps, stand, questions)
 			for _, question := range questions {
 				if answer, read := got[question.String()]; read && answer != want[question.String()] {
 					t.Errorf("%s: the read-only read answered\n\t%s\nwant the writer's path's\n\t%s", question, answer, want[question.String()])
@@ -152,7 +170,110 @@ func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 					}
 				}
 			}
+			for _, stamp := range stamps[history.name] {
+				question := foldQuestion{read: "headForRefresh", args: []string{stamp.repo, fmt.Sprint(stamp.number)}}
+				for path, answers := range map[string]map[string]string{"the read-only read": got, "the writer's path": want} {
+					if named := "stamp " + describeStamp(stamp.want); !strings.Contains(answers[question.String()], named) {
+						t.Errorf("%s: %s answered %s, want %s", question, path, answers[question.String()], named)
+					}
+				}
+			}
+			for _, refused := range refusals[history.name] {
+				question := foldQuestion{read: "headsAttributedQuery", args: []string{foldIssue}}
+				for path, answers := range map[string]map[string]string{"the read-only read": got, "the writer's path": want} {
+					heads := strings.Split(strings.Trim(answers[question.String()], "[]"), "; ")
+					if !slices.ContainsFunc(heads, func(head string) bool {
+						return strings.HasPrefix(head, fmt.Sprintf("#%d ", refused.number)) && strings.Contains(head, fmt.Sprintf(" refused %t ", refused.want))
+					}) {
+						t.Errorf("%s: %s answered %s, want #%d refused %t", question, path, answers[question.String()], refused.number, refused.want)
+					}
+				}
+			}
 		})
+	}
+}
+
+// TestTheStoredRowsMemoAnswersAsTheWritersPath: one request reads, at each of three commits, the
+// stored rows its pull requests' histories stand in from (storedHistoryKeys) through its memo
+// (ReadScope), and between the first two learns answers that move one pull request to a new head,
+// move another to a new base branch, and leave a third at its stored head and base, each decided by
+// a body trailer before the commits, so none read a history. A writer's request stores the answers
+// under its context (StoreCommitPulls), and a read-only caller's lays them on the stored rows
+// (HeadAnswers.Add). At the second commit each path reads the rows again and answers as its read
+// with no scope does, and the two answer alike: the same base branch, rule, proof and commit keys
+// for each pull request, so the same keys stand in for each. The third commit reads nothing and
+// answers as the second.
+//
+// The negative controls: a write that drops nothing from the memo, after which the writer's second
+// commit answers the rows as they were stored before the answers; an Add that leaves a pull
+// request's answers at the version they had (HeadAnswers.version), after which the read-only
+// caller's does; and no memo, under which the third commit reads the rows again.
+func TestTheStoredRowsMemoAnswersAsTheWritersPath(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedFoldIssues(t, ctx, pool)
+	numbers := []int32{5, 6, 7}
+	for _, number := range numbers {
+		foldWrite(t, ctx, pool, delivered(timed(historyRead(credited(head(int(number), sha(fmt.Sprint(number))), foldIssue), true), at(5), read(10))))
+	}
+	decided := func(answer PullRequestHead) PullRequestHead {
+		return timed(sourced(credited(answer, foldIssue), "title_body"), at(6), read(20))
+	}
+	learned := CommitPulls{Heads: []PullRequestHead{
+		decided(head(5, sha("1"))),
+		decided(based(head(6, sha("6")), "release")),
+		decided(head(7, sha("7"))),
+	}}
+	recorder := &storedRowsRecorder{}
+	traced := storetest.Traced(t, pool, recorder, nil)
+	ask := func(ctx context.Context, answers HeadAnswers) (string, int) {
+		t.Helper()
+		recorder.takeAsked()
+		stored, err := storedHistoryKeys(ctx, traced, deliveryRepo, numbers, answers)
+		if err != nil {
+			t.Fatalf("read the stored rows: %v", err)
+		}
+		return describeStoredHistories(stored), len(recorder.takeAsked())
+	}
+	readOnly := WithReadScope(ctx, &ReadScope{})
+	var answers HeadAnswers
+	firstReadOnly, _ := ask(readOnly, answers)
+	answers.Add(learned)
+	secondReadOnly, reads := ask(readOnly, answers)
+	if reads != 1 {
+		t.Errorf("the read-only caller's second commit read the stored rows in %d statements, want one: the answers it laid changed them", reads)
+	}
+	if want, _ := ask(ctx, answers); secondReadOnly != want {
+		t.Errorf("the read-only caller's second commit answered\n\t%s\nwant its read with no scope's\n\t%s", secondReadOnly, want)
+	}
+	if third, reads := ask(readOnly, answers); reads != 0 || third != secondReadOnly {
+		t.Errorf("the read-only caller's third commit read the stored rows in %d statements and answered\n\t%s\nwant none and its second commit's\n\t%s",
+			reads, third, secondReadOnly)
+	}
+	scope := &ReadScope{}
+	writer := WithReadScope(ctx, scope)
+	if firstWriter, _ := ask(writer, HeadAnswers{}); firstWriter != firstReadOnly {
+		t.Errorf("the first commit answered the writer\n\t%s\nwant the read-only caller's\n\t%s", firstWriter, firstReadOnly)
+	}
+	if _, err := StoreCommitPulls(writer, pool, nil, learned, scope); err != nil {
+		t.Fatalf("store the answers: %v", err)
+	}
+	secondWriter, reads := ask(writer, HeadAnswers{})
+	if reads != 1 {
+		t.Errorf("the writer's second commit read the stored rows in %d statements, want one: its own writes changed them", reads)
+	}
+	if want, _ := ask(ctx, HeadAnswers{}); secondWriter != want {
+		t.Errorf("the writer's second commit answered\n\t%s\nwant its read with no scope's\n\t%s", secondWriter, want)
+	}
+	if secondWriter != secondReadOnly {
+		t.Errorf("the second commit answered the writer\n\t%s\nwant the read-only caller's\n\t%s", secondWriter, secondReadOnly)
+	}
+	if secondWriter == firstReadOnly {
+		t.Errorf("setup: the answers changed none of the stored rows: %s", secondWriter)
+	}
+	if third, reads := ask(writer, HeadAnswers{}); reads != 0 || third != secondWriter {
+		t.Errorf("the writer's third commit read the stored rows in %d statements and answered\n\t%s\nwant none and its second commit's\n\t%s",
+			reads, third, secondWriter)
 	}
 }
 
@@ -174,6 +295,54 @@ func foldStoredAtWants() map[string][]foldStoredAt {
 		"two answers of one request in two cases of one name": {
 			{gadgetsRepo, sha("1"), false}, {gadgetsRepo, sha("2"), true},
 		},
+	}
+}
+
+type foldStamp struct {
+	repo   string
+	number int
+	want   EarlierRead
+}
+
+func foldStampWants() map[string][]foldStamp {
+	return map[string][]foldStamp{
+		"an incomplete answer at the same head and base over a row a history read decided": {
+			{deliveryRepo, 5, foldFailedRead("read-b", 6)},
+		},
+		"a stamped incomplete answer over a complete row": {
+			{deliveryRepo, 5, foldFailedRead("read-b", 6)},
+		},
+		"a run of stamped incomplete answers equal but for their stamps' moments": {
+			{deliveryRepo, 5, foldFailedRead("read-b", 22)},
+		},
+		"an older stamped incomplete answer over a stamped incomplete row": {
+			{deliveryRepo, 5, foldFailedRead("read-a", 3)},
+		},
+		"a refused read's stamp of an incomplete row": {
+			{deliveryRepo, 5, foldFailedRead("read-b", 20)},
+		},
+		"a cut body's copy of the row's own second over a proven row": {
+			{deliveryRepo, 5, foldFailedRead("the delivery", 11)},
+		},
+		"a complete answer over a stamped incomplete row": {
+			{deliveryRepo, 5, EarlierRead{}},
+		},
+		"a refused read's stamp of a complete row with no marker": {
+			{deliveryRepo, 5, EarlierRead{Cause: foldWholeReadJudgement}},
+		},
+	}
+}
+
+type foldRefused struct {
+	number int
+	want   bool
+}
+
+func foldRefusedWants() map[string][]foldRefused {
+	return map[string][]foldRefused{
+		"a refused read's stamp of an incomplete row":                 {{5, true}},
+		"a cut body's copy of the row's own second over a proven row": {{5, false}},
+		"a refused read's stamp of a complete row with no marker":     {{5, false}},
 	}
 }
 
@@ -274,7 +443,92 @@ func foldHistories() []foldHistory {
 			answered(timed(foldHead("Acme/Gadgets", 70, sha("1")), at(3), read(10))),
 			answered(timed(foldHead(gadgetsRepo, 70, sha("2")), at(5), read(20))),
 		}},
+		{"an incomplete answer at the same head and base over a row a history read decided", []foldStep{
+			delivered(timed(historyRead(credited(head(5, sha("1")), foldIssue), true), at(5), read(10))),
+			answered(timed(stamped(incomplete(head(5, sha("1"))), "read-b", 6), at(6), nil)),
+		}},
+		{"a stamped incomplete answer over a complete row", []foldStep{
+			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
+			answered(timed(stamped(incomplete(head(5, sha("2"))), "read-b", 6), at(6), nil)),
+		}},
+		{"a run of stamped incomplete answers equal but for their stamps' moments", []foldStep{
+			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
+			answered(timed(stamped(incomplete(head(5, sha("2"))), "read-b", 20), at(6), nil)),
+			answered(timed(stamped(incomplete(head(5, sha("2"))), "read-b", 21), at(6), nil)),
+			answered(timed(stamped(incomplete(head(5, sha("2"))), "read-b", 22), at(6), nil)),
+		}},
+		{"an older stamped incomplete answer over a stamped incomplete row", []foldStep{
+			delivered(timed(stamped(incomplete(credited(head(5, sha("2")), foldIssue)), "read-a", 3), at(3), nil)),
+			answered(timed(stamped(incomplete(head(5, sha("1"))), "read-b", 20), at(2), nil)),
+		}},
+		{"a complete answer over a stamped incomplete row", []foldStep{
+			delivered(timed(stamped(incomplete(credited(head(5, sha("2")), foldIssue)), "read-a", 3), at(3), nil)),
+			answered(timed(credited(head(5, sha("2")), foldIssue), at(4), read(20))),
+		}},
+		{"a refused read's stamp of an incomplete row", []foldStep{
+			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
+			delivered(timed(stamped(incomplete(head(5, sha("1"))), "read-a", 3), at(3), nil)),
+			answered(timed(stamped(incomplete(head(5, sha("1"))), "read-b", 20), at(3), read(20))),
+		}},
+		{"a refused read's stamp of a complete row with no marker", []foldStep{
+			unmarked(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
+			refusedRefresh(timed(credited(head(5, sha("1")), foldIssue), at(1), read(20))),
+		}},
+		{"a cut body's copy of the row's own second over a proven row", []foldStep{
+			delivered(timed(historyRead(credited(head(5, sha("1")), foldIssue), true), at(5), read(10))),
+			delivered(copied(timed(stamped(incomplete(head(5, sha("1"))), "the delivery", 11), at(5), nil))),
+			answered(timed(credited(head(6, sha("6")), foldIssue), at(1), read(20))),
+		}},
+		{"an incomplete answer over a row whose keys were kept while a link decided it", []foldStep{
+			delivered(timed(historyRead(credited(head(5, sha("1")), foldIssue), true), at(5), read(10))),
+			delivered(timed(sourced(credited(head(5, sha("1")), foldIssue), "external_link"), at(6), read(11))),
+			answered(timed(incomplete(head(5, sha("1"))), at(7), nil)),
+		}},
+		{"an incomplete answer over a row whose keys stayed while a body trailer decided it", []foldStep{
+			delivered(timed(historyRead(credited(head(5, sha("1")), foldIssue), true), at(5), read(10))),
+			delivered(timed(sourced(credited(head(5, sha("1")), foldIssue), "title_body"), at(6), read(11))),
+			answered(timed(incomplete(head(5, sha("1"))), at(7), nil)),
+		}},
+		{"an incomplete answer at the same head on another base over a row a history read decided", []foldStep{
+			delivered(timed(historyRead(credited(head(5, sha("1")), foldIssue), true), at(5), read(10))),
+			answered(timed(based(incomplete(head(5, sha("1"))), "release"), at(6), nil)),
+		}},
+		{"a whole-read answer at a new head over a row whose keys are of the old head", []foldStep{
+			delivered(timed(historyRead(credited(head(8, sha("1")), foldIssue), true), at(5), read(10))),
+			answered(timed(historyRead(head(8, sha("2")), true), at(6), read(20))),
+		}},
+		{"a complete answer at the same head on another base over a row whose keys name an issue", []foldStep{
+			delivered(timed(historyRead(credited(head(8, sha("1")), foldIssue), true), at(5), read(10))),
+			answered(timed(based(sourced(credited(head(8, sha("1")), foldIssue), "title_body"), "release"), at(6), read(20))),
+		}},
+		{"answers that move the head away and back over a row whose keys name an issue", []foldStep{
+			delivered(timed(historyRead(credited(head(8, sha("1")), foldIssue), true), at(5), read(10))),
+			answered(timed(sourced(credited(head(8, sha("2")), foldIssue), "title_body"), at(6), read(20))),
+			answered(timed(sourced(credited(head(8, sha("1")), foldIssue), "title_body"), at(7), read(21))),
+		}},
+		{"an answer of the request that read the history before a later read of the pull request", []foldStep{
+			answered(timed(historyRead(credited(head(8, sha("1")), foldIssue), true), at(5), read(20))),
+		}},
 	}
+}
+
+func historyRead(head PullRequestHead, decided bool) PullRequestHead {
+	keys := &commitKeys{trailers: []string{}, mentions: []string{}}
+	if head.IssueKey != nil {
+		keys.trailers, keys.mentions = []string{*head.IssueKey}, []string{*head.IssueKey}
+	}
+	head.historyKeys, head.historyDecided = keys, decided
+	return head
+}
+
+func sourced(head PullRequestHead, source string) PullRequestHead {
+	head.AttributionSource, head.historyKeys, head.historyDecided = source, nil, false
+	return head
+}
+
+func based(head PullRequestHead, base string) PullRequestHead {
+	head.BaseRef = base
+	return head
 }
 
 func manyAnswers() []foldStep {
@@ -318,9 +572,16 @@ func foldSetup(t *testing.T, steps []foldStep) (*store.Pool, context.Context, He
 	var answers HeadAnswers
 	answering := false
 	for index, step := range steps {
-		if step.writer == foldAnswered {
+		switch step.writer {
+		case foldAnswered:
 			answering = true
 			answers.Add(step.pulls)
+			continue
+		case foldRefusedRefresh:
+			answering = true
+			for _, head := range step.pulls.Heads {
+				answers.Add(foldReadOnlyStamp(t, ctx, pool, answers, head))
+			}
 			continue
 		}
 		if answering {
@@ -330,6 +591,46 @@ func foldSetup(t *testing.T, steps []foldStep) (*store.Pool, context.Context, He
 		foldWrite(t, ctx, pool, step)
 	}
 	return pool, ctx, answers
+}
+
+const foldStampRead = "read-b"
+
+const foldWholeReadJudgement = "judged before the whole commit-history read"
+
+func foldRefusingGitHub(t *testing.T) *githubapp.Client {
+	t.Helper()
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+	return fake.newTestClient()
+}
+
+func foldReadOnlyStamp(t *testing.T, ctx context.Context, pool *store.Pool, answers HeadAnswers, head PullRequestHead) CommitPulls {
+	t.Helper()
+	pulls, err := NewAttributor().ReadPullRequestHead(WithReadID(ctx, foldStampRead), pool, foldRefusingGitHub(t), nil,
+		head.Repo, head.Number, *head.CheckedAt, answers)
+	if !errors.Is(err, ErrPullRequestNotFound) || len(pulls.Heads) != 1 {
+		t.Fatalf("the read-only refresh of %s#%d answered %+v and %v, want the row's stamp and GitHub's refusal", head.Repo, head.Number, pulls.Heads, err)
+	}
+	return pulls
+}
+
+func foldWriterStamp(t *testing.T, ctx context.Context, pool *store.Pool, tx pgx.Tx, head PullRequestHead) {
+	t.Helper()
+	ctx = WithReadID(ctx, foldStampRead)
+	now := *head.CheckedAt
+	read, stamp, err := NewAttributor().readPullRequestHead(ctx, noPageWaits{}, silentLog, pool, foldRefusingGitHub(t), nil, HeadAnswers{},
+		head.Repo, head.Number, now, false)
+	if !stamp || !errors.Is(read.refusal, ErrPullRequestNotFound) {
+		t.Fatalf("the writer's refresh of %s#%d read %+v, %t, %v; want GitHub's refusal to stamp", head.Repo, head.Number, read, stamp, err)
+	}
+	var named bool
+	if err := tx.QueryRow(ctx, stampPullRequestHeadChecked+"\n\treturning "+stampNamesRead, head.Repo, head.Number, now,
+		AttributionRuleVersion, ReadIDOf(ctx), causeText(errors.Join(read.refusal, err))).Scan(&named); err != nil {
+		t.Fatalf("the writer's stamp of %s#%d: %v", head.Repo, head.Number, err)
+	}
 }
 
 func at(minute int) time.Time {
@@ -359,6 +660,15 @@ func incomplete(head PullRequestHead) PullRequestHead {
 	return head
 }
 
+func foldFailedRead(by string, minute int) EarlierRead {
+	return EarlierRead{By: by, At: at(minute), Cause: "the history read of " + by + " failed"}
+}
+
+func stamped(head PullRequestHead, by string, minute int) PullRequestHead {
+	head.incomplete = foldFailedRead(by, minute)
+	return head
+}
+
 func timed(head PullRequestHead, event time.Time, readAt *time.Time) PullRequestHead {
 	head.EventAt, head.CheckedAt = &event, readAt
 	return head
@@ -371,6 +681,11 @@ func eventless(head PullRequestHead, readAt *time.Time) PullRequestHead {
 
 func merged(head PullRequestHead, base, commit string) PullRequestHead {
 	head.State, head.BaseRef, head.MergeCommitSHA = "merged", base, commit
+	return head
+}
+
+func copied(head PullRequestHead) PullRequestHead {
+	head.FromEvent = true
 	return head
 }
 
@@ -388,6 +703,14 @@ func readThrough(head PullRequestHead) foldStep {
 
 func answered(head PullRequestHead) foldStep {
 	return foldStep{writer: foldAnswered, pulls: CommitPulls{Heads: []PullRequestHead{head}}}
+}
+
+func unmarked(head PullRequestHead) foldStep {
+	return foldStep{writer: foldUnmarked, pulls: CommitPulls{Heads: []PullRequestHead{head}}}
+}
+
+func refusedRefresh(head PullRequestHead) foldStep {
+	return foldStep{writer: foldRefusedRefresh, pulls: CommitPulls{Heads: []PullRequestHead{head}}}
 }
 
 func foldHead(repo string, number int, commit string) PullRequestHead {
@@ -429,12 +752,30 @@ func foldWrite(t *testing.T, ctx context.Context, pool *store.Pool, step foldSte
 			}
 		}
 	case foldReadThrough:
-		if _, err := StoreCommitPulls(ctx, pool, nil, step.pulls); err != nil {
+		if _, err := StoreCommitPulls(ctx, pool, nil, step.pulls, nil); err != nil {
 			t.Fatalf("%s: %v", step.writer, err)
 		}
 	case foldLegacyRule:
 		for _, head := range step.pulls.Heads {
 			stampLegacyAttributionRule(t, ctx, pool, head.Repo, head.Number)
+		}
+	case foldUnmarked:
+		for _, head := range step.pulls.Heads {
+			if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+				t.Fatalf("%s of %s#%d: %v", step.writer, head.Repo, head.Number, err)
+			}
+			for _, statement := range []struct {
+				sql  string
+				args []any
+			}{
+				{`alter table pull_request_heads disable trigger pull_request_heads_whole_read`, nil},
+				{`update pull_request_heads set attribution_whole_read_at = null where repo = $1 and number = $2`, []any{head.Repo, head.Number}},
+				{`alter table pull_request_heads enable trigger pull_request_heads_whole_read`, nil},
+			} {
+				if _, err := pool.Exec(ctx, statement.sql, statement.args...); err != nil {
+					t.Fatalf("%s of %s#%d: %v", step.writer, head.Repo, head.Number, err)
+				}
+			}
 		}
 	default:
 		t.Fatalf("%s writes nothing", step.writer)
@@ -462,6 +803,10 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 					}
 				}
 			}
+		case "HeadsStoredAt":
+			for _, issue := range []string{foldIssue, foldLinkingIssue} {
+				questions = append(questions, foldStoredAtCommits(steps, read.read, issue)...)
+			}
 		case "mergeInQuery":
 			questions = append(questions, foldQuestion{read: read.read, args: []string{foldLinkingIssue, deliveryRepo}})
 		case "LandingOf", "MergedPullRequestOf", "headForRefresh":
@@ -479,6 +824,17 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 					}
 				}
 			}
+		case "storedHistoryKeysQuery":
+			asked := map[[4]string]bool{}
+			for _, step := range steps {
+				for _, head := range step.pulls.Heads {
+					key := [4]string{head.Repo, fmt.Sprint(head.Number), head.HeadSHA, head.BaseRef}
+					if !asked[key] {
+						asked[key] = true
+						questions = append(questions, foldQuestion{read: read.read, args: key[:]})
+					}
+				}
+			}
 		default:
 			t.Fatalf("the fold test asks nothing of the read %s", read.read)
 		}
@@ -486,7 +842,26 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 	return questions
 }
 
-func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor *Attributor, steps []foldStep, questions []foldQuestion) map[string]string {
+func foldStoredAtCommits(steps []foldStep, read, issue string) []foldQuestion {
+	var questions []foldQuestion
+	place := map[string]int{}
+	for _, step := range steps {
+		for _, head := range step.pulls.Heads {
+			index, held := place[head.Repo]
+			if !held {
+				index = len(questions)
+				place[head.Repo] = index
+				questions = append(questions, foldQuestion{read: read, args: []string{head.Repo, issue}})
+			}
+			if !slices.Contains(questions[index].args[2:], head.HeadSHA) {
+				questions[index].args = append(questions[index].args, head.HeadSHA)
+			}
+		}
+	}
+	return questions
+}
+
+func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor *Attributor, steps []foldStep, stand *foldStandIn, questions []foldQuestion) map[string]string {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -494,18 +869,20 @@ func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor 
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	for index, step := range steps {
-		if step.writer != foldAnswered {
-			continue
-		}
 		for _, head := range step.pulls.Heads {
-			if _, err := upsertPullRequestHeadInTx(ctx, tx, nil, head); err != nil {
-				t.Fatalf("the oracle's step %d, %s of %s#%d: %v", index, step.writer, head.Repo, head.Number, err)
+			switch step.writer {
+			case foldAnswered:
+				if _, err := upsertPullRequestHeadInTx(ctx, tx, nil, head); err != nil {
+					t.Fatalf("the oracle's step %d, %s of %s#%d: %v", index, step.writer, head.Repo, head.Number, err)
+				}
+			case foldRefusedRefresh:
+				foldWriterStamp(t, ctx, pool, tx, head)
 			}
 		}
 	}
 	answers := map[string]string{}
 	for _, question := range questions {
-		answer, err := foldRead(ctx, tx, attributor, HeadAnswers{}, question)
+		answer, err := foldRead(ctx, tx, attributor, HeadAnswers{}, stand, question)
 		if err != nil {
 			t.Fatalf("%s, the writer's read: %v", question, err)
 		}
@@ -523,13 +900,23 @@ func foldAnswerRuns(steps []foldStep) int {
 	held := 0
 	runs := map[string]run{}
 	for _, step := range steps {
+		if step.writer == foldRefusedRefresh {
+			for _, head := range step.pulls.Heads {
+				runs[fmt.Sprintf("%s#%d", strings.ToLower(head.Repo), head.Number)] = run{answer: string(foldRefusedRefresh), held: 1, lastRead: true}
+				held++
+			}
+			continue
+		}
 		if step.writer != foldAnswered {
 			continue
 		}
 		for _, head := range step.pulls.Heads {
 			pull := fmt.Sprintf("%s#%d", strings.ToLower(head.Repo), head.Number)
-			answer := fmt.Sprintf("%s %s %s %s %s %t %s", head.Repo, head.HeadSHA, head.BaseRef, head.State,
-				foldColumn(head.IssueKey), head.AttributionComplete, foldColumn(head.EventAt))
+			wholeRead, historyRead, historyDecided := head.laidProof()
+			stampedBy, stampedCause, _ := head.laidStamp()
+			answer := fmt.Sprintf("%s %s %s %s %s %s %t %s %t %t %t %s %s", head.Repo, head.HeadSHA, head.BaseRef, head.State,
+				foldColumn(head.IssueKey), head.AttributionSource, head.AttributionComplete, foldColumn(head.EventAt),
+				wholeRead, historyRead, historyDecided, foldColumn(stampedBy), foldColumn(stampedCause))
 			current, known := runs[pull]
 			switch {
 			case !known || current.answer != answer:
@@ -556,15 +943,22 @@ func foldColumn[T any](value *T) string {
 	return fmt.Sprint(*value)
 }
 
-func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answers HeadAnswers, question foldQuestion) (string, error) {
+func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answers HeadAnswers, stand *foldStandIn, question foldQuestion) (string, error) {
 	args := question.args
 	switch question.read {
 	case "headsAttributedQuery":
 		heads, err := attributor.HeadsAttributedTo(ctx, q, args[0], answers, nil)
 		return describeAttributedHeads(heads), err
 	case "HeadStoredAt":
-		stored, unattributed, err := HeadStoredAt(ctx, q, args[0], args[1], args[2], answers)
-		return fmt.Sprintf("stored %t, unattributed for %s %t", stored, args[2], unattributed), err
+		heads, err := HeadStoredAt(ctx, q, args[0], args[1], args[2], answers)
+		return describeStoredHeads(heads, args[2]), err
+	case "HeadsStoredAt":
+		heads, err := HeadsStoredAt(ctx, q, args[0], args[2:], args[1], answers)
+		commits := make([]string, len(args)-2)
+		for index, sha := range args[2:] {
+			commits[index] = fmt.Sprintf("%.7s %s", sha, describeStoredHeads(heads[sha], args[1]))
+		}
+		return strings.Join(commits, "; "), err
 	case "mergeOfIssueQuery":
 		merged, err := attributor.MergeOfIssue(ctx, q, args[0], answers)
 		return fmt.Sprintf("%+v", merged), err
@@ -594,16 +988,139 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 			return "", err
 		}
 		value, err := json.Marshal(head)
-		return fmt.Sprintf("%s, %t", value, found), err
+		if err != nil || !found {
+			return fmt.Sprintf("%s, %t", value, found), err
+		}
+		return fmt.Sprintf("%s, %t, proof %+v, stamp %s", value, found, *head.stamp, describeStamp(head.incomplete)), nil
+	case "storedHistoryKeysQuery":
+		return stand.attribute(ctx, q, attributor, answers, question.args)
 	}
 	return "", fmt.Errorf("no read answers %s", question.read)
+}
+
+func describeStoredHeads(heads []StoredHead, issue string) string {
+	unattributed := slices.ContainsFunc(heads, func(head StoredHead) bool { return head.Unattributed })
+	rows := make([]string, len(heads))
+	for index, head := range heads {
+		rows[index] = fmt.Sprintf("%s#%d unattributed %t stamp %s", head.Repo, head.Number, head.Unattributed, describeStamp(head.Incomplete))
+	}
+	return fmt.Sprintf("stored %t, unattributed for %s %t, rows [%s]", len(heads) > 0, issue, unattributed, strings.Join(rows, "; "))
+}
+
+type foldStandIn struct {
+	pool   *store.Pool
+	client *githubapp.Client
+	github foldGitHub
+	steps  []foldStep
+	calls  atomic.Int32
+	mu     sync.Mutex
+	head   string
+}
+
+type foldGitHub struct {
+	histories map[string][]string
+}
+
+func foldGitHubOf(name string) foldGitHub {
+	trailed := []string{"the work\n\nDispatch: " + foldIssue}
+	return map[string]foldGitHub{
+		"a whole-read answer at a new head over a row whose keys are of the old head": {
+			histories: map[string][]string{sha("1"): trailed},
+		},
+		"an answer of the request that read the history before a later read of the pull request": {
+			histories: map[string][]string{sha("1"): trailed},
+		},
+	}[name]
+}
+
+func newFoldStandIn(t *testing.T, pool *store.Pool, history foldHistory) *foldStandIn {
+	t.Helper()
+	stand := &foldStandIn{pool: pool, github: foldGitHubOf(history.name), steps: history.steps}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
+		stand.calls.Add(1)
+		messages := stand.historyAt(stand.asked())
+		commits := make([]githubapp.Commit, len(messages))
+		for i, message := range messages {
+			commits[i] = githubapp.Commit{SHA: fmt.Sprintf("%040x", i+1), Message: message}
+		}
+		writeListPage(t, w, r, commits)
+	})
+	stand.client = fake.newTestClient()
+	return stand
+}
+
+func (s *foldStandIn) asked() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.head
+}
+
+func (s *foldStandIn) historyAt(head string) []string {
+	if messages, held := s.github.histories[head]; held {
+		return messages
+	}
+	return []string{"a step of the work", "another step of the work"}
+}
+
+func (s *foldStandIn) reads() *CommitMessageReads {
+	done := make(chan struct{})
+	close(done)
+	reads := &CommitMessageReads{reads: map[historyKey]*commitMessageRead{}}
+	for _, step := range s.steps {
+		if step.writer != foldAnswered {
+			continue
+		}
+		for _, head := range step.pulls.Heads {
+			if head.historyKeys != nil {
+				reads.reads[historyKey{repo: strings.ToLower(head.Repo), number: head.Number, head: head.HeadSHA}] = &commitMessageRead{done: done, messages: s.historyAt(head.HeadSHA)}
+			}
+		}
+	}
+	return reads
+}
+
+func (s *foldStandIn) attribute(ctx context.Context, q store.Queryer, attributor *Attributor, answers HeadAnswers, args []string) (string, error) {
+	repo, head, base := args[0], args[2], args[3]
+	var number int
+	if _, err := fmt.Sscan(args[1], &number); err != nil {
+		return "", err
+	}
+	stored, err := storedHistoryKeys(ctx, q, repo, []int32{int32(number)}, answers)
+	if err != nil {
+		return "", err
+	}
+	answer, err := json.Marshal(map[string]any{
+		"number": number, "title": fmt.Sprintf("Pull request %d", number), "body": "", "state": "open",
+		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), "updated_at": "2026-11-20T09:30:00Z",
+		"head": map[string]any{"ref": "legion/work", "sha": head, "repo": map[string]any{"full_name": repo}},
+		"base": map[string]any{"ref": base, "repo": map[string]any{"full_name": repo}},
+	})
+	if err != nil {
+		return "", err
+	}
+	var payload pullRequestPayload
+	if err := json.Unmarshal(answer, &payload); err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	s.head = head
+	s.mu.Unlock()
+	before := s.calls.Load()
+	attributed, err := attributor.attributePayload(ctx, noPageWaits{}, silentLog, s.pool, s.client, s.reads(), false, repo, repo, payload, stored[number].keysFor(payload))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("credits %q from %s, complete %t, %d history calls",
+		creditedTo(attributed.issueKey), attributed.source, attributed.complete, s.calls.Load()-before), nil
 }
 
 func describeAttributedHeads(heads []AttributedHead) string {
 	described := make([]string, 0, len(heads))
 	for _, head := range heads {
-		described = append(described, fmt.Sprintf("#%d from %q at %.7s read %s updated %s linked %q",
-			head.Number, head.HeadRef, head.HeadSHA, describeFoldTime(head.CheckedAt), describeFoldTime(head.EventAt), head.LinkedRepo))
+		described = append(described, fmt.Sprintf("#%d from %q at %.7s read %s updated %s linked %q rule %d proven %t refused %t stamp %s",
+			head.Number, head.HeadRef, head.HeadSHA, describeFoldTime(head.CheckedAt), describeFoldTime(head.EventAt), head.LinkedRepo,
+			head.AttributionRule, head.Proven, head.Refused, describeStamp(head.Incomplete)))
 	}
 	return "[" + strings.Join(described, "; ") + "]"
 }
@@ -620,4 +1137,15 @@ func describeFoldTime(moment *time.Time) string {
 		return "-"
 	}
 	return moment.UTC().Format(time.TimeOnly)
+}
+
+func describeStamp(read EarlierRead) string {
+	at := "-"
+	switch {
+	case read.Cause == foldWholeReadJudgement:
+		at = "its write's"
+	case !read.At.IsZero():
+		at = read.At.UTC().Format(time.RFC3339Nano)
+	}
+	return fmt.Sprintf("{by %q, cause %q, at %s}", read.By, read.Cause, at)
 }

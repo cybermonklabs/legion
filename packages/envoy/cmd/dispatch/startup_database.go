@@ -125,8 +125,10 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: read the mergeability process-start barrier", "error", err)
 		startup.exitBoot()
 	}
+	commitHistories := delivery.NewCommitHistories()
 	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
-		WithMergeableReadSince(mergeableReadSince).WithMergeBotClaims(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
+		WithMergeableReadSince(mergeableReadSince).WithCommitHistories(commitHistories).
+		WithMergeBotClaims(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
 
 	// kept for one release: decisions-step
 	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
@@ -175,6 +177,7 @@ func (startup *startupState) openDatabase() {
 	startup.approvalCheck = approvalCheck
 	startup.mergeableReadSince = mergeableReadSince
 	startup.attributor = attributor
+	startup.commitHistories = commitHistories
 	startup.webDistDir = webDistDir
 	startup.release = release
 	startup.dashboardEntry = dashboardEntry

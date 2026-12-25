@@ -518,6 +518,7 @@ func (r *checkStatesIntakeRig) pushed(t *testing.T, number int, before, head, is
 		"state": "open", "before": before, "head_sha": head, "head_ref": "legion/work", "base_ref": "main",
 		"title": issue + ": a change", "url": fmt.Sprintf("https://github.com/%s/pull/%d", ciJobRepository, number),
 		"updated_at": at.UTC().Format(time.RFC3339),
+		"head_repo":  ciJobRepository, "body": "Dispatch: " + issue,
 	})
 	if err != nil {
 		t.Fatalf("encode the push of #%d: %v", number, err)
@@ -1029,7 +1030,7 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 		rig.exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 70, $2, now())`, parent, formerH5)
 
 		subjects, err := rig.settler.subjectsOf(t.Context(), []delivery.AttributedHead{{
-			Repo: ciJobRepository, PullRepo: parent, Number: 70, HeadSHA: eachHeadH3, Open: true,
+			Repo: ciJobRepository, PullRepo: parent, Number: 70, HeadSHA: eachHeadH3, Open: true, Proven: true,
 		}})
 		if err != nil {
 			t.Fatalf("read the subjects of %s#70: %v", parent, err)

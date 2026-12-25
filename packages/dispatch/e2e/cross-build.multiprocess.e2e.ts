@@ -2547,9 +2547,10 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
     );
     await sql(`
       insert into pull_request_heads
-        (repo, number, head_sha, state, issue_key, attribution_source, title, attribution_rule, checked_at)
+        (repo, number, head_sha, state, issue_key, attribution_source, title, attribution_rule, checked_at,
+         attribution_whole_read_at)
       values ('acme/rollback', 70, ${sqlLiteral(head)}, 'open', ${sqlLiteral(issue.key)}, 'title_body',
-              ${sqlLiteral(`${issue.key} the rollback`)}, 14, now())
+              ${sqlLiteral(`${issue.key} the rollback`)}, 20, now(), clock_timestamp())
     `);
     await expect
       .poll(

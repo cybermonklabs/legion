@@ -19,7 +19,10 @@ import (
 // MergedAt nil where no write has carried the time, which a reader that orders two or more such
 // rows refreshes first (api's fillMergeTimes). AttributionRule is the rule that last judged the
 // row: the reconcile offers a row an older rule judged once more, and also, whatever its rule, one
-// that a write left unread (UpsertPullRequestHead, ListStalePullRequestHeads).
+// that a write left unread (UpsertPullRequestHead, ListStalePullRequestHeads). Proven is whether
+// its credit is proven (headProven); MergeIn answers every row it finds by a link proven
+// (mergeInQuery). Incomplete is the stamp of the read that left the row's attribution incomplete,
+// or that stamped such a row read (MarkPullRequestHeadChecked), zero where the row holds none.
 type MergedPullRequest struct {
 	Repo            string
 	Number          int
@@ -28,6 +31,8 @@ type MergedPullRequest struct {
 	MergeCommitSHA  string
 	MergedAt        *time.Time
 	AttributionRule int
+	Incomplete      EarlierRead
+	Proven          bool
 }
 
 // MergeTime is pull's row as a read orders merged pull requests by when each merged
@@ -36,7 +41,10 @@ func (pull MergedPullRequest) MergeTime() MergeTime {
 	return MergeTime{Repo: pull.Repo, Number: pull.Number, MergedAt: pull.MergedAt, AttributionRule: pull.AttributionRule}
 }
 
-const mergedColumns = `repo, number, base_ref, head_sha, merge_commit_sha, merged_at, attribution_rule`
+const mergedColumns = `repo, number, base_ref, head_sha, merge_commit_sha, merged_at, attribution_rule, ` +
+	`attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at`
+
+var mergedRow = mergedColumns + `, ` + headProven("pull_request_heads")
 
 // NewestMergeFirst orders merged rows by merge time, latest first, with missing times last.
 // A higher pull request number breaks a time tie, then the repository breaks a number tie,
@@ -59,10 +67,13 @@ func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what,
 	var merged []MergedPullRequest
 	for rows.Next() {
 		var pull MergedPullRequest
+		var by, cause *string
+		var at *time.Time
 		if err := rows.Scan(&pull.Repo, &pull.Number, &pull.BaseRef, &pull.HeadSHA, &pull.MergeCommitSHA,
-			&pull.MergedAt, &pull.AttributionRule); err != nil {
+			&pull.MergedAt, &pull.AttributionRule, &by, &cause, &at, &pull.Proven); err != nil {
 			return nil, fmt.Errorf("read %s: %w", what, err)
 		}
+		pull.Incomplete = earlierReadOf(by, cause, at)
 		merged = append(merged, pull)
 	}
 	if err := rows.Err(); err != nil {
@@ -73,18 +84,18 @@ func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what,
 
 // MergeOfIssue is every merged pull request attributed to issueKey, newest merge first
 // (NewestMergeFirst): the merges of the issue's work in the repository it resolves to, each on
-// the branch it merged into. The rows are read through pull_request_heads_issue_head's leading
-// column.
+// the branch it merged into, and each with whether its credit is proven (Proven). The rows are read
+// through pull_request_heads_issue_head's leading column.
 func (a *Attributor) MergeOfIssue(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers) ([]MergedPullRequest, error) {
 	return readMerged(ctx, q, answers, "the merged pull requests of "+issueKey, mergeOfIssueWriterRead, mergeOfIssueAnsweredRead, issueKey)
 }
 
-const mergeOfIssueQuery = `
-	select ` + mergedColumns + ` from pull_request_heads
+var mergeOfIssueQuery = `
+	select ` + mergedRow + ` from pull_request_heads
 	where issue_key = $1 and state = 'merged' and read_via is null
 	order by ` + NewestMergeFirst
 
-const mergeOfIssueWriterRead = storedHeadsWith + mergeOfIssueQuery
+var mergeOfIssueWriterRead = storedHeadsWith + mergeOfIssueQuery
 
 var mergeOfIssueAnsweredRead = "with recursive " + answeredHeadsRelation(2, "") + "\n" + mergeOfIssueQuery
 
@@ -114,21 +125,19 @@ func LandingOf(ctx context.Context, q store.Queryer, repo, branch string, answer
 		landingWriterRead, landingAnsweredRead, repo, branch)
 }
 
-const landingQuery = `
-	select ` + mergedColumns + ` from pull_request_heads
+var landingQuery = `
+	select ` + mergedRow + ` from pull_request_heads
 	where lower(repo) = lower($1) and head_ref = $2 and state = 'merged'
 	order by ` + NewestMergeFirst
 
-const landingWriterRead = storedHeadsWith + landingQuery
+var landingWriterRead = storedHeadsWith + landingQuery
 
 var landingAnsweredRead = "with recursive " + answeredHeadsRelation(3, "") + "\n" + landingQuery
 
-// MergedPullRequestOf is pull request number of repo as pull_request_heads stores it where it
-// merged, and false where no merged row of it is stored: the read a results read makes of a row
-// it has just refreshed (Attributor.RefreshPullRequestHead, which answers only whether the
-// refresh failed, and nothing where GitHub answered 404 and the row was stamped), to learn the
-// merge commit and the time of merge the refresh stored (api/results_merge.go). repo is compared
-// without case, as LandingOf compares it.
+// MergedPullRequestOf is pull request number of repo where it merged, as pull_request_heads holds
+// it with answers laid over it (HeadAnswers), and false where no merged row of it is held, with
+// the merge commit, the time of merge and the stamp of the read that left it incomplete. repo is
+// compared without case, as LandingOf compares it.
 func MergedPullRequestOf(ctx context.Context, q store.Queryer, repo string, number int, answers HeadAnswers) (MergedPullRequest, bool, error) {
 	merged, err := readMerged(ctx, q, answers, fmt.Sprintf("the merged pull request %s#%d", repo, number),
 		mergedPullRequestWriterRead, mergedPullRequestAnsweredRead, repo, number)
@@ -138,11 +147,11 @@ func MergedPullRequestOf(ctx context.Context, q store.Queryer, repo string, numb
 	return merged[0], true, nil
 }
 
-const mergedPullRequestOfQuery = `
-	select ` + mergedColumns + ` from pull_request_heads
+var mergedPullRequestOfQuery = `
+	select ` + mergedRow + ` from pull_request_heads
 	where lower(repo) = lower($1) and number = $2 and state = 'merged'`
 
-const mergedPullRequestWriterRead = storedHeadsWith + mergedPullRequestOfQuery
+var mergedPullRequestWriterRead = storedHeadsWith + mergedPullRequestOfQuery
 
 var mergedPullRequestAnsweredRead = "with recursive " + answeredHeadsRelation(3, "") + "\n" + mergedPullRequestOfQuery
 
@@ -154,24 +163,29 @@ func headForRefresh(ctx context.Context, q store.Queryer, repo string, number in
 		row = q.QueryRow(ctx, headForRefreshAnsweredRead, append([]any{repo, number}, answers.args()...)...)
 	}
 	var head PullRequestHead
+	var proof stampedProof
+	var by, cause *string
+	var at *time.Time
 	err := row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef,
-		&head.BaseRef, &head.State, &head.IssueKey, &head.EventAt, &head.MergeCommitSHA, &head.MergedAt,
-		&head.AttributionComplete)
+		&head.BaseRef, &head.State, &head.IssueKey, &head.AttributionSource, &head.EventAt, &head.MergeCommitSHA,
+		&head.MergedAt, &head.AttributionComplete, &by, &cause, &at, &proof.wholeRead, &proof.historyDecided, &proof.judged)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PullRequestHead{}, false, nil
 	}
 	if err != nil {
 		return PullRequestHead{}, false, fmt.Errorf("read the current pull request head a refresh would stamp: %w", err)
 	}
+	head.stamp, head.incomplete = &proof, earlierReadOf(by, cause, at)
 	return head, true, nil
 }
 
-const headForRefreshQuery = `
-	select repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at,
-		merge_commit_sha, merged_at, attribution_complete
+var headForRefreshQuery = `
+	select repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, event_at,
+		merge_commit_sha, merged_at, attribution_complete, attribution_incomplete_by, attribution_incomplete_cause,
+		attribution_incomplete_at, ` + headProofColumns + `, attribution_complete and not ` + headProven("pull_request_heads") + `
 	from pull_request_heads where repo = $1 and number = $2`
 
-const headForRefreshWriterRead = storedHeadsWith + headForRefreshQuery
+var headForRefreshWriterRead = storedHeadsWith + headForRefreshQuery
 
 var headForRefreshAnsweredRead = "with recursive " + answeredHeadsRelation(3, "") + "\n" + headForRefreshQuery
 
@@ -212,15 +226,12 @@ func (a HoldAnswer) String() string {
 // App cannot read the repository, or the repository does not hold one of the commits) as a rate
 // limit, a 5xx or a timeout does. The repository is lowercased in the key, as branch_commits keys
 // its own (readBranchCommit), since one repository reaches here under GitHub's spelling and under
-// the lowercased one an issue's repository is stored under.
+// the lowercased one an issue's repository is stored under. The error is why the answer is
+// HoldUnknown: GitHub's failure, the token mint's, a name GitHub's names do not allow, the GitHub
+// deadline's or the caller's end. It is nil beside every other answer; pairFailure reads from it
+// whether the failure is the pair's. The compare is one call (askCommitHolds), after the token
+// mint, which takes no call slot.
 func (c *Branches) CommitHolds(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
-) HoldAnswer {
-	answer, _ := c.commitHolds(ctx, pool, client, repoFull, commit, merge, now, readOnly)
-	return answer
-}
-
-func (c *Branches) commitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
 ) (HoldAnswer, error) {
 	var holds bool
@@ -235,7 +246,7 @@ func (c *Branches) commitHolds(
 	}
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err == nil {
-		holds, err = client.CommitOnBranch(ctx, token, owner, repo, commit, merge)
+		holds, err = askCommitHolds(ctx, client, token, owner, repo, commit, merge)
 	}
 	if err != nil {
 		if !cannotSeeRepository(err) {
@@ -248,6 +259,12 @@ func (c *Branches) commitHolds(
 	}
 	storeCommitHolds(ctx, pool, repoFull, commit, merge, holds, now)
 	return holdAnswerOf(holds), nil
+}
+
+func askCommitHolds(ctx context.Context, client *githubapp.Client, token, owner, repo, commit, merge string) (bool, error) {
+	return askGitHub(ctx, func(call context.Context) (bool, error) {
+		return client.CommitOnBranch(call, token, owner, repo, commit, merge)
+	})
 }
 
 func pairFailure(err error) bool {

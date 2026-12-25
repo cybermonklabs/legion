@@ -76,7 +76,7 @@ func TestTheReasonOfAnUnknownCheckNamesAPassAndAFailAtAnyOfItsHeads(t *testing.T
 	seventy, seventyOne := 70, 71
 	unreadHead := headSubject{basis: model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: unread, PullRequest: &seventy}, repo: repo}
 	bothHead := headSubject{basis: model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: both, PullRequest: &seventyOne}, repo: repo}
-	ci := map[ciHeadKey]*model.CheckCI{{repo: repo, commit: unread}: {Run: "go-checks", State: model.CIStateUnread}}
+	ci := map[ciHeadKey]*model.CheckCI{ciHeadKeyOf(repo, unread): {Run: "go-checks", State: model.CIStateUnread}}
 	for _, order := range [][]headSubject{{unreadHead, bothHead}, {bothHead, unreadHead}} {
 		stands := passStandsOf(check, comparison{bases: []model.CheckBasis{order[0].basis, order[1].basis}, subjects: order, ci: ci})
 		if len(stands.Subjects) != 2 || stands.Subjects[0].Basis.Commit != order[0].basis.Commit || stands.Subjects[0].Reason == stands.Subjects[1].Reason {

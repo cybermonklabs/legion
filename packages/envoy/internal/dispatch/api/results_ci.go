@@ -48,6 +48,11 @@ const (
 	ciCaseSnapshotUndecided = passStandsReasonSnapshotUndecided
 )
 
+const (
+	dependencyCIChecksMap = "the CI checks map of a head's repository"
+	dependencyCIRecord    = "Dispatch's CI record of a head"
+)
+
 const ciRunCompleted = "completed"
 
 // ResultsCaller is the caller kind for GitHub reads made by the results routes. A caller that
@@ -104,7 +109,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		}
 		for i := range proved {
 			set := sets[proved[i].scope]
-			proved[i].heads, proved[i].unordered = set.heads, !set.ordered
+			proved[i].heads, proved[i].unordered, proved[i].causes = set.heads, !set.ordered, set.causes
 		}
 	} else {
 		for {
@@ -115,7 +120,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				if compared.headReadErr != nil {
 					return nil, compared.headReadErr
 				}
-				p.reason, p.unordered = compared.reason, compared.unordered
+				p.reason, p.unordered, p.causes = compared.reason, compared.unordered, compared.causes
 				p.heads = ciHeadsOf(compared.subjects)
 			}
 			if generation == reader.fills.generation {
@@ -160,6 +165,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		}
 	}
 	answers := make(map[string]map[ciHeadKey]*model.CheckCI, len(proved))
+	unproven := reader.unprovenCIHeads(ctx, issueKey)
 	for _, p := range proved {
 		if p.unordered {
 			detail := fmt.Sprintf("Dispatch holds no time of merge for a merged pull request of %s, so it cannot tell which of them merged last, and read no head.", ciIssueIn(issueKey, p.repo))
@@ -167,6 +173,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				detail = fmt.Sprintf("Dispatch holds no time of merge for a merged pull request on the check's branches%s, so it cannot tell which merged last, and read no head.", ciInRepo(p.repo))
 			}
 			p.check.CI = ciUnconcluded(*p.check, p.name, nil, model.CIStateUnread, ciCaseReadFailed, detail, words)
+			reader.ciCauses[p.check.BlockID] = append(reader.ciCauses[p.check.BlockID], p.causes...)
 			continue
 		}
 		if len(p.heads) == 0 {
@@ -186,16 +193,31 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		atHead := make(map[ciHeadKey]*model.CheckCI, len(p.heads))
 		for _, head := range p.heads {
 			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+			if (!event && legacy[headIndex[key]].skipped) || (event && atHeads[headIndex[key]].skipped) {
+				continue
+			}
+			if unprovenHere, unprovenHead := unproven[key]; unprovenHead {
+				pulls := make([]string, len(unprovenHere))
+				for index, row := range unprovenHere {
+					pulls[index] = fmt.Sprintf("%s#%d", row.RowRepo(), row.Number)
+					reader.ciCauses[p.check.BlockID] = append(reader.ciCauses[p.check.BlockID], reader.unprovenCause(row.RowRepo(), row.Number, row.Incomplete))
+				}
+				subject := "it is"
+				if len(pulls) > 1 {
+					subject = "they are"
+				}
+				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
+					fmt.Sprintf("Dispatch could not read the whole history of %s, so it cannot tell whether %s %s's.", joinAnd(pulls), subject, issueKey), words)
+				continue
+			}
 			if !event {
 				at := legacy[headIndex[key]]
-				if at.skipped {
-					continue
-				}
 				var result *displaymodel.CheckResult
 				switch run := at.runs[p.name]; {
 				case at.err != nil:
 					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseUnreadable,
 						text.HeadRunes(ciUnreadDetail(head, at.err), ciUnreadDetailRunes), words)
+					reader.metCIHead(p.check.BlockID, dependencyCheckRuns, head, at.err)
 				case at.unread[p.name] != "":
 					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseSnapshotUndecided, at.unread[p.name], words)
 				case run != nil && legacyCIOKProvesNothing(run.name, run.startedAt):
@@ -219,14 +241,14 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			}
 			at := atHeads[headIndex[key]]
 			switch {
-			case at.skipped:
-				continue
 			case at.mapErr != nil:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
 					ciMapUnreadDetail(head, at.mapErr), words)
+				reader.metCIHead(p.check.BlockID, dependencyCIChecksMap, head, at.mapErr)
 			case at.recordErr != nil:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
 					text.HeadRunes(ciRecordUnreadDetail(head.Repo+"#"+strconv.Itoa(head.Number), head.HeadSHA, at.recordErr), ciUnreadDetailRunes), words)
+				reader.metCIHead(p.check.BlockID, dependencyCIRecord, head, at.recordErr)
 			default:
 				unreadCase := ciCaseReadFailed
 				if gate != nil {
@@ -236,6 +258,9 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				answer, result := ciAnswerOfSelection(*p.check, p.name, head, selected, at.runs, words, unreadCase)
 				if gate != nil && answer.Case == ciCaseAbsent {
 					gate.noteAbsent(p.check.BlockID, selected.CIOKProvesNothing)
+				}
+				for _, failed := range selected.FailedReads {
+					reader.metCIRead(p.check.BlockID, head, failed)
 				}
 				atHead[key] = answer
 				if result != nil {
@@ -248,6 +273,22 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		answers[p.check.BlockID] = atHead
 	}
 	return answers, nil
+}
+
+func (c *comparisonReader) metCIHead(check, dependency string, head delivery.NewestHead, err error) {
+	at := ciHeadKeyOf(head.Repo, head.HeadSHA)
+	c.ciCauses[check] = append(c.ciCauses[check], readCause{key: causeKey{dependency: dependency, repo: at.repo, commit: at.commit}, err: err})
+}
+
+func (c *comparisonReader) metCIRead(check string, head delivery.NewestHead, read cichecks.FailedRead) {
+	at := ciHeadKeyOf(head.Repo, head.HeadSHA)
+	c.ciCauses[check] = append(c.ciCauses[check], readCause{
+		key: causeKey{
+			dependency: dependencyCheckRuns, repo: at.repo, commit: at.commit,
+			objectKind: read.Kind, objectID: read.ObjectID, attempt: read.Attempt, objectName: read.ObjectName,
+		},
+		err: errors.New(read.Reason),
+	})
 }
 
 type ciAtHead struct {
@@ -379,7 +420,7 @@ type ciHeadKey struct {
 }
 
 func ciHeadKeyOf(repo, commit string) ciHeadKey {
-	return ciHeadKey{repo: repo, commit: commit}
+	return ciHeadKey{repo: strings.ToLower(repo), commit: commit}
 }
 
 func ciHeadsOf(subjects []headSubject) []delivery.NewestHead {
@@ -398,6 +439,7 @@ func sortCIHeads(heads []delivery.NewestHead) {
 type ciHeadSet struct {
 	heads   []delivery.NewestHead
 	ordered bool
+	causes  []readCause
 }
 
 func (s *server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *comparisonReader, proved []provedCI) (map[string]ciHeadSet, error) {
@@ -409,7 +451,9 @@ func (s *server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *comp
 			if _, read := sets[p.scope]; read {
 				continue
 			}
-			heads, ordered, err := s.issueCIHeads(ctx, issueKey, p.scope, reader)
+			var set ciHeadSet
+			var err error
+			set.causes = reader.capture(func() { set.heads, set.ordered, err = s.issueCIHeads(ctx, issueKey, p.scope, reader) })
 			if err != nil {
 				return nil, err
 			}
@@ -417,7 +461,7 @@ func (s *server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *comp
 				moved = true
 			}
 			settled = reader.fills.generation
-			sets[p.scope] = ciHeadSet{heads: heads, ordered: ordered}
+			sets[p.scope] = set
 		}
 		if !moved {
 			return sets, nil
@@ -512,6 +556,7 @@ type provedCI struct {
 	heads     []delivery.NewestHead
 	reason    string
 	unordered bool
+	causes    []readCause
 }
 
 func ciRepoScope(check displaymodel.CheckBlock) string {

@@ -41,7 +41,7 @@ func TestTheRepositoryReadKeepsItsForkAndItsName(t *testing.T) {
 		{"acme/plain", false, false},
 		{"acme/old", false, true},
 	} {
-		if branch, read := branches.DefaultBranchOf(ctx, client, row.repo, asked); branch != "main" || read != RepositoryReadable {
+		if branch, read, _ := branches.DefaultBranchOf(ctx, client, row.repo, asked); branch != "main" || read != RepositoryReadable {
 			t.Fatalf("DefaultBranchOf(%s) = %q, %v; want main, %v", row.repo, branch, read, RepositoryReadable)
 		}
 		if facts := branches.RepositoryFacts(nil, row.repo); facts != (RepositoryFacts{Fork: row.fork, Renamed: row.renamed}) {
@@ -53,7 +53,7 @@ func TestTheRepositoryReadKeepsItsForkAndItsName(t *testing.T) {
 	}
 
 	failing.Store(true)
-	if _, read := branches.DefaultBranchOf(ctx, client, "acme/widgets", asked.Add(BranchCommitStaleAfter)); read != RepositoryReadFailed {
+	if _, read, _ := branches.DefaultBranchOf(ctx, client, "acme/widgets", asked.Add(BranchCommitStaleAfter)); read != RepositoryReadFailed {
 		t.Fatalf("DefaultBranchOf(acme/widgets) while GitHub answers 503 = %v, want %v", read, RepositoryReadFailed)
 	}
 	if facts := branches.RepositoryFacts(nil, "acme/widgets"); facts != (RepositoryFacts{Fork: true}) {

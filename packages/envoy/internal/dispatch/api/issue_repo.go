@@ -49,9 +49,9 @@ func (r *repoScan) answer(key string) repositoryAnswer {
 func answeredRepository(issueKey string, repo *string, err error) repositoryAnswer {
 	if err != nil {
 		slog.Warn("dispatch: resolve the repository of a check's issue", "issue", issueKey, "error", err)
-		return repositoryAnswer{}
+		return repositoryAnswer{cause: &readCause{key: causeKey{dependency: dependencyIssueRepository, issue: issueKey}, err: err}}
 	}
-	return repositoryAnswer{repo: repo, answered: true}
+	return repositoryAnswer{repo: repo}
 }
 
 func checkIssueRepository(ctx context.Context, q store.Queryer, issueKey string) repositoryAnswer {

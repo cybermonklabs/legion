@@ -57,6 +57,16 @@ interface FakePull {
   readonly created_at?: string;
   readonly labels?: readonly string[];
   readonly messages?: readonly string[];
+  readonly history?: FakeHistory;
+}
+
+interface FakeHistory {
+  readonly base_sha: string;
+  readonly commits?: number;
+  readonly total_commits?: number;
+  readonly status?: string;
+  readonly files?: number;
+  readonly page_bytes?: readonly number[];
 }
 
 interface FakeCheckRun {
@@ -118,10 +128,31 @@ interface FakeWorkflowRun {
   readonly path: string;
 }
 
+function pagingOf(url: URL, most = 100): { readonly page: number; readonly perPage: number } {
+  return {
+    page: Number(url.searchParams.get("page") ?? 1),
+    perPage: Math.min(Number(url.searchParams.get("per_page") ?? 30), most),
+  };
+}
+
 function pageOf<T>(items: readonly T[], url: URL): T[] {
-  const perPage = Math.min(Number(url.searchParams.get("per_page") ?? 30), 100);
-  const page = Number(url.searchParams.get("page") ?? 1);
+  const { page, perPage } = pagingOf(url);
   return items.slice((page - 1) * perPage, page * perPage);
+}
+
+function linkedPageOf<T>(
+  items: readonly T[],
+  url: URL,
+  most = 100
+): { readonly page: T[]; readonly headers: Record<string, string> } {
+  const { page, perPage } = pagingOf(url, most);
+  const headers: Record<string, string> = {};
+  if (page * perPage < items.length) {
+    const next = new URL(url);
+    next.searchParams.set("page", String(page + 1));
+    headers.Link = `<${next.href}>; rel="next"`;
+  }
+  return { headers, page: items.slice((page - 1) * perPage, page * perPage) };
 }
 
 function pullResponse(fullName: string, number: number, pull: FakePull) {
@@ -129,6 +160,7 @@ function pullResponse(fullName: string, number: number, pull: FakePull) {
     base: {
       ref: pull.base_ref ?? "main",
       repo: { archived: false, full_name: pull.base_repo ?? fullName },
+      ...(pull.history === undefined ? {} : { sha: pull.history.base_sha }),
     },
     body: pull.body ?? "",
     created_at: pull.created_at ?? "2026-01-01T00:00:00Z",
@@ -148,6 +180,98 @@ function pullResponse(fullName: string, number: number, pull: FakePull) {
     updated_at: pull.updated_at ?? "2026-01-01T00:00:00Z",
     user: { login: pull.author ?? "octocat" },
   };
+}
+
+const pullCommitListCap = 250;
+
+const comparePerPageMost = 250;
+
+interface FakeCommit {
+  readonly commit: { readonly author: { readonly date: string }; readonly message: string };
+  readonly sha: string;
+}
+
+function commitsOf(number: number, pull: FakePull): FakeCommit[] {
+  const messages = pull.messages ?? ["Go on with the work"];
+  return messages.map((message, index) => ({
+    commit: { author: { date: pull.created_at ?? "2026-01-01T00:00:00Z" }, message },
+    sha:
+      index === messages.length - 1
+        ? pull.head_sha
+        : `${number.toString(16).padStart(32, "0")}${(index + 1).toString(16).padStart(8, "0")}`,
+  }));
+}
+
+function filesOf(count: number) {
+  return Array.from({ length: count }, (_, index) => {
+    const filename = `src/file-${index + 1}.txt`;
+    return {
+      sha: createHash("sha1").update(filename).digest("hex"),
+      filename,
+      status: "modified",
+      additions: 1,
+      deletions: 1,
+      changes: 2,
+      patch: "@@ -1 +1 @@\n-before\n+after",
+    };
+  });
+}
+
+function sizedJSON(
+  answer: Record<string, unknown>,
+  commits: readonly FakeCommit[],
+  bytes: number | undefined
+): string {
+  const plain = JSON.stringify(answer);
+  if (bytes === undefined || commits.length === 0 || Buffer.byteLength(plain) >= bytes) {
+    return plain;
+  }
+  const signed = (fill: number) =>
+    JSON.stringify({
+      ...answer,
+      commits: commits.map((entry, index) => ({
+        ...entry,
+        commit: {
+          ...entry.commit,
+          verification: {
+            payload: "x".repeat(
+              Math.floor(fill / commits.length) + (index < fill % commits.length ? 1 : 0)
+            ),
+            reason: "valid",
+            signature: null,
+            verified: true,
+          },
+        },
+      })),
+    });
+  return signed(Math.max(bytes - Buffer.byteLength(signed(0)), 0));
+}
+
+function historyCompare(
+  fullName: string,
+  range: string,
+  { history, number, pull }: HistoryOfRange,
+  url: URL
+): Response {
+  const commits = commitsOf(number, pull);
+  const total = history.total_commits ?? commits.length;
+  const { page: asked } = pagingOf(url, comparePerPageMost);
+  const { headers, page } = linkedPageOf(commits, url, comparePerPageMost);
+  const answer: Record<string, unknown> = {
+    url: `https://api.github.com/repos/${fullName}/compare/${range}`,
+    html_url: `https://github.com/${fullName}/compare/${range}`,
+    base_commit: { sha: history.base_sha },
+    merge_base_commit: { sha: history.base_sha },
+    status: history.status ?? "ahead",
+    ahead_by: total,
+    behind_by: 0,
+    total_commits: total,
+    commits: page,
+    ...(asked === 1 ? { files: filesOf(history.files ?? 0) } : {}),
+  };
+  return new Response(sizedJSON(answer, page, history.page_bytes?.[asked - 1]), {
+    headers: { ...headers, "Content-Type": "application/json; charset=utf-8" },
+  });
 }
 
 type CommitPull = number | string;
@@ -177,12 +301,14 @@ interface FakeRepo {
   readonly workflow_runs?: Record<string, readonly FakeWorkflowRun[]>;
   readonly default_branch?: string;
   readonly commit_pulls?: Record<string, readonly CommitPull[]>;
+  readonly commit_pulls_paged?: boolean;
   readonly branch_commits?: Record<string, readonly string[]>;
   readonly commits?: readonly string[];
   readonly gone_commits?: readonly string[];
   readonly fork?: boolean;
   readonly installation_missing?: boolean;
   readonly installation_events?: readonly string[];
+  readonly token_lifetime_s?: number;
   readonly source_files?: Record<string, string>;
   readonly binary_files?: readonly string[];
   readonly visibility?: "PUBLIC" | "PRIVATE" | "INTERNAL" | "omit" | "null";
@@ -241,6 +367,23 @@ function hiddenFromInstallation(repo: FakeRepo | undefined, request: Request): b
 }
 
 let repos = new Map<string, FakeRepo>();
+
+interface HistoryOfRange {
+  readonly number: number;
+  readonly pull: FakePull;
+  readonly history: FakeHistory;
+}
+
+function historyOfRange(fullName: string, range: string): HistoryOfRange | undefined {
+  const [base, head] = range.split("...", 2);
+  for (const [number, pull] of Object.entries(repos.get(fullName)?.pulls ?? {})) {
+    const history = pull.history;
+    if (history !== undefined && history.base_sha === base && pull.head_sha === head) {
+      return { history, number: Number(number), pull };
+    }
+  }
+  return undefined;
+}
 
 let checkRunReads = new Map<string, Map<string, number>>();
 let pathReads: Record<string, number> = {};
@@ -533,6 +676,14 @@ function requestKeyOf(method: string, url: URL): RequestKey {
   if (repository === null) return { key: path, page: 1, route: "other" };
   const repo = `${repository[1]}/${repository[2]}`;
   const rest = repository[3] ?? "";
+  const compared = rest.match(/^\/compare\/(.+)$/);
+  if (compared !== null) {
+    const range = decodeURIComponent(compared[1] ?? "");
+    const key = `${repo}:${range}`;
+    return historyOfRange(repo, range) === undefined
+      ? { key, page: 1, route: "compare" }
+      : { key, page, route: "compare_history" };
+  }
   const rules: readonly [RegExp, string, (match: RegExpMatchArray) => string, boolean][] = [
     [/^\/installation$/, "installation", () => repo, false],
     [/^\/actions\/workflows\/([^/]+)\/runs$/, "workflow_runs", (m) => `${repo}:${m[1]}`, true],
@@ -547,8 +698,7 @@ function requestKeyOf(method: string, url: URL): RequestKey {
     [/^\/issues\/(\d+)$/, "issue", (m) => `${repo}#${m[1]}`, false],
     [/^\/commits\/([^/]+)\/check-runs$/, "check_runs", (m) => `${repo}@${m[1]}`, true],
     [/^\/commits\/([^/]+)\/check-suites$/, "check_suites", (m) => `${repo}@${m[1]}`, true],
-    [/^\/commits\/([^/]+)\/pulls$/, "commit_pulls", (m) => `${repo}@${m[1]}`, false],
-    [/^\/compare\/(.+)$/, "compare", (m) => `${repo}:${decodeURIComponent(m[1] ?? "")}`, false],
+    [/^\/commits\/([^/]+)\/pulls$/, "commit_pulls", (m) => `${repo}@${m[1]}`, true],
     [
       /^\/git\/ref\/heads\/([^/]+)$/,
       "branch_ref",
@@ -565,6 +715,13 @@ function requestKeyOf(method: string, url: URL): RequestKey {
     if (match !== null) return { key: keyOf(match), page: paged ? page : 1, route };
   }
   return { key: `${repo}${rest}`, page: 1, route: "other" };
+}
+
+function isHistoryCall(at: RequestKey): boolean {
+  if (at.route === "pull_commits" || at.route === "compare_history") return true;
+  if (at.route !== "pull") return false;
+  const [fullName = "", number = ""] = at.key.split("#");
+  return repos.get(fullName)?.pulls?.[number]?.history !== undefined;
 }
 
 type GatePhase = "before" | "fired" | "held" | "after_release";
@@ -598,7 +755,7 @@ interface FakeFault {
   readonly route: string;
   readonly key?: string;
   readonly repo?: string;
-  readonly status: number;
+  readonly status: number | "never";
   readonly count: number;
   readonly body?: unknown;
   readonly headers?: Record<string, string>;
@@ -622,6 +779,14 @@ const inFlight = new Map<string, number>();
 let peakInFlight = new Map<string, number>();
 
 let delays = new Map<string, number>();
+
+interface EveryNth {
+  readonly nth: number;
+  readonly ms: number;
+}
+
+let everyNth = new Map<string, EveryNth>();
+let routeOrdinals = new Map<string, number>();
 let faults: readonly FakeFault[] = [];
 let faultsSpent = new Map<string, number>();
 let gate:
@@ -634,6 +799,17 @@ let gate:
     }
   | undefined;
 
+interface CoreRate {
+  readonly reset_after_s: number;
+  first_read_ms: number | null;
+  reset_s: number;
+  used: Map<string, number>;
+}
+
+let coreRate: CoreRate | undefined;
+
+const coreLimit = 5_000;
+
 function forgetRequests(): void {
   checkRunReads = new Map();
   snippetReads = new Map();
@@ -645,10 +821,109 @@ function forgetRequests(): void {
   keyCounts = new Map();
   lastAnswers = new Map();
   peakInFlight = new Map(inFlight);
+  routeOrdinals = new Map();
 }
 
 function now(): number {
   return performance.timeOrigin + performance.now();
+}
+
+function installationOf(request: Request): number | null {
+  const token = request.headers.get("Authorization")?.match(/^Bearer ghs_fake_(\d+)$/)?.[1];
+  return token === undefined ? null : Number(token);
+}
+
+function chargeCore(rate: CoreRate, installation: number, arrived: number): Record<string, string> {
+  if (rate.first_read_ms === null) {
+    rate.first_read_ms = arrived;
+    rate.reset_s = Math.floor(arrived / 1000) + rate.reset_after_s;
+  }
+  const second = Math.floor(Date.now() / 1000);
+  if (second >= rate.reset_s) {
+    rate.reset_s = second + 3600;
+    rate.used = new Map();
+  }
+  const used = bump(rate.used, String(installation), 1);
+  return {
+    "X-RateLimit-Limit": String(coreLimit),
+    "X-RateLimit-Remaining": String(Math.max(coreLimit - used, 0)),
+    "X-RateLimit-Reset": String(rate.reset_s),
+    "X-RateLimit-Resource": "core",
+    "X-RateLimit-Used": String(used),
+  };
+}
+
+function withHeaders(response: Response, headers: Record<string, string>): Response {
+  const merged = new Headers(response.headers);
+  for (const [name, value] of Object.entries(headers)) merged.set(name, value);
+  return new Response(response.body, {
+    headers: merged,
+    status: response.status,
+    statusText: response.statusText,
+  });
+}
+
+function rateLimitAnswer(rate: CoreRate, installation: number): Response {
+  const second = Math.floor(Date.now() / 1000);
+  const live = rate.first_read_ms !== null && second < rate.reset_s;
+  const used = live ? (rate.used.get(String(installation)) ?? 0) : 0;
+  const core = {
+    limit: coreLimit,
+    remaining: Math.max(coreLimit - used, 0),
+    reset: live ? rate.reset_s : second + 3600,
+    used,
+  };
+  const graphql = installationRateHeaders(installation);
+  return Response.json({
+    rate: core,
+    resources: {
+      core,
+      graphql: {
+        limit: Number(graphql["X-Ratelimit-Limit"]),
+        remaining: Number(graphql["X-Ratelimit-Remaining"]),
+        reset: Number(graphql["X-Ratelimit-Reset"]),
+        used: Number(graphql["X-Ratelimit-Used"]),
+      },
+    },
+  });
+}
+
+function coreRateState(): Record<string, unknown> | null {
+  if (coreRate === undefined) return null;
+  return {
+    core_reset: coreRate.first_read_ms === null ? null : coreRate.reset_s,
+    core_reset_after_s: coreRate.reset_after_s,
+    core_used: Object.fromEntries(coreRate.used),
+    first_core_read_ms: coreRate.first_read_ms,
+  };
+}
+
+function delaySettingOf(
+  body: unknown
+): { readonly delays: Map<string, number>; readonly everyNth: Map<string, EveryNth> } | string {
+  const isObject = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  const isMs = (value: unknown): value is number =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0;
+  if (!isObject(body)) return "the delays must be an object";
+  const set = { delays: new Map<string, number>(), everyNth: new Map<string, EveryNth>() };
+  for (const [name, value] of Object.entries(body)) {
+    if (name !== "every_nth") {
+      if (!isMs(value)) return `the delay of ${name} must be a number of milliseconds from 0`;
+      set.delays.set(name, value);
+      continue;
+    }
+    if (!isObject(value)) return "every_nth must be an object of routes";
+    for (const [route, slower] of Object.entries(value)) {
+      const nth = isObject(slower) ? slower.nth : undefined;
+      const ms = isObject(slower) ? slower.ms : undefined;
+      if (typeof nth !== "number" || !Number.isInteger(nth) || nth < 2 || !isMs(ms)) {
+        return `every_nth.${route} must be {"nth": <a whole number from 2>, "ms": <milliseconds from 0>}`;
+      }
+      set.everyNth.set(route, { ms, nth });
+    }
+  }
+  return set;
 }
 
 function spendFault(at: RequestKey): FakeFault | undefined {
@@ -683,14 +958,20 @@ async function answerCounted(
 ): Promise<Response> {
   const url = new URL(request.url);
   const at = requestKeyOf(request.method, url);
-  const token = request.headers.get("Authorization")?.match(/^Bearer ghs_fake_(\d+)$/)?.[1];
-  const installation = token === undefined ? null : Number(token);
+  const installation = installationOf(request);
   const last = lastAnswers.get(`${at.route} ${at.key} ${at.page}`);
   const retried =
     last !== undefined &&
     last.t1 > 0 &&
     (last.status === 502 || last.status === 504 || last.aborted);
-  const delay = delays.get(at.route) ?? 0;
+  const historyDelay = delays.get("history") ?? 0;
+  const slower = everyNth.get(at.route);
+  const ordinal = bump(routeOrdinals, at.route, 1);
+  const delay = Math.max(
+    delays.get(at.route) ?? 0,
+    historyDelay > 0 && isHistoryCall(at) ? historyDelay : 0,
+    slower !== undefined && ordinal % slower.nth === 0 ? slower.ms : 0
+  );
   let phase: GatePhase | null = null;
   if (gate !== undefined && installation === gate.spec.installation) {
     if (gate.released) phase = "after_release";
@@ -736,12 +1017,15 @@ async function answerCounted(
     const open = bump(inFlight, name, 1);
     peakInFlight.set(name, Math.max(peakInFlight.get(name) ?? 0, open));
   }
-  let response: Response;
+  let response: Response | null;
   try {
     if (delay > 0 || phase === "held") server.timeout(request, 0);
     if (delay > 0) await Bun.sleep(delay);
     const faulted = phase === "fired" ? gate?.spec : spendFault(at);
-    if (faulted !== undefined) {
+    if (faulted?.status === "never") {
+      record.fault = true;
+      response = await untilGone(request, server);
+    } else if (faulted !== undefined) {
       record.fault = true;
       response = Response.json(faulted.body ?? { message: "Server Error" }, {
         headers: faulted.headers,
@@ -750,15 +1034,37 @@ async function answerCounted(
     } else {
       if (phase === "held" && gate !== undefined) await gate.opened;
       response = await answer();
+      if (
+        coreRate !== undefined &&
+        installation !== null &&
+        url.pathname !== "/rate_limit" &&
+        !(request.method === "POST" && url.pathname === "/graphql")
+      ) {
+        response = withHeaders(response, chargeCore(coreRate, installation, record.t0));
+      }
     }
   } finally {
     for (const name of ["*", at.route]) bump(inFlight, name, -1);
   }
-  record.status = response.status;
+  record.status = response?.status ?? 0;
   record.aborted = request.signal.aborted;
   record.t1 = now();
-  counts.statuses[String(response.status)] = (counts.statuses[String(response.status)] ?? 0) + 1;
-  return response;
+  counts.statuses[String(record.status)] = (counts.statuses[String(record.status)] ?? 0) + 1;
+  return response ?? new Response(null, { status: 499 });
+}
+
+async function untilGone(
+  request: Request,
+  server: { timeout(request: Request, seconds: number): void }
+): Promise<null> {
+  server.timeout(request, 0);
+  const { signal } = request;
+  if (!signal.aborted) {
+    const gone = Promise.withResolvers<void>();
+    signal.addEventListener("abort", () => gone.resolve(), { once: true });
+    await gone.promise;
+  }
+  return null;
 }
 
 function answeredRequests(): Record<string, unknown> {
@@ -779,11 +1085,13 @@ function answeredRequests(): Record<string, unknown> {
   }
   return {
     delays_ms: Object.fromEntries(delays),
+    every_nth: Object.fromEntries(everyNth),
     faults,
     gate: gate === undefined ? null : { ...gate.spec, fired: gate.fired, released: gate.released },
     log: answeredLog,
     log_dropped: answeredDropped,
     peak_in_flight: Object.fromEntries(peakInFlight),
+    rate_limit: coreRateState(),
     routes,
     totals: { fetches, requests, routes: totals },
   };
@@ -851,7 +1159,27 @@ const fake = {
     }
 
     if (request.method === "PUT" && url.pathname === "/__fixture/delays") {
-      delays = new Map(Object.entries((await request.json()) as Record<string, number>));
+      const setting = delaySettingOf(await request.json());
+      if (typeof setting === "string") return Response.json({ error: setting }, { status: 400 });
+      ({ delays, everyNth } = setting);
+      routeOrdinals = new Map();
+      return Response.json({ ok: true });
+    }
+
+    if (request.method === "PUT" && url.pathname === "/__fixture/rate_limit") {
+      const setting = (await request.json()) as { core_reset_after_s?: unknown } | null;
+      if (setting === null) {
+        coreRate = undefined;
+        return Response.json({ ok: true });
+      }
+      const after = setting.core_reset_after_s;
+      if (typeof after !== "number" || !Number.isInteger(after) || after < 1 || after > 3600) {
+        return Response.json(
+          { error: "core_reset_after_s must be a whole number of seconds from 1 to 3600" },
+          { status: 400 }
+        );
+      }
+      coreRate = { first_read_ms: null, reset_after_s: after, reset_s: 0, used: new Map() };
       return Response.json({ ok: true });
     }
 
@@ -953,10 +1281,14 @@ const fake = {
       /^\/app\/installations\/\d+\/access_tokens$/.test(url.pathname)
     ) {
       bootstrap.token_mint++;
+      const id = Number(url.pathname.split("/")[3]);
+      const lifetime = [...repos.values()].find(
+        (repo) => repo.installation_id === id && repo.token_lifetime_s !== undefined
+      )?.token_lifetime_s;
       return Response.json(
         {
-          expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-          token: `ghs_fake_${url.pathname.split("/")[3]}`,
+          expires_at: new Date(Date.now() + (lifetime ?? 60 * 60) * 1000).toISOString(),
+          token: `ghs_fake_${id}`,
         },
         { status: 201 }
       );
@@ -975,6 +1307,20 @@ const fake = {
           permissions: permissionsOf(repo),
         }))
       );
+    }
+
+    const byId = url.pathname.match(/^\/app\/installations\/(\d+)$/);
+    if (request.method === "GET" && byId !== null) {
+      const id = Number(byId[1]);
+      const repo = [...repos.values()].find((each) => each.installation_id === id);
+      if (repo === undefined) return Response.json({ message: "Not Found" }, { status: 404 });
+      return Response.json({
+        account: { login: "acme" },
+        app_slug: "dispatch-e2e",
+        events: eventsOf(repo),
+        id,
+        permissions: permissionsOf(repo),
+      });
     }
 
     if (request.method === "GET" && url.pathname === "/installation/repositories") {
@@ -999,6 +1345,20 @@ const fake = {
           search: { issueCount: 0, nodes: [], pageInfo: { endCursor: "", hasNextPage: false } },
         },
       });
+    }
+
+    if (request.method === "GET" && url.pathname === "/rate_limit" && coreRate !== undefined) {
+      const id = installationOf(request);
+      if (id !== null) return rateLimitAnswer(coreRate, id);
+    }
+    const workflows = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/actions\/workflows$/);
+    if (
+      request.method === "GET" &&
+      workflows !== null &&
+      coreRate !== undefined &&
+      repos.has(`${workflows[1]}/${workflows[2]}`)
+    ) {
+      return Response.json({ total_count: 0, workflows: [] });
     }
 
     const workflowRuns = url.pathname.match(
@@ -1053,7 +1413,12 @@ const fake = {
       if (seeded === undefined) {
         return Response.json({ message: "fixture has no pull request" }, { status: 500 });
       }
-      return Response.json(pullResponse(`${pull[1]}/${pull[2]}`, Number(pull[3]), seeded));
+      const answer = pullResponse(`${pull[1]}/${pull[2]}`, Number(pull[3]), seeded);
+      if (seeded.history === undefined) return Response.json(answer);
+      return Response.json({
+        ...answer,
+        commits: seeded.history.commits ?? seeded.messages?.length ?? 0,
+      });
     }
 
     const pullCommits = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/commits$/);
@@ -1065,18 +1430,10 @@ const fake = {
       if (seeded === undefined) {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }
-      return Response.json(
-        pageOf(
-          (seeded.messages ?? []).map((message, index) => ({
-            commit: {
-              author: { date: seeded.created_at ?? "2026-01-01T00:00:00Z" },
-              message,
-            },
-            sha: `${Number(pullCommits[3]).toString(16).padStart(32, "0")}${(index + 1).toString(16).padStart(8, "0")}`,
-          })),
-          url
-        )
-      );
+      const commits = commitsOf(Number(pullCommits[3]), seeded);
+      if (seeded.history === undefined) return Response.json(pageOf(commits, url));
+      const listed = linkedPageOf(commits.slice(-pullCommitListCap), url);
+      return Response.json(listed.page, { headers: listed.headers });
     }
 
     const issue = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/);
@@ -1121,30 +1478,34 @@ const fake = {
         await Bun.sleep(fault.hold_ms);
       }
       const runs = repo.check_runs?.[sha] ?? [];
-      return Response.json({
-        check_runs: pageOf(runs, url).map(
-          ({
-            app_id,
-            check_suite_id,
-            completed_at,
-            html_url,
-            output,
-            pull_requests,
-            pull_requests_base,
-            ...run
-          }) => ({
-            ...run,
-            app: app_id === null ? null : { id: app_id ?? 15368, slug: "github-actions" },
-            check_suite: { id: check_suite_id },
-            completed_at: completed_at ?? null,
-            head_sha: sha,
-            html_url: html_url ?? `https://github.com/${fullName}/runs/${run.id}`,
-            output: output ?? { summary: null, title: null },
-            pull_requests: listedPulls(fullName, pull_requests, pull_requests_base),
-          })
-        ),
-        total_count: runs.length,
-      });
+      const listed = linkedPageOf(runs, url);
+      return Response.json(
+        {
+          check_runs: listed.page.map(
+            ({
+              app_id,
+              check_suite_id,
+              completed_at,
+              html_url,
+              output,
+              pull_requests,
+              pull_requests_base,
+              ...run
+            }) => ({
+              ...run,
+              app: app_id === null ? null : { id: app_id ?? 15368, slug: "github-actions" },
+              check_suite: { id: check_suite_id },
+              completed_at: completed_at ?? null,
+              head_sha: sha,
+              html_url: html_url ?? `https://github.com/${fullName}/runs/${run.id}`,
+              output: output ?? { summary: null, title: null },
+              pull_requests: listedPulls(fullName, pull_requests, pull_requests_base),
+            })
+          ),
+          total_count: runs.length,
+        },
+        { headers: listed.headers }
+      );
     }
 
     const checkSuites = url.pathname.match(
@@ -1198,21 +1559,26 @@ const fake = {
         return Response.json({ message: `No commit found for SHA: ${sha}` }, { status: 422 });
       }
       const entries = repo.commit_pulls?.[sha] ?? [];
-      return Response.json(
-        entries.flatMap((entry) => {
-          const named = commitPullOf(fullName, entry);
-          const seeded =
-            named === undefined ? undefined : repos.get(named.repo)?.pulls?.[String(named.number)];
-          if (named === undefined || seeded === undefined) return [];
-          return [pullResponse(named.repo, named.number, seeded)];
-        })
-      );
+      const pulls = entries.flatMap((entry) => {
+        const named = commitPullOf(fullName, entry);
+        const seeded =
+          named === undefined ? undefined : repos.get(named.repo)?.pulls?.[String(named.number)];
+        if (named === undefined || seeded === undefined) return [];
+        return [pullResponse(named.repo, named.number, seeded)];
+      });
+      if (repo.commit_pulls_paged !== true) return Response.json(pulls);
+      const paged = linkedPageOf(pulls, url);
+      return Response.json(paged.page, { headers: paged.headers });
     }
 
     const compare = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/compare\/(.+)$/);
     if (request.method === "GET" && compare !== null) {
-      const repo = repos.get(`${compare[1]}/${compare[2]}`);
-      const [base, head] = decodeURIComponent(compare[3] ?? "").split("...", 2);
+      const fullName = `${compare[1]}/${compare[2]}`;
+      const range = decodeURIComponent(compare[3] ?? "");
+      const history = historyOfRange(fullName, range);
+      if (history !== undefined) return historyCompare(fullName, range, history, url);
+      const repo = repos.get(fullName);
+      const [base, head] = range.split("...", 2);
       if (repo === undefined || base === undefined || head === undefined) {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }

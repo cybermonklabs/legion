@@ -69,8 +69,8 @@ func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *test
 	handler, database, _ := newTestServer(t, testServerOptions{oidc: issuer.verifier(t)})
 	const stored = 205
 	seedExec(t, database, "205 open heads, one repository each", `
-		insert into pull_request_heads (repo, number, head_sha, state)
-		select format('owner/repo-%s', lpad(n::text, 3, '0')), n, lpad(n::text, 40, '0'), 'open'
+		insert into pull_request_heads (repo, number, head_sha, state, attribution_whole_read_at)
+		select format('owner/repo-%s', lpad(n::text, 3, '0')), n, lpad(n::text, 40, '0'), 'open', clock_timestamp()
 		from generate_series(1, $1::int) n
 	`, stored)
 	repo := func(n int) string { return fmt.Sprintf("owner/repo-%03d", n) }

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -62,6 +63,7 @@ type formerHeadsRig struct {
 	fake   *fakeGitHub
 	intake *Intake
 	issue  string
+	listed atomic.Pointer[string]
 }
 
 func newFormerHeadsRig(t *testing.T, issueNumber int) *formerHeadsRig {
@@ -101,6 +103,8 @@ func (r *formerHeadsRig) deliver(repo string, number int, event prEvent) {
 
 func (r *formerHeadsRig) deliverPayload(payload map[string]string) {
 	r.t.Helper()
+	head := payload["head_sha"]
+	r.listed.Store(&head)
 	if _, err := r.intake.handlePullRequestEnvelope(r.ctx, nil, payload); err != nil {
 		r.t.Fatalf("deliver the %s envelope of %s#%s: %v", payload["action"], payload["repo"], payload["number"], err)
 	}
@@ -496,7 +500,7 @@ func TestCapturePullRequestEnvelopeFixtures(t *testing.T) {
 	newRig := func(t *testing.T) *formerHeadsRig {
 		rig := newFormerHeadsRig(t, 410)
 		rig.fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", repo, number), func(w http.ResponseWriter, _ *http.Request) {
-			mustEncode(t, w, []any{})
+			mustEncode(t, w, []any{map[string]any{"sha": *rig.listed.Load(), "commit": map[string]any{"message": "chore: tidy the work"}}})
 		})
 		return rig
 	}

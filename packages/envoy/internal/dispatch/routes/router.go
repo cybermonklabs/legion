@@ -145,6 +145,7 @@ type AppContextOptions struct {
 	AgentPublisher               api.AgentPublisher
 	Lifetime                     context.Context
 	MergeWindowRepos             []string
+	CommitHistories              *api.CommitHistories
 	MergeWindowQueueCaps         mergewindow.QueueCaps
 	ConflictWorker               *api.ForwardMergeWorker
 	AgentSecretsURL              string
@@ -268,6 +269,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Notices:                      opts.Notices,
 		ResolveWriteDestinations:     opts.ResolveWriteDestinations,
 		MergeWindowRepos:             opts.MergeWindowRepos,
+		CommitHistories:              opts.CommitHistories,
 		MergeWindowQueueCaps:         opts.MergeWindowQueueCaps,
 		ConflictWorker:               opts.ConflictWorker,
 		App:                          opts.App,

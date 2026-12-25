@@ -534,7 +534,7 @@ func TestAnOlderCommitReadCannotReplaceACompletedLinkRead(t *testing.T) {
 		mustEncode(t, w, []any{payload})
 	})
 
-	pulls, err := r.attributor.ReadCommitPulls(ctx, pool, r.github, nil, repo, "head-20", time.Now())
+	pulls, err := r.attributor.ReadCommitPulls(ctx, pool, r.github, nil, HeadAnswers{}, repo, "head-20", time.Now())
 	if err != nil || !pulls.AtHead || len(pulls.Heads) != 1 || !pulls.Heads[0].AttributionComplete ||
 		pulls.Heads[0].IssueKey == nil || *pulls.Heads[0].IssueKey != "LINK-3" {
 		t.Fatalf("the earlier read-through = %+v, %v; want #20 at its head attributed to LINK-3", pulls, err)
@@ -546,7 +546,7 @@ func TestAnOlderCommitReadCannotReplaceACompletedLinkRead(t *testing.T) {
 	if got := headIssue(readHead(t, ctx, pool, repo, 20)); got != "LINK-1, read" {
 		t.Fatalf("the completed link read left %s, want LINK-1, read", got)
 	}
-	if _, err := StoreCommitPulls(ctx, pool, nil, pulls); err != nil {
+	if _, err := StoreCommitPulls(ctx, pool, nil, pulls, nil); err != nil {
 		t.Fatalf("store the earlier results read: %v", err)
 	}
 	if head := readHead(t, ctx, pool, repo, 20); head.IssueKey == nil || *head.IssueKey != "LINK-1" {
@@ -1133,8 +1133,8 @@ func TestARefusedHeadStampDoesNotDecideAnUnknownIssue(t *testing.T) {
 	if got := windowVerdicts(t, ctx, r.pool)["head-30"]; got != want {
 		t.Fatalf("before any read of #20: %q, want %q", got, want)
 	}
-	if err := r.attributor.RefreshPullRequestHead(ctx, r.pool, r.github, r.broker, nil, "acme/widgets", 20, time.Now()); err != nil {
-		t.Fatal(err)
+	if err := r.attributor.RefreshPullRequestHead(ctx, r.pool, r.github, r.broker, nil, "acme/widgets", 20, time.Now()); !RepositoryUnreadable(err) {
+		t.Fatalf("the refresh of #20, which the App cannot read, answered %v, want GitHub's refusal", err)
 	}
 	if got := windowRESTReads(fake)["acme/widgets#20"]; got != 1 {
 		t.Fatalf("the App read #20 %d times, want one refused request", got)
@@ -1170,7 +1170,7 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 			mustEncode(t, w, map[string]string{"message": "Resource not accessible by integration"})
 			return
 		}
-		mustEncode(t, w, []any{map[string]any{"commit": map[string]string{"message": "LINK-3: the work"}}})
+		mustEncode(t, w, []any{map[string]any{"sha": "head-20", "commit": map[string]string{"message": "LINK-3: the work"}}})
 	})
 	refresh := func() {
 		t.Helper()

@@ -1,6 +1,8 @@
 package delivery
 
 import (
+	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -10,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var reservationHeld = attributionTokenCalls*githubapp.RequestTimeout + maxAttributionCalls*pageHeld() + githubapp.LimitRecordTimeout
+var reservationHeld = attributionTokenCalls*githubapp.RequestTimeout + attributionBackfillCalls*pageHeld() + githubapp.LimitRecordTimeout
 
 func pageHeld() time.Duration {
 	return githubPageAttempts*githubapp.RequestTimeout + githubPageAttempts*(githubPageAttempts-1)/2*githubPageRetryWait
@@ -20,12 +22,100 @@ const (
 	attributionTokenCalls = 2
 	reservationHeldWhy    = "callBudget arms no timer, and the read a reserve waits behind holds its reservation across its " +
 		"whole fetchAttributionFacts: attributionTokenCalls token calls (the installation lookup and the mint) and " +
-		"maxAttributionCalls pages, each read through readGitHubPage in up to githubPageAttempts attempts with " +
+		"as many pages as the two steps of its reservation take, at most attributionBackfillCalls, each read through " +
+		"readGitHubPage in up to githubPageAttempts attempts with " +
 		"githubPageRetryWait times the attempt just made between them, each call and attempt bounded by " +
 		"githubapp.RequestTimeout, and at most one write of a rate limit GitHub answered to the shared ledger, " +
 		"bounded by githubapp.LimitRecordTimeout, since such an answer ends the read: a reserve that gave up at a bound of its " +
 		"own shorter than that would give up while that read is still inside its calls"
 )
+
+// TestLongReadsThatReachTheirSecondStepTogetherAnswerAtOnce: three reads of long histories hold
+// the first step of their reservations (maxAttributionCalls each) and reach the second together,
+// each asking for the 68 pages left of a comparison of 6,829 commits GitHub serves 100 a page.
+// The second step never waits, even while the others hold reservations: the one the allowance
+// covers takes its pages, and the other two are refused at once, where a wait in reserve would wait
+// on the reservations the three hold, its own among them. It runs in a synctest bubble, as
+// TestACallBudgetWaitsForAReservationThenGivesUpOnceSpent does: synctest.Wait returns once every
+// try has answered or blocks.
+func TestLongReadsThatReachTheirSecondStepTogetherAnswerAtOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const reads, pagesLeft = 3, 68
+		budget := newCallBudget(attributionBackfillCalls)
+		defer func() {
+			budget.mu.Lock()
+			budget.reserved = 0
+			budget.changed.Broadcast()
+			budget.mu.Unlock()
+		}()
+		for i := range reads {
+			if !budget.reserve(maxAttributionCalls) {
+				t.Fatalf("the first step of read %d was refused with %d calls reserved of %d", i+1, i*maxAttributionCalls, attributionBackfillCalls)
+			}
+		}
+		answered := make(chan bool, reads)
+		for range reads {
+			go func() { answered <- budget.tryReserve(pagesLeft) }()
+		}
+		synctest.Wait()
+		granted, refused := 0, 0
+		for range reads {
+			select {
+			case ok := <-answered:
+				if ok {
+					granted++
+				} else {
+					refused++
+				}
+			default:
+				t.Fatalf("%d second steps answered and %d of %d still wait; want each to answer at once", granted+refused, reads-granted-refused, reads)
+			}
+		}
+		if granted != 1 || refused != 2 {
+			t.Fatalf("granted %d and refused %d second steps of %d pages; want 1 and 2, since %d calls cover one after the first steps' %d",
+				granted, refused, pagesLeft, attributionBackfillCalls, reads*maxAttributionCalls)
+		}
+	})
+}
+
+// TestTheSecondStepReservesThePagesGitHubServes: the backfill's read of a pull request of 6,829
+// commits whose comparison GitHub serves 100 a page where 250 were asked (fetchAttributionFacts)
+// reserves in its second step the 68 pages its walk reads after page 1, sized from what page 1
+// holds, and makes no more calls than its two steps reserved: the pull request, the commit list's
+// 3 pages and the comparison's 69.
+func TestTheSecondStepReservesThePagesGitHubServes(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	calls := serveHistory(t, fake, &servedHistory{repo: "acme/widgets", number: 6829, merged: true, base: fmt.Sprintf("%040d", 0), pageSize: 100,
+		history: historyOfLength(6829, 6829, func(i int) string { return fmt.Sprintf("step %d", i) })})
+	budget := newCallBudget(attributionBackfillCalls)
+	reserved := maxAttributionCalls
+	if !budget.reserve(reserved) {
+		t.Fatal("the first step was refused from a whole allowance")
+	}
+	var asked []int
+	facts, _, made, err := fetchAttributionFacts(t.Context(), noPageWaits{}, fake.newTestClient(), "acme", "widgets", "acme/widgets", 6829,
+		historyOptions{reserve: func(pagesLeft int) error {
+			asked = append(asked, pagesLeft)
+			if !budget.tryReserve(pagesLeft) {
+				return errBackfillBudgetSpent
+			}
+			reserved += pagesLeft
+			return nil
+		}})
+	budget.settle(reserved, made)
+	if err != nil || len(facts.CommitMessages) != 6829 {
+		t.Fatalf("the read answered %d messages: %v; want the 6,829 of the whole history", len(facts.CommitMessages), err)
+	}
+	if !slices.Equal(asked, []int{68}) {
+		t.Fatalf("the second step was asked for %v pages, want [68]: 69 pages of 100 hold 6,829 commits", asked)
+	}
+	if made != 1+3+69 || made != calls.total() || made > reserved || budget.spent != made {
+		t.Fatalf("the read made %d calls (the fake served %d) of %d reserved, and the budget spent %d; want 73, inside the reservation",
+			made, calls.total(), reserved, budget.spent)
+	}
+}
 
 func TestACallBudgetWaitsForAReservationThenGivesUpOnceSpent(t *testing.T) {
 	t.Parallel()

@@ -31,10 +31,8 @@ const windowClaimedHeads = `select c.repo, c.number, c.head_sha, h.head_ref, c.c
 	order by c.number`
 
 // MergeBotClaimedHeads returns the open heads of issue in repo for the gate of pull request
-// requested: each head explicitly claimed by issue, and each possible one whose claim is unread,
-// since unread is not proof that its check is not due. A body claim does not win where a link
-// names a different issue. An unlinked fork is a head of its own gate alone. Acceptance reads
-// the stored branch; a fork's branch stays hidden from check placement by ApplicabilityBranch.
+// requested (windowClaimedHeads). Acceptance reads the stored branch; a fork's branch stays hidden
+// from check placement by ApplicabilityBranch.
 func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue string, requested int, broadOpen []int) ([]AttributedHead, error) {
 	if broadOpen == nil {
 		broadOpen = []int{}

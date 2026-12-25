@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -49,10 +50,20 @@ func (r *Reconcile) parentReadPeriod() time.Duration {
 // (moveParentPullRequests), then reads each due one (listDueParentPullRequests) through
 // freshPullRequestHead on the pass's clock, at most reconcilePartialConcurrency at once
 // (boundedFanOut), on a context tagged ParentPullRequestsCaller. A rate limit stops the batch and is
-// returned wrapped; any other row's failure stamps the row read at now (MarkPullRequestHeadChecked),
-// so it falls due again a period on, as every parent row does, rather than at every pass ahead of
-// every row read longest ago, and is logged at WARN, noted on the attempt (githubreads.NoteFailuref)
-// and counted. It writes one INFO line where it moved or read anything.
+// returned wrapped. Any other row's failure stamps an open row read at now, while the row is still
+// that open parent at the head the step listed (stampOpenParentChecked), so it falls due again a
+// period on, as every open parent row does, rather than at every pass ahead of every row read
+// longest ago; a write that changed the row while the read was out, such as a read-through that
+// stored it merged and unread, keeps its row. A merged row whose read failed is left unread, as the
+// head refresh leaves a row whose read failed, so a later pass reads it again. On such a row the
+// step writes the pass's moment as the row's failed read, only while the row is still at the head,
+// read_via and read time the step listed, and on each row a read left unread (its history
+// unanswered) only while it is still at the head and read_via that read wrote and unread
+// (noteReadFailed); it lists a row whose failed read is later than its last read after every other
+// row, the oldest failure first (failedReadOrder), so rows that fail at every read leave the batch
+// to the rest in whichever process takes the pass and are still read where it has room. A failure
+// is logged at WARN, noted on the attempt (githubreads.NoteFailuref) and counted. It writes one INFO
+// line where it moved or read anything.
 func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) error {
 	ctx = githubrate.WithCaller(ctx, ParentPullRequestsCaller)
 	moved, moveErr := r.moveParentPullRequests(ctx)
@@ -60,25 +71,39 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 		r.logPass(moved, 0, nil)
 		return fmt.Errorf("rate-limited moving the parent pull requests stored under a fork: %w", moveErr)
 	}
-	due, err := listDueParentPullRequests(ctx, r.pool, now.Add(-r.parentReadPeriod()), ParentPullRequestBatch)
+	readBefore := now.Add(-r.parentReadPeriod())
+	due, err := listDueParentPullRequests(ctx, r.pool, readBefore, ParentPullRequestBatch)
 	if err != nil {
 		r.logPass(moved, 0, nil)
 		return errors.Join(moveErr, err)
 	}
 	var counts parentReadCounts
 	fanErr := boundedFanOut(ctx, reconcilePartialConcurrency, due, func(ctx context.Context, row PullRequestHead) error {
-		read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, row.Repo, row.Number, now, headReadMode{})
+		read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.logger(), r.pool, r.github, r.events, nil, row.Repo, row.Number, now, headReadMode{})
 		if err != nil {
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				return limited
 			}
 			counts.failed.Add(1)
-			if stampErr := MarkPullRequestHeadChecked(ctx, r.pool, row.Repo, row.Number, now); stampErr != nil {
-				err = errors.Join(err, stampErr)
+			var noteErr error
+			if row.State == "open" {
+				noteErr = stampOpenParentChecked(ctx, r.logger(), r.pool, row, now, err)
+			} else {
+				noteErr = noteReadFailed(ctx, r.pool, row, now)
+			}
+			if noteErr != nil {
+				err = errors.Join(err, noteErr)
 			}
 			r.logger().Warn("dispatch delivery: read a parent's pull request", "repo", row.Repo, "number", row.Number, "error", err)
 			githubreads.NoteFailuref(ctx, "read the parent's pull request %s#%d: %w", row.Repo, row.Number, err)
 			return nil
+		}
+		if read.answered && read.head.CheckedAt == nil {
+			left := row
+			left.HeadSHA, left.CheckedAt = read.head.HeadSHA, nil
+			if err := noteReadFailed(ctx, r.pool, left, now); err != nil {
+				r.logger().Warn("dispatch delivery: note a parent's read that left it unread", "repo", row.Repo, "number", row.Number, "error", err)
+			}
 		}
 		counts.read.Add(1)
 		if !read.answered {
@@ -101,6 +126,12 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 	return moveErr
 }
 
+const openParentAtHead = ` and read_via is not null and state = 'open' and head_sha = $7`
+
+func stampOpenParentChecked(ctx context.Context, logger *slog.Logger, pool *store.Pool, row PullRequestHead, now time.Time, cause error) error {
+	return markHeadChecked(ctx, logger, pool, stampPullRequestHeadChecked+openParentAtHead, row.Repo, row.Number, now, cause, row.HeadSHA)
+}
+
 type parentReadCounts struct {
 	read, changed, closed, unreadable, failed atomic.Int64
 }
@@ -118,11 +149,11 @@ func (r *Reconcile) logPass(moved, due int, counts *parentReadCounts) {
 }
 
 const dueParentPullRequestsQuery = `
-	select repo, number, head_sha, state from pull_request_heads
+	select repo, number, head_sha, state, read_via, checked_at from pull_request_heads
 	where read_via is not null
 	  and ((state = 'open' and (checked_at is null or checked_at <= $1))
 	    or (state = 'merged' and checked_at is null))
-	order by checked_at nulls first, repo, number
+	order by ` + failedReadOrder + `, checked_at nulls first, repo, number
 	limit $2`
 
 func listDueParentPullRequests(ctx context.Context, pool *store.Pool, readBefore time.Time, limit int) ([]PullRequestHead, error) {
@@ -132,7 +163,7 @@ func listDueParentPullRequests(ctx context.Context, pool *store.Pool, readBefore
 	}
 	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PullRequestHead, error) {
 		var head PullRequestHead
-		return head, row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.State)
+		return head, row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.State, &head.ReadVia, &head.CheckedAt)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list the parent pull requests due a read: %w", err)

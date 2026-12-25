@@ -49,7 +49,7 @@ func newPastResultsRig(t *testing.T) (http.Handler, *pastResultsGitHub, *server)
 	t.Helper()
 	pemText := fixtureAppPEM(t)
 	github := &pastResultsGitHub{t: t}
-	mux := http.NewServeMux()
+	mux, heads := http.NewServeMux(), &pullHeads{}
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read","checks":"read"}}`)
 	})
@@ -73,16 +73,14 @@ func newPastResultsRig(t *testing.T) (http.Handler, *pastResultsGitHub, *server)
 		}
 		fmt.Fprint(w, answer(r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("sha")))
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", heads.serveCommitList)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"status":"behind"}`)
 	})
 	github.record = newCIRecordRig(t)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: github.serve(mux)}),
+		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: heads.recording(github.serve(mux)).ServeHTTP}),
 		ciRecord:      github.record,
 	})
 	return handler, github, served

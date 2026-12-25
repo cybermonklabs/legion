@@ -30,6 +30,7 @@ type checkStatePullRequest struct {
 	branch   string
 	isFormer bool
 	rowRepo  string
+	unproven bool
 }
 
 type checkStateCI struct {

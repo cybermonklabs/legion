@@ -33,7 +33,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -409,6 +408,8 @@ const intakeMessageTimeout = time.Minute
 
 const intakeMaxAckPending = 4
 
+const intakeHistoryWidth = 2
+
 func (t *intakeTuning) ackWait() time.Duration {
 	return time.Duration(t.maxAckPending)*t.messageTimeout + t.ackLanding
 }
@@ -618,12 +619,16 @@ type pullRequestWriter struct {
 	log               *slog.Logger
 	headCommits       *headCommitMessages
 	mergedHeadRecords CIRecords
+	historyBound      func(context.Context) (context.Context, context.CancelFunc)
 }
 
 func (in *Intake) pullRequestWriter() pullRequestWriter {
 	return pullRequestWriter{
 		pool: in.pool, github: in.github, events: in.events, attributor: in.attributor,
 		clock: in.clock, log: in.tuning.log, headCommits: &in.headCommits, mergedHeadRecords: in.mergedHeadRecords,
+		historyBound: func(ctx context.Context) (context.Context, context.CancelFunc) {
+			return in.clock.WithTimeout(ctx, in.tuning.historyTimeout())
+		},
 	}
 }
 
@@ -635,6 +640,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	if payload["kind"] != "pr" {
 		return false, nil
 	}
+	ctx = withHistoryWidth(ctx, intakeHistoryWidth)
 	repoFull := payload["repo"]
 	number, err := strconv.Atoi(payload["number"])
 	if err != nil {
@@ -667,7 +673,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	var timelineErr error
 	if storesMerge {
 		var err error
-		wrote, err = w.attributor.storeMergedDelivery(ctx, w.clock, w.pool, w.github, *settings, payload, number, messages)
+		wrote, err = w.attributor.storeMergedDelivery(ctx, w.clock, w.log, w.pool, w.github, *settings, payload, number, messages)
 		timelineErr = deployTimelineRetry(err, repoFull, *settings)
 	}
 	if payload["action"] == "closed" && headStored {
@@ -681,7 +687,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	return wrote, errors.Join(owed, timelineErr)
 }
 
-func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string, number int, messages []string) (bool, error) {
+func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, logger *slog.Logger, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string, number int, messages []string) (bool, error) {
 	repoFull, author := payload["repo"], payload["author"]
 
 	if containsString(settings.ExcludedRepos, repoFull) {
@@ -713,7 +719,7 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 		return false, DeletePullRequest(ctx, pool, repoFull, number)
 	}
 
-	return a.completePullRequest(ctx, clock, pool, github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
+	return a.completePullRequest(ctx, clock, logger, pool, github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
 }
 
 func envelopeHeadMove(payload map[string]string) (before string, reopened bool) {
@@ -728,10 +734,14 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 	return "", false
 }
 
-func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string, mergeEventAt *time.Time) (bool, error) {
+func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string, mergeEventAt *time.Time) (bool, error) {
 	messages := read
 	if messages == nil {
-		paged, err := fetchCommitMessages(ctx, waits, github, owner, repo, number)
+		options := historyOptions{pull: fetched.history, memo: a.histories, fills: true, logger: logger}
+		if fetched.history != nil {
+			options.head, options.base = fetched.history.head, fetched.history.base
+		}
+		paged, err := fetchCommitMessages(ctx, waits, github, owner, repo, number, options)
 		if err != nil {
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				return false, limited
@@ -801,71 +811,13 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 
 const maxCommitPages = 5
 
+const pullRequestCommitListCap = 250
+
+const comparePageSize = 250
+
+const maxHistoryCommits = 10_000
+
 const commitPageLimit = 16 << 20
-
-func fetchCommitMessages(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number int) ([]string, error) {
-	token := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
-	messages, _, err := fetchCommitMessagesWithToken(ctx, waits, client, token, owner, repo, number)
-	return messages, err
-}
-
-func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) ([]string, int, error) {
-	return client.PullRequestCommitMessages(ctx, owner, repo, number, maxCommitPages, commitPageLimit, token, pageRetry(waits))
-}
-
-// CommitMessageReads is one results read's memo of the commit-message reads its attributions make
-// (attributeHead): what each read of a pull request's commits answered, its messages or its error,
-// by the repository, lowercased, and the pull request's number. Two commits of one read
-// whose pull requests GitHub names as the same pull request attribute it twice, and the second
-// attribution takes the first's answer, whether it read the messages or failed, rather than paging
-// the pull request's commits again: one read fetches each key from GitHub once. A results read
-// attributes side by side in its speculative reads (api/results_comparison.go,
-// comparisonReader.prefetchCommitPulls), so a caller of a key whose read is under way waits for
-// that read's answer, and its merge-time refresh reads through the same memo (api/results_merge.go,
-// refreshMerge; Attributor.RefreshPullRequestHead, Attributor.ReadPullRequestHead). The reader
-// makes one and drops it with its request, so no answer reaches another request (ReadCommitPulls).
-// Nil holds nothing and reads every time, which every other caller of the attribution passes: the
-// record-time read-through, the reconcile and the intakes, but for an `edited` envelope that an
-// intake's memo of its last commit read answers (headCommitMessages.commitReads).
-type CommitMessageReads struct {
-	mu    sync.Mutex
-	reads map[pullRequestKey]*commitMessageRead
-}
-
-type commitMessageRead struct {
-	done     chan struct{}
-	messages []string
-	err      error
-}
-
-func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) ([]string, error) {
-	if m == nil {
-		messages, _, err := fetchCommitMessagesWithToken(ctx, waits, client, token, owner, repo, number)
-		return messages, err
-	}
-	key := pullRequestKey{repo: strings.ToLower(owner + "/" + repo), number: number}
-	m.mu.Lock()
-	held, found := m.reads[key]
-	if !found {
-		if m.reads == nil {
-			m.reads = map[pullRequestKey]*commitMessageRead{}
-		}
-		held = &commitMessageRead{done: make(chan struct{})}
-		m.reads[key] = held
-	}
-	m.mu.Unlock()
-	if found {
-		select {
-		case <-held.done:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	} else {
-		held.messages, _, held.err = fetchCommitMessagesWithToken(ctx, waits, client, token, owner, repo, number)
-		close(held.done)
-	}
-	return slices.Clip(held.messages), held.err
-}
 
 func sessionTrailers(messages []string) []string {
 	sessions := distinct.New()

@@ -70,6 +70,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
@@ -503,19 +504,15 @@ go_test_part(
         anchored(DISPATCH_CLI),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    data = [
-        "//packages/contracts:srcs",
-        "//packages/envoy-client:dispatch_cli",
-        "//packages/envoy-client:srcs",
-    ],
+    data = ["//packages/envoy-client:dispatch_cli_bundle"],
     deadline = 60,
+    env = dict(
+        _API_ENV,
+        LEGION_TEST_FIXTURE_DISPATCH_CLI = "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)/dispatch.js",
+    ),
     shared = True,
     tags = _API_PART_TAGS,
-    tools = [
-        "bun",
-        "bun_checkout",
-        "source_tree",
-    ],
+    tools = ["bun"],
 )
 
 # keep

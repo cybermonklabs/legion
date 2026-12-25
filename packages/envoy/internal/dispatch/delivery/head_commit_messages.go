@@ -86,7 +86,7 @@ func (m *headCommitMessages) commitReads(repoFull string, number int, payload ma
 	}
 	done := make(chan struct{})
 	close(done)
-	return &CommitMessageReads{reads: map[pullRequestKey]*commitMessageRead{
-		headCommitKey(repoFull, number): {done: done, messages: messages},
+	return &CommitMessageReads{reads: map[historyKey]*commitMessageRead{
+		{repo: strings.ToLower(repoFull), number: number, head: head}: {done: done, messages: messages},
 	}}
 }

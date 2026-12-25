@@ -191,20 +191,17 @@ func TestAGoneRowStoredBeforeTheMigrationIsReadOnce(t *testing.T) {
 	before := m.moves()
 
 	m.backfill()
-	if got := m.storedHeadRepo(number); got != "acme/gadgets" {
-		t.Fatalf("after a read GitHub answered gone #%d, whose head row credits %s, stores head repository %q, want acme/gadgets",
-			number, m.issues.bystander, got)
-	}
+	rows := map[string]int{"the row whose head row credits an issue": number}
 	for name, fork := range forks {
-		if got := m.storedHeadRepo(fork); got != "" {
-			t.Fatalf("after a read GitHub answered gone the fork's #%d, %s, stores head repository %q, want none", fork, name, got)
-		}
-		if m.unread(fork) {
-			t.Fatalf("after a read GitHub answered gone the backfill still lists #%d, %s", fork, name)
-		}
+		rows["the fork's row, "+name] = fork
 	}
-	if m.unread(number) {
-		t.Fatalf("after a read GitHub answered gone the backfill still lists #%d", number)
+	for name, pull := range rows {
+		if got := m.storedHeadRepo(pull); got != "null" {
+			t.Fatalf("after a read GitHub answered gone #%d, %s, stores head repository %q, want none stored: no whole read stored its inputs", pull, name, got)
+		}
+		if m.unread(pull) {
+			t.Fatalf("after a read GitHub answered gone the backfill still lists #%d, %s, before its retry time", pull, name)
+		}
 	}
 	m.pass()
 	m.pass()
@@ -217,9 +214,10 @@ func TestAGoneRowStoredBeforeTheMigrationIsReadOnce(t *testing.T) {
 
 	m.link(m.issues.own, cited)
 	m.stored()
-	m.credited(number, "a link of the cited issue after the gone read", m.issues.own)
-	m.moved("a link of the cited issue after the gone read", number, m.issues.bystander, m.issues.own, sourceGitHubIssueLink,
-		map[string]int{m.issues.bystander: 2, m.issues.own: 1})
+	m.credited(number, "a link of the cited issue after the gone read", m.issues.bystander)
+	if got := m.moves(); !sameCounts(got, before) {
+		t.Fatalf("a link of the cited issue after the gone read appended moves: the issues carry %v, carried %v", got, before)
+	}
 }
 
 func TestAGoneRowsEmptyHeadRepositoryEndsAtTheNextFullRead(t *testing.T) {
@@ -239,8 +237,8 @@ func TestAGoneRowsEmptyHeadRepositoryEndsAtTheNextFullRead(t *testing.T) {
 	m.storeHeadRepo(number, nil)
 	m.fake.answerInstallation("acme/gadgets", http.StatusNotFound)
 	m.backfill()
-	if got := m.storedHeadRepo(number); got != "" {
-		t.Fatalf("after the gone read #%d stores head repository %q, want none", number, got)
+	if got := m.storedHeadRepo(number); got != "null" || m.unread(number) {
+		t.Fatalf("after the gone read #%d stores head repository %q and is listed %v, want none stored and the row backed off", number, got, m.unread(number))
 	}
 	before := m.moves()
 

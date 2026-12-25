@@ -68,7 +68,8 @@ func windowPacedPass(t *testing.T, httpTime, slotWait time.Duration, repos []win
 	for _, repo := range repos {
 		names = append(names, repo.name)
 		lastPage[repo.name] = repo.pages
-		if _, err := pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state) select $1, n, 'head-' || n, 'branch-' || n, 'main', 'open' from generate_series(1, $2::int) n`, repo.name, repo.retained); err != nil {
+		if _, err := pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, attribution_whole_read_at)
+			select $1, n, 'head-' || n, 'branch-' || n, 'main', 'open', clock_timestamp() from generate_series(1, $2::int) n`, repo.name, repo.retained); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := pool.Exec(ctx, `insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at) select $1, n, 'alice', n, 'APPROVED', 'head-' || n, now() from generate_series(1, $2::int) n`, repo.name, repo.retained); err != nil {

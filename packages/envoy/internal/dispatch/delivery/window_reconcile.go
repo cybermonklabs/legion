@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -351,8 +352,8 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 // or read on a complete pass. A failed, refused or over-limit review read is not retried on every
 // wake. A link read that GitHub refused waits windowLinkRetryAfter before a refresh asks for it
 // again, but the next repair pass can read it without waiting.
-// One deadline (windowPassTimeout, on the reconcile's clock), one pace and one log line cover the
-// whole refresh. A due query that fails, the selection of a repository's queue move and approvals,
+// One deadline (windowPassTimeout, on the reconcile's clock) and one pace cover the whole refresh.
+// A due query that fails, the selection of a repository's queue move and approvals,
 // marks that repository's unconfirmed approvals unread and the refresh goes on to the next
 // repository; one the refresh's end cuts short marks that repository's and every later
 // repository's. A rate limit at a read ends that repository's part of the refresh (refreshReads),
@@ -362,12 +363,15 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 // of the repositories after it has its reviews marked unread as well. Any other failure of one
 // read leaves the other reads to run. Every call it makes to GitHub is counted under the window's
 // caller (mergewindow.GitHubCaller). Run calls it under the lease; a caller that runs no Run, a
-// test harness, may call it directly.
+// test harness, may call it directly. The refresh carries an id of its own (WithReadID), which the
+// incomplete-read stamps its head writes leave name, and which its line names as read_id where it
+// writes one.
 func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
-	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
+	id := uuid.NewString()
+	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(WithReadID(ctx, id), mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	var errs []error
@@ -427,7 +431,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	errs = append(errs, r.readFileBatches(ctx, catchUp, nil, false, make(map[string]bool), &cost)...)
 	r.logUnread(&cost)
 	if requests := cost.requests.Counts(); len(requests) > 0 || cost.queries > 0 || cost.linkedHeadsRead > 0 {
-		r.logger.Info("dispatch: merge window refresh", "failed", len(errs), "queries", cost.queries, "points", cost.points,
+		r.logger.Info("dispatch: merge window refresh", "read_id", id, "failed", len(errs), "queries", cost.queries, "points", cost.points,
 			"github_time", cost.github, "wait", cost.wait, "checks_unread", cost.checksUnread,
 			"queue_entries_unread", cost.queueEntriesUnread, "heads_written", cost.headsWritten,
 			"heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,
@@ -581,12 +585,12 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowP
 // a repository started near a deadline still gets a full first turn after a lease handoff; the file
 // reads take the same order. An attempt is recorded before its read starts and is not a complete
 // read. Where the order cannot be read, the repositories are read in configuration order. The reads
-// remain sequential and their queries use the bulk GraphQL slot. A failure does not stop
-// another unless the deadline ends. A repository
-// the deadline left unstarted is a failure of the pass, logged as not started, while file reads
-// their end left undone are none. Each repository logs its result and failed stage; the pass's line
-// counts the repositories read completely (complete); every call is counted under the window
-// caller.
+// remain sequential and their queries use the bulk GraphQL slot. A failure does not stop another
+// unless the deadline ends. A repository the deadline left unstarted is a failure of the pass,
+// logged as not started, while file reads their end left undone are none. Each repository logs its
+// result and failed stage; the pass's line counts the repositories read completely (complete);
+// every call is counted under the window caller. The pass carries an id of its own (WithReadID),
+// which its line names as read_id and the incomplete-read stamps its head writes leave name.
 func (r *WindowReconcile) Pass(ctx context.Context) error {
 	return r.sweep(ctx, true)
 }
@@ -1631,7 +1635,7 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 	if err != nil {
 		return err
 	}
-	read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.broker, nil, repo.gitHubName(), p.Number, r.clock.Now(), headReadMode{})
+	read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.logger, r.pool, r.github, r.broker, nil, repo.gitHubName(), p.Number, r.clock.Now(), headReadMode{})
 	failure := errors.Join(err, read.refusal)
 	if failure != nil {
 		marked := false
@@ -1812,7 +1816,7 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 			}
 			continue
 		}
-		attributed, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.broker, read.headRepo, read.number, r.clock.Now(), true)
+		attributed, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.logger, r.pool, r.github, r.broker, read.headRepo, read.number, r.clock.Now(), true)
 		if _, limited := githubapp.AsRateLimit(err); limited {
 			return err
 		}

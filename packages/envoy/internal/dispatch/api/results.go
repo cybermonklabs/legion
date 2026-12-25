@@ -21,8 +21,10 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -49,7 +51,7 @@ type checkBlockRef struct {
 type indexedCheck struct {
 	Version                 int
 	SHA256                  string
-	approvalCandidate       int // Tracks approval changes even when the block came from the live index.
+	approvalCandidate       int
 	approvedDocumentVersion int
 }
 
@@ -635,14 +637,22 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 	}
 	var reader *comparisonReader
 	if !atCut {
+		var log *slog.Logger
+		ctx, log = s.resultsLog(ctx)
 		if s.deps.resultsGitHub() != nil {
-			if err := s.takeResultsRead(ctx); err != nil {
+			computation, done, err := s.startResultsComputation(ctx, issueKey, log)
+			if err != nil {
 				return issueCheckResults{}, nil, err
 			}
-			defer func() { <-s.resultsReads }()
+			defer done()
+			ctx = computation
 		}
-		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo})
+		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo}, log)
 		reader.gateHeads = claims
+		ctx = delivery.WithReadScope(ctx, &reader.scope)
+		if ctx.Value(closeCheckProofsKey{}) == true {
+			reader.headProofs = map[headProof]struct{}{}
+		}
 		reader.learn(ctx, checks)
 		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
@@ -663,6 +673,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 				return issueCheckResults{}, nil, err
 			}
 		}
+		reader.writeCauses()
 	}
 	body.Checks = checks
 	return body, reader, nil
@@ -813,8 +824,6 @@ func lockedCheckBasis(ctx context.Context, q queryer, check checkBlockRef, prior
 		return live, nil
 	}
 	if prior.approvedDocumentVersion != 0 {
-		// This immutable version already supplied the block's words. If its
-		// index is still absent, the stamp made from the stored text still stands.
 		indexed := prior
 		var blockID string
 		err := q.QueryRow(ctx, approvedCheckIndexSQL, check.ArtifactID, prior.approvedDocumentVersion, []string{check.BlockID}).
@@ -1108,9 +1117,11 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 	if known {
 		return
 	}
-	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(
-		ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, *repo, sha, time.Now()); err != nil {
-		slog.Info("dispatch: GitHub named no pull request for a recorded result's commit",
+	stop, release := s.clock().WithTimeoutCause(ctx, s.gitHubDeadline(), errResultsGitHubDeadline)
+	defer release()
+	read := delivery.WithReadID(delivery.WithGitHubDeadline(delivery.WithHistoryDeadline(ctx, stop, nil), stop), accesslog.LogID(ctx))
+	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(read, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, *repo, sha, time.Now()); err != nil {
+		slog.Info("dispatch: a recorded result's read-through of its commit's pull requests failed",
 			"repo", *repo, "commit", sha, "error", err)
 	}
 }

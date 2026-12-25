@@ -535,6 +535,7 @@ bun_build(
     out_dir = "bundle",
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
         "//scripts:__pkg__",
     ],
 )

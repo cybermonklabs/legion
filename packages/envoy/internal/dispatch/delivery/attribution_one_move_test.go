@@ -598,7 +598,7 @@ func TestACompletionOfTextOlderThanTheHeadRowDoesNotMoveItBack(t *testing.T) {
 	pull.body, pull.updated = "Dispatch: "+m.issues.own, "2026-11-28T13:30:00Z"
 	m.refresh(number)
 	before := m.moves()
-	if _, err := NewAttributor().completePullRequest(m.ctx, clock.Real(), m.pool, client, "acme", "gadgets", "acme/gadgets", number,
+	if _, err := NewAttributor().completePullRequest(m.ctx, clock.Real(), silentLog, m.pool, client, "acme", "gadgets", "acme/gadgets", number,
 		fetched, pull.commits, nil); err != nil {
 		t.Fatalf("complete #%d with the text fetched before the edit: %v", number, err)
 	}
@@ -738,7 +738,7 @@ func TestADropBesideAnotherOwnerLockerDoesNotDeadlock(t *testing.T) {
 			if tc.swap {
 				left, writes = writes, left
 			}
-			if _, err := m.pool.Exec(m.ctx, `update pull_request_heads set issue_key = $3 where repo = $1 and number = $2`,
+			if _, err := m.pool.Exec(m.ctx, `update pull_request_heads set issue_key = $3, attribution_whole_read_at = clock_timestamp() where repo = $1 and number = $2`,
 				dropped, tc.number, left); err != nil {
 				t.Fatalf("credit the legacy head row to %s: %v", left, err)
 			}

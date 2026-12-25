@@ -598,8 +598,8 @@ func TestARepairTreatsEverySpellingOfAPullRequestAlike(t *testing.T) {
 			t.Parallel()
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 			ctx := t.Context()
-			if _, err := r.pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
-				values ('acme/WIDGETS', 7, 'head-7', 'branch-7', 'main', 'open')`); err != nil {
+			if _, err := r.pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, attribution_whole_read_at)
+				values ('acme/WIDGETS', 7, 'head-7', 'branch-7', 'main', 'open', clock_timestamp())`); err != nil {
 				t.Fatal(err)
 			}
 			wantReads := 2

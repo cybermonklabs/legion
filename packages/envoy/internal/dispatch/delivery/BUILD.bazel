@@ -1,4 +1,12 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+ISOLATED = {
+    "delivery_whole_commit_list_head_write_down_files_test": "TestTheWholeCommitListDownFilesRunBesideAHeadWriteTheWalkAndThePark",
+    "delivery_whole_commit_list_head_write_migrations_test": "TestTheWholeCommitListMigrationsRunBesideAHeadWriteTheWalkAndThePark",
+    "delivery_whole_commit_list_walk_down_files_test": "TestTheWholeCommitListDownFilesRunBesideTheWalk",
+    "delivery_whole_commit_list_walk_migrations_test": "TestTheWholeCommitListMigrationsRunBesideTheWalk",
+}
 
 go_library(
     name = "delivery",
@@ -22,12 +30,14 @@ go_library(
         "ci_results_repair.go",
         "ci_results_repair_apps.go",
         "commit_held.go",
+        "commit_history.go",
         "commit_pull_reads.go",
         "containment.go",
         "deploy_attribution.go",
         "deploy_fan_out.go",
         "deployed.go",
         "deploys.go",
+        "earlier_reads.go",
         "failures.go",
         "github_authority.go",
         "github_pages.go",
@@ -56,6 +66,7 @@ go_library(
         "parent_pull_requests.go",
         "population.go",
         "pull_request_heads.go",
+        "read_scope.go",
         "reconcile.go",
         "reconcile_backfill.go",
         "reconcile_ci_repair.go",
@@ -99,6 +110,7 @@ go_library(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/cievents",
@@ -111,6 +123,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/model",
@@ -151,6 +164,7 @@ go_test(
         "attribution_first_source_test.go",
         "attribution_one_move_test.go",
         "attribution_pre_migration_test.go",
+        "attribution_read_log_test.go",
         "attribution_reason_test.go",
         "attribution_reread_gone_test.go",
         "attribution_review_test.go",
@@ -189,6 +203,8 @@ go_test(
         "citation_corpus_test.go",
         "citation_reach_test.go",
         "commit_held_test.go",
+        "commit_history_cost_test.go",
+        "commit_history_test.go",
         "commit_pull_holds_test.go",
         "commit_pull_reads_test.go",
         "conclusion_readers_test.go",
@@ -214,6 +230,7 @@ go_test(
         "deploys_two_builds_test.go",
         "explain_test.go",
         "export_test.go",
+        "failed_read_order_test.go",
         "failures_test.go",
         "first_deploy_lead_time_test.go",
         "github_addresses_test.go",
@@ -221,6 +238,7 @@ go_test(
         "github_prs_test.go",
         "github_runs_test.go",
         "groups_test.go",
+        "head_proven_test.go",
         "held_durable_holder_test.go",
         "intake_checks_test.go",
         "intake_ci_copies_test.go",
@@ -271,8 +289,10 @@ go_test(
         "pull_request_heads_edited_test.go",
         "pull_request_heads_test.go",
         "pull_request_state_test.go",
+        "pull_request_whole_read_test.go",
         "push_closed_heads_test.go",
         "read_only_fold_test.go",
+        "read_scope_test.go",
         "reconcile_backfill_test.go",
         "reconcile_delivery_cut_test.go",
         "reconcile_jobs_final_attempt_test.go",
@@ -351,6 +371,10 @@ go_test(
         "window_unread_ways_test.go",
         "xid_window_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(ISOLATED.values()),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
@@ -360,7 +384,7 @@ go_test(
     embed = [":delivery"],
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 16,  # keep
+    shards = 20,  # keep
     tags = [
         "cpu:3",
         "resources:memory:1600",
@@ -414,6 +438,7 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/ordertest",
         "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
@@ -443,11 +468,37 @@ go_test_part(
         "^TestXidWindow",
     ],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+    shared_inner = True,
     tags = [
         "cpu:2",
         "resources:memory:384",
     ],
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "delivery_alone_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        deadline = 60,
+        env = {
+            "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+            "DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1",
+        },
+        shared = True,
+        tags = [
+            "cpu:3",
+            "resources:memory:1600",
+        ],
+    )
+    for name, test in ISOLATED.items()
+]
 
 # keep
 exports_files(

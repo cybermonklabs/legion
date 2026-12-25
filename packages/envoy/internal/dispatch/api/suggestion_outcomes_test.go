@@ -568,7 +568,7 @@ func TestOldPendingSuggestionsOnOtherIssuesCostAPassNothing(t *testing.T) {
 	}
 }
 
-func safeHorizon(t *testing.T, srv *server) int64 {
+func safeHorizon(t testing.TB, srv *server) int64 {
 	t.Helper()
 	safe, err := srv.horizon().Await(t.Context())
 	if err != nil {

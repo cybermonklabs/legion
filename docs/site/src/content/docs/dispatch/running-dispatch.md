@@ -846,11 +846,15 @@ its first reading, and after GitHub no longer has the repository it read before.
   fork's parent, with the fork's token), `merge_window` (the
   merge window's reconcile and its evaluator, including the reads that confirm the conflict
   worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's
-  reads), `merge_state` (the merge-state reader: its queries of pull requests' `mergeable`, and
-  for a topic record its reads of an installation's repositories), `webhook_intake` (the delivery
-  intakes), `results` (results reads, including check-run listings only in legacy serving),
-  `proxy` (the GitHub proxy), `api` (every other route of the API), `rate_reading` (the reading
-  itself) and `other` (a call no part of Dispatch names, which none makes).
+  reads, the results reads of its gate among them), `merge_state` (the merge-state reader: its
+  queries of pull requests' `mergeable`, and for a topic record its reads of an installation's
+  repositories), `webhook_intake` (the delivery intakes), `results` (the calls a results read on a
+  route of the API makes, check-run listings among them only in legacy serving), `commit_history` (a pull
+  request's history read: its commit list, its read of the pull request and its comparison,
+  whichever of the parts here asked for it, so those calls count here and not under that part),
+  `proxy` (the GitHub proxy), `api` (every other call a route of the API makes), `rate_reading`
+  (the reading itself) and `other` (a call whose context no part of Dispatch tagged with its kind,
+  `githubrate.Other`).
   `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
   it calls with the App's own credential alone. The merge-group cancel calls with the cancel
   App's tokens, so its calls count under the cancel App's installations, which the reading never
@@ -1690,6 +1694,24 @@ PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
 
 which widens the check as the cutover's own widening does, so the announcer's next pass makes the
 cutover again.
+
+Rolling Dispatch back to a release before migrations `20261224055601` to `20261224055605`, which
+mark the rows a whole commit-history read wrote, record the read that left a head row incomplete
+and record when the delivery reconcile's last read of a head row failed, takes one of two forms.
+An image rollback, which runs the release before over the schema these migrations left, runs
+nothing by hand: the release before names none of their columns, and their triggers judge its
+writes.
+A lasting rollback runs their down files by hand, with no process of the release that carries
+them serving, the last first:
+`20261224055605`'s, then `20261224055604`'s, `20261224055603`'s, `20261224055602`'s and
+`20261224055601`'s, each with
+`psql --single-transaction -v ON_ERROR_STOP=1`, so each file is one transaction that runs its
+statements in order and rolls back whole at its first error.
+`20261224055604`'s comes before `20261224055602`'s because that migration replaces the trigger function
+`pull_request_heads_whole_read`, which `20261224055602`'s down file drops: it puts the function
+back as `20261224055602` made it and drops the stamp's trigger, its function and its three
+columns. Each down file deletes its version row last, so the next boot of a release that carries
+the migration applies it again.
 
 ## The HTTP API
 

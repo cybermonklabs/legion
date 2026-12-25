@@ -597,7 +597,7 @@ func databaseClock(t *testing.T, database *store.Store) time.Time {
 	return databaseCut(t, database).Time()
 }
 
-func awaitDatabasePast(t *testing.T, database *store.Store, at time.Time) {
+func awaitDatabasePast(t testing.TB, database *store.Store, at time.Time) {
 	t.Helper()
 	testwait.Until(t, "the database's clock to pass "+at.Format(time.RFC3339Nano)+" (the clock it read)", func() (time.Time, bool) {
 		var clock time.Time

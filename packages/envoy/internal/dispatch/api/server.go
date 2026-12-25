@@ -99,6 +99,11 @@ type AgentPublisher interface {
 	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
 }
 
+// CommitHistories is delivery.CommitHistories, the process's memo of whole histories that
+// DepsInput.CommitHistories holds, named in this package for package routes, which builds
+// DepsInput: routes names the type here, and imports no delivery.
+type CommitHistories = delivery.CommitHistories
+
 // WriteDestinationResolver reads destinations for stored events without publishing them.
 // It can return partial destinations with an error.
 type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
@@ -208,12 +213,14 @@ type Deps struct {
 	// fetches one project twice at once. The source row, not this sharing, orders every process's
 	// writes (architecture.Importer).
 	Architecture *architecture.Importer
+	resultsCalls *resultsCallPool
 	// Attributor attributes the pull requests a results read or a recorded result reads through
 	// for (delivery.Attributor.ReadThroughCommitPulls), owes the merge window the reads of the
 	// pull requests whose links an issue write changes (delivery.Attributor.QueueLinkedReads), and
 	// marks their head rows after the write (delivery.Attributor.LeaveLinkedHeadsUnread). NewDeps
 	// builds it of MergeWindowRepos, so it owes the merge window the reads the process's own
-	// Attributor does.
+	// Attributor does, and of DepsInput.CommitHistories, the memo of whole histories its history
+	// reads use.
 	Attributor *delivery.Attributor
 	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
 	// names them, and none where it does not run; MergeWindowQueueCaps is each one's configured cap
@@ -640,6 +647,10 @@ type DepsInput struct {
 	// issue write changes (delivery.Attributor.WithMergeWindow), and the tail route serves these
 	// alone (Deps.MergeWindowRepos). None is the window off.
 	MergeWindowRepos []string
+	// CommitHistories is the process's memo of whole histories (delivery.CommitHistories, whose
+	// conditions packages/envoy/ARCHITECTURE.md states), which NewDeps gives Deps.Attributor
+	// (delivery.Attributor.WithCommitHistories). Nil gives it none.
+	CommitHistories *delivery.CommitHistories
 	// MergeWindowQueueCaps is each repository's merge queue cap, as the boot reads
 	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS (cmd/dispatch's main); a repository it does not name has
 	// none. See Deps.MergeWindowQueueCaps.
@@ -885,7 +896,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		GitHubConnections:            connections,
 		GitHubOAuth:                  input.GitHubOAuth,
 		Architecture:                 architecture.NewImporter(input.Store, github, input.Events),
-		Attributor:                   delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
+		resultsCalls:                 newResultsCallPool(),
+		Attributor:                   delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos).WithCommitHistories(input.CommitHistories),
 		MergeWindowRepos:             input.MergeWindowRepos,
 		MergeWindowQueueCaps:         input.MergeWindowQueueCaps,
 		ConflictWorker:               input.ConflictWorker,
@@ -1895,10 +1907,6 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// routeContext is the request context of a row of the route table, made in one copy of the
-// request: transaction tracking, as trackTransactions marks it, and every call to GitHub the row
-// makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it. The results read tags its
-// own calls narrower (ResultsCaller, deriveCIResults).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), GitHubCaller)
@@ -1906,9 +1914,9 @@ func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// GitHubCaller is the caller kind of every call to GitHub a row of the route table makes
-// (githubrate.WithCaller), which the rate reading and the GitHub series on /metrics count the
-// process's own calls by, unless a narrower kind tags the call: the results read's (ResultsCaller).
+// GitHubCaller is the caller kind (githubrate.WithCaller) routeContext tags each row of the route
+// table with, which the rate reading and the GitHub series on /metrics count the process's own
+// calls by.
 const GitHubCaller = "api"
 
 // GitHubProxyCaller is the caller kind of every call to GitHub the GitHub proxy makes

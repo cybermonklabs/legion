@@ -1514,8 +1514,9 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 			t.Errorf("the reading counts no call of %s: %v", kind, own)
 		}
 	}
-	if own[intakeKind] < float64(intakeReads) {
-		t.Errorf("the reading counts %v calls of the intakes, want at least their %d reads of the pull request and the run's jobs: %v", own[intakeKind], intakeReads, own)
+	if own[intakeKind]+own[historyKind] < float64(intakeReads) || own[historyKind] == 0 {
+		t.Errorf("the reading counts %v calls of the intakes and %v of history reads, want at least their %d reads of the pull request, its commits and the run's jobs, the commit list's among the history reads: %v",
+			own[intakeKind], own[historyKind], intakeReads, own)
 	}
 	if own["api"] != 3 || own["proxy"] != 1 {
 		t.Errorf("the reading counts %v calls of the API and %v of the GitHub proxy, want the settings save's repository and two workflow reads and the proxy's one: %v", own["api"], own["proxy"], own)

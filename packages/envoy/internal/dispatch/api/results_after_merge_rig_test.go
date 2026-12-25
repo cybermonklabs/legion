@@ -175,7 +175,7 @@ func newAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSo
 		pulls: map[int]map[string]any{}, pullStatus: map[int]int{},
 		compares: map[string]int{}, pullReads: map[int]int{},
 	}
-	mux := http.NewServeMux()
+	mux, heads := http.NewServeMux(), &pullHeads{}
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
 	})
@@ -194,9 +194,8 @@ func newAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSo
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", github.compare)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}", github.pull)
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", heads.serveCommitList)
+	recorded := heads.recording(mux)
 	upstream := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if source != nil && (r.Header.Get("Authorization") != "Bearer "+afterMergeReadToken ||
 			r.Method != http.MethodGet || strings.HasSuffix(r.URL.Path, "/installation")) {
@@ -204,7 +203,7 @@ func newAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSo
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		mux.ServeHTTP(w, r)
+		recorded.ServeHTTP(w, r)
 	}})
 	options.githubAPIBase = upstream
 	handler, database, deps, _ := newRegisteredTestServer(t, options)

@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"log/slog"
 	"slices"
 	"strings"
 
@@ -44,23 +43,33 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 		c.clearHeadComparisons()
 	}
 	if heads, held := c.issueHeads[issueKey]; held {
+		for _, head := range heads {
+			c.rememberHeadProof(issueKey, head.RowRepo(), head.HeadSHA, head.Number, head.Proven)
+		}
 		return heads, nil
 	}
-	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers, nil)
-	if err == nil && c.gateHeads != nil {
-		heads, err = c.gateHeads.heads(ctx, c.server, issueKey, heads)
+	heads, err := c.server.deps.Attributor.HeadsAttributedTo(c.server.resultsReadOn(ctx, dependencyIssueHeads), c.server.deps.Store.Pool, issueKey, c.answers, nil)
+	if err != nil {
+		c.met(readCause{key: causeKey{dependency: dependencyIssueHeads, issue: issueKey}, err: err})
+		return heads, err
 	}
-	if err == nil {
-		c.issueHeads[issueKey] = heads
+	if c.gateHeads != nil {
+		if heads, err = c.gateHeads.heads(ctx, c.server, issueKey, heads); err != nil {
+			return nil, err
+		}
 	}
-	return heads, err
+	c.issueHeads[issueKey] = heads
+	for _, head := range heads {
+		c.rememberHeadProof(issueKey, head.RowRepo(), head.HeadSHA, head.Number, head.Proven)
+	}
+	return heads, nil
 }
 
 func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.CheckBlock, scope string) comparison {
 	issueKey := check.IssueKey
 	heads, err := c.attributedHeads(ctx, issueKey)
 	if err != nil {
-		slog.Warn("dispatch: read the pull request heads of a check's issue", "issue", issueKey, "error", err)
+		c.log.Warn("dispatch: read the pull request heads of a check's issue", "issue", issueKey, "error", err)
 		compared := noBases(model.ReasonReadFailed)
 		compared.headReadErr = err
 		return compared
@@ -94,11 +103,11 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 	issueRepo, _ := c.repositoryOf(ctx, issueKey)
 	open := slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return head.Open })
 	ordered := open || c.mergedInOrder(ctx, heads)
-	bases, subjects := pullRequestBases(heads, issueRepo, open, ordered)
+	bases, repos, subjects := pullRequestBases(heads, issueRepo, open, ordered)
 	if len(bases) == 0 {
 		return c.noHeadBases(ctx, issueKey, unread)
 	}
-	return comparison{bases: bases, unread: unread, subjects: subjects, unordered: !ordered}
+	return comparison{bases: bases, headRepos: repos, unread: unread, subjects: subjects, unordered: !ordered, unproven: c.unprovenBases(heads)}
 }
 
 func (c *comparisonReader) noHeadBases(ctx context.Context, issueKey, unread string) comparison {
@@ -123,7 +132,9 @@ func (c *comparisonReader) mergedInOrder(ctx context.Context, heads []delivery.A
 	for index, head := range heads {
 		rows[index] = head.MergeTime()
 	}
-	return c.server.fillMergeTimes(ctx, c.fills, rows)
+	ordered, causes := c.server.fillMergeTimes(ctx, c.fills, rows)
+	c.met(causes...)
+	return ordered
 }
 
 func repositoryHeads(heads []delivery.AttributedHead, repo string) []delivery.AttributedHead {
@@ -146,12 +157,14 @@ func newestMergedHead(heads []delivery.AttributedHead) int {
 	return newest
 }
 
-func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, ordered bool) ([]model.CheckBasis, []headSubject) {
+func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, ordered bool) ([]model.CheckBasis, []string, []headSubject) {
 	bases := make([]model.CheckBasis, 0, len(heads))
+	repos := make([]string, 0, len(heads))
 	var subjects []headSubject
 	for _, head := range heads {
 		basis := headBasis(head, issueRepo)
 		bases = append(bases, basis)
+		repos = append(repos, head.Repo)
 		if open && head.Open {
 			subjects = append(subjects, headSubject{basis: basis, repo: head.Repo})
 		}
@@ -161,7 +174,7 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 			subjects = append(subjects, headSubject{basis: bases[newest], repo: heads[newest].Repo})
 		}
 	}
-	return bases, subjects
+	return bases, repos, subjects
 }
 
 func headBasis(head delivery.AttributedHead, issueRepo *string) model.CheckBasis {

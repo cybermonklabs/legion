@@ -524,7 +524,8 @@ func TestAForkPullRequestIsMovedByNeitherAPassNorARead(t *testing.T) {
 		before := m.moves()
 		m.merge(tc.number, pull)
 		m.credited(tc.number, tc.name+": the merge", "")
-		if _, err := m.pool.Exec(m.ctx, `update delivery_pull_requests set attribution_head_repo = $2 where repo = 'acme/gadgets' and number = $1`,
+		if _, err := m.pool.Exec(m.ctx, `update delivery_pull_requests set attribution_head_repo = $2, attribution_whole_read_at = clock_timestamp()
+			where repo = 'acme/gadgets' and number = $1`,
 			tc.number, tc.stored); err != nil {
 			t.Fatalf("%s: store the head repository: %v", tc.name, err)
 		}

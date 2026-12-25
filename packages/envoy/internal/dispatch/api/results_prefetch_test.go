@@ -4,11 +4,17 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
@@ -94,12 +100,236 @@ func TestSpeculativeCommitAnswersAreAppliedInDocumentOrder(t *testing.T) {
 	}
 }
 
+const pipelineHoldBound = 5 * time.Second
+
+func commitPullRecorded(t *testing.T, database *store.Store, sha string) bool {
+	t.Helper()
+	var recorded bool
+	if err := database.Pool.QueryRow(context.Background(),
+		`select exists (select 1 from commit_pull_reads where lower(repo) = lower($1) and sha = $2)`, parityRepo, sha).Scan(&recorded); err != nil {
+		t.Errorf("read whether %s is recorded as answered: %v", sha, err)
+	}
+	return recorded
+}
+
+// TestTheWalkAppliesAnAnswerBeforeTheLastFetchLands: GitHub holds its answer about the last commit
+// the read planned until the walk reaches that commit (server.resultsReadingThrough). By then the
+// walk has applied the first commit's answer and recorded it for every process: the read applies
+// each answer as its fetch lands, not once the last has landed. The last commit is asked once, by
+// its fetch, and the read answers as an undelayed read of the same results answers.
+func TestTheWalkAppliesAnAnswerBeforeTheLastFetchLands(t *testing.T) {
+	t.Parallel()
+	handler, database, served, fake := readThroughGitHub(t, parityRepo)
+	standingResultsClock(served)
+	issue := issueInRepository(t, handler, "PIPE", parityRepo, "Each answer applied as it lands").Key
+	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", parityBeforeMergeCheck)
+	commits, ids := latencyResults(t, handler, issue, "k1", 3)
+	awaitBackgroundWrites(t, served)
+	answer := func(repo, _ string) string { return openPullAt(97, issue)(repo, newHeadCommit) }
+	fake.answers(answer)
+	undelayed := readResults(t, handler, issue)
+	forgetCommitPullReads(t, served)
+
+	first, last := commits[len(commits)-1], commits[0]
+	reached := make(chan struct{})
+	var reaching sync.Once
+	var firstRecorded atomic.Bool
+	served.resultsReadingThrough = func(_ context.Context, _, sha string) {
+		if sha == last {
+			reaching.Do(func() {
+				firstRecorded.Store(commitPullRecorded(t, database, first))
+				close(reached)
+			})
+		}
+	}
+	calls := &latencyCalls{counts: map[string]int{}}
+	var heldToTheBound atomic.Bool
+	fake.answers(func(repo, sha string) string {
+		calls.begin(sha)()
+		if sha == last {
+			if _, came := testwait.Within(reached, pipelineHoldBound); !came {
+				heldToTheBound.Store(true)
+			}
+		}
+		return answer(repo, sha)
+	})
+	read := readResults(t, handler, issue)
+
+	if heldToTheBound.Load() {
+		t.Errorf("GitHub held its answer about %s, the last commit the read planned, for %s and the walk did not reach that commit: "+
+			"the walk applied nothing before the last fetch landed", last, pipelineHoldBound)
+	}
+	if !firstRecorded.Load() {
+		t.Errorf("the walk reached %s, the last commit planned, before it recorded %s, the first, as answered: it did not apply the first answer as it landed",
+			last, first)
+	}
+	calls.exact(t, commits)
+	if !reflect.DeepEqual(read, undelayed) {
+		t.Errorf("the read whose last fetch landed after the walk began answered\n%+v\nwant the undelayed read's answer\n%+v", read, undelayed)
+	}
+	assertLatencyResults(t, read, "k1", ids, model.CommitOtherCommit)
+}
+
+// TestAPipelinedReadAsksEachCommitOnceAndKeepsItsSlots: the read plans forty commits, more than its
+// call slots, and walks two more that it asks GitHub about alone: one that another read's claim
+// held at planning and gave up before the walk, and one a stored head named at planning and moved
+// off before the walk. GitHub holds its answers to the first fetches until the walk, at its first
+// commit, holds a connection on the request's mark (poolguard.Hold); the walk keeps it until a
+// fetch that started after it has asked GitHub for its commit, or the hold's bound passes. The
+// fetches run on a mark of their own, so that fetch is not refused. Each commit is asked once, the
+// walk asks only the two alone (each fetch that lands calls server.resultsFetched), and no more of
+// the read's calls are in flight at once than its slots.
+//
+//nolint:paralleltest // its read's fetches, 32 at once, each take a connection of the server's shared pool (store's shared pool) for their statements and the rate-limit ledger's read before each call, which held 36 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
+func TestAPipelinedReadAsksEachCommitOnceAndKeepsItsSlots(t *testing.T) {
+	handler, database, served, fake := readThroughGitHub(t, parityRepo)
+	clock := standingResultsClock(served)
+	issue := issueInRepository(t, handler, "PIPS", parityRepo, "More commits than slots").Key
+	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", parityBeforeMergeCheck)
+	const planned = 40
+	commits, ids := latencyResults(t, handler, issue, "k1", planned+2)
+	refusedAtPlanning, moved := commits[0], commits[1]
+	writeHead(t, database, parityRepo, 77, moved, "open", "")
+	awaitBackgroundWrites(t, served)
+	claimed := clock.Now()
+	if !served.commitPulls.Claim(parityRepo, refusedAtPlanning, claimed) {
+		t.Fatalf("the test's own claim on %s was refused", refusedAtPlanning)
+	}
+	served.resultsPrefetched = func() {
+		served.commitPulls.Release(parityRepo, refusedAtPlanning, claimed)
+		if _, err := database.Pool.Exec(context.Background(),
+			`update pull_request_heads set head_sha = $2 where repo = $1 and number = 77`, parityRepo, newHeadCommit); err != nil {
+			t.Errorf("move pull request 77's head off %s: %v", moved, err)
+		}
+	}
+
+	holdTaken, insideStarted, insideAsked := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var inside atomic.Pointer[string]
+	var starting, asking, holding sync.Once
+	served.resultsFetchRefused = func(_, sha string) bool {
+		select {
+		case <-holdTaken:
+			starting.Do(func() { inside.Store(&sha); close(insideStarted) })
+		default:
+		}
+		return false
+	}
+	var fetched atomic.Int32
+	served.resultsFetched = func(string, string) { fetched.Add(1) }
+	served.resultsReadingThrough = func(ctx context.Context, _, _ string) {
+		holding.Do(func() {
+			if !poolguard.Tracked(ctx) {
+				t.Error("the walk's context carries no connection mark, so a connection held on it refuses nothing")
+			}
+			release := poolguard.Hold(ctx)
+			close(holdTaken)
+			testwait.Within(insideAsked, pipelineHoldBound)
+			release()
+		})
+	}
+	calls := &latencyCalls{counts: map[string]int{}}
+	fake.answers(func(_, sha string) string {
+		defer calls.begin(sha)()
+		testwait.Within(holdTaken, pipelineHoldBound)
+		if started := inside.Load(); started != nil && *started == sha {
+			asking.Do(func() { close(insideAsked) })
+		}
+		return `[]`
+	})
+	read := readResults(t, handler, issue)
+
+	select {
+	case <-insideStarted:
+	default:
+		t.Error("no fetch started while the walk held a connection on the request's mark")
+	}
+	calls.exact(t, commits)
+	asked := 0
+	calls.mu.Lock()
+	for _, count := range calls.counts {
+		asked += count
+	}
+	calls.mu.Unlock()
+	if alone := asked - int(fetched.Load()); alone != 2 {
+		t.Errorf("the walk asked GitHub about %d commits alone, want 2, the one claimed at planning and the one whose head moved: "+
+			"it asked a commit whose fetch was refused", alone)
+	}
+	if peak, slots := calls.maximum(), served.callSlots(); peak > slots {
+		t.Errorf("%d of the read's calls were in flight at once, want at most its %d slots", peak, slots)
+	}
+	assertLatencyResults(t, read, "k1", ids, model.CommitOtherCommit)
+}
+
+// TestASkippedFetchIsAskedOnceByTheWalk: a fetch refused at its start (server.resultsFetchRefused,
+// as the pool guard refuses a caller that already holds a connection) leaves its commit to the
+// walk, which asks GitHub about it once and does not wait on that fetch: GitHub holds its answers
+// to the other fetches until the walk's own ask of the refused commit, the first commit it
+// reaches, has come, or the hold's bound passes.
+func TestASkippedFetchIsAskedOnceByTheWalk(t *testing.T) {
+	t.Parallel()
+	handler, _, served, fake := readThroughGitHub(t, parityRepo)
+	standingResultsClock(served)
+	issue := issueInRepository(t, handler, "PIPR", parityRepo, "A fetch refused at its start").Key
+	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", parityBeforeMergeCheck)
+	commits, ids := latencyResults(t, handler, issue, "k1", 3)
+	awaitBackgroundWrites(t, served)
+	answer := func(repo, _ string) string { return openPullAt(97, issue)(repo, newHeadCommit) }
+	fake.answers(answer)
+	undelayed := readResults(t, handler, issue)
+	forgetCommitPullReads(t, served)
+
+	refused := commits[len(commits)-1]
+	served.resultsFetchRefused = func(_, sha string) bool { return sha == refused }
+	var mu sync.Mutex
+	fetched := map[string]int{}
+	served.resultsFetched = func(_, sha string) {
+		mu.Lock()
+		fetched[sha]++
+		mu.Unlock()
+	}
+	walkAsked := make(chan struct{})
+	var asking sync.Once
+	var heldToTheBound atomic.Bool
+	calls := &latencyCalls{counts: map[string]int{}}
+	fake.answers(func(repo, sha string) string {
+		calls.begin(sha)()
+		if sha == refused {
+			asking.Do(func() { close(walkAsked) })
+		} else if _, came := testwait.Within(walkAsked, pipelineHoldBound); !came {
+			heldToTheBound.Store(true)
+		}
+		return answer(repo, sha)
+	})
+	read := readResults(t, handler, issue)
+
+	if heldToTheBound.Load() {
+		t.Errorf("GitHub held its answers to the other fetches for %s and the walk did not ask about %s: it waited on the fetch refused at its start",
+			pipelineHoldBound, refused)
+	}
+	calls.exact(t, commits)
+	mu.Lock()
+	for _, sha := range commits {
+		want := 1
+		if sha == refused {
+			want = 0
+		}
+		if fetched[sha] != want {
+			t.Errorf("%d fetches of %s landed, want %d", fetched[sha], sha, want)
+		}
+	}
+	mu.Unlock()
+	if !reflect.DeepEqual(read, undelayed) {
+		t.Errorf("the read with a refused fetch answered\n%+v\nwant the undelayed read's answer\n%+v", read, undelayed)
+	}
+	assertLatencyResults(t, read, "k1", ids, model.CommitOtherCommit)
+}
+
 func TestReadOnlyBranchApplicationStoresNoAnswer(t *testing.T) {
 	t.Parallel()
 	_, database, served := resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	now := served.resultsNow()
-	if branch, read := served.branches.DefaultBranchOf(t.Context(), served.deps.GitHub, parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
+	if branch, read, _ := served.branches.DefaultBranchOf(t.Context(), served.deps.GitHub, parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
 		t.Fatalf("resolved branch = %q, read = %v", branch, read)
 	}
 	var carry delivery.BranchCarry
@@ -108,7 +338,7 @@ func TestReadOnlyBranchApplicationStoresNoAnswer(t *testing.T) {
 	if fetched == nil {
 		t.Fatal("the cold default-branch comparison was not fetched")
 	}
-	answer := served.branches.ApplyCommitOnBranch(t.Context(), database.Pool, served.deps.GitHub,
+	answer, _ := served.branches.ApplyCommitOnBranch(t.Context(), database.Pool, served.deps.GitHub,
 		delivery.HeadAnswers{}, &carry, parityRepo, "main", headCommit, now, fetched)
 	if answer != delivery.BranchDoesNotCarry {
 		t.Fatalf("read-only branch answer = %v, want no", answer)
@@ -123,7 +353,7 @@ func TestCancelledBranchApplicationDiscardsACompletedFetch(t *testing.T) {
 	_, database, served := resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	now := served.resultsNow()
-	if branch, read := served.branches.DefaultBranchOf(t.Context(), served.deps.GitHub, parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
+	if branch, read, _ := served.branches.DefaultBranchOf(t.Context(), served.deps.GitHub, parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
 		t.Fatalf("resolved branch = %q, read = %v", branch, read)
 	}
 	fetched := served.branches.PrefetchDefaultBranchCommit(t.Context(), database.Pool, served.deps.GitHub,
@@ -136,7 +366,7 @@ func TestCancelledBranchApplicationDiscardsACompletedFetch(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	answer := served.branches.ApplyCommitOnBranch(ctx, database.Pool, served.deps.GitHub,
+	answer, _ := served.branches.ApplyCommitOnBranch(ctx, database.Pool, served.deps.GitHub,
 		delivery.HeadAnswers{}, nil, parityRepo, "main", headCommit, now, fetched)
 	if answer != delivery.BranchUnknown {
 		t.Errorf("cancelled branch application = %v, want unknown", answer)

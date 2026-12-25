@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sync"
 	"testing"
@@ -91,13 +92,11 @@ type mergedOrderRig struct {
 
 func newMergedOrderRig(t *testing.T, seventyGone bool) mergedOrderRig {
 	t.Helper()
-	pulls := &mergedOrderPulls{pulls: map[string]map[string]any{}}
+	pulls, heads := &mergedOrderPulls{pulls: map[string]map[string]any{}}, &pullHeads{}
 	options, github := resultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" },
-		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}", handler: pulls.serve},
-		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", handler: func(w http.ResponseWriter, _ *http.Request) {
-			fmt.Fprint(w, `[]`)
-		}})
+		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}", handler: heads.recording(http.HandlerFunc(pulls.serve)).ServeHTTP},
+		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", handler: heads.serveCommitList})
 	options.ciRecord = newCIRecordRig(t)
 	handler, database, _, _ := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "RESMO", "acme/widgets", "Two merges").Key
@@ -308,7 +307,7 @@ func TestAMergeGitHubNoLongerAnswersLeavesTheOrderNotKnown(t *testing.T) {
 	rig, issue := newMergeOrderBranchRig(t)
 	writeMergeWithNoTime(t, rig.database, 5, mergeOrderF5, issue)
 	writeMergeWithNoTime(t, rig.database, 6, mergeOrderF6, issue)
-	if err := delivery.MarkPullRequestHeadChecked(context.Background(), rig.database.Pool, "acme/widgets", 5, time.Now()); err != nil {
+	if err := delivery.MarkPullRequestHeadChecked(context.Background(), slog.New(slog.DiscardHandler), rig.database.Pool, "acme/widgets", 5, time.Now(), nil); err != nil {
 		t.Fatalf("stamp #5 at this build's rule: %v", err)
 	}
 	pass := rig.record(t, issue, "a1", "tester", "pass", mergeOrderP)

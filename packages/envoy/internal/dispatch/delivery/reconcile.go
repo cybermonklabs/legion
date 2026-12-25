@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock"
@@ -151,16 +152,23 @@ const deliveryReconcileLease = "delivery-reconcile"
 // credentials logs once and stops.
 //
 // Each pass takes deliveryReconcileLease with duty.LeasePeriod of the effective interval.
-// It refreshes only unread or old-attribution head rows (ListStalePullRequestHeads), and never a
-// row with a read_via, which the parent pull requests step reads instead, under its own caller
-// kind. After the head pass the parent pull requests step runs (ReadParentPullRequests), whatever
-// the settings say: it reads each open pull request of a fork's parent that Dispatch learned from
-// the fork's commit and keeps under the parent (pull_request_heads.read_via), once its last read
-// is an hour old (ParentPullRequestReadEvery), at most 50 a pass, with the fork's installation
-// token, since no event of the parent reaches Dispatch; one whose read failed is stamped and read
-// again an hour on. It also reads, once, each merged such row that no read has stamped, which a
-// read-through leaves where its attribution was incomplete; a merged row a read has stamped, and a
-// closed one, is never read again, so a raised attribution rule judges no such merged row again.
+// It first runs the parent pull requests step (ReadParentPullRequests), whatever the settings say:
+// it reads each open pull request of a fork's parent that Dispatch learned from the fork's commit
+// and keeps under the parent (pull_request_heads.read_via), once its last read is an hour old
+// (ParentPullRequestReadEvery), at most 50 a pass, with the fork's installation token, since no
+// event of the parent reaches Dispatch; one whose read failed is stamped, only while it is still
+// that open row at the head the step listed, and read again an hour on.
+// It also reads each merged such row that no read has stamped, which a read-through leaves where
+// its attribution was incomplete, a read leaves where its history went unanswered and this step
+// leaves where its read failed, at each pass until a read stamps it; a closed one is never read
+// again. A merged row whose read failed, or that a read left unread since its history went
+// unanswered, holds that pass's moment as its failed read (pull_request_heads.read_failed_at),
+// written only while it is still at the head, read_via and read time the step listed, or the head
+// the read left it unread at, and the step lists it after every row whose last read did not fail,
+// the oldest failure first, so rows that fail at every pass leave the batch to the others
+// whichever process takes the lease, and are still read where it has room. A later write of this
+// build that starts the row's reads anew clears the failure: its upsert where it lays a later read
+// time or another head, a stamp, or a mark that leaves it unread.
 // Before it reads, and only while every live process serves this build
 // (processes.EveryLiveServes, which takes an unstamped build's empty commit as one build with
 // every other unstamped process), it moves to the parent's key each row the release before keyed
@@ -172,10 +180,18 @@ const deliveryReconcileLease = "delivery-reconcile"
 // does not fail the pass. Its calls count under the caller kind parent_pull_requests, and it logs
 // one `dispatch delivery: parent pull requests pass` line where it moved or read anything.
 // DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY replaces the hour for an end-to-end test, and a
-// deployment never sets it (ReadParentPullRequestsEvery). Then it calls the optional stale-PR
-// closer (PullRequestCloses.ClosePass) under the same lease. None of the three steps needs
-// delivery settings or the deploy repository permission check. The remaining deployment-timeline
-// work needs both (runOnce).
+// deployment never sets it (ReadParentPullRequestsEvery). Then it refreshes only unread or
+// old-attribution head rows (ListStalePullRequestHeads): of the rows with a read_via, only a merged
+// one a read has stamped whose credit is unproven, as the whole-read migration and trigger leave
+// one, with the fork's installation token and under the pass's own caller kind; a raised
+// attribution rule judges no complete merged parent row a read has stamped again. A row whose
+// refresh fails, but for a rate limit, or leaves it unread, its history unanswered, holds the
+// pass's moment as its failed read too, and the pass offers it after every row of either of its
+// terms whose last read did not fail, the oldest failure first. The step runs first so that no
+// pass reads a row twice: a merged parent row the refresh leaves unread waits for the next pass's
+// step. Then it calls the optional stale-PR closer (PullRequestCloses.ClosePass) under the same
+// lease. None of the three steps needs delivery settings or the deploy repository permission
+// check. The remaining deployment-timeline work needs both (runOnce).
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 	if r.atStart && r.HasApp() {
 		r.leasedPass(ctx, leases, r.clock.Now())
@@ -195,11 +211,11 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 
 func (r *Reconcile) runOnce(ctx context.Context) {
 	caller := ctx
-	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
+	ctx, attempt := githubreads.Begin(WithReadID(ctx, uuid.NewString()), githubreads.DeliveryReconcile)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := r.clock.Now()
-	headErr := r.reconcilePullRequestHeads(ctx, now)
 	parentErr := r.ReadParentPullRequests(ctx, now)
+	headErr := r.reconcilePullRequestHeads(ctx, now)
 	if _, err := PruneAppliedDeliveries(ctx, r.pool, now.Add(-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: prune the applied deliveries", "error", err)
 	}
@@ -394,12 +410,22 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 		return err
 	}
 	refresh := func(ctx context.Context, head PullRequestHead) error {
-		_, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, head.Repo, head.Number, now, false)
+		read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.logger(), r.pool, r.github, r.events, nil, head.Repo, head.Number, now, headReadMode{})
 		if err == nil {
+			if read.answered && read.head.CheckedAt == nil {
+				left := head
+				left.HeadSHA, left.CheckedAt = read.head.HeadSHA, nil
+				if err := noteReadFailed(ctx, r.pool, left, now); err != nil {
+					slog.Warn("dispatch delivery: note a read that left a pull request head unread", "repo", head.Repo, "number", head.Number, "error", err)
+				}
+			}
 			return nil
 		}
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			return limited
+		}
+		if noteErr := noteReadFailed(ctx, r.pool, head, now); noteErr != nil {
+			err = errors.Join(err, noteErr)
 		}
 		slog.Warn("dispatch delivery: re-read a pull request head", "repo", head.Repo, "number", head.Number, "error", err)
 		githubreads.NoteFailuref(ctx, "re-read the head of %s PR #%d: %w", head.Repo, head.Number, err)
@@ -413,9 +439,11 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 
 const attributionBackfillCalls = 120
 
-const maxAttributionCalls = 1 + maxCommitPages
+const maxAttributionCalls = 1 + maxCommitPages + 1
 
 const attributionBackfillRows = attributionBackfillCalls / 2
+
+var errBackfillBudgetSpent = errors.New("the pass's call budget cannot cover the rest of the pull request's history")
 
 type callBudget struct {
 	mu       sync.Mutex
@@ -437,6 +465,17 @@ func (b *callBudget) reserve(n int) bool {
 	for b.left < n && b.reserved > 0 {
 		b.changed.Wait()
 	}
+	if b.left < n {
+		return false
+	}
+	b.left -= n
+	b.reserved += n
+	return true
+}
+
+func (b *callBudget) tryReserve(n int) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.left < n {
 		return false
 	}
@@ -478,15 +517,36 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 		slog.Warn("dispatch delivery: read attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
 		return nil
 	}
-	if !budget.reserve(maxAttributionCalls) {
+	reserved := maxAttributionCalls
+	if !budget.reserve(reserved) {
 		return nil
 	}
-	facts, headRepo, calls, err := fetchAttributionFacts(ctx, r.clock, r.github, owner, repo, pr.Repo, pr.Number)
-	budget.settle(maxAttributionCalls, calls)
+	facts, headRepo, calls, err := fetchAttributionFacts(ctx, r.clock, r.github, owner, repo, pr.Repo, pr.Number, historyOptions{
+		memo: r.attributor.histories, fills: true, logger: r.logger(),
+		reserve: func(pagesLeft int) error {
+			if !budget.tryReserve(pagesLeft) {
+				return errBackfillBudgetSpent
+			}
+			reserved += pagesLeft
+			return nil
+		},
+	})
+	budget.settle(reserved, calls)
 	if err != nil {
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			slog.Warn("dispatch delivery: stopped reading attribution inputs: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
 			return limited
+		}
+		if errors.Is(err, errBackfillBudgetSpent) {
+			slog.Info("dispatch delivery: a pull request's history is left for a later pass", "repo", pr.Repo, "number", pr.Number, "error", err)
+			return nil
+		}
+		if historyRefusedForGood(err) {
+			slog.Info("dispatch delivery: a pull request's whole history is refused for good; its read backs off", "repo", pr.Repo, "number", pr.Number, "error", err)
+			if backErr := backOffAttributionRead(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt); backErr != nil {
+				slog.Warn("dispatch delivery: back off the attribution read of a pull request", "repo", pr.Repo, "number", pr.Number, "error", backErr)
+			}
+			return nil
 		}
 		if errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
 			if pr.Attribution != nil {
@@ -546,7 +606,7 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 	if fetched.MergedAt == nil {
 		return nil
 	}
-	if _, err := r.attributor.completePullRequest(ctx, r.clock, r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil, nil); err != nil {
+	if _, err := r.attributor.completePullRequest(ctx, r.clock, r.logger(), r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil, nil); err != nil {
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			slog.Warn("dispatch delivery: stopped completing partial pull requests: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
 			return limited

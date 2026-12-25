@@ -1679,8 +1679,9 @@ func TestTheVerifyLoopListsTheReadRequestsAtMostOnceAMinute(t *testing.T) {
 func (h *harness) storeRow(repository string, number int64, sha string, eventAt time.Time, issue string) {
 	h.t.Helper()
 	h.exec(`
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at, issue_key)
-		values ($1, $2, $3, 'topic', 'main', 'open', $4, now(), nullif($5, ''))
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at, issue_key,
+			attribution_whole_read_at)
+		values ($1, $2, $3, 'topic', 'main', 'open', $4, now(), nullif($5, ''), clock_timestamp())
 	`, repository, number, sha, eventAt, issue)
 }
 

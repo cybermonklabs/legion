@@ -1091,7 +1091,8 @@ func (h *harness) newIssue() string {
 // itself, so a test reads the marks made after it (lastMark).
 func (h *harness) attribute(repository string, number int64, issue string) {
 	h.t.Helper()
-	if tag := h.exec(`update pull_request_heads set issue_key = $3 where repo = $1 and number = $2`, repository, number, issue); tag.RowsAffected() != 1 {
+	if tag := h.exec(`update pull_request_heads set issue_key = $3, attribution_whole_read_at = clock_timestamp() where repo = $1 and number = $2`,
+		repository, number, issue); tag.RowsAffected() != 1 {
 		h.t.Fatalf("attribute %s#%d to %s: %d rows written, want one", repository, number, issue, tag.RowsAffected())
 	}
 }
@@ -1218,10 +1219,10 @@ func (h *harness) storeHeads(repository string, from, to int64, stamped bool, ex
 	h.t.Helper()
 	h.exec(`
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at,
-		  ci_read_sha, ci_read_version, ci_record_expires_at)
+		  ci_read_sha, ci_read_version, ci_record_expires_at, attribution_whole_read_at)
 		select $1, n, lpad(to_hex(n), 40, '0'), 'topic-' || n, 'main', 'open', $2, now(),
 		  case when $3::boolean then lpad(to_hex(n), 40, '0') end,
-		  case when $3::boolean then 1 end, `+expires+`
+		  case when $3::boolean then 1 end, `+expires+`, clock_timestamp()
 		from generate_series($4::integer, $5::integer) n
 	`, repository, longAgo, stamped, from, to)
 }
@@ -1973,7 +1974,8 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 			h.storeHeads(gitHubRepository, 2600, 2600, true, `now() - interval '1 second'`)
 			h.github.setCheckRuns(gitHubRepository, behind.sha, runAt(behind, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"))
 			held := h.newIssue()
-			h.exec(`update pull_request_heads set issue_key = $2 where repo = $1 and number between 2001 and 2501`, gitHubRepository, held)
+			h.exec(`update pull_request_heads set issue_key = $2, attribution_whole_read_at = clock_timestamp()
+				where repo = $1 and number between 2001 and 2501`, gitHubRepository, held)
 			behindIssue := h.issueInRepository(gitHubRepository, behind.number)
 			probes := h.probeWrites()
 			if row.failing {

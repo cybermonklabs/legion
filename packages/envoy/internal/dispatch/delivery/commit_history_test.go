@@ -1,0 +1,581 @@
+package delivery
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type servedHistory struct {
+	repo          string
+	number        int
+	merged        bool
+	base          string
+	history       []githubapp.Commit
+	commits       *int
+	list          []githubapp.Commit
+	compared      []githubapp.Commit
+	total         *int
+	status        string
+	pageSize      int
+	pageBytes     []int
+	title, branch string
+	fail          func(w http.ResponseWriter, r *http.Request, what string, page int) bool
+}
+
+type historyCalls struct {
+	pull, list, compare atomic.Int32
+}
+
+func (c *historyCalls) total() int {
+	return int(c.pull.Load() + c.list.Load() + c.compare.Load())
+}
+
+func historyOfLength(number, n int, message func(i int) string) []githubapp.Commit {
+	commits := make([]githubapp.Commit, n)
+	for i := range commits {
+		commits[i] = githubapp.Commit{SHA: fmt.Sprintf("%08x%032x", number, i+1), Message: message(i)}
+	}
+	return commits
+}
+
+func (h *servedHistory) headSHA() string {
+	return h.history[len(h.history)-1].SHA
+}
+
+func (h *servedHistory) count() int {
+	if h.commits != nil {
+		return *h.commits
+	}
+	return len(h.history)
+}
+
+func (h *servedHistory) listed() []githubapp.Commit {
+	if h.list != nil {
+		return h.list
+	}
+	return h.history[max(0, len(h.history)-250):]
+}
+
+func (h *servedHistory) comparison() []githubapp.Commit {
+	if h.compared != nil {
+		return h.compared
+	}
+	return h.history
+}
+
+func (h *servedHistory) compareTotal() int {
+	if h.total != nil {
+		return *h.total
+	}
+	return len(h.comparison())
+}
+
+func (h *servedHistory) url() string {
+	return fmt.Sprintf("https://github.com/%s/pull/%d", h.repo, h.number)
+}
+
+func (h *servedHistory) pullJSON(listForm bool) map[string]any {
+	state := "open"
+	if h.merged {
+		state = "closed"
+	}
+	answer := map[string]any{
+		"number": h.number, "title": h.title, "body": "", "html_url": h.url(),
+		"user": map[string]any{"login": "octocat"}, "labels": []any{}, "state": state, "merged": h.merged,
+		"created_at": "2026-11-27T12:57:00Z", "updated_at": "2026-11-28T12:57:00Z",
+		"head": map[string]any{"ref": cmp.Or(h.branch, "topic"), "sha": h.headSHA(), "repo": map[string]any{"full_name": h.repo}},
+		"base": map[string]any{"ref": "main", "sha": h.base, "repo": map[string]any{"full_name": h.repo}},
+	}
+	if h.merged {
+		answer["merged_at"], answer["merge_commit_sha"] = "2026-11-28T12:57:00Z", fmt.Sprintf("%040x", h.number)
+	}
+	if !listForm {
+		answer["commits"] = h.count()
+	}
+	return answer
+}
+
+func commitsJSON(commits []githubapp.Commit) []any {
+	answer := make([]any, len(commits))
+	for i, commit := range commits {
+		answer[i] = map[string]any{"sha": commit.SHA, "commit": map[string]any{
+			"message": commit.Message, "author": map[string]any{"date": "2026-11-27T12:57:00Z"},
+		}}
+	}
+	return answer
+}
+
+func headCommitJSON(head string) []any {
+	return commitsJSON([]githubapp.Commit{{SHA: head, Message: "the work"}})
+}
+
+func requestedPage(r *http.Request) int {
+	page, err := strconv.Atoi(r.URL.Query().Get("page"))
+	if err != nil {
+		return 1
+	}
+	return page
+}
+
+func writeListPage(t *testing.T, w http.ResponseWriter, r *http.Request, listed []githubapp.Commit) {
+	t.Helper()
+	page := requestedPage(r)
+	from := min((page-1)*100, len(listed))
+	to := min(from+100, len(listed))
+	if to < len(listed) {
+		githubtest.LinkNextPage(w, r, page+1)
+	}
+	mustEncode(t, w, commitsJSON(listed[from:to]))
+}
+
+func serveHistory(t *testing.T, fake *fakeGitHub, h *servedHistory) *historyCalls {
+	t.Helper()
+	calls := &historyCalls{}
+	pull := fmt.Sprintf("/repos/%s/pulls/%d", h.repo, h.number)
+	failed := func(w http.ResponseWriter, r *http.Request, what string) bool {
+		return h.fail != nil && h.fail(w, r, what, requestedPage(r))
+	}
+	fake.handle("GET "+pull, func(w http.ResponseWriter, r *http.Request) {
+		calls.pull.Add(1)
+		if failed(w, r, "pull") {
+			return
+		}
+		mustEncode(t, w, h.pullJSON(false))
+	})
+	fake.handle("GET "+pull+"/commits", func(w http.ResponseWriter, r *http.Request) {
+		listed := h.listed()
+		if r.URL.Query().Get("per_page") == "1" {
+			mustEncode(t, w, commitsJSON(listed[:1]))
+			return
+		}
+		calls.list.Add(1)
+		if failed(w, r, "list") {
+			return
+		}
+		if got := r.URL.Query().Get("per_page"); got != "100" {
+			t.Errorf("the commit list asked per_page=%s, want 100", got)
+		}
+		writeListPage(t, w, r, listed)
+	})
+	fake.handle(fmt.Sprintf("GET /repos/%s/compare/{basehead}", h.repo), func(w http.ResponseWriter, r *http.Request) {
+		calls.compare.Add(1)
+		if want := h.base + "..." + h.headSHA(); r.PathValue("basehead") != want {
+			t.Errorf("the comparison asked %s, want %s", r.PathValue("basehead"), want)
+		}
+		if failed(w, r, "compare") {
+			return
+		}
+		if got := r.URL.Query().Get("per_page"); got != strconv.Itoa(comparePageSize) {
+			t.Errorf("the comparison asked per_page=%s, want %d", got, comparePageSize)
+		}
+		compared, size, page := h.comparison(), cmp.Or(h.pageSize, 250), requestedPage(r)
+		from := min((page-1)*size, len(compared))
+		to := min(from+size, len(compared))
+		if to < len(compared) {
+			githubtest.LinkNextPage(w, r, page+1)
+		}
+		answer := map[string]any{"status": cmp.Or(h.status, "ahead"), "total_commits": h.compareTotal(), "commits": commitsJSON(compared[from:to])}
+		body := mustMarshal(t, answer)
+		if page <= len(h.pageBytes) && h.pageBytes[page-1] > len(body) {
+			body = paddedWithFiles(t, answer, h.pageBytes[page-1])
+		}
+		_, _ = w.Write(body)
+	})
+	fake.handle(fmt.Sprintf("GET /repos/%s/commits/{sha}/pulls", h.repo), func(w http.ResponseWriter, r *http.Request) {
+		mustEncode(t, w, []any{h.pullJSON(true)})
+	})
+	return calls
+}
+
+func paddedWithFiles(t *testing.T, answer map[string]any, size int) []byte {
+	t.Helper()
+	const files = 300
+	patched := func(patch int) []byte {
+		list := make([]any, files)
+		for i := range list {
+			list[i] = map[string]any{"filename": fmt.Sprintf("file-%03d.txt", i), "status": "modified", "patch": strings.Repeat("+", patch)}
+		}
+		answer["files"] = list
+		return mustMarshal(t, answer)
+	}
+	short := size - len(patched(0))
+	if short < 0 {
+		t.Errorf("a page of %d bytes holds no %d files", size, files)
+		return mustMarshal(t, answer)
+	}
+	body := patched(short / files)
+	if rest := size - len(body); rest > 0 {
+		list := answer["files"].([]any)
+		list[0].(map[string]any)["patch"] = strings.Repeat("+", short/files+rest)
+		body = mustMarshal(t, answer)
+	}
+	if len(body) != size {
+		t.Errorf("padded a comparison's page 1 to %d bytes, want %d", len(body), size)
+	}
+	return body
+}
+
+func mustMarshal(t *testing.T, v any) []byte {
+	t.Helper()
+	body, err := json.Marshal(v)
+	if err != nil {
+		t.Errorf("encode %T: %v", v, err)
+	}
+	return body
+}
+
+type noPageWaits struct{}
+
+func (noPageWaits) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+
+func messagesOfCommits(commits []githubapp.Commit) []string {
+	messages := make([]string, len(commits))
+	for i, commit := range commits {
+		messages[i] = commit.Message
+	}
+	return messages
+}
+
+// TestCommitMessageReadsKeysByHead: one request's memo of its history reads (CommitMessageReads)
+// keeps each read under the head its caller holds the pull request at, so a push between two
+// reads of one request reads the new head's history, and a read at the first head again takes
+// the first read's answer with no call.
+func TestCommitMessageReadsKeysByHead(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	before := historyOfLength(7, 2, func(i int) string { return fmt.Sprintf("before the push %d", i) })
+	after := append(slices.Clone(before), historyOfLength(8, 1, func(int) string { return "the push" })...)
+	var pushed atomic.Bool
+	calls := serveHistory(t, fake, &servedHistory{repo: "acme/widgets", number: 7, base: fmt.Sprintf("%040d", 0), history: before,
+		fail: func(w http.ResponseWriter, r *http.Request, what string, _ int) bool {
+			if !pushed.Load() || what != "list" {
+				return false
+			}
+			writeListPage(t, w, r, after)
+			return true
+		}})
+	client := fake.newTestClient()
+	token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+	var reads CommitMessageReads
+	read := func(head string) []string {
+		t.Helper()
+		messages, err := reads.read(t.Context(), noPageWaits{}, client, token, "acme", "widgets", 7, historyOptions{head: head})
+		if err != nil {
+			t.Fatalf("read #7 at %s: %v", head, err)
+		}
+		return messages
+	}
+	if got := read(before[1].SHA); !slices.Equal(got, messagesOfCommits(before)) {
+		t.Fatalf("the read at the first head answered %q, want %q", got, messagesOfCommits(before))
+	}
+	pushed.Store(true)
+	if got := read(after[2].SHA); !slices.Equal(got, messagesOfCommits(after)) {
+		t.Fatalf("the read at the pushed head answered %q, want that head's history %q", got, messagesOfCommits(after))
+	}
+	if got := read(before[1].SHA); !slices.Equal(got, messagesOfCommits(before)) {
+		t.Fatalf("the read at the first head again answered %q, want the first read's %q", got, messagesOfCommits(before))
+	}
+	if got := calls.list.Load(); got != 2 {
+		t.Fatalf("the three reads asked GitHub for %d commit lists, want one for each head", got)
+	}
+}
+
+// TestAShortCommitListThatEndsAtAnotherHeadIsIncomplete: a commit list under the 250 commits
+// GitHub lists is whole only where it ends at the head its caller holds the pull request at
+// (historyOptions.head). Here the caller holds the head before the pull request's last push, and
+// GitHub lists the commits up to the pushed head. The read is a *commitListIncompleteError that is
+// not final, which the request's memo holds as the answer at that head (CommitMessageReads): a
+// second read there takes it with no call, and a read at the list's own head asks for the list
+// again and is whole on its one page. An intake's head write at the caller's head is incomplete,
+// crediting nobody, with no whole-read marker and no history keys stored as its proof. An empty
+// list ends at no head, and is incomplete too.
+func TestAShortCommitListThatEndsAtAnotherHeadIsIncomplete(t *testing.T) {
+	t.Parallel()
+	t.Run("the history read", func(t *testing.T) {
+		t.Parallel()
+		fake := newFakeGitHub(t)
+		h := &servedHistory{repo: "acme/widgets", number: 7, base: fmt.Sprintf("%040d", 0),
+			history: historyOfLength(7, 3, func(i int) string { return fmt.Sprintf("step %d", i) })}
+		calls := serveHistory(t, fake, h)
+		client := fake.newTestClient()
+		token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+		logged := &logtest.Buffer{}
+		var reads CommitMessageReads
+		read := func(head string) ([]string, error) {
+			return reads.read(t.Context(), noPageWaits{}, client, token, "acme", "widgets", h.number,
+				historyOptions{head: head, base: h.base, logger: slog.New(slog.NewJSONHandler(logged, nil))})
+		}
+		before := h.history[1].SHA
+		for _, step := range []string{"the read", "a second read"} {
+			messages, err := read(before)
+			var incomplete *commitListIncompleteError
+			if !errors.As(err, &incomplete) || incomplete.Final || messages != nil {
+				t.Fatalf("%s at the head before the push answered %d messages and %v, want none and an incomplete history that is not final", step, len(messages), err)
+			}
+			if calls.total() != 1 {
+				t.Fatalf("after %s at the head before the push GitHub served %d requests, want the list's one page", step, calls.total())
+			}
+		}
+		if err := reads.ReadError(h.repo, h.number); !errors.Is(err, errCommitListIncomplete) {
+			t.Fatalf("the request's memo holds the read's error as %v, want the incomplete history", err)
+		}
+		messages, err := read(h.headSHA())
+		if err != nil || !slices.Equal(messages, messagesOfCommits(h.history)) {
+			t.Fatalf("the read at the list's own head answered %q and %v, want the whole list %q", messages, err, messagesOfCommits(h.history))
+		}
+		if calls.list.Load() != 2 || calls.pull.Load() != 0 || calls.compare.Load() != 0 {
+			t.Fatalf("GitHub served %d list pages, %d pull request reads and %d comparison pages in the three reads; want 2, 0 and 0",
+				calls.list.Load(), calls.pull.Load(), calls.compare.Load())
+		}
+		var counted []string
+		for _, line := range logtest.JSONLines(t, logged.String()) {
+			counted = append(counted, fmt.Sprintf("%v calls, whole %v", line["calls"], line["whole"]))
+		}
+		if want := []string{"1 calls, whole false", "0 calls, whole false", "1 calls, whole true"}; !slices.Equal(counted, want) {
+			t.Fatalf("the three reads' lines count %q, want %q: the memo answers the second with no page", counted, want)
+		}
+	})
+	t.Run("an empty list", func(t *testing.T) {
+		t.Parallel()
+		fake := newFakeGitHub(t)
+		h := &servedHistory{repo: "acme/widgets", number: 8, base: fmt.Sprintf("%040d", 0), list: []githubapp.Commit{},
+			history: historyOfLength(8, 3, func(i int) string { return fmt.Sprintf("step %d", i) })}
+		calls := serveHistory(t, fake, h)
+		client := fake.newTestClient()
+		token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+		messages, made, err := fetchCommitMessagesWithToken(t.Context(), noPageWaits{}, client, token, "acme", "widgets", h.number, historyOptions{head: h.headSHA(), base: h.base})
+		var incomplete *commitListIncompleteError
+		if !errors.As(err, &incomplete) || incomplete.Final || incomplete.Got != 0 || messages != nil {
+			t.Fatalf("the read of an empty commit list answered %d messages and %v, want none and an incomplete history of no commits that is not final", len(messages), err)
+		}
+		if made != 1 || calls.total() != 1 {
+			t.Fatalf("the read counted %d calls and GitHub served %d, want the list's one page", made, calls.total())
+		}
+	})
+	t.Run("an intake's head write", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		issues := seedFirstSourceIssues(t, ctx, pool)
+		const number = 6151
+		h := &servedHistory{repo: "acme/gadgets", number: number, base: fmt.Sprintf("%040d", 0), title: "feat: the work", branch: "topic",
+			history: historyOfLength(number, 3, func(i int) string {
+				if i == 2 {
+					return "The pushed step\n\nDispatch: " + issues.own
+				}
+				return fmt.Sprintf("step %d", i)
+			})}
+		fake := newFakeGitHub(t)
+		serveHistory(t, fake, h)
+		tuning := tuningFor(t)
+		tuning.clock = fakeIntakeClock()
+		intake := newIntake(tuning, nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+		before := h.history[1].SHA
+		pull := h.pullJSON(false)
+		pull["head"].(map[string]any)["sha"] = before
+		envelope := envelopePayload(t, map[string]any{"action": "opened", "repository": map[string]any{"full_name": h.repo}, "pull_request": pull})
+		if _, err := intake.handlePullRequestEnvelope(ctx, nil, envelope); err != nil {
+			t.Fatalf("handle the envelope at the head before the push: %v", err)
+		}
+		var complete, wholeRead, keysKept bool
+		if err := pool.QueryRow(ctx, `select attribution_complete, attribution_whole_read_at is not null, attribution_commit_keys_head is not null
+			from pull_request_heads where repo = $1 and number = $2`, h.repo, number).Scan(&complete, &wholeRead, &keysKept); err != nil {
+			t.Fatalf("read the head of #%d: %v", number, err)
+		}
+		if head := readHead(t, ctx, pool, h.repo, number); head.HeadSHA != before || complete || wholeRead || keysKept || head.IssueKey != nil {
+			t.Fatalf("the head of #%d is at %s, complete = %t, with a whole-read marker %t and history keys %t, credited to %q; want it at %s, incomplete, crediting nobody, with neither",
+				number, head.HeadSHA, complete, wholeRead, keysKept, creditedTo(head.IssueKey), before)
+		}
+	})
+}
+
+// TestAPullRequestThatNamesNoCountGivesNoCount: a history past the 250 commits GitHub lists whose
+// read of the pull request names no count of its commits is incomplete, and its error names no
+// count of GitHub's, since GitHub gave none.
+func TestAPullRequestThatNamesNoCountGivesNoCount(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	h := longHistory("acme/widgets", 7, "")
+	h.fail = func(w http.ResponseWriter, _ *http.Request, what string, _ int) bool {
+		if what != "pull" {
+			return false
+		}
+		mustEncode(t, w, h.pullJSON(true))
+		return true
+	}
+	serveHistory(t, fake, h)
+	client := fake.newTestClient()
+	token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+	_, _, err := fetchCommitMessagesWithToken(t.Context(), noPageWaits{}, client, token, "acme", "widgets", h.number, historyOptions{head: h.headSHA()})
+	var incomplete *commitListIncompleteError
+	if !errors.Is(err, errCommitListIncomplete) || !errors.As(err, &incomplete) {
+		t.Fatalf("the read answered %v, want an incomplete history", err)
+	}
+	got := *incomplete
+	got.Reason = ""
+	if want := (commitListIncompleteError{Number: h.number, Want: -1, Got: len(h.listed()), Base: h.base, Head: h.headSHA()}); got != want {
+		t.Fatalf("the incomplete history is %+v, want %+v: GitHub's count held as -1, since its answer named none, beside the listed commits the read found", got, want)
+	}
+	if strings.Contains(err.Error(), "GitHub counts") {
+		t.Fatalf("the error reads %q, want no count of GitHub's: its answer named none", err)
+	}
+}
+
+// TestAHistoryAtGitHubsCountCapIsNeverWhole: GitHub's counts of a history stop at 10,000. For a
+// branch 10,844 commits ahead of its base it answers the pull request's count as 10,000 and its
+// comparison's total as 10,000, and the comparison lists the newest 10,000 commits. So a total of
+// 10,000 is no count of a whole history, whatever the pull request counts. The read fails at the
+// cap (errHistoryAtCap), which GitHub's answers refuse for good (historyRefusedForGood), after page
+// 1 of the comparison alone; its error names GitHub's cap, and it answers no message.
+// An intake's head write of the branch of 10,844 commits, whose newest commit's trailer names an
+// issue, stores its row incomplete, crediting nobody, with no whole-read marker and no history
+// keys.
+func TestAHistoryAtGitHubsCountCapIsNeverWhole(t *testing.T) {
+	t.Parallel()
+	step := func(i int) string { return fmt.Sprintf("step %d", i) }
+	atCap := 10_000
+	ahead := historyOfLength(6152, 10_844, step)
+	for _, row := range []struct {
+		name    string
+		history *servedHistory
+	}{
+		{name: "a pull request that counts 10,000 of a branch 10,844 ahead",
+			history: &servedHistory{history: ahead, commits: &atCap, compared: ahead[len(ahead)-atCap:]}},
+		{name: "a comparison whose total is 10,000 beside a count of 300",
+			history: &servedHistory{history: historyOfLength(6152, 300, step), total: &atCap}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := row.history
+			h.repo, h.number, h.base = "acme/widgets", 6152, fmt.Sprintf("%040d", 0)
+			fake := newFakeGitHub(t)
+			calls := serveHistory(t, fake, h)
+			client := fake.newTestClient()
+			token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+			messages, made, err := fetchCommitMessagesWithToken(t.Context(), noPageWaits{}, client, token, "acme", "widgets", h.number,
+				historyOptions{head: h.headSHA(), base: h.base})
+			if messages != nil || !errors.Is(err, errHistoryAtCap) || !historyRefusedForGood(err) {
+				t.Fatalf("the read answered %d messages and %v, want none and a history at GitHub's cap, refused for good", len(messages), err)
+			}
+			if !strings.Contains(err.Error(), "cap of 10000") {
+				t.Errorf("the error reads %q, want it to name GitHub's cap of 10000", err)
+			}
+			if got := [3]int32{calls.pull.Load(), calls.list.Load(), calls.compare.Load()}; got != [3]int32{1, 3, 1} || made != 5 {
+				t.Errorf("the fake served %d pull request reads, %d list pages and %d comparison pages, and the read counted %d calls; want 1, 3, 1 and 5",
+					got[0], got[1], got[2], made)
+			}
+		})
+	}
+	t.Run("an intake's head write", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		issues := seedFirstSourceIssues(t, ctx, pool)
+		const number = 6153
+		history := historyOfLength(number, 10_844, func(i int) string {
+			if i == 10_843 {
+				return "The newest step\n\nDispatch: " + issues.own
+			}
+			return step(i)
+		})
+		h := &servedHistory{repo: "acme/gadgets", number: number, base: fmt.Sprintf("%040d", 0), title: "Tidy the build", branch: "topic",
+			history: history, commits: &atCap, compared: history[len(history)-atCap:]}
+		fake := newFakeGitHub(t)
+		calls := serveHistory(t, fake, h)
+		tuning := tuningFor(t)
+		tuning.clock = fakeIntakeClock()
+		intake := newIntake(tuning, nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+		envelope := envelopePayload(t, map[string]any{"action": "opened", "repository": map[string]any{"full_name": h.repo}, "pull_request": h.pullJSON(false)})
+		if _, err := intake.handlePullRequestEnvelope(ctx, nil, envelope); err != nil {
+			t.Fatalf("handle the envelope: %v", err)
+		}
+		var complete, wholeRead, keysKept bool
+		if err := pool.QueryRow(ctx, `select attribution_complete, attribution_whole_read_at is not null, attribution_commit_keys_head is not null
+			from pull_request_heads where repo = $1 and number = $2`, h.repo, number).Scan(&complete, &wholeRead, &keysKept); err != nil {
+			t.Fatalf("read the head of #%d: %v", number, err)
+		}
+		if head := readHead(t, ctx, pool, h.repo, number); complete || wholeRead || keysKept || head.IssueKey != nil {
+			t.Fatalf("the head of #%d is complete = %t, with a whole-read marker %t and history keys %t, credited to %q; want it incomplete, crediting nobody, with neither",
+				number, complete, wholeRead, keysKept, creditedTo(head.IssueKey))
+		}
+		if got := calls.compare.Load(); got != 1 {
+			t.Errorf("the intake asked %d pages of the comparison, want page 1 alone: its total is at GitHub's cap", got)
+		}
+	})
+}
+
+// TestAnIntakeWhoseHistoryReadPassesItsDeadlineWritesTheRowIncomplete: an intake's head
+// write whose history read GitHub holds past the read's own deadline (intakeTuning.historyTimeout,
+// on the intake's clock) writes the head row anyway, within the handler's message timeout, which
+// has not passed: incomplete, crediting nobody, and unread. The envelope is not handed back: the
+// write is no failure of the head's.
+func TestAnIntakeWhoseHistoryReadPassesItsDeadlineWritesTheRowIncomplete(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issues := seedFirstSourceIssues(t, ctx, pool)
+	const number = 6150
+	history := historyOfLength(number, 300, func(i int) string {
+		if i == 10 {
+			return "An older step\n\nDispatch: " + issues.own
+		}
+		return fmt.Sprintf("step %d", i)
+	})
+	asked := make(chan struct{}, 1)
+	fake := newFakeGitHub(t)
+	h := &servedHistory{repo: "acme/gadgets", number: number, base: fmt.Sprintf("%040d", 0), title: "feat: the work", branch: "topic", history: history,
+		fail: func(_ http.ResponseWriter, r *http.Request, what string, _ int) bool {
+			if what != "compare" {
+				return false
+			}
+			select {
+			case asked <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+			return true
+		}}
+	serveHistory(t, fake, h)
+	clock := fakeIntakeClock()
+	tuning := tuningFor(t)
+	tuning.clock = clock
+	intake := newIntake(tuning, nil, pool, deliveryTestLeases(t, pool), fake.newHoldingClient(), events.NewBroker(), nil, NewAttributor())
+	handling, cancel := clock.WithTimeout(ctx, tuning.messageTimeout)
+	defer cancel()
+	envelope := envelopePayload(t, map[string]any{"action": "opened", "repository": map[string]any{"full_name": "acme/gadgets"}, "pull_request": h.pullJSON(false)})
+	handled := make(chan error, 1)
+	go func() {
+		_, err := intake.handlePullRequestEnvelope(handling, nil, envelope)
+		handled <- err
+	}()
+	testwait.Receive(t, "the history read to ask for the comparison", asked)
+	clock.Advance(tuning.historyTimeout())
+	if err := testwait.Receive(t, "the envelope's handling to end once its history read's deadline passed", handled); err != nil {
+		t.Fatalf("the envelope's handling answered %v, want none: a head row written without its history is no failure to hand back", err)
+	}
+	if handling.Err() != nil {
+		t.Fatalf("the handler's own deadline passed at %s: %v; want the head written inside it", tuning.historyTimeout(), handling.Err())
+	}
+	var complete bool
+	if err := pool.QueryRow(ctx, `select attribution_complete from pull_request_heads where repo = 'acme/gadgets' and number = $1`, number).Scan(&complete); err != nil {
+		t.Fatalf("read the head of #%d: %v", number, err)
+	}
+	if head := readHead(t, ctx, pool, "acme/gadgets", number); complete || head.CheckedAt != nil || head.IssueKey != nil || head.HeadSHA != h.headSHA() {
+		t.Fatalf("the head of #%d is at %s, complete = %t, read at %v and credited to %q; want it at %s, incomplete, unread and crediting nobody",
+			number, head.HeadSHA, complete, head.CheckedAt, creditedTo(head.IssueKey), h.headSHA())
+	}
+}

@@ -405,7 +405,7 @@ func cutReadsMapReadControl(t *testing.T, database *store.Store, statement expla
 	t.Logf("the control planted the status filter in the ask arm's item map, and its bound found it: %s", read)
 }
 
-func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSyntheticCorpus, identity string) {
+func loadCutReadsWindows(t testing.TB, database *store.Store, corpus *asOfSyntheticCorpus, identity string) {
 	t.Helper()
 	ctx := t.Context()
 	kinds := corpus.windowKinds()
@@ -468,17 +468,15 @@ type cutReadsCorpus struct {
 
 func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {
 	t.Helper()
-	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, ties)))
+	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(counts, ties)))
 }
 
-func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) storetest.Filled {
-	return storetest.Filled{
-		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t (buildCutReadsCorpus)", counts, ties),
-		Fill: func(_ context.Context, database *store.Store) error {
+func cutReadsCorpusFilled(counts asOfSyntheticCounts, ties bool) storetest.Filled {
+	return corpusFilled(fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t (buildCutReadsCorpus)", counts, ties),
+		func(t testing.TB, database *store.Store) error {
 			buildCutReadsCorpus(t, database, counts, ties)
 			return nil
-		},
-	}
+		})
 }
 
 func newUnsharedCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts) cutReadsCorpus {
@@ -488,7 +486,7 @@ func newUnsharedCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts) cutRead
 	return readCutReadsCorpus(t, database)
 }
 
-func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
+func readCutReadsCorpus(t testing.TB, database *store.Store) cutReadsCorpus {
 	t.Helper()
 	database.TextVersionsReachMargin = asOfReachMargin
 	var project string
@@ -501,7 +499,7 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 	return cutReadsCorpus{database: database, cut: asof.CutAt(newest.Add(time.Hour)), project: project, issues: issues}
 }
 
-func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) {
+func buildCutReadsCorpus(t testing.TB, database *store.Store, counts asOfSyntheticCounts, ties bool) {
 	t.Helper()
 	ctx := t.Context()
 	database.TextVersionsReachMargin = asOfReachMargin

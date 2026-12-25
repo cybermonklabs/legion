@@ -394,6 +394,7 @@ var checkKinds = map[string]checkClass{
 	"pull_request_closes.pull_request_closes_check":                                   rowInvariant,
 	"pull_request_closes.pull_request_closes_check1":                                  rowInvariant,
 	"pull_request_closes.pull_request_closes_check2":                                  rowInvariant,
+	"pull_request_heads.pull_request_heads_commit_keys_check":                         onlySQL("upsertHeadQuery writes the commit keys, their head and attribution_history_decided from one SQL expression (upsertHeadKeys), and the trigger pull_request_heads_whole_read clears them together; no Go predicate rechecks the relation"),
 	"pull_request_reads_owed.pull_request_reads_owed_reason_check":                    onlySQL("the reconciliation statements write their own reason literals"),
 	"pull_request_reviews.pull_request_reviews_state_check":                           onlySQL("the intake maps GitHub review events and states; it has no separate Go closed set for the stored states"),
 	"push_subscriptions.push_subscriptions_device_label_check":                        onlySQL("api.postPushSubscription refuses a label past contracts.PushDeviceLabelMaxRunes characters inline before it writes; no standalone Go predicate checks the stored length"),

@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -397,6 +399,82 @@ func TestAGitHubPageReadThatTimedOutIsAskedAgainInEitherShape(t *testing.T) {
 		if !retryGitHubPage(context.Background(), 1, 0, tc.err) {
 			t.Errorf("%s (%v): retryGitHubPage = false, want true: a page read that timed out is asked again", tc.name, tc.err)
 		}
+	}
+}
+
+// TestAPageEndsAtTheResultsReadsGitHubDeadline: on a context carrying a results read's GitHub
+// deadline (WithGitHubDeadline), a page ends once it passes: a try in flight is cut and the page
+// answers that try's error naming the deadline's cause, with no try after it; a wait before a retry
+// ends with the answer before it; a wait for a call slot ends with the deadline's cause; and once
+// the deadline has passed no try starts. Each try GitHub never answers ends only at the client's
+// own bound of one call (githubapp.RequestTimeout), and each wait between tries is the real clock's,
+// in a bubble of its own (synctest), so only the deadline ends a page before those would.
+func TestAPageEndsAtTheResultsReadsGitHubDeadline(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("the test's GitHub deadline passed")
+	unanswered := func(ctx context.Context) ([]byte, int, http.Header, error) {
+		call, cancel := context.WithTimeout(ctx, githubapp.RequestTimeout)
+		defer cancel()
+		<-call.Done()
+		return nil, 0, nil, &url.Error{Op: "Get", URL: "https://api.github.com/repos/acme/widgets/pulls", Err: call.Err()}
+	}
+	gatewayTimeout := func(context.Context) ([]byte, int, http.Header, error) {
+		return nil, http.StatusGatewayTimeout, nil, nil
+	}
+	for _, row := range []struct {
+		name      string
+		deadline  time.Duration
+		capTaken  bool
+		try       func(context.Context) ([]byte, int, http.Header, error)
+		tries     int
+		status    int
+		wantCause bool
+	}{
+		{name: "a try in flight is cut, naming the deadline's cause, and no try follows",
+			deadline: 4 * time.Second, try: unanswered, tries: 1, wantCause: true},
+		{name: "a wait before a retry ends with the answer before it",
+			deadline: 2 * time.Second, try: gatewayTimeout, tries: 2, status: http.StatusGatewayTimeout},
+		{name: "a wait for a call slot ends with the deadline's cause",
+			deadline: 4 * time.Second, capTaken: true, try: gatewayTimeout, wantCause: true},
+		{name: "no try starts once the deadline has passed", try: gatewayTimeout, wantCause: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				stop, pass := context.WithCancelCause(t.Context())
+				if row.deadline == 0 {
+					pass(cause)
+				} else {
+					passing := time.AfterFunc(row.deadline, func() { pass(cause) })
+					defer passing.Stop()
+				}
+				ctx := WithCallSlots(t.Context(), make(chan struct{}, 1), 1)
+				if row.capTaken {
+					release, err := takeCallSlot(ctx)
+					if err != nil {
+						t.Fatalf("take the read's one call slot: %v", err)
+					}
+					defer release()
+				}
+				tries, began := 0, time.Now()
+				_, status, _, err := askGitHubPage(WithGitHubDeadline(ctx, stop), clock.Real(), func(asked context.Context) ([]byte, int, http.Header, error) {
+					tries++
+					return row.try(asked)
+				})
+				if took := time.Since(began); took != row.deadline {
+					t.Errorf("the page ended %s after it began, want %s, as its deadline passed", took, row.deadline)
+				}
+				if tries != row.tries || status != row.status {
+					t.Errorf("the page made %d tries and answered status %d, want %d and %d", tries, status, row.tries, row.status)
+				}
+				switch {
+				case row.wantCause && (!errors.Is(err, cause) || !strings.Contains(err.Error(), cause.Error())):
+					t.Errorf("the page answered %v, want an error naming the deadline's cause %q", err, cause)
+				case !row.wantCause && err != nil:
+					t.Errorf("the page answered %v, want the last try's answer, which names no error", err)
+				}
+			})
+		})
 	}
 }
 

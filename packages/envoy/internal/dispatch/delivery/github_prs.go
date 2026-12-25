@@ -37,6 +37,7 @@ type FetchedPullRequest struct {
 	HeadRef        string
 	HeadRepo       string
 	FirstCommitAt  *time.Time
+	history        *pullHistory
 }
 
 type githubLabel struct {
@@ -63,6 +64,7 @@ type pullRequestPayload struct {
 	Additions      int           `json:"additions"`
 	Deletions      int           `json:"deletions"`
 	ChangedFiles   int           `json:"changed_files"`
+	Commits        *int          `json:"commits"`
 	Locked         bool          `json:"locked"`
 	Head           struct {
 		Ref  string `json:"ref"`
@@ -73,6 +75,7 @@ type pullRequestPayload struct {
 	} `json:"head"`
 	Base struct {
 		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
 		Repo struct {
 			Archived bool   `json:"archived"`
 			FullName string `json:"full_name"`
@@ -131,6 +134,7 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 
 	additions := payload.Additions
 	deletions := payload.Deletions
+	history := historyOf(payload)
 	return FetchedPullRequest{
 		Number:         payload.Number,
 		Title:          payload.Title,
@@ -146,6 +150,7 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 		HeadRef:        payload.Head.Ref,
 		HeadRepo:       headRepositoryOf(payload, owner+"/"+repo),
 		FirstCommitAt:  &firstCommitAt,
+		history:        &history,
 	}, nil
 }
 
@@ -225,7 +230,7 @@ func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githu
 	return payloads, nil
 }
 
-func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int) (attributionFacts, string, int, error) {
+func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int, history historyOptions) (attributionFacts, string, int, error) {
 	tokenSource := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
 	token, err := tokenSource()
 	if err != nil {
@@ -235,7 +240,9 @@ func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githuba
 	if err != nil {
 		return attributionFacts{}, "", 1, err
 	}
-	messages, pages, err := fetchCommitMessagesWithToken(ctx, waits, client, tokenSource, owner, repo, number)
+	pull := historyOf(payload)
+	history.head, history.base, history.pull = payload.Head.SHA, payload.Base.SHA, &pull
+	messages, pages, err := fetchCommitMessagesWithToken(ctx, waits, client, tokenSource, owner, repo, number, history)
 	if err != nil {
 		return attributionFacts{}, "", 1 + pages, err
 	}

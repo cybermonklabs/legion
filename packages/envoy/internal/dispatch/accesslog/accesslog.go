@@ -29,7 +29,10 @@
 //
 // The four timing fields and github_calls are on every line write emits, immediately after bytes
 // and before the optional fields, and read zero when nothing was counted; a member's line (Member)
-// carries none.
+// carries none. github_history_calls, the calls of them sent under HistoryCaller, follows
+// github_calls on the line of a request that sent one, and is left out of every other.
+// A request whose work asked for its log id (LogID) carries it as log_id among the optional fields.
+// docs/site/src/content/docs/dispatch/server/access-log.md says which other lines carry it.
 // The priorities production check (packages/dispatch/e2e/acceptance/priorities-production.sh)
 // reads user_agent, status, elapsed_ms and bytes as adjacent fields; nothing goes between them.
 // With Dispatch's test hooks enabled, a request's line also carries request_started_at: the UTC
@@ -208,23 +211,25 @@ func (rec *recorder) log() *slog.Logger {
 // pool tracer adds each statement's time from its send to its end, and how many it sent), its
 // waits for a pooled connection, as db_wait_ms (that tracer again), its reads of the listener's
 // session list, as roster_wait_ms (api's readRouteRoster), and its requests to GitHub, as
-// github_calls (GitHubTransport). They add through the request's context (TimingOf), so work run
-// on another context - the server's lifetime, a background worker's, a context Detached masks -
-// adds nothing to the line. That work is the listener fetch behind roster_wait_ms and its write of
-// the stored copy (api's readRouteRoster), the work a request hands to the background, which is a
-// broadcast's delivery, a question's answering run and the store of display trees (api's
-// detachedFrom, each on a context that masks the request's line), and a websocket's credential
-// checks of its caller, once a second (api's whileCallerResolves, api.Deps.CredentialCheck). Each
-// add is atomic: statements a request runs side by side each add their own time, so db_ms can
-// pass elapsed_ms.
+// github_calls, and those of them sent under HistoryCaller, a pull request's history read's calls
+// for its history, as github_history_calls (GitHubTransport). They add through the request's
+// context (TimingOf), so work run on another context - the server's lifetime, a background
+// worker's, a context Detached masks - adds nothing to the line. That work is the listener fetch
+// behind roster_wait_ms and its write of the stored copy (api's readRouteRoster), the work a
+// request hands to the background, which is a broadcast's delivery, a question's answering run and
+// the store of display trees (api's detachedFrom, each on a context that masks the request's line),
+// and a websocket's credential checks of its caller, once a second (api's whileCallerResolves,
+// api.Deps.CredentialCheck). Each add is atomic: statements a request runs side by side each add
+// their own time, so db_ms can pass elapsed_ms.
 // The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), and each sum
 // is kept in nanoseconds and cut to milliseconds once, when the line is written.
 type Timing struct {
-	database    atomic.Int64
-	statements  atomic.Int64
-	poolWait    atomic.Int64
-	rosterWait  atomic.Int64
-	githubCalls atomic.Int64
+	database     atomic.Int64
+	statements   atomic.Int64
+	poolWait     atomic.Int64
+	rosterWait   atomic.Int64
+	githubCalls  atomic.Int64
+	historyCalls atomic.Int64
 }
 
 // TimingOf is the Timing of the request whose line ctx carries, or nil for a context that carries
@@ -273,7 +278,8 @@ func CountGitHubCalls(ctx context.Context) (context.Context, *atomic.Int64) {
 
 // GitHubTransport is base, http.DefaultTransport where base is nil, adding each request it hands
 // to base to the github_calls of the request whose line the request's context carries (TimingOf),
-// whatever GitHub answers. Each of Dispatch's clients of GitHub sends through it (githubapp.New,
+// whatever GitHub answers, and each of them whose context carries HistoryCaller to its
+// github_history_calls too. Each of Dispatch's clients of GitHub sends through it (githubapp.New,
 // githuboauth.New), so an answer a client serves from its cache, and a request a rate limit holds
 // before it is sent, add nothing, and a revalidation GitHub answers 304 adds one. A shared fetch
 // keeps the values of the context of the request that started it (githubapp's ttlCache.get,
@@ -286,6 +292,12 @@ func GitHubTransport(base http.RoundTripper) http.RoundTripper {
 	return gitHubTransport{base: cmp.Or(base, http.DefaultTransport)}
 }
 
+// HistoryCaller is the caller kind (githubrate.WithCaller) of a pull request's history read;
+// delivery's historyCaller says which of the read's requests carry it. The requests of
+// HistoryCaller a request sends are its line's github_history_calls, beside github_calls, which
+// counts them too.
+const HistoryCaller = "commit_history"
+
 type gitHubTransport struct {
 	base http.RoundTripper
 }
@@ -293,13 +305,17 @@ type gitHubTransport struct {
 func (t gitHubTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	ctx := request.Context()
 	var count *atomic.Int64
-	if timing := TimingOf(ctx); timing != nil {
+	timing := TimingOf(ctx)
+	if timing != nil {
 		count = &timing.githubCalls
 	} else {
 		count, _ = ctx.Value(gitHubCallsKey{}).(*atomic.Int64)
 	}
 	if count != nil && githubrate.Counted(ctx) {
 		count.Add(1)
+		if timing != nil && githubrate.CallerOf(ctx) == HistoryCaller {
+			timing.historyCalls.Add(1)
+		}
 	}
 	return t.base.RoundTrip(request)
 }
@@ -649,21 +665,6 @@ func RouteOf(ctx context.Context) string {
 	return rec.route
 }
 
-// LogID names the request on internal diagnostic lines. It is assigned only when the
-// request needs it, and is shared by its concurrent reads.
-func LogID(ctx context.Context) string {
-	rec, _ := ctx.Value(callerKey{}).(*recorder)
-	if rec == nil {
-		return ""
-	}
-	rec.mu.Lock()
-	defer rec.mu.Unlock()
-	if rec.logID == "" {
-		rec.logID = uuid.NewString()
-	}
-	return rec.logID
-}
-
 // MarkedClosedByClient reports whether ctx's request was marked closed by its client
 // (MarkClosedByClient, which ClosedByClient calls), so its line names StatusClientClosed. A
 // search's record reads it, so the record of a search and the line of its request name one
@@ -681,6 +682,26 @@ func MarkedClosedByClient(ctx context.Context) bool {
 // only the bearer's credential would otherwise replace the session the request named.
 func Detached(ctx context.Context) context.Context {
 	return context.WithValue(ctx, callerKey{}, (*recorder)(nil))
+}
+
+// LogID is the id of ctx's request, minted (uuid.NewString) at the first call of any goroutine of
+// the request and the same at every later call, which its line writes as log_id once minted. A
+// line of the request's own work carries it where its writer adds it, so a reader finds the request
+// each such line was written for, and never another's: the id is unique across processes, since
+// two processes write into one log. Which lines carry it is
+// docs/site/src/content/docs/dispatch/server/access-log.md's. A context no request made, and one
+// Detached masks, answers "" and mints nothing. request_id is the browser's timing id.
+func LogID(ctx context.Context) string {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return ""
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if rec.logID == "" {
+		rec.logID = uuid.NewString()
+	}
+	return rec.logID
 }
 
 // NoteSearch records a search on its request's line: key, the keyed hash of the normalized
@@ -989,15 +1010,15 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 // the client closed the connection, half-closed its side (a read that meets the end of the
 // stream), or reset the stream, or a deadline set on the connection ran out. A client that gives
 // up waiting - a page at its own deadline, a proxy at its timeout - closes the same way, so a 499
-// says the client left, and its line's elapsed_ms says how long it waited. No Dispatch route
-// leaves a deadline set on its connection past the end of the body while its handler works (api's
-// readFor), and Dispatch shuts down without closing a connection under a request (cmd/dispatch's
-// shutdown). A cancel that Dispatch makes - a handler's own context, the server's lifetime -
-// leaves it live. w is the writer a handler was given: the walk follows each layer's Unwrap, as
-// http.ResponseController does. A Part answers for the request it is a part of and marks nothing:
-// the request's own handler marks it, on its goroutine, once its parts are done. A writer this
-// package did not wrap, or one that hides what it wraps (api.keyedAnswer, whose answer a key
-// keeps), reports false.
+// says the client left; its line's elapsed_ms runs to the handler's return, which can come after
+// the client left. No Dispatch route leaves a deadline set on its connection past the end of the
+// body while its handler works (api's readFor), and Dispatch shuts down without closing a
+// connection under a request (cmd/dispatch's shutdown). A cancel that Dispatch makes - a handler's
+// own context, the server's lifetime - leaves it live. w is the writer a handler was given: the
+// walk follows each layer's Unwrap, as http.ResponseController does. A Part answers for the
+// request it is a part of and marks nothing: the request's own handler marks it, on its goroutine,
+// once its parts are done. A writer this package did not wrap, or one that hides what it wraps
+// (api.keyedAnswer, whose answer a key keeps), reports false.
 func MarkClosedByClient(w http.ResponseWriter) bool {
 	return markClosedByClient(w) != nil
 }
@@ -1134,6 +1155,8 @@ const (
 
 	fieldGitHubCalls = "github_calls"
 
+	fieldGitHubHistoryCalls = "github_history_calls"
+
 	fieldReadShape = "read_shape"
 
 	fieldCredential = "credential"
@@ -1157,6 +1180,8 @@ const (
 	fieldWebBuild = "web_build"
 
 	fieldRequestID = "request_id"
+
+	fieldLogID = "log_id"
 
 	fieldUploadSource = "upload_source"
 
@@ -1244,6 +1269,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		fieldRosterWaitMS, time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
 		fieldGitHubCalls, rec.timing.githubCalls.Load(),
 	}
+	if history := rec.timing.historyCalls.Load(); history > 0 {
+		attrs = append(attrs, fieldGitHubHistoryCalls, history)
+	}
 	if readShape != "" {
 		attrs = append(attrs, fieldReadShape, readShape)
 	}
@@ -1282,7 +1310,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		attrs = append(attrs, fieldRequestID, rec.browserTimingID)
 	}
 	if logID != "" {
-		attrs = append(attrs, "log_id", logID)
+		attrs = append(attrs, fieldLogID, logID)
 	}
 	if caller.kind == KindUser && status == http.StatusCreated && !aborted {
 		if uploadArtifactID != "" {

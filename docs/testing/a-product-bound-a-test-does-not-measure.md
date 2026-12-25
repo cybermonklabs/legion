@@ -75,3 +75,5 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 - A test that runs the real `cipherd` binary cannot set these Go-only arms through its environment.
   An in-process test that calls `config.Load` and `boot.Open` itself can arm the returned settings with `Settings.WithWaitArm`.
   Keep the distinction even when that test lives in `cmd/cipherd`.
+
+- `internal/dispatch/api`'s test server keeps the GitHub client's own bound on each call (`githubapp.RequestTimeout`) unless a case sets `testServerOptions.githubRequestTimeout`, which builds the server's GitHub client again after `NewDeps` with that bound (`withGitHubRequestTimeout`), so `DepsInput`, the production dependency input, carries no bound on a GitHub call that only a test sets.

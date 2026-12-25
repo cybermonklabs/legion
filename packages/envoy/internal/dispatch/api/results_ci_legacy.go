@@ -113,8 +113,9 @@ func (s *server) readLegacyCIRuns(ctx context.Context, head delivery.NewestHead,
 	}
 	ctx, cancel := s.ciReadBound(ctx)
 	defer cancel()
-	runs, err := s.scanLegacyCIRuns(ctx, owner, repo, head.HeadSHA, names)
-	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	call, done := delivery.GitHubCall(ctx)
+	runs, err := s.scanLegacyCIRuns(call, owner, repo, head.HeadSHA, names)
+	if err = done(err); err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return nil, fmt.Errorf("no answer within %s: %w", ciReadDeadline, err)
 	}
 	return runs, err
@@ -125,6 +126,11 @@ func (s *server) scanLegacyCIRuns(ctx context.Context, owner, repo, sha string, 
 	if err != nil {
 		return nil, fmt.Errorf("mint an installation token: %w", err)
 	}
+	release, err := s.resultsCalls().take(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	newest := make(map[string]*legacyCIRun)
 	err = s.deps.GitHub.ScanCommitCheckRuns(ctx, token, owner, repo, sha, ciCheckRunPages, func(runs []github.CheckRun) {
 		for i := range runs {

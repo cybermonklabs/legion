@@ -435,7 +435,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r, key := done(t)
 		r.github.amendPull(1, func(p *rulesPull) { p.headRepo = "contributor/widgets" })
 		r.pass()
-		r.exec(`update pull_request_heads set issue_key = $1 where repo = $2 and number = 1`, key, testRepo)
+		r.exec(`update pull_request_heads set issue_key = $1, attribution_whole_read_at = clock_timestamp() where repo = $2 and number = 1`, key, testRepo)
 		r.pass()
 		r.assertPullMethods(1, http.MethodGet)
 		r.assertCloseCounts(1, key, 1, 0, 0)
@@ -535,7 +535,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.assertCloseCounts(1, first, 1, 0, 0)
 
 		r.github.amendPull(1, func(p *rulesPull) { p.key = second })
-		r.exec(`update pull_request_heads set issue_key = $1 where repo = $2 and number = 1`, second, testRepo)
+		r.exec(`update pull_request_heads set issue_key = $1, attribution_whole_read_at = clock_timestamp() where repo = $2 and number = 1`, second, testRepo)
 		r.pass()
 		r.pass()
 		r.assertGitHubState(1, "closed")
@@ -738,6 +738,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.assertGitHubState(1, "open")
 		r.assertCloseCounts(1, key, 1, 1, 0)
 
+		r.exec(`update pull_request_heads set attribution_whole_read_at = null where repo = $1 and number = 1`, testRepo)
 		r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = http.StatusServiceUnavailable })
 		r.pass()
 		r.assertGitHubState(1, "open")
@@ -753,6 +754,23 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.pass()
 		r.assertGitHubState(1, "closed")
 		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet, http.MethodGet, http.MethodPatch)
+		r.assertCloseCounts(1, key, 1, 1, 1)
+	})
+
+	t.Run("a commit read GitHub fails to answer after the comment, over a whole read at that head: the next pass closes", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		r.github.mu.Lock()
+		r.github.patchRefusal = http.StatusForbidden
+		r.github.mu.Unlock()
+		r.pass()
+		r.assertGitHubState(1, "open")
+		r.assertCloseCounts(1, key, 1, 1, 0)
+
+		r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = http.StatusServiceUnavailable })
+		r.pass()
+		r.assertGitHubState(1, "closed")
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet, http.MethodPatch)
 		r.assertCloseCounts(1, key, 1, 1, 1)
 	})
 
@@ -978,7 +996,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 			attributed := key
 			if tc.reattribute {
 				attributed = r.issue("ACME", 2, nil, nil)
-				r.exec(`update pull_request_heads set issue_key = $1 where repo = $2 and number = 1`, attributed, testRepo)
+				r.exec(`update pull_request_heads set issue_key = $1, attribution_whole_read_at = clock_timestamp() where repo = $2 and number = 1`, attributed, testRepo)
 			}
 			r.github.amendPull(1, func(p *rulesPull) {
 				p.updated, p.baseArchived, p.key = r.now, tc.archive, attributed

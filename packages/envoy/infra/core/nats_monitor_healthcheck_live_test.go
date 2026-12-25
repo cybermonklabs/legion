@@ -4,7 +4,6 @@ package core_test
 
 import (
 	"encoding/json"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
@@ -46,10 +46,16 @@ func taskHealthCheck(t *testing.T, a core.Authorization) (command, config string
 
 func runTaskHealthCheck(t *testing.T, config, command string) (int, string) {
 	t.Helper()
-	server := startRelease(t, config, "")
-	monitor, err := url.Parse(server.MonitorURL)
-	require.NoError(t, err)
-	command = strings.Replace(command, ":8222/", ":"+monitor.Port()+"/", 1)
+	binary := coreFixturePath(t, "TESTNATS_SERVER_2_15_4")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nats.conf")
+	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+	server := cmdtest.Start(t, "the task's NATS server", exec.Command(binary, "-c", path, "-p", "-1", "-js", "-sd", filepath.Join(dir, "store"), "-m", "-1"))
+	server.WaitForOutput(t, "Server is ready")
+	log := server.Output.String()
+	monitor := releaseMonitorAddr.FindStringSubmatch(log)
+	require.Len(t, monitor, 2, "no monitoring address in:\n%s", log)
+	command = strings.Replace(command, ":8222/", ":"+monitor[1]+"/", 1)
 	bin, loader, busybox := imageWget(t)
 	require.NoError(t, testexec.WriteFile(filepath.Join(bin, "wget"), []byte(`#!/bin/sh
 exec "$MUSL" --library-path "$PATH" "$BUSYBOX" wget "$@"

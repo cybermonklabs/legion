@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -49,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -93,7 +95,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
-	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
+	code := storetest.RunEager(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, eagerCorpusTemplates()...)
 	removeCountedWalkBuild()
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
@@ -198,6 +200,7 @@ type testServerOptions struct {
 	app                      *auth.AppConfig
 	githubAPIBase            string
 	resultsGitHubTokenSource githubapp.RepositoryTokenSource
+	githubRequestTimeout     time.Duration
 	githubOAuth              *githuboauth.Client
 	settle                   time.Duration
 	deferBlockIndexBlocks    int
@@ -232,6 +235,9 @@ type testServerOptions struct {
 	pageWaits                interface {
 		Sleep(ctx context.Context, d time.Duration) error
 	}
+	commitHistories              *delivery.CommitHistories
+	resultsCallSlots             int
+	resultsGitHubDeadline        time.Duration
 	takeoverWindow               time.Duration
 	defineBound                  time.Duration
 	tracer                       pgx.QueryTracer
@@ -481,6 +487,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		EnvoyAccountTokenFile:    testEnvoyAccountTokenFile(t, options.envoyURL),
 		ListenerTakeoverWindow:   cmp.Or(options.takeoverWindow, testTakeoverWindow),
 		DefineBound:              options.defineBound,
+		CommitHistories:          options.commitHistories,
 		HorizonStallAfter:        horizontest.StallWarning,
 		HorizonWarnEvery:         horizontest.StallWarning,
 		OIDC:                     options.oidc,
@@ -528,6 +535,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
+	if options.githubRequestTimeout > 0 {
+		deps = withGitHubRequestTimeout(t, deps, options, database, broker)
+	}
 	deps.LiveSocketAge = options.liveSocketAge
 	deps.SearchItemsWorkerRuns = options.searchItemsWorkerRuns
 	deps.LiveSocketClock = options.liveSocketClock
@@ -566,6 +576,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
 	served.processLiveWindow = options.processLiveWindow
+	served.resultsCallSlots = options.resultsCallSlots
+	served.resultsGitHubDeadline = options.resultsGitHubDeadline
 	served.afterIssueLoad = options.afterIssueLoad
 	if options.questionBlocksCache != nil {
 		served.questionBlocksCache = options.questionBlocksCache
@@ -584,6 +596,22 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		runRelayBesideUntil(served, publisher, atEnd)
 	}
 	return mux, database, deps, served
+}
+
+func withGitHubRequestTimeout(t testing.TB, deps Deps, options testServerOptions, database *store.Store, broker *events.Broker) Deps {
+	t.Helper()
+	timed := []githubapp.Option{githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRequestTimeout(options.githubRequestTimeout)}
+	var err error
+	if options.resultsGitHubTokenSource != nil {
+		deps.ResultsGitHub, err = githubapp.NewRepositoryReader(options.githubAPIBase, options.resultsGitHubTokenSource, timed...)
+	} else {
+		deps.GitHub, err = githubapp.New(options.app, options.githubAPIBase, timed...)
+	}
+	if err != nil {
+		t.Fatalf("build the server's GitHub client with each call bounded at %s: %v", options.githubRequestTimeout, err)
+	}
+	deps.Architecture = architecture.NewImporter(database, deps.GitHub, broker)
+	return deps
 }
 
 var processDefaultLogger = slog.Default()
@@ -656,17 +684,12 @@ func (h testServerHandler) WithGroup(name string) slog.Handler {
 
 func waitBackgroundOf(t testing.TB, served *server) {
 	releaseHeld(t)
-	test, ok := t.(*testing.T)
-	if !ok {
-		served.waitBackground()
-		return
-	}
 	waited := make(chan struct{})
 	go func() {
 		served.waitBackground()
 		close(waited)
 	}()
-	testwait.Receive(test, "the server's background work to end", waited)
+	testwait.Receive(t, "the server's background work to end", waited)
 }
 
 func directServer(deps Deps) *server {
@@ -849,7 +872,7 @@ func assertUnchanged(t *testing.T, request string, before, after map[string]stri
 	}
 }
 
-func awaitBackgroundWrites(t *testing.T, srv *server) {
+func awaitBackgroundWrites(t testing.TB, srv *server) {
 	t.Helper()
 	rows, err := srv.deps.Store.Pool.Query(context.Background(), `select key from projects`)
 	if err != nil {
@@ -2739,6 +2762,12 @@ func relayBesideOnce(t *testing.T, database *store.Store) {
 	if held {
 		return
 	}
+	ensureRelayBeside(t, database)
+}
+
+func ensureRelayBeside(t *testing.T, database *store.Store) {
+	t.Helper()
+	name := database.Pool.Config().ConnConfig.Database
 	quietServers.Lock()
 	servers := quietServers.byDatabase[name]
 	if len(servers) == 0 {

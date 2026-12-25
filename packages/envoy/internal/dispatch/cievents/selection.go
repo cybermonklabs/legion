@@ -62,16 +62,19 @@ func (h Head) statusContexts() map[string]bool {
 // run Dispatch writes itself (dispatch.Written), which is no CI evidence; each GitHub Actions
 // suite's workflow file, event, workflow run and attempts; and Unread, which answers, for a
 // check-run name and the App its runs must carry, why the record cannot decide the name, if it
-// cannot. A name the record holds a commit status of and no check run of reads not known, since a
-// commit status proves no check. Else, a head the record holds no row of, or only commit statuses
-// of, touches every name, so missing evidence reads unread, never absent; and otherwise the first
-// gap that touches the name (Head.Touching) decides, worded, skipping a gap of a suite the record
-// names of another App, since no run of that suite proves the name (an App of 0 skips no gap). A
-// name whose only runs are Dispatch's own reads as a name with no run in that gap check too, so a
-// gap that touches every name with no run touches it. writtenOnly is each name, sorted, whose only
-// runs at h are ones Dispatch writes: the selection reads it absent where nothing touches it, and
-// its answer says a run Dispatch writes proves no check. The caller sets the CI checks map, whether
-// the head is an open pull request's current head, and the words that name the head.
+// cannot, and each read of GitHub the record holds as failed that touches the name: one GitHub
+// answered 404 or 410 (GapGone) or one the CI repair gave up (GapRepairGaveUp). A name the record
+// holds a commit status of and no check run of reads not known, since a commit status proves no
+// check. Else, a head the record holds no row of, or only commit statuses of, touches every name,
+// so missing evidence reads unread, never absent; and otherwise the first gap that touches the
+// name (Head.Touching) supplies the display reason. Every applicable failed read is retained,
+// skipping a gap of a suite the record names of another App, since no run of that suite proves the
+// name (an App of 0 skips no gap). A name whose only runs are Dispatch's own reads as a name with
+// no run in that gap check too, so a gap that touches every
+// name with no run touches it. writtenOnly is each name, sorted, whose only runs at h are ones
+// Dispatch writes: the selection reads it absent where nothing touches it, and its answer says a
+// run Dispatch writes proves no check. The caller sets the CI checks map, whether the head is an
+// open pull request's current head, and the words that name the head.
 func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writtenOnly []string) {
 	input = cichecks.Head{Runs: make([]cichecks.Run, 0, len(h.Runs)), Suites: make(map[int64]cichecks.Suite, len(h.Suites))}
 	written, kept := map[string]bool{}, map[string]bool{}
@@ -114,21 +117,6 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 		}
 		return fmt.Sprintf("a commit status proves no check: the record holds a commit status of %q at the head and no check run of that name", name), true
 	}
-	switch {
-	case !h.Known:
-		input.Unread = func(string, int64) (string, bool) {
-			return "the record holds no row of the head, since no GitHub delivery, repair or backfill answer of its CI has reached Dispatch", true
-		}
-		return input, writtenOnly
-	case h.StatusOnly:
-		input.Unread = func(name string, _ int64) (string, bool) {
-			if reason, ok := provesNoCheck(name); ok {
-				return reason, true
-			}
-			return "the record holds no check run, check suite or workflow run of the head, only commit statuses, which prove no check", true
-		}
-		return input, writtenOnly
-	}
 	apps := make(map[int64]int64, len(h.Suites)+len(h.Runs))
 	for _, run := range h.Runs {
 		if run.CheckSuiteID != 0 && run.AppID != 0 {
@@ -140,17 +128,35 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 			apps[suite.ID] = suite.AppID
 		}
 	}
-	input.Unread = func(name string, app int64) (string, bool) {
-		if reason, ok := provesNoCheck(name); ok {
-			return reason, true
-		}
+	input.Unread = func(name string, app int64) (reason string, failedReads []cichecks.FailedRead, touched bool) {
 		for _, gap := range read.Touching(name) {
 			if suiteApp, known := apps[gap.SuiteID]; known && app > 0 && suiteApp != app {
 				continue
 			}
-			return gap.words(), true
+			if !touched {
+				reason, touched = gap.words(), true
+			}
+			if gap.Reason == GapGone || gap.Reason == GapRepairGaveUp {
+				failedReads = append(failedReads, cichecks.FailedRead{
+					Kind: gap.ObjectKind, ObjectID: gap.ObjectID, Attempt: gap.Attempt,
+					ObjectName: gap.ObjectName, Reason: gap.words(),
+				})
+			}
 		}
-		return "", false
+		switch {
+		case !h.Known:
+			return "the record holds no row of the head, since no GitHub delivery, repair or backfill answer of its CI has reached Dispatch", failedReads, true
+		case h.StatusOnly:
+			if statusReason, ok := provesNoCheck(name); ok {
+				return statusReason, failedReads, true
+			}
+			return "the record holds no check run, check suite or workflow run of the head, only commit statuses, which prove no check", failedReads, true
+		default:
+			if statusReason, ok := provesNoCheck(name); ok {
+				return statusReason, failedReads, true
+			}
+			return reason, failedReads, touched
+		}
 	}
 	return input, writtenOnly
 }

@@ -195,12 +195,15 @@ func writeHeadOnBase(t *testing.T, database *store.Store, repo string, number in
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at,
-			merged_at, attribution_rule)
-		values ($1, $2, $3, 'legion/work', $4, $5, $6, now(), now(), $7, $8)
+			merged_at, attribution_rule, attribution_whole_read_at)
+		values ($1, $2, $3, 'legion/work', $4, $5, $6, now(), now(), $7, $8, clock_timestamp())
 		on conflict (repo, number) do update set head_sha = excluded.head_sha, base_ref = excluded.base_ref,
 			state = excluded.state, issue_key = excluded.issue_key, merged_at = excluded.merged_at,
 			attribution_rule = case when excluded.state = 'merged'
-				then excluded.attribution_rule else pull_request_heads.attribution_rule end
+				then excluded.attribution_rule else pull_request_heads.attribution_rule end,
+			attribution_whole_read_at = greatest(clock_timestamp(), pull_request_heads.attribution_whole_read_at + interval '1 microsecond'),
+			attribution_commit_trailer_keys = null, attribution_commit_keys = null, attribution_commit_keys_head = null,
+			attribution_history_decided = null
 	`, repo, number, sha, baseRef, state, attributed, mergedAt, rule); err != nil {
 		t.Fatalf("store the head of %s#%d on %s: %v", repo, number, baseRef, err)
 	}
@@ -1113,7 +1116,7 @@ func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options te
 	t.Helper()
 	pemText := fixtureAppPEM(t)
 	linked.stateReads, linked.readThroughs, linked.compares = map[string]int{}, map[string]int{}, map[string]int{}
-	mux := http.NewServeMux()
+	mux, heads := http.NewServeMux(), &pullHeads{}
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
 		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
 		if slices.Contains(linked.uninstalled, repo) {
@@ -1220,9 +1223,7 @@ func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options te
 			"head":{"ref":"work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
 			number, repo, number, r.PathValue("sha"), repo, repo)
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", heads.serveCommitList)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
 		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
 		base, head, _ := strings.Cut(r.PathValue("basehead"), "...")
@@ -1239,7 +1240,7 @@ func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options te
 			fmt.Fprint(w, `{"status":"diverged"}`)
 		}
 	})
-	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP, Record: func(r *http.Request) {
+	upstream := githubtest.Server(t, githubtest.Spec{Handle: heads.recording(mux).ServeHTTP, Record: func(r *http.Request) {
 		linked.mu.Lock()
 		linked.served = append(linked.served, r.Method+" "+r.URL.Path)
 		linked.mu.Unlock()
@@ -1878,7 +1879,7 @@ func TestAfterMergeResultStandsAtAStoredBranchAnswerWhileTheAppCannotReadTheRepo
 	resolved := stamps.Now()
 	served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets", resolved)
 	delete(repos, "acme/widgets")
-	branch, access := served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets",
+	branch, access, _ := served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets",
 		resolved.Add(delivery.BranchCommitStaleAfter))
 	if branch != "main" || access != delivery.RepositoryUnseen {
 		t.Fatalf("the default branch after the App lost the repository = %q, read=%v; want main and %v",
@@ -2064,7 +2065,7 @@ func TestBeforeMergeResultStaysUnknownAtAnotherRepositorysHead(t *testing.T) {
 func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *testing.T) {
 	t.Parallel()
 	pemText := fixtureAppPEM(t)
-	mux := http.NewServeMux()
+	mux, heads := http.NewServeMux(), &pullHeads{}
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
 	})
@@ -2078,10 +2079,8 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 			"state":"open","merged":false,"updated_at":"2026-01-01T00:00:00Z",
 			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}]`, issueKey+" work", headCommit)
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
-	upstream := httptest.NewServer(mux)
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", heads.serveCommitList)
+	upstream := httptest.NewServer(heads.recording(mux))
 	testcleanup.Add(t, upstream.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
@@ -2119,7 +2118,7 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsAtIt(t *testing.T) {
 	t.Parallel()
 	pemText := fixtureAppPEM(t)
-	mux := http.NewServeMux()
+	mux, heads := http.NewServeMux(), &pullHeads{}
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
 	})
@@ -2138,10 +2137,8 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
 			title, repo, headCommit, repo, repo)
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
-	upstream := httptest.NewServer(mux)
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", heads.serveCommitList)
+	upstream := httptest.NewServer(heads.recording(mux))
 	testcleanup.Add(t, upstream.Close)
 	handler, _, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
@@ -2289,6 +2286,7 @@ type commitPullsFake struct {
 	answer        func(repo, sha string) string
 	commitList    func(repo, number string) string
 	requests      int
+	heads         pullHeads
 	forks         map[string]bool
 	names         map[string]string
 	gone          map[string]bool
@@ -2384,7 +2382,7 @@ func (f *commitPullsFake) serveCommitList(w http.ResponseWriter, r *http.Request
 	list := f.commitList
 	f.mu.Unlock()
 	if list == nil {
-		fmt.Fprint(w, `[]`)
+		f.heads.serveCommitList(w, r)
 		return
 	}
 	fmt.Fprint(w, list(r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("number")))
@@ -2416,6 +2414,81 @@ func (f *commitPullsFake) serveCommitPulls(w http.ResponseWriter, r *http.Reques
 	default:
 		fmt.Fprint(w, answer(repo, sha))
 	}
+}
+
+type pullHeads struct {
+	mu    sync.Mutex
+	heads map[string]string
+}
+
+func (p *pullHeads) recording(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		if len(path) < 5 || path[0] != "repos" ||
+			!(len(path) == 6 && path[3] == "commits" && path[5] == "pulls" || len(path) == 5 && path[3] == "pulls") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		answer := &recordedAnswer{ResponseWriter: w}
+		next.ServeHTTP(answer, r)
+		p.learn(path[1]+"/"+path[2], answer.body)
+	})
+}
+
+func (p *pullHeads) learn(repo string, body []byte) {
+	type named struct {
+		Number int `json:"number"`
+		Head   struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+	}
+	var pulls []named
+	if json.Unmarshal(body, &pulls) != nil {
+		var one named
+		if json.Unmarshal(body, &one) != nil {
+			return
+		}
+		pulls = []named{one}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, pull := range pulls {
+		if pull.Number == 0 || pull.Head.SHA == "" {
+			continue
+		}
+		if p.heads == nil {
+			p.heads = map[string]string{}
+		}
+		p.heads[fmt.Sprintf("%s#%d", strings.ToLower(repo), pull.Number)] = pull.Head.SHA
+	}
+}
+
+func (p *pullHeads) commitList(repo, number string) string {
+	p.mu.Lock()
+	head := p.heads[strings.ToLower(repo)+"#"+number]
+	p.mu.Unlock()
+	if head == "" {
+		return `[]`
+	}
+	return commitListAt(head)
+}
+
+func commitListAt(head string) string {
+	return fmt.Sprintf(`[{"sha":%q,"commit":{"message":"Go on with the work"}}]`, head)
+}
+
+func (p *pullHeads) serveCommitList(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprint(w, p.commitList(r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("number")))
+}
+
+type recordedAnswer struct {
+	http.ResponseWriter
+	body []byte
+}
+
+func (a *recordedAnswer) Write(b []byte) (int, error) {
+	a.body = append(a.body, b...)
+	return a.ResponseWriter.Write(b)
 }
 
 func openPullAt(number int, issueKey string) func(repo, sha string) string {
@@ -2499,20 +2572,24 @@ func newReadThroughStandInWithChecks(t *testing.T, checks http.HandlerFunc, repo
 	}
 	return readThroughStandIn{
 		pem:      fixtureAppPEM(t),
-		upstream: githubtest.Server(t, githubtest.Spec{Record: fake.record, Handle: mux.ServeHTTP}),
+		upstream: githubtest.Server(t, githubtest.Spec{Record: fake.record, Handle: fake.heads.recording(mux).ServeHTTP}),
 		fake:     fake,
 		stagedCI: checks != nil,
 	}
 }
 
-func (s readThroughStandIn) process(t *testing.T, database *store.Store) (http.Handler, *store.Store, *server) {
+func (s readThroughStandIn) process(t *testing.T, database *store.Store, options ...func(*testServerOptions)) (http.Handler, *store.Store, *server) {
 	t.Helper()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+	serving := testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: s.pem},
 		githubAPIBase: s.upstream,
 		store:         database,
 		stagedCI:      s.stagedCI,
-	})
+	}
+	for _, option := range options {
+		option(&serving)
+	}
+	handler, database, _, served := newRegisteredTestServer(t, serving)
 	return handler, database, served
 }
 
@@ -4016,9 +4093,8 @@ func readOnlyResultsRig(t *testing.T) readOnlyResultsFixture {
 		}
 		fmt.Fprint(w, answer(r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("sha")))
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
+	heads := &pullHeads{}
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", heads.serveCommitList)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
 		base, head, _ := strings.Cut(r.PathValue("basehead"), "...")
 		github.mu.Lock()
@@ -4031,7 +4107,7 @@ func readOnlyResultsRig(t *testing.T) readOnlyResultsFixture {
 		}
 		fmt.Fprintf(w, `{"status":%q}`, answer)
 	})
-	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	upstream := githubtest.Server(t, githubtest.Spec{Handle: heads.recording(mux).ServeHTTP})
 	documents := clocktest.New(time.Now())
 	rig := newBrokerTokenRigOn(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},

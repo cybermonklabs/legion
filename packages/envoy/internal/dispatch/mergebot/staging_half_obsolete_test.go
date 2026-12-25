@@ -103,7 +103,8 @@ func TestStagingHalfRetirementUsesCurrentRecordedFacts(t *testing.T) {
 	r.group.Members = nil
 	r.recordGroup(t)
 	for _, member := range split.Members {
-		if _, err := r.p.Exec(t.Context(), `insert into pull_request_heads(repo,number,head_sha,state,checked_at) values($1,$2,$3,'closed',now())`, stagingRepo, member.Number, member.Head); err != nil {
+		if _, err := r.p.Exec(t.Context(), `insert into pull_request_heads(repo,number,head_sha,state,checked_at,attribution_whole_read_at)
+			values($1,$2,$3,'closed',now(),clock_timestamp())`, stagingRepo, member.Number, member.Head); err != nil {
 			t.Fatal(err)
 		}
 	}

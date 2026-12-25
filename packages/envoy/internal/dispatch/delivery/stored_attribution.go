@@ -58,8 +58,7 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 		for _, j := range judged {
 			if j.write == writeMoveHead {
 				issue, source := j.verdict()
-				batch.Queue("move the head row", `update pull_request_heads set issue_key = $3, attribution_source = $4 where repo = $1 and number = $2`,
-					j.head.repo, j.number, issue, string(source))
+				batch.Queue("move the head row", moveHeadRow, j.head.repo, j.number, issue, string(source))
 			}
 		}
 		batch.Queue("write the stored rows", writeStoredRows,
@@ -76,6 +75,12 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 	}
 	return writes.changed, nil
 }
+
+const moveHeadRow = `
+	update pull_request_heads set issue_key = $3, attribution_source = $4,
+		attribution_whole_read_at = greatest(clock_timestamp(), attribution_whole_read_at + interval '1 microsecond'),
+		attribution_history_decided = false
+	where repo = $1 and number = $2`
 
 type storedWrite int
 

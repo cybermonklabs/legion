@@ -1,5 +1,10 @@
 import { sortQueryParameters } from "./lib/url-query";
-import type { Manifest } from "./results-many-heads-fixture";
+import {
+  comparePageCommits,
+  type LinkedHead,
+  type Manifest,
+  middleMerge,
+} from "./results-many-heads-fixture";
 
 export type JsonValue =
   | null
@@ -103,6 +108,49 @@ export function normalizeText(text: string, origins: readonly string[] = []): No
     origins
   );
   return { ids: Object.fromEntries(ids), times: count.times, value };
+}
+
+export function withoutFieldsTheOracleLacks(
+  got: JsonValue,
+  want: JsonValue | undefined
+): JsonValue {
+  if (Array.isArray(got)) {
+    const oracle = Array.isArray(want) ? want : [];
+    return got.map((value, index) => withoutFieldsTheOracleLacks(value, oracle[index]));
+  }
+  if (!isObject(got)) return got;
+  const oracle = objectOf(want);
+  const check = "when" in got && isObject(want);
+  const out: JsonObject = {};
+  for (const [key, value] of Object.entries(got)) {
+    const theirs = oracle[key];
+    if (key === "repo" && check && !("repo" in oracle)) continue;
+    if (key === "ci" && isObject(value) && isObject(theirs) && !("url" in theirs)) {
+      const { url: _url, ...rest } = value;
+      out[key] = withoutFieldsTheOracleLacks(rest, theirs);
+    } else {
+      out[key] = withoutFieldsTheOracleLacks(value, theirs);
+    }
+  }
+  return out;
+}
+
+export function printedWithoutFieldsTheOracleLacks(got: string, want: string): string {
+  const parsed = (text: string): JsonValue | undefined => {
+    try {
+      return JSON.parse(text) as JsonValue;
+    } catch {
+      return undefined;
+    }
+  };
+  const answer = parsed(got);
+  const oracle = parsed(want);
+  if (answer === undefined || oracle === undefined) return got;
+  const printed = JSON.stringify(answer, null, 2);
+  if (printed !== got.trimEnd()) return got;
+  return (
+    JSON.stringify(withoutFieldsTheOracleLacks(answer, oracle), null, 2) + got.slice(printed.length)
+  );
 }
 
 export function jsonDiff(got: JsonValue, want: JsonValue, limit = 20): string[] {
@@ -341,6 +389,7 @@ export interface FailedDiscoveryRule {
   readonly linkedResults: ReadonlyMap<string, string>;
   readonly freeSubjects: readonly string[];
   readonly looseBranchChecks: boolean;
+  readonly unreadCI: ReadonlySet<string>;
 }
 
 export function failedDiscoveryProblems(
@@ -383,12 +432,21 @@ export function failedDiscoveryProblems(
       const oracleSubjects = new Map(
         subjectsOf(before).map((subject) => [basisKey(objectOf(subject.basis)), subject])
       );
+      const words = (one: JsonObject) => `${textOf(one.answer)}:${textOf(one.reason)}`;
       for (const subject of subjectsOf(check)) {
-        const key = basisKey(objectOf(subject.basis));
+        const basis = objectOf(subject.basis);
+        const key = basisKey(basis);
         const was = oracleSubjects.get(key);
-        const words = (one: JsonObject) => `${textOf(one.answer)}:${textOf(one.reason)}`;
-        if (was === undefined) problems.push(`${id}: a subject the oracle does not name, ${key}`);
-        else if (words(subject) !== words(was)) {
+        const repo = textOf(basis.repo) || rule.own;
+        if (isObject(check.ci) && rule.unreadCI.has(repo)) {
+          if (words(subject) !== "unknown:read_failed") {
+            problems.push(
+              `${id}: the subject ${key} reads ${words(subject)}, want unknown:read_failed, since its check runs are read with a token of ${repo}, which the read could not have`
+            );
+          }
+        } else if (was === undefined) {
+          problems.push(`${id}: a subject the oracle does not name, ${key}`);
+        } else if (words(subject) !== words(was)) {
           problems.push(
             `${id}: the subject ${key} reads ${words(subject)}, the oracle ${words(was)}`
           );
@@ -516,28 +574,29 @@ export interface ReadFailedWordsRule {
   readonly answered: readonly string[];
 }
 
-export function readFailedWordsProblems(
-  answer: JsonValue,
-  headText: string,
-  releasedText: string,
-  rule: ReadFailedWordsRule
-): string[] {
-  const problems: string[] = [];
-  const checks = checksOfAnswer(answer).filter(
+function readFailedWithHeads(answer: JsonValue): JsonObject[] {
+  return checksOfAnswer(answer).filter(
     (check) =>
       check.when === "before_merge" &&
       passOf(check) === "unknown:read_failed" &&
       subjectsOf(check).length > 0
   );
+}
+
+export function headReadFailedWordsProblems(
+  answer: JsonValue,
+  headText: string,
+  rule: ReadFailedWordsRule
+): string[] {
+  const problems: string[] = [];
+  const checks = readFailedWithHeads(answer);
   if (!checks.some((check) => check.block_id === rule.check)) {
     problems.push(`${rule.check} does not read unknown:read_failed with heads`);
   }
   for (const check of checks) {
     const id = textOf(check.block_id);
     const head = checkBlockOf(headText, id);
-    const released = checkBlockOf(releasedText, id);
     const words = head.match(headReadFailedWords);
-    const tally = released.match(releasedTallyWords);
     if (words === null) {
       problems.push(
         `${id}: the head's client prints "${passLineOf(headText, id)}", want the cause and the heads Dispatch knows`
@@ -552,6 +611,30 @@ export function readFailedWordsProblems(
     }
     if (releasedTallyWords.test(head))
       problems.push(`${id}: the head's client prints the bare tally`);
+  }
+  for (const repo of rule.answered) {
+    const named = `a read Dispatch made of ${repo} did not answer`;
+    if (headText.includes(named)) {
+      problems.push(
+        `the head's client prints "${named}", while every discovery of ${repo} answered`
+      );
+    }
+  }
+  return problems;
+}
+
+export function readFailedWordsProblems(
+  answer: JsonValue,
+  headText: string,
+  releasedText: string,
+  rule: ReadFailedWordsRule
+): string[] {
+  const problems = headReadFailedWordsProblems(answer, headText, rule);
+  for (const check of readFailedWithHeads(answer)) {
+    const id = textOf(check.block_id);
+    const words = checkBlockOf(headText, id).match(headReadFailedWords);
+    const released = checkBlockOf(releasedText, id);
+    const tally = released.match(releasedTallyWords);
     if (tally === null) {
       problems.push(
         `${id}: the released client prints "${passLineOf(releasedText, id)}", want its tally`
@@ -566,18 +649,16 @@ export function readFailedWordsProblems(
       );
     }
   }
-  for (const repo of rule.answered) {
-    const named = `a read Dispatch made of ${repo} did not answer`;
-    if (headText.includes(named)) {
-      problems.push(
-        `the head's client prints "${named}", while every discovery of ${repo} answered`
-      );
-    }
-  }
   return problems;
 }
 
-const pageBounds: Readonly<Record<string, number>> = { pull_commits: 5 };
+export const maxHistoryCommits = 10_000;
+const pageBounds: Readonly<Record<string, number>> = {
+  check_runs: 100,
+  commit_pulls: 10,
+  compare_history: Math.ceil(maxHistoryCommits / comparePageCommits),
+  pull_commits: 3,
+};
 const pageAttempts = 3;
 
 export function oncePerKeyProblems(routes: JsonValue): string[] {
@@ -600,6 +681,799 @@ export function oncePerKeyProblems(routes: JsonValue): string[] {
         problems.push(`${route} ${key}: page ${lastPage} asked, past ${pageBounds[route] ?? 1}`);
       }
     }
+  }
+  return problems;
+}
+
+export const appRoutes: readonly string[] = [
+  "installation",
+  "installation_grant",
+  "access_token",
+  "installations",
+];
+
+export function withoutAppRoutes(routes: JsonValue): JsonObject {
+  return Object.fromEntries(
+    Object.entries(objectOf(routes)).filter(([route]) => !appRoutes.includes(route))
+  );
+}
+
+export interface AppCallRule {
+  readonly route: string;
+  readonly key: string;
+  readonly status: number;
+  readonly asks: number;
+  readonly limit: boolean;
+}
+
+export function appCallRetryProblems(requests: JsonValue, rule: AppCallRule): string[] {
+  const all = objectOf(requests);
+  const counts = objectOf(objectOf(objectOf(all.routes)[rule.route])[rule.key]);
+  const asked = numberOf(counts.requests) ?? 0;
+  const at = `${rule.route} ${rule.key}`;
+  if (asked === 0) return [`${at}: no request, so the planted failure reached no call of the read`];
+  const problems: string[] = [];
+  const answered = numberOf(objectOf(counts.statuses)[String(rule.status)]) ?? 0;
+  if (answered !== asked) {
+    problems.push(`${at}: ${answered} of its ${asked} requests answered ${rule.status}, want each`);
+  }
+  if (rule.limit && asked > 1) {
+    problems.push(
+      `${at}: ${asked} requests, want 1: the limit GitHub answered holds every later call the App's key signs for its Retry-After`
+    );
+  }
+  if (!rule.limit && asked > rule.asks) {
+    problems.push(
+      `${at}: ${asked} requests, past ${rule.asks}, one try for each ask of the token the read makes`
+    );
+  }
+  if (!rule.limit) return problems;
+  const log = objectsOf(all.log);
+  const limited = log.find((entry) => entry.route === rule.route && entry.key === rule.key);
+  const since = numberOf(limited?.seq) ?? Number.POSITIVE_INFINITY;
+  const after = log.filter(
+    (entry) => appRoutes.includes(textOf(entry.route)) && (numberOf(entry.seq) ?? 0) > since
+  );
+  if (after.length > 0) {
+    problems.push(
+      `${after.length} calls the App's key signs reached GitHub after the limit, inside its Retry-After: ${after
+        .slice(0, 3)
+        .map((entry) => `${textOf(entry.route)} ${textOf(entry.key)}`)
+        .join(", ")}`
+    );
+  }
+  return problems;
+}
+
+export function linkedHeadReadProblems(routes: JsonValue, heads: readonly LinkedHead[]): string[] {
+  const asked = objectOf(routes);
+  const problems: string[] = [];
+  for (const head of heads) {
+    for (const [route, key] of [
+      ["commit_pulls", head.commit],
+      ["pull", head.pull],
+      ["pull_commits", head.pull],
+    ] as const) {
+      const counts = objectOf(asked[route])[key];
+      if (counts === undefined) continue;
+      const requests = numberOf(objectOf(counts).requests) ?? 0;
+      problems.push(
+        `${route} ${key}: asked ${requests} time${requests === 1 ? "" : "s"}, a linked head the issue's link makes its own`
+      );
+    }
+  }
+  return problems;
+}
+
+export type LogFields = { readonly [key: string]: JsonValue };
+
+const textField = /([A-Za-z0-9_.-]+)=("(?:[^"\\]|\\.)*"|\S*)/g;
+
+export function logFieldsOf(line: string): LogFields | undefined {
+  const trimmed = line.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const value = parsedJson(trimmed);
+      return isObject(value) ? value : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  const fields: Record<string, JsonValue> = {};
+  for (const [, key = "", raw = ""] of trimmed.matchAll(textField)) {
+    if (!raw.startsWith('"')) {
+      fields[key] = raw;
+      continue;
+    }
+    try {
+      fields[key] = textOf(parsedJson(raw));
+    } catch {
+      fields[key] = raw.slice(1, -1);
+    }
+  }
+  return typeof fields.level === "string" ? fields : undefined;
+}
+
+export function logLinesOf(text: string): LogFields[] {
+  return text
+    .split("\n")
+    .map(logFieldsOf)
+    .filter((line): line is LogFields => line !== undefined);
+}
+
+function atInfoOrAbove(line: LogFields): boolean {
+  return /^(INFO|WARN|ERROR)/.test(textOf(line.level).toUpperCase());
+}
+
+export function fieldNumber(line: LogFields, name: string): number | null {
+  const text = textOf(line[name]);
+  return text === "" || Number.isNaN(Number(text)) ? null : Number(text);
+}
+
+export function isRequestLine(line: LogFields): boolean {
+  return line.msg === "dispatch: request";
+}
+
+export const historyRateLimitMessage =
+  "dispatch delivery: a pull request's history read met a rate limit";
+
+export const diagnosticFields = {
+  causeMessage: "dispatch: a results read could not learn a fact its answer rests on",
+  checks: "checks",
+  earlierAt: "earlier_at",
+  earlierError: "earlier_error",
+  earlierLogId: "earlier_log_id",
+  failedReadMessages: [
+    "dispatch delivery: a pull request head is attributed without its commit messages",
+    historyRateLimitMessage,
+  ],
+  logId: "log_id",
+  readId: "read_id",
+} as const;
+
+export function causeLinesOf(lines: readonly LogFields[], logId: string): LogFields[] {
+  if (logId === "") return [];
+  return lines.filter(
+    (line) =>
+      line.msg === diagnosticFields.causeMessage &&
+      atInfoOrAbove(line) &&
+      textOf(line[diagnosticFields.logId]) === logId
+  );
+}
+
+function causeChecksOf(line: LogFields): string[] {
+  const checks = line[diagnosticFields.checks];
+  if (Array.isArray(checks)) return checks.map(textOf);
+  return textOf(checks)
+    .replace(/^\[/, "")
+    .replace(/\]$/, "")
+    .split(" ")
+    .filter((id) => id !== "");
+}
+
+export function notKnownChecks(answer: JsonValue): string[] {
+  return checksOfAnswer(answer)
+    .filter(
+      (check) =>
+        passOf(check).startsWith("unknown") ||
+        objectsOf(check.results).some((result) => standsOf(result).startsWith("unknown")) ||
+        objectOf(check.ci).state === "unread" ||
+        subjectsOf(check).some(
+          (subject) =>
+            objectOf(subject.ci).state === "unread" ||
+            (subject.answer === "unknown" && subject.reason === "read_failed")
+        )
+    )
+    .map((check) => textOf(check.block_id));
+}
+
+export interface DiagnosedTarget {
+  readonly repo: string;
+  readonly names: Readonly<
+    Partial<Record<"branch" | "commit" | "dependency" | "merge" | "number", string>>
+  >;
+  readonly status?: number;
+  readonly holds?: readonly string[];
+  readonly message?: string;
+}
+
+function diagnosticLinesOf(lines: readonly LogFields[], logId: string): LogFields[] {
+  if (logId === "") return [];
+  const { causeMessage, failedReadMessages } = diagnosticFields;
+  return lines.filter(
+    (line) =>
+      (line.msg === causeMessage || failedReadMessages.some((message) => line.msg === message)) &&
+      atInfoOrAbove(line) &&
+      textOf(line[diagnosticFields.logId]) === logId &&
+      textOf(line.error) !== ""
+  );
+}
+
+function namesTarget(line: LogFields, target: DiagnosedTarget): boolean {
+  return (
+    textOf(line.repo) === target.repo &&
+    Object.entries(target.names).every(([key, value]) => textOf(line[key]) === value) &&
+    (target.status === undefined || textOf(line.error).includes(`status ${target.status}`)) &&
+    (target.holds ?? []).every((text) => textOf(line.error).includes(text)) &&
+    (target.message === undefined || line.msg === target.message)
+  );
+}
+
+function targetText(target: DiagnosedTarget): string {
+  const names = Object.entries(target.names).map(([key, value]) => `${key}=${value}`);
+  const status = target.status === undefined ? "" : ` and status ${target.status}`;
+  const holds = (target.holds ?? []).map((text) => ` and "${text}"`).join("");
+  const message = target.message === undefined ? "" : ` in a line "${target.message}"`;
+  return `${target.repo} with ${names.join(", ")}${status}${holds}${message}`;
+}
+
+export interface DiagnosedRead {
+  readonly name: string;
+  readonly log_id: string;
+  readonly not_known: readonly string[];
+  readonly target?: DiagnosedTarget;
+  readonly earlier?: string;
+}
+
+function earlierReadProblems(line: LogFields): string[] {
+  const { earlierAt, earlierError, earlierLogId } = diagnosticFields;
+  const named = `the cause line with ${earlierLogId}=${textOf(line[earlierLogId])}`;
+  const problems: string[] = [];
+  const at = Date.parse(textOf(line[earlierAt]));
+  const written = Date.parse(textOf(line.time));
+  if (Number.isNaN(at) || at <= 0) {
+    problems.push(`${named} carries no ${earlierAt}: ${JSON.stringify(line[earlierAt] ?? null)}`);
+  } else if (!Number.isNaN(written) && at > written) {
+    problems.push(
+      `${named} dates the earlier read ${textOf(line[earlierAt])}, after its own line at ${textOf(line.time)}`
+    );
+  }
+  if (textOf(line[earlierError]) === "") problems.push(`${named} carries no ${earlierError}`);
+  return problems;
+}
+
+export function diagnosticsProblems(
+  lines: readonly LogFields[],
+  reads: readonly DiagnosedRead[]
+): string[] {
+  const problems: string[] = [];
+  const { checks, earlierLogId, logId, readId } = diagnosticFields;
+  for (const read of reads) {
+    if (read.log_id === "") {
+      problems.push(`${read.name}: its request line carries no ${logId}`);
+      continue;
+    }
+    const causes = causeLinesOf(lines, read.log_id);
+    if (read.not_known.length === 0) {
+      problems.push(
+        `${read.name}: no check reads not known, so its planted failure reached no answer`
+      );
+    }
+    for (const check of read.not_known) {
+      if (!causes.some((line) => causeChecksOf(line).includes(check))) {
+        problems.push(
+          `${read.name}: ${check} reads not known, and no cause line with ${logId}=${read.log_id} holds it among its ${checks}`
+        );
+      }
+    }
+    const target = read.target;
+    if (
+      target !== undefined &&
+      !diagnosticLinesOf(lines, read.log_id).some((line) => namesTarget(line, target))
+    ) {
+      problems.push(`${read.name}: no diagnostic line of its request names ${targetText(target)}`);
+    }
+    const earlier = read.earlier;
+    if (earlier === undefined) continue;
+    if (earlier === "" || earlier === read.log_id) {
+      problems.push(`${read.name}: the earlier read it rests on has no id of its own`);
+      continue;
+    }
+    const resting = causes.filter((line) => textOf(line[earlierLogId]) === earlier);
+    if (resting.length === 0) {
+      problems.push(
+        `${read.name}: no cause line of its request carries ${earlierLogId}=${earlier}`
+      );
+    }
+    for (const line of resting) {
+      problems.push(...earlierReadProblems(line).map((problem) => `${read.name}: ${problem}`));
+    }
+    const named = lines.some(
+      (line) =>
+        atInfoOrAbove(line) && (textOf(line[logId]) === earlier || textOf(line[readId]) === earlier)
+    );
+    if (!named) {
+      problems.push(
+        `${read.name}: no line at Info or above of the earlier read names ${earlier} as its ${logId} or ${readId}`
+      );
+    }
+  }
+  for (const read of reads) {
+    for (const other of reads) {
+      const theirs = other.target;
+      if (read === other || theirs === undefined) continue;
+      if (JSON.stringify(read.target) === JSON.stringify(theirs)) continue;
+      if (diagnosticLinesOf(lines, read.log_id).some((line) => namesTarget(line, theirs))) {
+        problems.push(
+          `${read.name}: a diagnostic line of its request names ${other.name}'s failure, ${targetText(theirs)}`
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+export const dependencies = {
+  checkRuns: "a head's check runs",
+  commitPulls: "a commit's pull requests",
+  defaultBranch: "the repository's default branch",
+  history: "a pull request's history",
+  holds: "a merge a commit holds",
+  onBranch: "a commit on a branch",
+  pull: "a pull request",
+} as const;
+
+export const githubDeadlineText = "the results read's GitHub deadline passed";
+export const ownDeadlineText = "deadline exceeded";
+
+export const answerBoundMs = 50_000;
+
+export function answerBoundProblems(elapsedMs: number | null): string[] {
+  if (elapsedMs === null) return ["its request line carries no elapsed_ms"];
+  return elapsedMs > answerBoundMs
+    ? [`its request took ${elapsedMs} ms (elapsed_ms), past ${answerBoundMs}`]
+    : [];
+}
+
+export function readFailedProblems(answer: JsonValue, checks: readonly string[]): string[] {
+  return checks.flatMap((id) => {
+    const check = checkOf(answer, id);
+    if (textOf(check.block_id) === "") return [`the answer holds no check ${id}`];
+    const failed =
+      passOf(check) === "unknown:read_failed" ||
+      objectsOf(check.results).some((result) => standsOf(result) === "unknown:read_failed") ||
+      subjectsOf(check).some(
+        (subject) => subject.answer === "unknown" && subject.reason === "read_failed"
+      ) ||
+      objectOf(check.ci).state === "unread";
+    return failed
+      ? []
+      : [
+          `${id}: a pass stands ${passOf(check) || "nothing"}, and neither a result nor a subject reads unknown:read_failed, nor is its CI unread`,
+        ];
+  });
+}
+
+export interface HungCause {
+  readonly dependency: string;
+  readonly repo: string;
+  readonly names: Readonly<Partial<Record<"branch" | "commit" | "merge" | "number", string>>>;
+  readonly errors: readonly string[];
+}
+
+function hungCauseText(cause: HungCause): string {
+  const names = Object.entries(cause.names).map(([key, value]) => `, ${key}=${value}`);
+  return `${cause.dependency} of ${cause.repo}${names.join("")}`;
+}
+
+export function hungCauseProblems(
+  lines: readonly LogFields[],
+  logId: string,
+  causes: readonly HungCause[],
+  chained: readonly string[]
+): string[] {
+  const mine = causeLinesOf(lines, logId);
+  const problems: string[] = [];
+  for (const cause of causes) {
+    const named = mine.filter(
+      (line) =>
+        textOf(line.dependency) === cause.dependency &&
+        textOf(line.repo) === cause.repo &&
+        Object.entries(cause.names).every(([key, value]) => textOf(line[key]) === value)
+    );
+    if (named.length === 0) {
+      problems.push(`no cause line of its request names ${hungCauseText(cause)}`);
+    } else if (
+      !named.some((line) => cause.errors.some((text) => textOf(line.error).includes(text)))
+    ) {
+      problems.push(
+        `the cause line of ${hungCauseText(cause)} holds none of ${cause.errors.map((text) => `"${text}"`).join(", ")} in its error: ${textOf(named[0]?.error)}`
+      );
+    }
+  }
+  const cut = mine.some(
+    (line) =>
+      chained.includes(textOf(line.dependency)) && textOf(line.error).includes(githubDeadlineText)
+  );
+  if (chained.length > 0 && !cut) {
+    problems.push(
+      `no cause line of ${chained.join(" or ")} holds "${githubDeadlineText}": the read's deadline cut none of its calls one after another`
+    );
+  }
+  return problems;
+}
+
+const historyDeadlineMs = 40_000;
+const historyMarginMs = 10_000;
+export const historyStopMessage =
+  "dispatch: a results read's history read stopped at the results history deadline";
+export const historyReadMessage = "dispatch delivery: a pull request's history was read";
+
+export function historyStopProblems(lines: readonly LogFields[]): string[] {
+  return lines
+    .filter((line) => line.msg === historyStopMessage)
+    .map(
+      (line) =>
+        `a history read stopped at the results history deadline: ${textOf(line.repo)}#${textOf(line.number)} after ${textOf(line.calls)} calls with ${textOf(line.pages_left)} pages left`
+    );
+}
+
+const clientTimeoutText = "The operation timed out.";
+
+export interface ClientRun {
+  readonly code: number;
+  readonly wall_ms: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+export function clientTimeoutProblems(run: ClientRun, boundMs: number): string[] {
+  const printed = `${run.stdout}${run.stderr}`;
+  if (run.code === 0) {
+    return [`the negative control read completed in ${run.wall_ms} ms with exit 0`];
+  }
+  if (!printed.includes(clientTimeoutText)) {
+    return [
+      `it exited ${run.code} without "${clientTimeoutText}": ${printed.trim().slice(0, 300)}`,
+    ];
+  }
+  if (run.wall_ms < boundMs - 1_000) {
+    return [`it timed out after ${run.wall_ms} ms, before the client's ${boundMs}`];
+  }
+  return [];
+}
+
+function firstLineOf(run: ClientRun): string {
+  const line = [run.stderr, run.stdout]
+    .flatMap((text) => text.split("\n"))
+    .find((each) => each.trim() !== "");
+  return line === undefined ? "it printed nothing" : line.trim().slice(0, 300);
+}
+
+export function stopControlProblems(
+  lines: readonly LogFields[],
+  run: (ClientRun & { readonly whole: boolean }) | undefined,
+  boundMs: number
+): string[] {
+  if (historyStopProblems(lines).length > 0) return [];
+  const stopped =
+    "the build before wrote no line of a history read stopped at the history deadline";
+  if (run === undefined) return [`${stopped} and the cell kept no read`];
+  if (run.whole) return [`${stopped} and answered whole in ${run.wall_ms} ms`];
+  if (clientTimeoutProblems(run, boundMs).length === 0) return [];
+  return [
+    `${stopped}, and its client did not stop at its own ${boundMs} ms timeout: it exited ${run.code} in ${run.wall_ms} ms: ${firstLineOf(run)}`,
+  ];
+}
+
+export function historyPeakProblems(
+  peak: number,
+  rule: { readonly atLeast?: number; readonly atMost?: number }
+): string[] {
+  const problems: string[] = [];
+  if (rule.atLeast !== undefined && peak < rule.atLeast) {
+    problems.push(
+      `compare_history peaked at ${peak} in flight, want at least ${rule.atLeast}: the histories were walked one after another`
+    );
+  }
+  if (rule.atMost !== undefined && peak > rule.atMost) {
+    problems.push(`compare_history peaked at ${peak} in flight, past ${rule.atMost}`);
+  }
+  return problems;
+}
+
+export interface HistoryTiming {
+  readonly start: number | null;
+  readonly end: number | null;
+  readonly last_history_end: number | null;
+}
+
+export function historyTimingProblems(timing: HistoryTiming, boundMs: number): string[] {
+  const problems: string[] = [];
+  const { end, last_history_end: last, start } = timing;
+  if (start === null || end === null) {
+    problems.push("the request's start or end was not recorded");
+  } else if (end - start >= boundMs) {
+    problems.push(`the request took ${end - start} ms, past the client's ${boundMs}`);
+  }
+  if (last === null) problems.push("the read made no history call");
+  else if (start !== null && last - start > historyDeadlineMs - historyMarginMs) {
+    problems.push(
+      `its last history page ended ${last - start} ms after the request started, leaving under ${historyMarginMs} ms of the ${historyDeadlineMs} ms history deadline`
+    );
+  }
+  return problems;
+}
+
+export function checkOf(answer: JsonValue, id: string): JsonObject {
+  return checksOfAnswer(answer).find((check) => check.block_id === id) ?? {};
+}
+
+export function namesPullHead(
+  check: JsonObject,
+  pull: { readonly repo: string; readonly number: number; readonly head: string }
+): { readonly basis: boolean; readonly subject: boolean } {
+  return {
+    basis: objectsOf(check.compared_with).some((basis) => isHead(basis, pull, pull.repo)),
+    subject: subjectsOf(check).some((subject) => isHead(objectOf(subject.basis), pull, pull.repo)),
+  };
+}
+
+export interface StoredHead {
+  readonly issue: string;
+  readonly source: string;
+  readonly complete: boolean;
+  readonly marked: boolean;
+}
+
+const attributionBackfillCalls = 120;
+
+export interface ReconcileEvidence {
+  readonly head: StoredHead | null;
+  readonly delivery: { readonly marked: boolean; readonly read: boolean } | null;
+  readonly lines: readonly { readonly calls: number | null; readonly whole: boolean }[];
+  readonly list_pages: number;
+  readonly compare_pages: number;
+  readonly pull_reads: number;
+  readonly want_pages: number;
+}
+
+export function reconcileProblems(evidence: ReconcileEvidence): string[] {
+  const problems: string[] = [];
+  const { delivery, head } = evidence;
+  if (head === null) problems.push("the sized pull request has no head row");
+  else if (!head.complete || !head.marked) {
+    problems.push(
+      `the sized pull request's head row is ${head.complete ? "complete" : "incomplete"}${head.marked ? " with" : " without"} a whole read's marker, want complete with one`
+    );
+  }
+  if (delivery === null) problems.push("the sized pull request has no delivery row");
+  else if (!delivery.read || !delivery.marked) {
+    problems.push(
+      `the sized pull request's delivery row is ${delivery.read ? "read" : "unread"}${delivery.marked ? " with" : " without"} a whole read's marker, want read whole`
+    );
+  }
+  const refreshCalls = 3 + evidence.want_pages;
+  const refresh = evidence.lines.findIndex((line) => line.calls === refreshCalls && line.whole);
+  if (refresh === -1) {
+    problems.push(
+      `no Delivery history line of the sized pull request names ${refreshCalls} calls and a whole history; its lines: ${JSON.stringify(evidence.lines)}`
+    );
+  } else if (!evidence.lines.slice(refresh + 1).some((line) => line.calls === 0 && line.whole)) {
+    problems.push(
+      "no Delivery history line after the refresh's names 0 calls and a whole history: the backfill row read the history again"
+    );
+  }
+  if (evidence.list_pages !== 3) {
+    problems.push(
+      `the pass asked ${evidence.list_pages} list pages of the sized pull request, want 3`
+    );
+  }
+  if (evidence.compare_pages !== evidence.want_pages) {
+    problems.push(
+      `the pass asked ${evidence.compare_pages} compare pages of the sized pull request, want ${evidence.want_pages}, each once`
+    );
+  }
+  if (evidence.pull_reads < 1) problems.push("the refresh made no read of the sized pull request");
+  const calls = evidence.list_pages + evidence.compare_pages + evidence.pull_reads;
+  if (calls > attributionBackfillCalls) {
+    problems.push(
+      `the pass made ${calls} calls for the sized pull request, past the ${attributionBackfillCalls} a pass allows`
+    );
+  }
+  return problems;
+}
+
+export const intakeHistoryWidth = 2;
+export const intakeHistoryDeadlineMs = 40_000;
+
+export interface IntakeWidthEvidence {
+  readonly number: number;
+  readonly announced_ms: number;
+  readonly complete: boolean;
+  readonly whole_read_ms: number | null;
+  readonly compare_peak: number;
+  readonly list_pages: number;
+  readonly compare_pages: number;
+  readonly want_pages: number;
+  readonly last_history_ms: number | null;
+  readonly failed_read_errors: string[];
+}
+
+export function intakeWidthProblems(evidence: IntakeWidthEvidence): string[] {
+  const problems: string[] = [];
+  const { announced_ms: announced, complete, number, whole_read_ms: whole } = evidence;
+  if (!complete || whole === null) {
+    problems.push(
+      `#${number}'s head row is stored ${complete ? "complete" : "incomplete"}${whole === null ? " without" : " with"} a whole read's marker, want complete with one before the intake's ${intakeHistoryDeadlineMs} ms history deadline`
+    );
+  } else if (whole - announced >= intakeHistoryDeadlineMs) {
+    problems.push(
+      `#${number}'s head row was read whole ${whole - announced} ms after the envelope, not before the intake's ${intakeHistoryDeadlineMs} ms history deadline`
+    );
+  }
+  problems.push(...historyPeakProblems(evidence.compare_peak, { atMost: intakeHistoryWidth }));
+  if (evidence.list_pages !== 3) {
+    problems.push(`the intake asked ${evidence.list_pages} list pages of #${number}, want 3`);
+  }
+  if (evidence.compare_pages !== evidence.want_pages) {
+    problems.push(
+      `the intake asked ${evidence.compare_pages} compare pages of #${number}, want ${evidence.want_pages}`
+    );
+  }
+  return problems;
+}
+
+export function intakeWidthControlProblems(evidence: IntakeWidthEvidence): string[] {
+  const {
+    announced_ms: announced,
+    complete,
+    last_history_ms: last,
+    number,
+    whole_read_ms: whole,
+  } = evidence;
+  const problems: string[] = [];
+  if (complete && whole !== null && whole - announced < intakeHistoryDeadlineMs) {
+    problems.push(
+      `#${number}'s head row was read whole ${whole - announced} ms after the envelope, inside the intake's ${intakeHistoryDeadlineMs} ms history deadline, where the build before must leave it incomplete`
+    );
+  }
+  if (evidence.compare_peak !== 1) {
+    problems.push(
+      `compare_history peaked at ${evidence.compare_peak} in flight, where the build before asks #${number}'s compare pages one at a time`
+    );
+  }
+  if (last !== null && last - announced >= intakeHistoryDeadlineMs) return problems;
+  if (evidence.failed_read_errors.some((error) => error.includes(ownDeadlineText))) {
+    return problems;
+  }
+  const ended =
+    last === null
+      ? "no history call of it ended"
+      : `its last history call ended ${last - announced} ms after the envelope, inside the intake's ${intakeHistoryDeadlineMs} ms history deadline`;
+  const [error] = evidence.failed_read_errors;
+  const line =
+    error === undefined
+      ? "the intake wrote no line of a failed history read of it"
+      : `the intake's line of its failed history read holds no "${ownDeadlineText}": ${error.slice(0, 300)}`;
+  problems.push(
+    `#${number}: ${ended}, after ${evidence.compare_pages} of ${evidence.want_pages} compare pages, and ${line}, so nothing shows that deadline stopped its history read`
+  );
+  return problems;
+}
+
+export const rateReadingMessage = "github_rate_reading";
+
+export function rateReadingProblems(
+  lines: readonly LogFields[],
+  rule: {
+    readonly installation: number;
+    readonly firstCoreReadMs: number | null;
+    readonly historyCalls: number;
+    readonly withinMs: number;
+  }
+): string[] {
+  const first = rule.firstCoreReadMs;
+  if (first === null) return ["the fake recorded no core read, so its core counter never ran"];
+  const reading = lines.find((line) => {
+    const at = Date.parse(textOf(line.time));
+    return (
+      line.msg === rateReadingMessage &&
+      textOf(line.installation_id) === String(rule.installation) &&
+      line.before_reset === true &&
+      !Number.isNaN(at) &&
+      at <= first + rule.withinMs
+    );
+  });
+  if (reading === undefined) {
+    return [
+      `no rate reading of installation ${rule.installation} before its core reset within ${rule.withinMs} ms of the first core read`,
+    ];
+  }
+  const counted = numberOf(objectOf(reading.core_own).commit_history) ?? 0;
+  return counted >= rule.historyCalls
+    ? []
+    : [
+        `the reading before the core reset counts ${counted} commit_history calls of installation ${rule.installation}, fewer than the request line's ${rule.historyCalls}`,
+      ];
+}
+
+export function githubCallsByInstallation(metrics: string, caller: string): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const line of metrics.split("\n")) {
+    if (!line.startsWith("envoy_dispatch_github_requests_total{")) continue;
+    const labels = Object.fromEntries(
+      Array.from(line.matchAll(/(\w+)="([^"]*)"/g), (match) => [match[1] ?? "", match[2] ?? ""])
+    );
+    if (labels.caller !== caller) continue;
+    const installation = labels.installation ?? "";
+    out[installation] = (out[installation] ?? 0) + Number(line.slice(line.lastIndexOf(" ") + 1));
+  }
+  return out;
+}
+
+export const resultsReadCallCap = 32;
+export const coldReadStatementMs = 3.0;
+const coldReadCommitPullsPeak = 17;
+
+export interface ColdReadFigures {
+  readonly elapsed_ms: number | null;
+  readonly db_calls: number | null;
+  readonly db_ms: number | null;
+  readonly github_calls: number | null;
+  readonly peak_in_flight: Readonly<Record<string, number>>;
+}
+
+export function statementMsOf(figures: ColdReadFigures): number | null {
+  const { db_calls: calls, db_ms: ms } = figures;
+  return calls === null || ms === null || calls === 0 ? null : ms / calls;
+}
+
+export function coldReadProblems(figures: ColdReadFigures): string[] {
+  const problems = answerBoundProblems(figures.elapsed_ms);
+  const statement = statementMsOf(figures);
+  if (statement === null) problems.push("its request line counts no db_calls or no db_ms");
+  else if (statement < coldReadStatementMs) {
+    problems.push(
+      `its statements cost ${statement.toFixed(2)} ms each (db_ms ${figures.db_ms} over db_calls ${figures.db_calls}), under ${coldReadStatementMs} ms: the read did not run at production's database latency`
+    );
+  }
+  const peak = figures.peak_in_flight.commit_pulls ?? 0;
+  if (peak < coldReadCommitPullsPeak) {
+    problems.push(
+      `commit_pulls peaked at ${peak} in flight, want at least ${coldReadCommitPullsPeak}`
+    );
+  } else if (peak > resultsReadCallCap) {
+    problems.push(`commit_pulls peaked at ${peak} in flight, past ${resultsReadCallCap}`);
+  }
+  if (figures.github_calls === null) problems.push("its request line carries no github_calls");
+  return problems;
+}
+
+export function coldReadControlProblems(figures: ColdReadFigures, wallMs: number): string[] {
+  const took = figures.elapsed_ms ?? wallMs;
+  return took > answerBoundMs
+    ? []
+    : [
+        `the prior build's read ended in ${took} ms, inside the ${answerBoundMs} ms this build's is held to`,
+      ];
+}
+
+export function coldReadRouteProblems(
+  routes: JsonValue,
+  want: { readonly compared: readonly string[]; readonly reread: readonly string[] }
+): string[] {
+  const problems: string[] = [];
+  const compares = Object.keys(objectOf(objectOf(routes).compare));
+  const uncompared = want.compared.filter((sha) => !compares.some((key) => key.includes(sha)));
+  if (uncompared.length > 0) {
+    problems.push(
+      `${uncompared.length} of the ${want.compared.length} commits off the default branch were compared with no branch, ${uncompared.map((sha) => sha.slice(0, 12)).join(", ")}`
+    );
+  }
+  const pulls = objectOf(objectOf(routes).pull);
+  const unread = want.reread.filter((key) => pulls[key] === undefined);
+  if (unread.length > 0) {
+    problems.push(
+      `${unread.length} of the ${want.reread.length} pull requests credited by title were not read again, ${unread.join(", ")}`
+    );
+  }
+  const lists = objectOf(objectOf(routes).pull_commits);
+  const listed = want.reread.filter((key) => lists[key] !== undefined);
+  if (listed.length > 0) {
+    problems.push(
+      `${listed.length} of the ${want.reread.length} pull requests credited by title had their commit list read, though their title decides, ${listed.join(", ")}`
+    );
   }
   return problems;
 }
@@ -649,6 +1523,48 @@ export function credentialProblems(
       problems.push(
         `${row.credential}: the read changed the rows ${JSON.stringify(at.counts_before)} to ${JSON.stringify(at.counts_after)}`
       );
+    }
+  }
+  return problems;
+}
+
+export function middleMergeAnswerProblems(answer: JsonValue): string[] {
+  const problems: string[] = [];
+  const checks = checksOfAnswer(answer);
+  const ids = checks.map((check) => textOf(check.block_id));
+  if (ids.join(",") !== "k5,k6,k7,k8") {
+    problems.push(`middle merge checks are ${ids.join(",")}, want k5,k6,k7,k8`);
+  }
+  for (const plan of middleMerge.checks) {
+    const check = checkOf(answer, plan.id);
+    if (passOf(check) !== plan.pass) {
+      problems.push(`${plan.id}: a pass stands ${passOf(check)}, want ${plan.pass}`);
+    }
+    const results = objectsOf(check.results);
+    const ownResult = results.find((result) => result.commit_sha === middleMerge.main);
+    if (ownResult === undefined || !standsOf(ownResult).startsWith("unknown")) {
+      problems.push(
+        `${plan.id}: the intermediate main result stands ${ownResult === undefined ? "absent" : standsOf(ownResult)}, want unknown`
+      );
+    }
+    if (plan.scoped) {
+      if (results.length !== 1 || ownResult?.verdict !== "pass") {
+        problems.push(`${plan.id}: want the scoped pass at the intermediate main merge alone`);
+      }
+    } else {
+      const linkedResult = results.find((result) => result.commit_sha === middleMerge.linkedMain);
+      if (
+        results.length !== 2 ||
+        results[0]?.commit_sha !== middleMerge.main ||
+        ownResult?.verdict !== "fail" ||
+        linkedResult?.verdict !== "pass" ||
+        standsOf(linkedResult ?? {}) !== "at_basis"
+      ) {
+        problems.push(`${plan.id}: want the newer own failure beside the older proven linked pass`);
+      }
+      if (objectOf(objectOf(linkedResult?.commit_stands).basis).repo !== middleMerge.linked) {
+        problems.push(`${plan.id}: the linked pass names no proven linked repository basis`);
+      }
     }
   }
   return problems;

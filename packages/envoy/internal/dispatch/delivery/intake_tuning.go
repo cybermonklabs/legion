@@ -62,6 +62,10 @@ func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts 
 	return js.AddConsumer(bus.Stream, config, opts...)
 }
 
+func (t *intakeTuning) historyTimeout() time.Duration {
+	return t.messageTimeout * 2 / 3
+}
+
 // IntakeOption sets a part of an intake's tuning a caller outside this package may set:
 // StartIntakes and NewHeldDurable take them.
 type IntakeOption func(*intakeTuning)

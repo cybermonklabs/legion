@@ -35,6 +35,8 @@ const issueCloseChecksText = " A close of an issue with a merged pull request is
 
 var errStaleCloseChecks = errors.New("close check inputs changed")
 
+type closeCheckProofsKey struct{}
+
 func closeCheckInputsChanged(key string) error {
 	return errorf(apicode.IssueChecksChanged, "%s cannot be done yet: the inputs to its Verification checks changed while Dispatch read them. Retry the close.", key)
 }
@@ -43,7 +45,7 @@ type closeCheckHead struct {
 	repo, pullRepo, sha, branch, linkedRepo string
 	base, merge                             string
 	number, rank, attribution               int
-	open, mergedTimeKnown                   bool
+	open, mergedTimeKnown, proven           bool
 	mergedAt                                int64
 }
 
@@ -173,6 +175,7 @@ func closeCheckBasisOf(repo *string, heads []delivery.AttributedHead) closeCheck
 			repo: head.Repo, pullRepo: head.PullRepo, sha: head.HeadSHA, branch: head.ApplicabilityBranch(), linkedRepo: head.LinkedRepo,
 			base: head.BaseRef, merge: head.MergeCommitSHA,
 			number: head.Number, rank: head.MergeRank, attribution: head.AttributionRule, open: head.Open,
+			proven: head.Proven,
 		}
 		if head.MergedAt != nil {
 			identity.mergedTimeKnown, identity.mergedAt = true, head.MergedAt.UnixMicro()
@@ -217,6 +220,8 @@ type closeCheckRead struct {
 	deploys      map[string]currentDeploysAnswer
 	commits      map[[3]string]comparedBranchCommit
 	defaults     map[string]defaultBranchAnswer
+	headProofs   map[headProof]struct{}
+	answers      delivery.HeadAnswers
 	refusal      error
 }
 
@@ -245,7 +250,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if inputs.artifact == "" {
 		return read, nil
 	}
-	results, reader, err := s.readIssueChecks(store.WithoutBeforeCommit(ctx), key, noCommitNamed, nil, nil, nil)
+	results, reader, err := s.readIssueChecks(context.WithValue(store.WithoutBeforeCommit(ctx), closeCheckProofsKey{}, true), key, noCommitNamed, nil, nil, nil)
 	if err != nil {
 		read.refusal = err
 		return read, nil
@@ -253,7 +258,10 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if reader != nil {
 		read.deploys = reader.deploys
 		read.commits = reader.commits
-		if !reader.readOnly {
+		read.headProofs = reader.headProofs
+		if reader.readOnly {
+			read.answers = reader.answers
+		} else {
 			read.defaults = reader.defaults
 		}
 	}
@@ -278,6 +286,25 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 	}
 	if read.basisRefused || !read.inputs.equal(inputs) {
 		return false, errStaleCloseChecks
+	}
+	proofs := make(map[string]map[headProof]struct{})
+	for used := range read.headProofs {
+		current, held := proofs[used.issue]
+		if !held {
+			heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, used.issue, read.answers, nil)
+			if err != nil {
+				return false, err
+			}
+			current = make(map[headProof]struct{}, len(heads))
+			for _, head := range heads {
+				current[headProof{issue: used.issue, repo: strings.ToLower(head.RowRepo()), commit: head.HeadSHA,
+					number: head.Number, proven: head.Proven}] = struct{}{}
+			}
+			proofs[used.issue] = current
+		}
+		if _, holds := current[used]; !holds {
+			return false, errStaleCloseChecks
+		}
 	}
 	for repo, before := range read.deploys {
 		if before.err != nil {

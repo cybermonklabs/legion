@@ -500,7 +500,7 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(pull.commitStatus)
 				return
 			}
-			encodeFixture(f.t, w, []any{})
+			encodeFixture(f.t, w, []any{map[string]any{"sha": pull.sha(), "commit": map[string]any{"message": "Go on with the work"}}})
 			return
 		case "GET " + pull.eventsPath():
 			f.serveEvents(w, r, n)

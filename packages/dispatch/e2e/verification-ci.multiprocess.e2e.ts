@@ -159,8 +159,10 @@ Every check of the document is listed.
     },
   });
   await sql(
-    `INSERT INTO pull_request_heads (repo, number, head_sha, state, issue_key, attribution_source, title, checked_at)
-     VALUES ('${repository}', 7, '${head}', 'open', '${issue.key}', 'title_body', '${issue.key} the tab', now())`
+    `INSERT INTO pull_request_heads (repo, number, head_sha, state, issue_key, attribution_source, title, checked_at,
+       attribution_whole_read_at)
+     VALUES ('${repository}', 7, '${head}', 'open', '${issue.key}', 'title_body', '${issue.key} the tab', now(),
+       clock_timestamp())`
   );
   await activateCILane();
   await feedHead(run);

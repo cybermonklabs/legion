@@ -42,7 +42,7 @@ const headWaitMs = 30_000;
 const intakeBindWaitMs = 60_000;
 const pollMs = 250;
 
-const attributionRuleVersion = 18;
+const attributionRuleVersion = 20;
 
 const person = "alice";
 const session = "verification-results-e2e";
@@ -857,6 +857,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
           head_repo: repo,
           head_sha: envelope.head,
           merged: false,
+          messages: ["Go on with the work\n"],
           state: "open",
           title: envelope.title,
         },
@@ -938,6 +939,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
       head_repo: repo,
       head_sha: commits.attributionStoredOpen,
       merged: false,
+      messages: ["Go on with the work\n"],
       state: "open",
       title: `${child} the stored open pull request`,
     },
@@ -945,6 +947,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
       head_repo: repo,
       head_sha: commits.attributionStoredMerged,
       merged: true,
+      messages: ["Go on with the work\n"],
       state: "closed",
       title: `${child} the stored merged pull request`,
     },
@@ -958,10 +961,10 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
       databaseUrl,
       `insert into pull_request_heads
          (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
-          title, url, attribution_rule)
+          title, url, attribution_rule, attribution_whole_read_at)
        values ('${repo}', ${row.number}, '${row.head}', 'legion/${child}', 'main', '${row.state}',
           '${parent}', 'title_body', 'the stored pull request #${row.number}',
-          'https://github.com/${repo}/pull/${row.number}', 1)`
+          'https://github.com/${repo}/pull/${row.number}', 1, clock_timestamp())`
     );
     note(`#${row.number} is stored ${row.state}, credited to ${parent} by title_body under rule 1`);
   }
@@ -1420,7 +1423,8 @@ async function deliveryProof(
         .join(", ");
       await sql(`update delivery_pull_requests set issue_key = ${sqlText(oldOwner)},
         ${assignments}, partial = ${path === "partial completion"}, attribution_inputs_stale = false,
-        attribution_checked_at = null
+        attribution_checked_at = null,
+        updated_at = greatest(clock_timestamp(), updated_at + interval '1 microsecond')
         where repo = ${sqlText(repo)} and number = ${number}`);
       await awaitSQL(
         `select not partial and attribution_title_keys is not null and attribution_checked_at is not null
