@@ -18,8 +18,9 @@ const childStatusRightsText = "In projects the parent-status rule lists, a statu
 	"needs a person (a person's own credential, not a person's pod token), the child's proven project controller, " +
 	"or (while it is still unstarted and unpaused) a proven architect above it in its Legion tree setting it to todo. " +
 	"The daemon keeps lifecycle writes for children already in Todo or in flight, not moves to backlog, icebox or " +
-	"triage. A move of a Legion root to backlog also needs a person or its proven controller. A refusal is " +
-	"403 STATUS_WRITE_NOT_PERMITTED. " +
+	"triage. A move of a Legion root to backlog also needs a person or its proven controller. A move of an issue " +
+	"carrying the legion label out of backlog, icebox or triage needs a person or the project's daemon token: a " +
+	"stopped Legion root resumes only on a person's own move. A refusal is 403 STATUS_WRITE_NOT_PERMITTED. " +
 	"An event for an actual transition by a proven project status controller carries status_role: controller. "
 
 const legionLabelRightsText = "Removing the legion label (case-insensitive) needs a person (a person's own " +
@@ -60,6 +61,19 @@ func checkLegionLabelRemoval(ctx context.Context, q queryer, writer issueWriter,
 
 func legionLabelRefusal(key string) error {
 	return errorf(apicode.LegionLabelNotPermitted, "%s keeps its legion label: only a person or its project controller can remove it.", key)
+}
+
+var stoppedRootStatuses = append(slices.Clone(model.IssueStatusesParked), model.IssueStatusTriage)
+
+func checkStoppedRootResume(writer issueWriter, step issueWriteStep, labels []string) error {
+	if !step.changesStatus() || !carriesLegion(labels) || !slices.Contains(stoppedRootStatuses, step.statusBefore) ||
+		slices.Contains(stoppedRootStatuses, *step.statusAfter) {
+		return nil
+	}
+	if personOrStatusRepair(writer) || writer.provesProjectDaemon(step.project) {
+		return nil
+	}
+	return statusWriteRefusal(fmt.Sprintf("%s stays %s: a stopped Legion root resumes only on a person's own move; tell the person.", step.key, step.statusBefore))
 }
 
 type statusAuthorization struct {

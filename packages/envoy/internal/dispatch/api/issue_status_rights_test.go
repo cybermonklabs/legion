@@ -471,6 +471,37 @@ func TestOnlyAPersonOrTheControllerRemovesTheLegionLabel(t *testing.T) {
 	}
 }
 
+func TestOnlyAPersonOrTheDaemonMovesAStoppedLegionRootOutOfBacklogIceboxOrTriage(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	architect := rig.provenSession(t, childStatusArchitect)
+	controller := rig.provenSession(t, childStatusController)
+	const worker = "ses-legion-worker"
+	for _, stopped := range []string{"backlog", "icebox", "triage"} {
+		t.Run(stopped, func(t *testing.T) {
+			issue := rig.issue(t, []string{"legion"}, "", stopped)
+			rig.publishRoles(t, issue, architectOf(childStatusArchitect), issueRoleHolder{Role: "implementer", Session: worker})
+			path := "/api/v1/issues/" + issue
+			before := childStatusSnapshotOf(t, rig, issue)
+			for _, as := range []legionCredential{architect, rig.provenSession(t, worker), controller} {
+				requireChildStatusRefusal(t, as.send(t, http.MethodPatch, path, map[string]any{"status": "todo"}), "STATUS_WRITE_NOT_PERMITTED", "person")
+				requireChildStatusUnchanged(t, rig, before, issue)
+			}
+			requireTaken(t, "a move that keeps the root stopped", architect.send(t, http.MethodPatch, path, map[string]any{"title": "Still stopped"}), http.StatusOK)
+			requireTaken(t, "the daemon carries out a person's approval", rig.credential(t, legionDaemonToken).send(t, http.MethodPatch, path,
+				map[string]any{"status": "todo"}), http.StatusOK)
+			requireTaken(t, "stop it again", rig.asPerson(t, http.MethodPatch, path, map[string]any{"status": stopped}), http.StatusOK)
+			requireTaken(t, "a person resumes it", rig.credential(t, "a personal token holding person").send(t, http.MethodPatch, path,
+				map[string]any{"status": "todo"}), http.StatusOK)
+		})
+	}
+	t.Run("control: an unlabelled issue", func(t *testing.T) {
+		issue := rig.issue(t, []string{"keep"}, "", "backlog")
+		requireTaken(t, "a session moves an issue Legion does not run", architect.send(t, http.MethodPatch, "/api/v1/issues/"+issue,
+			map[string]any{"status": "todo"}), http.StatusOK)
+	})
+}
+
 func TestAReplacedManagersStatusWriteCommitsNothing(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
