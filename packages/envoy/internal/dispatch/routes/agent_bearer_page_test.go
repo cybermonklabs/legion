@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -907,7 +908,7 @@ func (rig *agentBearerRig) readMark(t *testing.T) *int {
 }
 
 func (rig *agentBearerRig) documentURL(document string) string {
-	return "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/ws/doc/" + document + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	return "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/ws/doc/" + document + "?" + schemapage.Query()
 }
 
 func (rig *agentBearerRig) openDocument(t *testing.T, header http.Header) (*documentPeer, string) {

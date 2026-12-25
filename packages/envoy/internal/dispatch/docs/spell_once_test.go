@@ -45,9 +45,7 @@ func seedPastTheBound() (seed, stored string) {
 // (repairSpellings): the base spelled its read four times, rendering it, finding its losses, in the
 // repair's transaction and once more to version the repaired read. A seed whose spelling with no
 // bound passes the bound spells once, within the bound (seedInForm): the base spelled it with no
-// bound first. An edit request whose spelling's update would pass the decode cap spells its tree
-// once, before its lock: the tree as written that the write stores beside that spelling's
-// rendering is taken from it (asWrittenSpelling), both before the lock and under it.
+// bound first.
 //
 //nolint:paralleltest // it records every spelling the package makes (documentSpellings).
 func TestAWriteSpellsEachOfItsTreesOnce(t *testing.T) {
@@ -80,6 +78,15 @@ func TestAWriteSpellsEachOfItsTreesOnce(t *testing.T) {
 			t.Fatalf("the seed spelled %d trees, want one, within the bound:\n%s", len(spelled), renderedList(spelled))
 		}
 	})
+}
+
+// An edit request whose spelling's update would pass the decode cap spells its tree once, before
+// its lock: the tree as written that the write stores beside that spelling's rendering is taken
+// from it (asWrittenSpelling), both before the lock and under it. It is a case of its own so that
+// the case cap counts the time of its history near the decode cap apart from the other writes'.
+//
+//nolint:paralleltest // it records every spelling the package makes (documentSpellings).
+func TestAnEditRequestPastTheDecodeCapSpellsItsTreeOnce(t *testing.T) {
 	t.Run("an edit request whose spelling's update would pass the decode cap", func(t *testing.T) {
 		service, artifactID, logs := roundTripService(t)
 		nearCapHistory(t, service, artifactID, insertRoom(t, parsed(t, "Inserted.\n").Children[0]))

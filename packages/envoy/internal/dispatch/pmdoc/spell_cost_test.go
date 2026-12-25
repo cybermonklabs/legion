@@ -135,9 +135,10 @@ func TestLongBlocksOfCandidatesAreSpelledWithinTheRestoresBudget(t *testing.T) {
 			roundTripHTML("<pre title=\"a\n```\">"), roundTripText(" a "), roundTripHTML("<pre title=\"a\n```\">"), roundTripText(" a "), roundTripCode("c")}, []*Node{
 			roundTripText("pre title a"), roundTripText(" a "), roundTripText("pre title a"), roundTripText(" a "), roundTripCode("c")}, true},
 	}
+	// The rows run one after another inside the case, so the case holds one parallel slot and waits
+	// for no other between its rows, which the case cap would count.
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			build := func(nodes []*Node) *Node {
 				var inline []*Node
 				for range 1000 {
