@@ -417,8 +417,9 @@ export interface CatchupStandIn {
    *  error, a tail check `unavailable` as a failed metadata read answers it, … */
   refuse<V extends ServedVerb>(verb: V, refusal: StandInRefusal<V>, times?: number): void;
   /** Answers every dead letter that names mailbox stream identity `identity` with `refusal`
-   *  from now on, as a catch-up that keeps no record of a stream it no longer serves. */
-  refuseDeadLettersOf(identity: string, refusal: CatchupRefusal): void;
+   *  from now on, as a catch-up that keeps no record of a stream it no longer serves; with no
+   *  `refusal`, answers them as usual again. */
+  refuseDeadLettersOf(identity: string, refusal?: CatchupRefusal): void;
   /** Holds the next `times` answers of `verb` until {@link release}; a held read stays the
    *  context's outstanding one. */
   hold(verb: ServedVerb, times?: number): void;
@@ -1840,7 +1841,8 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     },
     refuse: (verb, refusal, times = 1) => refusals.add(verb, refusal, times),
     refuseDeadLettersOf: (identity, refusal) => {
-      identityRefusals.set(identity, refusal);
+      if (refusal === undefined) identityRefusals.delete(identity);
+      else identityRefusals.set(identity, refusal);
     },
     hold: (verb, times = 1) => holds.add(verb, true, times),
     holdCommit: (times = 1) => commitHolds.add("register", true, times),

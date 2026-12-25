@@ -842,6 +842,7 @@ describe.skipIf(!takesStandInRows)(
         expect(lines).toHaveLength(1);
         expect(lines[0]).toContain("copy_not_found");
         expect(lines[0]).toContain("envelope_refused");
+        expect(lines[0]).toContain(refused.digest);
         expect(watch.writes.filter((write) => write.outcome === "refused")).toEqual([]);
       } finally {
         watch.stop();

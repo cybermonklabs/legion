@@ -8,9 +8,7 @@ import {
 import {
   AGENT_INPUT_REFUSED,
   agentInputSubject,
-  CATCHUP_REFUSAL_CODES,
   CATCHUP_REPLAY_HEADER,
-  type CatchupRefusalCode,
   decodeCatchup,
   ENVOY_MAILBOXES_STREAM,
   encodeCatchup,
@@ -136,6 +134,8 @@ const DEAD_GONE = sessionUser("sess-protocol-dead-gone");
 const DEAD_BAD = sessionUser("sess-protocol-dead-bad");
 const DEAD_RETRIED = sessionUser("sess-protocol-dead-retried");
 const DEAD_RESTORED = sessionUser("sess-protocol-dead-restored");
+const DEAD_RETIRED = sessionUser("sess-protocol-dead-retired");
+const DEAD_UNKNOWN = sessionUser("sess-protocol-dead-unknown");
 /** Another session, whose copies raise the restored stream's sequences in DEAD_RESTORED's row. */
 const DEAD_FILLER = sessionUser("sess-protocol-dead-filler");
 const ROLE = "reviewer";
@@ -1640,7 +1640,15 @@ describe.skipIf(!takesStandInRows)(
   "the native session's dead-letter cases d1 to d4, on the catch-up stand-in",
   () => {
     const cluster = nativeCluster(clusterDirectory, {
-      sessions: [DEAD_GONE, DEAD_BAD, DEAD_RETRIED, DEAD_RESTORED, DEAD_FILLER],
+      sessions: [
+        DEAD_GONE,
+        DEAD_BAD,
+        DEAD_RETIRED,
+        DEAD_UNKNOWN,
+        DEAD_RETRIED,
+        DEAD_RESTORED,
+        DEAD_FILLER,
+      ],
     });
     const periods = nativePeriods();
     const sessions: NativeSession[] = [];
@@ -1694,12 +1702,16 @@ describe.skipIf(!takesStandInRows)(
         .filter((line) => line.startsWith("ERROR ") && line.includes(` mailbox_seq ${seq} `));
     }
 
+    /** The refusals that end a dead letter with no record. */
+    type Ending = "copy_not_found" | "bad_request";
+
     /** The counts of the refusals that ended a dead letter: `code` once where one is given, and
      *  no other. */
-    function endedBy(code?: CatchupRefusalCode): Record<CatchupRefusalCode, number> {
-      return Object.fromEntries(
-        CATCHUP_REFUSAL_CODES.map((each) => [each, each === code ? 1 : 0])
-      ) as Record<CatchupRefusalCode, number>;
+    function endedBy(code?: Ending): Record<Ending, number> {
+      return {
+        copy_not_found: code === "copy_not_found" ? 1 : 0,
+        bad_request: code === "bad_request" ? 1 : 0,
+      };
     }
 
     /** d1 and d2's pass: the dead letter of `refused` was asked once, under the frame's stream
@@ -1709,7 +1721,7 @@ describe.skipIf(!takesStandInRows)(
       user: NativeSessionUser,
       started: Awaited<ReturnType<typeof begin>>,
       copies: Awaited<ReturnType<typeof refusedThenFurther>>,
-      code: CatchupRefusalCode,
+      code: Ending,
       watch: Awaited<ReturnType<typeof watchPosition>>,
       errors: ErrorSpy
     ) {
@@ -1733,6 +1745,7 @@ describe.skipIf(!takesStandInRows)(
       expect(lines).toHaveLength(1);
       expect(lines[0]).toContain(code);
       expect(lines[0]).toContain("envelope_refused");
+      expect(lines[0]).toContain(refused.digest);
       expect(watch.writes.filter((write) => write.outcome === "refused")).toEqual([]);
     }
 
@@ -1832,7 +1845,57 @@ describe.skipIf(!takesStandInRows)(
       }
     });
 
-    test("(d4) a dead letter answered unavailable, with ENVOY_MAILBOXES then restored under a new identity that holds another copy of the session at its sequence, ends with no outcome once the library holds the new identity, and no request names the earlier one after that: the host gets the other copy, no dead letter is stored for it, and the copy the rebuild stores again is refused again, with a dead letter under the new identity", async () => {
+    // A refusal `retired` names the retirement record in force, which the contracts require.
+    for (const [user, refusal] of [
+      [DEAD_RETIRED, { code: "retired", retirement_seq: 1 }],
+      [DEAD_UNKNOWN, { code: "unknown" }],
+    ] as const) {
+      const { code } = refusal;
+      test(`(d7, ${code}) a dead letter answered ${code} passes no copy: the context registers again, meets the copy again and dead-letters it, and only then does the position pass it`, async () => {
+        const { refused, further } = await refusedThenFurther(user);
+        catchup.refuse("deadletter", refusal);
+        const watch = await watchPosition(harness, user);
+        try {
+          const { host, session } = await begin(user);
+          await until("the dead letter stored", () => catchup.deadLettersOf(user).length > 0);
+          await positionWhen(harness, user, "the position past the further copy", (p) => {
+            return p.mailbox_seq >= further.seq;
+          });
+          expect(catchup.requestsOf("register", user).length).toBeGreaterThan(1);
+          const requests = catchup.requestsOf("deadletter", user);
+          expect(requests).toHaveLength(2);
+          for (const { request } of requests) {
+            expect(request).toMatchObject({
+              mailbox_seq: refused.seq,
+              mailbox_stream_id: await cluster.mailboxStreamId(),
+              reason: "envelope_refused",
+            });
+          }
+          const [letter, ...more] = catchup.deadLettersOf(user);
+          expect(more).toEqual([]);
+          expect(letter?.record.mailbox_seq).toBe(refused.seq);
+          expect(letter?.positionBeforeStore?.mailbox_seq ?? 0).toBeLessThan(refused.seq);
+          // The first write at each copy's sequence: the further copy's call may have gone before
+          // the context registered again, and the host then answers it already-applied.
+          const firstWrites = new Map<number, string | undefined>();
+          for (const write of watch.writes) {
+            if (![refused.seq, further.seq].includes(write.mailbox_seq)) continue;
+            if (!firstWrites.has(write.mailbox_seq)) {
+              firstWrites.set(write.mailbox_seq, write.outcome);
+            }
+          }
+          expect([...firstWrites.keys()]).toEqual([refused.seq, further.seq]);
+          expect(firstWrites.get(refused.seq)).toBe("refused");
+          expect(firstWrites.get(further.seq)).toMatch(/^(handled|repeat)$/);
+          expect(shown(host, user.sid)).toEqual([further.digest]);
+          expect(session.counters().deadLetterRefusals).toEqual(endedBy());
+        } finally {
+          watch.stop();
+        }
+      });
+    }
+
+    test("(d4) a dead letter answered unavailable, with ENVOY_MAILBOXES then restored under a new identity that holds another copy of the session at its sequence, ends with no outcome once the library holds the new identity: no request names the earlier identity after that, the copy_not_found that comes late for the request out before changes nothing, the host gets the other copy, no dead letter is stored for it, and the copy the rebuild stores again is refused again, with a dead letter under the new identity", async () => {
       const retryAfterMs = 7_000;
       const { clock, host, session } = await begin(DEAD_RESTORED);
       await positionWhen(harness, DEAD_RESTORED, "the context activated", (p) => p.read_seq > 0);
@@ -1855,6 +1918,13 @@ describe.skipIf(!takesStandInRows)(
           catchup.requestsOf("deadletter", DEAD_RESTORED).length === 1 &&
           clock.pending().some((timer) => timer.ms === retryAfterMs)
       );
+      // The request asked again after the interval stays unanswered while the stream is replaced.
+      catchup.defer("deadletter");
+      clock.advance(retryAfterMs);
+      await until(
+        "the dead letter asked again",
+        () => catchup.requestsOf("deadletter", DEAD_RESTORED).length === 2
+      );
       const watch = await watchPosition(harness, DEAD_RESTORED);
       try {
         const newIdentity = await cluster.replaceMailboxes();
@@ -1866,11 +1936,17 @@ describe.skipIf(!takesStandInRows)(
         await until("the library holds the new identity", () =>
           watch.writes.some((write) => write.mailbox_stream_id === newIdentity)
         );
-        expect(catchup.requestsOf("deadletter", DEAD_RESTORED)).toHaveLength(1);
-        clock.advance(retryAfterMs);
+        // The request out since before is answered now, as catch-up answers it under the new
+        // identity: copy_not_found, since it names another.
+        catchup.refuseDeadLettersOf(oldIdentity);
+        expect(catchup.release("deadletter")).toBe(1);
         await until("the other copy shown", () =>
           shown(host, DEAD_RESTORED.sid).includes(other.digest)
         );
+        catchup.refuseDeadLettersOf(oldIdentity, {
+          code: "unavailable",
+          retry_after_ms: retryAfterMs,
+        });
         const again = await storeCopy(cluster, harness, DEAD_RESTORED, refusedCopy);
         expect(again.digest).toBe(refused.digest);
         await until(
@@ -1886,7 +1962,11 @@ describe.skipIf(!takesStandInRows)(
         });
         expect(
           catchup.requestsOf("deadletter", DEAD_RESTORED).map((record) => record.request)
-        ).toEqual([asked(refused.seq, oldIdentity), asked(again.seq, newIdentity)]);
+        ).toEqual([
+          asked(refused.seq, oldIdentity),
+          asked(refused.seq, oldIdentity),
+          asked(again.seq, newIdentity),
+        ]);
         expect(catchup.deadLettersOf(DEAD_RESTORED).map(({ record }) => record)).toEqual([
           expect.objectContaining({
             mailbox_seq: again.seq,

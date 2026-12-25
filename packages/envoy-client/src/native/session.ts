@@ -12,10 +12,8 @@ import {
 import {
   AGENT_INPUT_REFUSAL_CASES,
   type AgentInputRefusalCase,
-  CATCHUP_REFUSAL_CODES,
   type CatchupFramesResult,
   type CatchupRefusal,
-  type CatchupRefusalCode,
   type CatchupTailRegistration,
   type CatchupTailResult,
   type EnvoyContextBinding,
@@ -331,10 +329,9 @@ export interface NativeSessionCounters {
   /** The copies that wait for a newer reader because their envelope names a newer format, each
    *  counted once. */
   readonly newerFormat: number;
-  /** Dead letters that a refusal no retry changes ended, by its code (`copy_not_found` for a copy
-   *  gone from the stream or of another stream identity, `bad_request`): the copy passes with no
-   *  dead letter. */
-  readonly deadLetterRefusals: Readonly<Record<CatchupRefusalCode, number>>;
+  /** Dead letters that `copy_not_found` (a copy gone from the stream or of another stream
+   *  identity) or `bad_request` ended, by that code: the copy passes with no dead letter. */
+  readonly deadLetterRefusals: Readonly<Record<DeadLetterRefusal, number>>;
   /** The role adapter's drops. */
   readonly roles: Readonly<Record<RoleDropReason, number>>;
   /** The role receipts' counts. */
@@ -489,9 +486,17 @@ interface InheritedAttempt {
   answer?: InheritedReadAnswer;
 }
 
-/** What an item that goes alone made of itself: done, wait for the host, or park its order behind
- *  a copy only a newer reader can read, which no retry of this reader moves. */
-type Handled = "done" | "wait" | "parked";
+/** What an item that goes alone made of itself: done, wait for the host, park its order behind
+ *  a copy only a newer reader can read, which no retry of this reader moves, or recover the
+ *  context's registration, which meets the item again. */
+type Handled = "done" | "wait" | "parked" | "recover";
+
+/** How a refused copy's dead letter ended (`deadLetter`). */
+type DeadLetterEnd = "stored" | "passed" | "recover";
+
+/** The refusals of a dead letter that end it with no record, by which the copy passes. */
+const DEAD_LETTER_REFUSALS = ["copy_not_found", "bad_request"] as const;
+type DeadLetterRefusal = (typeof DEAD_LETTER_REFUSALS)[number];
 
 /**
  * The most calls of the context's own order out at once: its copies' handle calls, and the dead
@@ -501,9 +506,9 @@ type Handled = "done" | "wait" | "parked";
  */
 const HANDLE_CALLS_IN_FLIGHT = 16;
 
-/** What a started item's call came to: `wait`, or the receipt it writes once every item started
- *  before it wrote its own. */
-type Answered = "wait" | (() => Promise<void> | void);
+/** What a started item's call came to: `wait`, `recover`, or the receipt it writes once every
+ *  item started before it wrote its own. */
+type Answered = "wait" | "recover" | (() => Promise<void> | void);
 
 /** How the drain takes an item: alone, once nothing it started is out, or started beside the items
  *  out, a `call` among them counting toward HANDLE_CALLS_IN_FLIGHT. */
@@ -775,7 +780,7 @@ class Session implements NativeSession {
   /** The orders (`orderOf`) parked behind a copy only a newer reader reads, which the host was
    *  told of. */
   private readonly parked = new Set<string>();
-  private readonly deadLetterRefusals = zeroCounts(CATCHUP_REFUSAL_CODES);
+  private readonly deadLetterRefusals = zeroCounts(DEAD_LETTER_REFUSALS);
   private presenceFailures = 0;
   /** The presence each put writes, made once at the start (`presenceEntry`). */
   private presence: PresenceEntry | undefined;
@@ -2293,7 +2298,8 @@ class Session implements NativeSession {
       const verified = this.verifyCopy(accepted);
       if ("newerFormat" in verified) return this.parkBehind(accepted, verified.newerFormat);
       if ("refused" in verified) {
-        if (!(await this.deadLetter(accepted, verified.refused))) return "done";
+        const end = await this.deadLetter(accepted, verified.refused);
+        if (end !== "stored") return end === "recover" ? "recover" : "done";
       } else if ((await this.show(accepted, verified.origin)) === "wait") {
         return "wait";
       }
@@ -2401,6 +2407,10 @@ class Session implements NativeSession {
           await this.waitOut();
           return;
         }
+        if (answered === "recover") {
+          await this.recoverOut();
+          return;
+        }
         await answered();
         this.started.shift();
         this.dequeue(head.work);
@@ -2416,7 +2426,7 @@ class Session implements NativeSession {
     started.answered.then(
       (answered) => {
         started.settled = true;
-        if (answered === "wait") this.callStopped = true;
+        if (answered === "wait" || answered === "recover") this.callStopped = true;
       },
       () => {
         started.settled = true;
@@ -2437,6 +2447,10 @@ class Session implements NativeSession {
       this.holdForHost();
       return false;
     }
+    if (handled === "recover") {
+      this.recover();
+      return false;
+    }
     this.dequeue(work);
     return true;
   }
@@ -2452,6 +2466,19 @@ class Session implements NativeSession {
     this.started = [];
     this.callStopped = false;
     this.holdForHost();
+  }
+
+  /**
+   * The first started item, a dead letter, was refused `retired` or `unknown`: the context
+   * registers again (`recover`). The drain lets every later call settle, keeps every started item
+   * queued, writes none of their receipts, and hands them over again from the refused copy once
+   * the context is registered.
+   */
+  private async recoverOut(): Promise<void> {
+    await Promise.allSettled(this.started.map((started) => started.answered));
+    this.started = [];
+    this.callStopped = false;
+    this.recover();
   }
 
   private holdForHost(): void {
@@ -2543,9 +2570,13 @@ class Session implements NativeSession {
       return {
         call: true,
         start: () =>
-          this.deadLetter(accepted, read.refused).then((stored) => async () => {
-            if (stored) await this.commitCopy(accepted, "refused");
-          }),
+          this.deadLetter(accepted, read.refused).then((end) =>
+            end === "recover"
+              ? "recover"
+              : async () => {
+                  if (end === "stored") await this.commitCopy(accepted, "refused");
+                }
+          ),
       };
     }
     return {
@@ -2803,38 +2834,45 @@ class Session implements NativeSession {
   /**
    * Sends the dead letter of the refused copy `accepted`, by its sequence and the mailbox stream
    * identity of its frame, until the catch-up service stores it: the same request again after a
-   * retry refusal's interval or a lost answer. True once it is durable; false when the session
-   * stopped, when the session holds another mailbox identity than the frame's, whose read brings
-   * the copy again to be refused again, or when a refusal no retry changes ended it
-   * (`copy_not_found` for a copy gone from the stream or of another identity, `bad_request`): no
-   * dead letter can exist, so the refusal is counted by its code and logged, and the copy passes
-   * with no `refused` record.
+   * retry refusal's interval or a lost answer. `stored` once it is durable. `passed`, with nothing
+   * written, when the session stopped; when it holds another mailbox identity than the frame's,
+   * before a request or when its answer comes, since the new stream's read brings the copy again;
+   * or when `copy_not_found` (a copy gone from the stream or of another identity) or `bad_request`
+   * ended it: no dead letter can exist, so the refusal is counted by its code and logged, and the
+   * copy passes with no `refused` record. `recover` when it was refused `retired` or `unknown`,
+   * which speak of the context: nothing passes the copy, and the context registers again and meets
+   * the copy again. Any other refusal fails the session.
    */
   private async deadLetter(
     accepted: AcceptedCopy,
     refusal: RoleReceiptRequestRefusal
-  ): Promise<boolean> {
+  ): Promise<DeadLetterEnd> {
     const client = this.client as CatchupClient;
     const requestId = client.newRequestId();
     const { sequence, mailbox_stream_id, item } = accepted.frame;
     const body = { mailbox_seq: Number(sequence), mailbox_stream_id, ...refusal };
-    for (;;) {
-      if (this.stopped) return false;
+    const anotherIdentity = () => {
       const held = this.acceptance?.heldIdentity();
-      if (held !== undefined && held !== mailbox_stream_id) return false;
+      return held !== undefined && held !== mailbox_stream_id;
+    };
+    for (;;) {
+      if (this.stopped || anotherIdentity()) return "passed";
       const outcome = await client.send("deadletter", requestId, body);
+      if (anotherIdentity()) return "passed";
       switch (outcome.type) {
         case "answer": {
           const reply = outcome.value;
-          if (!("refusal" in reply)) return true;
-          if (!isRetryRefusal(reply.refusal)) {
-            const { code } = reply.refusal;
+          if (!("refusal" in reply)) return "stored";
+          const { code } = reply.refusal;
+          if (isContextGone(reply.refusal)) return "recover";
+          if (code === "copy_not_found" || code === "bad_request") {
             this.deadLetterRefusals[code] += 1;
             console.error(
               `ERROR envoy native session ${this.session} context ${this.context}: catch-up refused the dead letter of the copy at mailbox_seq ${sequence} of ${mailbox_stream_id} with ${code} (the copy was refused ${refusal.reason}; publication digest ${item.copy.publication_digest}); it passes with no dead letter`
             );
-            return false;
+            return "passed";
           }
+          if (!isRetryRefusal(reply.refusal)) throw new RefusedRequest("deadletter", code);
           await this.sleep(reply.refusal.retry_after_ms);
           break;
         }
@@ -2844,7 +2882,7 @@ class Session implements NativeSession {
         case "lost":
           break;
         case "closed":
-          return false;
+          return "passed";
       }
     }
   }
