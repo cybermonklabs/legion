@@ -2,6 +2,7 @@ package mergebot
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -21,11 +22,20 @@ type GroupTester interface {
 	step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error)
 }
 
-func (b *Bot) newStagingTester() string {
-	if b.NewStagingTester == TesterBuild && b.BuildTester != nil {
-		return TesterBuild
+// newStagingTester is the tester of a staging that starts now. A bot set to the build-service
+// tester with no build-service tester starts no staging: a staging of that tester never runs on
+// GitHub's.
+func (b *Bot) newStagingTester() (string, error) {
+	switch b.NewStagingTester {
+	case TesterBuild:
+		if b.BuildTester == nil {
+			return "", errBuildTesterMissing
+		}
+		return TesterBuild, nil
+	case "", TesterGitHub:
+		return TesterGitHub, nil
 	}
-	return TesterGitHub
+	return "", fmt.Errorf("dispatch: merge bot: no tester %q", b.NewStagingTester)
 }
 
 func (b *Bot) testerOf(s Staging) GroupTester {

@@ -7,6 +7,7 @@ jq -n --arg commit "$MB_COMMIT" --arg base "$MB_BASE" --arg options "$MB_BAZEL_O
 	($split | split("\n") | map(select(. != "") | split(" ") | {part: (.[0] | tonumber), label: .[1]})) as $rows |
 	{commit: $commit, base: $base, bazel_options: ($options | split(" ") | map(select(. != ""))), base_files: $files[0],
 	 targets_sha256: $sha, targets: $targets,
-	 parts: [range(1; $parts + 1) as $p | {part: $p, arch: "amd64", targets: [$rows[] | select(.part == $p) | .label]}]}' >"$out/plan.json"
+	 parts: ([range(1; $parts + 1) as $p | {part: $p, arch: "amd64", targets: [$rows[] | select(.part == $p) | .label]}]
+		+ ([$rows[] | select(.part == $parts + 1) | .label] as $arm | if $arm == [] then [] else [{part: ($parts + 1), arch: "arm64", targets: $arm}] end))}' >"$out/plan.json"
 mb_put plan.json "$out/plan.json"
 mb_manifest

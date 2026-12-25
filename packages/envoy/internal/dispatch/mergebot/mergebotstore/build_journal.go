@@ -39,9 +39,11 @@ func (s *Store) BuildEvents(ctx context.Context, repo string, staging uuid.UUID,
 	return s.buildEvents(ctx, `where repo=$1 and staging=$2 and push=$3 order by id`, repo, staging, push)
 }
 
-// BuildJobEvents is every event that names the Job, in the order of their writes.
-func (s *Store) BuildJobEvents(ctx context.Context, repo, job string) ([]mergebot.BuildEvent, error) {
-	return s.buildEvents(ctx, `where repo=$1 and job=$2 order by id`, repo, job)
+// BuildJobEvents is every event of the Job the API server named name, by its create's run key,
+// and every event that names name itself, in the order of their writes.
+func (s *Store) BuildJobEvents(ctx context.Context, repo, name string) ([]mergebot.BuildEvent, error) {
+	return s.buildEvents(ctx, `where repo=$1 and job in ($2, coalesce((select c.job from merge_bot_build_journal c
+ where c.repo=$1 and c.kind='job_created' and c.payload->>'Name'=$2 order by c.id limit 1), $2)) order by id`, repo, name)
 }
 
 func (s *Store) buildEvents(ctx context.Context, where string, args ...any) ([]mergebot.BuildEvent, error) {

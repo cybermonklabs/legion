@@ -56,7 +56,7 @@ func TestMergeBotStagingShowsTheBuildServiceRun(t *testing.T) {
 			},
 			2: {
 				{Kind: mergebot.BuildJobIntent, Job: "mbb-x-2-b-plan", Token: "t2", Role: mergebot.BuildRolePlan, Arch: "amd64"},
-				{Kind: mergebot.BuildJobCreated, Job: "mbb-x-2-b-plan", UID: "uid-m2"},
+				{Kind: mergebot.BuildJobCreated, Job: "mbb-x-2-b-plan", Name: "mbb-x-2-b-plan-q7x2k", UID: "uid-m2"},
 				{Kind: mergebot.BuildJobAdmitted, Job: "mbb-x-2-b-plan", Worker: "dispatch"},
 				{Kind: mergebot.BuildJobWorker, Job: "mbb-x-2-b-plan", UID: "uid-w"},
 				{Kind: mergebot.BuildPodSeen, Job: "mbb-x-2-b-plan", Pod: &mergebot.BuildPod{Name: "p", UID: "uid-p", OwnerUID: "uid-w", Phase: "Running"}},
@@ -82,7 +82,7 @@ func TestMergeBotStagingShowsTheBuildServiceRun(t *testing.T) {
 		t.Fatalf("second push's run %+v", second)
 	}
 	job := second.Jobs[0]
-	if job.End != "complete" || job.Worker != "dispatch" || job.WorkerUID != "uid-w" || len(job.Pods) != 1 || job.Pods[0].Phase != "Succeeded" ||
+	if job.Name != "mbb-x-2-b-plan-q7x2k" || job.Run != "mbb-x-2-b-plan" || job.End != "complete" || job.Worker != "dispatch" || job.WorkerUID != "uid-w" || len(job.Pods) != 1 || job.Pods[0].Phase != "Succeeded" ||
 		job.Pods[0].EndedAt == nil || job.ManifestDigest != strings.Repeat("a", 64) || job.Objects[0].Generation != 5 {
 		t.Fatalf("second push's Job %+v", job)
 	}

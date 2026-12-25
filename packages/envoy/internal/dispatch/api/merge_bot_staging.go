@@ -55,7 +55,10 @@ type mergeBotBuildRunV2 struct {
 }
 
 type mergeBotBuildJobV2 struct {
+	// Name is the name the API server gave the Job, empty before its create's answer; Run is its
+	// run key: its generateName prefix, its RT_RUN and its objects' directory.
 	Name           string                    `json:"name"`
+	Run            string                    `json:"run"`
 	Role           string                    `json:"role" enum:"plan,part"`
 	Part           int                       `json:"part"`
 	Arch           string                    `json:"arch"`
@@ -288,13 +291,13 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent) *mergeBotBuildRunV2 {
 			i = len(run.Jobs)
 			jobs[e.Job] = i
 			pods[e.Job] = map[string]int{}
-			run.Jobs = append(run.Jobs, mergeBotBuildJobV2{Name: e.Job, Role: e.Role, Part: e.Part, Arch: e.Arch, Token: e.Token, End: "running",
+			run.Jobs = append(run.Jobs, mergeBotBuildJobV2{Run: e.Job, Role: e.Role, Part: e.Part, Arch: e.Arch, Token: e.Token, End: "running",
 				Pods: []mergeBotBuildPodV2{}, Objects: []mergebot.BuildObjectRef{}})
 		}
 		j := &run.Jobs[i]
 		switch e.Kind {
 		case mergebot.BuildJobCreated:
-			j.ManagerUID = e.UID
+			j.Name, j.ManagerUID = e.Name, e.UID
 		case mergebot.BuildJobAdmitted:
 			j.Worker = e.Worker
 		case mergebot.BuildJobWorker:

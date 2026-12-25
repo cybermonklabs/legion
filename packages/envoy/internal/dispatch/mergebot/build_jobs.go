@@ -24,9 +24,12 @@ const (
 	// DefaultBuildMaxObject bounds each object of a run that Dispatch reads into memory.
 	DefaultBuildMaxObject = 256 << 20
 	// DefaultBuildMaxRun bounds the bytes of all of a run's objects that Dispatch holds at once.
-	DefaultBuildMaxRun    = 1 << 30
-	maxBuildManifestBytes = 4 << 20
-	maxBuildClaimBytes    = 4 << 10
+	DefaultBuildMaxRun = 1 << 30
+	// DefaultBuildArmPlatform is the platform whose compatibility the plan reads for a target that
+	// the native platform cannot run.
+	DefaultBuildArmPlatform = "@rules_go//go/platform:linux_arm64"
+	maxBuildManifestBytes   = 4 << 20
+	maxBuildClaimBytes      = 4 << 10
 	// BuildServiceWork is the work that a run with no result counts as cancelled, so the existing
 	// lost-runner path runs the same commit again and ends the staging at its third such end.
 	BuildServiceWork   = "build-service"
@@ -53,6 +56,7 @@ type BuildSettings struct {
 	Interval          time.Duration
 	MaxObjectBytes    int64
 	MaxRunBytes       int64
+	ArmPlatform       string
 	BazelOptions      []string
 	CacheKeyRef       string
 	WriterPin         map[string]WriterPin
@@ -80,6 +84,9 @@ func (s BuildSettings) WithDefaults() BuildSettings {
 	}
 	if s.MaxRunBytes == 0 {
 		s.MaxRunBytes = DefaultBuildMaxRun
+	}
+	if s.ArmPlatform == "" {
+		s.ArmPlatform = DefaultBuildArmPlatform
 	}
 	return s
 }
@@ -163,6 +170,7 @@ func (s BuildSettings) command(req buildJobRequest) string {
 		{"MB_PART", fmt.Sprint(req.Part)}, {"MB_PARTS", fmt.Sprint(req.Parts)}, {"MB_ARCH", req.Arch},
 		{"MB_PLAN_JOB", req.PlanJob}, {"MB_BUCKET", s.Bucket}, {"MB_PREFIX", s.Prefix},
 		{"MB_BAZEL_OPTIONS", strings.Join(s.BazelOptions, " ")}, {"MB_CACHE_KEY_REF", s.CacheKeyRef},
+		{"MB_ARM_PLATFORM", s.ArmPlatform},
 		{"MB_MAX_OBJECT_BYTES", fmt.Sprint(s.MaxObjectBytes)}, {"MB_MAX_RUN_BYTES", fmt.Sprint(s.MaxRunBytes)},
 	}
 	if pin, ok := s.WriterPin[req.Arch]; ok {
@@ -193,24 +201,40 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	if err := json.Unmarshal(template, &job); err != nil {
 		return nil, fmt.Errorf("build-service tester: the Job template: %w", err)
 	}
+	test, err := testContainer(job)
+	if err != nil {
+		return nil, err
+	}
+	env, _ := test["env"].([]any)
+	old := map[string]string{}
+	for _, e := range env {
+		entry, _ := e.(map[string]any)
+		name, _ := entry["name"].(string)
+		value, _ := entry["value"].(string)
+		old[name] = value
+	}
+	if old["RT_RUN"] == "" || old["RT_REF"] == "" {
+		return nil, errors.New("build-service tester: the Job template's test container has no RT_RUN or RT_REF")
+	}
+	// The route writes its run's name and ref into labels, annotations and the env of other
+	// containers too, so each occurrence becomes this Job's.
+	replacer := strings.NewReplacer(old["RT_RUN"], req.Name, old["RT_REF"], req.Commit)
+	job = replaceStrings(job, replacer).(map[string]any)
 	meta, _ := job["metadata"].(map[string]any)
 	if meta == nil {
 		meta = map[string]any{}
 		job["metadata"] = meta
 	}
-	delete(meta, "generateName")
+	// The manager's admission gives each build Job its name from generateName, and the journal
+	// binds the name and UID from the create's answer.
+	delete(meta, "name")
 	delete(meta, "uid")
 	delete(meta, "resourceVersion")
-	meta["name"] = req.Name
+	meta["generateName"] = req.Name + "-"
 	meta["namespace"] = s.Namespace
 	labels, _ := meta["labels"].(map[string]any)
 	if labels == nil {
 		labels = map[string]any{}
-	}
-	for k := range labels {
-		if k == "legion-remote-test/run" {
-			labels[k] = req.Name
-		}
 	}
 	labels[s.TokenLabel] = req.Token
 	meta["labels"] = labels
@@ -218,36 +242,70 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	if spec == nil {
 		return nil, errors.New("build-service tester: the Job template has no spec")
 	}
-	spec["activeDeadlineSeconds"] = int64(s.Deadline / time.Second)
+	deadline := int64(s.Deadline / time.Second)
+	spec["activeDeadlineSeconds"] = deadline
+	// The manager admits a build Job only where its pod template's deadline is no longer than the
+	// Job's own.
+	podTemplate, _ := spec["template"].(map[string]any)
+	podSpec, _ := podTemplate["spec"].(map[string]any)
+	if podSpec == nil {
+		return nil, errors.New("build-service tester: the Job template has no pod spec")
+	}
+	if current, ok := podSpec["activeDeadlineSeconds"].(float64); !ok || int64(current) > deadline {
+		podSpec["activeDeadlineSeconds"] = deadline
+	}
+	test, _ = testContainer(job)
+	set := map[string]string{"RT_REF": req.Commit, "RT_RUN": req.Name, "RT_CMD": s.command(req)}
+	if _, ok := old["RT_STORE_KEY"]; ok {
+		set["RT_STORE_KEY"] = req.Name
+	}
+	env, _ = test["env"].([]any)
+	for _, e := range env {
+		entry, _ := e.(map[string]any)
+		name, _ := entry["name"].(string)
+		if v, ok := set[name]; ok {
+			entry["value"] = strings.ReplaceAll(v, "$", "$$")
+			delete(set, name)
+		}
+	}
+	for _, name := range []string{"RT_REF", "RT_RUN", "RT_CMD"} {
+		if v, ok := set[name]; ok {
+			env = append(env, map[string]any{"name": name, "value": strings.ReplaceAll(v, "$", "$$")})
+		}
+	}
+	test["env"] = env
+	return json.Marshal(job)
+}
+
+func testContainer(job map[string]any) (map[string]any, error) {
+	spec, _ := job["spec"].(map[string]any)
 	podTemplate, _ := spec["template"].(map[string]any)
 	podSpec, _ := podTemplate["spec"].(map[string]any)
 	containers, _ := podSpec["containers"].([]any)
-	found := false
 	for _, c := range containers {
-		container, _ := c.(map[string]any)
-		if container["name"] != buildTestContainer {
-			continue
+		if container, _ := c.(map[string]any); container["name"] == buildTestContainer {
+			return container, nil
 		}
-		found = true
-		set := map[string]string{"RT_REF": req.Commit, "RT_RUN": req.Name, "RT_CMD": s.command(req)}
-		env, _ := container["env"].([]any)
-		for _, e := range env {
-			entry, _ := e.(map[string]any)
-			name, _ := entry["name"].(string)
-			if v, ok := set[name]; ok {
-				entry["value"] = strings.ReplaceAll(v, "$", "$$")
-				delete(set, name)
-			}
-		}
-		for _, name := range []string{"RT_REF", "RT_RUN", "RT_CMD"} {
-			if v, ok := set[name]; ok {
-				env = append(env, map[string]any{"name": name, "value": strings.ReplaceAll(v, "$", "$$")})
-			}
-		}
-		container["env"] = env
 	}
-	if !found {
-		return nil, fmt.Errorf("build-service tester: the Job template has no container %q", buildTestContainer)
+	return nil, fmt.Errorf("build-service tester: the Job template has no container %q", buildTestContainer)
+}
+
+// replaceStrings applies r to every string of a decoded JSON value, map keys included.
+func replaceStrings(v any, r *strings.Replacer) any {
+	switch v := v.(type) {
+	case string:
+		return r.Replace(v)
+	case []any:
+		for i := range v {
+			v[i] = replaceStrings(v[i], r)
+		}
+		return v
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, e := range v {
+			out[r.Replace(k)] = replaceStrings(e, r)
+		}
+		return out
 	}
-	return json.Marshal(job)
+	return v
 }

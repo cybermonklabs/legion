@@ -94,6 +94,7 @@ go_test(
         "bot_view_takes_test.go",
         "bot_window_test.go",
         "build_command_test.go",
+        "build_jobs_test.go",
         "build_owned_test.go",
         "build_rig_test.go",
         "build_run_test.go",
