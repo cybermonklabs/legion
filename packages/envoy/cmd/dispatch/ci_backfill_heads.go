@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -74,9 +75,13 @@ func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, statuse
 		return false, err
 	}
 	if statusesOnly {
-		return head.Known && !head.Whole(), nil
+		return (head.Known || slices.ContainsFunc(head.Missing, heldBehindReceipt)) && !head.Whole(), nil
 	}
 	return !head.Known || !head.Whole(), nil
+}
+
+func heldBehindReceipt(gap cievents.Gap) bool {
+	return gap.Reason == cievents.GapCICopyNotApplied && gap.FromStatus && gap.Name != ""
 }
 
 func heldContexts(ctx context.Context, pool *store.Pool, h backfillHead) (map[string]bool, error) {
@@ -89,7 +94,7 @@ func heldContexts(ctx context.Context, pool *store.Pool, h backfillHead) (map[st
 		want[held.Context] = true
 	}
 	for _, gap := range head.Missing {
-		if gap.Reason == cievents.GapCICopyNotApplied && gap.FromStatus && gap.Name != "" {
+		if heldBehindReceipt(gap) {
 			want[gap.Name] = true
 		}
 	}

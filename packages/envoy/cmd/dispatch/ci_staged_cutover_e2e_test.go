@@ -64,6 +64,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 	process := s.start("staged CI")
 	bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
+	s.proveReceiptCoverage()
 	key := bootReadsPulls[0].issue
 	process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
 		encodedBody(t, map[string]string{"name": "verification.md", "content": bootReadsVerification}), http.StatusCreated)
@@ -214,6 +215,12 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	bucket := ciStateBucket(t, s.natsURL)
 	process := s.start("keyless login")
 	bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
+	s.proveReceiptCoverage()
+	receipts, err := bus.Connect([]string{s.natsURL}, bus.WithName("keyless-serve"))
+	if err != nil {
+		t.Fatalf("connect NATS to read the receipt stream: %v", err)
+	}
+	t.Cleanup(receipts.Close)
 	pull := bootReadsPulls[0]
 	number := strconv.Itoa(pull.number)
 	key := cistore.Key(bootReadsOwner, bootReadsName, number, pull.head)
@@ -277,7 +284,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 		t.Fatalf("record the completed full backfill fixture: %v", err)
 	}
 	record(t)
-	if err := cievents.SetServing(ctx, s.database.Pool, 1, true); err != nil {
+	if err := cievents.SetServing(ctx, s.database.Pool, receipts, 1, true); err != nil {
 		t.Fatalf("enable event serving: %v", err)
 	}
 	t.Run("event serving", func(t *testing.T) {
@@ -289,7 +296,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	})
 
 	record(t)
-	if err := cievents.SetServing(ctx, s.database.Pool, 0, false); err != nil {
+	if err := cievents.SetServing(ctx, s.database.Pool, nil, 0, false); err != nil {
 		t.Fatalf("roll back to legacy serving: %v", err)
 	}
 	t.Run("after rollback", func(t *testing.T) {
