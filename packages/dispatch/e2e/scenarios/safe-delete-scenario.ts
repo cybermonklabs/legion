@@ -111,6 +111,7 @@ async function prepare(site: SafeDeleteScenarioContext, name: string): Promise<T
   const issue = await api<{ key: string }>(site, "/api/v1/issues", {
     project: site.project,
     title: name,
+    force: true,
     actor,
   });
   const issueKey = issue.body?.key;
