@@ -488,6 +488,12 @@ async function queueControl(env: Env, protectedArgs: string[]) {
       await picker.close();
     }
 
+    const unindexed = snapshot("c before exact-ID resume", env, privateHome, thread);
+    assert.equal(unindexed.default.threadRows.length, 0);
+    assertQueued(unindexed.private.queue, waiting, "queue-unloaded");
+    await plainResume(env, thread, "plain-exact-unindexed", "queue-unloaded");
+    assertQueued(snapshot("c after exact-ID resume", env, privateHome, thread).private.queue, waiting, "queue-unloaded");
+
     const defaultControl = await queueMessage(env, "queue-default-control", thread, []);
     const beforePlain = snapshot("b default control and private row both pending", env, privateHome, thread);
     assertQueued(beforePlain.default.queue, defaultControl, "queue-default-control");
