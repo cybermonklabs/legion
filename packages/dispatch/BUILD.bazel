@@ -116,6 +116,7 @@ web_test_shards(
     ),
     small = [
         "web/src/components/list",
+        "web/src/features/issues-across",
         "web/src/features/push",
     ],
 )
