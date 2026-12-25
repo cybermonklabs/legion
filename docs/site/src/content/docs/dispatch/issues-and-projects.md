@@ -476,6 +476,11 @@ stop working at once.
   check's words moved after the result was recorded. Adding, changing or removing only the check's
   `branches` does not move its words.
   A retracted result shows as retracted with its reason, and counts as no evidence.
+  A result can name the request its attempt answered (`dispatch result --request-id step/<id>` or
+  `delivery/<id>`); Dispatch then numbers the attempt under that request and check
+  (`attempt_id`, `<request id>/<check issue>/<check block id>/<n>`). A result recorded with
+  `--no-ran` says the check did not run: its verdict is fail and it carries `ran: false`.
+  `result.recorded` carries each of these where the result has it.
   If the project requires approval and Verification has an approved version, the list uses the latest approved version. Checks in a later draft count only after approval.
   These same answers decide whether an issue with merged work can [close](#statuses).
 
