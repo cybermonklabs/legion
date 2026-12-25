@@ -85,10 +85,14 @@ function retryable(error: unknown) {
   return typeof code === "string" && Object.hasOwn(retryableConnectionCodes, code);
 }
 
-/** Recovery can defer resource limits and transport failures without treating invalid SQL as empty. */
+/**
+ * Recovery can defer resource limits, transport failures and answers that ended early without
+ * treating invalid SQL as empty.
+ */
 export function isRecoveryReadFailure(error: unknown) {
   return (
     error instanceof StoreUnavailableError ||
+    error instanceof StoreIncompleteError ||
     retryable(error) ||
     (error instanceof StoreResponseError &&
       [159, 202, 209, 210, 241].includes(error.clickHouseCode ?? 0))
@@ -98,6 +102,7 @@ export function isRecoveryReadFailure(error: unknown) {
 /** Identifies a store failure without exposing a response body or connection details. */
 export function recoveryFailureSummary(error: unknown) {
   const cause = error instanceof StoreUnavailableError ? error.cause : error;
+  if (cause instanceof StoreIncompleteError) return "answer ended early";
   if (cause instanceof StoreResponseError)
     return cause.clickHouseCode === undefined
       ? `HTTP ${cause.status}`

@@ -400,6 +400,12 @@ export const queries = {
     AND i.started_at < ${upper} AND i.ended_at > ${lower}`,
 
   transcriptSpans: transcriptSpans(pairs),
+  // Of the given sessions, those the store shows at the cut. The store keeps one row per session,
+  // so a session whose newest batch is still loading has no visible row until that batch is in
+  // `loads`.
+  visibleSessions: `SELECT DISTINCT toString(host) AS host, session_id AS sessionId
+  FROM (${latestVisibleSessions(["started_at"], `(host, session_id) IN ${pairs}`)})
+  ORDER BY host, sessionId`,
   allTranscriptSpans: transcriptSpans(memberPairs),
   compactions: compactions(`AND (host, session_id) IN ${pairs}`),
   allCompactions: compactions(""),

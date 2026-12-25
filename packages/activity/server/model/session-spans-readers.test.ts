@@ -13,7 +13,10 @@ const allowed = new Map<string, { count: number; why: string }>([
   ["server/model/schema.ts", { count: 1, why: "a comment on the migration that adds the stamp" }],
   [
     "server/model/index.ts",
-    { count: 3, why: "the writer's own reads during a refresh: recovery and retained work" },
+    {
+      count: 4,
+      why: "the writer's own reads during a refresh: recovery, retained work, held sessions",
+    },
   ],
   [
     "server/model/work-sums.ts",

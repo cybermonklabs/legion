@@ -50,6 +50,11 @@ Every read-model connection waits up to 5 s for a lock.
 When the last connection closes, SQLite removes the WAL index, and the next connection to open the file rebuilds it; read workers that start together wait for that one instead of failing with `SQLITE_BUSY_RECOVERY`.
 A failed refresh leaves the last complete generation available and records the refresh error separately.
 That rule holds for the core's own reads.
+The store keeps one row per session, so while a session's newest batch loads, the store shows no row for it at the cut, and the membership reads miss it.
+A session that the last generation had as a member in the window, and that a membership row of this refresh lacks, is therefore checked with one small read of the store's rows for those sessions only.
+When the store shows no row for it, the refresh keeps all its last data (memberships, claims, experiment memberships, activity, markers, spans and work), reads none of it again, and the coverage says for each host how many sessions were loading and of when their data is.
+In the third refresh in a row without a row, or an hour after the first, the session leaves, and the writer's log names it; a session the store shows that is no member any more leaves at once.
+The next refresh reads a held session as usual once its batch is in `loads`, because that batch's load time falls in the next change window.
 A surface's refresh step never stops the generation: when its preparation or its write fails, or both together take longer than the budget (`surfaceStepBudgetMs`, 60 s, counted from the start of the surface phase), the generation publishes without that surface's write, the surface's tables keep their last good preparation, and the next refresh tries again.
 Surfaces prepare at the same time, and each write runs in a savepoint of its own, so a write that fails half way leaves its tables as they were.
 The steps of one surface are kept or dropped together: when one fails, the others are stopped.
