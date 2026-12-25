@@ -2,25 +2,26 @@ kind: Added
 body: |-
   A role's GitHub receipts reach Cloud Logging as JSON entries in issue pods too, and git's 429s
   are recorded. The `roles` container's launcher no longer puts the role's name before a whole
-  JSON line whose `msg` starts `legion_gh_` or `github_quota_`, which `legion gh` writes for each
-  GitHub answer; with the name before it, Cloud Logging kept the line as text, so no metric on
-  `jsonPayload.msg` counted a refusal of a worker pod's `gh`. In a role's pod `legion git` now
-  starts `legion git-refusals` beside git and points git's `GIT_TRACE2_EVENT` at its socket; git
-  still runs in `legion git`'s place with the caller's own descriptors and exit. For each HTTP
-  429 that git, or a git it starts, reports in a trace2 error event on a GitHub URL (`The
-  requested URL returned error: 429`, `RPC failed; HTTP 429`, `rate limited, waiting <n> seconds
-  before retry`, `rate limited by '<url>'`), it writes a `github_quota_refusal` line with `class`
-  `git_transport`, `source` and `resource` `git`, `status` 429, `role`, `issue`, the owner and
-  repository of the URL the remote helper serves, and the installation of the owner's gh
-  directory. Where it finds the log but cannot start the watch, it writes a
-  `legion_gh_quota_gap` line with `source` `git` and `unwatched` 1, as it does for a 429 whose
-  remote no event names. Each git process writes into a stream connection of its own, so a watch
-  that lags or stops stalls a git only once that git has filled a socket buffer. After git exits,
-  the watch reads every connection, however late it runs, and up to five seconds more of the
-  processes git left running. A caller that sets
-  `GIT_TRACE2_EVENT` itself, and a git outside a worker shim, are left as before. The workspace
-  runner of a pod process watches each git and jj it runs the same way and writes the same lines
-  to its standard error, the container's log; a host's runner writes none.
+  JSON line whose `msg` is `legion_gh_calls`, `legion_gh_quota_response`, `legion_gh_quota_gap` or
+  `github_quota_refusal`; with the name before it, Cloud Logging kept the line as text, so no
+  metric on `jsonPayload.msg` counted a refusal of a worker pod's `gh`. A pod's worker shim gives
+  every process of its role `GIT_TRACE2_EVENT` set to a directory of the shim's own, so each git
+  process, whether the pod's git wrapper runs it through `legion git` or not, writes its trace2
+  events to a file there, which no reader can hold up. The shim reads the files every ten seconds
+  and as it ends, and for each 429 a process's remote helper received (git 2.54 and later write a
+  data event `http/429-retry-after` for each, retried or not; an older git, such as the worker
+  image's Debian git 2.47, an error that reads `HTTP 429`), writes a `github_quota_refusal` line
+  with `class` `git_transport`, `source` and `resource` `git`, `status` 429, `role`, `issue`, and
+  the owner and repository of the URL the remote helper serves, after a redirect its warning
+  names. A URL on another host than `github.com` is no receipt, and neither is a request the
+  secrets broker's airlock carried, which logs its calls itself. `legion git-credential` writes
+  the installation of the token it gives git into the directory first, so a receipt names that
+  installation, `credential` `anonymous` for a request that carried no credential, or
+  `credential` `unknown`. Where the shim cannot make the directory, it writes a
+  `legion_gh_quota_gap` line with `source` `git` and `unwatched` 1. A caller that sets
+  `GIT_TRACE2_EVENT` itself is left as before. The workspace runner of a pod process records each
+  git and jj it runs the same way and writes the same lines to its standard error, the
+  container's log; a host's runner writes none.
 time: 2026-12-24T22:27:04Z
 custom:
   Issue: INFRA-3663

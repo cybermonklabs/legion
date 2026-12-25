@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func gitCredentialBundle(t *testing.T) (root, defaultDir string) {
@@ -513,6 +515,36 @@ func TestGitCredentialAnswersAForksParentToken(t *testing.T) {
 				t.Errorf("the fake GitHub ran %d times, want one read", len(runs))
 			}
 		})
+	}
+}
+
+// The credential a git refusal record names is the one the helper answered with: a fork's
+// parent's, where the fork's own owner has no gh directory.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (forkReadPane, the record's); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
+func TestGitCredentialRecordsTheInstallationItAnswersWith(t *testing.T) {
+	root, acme := gitCredentialBundle(t)
+	writeQuotaFixtureHosts(t, acme, "101", "ghs_acme_write", "ghs_acme_write")
+	github := newFakeGitHub(t, "ghs_acme_write", printsAnswer(forkReadFixture(t, "fork-of-a-served-repository.http"), 0))
+	useForkRead(t, github.program, forkReadBound)
+	forkReadPane(t, root, acme)
+	for _, path := range []string{"acme/widgets.git", "outside-author/sample-project.git"} {
+		record := t.TempDir()
+		sid := "20261225T000000.000000Z-H00000000-P00000001/" + strings.ReplaceAll(path, "/", "-")
+		t.Setenv(workspace.GitTraceDirVariable, record)
+		t.Setenv("GIT_TRACE2_PARENT_SID", sid)
+		if code, stdout, stderr := runGitCredentialHere(t, forkRequest(path), "get"); code != 0 || stdout != "username=x-access-token\npassword=ghs_acme_write\n" {
+			t.Fatalf("legion git-credential get for %s = exit %d, stdout %q, stderr %q; want acme's token", path, code, stdout, stderr)
+		}
+		written, err := filepath.Glob(filepath.Join(record, "legion-credential-*"))
+		if err != nil || len(written) != 1 {
+			t.Fatalf("the helper for %s wrote %v (%v) into the record, want one credential", path, written, err)
+		}
+		data, err := os.ReadFile(written[0])
+		var given workspace.GitCredential
+		if err != nil || json.Unmarshal(data, &given) != nil || given.SID != sid || given.Installation != "101" || time.Since(given.At) > time.Minute {
+			t.Errorf("the helper for %s recorded %q (%v), want installation 101 for the process %s, stamped now", path, data, err, sid)
+		}
 	}
 }
 

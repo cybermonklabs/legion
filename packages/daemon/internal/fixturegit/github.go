@@ -145,9 +145,16 @@ func failPack(tb testing.TB, w http.ResponseWriter, r *http.Request, backend htt
 	_ = conn.Close()
 }
 
-func startBehindProxy(tb testing.TB, server *httptest.Server, host string) []string {
+// ServeBehindProxy serves handler over TLS as each of hosts, behind a proxy that tunnels every
+// CONNECT to it, and returns the environment that sends git there and trusts its certificate.
+func ServeBehindProxy(tb testing.TB, handler http.Handler, hosts ...string) []string {
 	tb.Helper()
-	ca, leaf := hostCertificate(tb, host)
+	return startBehindProxy(tb, httptest.NewUnstartedServer(handler), hosts...)
+}
+
+func startBehindProxy(tb testing.TB, server *httptest.Server, hosts ...string) []string {
+	tb.Helper()
+	ca, leaf := hostCertificate(tb, hosts...)
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{leaf}}
 	server.StartTLS()
 	tb.Cleanup(server.Close)
@@ -158,7 +165,7 @@ func startBehindProxy(tb testing.TB, server *httptest.Server, host string) []str
 	return []string{"GIT_SSL_CAINFO=" + caFile, "https_proxy=http://" + connectProxy(tb, server.Listener.Addr().String()), "no_proxy=", "NO_PROXY="}
 }
 
-func hostCertificate(tb testing.TB, host string) ([]byte, tls.Certificate) {
+func hostCertificate(tb testing.TB, hosts ...string) ([]byte, tls.Certificate) {
 	tb.Helper()
 	key := func() *ecdsa.PrivateKey {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -175,7 +182,7 @@ func hostCertificate(tb testing.TB, host string) ([]byte, tls.Certificate) {
 	if err != nil {
 		tb.Fatal(err)
 	}
-	leafTemplate := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: host}, DNSNames: []string{host},
+	leafTemplate := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: hosts[0]}, DNSNames: hosts,
 		NotBefore: valid.Add(-time.Hour), NotAfter: valid.Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	leaf, err := x509.CreateCertificate(rand.Reader, leafTemplate, caTemplate, &leafKey.PublicKey, caKey)
 	if err != nil {

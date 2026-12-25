@@ -452,7 +452,8 @@ func TestWorkerShimStartsAPodsAgentOnTheBaselineAndAPanesAsBefore(t *testing.T) 
 		` && case "$3" in "") [ ! -e "$XDG_STATE_HOME/omp" ];; *) [ -d "$3" ];; esac` +
 		` && case "$4" in "") [ -n "$TMPDIR" ];; *) [ "$TMPDIR" = "$4" ] && [ -d "$4" ];; esac` +
 		` && for d in` + told + `; do case "$4" in "") [ ! -e "$d" ] || exit 8;; *) [ -d "$d" ] || exit 8;; esac; done` +
-		` && exit 7; echo "PI_CONFIG_FILES=$PI_CONFIG_FILES OMP_SESSION_STORAGE=${OMP_SESSION_STORAGE-unset}` +
+		` && case "$4" in "") [ -z "${GIT_TRACE2_EVENT+set}" ];; *) [ -d "$GIT_TRACE2_EVENT" ] && [ "$LEGION_GIT_TRACE2_DIR" = "$GIT_TRACE2_EVENT" ];; esac` +
+		` && exit 7; echo "PI_CONFIG_FILES=$PI_CONFIG_FILES OMP_SESSION_STORAGE=${OMP_SESSION_STORAGE-unset} GIT_TRACE2_EVENT=${GIT_TRACE2_EVENT-unset}` +
 		` under XDG_STATE_HOME=$XDG_STATE_HOME: $(ls -R "$XDG_STATE_HOME" 2>&1); told TMPDIR=$TMPDIR:` +
 		` $(ls -Rd` + told + ` 2>&1)" >&2; exit 8`
 	shim := func(podSafety bool, overlays, sessions, stateDir, scratch string) []string {

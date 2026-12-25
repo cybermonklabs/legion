@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const gitCredentialUsage = "usage: legion git-credential get|store|erase  (git's credential helper for a shared clone; git runs it, never a person)"
@@ -101,6 +102,12 @@ func runGitCredential(ctx context.Context, args []string, stdout, stderr io.Writ
 		}
 		fmt.Fprintf(stderr, "legion git-credential: %v; answering nothing\n", err)
 		return 1
+	}
+	if record := os.Getenv(workspace.GitTraceDirVariable); record != "" {
+		// A record this cannot write leaves the receipt's credential unknown; a word on standard
+		// error would reach git's user.
+		_, installation := ghconfig.DirInstallation(dir)
+		_ = workspace.RecordGitCredential(record, installation)
 	}
 	fmt.Fprintf(stdout, "username=%s\npassword=%s\n", ghconfig.GitUser, token)
 	return 0

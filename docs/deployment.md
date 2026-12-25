@@ -506,7 +506,7 @@ Where that send's answer is lost, or GitHub answers it with a 5xx, the call fail
 The `worker-image.yaml`, `docs-pages.yaml`, `release.yaml` and `release-envoy-listener.yaml` dispatches declare `request_id` and carry it in their run names.
 Dispatch `release.yaml` for production on `main` and `release-envoy-listener.yaml` for branch candidates.
 
-In a pod, each call writes JSON lines to the `roles` container's log, and none of them to the caller. The `roles` container's launcher puts no role prefix before a whole JSON line whose `msg` starts `legion_gh_` or `github_quota_`, so Cloud Logging keeps it as a JSON entry; it prefixes every other line of a role.
+In a pod, each call writes JSON lines to the `roles` container's log, and none of them to the caller. The `roles` container's launcher puts no role prefix before a whole JSON line whose `msg` is `legion_gh_calls`, `legion_gh_quota_response`, `legion_gh_quota_gap` or `github_quota_refusal`, so Cloud Logging keeps it as a JSON entry; it prefixes every other line of a role.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
 `session`, `app_slug`, `owner`, `repository`, `guard` and `guard_source` are omitted when empty.
 `guard_rest`, `guard_graphql` and `unwritten` are omitted when zero; `visibility_read` appears only when true, on the line of its own that a separate `legion gh` writes for a guard's visibility read, or for the shared check's visibility read or fork-parent lookup, where no counts file names the call that runs the guard.
@@ -580,27 +580,34 @@ take, if the log is reachable when the command ends. A killed command or unavail
 leave no gap record. Host panes have no shim pipe; neither plain `gh`, the guard's curl fallback,
 nor the permanent daemon's own GitHub client is covered here.
 
-In a role's pod, `legion git` also records git's HTTP 429s, which git keeps from any relay. Where
-it finds the worker shim's log pipe and the caller has not set `GIT_TRACE2_EVENT`, it starts
-`legion git-refusals` with a stream socket under `$TMPDIR` (else `/tmp`), sets
-`GIT_TRACE2_EVENT=af_unix:stream:<socket>`, and runs git in its own place as before, so git keeps
-the caller's descriptors and exit. `git-refusals` reads the trace2 events of that git and of every
-git it starts until that git exits; for each error event that reports a 429 (`The requested URL
-returned error: 429`, `RPC failed; HTTP 429`, `rate limited, waiting <n> seconds before retry`,
-`rate limited by '<url>'`) it writes `msg: "github_quota_refusal"` with `class: "git_transport"`,
-`source` and `resource` `"git"`, `status: 429`, `observed_timestamp_seconds`, `role` and `issue`
-from `LEGION_ROLE` and `LEGION_ISSUE`, and the `owner`, `repository` and `installation` of the URL
-the remote helper that met it serves, after any `insteadOf`. A URL on a host other than
-`github.com`, such as the git cache's, is no receipt. Where `legion git` finds the log but cannot
-start the watch, and for a 429 whose remote no event names, it writes `msg: "legion_gh_quota_gap"`
-with `source: "git"`, `unwatched: 1` and `why`, so a count reads that git as unknown. Each git
-process writes into a connection of its own, so a watch that lags or stops stalls a git only once
-that git has filled its connection's buffer. After git exits, the watch reads every connection
-git's processes opened, however late it runs, and waits up to five seconds for processes git left
-running; their later writes then fail, and git, which ignores SIGPIPE for them, stops tracing. The workspace runner of a pod process
-(`workspace-init`, `role-init`) watches each git and jj it runs the same way, in its own process,
-and writes the same lines to its standard error, the container's log; it names no installation.
-A host's runner writes none.
+In a role's pod, the worker shim also records git's HTTP 429s, which git keeps from any relay.
+Unless the role's environment names its own `GIT_TRACE2_EVENT`, the shim gives every process of the
+role `GIT_TRACE2_EVENT` and `LEGION_GIT_TRACE2_DIR` set to a directory of its own under `$TMPDIR`
+(else `/tmp`), and adds `http.proxy,http.*.proxy` to `GIT_TRACE2_CONFIG_PARAMS`. Each git process,
+whether `docker/git` runs it through `legion git` or not, then writes its trace2 events to a file of
+its own there: a write to a file, which no reader of the directory can hold up. Every ten seconds,
+and once more as the shim ends, the shim reads the files. For each process whose last event
+(`atexit`) it has read, it writes one `msg: "github_quota_refusal"` line for each 429 the process's
+remote helper received, and removes the file. Git 2.54 and later write a data event
+`http/429-retry-after` for each 429, retried or not (`http.c`, `handle_curl_result`); an older git,
+such as the worker image's Debian git 2.47, writes none and retries no 429, so each of its error
+events that reads `HTTP 429` or `returned error: 429` stands for one. The line has `class:
+"git_transport"`, `source` and `resource` `"git"`, `status: 429`, the event's time as
+`observed_timestamp_seconds`, `role` and `issue` from `LEGION_ROLE` and `LEGION_ISSUE`, and the
+`owner` and `repository` of the URL the remote helper serves, after any `insteadOf` and after a
+redirect its `redirecting to` warning names.
+A URL on a host other than `github.com`, such as the git cache's, is no receipt, and neither is a
+request whose `http.<url>.proxy`, or else `http.proxy`, is the secrets broker's airlock, which logs
+each call it carries itself. Before `legion git-credential` answers, it writes the installation of
+its token into the directory under the session id of the git that asked (`GIT_TRACE2_PARENT_SID`):
+a line names that installation for a 429 after it, `credential: "anonymous"` for a 429 before git
+asked for any credential, and `credential: "unknown"` after a credential no helper of Legion's gave.
+Where the shim cannot make the directory, it writes `msg: "legion_gh_quota_gap"` with `source:
+"git"`, `unwatched: 1` and `why`, so a count reads the role's gits as unknown; it writes the same for
+a 429 whose remote no event names. The workspace runner of a pod process (`workspace-init`,
+`role-init`) records each git and jj it runs the same way, in a directory of the command's own that
+it reads once the command has exited, and writes the same lines to its standard error, the
+container's log. A host's runner and a tmux pane's shim write none.
 
 Under a set `GH_TOKEN` or `GITHUB_TOKEN`, `legion gh` runs these calls and refuses every other one:
 the leak guard's own two visibility reads, each exactly for the repository `PUBLIC_LEAK_CHECK_VISIBILITY_READ` names, with that token;

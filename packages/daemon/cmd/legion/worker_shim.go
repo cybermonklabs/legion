@@ -83,6 +83,13 @@ func runWorkerShim(ctx context.Context, cmd *cobra.Command, given workerShimFlag
 		return 1
 	}
 	cfg.Log = redact.Writer(stdout)
+	if podSafety {
+		// Receipts go to the shim's standard error as they are, beside the ones `legion gh` writes
+		// there: a log metric reads their JSON fields.
+		var recorded func()
+		cfg.Env, recorded = workspace.StartGitRefusals(cfg.Env, os.Stderr)
+		defer recorded()
+	}
 	code, err := shim.Run(ctx, cfg)
 	if err != nil {
 		redact.PrintRefusal(stderr, "legion worker-shim", err)

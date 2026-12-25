@@ -36,7 +36,7 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 	gitArgs := args[3:]
 	sub := gitSubcommand(gitArgs)
 	commit := sub >= 0 && gitArgs[sub] == "commit"
-	env := watchGitRefusals(os.Environ())
+	env := os.Environ()
 	if args[0] == "--real" {
 		if sub >= 0 && (gitArgs[sub] == "push" || gitArgs[sub] == "send-pack") {
 			var err error

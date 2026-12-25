@@ -1219,14 +1219,17 @@ func (w *prefixWriter) emit(line []byte, cut bool) {
 	_, _ = w.out.Write(w.line)
 }
 
-// gitHubRecordFamilies open the JSON lines that a role's `legion gh` and `legion git` write for
-// GitHub's metrics: a role name before one would make Cloud Logging keep it as text, which no
-// metric on its fields reads.
-var gitHubRecordFamilies = [][]byte{[]byte(`{"msg":"legion_gh_`), []byte(`{"msg":"github_quota_`)}
+// gitHubRecords open the JSON lines that a role's `legion gh`, its shim's git refusal record and
+// its runner write for GitHub's metrics: a role name before one would make Cloud Logging keep it as
+// text, which no metric on its fields reads.
+var gitHubRecords = [][]byte{
+	[]byte(`{"msg":"legion_gh_calls",`), []byte(`{"msg":"legion_gh_quota_response",`),
+	[]byte(`{"msg":"legion_gh_quota_gap",`), []byte(`{"msg":"github_quota_refusal",`),
+}
 
 func gitHubRecord(line []byte) bool {
-	for _, family := range gitHubRecordFamilies {
-		if bytes.HasPrefix(line, family) {
+	for _, record := range gitHubRecords {
+		if bytes.HasPrefix(line, record) {
 			return json.Valid(line)
 		}
 	}

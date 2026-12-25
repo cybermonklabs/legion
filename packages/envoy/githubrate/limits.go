@@ -5,8 +5,6 @@ import (
 	"errors"
 	"math"
 	"net/http"
-	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -29,46 +27,9 @@ const (
 
 const GraphQLRateLimitedType = "RATE_LIMITED"
 
-// GitTransportClass is the class of a rate refusal that only git's own messages show: git keeps
-// the answer's status and headers to itself.
+// GitTransportClass is the class of a rate refusal that only git's own trace shows: git keeps the
+// answer's status and headers to itself.
 const GitTransportClass = "git_transport"
-
-// GitTransportRefusal is one HTTP 429 that git reported. Owner and Repository are those of the
-// GitHub URL it was refused, and empty where neither its message nor its caller names the URL.
-type GitTransportRefusal struct {
-	Owner, Repository string
-}
-
-// git's untranslated wording for an HTTP 429 (git 2.56): remote-curl.c's "unable to access" and
-// "RPC failed" with retries off, http.c's warning before each retry, and remote-curl.c's die once
-// the retries run out. Each message is one answer.
-var (
-	gitRefusalMessage = regexp.MustCompile(`The requested URL returned error: 429\b|RPC failed; HTTP 429\b|rate limited, waiting \d+ seconds before retry|rate limited by '[^']*', please try again`)
-	gitRefusedURL     = regexp.MustCompile(`(?:unable to access|rate limited by) '([^']*)'`)
-)
-
-// GitTransportRefusalIn reads one message of git's for an HTTP 429 that GitHub answered. remote
-// is the URL that the git process which reported it serves, or "" where the caller cannot tell.
-// The URL the message names comes first; a URL on a host other than github.com is no GitHub
-// refusal.
-func GitTransportRefusalIn(message []byte, remote string) (GitTransportRefusal, bool) {
-	if !gitRefusalMessage.Match(message) {
-		return GitTransportRefusal{}, false
-	}
-	if named := gitRefusedURL.FindSubmatch(message); named != nil {
-		remote = string(named[1])
-	}
-	if remote == "" {
-		return GitTransportRefusal{}, true
-	}
-	parsed, err := url.Parse(remote)
-	if err != nil || !strings.EqualFold(parsed.Hostname(), "github.com") {
-		return GitTransportRefusal{}, false
-	}
-	owner, rest, _ := strings.Cut(strings.Trim(parsed.Path, "/"), "/")
-	name, _, _ := strings.Cut(rest, "/")
-	return GitTransportRefusal{Owner: owner, Repository: strings.TrimSuffix(name, ".git")}, true
-}
 
 func ClassifyGraphQLError(errorType, message string) LimitKind {
 	return classifyGraphQLError(errorType, NamesSecondaryLimit([]byte(message)))
