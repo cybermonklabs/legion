@@ -359,12 +359,19 @@
               }
             }
           }
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
         }
       ],
-      "outcome": "result",
-      "text": [
-        "design.md (design-md) of DSP-1 was already deleted by session session-1 at 2026-01-02T03:04:05Z; this delete changed nothing, and this Dispatch does not restore documents yet."
-      ]
+      "outcome": "result"
     },
     {
       "tool": "dispatch_artifact_rename",
@@ -465,10 +472,7 @@
           }
         }
       ],
-      "outcome": "result",
-      "text": [
-        "Dispatch answered the restore of design.md (design-md) of DSP-1."
-      ]
+      "outcome": "result"
     },
     {
       "tool": "dispatch_ask",

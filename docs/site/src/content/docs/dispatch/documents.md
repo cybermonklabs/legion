@@ -1,6 +1,6 @@
 ---
 title: Documents
-description: Specs and other documents, versions, deleting, edits that could not be sent, margin comments, suggestions, ask blocks, approvals, block links, and search.
+description: Specs and other documents, versions, deleting and restoring, edits that could not be sent, margin comments, suggestions, ask blocks, approvals, block links, and search.
 sidebar:
   order: 3
 ---
@@ -93,39 +93,56 @@ the 1 MiB limit without opening it.
 
 ## Deleting a document
 
-**Delete** is in the header of each document of an issue, and on the document's row in the
-issue's Artifacts tab. The issue's spec, a document that plays a role, such as `plan.md`, and a
-project's document cannot be deleted, so they show no **Delete**. On a closed issue, **Delete**
-says that the issue must be reopened first.
+**Delete** is in the document header and on the document's row in the issue's Artifacts tab.
+A document owned directly by a project shows **Delete** in its header only when the project allows recoverable deletion.
+The issue's spec and documents that play a role, such as `plan.md`, show no **Delete**.
+The confirmation asks `Delete <name>?` and says whether you can restore the document.
+**Cancel** keeps the document.
 
-**Delete** asks `Delete <name>?` with the document's name, and says that the removal is permanent:
-Dispatch keeps no copy of the document, and nothing brings it back. **Cancel** keeps the document.
+Dispatch reads the `document_delete` flag from the file named by `DISPATCH_DOCUMENT_DELETE_FILE`.
+Its values are `off` for no projects (the default), `project:<KEY>` for one project, and `on` for all projects.
+Where the flag allows it, **Delete** marks eligible documents as deleted, even if they hold writing or belong to a closed issue.
+Dispatch keeps the document and its history and increases its `delete_count`.
+Dispatch confirms the delete without waiting for open editors to close.
+The delete route returns `204` with no body when the caller does not ask for recipient details.
+The command line asks for those details and receives `200` instead.
+The spec, documents with a role, and documents waiting for the decisions step to move them into the spec get `409 ARTIFACT_NOT_DELETABLE`.
+Files and images get `400 ARTIFACT_KIND_MISMATCH` on marked delete or restore.
 
-Dispatch removes only a document of an open issue that is still untouched: made by typing a title,
-never written in, and with nothing pointing at it or linking to it. A removed document leaves the
-Artifacts tab and search, the issue's history records that it was removed, and its name is free
-for a new upload. Every other delete is refused with a sentence that says why, shown in the
-dialog: `409 ARTIFACT_NOT_UNTOUCHED` for a document that holds writing or a later version, an edit
-not yet saved, or a comment, ask, review, approval request, check result, read mark or link, and
-for the issue's spec, a document that plays a role and a file or an image; `400
-ARTIFACT_PROJECT_DOCUMENT` for a project's document; `409 ISSUE_CLOSED` for a closed issue's
-document. This Dispatch does not restore documents: a restore is refused with
-`409 RESTORE_NOT_AVAILABLE`.
+Outside the allowed projects, **Delete** still permanently removes only an untouched document of an open issue.
+The document must have one empty version and no unsettled edits, comments, asks, reviews, approval requests, check results, read marks or links.
+A permanent removal takes the document out of the Artifacts tab and search, records the removal in the issue's history, and frees its name for a new upload.
+Restore cannot undo a permanent removal.
 
-A delete that waits more than 5 seconds behind another write is stopped before it is saved and
-answered `503 TRANSACTION_TIMEOUT`: nothing was deleted, and you can send it again. A delete whose
-5 seconds end while Dispatch saves it is answered `503 TRANSACTION_OUTCOME_UNKNOWN`: it may have
-gone through, and a look at the document shows whether it did. Sending it again is safe either
-way: a second delete changes nothing.
+- `409 ARTIFACT_NOT_UNTOUCHED` refuses removal when a document fails the version or history checks above.
+  In those cases the refusal names `document_delete` and the project.
+  A spec, role document, file or image gets the same code without the flag explanation.
 
-A document an earlier Dispatch marked deleted stays deleted. Its page reads **Deleted by** who
-deleted it **at** the time, and says that this Dispatch does not restore documents yet. Dispatch
-refuses a read or a write of such a document, and an upload under its name, with
-`410 ARTIFACT_DELETED`; a delete of it answers `204` and changes nothing. Its comments, asks,
-reviews, check results and references still read.
+- `400 ARTIFACT_PROJECT_DOCUMENT` refuses permanent removal of a document owned directly by the project and names the flag and project.
 
-Only a person removes a document: an agent's `dispatch artifact-delete` is refused
-`403 OAUTH_SCOPE_REQUIRED`.
+- `409 ISSUE_CLOSED` requires you to reopen the issue before a permanent removal.
+
+- `409 RESTORE_NOT_AVAILABLE` refuses restore outside the allowed projects and names the flag and project.
+
+A marked document's page shows who deleted it and when, and offers **Restore**.
+Text reads, content writes and uploads under its name return `410 ARTIFACT_DELETED` while the mark is present.
+Its comments, asks, reviews, check results and references remain readable.
+Where the flag allows it, **Restore** clears the mark and returns `200`.
+The document keeps its `delete_count` and all stored edits, including edits not yet in a numbered version.
+Restore does not apply [edits that only the browser kept](#edits-that-could-not-be-sent).
+
+Delete and restore use a five-second transaction limit.
+After `503 TRANSACTION_TIMEOUT`, the transaction stopped before commit and changed nothing.
+You can send the same request again.
+After `503 TRANSACTION_OUTCOME_UNKNOWN`, the change may have committed.
+Reload the document's page or read its current text by document ID before retrying.
+A `410 ARTIFACT_DELETED` text response means the mark is present, and a successful text read means the document is live.
+Retry only if the action is still needed.
+A second marked delete or restore makes no second change if no other delete or restore intervened.
+
+An agent with write access to the project can use `dispatch artifact-delete` and `dispatch artifact-restore` where the flag allows them.
+A project writer without the `person` scope gets `403 OAUTH_SCOPE_REQUIRED` on permanent removal.
+See the [command reference](/legion/dispatch/reference/tools/#dispatch-artifact-delete).
 
 ## Edits that could not be sent
 
