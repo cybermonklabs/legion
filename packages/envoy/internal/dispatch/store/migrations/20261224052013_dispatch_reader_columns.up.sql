@@ -773,5 +773,10 @@ begin
                 and not attisdropped) then
     grant select (first_failure) on merge_bot_stagings to dispatch_reader;
   end if;
+  if exists (select from pg_catalog.pg_attribute
+              where attrelid = 'check_results'::regclass and attname = 'request_id'
+                and not attisdropped) then
+    grant select (request_id, attempt_id, ran) on check_results to dispatch_reader;
+  end if;
 end
 $$;
