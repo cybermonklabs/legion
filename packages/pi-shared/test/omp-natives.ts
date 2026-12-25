@@ -72,6 +72,9 @@ export async function fillNativesCache(root: string, binary: string): Promise<st
       if (name.startsWith(`${digest}.fill-`)) await rm(path.join(root, name), { recursive: true });
     }
     const staging = await mkdtemp(path.join(root, `${digest}.fill-`));
+    process.stderr.write(
+      `L267DIAG pid=${process.pid} t=${performance.now().toFixed(0)}ms cold-extraction root=${root} digest=${digest}\n`
+    );
     try {
       const home = path.join(staging, "home");
       const extract = Bun.spawn([binary, "config", "get", "compaction.remoteEndpoint", "--json"], {
@@ -224,6 +227,9 @@ async function readBinary(
     );
   }
   const digest = new Bun.CryptoHasher("sha256").update(buffer).digest("hex").slice(0, 32);
+  process.stderr.write(
+    `L267DIAG pid=${process.pid} t=${performance.now().toFixed(0)}ms hashed-binary file=${file} digest=${digest}\n`
+  );
   return { digest, embedded };
 }
 
