@@ -665,6 +665,8 @@ type Store interface {
 
 	FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error
 
+	CompleteBaseReadTarget(ctx context.Context, tx pgx.Tx, row OutboxRow, target BaseReadTarget, outcome BaseReadOutcome) (bool, error)
+
 	KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish) (FirstPublish, error)
 
 	StateRowsAfter(ctx context.Context, tx pgx.Tx, head OutboxRow) ([]OutboxRow, error)

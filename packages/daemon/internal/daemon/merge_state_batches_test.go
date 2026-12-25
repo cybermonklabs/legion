@@ -301,8 +301,8 @@ func drainBaseRecheckRows(t *testing.T, w *workflowRuntime) {
 		reader := w.newOutbox(nil, nil, nil, nil, false)
 		queued := make(chan struct{})
 		finished := make(chan error, 1)
-		reader.readBaseBatch = func(ctx context.Context, work record.BaseMergeRead) error {
-			first, err := w.queueDurableBaseBatch(ctx, work)
+		reader.readBaseBatch = func(ctx context.Context, row record.OutboxRow, work record.BaseMergeRead) error {
+			first, err := w.queueDurableBaseBatch(ctx, row, work)
 			close(queued)
 			if err != nil {
 				return err
@@ -536,6 +536,107 @@ func TestABaseDiscoveryCannotRepeatADrainedBatchAfterItsLeaseExpires(t *testing.
 	}
 	if after.ConflictingHead != "" || after.ConflictRead == nil {
 		t.Errorf("discovery replay matured the tentative conflict: confirmed=%q, first=%+v", after.ConflictingHead, after.ConflictRead)
+	}
+}
+
+func TestABaseMergeabilityAnswerCannotApplyAfterItsReadLeaseIsReclaimed(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	pool := isolatedOutboxPool(t)
+	seedOnMain(t, pool, "CAPTURE-1", 86, phase.Merging, "retro", "U")
+	onWire := make(chan struct{})
+	reply := make(chan struct{})
+	release := sync.OnceFunc(func() { close(reply) })
+	defer release()
+	rig := newBatchRig(t, pool, func(query int32, asked []int, _ http.Header) (int, string) {
+		if query == 1 {
+			close(onWire)
+			<-reply
+			return http.StatusOK, batchAnswer(t, asked, batchNode(86, "head-86", "CONFLICTING", "DIRTY"))
+		}
+		return http.StatusOK, batchAnswer(t, asked)
+	})
+	applyFact(t, pool, "github", "push-for-reclaimed-answer",
+		intake.BasePush{Repo: "acme/widgets", Branch: "main", After: "main-2"}, rig.w.handlers...)
+	runner := rig.w.newOutbox(nil, nil, nil, nil, false)
+	runner.engine = rig.w.engine
+	now := time.Now().UTC()
+	discovery := []record.OutboxKind{record.OutboxKindBaseRecheck}
+	rows, err := runner.listDue(ctx, "", discovery, now)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("find discovery: got %d rows, error %v, want one", len(rows), err)
+	}
+	if err := runner.runRow(ctx, rows[0]); err != nil {
+		t.Fatal(err)
+	}
+	now = time.Now().UTC()
+	reads := []record.OutboxKind{record.OutboxKindBaseMergeRead}
+	rows, err = runner.listDue(ctx, "", reads, now)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("find durable read: got %d rows, error %v, want one", len(rows), err)
+	}
+	claim := func(at time.Time) record.OutboxRow {
+		t.Helper()
+		var row record.OutboxRow
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			var ok bool
+			var err error
+			row, ok, err = runner.records.ClaimRow(ctx, tx, rows[0].ID, at, outboxLease)
+			if err == nil && !ok {
+				return fmt.Errorf("the expected read lease was not claimable")
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	old := claim(now)
+	stale := make(chan error, 1)
+	go func() { stale <- runner.execute(ctx, old) }()
+	testwait.Receive(t, "the old worker's GitHub request to leave", onWire)
+
+	newer := claim(now.Add(2 * outboxLease))
+	if old.LeaseToken == newer.LeaseToken {
+		t.Fatal("reclaiming the read did not replace its lease")
+	}
+	replacement := readRuntime(pool, rig.w.githubAPI, quietLogger())
+	go replacement.readMergeStates(ctx)
+	replacementRunner := replacement.newOutbox(nil, nil, nil, nil, false)
+	if err := replacementRunner.execute(ctx, newer); err != nil {
+		t.Fatalf("the replacement worker could not complete its no-answer read: %v", err)
+	}
+	before := recordedPull(t, pool, "CAPTURE-1")
+	if rig.queries.Load() != 2 || !before.StateReadAt.IsZero() || before.ConflictRead != nil {
+		t.Fatalf("the new worker did not finish an unanswered read: queries=%d state=%s conflict=%+v",
+			rig.queries.Load(), before.StateReadAt, before.ConflictRead)
+	}
+	again := claim(now.Add(4 * outboxLease))
+	if err := replacementRunner.execute(ctx, again); err != nil {
+		t.Fatalf("resume the job after its unanswered target completed: %v", err)
+	}
+	if got := rig.queries.Load(); got != 2 {
+		t.Errorf("reclaiming the unanswered target made %d queries total, want only the old and replacement attempts", got)
+	}
+	var saved struct {
+		Pulls []struct {
+			Outcome string `json:"outcome"`
+		} `json:"pulls"`
+	}
+	if err := json.Unmarshal(again.Payload, &saved); err != nil || len(saved.Pulls) != 1 || saved.Pulls[0].Outcome != "no_answer" {
+		t.Errorf("the reclaimed job did not record its completed no-answer outcome: %s, error %v", again.Payload, err)
+	}
+	release()
+	if err := testwait.Receive(t, "the old worker to receive and apply its delayed response", stale); err == nil {
+		t.Error("the old worker took a conflicting answer after its lease was reclaimed")
+	}
+	testwait.Eventually(t, "the old worker's one-shot batch to drain", rig.ended)
+	after := recordedPull(t, pool, "CAPTURE-1")
+	if !after.StateReadAt.Equal(before.StateReadAt) || !after.EvidenceReadAt.Equal(before.EvidenceReadAt) ||
+		after.ConflictRead != nil || after.ConflictingHead != "" || after.BaseMoved != before.BaseMoved {
+		t.Fatalf("reclaimed answer rewrote the pull request: state %s -> %s, evidence %s -> %s, base %q -> %q, tentative conflict %+v, confirmed %q",
+			before.StateReadAt, after.StateReadAt, before.EvidenceReadAt, after.EvidenceReadAt,
+			before.BaseMoved, after.BaseMoved, after.ConflictRead, after.ConflictingHead)
 	}
 }
 
