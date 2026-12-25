@@ -40,6 +40,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/modelreplay",
         "//packages/envoy/rolelease",
