@@ -58,6 +58,8 @@ Green creates a disposable App key for only scratch Dispatch and passes it throu
   The driver also runs the judge with one merge omitted from the same evidence and requires it to reject the result for seeing one merge.
   The run notes the daemon's writes as [`daemon-writes.ts`](daemon-writes.md) counts them, and judges nothing by them.
 
+- `daemon-inputs` (`--expect two-merges`): `two-merges` with the daemon's Dispatch and GitHub requests through the egress recorder, after the recorder's controls; it passes when `two-merges` passes and [`daemon-inputs.ts`](daemon-inputs.md) counts no Dispatch document read of the daemon.
+
 - `counter-control`: [the counter's controls on the live rig](daemon-writes.md#controls).
   The idle issue shows the difference between no observation and observed zero.
   A separate issue supplies a disposable pull request for the role and daemon review writes;

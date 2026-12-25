@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "egress-recorder_lib",
+    srcs = [
+        "authority.go",
+        "client.go",
+        "main.go",
+        "recorder.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/egress-recorder",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "egress-recorder",
+    embed = [":egress-recorder_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "egress-recorder_test",
+    size = "small",
+    srcs = ["recorder_test.go"],
+    embed = [":egress-recorder_lib"],
+)

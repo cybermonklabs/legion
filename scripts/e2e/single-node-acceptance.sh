@@ -13,8 +13,9 @@ set -Eeuo pipefail
 . "$(dirname "$0")/lib/subreaper.sh"
 
 usage() {
-  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|relay-control --source CHECKOUT [--kit DIR]' \
+  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|daemon-inputs|counter-control|relay-control --source CHECKOUT [--kit DIR]' \
     '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
+    '  daemon-inputs:   --expect two-merges: the two-merges run with the daemon'\''s Dispatch and GitHub requests through the egress recorder, after its controls' \
     '  counter-control: the counter'\''s own controls' \
     '  relay-control:   --probe-pull NUMBER --probe-sha SHA for an open same-repository Legion pull request'
 }
@@ -39,7 +40,7 @@ while [ "$#" -gt 0 ]; do
 done
 case "$scenario:$expect:$probe_pull:$probe_sha" in
   two-merges:refused:: | counter-control:::) ;;
-  two-merges:two-merges::) ci_delivery=1 ;;
+  two-merges:two-merges:: | daemon-inputs:two-merges::) ci_delivery=1 ;;
   relay-control::[1-9]*:*)
     [[ $probe_pull =~ ^[1-9][0-9]*$ && $probe_sha =~ ^[0-9a-f]{40}$ ]] || { usage >&2; exit 2; }
     ci_delivery=1 ;;
@@ -86,6 +87,8 @@ dispatch_github_pid=
 broker_state_home=${XDG_STATE_HOME:-"$HOME/.local/state"}
 daemon_keeper_pid=
 relay_pid=
+control_daemon_pid=
+egress_recorder_pid=
 runner_active=
 runner_active_dir=
 port_daemon=
@@ -93,6 +96,12 @@ port_listener=
 port_dispatch=
 port_pg=
 port_nats=
+port_recorder=
+recorder_url=
+recorder_env=()
+recorder_client_pid_file=$work/daemon-inputs-client.pid
+planted_document=/api/v1/artifacts/daemon-inputs-control-$run_word/versions/1
+planted_github=/repos/$repo/pulls/1
 
 
 nats_host=
@@ -155,6 +164,8 @@ stop_agents() {
   relay_pid=
   stop_pid "$daemon_pid"
   daemon_pid=
+  stop_pid "$control_daemon_pid"
+  control_daemon_pid=
   [ -n "$ptoken" ] || return 0
   if ! listed=$(TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" list-panes -a -F '#{pane_pid}' 2>&1); then
     if TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" has-session >/dev/null 2>&1; then
@@ -344,6 +355,7 @@ teardown() {
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$dispatch_broker_pid"
   stop_pid "$daemon_keeper_pid"
+  stop_pid "$egress_recorder_pid"
 
 
 
@@ -531,31 +543,165 @@ write_legion_config() {
 
   local -a pane_env=("RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}")
   [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL=$model_base_url")
+  [ -z "${recorder_url:-}" ] || pane_env+=("HTTPS_PROXY=" "HTTP_PROXY=")
   {
-    scratch_legion_config
+    if [ -n "${recorder_url:-}" ]; then port_dispatch=${recorder_url##*:} scratch_legion_config; else scratch_legion_config; fi
     cat "$work/github-apps.yaml"
     scratch_pane_env "${pane_env[@]}"
   } >"$work/legion.yaml"
 }
 
 start_daemon() {
-  keep_port daemon_keeper port_daemon
+  local name=${1:-daemon} binaries=${2:-$kit}
+  [ -n "${rig_keeper_socket[daemon_keeper]:-}" ] || keep_port daemon_keeper port_daemon
   write_legion_config
-  launch_daemon
-  await_daemon_health
+  launch_daemon "$name" "$binaries"
+  await_daemon_health "$name"
 }
 
 launch_daemon() {
-  start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
+  local name=${1:-daemon} binaries=${2:-$kit} pid
+  start_kept "$name" daemon_keeper LEGION_LISTEN_FD -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
-    -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" -u ANTHROPIC_API_KEY \
+    -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" -u ANTHROPIC_API_KEY "${recorder_env[@]}" \
     HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
-    "${dispatch_broker_daemon_env[@]}" "$kit/legion" start --config "$work/legion.yaml"
+    "${dispatch_broker_daemon_env[@]}" "$binaries/legion" start --config "$work/legion.yaml"
+  pid=${name}_pid
+  if [ -n "$recorder_url" ]; then
+    printf '%s\n' "${!pid}" >"$recorder_client_pid_file.new"
+    mv -f "$recorder_client_pid_file.new" "$recorder_client_pid_file"
+  fi
 }
 
 await_daemon_health() {
-  await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
+  local name=${1:-daemon} pid=${1:-daemon}_pid
+  await_start "$name" "${!pid}" 180 "the Go daemon to answer /healthz" \
     curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
+}
+
+start_recorder() {
+  local label=$1
+  rm -f "$work/egress_recorder.port"
+  start_process egress_recorder "$work/egress-recorder" --dispatch "$dispatch_base" \
+    --record "$evidence/daemon-inputs/$label.jsonl" --port-file "$work/egress_recorder.port" \
+    --client-pid-file "$recorder_client_pid_file" --ca-dir "$work/egress-ca-$label"
+  await_port_file egress_recorder "$work/egress_recorder.port" port_recorder
+  recorder_url=http://127.0.0.1:$port_recorder
+  recorder_env=(-u https_proxy -u http_proxy -u all_proxy -u ALL_PROXY -u no_proxy -u NO_PROXY
+    "HTTPS_PROXY=$recorder_url" "HTTP_PROXY=$recorder_url" "SSL_CERT_FILE=$work/egress-ca-$label/trust.pem")
+  note "the egress recorder ($label) on $recorder_url is the daemon's Dispatch URL, HTTPS_PROXY and HTTP_PROXY; it records to daemon-inputs/$label.jsonl"
+}
+
+stop_recorder() {
+  stop_pid "$egress_recorder_pid"
+  egress_recorder_pid=
+  recorder_url=
+  recorder_env=()
+}
+
+daemon_inputs_control_source() {
+  cat <<EOF
+  package daemon
+
+  import (
+      "context"
+      "io"
+      "net/http"
+      "strings"
+      "time"
+
+      "github.com/sjawhar/legion/daemon/internal/githubrest"
+  )
+
+  func plantDaemonInputsReads(ctx context.Context, dispatchURL string) {
+      read := func(client *http.Client, target string) {
+          bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+          defer cancel()
+          request, err := http.NewRequestWithContext(bounded, http.MethodGet, target, nil)
+          if err != nil {
+              return
+          }
+          response, err := client.Do(request)
+          if err != nil {
+              return
+          }
+          _, _ = io.Copy(io.Discard, response.Body)
+          _ = response.Body.Close()
+      }
+      go read(http.DefaultClient, strings.TrimRight(dispatchURL, "/")+$(jq -n --arg path "$planted_document" '$path'))
+      go func() {
+          for githubrest.HTTPClient() == http.DefaultClient {
+              select {
+              case <-ctx.Done():
+                  return
+              case <-time.After(100 * time.Millisecond):
+              }
+          }
+          read(githubrest.HTTPClient(), "https://api.github.com"+$(jq -n --arg path "$planted_github" '$path'))
+      }()
+  }
+EOF
+}
+
+build_control_kit() {
+  local dir=$work/daemon-inputs-control daemon_dir=$source_root/packages/daemon/internal/daemon binary
+  mkdir -p "$dir/kit"
+  [ -f "$daemon_dir/daemon.go" ] ||
+    fail "--source holds no packages/daemon/internal/daemon/daemon.go, where the control plants its reads"
+  awk '{ print } !added && /^func run\(ctx context\.Context, cfg config\.Config[,)].*\{$/ { print "\tplantDaemonInputsReads(ctx, cfg.DispatchURL)"; added = 1 } END { exit !added }' \
+    "$daemon_dir/daemon.go" >"$dir/daemon.go" ||
+    fail "--source's packages/daemon/internal/daemon/daemon.go holds no func run(ctx context.Context, cfg config.Config, …), the daemon's start, where the control plants its reads"
+  daemon_inputs_control_source >"$dir/daemon_inputs_control.go"
+  jq -n --arg daemon "$daemon_dir/daemon.go" --arg planted "$dir/daemon.go" \
+    --arg control "$daemon_dir/daemon_inputs_control.go" --arg source "$dir/daemon_inputs_control.go" \
+    '{Replace: {($daemon): $planted, ($control): $source}}' >"$dir/overlay.json"
+  for binary in "${kit_binaries[@]}"; do
+    [ "$binary" != envoy-dispatch ] || continue
+    (cd "$source_root/packages/daemon" && go build -overlay "$dir/overlay.json" -o "$dir/kit/$binary" "./cmd/$binary") ||
+      fail "the control's $binary did not build from --source with its planted reads (above)"
+    printf 'control %s: sha256 %s, --source with %s and %s\n' "$binary" "$(sha256sum "$dir/kit/$binary" | cut -d' ' -f1)" \
+      "$dir/daemon.go" "$dir/daemon_inputs_control.go" >>"$evidence/build-info.txt"
+  done
+  note "the control's daemon: --source's with one plan-document read (GET $planted_document) and one GitHub read (GET $planted_github) at its start"
+}
+
+planted_reads_recorded() {
+  jq -e -s --arg document "$planted_document" --arg github "$planted_github" \
+    'any(.[]; .path == $document) and any(.[]; .path == $github)' "$evidence/daemon-inputs/control.jsonl" >/dev/null
+}
+
+count_inputs() {
+  local label=$1 status=0 line
+  shift
+  bun "$root/scripts/e2e/daemon-inputs.ts" count --record "$evidence/daemon-inputs/$label.jsonl" \
+    --out "$evidence/daemon-inputs/$label" "$@" >"$evidence/daemon-inputs/$label.txt" 2>&1 || status=$?
+  while IFS= read -r line; do note "$label: $line"; done <"$evidence/daemon-inputs/$label.txt"
+  return "$status"
+}
+
+run_daemon_inputs_controls() {
+  local outer=$check
+  begin daemon-inputs-control
+  start_recorder control
+  start_daemon control_daemon "$work/daemon-inputs-control/kit"
+  until_true 300 "the control daemon's two planted reads to reach the egress recorder" planted_reads_recorded
+  stop_agents || fail "the control daemon and its tmux server were not all stopped (above)"
+  rm -f "$recorder_client_pid_file"
+  stop_recorder
+  count_inputs control --control-document "$planted_document" --control-github "$planted_github" ||
+    fail "the controls did not each count their planted read once, so no count of the run stands (daemon-inputs/control.txt)"
+  pass
+  check=$outer
+}
+
+judge_daemon_inputs() {
+  local documents
+  begin daemon-inputs
+  count_inputs run || fail "the run's record reads UNKNOWN, so its counts do not stand (daemon-inputs/run.txt)"
+  documents=$(jq -er '.documentReads | numbers' "$evidence/daemon-inputs/run/verdict.json") ||
+    fail "daemon-inputs/run/verdict.json holds no count of Dispatch document reads"
+  [ "$documents" = 0 ] || fail "the daemon made $documents Dispatch document reads in the run (daemon-inputs/run.txt)"
+  pass
 }
 
 
@@ -1008,6 +1154,13 @@ built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$source_root" "${kit_binarie
   fail "lib/built-from.sh says the kit was not built from $source_root"
 while IFS= read -r line; do note "$line"; done <<<"$built"
 printf '%s\n' "$built" >"$evidence/build-info.txt"
+if [ "$scenario" = daemon-inputs ]; then
+  command -v go >/dev/null || fail "go is required: daemon-inputs builds the egress recorder and the control's daemon"
+  mkdir -p "$evidence/daemon-inputs"
+  (cd "$root/tools" && go build -o "$work/egress-recorder" ./egress-recorder) ||
+    fail "the egress recorder (tools/egress-recorder) did not build (above)"
+  build_control_kit
+fi
 mkdir -p "$state" "$work/xdg" "$work/tmux" "$evidence/counter"
 chmod 0700 "$state" "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"
@@ -1069,6 +1222,10 @@ for package in pi-envoy pi-legion; do
     --dest "$work/$package" --omp "$pin") >"$work/$package.manifest"
 done
 case $scenario in counter-control) instructions_for_control ;; *) instructions_for_work ;; esac
+if [ "$scenario" = daemon-inputs ]; then
+  run_daemon_inputs_controls
+  start_recorder run
+fi
 start_daemon
 bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
 start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
@@ -1336,6 +1493,7 @@ Give no approval, request no changes, and do not call handoff_complete. Stop aft
 
 case $scenario in
   two-merges) begin two-merges; run_two_merges; pass ;;
+  daemon-inputs) begin two-merges; run_two_merges; pass; judge_daemon_inputs ;;
   counter-control) run_counter_control ;;
 esac
 
