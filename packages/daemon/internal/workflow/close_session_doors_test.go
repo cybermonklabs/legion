@@ -27,7 +27,6 @@ func TestASessionsBacklogIceboxOrTriageOfAMergedChildIsSetBackAndJudged(t *testi
 	for _, at := range sessionDoorCases {
 		for _, status := range []string{"backlog", "icebox", "triage"} {
 			t.Run(at.name+", "+status, func(t *testing.T) {
-				t.Parallel()
 				rig := at.child(t)
 				rig.fact(sessionStatusOfChild(rig, status, "session-architect"))
 				setBackOver(t, rig, at.back, status)
@@ -42,7 +41,6 @@ func TestTheDoneOfASessionWithNoClaimOfTheTreeIsSetBackAndJudged(t *testing.T) {
 	t.Parallel()
 	for _, at := range sessionDoorCases {
 		t.Run(at.name, func(t *testing.T) {
-			t.Parallel()
 			rig := at.child(t)
 			rig.fact(sessionStatusOfChild(rig, "done", "session-stranger"))
 			setBackOver(t, rig, at.back, "done")

@@ -29,7 +29,6 @@ func TestABusyAgentIsHandedOffOnlyThroughTheCoresAwaitAgent(t *testing.T) {
 		{name: "a wait whose mark names no open start", mark: 99},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
 			r := newRig(t, phase.Implementing)
 			r.busyAgentWaitRow(c.mark)
 			if waiters := r.load(workflow.Event{}).AgentWaiters; len(waiters) != 0 {
@@ -58,6 +57,15 @@ func TestABusyAgentIsHandedOffOnlyThroughTheCoresAwaitAgent(t *testing.T) {
 					answer, waiters)
 			}
 			r.requireTableEntry(composed.ID{Kind: "start", Subject: busyAgentWait, Episode: int64(waiters[0].Episode)}, true)
+			var mark int64
+			var reason string
+			if err := r.pool.QueryRow(t.Context(), `select agent_wait_effect, start_reason from plan_tasks where issue = $1 and generation = 7 and task = 'a'`,
+				issueKey).Scan(&mark, &reason); err != nil {
+				t.Fatal(err)
+			}
+			if mark != int64(waiters[0].Episode) || reason != begun.StartReason {
+				t.Fatalf("task a's row keeps the mark %d and the start reason %q, want the core's wait %d and %q", mark, reason, waiters[0].Episode, begun.StartReason)
+			}
 			if starts := r.starts(); len(starts) != 0 {
 				t.Fatalf("the outbox holds the starts %+v, want none while task default's run holds the agent", starts)
 			}
