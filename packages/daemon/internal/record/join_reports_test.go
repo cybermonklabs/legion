@@ -99,7 +99,11 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 			t.Fatalf("the task after its move keeps %v and %d, want none: a move ends the join's reports", moved.JoinReported, moved.JoinReturnTo)
 		}
 		must(t, records.MoveTask(ctx, tx, task, at, TaskRunning))
-		must(t, records.HoldTask(ctx, tx, task, HoldEscalated))
+		report(tx, 3, 1)
+		must(t, records.StopTask(ctx, tx, task, "its owner stopped it"))
+		if stopped := readPlan(t, tx, planIssue, 1).Tasks[0]; stopped.JoinReported != nil || stopped.JoinReturnTo != 0 {
+			t.Fatalf("the task after its stop keeps %v and %d, want none: a stop ends the join's reports", stopped.JoinReported, stopped.JoinReturnTo)
+		}
 
 		writers := []struct {
 			name  string
@@ -168,7 +172,7 @@ func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
 		}
 		check := func(token claim.Token, generation uint64, at phase.Phase, want bool) {
 			t.Helper()
-			got, err := records.StepStands(ctx, tx, key, generation, token, at)
+			got, err := records.StepStands(ctx, tx, key, generation, token, at, "")
 			if err != nil || got != want {
 				t.Fatalf("StepStands(%s, generation %d, %s) = %t, %v; want %t", token, generation, at, got, err, want)
 			}
@@ -198,7 +202,7 @@ func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
 		must(t, records.MoveTask(ctx, tx, task, TaskPlace{Kind: PlaceStep, Position: 3}, TaskRunning))
 		check(reviewer, 1, phase.Reviewing, true)
 		check(reviewer, 1, phase.Testing, false)
-		must(t, records.HoldTask(ctx, tx, task, HoldEscalated))
+		must(t, seedHeldTask(ctx, tx, task, HoldEscalated))
 		check(reviewer, 1, phase.Reviewing, false)
 	})
 }

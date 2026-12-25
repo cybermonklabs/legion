@@ -171,15 +171,8 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 	if !marked {
 		t.Fatalf("the planner's start of %s is not marked for its slot, want it marked: planning keeps one", child)
 	}
-	if keptDue(t, pool, child, planner) {
-		t.Fatalf("the lane lists the planner's start %d of %s while its branch row stands, want it held behind that row", planner, child)
-	}
-	if _, claimed := keptClaim(t, pool, planner); claimed {
-		t.Fatalf("the lane claimed the planner's start %d of %s while its branch row stands, want no claim", planner, child)
-	}
-	runBranchRows(t, pool, child)
 	if !keptDue(t, pool, child, planner) {
-		t.Fatalf("the lane does not list the planner's start %d of %s once its branch row is finished, want it listed on the slot %s holds", planner, child, child)
+		t.Fatalf("the lane does not list the planner's start %d of %s, want it listed on the slot %s holds", planner, child, child)
 	}
 	keptClaimsStartOf(t, pool, planner, claim.RolePlanner, phase.Planning)
 

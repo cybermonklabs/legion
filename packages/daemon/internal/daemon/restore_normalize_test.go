@@ -25,9 +25,7 @@ func TestABootWritesBackTheDeathChargeItsNormalizationClears(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	suspended := earlierBootClaim(project, token, "LEGION-951", "ses_951", supervise.StateQueued, 1)
 	suspended.Locator, suspended.CapabilityHash = nil, nil
 	suspended.DeathCharged = true

@@ -384,6 +384,7 @@ type Deps struct {
 	Limits                  Limits
 	Timeouts                Timeouts
 	WorkerEvent             func(context.Context, workerevent.Event) error
+	WorkerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error
 	WorkerPrompt            func(context.Context, workerevent.Event, Delivery, string) error
 	WorkerRelease           string
 	ControllerSessionMaxAge time.Duration
@@ -408,7 +409,6 @@ type Deps struct {
 	RetroAfterCloseHolds    func(ctx context.Context, issue string, run RetroRun) (bool, error)
 	SpecialStartHolds       func(ctx context.Context, issue string, token claim.Token, start StartWork) (bool, error)
 	RootHears               func(ctx context.Context, c Claim, d Delivery) (bool, error)
-	RootRunHears            func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	RootTask                func(ctx context.Context, c Claim, d Delivery) (task string, kept, news []byte, err error)
 	DesignNews              func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	TaskText                func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
@@ -432,18 +432,9 @@ type Deps struct {
 	ClaimWriteRefused       func(WriteRefusal)
 	Paused                  func() (int64, bool)
 	PausedController        func() (int64, bool)
-	TurnOver                func(c TurnOverClaim)
 	Worker                  func(context.Context) context.Context
 	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
 	LeftWorkflow            func(status string) bool
-}
-
-type TurnOverClaim struct {
-	Token      claim.Token
-	Tree       string
-	Issue      string
-	Role       claim.Role
-	Generation uint64
 }
 
 func (d Deps) check() error {
@@ -572,6 +563,7 @@ type Machine struct {
 	waitedOut             waitedOut
 	shimCopy              shimCopy
 	sends                 []recordedSend
+	owedEvents            []owedEvent
 	ranTask               string
 	completedTask         string
 	workAdvance           WorkAdvance
@@ -600,7 +592,6 @@ type Machine struct {
 	relaunch              *waitingRelaunch
 	launchCheckWaiting    bool
 	bootRelaunchOwed      bool
-	bootRelaunching       bool
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
 	startStopped          bool
@@ -627,7 +618,6 @@ type Machine struct {
 	helloKey              helloKey
 	stale                 map[string]bool
 	endRetires            string
-	inTurn                atomic.Bool
 	goroutines            int
 	idle                  *sync.Cond
 	registrationEvents    atomic.Int64
@@ -756,7 +746,6 @@ func (m *Machine) build(c Claim, event string) {
 	case StateWorking:
 		m.askFirst = true
 	}
-	m.inTurn.Store(m.turnRuns())
 	m.publish()
 }
 
@@ -898,7 +887,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		defer func() { m.reviewRaising = false }()
 	}
 	if request, ok := ev.(RequestSpawn); ok && request.Unfinished {
-		m.bootRelaunching = true
 		defer func() { m.bootRelaunchOwed = false }()
 	}
 	defer func() {
@@ -907,12 +895,13 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 		m.settleRefusal(ctx)
 	}()
-	defer func() { m.endBootRelaunch(ctx, err) }()
 	m.decide(ev)
 	m.askedWrites = asked(ev)
 	if token := claimOf(ev); token != m.claim.Token {
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
 	}
+	m.decideOwedResult(ev)
+	defer m.writeOwedWorkerEventsAlone(ctx)
 	switch fact := ev.(type) {
 	case StreamLateRefusal:
 		m.recordPromptRefused(ctx, fact)
@@ -1468,30 +1457,11 @@ func (m *Machine) unlock() {
 	m.decide(nil)
 	m.section, m.askedWrites = "", false
 	callback := m.quiescentLocked()
-	over, turnOver := m.turnOverLocked()
 	m.mu.Unlock()
 	if callback != nil {
 		callback(m)
 	}
-	if turnOver != nil {
-		turnOver(over)
-	}
 }
-
-func (m *Machine) turnRuns() bool {
-	return m.claim.State == StateWorking || m.resultPending()
-}
-
-func (m *Machine) turnOverLocked() (TurnOverClaim, func(TurnOverClaim)) {
-	now := m.turnRuns()
-	if was := m.inTurn.Swap(now); !was || now || m.deps.TurnOver == nil {
-		return TurnOverClaim{}, nil
-	}
-	c := &m.claim
-	return TurnOverClaim{Token: c.Token, Tree: c.Tree, Issue: c.Issue, Role: c.Role, Generation: c.Generation}, m.deps.TurnOver
-}
-
-func (m *Machine) InTurn() bool { return m.inTurn.Load() }
 
 func ClaimOver(c *Claim) bool { return c.State == StateQueued && c.Over }
 
@@ -1557,6 +1527,7 @@ func (m *Machine) Evict() bool {
 		return false
 	}
 	m.evicted.Store(true)
+	m.dropOwedWorkerEvents(errEvictedWithOwedEvents)
 	return true
 }
 
@@ -3519,12 +3490,12 @@ func (m *Machine) writeCarried(ctx context.Context) error {
 	if !m.carriesPending() {
 		return nil
 	}
-	return m.writeUnanswered(m.pendingWriteMethod(), m.putClaimAndPending(ctx))
+	return m.writeFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx))
 }
 
 func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
 	d.ShimRecord = m.shimRecord(d)
-	return m.writeDelivery(ctx, func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) })
+	return m.writeDelivery(ctx, m.withOwedEvents(func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) }))
 }
 
 func (m *Machine) markDeliveryRan(ctx context.Context) error {
@@ -3541,7 +3512,15 @@ func (m *Machine) markDeliveryRan(ctx context.Context) error {
 
 func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
 	d.ShimRecord = m.shimRecord(d)
-	if err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) }); err != nil {
+	var over bool
+	write := m.withOwedEvents(func(ctx context.Context) (err error) {
+		over, err = m.deps.Store.PutClaimAndDelivery(ctx, c, d)
+		return err
+	})
+	if err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
+		err := write(ctx)
+		return over, err
+	}); err != nil {
 		return err
 	}
 	m.confirmWork(c.WorkAdvance)
@@ -3691,10 +3670,6 @@ func (m *Machine) stored() Claim {
 	}
 	m.claim.AnsweredModel = m.endedAnswer()
 	c := StoredClaim(m.claim)
-	if r := m.relaunch; r != nil && m.claim.State == StateLaunching && m.claim.Locator == nil &&
-		(r.beforeAdmission == StateQueued || r.beforeAdmission == StateFailed) {
-		c.State = r.beforeAdmission
-	}
 	c.WorkAdvance = m.workAdvance
 	if m.deps.WakePace.Pacer != nil {
 		c.WakePlace = m.keptPlace.Save()

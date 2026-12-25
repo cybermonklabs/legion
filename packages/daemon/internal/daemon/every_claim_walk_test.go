@@ -38,7 +38,6 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"pause.StopRow names the second claim of a role in its pause_stop row", pauseStopRowReachesSecondClaim},
 		{"retireLook names the claim that works the check's step in its retire_look row", retireLookReachesSecondClaim},
 		{"removeWorkspace waits while the second claim of a role runs", removeWorkspaceWaitsForSecondClaim},
-		{"removeTaskCopy waits while the second claim of a role holds a delivery on the task's branch", removeTaskCopyWaitsForSecondClaim},
 		{"projectPause.Paused asks the stop of the second claim of a role the pause's transaction missed", pauseCatchUpReachesSecondClaim},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })
@@ -291,42 +290,6 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), string(second)) {
 		t.Fatalf("removeWorkspace waits on %v, want it to name the second claim %s", err, second)
-	}
-}
-
-func removeTaskCopyWaitsForSecondClaim(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	rig := newCopyRig(t, copyIssue, "a")
-	sup := rig.runner.supervisor
-	own := mustClaimToken(t, copyIssue.Key, claim.RoleImplementer)
-	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: own, Project: "legion", Tree: copyIssue.Tree, Issue: copyIssue.Key,
-		Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
-		t.Fatalf("create the own claim %s: %v", own, err)
-	}
-	const branch = "legion/LEGION-208.b"
-	second := secondAgentToken(t, copyIssue.Key, claim.RoleImplementer)
-	start := mustOutboxRow(t, copyIssue.Key, record.SuperviseRequest{Op: "start", Tree: copyIssue.Tree, Role: claim.RoleImplementer,
-		Claim: second, Task: "Build b.", Generation: 1, Branch: branch}, time.Now())
-	start.ID = 1
-	if err := rig.runner.execute(ctx, start); err != nil {
-		t.Fatalf("start the second claim %s on b's branch: %v", second, err)
-	}
-	machine, found := sup.Machine(second)
-	if !found || machine.Claim().Pending == nil || machine.Claim().Pending.Branch != branch {
-		t.Fatalf("premise: the second claim %s holds a pending delivery on %s, found %t", second, branch, found)
-	}
-	if ownMachine, found := sup.Machine(own); !found || ownMachine.Claim().Pending != nil {
-		t.Fatalf("premise: the own claim %s stands with no pending delivery, found %t", own, found)
-	}
-	row := rig.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Task: "b", Branch: branch})
-	err := rig.runner.execute(ctx, row)
-	if !errors.Is(err, wait.ErrWaiting) || len(rig.removed) != 0 {
-		t.Fatalf("the removal of b's working copy = %v (removed %+v), want a wait and nothing removed while the second claim %s holds a delivery on %s",
-			err, rig.removed, second, branch)
-	}
-	if !strings.Contains(err.Error(), string(second)) {
-		t.Fatalf("the removal of b's working copy waits on %v, want it to name the second claim %s", err, second)
 	}
 }
 

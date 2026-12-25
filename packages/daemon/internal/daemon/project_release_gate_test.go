@@ -259,18 +259,14 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 	})
 
 	t.Run("the pod tick", func(t *testing.T) {
-		rig := newIdleRig(t)
-		rig.stoppedImplementer(t, false)
+		rig := newLeftPodRig(t, true)
 		rig.w.releaseMark = releasedMark(t)
-		queued := rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) })
-		if marked := rig.marked(t); len(queued) != 0 || marked {
-			t.Fatalf("the tick queued %v and marked a release (%t) while the release holds, want neither", queued, marked)
+		if queued := rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) }); len(queued) != 0 {
+			t.Fatalf("the tick queued %v while the release holds, want nothing", queued)
 		}
 		rig.w.releaseMark.unmark()
-		queued = rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) })
-		if marked := rig.marked(t); !slices.Equal(queued, []string{"issue_bundle", "issue_release"}) || !marked {
-			t.Fatalf("the tick with the mark clear queued %v and marked a release (%t), want the release of the pod no claim owns: "+
-				"its workspace check and its teardown, marked", queued, marked)
+		if queued := rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) }); !slices.Equal(queued, []string{"issue_bundle"}) {
+			t.Fatalf("the tick with the mark clear queued %v, want the left pod's close: its workspace check", queued)
 		}
 	})
 
@@ -296,6 +292,10 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 	})
 }
 
+// issue's close wait onto its document (close_wait_publish), branch preparation for its automatic
+// pull requests (task_branch), and reads of task attestations (task_attestation_read) run during a
+// release. So do an outage update (core_outage) and a point of a workflow obligation (core_point).
+// None sends work directly to a role. The time of a
 func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T) {
 	t.Parallel()
 	const ownRound = "release:7"
@@ -344,13 +344,11 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindMergeQueueRead:    {{"a merge-queue read", record.MergeQueueRead{}, true}},
 		record.OutboxKindMergeQueueRemoval: {{"a merge-queue removal", record.MergeQueueRemoval{}, true}},
 		record.OutboxKindConflictConfirm:   {{"a conflicting head's second read", record.ConflictConfirm{}, true}},
-		record.OutboxKindMergeForward:      {{"a merge forward's message", record.MergeForwardMessage{}, true}},
 		record.OutboxKindCheckWake:         {{"a check's wake", record.CheckWakeDue{}, true}},
 		record.OutboxKindCheckLook:         {{"a check's look", record.CheckLook{}, true}},
 		record.OutboxKindCheckBound:        {{"a check's bound", record.CheckBound{}, true}},
 		record.OutboxKindWaitDue:           {{"the time of a worker's declared wait", record.WaitDue{}, true}},
-		record.OutboxKindIssueBundle:       {{"an idle release's workspace check", record.IssueWorkspaceCheck{}, true}},
-		record.OutboxKindIssueRelease:      {{"an idle release's teardown", record.IssueRelease{}, true}},
+		record.OutboxKindIssueBundle:       {{"a left pod close's workspace check", record.IssueWorkspaceCheck{}, true}},
 		record.OutboxKindDispatchStatus:    {{"a status write", record.StatusWrite{}, false}},
 		record.OutboxKindDispatchMessage:   {{"a message post", record.MessagePost{}, false}},
 		record.OutboxKindClaimRelease: {
@@ -371,10 +369,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindGateSeed:                 {{"a gate's seed", record.GateSeed{}, false}},
 		record.OutboxKindPendingBasisSeed:         {{"a pending basis's seed", record.PendingBasisSeed{}, false}},
 		record.OutboxKindReparentSeed:             {{"a re-parented root's seed", record.ReparentSeed{}, false}},
-		record.OutboxKindIssueBranch:              {{"an issue's branch", record.IssueBranch{}, false}},
-		record.OutboxKindTaskBranch:               {{"the branch of a task of an issue's plan", record.TaskBranch{Generation: 1, Task: "a"}, false}},
-		record.OutboxKindTaskPullRequestsClose:    {{"the close of open pull requests of tasks of an issue", record.TaskPullRequestsClose{}, false}},
-		record.OutboxKindTaskCopyRemove:           {{"the removal of a removed task's working copy", record.TaskCopyRemove{}, false}},
+		record.OutboxKindTaskAttestationRead:      {{"a read of task attestations", record.TaskAttestationRead{Generation: 1, Task: "a"}, false}},
 		record.OutboxKindDesignChanges:            {{"a tree's reconcile of its news of the approved design", record.DesignNewsReconcile{}, false}},
 		record.OutboxKindCloseRead:                {{"a read of an issue's checks for its close", record.CloseRead{}, false}},
 		record.OutboxKindMergeRead:                {{"a read of whether a closed issue's work merged", record.MergeRead{}, false}},

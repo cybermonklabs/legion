@@ -494,7 +494,12 @@ export function approvalLine(
       ? ""
       : `, content sha256:${approval.content_sha256}${approval.content_sha256_source === "backfill" ? " (hashed after approval)" : ""}`;
   const by = approval.by?.id ?? "unknown";
-  const approver = approval.kind === "plan_review" ? `plan review (${by})` : by;
+  const approver =
+    approval.kind === "plan_review"
+      ? `plan review (${by})`
+      : approval.kind === "parent_owner"
+        ? `parent architect (${by})`
+        : by;
   switch (approval.state) {
     case "awaiting": {
       const turn = approval.waiting_on === undefined ? "" : `, waiting on ${approval.waiting_on}`;
@@ -516,6 +521,9 @@ export function approvalLine(
       }
       if (documentPlaysPlan(artifact)) {
         return `${changed} - a plan review of this version records a new approval with dispatch plan-approve${content}`;
+      }
+      if (approval.kind === "parent_owner") {
+        return `${changed} - the parent architect can approve the new version if it divides approved work and keeps each approved check unchanged${content}`;
       }
       return `${changed} - request approval again once the human has agreed to every point in this version, with a --summary naming what changed since v${approval.version}${content}`;
     }
@@ -539,6 +547,7 @@ export function retiredLine(resolved: ResolvedArtifact): string {
 export interface LiveBlocks {
   readonly bytes: Uint8Array;
   readonly token: string | undefined;
+  readonly deleteCount: number | undefined;
   readonly version: number | null;
   readonly blocks: ArtifactBlock[];
 }
@@ -557,6 +566,7 @@ export async function liveBlocks(
   return {
     bytes: new TextEncoder().encode(text.markdown),
     token: text.token,
+    deleteCount: typeof text.delete_count === "number" ? text.delete_count : undefined,
     version: text.version ?? null,
     blocks: text.blocks,
   };

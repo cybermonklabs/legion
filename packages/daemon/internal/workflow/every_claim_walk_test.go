@@ -409,7 +409,7 @@ func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issu
 		Title: "member", Tree: "LEGION-208", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
 	second := seedTwoImplementerClaims(t, pool, engine, member)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.beginLinger(ctx, tx, root, "done", retroClosePlan{}, "a test")
+		return engine.beginLinger(ctx, tx, root, "done", retroClosePlan{}, "a test", true)
 	}); err != nil {
 		t.Fatalf("begin the linger of %s: %v", root.Key, err)
 	}

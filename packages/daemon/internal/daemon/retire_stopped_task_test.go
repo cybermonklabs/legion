@@ -128,9 +128,6 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 	}
 }
 
-// The supervisor reads a claim's issue's wait on its open children from the record
-// (supervise.Deps.WaitsOnChildren, workflowRuntime.waitsOnChildren). A wait one task holds stops
-// only that task: the worker of another task's running step, of the same role, is not stopped.
 func TestWaitsOnChildrenReadsTheIssuesWaitFromTheRecord(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -1,6 +1,6 @@
 # A pod no reader can read
 
-The release of a pod no claim owns, the close of a left pod and an update round over a drift that does not break the pod each read the issue's workspace before they delete the pod's disk.
+The close of a left pod and an update round over a drift that does not break the pod each read the issue's workspace before they delete the pod's disk.
 A role's shim built before that read sends the `workspace-work` frame on to Oh My Pi, which refuses it in a `response` frame.
 The daemon knows by the type of that frame, and never by its words, that the shim cannot read the workspace (`Conn.WorkspaceWork`, `internal/stream/conn.go`).
 It sends that connection no second `workspace-work` frame, at a later act or an hour later.
@@ -16,19 +16,15 @@ Every other failure is a read that failed: a read that runs out of time, a refus
 An older shim's clean answer that does not affirm it counted side heads is also a partial read, not a no-reader decline.
 The daemon asks that pod's launcher for the all-head read.
 If the launcher cannot make it, the read is an ordinary failed read, not a `workspace_no_reader` decline.
-The rules of [Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses) decide the hold and retry for a failed read, including the case where the volume is retained.
+The rules of [Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses) decide the hold and retry for a failed read.
 A [replacement round](the-disk-dies-with-its-pod.md) applies its existing rules for breaking drift.
 
 Where no reader of the pod can read it, the daemon records the decline `workspace_no_reader` for that pod (`pods.DeclineWorkspaceNoReader`).
 That decline keeps the head, the count of commits and the change that an earlier read of the same pod found, as a read that failed keeps them, so work that a read through a role's shim found stays on record after a read that finds no reader.
 A pod with a live role is held as `workspace_no_reader` even where the decline keeps work.
-A pod no claim owns whose decline names such work is held as `unowned_unpushed_work` instead, as the release of a pod no claim owns holds every pod whose decline names work, until a start or a turn of a claim of the issue ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
+A pod no claim owns whose decline names such work is held as `unowned_unpushed_work` instead, as the close of a left pod holds every pod with no live claim whose decline names work, until a start or a turn of a claim of the issue ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
 Without such work, a pod with no live claim of the issue is held as `unowned_workspace_no_reader`.
-The release of a pod no claim owns has a retained-volume exception.
-Where no claim of the issue is live and the Sandbox keeps its volume for the issue's next pod, an unread or no-reader decline holds nothing.
-That release keeps the volume, so it needs no confirmation for that decline.
-Known work still holds it, because `NoRoleDiskHold` checks for work before the retained volume (`internal/workflow/idle.go`).
-A close has no such exception: it deletes the Sandbox with any volume it holds.
+A close deletes the Sandbox with any volume it holds.
 The workspace check writes the hold with a detail that begins with one of two phrases, and the quoted evidence follows it:
 
 - `the role shims of pod <uid> cannot read the workspace: `, where a role's shim refused the read, so the pod's shims are older than the read.
@@ -189,7 +185,7 @@ A confirmation is of one pod: a read or a confirmation of another pod than the o
 A start or a turn of a role of the issue after the confirmation ends its authority, since that work can write to the disk.
 The record stays, and the pod stays until a confirmation given after that start or turn.
 So a round over live roles never replaces the pod under an earlier confirmation: its ask to each role starts a turn.
-Such a pod goes at the release of a pod no claim owns or at a left pod's close, once a confirmation given after its last turn stands.
+Such a pod goes at a left pod's close, once a confirmation given after its last turn stands.
 The controller therefore confirms once the pod is idle.
 The rule for a second confirmation uses the start and turn fence (`pods.ReleaseConfirmation.Holds`, `internal/pods/pods.go`).
 Compare each claim's `lastTurnStart` with the confirmation's `turnStart`.

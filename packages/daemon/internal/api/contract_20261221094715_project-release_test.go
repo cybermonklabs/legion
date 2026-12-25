@@ -44,6 +44,7 @@ func projectReleaseRefusalFixture() PauseFailure {
 }
 
 func TestProjectReleaseStateContractBoundary(t *testing.T) {
+	t.Parallel()
 	state := carriedState(t)
 	at := entryNumber(projectReleaseContract)
 	wantRelease, err := json.Marshal(state.ProjectRelease)
@@ -84,6 +85,7 @@ func TestProjectReleaseStateContractBoundary(t *testing.T) {
 }
 
 func TestProjectReleaseRefusalContractBoundary(t *testing.T) {
+	t.Parallel()
 	refused := projectReleaseRefusalFixture()
 	if refused.Pause == nil {
 		t.Fatalf("the release's refusal %+v names no pause", refused)
@@ -197,6 +199,7 @@ func goldenProjectRelease() ProjectReleaseResponse {
 }
 
 func TestProjectReleaseResponseGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "project-release.json", goldenProjectRelease())
 }
 
@@ -207,6 +210,7 @@ type projectReleaseWords struct {
 }
 
 func TestProjectReleaseWordsGolden(t *testing.T) {
+	t.Parallel()
 	words := projectReleaseWords{
 		Outcomes: ReleaseOutcomes,
 		EndedBy:  []store.ProjectReleaseEnder{store.ProjectReleaseEndedByBoot},
@@ -225,6 +229,7 @@ func TestProjectReleaseWordsGolden(t *testing.T) {
 }
 
 func TestProjectReleaseRolesTakeEveryRoleOfTheGrammar(t *testing.T) {
+	t.Parallel()
 	at := entryNumber(projectReleaseContract)
 	if roles := entryNumber(deploymentRolesContract); at <= roles {
 		t.Fatalf("the project release's entry is numbered %d, at or below deployment-roles' %d, where a reader "+

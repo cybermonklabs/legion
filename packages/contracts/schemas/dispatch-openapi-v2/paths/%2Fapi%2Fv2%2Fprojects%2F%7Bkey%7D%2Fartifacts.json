@@ -199,6 +199,11 @@
                 "description": "the acting session as one JSON object, as the JSON body's `actor` field",
                 "type": "string"
               },
+              "delete_count": {
+                "description": "the document's count of deletes the file was made at, as the JSON body's `delete_count` field",
+                "minimum": 0,
+                "type": "integer"
+              },
               "file": {
                 "description": "the uploaded bytes; its kind is read from them, whatever the part declares",
                 "format": "binary",
@@ -302,10 +307,12 @@
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
+      "DOCUMENT_DELETED_SINCE_READ": 409,
       "DOCUMENT_UNLOADABLE": 409,
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,
       "DOC_SERVICE_UNAVAILABLE": 503,
+      "EARLIER_PAGE_REFUSED": 409,
       "FILE_STORE_UNAVAILABLE": 502,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,

@@ -22,21 +22,6 @@ import (
 
 const pauseStopWait = 10 * time.Minute
 
-const turnOverStopBound = 30 * time.Second
-
-const startPausedReason = "the daemon started with start_paused set"
-
-func (p *projectPause) openStartPause(ctx context.Context) error {
-	_, err := p.service.Pause(ctx, store.PauseActor{Kind: store.PauseByOperator}, startPausedReason)
-	if standing := (*store.AlreadyPausedError)(nil); errors.As(err, &standing) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("open the pause start_paused asks for: %w", err)
-	}
-	return nil
-}
-
 type projectPause struct {
 	service    *pause.Service
 	store      *store.Store
@@ -177,33 +162,6 @@ func pauseStopClaimOf(c supervise.Claim) store.PauseStopClaim {
 	return store.PauseStopClaim{Claim: c.Token, Tree: c.Tree, Issue: c.Issue, Role: c.Role, Generation: c.Generation}
 }
 
-func (p *projectPause) turnOver(c supervise.TurnOverClaim) {
-	paused := p.service.Paused
-	if claim.IsController(c.Role, c.Issue, c.Tree) {
-		paused = p.service.ControllerPaused
-	}
-	id, open := paused()
-	if !open || id == 0 {
-		return
-	}
-	ctx, cancel := context.WithTimeout(pg.Worker(p.supervisor.ctx, pg.ClassSupervise), turnOverStopBound)
-	defer cancel()
-	stop := store.PauseStopClaim{Claim: c.Token, Tree: c.Tree, Issue: c.Issue, Role: c.Role, Generation: c.Generation}
-	moved, err := p.store.ExpeditePauseStopOf(ctx, id, stop, time.Now().UTC(), pause.StopRow)
-	if err != nil {
-		p.log.Error("pause: could not ask the stop of a claim again at the end of its turn; its row asks again at its retry",
-			"pause", id, "claim", c.Token, "error", err)
-		return
-	}
-	if !moved {
-		return
-	}
-	p.log.Info(pauseStopAskedAtTurnEndLine, "pause", id, "claim", c.Token, "issue", c.Issue)
-	p.workflow.wakeOutbox(pause.StopKey(store.Pause{ID: id, Project: p.project}, c.Issue), record.OutboxKindSupervise)
-}
-
-const pauseStopAskedAtTurnEndLine = "pause: the claim's turn is over; the pause asks its stop again now"
-
 func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	if r.trees == nil {
 		return errors.New("pause stop executor has no store")
@@ -244,44 +202,11 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 		r.pauseStopEnded(row, issue, payload.Role, held.ID)
 		return nil
 	case errors.Is(err, supervise.ErrInTurn):
-		return &pauseStopInTurn{
-			error: wait.Until(r.now().UTC().Add(pauseStopWait),
-				fmt.Sprintf("pause %d's stop of %s waits for the claim's turn to end", held.ID, token)),
-			recheck: func(ctx context.Context) { r.askStopAgainOnceTurnOver(ctx, row, held.ID, token, machine) },
-		}
+		return wait.Until(r.now().UTC().Add(pauseStopWait),
+			fmt.Sprintf("pause %d's stop of %s waits for the claim's turn to end", held.ID, token))
 	default:
 		return fmt.Errorf("stop claim %s for pause %d: %w", token, held.ID, err)
 	}
-}
-
-type pauseStopInTurn struct {
-	error
-	recheck func(ctx context.Context)
-}
-
-func (w *pauseStopInTurn) Unwrap() error { return w.error }
-
-func (w *pauseStopInTurn) afterRetry(ctx context.Context) { w.recheck(ctx) }
-
-func (r *outbox) askStopAgainOnceTurnOver(ctx context.Context, row record.OutboxRow, pause int64, token claim.Token, machine *supervise.Machine) {
-	if machine.InTurn() {
-		return
-	}
-	var moved bool
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		moved, err = r.records.ExpediteOutbox(ctx, tx, row, r.now().UTC())
-		return err
-	}); err != nil {
-		r.log.Error("outbox pause stop could not ask its claim again once its turn was over; it asks again at its retry",
-			"row", row.ID, "issue", row.Issue, "pause", pause, "claim", token, "error", err)
-		return
-	}
-	if !moved {
-		return
-	}
-	r.log.Info(pauseStopAskedAtTurnEndLine, "pause", pause, "claim", token, "issue", row.Issue, "row", row.ID)
-	r.wake(row.Issue, row.Kind)
 }
 
 func (r *outbox) pauseStopEnded(row record.OutboxRow, issue string, role claim.Role, pause int64) {

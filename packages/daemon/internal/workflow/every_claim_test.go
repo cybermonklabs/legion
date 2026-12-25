@@ -49,7 +49,7 @@ func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return engine.everyClaim(ctx, tx, issue, op, "the issue is done", except...)
+			return engine.everyClaim(ctx, tx, issue, op, false, "the issue is done", except...)
 		}); err != nil {
 			t.Fatalf("walk every claim of %s: %v", issue.Key, err)
 		}
@@ -117,7 +117,7 @@ func TestEveryClaimNamesTheWorkerOfARoleThatNoStoredClaimIs(t *testing.T) {
 	seedStepRun(t, pool, issue.Key, issue.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, agent)
 	seedEntry(t, pool, issue.Key, claim.RoleTester, record.RunEntry{Entry: 1}, stepClock)
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return engine.everyClaim(ctx, tx, issue, "issue_close", "the issue is done")
+		return engine.everyClaim(ctx, tx, issue, "issue_close", false, "the issue is done")
 	}); err != nil {
 		t.Fatalf("walk every claim of %s: %v", issue.Key, err)
 	}

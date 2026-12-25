@@ -884,7 +884,6 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 	if got := a.record(member); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Planning {
 		t.Fatalf("%s after its task's stop = %#v, want it held from planning", member, got)
 	}
-	branchRows := a.count(`select count(*) from outbox where issue = $1 and kind = $2`, member, string(record.OutboxKindIssueBranch))
 	withdrawn := withdrawDefectAs(a.harness, a.architect.grant(t), member, strconv.FormatInt(request.ID, 10),
 		fmt.Sprintf("The release asked for no new work: #%d, merged, holds the whole change.", mergedPR))
 	if withdrawn.Code != http.StatusOK || !strings.Contains(withdrawn.Body.String(), `"withdrawn"`) {
@@ -900,9 +899,6 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 	keepsMerge("after its change ended", got)
 	if n := pullRows(member); n != 0 {
 		t.Fatalf("%s holds %d pull request rows after its change ended, want none: the change opened none", member, n)
-	}
-	if n := a.count(`select count(*) from outbox where issue = $1 and kind = $2`, member, string(record.OutboxKindIssueBranch)); n != branchRows {
-		t.Fatalf("%s has %d branch rows after the withdrawal, want the %d it had: the end of the change makes no branch", member, n, branchRows)
 	}
 	if n := a.count(`select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = $2`,
 		member, string(claim.RoleImplementer)); n != 0 {

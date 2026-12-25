@@ -259,7 +259,7 @@ func TestEveryClaimSparesTheRoleWhoseStepsWorkerIsExcepted(t *testing.T) {
 				releaseBeforeEntry(t, pool, root.Key, claim.RoleTester, 1, seededRaisedAt)
 			}
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return engine.everyClaim(ctx, tx, root, "end_session", "a test", tc.except...)
+				return engine.everyClaim(ctx, tx, root, "end_session", false, "a test", tc.except...)
 			})
 			var got []everyClaimRow
 			for _, request := range superviseRowsOf(t, pool, root.Key, "end_session") {

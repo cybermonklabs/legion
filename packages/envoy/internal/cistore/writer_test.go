@@ -13,10 +13,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -250,7 +250,6 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestCarriesHeadEndsItsReadsWithinOneRecordWait(t *testing.T) {
 	_, uri := testnats.Start(t)
 	listener := testnats.Connect(t, uri)
@@ -266,11 +265,8 @@ func TestCarriesHeadEndsItsReadsWithinOneRecordWait(t *testing.T) {
 	direct := testnats.StartUnansweredRelayOn(t, leader.URL(),
 		"$JS.API.DIRECT.GET.KV_"+bus.CIStateBucket+".$KV."+bus.CIStateBucket+"."+cistore.Key(owner, repo, number, sha))
 	conn := testnats.Connect(t, direct.URL())
-	js, err := conn.JetStream(natsgo.MaxWait(bus.RequestTimeout))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	writer, err := cistore.OpenWriter(conn, js, logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
+	fake := clocktest.New(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
+	writer, err := cistore.OpenWriter(conn, writerJS(t, conn), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(fake))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
@@ -280,24 +276,39 @@ func TestCarriesHeadEndsItsReadsWithinOneRecordWait(t *testing.T) {
 	type answer struct {
 		carriage cistore.Carriage
 		err      error
-		took     time.Duration
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		began := time.Now()
 		carriage, err := writer.CarriesHead(owner, repo, number, sha)
-		answered <- answer{carriage, err, time.Since(began)}
+		answered <- answer{carriage, err}
 	}()
-	got := testwait.Receive(t, "CarriesHead to end its unanswered read of the record", answered)
-	if got.took >= bus.RequestTimeout {
-		t.Fatalf("CarriesHead took %s over a read the bucket never answers (%v), want it ended within RecordWait, %s, not a read's RequestTimeout, %s",
-			got.took, got.err, cistore.RecordWait, bus.RequestTimeout)
+	testwait.Until(t, "a read of the record to reach an unanswered relay", func() (int, bool) {
+		sent := leader.Sent() + direct.Sent()
+		return sent, sent > 0
+	})
+	end := fake.Now().Add(cistore.RecordWait)
+	fake.Set(end.Add(-time.Nanosecond))
+	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(end) {
+		t.Fatalf("CarriesHead's deadline just before RecordWait = %v, want only %s", armed, end)
 	}
+	select {
+	case got := <-answered:
+		t.Fatalf("CarriesHead answered %+v before RecordWait", got)
+	default:
+	}
+	fake.Set(end)
+	got := testwait.Receive(t, "CarriesHead to end its unanswered read of the record", answered)
 	if !errors.Is(got.err, context.DeadlineExceeded) || got.carriage != (cistore.Carriage{}) {
 		t.Fatalf("CarriesHead over a read the bucket never answers = %+v (%v), want nothing carried and RecordWait's context.DeadlineExceeded", got.carriage, got.err)
 	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the writer before counting reads: %v", err)
+	}
 	if sent := leader.Sent(); sent != 1 {
 		t.Fatalf("the record was read %d times from the stream's leader, want once", sent)
+	}
+	if sent := direct.Sent(); sent != 0 {
+		t.Fatalf("the record was read %d times from any copy, want no direct reads", sent)
 	}
 }
 

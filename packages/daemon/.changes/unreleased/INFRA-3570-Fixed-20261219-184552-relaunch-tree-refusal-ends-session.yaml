@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    A relaunch waiting with no process that the tree's lifecycle refuses — a stale epoch, a closed
+    or an absent lifecycle — now ends the role's session and leaves it queued, as a reserved cleanup
+    already did, instead of retrying every `probe_interval_seconds` without end. An admission that
+    moves a role into `queued` from another state now also ends, in the daemon's memory, the Envoy
+    message mark that the row's write ends, so the role's next wake is no longer paced as a
+    message's while its row holds no mark. New log line: `supervise: the tree's lifecycle refuses
+    the relaunch of a claim whose process is let go; ending the claim's session`.
+time: 2026-12-19T18:45:52Z
+custom:
+    Issue: INFRA-3570

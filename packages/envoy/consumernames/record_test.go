@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A value under a key is that key's record only when it is one JSON object of a Record's fields
-// and nothing else, carries the key it belongs to, and every field it sets is well formed. Anything
-// else is ErrMalformedRecord: any principal holding a JetStream API grant can have the server store
-// its answer under any key of the bucket through a request's reply subject, or copy another key's
-// message there whole. The control of each malformed value is today's decode, json.Unmarshal into
-// a Record, which takes every one of them that is JSON for a record.
 func TestDecodeRecordTakesOnlyTheRecordOfTheKeyItRead(t *testing.T) {
 	const key = "ses_reader"
 	reserved := `"reserved_at":"2026-11-21T12:00:00Z"`
@@ -87,12 +81,6 @@ func TestDecodeRecordTakesOnlyTheRecordOfTheKeyItRead(t *testing.T) {
 	})
 }
 
-// The sentinel is the sentinel key's own StoreState, read as strictly as a record: anything else
-// under that key is a missing sentinel, never a sentinel with no cutover marker. It names its
-// store's family, which a sentinel without one, with one of no form, or with another store's fails:
-// Key alone cannot tell two Postgres stores apart. The controls are today's decode, which takes a
-// STREAM.INFO answer for a sentinel whose cutover has not run, and takes a sentinel that names no
-// family.
 func TestDecodeSentinelTakesOnlyTheSentinelOfItsKey(t *testing.T) {
 	for value, family := range map[string]string{
 		`{"key":"envoy.bucket","family":"session"}`:                                                                                                     SessionFamily,
@@ -144,9 +132,6 @@ func TestDecodeSentinelTakesOnlyTheSentinelOfItsKey(t *testing.T) {
 	})
 }
 
-// A sentinel's family round-trips through CreateSessionBucket and the KV store: CreateSessionBucket
-// names the session family alone, and State reads it back. (The Postgres store's half is
-// consumernames/pgstore's row of this name.)
 func TestASentinelsFamilyRoundTrips(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
@@ -164,13 +149,6 @@ func TestASentinelsFamilyRoundTrips(t *testing.T) {
 	}
 }
 
-// A daemon's family is made only for a project a store can keep, so no store reads, writes or
-// lists the rows of a family it does not keep: DaemonFamily and CheckStoreFamily refuse any other,
-// as ErrInvalidFamily naming it. Before, a store of "daemon", with no project, listed every
-// project's records, each well formed under its own key, and a store of daemon/p/b wrote rows
-// that daemon/p's store then listed as its own. The control is the acceptance of every family a
-// store keeps. (The Postgres store's constructor's half is consumernames/pgstore's row of this
-// name.)
 func TestAStoreIsMadeOnlyForAFamilyItCanKeep(t *testing.T) {
 	for _, family := range []string{"daemon", "daemon/", "daemon/p/b", "daemon/p q", "", "sessions", "dispatch/x"} {
 		if err := CheckStoreFamily(family); !errors.Is(err, ErrInvalidFamily) || !strings.Contains(err.Error(), fmt.Sprintf("%q", family)) {

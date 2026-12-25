@@ -525,10 +525,6 @@ func TestADeliveryKeepsOnlyItsOwnMinimumPluginContract(t *testing.T) {
 	check("outbox:45", 0)
 }
 
-// A delivery keeps the run of the acceptance whose owner step it carries
-// (supervise.Delivery.OwnerStep) under its own id: a daemon of an older release that replaces the
-// claim's delivery without naming the column leaves a delivery with no run, and a delivery that
-// carries none writes none.
 func TestADeliveryKeepsOnlyItsOwnOwnerStepRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2359,11 +2355,6 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 	read(retro, true)
 }
 
-// AdmitClaim answers the claim as it wrote it, with the message mark its row holds after the
-// write: the store's own (MarkClaimMessage), which the write never sets from the claim it is sent.
-// An admission that moves the row into queued from another state ends the mark, though the claim
-// sent carries one; an admission over a row already queued keeps a mark a wake made on it since,
-// though the claim sent carries none.
 func TestAdmitClaimAnswersTheMessageMarkItsRowHolds(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

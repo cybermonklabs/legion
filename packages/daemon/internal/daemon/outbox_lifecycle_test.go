@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -303,7 +304,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	}
 }
 
-func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
+func TestAnIssuesCloseCutsTheWorkersTurn(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -363,25 +364,25 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the close's end_session rows: %v", err)
 	}
-	if rows, attempts := suspendRow(); machine.Claim().State != supervise.StateWorking || rows != 1 || attempts != 1 || len(rt.CallsOf("Stop")) != 0 {
-		t.Fatalf("while its turn runs the planner is %s with %d end_session rows run %d times and %d stops, want working, the row run once and waiting, none",
-			machine.Claim().State, rows, attempts, len(rt.CallsOf("Stop")))
-	}
-
-	endTurn(ctx, t, machine, planner)
-	if got := machine.Claim(); got.State == supervise.StateQueued || len(rt.CallsOf("Stop")) != 0 {
-		t.Fatalf("at its turn's end the planner is %s with %d stops, want its session not yet ended: no end is held for the turn", got.State, len(rt.CallsOf("Stop")))
-	}
-	clock = clock.Add(time.Hour)
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the waiting end_session: %v", err)
-	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if got := machine.Claim(); got.State != supervise.StateQueued || got.Session != "ses-plan" || got.SessionFile != "/tmp/plan.jsonl" || len(rt.CallsOf("Stop")) != 1 {
-		t.Fatalf("after the row's retry the planner is %s on %q with %d stops, want its session ended once and kept", got.State, got.Session, len(rt.CallsOf("Stop")))
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.Session != "ses-plan" || got.SessionFile != "/tmp/plan.jsonl" || !got.EndedWork.Turn || len(rt.CallsOf("Stop")) != 1 {
+		t.Fatalf("after the close's end_session the planner is %s on %q with ended work %+v and %d stops, want queued at once with its session kept, its turn cut and one stop",
+			got.State, got.Session, got.EndedWork, len(rt.CallsOf("Stop")))
 	}
 	if rows, _ := suspendRow(); rows != 0 {
-		t.Fatalf("after the retry the planner's end_session rows left = %d, want the row finished", rows)
+		t.Fatalf("after the cut the planner's end_session rows left = %d, want the row finished", rows)
+	}
+	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		closed, err := records.Issue(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		if closed == nil || closed.Phase != phase.Done || closed.OwnState != record.IssueDone || closed.LingerUntil == nil {
+			t.Errorf("the issue after the cut is %+v, want its close to stand: phase and own state done, its tree lingering", closed)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -992,6 +993,111 @@ func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
 	}
 }
 
+func TestABacklogMoveCutsTheTurnOfEachWorkerItStops(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		status    string
+		movesRoot bool
+	}{
+		{name: "the root moves to backlog", status: "backlog", movesRoot: true},
+		{name: "the child moves to backlog", status: "backlog"},
+		{name: "the child moves to icebox", status: "icebox"},
+	} {
+		movesRoot := tc.movesRoot
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			ctx := context.Background()
+			root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
+			parent := root.Key
+			child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Parent: &parent, Title: "Child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
+			putOutboxIssue(t, pool, records, root)
+			putOutboxIssue(t, pool, records, child)
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				return records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			inTurn := func(issue string) (claim.Token, *supervise.Machine) {
+				t.Helper()
+				token, err := claim.NewToken("legion", issue, claim.RoleImplementer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Tree, Issue: issue, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+				if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+					t.Fatal(err)
+				}
+				generation := machine.Claim().Generation
+				for _, ev := range []supervise.Event{
+					supervise.StreamHello{Claim: token, Generation: generation},
+					supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-" + issue, SessionFile: "/tmp/" + issue + ".jsonl"},
+					supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-" + issue},
+				} {
+					if err := machine.Handle(ctx, ev); err != nil {
+						t.Fatalf("handle %T: %v", ev, err)
+					}
+				}
+				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+				if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+					t.Fatalf("start the turn of %s's implementer: %v", issue, err)
+				}
+				if got := machine.Claim().State; got != supervise.StateWorking {
+					t.Fatalf("%s's implementer is %s before the move, want working", issue, got)
+				}
+				return token, machine
+			}
+			rootToken, rootWorker := inTurn(root.Key)
+			childToken, childWorker := inTurn(child.Key)
+			moved := intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: tc.status, Title: root.Title, Rank: "U"}
+			if !movesRoot {
+				moved = intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: tc.status, Title: child.Title, Parent: parent, Rank: "U"}
+			}
+			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), project: "legion", log: quietLogger(), now: time.Now,
+				dispatch: &outboxDispatch{issue: dispatch.Issue{Key: moved.Key, Status: tc.status}}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+
+			if _, err := intake.ApplyFact(ctx, pool, "dispatch", "ev-backlog", moved, engine); err != nil {
+				t.Fatalf("backlog: %v", err)
+			}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("run the backlog's end_session rows: %v", err)
+			}
+
+			stopped := map[claim.Token]*supervise.Machine{childToken: childWorker}
+			if movesRoot {
+				stopped[rootToken] = rootWorker
+			} else if got := rootWorker.Claim().State; got != supervise.StateWorking {
+				t.Fatalf("the root's implementer is %s after its child moved to backlog, want its turn kept", got)
+			}
+			for token, machine := range stopped {
+				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+				got := machine.Claim()
+				if got.State != supervise.StateQueued || got.Locator != nil || got.Session != "ses-"+got.Issue || !got.EndedWork.Turn {
+					t.Fatalf("%s after the backlog's end is %s on %q with process %+v and ended work %+v, want queued at once with its session kept, no process and its turn cut",
+						token, got.State, got.Session, got.Locator, got.EndedWork)
+				}
+				stops := 0
+				for _, call := range rt.CallsOf("Stop") {
+					if call.Locator.Claim == token {
+						stops++
+					}
+				}
+				if stops != 1 {
+					t.Fatalf("%s's process was stopped %d times, want once", token, stops)
+				}
+			}
+		})
+	}
+}
+
 func heldImplementer(t *testing.T, sup *supervisor, issue record.Issue, kept supervise.Delivery) *supervise.Machine {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
@@ -1117,6 +1223,19 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 			replacing := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
 				Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task: t-mechanism.", Phase: phase.Implementing,
 				Generation: issue.Generation, Entry: 2, PlanTask: "t-mechanism"}
+			version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, Source: record.PlanSourceOwner,
+				ArtifactID: "plan-" + issue.Key, GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+			tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: replacing.PlanTask, PlanVersion: 1,
+				BlockText: "Build the mechanism.", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}}
+			steps := []record.PlanStep{{Issue: issue.Key, Generation: issue.Generation, Task: replacing.PlanTask, Position: 1,
+				Role: string(claim.RoleImplementer), Type: "implementation"}}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				return seedRunningPlan(ctx, tx, records, version, tasks, steps,
+					map[string]record.RunEntry{replacing.PlanTask: {Entry: replacing.Entry, Task: replacing.Task, Given: replacing.Task}},
+					map[string]claim.Token{replacing.PlanTask: token})
+			}); err != nil {
+				t.Fatalf("seed the plan of %s whose %s the implementer runs: %v", issue.Key, replacing.PlanTask, err)
+			}
 			row := mustOutboxRow(t, issue.Key, replacing, time.Now())
 			row.ID = 93
 			conn := fake.NewConn()
@@ -1475,4 +1594,51 @@ func cancelSharedClaimTask(t *testing.T, pool *store.Pool, issue record.Issue, t
 	}); err != nil {
 		t.Fatalf("cancel %q without ending B's run: %v", cancelled, err)
 	}
+}
+
+func launchComesUp(t *testing.T, machine *supervise.Machine, ready bool) error {
+	c := machine.Claim()
+	events := []supervise.Event{
+		supervise.StreamHello{Claim: c.Token, Generation: c.Generation},
+		supervise.RequestRegister{Claim: c.Token, Generation: c.Generation, Session: c.Session, SessionFile: c.SessionFile},
+	}
+	if ready {
+		events = append(events, supervise.RequestReady{Claim: c.Token, Generation: c.Generation, Session: c.Session})
+	}
+	for _, ev := range events {
+		if err := machine.Handle(context.Background(), ev); err != nil {
+			return fmt.Errorf("bring up the %s's launch %d: handle %T: %w", c.Role, c.Generation, ev, err)
+		}
+	}
+	return decisionsEnded(t, machine)
+}
+
+func decisionsEnded(t *testing.T, machine *supervise.Machine) error {
+	bound := testwait.Context(t)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		machine.Wait()
+	}()
+	select {
+	case <-ended:
+		return nil
+	case <-bound.Done():
+		return fmt.Errorf("gave up waiting for the machine's decisions in flight to end: %w", bound.Err())
+	}
+}
+
+func relaunched(t *testing.T, machine *supervise.Machine) error {
+	ended := machine.Claim()
+	if err := machine.Handle(context.Background(), supervise.RequestAskedRetry{Claim: ended.Token, By: supervise.AskedByOperator}); err != nil {
+		return fmt.Errorf("the operator's retry of the %s: %w", ended.Role, err)
+	}
+	if err := decisionsEnded(t, machine); err != nil {
+		return err
+	}
+	if got := machine.Claim(); got.State != supervise.StateLaunching || got.Generation <= ended.Generation {
+		return fmt.Errorf("after the retry the %s is %s at launch %d, want it launching past launch %d", ended.Role, got.State,
+			got.Generation, ended.Generation)
+	}
+	return launchComesUp(t, machine, true)
 }

@@ -25,11 +25,6 @@ When the operator pauses or resumes the project, the daemon tells the controller
 An operator's pause stops the controller too, so its `project-paused` notice reaches the controller when the resume starts it again.
 The controller's own pause or resume sends it no notice.
 
-`start_paused: true`, a top-level key of `legion.yaml` (default `false`), makes the daemon open a pause by the operator at its boot, before its first admission pass and before it restores or launches any claim, where no pause is open.
-A daemon on an empty database then admits nothing and starts nothing until `legion project resume`.
-It is how a project moves to a new release paused: set the key, start the new release, read its state, and resume.
-A deployment that leaves the key set pauses again at each boot, so take it out once the project runs.
-
 **What the pause holds.**
 Four gates hold the project's work:
 
@@ -41,7 +36,7 @@ Four gates hold the project's work:
 - no task leaves for a role but the controller under its own pause, so a task that a claim holds stays with that claim, the retry of a turn that a provider refused included (`sendPending`, `internal/supervise/delivery.go`);
 
 - no outbox row that launches a role, hands it a task or a message, or starts or ends a production check's look is claimable (`pauseHolds`, `internal/record/outbox.go`).
-  These are the `supervise` rows whose op is `start`, and the rows of the kinds `notice`, `phase_ended`, `hook_prompt`, `cap_prompt` (a kept prompt to an agent of a task), `role_message`, `update_ask`, `merge_forward`, `merge_queue_removal`, `check_wake`, `check_look` and `check_bound`.
+  These are the `supervise` rows whose op is `start`, and the rows of the kinds `notice`, `phase_ended`, `hook_prompt`, `cap_prompt` (a kept prompt to an agent of a task), `role_message`, `update_ask`, `merge_queue_removal`, `check_wake`, `check_look` and `check_bound`.
   A held row takes no lease, so it keeps its place and spends no retry.
 
 **What still runs.**
@@ -51,7 +46,7 @@ The controller's own pause never stops the controller, and holds none of its tas
 the controller is the session that resumes that pause and answers people meanwhile (`supervise.Deps.PausedController`).
 Under `controller: operator` the daemon holds no controller claim, so nothing of this changes there.
 Every outbox row outside the list above runs as before:
-a stop (a `supervise` row of any other op, `issue_suspend`, `issue_release`), the take-back of a stopped phase's task (a `supervise` row whose op is `retire_task`), a write to Dispatch (a status, a message, the published gate steps), every other row the list does not name, the Dispatch reads `pending_basis_seed` and `reparent_seed` among them, and each row of another project on the same database.
+a stop (a `supervise` row of any other op, `issue_suspend`), the take-back of a stopped phase's task (a `supervise` row whose op is `retire_task`), a write to Dispatch (a status, a message, the published gate steps), every other row the list does not name, the Dispatch reads `pending_basis_seed` and `reparent_seed` among them, and each row of another project on the same database.
 The reconcile of a tree's news of its approved design (`design_changes`) is such a row:
 it reads Dispatch and records what changed, and it tells a role only by a news-only start, a `start` row that waits with the other held rows.
 The entry sweep's backstop for that news queues no reconcile while the project is paused, and its first tick after the resume queues one for each tree still owed news (`queueOwedDesignNews`, `internal/daemon/design_news.go`).
@@ -71,10 +66,9 @@ The stops themselves run in the outbox, so a pause of several hundred roles does
 
 - An idle or ready role stops at once.
 
-- A role in a turn is not cut off: its claim answers that it is in a turn (`supervise.ErrInTurn`), and the role stops when that turn ends, with no deadline.
-  The end of the turn asks the role's `pause_stop` row again at once (`supervise.Deps.TurnOver`, `projectPause.turnOver` in `internal/daemon/pause.go`), so a turn the agent starts after the pause puts the stop off only to that turn's end.
+- A role in a turn is not cut off: its claim answers that it is in a turn (`supervise.ErrInTurn`), and the role stops after that turn ends, with no deadline.
   A turn whose prompt's result is still to come ends when that result comes.
-  The row also asks again ten minutes after each such answer (`pauseStopWait`), for a turn whose end no daemon saw, and a boot while the project is paused asks each such stop again at once.
+  The row asks again ten minutes after each such answer (`pauseStopWait`), and a boot while the project is paused asks each such stop again at once.
 
 - A start still in flight is cancelled, and a launch under way (`launching`, `shim_connected` or `registered`) is stopped at once, since its agent has run no turn.
 
@@ -96,7 +90,7 @@ The daemon also queues no outbox row keyed by another project's issue, since onl
 The pause neither deletes a pod nor saves its workspace.
 A stopped role's pod stays with the work on its disk that its roles did not push.
 The [repository cache sweep](the-repository-cache.md#the-repository-cache) stops when it observes the pause, so the resume can reuse the caches.
-While the project is paused, the release of a pod no claim owns and the close of a left pod take no pod (`paused`, [Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)), and no update round opens over a pod or replaces one:
+While the project is paused, the close of a left pod takes no pod (`paused`, [Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)), and no update round opens over a pod or replaces one:
 a round already open waits for the resume (`roundClock.held`, [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 The controller's `replace_pod` is refused 409 `PROJECT_PAUSED` before the daemon is asked, and 409 `POD_HELD_BY_PAUSE` where the pause began after that check read the project running (`api.PodUpdatePauseHeld`).
 After the resume each pod is decided as at any other time: a resumed role works on in the pod it left.
@@ -138,7 +132,7 @@ Any other role message to a role with no live session finishes undelivered, as a
 The admission pass promotes issues again, and each launch that it causes follows the same rule.
 
 A long queue at the resume is not reported as stuck.
-The architect-stalled wake reads none of its arms while the project is paused, and after a pause each arm counts its time from no earlier than the end of the latest pause (`stallFloor`, `internal/admit/architect_stall.go`).
+The architect-stall reading reads none of its arms while the project is paused, and after a pause each arm counts its time from no earlier than the end of the latest pause (`stallFloor`, `internal/admit/architect_stall.go`).
 Its took-nothing arm counts nothing while the architect's launch waits in the pacing, and its slow-before-gate arm counts from no earlier than the architect's last ready after the pause's end and, once the architect has confirmed its entry's task, than that confirmation (`tookNothingSince` and `architectSlowBeforeGate`).
 The stalled-tree notice and the entry sweep's gate say nothing while the project is paused, because the admission pass promotes nothing then and the gate answers no (`promoteHolds` and `OwesEntryWork`, `internal/admit/admit.go`).
 After a pause a tree is told it has stopped only once `stalled_tree_notice_hours` has passed since the pause ended, and the notice still names how long the tree has been quiet (`tellStalledTrees`, `internal/admit/stalled.go`).

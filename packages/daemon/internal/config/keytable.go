@@ -151,11 +151,6 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.ControllerP0 = v }),
 		},
 		{
-			Name: "start_paused", Default: "`false`: the daemon boots its project running", RequiredBy: "no",
-			Description: "Whether the daemon opens a pause of its project by the operator at its boot, before its first admission pass and before any launch, where no pause is open; the daemon then starts nothing until `legion project resume`, which is how a project moves to a new release paused.",
-			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.StartPaused = v }),
-		},
-		{
 			Name: "instructions", Default: "nothing is appended to an agent's system prompt", RequiredBy: "no",
 			Description: "A Markdown file of the deployment's standing rules — required checks, deploy and smoke commands, scope — appended to every agent's system prompt; it must hold no secret. The daemon reads it at boot and again before each launch, so an edit reaches the next launch with no restart, and an edit that leaves it missing or blank keeps the text last read.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.Instructions = v }),
@@ -1055,6 +1050,8 @@ var nestedKeys = []memberGroup{
 			Description: "How the workspace lists a commit's tree: `whole` lists every path when it mounts, `lazy` each directory when it is first looked up."},
 		{Name: "git_cache", Default: "`" + defaultVirtualGitCache + "`", RequiredBy: "no",
 			Description: "The git cache's base URL (INFRA-4651), which serves each repository at `/<owner>/<name>`: each virtual workspace's vws sidecar and workspace-init read the repository from it with stock git, sending the pod's GitHub lease, which the cache checks, and trusting the CA in ConfigMap `git-cache-client`."},
+		{Name: "warm_pool", Default: "`{}`: no warm pod", RequiredBy: "no",
+			Description: "How many pods of each repository, `owner/name: N` for a repository `repositories` names, the daemon keeps started with no issue, in a virtual workspace's shape: a new issue of that repository whose pod mounts a virtual workspace takes one in place of a new pod, its launcher given the issue's secrets over the daemon's connection and its workspace provisioned then; the daemon starts another in its place."},
 	}},
 }
 

@@ -36,7 +36,7 @@ Each file's header says what it holds.
 - The model, optional.
   With neither `LEGION_E2E_MODEL_KEY_FILE` (a file that holds the key) nor `LEGION_E2E_MODEL_KEY_COMMAND` (an Oh My Pi `!command` that prints it) set, a proof that takes either model runs on the driver's stand-in, which needs no key and no base URL.
   With one set, it runs on the model gateway at `LEGION_E2E_MODEL_BASE_URL`, or at `ANTHROPIC_BASE_URL` where that is unset, and `LEGION_E2E_MODEL` names the model (`sessionsDefaultModel` when it is unset).
-  In an issue pod the key is `LEGION_E2E_MODEL_KEY_FILE=/var/run/model-gateway-key/key` and the base URL is the pod's own `ANTHROPIC_BASE_URL`.
+  In an issue pod use `LEGION_E2E_MODEL_KEY_FILE=/var/run/operator/token` and the pod's own `ANTHROPIC_BASE_URL`.
 
 - `LEGION_E2E_NATS_BIN`, optional: the nats-server to run.
   Without it the run builds `nats_version` (`build_nats_server`) into a directory of its own.
@@ -138,9 +138,8 @@ It holds:
 The work directory, `legion-e2e-SLUG.<pid>.*` under `TMPDIR`, holds the run's own git repository, the two pinned trees, the listener, the driver and the driver's own `TMPDIR`, and is removed on any exit.
 Nothing of the run writes to the checkout's git: a pinned commit the checkout's git holds is fetched from it by its path, a fetch that only reads it, and any other from the public repository with no credential.
 
-A proof whose script is a row of `.github/e2e-scripts.json`'s `hosted` list also runs on a GitHub-hosted runner (`gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=<script>`).
-That runner takes no secret, so the run there names no key: a `standin` or `either` proof runs on the stand-in, and a `gateway` proof is refused at `prerequisites`.
-Its checkout is one commit deep, so `pinned-listener` fetches both pinned commits from the public repository, and `listener.txt` says so.
+Run the proof as a standalone script with the prerequisites listed in its header.
+Use the stand-in on a host without model-routing credentials.
 
 ## Starting the rig in Go
 
@@ -319,21 +318,11 @@ It reads nothing of how the daemon answers the death: each piece proves that for
 
 ## The checker-wait safety test
 
-`TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod` runs the daemon, Sandbox runtime,
-launchers, listener and PostgreSQL over the Kubernetes stand-in. For each of verifying, done and
-lingering it reports a real look pending, holds another role's turn, and proves a clean unowned
-control pod is released while that role's pod stays. It then stops both roles and checks that a
-real changed jj workspace makes the launcher's unowned-pod read decline the release. The decline's
-workspace-kept notice then keeps the pod by a different hold per standing: outside a lingering tree
-it waits for the architect whose session ended, and the pending delivery keeps the pod before its
-disk is weighed (`IdleHoldUnownedDelivery`, `workflow/idle.go`); in a lingering tree the
-notice goes to the controller, and the decline itself keeps the pod (`IdleHoldUnownedUnpushedWork`).
-After the change clears and a real checker turn makes the decline stale, a lingering tree's pod goes
-on a clean read, while verifying's and done's wait for the architect's notices until a delivery to
-the architect takes them and nothing waits for a role of the pod.
-
-`TestAWaitingCheckerUnownedReleaseKeepsUnpushedWork` separately exercises the pass and outbox
-against the fake pod runtime, including the clean read after the decline is made stale.
+`TestAWaitingCheckersPodIsNotTornDownBetweenLooks` runs the idle pass and the outbox against the
+fake pod runtime while a production checker waits between its looks. It holds another role's turn,
+then stops that role, leaves the pod quiet for 30 minutes and runs three idle passes: no pass queues
+a row or takes the pod, and the waiting check and the checker's session stay as they were. No idle
+pass tears a pod down between production checks.
 
 `TestAWaitingProductionCheckerReceivesMessagesAndRunsEachLook` sends role-topic, direct-session
 and Dispatch-comment messages to the live checker and checks that it receives each one without
@@ -345,16 +334,17 @@ stand in `awaiting_children` on them, with no pod or role process, instead of wa
 
 ```sh
 go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
-  -run '^TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod$'
-go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
-  -run '^TestAWaitingCheckerUnownedReleaseKeepsUnpushedWork$'
+  -run '^TestAWaitingCheckersPodIsNotTornDownBetweenLooks$'
 go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
   -run '^TestA(Waiting|Lingering|Verifying)ProductionCheckerReceivesMessagesAndRunsEachLook$'
 ```
 
 Set `LEGION_TEST_PG_DSN` to an isolated test server.
 Without Docker, also set `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` to a dedicated JetStream server.
-Run checks longer than three minutes in an external build job.
-The Bazel race tests use an external PostgreSQL server. The competing-look test runs in `//packages/daemon/internal/daemon:daemon_group5_test`.
+Keep build output and caches under `TMPDIR`.
+Run only one test command at a time.
+A run longer than three minutes belongs in an external build Job, not an issue pod.
+Bazel runs these tests under the race detector in `//packages/daemon/internal/daemon:daemon_test`, with PostgreSQL and JetStream supplied by the target.
+The merge bot's full Bazel suite runs this target; pull-request CI selects only affected small tests.
 
 The end-to-end proof `scripts/e2e/production-check-look-id.sh` checks that reports name their look and that completed tasks are retired.

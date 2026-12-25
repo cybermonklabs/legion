@@ -414,11 +414,6 @@ func (r *Runtime) driftedFacets(pod *corev1.Pod, role claim.Role, lacked bool) [
 	return facets
 }
 
-func (r *Runtime) movedGhDirs(pod *corev1.Pod, role claim.Role) (movedAddress, bool) {
-	moved, _, ok := r.movedGhDirsOfKind(pod, role)
-	return moved, ok
-}
-
 func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddress, runtime.DriftKind, bool) {
 	name := roleVolume(claim.SlotVolumeGH, role)
 	projected, found := ghProjectionOf(pod, role)
@@ -436,12 +431,11 @@ func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddr
 		return movedAddress{where: name + " holds no " + ghconfig.PairsFile, held: ghDirsName(owned),
 			handed: "the same directories beside the configured renames the wrappers route by"}, runtime.DriftGhNoPairs, true
 	}
-	repo, _ := fetchRepository(pod)
-	apps, err := podAppRoles(podKindFor(role).roles(r.issueRoles))
-	if err != nil {
+	if role != claim.RoleController {
 		return movedAddress{}, "", false
 	}
-	served := ghOwnerDirs(r.gitHubDirs(repo, apps))
+	repo, _ := fetchRepository(pod)
+	served := ghOwnerDirs(r.gitHubDirs(repo, []appauth.AppRole{appauth.Review}))
 	lacking := slices.ContainsFunc(served, func(dir string) bool {
 		_, found := slices.BinarySearch(owned, dir)
 		return !found
@@ -452,51 +446,61 @@ func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddr
 	return movedAddress{where: name, held: ghDirsName(owned), handed: ghDirsName(served)}, runtime.DriftGhOwner, true
 }
 
-func (r *Runtime) narrowedGhOwners(ctx context.Context, pod *corev1.Pod, uid types.UID, role claim.Role,
-	holders func() (map[slotKey]slotHolder, error)) (movedAddress, bool, error) {
+const builtAppAnnotation = "legion.dev/github-built-app"
+
+func (r *Runtime) slotGhOwnerDrift(ctx context.Context, pod *corev1.Pod, uid types.UID, role claim.Role, narrowed bool,
+	owners map[appauth.AppRole][]string, holders func() (map[slotKey]slotHolder, error)) (driftedFacet, error) {
 	projected, found := ghProjectionOf(pod, role)
 	if !found || (projected.secret && !projected.pairs) ||
 		slices.ContainsFunc(projected.dirs, func(dir string) bool { return strings.Contains(dir, "/") }) {
-		return movedAddress{}, false, nil
+		return driftedFacet{}, nil
 	}
-	held := slices.Clone(projected.dirs)
-	slices.Sort(held)
-	owned := ghOwnerDirs(held)
+	lacks := func(dir string) bool { return !slices.Contains(projected.dirs, dir) }
+	if !slices.ContainsFunc(appauth.Roles, func(app appauth.AppRole) bool {
+		return slices.ContainsFunc(owners[app], lacks)
+	}) {
+		return driftedFacet{}, nil
+	}
 	slot := slotOf(role)
 	reading, cancel := call(ctx)
 	secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(reading, roleSecretName(pod.Name, launcherOf(slot)), metav1.GetOptions{})
 	cancel()
 	switch {
 	case err != nil && fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
-		return movedAddress{}, false, nil
+		return driftedFacet{}, nil
 	case err != nil:
-		return movedAddress{}, false, fmt.Errorf("read the %s slot's Secret: %w", slot, err)
+		return driftedFacet{}, fmt.Errorf("read the %s slot's Secret: %w", slot, err)
 	case !ownedBySandbox(secret.OwnerReferences, uid):
-		return movedAddress{}, false, nil
+		return driftedFacet{}, nil
 	}
 	stored, err := holders()
 	if err != nil {
-		return movedAddress{}, false, fmt.Errorf("read the stored claims of the %s slot's issue: %w", slot, err)
+		return driftedFacet{}, fmt.Errorf("read the stored claims of the %s slot's issue: %w", slot, err)
 	}
 	current := r.slotAppRole(stored, pod.Name, slot, secret.Annotations[launchedRoleAnnotation])
 	app, err := r.roleApps.Of(ctx, secret.Annotations[annotationIssue], current)
 	if errors.Is(err, appauth.ErrRoleNotDefined) {
-		return movedAddress{}, false, nil
+		return driftedFacet{}, nil
 	}
 	if err != nil {
-		return movedAddress{}, false, fmt.Errorf("read the App of the %s slot's role %s: %w", slot, current, err)
+		return driftedFacet{}, fmt.Errorf("read the App of the %s slot's role %s: %w", slot, current, err)
 	}
-	repo, _ := fetchRepository(pod)
-	served := ghOwnerDirs(r.gitHubDirs(repo, []appauth.AppRole{app}))
-	lacking := slices.ContainsFunc(served, func(dir string) bool {
-		_, found := slices.BinarySearch(owned, dir)
-		return !found
-	})
-	if !lacking {
-		return movedAddress{}, false, nil
+	served := owners[app]
+	if !slices.ContainsFunc(served, lacks) {
+		return driftedFacet{}, nil
 	}
-	return movedAddress{where: roleVolume(claim.SlotVolumeGH, role) + " of a pod made under narrowed-github-credentials, for the " + string(app) + " App,",
-		held: ghDirsName(owned), handed: ghDirsName(served)}, true, nil
+	name, kind := roleVolume(claim.SlotVolumeGH, role), runtime.DriftGhOwner
+	built := appauth.AppRole(secret.Annotations[builtAppAnnotation])
+	switch {
+	case narrowed:
+		name += " of a pod made under narrowed-github-credentials, for the " + string(app) + " App,"
+		kind = runtime.DriftGhNarrowedOwner
+	case built != "" && built != app:
+		name += " built for the " + string(built) + " App, now its role's " + string(app) + " App,"
+		kind = runtime.DriftGhNarrowedOwner
+	}
+	slices.Sort(projected.dirs)
+	return driftedFacet{kind, movedAddress{where: name, held: ghDirsName(projected.dirs), handed: ghDirsName(served)}}, nil
 }
 
 type ghProjection struct {
@@ -505,6 +509,9 @@ type ghProjection struct {
 }
 
 func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
+	if poolGuestSpec(pod.Spec) {
+		return ghProjection{}, false
+	}
 	name := roleVolume(claim.SlotVolumeGH, role)
 	at := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == name })
 	if at < 0 {
@@ -524,24 +531,6 @@ func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
 		}
 	}
 	return projected, true
-}
-
-func podAppRoles(roles []claim.Role) ([]appauth.AppRole, error) {
-	apps := make([]appauth.AppRole, 0, len(appauth.Roles))
-	for _, role := range roles {
-		app, err := appauth.AppRoleFor(role, appauth.Planned{})
-		if err != nil {
-			return nil, err
-		}
-		if !slices.Contains(apps, app) {
-			apps = append(apps, app)
-		}
-	}
-	return apps, nil
-}
-
-func PodAppRoles(role claim.Role) ([]appauth.AppRole, error) {
-	return podAppRoles(podKindFor(role).roles(claim.Roles))
 }
 
 func ghOwnerDirs(dirs []string) []string {

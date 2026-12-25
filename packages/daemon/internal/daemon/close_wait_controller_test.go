@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -20,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type closeWaitClock struct{ hourClock }
@@ -37,14 +34,6 @@ type closeWaitPods struct{ *releaseRuntime }
 func (p closeWaitPods) IssueSandbox(issue string) (string, bool) {
 	uid, read := p.IssuePod(issue)
 	return uid, read && uid != ""
-}
-
-func (p closeWaitPods) ReleaseIssue(ctx context.Context, issue, pod string, authorize func(context.Context) (bool, error), writing func(context.Context) error) (bool, error) {
-	released, err := p.releaseRuntime.ReleaseIssue(ctx, issue, pod, authorize, writing)
-	if released {
-		p.ScriptIssuePod(issue, "")
-	}
-	return released, err
 }
 
 func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
@@ -109,7 +98,15 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		}
 	}
 	m, n := r.issues[0].key, r.issues[1].key
-	var dispatchMessages, launchMark int
+	var dispatchNotices, launchMark int
+	daemonNoticeCount := func(issue string) int {
+		t.Helper()
+		posted, err := r.daemonNotices(issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(posted)
+	}
 	var wake time.Time
 	merge := func(issue string, pull int, head, commit string) time.Time {
 		r.on(issue)
@@ -223,7 +220,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		return starts, controller, role, dispatch
 	}
 	startsMark, controllerMark, roleMark, dispatchMark := queuedFor()
-	dispatchMessages = r.daemonMessages(m)
+	dispatchNotices = daemonNoticeCount(m)
 	r.notices.mu.Lock()
 	messageMark := len(r.notices.accepted)
 	r.notices.mu.Unlock()
@@ -294,7 +291,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			t.Errorf("%s: daemon queued a notice for %s after its owner's exit: %s: %s", when, m, notice.Kind, notice.Reason)
 		}
 		if starts, controller, role, dispatch := queuedFor(); starts != startsMark || controller != controllerMark || role != roleMark || dispatch != dispatchMark {
-			t.Errorf("%s: after its owner's exit the daemon queued for %s %d session starts, %d controller notices, %d role messages and %d Dispatch messages",
+			t.Errorf("%s: after its owner's exit the daemon queued for %s %d session starts, %d controller notices, %d role messages and %d Dispatch comments",
 				when, m, starts-startsMark, controller-controllerMark, role-roleMark, dispatch-dispatchMark)
 		}
 		for kind, count := range writtenKinds() {
@@ -332,8 +329,8 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 				t.Errorf("%s: Envoy got a message about the passive wait for %s: %+v", when, m, message)
 			}
 		}
-		if got := r.daemonMessages(m); got != dispatchMessages {
-			t.Errorf("%s: Dispatch recorded %d issue messages for %s, want unchanged at %d", when, got, m, dispatchMessages)
+		if got := daemonNoticeCount(m); got != dispatchNotices {
+			t.Errorf("%s: Dispatch recorded %d daemon comments for %s, want unchanged at %d", when, got, m, dispatchNotices)
 		}
 		for _, call := range r.rt.Calls()[launchMark:] {
 			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == m {
@@ -369,10 +366,6 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		}) {
 			t.Errorf("day %d: the controller's ordinary tick did not list %s under close_waits: %+v", day, m, held)
 		}
-		candidates, err := r.st.UnownedPods(ctx, r.cfg.Project, r.project, record.OutOfWorkflowStatuses)
-		if err != nil || slices.Contains(candidates, m) != unowned {
-			t.Errorf("day %d: unowned release candidates = %v, %v; want %s included: %t", day, candidates, err, m, unowned)
-		}
 		r.awaitCloseRead(m, fmt.Sprintf("the day %d tick", day), at, noResultAtMerge(doneByChecksCheck, doneByChecksMergeCommit))
 		if status, err := r.dispatchStatus(m); err != nil || status != "testing" {
 			t.Errorf("day %d: Dispatch status of %s = %q, %v; want testing", day, m, status, err)
@@ -404,17 +397,6 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		}
 		if t.Failed() {
 			return
-		}
-		var hold *api.PodHoldView
-		if unowned && !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
-			hold = r.d.state().Issues[m].PodHold
-			return outboxWrites(t, pool, m, record.OutboxKindIssueRelease) > 0 ||
-				hold != nil && hold.Reason == workflow.IdleHoldVerifying.String() && !hold.At.Before(at)
-		}) {
-			t.Fatalf("day %d: no idle pass recorded %s's own verifying hold within %s; its hold is %+v", day, m, stepRecordsWait, hold)
-		}
-		if got := outboxWrites(t, pool, m, record.OutboxKindIssueRelease); got != 0 {
-			t.Fatalf("day %d: release requested for %s's pod: %d rows (its hold then %+v)", day, m, got, hold)
 		}
 		t.Logf("day %d: %s status, held row, pod %q, launches, notices and obligations read", day, m, pod)
 

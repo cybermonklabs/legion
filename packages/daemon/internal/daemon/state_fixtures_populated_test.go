@@ -275,7 +275,7 @@ func populatedRecord(s *seeding) {
 		{Issue: "LEGION-218", Repo: "acme/widgets", Number: 1251, HeadSHA: "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
 			State: record.PullRequestOpen, HeadUpdatedAt: at(22, 8, 58, 40)},
 		{Issue: "LEGION-219", Repo: "zeta/tools", Number: 642, HeadSHA: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-			State: record.PullRequestOpen, MergeState: record.MergeStateBehind, HeadUpdatedAt: at(20, 14, 5, 33), StateReadAt: at(22, 9, 16, 12),
+			State: record.PullRequestOpen, MergeState: record.MergeStateDraft, HeadUpdatedAt: at(20, 14, 5, 33), StateReadAt: at(22, 9, 16, 12),
 			CheckRuns: []record.AttemptRun{
 				{Name: "test", ID: 38230245501, Head: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284"},
 				{Name: "lint", ID: 38230245502, Head: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284"},
@@ -377,7 +377,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			HandoffCommit: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284"},
 		{Issue: "LEGION-219", Role: claim.RoleReviewer, Claim: token("LEGION-219", claim.RoleReviewer), Pass: 2,
 			Decision: &record.ReviewDecision{State: "approved", Head: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-				ToldStuckHead: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284", ToldStuckState: record.MergeStateBehind}},
+				ToldStuckHead: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284", ToldStuckState: record.MergeStateDraft}},
 		{Issue: "LEGION-240", Role: populatedChecker},
 		{Issue: "LEGION-241", Role: populatedChecker, Claim: token("LEGION-241", populatedChecker)},
 	} {
@@ -464,9 +464,6 @@ func populatedClaims(s *seeding, rows populatedRows) {
 	} {
 		s.claimAt(stopped[c.Token], c)
 	}
-	_, _, err := s.st.RecordPodRelease(s.ctx, store.PodRelease{Project: "legion", Issue: "LEGION-211", Generation: 2,
-		At: at(22, 8, 55, 0)})
-	s.must("the release of LEGION-211's pod", err)
 
 	report := capabilities.Report{
 		Claim: implementer208, Generation: 3, Locator: *implementerLocator,

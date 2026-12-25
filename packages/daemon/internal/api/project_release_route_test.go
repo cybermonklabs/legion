@@ -113,6 +113,7 @@ func projectReleaseRouteHarness(t *testing.T, release *fakeProjectRelease) *harn
 }
 
 func TestProjectReleaseRouteStartsOneReleaseAndAnswersItThereafter(t *testing.T) {
+	t.Parallel()
 	release := &fakeProjectRelease{}
 	h := projectReleaseRouteHarness(t, release)
 
@@ -190,6 +191,7 @@ func TestProjectReleaseRouteStartsOneReleaseAndAnswersItThereafter(t *testing.T)
 }
 
 func TestProjectReleaseRouteAnswersADryRunWithItsReport(t *testing.T) {
+	t.Parallel()
 	release := &fakeProjectRelease{}
 	h := projectReleaseRouteHarness(t, release)
 	recorder := h.operator(http.MethodPost, ProjectReleaseRoute, ProjectReleaseRequest{DryRun: true, Bound: "10m"})
@@ -205,6 +207,7 @@ func TestProjectReleaseRouteAnswersADryRunWithItsReport(t *testing.T) {
 }
 
 func TestProjectReleaseRouteRefusesOnTheTmuxRuntime(t *testing.T) {
+	t.Parallel()
 	h := projectReleaseRouteHarness(t, &fakeProjectRelease{noPod: true})
 	for _, body := range []ProjectReleaseRequest{{}, {DryRun: true}} {
 		recorder := h.operator(http.MethodPost, ProjectReleaseRoute, body)
@@ -220,6 +223,7 @@ func TestProjectReleaseRouteRefusesOnTheTmuxRuntime(t *testing.T) {
 }
 
 func TestProjectReleaseRouteRefusesADaemonThatRunsNoWorkflow(t *testing.T) {
+	t.Parallel()
 	h := projectReleaseRouteHarness(t, &fakeProjectRelease{noFlow: true})
 	for _, body := range []ProjectReleaseRequest{{}, {DryRun: true}} {
 		recorder := h.operator(http.MethodPost, ProjectReleaseRoute, body)
@@ -235,6 +239,7 @@ func TestProjectReleaseRouteRefusesADaemonThatRunsNoWorkflow(t *testing.T) {
 }
 
 func TestProjectReleaseRouteAnswersPausedWhileTheProjectIsPaused(t *testing.T) {
+	t.Parallel()
 	standing := store.Pause{ID: 7, Project: "LEGION", Since: fakeReleaseStarted, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "an outage"}
 	release := &fakeProjectRelease{paused: fmt.Errorf("start the project release of legion: %w", &store.ProjectPausedError{Project: "legion", Pause: standing})}
 	h := projectReleaseRouteHarness(t, release)
@@ -261,6 +266,7 @@ func TestProjectReleaseRouteAnswersPausedWhileTheProjectIsPaused(t *testing.T) {
 }
 
 func TestProjectReleaseRouteRefusesABoundThatIsNoPositiveDuration(t *testing.T) {
+	t.Parallel()
 	release := &fakeProjectRelease{}
 	h := projectReleaseRouteHarness(t, release)
 	for _, bound := range []string{"soon", "0s", "-5m"} {
@@ -275,6 +281,7 @@ func TestProjectReleaseRouteRefusesABoundThatIsNoPositiveDuration(t *testing.T) 
 }
 
 func TestProjectReleaseHandsAnAnswerToItsRoundToTheRelease(t *testing.T) {
+	t.Parallel()
 	release := &fakeProjectRelease{round: "release:7"}
 	h := projectReleaseRouteHarness(t, release)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)

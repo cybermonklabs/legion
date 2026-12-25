@@ -156,31 +156,3 @@ func (s *Store) ExpeditePauseStops(ctx context.Context, pause int64, at time.Tim
 	}
 	return moved, nil
 }
-
-func (s *Store) ExpeditePauseStopOf(ctx context.Context, pause int64, stop PauseStopClaim, at time.Time,
-	stopRow func(Pause, PauseStopClaim) (PauseRow, error)) (bool, error) {
-	var moved bool
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		held, err := LockPauseTx(ctx, tx, pause)
-		if err != nil {
-			return err
-		}
-		row, err := stopRow(held, stop)
-		if err != nil {
-			return err
-		}
-		tag, err := tx.Exec(ctx, `update outbox set next_at = $4
-			where `+pauseStopRowsOfPause+` and issue = $2
-				and payload->'role' = $3::jsonb->'role'
-				and payload->'claim' is not distinct from $3::jsonb->'claim'
-				and payload->'issue' is not distinct from $3::jsonb->'issue'
-				and next_at > $4`,
-			pause, row.Issue, string(row.Payload), at)
-		moved = tag.RowsAffected() > 0
-		return err
-	})
-	if err != nil {
-		return false, fmt.Errorf("make pause %d's stop of %s due: %w", pause, stop.Claim, err)
-	}
-	return moved, nil
-}

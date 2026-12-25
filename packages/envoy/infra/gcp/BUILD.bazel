@@ -16,6 +16,7 @@ go_library(
         "dispatch.go",
         "dispatch_broker.go",
         "dispatch_cloud.go",
+        "dispatch_connection_budget.go",
         "dispatch_credentials.go",
         "dispatch_event_store.go",
         "dispatch_frontdoor.go",
@@ -121,6 +122,7 @@ go_test(
         "dispatch_admission_test.go",
         "dispatch_broker_test.go",
         "dispatch_cluster_only_test.go",
+        "dispatch_connection_budget_test.go",
         "dispatch_connections_test.go",
         "dispatch_construct_test.go",
         "dispatch_conversation_frame_origins_test.go",
@@ -179,6 +181,7 @@ go_test(
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
+        "//packages/envoy/infra:docs/gcp-dispatch-inputs.md",  # keep
     ],
     deadline = 60,  # keep
     embed = [":gcp"],

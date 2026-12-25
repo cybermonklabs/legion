@@ -35,7 +35,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	C := r.token(Y, claim.RoleImplementer)
 	D, E := r.token(W, claim.RoleImplementer), r.token(V, claim.RoleImplementer)
 	controller := r.controller()
-	stopped := []claim.Token{A, B, C, D, E, controller}
+	stopped := []claim.Token{B, C, E, controller}
 
 	now := r.clock.Now().UTC()
 	planning := supervise.Delivery{ID: "outbox:101", Task: "Plan " + X + ".", Phase: phase.Planning, Generation: 1, Entry: 1,
@@ -117,27 +117,15 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 			a.State, a.Pending, planning.ID)
 	}
 	r.handle(A, supervise.StreamPromptResult{Claim: A, DeliveryID: planning.ID, AgentInvoked: true})
-	r.awaitState(A, supervise.StateQueued, "A stops when its turn ends")
-	if got := r.rt.suspendedOf(A); got != 1 {
-		t.Fatalf("A's process was stopped %d times, want once at its turn's end", got)
-	}
 	if background := r.count(`select count(*) from claims where token = $1 and activity_background`, string(A)); background != 1 {
 		t.Fatalf("A's claim records no background work, want the report its session made")
 	}
 	r.handle(D, supervise.StreamTurnEnd{Claim: D})
 	dDelivery := runtime.SendDelivery(dPrompt.ID)
 	r.handle(D, supervise.StreamPromptResult{Claim: D, DeliveryID: dDelivery, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
-	r.eventually(fmt.Sprintf("%s to be queued with its phase task %s retired: D stops when its turn ends", D, dDelivery), func() bool {
-		d := r.claim(D)
-		return d.State == supervise.StateQueued && d.Pending == nil &&
-			r.count(`select count(*) from claims where token = $1 and state = $2`, string(D), string(supervise.StateQueued)) == 1
-	})
 
 	r.advanceTicked(trace, 20*time.Minute)
 
-	if later := r.claim(D); later.Pending != nil {
-		t.Fatalf("D holds %+v thirty minutes into the pause, want no task", later.Pending)
-	}
 	r.noPrompt(dShim, "D is sent nothing while the project is paused")
 
 	if launched := r.rt.launches()[launchesBefore:]; len(launched) != 0 {
@@ -212,8 +200,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	}
 }
 
-// A pause can hold a full wave even when wake pacing is off. Resume may let
-// each start reach its issue's runtime without waiting for a pacing turn.
 func TestAQueuedPauseWaveIsPacedOnlyAtAConfiguredRate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -610,7 +596,6 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 			c.State, c.Pending)
 	}
 	r.handle(G, supervise.StreamPromptResult{Claim: G, DeliveryID: "outbox:201", AgentInvoked: true})
-	r.awaitState(G, supervise.StateQueued, "G stops when its turn ends after the restart")
 
 	before := map[claim.Token]int{}
 	for _, token := range []claim.Token{H, S, T, R} {

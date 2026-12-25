@@ -46,6 +46,7 @@ type SuperviseRequest struct {
 	Linger               uint64         `json:"linger,omitempty"`
 	Reason               string         `json:"reason,omitempty"`
 	TurnStart            *time.Time     `json:"turnStart,omitempty"`
+	CutsTurn             bool           `json:"cutsTurn,omitempty"`
 	CheckLook            int            `json:"checkLook,omitempty"`
 	CheckOpenedAt        time.Time      `json:"checkOpenedAt,omitzero"`
 	LookID               string         `json:"lookId,omitempty"`
@@ -95,9 +96,10 @@ func signOffStart(value SuperviseRequest) bool {
 }
 
 type StartAt struct {
-	Bookmark   string `json:"bookmark"`
-	Base       string `json:"base"`
-	MergedHead string `json:"mergedHead,omitempty"`
+	Bookmark           string `json:"bookmark"`
+	Base               string `json:"base"`
+	MergedHead         string `json:"mergedHead,omitempty"`
+	ImplementationRole bool   `json:"implementationRole,omitempty"`
 }
 
 func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }

@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -24,6 +23,7 @@ type epochStore struct {
 	epoch      uint64
 	reserved   bool
 	unanswered int
+	refusal    error
 	admissions int
 }
 
@@ -47,6 +47,9 @@ func (s *epochStore) CheckLaunch(_ context.Context, c Claim) error {
 	if s.unanswered > 0 {
 		s.unanswered--
 		return errUnanswered
+	}
+	if s.refusal != nil {
+		return s.refusal
 	}
 	if s.reserved {
 		return treelifecycle.ErrCleanupReserved
@@ -569,117 +572,32 @@ func TestARelaunchTheLaunchCheckRefusesWithTheReleasesWaitJoinedToAFaultIsLogged
 	}
 }
 
-type refusingAdmit struct {
-	*epochStore
-	err error
-}
-
-func (s *refusingAdmit) AdmitClaim(context.Context, Claim) (Claim, error) {
-	s.admissions++
-	return Claim{}, s.err
-}
-
 const reopenedRun, closedRun = 2, 1
 
-// A retirement's relaunch whose check the store did not answer waits with no process, bound to the
-// tree's epoch 1, holding the task of the run it worked, and the tree closes and reopens at epoch 2
-// meanwhile, so the relaunch's next check finds its epoch stale. Where a start of the reopened run
-// then reached the waiting claim and left it that run's task (deliverLater), the claim is
-// admitted at the open epoch for that task and launched once, for the task's own agent, the task
-// kept for that agent: the start that left it is spent, and nothing else would bring the claim
-// back. The task may be of a phase of the reopened run or of no phase: a retro after the close,
-// whose start reopened the lifecycle, a retro's wake, a production check look, or a root
-// architect's task of the tree's run, the run its architect runs on, while the root has an
-// architect to hear it (Deps.RootRunHears, which internal/daemon's
-// TestRootRunHearsReadsTheTreesRootOnce holds to one read of the record across a root's next
-// change and a re-admission between two reads). Where the task is another agent's than the one
-// whose session the claim holds, the launch leaves that session and starts the task's agent in a
-// session of its own, as the reopened run's own start would have; and where that leave waits
-// for the Envoy listener to free the claim's role, the relaunch waits for it at the probe interval
-// and launches once it is freed. The run before is over for the claim, so the admission starts its
-// budgets afresh, as the retry a start of a queued claim makes does: the prompt retirement that
-// failed its launch counts against nothing, and the next one does not fail the claim. The
-// admission's write ends the row's message mark, and memory takes the row's.
-//
-// A stale relaunch can also fall due inside the window a refused claim write opened while the
-// launch waited, a moment before the window's end, as a real clock leaves the relaunch the rebuild
-// arms before it opens the window: the admission at the open epoch then waits for the window's end,
-// the claim's session kept, and the claim is launched once after it.
-//
-// A claim holding no task, one of the closed run's work, which the issue's record no longer holds,
-// a retro that has ended, a root architect's task of the run before, or an operator's own task,
-// which no fence of a run judges, has its session ended and is left queued with no launch, no
-// retry and no admission asked; a task of no phase is kept for the next start. So does one whose
-// admission at the open epoch an answer refuses — the tree closed again, also where a refused
-// claim write opened the window after it while the launch waited, since the waiting relaunch runs
-// at the window's end, outside it; or its cleanup reserved between the stale check and the
-// admission, which is a wait to an ordinary start but here the tree's refusal, whose close retires
-// the claim. Each ended claim's message mark ends with its session in memory and in the store
-// alike.
-//
-// The negative controls are the stale epoch ended as every other tree refusal is (relaunchRefused
-// asking no task of the open epoch), which leaves every launching row queued; openRunTask asking
-// the record nothing (its pendingWorkHolds check), which admits the claim holding the closed run's
-// task, whose start's judge then refuses it, so the count of admissions tells the two apart; the
-// task's agent dropped from the work of a task of no phase, which resumes the other agent's
-// session; the waiting relaunch the rebuild arms moved inside the window, under which the
-// refused admission of the window row leaves the mark in memory that the row's write ended; a
-// reserved cleanup taken for a wait (admitForOpenRun reading wait.ErrWaiting), under which the
-// reserved row waits launching with its retry armed; and the window's wait taken for a refusal
-// (admitForOpenRun ending the session where the admission waits for the window's end), under
-// which the row whose relaunch falls due inside the window leaves the claim queued.
-func TestAWaitingRelaunchTheTreeReopenedUnderLaunchesForTheReopenedRunsTask(t *testing.T) {
+func TestAWaitingRelaunchTheTreesLifecycleRefusesEndsItsSession(t *testing.T) {
 	t.Parallel()
 	worked := RequestDeliver{ID: "outbox:41", Row: 41, Task: "implement before the close", Phase: phase.Implementing, Generation: closedRun}
-	reopenedTask := RequestDeliver{ID: "outbox:61", Row: 61, Task: "implement the re-admitted issue", Phase: phase.Implementing, Generation: reopenedRun}
 	retro := RequestDeliver{ID: "outbox:62", Row: 62, Task: "Continue Closed. Issue: LEGION-209. Phase: retro.", Generation: reopenedRun, RetroRun: 1}
-	agentsRetro := retro
-	agentsRetro.Agent = "agent-b"
-	wake := RequestDeliver{ID: RetroWakeTaskID("outbox:63"), Row: 63, Task: "a retro ran in the tree within the last hour"}
-	look := RequestDeliver{ID: "outbox:64", Row: 64, Task: "look at the production check", CheckLook: CheckLook{Look: 1, OpenedAt: epoch}, LookID: "look-1"}
 	rootsTask := RequestDeliver{ID: "outbox:65", Row: 65, Task: "the decisions of the re-admitted tree", Generation: reopenedRun}
 	rootsEarlierTask := rootsTask
 	rootsEarlierTask.ID, rootsEarlierTask.Row, rootsEarlierTask.Generation = "outbox:45", 45, closedRun
 	operators := RequestDeliver{ID: "outbox:43", Row: 43, Task: "look at the flaky test first"}
-	keyed := func() Claim {
-		c := queuedClaim()
-		c.SessionAgent = "agent-a"
-		return c
-	}
 	for _, tc := range []struct {
-		name             string
-		claim            func() Claim
-		task             *RequestDeliver
-		retired          bool
-		retroEnded       bool
-		launches, fresh  bool
-		agent            string
-		budget           bool
-		refusal          error
-		window, roleHeld bool
-		inside           bool
-		kept             bool
+		name       string
+		claim      func() Claim
+		task       *RequestDeliver
+		retired    bool
+		retroEnded bool
+		kept       bool
+		refusal    error
 	}{
-		{name: "a start of the reopened run left its task on the claim", task: &reopenedTask, launches: true, budget: true},
-		{name: "a retro after the close left its task, which names no phase", task: &retro, launches: true},
-		{name: "a retro after the close left another agent's task", claim: keyed, task: &agentsRetro, launches: true, fresh: true, agent: "agent-b"},
-		{name: "a retro after the close left another agent's task while the listener names the session as its role's", claim: keyed, task: &agentsRetro,
-			launches: true, fresh: true, agent: "agent-b", roleHeld: true},
-		{name: "a retro's wake reached the root's architect", claim: rootClaim, task: &wake, launches: true},
-		{name: "a production check look was left on the claim", task: &look, launches: true},
-		{name: "the root's architect holds its task of the tree's run", claim: rootClaim, task: &rootsTask, launches: true},
-		{name: "a refused write's window opens while the launch waits, and its relaunch falls due a moment before the window's end",
-			task: &reopenedTask, launches: true, inside: true},
-		{name: "the control: the claim holds no task", retired: true},
-		{name: "the control: the claim holds only a task of the closed run's work"},
-		{name: "the control: the claim holds a retro task whose retro has ended", task: &retro, retroEnded: true, kept: true},
-		{name: "the control: the root's architect holds its task of the run before", claim: rootClaim, task: &rootsEarlierTask, kept: true},
-		{name: "the control: the claim holds an operator's own task, of no run", task: &operators, kept: true},
-		{name: "the control: the tree closed again and refuses the admission", task: &reopenedTask, refusal: treelifecycle.ErrLifecycleClosed},
-		{name: "the control: the tree closed again and refuses the admission, a refused write's window open meanwhile", task: &reopenedTask,
-			refusal: treelifecycle.ErrLifecycleClosed, window: true},
-		{name: "the control: the tree's cleanup was reserved between the stale check and the admission", task: &reopenedTask,
-			refusal: treelifecycle.ErrCleanupReserved},
+		{name: "the tree reopened at a later epoch; the claim holds no task", retired: true},
+		{name: "the tree reopened at a later epoch; the claim holds only a task of the closed run's work"},
+		{name: "the tree reopened at a later epoch; the claim holds a retro task whose retro has ended", task: &retro, retroEnded: true, kept: true},
+		{name: "the tree reopened at a later epoch; the root's architect holds its task of the run before", claim: rootClaim, task: &rootsEarlierTask, kept: true},
+		{name: "the tree reopened at a later epoch; the claim holds an operator's own task, of no run", task: &operators, kept: true},
+		{name: "the tree's lifecycle is closed", refusal: treelifecycle.ErrLifecycleClosed},
+		{name: "the tree's lifecycle is absent", refusal: treelifecycle.ErrLifecycleAbsent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -697,16 +615,6 @@ func TestAWaitingRelaunchTheTreeReopenedUnderLaunchesForTheReopenedRunsTask(t *t
 			h.m.deps.RetroWakeHolds = func(context.Context, string) (bool, error) { return true, nil }
 			h.m.deps.LookHolds = func(context.Context, string, claim.Role, CheckLook, string) (bool, error) { return true, nil }
 			h.m.deps.RootHears = func(context.Context, Claim, Delivery) (bool, error) { return true, nil }
-			h.m.deps.RootRunHears = func(_ context.Context, c Claim, d Delivery) (bool, error) {
-				return d.Generation == claim.StartGeneration(claim.RoleArchitect, c.Tree, c.Tree, reopenedRun, reopenedRun), nil
-			}
-			roleHeld := tc.roleHeld
-			h.m.deps.RoleHolder = func(context.Context, string) (string, string, error) {
-				if roleHeld {
-					return session, "live", nil
-				}
-				return "", "", nil
-			}
 			h.reach(StateReady)
 			h.must(RequestDeliver{Claim: h.token, ID: worked.ID, Row: worked.Row, Task: worked.Task, Phase: worked.Phase, Generation: worked.Generation})
 			for range testLimits().PromptFailures - 1 {
@@ -734,75 +642,15 @@ func TestAWaitingRelaunchTheTreeReopenedUnderLaunchesForTheReopenedRunsTask(t *t
 				t.Fatalf("the waiting claim is marked %s in memory and %s in the store, want the message's mark in both",
 					c.MessageMarkAt, h.store.load(h.token).MessageMarkAt)
 			}
-			if tc.roleHeld {
-				h.store.mu.Lock()
-				h.store.holds[Hold{Kind: HoldSessionID, Name: session}] = "legion-other-claim"
-				h.store.mu.Unlock()
-				h.m.mu.Lock()
-				h.m.heldNames = nil
-				h.m.mu.Unlock()
-			}
 
-			store.epoch, reopened = 2, true
+			store.epoch, store.refusal, reopened = 2, tc.refusal, true
 			if tc.task != nil {
 				task := *tc.task
 				task.Claim = h.token
 				h.must(task)
 			}
-			if tc.refusal != nil {
-				h.m.deps.Store = &refusingAdmit{epochStore: store, err: tc.refusal}
-			}
-			if tc.window {
-				h.store.fail("RetireDelivery", checkRefusal())
-				if _, err := h.m.RetireStoppedTask(h.ctx, tc.task.Phase, tc.task.Generation, 0); err == nil {
-					t.Fatal("the write that opens the window answered nil, want the store's refusal")
-				}
-				h.store.fail("RetireDelivery", nil)
-				h.settle(h.m)
-				if _, waits := h.m.writesWait(); !waits {
-					t.Fatal("control: the refused write opened no window, so this row proves nothing of it")
-				}
-				if c := h.claim(); c.Pending == nil || c.Pending.ID != tc.task.ID || c.State != StateLaunching {
-					t.Fatalf("the refused retirement left the claim %s holding %+v, want it launching with the task %s", c.State, c.Pending, tc.task.ID)
-				}
-			}
-			if tc.inside {
-				creeping := &creepingClock{fakeClock: h.clock}
-				h.m.deps.Clock = creeping
-				creeping.creep.Store(true)
-				h.store.fail("RetireDelivery", checkRefusal())
-				if _, err := h.m.RetireStoppedTask(h.ctx, tc.task.Phase, tc.task.Generation, 0); err == nil {
-					t.Fatal("the write that opens the window answered nil, want the store's refusal")
-				}
-				creeping.creep.Store(false)
-				h.store.fail("RetireDelivery", nil)
-				h.settle(h.m)
-				h.m.mu.Lock()
-				due, until := h.m.timers[TimerRelaunch].due, h.m.writesWaitUntil
-				h.m.mu.Unlock()
-				if !due.Before(until) {
-					t.Fatalf("control: the relaunch falls due at %s and the window ends at %s, so this row proves nothing of a relaunch inside it", due, until)
-				}
-			}
 			resumed, spawned, admissions := len(h.calls("Resume")), len(h.calls("Spawn")), store.admissions
 			h.advance(testProbe)
-
-			if tc.roleHeld {
-				c, stored := h.claim(), h.store.load(h.token)
-				if !stored.UnfinishedLaunch() || c.Locator != nil || store.admissions != admissions ||
-					len(h.calls("Spawn")) != spawned || len(h.calls("Resume")) != resumed {
-					t.Fatalf("while the listener names the session the relaunch would leave, the claim is %s (stored %s) with locator %+v after %d admissions; want it waiting launching with none and no admission",
-						c.State, stored.State, c.Locator, store.admissions-admissions)
-				}
-				if !c.MessageMarked() || !stored.MessageMarked() {
-					t.Fatalf("the waiting claim is marked %s in memory and %s in the store, want the mark kept in both", c.MessageMarkAt, stored.MessageMarkAt)
-				}
-				roleHeld = false
-				h.advance(testProbe)
-			}
-			if tc.inside {
-				h.advance(testProbe)
-			}
 
 			c, stored := h.claim(), h.store.load(h.token)
 			h.m.mu.Lock()
@@ -812,58 +660,16 @@ func TestAWaitingRelaunchTheTreeReopenedUnderLaunchesForTheReopenedRunsTask(t *t
 			if c.MessageMarked() || stored.MessageMarked() {
 				t.Fatalf("the claim is marked %s in memory and %s in the store; want the mark ended in both", c.MessageMarkAt, stored.MessageMarkAt)
 			}
-			if !tc.launches {
-				if n := len(h.calls("Resume")) + len(h.calls("Spawn")); n != resumed+spawned || c.State != StateQueued || c.Locator != nil ||
-					waiting != nil || armed || stored.State != StateQueued {
-					t.Fatalf("the stale relaunch made %d launches and left the claim %s (stored %s) with locator %+v, retry %+v, timer armed %t; want no launch and queued in both with no retry",
-						n-resumed-spawned, c.State, stored.State, c.Locator, waiting, armed)
-				}
-				if tc.refusal == nil && store.admissions != admissions {
-					t.Fatalf("the stale relaunch asked the store for %d admissions at the open epoch; want none for a claim holding no task of the open run",
-						store.admissions-admissions)
-				}
-				if tc.kept && (c.Pending == nil || c.Pending.ID != tc.task.ID) {
-					t.Fatalf("the ended claim holds %+v, want the task %s of no phase kept for its next start", c.Pending, tc.task.ID)
-				}
-				return
+			if n := len(h.calls("Resume")) + len(h.calls("Spawn")); n != resumed+spawned || c.State != StateQueued || c.Locator != nil ||
+				waiting != nil || armed || stored.State != StateQueued {
+				t.Fatalf("the refused relaunch made %d launches and left the claim %s (stored %s) with locator %+v, retry %+v, timer armed %t; want no launch and queued in both with no retry",
+					n-resumed-spawned, c.State, stored.State, c.Locator, waiting, armed)
 			}
-			wantResumes, wantSpawns := resumed+1, spawned
-			if tc.fresh {
-				wantResumes, wantSpawns = resumed, spawned+1
+			if store.admissions != admissions {
+				t.Fatalf("the refused relaunch asked the store for %d admissions; want none", store.admissions-admissions)
 			}
-			if r, s := len(h.calls("Resume")), len(h.calls("Spawn")); r != wantResumes || s != wantSpawns {
-				t.Fatalf("the stale relaunch made %d resumes and %d spawns, want %d and %d", r-resumed, s-spawned, wantResumes-resumed, wantSpawns-spawned)
-			}
-			if c.State != StateLaunching || c.Locator == nil || c.TreeEpoch != 2 || stored.TreeEpoch != 2 {
-				t.Fatalf("the claim is %s with locator %+v at epoch %d (stored %d), want launching with a process at the open epoch 2",
-					c.State, c.Locator, c.TreeEpoch, stored.TreeEpoch)
-			}
-			if string(c.SessionAgent) != cmp.Or(tc.agent, string(claimOf().SessionAgent)) || stored.SessionAgent != c.SessionAgent {
-				t.Fatalf("the launched claim's session is of agent %q (stored %q), want %q", c.SessionAgent, stored.SessionAgent, cmp.Or(tc.agent, string(claimOf().SessionAgent)))
-			}
-			if store.admissions != admissions+1 {
-				t.Fatalf("the stale relaunch asked the store for %d admissions, want the one at the open epoch", store.admissions-admissions)
-			}
-			if p := c.Pending; p == nil || p.ID != tc.task.ID {
-				t.Fatalf("the relaunched claim holds %+v, want the open run's task %s kept for its agent", p, tc.task.ID)
-			}
-			if c.Budgets != (Budgets{}) || stored.Budgets != (Budgets{}) {
-				t.Fatalf("the claim is launched with budgets %+v (stored %+v), want the run before's spent attempts started afresh", c.Budgets, stored.Budgets)
-			}
-			if !tc.budget {
-				return
-			}
-			h.relaunched()
-			for range testLimits().PromptFailures - 1 {
-				h.advance(testRPC)
-				h.observe(runtime.Alive)
-			}
-			h.advance(testRPC)
-			if got := h.claim(); got.State == StateFailed {
-				t.Fatalf("the next prompt retirement failed the claim (%q), want it relaunched with the budget of the reopened run", got.Failure)
-			}
-			if got := h.claim(); got.Budgets.PromptRetires != 1 {
-				t.Fatalf("after the next retirement the claim has %d prompt retirements, want the first of the reopened run", got.Budgets.PromptRetires)
+			if tc.kept && (c.Pending == nil || c.Pending.ID != tc.task.ID) {
+				t.Fatalf("the ended claim holds %+v, want the task %s of no phase kept for its next start", c.Pending, tc.task.ID)
 			}
 		})
 	}
@@ -884,10 +690,9 @@ func (s *refusedOnceEpochStore) PutClaim(ctx context.Context, c Claim) (bool, er
 func TestAStaleEpochCannotTradeAnOwnedLaunchForAnotherTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name       string
-		from       LaunchFrom
-		start      StartWork
-		wantStarts int
+		name  string
+		from  LaunchFrom
+		start StartWork
 	}{
 		{name: "the old retro cannot launch for the new run", from: WorkflowLaunch(7), start: StartWork{
 			Generation: closedRun, Fence: StartFence{Role: claim.RoleImplementer, Special: StartRetro, RetroRun: closedRun},
@@ -895,7 +700,6 @@ func TestAStaleEpochCannotTradeAnOwnedLaunchForAnotherTask(t *testing.T) {
 		{name: "the old phase entry cannot launch for the new run", from: WorkflowLaunch(7), start: StartWork{
 			Phase: phase.Implementing, Generation: closedRun, PlanTask: "old-task",
 		}},
-		{name: "an unbound relaunch can take the new run's task", from: AutomaticLaunch(), wantStarts: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := queuedClaim()
@@ -922,15 +726,12 @@ func TestAStaleEpochCannotTradeAnOwnedLaunchForAnotherTask(t *testing.T) {
 			}
 			h.advance(testProbe)
 			got := h.claim()
-			if starts := len(h.calls("Spawn")) + len(h.calls("Resume")); starts != tc.wantStarts || store.admissions != tc.wantStarts {
-				t.Fatalf("stale launch made %d runtime starts and %d admissions, want %d of each", starts, store.admissions, tc.wantStarts)
+			if starts := len(h.calls("Spawn")) + len(h.calls("Resume")); starts != 0 || store.admissions != 0 {
+				t.Fatalf("stale launch made %d runtime starts and %d admissions, want 0", starts, store.admissions)
 			}
-			if tc.wantStarts == 0 && (got.State != StateQueued || got.Locator != nil || got.TreeEpoch != 1) {
+			if got.State != StateQueued || got.Locator != nil || got.TreeEpoch != 1 {
 				t.Fatalf("the expired launch is %s with locator %+v at epoch %d; want queued with no process at epoch 1",
 					got.State, got.Locator, got.TreeEpoch)
-			}
-			if tc.wantStarts != 0 && (got.Locator == nil || got.TreeEpoch != 2 || got.Pending == nil || got.Pending.ID != id) {
-				t.Fatalf("the unbound relaunch did not start a process on epoch 2 with pending task %s: %+v", id, got)
 			}
 		})
 	}
@@ -954,15 +755,6 @@ func (s *queuedAnswersLost) ReleaseHolds(ctx context.Context, c Claim, holds []H
 	return nil, false, fmt.Errorf("release the holds of claim %s: %w", c.Token, context.DeadlineExceeded)
 }
 
-// An end of the claim's session whose queued write committed, and whose answer was lost, leaves
-// memory not knowing the row is queued; every repair of that write at a decision's head loses its
-// answer too. A wake then marks the queued row, and the daemon posts the mark. A start's spawn then
-// admits the claim again over the row, still queued, which keeps the wake's mark (store.PutClaim).
-// Memory takes the mark the admission answers, the one its row holds, so memory and the row agree
-// on it after the admission and the launch after it.
-//
-// The negative control is revive guessing what the row held from the last claim write it saw
-// answered (Machine.rowState, idle here), which ends memory's mark while the row keeps it.
 func TestAnAdmissionAfterAnEndWhoseAnswerWasLostTakesTheMarkItsRowHolds(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -995,6 +787,51 @@ func TestAnAdmissionAfterAnEndWhoseAnswerWasLostTakesTheMarkItsRowHolds(t *testi
 	if !stored.MessageMarkAt.Equal(woken) || !c.MessageMarkAt.Equal(stored.MessageMarkAt) {
 		t.Fatalf("after the admission the mark is %s in memory and %s in the row, want the wake's mark %s in both",
 			c.MessageMarkAt, stored.MessageMarkAt, woken)
+	}
+}
+
+type queuedWritesLost struct{ *memStore }
+
+func (s *queuedWritesLost) PutClaim(ctx context.Context, c Claim) (bool, error) {
+	if c.State == StateQueued {
+		return false, fmt.Errorf("put claim %s: %w", c.Token, context.DeadlineExceeded)
+	}
+	return s.memStore.PutClaim(ctx, c)
+}
+
+func (s *queuedWritesLost) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, bool, error) {
+	if c.State == StateQueued {
+		return nil, false, fmt.Errorf("release the holds of claim %s: %w", c.Token, context.DeadlineExceeded)
+	}
+	return s.memStore.ReleaseHolds(ctx, c, holds)
+}
+
+func TestAnAdmissionThatMovesItsRowIntoQueuedEndsTheMarkInMemoryAsInTheRow(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateIdle)
+	h.m.deps.Store = &queuedWritesLost{memStore: h.store}
+	if err := h.handle(RequestEnd{Claim: h.token}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the end whose write was lost answered %v, want the lost write", err)
+	}
+	if c, stored := h.claim(), h.store.load(h.token); c.State != StateQueued || stored.State == StateQueued {
+		t.Fatalf("after the end the claim is %s and its row %s, want the claim queued and its row not queued", c.State, stored.State)
+	}
+	woken := h.clock.Now()
+	h.markMessage(h.m, woken)
+	if c, stored := h.claim(), h.store.load(h.token); !c.MessageMarkAt.Equal(woken) || !stored.MessageMarkAt.Equal(woken) {
+		t.Fatalf("the wake's mark stands %s in memory and %s in the row, want %s in both", c.MessageMarkAt, stored.MessageMarkAt, woken)
+	}
+
+	h.must(RequestSpawn{Claim: h.token, Exempt: true})
+
+	c, stored := h.claim(), h.store.load(h.token)
+	if c.State == StateQueued || stored.State == StateQueued {
+		t.Fatalf("the spawn left the claim %s and its row %s, want it launched", c.State, stored.State)
+	}
+	if !c.MessageMarkAt.IsZero() || !stored.MessageMarkAt.IsZero() {
+		t.Fatalf("after the admission moved the row into queued the mark is %s in memory and %s in the row, want it ended in both",
+			c.MessageMarkAt, stored.MessageMarkAt)
 	}
 }
 

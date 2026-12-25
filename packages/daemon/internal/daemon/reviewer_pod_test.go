@@ -62,18 +62,16 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 			if sent := conn.Prompts(); len(sent) != 1 || !strings.Contains(sent[0].Message, task) {
 				t.Fatalf("the reviewer was sent %+v, want its task once", sent)
 			}
-			hold := record.MergeForwardMessage{Role: reviewer, Step: record.MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Reviewing,
-				PullRequest: 42, Why: record.ConflictCheckNotGreen}
-			row := leasedOutboxRow(t, rig.lane.pool, rig.lane.records, mustOutboxRow(t, podUpdateIssue, hold, rig.clock.Now()))
-			reviews := rig.s.cfg.Deployment().ReviewsRecordedHead(hold.Role, nil)
-			held := heldMessage{token: token, role: reviewer, what: "the merge-forward hold of " + podUpdateIssue,
-				message: hold.MessageOf(podUpdateIssue, record.PullRequest{Repo: podUpdateRepo}, reviews), attributes: []any{"row", row.ID},
-				claimEnded: "ended", delivered: "delivered", reviews: reviews}
+			message := record.RoleMessage{Role: string(token), Body: "Review the current pull request head."}
+			row := leasedOutboxRow(t, rig.lane.pool, rig.lane.records, mustOutboxRow(t, podUpdateIssue, message, rig.clock.Now()))
+			reviews := rig.s.cfg.Deployment().ReviewsRecordedHead(reviewer, nil)
+			held := heldMessage{token: token, role: reviewer, what: "the review message of " + podUpdateIssue,
+				message: message.Body, attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered", reviews: reviews}
 			if err := rig.lane.deliverHeld(rig.ctx, row, held); err != nil {
 				t.Fatalf("deliver the held message in the drifted pod: %v", err)
 			}
 			if _, delivered := rig.listener.snapshot(); len(delivered) != 1 || delivered[0].message != held.message || delivered[0].topic != rig.roleTopic(reviewer) {
-				t.Fatalf("delivered %+v, want the hold once to the reviewer's topic", delivered)
+				t.Fatalf("delivered %+v, want one message to the reviewer's topic", delivered)
 			}
 			rig.tick()
 			rig.awaitPosted(reviewer)
@@ -191,7 +189,7 @@ func reviewStepRunner(t *testing.T, role claim.Role, publisher outboxNotices) (*
 	return runner, sup, pool
 }
 
-func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
+func TestHeldRoleMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{"security-reviewer", "critic"} {
 		t.Run(string(role), func(t *testing.T) {
@@ -209,11 +207,10 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 			if _, _, err := createPinnedForTest(t, sup, t.Context(), live, ""); err != nil {
 				t.Fatal(err)
 			}
-			landed := record.MergeForwardMessage{Role: role, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
-				Base: "main", Phase: phase.Step, PullRequest: 86}
-			row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, live.Issue, landed, time.Now()))
+			message := record.RoleMessage{Role: string(token), Body: "Review the current head sha-2."}
+			row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, live.Issue, message, time.Now()))
 			reviews := reviewsOf(t, sup, live.Issue, role)
-			held := heldMessage{token: token, role: role, what: "the held landed message", message: landed.MessageOf(live.Issue, record.PullRequest{Repo: "acme/widgets"}, reviews),
+			held := heldMessage{token: token, role: role, what: "the held role message", message: message.Body,
 				attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered", reviews: reviews}
 			if err := runner.deliverHeld(t.Context(), row, held); !errors.Is(err, wait.ErrWaiting) || !wait.OnlyRoutine(err) {
 				t.Fatalf("%s's message in an old pod = %v, want a routine capability wait", role, err)
@@ -226,7 +223,7 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 				t.Fatalf("%s's message after replacement = %v", role, err)
 			}
 			if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != held.message {
-				t.Fatalf("delivered %+v, want the landed message once", delivered)
+				t.Fatalf("delivered %+v, want the role message once", delivered)
 			}
 		})
 	}
@@ -244,9 +241,8 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	if _, _, err := createPinnedForTest(t, sup, t.Context(), failed, ""); err != nil {
 		t.Fatal(err)
 	}
-	landed := record.MergeForwardMessage{Role: "critic", Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
-		Base: "main", Phase: phase.Step, PullRequest: 86}
-	row := mustOutboxRow(t, failed.Issue, landed, time.Now())
+	message := record.RoleMessage{Role: string(token), Body: "Review the current head sha-2."}
+	row := mustOutboxRow(t, failed.Issue, message, time.Now())
 	running := failed
 	running.State = supervise.StateIdle
 	for _, source := range []string{outboxHoldSource(row.ID), supervise.PendingTaskHold} {
@@ -254,7 +250,7 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 			t.Fatalf("the hold of %s = %v, want a capability wait", source, err)
 		}
 	}
-	held := heldMessage{token: token, role: "critic", what: "the held landed message", message: "go on at sha-2",
+	held := heldMessage{token: token, role: "critic", what: "the held role message", message: message.Body,
 		attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered", reviews: true}
 	if err := runner.deliverHeld(t.Context(), row, held); err != nil {
 		t.Fatalf("the row of a failed claim = %v, want it ended undelivered", err)
@@ -441,10 +437,6 @@ func TestARowTheWorkflowNoLongerOwesEndsItsOwnHold(t *testing.T) {
 		{name: "a conflict notice", row: func(critic claim.Token) record.OutboxPayload {
 			return record.RoleMessage{Role: string(critic), Body: "the pull request conflicts",
 				Conflict: &record.ConflictDelivery{Generation: 99, Phase: phase.Step, Repo: "acme/widgets", Number: 86, Head: "sha-2"}}
-		}},
-		{name: "a merge-forward message", row: func(claim.Token) record.OutboxPayload {
-			return record.MergeForwardMessage{Role: "critic", Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
-				Base: "main", Phase: phase.Step, PullRequest: 86}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -30,7 +30,7 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 			stands = false
 			return nil
 		}
-		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase); err != nil {
+		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase, d.PlanTask); err != nil {
 			return err
 		}
 		if !stands && d.ID == "" {
@@ -39,7 +39,7 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		if err != nil || !stands {
 			return err
 		}
-		if d.ID != "" && d.Phase != "" && d.PlanTask == "" && d.OwnerStep == nil {
+		if d.ID != "" && d.Phase != "" && d.Phase != phase.Retro && d.PlanTask == "" && d.OwnerStep == nil {
 			task, bound, err := w.unnamedTaskOf(ctx, tx, c, d, generation)
 			if err != nil || !bound {
 				stands = false
@@ -141,17 +141,21 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 	return ok && at == d.Phase, nil
 }
 
-func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
+func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error) {
 	if at == phase.Retro {
 		retro, err := records.RunRetro(ctx, tx, issue, generation)
 		if err != nil {
 			return false, err
 		}
 		if retro != nil && retro.Open() {
-			return retro.Entry > 0, nil
+			return retro.Entry > 0 && retro.Agent == token, nil
 		}
 	}
-	return records.StepStands(ctx, tx, issue, generation, token, at)
+	return records.StepStands(ctx, tx, issue, generation, token, at, task)
+}
+
+func retroStartTaskHolds(payload record.SuperviseRequest, run record.Run) bool {
+	return payload.Phase != phase.Retro || payload.PlanTask == "" || run.Ref.Task().String() == payload.PlanTask
 }
 
 func signOffEntryHolds(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, entry int64) (bool, error) {
@@ -268,22 +272,6 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 		return false, fmt.Errorf("read whether the root of %s has an architect to hear its task: %w", c.Tree, err)
 	}
 	return hears, nil
-}
-
-func (w *workflowRuntime) rootRunHears(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	var holds bool
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		holds = false
-		root, err := w.records.Issue(ctx, tx, c.Tree)
-		if err != nil || root == nil || root.ArchitectGeneration() != d.Generation {
-			return err
-		}
-		holds, err = workflow.ArchitectHears(ctx, tx, w.records, *root, w.gatedSteps)
-		return err
-	}); err != nil {
-		return false, fmt.Errorf("read whether the root of %s stands in run %d and has an architect to hear its task: %w", c.Tree, d.Generation, err)
-	}
-	return holds, nil
 }
 
 func (w *workflowRuntime) treeClosable(ctx context.Context, c supervise.Claim) (bool, error) {

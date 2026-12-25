@@ -11,19 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// On testnats.HubImage, nats-server 2.15.3, the clustered hub's, the hub admits a daemon whose
-// platform token lives 3,660 seconds, the longest life the service admits a service's token with,
-// with a user that expires 900 seconds after its decision began, and keeps that connection open.
-// The decision's clock (Deps.Now) reads one set moment, the anchor that expiry counts from.
-//
-// The hub gives a test no reading of an admitted user's expiry: its connection listing has no
-// such field, and the callout clears the connection's JWT before the listing could show it. So the
-// test reads the user off the hub's own authorization exchange (authWire): the request the hub
-// sent for the accepted connection, matched by the hub's server ID and the client ID the hub gave
-// that connection, and the answer to it, signed for the user key the hub made for that connection.
-// This shows the expiry the hub accepted, not the hub closing the connection at it. The negative
-// control removes the cap from admit: the hub then accepts a user that lives the token's whole
-// 3,660 seconds, and the test fails.
 func TestTheHubHoldsTheAdmittedUsersCappedExpiry(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
