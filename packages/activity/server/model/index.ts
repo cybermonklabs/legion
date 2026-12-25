@@ -350,14 +350,14 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     stampUncountedWork.run(id);
     const rebuildIndexes = !incremental || !previous || !reader.hasTimelineIndexes(previous.id);
     prepareTimelineIndexes(id, rebuildIndexes);
-    // The claims just copied describe the generation this transaction builds, so the steps below
-    // read them; the checkpoint then stamps the new id.
-    db.run("UPDATE generation SET membership_claims_generation_id = id");
+    // Surface steps use the same generation checks as readers. The stamps become visible
+    // outside the writer only when this transaction commits.
+    checkpoint.run(id, cut.from, cut.to, cut.observedAt, Date.now());
     for (const write of apply) {
       if (write(db, id) !== undefined) throw new Error("A refresh step must write synchronously.");
     }
     const publishedAt = Date.now();
-    checkpoint.run(id, cut.from, cut.to, cut.observedAt, publishedAt);
+    db.run("UPDATE generation SET published_at = ?", [publishedAt]);
     return {
       id,
       from: cut.from,

@@ -95,6 +95,17 @@ try {
 
   await click("Expand TEST-1");
   await text("Architect");
+  await find('section[aria-label="Issue hours"][data-state="available"]');
+  assert.deepEqual(
+    await evaluate(`Array.from(
+      document.querySelectorAll('section[aria-label="Issue hours"] tbody tr'),
+      row => Array.from(row.cells, cell => cell.textContent.trim())
+    )`),
+    [
+      ["Direct", "1 h", "0.5 h"],
+      ["Inherited", "2 h", "0.4 h"],
+    ]
+  );
   await click("Expand Architect for TEST-1");
   await text("Review browser evidence");
   await click("Inspect Review browser evidence");
@@ -105,18 +116,22 @@ try {
   await text("Fixture compaction");
   await click("Transcript", "tab");
   await text("A transcript entry from the fixture.");
+  const detailRequests = (await evaluate(
+    'performance.getEntriesByType("resource").map(e => new URL(e.name)).filter(u => /\\/api\\/timeline\\//.test(u.pathname)).map(u => [u.pathname.split("/").pop(), u.searchParams.get("generation"), u.searchParams.get("hours"), u.searchParams.has("from") || u.searchParams.has("to")])'
+  )) as [string, string | null, string | null, boolean][];
   assert.deepEqual(
-    await evaluate(
-      'performance.getEntriesByType("resource").map(e => new URL(e.name)).filter(u => /\\/api\\/timeline\\//.test(u.pathname)).map(u => [u.pathname.split("/").pop(), u.searchParams.get("generation"), u.searchParams.get("hours"), u.searchParams.has("from") || u.searchParams.has("to")])'
-    ),
-    // The first transcript page starts when the session panel opens, before the Events tab.
+    detailRequests.slice(0, 2).sort(([a], [b]) => a.localeCompare(b)),
     [
+      ["issue-time", "fixture-generation", "24", false],
       ["roles", "fixture-generation", "24", false],
-      ["sessions", "fixture-generation", "24", false],
-      ["transcript", "fixture-generation", "24", false],
-      ["markers", "fixture-generation", "24", false],
     ]
   );
+  // The first transcript page starts when the session panel opens, before the Events tab.
+  assert.deepEqual(detailRequests.slice(2), [
+    ["sessions", "fixture-generation", "24", false],
+    ["transcript", "fixture-generation", "24", false],
+    ["markers", "fixture-generation", "24", false],
+  ]);
   await click("Close inspector");
   assert.equal(
     await evaluate('document.activeElement.getAttribute("aria-label")'),

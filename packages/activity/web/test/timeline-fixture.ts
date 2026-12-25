@@ -172,6 +172,29 @@ const server = Bun.serve({
       );
     if (pathname === "/api/timeline/roles")
       return Response.json({ receipt, roles: [{ role, sessions: 2, buckets, ...measures }] });
+    if (pathname === "/api/timeline/issue-time")
+      return Response.json({
+        issue: row,
+        receipt,
+        time: {
+          state: "available",
+          sessions: 2,
+          breakdown: {
+            directUniqueMs: 3_600_000,
+            directSharedMs: 1_800_000,
+            inheritedUniqueMs: 7_200_000,
+            inheritedSharedMs: 1_440_000,
+            unassignedMs: 2_520_000,
+            otherIssuesMs: 0,
+            classifiedMs: 16_560_000,
+            outsideClassifierMs: 900_000,
+          },
+          shared: [
+            { attribution: "direct", issues: [row, "TEST-2"], classifiedMs: 1_800_000 },
+            { attribution: "inherited", issues: [row, "TEST-2"], classifiedMs: 1_440_000 },
+          ],
+        },
+      });
     if (pathname === "/api/timeline/sessions" && params.get("role") === role) {
       const cursor = params.get("cursor");
       if (cursor !== null && cursor !== "next-session")

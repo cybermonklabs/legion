@@ -1,9 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
-import { issueTimeSchema } from "../../../../server/surfaces/issue-time/contract";
 import type { Selection } from "../../../../shared/contract";
+import { issueTimeSchema } from "../../../../shared/issue-time";
 import { isStaleGeneration, readActivity } from "../../api";
 import { CoverageNotice, LoadError } from "../../receipt";
-import { hours } from "../timeline/present";
+
+const decimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+
+function hours(ms: number) {
+  return ms > 0 && ms < 360_000 ? "<0.1 h" : `${decimal.format(ms / 3_600_000)} h`;
+}
 
 export default function TimelineRoles({
   selection,
@@ -38,16 +43,19 @@ export default function TimelineRoles({
       {result && !query.isError && (
         <>
           {result.time.state === "unavailable" ? (
-            <p role="status">Issue hours not yet available. {result.time.detail}</p>
+            <p role="status">
+              {result.time.reason === "before_observed_days"
+                ? "Issue hours not yet available."
+                : "Issue hours are not available."}{" "}
+              {result.time.detail}
+            </p>
           ) : (
             <>
               <p>
-                {hours(result.time.breakdown.classifiedMs)} classified across {result.time.sessions}{" "}
-                {result.time.sessions === 1 ? "session" : "sessions"} that matched the certified
-                intervals.
+                {hours(result.time.breakdown.classifiedMs)} of classified time in{" "}
+                {result.time.sessions} {result.time.sessions === 1 ? "session" : "sessions"}. Each
+                session’s total matches its certified intervals.
               </p>
-              {storeCoverage?.state === "partial" && <p>Overall store coverage is partial.</p>}
-              {storeCoverage?.state === "unknown" && <p>Overall store coverage is unknown.</p>}
               <table className="w-full max-w-md text-sm">
                 <caption className="sr-only">Classified hours by attribution</caption>
                 <thead>
@@ -106,11 +114,12 @@ export default function TimelineRoles({
                 <dd className="text-right">{hours(result.time.breakdown.unassignedMs)}</dd>
                 <dt>Time linked to other issues</dt>
                 <dd className="text-right">{hours(result.time.breakdown.otherIssuesMs)}</dd>
-                <dt>Outside the classifier</dt>
+                <dt>Outside classified intervals</dt>
                 <dd className="text-right">{hours(result.time.breakdown.outsideClassifierMs)}</dd>
               </dl>
             </>
           )}
+          {storeCoverage?.detail && <p>{storeCoverage.detail}</p>}
           <CoverageNotice receipt={result.receipt} />
         </>
       )}

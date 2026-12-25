@@ -65,13 +65,19 @@ The writer stores those periods (`membership_claims`) and stamps them with the g
 The start and end that the store keeps with a membership row do not move when the session continues, so no window or row reads them to place the session in time.
 A link enters a generation when its stored span or its session's transcript overlaps the window, so a session that works on after its stored end is still read.
 `belongingPeriods` in `server/model/session-spans.ts` is the one definition of that period, and each receipt states it in `workRule`.
-Every Timeline number counts a session only while it belongs to the row, and once per row: session and coverage counts, density, state totals, roles, session rows, totals, and the sessions of the host receipt.
+Each Timeline row counts a session once, for the period when it belongs to that row.
+This rule applies to session and coverage counts, density, state totals, roles, session rows, scope totals, and the sessions of the host receipt.
 At publish, Timeline stores each issue, experiment, project and all projects with its sessions' merged periods and its state totals per UTC hour, with work clipped to each session's measured frontier.
 A read sums the whole hours of any window and decodes only the two partial hours from each session's hour changes, so no window is rounded.
 A root set, a role and a session row apply the same rule at read time, and so does a read of a generation whose prepared rows another writer wrote.
 A session row shows the session's observed span, not the start and end of its membership row.
 A total counts a session once, so it equals its issue rows less the sessions and the work that more than one of them count.
 The reader refuses a generation that a writer without observed spans published, until the next refresh.
+
+Issue hours uses those periods to select sessions.
+It accounts for each selected session's full certified clock in the window, including time that the store assigns elsewhere or leaves unassigned.
+A scope total counts a selected session once, even when several issues include it.
+Issue hours shows numbers when each selected session has certified time from the supported classifier, the store returns its split, and the classified totals agree within 1 ms.
 
 The session key is `(host, session ID)`.
 An issue link may hold several evidence kinds.
@@ -144,6 +150,7 @@ A session's inspector starts reading the first transcript page when it opens, an
    Pass the supplied abort signal to each read.
    Return a synchronous function to write the prepared records to SQLite.
    The writer runs that function in the transaction that publishes the core generation.
+   The new core data and its generation stamps are visible to the surface steps inside that transaction.
    Do not call a source or retain the writer connection in that function.
 
 5. Export `mainRoutes(deps)` from the server surface entry for routes that keep state between requests, such as a job.
@@ -157,7 +164,11 @@ A session's inspector starts reading the first transcript page when it opens, an
    Kill the child to stop its work, for example when the request's signal aborts: that also stops a running SQLite statement and hangs up its store requests.
    The child exits when the service stops.
 
-A surface does not edit a shared list to register any of its six entry points.
+7. Export a default component from `web/src/surfaces/<name>/timeline-roles.tsx` to add details to a Timeline issue.
+   Timeline mounts it after the expanded issue's role and session rows.
+   The component receives `selection`, `issue`, and `generation` from Timeline so a detail read can use the same window and generation as the issue row.
+
+A surface does not edit a shared list to register any of its entry points.
 Keep core schema changes with the core writer and update all readers of the changed shape.
 
 ## Requests
