@@ -169,8 +169,8 @@ func TestIssueBlockedByRoundTrip(t *testing.T) {
 
 // Only done meets a blocker: a blocker closed short of done, as a child cancelled without delivery
 // is, still blocks. The dependent's read, its row of the issue list and its row of a priority's
-// list keep it ineligible with that blocker unmet, and the blocker's move to done frees it, in
-// those reads and in the notice the move appends on the dependent.
+// list keep it ineligible with that blocker unmet, and the same blocker's status at done frees it.
+// Dispatch refuses writes to a closed issue, so the test sets both states in the store.
 func TestABlockerClosedShortOfDoneStillBlocks(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -201,15 +201,8 @@ func TestABlockerClosedShortOfDoneStillBlocks(t *testing.T) {
 	}
 	requireEligibility("with "+blocker+" closed short of done", false, []string{blocker})
 
-	seq := issueLastSeq(t, database, dependent)
-	setIssueStatus(t, handler, blocker, "done")
+	seedExec(t, database, "mark "+blocker+" done", `update issues set status = 'done' where key = $1`, blocker)
 	requireEligibility("with "+blocker+" done", true, []string{})
-	written := eventsAfterSeq(t, database, dependent, seq)
-	if len(written) != 1 || written[0].Type != "issue.eligibility_changed" || written[0].Payload.Eligible == nil ||
-		!*written[0].Payload.Eligible || written[0].Payload.UnmetBlockers == nil || len(written[0].Payload.UnmetBlockers) != 0 {
-		t.Errorf("the move of %s to done appended %+v on %s, want one issue.eligibility_changed saying eligible with no unmet blocker",
-			blocker, written, dependent)
-	}
 }
 
 type eligibilityNotice struct {

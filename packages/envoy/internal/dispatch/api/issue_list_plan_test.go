@@ -48,23 +48,19 @@ func (node analyzedNode) name() string {
 	return described
 }
 
-func (node analyzedNode) attachSpine() []analyzedNode {
-	spine := []analyzedNode{}
+func (node analyzedNode) attachPath(page string) []analyzedNode {
+	path := []analyzedNode{}
 	for {
 		if slices.Contains(joinTypes, node.NodeType) {
-			spine = append(spine, node)
+			path = append(path, node)
 		}
-		outer := -1
-		for index, child := range node.Plans {
-			if child.Relationship == "Outer" {
-				outer = index
-				break
-			}
+		next := slices.IndexFunc(node.Plans, func(child analyzedNode) bool {
+			return child.Relationship != "InitPlan" && child.Relationship != "SubPlan" && child.scans(page)
+		})
+		if next < 0 {
+			return path
 		}
-		if outer < 0 {
-			return spine
-		}
-		node = node.Plans[outer]
+		node = node.Plans[next]
 	}
 }
 
@@ -119,7 +115,7 @@ func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 		t.Run(listing.name, func(t *testing.T) {
 			plan, text := analyzePlan(t, fixture.database, listing.statement, listing.arguments...)
 			name, limit := listing.name, listing.limit
-			joins := plan.attachSpine()
+			joins := plan.attachPath("listed")
 			for _, node := range joins {
 				if node.Loops != 1 || node.Rows > float64(limit) {
 					t.Errorf("%s attaches rows at %s with %.0f rows over %.0f loops, want at most %d rows over one loop:\n%s",
