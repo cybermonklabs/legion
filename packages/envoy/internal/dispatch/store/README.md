@@ -660,16 +660,18 @@ The release that drops it deploys in this order:
 1. The release before it, in which a search at a past time stops reading the graph and which keeps the graph, is the build of every serving process.
 
 2. Prove that every process of a build before that release has ended.
-   For each container, bind one of these records to its pod and that pod's build:
+   Bind each container's evidence to its pod's unique identifier (UID) and the container's image digest.
 
-   - The runtime's exit record and the kubelet's record of the container's death, from the cluster's node logs.
-     Both records must identify the same container.
-   - The kubelet status manager's final, successful delete of the pod in the cluster's audit log, with grace period `0` and the matching pod UID.
-     The authenticated caller must be the kubelet of the node that ran the pod (`system:node:<node>`).
-     The status manager sends this delete only after termination has finished and no container of the pod can still run.
-     A mirror pod delete does not count.
-   - The completed deletion of the Compute Engine virtual machine that ran the pod's node, recorded in the Compute Engine audit log.
-     No process outlives its virtual machine.
+   - For every attempt (initial start or restart) of each container, match the runtime's exit record and the kubelet's record of its death in the node logs.
+     Both records must name the same runtime container ID.
+     If the attempt history is incomplete, use one of the audit records below instead.
+   - In the cluster audit log, find the kubelet status manager's final, successful delete of the same ordinary pod.
+     Match the authenticated identity of the node that ran it (`system:node:<node>`), grace period `0`, and the pod UID as the delete precondition.
+     This proves that every attempt of every container in the pod ended.
+     Exclude mirror pods: the kubelet can delete a mirror with the same fields while its static pod still runs.
+   - In the Compute Engine audit log, find the final entry of the virtual machine deletion operation (`operation.last=true`).
+     It must report no error and identify by instance ID the virtual machine that ran the pod.
+     A deletion that only began proves nothing. A completed deletion covers every attempt on that instance.
 
    A pod delete by any other identity, including a person, the pod garbage collector or a controller, is a deletion request for this check, not proof.
    A pod that turned not ready, an endpoint removed, a deletion requested, a registry row expired or pruned, zero scans of the index and time elapsed are none of them that proof: a process whose registry heartbeat fails goes on serving (`processes.Registration`), and an idle one scans nothing.
