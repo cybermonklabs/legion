@@ -586,17 +586,17 @@ type CatchupTailChallenge struct {
 	// The session slot record's activation-latch transfer id, or on a restored answer the activated
 	// transfer key's, under the echo.
 	SessionTransfer string `json:"session_transfer,omitempty"`
-	// The place that latch holds, or on a restored answer the place in that key's transition, beside
-	// session_transfer.
+	// The place that latch holds, or on a restored answer the place in that key's transition, present
+	// exactly with session_transfer.
 	SessionPlace *uint64 `json:"session_place,omitempty"`
-	// The transfer the registration activated, present exactly with accepted, including a no-op answer
-	// of that registration.
+	// The transfer the registration activated, present exactly with place and accepted, including a
+	// no-op answer of that registration.
 	Transfer *CatchupHeadTransfer `json:"transfer,omitempty"`
 	// The transfer's place in the session's transition chain, which the latch its activation wrote
-	// holds: beside transfer, never inside it.
+	// holds: beside transfer, never inside it, and present exactly with it.
 	Place *uint64 `json:"place,omitempty"`
 	// The registration descriptor's accepted digests, never its current follows, each once in
-	// ascending order; present exactly with transfer.
+	// ascending order; present exactly with transfer and place.
 	Accepted []string `json:"accepted,omitempty"`
 	// The matching latched transfer key's committed topic digests when no activating descriptor is
 	// answered; never accepted or a promise that texts remain.
@@ -630,19 +630,19 @@ type CatchupTailRegistration struct {
 	// The newest head change of any kind, present exactly with registration_set:true; the caller
 	// fences its next registration with this id.
 	NewestChange string `json:"newest_change,omitempty"`
-	// The transfer the registration activated, present exactly with accepted, including a no-op answer
-	// of that registration.
+	// The transfer the registration activated, present exactly with place and accepted, including a
+	// no-op answer of that registration.
 	Transfer *CatchupHeadTransfer `json:"transfer,omitempty"`
 	// The transfer's place in the session's transition chain, which the latch its activation wrote
-	// holds: beside transfer, never inside it.
+	// holds: beside transfer, never inside it, and present exactly with it.
 	Place *uint64 `json:"place,omitempty"`
 	// The registration descriptor's accepted digests, never its current follows, each once in
-	// ascending order; present exactly with transfer.
+	// ascending order; present exactly with transfer and place.
 	Accepted []string `json:"accepted,omitempty"`
 	// The session slot record's activation-latch transfer id, only with registration_set:true, whether
 	// this context activated it or not.
 	SessionTransfer string `json:"session_transfer,omitempty"`
-	// The place that latch holds, beside session_transfer.
+	// The place that latch holds, present exactly with session_transfer.
 	SessionPlace *uint64 `json:"session_place,omitempty"`
 	// The current head's follows, each once in ascending order, present exactly when transfer or
 	// session_transfer is present.
@@ -794,14 +794,14 @@ type CatchupRegisterResult struct {
 	AccountedSeq uint64 `json:"accounted_seq"`
 	// The first watermark's time, the oldest of the same; absent when one of them has none.
 	AccountedAt time.Time `json:"accounted_at,omitzero"`
-	// The transfer the registration activated, present exactly with accepted, including a no-op answer
-	// of that registration.
+	// The transfer the registration activated, present exactly with place and accepted, including a
+	// no-op answer of that registration.
 	Transfer *CatchupHeadTransfer `json:"transfer,omitempty"`
 	// The transfer's place in the session's transition chain, which the latch its activation wrote
-	// holds: beside transfer, never inside it.
+	// holds: beside transfer, never inside it, and present exactly with it.
 	Place *uint64 `json:"place,omitempty"`
 	// The registration descriptor's accepted digests, never its current follows, each once in
-	// ascending order; present exactly with transfer.
+	// ascending order; present exactly with transfer and place.
 	Accepted []string `json:"accepted,omitempty"`
 }
 
@@ -1347,7 +1347,7 @@ type CatchupHeadRegistration struct {
 	// For a registration that activated a transfer: the transfer.
 	Transfer *CatchupHeadTransfer `json:"transfer,omitempty"`
 	// The transfer's place in the session's transition chain, the place of the latch the same batch
-	// wrote.
+	// wrote; present exactly with transfer.
 	Place *uint64 `json:"place,omitempty"`
 }
 

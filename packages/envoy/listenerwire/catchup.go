@@ -1105,6 +1105,16 @@ func onlyWhen(what, name string, held, allowed, required bool) error {
 	return nil
 }
 
+func placesTogether(what string, transfer *CatchupHeadTransfer, place *uint64, accepted []string, sessionTransfer string, sessionPlace *uint64) error {
+	if (transfer != nil) != (place != nil) || (transfer != nil) != (accepted != nil) {
+		return catchupFail(what, "transfer, place and accepted come together")
+	}
+	if (sessionTransfer != "") != (sessionPlace != nil) {
+		return catchupFail(what, "session_transfer and session_place come together")
+	}
+	return nil
+}
+
 func firstWatermark(what string, accountedSeq uint64, accountedAt time.Time) error {
 	if accountedSeq > 0 && accountedAt.IsZero() {
 		return catchupFail(what, "accounted_seq is above 0 with no accounted_at")
@@ -1190,18 +1200,18 @@ func catchupRule(what string, v any, fields map[string]json.RawMessage) error {
 		if v.Commit.Seq != v.Commit.RegistrationSeq {
 			return catchupFail(what, "the commit answer's seq is not its registration_seq")
 		}
-		if (v.Transfer != nil) != (v.Accepted != nil) {
-			return catchupFail(what, "transfer and accepted come together")
+		if err := placesTogether(what, v.Transfer, v.Place, v.Accepted, "", nil); err != nil {
+			return err
 		}
 		return firstWatermark(what, v.AccountedSeq, v.AccountedAt)
 	case *CatchupTailRegistration:
 		if v.RegistrationSet != nil && !*v.RegistrationSet {
 			return catchupFail(what, "registration_set is not true")
 		}
-		if (v.Transfer != nil) != (v.Accepted != nil) {
-			return catchupFail(what, "transfer and accepted come together")
+		if err := placesTogether(what, v.Transfer, v.Place, v.Accepted, v.SessionTransfer, v.SessionPlace); err != nil {
+			return err
 		}
-		if (v.Transfer != nil || v.Accepted != nil || v.SessionTransfer != "") && v.RegistrationSet == nil {
+		if (v.Transfer != nil || v.Place != nil || v.Accepted != nil || v.SessionTransfer != "" || v.SessionPlace != nil) && v.RegistrationSet == nil {
 			return catchupFail(what, "an activation set requires registration_set:true")
 		}
 		flagged := v.RegistrationSet != nil && *v.RegistrationSet
@@ -1216,16 +1226,23 @@ func catchupRule(what string, v any, fields map[string]json.RawMessage) error {
 		if err := onlyWhen(what, "transfer_topics", topics, flagged && v.Transfer == nil && v.SessionTransfer != "", false); err != nil {
 			return err
 		}
+		_, restored := fields["restored"]
+		if err := onlyWhen(what, "restored", restored, false, false); err != nil {
+			return err
+		}
 		return firstWatermark(what, v.AccountedSeq, v.AccountedAt)
 	case *CatchupTailChallenge:
 		if v.RegistrationSet != nil && !*v.RegistrationSet {
 			return catchupFail(what, "registration_set is not true")
 		}
-		if (v.Transfer != nil) != (v.Accepted != nil) {
-			return catchupFail(what, "transfer and accepted come together")
+		if err := placesTogether(what, v.Transfer, v.Place, v.Accepted, v.SessionTransfer, v.SessionPlace); err != nil {
+			return err
 		}
-		if (v.Transfer != nil || v.Accepted != nil || v.SessionTransfer != "" || v.TransferTopics != nil) && v.RegistrationSet == nil {
+		if (v.Transfer != nil || v.Place != nil || v.Accepted != nil || v.SessionTransfer != "" || v.SessionPlace != nil || v.TransferTopics != nil || v.Restored != nil) && v.RegistrationSet == nil {
 			return catchupFail(what, "challenge transfer metadata requires registration_set:true")
+		}
+		if v.Restored != nil && !*v.Restored {
+			return catchupFail(what, "restored is not true")
 		}
 		if v.TransferTopics != nil && v.Transfer != nil {
 			return catchupFail(what, "transfer_topics and transfer cannot come together")
@@ -1295,6 +1312,9 @@ func catchupRule(what string, v any, fields map[string]json.RawMessage) error {
 	case *CatchupHeadRegistration:
 		if p := v.ContextRetirementPair; p != nil && (p.Seq == 0 || p.Stream == "") {
 			return catchupFail(what, "seq and stream are null together")
+		}
+		if (v.Transfer != nil) != (v.Place != nil) {
+			return catchupFail(what, "transfer and place come together")
 		}
 	case *CatchupContextCreation:
 		if !v.Create {

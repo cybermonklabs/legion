@@ -153,16 +153,12 @@ func (g *gate) latched(transferID string, place uint64) native.Transfer {
 	move := transition(catchup.ProfileNative, place, moveReason(g.t, transferID))
 	g.histories.Set(g.sid, catchup.ProfileReading{Head: catchuptest.HistoryHead, Baseline: catchup.Profile{Name: catchup.ProfileLegacy, Version: "1"}, Newest: move, NewestMove: move})
 	g.keyState = native.TransferOpen
-	open := g.key(native.TransferOpen, transferID, "")
-	open.Commit.Transition.Place = place
-	g.put(open)
+	open := g.put(g.key(native.TransferOpen, transferID, ""))
 	c, answer := g.register(0, nil)
 	g.activation(c, answer, open)
 	latchIs(g.t, g.r, "the activation", g.sid, &listenerwire.CatchupSlotLatch{Transfer: transferID, Place: place})
 	g.keyState = native.TransferActivated
-	right := g.key(native.TransferActivated, transferID, "")
-	right.Commit.Transition.Place = place
-	return g.put(right)
+	return g.put(g.key(native.TransferActivated, transferID, ""))
 }
 
 func (g *gate) another(transferID string) {

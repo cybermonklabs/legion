@@ -136,6 +136,9 @@ type Hooks struct {
 	// PassReadFails fails each read of ENVOY_CONTROL's pass subject with the error it answers, nil
 	// for none, before the read is sent.
 	PassReadFails func(ctx context.Context) error
+	// TransferKeyReadFails fails each read of session sid's transfer key with the error it answers,
+	// nil for none, before the read is sent.
+	TransferKeyReadFails func(ctx context.Context, sid string) error
 	// HoldPassAnswer holds the answer that carries the copy at seq.
 	HoldPassAnswer func(ctx context.Context, seq uint64)
 	// PassReadAnswered is told of each copy a read of the pass subject carried, with ENVOY_CONTROL's
@@ -251,6 +254,7 @@ func SetHooks(cfg *Config, h Hooks) {
 		sendingLife:             h.SendingLife,
 		confirmMargin:           h.ConfirmMargin,
 		passReadFails:           h.PassReadFails,
+		transferKeyReadFails:    h.TransferKeyReadFails,
 		holdPassAnswer:          h.HoldPassAnswer,
 		passReadAnswered:        h.PassReadAnswered,
 		writerTurn:              h.WriterTurn,
