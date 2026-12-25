@@ -6,42 +6,42 @@
 
   1) refusedRetryAnsweredRefusedTest:
        Error [QNT508]: Expect condition does not hold true
-        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:795:41
-        795:   run refusedRetryAnsweredRefusedTest = init
+        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:957:41
+        957:   run refusedRetryAnsweredRefusedTest = init
                                                      ^^^^
-        796:     .expect(endedIsTrue)
+        958:     .expect(endedIsTrue)
              ^^^^^^^^^^^^^^^^^^^^^^^^
-        797:     .expect(allInvariants)
+        959:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        798:     .then(ownerSuspend("S")).expect(endedIsTrue)
+        960:     .then(ownerSuspend("S")).expect(endedIsTrue)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        799:     .expect(allInvariants)
+        961:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        800:     .then(fills).expect(endedIsTrue)
+        962:     .then(fills).expect(endedIsTrue)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        801:     .expect(allInvariants)
+        963:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        802:     .then(fanMark).expect(endedIsTrue)
+        964:     .then(fanMark).expect(endedIsTrue)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        803:     .expect(allInvariants)
+        965:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        804:     .then(fanCopy).expect(endedIsTrue)
+        966:     .then(fanCopy).expect(endedIsTrue)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        805:     .expect(allInvariants)
+        967:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        806:     .then(fanRecord).expect(endedIsTrue)
+        968:     .then(fanRecord).expect(endedIsTrue)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        807:     .expect(allInvariants)
+        969:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        808:     .then(fanWriteBack).expect(endedIsTrue)
+        970:     .then(fanWriteBack).expect(endedIsTrue)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        809:     .expect(allInvariants)
+        971:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        810:     .then(ownerRetry("S")).expect(endedIsTrue)
+        972:     .then(ownerRetry("S")).expect(endedIsTrue)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        811:     .expect(allInvariants)
+        973:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        812:     .then(fanMark).expect(endedIsTrue)
+        974:     .then(fanMark).expect(endedIsTrue)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     Use --seed=0x51a7 --match=refusedRetryAnsweredRefusedTest to repeat.

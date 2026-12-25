@@ -6,47 +6,43 @@
 
   1) fanoutRepairKeepsDeletedTest:
        Error [QNT508]: Expect condition does not hold true
-        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:770:38
-        770:   run fanoutRepairKeepsDeletedTest = fanoutRepairKeepsDeletedTest_2
+        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:934:38
+        934:   run fanoutRepairKeepsDeletedTest = fanoutRepairKeepsDeletedTest_2
                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        771:     .then(fanCopy).expect(tombstoneHolds)
-             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        772:     .expect(allInvariants)
-             ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        773:     .then(fanRecord).expect(tombstoneHolds)
+        935:     .then(fanRecord).expect(tombstoneHolds)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        774:     .expect(allInvariants)
+        936:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        775:     .then(repairFanout).expect(tombstoneHolds)
+        937:     .then(repairFanout).expect(tombstoneHolds)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        776:     .expect(allInvariants)
+        938:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        777:     .then(fanStarts).expect(tombstoneHolds)
+        939:     .then(fanStarts).expect(tombstoneHolds)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        778:     .expect(allInvariants)
+        940:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        779:     .then(reconSettle("S")).expect(tombstoneHolds)
+        941:     .then(reconSettle("S")).expect(tombstoneHolds)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        780:     .expect(allInvariants)
+        942:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        781:     .then(reconSettle("T")).expect(tombstoneHolds)
+        943:     .then(reconSettle("T")).expect(tombstoneHolds)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        782:     .expect(allInvariants)
+        944:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        783:     .then(reconNextPass).expect(tombstoneHolds)
+        945:     .then(reconNextPass).expect(tombstoneHolds)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        784:     .expect(allInvariants)
+        946:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        785:     .then(reconSettle("S")).expect(tombstoneHolds)
+        947:     .then(reconSettle("S")).expect(tombstoneHolds)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        786:     .expect(allInvariants)
+        948:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        787:     .then(reconSettle("T")).expect(tombstoneHolds)
+        949:     .then(reconSettle("T")).expect(tombstoneHolds)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        788:     .expect(allInvariants)
+        950:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        789:     .then(reconFinishes).expect(tombstoneHolds)
-             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        951:     .then(reconFinishes).expect(tombstoneHolds)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     Use --seed=0x51a7 --match=fanoutRepairKeepsDeletedTest to repeat.
 

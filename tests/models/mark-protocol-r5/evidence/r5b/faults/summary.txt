@@ -1,7 +1,8 @@
-Round 5b, mark_copy's planted faults: tools/runcopyfaults.sh at 2026-12-25 (pod, pinned Quint 0.35.0, one quint
-process at a time). Each fault patch applied to a copy of the model directory; its scripted run of mark_copy_test.qnt
-run with `quint test --match ^<run>$ --max-samples 1 --seed 0x51a7 --verbosity 3`. The same runs pass on the unpatched
-model (26 passing).
+Round 5b, mark_copy's planted faults on the model of contract v3, spec v19 and copy rules v7: tools/runcopyfaults.sh,
+2026-12-25, in the pod, pinned Quint 0.35.0, one quint process at a time. Each fault patch applied to a copy of the model
+directory; its scripted run of mark_copy_test.qnt run with `quint test --match ^<run>$ --max-samples 1 --seed 0x51a7
+--verbosity 3`. The same 32 runs pass on the unpatched model. "caught" means the run exits 1 and its log shows the
+target property's expectation; for claims-end-by-n-alone the trace was read too (evidence/r5b/controls/).
 fault copy-batch-without-owner-key run=deposedCopyRefusedTest exit=1 caught: noDeposedCopy fails
 fault record-put-without-cas run=deposedRecordRefusedTest exit=1 caught: versionRises fails
 fault fence-ends-with-live-head run=fencedApplyWithHeadTest exit=1 caught: caseMOnlyWithoutHead fails
@@ -9,4 +10,5 @@ fault fence-applies-without-head run=fencedCaseMWithoutHeadTest exit=1 caught: a
 fault fanout-alone-writes-raise-forward run=fanoutRepairRaiseBackTest exit=1 caught: refusedNotForward fails
 fault missing-record-forward-whatever-changed run=fanoutRepairKeepsDeletedTest exit=1 caught: tombstoneHolds fails
 fault writeback-tombstone-of-refused-create run=refusedRetryAnsweredRefusedTest exit=1 caught: endedIsTrue fails
-fault reconcile-leaves-limit run=limitRemovedWithRecordTest exit=1 caught: limitHasMark fails
+fault fanout-alone-tombstone-deletes run=tombstoneFanoutAloneTest exit=1 caught: believedMarkStands fails
+fault claims-end-by-n-alone run=otherBindingReturnTest exit=1 caught: claimsKeptWhileStanding fails

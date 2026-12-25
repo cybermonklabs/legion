@@ -50,6 +50,15 @@ RUNS = {
         ['ownerSuspend("S")', 'fanMark', 'fanCopy', 'headRetires("S")', 'takeover'] + SETTLE
         + ['fanDecide("S")'] + WRITE + ['resolve("S")'],
         'rec("S").ended and rec("S").kind == "m" and w.flights == Set()', None),
+    "notOwnerThenDeposedCreateTest": (
+        "Check case (deposed paths): at a takeover the replay at P answers S's mark not_owner with no write (no live\n"
+        "  /// head; marks do not wait for the reconcile, spec v19 line 135); the old process's create then lands before\n"
+        "  /// the listing, so its copy matches the record and the reconcile settles S with nothing (copy rules v7 lines\n"
+        "  /// 75-80 write back only a copy still newer than its record); the session's stored retirement, held until S is\n"
+        "  /// settled, then ends the record with (c).",
+        ['ownerSuspend("S")', 'fanMark', 'fanCopy', 'headRetires("S")', 'takeover', 'fanMark', 'land("S")'] + SETTLE
+        + ['fanRetire("S")', 'fanCopy', 'fanRecord'],
+        'rec("S").ended and rec("S").kind == "c" and w.lane.exists(a => a.s == "S" and a.res == "not_owner")', None),
     "plainStartEndWaitsTest": (
         "Check case: a plain start where a create has a copy and no record while the old process's put is in flight;\n"
         "  /// the owner's end (a) arrives before the listing returns and waits until the write-back set the pending view,\n"
@@ -209,6 +218,17 @@ RUNS = {
                                          'fanDelete("S")', 'fanCopy', 'fanRecord'],
         'not(w.rs.claims.get("S").has) and not(rec("S").has) and cpy("S").g == 2 and gh.paths.contains("otherBindingReleased")',
         "claimsKeptWhileStanding"),
+    # Question Q1 (open): a create over the previous process's live create copy.
+    "replayOverLiveCopyTest": (
+        "Question Q1: binding 1's record is deleted, leaving its tombstone; the session returns under binding 2, whose\n"
+        "  /// first mark creates over the tombstone (prior: the tombstone); a takeover follows with that create's record put\n"
+        "  /// in flight; at the takeover the replay at P does not wait for the reconcile (spec v19 line 135) and creates\n"
+        "  /// again over the old process's live copy, which spec v19 line 125's prior does not name (absent or an older\n"
+        "  /// tombstone), so its prior is absent; the full bucket refuses it and the write-back removes the copy key: binding\n"
+        "  /// 1's tombstone is gone, and a late mark of binding 1 at N=1 is no longer answered ended by it.",
+        MARK + END + DELETE + ['headRetires("S")', 'sessionReturns("S")', 'ownerSuspend("S")', 'fanMark', 'fanCopy',
+                               'takeover', 'fanMark', 'fills', 'fanCopy', 'fanRecord', 'fanWriteBack'],
+        'cpy("S").key == "none" and not(rec("S").has) and w.flights != Set()', None),
 }
 
 HEADER = '''// -*- mode: Bluespec; -*-

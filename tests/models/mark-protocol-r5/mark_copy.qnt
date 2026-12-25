@@ -214,8 +214,12 @@ module mark_copy {
       { has: true, g: c.g, n: c.n, kind: c.kind, endAt: c.endAt, ver: c.ver }
     else if (c.heldEnd.has and c.heldEnd.g == r.g and c.heldEnd.n >= r.n and not(r.ended)) c.heldEnd
     else NOHELD
+  /// The record and its copy hold the same state, the copy at the record's version or above: where a deposed create
+  /// lands before this process's own create of the same mark, this process's record put is refused, fan-out reads
+  /// again and answers the mark again, and its copy keeps the higher version (copy rules v7: no rule rewrites a copy
+  /// from an older record).
   pure def agree(r: MarkRec, c: Copy): bool =
-    if (r.has) c.key == "live" and c.g == r.g and c.n == r.n and c.ended == r.ended and c.kind == r.kind and c.ver == r.ver
+    if (r.has) c.key == "live" and c.g == r.g and c.n == r.n and c.ended == r.ended and c.kind == r.kind and c.ver >= r.ver
     else c.key != "live"
 
   // ===== Writes =====
@@ -667,7 +671,8 @@ module mark_copy {
     flightOk(fl),
     if (fl.kind == "rec")
       emit(A("deposedRecordLands", fl.s, fl.rec.n), { ...w, mk: putRec(w.mk, fl.s, fl.rec), flights: w.flights.exclude(Set(fl)) },
-        { ...addPath(gh, "deposedLanded"), versionLowered: gh.versionLowered or (rec(fl.s).has and fl.rec.ver <= rec(fl.s).ver) })
+        { ...addPath(gh, "deposedLanded"), versionLowered: gh.versionLowered or (rec(fl.s).has and fl.rec.ver <= rec(fl.s).ver),
+          realEnded: if (fl.rec.ended) gh.realEnded.set(fl.s, gh.realEnded.get(fl.s).union(Set((fl.rec.g, fl.rec.n)))) else gh.realEnded })
     else
       emit(A("deposedCopyLands", fl.s, fl.copy.n), { ...w, fn: putCopy(w.fn, fl.s, fl.copy), flights: w.flights.exclude(Set(fl)) },
         { ...addPath(gh, "deposedCopyLanded"), deposedCopy: gh.deposedCopy or w.fo.up }),
@@ -938,13 +943,16 @@ module mark_copy {
       not(rec(s).has and rec(s).g == own(s).g and rec(s).n <= own(s).n and not(rec(s).ended)))
   /// A mark answered refused never stands, unless the owner's end (a) of its N is still to apply (a retry sent before
   /// the refusal reached the owner can apply when room frees, and that end then ends it), or a new identity of
-  /// `envoy_session_marks` came since (the five ways).
+  /// `envoy_session_marks` came since (the five ways), or no live head names its binding: a deposed create can land
+  /// after the replay at P answered its mark `not_owner` with no write, and the session's own retirement (c) or a move
+  /// back's `retire` (m), held until the reconcile settles the session, then ends it as it ends every such mark.
   val refusedNeverStands = gh.refused.forall(x => {
     val r = w.mk.recs.get(x._1)
     val k = w.en.own.get(x._1)
     gh.refusedExempt.contains(x) or not(marksCurrent) or not(r.has and r.g == x._2 and r.n == x._3 and not(r.ended))
       or (k.has and k.g == x._2 and k.n == x._3 and k.ans < 0)
       or w.lane.exists(a => a.s == x._1 and a.what == "mark" and a.res == "refused" and a.g == x._2 and a.n == x._3)
+      or not(liveHead(x._1, x._2))
   })
   /// A record that fan-out deleted does not come back, and no late mark of its binding at or below its N creates one,
   /// but where a recovery of `envoy_fanout` lost the copy's writes.

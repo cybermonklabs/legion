@@ -36,12 +36,12 @@ the full role-service model of INFRA-7055's spec v88 "A marked holder (R11)" is 
 
 | Property | Kind | Meaning |
 | --- | --- | --- |
-| `settledAgree` | hold | Outside every write in progress, a record and its copy agree. |
+| `settledAgree` | hold | Outside every write in progress, a record and its copy hold the same state, the copy at the record's version or above (a deposed create that lands before this process's own create leaves this process's copy one version higher; no rule rewrites a copy from an older record). |
 | `appliedOnlyLive` | hold | A mark is answered applied, and a fenced decision applies it, only where a live head names its owner and binding and no end of that N stands. |
 | `endedIsTrue` | hold | A mark answered ended names an end a record took, an end key of that N, or a record or tombstone of a newer binding. |
 | `believedMarkStands` | hold | A mark the owner was told applied, and has not ended, stands while the marks are current. |
 | `clearedEndHolds` | hold | An end the owner saw answered leaves no standing mark of its N or below. |
-| `refusedNeverStands` | hold | A mark answered refused or `not_owner` stands only while the owner's end of its N is still to apply, or after a new marks identity. |
+| `refusedNeverStands` | hold | A mark answered refused or `not_owner` stands only while the owner's end of its N is still to apply, after a new marks identity, or while no live head names its binding (a deposed create can land after the replay at P answered `not_owner` with no write; the session's retirement (c) or `retire`'s (m), held until the reconcile settles the session, then ends it: `notOwnerThenDeposedCreateTest`). |
 | `tombstoneHolds` | hold | A record fan-out deleted does not come back, but where a recovery of `envoy_fanout` lost the copy's writes. |
 | `claimsKeptWhileStanding` | hold | Contract v3 row 10: the role service never takes another state as the end of a standing mark of the claims' binding. |
 | `recordAfterKey` | hold | A record ended by (a) or (b) never goes before its end key. |

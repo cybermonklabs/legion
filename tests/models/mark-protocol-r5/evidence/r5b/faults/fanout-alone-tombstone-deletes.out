@@ -1,0 +1,53 @@
+
+  mark_copy_test
+    1) tombstoneFanoutAloneTest failed after 1 test(s)
+
+  1 failed
+
+  1) tombstoneFanoutAloneTest:
+       Error [QNT508]: Expect condition does not hold true
+        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:688:34
+        688:   run tombstoneFanoutAloneTest = tombstoneFanoutAloneTest_3
+                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        689:     .then(fanAnswer).expect(believedMarkStands)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        690:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        691:     .then(hear("S")).expect(believedMarkStands)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        692:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        693:     .then(repairFanout).expect(believedMarkStands)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        694:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        695:     .then(fanStarts).expect(believedMarkStands)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        696:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        697:     .then(reconSettle("S")).expect(believedMarkStands)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        698:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        699:     .then(reconSettle("T")).expect(believedMarkStands)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        700:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        701:     .then(reconNextPass).expect(believedMarkStands)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        702:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        703:     .then(reconSettle("S")).expect(believedMarkStands)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        704:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        705:     .then(reconSettle("T")).expect(believedMarkStands)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        706:     .expect(allInvariants)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        707:     .then(reconFinishes).expect(believedMarkStands)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    Use --seed=0x51a7 --match=tombstoneFanoutAloneTest to repeat.
+
+error: Tests failed

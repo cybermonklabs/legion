@@ -1,0 +1,29 @@
+
+  mark_copy_test
+    1) otherBindingReturnTest failed after 1 test(s)
+
+  1 failed
+
+  1) otherBindingReturnTest:
+       Error [QNT508]: Expect condition does not hold true
+        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:1027:37
+        1027:   action otherBindingReturnTest_3 = otherBindingReturnTest_2
+                                                  ^^^^^^^^^^^^^^^^^^^^^^^^
+        1028:     .then(fanRecord).expect(claimsKeptWhileStanding)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1029:     .expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1030:     .then(fanAnswer).expect(claimsKeptWhileStanding)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1031:     .expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1032:     .then(hear("S")).expect(claimsKeptWhileStanding)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1033:     .expect(allInvariants)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        1034:     .then(rsDecides("S")).expect(claimsKeptWhileStanding)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    Use --seed=0x51a7 --match=otherBindingReturnTest to repeat.
+
+error: Tests failed

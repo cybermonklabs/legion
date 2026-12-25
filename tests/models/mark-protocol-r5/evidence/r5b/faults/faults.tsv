@@ -5,4 +5,5 @@ fence-applies-without-head	appliedOnlyLive	fencedCaseMWithoutHeadTest
 fanout-alone-writes-raise-forward	refusedNotForward	fanoutRepairRaiseBackTest
 missing-record-forward-whatever-changed	tombstoneHolds	fanoutRepairKeepsDeletedTest
 writeback-tombstone-of-refused-create	endedIsTrue	refusedRetryAnsweredRefusedTest
-reconcile-leaves-limit	limitHasMark	limitRemovedWithRecordTest
+fanout-alone-tombstone-deletes	believedMarkStands	tombstoneFanoutAloneTest
+claims-end-by-n-alone	claimsKeptWhileStanding	otherBindingReturnTest

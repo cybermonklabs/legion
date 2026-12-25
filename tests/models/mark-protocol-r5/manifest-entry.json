@@ -1,0 +1,58 @@
+{
+  "id": "mark-copy",
+  "kind": "quint",
+  "protocol": "Fan-out writes each mark record and its copy in envoy_fanout, copy first, under the owner key's term and by compare-and-set, keeps a tombstone for each deleted record, writes a refused mark's copy back, reconciles the two stores at each start, takeover and new identity behind the marks-reconciled gate, decides a written-back mark by a fenced write so that a deposed owner's late write lands at most once, and ends marks with (a), (b), (c) or m, while the role service releases a binding's claims only on a read that shows that binding's mark ended, as INFRA-7055's mark contract v3, INFRA-9512's spec v19 and its copy rules v7 state it.",
+  "owner": "INFRA-7053",
+  "dir": "tests/models/mark-protocol-r5",
+  "code": [],
+  "quint": {
+    "main": "mark_copy.qnt",
+    "module": "mark_copy",
+    "tests": [
+      "mark_copy_test.qnt"
+    ]
+  },
+  "properties": [
+    { "name": "settledAgree", "kind": "hold" },
+    { "name": "appliedOnlyLive", "kind": "hold" },
+    { "name": "endedIsTrue", "kind": "hold" },
+    { "name": "believedMarkStands", "kind": "hold" },
+    { "name": "clearedEndHolds", "kind": "hold" },
+    { "name": "refusedNeverStands", "kind": "hold" },
+    { "name": "tombstoneHolds", "kind": "hold" },
+    { "name": "claimsKeptWhileStanding", "kind": "hold" },
+    { "name": "recordAfterKey", "kind": "hold" },
+    { "name": "versionRises", "kind": "hold" },
+    { "name": "noDeposedCopy", "kind": "hold" },
+    { "name": "caseMOnlyWithoutHead", "kind": "hold" },
+    { "name": "refusedNotForward", "kind": "hold" },
+    { "name": "deposedLanded", "kind": "witness" },
+    { "name": "fencedEndLanded", "kind": "witness" },
+    { "name": "createWrittenBack", "kind": "witness" },
+    { "name": "forwardUnderGate", "kind": "witness" },
+    { "name": "pendingSetAgain", "kind": "witness" }
+  ],
+  "faults": [
+    { "name": "copy-batch-without-owner-key", "patch": "tests/models/mark-protocol-r5/faults/copy-batch-without-owner-key.patch", "violates": "noDeposedCopy" },
+    { "name": "record-put-without-cas", "patch": "tests/models/mark-protocol-r5/faults/record-put-without-cas.patch", "violates": "versionRises" },
+    { "name": "fence-ends-with-live-head", "patch": "tests/models/mark-protocol-r5/faults/fence-ends-with-live-head.patch", "violates": "caseMOnlyWithoutHead" },
+    { "name": "fence-applies-without-head", "patch": "tests/models/mark-protocol-r5/faults/fence-applies-without-head.patch", "violates": "appliedOnlyLive" },
+    { "name": "fanout-alone-writes-raise-forward", "patch": "tests/models/mark-protocol-r5/faults/fanout-alone-writes-raise-forward.patch", "violates": "refusedNotForward" },
+    { "name": "missing-record-forward-whatever-changed", "patch": "tests/models/mark-protocol-r5/faults/missing-record-forward-whatever-changed.patch", "violates": "tombstoneHolds" },
+    { "name": "writeback-tombstone-of-refused-create", "patch": "tests/models/mark-protocol-r5/faults/writeback-tombstone-of-refused-create.patch", "violates": "endedIsTrue" },
+    { "name": "fanout-alone-tombstone-deletes", "patch": "tests/models/mark-protocol-r5/faults/fanout-alone-tombstone-deletes.patch", "violates": "believedMarkStands" },
+    { "name": "claims-end-by-n-alone", "patch": "tests/models/mark-protocol-r5/faults/claims-end-by-n-alone.patch", "violates": "claimsKeptWhileStanding" }
+  ],
+  "depths": {
+    "ci": {
+      "limit": "10m",
+      "simulate": { "seed": "0x51a7", "samples": 300, "steps": 60, "timeout": "8m" },
+      "faults": { "main": "mark_copy_focus.qnt", "module": "mark_copy_focus", "samples": 200, "steps": 40 }
+    },
+    "deep": {
+      "simulate": { "samples": 20000, "steps": 80, "timeout": "60m" },
+      "exhaustive": { "workers": 2, "heap": "8G", "timeout": "60m", "timeouts": { "transpile": "5m" } }
+    }
+  },
+  "inputs": []
+}

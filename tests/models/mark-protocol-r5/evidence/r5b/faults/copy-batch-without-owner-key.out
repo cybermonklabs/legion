@@ -6,26 +6,26 @@
 
   1) deposedCopyRefusedTest:
        Error [QNT508]: Expect condition does not hold true
-        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:548:32
-        548:   run deposedCopyRefusedTest = init
+        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:712:32
+        712:   run deposedCopyRefusedTest = init
                                             ^^^^
-        549:     .expect(noDeposedCopy)
+        713:     .expect(noDeposedCopy)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        550:     .expect(allInvariants)
+        714:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        551:     .then(ownerSuspend("S")).expect(noDeposedCopy)
+        715:     .then(ownerSuspend("S")).expect(noDeposedCopy)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        552:     .expect(allInvariants)
+        716:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        553:     .then(fanMark).expect(noDeposedCopy)
+        717:     .then(fanMark).expect(noDeposedCopy)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        554:     .expect(allInvariants)
+        718:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        555:     .then(takeover).expect(noDeposedCopy)
+        719:     .then(takeover).expect(noDeposedCopy)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        556:     .expect(allInvariants)
+        720:     .expect(allInvariants)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-        557:     .then(resolve("S")).expect(noDeposedCopy)
+        721:     .then(resolve("S")).expect(noDeposedCopy)
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     Use --seed=0x51a7 --match=deposedCopyRefusedTest to repeat.

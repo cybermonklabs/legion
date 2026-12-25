@@ -136,6 +136,30 @@ module mark_copy_test {
     .then(resolve("S")).expect(allInvariants)
     .expect(rec("S").ended and rec("S").kind == "m" and w.flights == Set())
 
+  /// Check case (deposed paths): at a takeover the replay at P answers S's mark not_owner with no write (no live
+  /// head; marks do not wait for the reconcile, spec v19 line 135); the old process's create then lands before
+  /// the listing, so its copy matches the record and the reconcile settles S with nothing (copy rules v7 lines
+  /// 75-80 write back only a copy still newer than its record); the session's stored retirement, held until S is
+  /// settled, then ends the record with (c).
+  action notOwnerThenDeposedCreateTest_1 = init
+    .expect(allInvariants)
+    .then(ownerSuspend("S")).expect(allInvariants)
+    .then(fanMark).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(headRetires("S")).expect(allInvariants)
+    .then(takeover).expect(allInvariants)
+    .then(fanMark).expect(allInvariants)
+    .then(land("S")).expect(allInvariants)
+    .then(reconLists).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+  run notOwnerThenDeposedCreateTest = notOwnerThenDeposedCreateTest_1
+    .then(plainFinishes).expect(allInvariants)
+    .then(fanRetire("S")).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+    .expect(rec("S").ended and rec("S").kind == "c" and w.lane.exists(a => a.s == "S" and a.res == "not_owner"))
+
   /// Check case: a plain start where a create has a copy and no record while the old process's put is in flight;
   /// the owner's end (a) arrives before the listing returns and waits until the write-back set the pending view,
   /// then lands by the fenced ended write; the old process's create never stands.
@@ -1065,5 +1089,49 @@ module mark_copy_test {
     .then(fanRecord).expect(claimsKeptWhileStanding)
     .expect(allInvariants)
     .expect(not(w.rs.claims.get("S").has) and not(rec("S").has) and cpy("S").g == 2 and gh.paths.contains("otherBindingReleased"))
+
+  /// Question Q1: binding 1's record is deleted, leaving its tombstone; the session returns under binding 2, whose
+  /// first mark creates over the tombstone (prior: the tombstone); a takeover follows with that create's record put
+  /// in flight; at the takeover the replay at P does not wait for the reconcile (spec v19 line 135) and creates
+  /// again over the old process's live copy, which spec v19 line 125's prior does not name (absent or an older
+  /// tombstone), so its prior is absent; the full bucket refuses it and the write-back removes the copy key: binding
+  /// 1's tombstone is gone, and a late mark of binding 1 at N=1 is no longer answered ended by it.
+  action replayOverLiveCopyTest_1 = init
+    .expect(allInvariants)
+    .then(ownerSuspend("S")).expect(allInvariants)
+    .then(fanMark).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+    .then(fanAnswer).expect(allInvariants)
+    .then(hear("S")).expect(allInvariants)
+    .then(ownerEnd("S")).expect(allInvariants)
+    .then(fanEnd("S", "own")).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+  action replayOverLiveCopyTest_2 = replayOverLiveCopyTest_1
+    .then(fanAnswer).expect(allInvariants)
+    .then(hear("S")).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(fanEndKeyGoes("S", "own")).expect(allInvariants)
+    .then(fanDelete("S")).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+  action replayOverLiveCopyTest_3 = replayOverLiveCopyTest_2
+    .then(headRetires("S")).expect(allInvariants)
+    .then(sessionReturns("S")).expect(allInvariants)
+    .then(ownerSuspend("S")).expect(allInvariants)
+    .then(fanMark).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(takeover).expect(allInvariants)
+    .then(fanMark).expect(allInvariants)
+    .then(fills).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+  run replayOverLiveCopyTest = replayOverLiveCopyTest_3
+    .then(fanWriteBack).expect(allInvariants)
+    .expect(cpy("S").key == "none" and not(rec("S").has) and w.flights != Set())
 
 }

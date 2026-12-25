@@ -69,3 +69,15 @@ summary.txt). F2 goes to Main's fresh reader first; it is sent nowhere by the mo
    definitions the rebuild renamed or dropped; fix runs or model; rerun in a builds Job.
 4. The replay-before-settle variant; mechanism v15 in `mark_protocol.qnt`; scripted starts at the deposed-owner
    states for a targeted simulation; the 5b Job; README and manifest entry; both reports and both archives.
+
+## Scope decided by Main (2026-12-25, after INFRA-9512's architect)
+
+- Sources: contract v3, spec v19, copy rules v7 (r5b-differences.md); spec v88 R11 only for the minimal claims reader.
+- A done: every row that contract v3 removes is cut from mark_copy (`limit.<sid>`, flags, the move, `taken.<sid>`);
+  mark_protocol.qnt is round 5a history and is not rebuilt.
+- B done: all eleven items, with three sources of case m (move back, no live head over a standing record, the fenced
+  decision over a written-back view with no record) and the no-head case m confirmed against spec v19 line 139.
+- D kept: otherBindingReturnTest with control claims-end-by-n-alone.
+- C is INFRA-9604's (task mark-model), written into REPORT-r5b as open work.
+- Done: 32 scripted runs pass; 9 faults each fail their run (evidence/r5b/faults/). Next: focused and random
+  simulation, REPORT-r5b, archive.
