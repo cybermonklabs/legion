@@ -61,7 +61,18 @@ func TestTheReviewHeadMigrationCarriesNoWayBackAndARollbackKeepsEveryReviewOfEit
 	if block, err := migrations.WayBack(reviewHeadsSHA256Version); !errors.Is(err, migrations.ErrNoWayBack) {
 		t.Fatalf("the way back of %d = %q, %v; want none: the migration carries no way back", reviewHeadsSHA256Version, block, err)
 	}
-	runTheWaysBack(t, openWayBackConn(t, store), reviewHeadsSHA256Version-1, 0, "LEGION")
+	chain, err := migrations.WaysBackAbove(reviewHeadsSHA256Version - 1)
+	if err != nil {
+		t.Fatalf("read the ways back above %d: %v", reviewHeadsSHA256Version-1, err)
+	}
+	for _, wayBack := range chain {
+		if wayBack.Version == reviewHeadsSHA256Version {
+			t.Fatalf("the rollback chain below %d runs %s's way back, want none", reviewHeadsSHA256Version, wayBack.Name)
+		}
+	}
+	if len(chain) > 0 {
+		runTheWaysBack(t, openWayBackConn(t, store), reviewHeadsSHA256Version-1, 0, "LEGION")
+	}
 	if got := timesRecorded(t, store, reviewHeadsSHA256Version); got != 1 {
 		t.Fatalf("after the rollback %d is recorded %d times, want 1: a migration with no way back stays recorded", reviewHeadsSHA256Version, got)
 	}
