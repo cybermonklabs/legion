@@ -74,26 +74,6 @@ exports_files(
 envoy_images()
 
 # keep
-filegroup(
-    name = "release_envoy_image_inputs",
-    srcs = [
-        "docker/Dockerfile",
-        "docker/Dockerfile.dockerignore",
-        ":tree",
-        "//:bun_install_inputs",
-        "//packages/contracts:all_files",
-        "//packages/design:all_files",
-        "//packages/dispatch:all_files",
-        "//packages/proof-editor:tree",
-        "//scripts:assemble-third-party-notices.sh",
-        "//scripts:go-third-party-notices.sh",
-        "//scripts:third-party-notices.ts",
-        "//tools:pinned_go_licenses",
-    ],
-    visibility = ["//:__pkg__"],
-)
-
-# keep
 built_image_loader(
     name = "smoke_image",
     image = ":smoke_image",
@@ -243,12 +223,6 @@ go_vet(
     derived_host = True,
     tag_sources = _VET_TAG_SOURCES,
     variants = {"host": _VET_TAG_SETS},
-)
-
-# keep
-test_suite(
-    name = "gofmt",
-    tests = [":envoy_gofmt_subtree"],
 )
 
 # keep
