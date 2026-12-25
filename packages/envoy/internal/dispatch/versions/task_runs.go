@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -19,6 +20,10 @@ func taskIDs(markdown string) ([]string, error) {
 	if !strings.Contains(markdown, PlanTaskBlockType) {
 		return nil, nil
 	}
+	return parseTaskIDs(markdown)
+}
+
+func parseTaskIDs(markdown string) ([]string, error) {
 	blocks, err := pmdoc.VersionSource(markdown)
 	if err != nil {
 		return nil, err
@@ -39,11 +44,18 @@ func storedTaskIDs(version Stored) ([]string, error) {
 	return taskIDs(version.Text)
 }
 
-func continueTaskRuns(number int, ids []string, previous map[string]int) map[string]int {
+func HasStoredPlanTask(markdown string) (bool, error) {
+	if !strings.Contains(markdown, ":::"+PlanTaskBlockType) {
+		return false, nil
+	}
+	return pmdoc.StoredVersionHasTypedBlock(markdown, PlanTaskBlockType)
+}
+
+func continueTaskRuns(number int, ids []string, previous map[string]int, lastUnreadable int) map[string]int {
 	starts := make(map[string]int, len(ids))
 	for _, id := range ids {
 		start := previous[id]
-		if start == 0 {
+		if start == 0 || lastUnreadable > 0 && start <= lastUnreadable {
 			start = number
 		}
 		starts[id] = start
@@ -56,7 +68,7 @@ func TaskRunStarts(number int, markdown string, previous map[string]int) (map[st
 	if err != nil {
 		return nil, err
 	}
-	return continueTaskRuns(number, ids, previous), nil
+	return continueTaskRuns(number, ids, previous, 0), nil
 }
 
 func ReadTaskRunStarts(ctx context.Context, q Querier, artifactID string, number int) (starts map[string]int, legacy bool, err error) {
@@ -77,13 +89,13 @@ func TaskRunStartsForWrite(ctx context.Context, q Querier, artifactID string, nu
 		return nil, err
 	}
 	if pending != nil || number == 1 || len(ids) == 0 {
-		return continueTaskRuns(number, ids, pending), nil
+		return continueTaskRuns(number, ids, pending, 0), nil
 	}
 	prior, legacy, err := ReadTaskRunStarts(ctx, q, artifactID, number-1)
 	if err != nil {
 		return nil, err
 	}
-	starts := continueTaskRuns(number, ids, prior)
+	starts := continueTaskRuns(number, ids, prior, 0)
 	if legacy {
 		if err := extendTaskRuns(ctx, q, artifactID, number, starts); err != nil {
 			return nil, err
@@ -157,8 +169,9 @@ func extendTaskRunsPage(ctx context.Context, q Querier, artifactID string, lowes
 }
 
 type TaskRunStartsCursor struct {
-	ArtifactID string
-	Number     int
+	ArtifactID     string
+	Number         int
+	lastUnreadable int
 }
 
 type taskRunStartsRow struct {
@@ -171,8 +184,66 @@ type taskRunStartsRow struct {
 	readErr             error
 }
 
-func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsCursor, artifactID string, deferUnreadable func(TaskRunStartsCursor, error)) (TaskRunStartsCursor, int64, error) {
-	rows, err := readTaskRunStartsBatch(ctx, tx, after, artifactID, deferUnreadable != nil)
+func FindTaskRunPlanHistories(ctx context.Context, tx pgx.Tx, tolerateUnreadable bool) ([]string, error) {
+	plans := []string{}
+	after := TaskRunStartsCursor{ArtifactID: "00000000-0000-0000-0000-000000000000"}
+	for {
+		rows, err := readTaskRunStartsBatch(ctx, tx, tolerateUnreadable, func(q pgx.Tx, textSQL string) ([]taskRunStartsRow, error) {
+			return selectTaskRunPlanPage(ctx, q, after, textSQL)
+		})
+		if err != nil {
+			return nil, fmt.Errorf("find plan task histories after version %d of document %s: %w", after.Number, after.ArtifactID, err)
+		}
+		if len(rows) == 0 {
+			return plans, nil
+		}
+		for _, row := range rows {
+			after = row.cursor
+			if row.markdown == nil || len(plans) != 0 && plans[len(plans)-1] == after.ArtifactID {
+				continue
+			}
+			found, err := HasStoredPlanTask(*row.markdown)
+			if found || err != nil {
+				plans = append(plans, after.ArtifactID)
+			}
+		}
+	}
+}
+
+func selectTaskRunPlanPage(ctx context.Context, tx pgx.Tx, after TaskRunStartsCursor, textSQL string) ([]taskRunStartsRow, error) {
+	rows, err := tx.Query(ctx, `
+		with page as materialized (
+			select id, artifact_id, number, markdown
+			from artifact_versions where (artifact_id, number) > ($1::uuid, $2)
+			order by artifact_id, number limit 512
+		), bodies as materialized (
+			select v.artifact_id, v.number,
+			       case when a.kind = 'doc' and (v.markdown is not null or f.text_form is not null)
+			            then `+textSQL+` end as markdown,
+			       coalesce(a.kind = 'doc' and v.markdown is null and f.text_form is not null, false) as compressed
+			from page v left join artifacts a on a.id = v.artifact_id
+			left join public.artifact_version_forms f on f.version_id = v.id
+		)
+		select artifact_id::text, number, case when strpos(markdown, $3) > 0 then markdown end, compressed
+		from bodies order by bodies.artifact_id, number`, after.ArtifactID, after.Number, ":::"+PlanTaskBlockType)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (taskRunStartsRow, error) {
+		var entry taskRunStartsRow
+		err := row.Scan(&entry.cursor.ArtifactID, &entry.cursor.Number, &entry.markdown, &entry.needsReconstruction)
+		return entry, err
+	})
+}
+
+const taskRunStartsBatchSize = 128
+
+func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsCursor, artifactID string, plans []string, deferUnreadable func(TaskRunStartsCursor, error)) (TaskRunStartsCursor, int64, error) {
+	first, _ := slices.BinarySearch(plans, after.ArtifactID)
+	pagePlans := plans[first:min(first+taskRunStartsBatchSize+1, len(plans))]
+	rows, err := readTaskRunStartsBatch(ctx, tx, deferUnreadable != nil, func(q pgx.Tx, textSQL string) ([]taskRunStartsRow, error) {
+		return selectTaskRunStartsPage(ctx, q, after, artifactID, pagePlans, textSQL)
+	})
 	if err != nil {
 		return TaskRunStartsCursor{}, 0, err
 	}
@@ -182,12 +253,32 @@ func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsC
 	var lastStarts map[string]int
 	for _, row := range rows {
 		next := row.cursor
+		if next.ArtifactID == after.ArtifactID {
+			next.lastUnreadable = after.lastUnreadable
+		}
+		if next.ArtifactID == last.ArtifactID {
+			next.lastUnreadable = last.lastUnreadable
+		}
+		var ids []string
+		_, plan := slices.BinarySearch(pagePlans, next.ArtifactID)
+		if row.readErr == nil && row.markdown != nil && (plan || *row.markdown != "") {
+			source := Stored{Number: next.Number, Text: *row.markdown, SchemaVersion: row.schemaVersion}
+			if plans == nil {
+				ids, row.readErr = storedTaskIDs(source)
+			} else {
+				ids, row.readErr = fillTaskIDs(source, plan)
+			}
+		}
 		if row.readErr != nil {
+			if deferUnreadable == nil {
+				return TaskRunStartsCursor{}, 0, fmt.Errorf("read plan tasks from version %d of %s: %w", next.Number, next.ArtifactID, row.readErr)
+			}
 			deferUnreadable(next, row.readErr)
+			next.lastUnreadable = next.Number
 			last, lastStarts = next, nil
 			continue
 		}
-		if row.markdown == nil || *row.markdown == "" {
+		if row.stored != nil || row.markdown == nil || *row.markdown == "" {
 			last, lastStarts = next, row.stored
 			continue
 		}
@@ -195,16 +286,7 @@ func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsC
 		if next.ArtifactID == last.ArtifactID && next.Number == last.Number+1 {
 			previous = lastStarts
 		}
-		ids, err := storedTaskIDs(Stored{Number: next.Number, Text: *row.markdown, SchemaVersion: row.schemaVersion})
-		if err != nil {
-			if deferUnreadable == nil {
-				return TaskRunStartsCursor{}, 0, fmt.Errorf("read plan tasks from version %d of %s: %w", next.Number, next.ArtifactID, err)
-			}
-			deferUnreadable(next, err)
-			last, lastStarts = next, nil
-			continue
-		}
-		starts := continueTaskRuns(next.Number, ids, previous)
+		starts := continueTaskRuns(next.Number, ids, previous, next.lastUnreadable)
 		encoded, err := json.Marshal(starts)
 		if err != nil {
 			return TaskRunStartsCursor{}, 0, err
@@ -224,20 +306,33 @@ func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsC
 	return last, tag.RowsAffected(), err
 }
 
-func readTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsCursor, artifactID string, tolerateUnreadable bool) ([]taskRunStartsRow, error) {
+func fillTaskIDs(version Stored, plan bool) ([]string, error) {
+	if err := version.Admit(); err != nil {
+		return nil, err
+	}
+	if !plan {
+		hasTask, err := HasStoredPlanTask(version.Text)
+		if err != nil || !hasTask {
+			return nil, err
+		}
+	}
+	return parseTaskIDs(version.Text)
+}
+
+func readTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, tolerateUnreadable bool, selectPage func(pgx.Tx, string) ([]taskRunStartsRow, error)) ([]taskRunStartsRow, error) {
 	if !tolerateUnreadable {
-		return selectTaskRunStartsPage(ctx, tx, after, artifactID, TextOf("v"))
+		return selectPage(tx, TextOf("v"))
 	}
 	var rows []taskRunStartsRow
 	err := pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error {
 		var err error
-		rows, err = selectTaskRunStartsPage(ctx, savepoint, after, artifactID, TextOf("v"))
+		rows, err = selectPage(savepoint, TextOf("v"))
 		return err
 	})
 	if !unreadableVersionText(err) {
 		return rows, err
 	}
-	rows, err = selectTaskRunStartsPage(ctx, tx, after, artifactID, "v.markdown")
+	rows, err = selectPage(tx, "v.markdown")
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +358,7 @@ func unreadableVersionText(err error) bool {
 	return errors.As(err, &pgErr) && (pgErr.Code == "XX001" || pgErr.Code == "22021")
 }
 
-func selectTaskRunStartsPage(ctx context.Context, tx pgx.Tx, after TaskRunStartsCursor, artifactID, textSQL string) ([]taskRunStartsRow, error) {
+func selectTaskRunStartsPage(ctx context.Context, tx pgx.Tx, after TaskRunStartsCursor, artifactID string, plans []string, textSQL string) ([]taskRunStartsRow, error) {
 	if after.ArtifactID == "" {
 		after.ArtifactID = artifactID
 		if after.ArtifactID == "" {
@@ -274,18 +369,18 @@ func selectTaskRunStartsPage(ctx context.Context, tx pgx.Tx, after TaskRunStarts
 		with page as materialized (
 			select v.id, v.artifact_id, v.number, v.markdown
 			from artifact_versions v where (v.artifact_id, v.number) > ($1::uuid, $2)`
-	args := []any{after.ArtifactID, after.Number}
+	args := []any{after.ArtifactID, after.Number, taskRunStartsBatchSize, plans}
 	if artifactID != "" {
-		page += ` and v.artifact_id = $3`
+		page += ` and v.artifact_id = $5`
 		args = append(args, artifactID)
 	}
 	statement := page + `
-			order by v.artifact_id, v.number limit 128
+			order by v.artifact_id, v.number limit $3
 		)
 		select v.artifact_id::text, v.number, v.id::text, coalesce(f.schema_version, 0),
-		       case when f.task_run_starts is null and (v.markdown is not null or f.text_form is not null)
+		       case when read_body and (v.markdown is not null or f.text_form is not null)
 		            then ` + textSQL + ` end,
-		       f.task_run_starts is null and v.markdown is null and f.text_form is not null,
+		       read_body and v.markdown is null and f.text_form is not null,
 		       case when v.markdown is not null or f.text_form is not null then f.task_run_starts end,
 		       case when v.artifact_id = $1 and v.number = $2 + 1 then (
 		           select pf.task_run_starts from artifact_versions p
@@ -296,6 +391,9 @@ func selectTaskRunStartsPage(ctx context.Context, tx pgx.Tx, after TaskRunStarts
 			select schema_version, text_form, task_run_starts from public.artifact_version_forms
 			where version_id = v.id limit 1
 		) f on true
+		cross join lateral (
+			select f.task_run_starts is null or coalesce(v.artifact_id = any($4::uuid[]), false) as read_body
+		) text_selection
 		order by v.artifact_id, v.number`
 	rows, err := tx.Query(ctx, statement, args...)
 	if err != nil {

@@ -25,6 +25,15 @@ func FillReadableTaskRunStarts(ctx context.Context, pool *Pool) (int64, error) {
 }
 
 func fillTaskRunStarts(ctx context.Context, pool *Pool, deferUnreadable func(versions.TaskRunStartsCursor, error)) (int64, error) {
+	var plans []string
+	if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		plans, err = versions.FindTaskRunPlanHistories(ctx, tx, deferUnreadable != nil)
+		return err
+	}); err != nil {
+		return 0, err
+	}
+	slog.Info("dispatch: found plan task histories", "documents", len(plans))
 	var filled int64
 	var after versions.TaskRunStartsCursor
 	for {
@@ -32,7 +41,7 @@ func fillTaskRunStarts(ctx context.Context, pool *Pool, deferUnreadable func(ver
 		var written int64
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			var err error
-			next, written, err = versions.FillTaskRunStartsBatch(ctx, tx, after, "", deferUnreadable)
+			next, written, err = versions.FillTaskRunStartsBatch(ctx, tx, after, "", plans, deferUnreadable)
 			return err
 		}); err != nil {
 			return filled, fmt.Errorf("fill task run starts after version %d of document %q: %w", after.Number, after.ArtifactID, err)

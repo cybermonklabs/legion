@@ -1057,6 +1057,28 @@ func TestTaskRunStartsFillPassesAnAlreadyStoredPrefix(t *testing.T) {
 	if filled, err := store.FillTaskRunStarts(ctx, db.Pool); err != nil || filled != 0 {
 		t.Errorf("filled %d already stored versions on the second call, want zero: %v", filled, err)
 	}
+
+	if _, err := db.Pool.Exec(ctx, `
+		with damaged as (
+			update artifact_versions set markdown = ':::unknown'
+			where artifact_id = $1 and number = 1024
+		)
+		update artifact_version_forms f set task_run_starts = null
+		from artifact_versions v where v.artifact_id = $1 and v.number = 1025 and v.id = f.version_id`, document); err != nil {
+		t.Fatal(err)
+	}
+	if filled, err := store.FillReadableTaskRunStarts(ctx, db.Pool); err != nil || filled != 1 {
+		t.Fatalf("refill after unreadable history wrote %d versions, want one: %v", filled, err)
+	}
+	if err := db.Pool.QueryRow(ctx, `
+		select jsonb_agg(f.task_run_starts order by v.number)::text
+		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1 and v.number in (1024, 1025)`, document).Scan(&tail); err != nil {
+		t.Fatal(err)
+	}
+	if want := `[{"review": 1}, {"review": 1025}]`; tail != want {
+		t.Errorf("prefilled unreadable version and its refilled successor = %s, want %s", tail, want)
+	}
 }
 
 func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {
