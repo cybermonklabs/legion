@@ -19,6 +19,7 @@ type DispatchHold struct {
 	Stamp      uint64
 	AppliedSeq int64
 	ListedSeq  int64
+	CheckedSeq int64
 }
 
 type DispatchHoldProof struct {
@@ -28,7 +29,8 @@ type DispatchHoldProof struct {
 
 type dispatchHistoryPage func(context.Context, string, int64) (dispatch.EventPage, error)
 
-func (c *Consumers) CheckDispatchHolds(ctx context.Context, ackFloor, target int64, candidates map[string]DispatchHold, page dispatchHistoryPage) (DispatchHoldProof, error) {
+func (c *Consumers) CheckDispatchHolds(ctx context.Context, ackFloor, target int64, candidates map[string]DispatchHold, page dispatchHistoryPage, issueRow func(context.Context, string) (dispatch.Issue, error)) (DispatchHoldProof, error) {
+
 	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
 	confirmed := DispatchHoldProof{Target: target, Keys: make(map[string]DispatchHold)}
@@ -36,10 +38,7 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, ackFloor, target int
 	if err != nil {
 		return confirmed, fmt.Errorf("read the notification stream floor: %w", err)
 	}
-	throughLatest := ackFloor < target && !floor.Admits(uint64(ackFloor)+1)
-	if throughLatest && page == nil {
-		return confirmed, errBelowFloor
-	}
+	belowReadFloor := !floor.Admits(uint64(ackFloor) + 1)
 	var mu sync.Mutex
 	var group errgroup.Group
 	group.SetLimit(consumerOldestReads)
@@ -52,8 +51,11 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, ackFloor, target int
 		}
 		group.Go(func() error {
 			worker := pg.ForConcurrentWorker(read)
-			if !throughLatest {
-				pending, err := c.holdEventsPending(worker, key, floor, uint64(ackFloor), uint64(target))
+			after := hold.AppliedSeq
+			if belowReadFloor {
+				after = 0
+			} else {
+				pending, err := c.holdEventsPending(worker, key, floor, uint64(ackFloor))
 				if err != nil {
 					return fmt.Errorf("read the pending Dispatch events of %s: %w", key, err)
 				}
@@ -61,11 +63,19 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, ackFloor, target int
 					return nil
 				}
 			}
-			caughtUp, err := c.holdHistoryCaughtUp(worker, key, hold.AppliedSeq, hold.ListedSeq, throughLatest, page)
+			through, err := c.holdHistoryThrough(worker, key, after, hold.AppliedSeq, page)
 			if err != nil {
 				return fmt.Errorf("read the Dispatch history of %s: %w", key, err)
 			}
-			if caughtUp {
+			if through == 0 || through < max(hold.AppliedSeq, hold.ListedSeq) {
+				return nil
+			}
+			issue, err := issueRow(worker, key)
+			if err != nil {
+				return fmt.Errorf("read the current Dispatch revision of %s: %w", key, err)
+			}
+			if issue.Key == key && issue.LastSeq == through {
+				hold.CheckedSeq = through
 				mu.Lock()
 				confirmed.Keys[key] = hold
 				mu.Unlock()
@@ -77,12 +87,12 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, ackFloor, target int
 	return confirmed, errors.Join(err, read.Err())
 }
 
-func (c *Consumers) holdEventsPending(ctx context.Context, key string, floor streamfloor.Floor, after, target uint64) (bool, error) {
+func (c *Consumers) holdEventsPending(ctx context.Context, key string, floor streamfloor.Floor, after uint64) (bool, error) {
 	prefix := subjectforms.IssueTopicPrefix
 	filters := []string{prefix + c.spec.Project + "." + key + ".>", prefix + key + ".>"}
-	for after < target {
+	for {
 		next, err := c.firstStoredFor(ctx, floor, after+1, filters)
-		if err != nil || next == nil || next.Sequence > target {
+		if err != nil || next == nil {
 			return false, err
 		}
 		pending, err := c.holdEventPending(ctx, key, next)
@@ -91,7 +101,6 @@ func (c *Consumers) holdEventsPending(ctx context.Context, key string, floor str
 		}
 		after = next.Sequence
 	}
-	return false, nil
 }
 
 func (c *Consumers) holdEventPending(ctx context.Context, key string, message *jetstream.RawStreamMsg) (bool, error) {
@@ -122,29 +131,20 @@ func (c *Consumers) holdEventPending(ctx context.Context, key string, message *j
 	return stored.id != id || stored.fact != nil, nil
 }
 
-func (c *Consumers) holdHistoryCaughtUp(ctx context.Context, key string, applied, listed int64, throughLatest bool, read dispatchHistoryPage) (bool, error) {
-	if !throughLatest && applied >= listed {
-		return true, nil
-	}
-	if read == nil {
-		return false, nil
-	}
+func (c *Consumers) holdHistoryThrough(ctx context.Context, key string, at, applied int64, read dispatchHistoryPage) (int64, error) {
 	var needReceipts []string
-	for at := applied; throughLatest || at < listed; {
+	for {
 		page, err := read(ctx, key, at)
 		if err != nil {
-			return false, err
+			return 0, err
 		}
 		for _, raw := range page.Events {
-			if !throughLatest && at == listed {
-				break
-			}
 			event, err := decodeDispatchIssueEvent(key, c.spec.Project, raw)
-			if err != nil || event.seq != at+1 {
-				return false, err
+			if err != nil || event.seq != at+1 || len(event.unread) != 0 {
+				return 0, err
 			}
-			if _, issue := event.fact.(DispatchIssue); issue {
-				return false, nil
+			if _, issue := event.fact.(DispatchIssue); issue && event.seq > applied {
+				return 0, nil
 			}
 			if event.fact != nil {
 				needReceipts = append(needReceipts, DispatchEventID(event.id))
@@ -152,23 +152,20 @@ func (c *Consumers) holdHistoryCaughtUp(ctx context.Context, key string, applied
 			at = event.seq
 		}
 		if !page.More {
-			if at < listed {
-				return false, nil
-			}
 			break
 		}
 		if len(page.Events) == 0 {
-			return false, nil
+			return 0, nil
 		}
 	}
 	receipts, err := Applied(ctx, c.pool, "dispatch", needReceipts)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	for _, id := range needReceipts {
 		if !receipts[id] {
-			return false, nil
+			return 0, nil
 		}
 	}
-	return true, nil
+	return at, nil
 }

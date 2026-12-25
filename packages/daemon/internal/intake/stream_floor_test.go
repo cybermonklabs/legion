@@ -3,7 +3,6 @@ package intake
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -88,6 +87,7 @@ func TestAHeldKeyBelowTheReadFloorNeedsItsOwnHistory(t *testing.T) {
 	ctx := testwait.Context(t)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
+	spec.Clock = holdClockForTest(t)
 	pool := testpg.ForProject(migratedPool(t))
 	consumers, err := OpenConsumers(ctx, js, pool, spec)
 	if err != nil {
@@ -118,15 +118,13 @@ func TestAHeldKeyBelowTheReadFloorNeedsItsOwnHistory(t *testing.T) {
 	key := spec.Project + "-11"
 	candidates := map[string]DispatchHold{key: {Stamp: 1, AppliedSeq: 2, ListedSeq: 2}}
 
-	proof, err := consumers.CheckDispatchHolds(ctx, 1, 4, candidates, nil)
-	if !errors.Is(err, errBelowFloor) || len(proof.Keys) != 0 {
-		t.Errorf("held key below the read floor yielded %v, error %v, want no proof and %v", proof.Keys, err, errBelowFloor)
+	noNewEvents := func(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
+		return dispatch.EventPage{Last: after}, nil
 	}
-	if starts := wire.since(t, js.Conn()); len(starts) != 0 {
-		t.Errorf("the below-floor proof issued subject reads from %v, want none", starts)
+	unchanged := func(_ context.Context, issue string) (dispatch.Issue, error) {
+		return dispatch.Issue{Key: issue, LastSeq: 2}, nil
 	}
-
-	proof, err = consumers.CheckDispatchHolds(ctx, 2, 4, candidates, nil)
+	proof, err := consumers.CheckDispatchHolds(ctx, 2, 4, candidates, noNewEvents, unchanged)
 	if _, confirmed := proof.Keys[key]; !confirmed || err != nil {
 		t.Errorf("the same key with its unread range starting at the read floor yielded %v, error %v, want %s confirmed", proof.Keys, err, key)
 	}
@@ -154,9 +152,19 @@ func TestAHeldKeyBelowTheReadFloorNeedsItsOwnHistory(t *testing.T) {
 		events := history[issue]
 		return dispatch.EventPage{Last: int64(len(events)), Events: events[min(after, int64(len(events))):]}, nil
 	}
-	proof, err = consumers.CheckDispatchHolds(ctx, 1, 4, candidates, page)
+	issueRow := func(_ context.Context, issue string) (dispatch.Issue, error) {
+		return dispatch.Issue{Key: issue, LastSeq: int64(len(history[issue]))}, nil
+	}
+	proof, err = consumers.CheckDispatchHolds(ctx, 1, 4, candidates, page, issueRow)
 	if _, confirmed := proof.Keys[key]; !confirmed || len(proof.Keys) != 1 || err != nil {
 		t.Errorf("own history below the read floor yielded %v, error %v, want only %s confirmed", proof.Keys, err, key)
+	}
+	if _, err := ApplyFact(ctx, pool, "dispatch", "dispatch-103", DispatchClaim{Key: delayed, Seq: 1, ClaimedBy: "user:operator"}); err != nil {
+		t.Fatal(err)
+	}
+	proof, err = consumers.CheckDispatchHolds(ctx, 1, 4, candidates, page, issueRow)
+	if through := proof.Keys[delayed].CheckedSeq; through != 2 || len(proof.Keys) != 2 || err != nil {
+		t.Errorf("after the older claim applied, own history yielded %v, error %v, want %s and %s confirmed", proof.Keys, err, key, delayed)
 	}
 	if starts := wire.since(t, js.Conn()); len(starts) != 0 {
 		t.Errorf("the history proof issued subject reads from %v, want none", starts)

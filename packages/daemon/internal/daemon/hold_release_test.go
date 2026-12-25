@@ -208,6 +208,62 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 	}
 }
 
+func TestPollHoldReleaseReleasesBootHoldBeforeFirstTick(t *testing.T) {
+	t.Parallel()
+	const root = "LEGION-RESTART"
+	const bound = 5 * time.Second
+	pool := isolatedOutboxPool(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	admission := admit.New(records, engine, 1, "CAPTURE", log)
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return recordtest.WriteIssue(ctx, tx, records, record.Issue{
+			Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "CAPTURE", Title: "held at restart", Tree: root, Phase: phase.Admitted,
+			Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
+		})
+	}); err != nil {
+		t.Fatalf("seed root: %v", err)
+	}
+	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
+		{Key: root, ResolvedRepo: "sjawhar/legion", Title: "held at restart", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
+	}, 5, intake.DispatchConsumerPosition{})
+	if !admission.HoldsIssue(root) {
+		t.Fatalf("%s is not held after reconcile", root)
+	}
+	if issue := readIssue(t, pool, root); issue == nil || issue.LastDispatchSeq != 1 {
+		t.Fatalf("the held record after reconcile = %+v, want Dispatch sequence 1", issue)
+	}
+
+	reader := &failingPositionReader{position: intake.DispatchConsumerPosition{AckFloorStream: 5}}
+	w := &workflowRuntime{
+		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission},
+		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, holdPollInterval: time.Hour,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.pollHoldReleaseWith(ctx, reader)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the hold-release poll to return after its cancel", done)
+	})
+
+	testwait.WithinPolling(t, bound, 20*time.Millisecond, "the first Dispatch position read before the hour-long poll tick", func() bool {
+		reader.mu.Lock()
+		defer reader.mu.Unlock()
+		return reader.calls > 0
+	})
+	testwait.WithinPolling(t, bound, 20*time.Millisecond, root+" to be released by the first position proof", func() bool {
+		return !admission.HoldsIssue(root)
+	})
+	if issue := readIssue(t, pool, root); issue == nil || issue.LastDispatchSeq != 2 {
+		t.Fatalf("the released record = %+v, want Dispatch sequence 2", issue)
+	}
+}
+
 func TestPollHoldReleaseRetriesAFailedPositionRead(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
