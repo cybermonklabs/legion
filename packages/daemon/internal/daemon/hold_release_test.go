@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -1670,4 +1671,190 @@ func TestHeldReleaseUsesExactReceiptsWhenTheAppliedMirrorIsMissing(t *testing.T)
 	}
 	t.Run("at_the_floor", func(t *testing.T) { runCase(t, false) })
 	t.Run("below_the_floor", func(t *testing.T) { runCase(t, true) })
+}
+func TestAnUnrecordedChildBlockerWithAnAppliedCreationDoesNotHoldTheAdmissionLine(t *testing.T) {
+	t.Parallel()
+	const project = "CAPTURE"
+	const root, next, child, parent = "CAPTURE-1", "CAPTURE-2", "CAPTURE-3", "CAPTURE-4"
+	for _, tc := range []struct {
+		name          string
+		pendingUpdate bool
+		heldParent    bool
+		wantHeld      []string
+		wantSlots     []string
+	}{
+		{name: "unheld_parent", wantSlots: []string{next}},
+		{name: "pending_relationship_update", pendingUpdate: true, wantHeld: []string{root, child}},
+		{name: "held_parent", heldParent: true, wantHeld: []string{root, child, parent}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			log := slog.New(slog.NewTextHandler(io.Discard, nil))
+			feed := openHoldReleaseDispatch(t, pool, log)
+			feed.board.listing()
+			feed.board.show(root, "todo")
+			feed.board.sequence(root, "A", 2)
+			feed.board.block(root, []string{child})
+			feed.board.show(next, "todo")
+			feed.board.sequence(next, "B", 1)
+			feed.board.place(child, "todo", parent, false)
+			feed.board.sequence(child, "C", 2)
+			feed.board.place(parent, "backlog", "", false)
+			feed.board.sequence(parent, "D", 1)
+
+			creation, creationID := feed.board.storeNext(map[string]any{
+				"issue_key": child, "project": project, "seq": 1, "type": "issue.created", "notify": true,
+				"actor": map[string]string{"kind": "user", "id": "operator"},
+				"payload": map[string]any{"key": child, "status": "todo", "rank": "C", "title": child,
+					"parent": parent, "labels": []string{}, "last_seq": 1, "resolved_repo": liveRepo},
+			})
+			feed.board.logEvents(child, creation)
+			for _, key := range []string{root, child} {
+				comment, id := feed.board.storeNext(map[string]any{
+					"issue_key": key, "project": project, "seq": 2, "type": "comment.created", "notify": true,
+					"actor":   map[string]string{"kind": "user", "id": "operator"},
+					"payload": map[string]string{"id": key + "-comment", "body": "An ordinary comment."},
+				})
+				feed.board.logEvents(key, comment)
+				if key == root {
+					publishEnvelopeOn(t, feed.js, "notifications.dispatch.issue."+project+"."+root+".comment.created", "dispatch", id, string(comment))
+				}
+			}
+
+			records := record.NewStore()
+			steps := config.DesignGateRootIssues.Steps()
+			engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: steps}, log, workflowtest.Core)
+			admission := admit.New(records, engine, 1, project, log)
+			w := &workflowRuntime{
+				pool: pool, admission: admission, handlers: []intake.Handler{blockers.NewMirror(records, project), engine, admission},
+				dispatchProject: project, bootID: "unrecorded-child", log: log, consumers: feed.consumers, dispatch: feed.client,
+			}
+			fact, unread, err := intake.DecodeDispatchEvent(project, child, creation)
+			if err != nil || fact == nil || len(unread) != 0 {
+				t.Fatalf("decode the child's stored creation: fact=%+v unread=%v error=%v", fact, unread, err)
+			}
+			if _, err := intake.ApplyFact(ctx, pool, "dispatch", creationID, fact, w.handlers...); err != nil {
+				t.Fatalf("apply the child's stored creation: %v", err)
+			}
+			for _, summary := range []dispatch.IssueSummary{
+				{Key: root, ResolvedRepo: liveRepo, Title: root, Rank: "A"},
+				{Key: next, ResolvedRepo: liveRepo, Title: next, Rank: "B"},
+			} {
+				seedHoldReleaseRoot(t, pool, records, summary)
+			}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				return records.PutDispatchIssue(ctx, tx, record.DispatchReading{
+					Key: root, Project: project, Seq: 1, Blockers: record.Carry([]string{child}),
+				})
+			}); err != nil {
+				t.Fatalf("seed the leading root's Dispatch blocker: %v", err)
+			}
+
+			target, err := feed.consumers.DispatchTarget(ctx)
+			if err != nil || target <= 0 {
+				t.Fatalf("read the boot target: %d (%v)", target, err)
+			}
+			position, err := feed.consumers.DispatchPosition(ctx)
+			if err != nil || position.Idle || position.AckFloorStream >= target {
+				t.Fatalf("boot position = %+v (%v), want busy below %d with the root's comment pending", position, err, target)
+			}
+			listing, err := feed.client.ListIssues(ctx, project, []string{"todo", "backlog"})
+			if err != nil || len(listing) != 4 {
+				t.Fatalf("read the fixture listing: %+v (%v), want all four issues", listing, err)
+			}
+			if !tc.heldParent {
+				listing = slices.DeleteFunc(listing, func(issue dispatch.IssueSummary) bool { return issue.Key == parent })
+			}
+			reconcileAdmission(t, pool, admission, listing, target, position)
+			drainFixtureRank(t, pool, admission, feed.client, w.handlers...)
+			if !admission.HoldsIssue(root) || !admission.HoldsIssue(child) || admission.HoldsIssue(next) || admission.HoldsIssue(parent) != tc.heldParent {
+				t.Fatalf("boot holds for %s/%s/%s/%s = %t/%t/%t/%t, want true/true/false/%t", root, child, next, parent,
+					admission.HoldsIssue(root), admission.HoldsIssue(child), admission.HoldsIssue(next), admission.HoldsIssue(parent), tc.heldParent)
+			}
+			if slots := slotHolders(t, pool); len(slots) != 0 {
+				t.Fatalf("slots while the leading root is held = %v, want none", slots)
+			}
+			var childRecorded, parentRecorded, givenUp bool
+			var childApplied int64
+			if err := pool.QueryRow(ctx, `select exists(select 1 from issues where key = $1), exists(select 1 from issues where key = $2),
+				applied_seq, exists(select 1 from intake_failures where project = $3 and given_up_at is not null)
+				from dispatch_issues where key = $1`, child, parent, project).Scan(&childRecorded, &parentRecorded, &childApplied, &givenUp); err != nil ||
+				childRecorded || parentRecorded || childApplied != 1 || givenUp {
+				t.Fatalf("child recorded=%t, parent recorded=%t, child applied=%d, give-up=%t (%v); want false, false, 1, false",
+					childRecorded, parentRecorded, childApplied, givenUp, err)
+			}
+
+			var pendingID string
+			if tc.pendingUpdate {
+				const newParent = "CAPTURE-5"
+				feed.board.place(newParent, "backlog", "", false)
+				feed.board.sequence(newParent, "E", 1)
+				feed.board.place(child, "todo", newParent, false)
+				feed.board.sequence(child, "C", 3)
+				update, id := feed.board.storeNext(map[string]any{
+					"issue_key": child, "project": project, "seq": 3, "type": "issue.updated", "notify": true,
+					"actor": map[string]string{"kind": "user", "id": "operator"},
+					"payload": map[string]any{"key": child, "status": "todo", "rank": "C", "title": child, "parent": newParent,
+						"labels": []string{}, "last_seq": 3, "resolved_repo": liveRepo, "changed": []string{"parent"}},
+				})
+				pendingID = id
+				feed.board.logEvents(child, update)
+				subject := "notifications.dispatch.issue." + project + "." + child + ".issue.updated"
+				publishEnvelopeOn(t, feed.js, subject, "dispatch", id, string(update))
+				message, err := feed.stream.GetLastMsgForSubject(ctx, subject)
+				if err != nil || int64(message.Sequence) <= target {
+					t.Fatalf("stored child relationship update = %+v (%v), want a message above the boot target %d", message, err, target)
+				}
+				consumer, err := feed.stream.Consumer(ctx, "legion-go-"+project+"-dispatch")
+				if err != nil {
+					t.Fatal(err)
+				}
+				info, err := consumer.Info(ctx)
+				if err != nil || info.NumPending != 2 || info.Delivered.Stream >= message.Sequence {
+					t.Fatalf("Dispatch consumer = %+v (%v), want both messages pending and the child update undelivered", info, err)
+				}
+			}
+			eventIDs := []string{creationID}
+			if tc.pendingUpdate {
+				eventIDs = append(eventIDs, pendingID)
+			}
+			applied, err := intake.Applied(ctx, pool, "dispatch", eventIDs)
+			if err != nil || !applied[creationID] || applied[pendingID] {
+				t.Fatalf("applied receipts = %v (%v), want only the child's exact creation %s", applied, err, creationID)
+			}
+			if err := w.releaseCaughtUpKeys(ctx, position); err != nil {
+				t.Fatalf("check the held Dispatch issues: %v", err)
+			}
+			if reads := feed.board.issueLogReads(child); tc.pendingUpdate && len(reads) != 0 || !tc.pendingUpdate && !slices.Contains(reads, child+">0") {
+				t.Errorf("the child's history reads = %v, pending update=%t: a pending event must stop the check before history", reads, tc.pendingUpdate)
+			}
+
+			var held []string
+			for _, key := range []string{root, next, child, parent} {
+				if admission.HoldsIssue(key) {
+					held = append(held, key)
+				}
+			}
+			if !slices.Equal(held, tc.wantHeld) {
+				t.Errorf("holds after the release check = %v, want %v", held, tc.wantHeld)
+			}
+			drainFixtureRank(t, pool, admission, feed.client, w.handlers...)
+			if slots := slotHolders(t, pool); !slices.Equal(slots, tc.wantSlots) {
+				t.Errorf("slots after the release check = %v, want %v", slots, tc.wantSlots)
+			}
+			state, err := store.ReadOnly(ctx, pool, "read the root's remaining Dispatch blocker", func(ctx context.Context, tx pgx.Tx) (api.State, error) {
+				return projection.Project(ctx, projection.Inputs{Tx: tx, Store: records, Project: project, Cap: 1, Steps: steps, Now: time.Now()})
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, recorded := state.Issues[child]; recorded {
+				t.Errorf("the release check recorded the child %s under a parent with no workflow row", child)
+			}
+			if waits, found := blockedOn(state, root); !found || !slices.Equal(waits, []string{child}) {
+				t.Errorf("%s waits on %v (listed=%t), want its unfinished Dispatch blocker %s", root, waits, found, child)
+			}
+		})
+	}
 }
