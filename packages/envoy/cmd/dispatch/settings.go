@@ -101,7 +101,7 @@ func poolDemand(set roles.Set, sizes store.PoolSizes, problems *settingProblems)
 	if problems.has(names...) {
 		return 0
 	}
-	return store.ConnectionsFor(set, sizes)
+	return store.ConnectionsPerProcess
 }
 
 var removedSettings = []removedSetting{
