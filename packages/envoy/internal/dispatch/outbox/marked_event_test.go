@@ -113,7 +113,7 @@ func listedRowsOf(eventType string) []storetest.RecipientRow {
 		}
 		place := int64(len(rows) + 1)
 		row := storetest.RecipientRow{Kind: "session", Addressee: "session-recorded-" + strconv.FormatInt(place, 10), Reason: entry.Reason, Place: place}
-		if entry.Case == "route role" {
+		if entry.Case == "route role" || entry.Reason == model.RecipientReasonController {
 			row.Kind, row.Addressee = "role", worldRole
 		}
 		rows = append(rows, row)

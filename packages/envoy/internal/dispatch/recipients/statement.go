@@ -10,11 +10,12 @@ import (
 )
 
 // Statement is the write's statement of event's static recipients: it reads the event that
-// latestEventID names (e) and the routing of its issue, or of its document's issue, at the commit
-// (owner), runs every arm Arms admits for it in the statement's own snapshot, keeps each addressee
-// once, with the reason of the first arm that names it, and inserts the kept rows into
-// event_recipients, each at its place in the arms' order and written at the commit. ok is false
-// where the event admits no arm, which writes no row.
+// latestEventID names (e) and, at the commit, the routing of its issue, or of its document's
+// issue, and its project, as the outbox reads an event's project (owner), runs every arm Arms
+// admits for it in the statement's own snapshot, keeps each addressee once, with the reason of
+// the first arm that names it, and inserts the kept rows into event_recipients, each at its place
+// in the arms' order and written at the commit. ok is false where the event admits no arm, which
+// writes no row.
 //
 // Each arm's session rows are held to native.NativeSessionIDMaxBytes, Envoy's bound on a session
 // id, and so is every other writer's row of a session, the outbox's lookup path's and the catch-up
@@ -44,10 +45,11 @@ func Statement(event Event, rules Rules, latestEventID string, bind func(value a
 	var statement strings.Builder
 	statement.WriteString(`
 	with e as (
-		select id, created_at, type, actor, issue_key, artifact_id from events where id = ` + latestEventID + `
+		select id, created_at, type, actor, issue_key, artifact_id, project_key from events where id = ` + latestEventID + `
 	),
 	owner as (
-		select coalesce(i.route, ai.route) as route, coalesce(i.key, ai.key) as issue, ` + IssueSessionClaimantSQL + ` as claimant
+		select coalesce(i.route, ai.route) as route, coalesce(i.key, ai.key) as issue, ` + IssueSessionClaimantSQL + ` as claimant,
+		       coalesce(e.project_key, i.project_key, ar.project_key, '') as project
 		from e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id

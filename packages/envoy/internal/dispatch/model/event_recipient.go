@@ -23,8 +23,8 @@ const MaxRoleSubjectBytes = 2696
 // Why an event goes to a recipient (event_recipients.reason): the route of the event's issue; the
 // issue's session claimant; a credit of a document; the author of the thread, message or follow
 // the event answers; a follower of the event's ask; a party an answer names; the claimant before
-// a claim or a release; and an addressee the catch-up pass read from published_destinations,
-// which names no route.
+// a claim or a release; the controller role of a controller feed's project; and an addressee the
+// catch-up pass read from published_destinations, which names no route.
 const (
 	RecipientReasonRoute            = "route"
 	RecipientReasonClaimant         = "claimant"
@@ -33,6 +33,7 @@ const (
 	RecipientReasonFollower         = "follower"
 	RecipientReasonAnswerParty      = "answer-party"
 	RecipientReasonPreviousClaimant = "previous-claimant"
+	RecipientReasonController       = "controller"
 	RecipientReasonPublished        = "published"
 )
 
@@ -43,6 +44,7 @@ var (
 	EventRecipientKinds   = []string{RecipientKindSession, RecipientKindRole}
 	EventRecipientReasons = []string{
 		RecipientReasonRoute, RecipientReasonClaimant, RecipientReasonCredit, RecipientReasonAuthor,
-		RecipientReasonFollower, RecipientReasonAnswerParty, RecipientReasonPreviousClaimant, RecipientReasonPublished,
+		RecipientReasonFollower, RecipientReasonAnswerParty, RecipientReasonPreviousClaimant,
+		RecipientReasonController, RecipientReasonPublished,
 	}
 )

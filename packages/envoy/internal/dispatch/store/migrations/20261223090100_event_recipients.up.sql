@@ -11,7 +11,8 @@
 -- to them with no recipient lookup, and the answers view (sessionanswers) reads a session's rows.
 -- No writer makes the states the two named checks refuse: a row of the reason 'published', which
 -- the catch-up pass writes from published_destinations, which names no route, is never written at
--- the event's commit, and a role is an addressee only of an issue's route or of an answer's party.
+-- the event's commit, and a role is an addressee only of an issue's route, of an answer's party or
+-- of a controller feed, which goes to its project's controller role.
 -- event_recipients_key is the table's key, (event_id, addressee_kind, md5(addressee)), and every
 -- writer's on conflict names it: the key holds the addressee's md5, as graph_tuples_value_once
 -- holds md5(to_id), so no entry of it depends on an addressee's length. A primary key cannot hold
@@ -42,13 +43,13 @@ create table event_recipients (
     event_id bigint not null,
     addressee_kind text not null check (addressee_kind in ('session', 'role')),
     addressee text not null,
-    reason text not null check (reason in ('route', 'claimant', 'credit', 'author', 'follower', 'answer-party', 'previous-claimant', 'published')),
+    reason text not null check (reason in ('route', 'claimant', 'credit', 'author', 'follower', 'answer-party', 'previous-claimant', 'controller', 'published')),
     place bigint not null,
     person_words boolean not null,
     at_commit boolean not null,
     event_at timestamptz not null,
     constraint event_recipients_published_check check (reason <> 'published' or not at_commit),
-    constraint event_recipients_role_check check (addressee_kind = 'session' or reason in ('route', 'answer-party'))
+    constraint event_recipients_role_check check (addressee_kind = 'session' or reason in ('route', 'answer-party', 'controller'))
 );
 
 create unique index event_recipients_key on event_recipients (event_id, addressee_kind, md5(addressee));

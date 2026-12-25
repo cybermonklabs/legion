@@ -89,6 +89,7 @@ var labelArms = map[string][]string{
 	"publish follower route to":                {"5"},
 	"publish answer party route to":            {"6"},
 	"publish claim change to":                  {"7"},
+	"controller feed":                          {"8"},
 }
 
 // armOf is the arm of the route table that chose dest: its label's arm, or, for the author label,
@@ -311,7 +312,7 @@ func walkTheArms(t *testing.T) {
 					}
 				}
 				targeted := (eventType == "message.created" || eventType == "message.answered") && payloadString(event.Payload, "target") != ""
-				if want := event.Notify && !targeted; admitted["1"] != want {
+				if want := event.Notify && !targeted && eventType != model.ControllerFeedEventType; admitted["1"] != want {
 					t.Errorf("%s (notifies: %t, targeted: %t): recipients.Arms admits the route arm: %t, want %t",
 						walked, event.Notify, targeted, admitted["1"], want)
 				}

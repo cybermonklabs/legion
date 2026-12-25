@@ -630,6 +630,14 @@ func atCommitDrivers() map[string]func(t *testing.T) atCommitCase {
 			w.must(t, http.MethodDelete, "/api/v1/issues/"+key+"/claim", nil, "alice")
 			return w.single(t, "issue.released", since, map[atCommitAddressee]string{sessionAddressee(atCommitPrevious): "previous-claimant"})
 		},
+		"project controller controller.feed": func(t *testing.T) atCommitCase {
+			w := newAtCommitWorld(t, testServerOptions{})
+			event := w.brokerAppend(t, model.Event{
+				ProjectKey: new("INV"), Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
+				Payload: model.ControllerFeedEventPayload{Project: "INV", Text: "Created INV-1: Where the copies go"},
+			})
+			return w.of(event, map[atCommitAddressee]string{roleAddressee("legion-inv-controller"): "controller"})
+		},
 
 		"a reply mentions a session that left the thread":                                     atCommitLeaverMentioned(false),
 		"an edit adds a mention of a session that left the thread":                            atCommitLeaverMentioned(true),

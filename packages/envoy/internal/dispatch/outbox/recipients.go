@@ -124,7 +124,7 @@ func lookupPathRecipients(event *batchEvent) []eventRecipient {
 func (d *destinations) addRecipients(event model.Event, rows []eventRecipient) {
 	for _, row := range rows {
 		label, id := recipientLabels[row.Reason], row.Addressee
-		if row.Kind == model.RecipientKindRole || row.Reason == model.RecipientReasonRoute {
+		if (row.Kind == model.RecipientKindRole && row.Reason != model.RecipientReasonController) || row.Reason == model.RecipientReasonRoute {
 			id = row.Kind + ":" + row.Addressee
 		}
 		if row.Reason == model.RecipientReasonRoute && !d.hasIntents && suppressesCurrentRoute(event.Payload, &id, d) {
@@ -150,6 +150,7 @@ var recipientLabels = map[string]string{
 	model.RecipientReasonFollower:         "publish follower route to",
 	model.RecipientReasonAnswerParty:      "publish answer party route to",
 	model.RecipientReasonPreviousClaimant: "publish claim change to",
+	model.RecipientReasonController:       "controller feed",
 }
 
 type recipientFilter struct {

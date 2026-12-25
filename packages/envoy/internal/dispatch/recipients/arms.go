@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // Rules are the rules of model that the arms and Statement read, since this package imports no
@@ -135,7 +137,7 @@ func listOf(raw json.RawMessage) []json.RawMessage {
 }
 
 // Arm is one arm of the write's statement: a row of the route table. Order is its place among the
-// arms, Route its number in the table ("1", "2", "3", "4a" … "4f", "5", "6", "7"), and Select a
+// arms, Route its number in the table ("1", "2", "3", "4a" … "4f", "5", "6", "7", "8"), and Select a
 // select of (reason, kind, addressee, rank) that may name the statement's CTEs e and owner.
 type Arm struct {
 	Order  int
@@ -145,17 +147,23 @@ type Arm struct {
 
 // Arms answers the arms of the route table that event's type, notify, target, actor and payload
 // admit, in the table's order, each value an arm reads bound through bind, which answers the
-// statement's placeholder for it. Arms 1 to 4f apply only to an event that notifies and is not a
-// targeted message, and arms 5 to 7 to any, as selectEventDestinations (internal/dispatch/outbox)
-// applies them. The route, claimant and unrouted gates are SQL over owner, so they read the routing
-// at the commit, and the leave, claim and mention rules are SQL inside each Select. A payload id
-// that an arm reads as a uuid and that is no uuid adds no arm, so no stored value can fail the
-// statement; a session id is no uuid and is read as text. It refuses rules that leave a rule out.
+// statement's placeholder for it. A controller feed takes arm 8 alone, its project's controller
+// role, whether it notifies or not. Of every other event, arms 1 to 4f apply only to one that
+// notifies and is not a targeted message, and arms 5 to 7 to any, as selectEventDestinations
+// (internal/dispatch/outbox) applies them. The route, claimant and unrouted gates are SQL over
+// owner, so they read the routing at the commit, as arm 8 reads the event's project there, and
+// the leave, claim and mention rules are SQL inside each Select. A payload id that an arm reads as
+// a uuid and that is no uuid adds no arm, so no stored value can fail the statement; a session id
+// is no uuid and is read as text. It refuses rules that leave a rule out.
 func Arms(event Event, rules Rules, bind func(value any) string) ([]Arm, error) {
 	if err := rules.complete(); err != nil {
 		return nil, err
 	}
 	a := &armBuilder{event: event, rules: rules, bind: bind, bound: map[string]string{}}
+	if event.Type == controllerFeed {
+		a.controller()
+		return a.arms, nil
+	}
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") && event.Payload.Target != ""
 	if event.Notify && !targeted {
 		a.route()
@@ -170,9 +178,9 @@ func Arms(event Event, rules Rules, bind func(value any) string) ([]Arm, error) 
 }
 
 // MayAdmitArm reports whether an event of eventType that notifies where notify can admit an arm
-// whatever its payload holds: arms 1 to 4f need it to notify, and arms 5 to 7 apply only to the
-// types of an ask, a comment and a claim change. Arms admits no arm for any other event, so its
-// writer need not decode its payload.
+// whatever its payload holds: arms 1 to 4f need it to notify, arms 5 to 7 apply only to the types
+// of an ask, a comment and a claim change, and arm 8 to a controller feed. Arms admits no arm for
+// any other event, so its writer need not decode its payload.
 func MayAdmitArm(eventType string, notify bool) bool {
 	if notify {
 		return true
@@ -180,7 +188,7 @@ func MayAdmitArm(eventType string, notify bool) bool {
 	switch eventType {
 	case "ask.edited", "ask.resolved", "ask.answered", "ask.handed_back",
 		"comment.created", "comment.resolved", "comment.reopened", "comment.edited", "comment.deleted",
-		"issue.claimed", "issue.released":
+		"issue.claimed", "issue.released", controllerFeed:
 		return true
 	}
 	return false
@@ -459,6 +467,16 @@ func (a *armBuilder) previousClaimant() {
 	}
 	a.add(12, "7", `
 	select 'previous-claimant' as reason, 'session' as kind, `+a.text(session)+` as addressee, 0 as rank`)
+}
+
+const controllerFeed = "controller.feed"
+
+func (a *armBuilder) controller() {
+	prefix, suffix, _ := strings.Cut(contracts.ControllerRoleToken("\x00"), "\x00")
+	a.add(13, "8", `
+	select 'controller' as reason, 'role' as kind,
+	       `+a.text(prefix)+` || lower(owner.project collate "C") || `+a.text(suffix)+` as addressee, 0 as rank
+	from owner`)
 }
 
 func (a *armBuilder) isActor(session string) bool {

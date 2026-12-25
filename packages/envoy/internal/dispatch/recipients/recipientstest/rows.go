@@ -4,7 +4,7 @@
 package recipientstest
 
 // Row is one entry. Route is the arm's number in the route table (recipients.Arm's Route: "1",
-// "2", "3", "4a" … "7"), or "" for a case that tests a rule rather than a pair. Reason is the
+// "2", "3", "4a" … "8"), or "" for a case that tests a rule rather than a pair. Reason is the
 // reason the arm's rows carry, or "" for such a case, which names its own recipients.
 type Row struct {
 	Case, Route, Reason, Type string
@@ -73,6 +73,8 @@ var Rows = []Row{
 
 	{Case: "previous claimant issue.claimed", Route: "7", Reason: "previous-claimant", Type: "issue.claimed"},
 	{Case: "previous claimant issue.released", Route: "7", Reason: "previous-claimant", Type: "issue.released"},
+
+	{Case: "project controller controller.feed", Route: "8", Reason: "controller", Type: "controller.feed"},
 
 	{Case: "a reply mentions a session that left the thread", Type: "comment.created"},
 	{Case: "an edit adds a mention of a session that left the thread", Type: "comment.edited"},
