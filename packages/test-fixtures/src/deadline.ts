@@ -1,6 +1,9 @@
+import { jest } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 
 const BUN_DEFAULT_GUARD_MS = 5_000;
+
+const BUDGET_VARIABLE = "LEGION_BUN_BUDGET_END_MS";
 
 export interface Runner {
   readonly inBunTest: boolean;
@@ -63,6 +66,11 @@ export function declareGuard(ms: number): void {
   runner = undefined;
 }
 
+function bunRunner(): Runner {
+  runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
+  return runner;
+}
+
 let newestMark: number | undefined;
 
 let rowGuardMs: number | undefined;
@@ -72,11 +80,7 @@ export function useRowGuard(ms: number): void {
     throw new Error(`useRowGuard needs whole milliseconds above zero, not ${JSON.stringify(ms)}`);
   }
   rowGuardMs = ms;
-  if (newestMark !== undefined) {
-    if (markAlarm !== undefined) Atomics.notify(markAlarm.cell, 0);
-    const { at } = deadlineFor(newestMark, "the row-deadline preload");
-    markAlarm = Number.isFinite(at) ? alarmAfter(at - performance.now()) : undefined;
-  }
+  if (newestMark !== undefined) armGuardAlarm(performance.now());
 }
 
 export function restartRowGuard(ms: number): void {
@@ -130,12 +134,82 @@ function alarmAfter(ms: number): Alarm {
 
 let markAlarm: Alarm | undefined;
 
+function epochMs(name: string, raw: string): Date {
+  const moment = new Date(Number(raw));
+  if (!/^[0-9]+$/.test(raw) || Number.isNaN(moment.getTime())) {
+    throw new Error(`${name} is ${JSON.stringify(raw)}, not epoch milliseconds`);
+  }
+  return moment;
+}
+
+interface Budget {
+  readonly at: number;
+  readonly end: string;
+  readonly alarm: Alarm;
+  readonly signal: AbortSignal;
+}
+
+export const budget: Budget | undefined = (() => {
+  const raw = process.env[BUDGET_VARIABLE];
+  if (raw === undefined || raw === "") return undefined;
+  const moment = epochMs(BUDGET_VARIABLE, raw);
+  const at = moment.getTime() - performance.timeOrigin;
+  const end =
+    `the end of the Bazel test's budget, ${moment.toISOString()} ` +
+    `(${BUDGET_VARIABLE}, which bazel/bun/runner.sh exports)`;
+  const alarm = alarmAfter(at - performance.now());
+  const passed = new AbortController();
+  void alarm.reached.then(() => passed.abort());
+  return { at, end, alarm, signal: passed.signal };
+})();
+
+export function endedBudget(): Budget | undefined {
+  if (budget === undefined) return undefined;
+  const ended = budget.alarm.passed || (!jest.isFakeTimers() && performance.now() >= budget.at);
+  return ended ? budget : undefined;
+}
+
+const ROW_GRACE_MS = 1_000;
+
+let rowsRunning = 0;
+
+if (budget !== undefined) {
+  const { end } = budget;
+  void alarmAfter(budget.at + ROW_GRACE_MS - performance.now()).reached.then(() => {
+    if (rowsRunning > 0) {
+      throw new Error(
+        `this row was still running ${ROW_GRACE_MS} ms after ${end}, so it fails here, before ` +
+          "Bazel's TERM ends the run as a TIMEOUT that names no row"
+      );
+    }
+  });
+}
+
+export function startRow(): void {
+  const ended = endedBudget();
+  if (ended !== undefined) {
+    throw new Error(
+      `this row started after ${ended.end}, so it fails at once, before Bazel's TERM ends the ` +
+        "run as a TIMEOUT that names no row"
+    );
+  }
+  rowsRunning += 1;
+}
+
+export function endRow(): void {
+  rowsRunning -= 1;
+}
+
 export function markRow(): void {
   rowGuardMs = undefined;
   newestMark = performance.now();
+  armGuardAlarm(newestMark);
+}
+
+function armGuardAlarm(now: number): void {
   if (markAlarm !== undefined) Atomics.notify(markAlarm.cell, 0);
-  const { at } = deadlineFor(newestMark, "the row-deadline preload");
-  markAlarm = Number.isFinite(at) ? alarmAfter(at - newestMark) : undefined;
+  const { at } = guardDeadline(now);
+  markAlarm = Number.isFinite(at) ? alarmAfter(at - now) : undefined;
 }
 
 export function realTimeDeadline(caller: string): {
@@ -143,42 +217,76 @@ export function realTimeDeadline(caller: string): {
   readonly reached: Promise<void>;
   readonly source: string;
 } {
-  runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
-  if (!runner.inBunTest) {
+  if (!bunRunner().inBunTest) {
     throw new Error(`${caller} waits on Bun's fake clock, which only \`bun test\` runs`);
   }
-  const { at, source } = deadlineFor(newestMark ?? 0, caller);
-  const never = new Promise<void>(() => undefined);
-  if (!Number.isFinite(at)) return { passed: () => false, reached: never, source };
-  const alarm = newestMark === undefined ? alarmAfter(at) : markAlarm;
-  return { passed: () => alarm?.passed === true, reached: alarm?.reached ?? never, source };
+  const guarded = guardDeadline(newestMark ?? 0);
+  const guardAlarm =
+    newestMark !== undefined
+      ? markAlarm
+      : Number.isFinite(guarded.at)
+        ? alarmAfter(guarded.at)
+        : undefined;
+  const ends: { readonly alarm: Alarm; readonly source: string }[] = [];
+  if (guardAlarm !== undefined) ends.push({ alarm: guardAlarm, source: guarded.source });
+  if (budget !== undefined) {
+    ends.push({ alarm: budget.alarm, source: budgetSource(budget, guarded) });
+  }
+  let first: string | undefined;
+  for (const end of ends) {
+    void end.alarm.reached.then(() => {
+      first ??= end.source;
+    });
+  }
+  return {
+    passed: () => ends.some((end) => end.alarm.passed),
+    reached: Promise.race(ends.map((end) => end.alarm.reached)),
+    get source() {
+      return first ?? ends.find((end) => end.alarm.passed)?.source ?? guarded.source;
+    },
+  };
+}
+
+interface NamedDeadline extends Deadline {
+  readonly name: string;
+}
+
+function guardDeadline(start: number): NamedDeadline {
+  const guard = rowGuardMs ?? bunRunner().guardMs;
+  if (guard === 0) {
+    return {
+      at: Number.POSITIVE_INFINITY,
+      left: Number.POSITIVE_INFINITY,
+      source: "with no deadline (bun test --timeout 0)",
+      name: "the row's guard, none under bun test --timeout 0",
+    };
+  }
+  const kind = rowGuardMs !== undefined ? "useRowGuard" : "bun test --timeout";
+  const margin = Math.max(1_000, guard / 20);
+  const counted =
+    newestMark === undefined
+      ? ", counted from the wait's own start because no row-deadline preload took a mark"
+      : "";
+  const at = (newestMark ?? start) + guard - margin;
+  return {
+    at,
+    left: newestMark === undefined ? guard - margin : at - start,
+    source: `${margin} ms before the row's guard of ${guard} ms (${kind})${counted}`,
+    name: `the row's guard of ${guard} ms (${kind}) less its margin of ${margin} ms`,
+  };
+}
+
+function budgetSource(bound: Budget, own: NamedDeadline): string {
+  return `at ${bound.end}, before ${own.name}`;
+}
+
+function orBudget(own: NamedDeadline, start: number): Deadline {
+  if (budget === undefined || budget.at >= own.at) return own;
+  return { at: budget.at, left: budget.at - start, source: budgetSource(budget, own) };
 }
 
 export function deadlineFor(start: number, caller: string): Deadline {
-  runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
-  if (runner.inBunTest) {
-    const guard = rowGuardMs ?? runner.guardMs;
-    if (guard === 0) {
-      return {
-        at: Number.POSITIVE_INFINITY,
-        left: Number.POSITIVE_INFINITY,
-        source: "with no deadline (bun test --timeout 0)",
-      };
-    }
-    const margin = Math.max(1_000, guard / 20);
-    const counted =
-      newestMark === undefined
-        ? ", counted from the wait's own start because no row-deadline preload took a mark"
-        : "";
-    const at = (newestMark ?? start) + guard - margin;
-    return {
-      at,
-      left: newestMark === undefined ? guard - margin : at - start,
-      source:
-        `${margin} ms before the row's guard of ${guard} ms ` +
-        `(${rowGuardMs !== undefined ? "useRowGuard" : "bun test --timeout"})${counted}`,
-    };
-  }
+  if (bunRunner().inBunTest) return orBudget(guardDeadline(start), start);
   const proof = process.env["LEGION_PROOF_DEADLINE_MS"];
   if (proof === undefined || proof === "") {
     throw new Error(
@@ -187,14 +295,8 @@ export function deadlineFor(start: number, caller: string): Deadline {
         "drivers) is not set"
     );
   }
-  const deadline = new Date(Number(proof));
-  if (Number.isNaN(deadline.getTime())) {
-    throw new Error(`LEGION_PROOF_DEADLINE_MS is ${JSON.stringify(proof)}, not epoch milliseconds`);
-  }
+  const deadline = epochMs("LEGION_PROOF_DEADLINE_MS", proof);
   const at = deadline.getTime() - performance.timeOrigin;
-  return {
-    at,
-    left: at - start,
-    source: `at the proof's deadline ${deadline.toISOString()} (LEGION_PROOF_DEADLINE_MS)`,
-  };
+  const name = `the proof's deadline ${deadline.toISOString()} (LEGION_PROOF_DEADLINE_MS)`;
+  return orBudget({ at, left: at - start, source: `at ${name}`, name }, start);
 }

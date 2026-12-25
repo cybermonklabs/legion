@@ -25,6 +25,7 @@ The test wrapper then puts the declared runfiles first on `PATH`.
 `LEGION_PLATFORM` keys the system programs permitted outside the declared tools.
 An external test can inherit the caller's `PATH`, since Bazel does not reuse its result.
 In a developer run, the launcher removes directories of mise shims because the shims would read the caller's configuration from the sandbox and refuse it.
+Before it changes `PATH`, the launcher exports the end of the test's Bazel timeout ([What a Bun test's waits end by under Bazel](bazel-test-bun-waits.md)).
 
 Go package builds run the standard vet analyzers through rules_go's `nogo` validation; non-race builds also apply Envoy's code rules to the Envoy module.
 The daemon's PostgreSQL gate census and its tree-barrier census also run as per-package `nogo` analyzers (`pggatewalk`, `barriercensus`).
@@ -121,6 +122,10 @@ The graph can reject an exception for a missing static registration, but it does
 ## What a test's deadline does when it passes
 
 [Set and diagnose a Bazel test deadline](bazel-test-deadlines.md).
+
+## What a Bun test's waits end by under Bazel
+
+[Read what ends a Bun test's waits, removals and rows before Bazel's TERM](bazel-test-bun-waits.md).
 
 ## Tests that start containers
 

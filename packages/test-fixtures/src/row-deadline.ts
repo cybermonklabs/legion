@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, jest } from "bun:test";
-import { markRow } from "./deadline";
+import { endRow, markRow, startRow } from "./deadline";
 
 function mark(): void {
   if (!jest.isFakeTimers()) markRow();
@@ -9,13 +9,29 @@ function concurrentRefusal(error: unknown): boolean {
   return error instanceof Error && error.message.includes("inside a concurrent test");
 }
 
+let concurrentRows = 0;
+
 beforeAll(mark);
 beforeEach(() => {
+  startRow();
   mark();
   try {
-    afterEach(mark);
+    afterEach(() => {
+      endRow();
+      mark();
+    });
   } catch (error) {
-    if (!concurrentRefusal(error)) throw error;
+    if (!concurrentRefusal(error)) {
+      endRow();
+      throw error;
+    }
+    concurrentRows += 1;
   }
 });
-afterEach(mark);
+afterEach(() => {
+  if (concurrentRows > 0) {
+    concurrentRows -= 1;
+    endRow();
+  }
+  mark();
+});
