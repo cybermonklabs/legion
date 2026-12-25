@@ -768,6 +768,7 @@ go_test(
         "registration_memory_test.go",
         "registration_refusals_live_test.go",
         "registration_refusals_test.go",
+        "registration_write_unknown_test.go",
         "relay_detach_wait_test.go",
         "relay_frame_header_test.go",
         "relay_log_live_test.go",
