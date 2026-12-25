@@ -259,6 +259,7 @@ func TestEveryBucketRowNamesItsOwnerWriterRuleTTLsAndLimit(t *testing.T) {
 		topology.PrivateProjectsBucket:   {"INFRA-9386", 0, 64 * mib, false},
 		topology.FanoutStateBucket:       {"INFRA-8633", 0, 64 * mib, true},
 		topology.FanoutLivenessBucket:    {"INFRA-8633", 10 * time.Second, 64 * mib, false},
+		topology.RetirementsBucket:       {"INFRA-7057", 0, 64 * mib, true},
 	}
 	seen := map[string]bool{}
 	for _, store := range topology.Declared() {
@@ -1238,6 +1239,9 @@ func copiedBucketFaults(stores []topology.Store) []string {
 		if store.NoRollup {
 			found = append(found, store.Name()+" refuses allow_rollup_hdrs")
 		}
+		if store.WriteOnce {
+			found = append(found, store.Name()+" sets discard_new_per_subject")
+		}
 	}
 	return found
 }
@@ -1257,6 +1261,7 @@ func TestCopiedBucketsDeclareOnlySettingsTheirCreateCanSend(t *testing.T) {
 	}{
 		{"allow_atomic", func(row *topology.Store) { row.AllowAtomic = true }},
 		{"allow_rollup_hdrs", func(row *topology.Store) { row.NoRollup = true }},
+		{"discard_new_per_subject", func(row *topology.Store) { row.WriteOnce = true }},
 	} {
 		rows := topology.Declared()
 		for i := range rows {

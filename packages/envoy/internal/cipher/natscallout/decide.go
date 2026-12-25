@@ -11,11 +11,13 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -62,14 +64,16 @@ type Request struct {
 	Token, Sig         string
 	User, Password     string
 	Host               string
+	// Name is the CONNECT name, the client's own choice.
+	Name string
 }
 
 type Decision struct {
 	Name    string
 	Grant   natsgrant.Permissions
 	Expires time.Time
-	// HoldUnknown is why the hold row was unknown to a decision that admitted the operator on
-	// released's grant all the same, for the log.
+	// HoldUnknown is why the hold row, or the retirement window the connection names, was unknown to
+	// a decision that admitted the operator on released's grant all the same, for the log.
 	HoldUnknown error
 }
 
@@ -185,7 +189,7 @@ func withPublish(grant natsgrant.Permissions, subjects []string) natsgrant.Permi
 	return grant
 }
 
-const operatorLife = 10 * time.Minute
+const operatorLife = natshold.OperatorLife
 
 const holdUnknownReason = "hold_unknown: the NATS writer hold cannot be read"
 
@@ -207,7 +211,7 @@ func outsideTheHold(ctx context.Context, deps Deps, decision Decision) (Decision
 	return decision, nil
 }
 
-func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, expiry time.Time) (Decision, error) {
+func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, expiry time.Time, connect string) (Decision, error) {
 	phase, paused, unknown := deps.Hold.phase(ctx)
 	if errors.Is(unknown, signedrecord.ErrReplay) {
 		phase, paused, unknown = deps.Hold.phase(ctx)
@@ -217,6 +221,15 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 		return Decision{}, refuse(labelHoldUnknown, holdUnknownReason).because(unknown)
 	case unknown != nil:
 		phase = natsgrant.OperatorPhaseReleased
+	case phase == natsgrant.OperatorPhaseReleased && natscred.IsRetirementWriter(connect):
+		var window natshold.WindowReading
+		var open bool
+		if window, open, unknown = deps.Hold.openWindow(ctx); open && connect == natscred.RetirementWriterName(window.Gen) {
+			phase = natsgrant.OperatorPhaseRetirement
+			if expiry.After(window.LapsesAt) {
+				expiry = window.LapsesAt
+			}
+		}
 	}
 	grant, err := scopeGrant(entry, natsgrant.Operator(phase, paused...))
 	if err != nil {
@@ -241,8 +254,11 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 // them, once the hold admits it), so no connection it admits but the operator's makes, changes or
 // removes a stream, while what a kind may reach and the projects it is held to stay scopeGrant's;
 // while it is false, every answer is the grant so decided, stream calls included. The operator
-// entry's grant is the writer hold's phase's (decideOperator), and every other client it would
-// admit is refused while the hold row holds held or cannot be read (outsideTheHold); either reads
+// entry's grant is the writer hold's phase's (decideOperator), with the write of the retirement key
+// for the one connection whose CONNECT name names the open retirement window, whose user ends at
+// the window's lapse; only a connection of such a name costs a read of the window. Every other
+// client it would admit is refused while the hold row holds held or cannot be read
+// (outsideTheHold); either reads
 // the row once, after the credential verified, so a client refused for its credential costs the
 // broker's Postgres nothing. A session's answer is held to its deadline once more after that read,
 // the last step of its decision that can wait (answerDeadline): an answer that ran out while the
@@ -446,7 +462,8 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		return Decision{}, refuse(labelServiceNotListed, reason)
 	}
 	if entry.Kind == config.NATSOperator {
-		return decideOperator(ctx, deps, *entry, caller.Expiry)
+		connect, _ := bus.CutConnectionBuild(req.Name)
+		return decideOperator(ctx, deps, *entry, caller.Expiry, connect)
 	}
 	scoped, err := scopeGrant(*entry, serviceGrant(*entry))
 	if err != nil {

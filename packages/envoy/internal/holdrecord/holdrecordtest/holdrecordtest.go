@@ -37,15 +37,19 @@ type Broker struct {
 	SigningKey ed25519.PrivateKey
 	VerifyKey  ed25519.PublicKey
 
-	deps         api.Deps
-	routes       atomic.Pointer[http.ServeMux]
-	floor        atomic.Pointer[signedrecord.Floor]
-	replica      atomic.Pointer[http.ServeMux]
-	replicaFloor atomic.Pointer[signedrecord.Floor]
-	onReplica    atomic.Bool
-	hook         atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
-	recordWrites atomic.Int64
+	deps          api.Deps
+	routes        atomic.Pointer[http.ServeMux]
+	floors        atomic.Pointer[floors]
+	replica       atomic.Pointer[http.ServeMux]
+	replicaFloors atomic.Pointer[floors]
+	onReplica     atomic.Bool
+	hook          atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
+	recordWrites  atomic.Int64
 }
+
+// floors are one broker process's floors of the hold row and of the retirement window, which its
+// routes and its hold view share.
+type floors struct{ row, window signedrecord.Floor }
 
 func Start(t testing.TB) *Broker {
 	t.Helper()
@@ -94,10 +98,10 @@ func Start(t testing.TB) *Broker {
 }
 
 func (b *Broker) Restart() {
-	floor := &signedrecord.Floor{}
+	floors := &floors{}
 	mux := http.NewServeMux()
-	api.Register(mux, b.depsWith(floor))
-	b.floor.Store(floor)
+	api.Register(mux, b.depsWith(floors))
+	b.floors.Store(floors)
 	b.routes.Store(mux)
 }
 
@@ -107,29 +111,32 @@ func (b *Broker) RestartListing(keys ...ed25519.PublicKey) {
 }
 
 func (b *Broker) RestartSecond() {
-	floor := &signedrecord.Floor{}
+	floors := &floors{}
 	mux := http.NewServeMux()
-	api.Register(mux, b.depsWith(floor))
-	b.replicaFloor.Store(floor)
+	api.Register(mux, b.depsWith(floors))
+	b.replicaFloors.Store(floors)
 	b.replica.Store(mux)
 }
 
-func (b *Broker) depsWith(floor *signedrecord.Floor) api.Deps {
+func (b *Broker) depsWith(floors *floors) api.Deps {
 	deps := b.deps
-	deps.NATSHold.RowFloor = floor
+	deps.NATSHold.RowFloor, deps.NATSHold.WindowFloor = &floors.row, &floors.window
 	return deps
 }
 
 func (b *Broker) UseReplica(on bool) { b.onReplica.Store(on) }
 
 func (b *Broker) HoldView(second bool) *natscallout.HoldView {
-	floor := b.floor.Load()
+	floors := b.floors.Load()
 	if second {
-		floor = b.replicaFloor.Load()
+		floors = b.replicaFloors.Load()
 	}
 	pool, schema := b.Pool, b.deps.NATSHold.Schema
 	read := func(ctx context.Context) (natshold.Reading, bool, error) { return natshold.Read(ctx, pool, schema) }
-	return natscallout.NewHoldView(read, []ed25519.PublicKey{b.VerifyKey}, floor, nil)
+	return natscallout.NewHoldView(read, []ed25519.PublicKey{b.VerifyKey}, &floors.row, nil).
+		WithWindow(func(ctx context.Context) (natshold.WindowReading, bool, error) {
+			return natshold.ReadWindow(ctx, pool, schema)
+		}, &floors.window)
 }
 
 func verifyOperatorToken(_ context.Context, raw string) (identity.Caller, error) {

@@ -204,7 +204,7 @@ type Deps struct {
 	// read on every health request, so it reads nothing itself: cmd/cipherd's answers what its
 	// last beat read. Nil is a broker that never falls behind a head of that kind.
 	PolicyReady func() error
-	// NATSHold is the NATS writer hold's routes, /v1/nats-hold and the three under it, which
+	// NATSHold is the NATS writer hold's routes, /v1/nats-hold and the four under it, which
 	// the operator alone calls (NATSHold). Every Deps mounts them; the zero NATSHold refuses
 	// every caller 403 not_operator, as a broker whose BROKER_NATS_SERVICES lists no operator
 	// does.
@@ -281,6 +281,8 @@ type server struct {
 	// genuine one.
 	holdFloors   *recordFloors
 	holdRowFloor *signedrecord.Floor
+	// windowFloor is holdRowFloor for the retirement window's row (NATSHold.WindowFloor).
+	windowFloor *signedrecord.Floor
 	// address is the source address every per-address bucket of this listener keys on:
 	// clientAddress under BROKER_TRUSTED_PROXY_HEADER on the broker's own address, and
 	// edgeClientAddress at its edge, where a request it reads no address from is refused before
@@ -365,6 +367,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		introspectionLimiter: ratelimit.NewKeyed(introspection),
 		holdFloors:           newRecordFloors(),
 		holdRowFloor:         deps.NATSHold.RowFloor,
+		windowFloor:          deps.NATSHold.WindowFloor,
 		address:              address,
 		repositoryCalls:      newCallsInFlight(maxRepositoryCallsInFlight),
 		ownOnlyLogged:        ratelimit.NewKeyed(ratelimit.Limit{Every: ownOnlyLogEvery, Burst: 1}),
@@ -372,6 +375,9 @@ func Register(mux *http.ServeMux, deps Deps) {
 	}
 	if s.holdRowFloor == nil {
 		s.holdRowFloor = &signedrecord.Floor{}
+	}
+	if s.windowFloor == nil {
+		s.windowFloor = &signedrecord.Floor{}
 	}
 	if deps.OAuth != nil {
 		s.verificationURI = deps.OAuth.VerificationURL()

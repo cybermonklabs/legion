@@ -12,6 +12,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "holdrow_test.go",
+        "retirementwindow_test.go",
         "signedrecord_test.go",
     ],
     deps = [":signedrecord"],

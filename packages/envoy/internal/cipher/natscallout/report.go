@@ -94,7 +94,7 @@ func (s *Service) report(final bool) {
 		s.answer.logAt(level, message, countFields(counts, first)...)
 	}
 	if counts, first, ok := s.answer.unknownHolds.take(final); ok {
-		s.answer.logAt(slog.LevelWarn, "natscallout: admitted the operator on released's grant, since the writer hold's row is unknown", countFields(counts, first)...)
+		s.answer.logAt(slog.LevelWarn, "natscallout: admitted the operator on released's grant, since the writer hold's row, or the retirement window it named, is unknown", countFields(counts, first)...)
 	}
 	if counts, first, ok := s.answer.failures.take(final); ok {
 		s.answer.logAt(slog.LevelWarn, "natscallout: answers that could not be sent", countFields(counts, first)...)
