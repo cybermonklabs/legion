@@ -57,7 +57,7 @@ export async function verifyProjectPlan(
   red: boolean,
   runArtifact: (mutant: Fixture) => Promise<void>
 ) {
-  const registry = await fixtureRegistry();
+  const registry = await fixtureRegistry(fixture.dbPath);
   async function readPlan(model: ReadModel) {
     const plans: string[] = [];
     const handler = createHandler(

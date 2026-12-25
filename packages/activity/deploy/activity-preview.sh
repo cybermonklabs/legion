@@ -210,6 +210,10 @@ esac
 
 exec {lock_fd}>"$state/.activation.lock"
 flock -n "$lock_fd" || fail 'Another preview activation is in progress.'
+# Holding the lock, no other activation runs, so a scratch directory left by a killed one goes.
+for stale in "$state"/.activation.????????; do
+    [[ -d $stale && ! -L $stale ]] && rm -rf -- "$stale"
+done
 read_current
 if [[ $1 == rollback ]]; then
     [[ -n $old && -n $previous && $old != "$previous" ]] || fail 'There is no previous release to restore.'

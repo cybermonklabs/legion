@@ -73,8 +73,10 @@ async function verifyAssets(base: URL, artifact: string) {
   assert.equal(body.toString(), await Bun.file(join(web, "index.html")).text());
   await assertDenied(base, "/timeline");
   // Every file the artifact ships, the lazily loaded chunks included, is served with its bytes
-  // to a caller and refused without one.
-  const files = [...new Bun.Glob("**/*").scanSync({ cwd: web, onlyFiles: true })]
+  // to a caller and refused without one. Bazel's runfiles are links, so the scan follows them.
+  const files = [
+    ...new Bun.Glob("**/*").scanSync({ cwd: web, onlyFiles: true, followSymlinks: true }),
+  ]
     .filter((path) => path !== "index.html")
     .sort();
   assert.ok(

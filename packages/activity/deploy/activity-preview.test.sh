@@ -69,15 +69,17 @@ check test "$temporary" = "$ACTIVITY_PREVIEW_MEMORY_DIR/tmp"
 check test -d "$temporary"
 check test ! -L "$temporary"
 check test "$port" = 8790
+# FIXTURE_OPEN: a server that answers a request without identity. FIXTURE_CALLER: a server that
+# reports another caller than the one the probe sent.
 if [[ $status_only == yes ]]; then
     [[ -z $header ]]
-    printf '401'
+    if [[ ${FIXTURE_OPEN:-} == 1 ]]; then printf '200'; else printf '401'; fi
 else
     [[ $header == 'Tailscale-User-Login: activity-preview-probe@localhost' ]]
     if [[ $revision == "$FIXTURE_BAD" || ${ACTIVITY_PREVIEW_RED_CONTROL:-} == 1 ]]; then
         revision=0000000000000000000000000000000000000000
     fi
-    printf '{"revision":"%s","caller":"activity-preview-probe@localhost"}\n' "$revision"
+    printf '{"revision":"%s","caller":"%s"}\n' "$revision" "${FIXTURE_CALLER:-activity-preview-probe@localhost}"
 fi
 EOF
 chmod 0755 "$tmp/bin/systemctl" "$tmp/bin/curl"
@@ -219,6 +221,10 @@ if fixture bash "$state/activity-preview.sh" serve; then
     printf 'FAIL: served from a read-model directory that is a symbolic link\n' >&2
     exit 1
 fi
+if [[ -n $(ls -A -- "$moved") ]]; then
+    printf 'FAIL: wrote into the target of a read-model directory link\n' >&2
+    exit 1
+fi
 rm -- "$memory"
 mv -- "$tmp/memory.saved" "$memory"
 chmod 0755 "$memory"
@@ -255,7 +261,11 @@ if grep -q fixture-token "$tmp/refresh.out"; then
     printf 'FAIL: the refresh printed the token\n' >&2
     exit 1
 fi
+# A second name for the old token file keeps the old token: the refresh renames a new file
+# into place and never writes the old one.
+ln -- "$token_file" "$tmp/old-token"
 refresh FIXTURE_TOKEN_VALUE=2
+[[ $(cat -- "$tmp/old-token") == fixture-token-1 ]]
 [[ $(cat -- "$token_file") == fixture-token-2 ]]
 for mode in fail empty lines; do
     if refresh FIXTURE_TOKEN_MODE="$mode" > /dev/null 2>&1; then
@@ -281,6 +291,22 @@ refresh FIXTURE_TOKEN_VALUE=4 > /dev/null 2>&1
 [[ -f $token_file && ! -L $token_file && $(cat -- "$token_file") == fixture-token-4 ]]
 [[ -z $(find "$tmp/token-directory" -mindepth 1) ]]
 rm -f -- "$token_file"
+
+# A scratch directory that a killed activation left behind goes at the next activation.
+mkdir -p "$state/.activation.abcdefgh"
+run activate "$(head -1 "$state/current")" > /dev/null
+[[ ! -e $state/.activation.abcdefgh ]]
+
+# A server that answers without identity, or reports another caller, is not verified.
+current_before=$(cat -- "$state/current")
+for mode in FIXTURE_OPEN=1 FIXTURE_CALLER=someone-else@example.invalid; do
+    if env "$mode" PATH="$tmp/bin:$PATH" FIXTURE_STATE="$state" FIXTURE_BAD="$bad" \
+        ACTIVITY_PREVIEW_MEMORY_DIR="$memory" bash "$state/activity-preview.sh" activate "$second" 2>/dev/null; then
+        printf 'FAIL: activation accepted a server with %s\n' "$mode" >&2
+        exit 1
+    fi
+    [[ $(cat -- "$state/current") == "$current_before" ]]
+done
 
 # After a failed activation, the unit may have hit its start limit. Restoring the verified
 # release must still work.

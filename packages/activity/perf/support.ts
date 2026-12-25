@@ -90,7 +90,10 @@ const noStore: StoreReader = () => {
   throw new Error("The perf fixture must not read the activity store");
 };
 
-export async function fixtureRegistry() {
+/** The surfaces' registry for a fixture database. A surface may read `ACTIVITY_DB_PATH` when it
+ * registers its refresh steps, as the service sets it, so the fixture sets it too. */
+export async function fixtureRegistry(dbPath: string) {
+  process.env.ACTIVITY_DB_PATH = dbPath;
   return registerSurfaces(await loadSurfaceModules(), noStore);
 }
 
@@ -101,7 +104,7 @@ export async function withFixture<T>(use: (fixture: Fixture) => Promise<T>): Pro
     const to = Math.floor(Date.now() / 60_000) * 60_000;
     const from = to - 168 * 3_600_000;
     const dbPath = join(directory, "activity.sqlite");
-    const model = (await fixtureRegistry()).openWriter(dbPath);
+    const model = (await fixtureRegistry(dbPath)).openWriter(dbPath);
     let generation: Generation;
     try {
       generation = await model.refresh(

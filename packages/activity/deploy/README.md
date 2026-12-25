@@ -63,6 +63,8 @@ bash "$state/activity-preview.sh" rollback
 bash "$state/activity-preview.sh" activate "$revision"
 ```
 
+If `$state/current` is damaged, `serve`, `activate` and `rollback` refuse to guess. Stop the service, write the active and previous commits into `$state/current` (two lines, the second may be empty), and activate again.
+
 A restart and a rollback change only the artifact. The read model, the candidates, the decisions and the mirrors stay where they are. A rollback does not undo a migration that the newer release applied. To roll back past a read-model migration, stop the service and remove `/dev/shm/legion-activity-preview/read-model.sqlite*` after the rollback; the writer builds it again. `rollback` works also when the active release no longer matches its checksums.
 
 The first useful paint of the Timeline, from `packages/activity` with `agent-browser` on `PATH`:
