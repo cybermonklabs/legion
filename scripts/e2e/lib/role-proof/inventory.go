@@ -127,6 +127,7 @@ type runner struct {
 	noCallee, baseNoCallee    int
 	baseCache                 string
 	baseTreeID                string
+	goEnv                     []string
 	baseModules               []baseModule
 	failed                    map[string]string
 	declared                  map[module]map[goBuild]map[string][]string
@@ -342,6 +343,9 @@ func (r *runner) build(base, head, diffFile string) (*report, error) {
 	}
 	r.tree, err = indexTree(r.headTree)
 	if err != nil {
+		return nil, err
+	}
+	if err := r.pinGoEnv(); err != nil {
 		return nil, err
 	}
 	r.head = loadNotes("head", r.headNotes)

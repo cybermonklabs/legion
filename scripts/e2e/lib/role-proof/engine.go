@@ -9,6 +9,7 @@ import (
 	"go/parser"
 	"go/printer"
 	"go/token"
+	"go/types"
 	"os"
 	"path"
 	"path/filepath"
@@ -61,6 +62,7 @@ func (r *runner) engineInventory(present []string) ([]consumer, []delivery) {
 		if buildConstraint(parsed) == "ignore" {
 			continue
 		}
+		info := checkOpaque(fset, append([]*ast.File{parsed}, packageFiles(fset, r.headTree, file, parsed.Name.Name, parser.SkipObjectResolution)...), r.packageName)
 		imports := map[string]string{}
 		readsNATS := false
 		for _, spec := range parsed.Imports {
@@ -100,7 +102,7 @@ func (r *runner) engineInventory(present []string) ([]consumer, []delivery) {
 				case slices.Contains(consumerCalls, name):
 					c := consumer{File: file, Line: line, Form: "call " + text(sel)}
 					for _, arg := range x.Args {
-						if lit := consumerConfig(arg); lit != nil {
+						if lit := consumerConfig(info, arg); lit != nil {
 							inCall[lit] = true
 							c.Durable, c.Filter = configFields(lit, text)
 						}
@@ -120,8 +122,12 @@ func (r *runner) engineInventory(present []string) ([]consumer, []delivery) {
 					publishes = append(publishes, fmt.Sprintf("%s:%d: %s", file, line, text(sel)))
 				}
 			case *ast.CompositeLit:
-				if lit := consumerConfig(x); lit != nil && !inCall[lit] {
-					c := consumer{File: file, Line: fset.Position(x.Pos()).Line, Form: text(lit.Type) + " literal"}
+				if lit := consumerConfig(info, x); lit != nil && !inCall[lit] {
+					form := "ConsumerConfig literal"
+					if lit.Type != nil {
+						form = text(lit.Type) + " literal"
+					}
+					c := consumer{File: file, Line: fset.Position(x.Pos()).Line, Form: form}
 					c.Durable, c.Filter = configFields(lit, text)
 					found = append(found, c)
 				}
@@ -176,7 +182,7 @@ func identName(expr ast.Expr) string {
 	return ""
 }
 
-func consumerConfig(expr ast.Expr) *ast.CompositeLit {
+func consumerConfig(info *types.Info, expr ast.Expr) *ast.CompositeLit {
 	if unary, ok := expr.(*ast.UnaryExpr); ok && unary.Op == token.AND {
 		expr = unary.X
 	}
@@ -184,15 +190,8 @@ func consumerConfig(expr ast.Expr) *ast.CompositeLit {
 	if !ok {
 		return nil
 	}
-	switch t := lit.Type.(type) {
-	case *ast.SelectorExpr:
-		if t.Sel.Name == "ConsumerConfig" {
-			return lit
-		}
-	case *ast.Ident:
-		if t.Name == "ConsumerConfig" {
-			return lit
-		}
+	if named, ok := types.Unalias(info.TypeOf(lit)).(*types.Named); ok && named.Obj().Name() == "ConsumerConfig" {
+		return lit
 	}
 	return nil
 }

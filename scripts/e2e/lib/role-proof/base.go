@@ -527,6 +527,7 @@ func (r *runner) baseCacheFile() string {
 	if _, err := os.Stat(script); err == nil && !hashFile(sum, script) {
 		return ""
 	}
+	sum.Write([]byte(strings.Join(r.goEnv, "\n")))
 	return filepath.Join(r.baseCache, r.baseTreeID+"-"+hex.EncodeToString(sum.Sum(nil))[:16]+".json")
 }
 

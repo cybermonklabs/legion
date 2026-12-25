@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -35,10 +36,24 @@ var tsBeforeExpression = map[string]bool{
 }
 
 type tsText struct {
-	blanked []byte
-	code    []byte
-	starts  map[int]bool
-	strings []tsString
+	blanked   []byte
+	code      []byte
+	starts    map[int]bool
+	strings   []tsString
+	ambiguous []int
+}
+
+const tsAmbiguity = "a / there reads as division or as the start of a regular expression, and the two readings find different imports"
+
+func tsRead(src []byte) (tsText, []tsSpec, int) {
+	text := lexTypeScript(src, -1)
+	specs := tsImports(text)
+	for _, at := range text.ambiguous {
+		if !slices.Equal(specs, tsImports(lexTypeScript(src, at))) {
+			return text, nil, 1 + bytes.Count(src[:at], []byte("\n"))
+		}
+	}
+	return text, specs, 0
 }
 
 type tsString struct {
@@ -46,14 +61,15 @@ type tsString struct {
 	line  int
 }
 
-func lexTypeScript(src []byte) tsText {
+func lexTypeScript(src []byte, flip int) tsText {
 	out, code := slices.Clone(src), slices.Clone(src)
 	starts := map[int]bool{}
 	var found []tsString
 	line := 1
 	braces := 0
 	var templates []int
-	regexOK := true
+	regexOK, ambiguous := true, false
+	var open []int
 	blank := func(from, to int) {
 		for i := from; i < to; i++ {
 			if out[i] == '\n' {
@@ -144,31 +160,43 @@ func lexTypeScript(src []byte) tsText {
 			end = min(end+2, len(src))
 			blank(i, end)
 			i = end
-		case c == '/' && regexOK:
-			if body, end, ok := tsRegexEnd(src, i); ok {
+		case c == '/':
+			asRegex := regexOK
+			body, end, closes := 0, 0, false
+			if regexOK || ambiguous {
+				body, end, closes = tsRegexEnd(src, i)
+			}
+			if ambiguous && closes {
+				open = append(open, i)
+				if i == flip {
+					asRegex = !asRegex
+				}
+			}
+			if asRegex && closes {
 				blankCode(i+1, body)
 				i, regexOK = end, false
 			} else {
-				i++
+				i, regexOK = i+1, true
 			}
+			ambiguous = false
 		case c == '\'' || c == '"':
 			start := line
 			next, value, closed := quoted(i)
 			if !closed {
 				line = start
-				i, regexOK = i+1, true
+				i, regexOK, ambiguous = i+1, true, false
 				break
 			}
 			starts[i] = true
 			found = append(found, tsString{value: value, line: start})
 			blankCode(i+1, next-1)
-			i, regexOK = next, false
+			i, regexOK, ambiguous = next, false, false
 		case c == '`':
 			start := line
 			next, value, closed, substitution := template(i + 1)
 			if !closed && !substitution {
 				line = start
-				i, regexOK = i+1, true
+				i, regexOK, ambiguous = i+1, true, false
 				break
 			}
 			starts[i] = true
@@ -180,13 +208,13 @@ func lexTypeScript(src []byte) tsText {
 				templates = append(templates, braces)
 				braces++
 			}
-			i, regexOK = next, substitution
+			i, regexOK, ambiguous = next, substitution, false
 		case c == '{':
 			braces++
-			i, regexOK = i+1, true
+			i, regexOK, ambiguous = i+1, true, false
 		case c == '}':
 			braces--
-			i, regexOK = i+1, true
+			i, regexOK, ambiguous = i+1, true, true
 			if n := len(templates); n > 0 && templates[n-1] == braces {
 				templates = templates[:n-1]
 				resume := line
@@ -200,22 +228,26 @@ func lexTypeScript(src []byte) tsText {
 					templates = append(templates, braces)
 					braces++
 				}
-				i, regexOK = next, substitution
+				i, regexOK, ambiguous = next, substitution, false
 			}
-		case c == ')' || c == ']':
-			i, regexOK = i+1, false
+		case c == ')':
+			i, regexOK, ambiguous = i+1, false, true
+		case c == ']':
+			i, regexOK, ambiguous = i+1, false, false
 		case tsWordByte(c):
 			end := i + 1
 			for end < len(src) && tsWordByte(src[end]) {
 				end++
 			}
-			regexOK = tsBeforeExpression[string(src[i:end])]
+			regexOK, ambiguous = tsBeforeExpression[string(src[i:end])], false
 			i = end
+		case (c == '+' || c == '-') && i+1 < len(src) && src[i+1] == c:
+			i, regexOK, ambiguous = i+2, true, true
 		default:
-			i, regexOK = i+1, true
+			i, regexOK, ambiguous = i+1, true, false
 		}
 	}
-	return tsText{blanked: out, code: code, starts: starts, strings: found}
+	return tsText{blanked: out, code: code, starts: starts, strings: found, ambiguous: open}
 }
 
 func tsWordByte(c byte) bool {
@@ -310,11 +342,21 @@ func (r *runner) tsEdges(present []string) []edge {
 		}
 		before := map[string]bool{}
 		if old, oldPath, ok := r.baseSource(file); ok {
-			for _, spec := range tsImports(lexTypeScript(old)) {
+			_, specs, ambiguous := tsRead(old)
+			if ambiguous > 0 {
+				edges = append(edges, unresolvedEdge("ts", file, "", 0, fmt.Sprintf("the base's %s:%d: %s", oldPath, ambiguous, tsAmbiguity)))
+				continue
+			}
+			for _, spec := range specs {
 				before[tsModule(oldPath, spec.spec)] = true
 			}
 		}
-		for _, spec := range tsImports(lexTypeScript(src)) {
+		_, specs, ambiguous := tsRead(src)
+		if ambiguous > 0 {
+			edges = append(edges, unresolvedEdge("ts", file, "", ambiguous, tsAmbiguity))
+			continue
+		}
+		for _, spec := range specs {
 			e := edge{Kind: "ts", From: end{Path: file}, Spec: spec.spec, Line: spec.line, Changed: !before[tsModule(file, spec.spec)]}
 			r.resolveTS(&e, packages, problems)
 			edges = append(edges, e)
