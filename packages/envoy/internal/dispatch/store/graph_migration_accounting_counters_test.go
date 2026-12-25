@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The notices include each live server reading and its exact query for capture
-// in the verbose test log before an .out fixture is recorded.
 func accountingCounterNotice(label string) string {
 	return "do $capture$ begin raise notice '%', " + QuoteLiteral(label+" SQL: "+accountingEvidenceQuery+" PostgreSQL: ") + " || (" + accountingEvidenceQuery + "); end $capture$;"
 }
@@ -37,8 +35,6 @@ func TestTransactionEffectCounterSemanticsOnTheServerUnderTest(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			db := accountingCounterStore(t, row.name)
 			if row.name == "truncate_current_level" {
-				// The captured shape measures the heap truncate, without the
-				// independent backlink queue write and its relation locks.
 				if _, err := db.Pool.Exec(t.Context(), `alter table public.graph_tuples disable trigger backlink_mark_graph_tuples_truncate`); err != nil {
 					t.Fatal(err)
 				}

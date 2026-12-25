@@ -9,27 +9,21 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// unlistedWriterMessage is the refusal of the unlisted file named file below foundation that
-// writes a graph or protocol table, with the reasons that refused it and the re-version fix.
 func unlistedWriterMessage(file string, foundation int, reasons ...string) string {
 	return fmt.Sprintf("unlisted migration %s predates the graph transaction protocol and writes a graph or protocol table (%s); give it a version after foundation %d and the protocol", file, strings.Join(reasons, "; "), foundation)
 }
 
-// unlistedWriter says whether refusals is the one refusal of an unlisted graph-writing file below
-// foundation, whatever reasons it names and whichever fix it gives.
 func unlistedWriter(refusals []string, file string) bool {
 	return len(refusals) == 1 && strings.HasPrefix(refusals[0], "unlisted migration "+file+" predates the graph transaction protocol and writes a graph or protocol table (") &&
 		strings.Contains(refusals[0], "); ")
 }
 
-// These synthetic versions exercise both sides of the guard without a real migration cutoff.
 const (
 	guardFoundation = 100
 	guardBeforeFile = "99_guard.up.sql"
 	guardAfterFile  = "101_guard.up.sql"
 )
 
-// guardRefusals reads sql as a file below the foundation with no receipt and as a file above it.
 func guardRefusals(sql string) (below, above []string) {
 	below = GraphMigrationRefusals(pgmigrate.Migration{Version: guardFoundation - 1, Name: guardBeforeFile, SQL: sql}, guardFoundation, false, nil)
 	above = GraphMigrationRefusals(pgmigrate.Migration{Version: guardFoundation + 1, Name: guardAfterFile, SQL: sql}, guardFoundation, false, nil)

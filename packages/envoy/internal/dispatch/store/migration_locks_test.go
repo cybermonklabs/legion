@@ -183,9 +183,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"issues": {"ShareUpdateExclusiveLock"},
 		},
 		"20261224201607_graph_transaction_protocol": {},
-		// Adding the constant-default protocol columns requires ACCESS EXCLUSIVE
-		// but does not rewrite either table. Creating the arrival triggers takes
-		// SHARE ROW EXCLUSIVE. The bounded migration lock wait still applies.
 		"20261224201635_graph_transaction_arrivals": {
 			"dashboard_builds": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 			"server_processes": {"AccessExclusiveLock", "ShareRowExclusiveLock"},

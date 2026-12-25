@@ -193,11 +193,6 @@ const tables = [
   "outbox_role_undelivered_notes",
   "event_horizon",
   "graph_backfill_horizon",
-  // The graph transaction protocol's per-transaction records, heads and horizon (migration
-  // 20261224201607_graph_transaction_protocol): no foreign key reaches them, and only a graph
-  // transaction writes them, which reads its own rows alone. A row a scenario left would hold a
-  // head, gate or position for a node or document the next scenario writes again under the same
-  // key. graph_horizon is empty until a publish writes it, as event_horizon, above, is kept empty.
   "graph_transactions",
   "graph_commit_positions",
   "graph_tuple_transactions",

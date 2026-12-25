@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// Each arm names the migrations one change adds. A later migration that must apply beside open
-// graph transactions adds its own arm here, not a second migration harness. Setup uses only
-// versions before the first file in the arm. The real runner applies only the arm's embedded
-// files while the legacy reader and writer remain open.
 var graphMigrationArms = []struct {
 	name      string
 	files     []string
@@ -59,11 +55,8 @@ func graphMigrationPartition(t *testing.T, source []pgmigrate.Migration, files [
 	return prefix, added
 }
 
+//nolint:paralleltest // The observer must see the ALTER probe waiting on graph_tuples before the probe returns under its 15-second deadline.
 func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
-	// Not parallel: the 60-second bound stops a broken migration or probe, rather than defining
-	// an expected lock duration, and the probe must be observed before it times out. It covers
-	// only the remainder: opening the store, applying every earlier migration and setting up the
-	// controls and open transactions take a bound of their own.
 	for _, arm := range graphMigrationArms {
 		t.Run(arm.name, func(t *testing.T) {
 			setup, cancelSetup := context.WithTimeout(context.Background(), 15*time.Minute)
@@ -151,8 +144,6 @@ func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
 				}
 				t.Logf("control: %s after %s committed one probe tuple", arm.following, arm.name)
 			}
-			// The real runner's ALTER control must queue for ACCESS EXCLUSIVE behind the open
-			// graph transactions and fail within the bound.
 			probe := pgmigrate.Migration{Version: 20261217193000, Name: "20261217193000_graph_lock_probe.up.sql", SQL: `alter table graph_tuples add column probe bigint`}
 			probeSet := fstest.MapFS{"migrations/" + probe.Name: &fstest.MapFile{Data: []byte(probe.SQL)}}
 			probeCtx, cancelProbe := context.WithTimeout(ctx, 15*time.Second)
@@ -184,8 +175,6 @@ func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
 	}
 }
 
-// graphLegacyCatalog records the columns, indexes, constraints and triggers of graph_nodes and
-// graph_tuples as the catalog holds them, not as SQL spells them.
 func graphLegacyCatalog(t *testing.T, ctx context.Context, conn *pgx.Conn) []string {
 	t.Helper()
 	rows, err := conn.Query(ctx, `select 'column:'||attrelid::regclass||':'||attname||':'||format_type(atttypid,atttypmod)||':'||attnotnull from pg_attribute where attrelid in ('graph_nodes'::regclass,'graph_tuples'::regclass) and attnum>0 and not attisdropped

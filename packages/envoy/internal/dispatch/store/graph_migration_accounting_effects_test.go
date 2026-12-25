@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Simple index scans charge heap fetches and returned entries to the index relation,
-// not the table (PostgreSQL 18 src/include/pgstat.h, PgStat_TableCounts).
-// Table fetches count bitmap heap reads; table numscans counts sequential scans.
 const accountingCloseReads = `jsonb_build_array(
 	pg_stat_get_xact_tuples_fetched('graph_tuples_pkey'::regclass),
 	pg_stat_get_xact_numscans('graph_tuples'::regclass),
@@ -118,7 +115,6 @@ func TestTheInertCloseReadsButPublishesNothing(t *testing.T) {
 			_ = testwait.Receive(t, "the interleaved accounting runner to stop before its database closes", returned)
 		}
 	}()
-	// Inventory or recorder setup can fail before the runner reaches its backend hook.
 	startup := testwait.Context(t)
 	var pid uint32
 	select {

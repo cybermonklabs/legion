@@ -63,8 +63,6 @@ func TestTheMigrationObserverDetectsAnUnexpectedZeroRowWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openTestStore(t)
-	// The function body is outside the ordinary named-table reading. Executing its zero-row
-	// write still takes ROW EXCLUSIVE. The observer must detect the actual unexpected table.
 	if _, err := db.Pool.Exec(ctx, `create table graph_observer_unexpected (id integer primary key); create function graph_observer_hidden_write() returns void language sql as $$ update graph_observer_unexpected set id = 1 where false $$`); err != nil {
 		t.Fatal(err)
 	}
@@ -130,8 +128,6 @@ create trigger rowless_keys before insert on graph_nodes for each row execute fu
 			t.Errorf("%s with its rowless DDL not read: err=%v; want a refusal naming %s", file.name, err, file.table)
 		}
 	}
-	// The index files are the controls of the removal below: the new index's own ACCESS EXCLUSIVE
-	// is no lock on graph_nodes, and the index the file added is read after it and refused nowhere.
 	index := observed["20261201000005_rowless_index.up.sql"]
 	if slices.Contains(index.locked["graph_nodes"], "AccessExclusiveLock") || !slices.ContainsFunc(index.otherLocks, func(lock graphObserverLock) bool {
 		return lock.Relation == "public.rowless_graph_nodes_owner" && lock.Mode == "AccessExclusiveLock"
@@ -172,9 +168,6 @@ drop index graph_tuples_once;`)}
 		if err := o.check(); err == nil || !strings.Contains(err.Error(), "removes index graph_tuples_once of graph table graph_tuples") {
 			t.Fatalf("an index of graph_tuples removed beside rowless DDL: err=%v; want a refusal naming graph_tuples_once", err)
 		}
-		// Each refusal stands alone: the removal where graph_tuples' ACCESS EXCLUSIVE is admitted,
-		// as the index form once admitted it, and that ACCESS EXCLUSIVE where the index is kept;
-		// with both, nothing else is refused.
 		admitted, kept := o, o
 		admitted.schemaLocks = map[string][]string{"graph_tuples": append(slices.Clone(o.schemaLocks["graph_tuples"]), "AccessExclusiveLock")}
 		kept.graphIndexesAfter = o.graphIndexes

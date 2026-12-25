@@ -22,10 +22,8 @@ func TestTheGraphReaderReadsAnExecuteOfFormatWithALiteralTemplate(t *testing.T) 
 	const timeout = `execute format('alter role %I in database %I set statement_timeout = %L', current_user, current_database(), '30s');`
 	for _, tc := range []struct {
 		name, sql string
-		// refusal is the refusal both version modes give, "" for none; writes marks a template
-		// that writes graph data, refused as such.
-		refusal string
-		writes  bool
+		refusal   string
+		writes    bool
 	}{
 		{"a role timeout in DO", do(timeout), "", false},
 		{"a role timeout in a function", function(timeout), "", false},
@@ -97,8 +95,6 @@ func TestTheGraphReaderRefusesAComputedSettingNameWithItsFix(t *testing.T) {
 func TestTheGraphReaderReadsEveryFormatArgumentAsSQL(t *testing.T) {
 	t.Parallel()
 	do := func(statement string) string { return "do $$ begin " + statement + " end $$;" }
-	// The migration file setting, quoted, as the marker fixture names it: no Go source names it
-	// (TestNoGoSourceNamesTheMigrationFile).
 	setting, _, _ := strings.Cut(strings.TrimPrefix(graphProtocolMarker, "select set_config("), ",")
 	for _, argument := range []string{
 		"public.graph_tx_seal()",

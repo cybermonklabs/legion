@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// These are literal source-derived expectations, not a reader of the migration under test.
-// testdata/graph_observer's receipt names the frozen source, complete input list, extraction
-// provenance and output digest; each file of testdata/graph_matrix is one later migration's row.
-//
 //go:embed testdata/graph_observer testdata/graph_matrix
 var graphObserverMatrixFiles embed.FS
 
@@ -40,8 +36,6 @@ type graphMigrationExpectation struct {
 	DeclaredDocuments int      `json:"declared_documents"`
 }
 
-// Independent operation rows from the protocol contract, not installed function bodies.
-// ACCESS SHARE reads of identity/held rows and counters are not part of the touch comparison.
 var graphOperationTables = map[string][]string{
 	"open":   {"graph_transactions", "graph_node_heads"},
 	"gates":  {"graph_document_gates"},
@@ -60,7 +54,6 @@ var graphFixtureExpectations = map[string]struct {
 	graphDirectFixture: {operations: []string{"open", "gates", "lock", "nodes", "append", "seal", "close"}, declaredDocuments: 1},
 	graphZeroFixture:   {operations: []string{"open", "gates", "nodes", "seal", "close"}, declaredDocuments: 1},
 	graphDocumentFreeFixture: {
-		// The attribute insert fires backlink_mark_graph_nodes_insert, which enqueues a recount.
 		operations:        []string{"open", "nodes", "append", "seal", "close"},
 		allowed:           []string{"backlink_pending"},
 		declaredDocuments: 0,
@@ -69,10 +62,6 @@ var graphFixtureExpectations = map[string]struct {
 
 const graphMatrixDir = "testdata/graph_matrix"
 
-// graphMatrixRows reads each later migration's row from its own file, testdata/graph_matrix/
-// <version>_<name>.json: the file's name names the migration, and the row holds a basis, the
-// statements of the file's SQL it rests on. README.md, "A later migration's matrix row", says how
-// to fill each field.
 func graphMatrixRows(files fs.FS) (map[string]graphMigrationExpectation, error) {
 	entries, err := fs.ReadDir(files, graphMatrixDir)
 	if err != nil {
@@ -148,8 +137,6 @@ func graphMigrationExpectations() (map[string]graphMigrationExpectation, error) 
 	return matrix, nil
 }
 
-// These files still require their existing matrix rows after the foundation moved above them.
-// A new non-graph migration below the foundation is not part of this set.
 var preFoundationMatrixRows = []string{
 	"20261217112819_server_process_rank_lock_order.up.sql",
 	"20261217112820_issues_rank_order.up.sql",
@@ -175,8 +162,6 @@ var preFoundationMatrixRows = []string{
 	"20261221015409_backlink_counts_graph_tuples_triggers.up.sql",
 }
 
-// graphMatrixRowRequired checks the foundation, pinned writers and pre-foundation files
-// with required rows. An unrowed file is still subject to the graph safety checks.
 func graphMatrixRowRequired(file string) (bool, error) {
 	version, err := strconv.Atoi(strings.SplitN(file, "_", 2)[0])
 	if err != nil {
@@ -254,8 +239,6 @@ func TestGraphMigrationExpectationInventory(t *testing.T) {
 		if (row.Mode == "nontransactional") != migration.NonTransactional {
 			t.Errorf("%s matrix mode=%s runner nontransactional=%v", migration.Name, row.Mode, migration.NonTransactional)
 		}
-		// A frozen row's source checksum admits the file as a receipt does: byte for byte, or
-		// through the file's own replaces line naming that text (graphmigrationtest.ReceiptAdmits).
 		if row.SourceSHA256 != "" && !graphmigrationtest.ReceiptAdmits(migration, row.SourceSHA256) {
 			t.Errorf("%s changed from the frozen expectation source; review and replace its literal row", migration.Name)
 		}
@@ -265,8 +248,6 @@ func TestGraphMigrationExpectationInventory(t *testing.T) {
 			t.Errorf("matrix row %s names no embedded migration or runner fixture", name)
 		}
 	}
-	// The refusal tells the next author what to write: the file that holds the row, a row's
-	// form, and the README section that says how to fill it.
 	refused := maps.Clone(matrix)
 	delete(refused, graphZeroFixture)
 	err = graphMatrixInventory(set, refused)
@@ -278,7 +259,6 @@ func TestGraphMigrationExpectationInventory(t *testing.T) {
 			t.Errorf("missing-matrix refusal %q does not name %s", err, want)
 		}
 	}
-	// Pinned writers and the pre-foundation concurrent index still need their rows.
 	for _, name := range append([]string{
 		legacyGraphMigrations[len(legacyGraphMigrations)-1],
 		"20261220000107_graph_tuples_current_in.up.sql",
@@ -335,8 +315,6 @@ func TestTheObserverHoldsAnUnrowedMigrationToGraphSafety(t *testing.T) {
 	if err := o.check(); err == nil || !strings.Contains(err.Error(), "graph/protocol table graph_nodes") {
 		t.Fatalf("an unrowed migration's ShareLock on graph_nodes: err=%v; want a refusal naming graph_nodes", err)
 	}
-	// The expected locks come from the DDL and the runner's first lock, not the observer's
-	// allow-list. Check that the form admits only these modes in addition to AccessShareLock.
 	modes := []string{"RowShareLock", "RowExclusiveLock", "ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock", "IndexTarget"}
 	const unrowed = `create table unrowed (id integer);`
 	tested := map[graphmigrationtest.GraphSchemaKind]bool{}

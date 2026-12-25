@@ -10,8 +10,6 @@ import (
 type graphObserverCounters map[string][3]int64
 
 func graphObserverSampleCounters(ctx context.Context, conn *pgx.Conn) (graphObserverCounters, error) {
-	// Resolve optional relations before invoking any counter function. Early embedded files
-	// run before graph_tuples and long before the foundation; an absent relation is not sampled.
 	const query = `select name, to_regclass('public.' || name)::oid from unnest(array[
 		'graph_tuples', 'graph_node_heads', 'graph_document_gates', 'graph_commit_positions',
 		'graph_tuple_transactions', 'graph_relation_heads', 'graph_value_heads',

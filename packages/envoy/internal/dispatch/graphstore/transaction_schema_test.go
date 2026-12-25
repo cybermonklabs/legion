@@ -123,7 +123,6 @@ func TestTheProtocolOpenLocksAndRecordsItsCompletePlan(t *testing.T) {
 		`select public.graph_tx_lock_nodes('{}'::text[], '{}'::text[])`,
 		`select public.graph_tx_lock_nodes('{artifact,person,artifact}'::text[], '{a,alice,a}'::text[])`,
 	} {
-		// The artifact is already held through a shared gate, and the person has no gate.
 		if _, err := tx.Exec(ctx, noop); err != nil {
 			t.Fatal(err)
 		}
@@ -166,7 +165,6 @@ func TestTheProtocolRefusesAnIncompleteOrSealedPlan(t *testing.T) {
 	}{
 		{"no open", `select graph_tx_lock_nodes('{person}'::text[], '{alice}'::text[])`, "GX008", false},
 		{"second open", `select graph_tx_open('{"kind":"service","service":"again"}', '{}'::text[], '{}'::text[], '{}'::text[], '{}'::text[])`, "GX002", true},
-		// The document of a node not yet held must be held exclusively: shared and absent alike.
 		{"already held node of the same shared document", `select graph_tx_lock_nodes('{block}'::text[], '{d#b}'::text[])`, "", true},
 		{"undeclared node of a shared document", `select graph_tx_lock_nodes('{block}'::text[], '{d#other}'::text[])`, "GX006", true},
 		{"undeclared node of an absent document", `select graph_tx_lock_nodes('{block}'::text[], '{other#b}'::text[])`, "GX006", true},

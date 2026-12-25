@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// requireGraphCatalogContract compares type OIDs, nullability and key attribute numbers from the
-// live catalog. The compact specifications are column=type, with ! for NOT NULL. They list every
-// column, not just the ones current tests happen to read.
 func requireGraphCatalogContract(t *testing.T, db *store.Store) {
 	t.Helper()
 	ctx := context.Background()

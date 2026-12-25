@@ -82,10 +82,6 @@ func TestALapsedEarlierProcessThatReturnsIsAnArrival(t *testing.T) {
 	}
 }
 
-// graphArrivalTrace watches the pool handed only to Register: it signals each registration insert
-// (admit's) as it starts, while its transaction holds registryLock, and records each failed
-// statement as PostgreSQL replied to it, before tryRegister classifies it. Every insert after the
-// first of each Register waits for the test to move the fake clock, so the buffers cannot fill.
 type graphArrivalTrace struct {
 	inserts chan struct{}
 	failed  chan error
@@ -104,18 +100,12 @@ func (r *graphArrivalTrace) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data p
 	}
 }
 
-// registerBehindGraphArrivalGate holds the real arrival gate on another connection of database
-// and starts registrants Registers, each for a process of its own holding K0, with their timers on
-// one fake. Cancellation joins every Register before either pool closes, including when an
-// assertion fails while one is waiting for its next try.
 func registerBehindGraphArrivalGate(t *testing.T, database *store.Store, registrants int) (pgx.Tx, *admissionClock, <-chan registered, *graphArrivalTrace) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	fake := newAdmissionClock()
 	instance := instanceHolding(t, "graph-arrival-retry", "K0", fake)
-	// Register stamps this published build after admission. Seed it before taking the gate,
-	// since publishing a protocol-zero build takes the same gate.
 	seedEarlierDashboard(t, database, instance.DashboardBuild)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -257,12 +247,10 @@ func TestRegisterCountsKeySetRefusalsWhenTheGraphGateRefusesTheFinalTry(t *testi
 // retry. The heartbeat starts once a retry's insert has started, while that try holds
 // registryLock, so a registration that waited there for the gate would hold the heartbeat past
 // its bound.
+//
+//nolint:paralleltest // The heartbeat must finish within the two-second wall-clock heartbeatTimeout while registration retries behind the graph arrival gate.
 func TestAHeartbeatIsStampedWhileRegistrationsRetryBehindTheGraphArrivalGate(t *testing.T) {
-	// Not parallel: its heartbeat must end within heartbeatTimeout, 2 s on the wall clock, which
-	// the parallel tests' load must not decide on a correct product, as for
-	// TestDeregisterJoinsAHeartbeatCancelledBeforeRollback.
 	database := storetest.Open(t)
-	// Its timers are on a fake of its own that never moves, so it beats only when the test renews.
 	live := mustRegisterHolding(t, database, "graph-arrival-live", "K0", clocktest.New(time.Now()))
 	_, fake, results, trace := registerBehindGraphArrivalGate(t, database, 2)
 	for range 2 {

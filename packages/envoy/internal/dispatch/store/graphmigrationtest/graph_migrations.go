@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// Only these shipped DO statements use a raw format argument the reader admits.
-// Both pass a local integer h to a fixed text_trees DDL template: a CHECK bound in
-// the first, and an ATTACH PARTITION bound in the second. Pin the entire shipped
-// file rather than relying on the parser's statement text offsets.
 var historicalTextTreeRawFormats = map[string]struct {
 	statement int
 	sha256    string
@@ -70,10 +66,6 @@ func GraphMigrationRefusals(m pgmigrate.Migration, foundation int, legacy bool, 
 	if receipted && legacy || legacy && !beforeFoundation {
 		return nil
 	}
-	// Exact historical receipts admit schema history, not data or protocol writes. Executable
-	// bodies and routes through another relation use the same reader in both version modes.
-	// A later file that writes no graph data may hold the DDL on a graph data table that writes no
-	// row (graphSchemaForms); in a graph-writing file S3 still refuses it.
 	later := !receipted
 	definitions := graphDefinitions(statements, later)
 	added := graphAddedColumns(statements)
@@ -101,9 +93,6 @@ func GraphMigrationRefusals(m pgmigrate.Migration, foundation int, legacy bool, 
 			refuse("statement %d: %s", i+1, why)
 		}
 	}
-	// A definition is judged by its body and an execution by its call: a DO branch or statement
-	// that calls a function this migration defines with a hidden graph writer is refused for that
-	// call too, though the empty database of a test would never take the branch.
 	for i, s := range statements {
 		if name := callOfHiddenWriter(s, hidden); name != "" {
 			refuse("statement %d calls %s, whose body hides a graph/protocol writer", i+1, name)
@@ -139,9 +128,6 @@ func GraphMigrationRefusals(m pgmigrate.Migration, foundation int, legacy bool, 
 	if !closeFiring(statements[last]) {
 		refuse("last statement must be set constraints graph_transactions_close immediate")
 	}
-	// declared holds each (kind, full id) pair the open declares or a lazy lock takes: the heads
-	// the migration holds, H, whose count the close bounds. A pair, not a joined kind/id string,
-	// so that (a, b/c) and (a/b, c) are two heads, as the close reads them.
 	declared := map[graphNodeKey]bool{}
 	documents := map[string]string{}
 	opened, tuples := false, 0
@@ -267,12 +253,6 @@ func ReceiptAdmits(m pgmigrate.Migration, receipt string) bool {
 		slices.Contains(m.Replaces, pgmigrate.Identity{Name: m.Name, Checksum: receipt})
 }
 
-// unlistedWriterRefusal is the one refusal of a file below the foundation with no receipt that
-// writes a graph or protocol table. It names what refuses the file, its statements read as a later
-// graph-writing file's are (graphStatementSafety, callOfHiddenWriter), each with its rule and
-// table, or, for a statement no rule names, the table it writes (graphWriteTable), as a graph_nodes
-// update by its primary key, which only the protocol admits. Then the fix: a version after the
-// foundation and the protocol, or, for protocol-table DDL, that it is forbidden in any version.
 func unlistedWriterRefusal(m pgmigrate.Migration, foundation int, statements []sqlStatement, hidden map[string]bool, scope graphSafetyScope) string {
 	scope.graphWriting = true
 	var reasons []string
@@ -318,7 +298,6 @@ func unlistedWriterRefusal(m pgmigrate.Migration, foundation int, statements []s
 	return fmt.Sprintf("unlisted migration %s predates the graph transaction protocol and writes a graph or protocol table%s; %s", m.Name, found, fix)
 }
 
-// graphWriteTable names a statement's direct graph/protocol write or DDL target, if any.
 func graphWriteTable(s sqlStatement) string {
 	_, msg, ok := nodeOf(s.tree)
 	if !ok {
@@ -334,10 +313,8 @@ func graphWriteTable(s sqlStatement) string {
 	return table
 }
 
-// graphNodeKey is a node's primary key, its kind and its full id, as graph_node_heads keys a head.
 type graphNodeKey struct{ kind, id string }
 
-// graphDocument derives document identity from a full node address, before the first '#'.
 func graphDocument(kind, id string) (string, bool) {
 	switch kind {
 	case "artifact":
@@ -349,10 +326,6 @@ func graphDocument(kind, id string) (string, bool) {
 	return "", false
 }
 
-// writesGraph reads executed statements, including DO branches and calls of locally defined
-// hidden writers. A definition alone does not execute its body; graphStatementSafety judges it.
-// includeDDL also counts a graph or protocol table's DDL as a write (graphStatementWithDDL), except
-// a statement of graphSchemaForms, which reads schema for what the file's own statements say.
 func writesGraph(statements []sqlStatement, hidden map[string]bool, schema graphSchema, includeDDL bool) bool {
 	for _, s := range statements {
 		if s.node == "CreateFunctionStmt" {
@@ -373,10 +346,6 @@ func writesGraph(statements []sqlStatement, hidden map[string]bool, schema graph
 	return false
 }
 
-// hiddenGraphWriters names, by the last part of their names, the definitions whose executable
-// bodies write graph data, call the protocol, or reach another hidden writer. includeDDL also
-// counts graph-table DDL; columns is what the file says about the columns it adds
-// (graphAddedColumns).
 func hiddenGraphWriters(definitions []graphDefinition, columns graphColumns, includeDDL bool) map[string]bool {
 	defined := graphSchemaOf(definitions, nil, columns)
 	hidden := map[string]bool{}
@@ -395,8 +364,6 @@ func hiddenGraphWriters(definitions []graphDefinition, columns graphColumns, inc
 	}
 }
 
-// callOfHiddenWriter names the first function of hidden that s calls, in its own parse tree or,
-// for a DO block or a function definition, in its executable body; "" where it calls none.
 func callOfHiddenWriter(s sqlStatement, hidden map[string]bool) string {
 	if len(hidden) == 0 {
 		return ""
@@ -435,8 +402,6 @@ func callOfHiddenWriter(s sqlStatement, hidden map[string]bool) string {
 	return called
 }
 
-// graphStatement finds graph/protocol writes or calls anywhere in a statement's parsed tree.
-// Function bodies encoded as strings are read separately by graphStatementSafety.
 func graphStatement(node *pg_query.Node) bool {
 	return graphStatementWithDDL(node, true)
 }
@@ -455,8 +420,6 @@ func graphStatementWithDDL(node *pg_query.Node, includeDDL bool) bool {
 			found = true
 			return
 		}
-		// TRUNCATE writes rows even in a scope that ignores other DDL. Use the DDL
-		// reader for its list of relations, not the single-target DML reader.
 		_, truncate := m.Interface().(*pg_query.TruncateStmt)
 		if (includeDDL || truncate) && graphDDLTable(m, true) != "" {
 			found = true
@@ -478,8 +441,6 @@ func GraphTable(name string) bool {
 	return slices.Contains([]string{"graph_nodes", "graph_tuples", "graph_transactions", "graph_commit_positions", "graph_tuple_transactions", "graph_document_gates", "graph_node_heads", "graph_relation_heads", "graph_value_heads", "graph_head_state", "graph_horizon", "graph_legacy_arrivals", "graph_read_epochs", "graph_transaction_events"}, name)
 }
 
-// graphDDLTable reads only DDL target fields, never strings in expressions or comments.
-// includeData admits graph_nodes/graph_tuples; protocol tables are protected in every later file.
 func graphDDLTable(m protoreflect.Message, includeData bool) string {
 	protected := func(name string) bool {
 		return GraphTable(name) && (includeData || (name != "graph_nodes" && name != "graph_tuples"))
@@ -593,8 +554,6 @@ func graphCloseTriggerChange(m protoreflect.Message) bool {
 	return false
 }
 
-// writeTarget reads a single DML destination. COPY TO only reads, and TRUNCATE's
-// list of targets is handled by graphDDLTable.
 func writeTarget(m protoreflect.Message) *pg_query.RangeVar {
 	switch n := m.Interface().(type) {
 	case *pg_query.InsertStmt:
@@ -623,10 +582,6 @@ func graphRawWriteTable(m protoreflect.Message) string {
 	return ""
 }
 
-// graphViewTable names the graph or protocol base table of a simple, single-relation CREATE VIEW,
-// or "" when the query has a clause, or a window function at its own level, that prevents
-// automatic updates. A write through such a view names only the view, so the reader would miss its
-// graph target. Non-updatable queries, including graph_edges' UNION, do not provide that write path.
 func graphViewTable(m protoreflect.Message) string {
 	view, ok := m.Interface().(*pg_query.ViewStmt)
 	if !ok {
@@ -644,7 +599,6 @@ func graphViewTable(m protoreflect.Message) string {
 		walk(target.ProtoReflect(), func(m protoreflect.Message) {
 			switch n := m.Interface().(type) {
 			case *pg_query.SubLink:
-				// A subquery's window functions do not prevent updates to the view.
 				walk(n.GetSubselect().ProtoReflect(), func(m protoreflect.Message) {
 					if call, ok := m.Interface().(*pg_query.FuncCall); ok {
 						if nestedCalls == nil {
@@ -669,11 +623,6 @@ func graphViewTable(m protoreflect.Message) string {
 	return ""
 }
 
-// graphParentTable names the graph or protocol table (GraphTable) that m makes the parent of
-// another table, and "" for any other node: a parent in a CREATE TABLE's INHERITS or PARTITION OF
-// list, a CREATE FOREIGN TABLE's among them, or the parent of an ALTER TABLE … INHERIT. A row
-// written to the child is a row its parent's readers read, under a name the reader does not match,
-// so graphWriteRoute refuses the link itself in both version modes, as for a view (graphViewTable).
 func graphParentTable(m protoreflect.Message) string {
 	switch n := m.Interface().(type) {
 	case *pg_query.CreateStmt:
@@ -692,8 +641,6 @@ func graphParentTable(m protoreflect.Message) string {
 	return ""
 }
 
-// graphWriteRoute names a view or inheritance link through which a write reaches a graph table
-// under a relation name the reader does not match.
 func graphWriteRoute(m protoreflect.Message) string {
 	if table := graphViewTable(m); table != "" {
 		return "a view that reads graph/protocol table " + table + " routes a write past the reader"
@@ -708,13 +655,9 @@ type graphSafetyScope struct {
 	beforeFoundation bool
 	afterFoundation  bool
 	graphWriting     bool
-	// schema is what the file's own statements say about its schema forms (graphSchemaForms), for
-	// the DDL a body holds.
-	schema graphSchema
+	schema           graphSchema
 }
 
-// graphStatementSafety compares decoded names in statements and executable bodies. Strings in a
-// function definition are not executable SQL until the language-specific reader parses them.
 func graphStatementSafety(s sqlStatement, marker, protocolBody bool, scope graphSafetyScope) []string {
 	switch s.node {
 	case "PLpgSQL_exception_block", "PLpgSQL_stmt_commit", "PLpgSQL_stmt_rollback":
@@ -750,8 +693,6 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool, scope graph
 		if !scope.beforeFoundation && len(m.GetUnknown()) > 0 {
 			refuse("parse tree has an unreadable field")
 		}
-		// Every message's own string fields, a String's sval among them, so each name is
-		// compared in one place; a part of a graph_tx_migration_file() call's name is skipped.
 		if helper, isString := m.Interface().(*pg_query.String); !scope.beforeFoundation && (!isString || !allowedHelper[helper]) {
 			m.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
 				if field.Kind() == protoreflect.StringKind && !field.IsList() {
@@ -902,8 +843,6 @@ func treeHasString(msg protoreflect.Message, value string) bool {
 	return found
 }
 
-// protocolReplacement permits only the later active close and address-key changes. The helper,
-// append and seal are never replaceable; parameter names, types and return type stay fixed.
 func protocolReplacement(f *pg_query.CreateFunctionStmt, name string) bool {
 	if !f.GetReplace() || f.GetIsProcedure() {
 		return false
@@ -943,9 +882,6 @@ func protocolReplacement(f *pg_query.CreateFunctionStmt, name string) bool {
 	return true
 }
 
-// graphNodeWriteKeys reads the bounded literal INSERT and primary-key UPDATE forms of a graph_nodes
-// write as their candidate node keys, including rows an untargeted ON CONFLICT DO NOTHING may skip.
-// Every other graph/protocol write is refused, even when an empty database would execute none.
 func graphNodeWriteKeys(s sqlStatement) ([]graphNodeKey, string) {
 	var rows [][]*pg_query.Node
 	var columns []string
@@ -1042,13 +978,6 @@ func graphLiteral(node *pg_query.Node) bool {
 	return false
 }
 
-// keyRows reads a graph_nodes update's WHERE clause as the keys it names, ok false where it is
-// none of four forms, each comparing a column of the table the update writes with =: column =
-// value; column IN (value, …); (column, …) IN ((value, …), …); and column = value AND column =
-// value …. columns are the columns the clause names, in its order, and rows the values each key
-// gives them, in the same order. Postgres reads an IN of values as an = ANY of an array, and an IN
-// of rows as an OR of the rows' equalities, which it searches the primary key's index for, one
-// probe a key. NOT IN, <> and any other operator are refused.
 func keyRows(where *pg_query.Node, qualifier string) (columns []string, rows [][]*pg_query.Node, ok bool) {
 	kind, _, ok := nodeOf(where)
 	if !ok {
@@ -1115,8 +1044,6 @@ func keyRows(where *pg_query.Node, qualifier string) (columns []string, rows [][
 	return nil, nil, false
 }
 
-// equality says whether expr, an A_Expr of keyRows, holds no field outside its kind, its operator,
-// its two sides and its location, and whether its operator is an unqualified =.
 func equality(expr *pg_query.A_Expr) bool {
 	if !keyComparisonFields.admits(expr.ProtoReflect()) {
 		return false
@@ -1125,8 +1052,6 @@ func equality(expr *pg_query.A_Expr) bool {
 	return len(name) == 1 && name[0] == "="
 }
 
-// nodeFields reads a node of list's kind, admitted by list, as the items of its one list field:
-// a List's items or a RowExpr's args; ok false where that list is empty, and for any other node.
 func nodeFields(raw *pg_query.Node, list *fieldList) ([]*pg_query.Node, bool) {
 	_, m, _ := nodeOf(raw)
 	if !list.admits(m) {
@@ -1145,9 +1070,6 @@ func nodeFields(raw *pg_query.Node, list *fieldList) ([]*pg_query.Node, bool) {
 	return items, true
 }
 
-// columnOf reads a ColumnRef as the column it names: one part, or two whose first is qualifier,
-// the name the update reads the table by. A star, a column of another relation and a name of three
-// parts are refused.
 func columnOf(raw *pg_query.Node, qualifier string) (string, bool) {
 	ref := raw.GetColumnRef()
 	if !columnReferenceFields.admits(ref.ProtoReflect()) {
@@ -1166,7 +1088,6 @@ func columnOf(raw *pg_query.Node, qualifier string) (string, bool) {
 	return "", false
 }
 
-// sameColumns says whether columns names each column of key once and no other.
 func sameColumns(columns, key []string) bool {
 	if len(columns) != len(key) {
 		return false

@@ -38,7 +38,6 @@ func checkObservedVisits(set fs.FS, observed map[string]graphMigrationObservatio
 
 func assertEmbeddedObserverInventory(t *testing.T, set fs.FS, observed map[string]graphMigrationObservation) {
 	t.Helper()
-	// Embedded directory listing is read directly from migrationFiles, independent of pgmigrate.Load.
 	embedded, err := fs.ReadDir(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatal(err)
@@ -55,8 +54,6 @@ func assertEmbeddedObserverInventory(t *testing.T, set fs.FS, observed map[strin
 			t.Errorf("embedded migrations/%s invented identity=%v marker=%q", entry.Name(), o.identities, o.marker)
 		}
 	}
-	// Skipped-visit controls: omitting either a transactional or non-transactional embedded file,
-	// or skipping a visit inside the observer hook, must fail the inventory naming that file.
 	for _, skipped := range []string{
 		graphProtocolFoundationFile,
 		"20261222175100_baseline.up.sql",

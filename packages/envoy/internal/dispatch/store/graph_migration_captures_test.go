@@ -20,11 +20,6 @@ import (
 //go:embed testdata/graph_counters
 var graphCounterFixtures embed.FS
 
-// Each F1 shape records the actual notices of its own backend(s). Raw SQL and complete replies
-// stay in the test log. Only transaction UUID/xid/time and allocated sequence identifiers are
-// normalized in the replay file, and the server's version to its major version, so a minor
-// release passes and a major one fails; counter values, list order, multiplicity and modes stay
-// exact.
 func accountingCounterStore(t *testing.T, shape string, noticeObservers ...func(*pgconn.Notice)) *Store {
 	t.Helper()
 	var mu sync.Mutex
@@ -47,8 +42,6 @@ func accountingCounterStore(t *testing.T, shape string, noticeObservers ...func(
 		mu.Lock()
 		defer mu.Unlock()
 		if strings.HasPrefix(shape, "carry_after_") && strings.HasPrefix(label, "before ") {
-			// A backend can flush between transactions. Keep the successful observed carry
-			// attempt in the fixture; raw replies from every earlier attempt stay in the log.
 			captures = nil
 		}
 		decoder := json.NewDecoder(strings.NewReader(notice.Message[at+len(separator):]))
@@ -113,8 +106,6 @@ func accountingCounterStore(t *testing.T, shape string, noticeObservers ...func(
 			t.Fatalf("F1 shape %s captured no real server reply", shape)
 		}
 		if shape == "lost_speculative_head_insert_race" {
-			// Which connection loses is immaterial. Keep both real replies, ordered by their
-			// contents; the row's assertions still require two inserts and one deleted loser.
 			slices.Sort(captures)
 		}
 		got := fmt.Sprintf("server_version_major=%s\ntrack_counts=%s\nSQL: %s\n%s\n", serverMajor, trackCounts, accountingEvidenceQuery, strings.Join(captures, "\n"))
