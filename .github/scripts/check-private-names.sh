@@ -105,12 +105,11 @@
 # fourth also read every listed path, directories included, as git and find print it
 # unquoted. The contents read are the listed regular files: a symbolic link is not followed,
 # binary files are skipped (grep -I), and so are lockfiles (bun.lock, go.sum, go.work.sum), whose
-# integrity hashes are random text. With PRIVATE_NAME_FOLLOW_LINKS=yes, which only the Bazel test
-# below sets, a scan of named paths follows links instead (find -L), since every file of a Bazel
-# runfiles tree is a link: it lists a linked directory's entries, and reads a link to a regular
-# file as that file. Such a run exits 2 when it finds no regular file, rather than pass over
-# nothing, and the variable with no named path is refused. Every list and hit is a
-# NUL-terminated record, so a file name
+# integrity hashes are random text. With PRIVATE_NAME_FOLLOW_LINKS=yes, a scan of named paths
+# follows links instead (find -L), since every file of a Bazel runfiles tree is a link: it lists
+# a linked directory's entries, and reads a link to a regular file as that file. Such a run exits
+# 2 when it finds no regular file, or a link that reaches none, and the variable with no named
+# path is refused. Every list and hit is a NUL-terminated record, so a file name
 # holding a ":", a tab or a newline stays whole from its listing to its report. Every hit is
 # printed as its file and line, never its text, and each file and line counts once, however its
 # path prints. A path part that the first two rules match is printed as <name>, and so is every
@@ -121,8 +120,8 @@
 # escaped as GitHub reads a workflow command (a "%", a newline, and in the file a ":" or ","). The
 # only non-zero exits are named hits (1), and a target or search that failed, a term list the
 # event requires and the job did not map, one a public-only run was handed, a `terms` run with
-# no list or beside a public-only one, or a run that follows links with no named path or no
-# regular file under them (2).
+# no list or beside a public-only one, or a run that follows links with no named path, no
+# regular file under them, or a link that reaches no file (2).
 #
 # The rules below are spelled so that no line of this file is refused by them: a line a rule's raw
 # pattern matches, such as a reserved placeholder host, always clears that rule's own allow-list
@@ -305,7 +304,8 @@ if [ "$rules" = terms ] && [ "$public_only" = yes ]; then
 fi
 follow_links=${PRIVATE_NAME_FOLLOW_LINKS:-no}
 case $follow_links in
-  yes | no) ;;
+  no) links=-P ;;
+  yes) links=-L ;;
   *)
     echo "check-private-names: PRIVATE_NAME_FOLLOW_LINKS must be yes or no" >&2
     exit 2
@@ -327,11 +327,12 @@ hits=$(mktemp)
 paths=$(mktemp)
 files=$(mktemp)
 errors=$(mktemp)
+unresolved=$(mktemp)
 patterns_file=$(mktemp)
 # One file for each term's pattern, which term_spans reads alone, so no term reaches grep's
 # arguments, which any process of the job can read.
 pattern_dir=$(mktemp -d)
-trap 'rm -f "$matches" "$hits" "$paths" "$files" "$errors" "$patterns_file"; rm -rf "$pattern_dir"' EXIT
+trap 'rm -f "$matches" "$hits" "$paths" "$files" "$errors" "$unresolved" "$patterns_file"; rm -rf "$pattern_dir"' EXIT
 
 # The characters whose case mapping folds to a letter but which grep's -i does not count beside
 # it, each spelled as its UTF-8 bytes, since a Unicode normaliser rewrites three of them (the
@@ -567,12 +568,11 @@ if [ ${#targets[@]} -eq 0 ]; then
   done < "$paths" > "$files"
   scanned="$entries files in the repository"
 else
-  # Path rules read every entry; content rules read regular files, following links only with
-  # PRIVATE_NAME_FOLLOW_LINKS=yes (find -L), which lists a linked directory's entries too.
-  links=-P
-  if [ "$follow_links" = yes ]; then links=-L; fi
+  # Path rules read every entry; content rules read regular files.
   if ! sanitized find "$links" "${targets[@]}" -print0 > "$paths" ||
-     ! sanitized find "$links" "${targets[@]}" -type f -print0 > "$matches"; then
+     ! sanitized find "$links" "${targets[@]}" -type f -print0 > "$matches" ||
+     { [ "$follow_links" = yes ] &&
+       ! sanitized find -L "${targets[@]}" -type l -print0 > "$unresolved"; }; then
     echo "check-private-names: find failed over the named paths, so their files are unknown" >&2
     exit 2
   fi
@@ -593,6 +593,14 @@ else
   if [ "$follow_links" = yes ] && [ "$regular" -eq 0 ]; then
     echo "check-private-names: no regular file under ${shown[*]}, with links followed" \
       "(PRIVATE_NAME_FOLLOW_LINKS=yes), so there is nothing to scan" >&2
+    exit 2
+  fi
+  # find -L types an entry as a link only where the link reaches no file, which no rule can read.
+  unread=$(tr -cd '\000' < "$unresolved" | wc -c)
+  if [ "$unread" -gt 0 ]; then
+    echo "check-private-names: $unread link(s) under ${shown[*]} reach no file, with links followed" \
+      "(PRIVATE_NAME_FOLLOW_LINKS=yes), so no rule reads what they name:" >&2
+    while IFS= read -r -d '' link; do echo "  $(mask "$link")" >&2; done < "$unresolved"
     exit 2
   fi
 fi
