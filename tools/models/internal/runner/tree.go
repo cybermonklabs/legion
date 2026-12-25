@@ -12,10 +12,18 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/deplibs"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
+
+// cgoTarget is the Lake target that lays out `.lake/build/cgo`, the headers and archives the
+// `leanlink` build of a cgo model's Go tests links outside Bazel. It is no default target of the
+// model's Lake package: `lake build` in a Bazel action does not build it, so the linker script's
+// absolute paths reach no exported `.lake`, and only a run of the models runner builds it.
+const cgoTarget = "cgo"
 
 type treeOptions struct {
 	lean, axioms bool
@@ -56,13 +64,16 @@ func (s *session) linkLeanBuild(ctx context.Context, m manifest.Model, exe, tree
 	}
 	build := filepath.Dir(filepath.Dir(exe))
 	dir := filepath.Dir(filepath.Dir(build))
+	if out := s.capture(ctx, checker.Command{Args: []string{"lake", "build", cgoTarget}, Dir: dir, Env: s.leanEnv, Timeout: 30 * time.Minute}); out.Incomplete() || out.Code != 0 {
+		return fmt.Errorf("lake build %s: %s", cgoTarget, cmp.Or(out.Problem, manifest.OneLine(out.Text+out.Stderr), fmt.Sprintf("exit %d", out.Code)))
+	}
 	source := filepath.Join(build, "cgo")
 	if info, err := os.Stat(source); err != nil || !info.IsDir() {
-		return errors.New("lake build did not produce .lake/build/cgo")
+		return fmt.Errorf("lake build %s did not produce .lake/build/cgo", cgoTarget)
 	}
 	dest := filepath.Join(tree, m.Dir, ".lake", "build", "cgo")
 	if _, err := os.Lstat(dest); errors.Is(err, fs.ErrNotExist) {
-		if err := linkableCgo(source, dest); err != nil {
+		if err := deplibs.LinkableCgo(source, dest); err != nil {
 			os.RemoveAll(dest)
 			return fmt.Errorf("hand Lake's cgo output to the Go link: %w", err)
 		}
@@ -119,8 +130,40 @@ func (s *session) linkLeanBuild(ctx context.Context, m manifest.Model, exe, tree
 			return err
 		}
 	}
-	env["CGO_CFLAGS"] = fmt.Sprintf("%s -DLEGION_LEAN_MODEL_BUILD=H%x", cmp.Or(env["CGO_CFLAGS"], "-O2 -g"), hash.Sum(nil))
+	libraries, err := filepath.Glob(filepath.Join(dest, "lib*.a"))
+	if err != nil {
+		return err
+	}
+	if len(libraries) == 0 {
+		return errors.New("lake build laid out no lib*.a in .lake/build/cgo")
+	}
+	link := []string{cmp.Or(env["CGO_LDFLAGS"], "-O2 -g"), "-Wl,--start-group"}
+	for _, library := range libraries {
+		flag, err := cgoFlag(library)
+		if err != nil {
+			return err
+		}
+		link = append(link, flag)
+	}
+	env["CGO_LDFLAGS"] = strings.Join(append(link, "-Wl,--end-group"), " ")
+	include, err := cgoFlag("-I" + filepath.Join(dest, "include"))
+	if err != nil {
+		return err
+	}
+	env["CGO_CFLAGS"] = fmt.Sprintf("%s %s -DLEGION_LEAN_MODEL_BUILD=H%x", cmp.Or(env["CGO_CFLAGS"], "-O2 -g"), include, hash.Sum(nil))
 	return nil
+}
+
+func cgoFlag(arg string) (string, error) {
+	switch {
+	case !strings.ContainsAny(arg, " \t\n\r'\""):
+		return arg, nil
+	case !strings.Contains(arg, "'"):
+		return "'" + arg + "'", nil
+	case !strings.Contains(arg, `"`):
+		return `"` + arg + `"`, nil
+	}
+	return "", fmt.Errorf("the cgo argument %q holds both quote characters, which go cannot pass to the C toolchain", arg)
 }
 
 func (s *session) quintTree(ctx context.Context, model manifest.Model, opts treeOptions) (string, error) {

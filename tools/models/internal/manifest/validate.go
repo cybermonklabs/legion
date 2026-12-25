@@ -42,13 +42,6 @@ var quintImport = regexp.MustCompile(`//[^\n]*|/\*[\s\S]*?\*/|\bfrom\s+"([^"]+)"
 
 func IsIdent(s string) bool { return identPattern.matches(s) }
 
-func LeanTheoremName(line string) string {
-	if m := theorem.FindStringSubmatch(line); m != nil {
-		return m[1]
-	}
-	return ""
-}
-
 type validator struct {
 	prefix, root, git string
 	record            func(string)

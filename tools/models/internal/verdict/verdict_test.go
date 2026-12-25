@@ -2,6 +2,8 @@ package verdict
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -98,19 +100,19 @@ func TestQuintTestReadsATypeScriptFailureAtVerbosity2(t *testing.T) {
 func TestLeanAttributesOnlyProofFileErrors(t *testing.T) {
 	dir, proofs := t.TempDir(), "Proofs.lean"
 	path := filepath.Join(dir, proofs)
-	const source = "theorem first : True := by\r\n  trivial\rprivate theorem second : True := by\n  trivial\n"
+	const source = "namespace M\r\ntheorem first : True := by\r\n  trivial\rtheorem second : True := by\n  trivial\nend M\n"
 	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out := checker.Output{Text: "header\rerror: Proofs.lean:4:2: unsolved goals\r\n", Code: 1}
+	out := checker.Output{Text: "header\rerror: Proofs.lean:5:2: unsolved goals\r\n", Code: 1}
 	baseline, err := LeanBuild(out, proofs, dir)
-	if err != nil || baseline.Status != NoResult || baseline.Detail != "build failed in second" {
+	if err != nil || baseline.Status != NoResult || baseline.Detail != "build failed in M.second" {
 		t.Fatalf("baseline = %+v, %v", baseline, err)
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, want string }{{"M.first", NoResult}, {"M.second", Fail}} {
+	for _, tc := range []struct{ name, want string }{{"M.first", NoResult}, {"M.second", Fail}, {"second", NoResult}} {
 		if got := TheoremBuild(out, baseline, tc.name); got.Status != tc.want {
 			t.Fatalf("%s: %+v, want %s", tc.name, got, tc.want)
 		}
@@ -122,6 +124,174 @@ func TestLeanAttributesOnlyProofFileErrors(t *testing.T) {
 	}
 	if got := TheoremBuild(out, baseline, "M.second"); got.Status != NoResult || !strings.Contains(got.Detail, "outside Proofs.lean") {
 		t.Fatalf("%+v", got)
+	}
+}
+
+const qualifiedProofs = `import Fixture.Answer
+
+namespace Fixture
+
+/-- The answer adds forty-one.
+    -- not a line comment -/
+@[simp]
+theorem answer_adds (n : UInt32) : answer n = n + 41 := by
+  simp [answer]
+-- a comment at the margin inside the proof
+  rfl
+
+def broken : Nat := "x"
+
+section Inner
+theorem _root_.Top.rooted : True := trivial
+private theorem hidden : True := trivial
+end Inner
+
+namespace Deep.Er
+lemma nested : True := trivial
+end Deep.Er
+
+end Fixture
+
+namespace Other
+
+theorem answer_adds (n : UInt32) : Fixture.answer n = n + 40 := rfl
+
+end Other
+`
+
+func TestLeanBuildCountsAnErrorOnlyInsideTheNamedFullyQualifiedTheorem(t *testing.T) {
+	dir, proofs := t.TempDir(), "Proofs.lean"
+	if err := os.WriteFile(filepath.Join(dir, proofs), []byte(qualifiedProofs), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		line           int
+		failing, other string
+	}{
+		{5, "Fixture.answer_adds", "Other.answer_adds"},
+		{11, "Fixture.answer_adds", "Other.answer_adds"},
+		{16, "Top.rooted", "Fixture.Top.rooted"},
+		{21, "Fixture.Deep.Er.nested", "Fixture.nested"},
+		{28, "Other.answer_adds", "Fixture.answer_adds"},
+	} {
+		out := checker.Output{Text: fmt.Sprintf("error: Proofs.lean:%d:2: unsolved goals\n", tc.line), Code: 1}
+		build, err := LeanBuild(out, proofs, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := TheoremBuild(out, build, tc.failing); got.Status != Fail {
+			t.Errorf("an error at line %d: %s is %+v, want FAIL", tc.line, tc.failing, got)
+		}
+		if got := TheoremBuild(out, build, tc.other); got.Status != NoResult {
+			t.Errorf("an error at line %d: %s is %+v, want NORESULT", tc.line, tc.other, got)
+		}
+	}
+	for _, line := range []int{1, 13, 15, 17} {
+		out := checker.Output{Text: fmt.Sprintf("error: Proofs.lean:%d:20: type mismatch\n", line), Code: 1}
+		build, err := LeanBuild(out, proofs, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := TheoremBuild(out, build, "Fixture.answer_adds"); got.Status != NoResult || got.Detail != fmt.Sprintf("build error in Proofs.lean:%d, which lies in no theorem", line) {
+			t.Errorf("an error at line %d outside every theorem it can name: %+v", line, got)
+		}
+	}
+}
+
+func TestDeclaresTheoremTakesOnlyTheFullyQualifiedName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"Fixture.answer_adds": true, "Other.answer_adds": true, "answer_adds": false, "Fixture.broken": false,
+		"Top.rooted": true, "Fixture.Deep.Er.nested": true, "Deep.Er.nested": false, "Fixture.hidden": false, "hidden": false,
+	} {
+		if got := DeclaresTheorem(qualifiedProofs, name); got != want {
+			t.Errorf("DeclaresTheorem(%s) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestLeanBuildAttributesOnlyWhatOneNamedTheoremHolds(t *testing.T) {
+	for _, tc := range []struct {
+		name, source string
+		line, column int
+		want         string
+	}{
+		{"a def on the theorem's own line", "namespace A\ntheorem t : True := trivial def unrelated : Nat := \"bad\"\nend A\n", 2, 52, ""},
+		{"the theorem before the same-line def", "namespace A\ntheorem t : True := trivial def unrelated : Nat := \"bad\"\nend A\n", 2, 20, "A.t"},
+		{"an indented def after the theorem", "namespace A\ntheorem t : True := trivial\n  def unrelated : Nat := \"bad\"\nend A\n", 3, 25, ""},
+		{"a partial namespace close", "namespace A.B\ntheorem x : True := trivial\nend B\ntheorem chosen : 1 = 2 := rfl\nend A\ntheorem chosen : True := trivial\n", 4, 26, "A.chosen"},
+		{"a scope closed against Lean's rules", "namespace A\ntheorem t : True := sorry\nend B\n", 2, 20, ""},
+		{"a helper after where at column one", "theorem w : True := helper\nwhere\n  helper : True := bad\n", 3, 19, ""},
+		{"a private theorem", "namespace A\nprivate theorem hidden : True := bad\nend A\n", 2, 33, ""},
+		{"the name on the next line", "namespace A\ntheorem\n  nextLine : True := by\n  exact foo\nend A\n", 4, 2, "A.nextLine"},
+		{"a colon against the name", "theorem compact: 1 = 2 := rfl\n", 1, 26, "compact"},
+		{"an inline attribute", "@[simp] theorem s : True := bad\n", 1, 28, "s"},
+		{"the second indented member of mutual", "namespace M\nmutual\n  theorem even : True := trivial\n  theorem odd : True := foo\nend\nend M\n", 4, 24, "M.odd"},
+		{"the first indented member of mutual", "namespace M\nmutual\n  theorem even : True := bad\n  theorem odd : True := trivial\nend\nend M\n", 3, 25, "M.even"},
+		{"a multi-line signature", "namespace A\ntheorem long (n : Nat)\n    (h : n = n) :\n    n = n := by\n  exact bad\nend A\n", 5, 2, "A.long"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "Proofs.lean"), []byte(tc.source), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out := checker.Output{Text: fmt.Sprintf("error: Proofs.lean:%d:%d: type mismatch\n", tc.line, tc.column), Code: 1}
+			build, err := LeanBuild(out, "Proofs.lean", dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := maps.Keys(build.failing)
+			if names := slices.Collect(got); tc.want == "" && len(names) != 0 || tc.want != "" && !slices.Equal(names, []string{tc.want}) {
+				t.Fatalf("the error is credited to %v (%+v), want %q", names, build.Verdict, tc.want)
+			}
+			if tc.want != "" && !DeclaresTheorem(tc.source, tc.want) {
+				t.Errorf("DeclaresTheorem(%s) = false", tc.want)
+			}
+		})
+	}
+}
+
+func TestLeanBuildCreditsNoTheoremForAnErrorAfterACommandAwayFromTheMargin(t *testing.T) {
+	const indented = "namespace A\ntheorem chosen : True := trivial\n  #check unrelatedMissingName\nend A\n"
+	const ambiguous = "build error in Proofs.lean:%d, which lies after the command %s away from the margin, so this scan cannot say which declaration owns it"
+	for _, tc := range []struct {
+		name, source string
+		line, column int
+		want, detail string
+	}{
+		{"an indented #check of a missing name", indented, 3, 9, "", fmt.Sprintf(ambiguous, 3, "#check")},
+		{"the theorem before the indented command", indented, 2, 25, "A.chosen", ""},
+		{"a #check on the theorem's own line", "theorem chosen : True := trivial #check unrelatedMissingName\n", 1, 39, "", fmt.Sprintf(ambiguous, 1, "#check")},
+		{"an indented set_option", "theorem chosen : True := by\n  set_option maxHeartbeats 1 in\n  exact bad\n", 3, 8, "", fmt.Sprintf(ambiguous, 3, "set_option")},
+		{"a command at the margin", "theorem chosen : True := trivial\n#check unrelatedMissingName\n", 2, 7, "", "build error in Proofs.lean:2, which lies in no theorem"},
+		{"an include after the theorem", "namespace A\ntheorem chosen : True := trivial\ninclude absent\nend A\n", 3, 0, "",
+			"build error in Proofs.lean:3, which lies after include at the margin, which this scan cannot tell apart from a command that ends the declaration above it, so it cannot say which declaration owns it"},
+		{"the theorem before the include", "namespace A\ntheorem chosen : True := trivial\ninclude absent\nend A\n", 2, 25, "A.chosen", ""},
+		{"an omit after the theorem", "theorem chosen : True := trivial\nomit [Inhabited α] in\ntheorem later : True := bad\n", 2, 0, "",
+			"build error in Proofs.lean:2, which lies after omit at the margin, which this scan cannot tell apart from a command that ends the declaration above it, so it cannot say which declaration owns it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "Proofs.lean"), []byte(tc.source), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out := checker.Output{Text: fmt.Sprintf("error: Proofs.lean:%d:%d: unknown identifier 'unrelatedMissingName'\n", tc.line, tc.column), Code: 1}
+			build, err := LeanBuild(out, "Proofs.lean", dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names := slices.Collect(maps.Keys(build.failing))
+			if tc.want == "" && len(names) != 0 || tc.want != "" && !slices.Equal(names, []string{tc.want}) {
+				t.Fatalf("the error is credited to %v (%+v), want %q", names, build.Verdict, tc.want)
+			}
+			if tc.want == "" && build.Detail != tc.detail {
+				t.Errorf("the verdict is %+v, want the detail %q", build.Verdict, tc.detail)
+			}
+			if tc.want != "" {
+				if got := TheoremBuild(out, build, tc.want); got.Status != Fail {
+					t.Errorf("%s is %+v, want %s", tc.want, got, Fail)
+				}
+			}
+		})
 	}
 }
 

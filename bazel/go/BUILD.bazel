@@ -193,6 +193,7 @@ go_sdk_command(
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//tools/models:__subpackages__",
     ],
 )
 

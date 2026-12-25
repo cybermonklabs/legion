@@ -1,0 +1,11 @@
+diff --git a/tools/models/leanfixture/lean/LeanFixture/Answer.lean b/tools/models/leanfixture/lean/LeanFixture/Answer.lean
+--- a/tools/models/leanfixture/lean/LeanFixture/Answer.lean
++++ b/tools/models/leanfixture/lean/LeanFixture/Answer.lean
+@@ -1,6 +1,6 @@
+ namespace LeanFixture
+ 
+ @[export lean_leanfixture_answer]
+-def answer (n : UInt32) : UInt32 := n + 41
++def answer (n : UInt32) : UInt32 := n + 42
+ 
+ end LeanFixture

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/deplibs/deplibstest"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
@@ -47,8 +48,6 @@ func linkedLeanFixture(t *testing.T) (Runner, selection.Model, *bytes.Buffer, *b
 	file(t, r.Root, "lean/link.go", `//go:build leanlink
 
 package model
-// #cgo CFLAGS: -I${SRCDIR}/.lake/build/cgo/include
-// #cgo LDFLAGS: -L${SRCDIR}/.lake/build/cgo -lmodel -lanswer
 // #include "answer.h"
 // extern int legion_named_answer;
 // extern int legion_direct_answer;
@@ -63,7 +62,8 @@ func TestComparison(t *testing.T) {
 `)
 	omitFaultLibrary := false
 	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-		if !slices.Equal(c.Args, []string{"lake", "build"}) {
+		build, cgo := slices.Equal(c.Args, []string{"lake", "build"}), slices.Equal(c.Args, []string{"lake", "build", "cgo"})
+		if !build && !cgo {
 			return checker.Capture(ctx, c)
 		}
 		b, err := os.ReadFile(filepath.Join(c.Dir, "..", "wire", "answer.h"))
@@ -73,8 +73,9 @@ func TestComparison(t *testing.T) {
 		if deep, err := os.ReadFile(filepath.Join(c.Dir, "..", "wire", "deep.h")); err == nil {
 			b = deep
 		}
-		file(t, c.Dir, ".lake/build/bin/airlock-model", "")
-		if !omitFaultLibrary || string(b) == "#define ANSWER 42\n" {
+		if build {
+			file(t, c.Dir, ".lake/build/bin/airlock-model", "")
+		} else if !omitFaultLibrary || string(b) == "#define ANSWER 42\n" {
 			writeLakeCgo(t, c.Dir, string(b))
 		}
 		return checker.Output{Text: "Build completed successfully.\n"}
@@ -82,10 +83,88 @@ func TestComparison(t *testing.T) {
 	return r, m, out, &omitFaultLibrary
 }
 
+// TestTheCgoLayoutComesFromItsOwnLakeTarget is the control of the standalone cgo layout: the Lake
+// package lays `.lake/build/cgo` out under its own target, which is no default target, so a run
+// that does not build that target by name finds no layout at all. The fake lake here writes the
+// layout for `lake build cgo` alone, as the fixture model's Lake package does.
+func TestTheCgoLayoutComesFromItsOwnLakeTarget(t *testing.T) {
+	t.Run("the run builds the target by name", func(t *testing.T) {
+		r, m, out, _ := linkedLeanFixture(t)
+		var targets []string
+		capture := r.Capture
+		r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+			if c.Args[0] == "lake" {
+				targets = append(targets, strings.Join(c.Args, " "))
+			}
+			return capture(ctx, c)
+		}
+		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 0)
+		if !slices.Contains(targets, "lake build cgo") || !strings.Contains(out.String(), "PASS airlock agrees go-tests") {
+			t.Fatalf("lake calls %v:\n%s", targets, out)
+		}
+	})
+	t.Run("a cgo target that fails is no result", func(t *testing.T) {
+		r, m, out, _ := linkedLeanFixture(t)
+		capture := r.Capture
+		r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+			if slices.Equal(c.Args, []string{"lake", "build", "cgo"}) {
+				return checker.Output{Code: 1, Text: "error: no such target: cgo\n"}
+			}
+			return capture(ctx, c)
+		}
+		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 1)
+		if !strings.Contains(out.String(), "NORESULT airlock agrees go-tests: lake build cgo: error: no such target: cgo") {
+			t.Fatalf("a failed cgo target:\n%s", out)
+		}
+	})
+}
+
 func TestLinkedLeanBuildGoLinksTheLakeOutput(t *testing.T) {
 	r, m, _, _ := linkedLeanFixture(t)
 	if err := r.BuildGo(t.Context(), []manifest.Model{m.Model}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCgoFlagQuotesAnArgumentGoWouldSplit(t *testing.T) {
+	for arg, want := range map[string]string{"/a/libm.a": "/a/libm.a", "/a b/libm.a": "'/a b/libm.a'", "/a b/it's.a": `"/a b/it's.a"`} {
+		if got, err := cgoFlag(arg); err != nil || got != want {
+			t.Errorf("cgoFlag(%q) = %q, %v; want %q", arg, got, err, want)
+		}
+	}
+	if got, err := cgoFlag(`/a b/it's "x".a`); err == nil {
+		t.Errorf("cgoFlag of both quotes = %q, want an error", got)
+	}
+}
+
+func TestTheCgoLinkFlagsGroupEveryLakeArchive(t *testing.T) {
+	r, m, _, _ := linkedLeanFixture(t)
+	capture := r.Capture
+	var flags string
+	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		out := capture(ctx, c)
+		if c.Args[0] == "go" && c.Env["CGO_LDFLAGS"] != "" {
+			flags = c.Env["CGO_LDFLAGS"]
+		}
+		return out
+	}
+	if err := r.BuildGo(t.Context(), []manifest.Model{m.Model}); err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(flags)
+	start, end := slices.Index(fields, "-Wl,--start-group"), slices.Index(fields, "-Wl,--end-group")
+	archives := 0
+	for i, field := range fields {
+		if !strings.HasSuffix(field, ".a") {
+			continue
+		}
+		archives++
+		if start < 0 || end < 0 || i < start || i > end {
+			t.Errorf("CGO_LDFLAGS %q leaves %s outside a linker group", flags, field)
+		}
+	}
+	if archives == 0 || end != len(fields)-1 {
+		t.Fatalf("CGO_LDFLAGS %q holds %d archives, want each one in a group that ends the flags", flags, archives)
 	}
 }
 
@@ -118,7 +197,7 @@ func TestLeanGoCheckCompilesAgainstLakeOutput(t *testing.T) {
 		out.Reset()
 		*omitFaultLibrary = true
 		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 1)
-		if !strings.Contains(out.String(), "lake build did not produce .lake/build/cgo") {
+		if !strings.Contains(out.String(), "lake build cgo did not produce .lake/build/cgo") {
 			t.Fatal(out)
 		}
 	})
@@ -129,7 +208,7 @@ func TestAFailedCgoHandOffFailsEveryEntryOfItsTree(t *testing.T) {
 	capture := r.Capture
 	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 		got := capture(ctx, c)
-		if slices.Equal(c.Args, []string{"lake", "build"}) {
+		if slices.Equal(c.Args, []string{"lake", "build", "cgo"}) {
 			file(t, c.Dir, ".lake/build/cgo/libzz.a", "!<arch>\nbad")
 		}
 		return got
@@ -190,15 +269,19 @@ func TestLinkedLeanFaultsStayWithinTheirInputs(t *testing.T) {
 			}
 			linked := r
 			linked.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-				if !slices.Equal(c.Args, []string{"lake", "build"}) {
+				build, cgo := slices.Equal(c.Args, []string{"lake", "build"}), slices.Equal(c.Args, []string{"lake", "build", "cgo"})
+				if !build && !cgo {
 					return checker.Capture(ctx, c)
 				}
 				b, err := os.ReadFile(filepath.Join(c.Dir, "..", source))
 				if err != nil {
 					return checker.Output{Code: 1, Text: err.Error()}
 				}
-				file(t, c.Dir, ".lake/build/bin/airlock-model", "")
-				writeLakeCgo(t, c.Dir, string(b))
+				if build {
+					file(t, c.Dir, ".lake/build/bin/airlock-model", "")
+				} else {
+					writeLakeCgo(t, c.Dir, string(b))
+				}
 				return checker.Output{Text: "Build completed successfully.\n"}
 			}
 			loaded := loadLeanCgoFixture(t, r.Root, source, `--- a/shared/answer.h
@@ -264,8 +347,8 @@ func writeLakeCgo(t *testing.T, dir, header string) {
 	t.Helper()
 	file(t, dir, ".lake/build/cgo/include/answer.h", header)
 	named := filepath.Join(dir, ".lake", "toolchain", "libnamed.a")
-	file(t, dir, ".lake/toolchain/libnamed.a", string(archive(t, member{"named.o", "legion_named_answer", dataObject(t, "legion_named_answer", 42, "legion_lean_missing_named")})))
-	file(t, dir, ".lake/build/cgo/libanswer.a", string(archive(t, member{"answer.o", "legion_direct_answer", dataObject(t, "legion_direct_answer", 42, "legion_lean_missing_direct")})))
+	file(t, dir, ".lake/toolchain/libnamed.a", string(deplibstest.Archive(t, deplibstest.Member{Name: "named.o", Symbol: "legion_named_answer", Object: deplibstest.DataObject(t, "legion_named_answer", 42, "legion_lean_missing_named")})))
+	file(t, dir, ".lake/build/cgo/libanswer.a", string(deplibstest.Archive(t, deplibstest.Member{Name: "answer.o", Symbol: "legion_direct_answer", Object: deplibstest.DataObject(t, "legion_direct_answer", 42, "legion_lean_missing_direct")})))
 	file(t, dir, ".lake/build/cgo/libmodel.a", "GROUP ( "+named+" )\n")
 }
 

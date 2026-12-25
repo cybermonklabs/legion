@@ -145,8 +145,9 @@ type Depth struct {
 }
 
 type Leg struct {
-	Name   string
-	Stages []string
+	Name    string
+	Stages  []string
+	GoTests []string
 }
 
 func (d Depth) Leg(name string) (Leg, bool) {
@@ -243,7 +244,9 @@ func runnerDepth(o object) Depth {
 	}
 	var legs []Leg
 	if o.has("legs") {
-		legs = array(o, "legs", func(l object) Leg { return Leg{Name: l.text("name"), Stages: texts(l, "stages")} })
+		legs = array(o, "legs", func(l object) Leg {
+			return Leg{Name: l.text("name"), Stages: texts(l, "stages"), GoTests: texts(l, "go_tests")}
+		})
 	}
 	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Faults: faults, Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit"), Legs: legs}
 }
