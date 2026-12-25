@@ -133,15 +133,193 @@ func partRows(ctx context.Context, admin *telemetry.Client, tables []string) ([]
 	return decodeRows[partCount](text)
 }
 
+type storedColumnPart struct {
+	Table  string `json:"table"`
+	Part   string `json:"name"`
+	Column string `json:"column"`
+	Type   string `json:"type"`
+	Rows   uint64 `json:"rows"`
+}
+
+func checkStoredClocks(ctx context.Context, admin *telemetry.Client, expected []partCount, buildStart int64) error {
+	text, err := admin.Query(ctx, `SELECT table, name, column, type, rows FROM system.parts_columns
+		WHERE database = 'events' AND active AND rows > 0 ORDER BY table, column, type, name FORMAT JSONEachRow`)
+	if err != nil {
+		return fmt.Errorf("list physical columns for the fixture clock check: %w", err)
+	}
+	columns, err := decodeRows[storedColumnPart](text)
+	if err != nil {
+		return fmt.Errorf("decode physical columns for the fixture clock check: %w", err)
+	}
+	fence := fmt.Sprintf("toDateTime(%d, 'UTC')", buildStart)
+	for _, table := range expected {
+		if table.Table == timelineChanges {
+			continue
+		}
+		end := 0
+		for end < len(columns) && columns[end].Table == table.Table {
+			end++
+		}
+		if err := checkTableClocks(ctx, admin, table, columns[:end], fence); err != nil {
+			return err
+		}
+		columns = columns[end:]
+	}
+	if len(columns) != 0 {
+		return fmt.Errorf("fixture clock check: events.%s has columns in active parts but no matching part count", columns[0].Table)
+	}
+	return nil
+}
+
+func checkTableClocks(ctx context.Context, admin *telemetry.Client, table partCount, columns []storedColumnPart, fence string) error {
+	parts := make(map[string]uint64)
+	for _, column := range columns {
+		if column.Part == "" || column.Column == "" || column.Type == "" || column.Rows == 0 {
+			return fmt.Errorf("fixture clock check: incomplete physical column metadata for events.%s.%s", table.Table, column.Column)
+		}
+		parts[column.Part] = column.Rows
+	}
+	var rows uint64
+	for _, count := range parts {
+		rows += count
+	}
+	if rows != table.Rows {
+		return fmt.Errorf("fixture clock check: events.%s column catalogue covers %d rows, want %d active part rows", table.Table, rows, table.Rows)
+	}
+
+	selects := []string{"count()"}
+	var checked []string
+	for len(columns) != 0 {
+		column := columns[0]
+		end := 1
+		for end < len(columns) && columns[end].Column == column.Column && columns[end].Type == column.Type {
+			end++
+		}
+		predicate, err := storedClockPredicate(identifier(column.Column), column.Type, fence, 0)
+		if err != nil {
+			return fmt.Errorf("fixture clock check: events.%s.%s: %w", table.Table, column.Column, err)
+		}
+		if predicate != "" {
+			if end != len(parts) {
+				names := make([]string, 0, end)
+				for _, part := range columns[:end] {
+					names = append(names, literal(part.Part))
+				}
+				predicate = "_part IN (" + strings.Join(names, ", ") + ") AND (" + predicate + ")"
+			}
+			selects = append(selects, "countIf("+predicate+")")
+			checked = append(checked, column.Column)
+		}
+		columns = columns[end:]
+	}
+	if len(checked) == 0 {
+		return nil
+	}
+	text, err := admin.Query(ctx, "SELECT "+strings.Join(selects, ", ")+" FROM events."+identifier(table.Table)+
+		" SETTINGS optimize_use_projections = 0, apply_deleted_mask = 0 FORMAT JSONCompactEachRow")
+	if err != nil {
+		return fmt.Errorf("scan events.%s for fixture clock values in %v: %w", table.Table, checked, err)
+	}
+	counts, err := decodeRows[[]uint64](text)
+	if err != nil {
+		return fmt.Errorf("decode fixture clock counts for events.%s: %w", table.Table, err)
+	}
+	if len(counts) != 1 || len(counts[0]) != len(selects) {
+		return fmt.Errorf("fixture clock check: events.%s did not return one count per check and a row count", table.Table)
+	}
+	if counts[0][0] != table.Rows {
+		return fmt.Errorf("fixture clock check: events.%s scan read %d rows, want %d active part rows", table.Table, counts[0][0], table.Rows)
+	}
+	for i, name := range checked {
+		if count := counts[0][i+1]; count != 0 {
+			return fmt.Errorf("fixture clock check: events.%s.%s has %d rows with timestamps at or after the build-start fence", table.Table, name, count)
+		}
+	}
+	return nil
+}
+
+const typeQuoted = "'(?:[^'\\\\]|\\\\.)*'|`(?:[^`\\\\]|\\\\.)*`|\"(?:[^\"\\\\]|\\\\.)*\""
+
+var typeDelimiter = regexp.MustCompile(typeQuoted + `|[(),]`)
+var tupleMemberName = regexp.MustCompile(`^(?:[[:word:]]+|` + typeQuoted + `) `)
+var dateType = regexp.MustCompile(typeQuoted + `|\b(DateTime64|DateTime|Date32|Date)\b`)
+
+func storedClockPredicate(value, typ, fence string, depth int) (string, error) {
+	if !strings.Contains(typ, "Date") {
+		return "", nil
+	}
+	base, args, _ := strings.Cut(typ, "(")
+	args = strings.TrimSuffix(args, ")")
+	switch base {
+	case "DateTime", "DateTime64":
+		return "ifNull(" + value + " >= " + fence + ", 0)", nil
+	case "Date", "Date32":
+		return "ifNull(" + value + " >= toDate32(" + fence + "), 0)", nil
+	case "Nullable", "LowCardinality":
+		return storedClockPredicate(value, args, fence, depth)
+	case "SimpleAggregateFunction":
+		types := splitTupleTypes(args)
+		if len(types) != 2 {
+			return "", fmt.Errorf("cannot inspect timestamps in stored type %s", typ)
+		}
+		return storedClockPredicate(value, types[1], fence, depth)
+	case "Array":
+		element := fmt.Sprintf("v%d", depth)
+		predicate, err := storedClockPredicate(element, args, fence, depth+1)
+		if err != nil || predicate == "" {
+			return predicate, err
+		}
+		return "arrayExists(" + element + " -> " + predicate + ", " + value + ")", nil
+	case "Tuple":
+		var predicates []string
+		for i, member := range splitTupleTypes(args) {
+			member = strings.TrimPrefix(member, tupleMemberName.FindString(member))
+			predicate, err := storedClockPredicate(fmt.Sprintf("tupleElement(%s, %d)", value, i+1), member, fence, depth)
+			if err != nil {
+				return "", err
+			}
+			if predicate != "" {
+				predicates = append(predicates, predicate)
+			}
+		}
+		return strings.Join(predicates, " OR "), nil
+	default:
+		for _, match := range dateType.FindAllStringSubmatchIndex(typ, -1) {
+			if match[2] >= 0 {
+				return "", fmt.Errorf("cannot inspect timestamps in stored type %s", typ)
+			}
+		}
+		return "", nil
+	}
+}
+
+func splitTupleTypes(args string) []string {
+	var types []string
+	start, depth := 0, 0
+	for _, token := range typeDelimiter.FindAllStringIndex(args, -1) {
+		switch args[token[0]:token[1]] {
+		case "(":
+			depth++
+		case ")":
+			depth--
+		case ",":
+			if depth == 0 {
+				types = append(types, strings.TrimSpace(args[start:token[0]]))
+				start = token[1]
+			}
+		}
+	}
+	return append(types, strings.TrimSpace(args[start:]))
+}
+
+var quoteIdentifier = strings.NewReplacer(`\`, `\\`, "`", "\\`")
+
+func identifier(name string) string {
+	return "`" + quoteIdentifier.Replace(name) + "`"
+}
+
 func prepareBackup(ctx context.Context, admin *telemetry.Client) (startup, error) {
 	var boot startup
-	unknown, err := admin.Query(ctx, "SELECT name FROM system.tables WHERE database = 'events' AND NOT startsWith(toString(uuid), '"+fixtureIDPrefix+"') ORDER BY name FORMAT TabSeparated")
-	if err != nil {
-		return boot, err
-	}
-	if unknown != "" {
-		return boot, fmt.Errorf("tables with unpinned fixture identities: %s", unknown)
-	}
 	roles := []string{telemetry.RoleReader, telemetry.RoleDispatchReader, telemetry.RoleBusWriter}
 	for _, role := range roles {
 		definition, err := queryLines(ctx, admin, "SHOW CREATE ROLE "+role)
@@ -190,7 +368,14 @@ func prepareBackup(ctx context.Context, admin *telemetry.Client) (startup, error
 	return boot, nil
 }
 
-func writeBackup(ctx context.Context, admin *telemetry.Client, out string, boot startup) error {
+func writeBackup(ctx context.Context, admin *telemetry.Client, out string, boot startup, buildStart int64) error {
+	unknown, err := admin.Query(ctx, "SELECT name FROM system.tables WHERE database = 'events' AND NOT startsWith(toString(uuid), '"+fixtureIDPrefix+"') ORDER BY name FORMAT TabSeparated")
+	if err != nil {
+		return err
+	}
+	if unknown != "" {
+		return fmt.Errorf("tables with unpinned fixture identities: %s", unknown)
+	}
 	rows, err := partRows(ctx, admin, nil)
 	if err != nil {
 		return err
@@ -209,6 +394,9 @@ func writeBackup(ctx context.Context, admin *telemetry.Client, out string, boot 
 		if err := admin.Exec(ctx, "TRUNCATE TABLE events."+timelineChanges+" SYNC"); err != nil {
 			return err
 		}
+	}
+	if err := checkStoredClocks(ctx, admin, rows, buildStart); err != nil {
+		return err
 	}
 	if err := admin.Exec(ctx, "BACKUP DATABASE events TO "+backupLocation+" SETTINGS id = 'storestate', backup_uuid = '"+fixtureIDPrefix+"000000000000'"); err != nil {
 		return err

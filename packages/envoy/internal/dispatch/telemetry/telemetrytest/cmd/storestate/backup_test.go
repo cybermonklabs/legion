@@ -57,6 +57,54 @@ func TestFixtureIdentitiesKeepNamesAndDistinctReplacements(t *testing.T) {
 	}
 }
 
+func TestStoredClockPredicate(t *testing.T) {
+	tests := []struct {
+		name, typ, want string
+		refuses         bool
+	}{
+		{
+			name: "nullable timestamp",
+			typ:  "LowCardinality(Nullable(DateTime('UTC')))",
+			want: "ifNull(col >= fence, 0)",
+		},
+		{
+			name: "stored aggregate value",
+			typ:  "SimpleAggregateFunction(min, DateTime64(3, 'UTC'))",
+			want: "ifNull(col >= fence, 0)",
+		},
+		{
+			name: "date",
+			typ:  "Date32",
+			want: "ifNull(col >= toDate32(fence), 0)",
+		},
+		{
+			name: "nested timestamp",
+			typ:  "Array(Tuple(`note, other` Enum8('DateTime' = 1, 'none' = 2), at Array(Nullable(DateTime64(9, 'UTC')))))",
+			want: "arrayExists(v0 -> arrayExists(v1 -> ifNull(v1 >= fence, 0), tupleElement(v0, 2)), col)",
+		},
+		{
+			name: "type names used as data",
+			typ:  "Tuple(Date String, value Enum8('DateTime64' = 1))",
+		},
+		{
+			name:    "opaque timestamp state",
+			typ:     "Tuple(recorded_at DateTime, opaque AggregateFunction(argMax, DateTime, UInt64))",
+			refuses: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := storedClockPredicate("col", tt.typ, "fence", 0)
+			if (err != nil) != tt.refuses {
+				t.Fatalf("type %s: got error %v, want refusal %t", tt.typ, err, tt.refuses)
+			}
+			if got != tt.want {
+				t.Fatalf("type %s: predicate %q, want %q", tt.typ, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestAProcessThatExitsBeforePingReturnsAnError(t *testing.T) {
 	log, err := os.CreateTemp(t.TempDir(), "server-log")
 	if err != nil {

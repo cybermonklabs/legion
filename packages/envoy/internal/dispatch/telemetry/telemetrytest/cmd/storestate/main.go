@@ -49,6 +49,7 @@ func run() error {
 		}
 		return restoreBackup(context.Background(), *endpoint, *restore)
 	}
+	buildStart := time.Now().Unix()
 	paths := map[string]*string{"launcher": launcher, "clickhouse": clickhouse, "config": config, "users": users,
 		"fixture-config": fixtureConfig, "fixture-users": fixtureUsers, "out": out}
 	for name, path := range paths {
@@ -123,7 +124,7 @@ func run() error {
 				return err
 			}
 		}
-		return writeBackup(ctx, admin, *out, boot)
+		return writeBackup(ctx, admin, *out, boot, buildStart)
 	}
 	source := append(slices.Clone(env), "TEST_TMPDIR="+filepath.Join(logs, "source"),
 		"CLICKHOUSE_INTERSERVER_PORT="+ports[4], "CLICKHOUSE_PAUSE_VIEWS=1")

@@ -57,4 +57,7 @@ These outputs do not contain a server's data directory, stored password hashes o
 Each service restores its own replicated store and Keeper state before answering its health check.
 It checks the restored rows and refreshes the snapshots that depend on the current time without rerunning the migrations or the volume fill.
 The startup file carries the seeded timeline changes without the build server's write times, so the restored server timestamps those rows itself.
+After that extraction, the fixture builder rejects values at or after its start time in timestamp and date fields stored in active `events` parts from the MergeTree engine family.
+It compares `DateTime` and `DateTime64` to the start second, and `Date` and `Date32` to that UTC day, including values in nullable fields, arrays and tuples.
+It refuses stored types with declared timestamp fields it cannot inspect. It ignores views, aliases, and values synthesized for columns absent from a part. It cannot detect timestamps stored as text, numbers, or dynamically typed values, or values older than the cutoff.
 Compare the output tree's paths and file digests from independent cache-cold builds when you change how this fixture is made; a successful restore alone cannot detect bytes that vary across nodes.
