@@ -1244,61 +1244,13 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 	if len(sched.Roles) > 0 && opts.BindRole == nil {
 		return nil, errors.New("schedule: roles need a role-binding executor")
 	}
-	runBounded := func(n int, fn func(int) error) error {
-		if n == 0 {
-			return nil
-		}
-		workers := min(max(opts.StartConcurrency, 1), n)
-		if workers == 1 {
-			for i := range n {
-				if err := fn(i); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-		workCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		ch := make(chan int, n)
-		for i := range n {
-			ch <- i
-		}
-		close(ch)
-		var (
-			mu       sync.Mutex
-			firstErr error
-			wg       sync.WaitGroup
-		)
-		for range workers {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for idx := range ch {
-					if workCtx.Err() != nil {
-						return
-					}
-					if err := fn(idx); err != nil {
-						mu.Lock()
-						if firstErr == nil {
-							firstErr = err
-							cancel()
-						}
-						mu.Unlock()
-						return
-					}
-				}
-			}()
-		}
-		wg.Wait()
-		return firstErr
-	}
-	if err := runBounded(len(specs), func(i int) error {
+	if err := runBounded(ctx, len(specs), opts.StartConcurrency, func(i int) error {
 		return sessions.StartSession(ctx, specs[i])
 	}); err != nil {
 		return nil, err
 	}
 	e.SessionSpecs = append(e.SessionSpecs, specs...)
-	if err := runBounded(len(sched.Roles), func(i int) error {
+	if err := runBounded(ctx, len(sched.Roles), opts.StartConcurrency, func(i int) error {
 		role := sched.Roles[i]
 		return opts.BindRole(ctx, scheduleRoleID(role.ID), ids[role.Session])
 	}); err != nil {
@@ -1424,6 +1376,59 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 		}
 	}
 	return records, e.sleep(ctx, start.Add(sched.Duration).Sub(e.now()))
+}
+
+// runBounded runs fn for each of 0 to n-1, at most workers of them at once, and one after another
+// where workers is 1 or less. The first error stops the rest: no fn starts after it, those running
+// end, and it is the answer; where ctx ends first, its error is.
+func runBounded(ctx context.Context, n, workers int, fn func(int) error) error {
+	if n == 0 {
+		return nil
+	}
+	workers = min(max(workers, 1), n)
+	if workers == 1 {
+		for i := range n {
+			if err := fn(i); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	work, cancel := context.WithCancel(ctx)
+	defer cancel()
+	next := make(chan int, n)
+	for i := range n {
+		next <- i
+	}
+	close(next)
+	var (
+		mu       sync.Mutex
+		firstErr error
+		running  sync.WaitGroup
+	)
+	for range workers {
+		running.Go(func() {
+			for i := range next {
+				if work.Err() != nil {
+					return
+				}
+				if err := fn(i); err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = err
+						cancel()
+					}
+					mu.Unlock()
+					return
+				}
+			}
+		})
+	}
+	running.Wait()
+	if firstErr == nil {
+		return ctx.Err()
+	}
+	return firstErr
 }
 
 func scheduleTopics(count int) []string {

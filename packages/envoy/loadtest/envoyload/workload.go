@@ -3901,21 +3901,29 @@ func (w *loadWorkload) recordedSessions() *workloadSessions {
 	return w.abandoned
 }
 
-// workloadSessionConcurrency bounds parallel session starts and role binds, so 2,169 sessions
-// start well within the ramp without saturating NATS JetStream consumer creation, and is the
-// default of knob drop_concurrency, the stops of the sessions a step drops (dropConcurrency).
+// workloadSessionConcurrency bounds the listener's parallel session starts and role binds, so
+// 2,169 sessions start well within the ramp without saturating NATS JetStream consumer creation.
 const workloadSessionConcurrency = 4
+
+// startConcurrency is how many of a step's session starts, carries and role binds run at once:
+// nativeStartConcurrency on a native run, workloadSessionConcurrency on the listener.
+func (w *loadWorkload) startConcurrency() int {
+	if w.native != nil {
+		return nativeStartConcurrency
+	}
+	return workloadSessionConcurrency
+}
 
 // maxDropConcurrency is the most stops of a step's drops knob drop_concurrency lets run at once.
 const maxDropConcurrency = 64
 
 // dropConcurrency is knob drop_concurrency of knobs: how many of the sessions a step drops stop at
-// once, an integer from 1 to maxDropConcurrency, and workloadSessionConcurrency where knobs name
-// none (README "Knobs").
-func dropConcurrency(knobs map[string]any) (int, error) {
+// once, an integer from 1 to maxDropConcurrency, and the run's start concurrency, def, where knobs
+// name none (README "Knobs").
+func dropConcurrency(knobs map[string]any, def int) (int, error) {
 	value, ok := knobs["drop_concurrency"]
 	if !ok {
-		return workloadSessionConcurrency, nil
+		return def, nil
 	}
 	n, err := knobCount(value)
 	if err != nil || n < 1 || n > maxDropConcurrency {
@@ -3942,8 +3950,8 @@ type workloadDriver interface {
 }
 
 // workloadSessions is the run's sessions, which carry from step to step. mu guards specs, roles,
-// registrations, step, preparing and dropStops, since the schedule starts sessions and binds roles
-// concurrently (StartConcurrency).
+// registrations, step, preparing, dropStops and the starts' times, since the schedule starts
+// sessions and binds roles concurrently (StartConcurrency).
 type workloadSessions struct {
 	workloadDriver
 	work    *loadWorkload
@@ -3961,6 +3969,58 @@ type workloadSessions struct {
 	// begun after them, does not hold; the phase record's session_stops holds them before the
 	// record period's own.
 	dropStops []StopTranscript
+	// startsBegan and startsEnded are when the first of the current step's starts and carries
+	// before its clock began and the last ended, and startMS each one's time (sessionStart).
+	startsBegan, startsEnded time.Time
+	startMS                  []float64
+}
+
+// SessionStartRecord is how a step started its sessions before its clock, the phase record's
+// session_start (README "The native driver"): the most starts and carries it ran at once, how many
+// sessions it started or carried, when the first began and the last ended and that span in
+// seconds, their rate a second over it, and each one's time.
+type SessionStartRecord struct {
+	Concurrency int            `json:"concurrency"`
+	Sessions    int            `json:"sessions"`
+	BeganAt     *time.Time     `json:"began_at"`
+	EndedAt     *time.Time     `json:"ended_at"`
+	DurationS   float64        `json:"duration_s"`
+	PerS        *float64       `json:"per_s"`
+	Latency     LatencySummary `json:"latency"`
+}
+
+// sessionStart is the current step's SessionStartRecord, its starts run at most concurrency at
+// once.
+func (s *workloadSessions) sessionStart(concurrency int) SessionStartRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := SessionStartRecord{Concurrency: concurrency, Sessions: s.step.Started + s.step.Carried, Latency: latencySummary(slices.Clone(s.startMS))}
+	if !s.startsBegan.IsZero() {
+		began, ended := s.startsBegan.UTC(), s.startsEnded.UTC()
+		r.BeganAt, r.EndedAt, r.DurationS = &began, &ended, ended.Sub(began).Seconds()
+		if r.DurationS > 0 {
+			r.PerS = new(float64(r.Sessions) / r.DurationS)
+		}
+	}
+	return r
+}
+
+// timeStart keeps the time of a start or carry of the step's preparation that began at began and
+// ends now.
+func (s *workloadSessions) timeStart(began time.Time) {
+	ended := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.preparing {
+		return
+	}
+	if s.startsBegan.IsZero() || began.Before(s.startsBegan) {
+		s.startsBegan = began
+	}
+	if ended.After(s.startsEnded) {
+		s.startsEnded = ended
+	}
+	s.startMS = append(s.startMS, float64(ended.Sub(began))/float64(time.Millisecond))
 }
 
 func (s *workloadSessions) admitter() (frameAdmitter, bool) {
@@ -4005,6 +4065,7 @@ const keepAliveBound = contracts.SessionLiveWindow - DefaultRegistrationInterval
 // interval. A session that runs from an earlier step is not started again but reconciled with spec
 // (carrySession).
 func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) error {
+	began := time.Now()
 	if digits, ok := strings.CutPrefix(spec.ID, scheduleSessionPrefix); ok {
 		number, err := strconv.Atoi(digits)
 		if err != nil {
@@ -4040,7 +4101,11 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 	current, carried := s.specs[spec.ID]
 	s.mu.Unlock()
 	if carried {
-		return s.carrySession(ctx, current, spec)
+		if err := s.carrySession(ctx, current, spec); err != nil {
+			return err
+		}
+		s.timeStart(began)
+		return nil
 	}
 	start := spec
 	start.RegistrationInterval = keepAliveInterval(spec.RegistrationInterval)
@@ -4054,6 +4119,7 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 		s.work.progress.started()
 	}
 	s.mu.Unlock()
+	s.timeStart(began)
 	s.work.tracker.RecordSessionStart(time.Now().UTC())
 	s.work.ledger.PutSession(SessionRecord{SessionID: spec.ID, Topics: spec.Topics, State: SessionLive, ValidRow: true})
 	// A session that starts again under its id, as churn starts it, claims again each role it
@@ -4143,7 +4209,7 @@ func (s *workloadSessions) StopSession(ctx context.Context, id string) error {
 // with the role still held; and a step that drops a session that holds a role, since the
 // workload's record of the roles (roles, and the ledger's) does not follow a stop's hand-back.
 func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule Schedule) error {
-	concurrency, err := dropConcurrency(s.work.oc.Run.Run.Knobs)
+	concurrency, err := dropConcurrency(s.work.oc.Run.Run.Knobs, s.work.startConcurrency())
 	if err != nil {
 		return fmt.Errorf("load workload: knobs.drop_concurrency: %w", err)
 	}
@@ -4175,6 +4241,7 @@ func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule 
 		}
 	}
 	s.step, s.preparing = stepSessions{Dropped: len(dropped)}, true
+	s.startsBegan, s.startsEnded, s.startMS = time.Time{}, time.Time{}, nil
 	s.work.progress.plan(0, len(dropped))
 	if len(dropped) > 0 {
 		at := time.Now().UTC()
@@ -5201,6 +5268,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		stops := append([]StopTranscript{}, sessions.dropStops...)
 		sessions.mu.Unlock()
 		stops = append(stops, sessions.Stops()...)
+		start := sessions.sessionStart(w.startConcurrency())
 		if ended.After(rampEnd) {
 			w.tracker.RecordGaugeSample(ended.Add(-time.Nanosecond), live, held)
 		}
@@ -5267,8 +5335,8 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"name": phase.Name, "profile": map[string]any{"version": profile.Version, "provisional": profile.Provisional,
 				"scale": profile.Scale, "steps": profileSteps, "axes": profileAxes, "seed": schedule.Seed},
 			"prepared_at": prepared, "started_at": started, "ramp_end_at": rampEnd, "ended_at": ended, "replay_rate_per_s": replayRatePerS,
-			"sessions": cameBy,
-			"offered":  w.phaseOffered(rampEnd, ended, window), "counts": counts,
+			"sessions": cameBy, "session_start": start,
+			"offered": w.phaseOffered(rampEnd, ended, window), "counts": counts,
 			"lost_deliveries": lost, "lost_copies": lostCopies, "decision_trace": w.decisionTraceRecord(phase.Name),
 			"settled_at": settledAt, "comparison_cut_at": comparisonCut,
 			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates,
@@ -5293,7 +5361,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		w.phases = append(w.phases, phaseRecord)
 		w.recordMu.Unlock()
 	}()
-	options := ScheduleRunOptions{Events: eventContext, StartConcurrency: workloadSessionConcurrency}
+	options := ScheduleRunOptions{Events: eventContext, StartConcurrency: w.startConcurrency()}
 	options.ScheduleStarted = func(at time.Time) {
 		started, rampEnd = at, at.Add(phase.Ramp)
 		if w.native != nil {

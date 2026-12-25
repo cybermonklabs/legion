@@ -1496,6 +1496,20 @@
             "drops_ended_at": { "$ref": "#/$defs/nullable_time" }
           }
         },
+        "session_start": {
+          "$comment": "How the step started its sessions before its clock (SessionStartRecord): the most starts and carries it ran at once, how many sessions it started or carried, when the first began and the last ended (null where it started none), that span in seconds, their rate a second over it, null where it is 0, and each one's time. No measured window holds it: the window begins at the ramp's end. Optional, so a record without it stays valid.",
+          "type": "object",
+          "required": ["concurrency", "sessions", "began_at", "ended_at", "duration_s", "per_s", "latency"],
+          "properties": {
+            "concurrency": { "type": "integer", "minimum": 1 },
+            "sessions": { "$ref": "#/$defs/count" },
+            "began_at": { "$ref": "#/$defs/nullable_time" },
+            "ended_at": { "$ref": "#/$defs/nullable_time" },
+            "duration_s": { "type": "number", "minimum": 0 },
+            "per_s": { "$ref": "#/$defs/nullable_number" },
+            "latency": { "$ref": "#/$defs/latency_summary" }
+          }
+        },
         "ended_at": { "$ref": "#/$defs/nullable_time" },
         "replay_rate_per_s": { "type": ["number", "null"] },
         "offered": { "$ref": "#/$defs/offered" },

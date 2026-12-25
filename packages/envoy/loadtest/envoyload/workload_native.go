@@ -1398,32 +1398,44 @@ func (w *loadWorkload) recordNativeGauge(sessions *workloadSessions) {
 	w.native.mu.Unlock()
 }
 
-// startAbsent starts each absent session of plan that does not run yet, and
-// stops each running one plan no longer names: each reads nothing (AnswerPolicy.Absent), so each
-// copy to it is retained, never received.
+// nativeStartConcurrency bounds how many of a native step's session starts, carries and stops run
+// at once: its drops (dropConcurrency), its absent sessions' (startAbsent) and its schedule's
+// (startConcurrency). On the deciding run's cluster a start of three contexts took 87 ms at the
+// median and 107 ms at the 99th percentile one at a time, and its 2,169 scheduled sessions started
+// at 41 a second four at a time (run load-p1-s20905-261225-041512-f2b6, its one-times step), so
+// four left the cluster idle: at 32 a 101,080-session step starts in minutes, not hours.
+const nativeStartConcurrency = 32
+
+// startAbsent starts each absent session of plan that does not run yet, and stops each running
+// one plan no longer names, nativeStartConcurrency at a time; each reads nothing
+// (AnswerPolicy.Absent), so each copy to it is retained, never received.
 func (w *loadWorkload) startAbsent(ctx context.Context, sessions *workloadSessions, plan *nativePlan) error {
+	named := make(map[string]bool, len(plan.absent))
+	for _, id := range plan.absent {
+		named[id] = true
+	}
+	var stale, absent []string
 	sessions.mu.Lock()
-	var stale []string
 	for id := range sessions.specs {
-		if strings.HasPrefix(id, nativeAbsentPrefix) && !slices.Contains(plan.absent, id) {
+		if strings.HasPrefix(id, nativeAbsentPrefix) && !named[id] {
 			stale = append(stale, id)
 		}
 	}
-	sessions.mu.Unlock()
-	for _, id := range stale {
-		if err := sessions.StopSession(ctx, id); err != nil {
-			return err
-		}
-	}
 	for _, id := range plan.absent {
-		if _, running := sessions.spec(id); running {
-			continue
-		}
-		if err := sessions.StartSession(ctx, SessionSpec{ID: id, Policy: AnswerPolicy{Absent: true}}); err != nil {
-			return err
+		if _, running := sessions.specs[id]; !running {
+			absent = append(absent, id)
 		}
 	}
-	return nil
+	sessions.mu.Unlock()
+	w.progress.plan(len(absent), len(stale))
+	if err := runBounded(ctx, len(stale), nativeStartConcurrency, func(i int) error {
+		return sessions.StopSession(ctx, stale[i])
+	}); err != nil {
+		return err
+	}
+	return runBounded(ctx, len(absent), nativeStartConcurrency, func(i int) error {
+		return sessions.StartSession(ctx, SessionSpec{ID: absent[i], Policy: AnswerPolicy{Absent: true}})
+	})
 }
 
 // nativeAbsent are the contexts, <sid>/<ctx>, of the running sessions ids names, which read
