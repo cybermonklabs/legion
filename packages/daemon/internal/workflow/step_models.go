@@ -118,13 +118,9 @@ func pullRequestOf(fact intake.Fact) (string, int, bool) {
 		return fact.Repo, fact.Number, true
 	case intake.PullRequestClosed:
 		return fact.Repo, fact.Number, true
-	case intake.PullRequestDequeued:
-		return fact.Repo, fact.Number, true
 	case intake.PullRequestSynchronized:
 		return fact.Repo, fact.Number, true
 	case intake.PullRequestOpened:
-		return fact.Repo, fact.Number, true
-	case intake.PullRequestMergeStateUnread:
 		return fact.Repo, fact.Number, true
 	case intake.PullRequestDraft:
 		return fact.Repo, fact.Number, true

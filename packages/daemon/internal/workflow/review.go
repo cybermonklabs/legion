@@ -1004,18 +1004,6 @@ const (
 	byReopen           = "the pull request's reopen"
 )
 
-func (e *Engine) mergeStateUnread(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMergeStateUnread) (intake.Result, error) {
-	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
-	if err != nil || pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != fact.HeadSHA {
-		return intake.Result{}, err
-	}
-	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
-	if err != nil || !ok {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, e.reaskRound(ctx, tx, s, pr, *pr, byMergeStateUnread)
-}
-
 type roundOutcome int
 
 const (
@@ -1408,79 +1396,6 @@ func toldFinding(r round) record.StuckTold {
 	return record.StuckTold{State: r.state}
 }
 
-func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
-	if e.cfg.ReadMergeState == nil {
-		return nil
-	}
-	var prs []record.PullRequest
-	var pr *record.PullRequest
-	var err error
-	var moved bool
-	var settled string
-	switch fact := fact.(type) {
-	case intake.PullRequestOpened:
-		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-		moved = true
-	case intake.PullRequestBranchReadDone:
-		for _, opened := range fact.Open {
-			found, readErr := e.pullRequestRow(ctx, tx, opened.Repo, opened.Number)
-			if readErr != nil {
-				return readErr
-			}
-			if found != nil {
-				prs = append(prs, *found)
-			}
-		}
-		moved = true
-	case intake.PullRequestSynchronized:
-		if fact.BaseOnly {
-			return nil
-		}
-		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-		moved = true
-	case intake.Push:
-		prs, err = e.pullRequestRowsOnBranch(ctx, tx, fact.Repo, fact.Branch)
-	case intake.PullRequestChecks:
-		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-		settled = fact.HeadSHA
-	case intake.PullRequestReview:
-		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-	case intake.PullRequestReviewRequests:
-		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-	case intake.PullRequestDraft:
-		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-	case intake.HandoffComplete:
-		if fact.Role != claim.RoleReviewer {
-			return nil
-		}
-		pr, err = e.completedPullRequestRow(ctx, tx, fact)
-	case intake.BasePush:
-		return nil
-	default:
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if pr != nil {
-		if settled != "" && settled != pr.HeadSHA {
-			moved = true
-		}
-		prs = append(prs, *pr)
-	}
-	for at := range prs {
-		owed, _, err := e.mergeStateOwed(ctx, tx, &prs[at], moved)
-		if err != nil {
-			return err
-		}
-		if owed {
-			read := keyOf(prs[at])
-			pg.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
-		}
-	}
-	return nil
-}
-
 func (e *Engine) completedPullRequestRow(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) (*record.PullRequest, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -1491,46 +1406,6 @@ func (e *Engine) completedPullRequestRow(ctx context.Context, tx pgx.Tx, fact in
 		return nil, err
 	}
 	return e.scopePullRequestRow(ctx, tx, s)
-}
-
-func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, moved bool) (bool, *record.Issue, error) {
-	if pr.State != record.PullRequestOpen {
-		return false, nil, nil
-	}
-	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
-	if err != nil || !ok {
-		return false, nil, err
-	}
-	issue := &s.issue
-	if !record.InWorkflow(*issue) {
-		return false, issue, nil
-	}
-	if moved {
-		return true, issue, nil
-	}
-	if !s.reviewRoundOpen() {
-		return false, issue, nil
-	}
-	reviewer, err := e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return false, issue, err
-	}
-	own := true
-	if pr.Linked {
-		ownPR, err := e.scopePullRequestRow(ctx, tx, s)
-		if err != nil {
-			return false, issue, err
-		}
-		own = e.roundsOwn(ownPR, *pr)
-		if !mergesInRound(*pr, own) {
-			return false, issue, nil
-		}
-		if !own {
-			reviewer = decisionRow(reviewer, pr.ReviewDecision)
-		}
-	}
-	r := e.pullRound(s.roundAt(), reviewer, pr, own)
-	return r.waitsOnMergeState || r.outcome == roundApproved, issue, nil
 }
 
 func (e *Engine) MergeStateReadOwed(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (bool, error) {
