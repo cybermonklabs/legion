@@ -103,7 +103,7 @@ func runFailedTargets(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&in.verdict, "verdict", "", "the verdict step's judgment of the ordinary run (bazel-cache verdict's verdict.json)")
 	fs.StringVar(&in.inputs, "inputs", "", "the directory of one bazel query file for each failed target")
 	fs.StringVar(&in.tools, "tools", "", "the bazel query file of the tools ci.yaml executes")
-	fs.StringVar(&in.executed, "executed", "", "ci.yaml's executed files (ci-executed.json)")
+	fs.StringVar(&in.executed, "executed", "", "the files the run executes outside Bazel (ci-executed.json, from executed-inputs)")
 	fs.StringVar(&in.rules, "rules", "", "the failed targets' own rules (bazel query --output=streamed_jsonproto), for their tags and local attribute")
 	fs.StringVar(&in.oomKills, "oom-kills", "", "the out-of-memory kill counts before and after the ordinary run")
 	fs.StringVar(&in.outputs, "outputs", "", "directory of <n>.label and <n>.log pairs, with <n>.cut for a truncated log")
