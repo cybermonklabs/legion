@@ -64,8 +64,8 @@ type mockRecorder struct {
 	heldCalls     []contracts.CIObservation
 	statusCalls   []contracts.StatusObservation
 	heldRecords   []cistore.HeldRecord
-	heldHeads     []contracts.CIHead
-	statusRecords int
+	heldEvents    []cistore.HeldRecord
+	statusRecords []cistore.HeldRecord
 	err           error
 	suiteErr      error
 	eventErr      error
@@ -89,14 +89,17 @@ func (m *mockRecorder) RecordSuite(_ context.Context, observation contracts.CIOb
 	return cistore.DecisionNew, nil
 }
 
-func (m *mockRecorder) RecordSuiteEvent(_ context.Context, observation contracts.SuiteEventObservation) error {
+func (m *mockRecorder) RecordSuiteEvent(_ context.Context, observation contracts.SuiteEventObservation) (cistore.Decision, error) {
 	m.eventCalls = append(m.eventCalls, observation)
-	return m.eventErr
+	if m.eventErr != nil {
+		return "", m.eventErr
+	}
+	return cistore.DecisionNew, nil
 }
 
-func (m *mockRecorder) RecordSuiteEventHeld(_ context.Context, observation contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+func (m *mockRecorder) RecordSuiteEventHeld(_ context.Context, observation contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
 	m.eventCalls = append(m.eventCalls, observation)
-	return m.heldHeads, m.eventErr
+	return m.heldEvents, m.eventErr
 }
 
 func (m *mockRecorder) RecordHeld(_ context.Context, observation contracts.CIObservation) ([]cistore.HeldRecord, error) {
@@ -104,7 +107,7 @@ func (m *mockRecorder) RecordHeld(_ context.Context, observation contracts.CIObs
 	return m.heldRecords, m.heldErr
 }
 
-func (m *mockRecorder) RecordStatusHeld(_ context.Context, observation contracts.StatusObservation) (int, error) {
+func (m *mockRecorder) RecordStatusHeld(_ context.Context, observation contracts.StatusObservation) ([]cistore.HeldRecord, error) {
 	m.statusCalls = append(m.statusCalls, observation)
 	return m.statusRecords, m.statusErr
 }

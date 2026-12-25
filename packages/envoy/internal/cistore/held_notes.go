@@ -10,12 +10,12 @@ import (
 
 // RecordSuiteEventHeld folds what a workflow run says of its check suite, an observation that names
 // no pull request, into every record the store already holds of its commit, by RecordSuiteEvent's
-// rules (applySuiteEvent) and RecordHeld's (recordHeld): it makes no record, keeps each record's
-// webhook mark, and answers how many records it changed. The listener folds Dispatch's read of a
-// workflow run so, which tells a record an attempt whose workflow_run delivery it missed.
-func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
-	return s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, "", observation.Repository, func(contracts.CIHead) func(*State) bool {
-		return func(st *State) bool { return applySuiteEvent(st, observation) }
+// rules (applySuiteEvent) and RecordHeld's (recordHeldRecords): it makes no record and keeps each
+// record's webhook mark. Repeats are returned with Changed false, so callers can count writes
+// independently of semantic decisions.
+func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.SuiteEventObservation) ([]HeldRecord, error) {
+	return s.recordHeldRecords(ctx, observation.Owner, observation.Repo, observation.SHA, "", observation.Repository, func(contracts.CIHead) func(*State) (bool, Decision) {
+		return func(st *State) (bool, Decision) { return applySuiteEvent(st, observation) }
 	})
 }
 
@@ -31,10 +31,11 @@ func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.
 // written onto every record the stream's leader holds of the commit by now (recordsOnLeader): one of
 // the two places it on any record made while it ran. At a record's bounds the note gives way as a
 // commit status does (atBounds): the record stays as it was, a WARN line names the note, and the
-// note answers no error.
-func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) error {
+// note answers no error. It returns the strongest completed head decision, excluding pending-only
+// staging: a changed note, an applicable repeat, or no contribution.
+func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (Decision, error) {
 	if job.JobID == 0 || job.Attempt <= 1 {
-		return nil
+		return "", nil
 	}
 	id := checkRunID(job.JobID)
 	note := fmt.Sprintf("job %d in attempt %d", id, job.Attempt)
@@ -52,20 +53,20 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) er
 	_ = s.watcher.WaitReady(wait)
 	cancel()
 	if err := s.watcher.Servable(); err != nil {
-		return err
+		return "", err
 	}
 	heads := s.heldHeads(job.Owner, job.Repo, job.SHA)
 	if len(heads) == 0 {
 		if err := s.notePending(ctx, job); err != nil {
-			return err
+			return "", err
 		}
 		listed, err := s.recordsOnLeader(ctx, job.Owner, job.Repo, job.SHA)
 		if err != nil {
-			return err
+			return "", err
 		}
 		heads = listed
 	}
-	return s.noteOnto(ctx, heads, note, mutate)
+	return s.noteOnto(ctx, heads, note, contracts.RepositoryIDs{}, mutate)
 }
 
 // NoteDroppedRun writes the id of a check run the webhook route did not record by the verdict rule
@@ -75,14 +76,15 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) er
 // of its commit, as RecordHeld writes it. It keeps each record's webhook mark, moves neither the
 // snapshot nor the quiet period, and gives way at a record's bounds as NoteJobAttempt does. A run
 // that names no suite is no write, nor is one of an App whose suite cannot hold a head
-// (contracts.GithubSuiteCanHold), which no suite the rule counts can hold.
-func (s *Store) NoteDroppedRun(ctx context.Context, observation contracts.CIObservation) error {
+// (contracts.GithubSuiteCanHold), which no suite the rule counts can hold. It returns completed
+// head decisions as NoteJobAttempt does.
+func (s *Store) NoteDroppedRun(ctx context.Context, observation contracts.CIObservation) (Decision, error) {
 	if observation.SuiteID == "" || observation.CheckRunID == 0 || !contracts.GithubSuiteCanHold(observation.AppID) {
-		return nil
+		return "", nil
 	}
 	id := checkRunID(observation.CheckRunID)
 	note := fmt.Sprintf("dropped run %d of suite %s", id, observation.SuiteID)
-	mutate := identified(observation.Repository, func(st *State) bool {
+	mutate := func(st *State) bool {
 		ids := st.DroppedRuns[observation.SuiteID]
 		i, found := slices.BinarySearch(ids, id)
 		if found {
@@ -93,31 +95,50 @@ func (s *Store) NoteDroppedRun(ctx context.Context, observation contracts.CIObse
 		}
 		st.DroppedRuns[observation.SuiteID] = slices.Insert(slices.Clip(ids), i, id)
 		return true
-	})
-	if observation.Number != "" {
-		_, err := s.updateWith(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA,
-			&pendingMutation{mutate: s.marked(byHeld, mutate), note: note, done: make(chan combineOutcome, 1)})
-		return err
 	}
-	return s.noteHeld(ctx, observation.Owner, observation.Repo, observation.SHA, note, mutate)
+	if observation.Number != "" {
+		pending := s.noteMutation(note, false, observation.Repository, mutate)
+		if _, err := s.updateWith(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, pending); err != nil {
+			return "", err
+		}
+		return pending.decision, nil
+	}
+	return s.noteHeld(ctx, observation.Owner, observation.Repo, observation.SHA, note, observation.Repository, mutate)
 }
 
-func (s *Store) noteHeld(ctx context.Context, owner, repo, sha, note string, mutate func(*State) bool) error {
+func (s *Store) noteHeld(ctx context.Context, owner, repo, sha, note string, repository contracts.RepositoryIDs, mutate func(*State) bool) (Decision, error) {
 	wait, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	_ = s.watcher.WaitReady(wait)
 	cancel()
 	if err := s.watcher.Servable(); err != nil {
-		return err
+		return "", err
 	}
-	return s.noteOnto(ctx, s.heldHeads(owner, repo, sha), note, mutate)
+	return s.noteOnto(ctx, s.heldHeads(owner, repo, sha), note, repository, mutate)
 }
 
-func (s *Store) noteOnto(ctx context.Context, heads []contracts.CIHead, note string, mutate func(*State) bool) error {
+func (s *Store) noteOnto(ctx context.Context, heads []contracts.CIHead, note string, repository contracts.RepositoryIDs, mutate func(*State) bool) (Decision, error) {
+	var decision Decision
 	for _, head := range heads {
-		if _, err := s.updateWith(ctx, head.Owner, head.Repo, head.Number, head.SHA,
-			&pendingMutation{mutate: s.marked(byHeld, mutate), note: note, heldOnly: true, done: make(chan combineOutcome, 1)}); err != nil {
-			return err
+		pending := s.noteMutation(note, true, repository, mutate)
+		if _, err := s.updateWith(ctx, head.Owner, head.Repo, head.Number, head.SHA, pending); err != nil {
+			return decision, err
+		}
+		if pending.decision != "" && (decision == "" || pending.decision != DecisionRepeat) {
+			decision = pending.decision
 		}
 	}
-	return nil
+	return decision, nil
+}
+
+func (s *Store) noteMutation(note string, heldOnly bool, repository contracts.RepositoryIDs, mutate func(*State) bool) *pendingMutation {
+	pending := &pendingMutation{note: note, heldOnly: heldOnly, done: make(chan combineOutcome, 1)}
+	pending.mutate = s.marked(byHeld, identified(repository, func(st *State) bool {
+		changed := mutate(st)
+		pending.decision = DecisionRepeat
+		if changed {
+			pending.decision = DecisionTransition
+		}
+		return changed
+	}))
+	return pending
 }
