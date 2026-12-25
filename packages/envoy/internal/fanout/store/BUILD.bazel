@@ -81,6 +81,7 @@ go_test(
         "ids_live_test.go",
         "laneblock_live_test.go",
         "lead_live_test.go",
+        "lock_split_live_test.go",
         "marker_capacity_live_test.go",
         "mixed_snapshot_live_test.go",
         "nonce_fence_live_test.go",

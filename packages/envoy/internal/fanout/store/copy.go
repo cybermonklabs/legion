@@ -401,6 +401,9 @@ func (w *CopyWriter) store(ctx context.Context, mw mailboxWrite) (uint64, error)
 	}
 	nonce, recorded := w.owner.nonceFor(mw.id)
 	seq, err := w.storeUnder(ctx, mw, nonce)
+	if err == nil && recorded {
+		w.owner.confirmNonce(mw.id)
+	}
 	if err == nil || !errors.Is(err, errDuplicateUnconfirmed) || recorded {
 		return seq, err
 	}
@@ -411,7 +414,10 @@ func (w *CopyWriter) store(ctx context.Context, mw mailboxWrite) (uint64, error)
 	if nonce, err = w.owner.recordNonce(ctx, mw.id, id.New(), owning); err != nil {
 		return 0, err
 	}
-	return w.storeUnder(ctx, mw, nonce)
+	if seq, err = w.storeUnder(ctx, mw, nonce); err == nil {
+		w.owner.confirmNonce(mw.id)
+	}
+	return seq, err
 }
 
 // A duplicate that has not identified this copy can be republished only under its persisted nonce.

@@ -1,0 +1,20 @@
+Control copy-waits-for-state-batch of fanout-v-engine: the copy writer's read of the mailbox fence
+takes the owner's write lock, as the owner's one lock did before the split, so a copy waits for
+a state batch in flight, and with the batch's commit withheld it lands only once the commit gives
+up.
+It must fail TestACopyStoresWhileAStateBatchWaitsForItsAnswer and
+TestAfterALostTermACopyDuringAPendingCheckpointIsRefusedAndTheOwnerStops:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestACopyStoresWhileAStateBatchWaitsForItsAnswer$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAfterALostTermACopyDuringAPendingCheckpointIsRefusedAndTheOwnerStops$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -192,6 +192,8 @@
+ // sequence before it is written again under this one. It waits for a fence write under way, until
+ // it lands or the owner stops, and for no state batch.
+ func (o *Owner) MailboxFence() Fence {
++	o.writes.Lock()
++	defer o.writes.Unlock()
+ 	o.fences.RLock()
+ 	defer o.fences.RUnlock()
+ 	f := mailboxFenceOf(o.cfg.Partition)

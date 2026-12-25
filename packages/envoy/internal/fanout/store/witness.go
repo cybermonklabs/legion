@@ -215,8 +215,8 @@ func witnessCheckpoint(ctx context.Context, h handles, log *slog.Logger, partiti
 // at: what the router recovers from at its takeover, and what it rewinds to after a writer hold.
 // A read the rewrite cannot witness is ErrUndecided, and the caller reads again.
 func (o *Owner) WitnessCheckpoint(ctx context.Context) (*listenerwire.FanoutCheckpoint, uint64, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	o.writes.Lock()
+	defer o.writes.Unlock()
 	if stop := o.stopped.Load(); stop != nil {
 		return nil, 0, stop
 	}
