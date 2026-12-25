@@ -86,6 +86,7 @@ func TestAStoppedProcessDoesNotClaimCoverageOfUndeliveredEvents(t *testing.T) {
 			minute := time.Date(2000, time.January, 1, 12, 0, 0, 0, time.UTC)
 			proxy := startStalledProcessProxy(t, ctx, h.URLs(0)[0])
 			p := startStalledReaderProcess(t, ctx, h, proxy.url, minute.Add(-time.Minute))
+			require.NoError(t, h.AwaitAuditInterest(ctx, audithub.Name(0)))
 			write := func(stream string) string {
 				t.Helper()
 				stream = strings.ToUpper(pause.name) + "_" + stream

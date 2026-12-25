@@ -170,8 +170,9 @@ cluster {
 }
 
 // StartServers starts the servers of the indexes in which, together, and returns once each one
-// takes clients and the hub has a JetStream leader that every running server follows.
+// takes clients, has every pool and system route, and follows the hub's one JetStream leader.
 func (h *Hub) StartServers(ctx context.Context, which ...int) error {
+	poolSize := natsserver.DEFAULT_ROUTE_POOL_SIZE
 	for _, i := range which {
 		path := filepath.Join(h.settings.Dir, Name(i)+".conf")
 		if err := os.WriteFile(path, []byte(h.config(i)), 0o600); err != nil {
@@ -189,16 +190,41 @@ func (h *Hub) StartServers(ctx context.Context, which ...int) error {
 		if err != nil {
 			return fmt.Errorf("make %s: %w", Name(i), err)
 		}
+		poolSize = options.Cluster.PoolSize
 		h.mu.Lock()
 		h.servers[i] = server
 		h.mu.Unlock()
 		go server.Start()
 	}
-	return h.until(ctx, "the hub's servers to take clients and to follow one JetStream leader", func() bool {
+	return h.until(ctx, "the hub's full route pools and system routes, clients, and one current JetStream leader", func() bool {
 		leaders, running := 0, h.running()
 		for _, server := range running {
 			if !server.ReadyForConnections(poll) || !server.JetStreamIsCurrent() {
 				return false
+			}
+			routes, err := server.Routez(&natsserver.RoutezOptions{})
+			if err != nil {
+				return false
+			}
+			for _, other := range running {
+				if other == server {
+					continue
+				}
+				pooled, system := 0, 0
+				for _, route := range routes.Routes {
+					if route.RemoteName != other.Name() {
+						continue
+					}
+					switch route.Account {
+					case "":
+						pooled++
+					case natsserver.DEFAULT_SYSTEM_ACCOUNT:
+						system++
+					}
+				}
+				if pooled != poolSize || system != 1 {
+					return false
+				}
 			}
 			if server.JetStreamIsLeader() {
 				leaders++
@@ -435,6 +461,34 @@ type Observer struct {
 	read   int
 }
 
+// AwaitAuditInterest waits for every other running server to route audit events to subscriber.
+// The caller must first flush its audit subscription on subscriber.
+func (h *Hub) AwaitAuditInterest(ctx context.Context, subscriber string) error {
+	return h.until(ctx, "audit interest routed to "+subscriber+" from every other running server", func() bool {
+		present := false
+		for _, server := range h.running() {
+			if server.Name() == subscriber {
+				present = true
+				continue
+			}
+			routes, err := server.Routez(&natsserver.RoutezOptions{SubscriptionsDetail: true})
+			if err != nil {
+				return false
+			}
+			routed := slices.ContainsFunc(routes.Routes, func(route *natsserver.RouteInfo) bool {
+				return route.RemoteName == subscriber && route.Account == "" &&
+					slices.ContainsFunc(route.SubsDetail, func(sub natsserver.SubDetail) bool {
+						return sub.Subject == natsgrant.AuditSubject
+					})
+			})
+			if !routed {
+				return false
+			}
+		}
+		return present
+	})
+}
+
 // Observe starts an observer, which outlives any stop of the servers.
 func (h *Hub) Observe(ctx context.Context) (*Observer, error) {
 	conn, err := nats.Connect(strings.Join(h.URLs(0), ","), AsStatic(observerUser), nats.Name("audithub "+observerUser),
@@ -458,6 +512,9 @@ func (h *Hub) Observe(ctx context.Context) (*Observer, error) {
 	})
 	if err == nil {
 		err = conn.FlushWithContext(ctx)
+	}
+	if err == nil {
+		err = h.AwaitAuditInterest(ctx, conn.ConnectedServerName())
 	}
 	if err != nil {
 		conn.Close()
