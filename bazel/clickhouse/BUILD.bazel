@@ -78,26 +78,31 @@ itest_service(
 
 clickhouse_state(
     name = "state_migrated",
+    memory = "858993459",
 )
 
 clickhouse_state(
     name = "state_before_starting_state",
     before = "20261224013000",
+    memory = "858993459",
 )
 
 clickhouse_state(
     name = "state_before_unknown_intervals",
     before = "20261222150227",
+    memory = "858993459",
 )
 
 clickhouse_state(
     name = "state_before_check_attempts",
     before = "20261222150341",
+    memory = "858993459",
 )
 
 clickhouse_state(
     name = "state_ci_wait_volume",
     fill = "//packages/envoy/internal/dispatch/telemetry:testdata/ci-wait-volume/fill.sql",
+    memory = "1717986918",
 )
 
 [
