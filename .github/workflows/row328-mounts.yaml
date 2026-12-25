@@ -1,0 +1,35 @@
+name: row328 mounts
+
+# A scratch branch's measurement: the mount options under Bazel's output base and the checkout on
+# both GitHub runner labels, and whether a step can remount them.
+on:
+  push:
+    branches: [infra-8091/scratch-row328-mounts]
+
+permissions: {}
+
+jobs:
+  mounts:
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - name: Read and try the mounts
+        run: |
+          set -x
+          findmnt -T "$GITHUB_WORKSPACE"
+          findmnt -T "$HOME/.cache"
+          findmnt -T "$RUNNER_TEMP"
+          findmnt -T /tmp
+          findmnt -T /dev/shm
+          findmnt -T /mnt || true
+          df -h / /mnt /dev/shm /tmp "$GITHUB_WORKSPACE" || true
+          free -m
+          nproc
+          id
+          sudo -n true && echo "sudo: passwordless"
+          target=$(findmnt -no TARGET -T "$GITHUB_WORKSPACE")
+          sudo -n mount -o remount,noatime "$target" && findmnt -T "$GITHUB_WORKSPACE"
+          sudo -n mount -o remount,relatime,lazytime "$target" && findmnt -T "$GITHUB_WORKSPACE"
