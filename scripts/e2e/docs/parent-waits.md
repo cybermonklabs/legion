@@ -249,7 +249,7 @@ For the todo cases it retains the actual marked status request's UUID, actor, ev
 It also serves the checks and Verification documents a test supplies, captures each uploaded close-wait.md and can refuse one unmarked status write with `409 ISSUE_CHANGED`, as the held-merged-child proof needs.
 Envoy's listener is the package's `noticeListener`.
 GitHub is the harness's REST stand-in for R's pull request (`liveGitHub`, in `internal/daemon/live_issue_proof_test.go`), which answers the default branch's ref and the create of the issue branch C's first phase asks for.
-The parent-waits and [held-merge-close](./held-merge-close.md#held-merge-closesh) proofs reuse that file's `liveIssueProof.serveGitHub` and `seedGatedRoot` fixtures.
+The parent-waits proofs reuse that file's `liveIssueProof.serveGitHub` and `seedGatedRoot` fixtures.
 `seedGatedRoot` records only the running root, its approved design gate and its interrupted claims; each parent-waits constructor supplies the child its case needs.
 The two Apps' tokens are placeholders, and no agent runs:
 every claim is launched by the package's fake runtime, which provisions its own workspace so the daemon clones nothing, and each role the proof acts as is driven over the daemon's own worker stream and HTTP routes.

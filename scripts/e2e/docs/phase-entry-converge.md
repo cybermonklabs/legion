@@ -36,7 +36,7 @@ the script starts none.
 The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
 The broker is the run's own: the `nats-server` `LEGION_E2E_NATS_BIN` names, or the `v2.15.4` that `packages/envoy` pins, which the script builds into a directory of its own, started with JetStream on a port the kernel picks for it (`-p -1`, read back from its log) and stopped on any exit.
 The proof itself waits out one paced launch, one outbox retry backoff and one entry sweep.
-The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s, the run `conflict-no-takeover.sh` and `child-adoption.sh` make too.
+The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s, the run `child-adoption.sh` makes too.
 
 | check | what it holds |
 | :--- | :--- |
@@ -79,7 +79,6 @@ It waits for both obsolete tasks to retire and requires that neither connection 
 Only then does it release the lock and accept entry 2's task on the tester's existing connection.
 Both lock-held scenarios retain rollback cleanup on every exit.
 This checks completion attribution to a held task and the dropping of obsolete work.
-The separate [`behind-entry-fence.sh`](./behind-entry-fence.md) proof retains the already-served stale-head and backward-move refusal cases.
 
 The entry sweep's period is a Go constant with a test override the driver sets (`convergeEntrySweep`, two seconds), since the minute the shipped binary keeps (`entrySweepInterval`) would be most of the run;
 nothing else of the sweep is changed.

@@ -25,10 +25,10 @@ the proof launches real agents and guesses no build, and in a Legion worker pod 
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
 the script starts none, so CI's service, a devbox container and a pod's own embedded PostgreSQL all satisfy it on a loopback address.
 The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
-The broker is the run's own, as for [`conflict-no-takeover.sh`](./conflict-no-takeover.md#conflict-no-takeoversh).
+The broker is the run's own, as for [`child-adoption.sh`](./child-adoption.md).
 The first three ladder gaps use wall clock between the daemon's sends: 30 s, 60 s and 120 s.
 The daemon's `ladderClock` shortens only the fourth and fifth gaps, since waiting them out would add twelve minutes and measure the same doubling.
-The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s, the run `conflict-no-takeover.sh` and `child-adoption.sh` make too.
+The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s, the run `child-adoption.sh` makes too.
 
 | check | what it holds |
 | :--- | :--- |

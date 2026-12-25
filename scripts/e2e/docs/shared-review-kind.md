@@ -6,10 +6,8 @@ This proof changes no App, credential, repository rule, service authorization or
 
 ```sh
 bash scripts/e2e/shared-review-kind.sh
-bash scripts/e2e/review-head-relaunch.sh
 ```
 
-Run both at the same pushed head.
 The second script retains the whole-daemon stale-head delivery and relaunch proof; the first exercises the actual runtime tools.
 A local invocation on an eligible amd64 Linux host is `LEGION_OMP_PATH=<pinned omp> bash scripts/e2e/shared-review-kind.sh`.
 It needs Docker, Go, Git, Python 3, kubectl, curl, jq, zstd, tar with `--zstd`, and tmux.
@@ -203,4 +201,3 @@ The resume-directory evidence is in three places.
 The pod driver's log holds each launch line and the runtime's reading of the second pod's maker and image.
 On failure the cluster helper also retains cluster diagnostics.
 The final success line is `shared review kind e2e: PASS in <n>s (evidence: <dir>)`, exit 0, only after the final handshake and actual driver PASS lines.
-The separate `review-head-relaunch` result remains required at the same source revision.
