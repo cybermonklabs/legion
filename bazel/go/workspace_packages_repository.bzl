@@ -30,13 +30,14 @@ def _deleted_packages(ctx):
                 deleted[name] = True
     return deleted
 
-_BUILD_TAGS = "# gazelle:build_tags "
-_TAGS_OFF = "# legion:vet_tags_off "
+_BUILD_TAGS = "gazelle:build_tags"
+_TAGS_OFF = "legion:vet_tags_off"
 
 def _not_vet_tags(ctx):
     """The names of go_build_tags.py's NOT_TAGS, read from that script so the two agree: a build
     constraint may use them, and no vet set takes them, because the toolchain sets them or their
-    files compile against no tree a vet builds."""
+    files compile against no tree a vet builds. A name of its NOT_TAG_PATTERN (a Go release or an
+    experiment) is read here too, since no set takes one of those either."""
     text = ctx.read(Label("//bazel/go:go_build_tags.py"))
     _, found, rest = text.partition("NOT_TAGS = frozenset({")
     if not found:
@@ -44,7 +45,19 @@ def _not_vet_tags(ctx):
     names, end, _ = rest.partition("})")
     if not end:
         fail("bazel/go/go_build_tags.py has an unfinished NOT_TAGS frozenset")
-    return {json.decode(name.strip()): True for name in names.split(",") if name.strip()}
+    out = {}
+    for name in names.split(","):
+        name = name.partition("#")[0].strip()
+        if not name:
+            continue
+        if len(name) < 2 or name[0] not in ["\"", "'"] or name[-1] != name[0]:
+            fail("bazel/go/go_build_tags.py: NOT_TAGS holds %s, which is no quoted name" % name)
+        out[name[1:-1]] = True
+    return out
+
+def _is_not_vet_tag(tag, not_vet_tags):
+    return (tag in not_vet_tags or tag.startswith("goexperiment.") or
+            (tag.startswith("go1.") and tag[4:].isdigit()))
 
 def _scanned(module, package):
     """Whether go_build_tags.py reads the package's Go files: it walks the module as the go command
@@ -53,6 +66,16 @@ def _scanned(module, package):
         if part.startswith((".", "_")) or part in ["node_modules", "testdata"]:
             return False
     return True
+
+def _directive(line, name):
+    """The value of the comment directive `name` on `line`, or None where the line is another
+    line. Gazelle reads a directive with or without a space after the `#`, so this does too."""
+    if not line.startswith("#"):
+        return None
+    rest = line[1:].strip()
+    if not rest.startswith(name):
+        return None
+    return rest[len(name):].strip()
 
 def _declared_tags(ctx, build_file, module, package, not_vet_tags, tags, tags_off):
     """Reads one package's build-tag directives into `tags` and `tags_off`, each keyed by module.
@@ -65,16 +88,17 @@ def _declared_tags(ctx, build_file, module, package, not_vet_tags, tags, tags_of
     """
     for line in ctx.read(build_file).splitlines():
         line = line.strip()
-        if line.startswith(_BUILD_TAGS):
-            for tag in line[len(_BUILD_TAGS):].split(","):
+        declared = _directive(line, _BUILD_TAGS)
+        off = _directive(line, _TAGS_OFF)
+        if declared != None:
+            for tag in declared.split(","):
                 tag = tag.strip()
-                if tag and tag not in not_vet_tags:
+                if tag and not _is_not_vet_tag(tag, not_vet_tags):
                     tags.setdefault(module, {})[tag] = True
-        elif line.startswith(_TAGS_OFF):
-            tag = line[len(_TAGS_OFF):].strip()
-            if not tag:
-                fail("//%s: `%s` names no build tag" % (package, _TAGS_OFF.strip()))
-            tags_off.setdefault(module, {})[tag] = package
+        elif off != None:
+            if not off:
+                fail("//%s: `# %s` names no build tag" % (package, _TAGS_OFF))
+            tags_off.setdefault(module, {})[off] = package
 
 def _workspace_packages_repository_impl(ctx):
     ignored, ignored_basenames = _ignored_directories(ctx)
@@ -118,8 +142,8 @@ def _workspace_packages_repository_impl(ctx):
     for module, off in tags_off.items():
         for tag, package in off.items():
             if tag not in tags.get(module, {}):
-                fail("//%s: `%s %s` names a tag no package of //%s declares with `%s`" %
-                     (package, _TAGS_OFF.strip(), tag, module, _BUILD_TAGS.strip()))
+                fail("//%s: `# %s %s` names a tag no package of //%s declares with `# %s`" %
+                     (package, _TAGS_OFF, tag, module, _BUILD_TAGS))
     ctx.file("BUILD.bazel", "")
     ctx.file("packages.bzl", "PACKAGES = " + repr(sorted(packages.items())) + "\n")
     ctx.file("gazelle_paths.bzl", "GAZELLE_PATHS = " + repr(sorted(gazelle_paths)) + "\n")

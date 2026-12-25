@@ -16,7 +16,10 @@ if [ "$actual" != "$expected" ]; then
     printf '%s\n' "$actual" | sed 's/^-tags=//; s/.*/  "&",/'
     echo "Declare any missing Gazelle build tags in the BUILD.bazel files of the packages that use them,"
     echo "and run \`bazel run //:gazelle\` so the files behind it are declared by their Go targets;"
-    echo "then write these as that variant's sets."
+    echo "the vet's sets are read off those declarations, and a tag whose file needs it off is declared"
+    echo "in that package too, as \`# legion:vet_tags_off <tag>\` (bazel/go/vet_tag_sets.bzl)."
+    echo "Where the sets above cannot be reached that way, such as a file that needs one tag on and"
+    echo "another off, vet_tag_sets has no form for them yet: say so on the change that needs it."
   } >&2
   exit 1
 fi
