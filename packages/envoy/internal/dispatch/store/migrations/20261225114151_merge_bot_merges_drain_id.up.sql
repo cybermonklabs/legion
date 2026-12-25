@@ -1,4 +1,4 @@
--- Two columns of the merge journal (merge_bot_merges):
+-- Fields of the merge journal (merge_bot_merges):
 --   drain_id    the id of the drain whose drained row this is, '' on every other row. Each drain
 --               of the merge bot names an id of its own in its mode, drain:<id> (mergebot.Drain),
 --               and writes its drained row with that id only after each of its pending merge calls
@@ -14,14 +14,19 @@
 --               tested head or the top layer's head moves. The release before this one never writes
 --               the column, so a stack call it sends and whose request it loses reads as a plain
 --               stop and takes the failure post, as that release does today.
+--   failure_plan the failure posts the bot will send for this unit. The plan holds the tested
+--               heads in order and the reason to post. The bot saves the plan and its layer
+--               observations before it posts, and a resumed pass sends the remaining posts.
+--               The row remains unsettled until every planned post is acknowledged.
+-- The layers record an observed tested-head merge even when GitHub omits the squash commit.
 --
--- Two columns with constant defaults: Postgres stores each default in the catalog, so no row is
--- read or rewritten, and each row written before reads '' and false. The release before this one
--- neither reads nor writes them, and its inserts name their columns and take the defaults, so it
--- rolls beside this one (internal/dispatch/store/README.md, "Rolling releases"): a drained row it
--- writes during the roll has the drain id '' and stands for no drain of this release. Rolling back
--- needs only the image while no repository's mode is drain:<id>; the release before this one
--- refuses that mode at startup, so move such a repository to another mode first.
+-- PostgreSQL stores the constant defaults in the catalog, so no row is rewritten. The release
+-- before this one neither reads nor writes these columns and its inserts take the defaults. A
+-- drained row it writes during the roll has the drain id '' and stands for no drain of this release
+-- (internal/dispatch/store/README.md, "Rolling releases").
+-- Only the updated release replays a failure plan. Before restoring the earlier image, move each
+-- repository out of drain:<id>. The earlier image refuses that mode at startup.
 alter table merge_bot_merges
     add column drain_id text not null default '',
-    add column stack_call boolean not null default false;
+    add column stack_call boolean not null default false,
+    add column failure_plan jsonb not null default '{}';

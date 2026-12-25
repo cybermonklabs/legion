@@ -639,9 +639,13 @@ func (b *Bot) stackMergeInDoubt(ctx context.Context, repo string) (bool, error) 
 	if !ok {
 		return false, nil
 	}
-	held, err := heldInDoubt(ctx, store, repo, uuid.Nil)
-	if err != nil || len(held) == 0 {
+	merges, err := store.UnsettledMerges(ctx, repo)
+	if err != nil {
 		return false, err
+	}
+	held := heldInDoubt(merges, uuid.Nil)
+	if len(held) == 0 {
+		return false, nil
 	}
 	b.log().Info("dispatch: merge bot: a stack merge GitHub may still run holds pull requests of this repository; the bot starts no staging until each layer merges at its tested head or the top layer's head moves",
 		"repo", repo, "held", slices.Sorted(maps.Keys(held)))

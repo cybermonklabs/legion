@@ -339,10 +339,24 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	}
 	ctx, cancel := unitContext(ctx)
 	defer cancel()
-	held, err := heldInDoubt(ctx, l.store, l.s.Repo, l.s.ID)
+	unsettled, err := l.store.UnsettledMerges(ctx, l.s.Repo)
 	if err != nil {
 		return false, "", err
 	}
+	for i := range unsettled {
+		a := &unsettled[i]
+		if a.Staging == l.s.ID || a.FailurePlan.Reason == "" ||
+			!slices.ContainsFunc(unit, func(m Member) bool {
+				return slices.Index(a.FailurePlan.Heads, m.Head) >= a.FailurePlan.Posted
+			}) {
+			continue
+		}
+		if err := postPlannedFailure(ctx, l.store, l.writes, l.s.Repo, *a); err != nil {
+			return false, "", err
+		}
+		a.Action = MergeFailurePosted
+	}
+	held := heldInDoubt(unsettled, l.s.ID)
 	for _, m := range unit {
 		if merge, found := held[m.Number]; found {
 			return false, "", l.fail(ctx, fmt.Sprintf("#%d is held by merge %d, a stack merge GitHub may still run; the landing posts nothing and merges nothing on its heads", m.Number, merge))
@@ -513,12 +527,19 @@ func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, caus
 	if i < 0 {
 		return errors.Join(cause, fmt.Errorf("merge %d is not in the landing's journal", id))
 	}
-	layers, unmerged, err := layerMerges(ctx, l.reads, l.s.Repo, merges[i])
+	a := merges[i]
+	if a.settled() {
+		return cause
+	}
+	if a.FailurePlan.Reason != "" {
+		return errors.Join(cause, postPlannedFailure(ctx, l.store, l.writes, l.s.Repo, a))
+	}
+	layers, unmerged, err := layerMerges(ctx, l.reads, l.s.Repo, a)
 	if err != nil {
 		return errors.Join(cause, err)
 	}
 	if len(unmerged) > 0 {
-		if err := failUnmerged(ctx, l.store, l.writes, l.s.Repo, merges[i], layers, unmerged, reason); err != nil {
+		if err := failUnmerged(ctx, l.store, l.writes, l.s.Repo, a.ID, layers, reason); err != nil {
 			return errors.Join(cause, err)
 		}
 	}
@@ -560,6 +581,15 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 		if a.settled() {
 			continue
 		}
+		if a.FailurePlan.Reason != "" {
+			if err := postPlannedFailure(ctx, store, writes, repo, a); err != nil {
+				return settlement{}, err
+			}
+			if a.RefusedKind == RefusedStackMergeFailed {
+				found.failed = a.Refused
+			}
+			continue
+		}
 		failed := ""
 		if a.Request != "" && a.Refused == "" {
 			state, read := requests[a.Request]
@@ -584,7 +614,13 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 		if err != nil {
 			return settlement{}, err
 		}
-		if inDoubt(a) && len(unmerged) > 0 {
+		doubt := inDoubt(a)
+		if doubt && !slices.Equal(a.Layers, layers) {
+			if err := store.RecordLayerMerges(ctx, a.ID, layers); err != nil {
+				return settlement{}, err
+			}
+		}
+		if doubt && len(unmerged) > 0 {
 			moved, err := topMoved(ctx, reads, repo, a)
 			if err != nil {
 				return settlement{}, err
@@ -595,10 +631,15 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				found.doubt = true
 				continue
 			}
-			if layers, unmerged, err = layerMerges(ctx, reads, repo, a); err != nil {
+			if unmerged, err = refreshUnmergedLayers(ctx, reads, repo, unmerged); err != nil {
 				return settlement{}, err
 			}
-			b.log().Info("dispatch: merge bot: the top layer's head moved, which ends a stack merge GitHub was given; the bot reads each layer again before it clears a success",
+			if len(unmerged) == 0 {
+				if err := store.RecordLayerMerges(ctx, a.ID, layers); err != nil {
+					return settlement{}, err
+				}
+			}
+			b.log().Info("dispatch: merge bot: the top layer's head moved, which ends a stack merge GitHub was given; the bot reads the unresolved layers again before it clears a success",
 				"repo", repo, "merge", a.ID, "top", a.top().Number, "unmerged", len(unmerged))
 		}
 		if len(unmerged) == 0 {
@@ -631,18 +672,14 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			}
 			found.failed, reason = failed, failed
 		}
-		if err := failUnmerged(ctx, store, writes, repo, a, layers, unmerged, reason); err != nil {
+		if err := failUnmerged(ctx, store, writes, repo, a.ID, layers, reason); err != nil {
 			return settlement{}, err
 		}
 	}
 	return found, nil
 }
 
-func heldInDoubt(ctx context.Context, store LandStore, repo string, except uuid.UUID) (map[int]int64, error) {
-	merges, err := store.UnsettledMerges(ctx, repo)
-	if err != nil {
-		return nil, err
-	}
+func heldInDoubt(merges []MergeAction, except uuid.UUID) map[int]int64 {
 	held := map[int]int64{}
 	for _, a := range merges {
 		if a.Staging == except || !inDoubt(a) {
@@ -652,7 +689,7 @@ func heldInDoubt(ctx context.Context, store LandStore, repo string, except uuid.
 			held[layer.Number] = a.ID
 		}
 	}
-	return held, nil
+	return held
 }
 
 func topMoved(ctx context.Context, reads LandReads, repo string, a MergeAction) (bool, error) {
@@ -663,31 +700,60 @@ func topMoved(ctx context.Context, reads LandReads, repo string, a MergeAction) 
 	return pull.Head != a.top().Head, nil
 }
 
-func layerMerges(ctx context.Context, reads LandReads, repo string, a MergeAction) ([]MergeLayer, []MergeLayer, error) {
-	layers := make([]MergeLayer, len(a.Layers))
-	var unmerged []MergeLayer
-	for i, layer := range a.Layers {
-		pull, err := reads.PullRequest(ctx, repo, layer.Number)
-		if err != nil {
-			return nil, nil, err
+func layerMerges(ctx context.Context, reads LandReads, repo string, a MergeAction) ([]MergeLayer, []*MergeLayer, error) {
+	layers := slices.Clone(a.Layers)
+	unmerged := make([]*MergeLayer, 0, len(layers))
+	for i := range layers {
+		if layers[i].Commit == "" {
+			unmerged = append(unmerged, &layers[i])
 		}
-		layers[i] = MergeLayer{Number: layer.Number, Head: layer.Head}
-		if pull.Merged && pull.Head == layer.Head {
-			layers[i].Commit, layers[i].LandedAt = pull.MergeCommit, pull.MergedAt
-			continue
-		}
-		unmerged = append(unmerged, layer)
 	}
-	return layers, unmerged, nil
+	unmerged, err := refreshUnmergedLayers(ctx, reads, repo, unmerged)
+	return layers, unmerged, err
 }
 
-func failUnmerged(ctx context.Context, store LandStore, writes LandWrites, repo string, a MergeAction, layers, unmerged []MergeLayer, reason string) error {
-	for _, layer := range unmerged {
-		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, mergeBotPost(a.ID, layer.Head, false, reason)); err != nil {
+func refreshUnmergedLayers(ctx context.Context, reads LandReads, repo string, pending []*MergeLayer) ([]*MergeLayer, error) {
+	unmerged := pending[:0]
+	for _, layer := range pending {
+		pull, err := reads.PullRequest(ctx, repo, layer.Number)
+		if err != nil {
+			return nil, err
+		}
+		if pull.Merged && pull.Head == layer.Head {
+			layer.ObservedMerged = true
+			layer.Commit = pull.MergeCommit
+			if !pull.MergedAt.IsZero() {
+				layer.LandedAt = pull.MergedAt
+			}
+		}
+		if !layer.ObservedMerged {
+			unmerged = append(unmerged, layer)
+		}
+	}
+	return unmerged, nil
+}
+
+func failUnmerged(ctx context.Context, store LandStore, writes LandWrites, repo string, id int64, layers []MergeLayer, reason string) error {
+	saved, err := store.PlanFailure(ctx, id, layers, reason)
+	if err != nil {
+		return err
+	}
+	return postPlannedFailure(ctx, store, writes, repo, saved)
+}
+
+func postPlannedFailure(ctx context.Context, store LandStore, writes LandWrites, repo string, a MergeAction) error {
+	for i, head := range a.FailurePlan.Heads {
+		if i < a.FailurePlan.Posted {
+			continue
+		}
+		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, mergeBotPost(a.ID, head, false, a.FailurePlan.Reason)); err != nil {
+			return err
+		}
+		if err := store.AcknowledgeFailurePost(ctx, a.ID, i); err != nil {
 			return err
 		}
 	}
-	return store.PostedFailure(ctx, a.ID, layers)
+	return store.PostedFailure(ctx, a.ID, a.Layers)
 }
 
 func mergeBotPost(id int64, head string, success bool, reason string) githubapp.CheckRunPost {
@@ -813,7 +879,7 @@ func (b *Bot) sweepUnmergedChecks(ctx context.Context, repo string) {
 		}
 		if !b.swept[repo] {
 			landing := slices.DeleteFunc(merges, func(a MergeAction) bool { return !own(a) && !inDoubt(a) })
-			if done, err := b.sweepAtStart(ctx, reads, writes, repo, landing); err != nil || !done {
+			if done, err := b.sweepAtStart(ctx, store, reads, writes, repo, landing); err != nil || !done {
 				return err
 			}
 		}
@@ -826,7 +892,7 @@ func (b *Bot) sweepUnmergedChecks(ctx context.Context, repo string) {
 	}
 }
 
-func (b *Bot) sweepAtStart(ctx context.Context, reads LandReads, writes LandWrites, repo string, landing []MergeAction) (bool, error) {
+func (b *Bot) sweepAtStart(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, landing []MergeAction) (bool, error) {
 	requests := map[string]bool{}
 	var own []MergeLayer
 	for _, a := range landing {
@@ -847,7 +913,7 @@ func (b *Bot) sweepAtStart(ctx context.Context, reads LandReads, writes LandWrit
 	heads := slices.DeleteFunc(open, func(h HeadCheck) bool {
 		return slices.ContainsFunc(own, func(l MergeLayer) bool { return l.Number == h.Number && l.Head == h.Head })
 	})
-	if done, err := b.sweepHeads(ctx, reads, writes, repo, heads, headFailed); err != nil || !done {
+	if done, err := b.sweepHeads(ctx, store, reads, writes, repo, heads, headFailed); err != nil || !done {
 		return false, err
 	}
 	if b.swept == nil {
@@ -878,7 +944,7 @@ func (b *Bot) drain(ctx context.Context, store LandStore, reads LandReads, write
 			heads = append(heads, HeadCheck{Number: l.Number, Head: l.Head})
 		}
 	}
-	if done, err := b.sweepHeads(ctx, reads, writes, repo, heads, headClear); err != nil || !done {
+	if done, err := b.sweepHeads(ctx, store, reads, writes, repo, heads, headClear); err != nil || !done {
 		return err
 	}
 	if id == "" {
@@ -904,7 +970,7 @@ func leaseLeft(ctx context.Context, d time.Duration) bool {
 	return !ok || time.Until(deadline) >= d
 }
 
-func (b *Bot) sweepHeads(ctx context.Context, reads LandReads, writes LandWrites, repo string, heads []HeadCheck, want headSweep) (bool, error) {
+func (b *Bot) sweepHeads(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, heads []HeadCheck, want headSweep) (bool, error) {
 	if b.sweep == nil {
 		b.sweep = map[string]map[string]headSweep{}
 	}
@@ -915,7 +981,24 @@ func (b *Bot) sweepHeads(ctx context.Context, reads LandReads, writes LandWrites
 	}
 	passed := func(conclusion string) bool { return cievidence.Conclusion(conclusion).Class() == cievidence.ClassPass }
 	left := slices.DeleteFunc(slices.Clone(heads), func(h HeadCheck) bool { return progress[h.Head] == headClear || progress[h.Head] == want })
+	if len(left) == 0 {
+		return true, nil
+	}
+	candidates := make([]string, len(left))
 	for i, h := range left {
+		candidates[i] = h.Head
+	}
+	merged, err := store.MergedHeads(ctx, repo, candidates)
+	if err != nil {
+		return false, err
+	}
+	for _, head := range merged {
+		progress[head] = headClear
+	}
+	for i, h := range left {
+		if progress[h.Head] == headClear {
+			continue
+		}
 		if h.Read && !passed(h.Check) {
 			progress[h.Head] = headClear
 			continue

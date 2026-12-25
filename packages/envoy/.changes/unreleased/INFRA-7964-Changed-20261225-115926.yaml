@@ -12,10 +12,12 @@ body: |-
   nothing on its heads, a landing in land mode ends in doubt and frees its staging, the bot
   starts no staging for that repository, and a drain writes no `drained` row, until each layer
   merges at its tested head or the top layer's head moves (GitHub cancels a pending asynchronous
-  merge of an updated pull request). After the read that shows the move, the bot reads each layer
-  again, and clears a success only on a layer that the later read still shows unmerged. Closing a
-  pull request settles nothing. The release before this one never writes `stack_call`, so a stack
-  call it sends and whose request it loses reads as a plain stop and takes the failure post. `GET /api/v2/merge-bot/journal?drain_ids=true`
+  merge of an updated pull request). After the top layer's head moves, the bot rereads only the
+  layers it has yet to see merged at their tested heads. A merge observed in either read keeps
+  its success. The bot records the intended failure posts before sending them and resumes after
+  the last acknowledged post if it restarts. A closed pull request settles nothing. The release
+  before this one never writes `stack_call`, so a stack call it sends and whose request it loses
+  reads as a plain stop and takes the failure post. `GET /api/v2/merge-bot/journal?drain_ids=true`
   answers each drained row's `drain_id`. Before moving a repository from `land` to `off` or
   `print`, move it to `drain:<id>` with a new id and wait until no staging is in flight and the
   journal's newest row is the `drained` row of that id.

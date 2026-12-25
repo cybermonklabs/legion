@@ -741,15 +741,18 @@ merged at its tested head: the merge counts as [a merge found done](#a-merge-fou
 layer keeps its success. The top layer's head moved: GitHub cancels a pending asynchronous merge of
 a pull request that is updated before the merge runs ([Merge a pull request
 asynchronously](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request-asynchronously)),
-so the bot reads each layer again after the read that shows the move, and posts `merge-bot` failure
-only on a layer that the later read still shows unmerged: a layer that merged between the two reads
-keeps its success. A closed pull request
-settles nothing, since GitHub's documentation gives no outcome for a pending merge of a pull request
-that closes. If GitHub never ran or failed the call, its heads stay as they are until a person
-merges the top layer or pushes to it. The bot logs each step that finds the row in doubt. A row with
-no mark proves that no stack call went out, so it settles as above. The release before the one that
-added `stack_call` never writes it, so a stack call it sends and whose request it loses reads as a
-plain stop, and its heads take the failure post, as that release does today.
+so the bot keeps each merge it has seen at its tested head and reads only the unresolved layers
+again after the move. A layer keeps its success if either read shows it merged at its tested head.
+The bot records those merges and the heads that need a failure post before it sends any failure.
+After a restart it reads that plan from the journal and resumes after the last acknowledged post.
+The row remains unsettled until GitHub acknowledges all planned posts.
+The startup and drain sweeps preserve any success for a tested head whose merge the journal records.
+A closed pull request settles nothing, since GitHub's documentation gives no outcome for a pending
+merge of a pull request that closes. If GitHub never ran or failed the call, its heads stay as they
+are until a person merges the top layer or pushes to it. The bot logs each step that finds the row
+in doubt. A row with no mark proves that no stack call went out, so it settles as above. The release
+before the one that added `stack_call` never writes it, so a stack call it sends and whose request
+it loses reads as a plain stop. Its heads get the same failure post they would get on that release.
 
 At each start of the process, before its first merge, the bot waits while a stack merge of the
 landing in flight still runs, then lists every open pull request from GitHub with the `merge-bot`

@@ -79,10 +79,17 @@ const (
 var RefusalKinds = []string{RefusedByGitHub, RefusedStackMergeFailed, RefusedMergedOutside}
 
 type MergeLayer struct {
-	Number   int       `json:"number"`
-	Head     string    `json:"head"`
-	Commit   string    `json:"commit"`
-	LandedAt time.Time `json:"landed_at,omitzero"`
+	Number         int       `json:"number"`
+	Head           string    `json:"head"`
+	Commit         string    `json:"commit"`
+	LandedAt       time.Time `json:"landed_at,omitzero"`
+	ObservedMerged bool      `json:"observed_merged,omitempty"`
+}
+
+type MergeFailurePlan struct {
+	Heads  []string `json:"heads,omitempty"`
+	Reason string   `json:"reason,omitempty"`
+	Posted int      `json:"posted,omitempty"`
 }
 
 type MergeAction struct {
@@ -95,6 +102,7 @@ type MergeAction struct {
 	RefusedKind, Refused, Request     string
 	DrainID                           string
 	StackCall                         bool
+	FailurePlan                       MergeFailurePlan
 	Layers                            []MergeLayer
 }
 
@@ -116,12 +124,16 @@ type LandStore interface {
 	Merges(ctx context.Context, repo string, staging uuid.UUID) ([]MergeAction, error)
 	UnsettledMerges(ctx context.Context, repo string) ([]MergeAction, error)
 	JournalHeads(ctx context.Context, repo string) ([]MergeLayer, error)
+	MergedHeads(ctx context.Context, repo string, heads []string) ([]string, error)
 	IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main string) (int64, error)
 	PostedSuccess(ctx context.Context, id int64) error
 	MarkStackCall(ctx context.Context, id int64, call bool) error
 	RecordStackMerge(ctx context.Context, id int64, request string) error
 	ConfirmMerge(ctx context.Context, id int64, layers []MergeLayer, found bool) error
 	RefuseMerge(ctx context.Context, id int64, kind, reason string) error
+	RecordLayerMerges(ctx context.Context, id int64, layers []MergeLayer) error
+	PlanFailure(ctx context.Context, id int64, layers []MergeLayer, reason string) (MergeAction, error)
+	AcknowledgeFailurePost(ctx context.Context, id int64, index int) error
 	PostedFailure(ctx context.Context, id int64, layers []MergeLayer) error
 	Drained(ctx context.Context, repo, drainID string) (bool, error)
 	JournalDrained(ctx context.Context, repo, drainID string) error
