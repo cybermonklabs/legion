@@ -282,7 +282,8 @@ func admittedScope(writer, reader documentSide, fleet fleetNumbers) string {
 		}
 		return readOnlyScope
 	}
-	if writer.page.creatable <= min(fleet.minVersion, fleet.maxCreatable) &&
+	if writer.page.creatable >= 1 &&
+		writer.page.creatable <= min(fleet.minVersion, fleet.maxCreatable) &&
 		writer.page.version >= max(fleet.maxCreatable, writer.manifest.Version) {
 		return writableScope
 	}

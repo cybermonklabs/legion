@@ -976,6 +976,17 @@ who has signed in, so the project may name her.
 The browser suite starts its stacks through Playwright's own global setup, which no shell driver
 can reach.
 
+`e2e/acceptance/release-smoke.sh` runs selected browser rows against an Envoy release.
+For `--earlier`, include the schema manifest from the commit in the build directory's `COMMIT` file.
+The released image does not include that file. The smoke checks its bytes against that commit in the checkout.
+The registry must contain exactly the two running processes that the smoke checked.
+The smoke matches each registry instance to the process that logged it, not just to its commit.
+Each process's live schema numbers must match its build's manifest.
+The earlier page must match its build and send no capability. Its schema must allow it to write.
+The smoke checks both results and reads the live registry again before it starts each row.
+The `schema_pair` entry for each row records the live servers' schema numbers and whether the earlier page can write.
+If the earlier page is read-only or the check cannot establish that it is writable, the row does not run and its result is `UNKNOWN`.
+
 `e2e/acceptance/lib.sh` is the preamble and the check vocabulary the drivers in `e2e/acceptance/`
 share: it refuses an unset input or a missing command with exit 2, reads the bearer from
 `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE` without printing it, unsetting both so no process the

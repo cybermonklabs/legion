@@ -9,6 +9,9 @@ readonly script_dir self dispatch_dir root
 readonly digest_shape='^sha256:[0-9a-f]{64}$'
 readonly row_shape='^(e2e/[^:]+\.e2e\.ts)(:(.+))?$'
 readonly entry_shape='<script type="module" crossorigin src="(/assets/[^"]+\.js)"></script>'
+readonly schema_manifest=pmdoc/schema/blocks.json
+readonly page_check="the page of Dispatch B is the earlier build's, and sends no capability"
+readonly schema_check="the tag's server admits the page of Dispatch B writable"
 
 usage() {
   cat >&2 <<'USAGE'
@@ -17,10 +20,15 @@ usage: release-smoke.sh <tag> <row>... [--earlier <build directory> [--no-earlie
 
   <tag>              a legion-envoy-vX.Y.Z tag of this checkout.
   <row>              <spec>[:<grep>], a spec file from packages/dispatch and a Playwright --grep.
-  --earlier          a build directory of an earlier release (envoy-dispatch, web/, COMMIT), run
-                     as Dispatch B of the two-process harness.
+  --earlier          a build directory of an earlier release (envoy-dispatch, web/, COMMIT and
+                     pmdoc/schema/blocks.json), run as Dispatch B of the two-process harness.
+                     This checkout must hold both commits and the tag's schema manifest.
+                     A row runs only when both earlier-page checks passed and the live schema
+                     pair still matches their writable readings for the two checked processes.
   --no-earlier-page  a negative control: Dispatch B serves Dispatch A's page.
   --serve-digest     a negative control: the stack runs the image of this digest.
+
+Each row's JSON record includes its schema_pair reading, or "UNKNOWN" if none could be read.
 
 exit statuses: 0 every reading matches and every row passed; 1 another image served, or a row
 failed; 2 nothing is proved.
@@ -66,9 +74,63 @@ verdict() {
     jq -n --arg detail "$report is no Playwright JSON report" '{result: "UNKNOWN", detail: $detail}'
 }
 
+schema_pair_of() {
+  local report=$1
+  if [[ -s $report ]]; then
+    jq -cs '
+      def positive_integer: type == "number" and isfinite and . > 0 and . == floor;
+      def valid_readings($version; $creatable):
+        ($version | positive_integer) and ($creatable | positive_integer) and $creatable <= $version;
+      def valid_live:
+        type == "array" and length == 2
+        and all(.[]; type == "object"
+          and (.instance | type == "string" and test("\\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\z"))
+          and (.commit | type == "string" and test("\\A[0-9a-f]{40}\\z"))
+          and valid_readings(.schema_version; .schema_creatable))
+        and .[0].instance != .[1].instance and .[0].commit != .[1].commit;
+      def valid_page: type == "object" and valid_readings(.version; .creatable);
+
+      [select(length == 1) | .[0].suites[]? | recurse(.suites[]?) | .specs[]? | .tests[]?
+        | .annotations[]? | select(.type? == "schema-pair")]
+      | if length == 1 then (.[0].description | try fromjson catch null) else null end
+      | if type != "object" or (.reason | type != "string" or length == 0) then "UNKNOWN"
+        elif .verdict == "UNKNOWN" then .
+        elif (.verdict == "writable" or .verdict == "read-only")
+          and (.live | valid_live) and (.page | valid_page) then .
+        else "UNKNOWN" end' "$report" 2>/dev/null && return
+  fi
+  printf '"UNKNOWN"'
+}
+
+named_preconditions_passed() {
+  jq -e --arg page "$page_check" --arg schema "$schema_check" '
+    def passed($title):
+      map(select(.title == $title))
+      | length == 1 and (.[0].tests | length == 1
+        and (.[0] | .status == "expected" and .expectedStatus == "passed"
+          and (.results | length == 1 and .[0].status == "passed")));
+    [.suites[]? | recurse(.suites[]?) | .specs[]?]
+    | passed($page) and passed($schema)' "$1" >/dev/null 2>&1
+}
+
+registered_instance() {
+  local log_dir=$1 pid=$2 log
+  local -a lines
+  local uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+  [[ $pid =~ ^[0-9]+$ ]] || return 1
+  log=$log_dir/$pid.log
+  [[ -f $log ]] && grep -Fzxq -- "DISPATCH_E2E_RELEASE_LOG=$log" "/proc/$pid/environ" 2>/dev/null ||
+    return 1
+  mapfile -t lines < <(grep -F 'msg="dispatch: registered this server process"' "$log")
+  ((${#lines[@]} == 1)) &&
+    [[ ${lines[0]} =~ [[:space:]]msg=\"dispatch:\ registered\ this\ server\ process\"[[:space:]]instance=($uuid)($|[[:space:]]) ]] ||
+    return 1
+  printf '%s' "${BASH_REMATCH[1]}"
+}
+
 readings() {
-  local port=$1 host=$2 build=$3 pids answer page
-  local pid=UNKNOWN exe=UNKNOWN commit=UNKNOWN entry=UNKNOWN entry_sum=UNKNOWN
+  local port=$1 host=$2 build=$3 log_dir=${4:-} pids answer page
+  local pid=UNKNOWN exe=UNKNOWN commit=UNKNOWN entry=UNKNOWN entry_sum=UNKNOWN instance=UNKNOWN
   local file_exe=UNKNOWN file_commit=UNKNOWN file_entry=UNKNOWN file_entry_sum=UNKNOWN
   mapfile -t pids < <(
     printf '%s\0' /proc/[0-9]*/environ |
@@ -79,6 +141,9 @@ readings() {
   ((${#pids[@]} != 1)) || pid=${pids[0]}
   if [[ $pid != UNKNOWN ]] && answer=$({ sha256sum <"/proc/$pid/exe"; } 2>/dev/null | cut -d ' ' -f 1); then
     exe=${answer:-UNKNOWN}
+  fi
+  if [[ -n $log_dir ]] && answer=$(registered_instance "$log_dir" "$pid"); then
+    instance=$answer
   fi
   if answer=$(curl -fsS --max-time 60 -H "Host: $host" "http://127.0.0.1:$port/healthz" | jq -r '.commit // empty'); then
     commit=${answer:-UNKNOWN}
@@ -97,9 +162,10 @@ readings() {
   fi
   jq -n --arg port "$port" --arg count "${#pids[@]}" --arg pid "$pid" --arg exe "$exe" \
     --arg commit "$commit" --arg entry "$entry" --arg entry_sum "$entry_sum" --arg file_exe "$file_exe" \
-    --arg file_commit "$file_commit" --arg file_entry "$file_entry" --arg file_entry_sum "$file_entry_sum" '
-    {served: {pid: $pid, exe_sha256: $exe, healthz_commit: $commit, entry_chunk: $entry,
-              entry_chunk_sha256: $entry_sum},
+    --arg instance "$instance" --arg file_commit "$file_commit" --arg file_entry "$file_entry" \
+    --arg file_entry_sum "$file_entry_sum" '
+    {served: {pid: $pid, instance: $instance, exe_sha256: $exe, healthz_commit: $commit,
+              entry_chunk: $entry, entry_chunk_sha256: $entry_sum},
      files: {exe_sha256: $file_exe, commit: $file_commit, entry_chunk: $file_entry,
              entry_chunk_sha256: $file_entry_sum}}
     | def differs(a; b): a == "UNKNOWN" or b == "UNKNOWN" or a != b;
@@ -120,15 +186,60 @@ readings() {
 }
 
 precondition() {
-  local work=$1 number=$2 earlier=$3 status said
+  local work=$1 number=$2 earlier=$3 status said pair tag_commit earlier_commit tag_instance
+  local earlier_instance manifest_sha unbound="" result schema_verdict check_status check_detail
   local report=$work/precondition-$number.json
+  tag_commit=$(<"$work/tag-commit")
+  earlier_commit=$(jq -r .files.commit "$work/b.json")
+  tag_instance=$(jq -r .served.instance "$work/a.json")
+  earlier_instance=$(jq -r .served.instance "$work/b.json")
+  manifest_sha=$(git -C "$root" show "$earlier_commit:packages/envoy/internal/dispatch/$schema_manifest" |
+    sha256sum | cut -d ' ' -f 1) || manifest_sha=""
   (cd "$dispatch_dir" &&
-    RELEASE_SMOKE_EARLIER_WEB=$earlier/web PLAYWRIGHT_JSON_OUTPUT_NAME=$report \
+    RELEASE_SMOKE_EARLIER_WEB=$earlier/web RELEASE_SMOKE_EARLIER_DIR=$earlier \
+      RELEASE_SMOKE_TAG_COMMIT=$tag_commit RELEASE_SMOKE_TAG_INSTANCE=$tag_instance \
+      RELEASE_SMOKE_TAG_MANIFEST="$work/tag-manifest.json" \
+      RELEASE_SMOKE_EARLIER_INSTANCE=$earlier_instance \
+      RELEASE_SMOKE_EARLIER_MANIFEST_SHA256=$manifest_sha PLAYWRIGHT_JSON_OUTPUT_NAME=$report \
       bunx playwright test e2e/acceptance/release-smoke-precondition.spec.ts --workers=1 \
       --retries=0 --reporter=list,json --output "$work/precondition-$number") >&2
   status=$?
   said=$(verdict "$report" "$status")
-  [[ $(jq -r .result <<<"$said") != PASS ]] || return 0
+  result=$(jq -r .result <<<"$said")
+  pair=$(schema_pair_of "$report")
+  schema_verdict=$(jq -r 'objects | .verdict' <<<"$pair")
+  if [[ $schema_verdict == writable || $schema_verdict == read-only ]]; then
+    if [[ ! $manifest_sha =~ ^[0-9a-f]{64}$ || $tag_commit == "$earlier_commit" ||
+      $tag_instance == "$earlier_instance" ]] ||
+      ! jq -e --arg ac "$tag_commit" --arg bc "$earlier_commit" \
+        --arg ai "$tag_instance" --arg bi "$earlier_instance" '
+          ([.live[] | [.commit, .instance]] | sort) == ([[$ac, $ai], [$bc, $bi]] | sort)
+          and (.page as $page | any(.live[];
+            .instance == $bi and .schema_version == $page.version
+            and .schema_creatable == $page.creatable))' <<<"$pair" >/dev/null; then
+      unbound="the schema-pair readings do not match the checked processes or earlier manifest"
+    elif [[ $result == PASS && $schema_verdict == writable ]] && ! named_preconditions_passed "$report"; then
+      unbound="the report does not contain one passed test for each required check: $page_check; $schema_check"
+    else
+      check_detail=$(cd "$dispatch_dir" &&
+        bun e2e/acceptance/release-smoke-check-pair.ts <<<"$pair" 2>&1)
+      check_status=$?
+      case "$check_status:$schema_verdict" in
+        0:writable | 3:read-only) ;;
+        *) unbound="the schema-pair recheck failed: ${check_detail:-the recheck exited $check_status}" ;;
+      esac
+    fi
+  fi
+  [[ -z $unbound ]] || pair='"UNKNOWN"'
+  printf '%s\n' "$pair" >"$work/schema-pair-$number.json"
+  if [[ -n $unbound ]]; then
+    said=$(jq -cn --arg detail "$unbound" '{detail: $detail}')
+  elif [[ $result == PASS ]]; then
+    [[ $schema_verdict != writable ]] || return 0
+    said=$(jq -c '{detail:
+      (if type == "object" then "schema-pair verdict \(.verdict): \(.reason)"
+       else "the report did not contain exactly one usable schema-pair annotation" end)}' <<<"$pair")
+  fi
   jq '{result: "UNKNOWN", detail: "the earlier-page precondition did not pass, so the row did not run: \(.detail)"}' \
     <<<"$said" >"$work/rows.d/$number"
   return 1
@@ -136,12 +247,15 @@ precondition() {
 
 play() {
   local work=$1 number=$2 row=$3 status args
+  local -a schema_env=()
   local report=$work/row-$number.json
   [[ $row =~ $row_shape ]]
   args=(--config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0
     "--reporter=list,json" "${BASH_REMATCH[1]}")
   [[ -z ${BASH_REMATCH[3]} ]] || args+=(--grep "${BASH_REMATCH[3]}")
-  (cd "$dispatch_dir" && PLAYWRIGHT_JSON_OUTPUT_NAME=$report bunx playwright test "${args[@]}") >&2
+  [[ ! -f $work/tag-manifest.json ]] || schema_env+=("RELEASE_SMOKE_TAG_MANIFEST=$work/tag-manifest.json")
+  (cd "$dispatch_dir" && env -u RELEASE_SMOKE_TAG_MANIFEST "${schema_env[@]}" \
+    PLAYWRIGHT_JSON_OUTPUT_NAME="$report" bunx playwright test "${args[@]}") >&2
   status=$?
   verdict "$report" "$status" >"$work/rows.d/$number"
 }
@@ -154,14 +268,21 @@ in_stack() {
   if [[ -z $earlier ]]; then
     readings "${DISPATCH_E2E_PORT:-}" "$host" "$work/image" >"$work/a.json"
   else
-    readings "${DISPATCH_E2E_PORT_A:-}" "$host" "$work/image" >"$work/a.json"
-    readings "${DISPATCH_E2E_PORT_B:-}" "$host" "$earlier" >"$work/b.json"
+    readings "${DISPATCH_E2E_PORT_A:-}" "$host" "$work/image" "$work/server-logs" >"$work/a.json"
+    readings "${DISPATCH_E2E_PORT_B:-}" "$host" "$earlier" "$work/server-logs" >"$work/b.json"
   fi
   jq -e .matches "$work/a.json" >/dev/null && [[ $(<"$work/image/DIGEST") == "$digest_wanted" ]] ||
     return 0
   [[ -z $earlier ]] || jq -e .matches "$work/b.json" >/dev/null || return 0
   while IFS= read -r -d '' row; do
     number=$((number + 1))
+    if [[ -n $earlier ]] && ((number > 1)); then
+      # A preceding row can stop and restart a process. Do not carry its old registry receipt.
+      readings "${DISPATCH_E2E_PORT_A:-}" "$host" "$work/image" "$work/server-logs" >"$work/a.json"
+      readings "${DISPATCH_E2E_PORT_B:-}" "$host" "$earlier" "$work/server-logs" >"$work/b.json"
+      jq -se 'length == 2 and all(.[]; .matches == true)' "$work/a.json" "$work/b.json" >/dev/null ||
+        return 0
+    fi
     if [[ -z $earlier ]] || precondition "$work" "$number" "$earlier"; then
       play "$work" "$number" "$row"
     fi
@@ -205,6 +326,12 @@ if [[ -n $earlier ]]; then
   [[ -x $earlier/envoy-dispatch && -f $earlier/web/index.html && -f $earlier/COMMIT &&
     $(<"$earlier/COMMIT") =~ ^[0-9a-f]{40}$ ]] ||
     refuse "--earlier $earlier holds no build: an executable envoy-dispatch, web/index.html and a COMMIT"
+  if [[ ! -f $earlier/$schema_manifest ]]; then
+    printf -v repair 'mkdir -p -- %q && git show %s:packages/envoy/internal/dispatch/%s > %q' \
+      "$earlier/${schema_manifest%/*}" "$(<"$earlier/COMMIT")" "$schema_manifest" "$earlier/$schema_manifest"
+    refuse "--earlier $earlier is missing $schema_manifest; from this checkout run:
+  $repair"
+  fi
 fi
 for command in git crane jq curl sha256sum cmp tar bun bunx; do
   command -v "$command" >/dev/null || refuse "the command $command is needed"
@@ -227,6 +354,11 @@ fi
 image=$(bash "$root/.github/scripts/repo-paths.sh" envoy_image)
 commit=$(git -C "$root" rev-parse --verify --quiet "refs/tags/$tag^{commit}") ||
   printf 'release-smoke: this checkout holds no tag %s: fetch it with git fetch origin tag %s\n' "$tag" "$tag" >&2
+printf '%s' "$commit" >"$work/tag-commit"
+if [[ -n $earlier && -n $commit ]] &&
+  ! git -C "$root" show "$commit:packages/envoy/internal/dispatch/$schema_manifest" >"$work/tag-manifest.json"; then
+  refuse "the tag $tag at $commit does not supply packages/envoy/internal/dispatch/$schema_manifest"
+fi
 version_reference=$image:${tag#legion-envoy-v}
 version_tag_digest=$(tag_digest "$version_reference" "$work/crane-version")
 commit_tag_digest=UNKNOWN
@@ -252,12 +384,15 @@ else
   stack=(DISPATCH_E2E_SERVER_BIN="$work/image/envoy-dispatch" DISPATCH_E2E_WEB_DIST="$work/image/web"
     DISPATCH_E2E_REAL_BROKER=0)
   if [[ -n $earlier ]]; then
+    mkdir -p -- "$work/server-logs" || refuse "cannot make the stack's server log directory"
+    stack+=(DISPATCH_E2E_RELEASE_LOG_DIR="$work/server-logs")
     stack+=(DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_EMBEDDER=1 DISPATCH_E2E_BINARY_B="$earlier/envoy-dispatch")
     ((no_earlier_page)) || stack+=(DISPATCH_E2E_WEB_DIST_B="$earlier/web")
   fi
   (cd "$dispatch_dir" &&
     env -u PLAYWRIGHT_BASE_URL -u DISPATCH_E2E_REUSE_SERVERS -u DISPATCH_E2E_PROCESSES \
-      -u DISPATCH_E2E_EMBEDDER -u DISPATCH_E2E_BINARY_B -u DISPATCH_E2E_WEB_DIST_B "${stack[@]}" \
+      -u DISPATCH_E2E_EMBEDDER -u DISPATCH_E2E_BINARY_B -u DISPATCH_E2E_WEB_DIST_B \
+      -u DISPATCH_E2E_RELEASE_LOG_DIR "${stack[@]}" \
       bash e2e/acceptance/with-harness.sh bash "$self" --in-stack "$work") >&2
   [[ -s $work/a.json ]] || stopped="the stack did not come up, or ended before its readings"
 fi
@@ -311,9 +446,13 @@ for ((number = 1; number <= ${#rows[@]}; number++)); do
     'select(type == "object" and (.result | type) == "string") | {row: $row} + .' "$file" 2>/dev/null); then
     entry=$(jq -cn --arg row "$row" '{row: $row, result: "UNKNOWN", detail: "its result could not be read"}')
   fi
+  report=$work/schema-pair-$number.json
+  if [[ -s $report ]]; then
+    entry=$(jq -c --argjson schema_pair "$(<"$report")" '.schema_pair = $schema_pair' <<<"$entry")
+  fi
   results+=("$entry")
 done
-rows_json=$(printf '%s\n' "${results[@]}" | jq -cs .)
+rows_json=$(printf '%s\n' "${results[@]}" | jq -cs 'map(.schema_pair //= "UNKNOWN")')
 
 if [[ $digest_step == FAIL ]] || jq -e 'any(.[]; .result == "FAIL")' <<<"$rows_json" >/dev/null; then
   result=FAIL status=1

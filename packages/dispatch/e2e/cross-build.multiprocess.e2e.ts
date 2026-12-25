@@ -2,7 +2,7 @@
  *  behind the round-robin proxy. Each direction reads back its comment, answer and document edit;
  *  Delivery receives a snapshot or no live frames after the historical page's backend refusal. */
 import { randomUUID } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -18,8 +18,7 @@ import {
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import { writeVarUint, writeVarUint8Array } from "lib0/encoding";
 
-import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
-import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
+import type { LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { plannerMention, plannerSession, reviewerSession, setLiveSessions } from "./agents";
 import {
@@ -50,6 +49,7 @@ import { expectBuildlessPageRefused } from "./cross-build-live";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { expectTimeout } from "./expect-timeout";
+import { harnessPorts } from "./harness-ports";
 import {
   apiPinCookie,
   binaryB,
@@ -125,7 +125,8 @@ import {
   storedHolds,
   storedText,
 } from "./safe-delete";
-import { liveWindowSeconds, restoreRetiredBuilds, retireTheStoppedBuild, sqlLiteral } from "./seed";
+import { assetsContain, pageWritable } from "./schema-admission";
+import { restoreRetiredBuilds, retireTheStoppedBuild, sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import {
   type Browser,
@@ -152,6 +153,30 @@ const seedAgent = { kind: "session", id: "e2e-cross-build" } as const;
 
 const envoyDir = fileURLToPath(new URL("../../envoy", import.meta.url));
 const buildB = binaryB === undefined ? undefined : dirname(binaryB);
+const schemaBuilds = {
+  buildB,
+  envoyDir,
+  readCommit: readProcessCommit,
+  tagManifestPath: process.env.RELEASE_SMOKE_TAG_MANIFEST,
+};
+
+async function readProcessCommit(target: DispatchProcess): Promise<string> {
+  const { dispatchA, dispatchB } = harnessPorts();
+  const { port, variable } = target === "a" ? dispatchA : dispatchB;
+  const source = `Dispatch ${target.toUpperCase()}'s /healthz`;
+  if (port === 0) throw new Error(`${variable} is unset, so ${source} cannot be read`);
+  const response = await fetch(`http://127.0.0.1:${port}/healthz`, {
+    headers: { Host: new URL(baseUrl).host },
+    redirect: "error",
+  });
+  if (!response.ok) throw new Error(`${source} returned HTTP ${response.status}`);
+  const health: unknown = await response.json();
+  if (health !== null && typeof health === "object" && "commit" in health) {
+    if (health.commit === null) return "";
+    if (typeof health.commit === "string") return health.commit;
+  }
+  throw new Error(`${source} did not report a commit`);
+}
 
 if (binaryB === undefined && webDistOf("b") !== webDistOf("a")) {
   throw new Error(
@@ -161,75 +186,6 @@ if (binaryB === undefined && webDistOf("b") !== webDistOf("a")) {
       "DISPATCH_E2E_BINARY_B (its schema manifest and its page's bytes), so it would hold that " +
       "page to numbers that are not its own. Set DISPATCH_E2E_BINARY_B to that build's " +
       "envoy-dispatch, whose web/ is the dist B then serves, or unset DISPATCH_E2E_WEB_DIST_B."
-  );
-}
-function manifestOf(process: DispatchProcess): BlockSchema {
-  const path =
-    process === "b" && buildB !== undefined
-      ? resolve(buildB, "pmdoc", "schema", "blocks.json")
-      : resolve(envoyDir, "internal", "dispatch", "pmdoc", "schema", "blocks.json");
-  const manifest: unknown = JSON.parse(readFileSync(path, "utf8"));
-  if (
-    manifest === null ||
-    typeof manifest !== "object" ||
-    !("version" in manifest) ||
-    typeof manifest.version !== "number"
-  ) {
-    throw new Error(`${path} declares no schema version`);
-  }
-  const schema = manifest as BlockSchema;
-  return { ...schema, types: schema.types ?? [] };
-}
-
-function assetsContain(dist: string, text: string): boolean {
-  const assets = join(dist, "assets");
-  return readdirSync(assets).some(
-    (file) => file.endsWith(".js") && readFileSync(join(assets, file), "utf8").includes(text)
-  );
-}
-
-function pageCarriesManifest(process: DispatchProcess): boolean {
-  if (process !== "b" || buildB === undefined) {
-    return true;
-  }
-  return assetsContain(resolve(buildB, "web"), "schema_creatable");
-}
-
-function pageNumbers(
-  pageProcess: DispatchProcess,
-  server: DispatchProcess
-): { version: number; creatable: number } {
-  if (!pageCarriesManifest(pageProcess)) {
-    return { creatable: 1, version: manifestOf(server).version };
-  }
-  const manifest = manifestOf(pageProcess);
-  return { creatable: schemaCreatable(manifest), version: manifest.version };
-}
-
-async function liveFleet(): Promise<{ minVersion: number; maxCreatable: number }> {
-  const read = await sql(
-    `select count(*), coalesce(min(schema_version), 0), coalesce(max(schema_creatable), 0)
-     from server_processes where heartbeat_at > now() - make_interval(secs => ${liveWindowSeconds})`
-  );
-  const [live, minVersion, maxCreatable] = read.split("|").map(Number);
-  if (!(live > 0) || Number.isNaN(minVersion) || Number.isNaN(maxCreatable)) {
-    throw new Error(`the registry's live rows read ${JSON.stringify(read)}, which names no fleet`);
-  }
-  return { maxCreatable, minVersion };
-}
-
-async function pageWritable(
-  pageProcess: DispatchProcess,
-  server: DispatchProcess
-): Promise<boolean> {
-  if (binaryB === undefined) {
-    return true;
-  }
-  const page = pageNumbers(pageProcess, server);
-  const fleet = await liveFleet();
-  return (
-    page.creatable <= Math.min(fleet.minVersion, fleet.maxCreatable) &&
-    page.version >= fleet.maxCreatable
   );
 }
 
@@ -416,7 +372,7 @@ for (const pageProcess of dispatchProcesses) {
       await expect(documentEditor(page)).toContainText("Written before the edit.");
       await expect(connectedDot(page)).toHaveText("connected");
       const edit = `Typed on ${builds[pageProcess]}'s page.`;
-      const writable = await pageWritable(pageProcess, server);
+      const writable = await pageWritable(sql, pageProcess, server, schemaBuilds);
       if (writable) {
         await typeAtEnd(page, edit);
       } else {
@@ -616,7 +572,7 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
     onA
   );
   const artifactId = issue.primary_artifact_id;
-  if (!(await pageWritable("b", "a"))) {
+  if (!(await pageWritable(sql, "b", "a", schemaBuilds))) {
     throw new Error(
       `the server of ${builds.a} admits a page of ${builds.b} read-only, so its token's answer ` +
         "cannot tell an answer from the admission from one that read the document under its lock"
@@ -3307,7 +3263,7 @@ test(`safe delete: flag and capability: count 0: what a page of ${builds.b} type
   test.setTimeout(120_000);
   skipFor(noEarlierPageOfB);
   skipFor(
-    (await pageWritable("b", "a"))
+    (await pageWritable(sql, "b", "a", schemaBuilds))
       ? undefined
       : `UNKNOWN: ${builds.a}'s server admits ${builds.b}'s page read-only, so it writes nothing`
   );
@@ -3336,7 +3292,7 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
   browser,
 }) => {
   test.setTimeout(120_000);
-  const writable = await pageWritable("a", "a");
+  const writable = await pageWritable(sql, "a", "a", schemaBuilds);
   const [document] = await savedEditDocuments("A restored document", ["Restored notes"]);
   if (document === undefined) throw new Error("one document");
   const editsPath = `/api/v1/artifacts/${document.id}/edits`;
@@ -3558,7 +3514,7 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
   test.setTimeout(300_000);
   skipFor(noEarlierPageOfB);
   skipFor(
-    (await pageWritable("b", "a"))
+    (await pageWritable(sql, "b", "a", schemaBuilds))
       ? undefined
       : `UNKNOWN: ${builds.a}'s server admits ${builds.b}'s page read-only, so it types nothing`
   );
