@@ -6,8 +6,9 @@
 -- Answers one row for each family of the messages the stream stored in the window: their number,
 -- their data bytes, their session recipients and the sum of data bytes times session recipients.
 --
--- The recipients are recipients.sql's, worked out by the same rules over the same inputs, so β_f
--- and κ_f read one day and one set of recipients. A session recipient is a recipient of kind
+-- The recipients are recipients.sql's session and role recipients, worked out by its rules over the
+-- same inputs, so β_f and κ_f read one day and one set of them; a durable line makes only a durable
+-- recipient, which this file does not count. A session recipient is a recipient of kind
 -- `session` or `role`: a forward to a role is stored on its holder's agent subject and delivered to
 -- that one session, so the role recipient counts once, as one session recipient of the forward's
 -- bytes. A notice the listener stores for a sender, such as a dead letter, is a stored message of
