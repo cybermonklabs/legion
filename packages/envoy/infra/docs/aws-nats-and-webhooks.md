@@ -256,7 +256,7 @@ system), `logGroupName`, `taskDefinitionArn`, `metricNamespace`, `internalUrl`,
 | `configHeader` | with `authorization` | The rendered configuration's header lines, each written as a `# ` comment; `[]` for none. Required with `authorization` and refused without it, since only its start script writes a configuration. |
 | `serverArgs` | JetStream on `/data`, ports 4222 and 8222 | `nats-server`'s arguments: JetStream, its store directory, the ports. With `authorization` they follow `--config <configPath>`. |
 | `configPath` | with `authorization` | Where the start script writes the configuration in the container. Required with `authorization` and refused without it. |
-| `natsImage`, `tailscaleImage` | required | The two containers' images. |
+| `natsImage`, `tailscaleImage` | required | The two containers' images. A session listener refuses to start against nats-server before 2.12.5: its session consumers' filters can overlap in part, which an earlier server refuses ([nats-io/nats-server#7810](https://github.com/nats-io/nats-server/pull/7810)). |
 | `tailnetHostname` | required | The sidecar's node name, `TS_HOSTNAME`. |
 | `tailnetTags` | required | The tags the node advertises, joined with `,` into `--advertise-tags`: at least one, since an auth key made from an OAuth client must advertise one. |
 | `tailnetClientSecretArn` | required | The secret holding the tailnet OAuth client secret. |
@@ -356,8 +356,9 @@ until the handover record ends after the stream's retention or the replaced sess
 again as the successor's principal, and the successor was told once),
 `<N>-kept-copy-unaccounted` (a role message too large to store that the listener ended with no
 dead letter to its sender and no expiry notice to Dispatch, so nobody is told: the ERROR
-`listener ended a kept role message it cannot forward` under `kind` `no_sender`,
-`dispatch_no_notice` or `end_unsent` and `reason` `too_large` or `origin_too_large`; an end that a
+`listener ended a kept role message it cannot forward` with `reason` `too_large` or
+`origin_too_large`, whose `kind` is `no_sender`, `dispatch_no_notice`, `end_unsent` or
+`letter_refused`; an end that a
 dead letter, an expiry notice or the holder's current copy accounts for raises none, and nor does
 the end of a copy nobody is told of at the end of its hour, at a key conflict or at a
 delivery-mode refusal, which only `envoy_role_kept_expired_unaccounted_total` counts) and

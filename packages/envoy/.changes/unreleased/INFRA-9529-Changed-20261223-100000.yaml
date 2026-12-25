@@ -4,10 +4,10 @@ body: |-
   and `notifications.envoy.notice.>`, which the stream does not carry until a deployment captures
   them, and the publish route refuses a topic on either lane by name whatever the stream captures.
   A session's consumer filters on its followed topics as before and on its own per-session forms
-  only inside their four lanes, so outside them it takes what its follows took; where splitting a
-  follow around Dispatch's form lane would pass the server's payload bound, the consumer keeps the
-  follow whole and leaves out its own Dispatch form, counted by lane on
-  `envoy_session_own_form_left_out_total` with a WARN line.
+  beside them. A follow may overlap one of those forms in part, which nats-server takes from
+  v2.12.5 on, so **the listener now needs nats-server v2.12.5 or later in 2.12, or v2.14.0 and
+  later**: it no longer starts against any 2.11 release or v2.12.4. On a cluster run v2.12.6 or
+  later. The Legion daemon's floor is unchanged.
   `Envoy-Subject` names the session's agent subject for a copy on one of its own per-session forms,
   and the subject the message was stored on for every other frame. The relay writes
   `Envoy-Scope-Subject` itself, for a copy on a per-session form and for a hand-over or drained copy
@@ -20,10 +20,10 @@ body: |-
   otherwise, Dispatch gets its expiry notice for a Dispatch role copy a kept lane holds, and any
   other copy ends in an ERROR line counted on `envoy_role_kept_expired_unaccounted_total{reason,kind}`;
   no holder is sent a notice, and the takeover pass, a hand-over and the kept walk go on past it.
-  A late or withdrawn frame too large to store whose message still reaches the holder through the
-  current copy sends no letter and is counted on `envoy_role_kept_copy_superseded_total{reason}`.
+  A late or withdrawn frame too large to store whose message a current copy carries sends no letter
+  and is counted on `envoy_role_kept_copy_superseded_total{reason}`.
   The publish and send routes answer `413` naming `Envoy-Origin-Subject` only where the request fits
-  every bound without that header, and the base's `413` otherwise, counted on
+  every bound without that header, and the `413` of the bound it fails otherwise, counted on
   `envoy_role_send_too_large_total{route,reason}`.
 time: 2026-12-23T10:00:00Z
 custom:
