@@ -329,7 +329,7 @@ func TestFleetCensusBecomesUnknownWhenPublishOutlastsALapse(t *testing.T) {
 	lapsing := registerStopped(t, database, c1)
 	survivor := registerStopped(t, database, c2)
 	stampHeartbeat(t, database, survivor.ID, time.Hour)
-	if _, err := database.Pool.Exec(t.Context(), `insert into server_build_announcements (commit, tuple_kinds, emits, emits_fields) values ($1, $2)`,
+	if _, err := database.Pool.Exec(t.Context(), `insert into server_build_announcements (commit, tuple_kinds) values ($1, $2)`,
 		c1, buildKinds[c1]); err != nil {
 		t.Fatal(err)
 	}
