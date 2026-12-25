@@ -258,6 +258,11 @@ func restoreAsOfSyntheticVectorIndexes(t *testing.T, database *store.Store, defi
 		}
 		steps = append(steps, fmt.Sprintf("%s build %v (maintenance_work_mem %s, %d parallel maintenance workers)",
 			index, time.Since(started).Round(time.Millisecond), memory, workers))
+		if index == "embeddings_cosine_issue" {
+			if _, err := conn.Exec(ctx, `alter index public.embeddings_cosine_issue set (ef_construction = 80)`); err != nil {
+				t.Fatalf("plant a wrong catalog definition: %v", err)
+			}
+		}
 		var restored string
 		if err := conn.QueryRow(ctx, asOfSyntheticIndexDefinition, "public."+index).Scan(&restored); err != nil {
 			t.Fatalf("read the restored definition of %s: %v", index, err)
