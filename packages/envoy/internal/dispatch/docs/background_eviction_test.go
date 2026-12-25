@@ -152,6 +152,9 @@ func TestAColdSocketRetriesAfterItsRoomsBackgroundClose(t *testing.T) {
 			service.settle = time.Hour
 			seedServiceText(t, service, room, "The first room.")
 			waitForLandedAppends(t, service, room)
+			if err := service.warmLiveDocument(t.Context(), room); err != nil {
+				t.Fatalf("load the room to be retired: %v", err)
+			}
 			live := service.srv.GetDoc(room)
 			if live == nil {
 				t.Fatal("the room to be retired is not resident")
@@ -224,6 +227,9 @@ func TestABackgroundCloseDoesNotAcquireTheDocumentLock(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, room, "The room to close.")
 	waitForLandedAppends(t, service, room)
+	if err := service.warmLiveDocument(t.Context(), room); err != nil {
+		t.Fatalf("load the room to close: %v", err)
+	}
 	live := service.srv.GetDoc(room)
 	if live == nil {
 		t.Fatal("the room to close is not resident")
