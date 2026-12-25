@@ -24,6 +24,8 @@ func allowsResultNodes(ctx context.Context) bool {
 	return allowed
 }
 
+var _ = declareNodeKind(ResultNodeKind, resolvedKind(loadResultNodes))
+
 func loadResultNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	if !allowsResultNodes(read.ctx) {
 		return nil

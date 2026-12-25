@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const threadActivityTime = "2006-01-02T15:04:05.000000Z"
@@ -119,6 +120,10 @@ func (p threadPage) args(key string) []any {
 	return []any{key, p.author, at, id, p.limit}
 }
 
+func (p threadPage) commentArgs(key, artifact string) []any {
+	return append(p.args(key), artifact, p.person)
+}
+
 type selectedThreads struct {
 	positions []threadPosition
 	before    *string
@@ -176,7 +181,7 @@ type commentThreadPage struct {
 	Remaining int                `json:"remaining"`
 }
 
-var commentThreadPageQuery = `
+var commentThreadsWith = `
  with threads as (
   select coalesce(reply_to, id) as id, max(created_at) as last_activity_at
   from comments
@@ -187,7 +192,7 @@ var commentThreadPageQuery = `
    and ($6 = '' or bool_or(reply_to is null and anchor->>'artifact_id' = $6))
    and ($7 = '' or bool_or(author->>'kind' = 'user' or
     (reply_to is null and anchor is not null) or replies_to_quote is not null))
- )` + selectThreadPage
+ )`
 
 const scopedCommentThreadRows = `
  with recursive thread_ids as (
@@ -199,9 +204,11 @@ const scopedCommentThreadRows = `
  select ` + inboxsql.CommentColumns + `
  from comments where id in (select id from thread_ids) order by created_at, id`
 
-func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
+var commentThreadPageQuery = commentThreadsWith + selectThreadPage
+
+func (s *server) readCommentThreadPage(ctx context.Context, who model.Actor, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
 	pool := s.deps.Store.Pool
-	selected, err := selectThreads(ctx, pool, commentThreadPageQuery, append(page.args(key), artifact, page.person)...)
+	selected, err := selectThreads(ctx, pool, commentThreadPageQuery, page.commentArgs(key, artifact)...)
 	if err != nil {
 		return commentThreadPage{}, err
 	}
@@ -224,7 +231,7 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 	if err != nil {
 		return commentThreadPage{}, err
 	}
-	comments, err = s.hydrateCommentSideTables(ctx, pool, everyReader, comments)
+	comments, err = s.hydrateCommentReads(ctx, pool, everyReader, who, comments)
 	if err != nil {
 		return commentThreadPage{}, err
 	}
@@ -345,7 +352,7 @@ var (
 	askThreadPageQueryAll      = askThreadPageStatement("")
 	askThreadPageQueryOpen     = askThreadPageStatement(" and " + asks.NodeStateOf("a") + " = 'open'")
 	askThreadPageQueryAnswered = askThreadPageStatement(" and " + asks.NodeStateOf("a") + " = 'answered'")
-	askThreadRowsQuery         = `select ` + inboxsql.AskReadColumns + ` ` + askReadFromByKey + `
+	askThreadRowsQuery         = `select ` + inboxsql.AskReadColumns + `, ` + askReaderScopeColumn(2) + ` ` + askReadFromByKey + `
 		where a.id = any($1::uuid[])
 		order by array_position($1::uuid[], a.id)`
 )
@@ -391,7 +398,7 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 	var stage pgx.Batch
 	var asks []model.Ask
 	var lastReplies map[string]model.AskLastReply
-	queueAskReads(&stage, &asks, &lastReplies, askThreadRowsQuery, ids)
+	queueAskReads(&stage, &asks, &lastReplies, askThreadRowsQuery, ids, refs.VisibilityArg(who))
 	var threads *listedAskThreadRows
 	if withThread {
 		threads = &listedAskThreadRows{includeAnswers: true}

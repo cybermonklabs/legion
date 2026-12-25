@@ -63,6 +63,9 @@ commands:
   backlog          publish envelopes to the sessions' agent subjects (restart-step.sh); writes a JSON summary
   restart-report   the backlog and duplicate report of one restart run (restart-step.sh)
   listener-census  read a listener's sessions and interests repeatedly; writes counts as JSON
+  route-cost       the server time of seven reads (four required, the comment list, two GET-IF) over
+                   a step's window, from its dispatch.log access lines: each one's count, 304 count,
+                   other non-2xx count and elapsed_ms p95; writes route-cost.json
   series-sessions  print the session count of the series step at a load factor
   open-docs-day    a production day's document-socket lines (Cloud Logging) and pod memory (Cloud
                    Monitoring) as series.json and peak.json, and with -dispatch-url the reading file
@@ -166,6 +169,8 @@ func main() {
 		err = runRestartReport(os.Args[2:])
 	case "listener-census":
 		err = runListenerCensus(os.Args[2:])
+	case "route-cost":
+		err = runRouteCost(os.Args[2:])
 	case "series-sessions":
 		err = runSeriesSessions(os.Args[2:])
 	case "open-docs-day":

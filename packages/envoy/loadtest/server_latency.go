@@ -362,8 +362,8 @@ func readLatencyWindow(path string) (*requestWindow, error) {
 		seq, name, _ := strings.Cut(line, " ")
 		n, err := strconv.ParseUint(seq, 10, 64)
 		fields := strings.Fields(name)
-		if err != nil || n == 0 || len(fields) != 3 || fields[1] != "GET" || !strings.HasPrefix(fields[2], "/") {
-			return nil, fmt.Errorf("%s line %d: want <sequence> <caller> GET <template>", path, i)
+		if err != nil || n == 0 || len(fields) != 3 || (fields[1] != "GET" && fields[1] != conditionalMethod) || !strings.HasPrefix(fields[2], "/") {
+			return nil, fmt.Errorf("%s line %d: want <sequence> <caller> <GET|GET-IF> <template>", path, i)
 		}
 		if _, exists := w.requests[n]; exists {
 			return nil, fmt.Errorf("%s line %d: duplicate request %d", path, i, n)
@@ -374,14 +374,12 @@ func readLatencyWindow(path string) (*requestWindow, error) {
 }
 
 func (w *requestWindow) match(req requestLine) (bool, error) {
-	rest, ok := strings.CutPrefix(req.agent, "loadgen/1 ")
+	step, seq, _, ok := requestAgentParts(req.agent)
 	if !ok {
 		return false, nil
 	}
-	step, seqText, _ := strings.Cut(rest, " ")
-	seq, err := strconv.ParseUint(seqText, 10, 64)
 	r, wanted := w.requests[seq]
-	if err != nil || !wanted {
+	if !wanted {
 		return false, nil
 	}
 	if r.seen {

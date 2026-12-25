@@ -321,7 +321,7 @@ var (
 func (loader timedLoader) statement(t *testing.T, runner *benchtime.Runner, ids []string) recordedStatement {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: runner.Conn()}
-	read := nodeRead{ctx: context.Background(), q: recorder, credential: VisibilityArg(model.Actor{})}
+	read := nodeRead{ctx: context.Background(), q: recorder, credential: VisibilityArg(model.Actor{}), scopes: allScopes}
 	if err := loader.load(read, loader.kind, false, ids, map[[2]string]resolvedNode{}); err != nil {
 		t.Fatalf("%s over %s: %v", loader.name, idCount(len(ids)), err)
 	}

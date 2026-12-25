@@ -62,17 +62,20 @@ type RefusedStatement struct {
 	Code  string
 }
 
+// SentStatement records a completed or failed execution. Rows counts its DataRow messages,
+// MaxColumnBytes is the largest non-null column in bytes, and ResultBytes includes each
+// DataRow's framing and column lengths. These counters exclude other backend messages.
 type SentStatement struct {
 	SQL             string
 	Failed          bool
 	Code            string
-	ResultBytes     int
 	Rows            int
 	MaxColumnBytes  int
-	ConnectionFirst bool
+	ResultBytes     int
 	oids            []uint32
 	formats         []int16
 	values          [][]byte
+	ConnectionFirst bool
 }
 
 // ConnectHook reports whether s is the connect hook's record of the session's default
@@ -271,17 +274,16 @@ const (
 const copyEnd byte = 'c'
 
 type sent struct {
-	kind        byte
-	name        string
-	statement   string
-	query       string
-	oids        []uint32
-	object      byte
-	formats     []int16
-	values      [][]byte
-	function    uint32
-	refused     bool
-	resultBytes int
+	kind      byte
+	name      string
+	statement string
+	query     string
+	oids      []uint32
+	object    byte
+	formats   []int16
+	values    [][]byte
+	function  uint32
+	refused   bool
 }
 
 type sentPrepared struct {
@@ -304,7 +306,6 @@ type sendingConn struct {
 	started        bool
 	greeted        bool
 	lost           bool
-	ran            bool
 	waiting        []sent
 	discarding     bool
 	copying        bool
@@ -313,8 +314,10 @@ type sendingConn struct {
 	trip           RoundTrip
 	rows           int
 	maxColumn      int
+	resultBytes    int
 	nextPreparedID uint64
 	listedPrepared []uint64
+	ran            bool
 }
 
 func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
@@ -595,18 +598,15 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 			c.lose(fmt.Sprintf("the server ran the portal %q, which it never acknowledged binding", head.name))
 			return
 		}
-		portal.ResultBytes = head.resultBytes
 		c.record(portal.SentStatement)
 		c.done()
 	case (kind == 'C' || kind == 'I') && head.kind == 'Q':
-		c.record(SentStatement{SQL: head.query, ResultBytes: head.resultBytes})
-		head.resultBytes = 0
+		c.record(SentStatement{SQL: head.query})
 	case kind == 'V' && head.kind == 'F':
 		c.record(SentStatement{SQL: functionCallSQL(head.function)})
 	case kind == 'G' && (head.kind == 'E' || head.kind == 'Q'):
 		c.copyIn()
 	case kind == 'D' && (head.kind == 'E' || head.kind == 'Q'):
-		head.resultBytes += messageHeaderBytes + len(body)
 		c.dataRow(body)
 	case (kind == 'H' || kind == 'W' || kind == 'd' || kind == 'c') && (head.kind == 'E' || head.kind == 'Q'):
 	case kind == 'T' && head.kind == 'Q':
@@ -634,6 +634,7 @@ func (c *sendingConn) listPrepared(sql string, id uint64) {
 }
 
 func (c *sendingConn) dataRow(body []byte) {
+	wire := messageHeaderBytes + len(body)
 	if len(body) >= 2 {
 		columns := int(binary.BigEndian.Uint16(body))
 		body = body[2:]
@@ -652,6 +653,7 @@ func (c *sendingConn) dataRow(body []byte) {
 		if columns == 0 && len(body) == 0 {
 			c.rows++
 			c.maxColumn = max(c.maxColumn, longest)
+			c.resultBytes += wire
 			return
 		}
 	}
@@ -659,9 +661,10 @@ func (c *sendingConn) dataRow(body []byte) {
 }
 
 func (c *sendingConn) record(statement SentStatement) {
-	statement.Rows, statement.MaxColumnBytes = c.rows, c.maxColumn
 	statement.ConnectionFirst = !c.ran
-	c.rows, c.maxColumn, c.ran = 0, 0, true
+	c.ran = true
+	statement.Rows, statement.MaxColumnBytes, statement.ResultBytes = c.rows, c.maxColumn, c.resultBytes
+	c.rows, c.maxColumn, c.resultBytes = 0, 0, 0
 	c.recorder.record(statement)
 	c.trip.Statements = append(c.trip.Statements, statement)
 }
@@ -735,7 +738,7 @@ func (c *sendingConn) refused(body []byte) {
 		head := &c.waiting[0]
 		switch head.kind {
 		case 'Q':
-			c.record(SentStatement{SQL: head.query, Failed: true, Code: refusal.Code, ResultBytes: head.resultBytes})
+			c.record(SentStatement{SQL: head.query, Failed: true, Code: refusal.Code})
 			head.refused = true
 		case 'F':
 			c.record(SentStatement{SQL: functionCallSQL(head.function), Failed: true, Code: refusal.Code})
@@ -746,7 +749,7 @@ func (c *sendingConn) refused(body []byte) {
 			if !bound {
 				statement = SentStatement{SQL: fmt.Sprintf("the portal %q, which the server never acknowledged binding", head.name)}
 			}
-			statement.Failed, statement.Code, statement.ResultBytes = true, refusal.Code, head.resultBytes
+			statement.Failed, statement.Code = true, refusal.Code
 			c.record(statement)
 		case 'P':
 			c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: head.query, Phase: RefusalParse, Code: refusal.Code})

@@ -276,6 +276,26 @@ BASH
   printf 'PASS: %s: replay-prepare metadata\n' "$1"
 )
 
+case_step_name() (
+  export LOADTEST_ROOT=$work/step-name LOADTEST_SRC=$here
+  unset LOADTEST_DIE_FILE
+  local length name output status
+  for length in 184 185 200 212 214; do
+    printf -v name '%*s' "$length" ''
+    name=${name// /s}
+    status=0
+    output=$(bash "$here/run-step.sh" "$name" --unknown value 2>&1) || status=$?
+    ((status != 0)) || fail "run-step.sh accepted a step with unknown flags"
+    if ((length == 184)); then
+      [[ $output == *"unknown flag '--unknown'"* ]] ||
+        fail "the boundary name did not reach flag validation: $output"
+    else
+      [[ $output == *"step name"* && $output == *"184"* && $output != *"unknown flag"* ]] ||
+        fail "the $length-byte name was not refused before launch: $output"
+    fi
+  done
+)
+
 run_case() {
   local name=$1 output=$work/output status
   shift
@@ -295,10 +315,10 @@ run_case() {
 
 failed=0
 case ${1:-all} in
-  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers) ;;
+  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | step-name) ;;
   *) fail "unknown case: $1" ;;
 esac
-for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers; do
+for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers step-name; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)

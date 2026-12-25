@@ -31,7 +31,7 @@ func TestALensOnARetiredDocumentStandsUnderItsIssue(t *testing.T) {
 		{"one statement at a time", struct{ store.Queryer }{database.Pool}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
-			nodes, err := resolveNodes(ctx, read.q, model.Actor{}, false, []edgeRow{{otherKind: graphstore.KindLens, otherID: lens}})
+			nodes, err := resolveNodes(ctx, read.q, model.Actor{}, false, allScopes, []edgeRow{{otherKind: graphstore.KindLens, otherID: lens}})
 			if err != nil {
 				t.Fatalf("resolve the lens: %v", err)
 			}

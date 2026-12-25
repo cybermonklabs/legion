@@ -20,9 +20,10 @@ import (
 )
 
 type api struct {
-	base   string
-	token  string
-	client *http.Client
+	base        string
+	token       string
+	client      *http.Client
+	conditional conditionalReads
 }
 
 func newAPI(base, token string, maxIdle int) *api {
@@ -229,6 +230,7 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 
 type requestHeaders struct {
 	idempotencyKey string
+	ifNoneMatch    string
 	userAgent      string
 	trees          bool
 }
@@ -263,6 +265,13 @@ func (a *api) callRawRequest(ctx context.Context, method, path string, w who, co
 		return callResult{err: err}
 	}
 	req.Header.Set("Accept", "application/json")
+	if headers.ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", headers.ifNoneMatch)
+	}
+	if headers.userAgent != "" {
+		req.Header.Set("User-Agent", headers.userAgent)
+	}
+	routeCostTagReferences(req)
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -273,9 +282,6 @@ func (a *api) callRawRequest(ctx context.Context, method, path string, w who, co
 	}
 	if headers.idempotencyKey != "" {
 		req.Header.Set(contracts.IdempotencyKeyHeader, headers.idempotencyKey)
-	}
-	if headers.userAgent != "" {
-		req.Header.Set("User-Agent", headers.userAgent)
 	}
 	if headers.trees {
 		req.Header.Set("Dispatch-Trees", "1")

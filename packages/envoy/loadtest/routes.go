@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,16 +20,17 @@ const defaultRouteMixName = "routes-2026-10-26-1719Z.txt"
 var defaultRouteMixText string
 
 type route struct {
-	Name     string
-	Weight   float64
-	Caller   string
-	Person   bool
-	Trees    bool
-	Template string
-	holes    []string
-	lits     []string
-	need     loopNeed
-	seedIDs  *routeSeedIDs
+	Name        string
+	Weight      float64
+	Caller      string
+	Person      bool
+	Trees       bool
+	Conditional bool
+	Template    string
+	holes       []string
+	lits        []string
+	need        loopNeed
+	seedIDs     *routeSeedIDs
 }
 
 type routeMix struct {
@@ -122,7 +124,7 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		}
 		f := strings.Fields(line)
 		if len(f) < 5 || len(f) > 6 {
-			return fail("has %d fields, want <weight> <caller> <person|agent> GET <path template> [trees]", len(f))
+			return fail("has %d fields, want <weight> <caller> <person|agent> <GET|GET-IF> <path template> [trees]", len(f))
 		}
 		trees := len(f) == 6
 		if trees && f[5] != "trees" {
@@ -140,8 +142,8 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		default:
 			return fail("identity %q is neither person nor agent", f[2])
 		}
-		if f[3] != "GET" {
-			return fail("method %q is refused: only GET routes are requests (writes are the event generator's)", f[3])
+		if f[3] != http.MethodGet && f[3] != conditionalMethod {
+			return fail("method %q is refused: only GET and %s routes are requests (writes are the event generator's)", f[3], conditionalMethod)
 		}
 		lits, holes, err := checkTemplate(f[4])
 		if err != nil {
@@ -151,8 +153,8 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		if err != nil {
 			return fail("%v", err)
 		}
-		r := route{Name: f[1] + " GET " + f[4], Weight: w, Caller: f[1], Person: person, Trees: trees,
-			Template: f[4], holes: holes, lits: lits, need: need}
+		r := route{Name: f[1] + " " + f[3] + " " + f[4], Weight: w, Caller: f[1], Person: person, Trees: trees,
+			Conditional: f[3] == conditionalMethod, Template: f[4], holes: holes, lits: lits, need: need}
 		if first, dup := seen[r.Name]; dup {
 			return fail("repeats route %q of line %d", r.Name, first)
 		}
@@ -323,7 +325,8 @@ func (r route) render(is seedIssue, project string, rng *rand.Rand) string {
 }
 
 func (r route) call(ctx context.Context, a *api, path string, id who, userAgent string) callResult {
-	return a.callRawRequest(ctx, "GET", path, id, "", nil, requestHeaders{userAgent: userAgent, trees: r.Trees})
+	res, _ := a.sendRoute(ctx, &r, path, id, userAgent)
+	return res
 }
 
 func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *rand.Rand) string {

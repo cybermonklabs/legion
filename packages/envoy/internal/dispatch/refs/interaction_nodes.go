@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadInteractionNodes))
+
 func loadInteractionNodes(read nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	return read.query(graphstore.KindInteraction, `
 		select id, made_by, made_at, state, visibility, project_key, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')

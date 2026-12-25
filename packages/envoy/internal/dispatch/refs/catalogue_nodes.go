@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+var _ = declareNodeKind(graphstore.KindLensKind, resolvedKind(loadLensKindNodes))
+
 func loadLensKindNodes(read nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	return read.query(graphstore.KindLensKind, `
 		select id, made_by, made_at, state, visibility, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')
@@ -39,6 +41,8 @@ func scanLensKindNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
 	}
 	return rows.Err()
 }
+
+var _ = declareNodeKind(graphstore.KindConstraint, authoredKind(loadConstraintNodes))
 
 func loadConstraintNodes(read nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	return read.query(graphstore.KindConstraint, `

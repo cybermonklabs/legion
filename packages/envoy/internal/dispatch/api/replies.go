@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -75,12 +76,12 @@ const myRepliesDismissedCut = `
 		limit $5`
 
 var (
-	myRepliesPageQuery          = myRepliesPage + inboxsql.MyRepliesUnread + myRepliesVisible + myRepliesPageCut + myRepliesPageRows + inboxsql.MyRepliesPageRest
-	myRepliesInboxPageQuery     = myRepliesPage + inboxsql.MyRepliesInbox + myRepliesVisible + myRepliesPageCut + myRepliesPageRows + inboxsql.MyRepliesPageRest
+	myRepliesPageQuery          = myRepliesPage + inboxsql.MyRepliesUnread + myRepliesVisible + myRepliesPageCut + myRepliesPageRows + inboxsql.MyRepliesPageRestFor("$6")
+	myRepliesInboxPageQuery     = myRepliesPage + inboxsql.MyRepliesInbox + myRepliesVisible + myRepliesPageCut + myRepliesPageRows + inboxsql.MyRepliesPageRestFor("$6")
 	myRepliesDismissedPageQuery = myRepliesPage + inboxsql.MyRepliesDismissed + myRepliesVisible +
-		myRepliesDismissedCut + myRepliesPageRows + inboxsql.MyRepliesPageRest
+		myRepliesDismissedCut + myRepliesPageRows + inboxsql.MyRepliesPageRestFor("$6")
 	myRepliesDismissedFromQuery = myRepliesPage + inboxsql.MyRepliesDismissed + myRepliesVisible + myRepliesDismissedCursor +
-		myRepliesDismissedCut + myRepliesPageRows + inboxsql.MyRepliesPageRest
+		myRepliesDismissedCut + myRepliesPageRows + inboxsql.MyRepliesPageRestFor("$8")
 )
 
 const (
@@ -99,12 +100,24 @@ func dismissedAbove(markColumn, idColumn string, first int) string {
 }
 
 func myRepliesDismissedForwardQuery(before *myRepliesCursor) string {
-	query, next := myRepliesPage+inboxsql.MyRepliesDismissed+myRepliesVisible, 6
 	if before != nil {
+		return myRepliesDismissedForwardBelow
+	}
+	return myRepliesDismissedForwardFrom
+}
+
+var (
+	myRepliesDismissedForwardFrom  = myRepliesDismissedForward(false)
+	myRepliesDismissedForwardBelow = myRepliesDismissedForward(true)
+)
+
+func myRepliesDismissedForward(below bool) string {
+	query, next := myRepliesPage+inboxsql.MyRepliesDismissed+myRepliesVisible, 6
+	if below {
 		query, next = query+myRepliesDismissedCursor, 8
 	}
 	return query + dismissedAbove("u.dismissed_at", "u.thread_id", next) + myRepliesDismissedForwardCut +
-		myRepliesPageRows + inboxsql.MyRepliesPageRest
+		myRepliesPageRows + inboxsql.MyRepliesPageRestFor("$"+strconv.Itoa(next+2))
 }
 
 func myAgentDismissedForwardQuery(before *myRepliesCursor) string {
@@ -416,7 +429,8 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 				return nil
 			})
 		}
-		first.Queue(pageQuery, withAfter(myRepliesPageArgs(args, reach, from), after)...).Query(func(rows pgx.Rows) error {
+		replyArgs := append(withAfter(myRepliesPageArgs(args, reach, from), after), refs.VisibilityArg(caller))
+		first.Queue(pageQuery, replyArgs...).Query(func(rows pgx.Rows) error {
 			var err error
 			replyRows, answered, err = s.scanMyReplyRows(rows)
 			return err
@@ -584,13 +598,14 @@ func scanMyReplyRow(scanned pgx.Row, origins text.Origins) (displaymodel.MyReply
 	var readThrough time.Time
 	var projectKey string
 	var version int64
+	var rootScope, replyScope *string
 	if err := scanned.Scan(
 		&row.ThreadID, &row.Kind, &row.Ref,
 		&issueKey, &issueTitle, &project, &slug, &name,
 		&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
 		&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
 		&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
-		&row.DismissedAt, &version, &rootAuthor, &askType,
+		&row.DismissedAt, &version, &rootAuthor, &askType, &rootScope, &replyScope,
 	); err != nil {
 		return displaymodel.MyReplyRow{}, false, fmt.Errorf("scan my reply: %w", err)
 	}
@@ -637,6 +652,8 @@ func scanMyReplyRow(scanned pgx.Row, origins text.Origins) (displaymodel.MyReply
 		row.Anchor = &value
 	}
 	row.Reply.FirstLine, _ = refs.FirstLine(body, origins)
+	row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(rootScope))
+	row.Reply.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(replyScope))
 	return row, answerWrite, nil
 }
 

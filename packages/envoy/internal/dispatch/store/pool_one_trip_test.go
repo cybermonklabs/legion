@@ -42,6 +42,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	storetest.WithTestDeadline(t, database)
 	t.Cleanup(database.Pool.Close)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatal(err)

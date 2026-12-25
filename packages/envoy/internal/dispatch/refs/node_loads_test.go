@@ -44,7 +44,7 @@ func TestEveryNodeKindLoadsInTheOneBatch(t *testing.T) {
 		{otherKind: "attribute", otherID: "not-loaded"},
 		{otherKind: "future_kind", otherID: "not-loaded"},
 	})
-	nodes, err := resolveNodes(ctx, pool, privateAuthor, false, input)
+	nodes, err := resolveNodes(ctx, pool, privateAuthor, false, allScopes, input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestEveryNodeKindLoadsInTheOneBatch(t *testing.T) {
 		}
 		sent := trips[0].Statements[i]
 		capture := &statementRecorder{Queryer: database.Pool}
-		if _, err := resolveNodes(ctx, capture, privateAuthor, false, []edgeRow{edge}); err != nil {
+		if _, err := resolveNodes(ctx, capture, privateAuthor, false, allScopes, []edgeRow{edge}); err != nil {
 			t.Fatal(err)
 		}
 		if len(capture.statements) == 0 || sent.SQL != capture.statements[0].sql || sent.Rows != 1 {
@@ -101,12 +101,12 @@ func requireRetiredNodeLoadsInOneTrip(t *testing.T, database *store.Store, pool 
 	refKey, lens := seedRetiredDocumentParent(t, database)
 	edges := []edgeRow{{otherKind: "artifact", otherID: refKey}, {otherKind: graphstore.KindLens, otherID: lens}}
 	for _, who := range []model.Actor{privateAuthor, privateReader, {}} {
-		want, err := resolveNodes(t.Context(), struct{ store.Queryer }{database.Pool}, who, true, edges)
+		want, err := resolveNodes(t.Context(), struct{ store.Queryer }{database.Pool}, who, true, allScopes, edges)
 		if err != nil {
 			t.Fatal(err)
 		}
 		before := recorder.RoundTripCount()
-		got, err := resolveNodes(t.Context(), pool, who, true, edges)
+		got, err := resolveNodes(t.Context(), pool, who, true, allScopes, edges)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -218,7 +218,7 @@ func TestALensNamesItsParentAsItsParentsLoaderAnswersIt(t *testing.T) {
 	requireParents := func(t *testing.T, reserved bool) {
 		for _, who := range []model.Actor{privateAuthor, privateReader, {}} {
 			before := recorder.RoundTripCount()
-			got, err := resolveNodes(ctx, pool, who, false, read)
+			got, err := resolveNodes(ctx, pool, who, false, allScopes, read)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -226,7 +226,7 @@ func TestALensNamesItsParentAsItsParentsLoaderAnswersIt(t *testing.T) {
 				t.Errorf("reader %v: the lenses were read in %d exchanges, want one exchange of one statement: %#v", who, len(trips), trips)
 			}
 			for lens, on := range lenses {
-				loaded, err := resolveNodes(ctx, database.Pool, who, true, []edgeRow{{otherKind: on.kind, otherID: on.toID}})
+				loaded, err := resolveNodes(ctx, database.Pool, who, true, noScopes, []edgeRow{{otherKind: on.kind, otherID: on.toID}})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -323,7 +323,7 @@ func TestTheBlockNodeLoadProbesItsIndexUnderAGenericPlan(t *testing.T) {
 	defer conn.Release()
 	ids := []string{refKey + "#b1", refKey + "#b4000", refKey + "#b8001"}
 	capture := &statementRecorder{Queryer: conn}
-	if _, err := resolveNodes(ctx, capture, model.Actor{}, false, []edgeRow{
+	if _, err := resolveNodes(ctx, capture, model.Actor{}, false, allScopes, []edgeRow{
 		{otherKind: "block", otherID: ids[0]}, {otherKind: "block", otherID: ids[1]}, {otherKind: "block", otherID: ids[2]},
 	}); err != nil {
 		t.Fatal(err)

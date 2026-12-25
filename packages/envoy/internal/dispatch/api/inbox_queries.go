@@ -217,20 +217,31 @@ func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Ac
 		}
 	}
 	var sides pgx.Batch
-	applySides, err := queueCommentSideTables(ctx, &sides, who, replies)
-	if err != nil {
-		return err
+	var applySides func()
+	var applyCut func() map[string]bool
+	if len(replies) != 0 {
+		var err error
+		applySides, err = queueCommentSideTables(ctx, &sides, who, &who, replies)
+		if err != nil {
+			return err
+		}
+		applyCut = queueCommentsAtTheCut(ctx, &sides, replies, at, trees)
 	}
-	applyCut := queueCommentsAtTheCut(ctx, &sides, replies, at, trees)
 	var roster *queuedRouteRoster
 	if routed {
 		roster = s.queueRouteRoster(&sides)
 	}
-	if err := s.sendStage(ctx, tx, &sides).Close(); err != nil && (roster == nil || roster.err == nil || !errors.Is(err, roster.err)) {
-		return err
+	if sides.Len() != 0 {
+		if err := s.sendStage(ctx, tx, &sides).Close(); err != nil && (roster == nil || roster.err == nil || !errors.Is(err, roster.err)) {
+			return err
+		}
 	}
-	applySides()
-	applyCut()
+	if applySides != nil {
+		applySides()
+	}
+	if applyCut != nil {
+		applyCut()
+	}
 	if routed {
 		got, err := roster.finish(ctx, s)
 		got = routeRosterOrUnknown(ctx, got, err)

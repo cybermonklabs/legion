@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -85,9 +86,10 @@ func TestSentStatementsReadEveryWriteWhateverItsCut(t *testing.T) {
 		if !readEvent || !readDestination || event != 42 || destination != "destination" {
 			t.Fatalf("read %d bytes at a time: the Execute's values read %d %q, want 42 and destination", width, event, destination)
 		}
-		if got[0].ResultBytes != rowBytes || got[1].ResultBytes != 0 {
-			t.Fatalf("read %d bytes at a time: the Execute answered %d bytes of rows and the ping %d, want the one DataRow's %d and none",
-				width, got[0].ResultBytes, got[1].ResultBytes, rowBytes)
+		if got[0].Rows != 1 || got[0].MaxColumnBytes != 11 || got[0].ResultBytes != rowBytes ||
+			got[1].Rows != 0 || got[1].MaxColumnBytes != 0 || got[1].ResultBytes != 0 {
+			t.Fatalf("read %d bytes at a time: the Execute answered %+v and the ping %+v, want one row with an 11-byte column and %d wire bytes, then no rows",
+				width, got[0], got[1], rowBytes)
 		}
 	}
 
@@ -305,14 +307,14 @@ func TestSentStatementsCountTheBytesOfTheRowsEachStatementAnswers(t *testing.T) 
 	for _, statement := range sent.Statements() {
 		switch statement.SQL {
 		case twoRows, oneThenNone, write:
-			got = append(got, fmt.Sprintf("%s: %d", statement.SQL, statement.ResultBytes))
+			got = append(got, fmt.Sprintf("%s: rows=%d longest=%d bytes=%d", statement.SQL, statement.Rows, statement.MaxColumnBytes, statement.ResultBytes))
 		}
 	}
 	want := []string{
-		fmt.Sprintf("%s: %d", twoRows, 2*rowBytes),
-		fmt.Sprintf("%s: %d", oneThenNone, rowBytes),
-		fmt.Sprintf("%s: %d", oneThenNone, 0),
-		fmt.Sprintf("%s: %d", write, 0),
+		fmt.Sprintf("%s: rows=2 longest=1000 bytes=%d", twoRows, 2*rowBytes),
+		fmt.Sprintf("%s: rows=1 longest=1000 bytes=%d", oneThenNone, rowBytes),
+		fmt.Sprintf("%s: rows=0 longest=0 bytes=0", oneThenNone),
+		fmt.Sprintf("%s: rows=0 longest=0 bytes=0", write),
 	}
 	if !slices.Equal(got, want) || len(sent.Blind()) != 0 {
 		t.Fatalf("recorded the statements with their row bytes %q, blind %v; want %q and nothing it could not read", got, sent.Blind(), want)
@@ -428,7 +430,9 @@ func TestSentStatementsCountNothingTheServerRefuses(t *testing.T) {
 }
 
 func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
-	t.Parallel()
+	if os.Getenv(captureDirEnv) == "" {
+		t.Parallel()
+	}
 	ctx := testwait.Context(t)
 	database := Open(t)
 	acquire := func(t *testing.T, pool *store.Pool) *pgxpool.Conn {
@@ -491,6 +495,22 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 					t.Fatalf("send three unnamed statements: %v", err)
 				}
 			}},
+		{name: "three unnamed statements sent in one write are one exchange of three",
+			want: []wantTrip{{kind: RoundTripSync, prepared: batchSQL, executed: batchSQL}},
+			run: func(t *testing.T, conn *pgxpool.Conn, _ *store.Pool, _ *SentStatements) {
+				frontend := conn.Conn().PgConn().Frontend()
+				for i, value := range []string{"1", "a", "3"} {
+					frontend.Send(&pgproto3.Parse{Query: batchSQL[i]})
+					frontend.Send(&pgproto3.Bind{Parameters: [][]byte{[]byte(value)}})
+					frontend.Send(&pgproto3.Describe{ObjectType: 'P'})
+					frontend.Send(&pgproto3.Execute{})
+				}
+				frontend.Send(&pgproto3.Sync{})
+				if err := frontend.Flush(); err != nil {
+					t.Fatalf("send three unnamed statements: %v", err)
+				}
+				drain(t, frontend, false)
+			}},
 		{name: "unprepared QueryRow", want: []wantTrip{
 			{kind: RoundTripSync, prepared: []string{unpreparedRead}},
 			{kind: RoundTripSync, executed: []string{unpreparedRead}},
@@ -529,10 +549,11 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 			{kind: RoundTripSync, executed: []string{batchFirst, executeFails}, codes: []string{"", pgerrcode.DivisionByZero}},
 		}, run: send(badExecute, 3, pgerrcode.DivisionByZero)},
 		{name: "interleaved connections", want: []wantTrip{
-			{kind: RoundTripStartup}, simpleRead, {kind: RoundTripSync, prepared: []string{batchFirst}, executed: []string{batchFirst}}, simpleRead,
+			{kind: RoundTripStartup}, {kind: RoundTripSimple, executed: []string{store.RecordDefaultStatementTimeoutQuery}},
+			simpleRead, {kind: RoundTripSync, prepared: []string{batchFirst}, executed: []string{batchFirst}}, simpleRead,
 		}, run: func(t *testing.T, conn *pgxpool.Conn, pool *store.Pool, sent *SentStatements) {
 			other := acquire(t, pool).Conn()
-			trip, statement := len(withoutConnectHooks(sent.RoundTrips())), len(sent.Statements())
+			trip, statement := len(sent.RoundTrips()), len(sent.Statements())
 			frontend := conn.Conn().PgConn().Frontend()
 			frontend.Send(&pgproto3.Parse{Query: batchFirst})
 			frontend.Send(&pgproto3.Bind{Parameters: [][]byte{[]byte("1")}})
@@ -555,7 +576,7 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 				}
 				break
 			}
-			if len(withoutConnectHooks(sent.RoundTrips())) != trip || len(sent.Statements()) != statement+1 {
+			if len(sent.RoundTrips()) != trip || len(sent.Statements()) != statement+1 {
 				t.Fatal("the first statement completed before Sync, but its exchange must still be open")
 			}
 			selectOne(t, other)
@@ -565,11 +586,11 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 			}
 			drain(t, frontend, false)
 			selectOne(t, other)
-			trips := withoutConnectHooks(sent.RoundTrips())
-			if len(trips) != trip+3 || trip < 2 {
-				t.Fatalf("got exchanges %+v, want two startups followed by three queries", trips)
+			trips := sent.RoundTrips()
+			if len(trips) != trip+3 || trip < 4 || trips[trip-4].Kind != RoundTripStartup || trips[trip-2].Kind != RoundTripStartup {
+				t.Fatalf("got exchanges %+v, want two startups with their setup followed by three queries", trips)
 			}
-			first, second := trips[trip-2].Connection, trips[trip-1].Connection
+			first, second := trips[trip-4].Connection, trips[trip-2].Connection
 			if first == second || trips[trip].Connection != second || trips[trip+1].Connection != first || trips[trip+2].Connection != second {
 				t.Fatalf("connections in ReadyForQuery order: %+v, want %d, %d, %d", trips[trip:], second, first, second)
 			}
@@ -591,7 +612,7 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 			ping := false
 			recorded := SentStore(t, database, sent, SentStoreWithMaxConns(2), func(config *pgxpool.Config) {
 				config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return ping }
-			})
+			}, captureWire(t))
 			pool := recorded.Pool
 			if got := pool.Config().MaxConns; got != 2 {
 				t.Fatalf("recorded pool has MaxConns %d, want 2", got)
@@ -600,10 +621,10 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(t, conn, pool, sent)
 			}
-			before, beforeStatement := len(withoutConnectHooks(sent.RoundTrips())), len(sent.Statements())
+			before, beforeStatement := len(sent.RoundTrips()), len(sent.Statements())
 			ping = tc.ping
 			tc.run(t, conn, pool, sent)
-			trips := withoutConnectHooks(sent.RoundTrips())
+			trips := sent.RoundTrips()
 			if len(trips)-before != len(tc.want) {
 				t.Fatalf("exchanges after %d: got %+v, want %+v", before, trips, tc.want)
 			}
@@ -642,18 +663,23 @@ func TestSentStatementsNamesEachConnectionsApplication(t *testing.T) {
 	if _, err := conn.Exec(ctx, "select 1"); err != nil {
 		t.Fatal(err)
 	}
-	trips := withoutConnectHooks(sent.RoundTrips())
-	if len(trips) != 4 {
-		t.Fatalf("exchanges: %+v, want one startup and query per connection", trips)
+	trips := sent.RoundTrips()
+	if len(trips) != 6 {
+		t.Fatalf("exchanges: %+v, want a startup, the connect hook's setup and a query per connection", trips)
 	}
 	for i, name := range []string{"a", "b"} {
-		startup, query := trips[2*i], trips[2*i+1]
-		if startup.Kind != RoundTripStartup || startup.ApplicationName != name || query.ApplicationName != name || startup.Connection != query.Connection {
-			t.Fatalf("application %q: got startup %+v and query %+v", name, startup, query)
+		startup, setup, query := trips[3*i], trips[3*i+1], trips[3*i+2]
+		if startup.Kind != RoundTripStartup || startup.ApplicationName != name || setup.ApplicationName != name || query.ApplicationName != name ||
+			setup.Connection != startup.Connection || query.Connection != startup.Connection {
+			t.Fatalf("application %q: got startup %+v, setup %+v and query %+v", name, startup, setup, query)
+		}
+		if setup.Kind != RoundTripSimple || len(setup.Statements) != 1 ||
+			!setup.Statements[0].ConnectHook() {
+			t.Fatalf("application %q: setup exchange %+v, want the connect hook's record of the default statement_timeout", name, setup)
 		}
 	}
-	if trips[0].Connection == trips[2].Connection || len(sent.Blind()) != 0 {
-		t.Fatalf("got connection numbers %d and %d, blind %v; want distinct connections and no blind messages", trips[0].Connection, trips[2].Connection, sent.Blind())
+	if trips[0].Connection == trips[3].Connection || len(sent.Blind()) != 0 {
+		t.Fatalf("got connection numbers %d and %d, blind %v; want distinct connections and no blind messages", trips[0].Connection, trips[3].Connection, sent.Blind())
 	}
 }
 
@@ -674,13 +700,13 @@ func TestSentStatementsCountsTheRowsAndTheLongestColumnOfEachStatement(t *testin
 			t.Fatalf("%v: %v", mode, err)
 		}
 		got := sent.Statements()[before:]
-		if len(got) != 1 || got[0].Rows != 3 || got[0].MaxColumnBytes != 1265 {
-			t.Fatalf("%v: got %+v, want one statement with 3 rows and a 1,265-byte column", mode, got)
+		if len(got) != 1 || got[0].Rows != 3 || got[0].MaxColumnBytes != 1265 || got[0].ResultBytes != 1316 {
+			t.Fatalf("%v: got %+v, want one statement with 3 rows, a 1,265-byte column and 1,316 wire bytes", mode, got)
 		}
 		trips := sent.RoundTrips()
 		last := trips[len(trips)-1].Statements
-		if len(last) != 1 || last[0].Rows != 3 || last[0].MaxColumnBytes != 1265 {
-			t.Fatalf("%v: last exchange executed %+v, want one statement with 3 rows and a 1,265-byte column", mode, last)
+		if len(last) != 1 || last[0].Rows != 3 || last[0].MaxColumnBytes != 1265 || last[0].ResultBytes != 1316 {
+			t.Fatalf("%v: last exchange executed %+v, want one statement with 3 rows, a 1,265-byte column and 1,316 wire bytes", mode, last)
 		}
 	}
 	if blind := sent.Blind(); len(blind) != 0 {
@@ -723,23 +749,18 @@ func TestSentStatementStringsReadsABoundArray(t *testing.T) {
 			if err := recorded.Pool.QueryRow(ctx, tc.sql, tc.mode, tc.arg).Scan(&n); err != nil {
 				t.Fatal(err)
 			}
-			statements := slices.DeleteFunc(sent.Statements(), SentStatement.ConnectHook)
-			if len(statements) != 1 || len(sent.Blind()) != 0 {
-				t.Fatalf("got %+v, blind %v; want one statement and no blind messages", statements, sent.Blind())
+			statements := sent.Statements()
+			if len(statements) != 2 || !statements[0].ConnectHook() || statements[1].SQL != tc.sql || len(sent.Blind()) != 0 {
+				t.Fatalf("got %+v, blind %v; want setup, then the array query, and no blind messages", statements, sent.Blind())
 			}
-			got, ok := statements[0].Strings(0)
-			if ok != (tc.want != nil) || !slices.Equal(got, tc.want) || statements[0].format(0) != tc.format {
-				t.Fatalf("Strings(0) = %q (%v) in format %d; want %q (%v) in format %d", got, ok, statements[0].format(0), tc.want, tc.want != nil, tc.format)
+			query := statements[1]
+			got, ok := query.Strings(0)
+			if ok != (tc.want != nil) || !slices.Equal(got, tc.want) || query.format(0) != tc.format {
+				t.Fatalf("Strings(0) = %q (%v) in format %d; want %q (%v) in format %d", got, ok, query.format(0), tc.want, tc.want != nil, tc.format)
 			}
-			if _, ok := statements[0].Strings(1); ok {
+			if _, ok := query.Strings(1); ok {
 				t.Fatal("Strings(1) read an argument that was not bound")
 			}
 		})
 	}
-}
-
-func withoutConnectHooks(trips []RoundTrip) []RoundTrip {
-	return slices.DeleteFunc(trips, func(trip RoundTrip) bool {
-		return len(trip.Statements) == 1 && trip.Statements[0].ConnectHook()
-	})
 }

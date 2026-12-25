@@ -283,7 +283,7 @@ func (p pinnedParent) parent(nodeID string) (*model.NodeParent, int) {
 	named := p.document.parent()
 	switch {
 	case p.itemProject != nil && p.itemSlug != nil:
-		named = itemBlockParent(p.itemIssue, *p.itemProject, *p.itemSlug, nodeID)
+		named = itemBlockParent(p.itemIssue, *p.itemProject, *p.itemSlug, nodeID, model.NamedDocument{})
 	case named == nil:
 		return nil, 0
 	case p.block != nil:
@@ -416,13 +416,15 @@ func (p currentParent) parent() *model.NodeParent {
 	}
 	switch kind := *p.kind; {
 	case kind == graphstore.KindIssue:
-		return issueParent(p.id)
+		return &model.NodeParent{Kind: kind, ID: *p.id, Ref: "dispatch://" + *p.id}
 	case kind == graphstore.KindArtifact:
-		return p.document.parent()
+		parent := p.document.parent()
+		parent.NamedDocument = model.NamedDocument{}
+		return parent
 	case kind == BlockNodeKind && p.project == nil:
 		return &model.NodeParent{Kind: BlockNodeKind, ID: *p.id, Ref: BlockRef(p.document.parent().Ref, *p.block)}
 	case kind == BlockNodeKind:
-		return itemBlockParent(p.issue, *p.project, *p.slug, *p.id)
+		return itemBlockParent(p.issue, *p.project, *p.slug, *p.id, model.NamedDocument{})
 	case kind == "component":
 		return &model.NodeParent{Kind: kind, ID: *p.id, Ref: componentRef(*p.project, strings.TrimPrefix(*p.id, *p.project+"/"))}
 	case slices.Contains(storeLoadedKinds, kind):
@@ -430,7 +432,7 @@ func (p currentParent) parent() *model.NodeParent {
 	case kind == ResultNodeKind || kind == graphstore.KindLensKind || kind == graphstore.KindInteraction:
 		return &model.NodeParent{Kind: kind, ID: *p.id, Ref: StoreRef(kind, *p.id)}
 	}
-	return itemParent(*p.kind, p.issue, *p.project, *p.slug, *p.id)
+	return itemParentNamed(*p.kind, p.issue, *p.project, *p.slug, *p.id, model.NamedDocument{})
 }
 
 func PinnedParent(ctx context.Context, q store.Queryer, kind, id string) (*model.NodeParent, error) {
@@ -446,6 +448,10 @@ func PinnedParent(ctx context.Context, q store.Queryer, kind, id string) (*model
 	parent, _ := pinned.parent(id)
 	return parent, nil
 }
+
+var _ = declareNodeKind(graphstore.KindLens, authoredKind(loadReasoningNodes))
+var _ = declareNodeKind(graphstore.KindLensBlock, authoredKind(loadReasoningNodes).storedAsBlock())
+var _ = declareNodeKind(graphstore.KindRisk, authoredKind(loadReasoningNodes))
 
 func loadReasoningNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	return read.query(kind, `

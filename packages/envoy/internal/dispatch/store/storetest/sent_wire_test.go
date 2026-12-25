@@ -2,14 +2,24 @@ package storetest
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -36,31 +46,39 @@ type wireChunk struct {
 	bytes     []byte
 }
 
+type wireLine struct {
+	Dir string `json:"dir"`
+	Hex string `json:"hex"`
+}
+
 func readWire(t *testing.T, name string) []wireChunk {
 	t.Helper()
-	file, err := os.Open(filepath.Join("testdata", "wire", name+".jsonl"))
+	return readWireFile(t, filepath.Join("testdata", "wire", name+".jsonl"))
+}
+
+func readWireFile(t *testing.T, path string) []wireChunk {
+	t.Helper()
+	file, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = file.Close() }()
 	var chunks []wireChunk
 	scanner := bufio.NewScanner(file)
+	scanner.Buffer(nil, 64<<20)
 	for line := 1; scanner.Scan(); line++ {
-		var chunk struct {
-			Dir string
-			Hex string
-		}
+		var chunk wireLine
 		if err := json.Unmarshal(scanner.Bytes(), &chunk); err != nil {
-			t.Fatalf("%s line %d: %v", name, line, err)
+			t.Fatalf("%s line %d: %v", path, line, err)
 		}
 		data, err := hex.DecodeString(chunk.Hex)
 		if err != nil || len(data) == 0 || (chunk.Dir != "C" && chunk.Dir != "S") {
-			t.Fatalf("%s line %d: invalid captured bytes (direction %q, length %d, error %v)", name, line, chunk.Dir, len(data), err)
+			t.Fatalf("%s line %d: invalid captured bytes (direction %q, length %d, error %v)", path, line, chunk.Dir, len(data), err)
 		}
 		chunks = append(chunks, wireChunk{chunk.Dir, data})
 	}
 	if err := scanner.Err(); err != nil {
-		t.Fatalf("%s: %v", name, err)
+		t.Fatalf("%s: %v", path, err)
 	}
 	return chunks
 }
@@ -88,6 +106,168 @@ func replayWire(name string, chunks []wireChunk, split int) (*SentStatements, er
 		return nil, fmt.Errorf("%s: capture ends inside a message (%d client bytes, %d server bytes)", name, len(conn.written), len(conn.answered))
 	}
 	return sent, nil
+}
+
+const captureDirEnv = "CAPTURE_PG_WIRE_DIR"
+
+func captureWire(t *testing.T) SentStoreOption {
+	t.Helper()
+	dir := os.Getenv(captureDirEnv)
+	if dir == "" {
+		return func(*pgxpool.Config) {}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("make the capture directory: %v", err)
+	}
+	prefix := filepath.Join(dir, strings.Map(func(r rune) rune {
+		if r == '-' || r == '_' || ('0' <= r && r <= '9') || ('a' <= r && r <= 'z') || ('A' <= r && r <= 'Z') {
+			return r
+		}
+		return '-'
+	}, t.Name()))
+	captures := &wireCaptures{open: map[string]bool{}}
+	testcleanup.Add(t, func() {
+		captures.mu.Lock()
+		defer captures.mu.Unlock()
+		for capture := range captures.open {
+			t.Errorf("capture %s: its connection never closed, so its exchanges were not written", capture)
+		}
+		if err := errors.Join(captures.failed...); err != nil {
+			t.Errorf("capture the wire: %v", err)
+		}
+	})
+	return func(config *pgxpool.Config) {
+		before := config.BeforeConnect
+		config.BeforeConnect = func(ctx context.Context, connection *pgx.ConnConfig) error {
+			if before != nil {
+				if err := before(ctx, connection); err != nil {
+					return err
+				}
+			}
+			dial := connection.DialFunc
+			connection.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+				dialed, err := dial(ctx, network, address)
+				if err != nil {
+					return nil, err
+				}
+				recorded, ok := dialed.(*sendingConn)
+				if !ok {
+					_ = dialed.Close()
+					return nil, fmt.Errorf("the recorded dial answered a %T, not the recorder's connection", dialed)
+				}
+				base := fmt.Sprintf("%s.%d", prefix, recorded.trip.Connection)
+				file, err := os.Create(base + ".jsonl")
+				if err != nil {
+					_ = dialed.Close()
+					return nil, err
+				}
+				captures.mu.Lock()
+				captures.open[base] = true
+				captures.mu.Unlock()
+				return &capturingConn{sendingConn: recorded, captures: captures, base: base, connection: recorded.trip.Connection, file: file}, nil
+			}
+			return nil
+		}
+	}
+}
+
+type wireCaptures struct {
+	mu     sync.Mutex
+	open   map[string]bool
+	failed []error
+}
+
+type capturingConn struct {
+	*sendingConn
+	captures   *wireCaptures
+	base       string
+	connection int
+	writing    sync.Mutex
+	file       *os.File
+	err        error
+	closed     sync.Once
+}
+
+func (c *capturingConn) Write(p []byte) (int, error) {
+	c.capture("C", p)
+	return c.sendingConn.Write(p)
+}
+
+func (c *capturingConn) Read(p []byte) (int, error) {
+	n, err := c.sendingConn.Read(p)
+	c.capture("S", p[:n])
+	return n, err
+}
+
+func (c *capturingConn) capture(direction string, p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	line, err := json.Marshal(wireLine{Dir: direction, Hex: hex.EncodeToString(p)})
+	c.writing.Lock()
+	defer c.writing.Unlock()
+	if c.err != nil {
+		return
+	}
+	if err == nil {
+		_, err = c.file.Write(append(line, '\n'))
+	}
+	c.err = err
+}
+
+func (c *capturingConn) Close() error {
+	err := c.sendingConn.Close()
+	c.closed.Do(c.finish)
+	return err
+}
+
+func (c *capturingConn) finish() {
+	var trips []RoundTrip
+	for _, trip := range c.recorder.RoundTrips() {
+		if trip.Connection == c.connection {
+			trips = append(trips, trip)
+		}
+	}
+	c.writing.Lock()
+	failed := errors.Join(c.err, c.file.Close())
+	c.writing.Unlock()
+	if failed == nil {
+		var data []byte
+		if data, failed = json.MarshalIndent(trips, "", "\t"); failed == nil {
+			failed = os.WriteFile(c.base+".trips.json", append(data, '\n'), 0o644)
+		}
+	}
+	c.captures.mu.Lock()
+	defer c.captures.mu.Unlock()
+	delete(c.captures.open, c.base)
+	if failed != nil {
+		c.captures.failed = append(c.captures.failed, fmt.Errorf("%s: %w", c.base, failed))
+	}
+}
+
+func comparableTrips(t *testing.T, trips []RoundTrip) []byte {
+	t.Helper()
+	trips = slices.Clone(trips)
+	for i := range trips {
+		trips[i].Connection = 0
+	}
+	data, err := json.Marshal(trips)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func splits(chunks []wireChunk) []int {
+	offsets := []int{0}
+	offset := 0
+	for _, chunk := range chunks {
+		for split := 1; split < len(chunk.bytes); split++ {
+			offsets = append(offsets, offset+split)
+		}
+		offset += len(chunk.bytes)
+	}
+	return offsets
 }
 
 type wantTrip struct {
@@ -166,15 +346,7 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			chunks := readWire(t, tc.name)
-			splits := []int{0}
-			offset := 0
-			for _, chunk := range chunks {
-				for split := 1; split < len(chunk.bytes); split++ {
-					splits = append(splits, offset+split)
-				}
-				offset += len(chunk.bytes)
-			}
-			for _, split := range splits {
+			for _, split := range splits(chunks) {
 				sent, err := replayWire(tc.name, chunks, split)
 				if err != nil {
 					t.Fatalf("split at %d: %v", split, err)
@@ -198,7 +370,9 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 							t.Fatalf("split at %d: Statements() is missing exchange %d's statement %+v", split, i, want)
 						}
 						got := flat[recorded]
-						if got.SQL != want.SQL || got.Code != want.Code || got.Failed != want.Failed {
+						if got.SQL != want.SQL || got.Code != want.Code || got.Failed != want.Failed ||
+							got.Rows != want.Rows || got.MaxColumnBytes != want.MaxColumnBytes || got.ResultBytes != want.ResultBytes ||
+							got.ConnectionFirst != want.ConnectionFirst {
 							t.Fatalf("split at %d: Statements()[%d] = %+v, want %+v", split, recorded, got, want)
 						}
 						recorded++
@@ -220,8 +394,9 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 					if tc.name == "batch-execute-fails" {
 						wantBytes = 4
 					}
-					if statement.Rows != 1 || statement.MaxColumnBytes != wantBytes {
-						t.Fatalf("split at %d: got %d rows, longest column %d bytes; want 1 row and %d bytes", split, statement.Rows, statement.MaxColumnBytes, wantBytes)
+					if statement.Rows != 1 || statement.MaxColumnBytes != wantBytes || statement.ResultBytes != wantBytes+11 {
+						t.Fatalf("split at %d: got %d rows, longest column %d bytes and %d wire bytes; want 1 row, %d bytes and %d wire bytes",
+							split, statement.Rows, statement.MaxColumnBytes, statement.ResultBytes, wantBytes, wantBytes+11)
 					}
 				}
 			}
@@ -236,6 +411,43 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 			t.Fatalf("truncated %s: got %v, want an incomplete message error naming the capture", name, err)
 		}
 	})
+	if dir := os.Getenv(captureDirEnv); dir != "" {
+		t.Run("captured", func(t *testing.T) {
+			t.Parallel()
+			captures, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+			if err != nil || len(captures) == 0 {
+				t.Fatalf("%s=%s holds no capture (%v): run a test that passes captureWire with it set first", captureDirEnv, dir, err)
+			}
+			for _, capture := range captures {
+				base := strings.TrimSuffix(capture, ".jsonl")
+				t.Run(filepath.Base(base), func(t *testing.T) {
+					t.Parallel()
+					chunks := readWireFile(t, capture)
+					data, err := os.ReadFile(base + ".trips.json")
+					if err != nil {
+						t.Fatalf("the exchanges read live: %v", err)
+					}
+					var live []RoundTrip
+					if err := json.Unmarshal(data, &live); err != nil {
+						t.Fatalf("%s.trips.json: %v", base, err)
+					}
+					if len(live) == 0 || live[0].Kind != RoundTripStartup {
+						t.Fatalf("%s.trips.json: got %+v, want the connection's startup first", base, live)
+					}
+					want := comparableTrips(t, live)
+					for _, split := range splits(chunks) {
+						sent, err := replayWire(capture, chunks, split)
+						if err != nil {
+							t.Fatalf("split at %d: %v", split, err)
+						}
+						if got := comparableTrips(t, sent.RoundTrips()); !bytes.Equal(got, want) {
+							t.Fatalf("split at %d: the replay read the exchanges\n%s\nwant those read live\n%s", split, got, want)
+						}
+					}
+				})
+			}
+		})
+	}
 }
 
 func TestSentStatementsWireFixtures(t *testing.T) {

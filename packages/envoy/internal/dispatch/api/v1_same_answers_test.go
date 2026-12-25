@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -150,6 +151,7 @@ func openV1AnswersDB(t *testing.T, dsn string) *store.Store {
 	if err != nil {
 		t.Fatal(err)
 	}
+	storetest.WithTestDeadline(t, database)
 	testcleanup.Add(t, database.Pool.Close)
 	if err := database.Migrate(t.Context()); err != nil {
 		t.Fatalf("migrate comparison database: %v", err)

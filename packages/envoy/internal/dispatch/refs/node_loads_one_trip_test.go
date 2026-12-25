@@ -50,12 +50,12 @@ func TestEveryNodeKindLoadsAlikeInOneTrip(t *testing.T) {
 		{"no author", model.Actor{}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			want, err := resolveNodes(ctx, sequential, test.who, false, edges)
+			want, err := resolveNodes(ctx, sequential, test.who, false, allScopes, edges)
 			if err != nil {
 				t.Fatal(err)
 			}
 			before := len(sent.RoundTrips())
-			got, err := resolveNodes(ctx, pool, test.who, false, edges)
+			got, err := resolveNodes(ctx, pool, test.who, false, allScopes, edges)
 			if err != nil {
 				t.Fatal(err)
 			}

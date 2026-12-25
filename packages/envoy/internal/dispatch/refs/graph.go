@@ -310,7 +310,7 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 			lookups = append(lookups, edgeRow{otherKind: atKind, otherID: *row.atBlock})
 		}
 	}
-	nodes, err := resolveNodes(ctx, q, who, query.Direction == "out", lookups)
+	nodes, err := resolveNodes(ctx, q, who, query.Direction == "out", allScopes, lookups)
 	if err != nil {
 		return nil, err
 	}
@@ -527,7 +527,7 @@ func foldsAnswers(query Query) bool {
 // its frames (interactionFrames), read behind that predicate too. An edge at either shows only the
 // head of that text (excerptOf), and an edge at a run no frame of it.
 func Node(ctx context.Context, q store.Queryer, who model.Actor, kind, id string, byRefKey bool) (model.GraphNode, bool, error) {
-	nodes, err := resolveNodes(ctx, q, who, byRefKey, []edgeRow{{otherKind: kind, otherID: id}})
+	nodes, err := resolveNodes(ctx, q, who, byRefKey, allScopes, []edgeRow{{otherKind: kind, otherID: id}})
 	if err != nil {
 		return model.GraphNode{}, false, err
 	}
@@ -724,7 +724,7 @@ func resolveTargets(ctx context.Context, q store.Queryer, who model.Actor, byRef
 	for index, target := range targets {
 		rows[index] = edgeRow{otherKind: target.Kind, otherID: target.ID}
 	}
-	return resolveNodes(ctx, q, who, byRefKey, rows)
+	return resolveNodes(ctx, q, who, byRefKey, noScopes, rows)
 }
 
 func itemTarget(kind string) bool {
@@ -755,7 +755,7 @@ func deletedPostBlocks(ctx context.Context, q store.Queryer, who model.Actor, ta
 	if len(blocks) == 0 {
 		return nil
 	}
-	nodes, err := resolveNodes(ctx, q, who, true, posts)
+	nodes, err := resolveNodes(ctx, q, who, true, noScopes, posts)
 	if err != nil {
 		return err
 	}
@@ -861,11 +861,32 @@ func (n resolvedNode) name(origins text.Origins) string {
 	return ItemExcerpt(n.text, origins)
 }
 
-func resolveNodes(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, rows []edgeRow) (map[[2]string]resolvedNode, error) {
-	return resolveNodesWith(ctx, q, who, byRefKey, rows, nodeRegistry)
+func resolveNodes(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, scopes nodeScopes, rows []edgeRow) (map[[2]string]resolvedNode, error) {
+	return resolveNodesWith(ctx, q, who, byRefKey, scopes, rows, nodeRegistry)
 }
 
-func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, rows []edgeRow, registry map[string]nodeKind) (map[[2]string]resolvedNode, error) {
+type nodeScopes int
+
+const (
+	noScopes nodeScopes = iota
+	allScopes
+)
+
+func (scopes nodeScopes) column(column func() string) string {
+	if scopes == noScopes {
+		return `null::text`
+	}
+	return column()
+}
+
+func (scopes nodeScopes) named(scope *string) model.NamedDocument {
+	if scopes == noScopes {
+		return model.NamedDocument{}
+	}
+	return model.NamedDocumentOf(model.ScopeNamed(scope))
+}
+
+func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, scopes nodeScopes, rows []edgeRow, registry map[string]nodeKind) (map[[2]string]resolvedNode, error) {
 	byKind := make(map[string][]string)
 	seen := make(map[[2]string]struct{})
 	for _, row := range rows {
@@ -879,7 +900,7 @@ func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byR
 		seen[key] = struct{}{}
 		byKind[row.otherKind] = append(byKind[row.otherKind], row.otherID)
 	}
-	read := nodeRead{ctx: ctx, q: q, credential: VisibilityArg(who)}
+	read := nodeRead{ctx: ctx, q: q, credential: VisibilityArg(who), scopes: scopes}
 	sender, batched := q.(nodeBatchSender)
 	if batched {
 		read.batch = &pgx.Batch{}
@@ -903,6 +924,7 @@ type nodeRead struct {
 	q          store.Queryer
 	batch      *pgx.Batch
 	credential any
+	scopes     nodeScopes
 }
 
 func (r nodeRead) query(kind, sql string, scan func(pgx.Rows) error, args ...any) error {
@@ -924,6 +946,11 @@ func scanNodeRows(kind string, rows pgx.Rows, err error, scan func(pgx.Rows) err
 	defer rows.Close()
 	return scan(rows)
 }
+
+var _ = declareNodeKind(graphstore.KindPerson, resolvedKind(loadStoreNodes))
+var _ = declareNodeKind(graphstore.KindSession, resolvedKind(loadStoreNodes))
+var _ = declareNodeKind(graphstore.KindRole, resolvedKind(loadStoreNodes))
+var _ = declareNodeKind(graphstore.KindPage, resolvedKind(loadStoreNodes))
 
 func loadStoreNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	return read.query(kind, `
@@ -948,6 +975,8 @@ func scanStoreNodes(rows pgx.Rows, kind string, nodes map[[2]string]resolvedNode
 	}
 	return rows.Err()
 }
+
+var _ = declareNodeKind("issue", resolvedKind(loadIssueNodes))
 
 func loadIssueNodes(read nodeRead, kind string, _ bool, keys []string, nodes map[[2]string]resolvedNode) error {
 	return read.query(kind, issueNodesStatement(`i.key = any($1)`, "$2"),
@@ -1005,6 +1034,8 @@ func scanIssueNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
 	}
 	return rows.Err()
 }
+
+var _ = declareNodeKind("artifact", resolvedKind(loadArtifactNodes))
 
 func loadArtifactNodes(read nodeRead, kind string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	column := `a.id::text`
@@ -1078,7 +1109,8 @@ func scanArtifactNodes(rows pgx.Rows, byRefKey bool, nodes map[[2]string]resolve
 			}
 			continue
 		}
-		node := model.GraphNode{Kind: "artifact", ID: id, IssueKey: issueKey, Project: project, Ref: ArtifactRef(issueKey, project, session, slug, kind, primary)}
+		node := model.GraphNode{Kind: "artifact", ID: id, IssueKey: issueKey, Project: project, Ref: ArtifactRef(issueKey, project, session, slug, kind, primary),
+			NamedDocument: documentParentNamed(id)}
 		if err := setMadeAndChanged(&node, createdBy, createdAt, authors, versionAt, storedActors); err != nil {
 			return err
 		}
@@ -1091,12 +1123,14 @@ func scanArtifactNodes(rows pgx.Rows, byRefKey bool, nodes map[[2]string]resolve
 		case issueKey != nil:
 			node.Parent = issueParent(issueKey)
 		case session != nil:
-			node.Parent = &model.NodeParent{Kind: "session", ID: *session}
+			node.Parent = &model.NodeParent{Kind: "session", ID: *session, NamedDocument: noParentDocument()}
 		}
 		nodes[[2]string{"artifact", lookup}] = resolvedNode{GraphNode: node, text: name, refKey: refKey}
 	}
 	return rows.Err()
 }
+
+var _ = declareNodeKind("block", resolvedKind(loadBlockNodes))
 
 func loadBlockNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	from, held, args := blockNodesAddressed(ids, read.credential)
@@ -1186,6 +1220,8 @@ func anchorVersion(alias string) string {
 	return `case when ` + alias + `.anchor->>'version' ~ '^[1-9][0-9]{0,8}$' then (` + alias + `.anchor->>'version')::int end`
 }
 
+var _ = declareNodeKind("ask", resolvedKind(loadAskNodes))
+
 func loadAskNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
 	storedJoin, storedColumns := storedNode("ask", "k.id::text")
@@ -1196,7 +1232,8 @@ func loadAskNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2
 		         when `+anchorArtifact+` is not null then `+anchorVersion("k")+`
 		         when k.block_artifact_id is not null then case when first.known then first.version end
 		         else k.written_version
-		       end, `+storedColumns+`
+		       end,
+		       `+read.scopes.column(askNodeScope)+`, `+storedColumns+`
 		from asks k
 		left join lateral (select i.project_key from issues i where i.key = k.issue_key limit 1) i on true
 		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = k.artifact_id limit 1) a on true
@@ -1219,13 +1256,13 @@ func loadAskNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2
 		`+blockFirstVersion("first", "k.block_artifact_id", "k.block_id")+`
 		`+storedJoin+`
 		where k.id::text = any($1) and `+VisibleKind("ask", "k.id::text", "$2"),
-		func(rows pgx.Rows) error { return scanAskNodes(rows, nodes) }, ids, read.credential)
+		func(rows pgx.Rows) error { return scanAskNodes(rows, read.scopes, nodes) }, ids, read.credential)
 }
 
-func scanAskNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
+func scanAskNodes(rows pgx.Rows, scopes nodeScopes, nodes map[[2]string]resolvedNode) error {
 	for rows.Next() {
 		var id, project, slug, name, question string
-		var issueKey *string
+		var issueKey, scope *string
 		var author, editedBy []byte
 		var createdAt time.Time
 		var editedAt *time.Time
@@ -1233,7 +1270,7 @@ func scanAskNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
 		var version *int
 		var stored StoredNode
 		targets := append([]any{&id, &issueKey, &project, &slug, &name, &question, &author, &createdAt, &editedAt, &editedBy}, document.targets()...)
-		if err := rows.Scan(append(targets, &version, &stored.State, &stored.Visibility)...); err != nil {
+		if err := rows.Scan(append(targets, &version, &scope, &stored.State, &stored.Visibility)...); err != nil {
 			return fmt.Errorf("scan ask node: %w", err)
 		}
 		node := model.GraphNode{Kind: "ask", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("ask", issueKey, project, slug, id)}
@@ -1241,6 +1278,7 @@ func scanAskNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
 			return err
 		}
 		setStored(&node, stored)
+		node.NamedDocument = scopes.named(scope)
 		node.Parent = issueParent(issueKey)
 		if parent := document.parent(); parent != nil {
 			node.Parent, node.ParentVersion = parent, version
@@ -1250,20 +1288,22 @@ func scanAskNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
 	return rows.Err()
 }
 
+var _ = declareNodeKind("comment", resolvedKind(loadCommentNodes))
+
 func loadCommentNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	return read.query(kind, commentNodesStatement(), func(rows pgx.Rows) error {
-		return scanCommentNodes(rows, kind, nodes)
+	return read.query(kind, commentNodesStatement()[read.scopes], func(rows pgx.Rows) error {
+		return scanCommentNodes(rows, kind, read.scopes, nodes)
 	}, ids, read.credential)
 }
 
 // QueueCommentNode resolves one comment as Node does, beside the other reads of its item blocks.
 func QueueCommentNode(b *pgx.Batch, who model.Actor, id string, node *model.GraphNode) {
 	const kind = "comment"
-	b.Queue(commentNodesStatement(), []string{id}, VisibilityArg(who)).Fn = func(results pgx.BatchResults) error {
+	b.Queue(commentNodesStatement()[allScopes], []string{id}, VisibilityArg(who)).Fn = func(results pgx.BatchResults) error {
 		rows, err := results.Query()
 		return scanNodeRows(kind, rows, err, func(rows pgx.Rows) error {
 			nodes := make(map[[2]string]resolvedNode, 1)
-			if err := scanCommentNodes(rows, kind, nodes); err != nil {
+			if err := scanCommentNodes(rows, kind, allScopes, nodes); err != nil {
 				return err
 			}
 			resolved, found := nodes[[2]string{kind, id}]
@@ -1276,12 +1316,15 @@ func QueueCommentNode(b *pgx.Batch, who model.Actor, id string, node *model.Grap
 	}
 }
 
-var commentNodesStatement = sync.OnceValue(func() string {
+var commentNodesStatement = sync.OnceValue(func() [2]string {
 	storedJoin, storedColumns := storedNode("comment", "c.id::text")
-	return `
+	var statements [2]string
+	for scopes := range statements {
+		statements[scopes] = `
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), left(c.body, ` + strconv.Itoa(itemExcerptWindowRunes) + `),
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, ` + documentColumns("doc") + `,
 		       case when c.anchor->>'artifact_id' is not null then ` + anchorVersion("c") + ` else c.written_version end,
+		       ` + nodeScopes(scopes).column(commentNodeScope) + `, ` + nodeScopes(scopes).column(commentParentScope) + `,
 		       ` + storedColumns + `
 		from comments c
 		left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
@@ -1292,12 +1335,14 @@ var commentNodesStatement = sync.OnceValue(func() string {
 		) doc on true
 		` + storedJoin + `
 		where c.id::text = any($1) and ` + VisibleKind("comment", "c.id::text", "$2")
+	}
+	return statements
 })
 
-func scanCommentNodes(rows pgx.Rows, kind string, nodes map[[2]string]resolvedNode) error {
+func scanCommentNodes(rows pgx.Rows, kind string, scopes nodeScopes, nodes map[[2]string]resolvedNode) error {
 	for rows.Next() {
 		var id, project, slug, name, body string
-		var issueKey, replyTo, replyBlock, askID *string
+		var issueKey, replyTo, replyBlock, askID, scope, parentScope *string
 		var author, deletedBy []byte
 		var createdAt time.Time
 		var editedAt, deletedAt *time.Time
@@ -1305,7 +1350,7 @@ func scanCommentNodes(rows pgx.Rows, kind string, nodes map[[2]string]resolvedNo
 		var version *int
 		var stored StoredNode
 		targets := append([]any{&id, &issueKey, &project, &slug, &name, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &replyTo, &replyBlock, &askID}, document.targets()...)
-		if err := rows.Scan(append(targets, &version, &stored.State, &stored.Visibility)...); err != nil {
+		if err := rows.Scan(append(targets, &version, &scope, &parentScope, &stored.State, &stored.Visibility)...); err != nil {
 			return fmt.Errorf("scan comment node: %w", err)
 		}
 		node := model.GraphNode{Kind: "comment", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("comment", issueKey, project, slug, id), EditedAt: editedAt}
@@ -1317,13 +1362,15 @@ func scanCommentNodes(rows pgx.Rows, kind string, nodes map[[2]string]resolvedNo
 		if node.DeletedAt, node.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return fmt.Errorf("comment node %s: %w", id, err)
 		}
+		node.NamedDocument = scopes.named(scope)
+		parentNamed := scopes.named(parentScope)
 		switch parent := document.parent(); {
 		case replyBlock != nil:
-			node.Parent = itemBlockParent(issueKey, project, slug, *replyBlock)
+			node.Parent = itemBlockParent(issueKey, project, slug, *replyBlock, parentNamed)
 		case replyTo != nil:
-			node.Parent = itemParent("comment", issueKey, project, slug, *replyTo)
+			node.Parent = itemParentNamed("comment", issueKey, project, slug, *replyTo, parentNamed)
 		case askID != nil:
-			node.Parent = itemParent("ask", issueKey, project, slug, *askID)
+			node.Parent = itemParentNamed("ask", issueKey, project, slug, *askID, parentNamed)
 		case parent != nil:
 			node.Parent, node.ParentVersion = parent, version
 		default:
@@ -1334,32 +1381,39 @@ func scanCommentNodes(rows pgx.Rows, kind string, nodes map[[2]string]resolvedNo
 	return rows.Err()
 }
 
+var _ = declareNodeKind("message", resolvedKind(loadMessageNodes))
+
 func loadMessageNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	return read.query(kind, messageNodesStatement(),
-		func(rows pgx.Rows) error { return scanMessageNodes(rows, nodes) }, ids, read.credential)
+	return read.query(kind, messageNodesStatement()[read.scopes],
+		func(rows pgx.Rows) error { return scanMessageNodes(rows, read.scopes, nodes) }, ids, read.credential)
 }
 
-var messageNodesStatement = sync.OnceValue(func() string {
+var messageNodesStatement = sync.OnceValue(func() [2]string {
 	storedJoin, storedColumns := storedNode("message", "m.id::text")
-	return `
+	var statements [2]string
+	for scopes := range statements {
+		statements[scopes] = `
 		select m.id::text, m.issue_key, coalesce(i.project_key, ''), left(m.body, ` + strconv.Itoa(itemExcerptWindowRunes) + `), m.author, m.created_at, m.edited_at,
-		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block, ` + storedColumns + `
+		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block,
+		       ` + nodeScopes(scopes).column(messageNodeScope) + `, ` + nodeScopes(scopes).column(messageParentScope) + `, ` + storedColumns + `
 		from messages m
 		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
 		` + storedJoin + `
 		where m.id::text = any($1) and ` + VisibleKind("message", "m.id::text", "$2")
+	}
+	return statements
 })
 
-func scanMessageNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
+func scanMessageNodes(rows pgx.Rows, scopes nodeScopes, nodes map[[2]string]resolvedNode) error {
 	for rows.Next() {
 		var id, project, body string
-		var issueKey, inReplyTo, replyBlock *string
+		var issueKey, inReplyTo, replyBlock, scope, parentScope *string
 		var author, deletedBy []byte
 		var createdAt time.Time
 		var editedAt, deletedAt *time.Time
 		var stored StoredNode
 		if err := rows.Scan(&id, &issueKey, &project, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &inReplyTo, &replyBlock,
-			&stored.State, &stored.Visibility); err != nil {
+			&scope, &parentScope, &stored.State, &stored.Visibility); err != nil {
 			return fmt.Errorf("scan message node: %w", err)
 		}
 		node := model.GraphNode{Kind: "message", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("message", issueKey, project, "", id), EditedAt: editedAt}
@@ -1371,11 +1425,13 @@ func scanMessageNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
 		if node.DeletedAt, node.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return fmt.Errorf("message node %s: %w", id, err)
 		}
+		node.NamedDocument = scopes.named(scope)
+		parentNamed := scopes.named(parentScope)
 		switch {
 		case replyBlock != nil:
-			node.Parent = itemBlockParent(issueKey, project, "", *replyBlock)
+			node.Parent = itemBlockParent(issueKey, project, "", *replyBlock, parentNamed)
 		case inReplyTo != nil:
-			node.Parent = itemParent("message", issueKey, project, "", *inReplyTo)
+			node.Parent = itemParentNamed("message", issueKey, project, "", *inReplyTo, parentNamed)
 		default:
 			node.Parent = issueParent(issueKey)
 		}
@@ -1383,6 +1439,8 @@ func scanMessageNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
 	}
 	return rows.Err()
 }
+
+var _ = declareNodeKind("component", resolvedKind(loadComponentNodes))
 
 func loadComponentNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("component", "c.project_key || '/' || c.id")
@@ -1413,7 +1471,7 @@ func scanComponentNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
 		}
 		setStored(&node, stored)
 		if parent != nil {
-			node.Parent = &model.NodeParent{Kind: "component", ID: project + "/" + *parent, Ref: componentRef(project, *parent)}
+			node.Parent = &model.NodeParent{Kind: "component", ID: project + "/" + *parent, Ref: componentRef(project, *parent), NamedDocument: noParentDocument()}
 		}
 		nodes[[2]string{"component", address}] = resolvedNode{GraphNode: node, text: title}
 	}
@@ -1428,11 +1486,35 @@ func issueParent(key *string) *model.NodeParent {
 	if key == nil {
 		return nil
 	}
-	return &model.NodeParent{Kind: "issue", ID: *key, Ref: "dispatch://" + *key}
+	return &model.NodeParent{Kind: "issue", ID: *key, Ref: "dispatch://" + *key, NamedDocument: noParentDocument()}
 }
 
-func itemParent(kind string, issueKey *string, project, slug, id string) *model.NodeParent {
-	return &model.NodeParent{Kind: kind, ID: id, Ref: itemRef(kind, issueKey, project, slug, id)}
+func itemParentNamed(kind string, issueKey *string, project, slug, id string, named model.NamedDocument) *model.NodeParent {
+	return &model.NodeParent{Kind: kind, ID: id, Ref: itemRef(kind, issueKey, project, slug, id), NamedDocument: named}
+}
+
+var (
+	askNodeScope       = sync.OnceValue(func() string { return ScopeColumn("ask", "k.id", "$2") })
+	commentNodeScope   = sync.OnceValue(func() string { return ScopeColumn("comment", "c.id", "$2") })
+	commentParentScope = sync.OnceValue(func() string {
+		return `case
+		         when c.replies_to_block is not null then ` + ReplyBlockScopeColumn("c.replies_to_block", "$2") + `
+		         when c.reply_to is not null then ` + ScopeColumn("comment", "c.reply_to", "$2") + `
+		         when c.ask_id is not null then ` + ScopeColumn("ask", "c.ask_id", "$2") + `
+		       end`
+	})
+	messageNodeScope   = sync.OnceValue(func() string { return ScopeColumn("message", "m.id", "$2") })
+	messageParentScope = sync.OnceValue(func() string {
+		return `case when m.in_reply_to is not null then ` + ScopeColumn("message", "m.in_reply_to", "$2") + ` end`
+	})
+)
+
+func noParentDocument() model.NamedDocument {
+	return model.NamedDocumentOf(model.TextScope{Named: true})
+}
+
+func documentParentNamed(id string) model.NamedDocument {
+	return model.NamedDocumentOf(model.TextScope{Named: true, Document: id})
 }
 
 func documentColumns(alias string) string {
@@ -1454,7 +1536,7 @@ func (d documentParent) parent() *model.NodeParent {
 	if d.id == nil {
 		return nil
 	}
-	return &model.NodeParent{Kind: "artifact", ID: *d.id, Ref: ArtifactRef(d.issueKey, d.project, d.session, *d.slug, *d.kind, *d.primary)}
+	return &model.NodeParent{Kind: "artifact", ID: *d.id, Ref: ArtifactRef(d.issueKey, d.project, d.session, *d.slug, *d.kind, *d.primary), NamedDocument: documentParentNamed(*d.id)}
 }
 
 func storedActor(raw []byte) ([]model.Actor, error) {

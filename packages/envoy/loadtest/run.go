@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -37,6 +38,8 @@ const (
 	sourceRequests = "requests"
 	sourceReplay   = "replay"
 )
+
+var stepName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,184}$`)
 
 type runConfig struct {
 	ep                               endpoints
@@ -142,7 +145,7 @@ func runLoad(args []string) error {
 	natsConns := fs.Int("nats-conns", 50, "NATS connections the sessions share")
 	heapSamples := fs.Bool("heap-samples", false, "read Dispatch's heap profile (/debug/pprof/heap) every 15 s inside the window; off by default, since Dispatch writes the profile itself and the write is charged to the CPU this harness measures")
 	out := fs.String("out", "", "output directory (required)")
-	name := fs.String("name", "", "step name (default: the -out directory's name)")
+	name := fs.String("name", "", "step name: at most 184 ASCII letters, digits, '.', '_' or '-' (default: the -out directory's name)")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	loopSeedPath := fs.String("loop-seed", "", "the Verified Linux spec loop's own seed (loadgen loop-seed-export): the step's issues are its proposals, and a read or a write lands on one in proportion to its requirement ids")
 	pollsSeedPath := fs.String("polls-seed", "", "polls-seed.json path (default $LOADTEST_ROOT/polls-seed.json when -route-mix uses a polls placeholder)")
@@ -333,6 +336,12 @@ func runLoad(args []string) error {
 	if *out == "" {
 		return fmt.Errorf("-out is required")
 	}
+	if *name == "" {
+		*name = filepath.Base(filepath.Clean(*out))
+	}
+	if !stepName.MatchString(*name) {
+		return fmt.Errorf("-name must contain at most 184 ASCII letters, digits, '.', '_' or '-': the user agent must fit Dispatch's 256-byte access-log field with a uint64 sequence and the longest conditional tag")
+	}
 	var copyMeta json.RawMessage
 	if *copyMetaPath != "" {
 		if copyMeta, err = readCopyMeta(*copyMetaPath); err != nil {
@@ -419,9 +428,6 @@ func runLoad(args []string) error {
 	}
 	if *liveStale < 0 || *liveStale > *live || (*liveStale > 0 && (!*liveResume || *restartAt == 0)) {
 		return fmt.Errorf("-live-stale must be 0 to -live (%d), and needs -live-resume and -restart-at", *live)
-	}
-	if *name == "" {
-		*name = filepath.Base(filepath.Clean(*out))
 	}
 	serverCPUs := os.Getenv("LOADTEST_SERVER_CPUS")
 	serverCPUCount, err := serverCPUCountOf(serverCPUs, os.Getenv("LOADTEST_SERVER_CPU_COUNT"))
@@ -742,6 +748,8 @@ func execute(cfg runConfig, sf seedFile) error {
 			return err
 		}
 		meta.Replay = &st.replay.meta
+	} else if err := a.primeConditionalRoutes(ctx, st); err != nil {
+		return err
 	}
 
 	st.consumers.Start, st.consumers.StartError = st.readStreamConsumers("start")
@@ -962,6 +970,7 @@ func preflightRoutes(ctx context.Context, a *api, routes routeMix, sf seedFile, 
 	for _, rt := range routes.Routes {
 		path := rt.render(sf.Issues[rng.IntN(len(sf.Issues))], sf.Projects[rng.IntN(len(sf.Projects))], rng)
 		who := rt.reader(readers, rng)
+		rt.Conditional = false
 		res := rt.call(ctx, a, path, who, "loadgen-preflight/1")
 		if res.err != nil {
 			return fmt.Errorf("preflight %s: %w", rt.Name, res.err)
@@ -1269,8 +1278,7 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 		agentPrefix := "loadgen/1 " + st.cfg.name + " "
 		openLoop(ctx, st.cfg.rngSeed, p.requestStream, st.ratePlan(p.requests), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) {
 			load.pace.record(at, time.Now())
-			rt, path := st.requestPath(p, r)
-			id := rt.reader(st.cfg.readers, r)
+			rt, path, id := st.requestRead(p, r)
 			send := st.takeRequestSlot()
 			if in {
 				rs := load.routes[rt.Name]
@@ -1291,8 +1299,9 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 				if !in {
 					return
 				}
-				load.recs.add(reqRec{route: rt.Name, seq: seq, status: res.status, transport: res.err != nil, code: res.code, connFailure: res.connFailure,
-					at: res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait})
+				rec := routeRecord(rt, res)
+				rec.seq = seq
+				load.recs.add(rec)
 			})
 		})
 	}()
@@ -1329,6 +1338,33 @@ func (st *step) writeWindowRequests() (err error) {
 	return w.Flush()
 }
 
+func routeRecord(rt *route, res callResult) reqRec {
+	return reqRec{route: rt.Name, status: res.status, transport: res.err != nil, code: res.code, connFailure: res.connFailure,
+		tolerated: rt.Conditional && res.err == nil && res.status == http.StatusNotModified,
+		at:        res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait}
+}
+
+func requestAgentParts(agent string) (step string, seq uint64, tag string, ok bool) {
+	rest, found := strings.CutPrefix(agent, "loadgen/1 ")
+	if !found {
+		return
+	}
+	step, rest, found = strings.Cut(rest, " ")
+	if !found || step == "" {
+		return
+	}
+	number, tag, _ := strings.Cut(rest, " ")
+	seq, err := strconv.ParseUint(number, 10, 64)
+	if err != nil || seq == 0 {
+		return
+	}
+	switch tag {
+	case "", "loadgen-route-cost/references-to", "loadgen-route-cost/references-from", conditionalAgent, conditionalUnvalidatedAgent:
+		ok = true
+	}
+	return
+}
+
 func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
 	rt := p.routes.pick(r.Float64())
 	if p.loop != nil {
@@ -1339,6 +1375,11 @@ func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
 		return rt, rt.renderPolls(is, project, p.polls, r)
 	}
 	return rt, rt.render(is, project, r)
+}
+
+func (st *step) requestRead(p *population, r *rand.Rand) (*route, string, who) {
+	rt, path := st.requestPath(p, r)
+	return rt, path, rt.reader(st.cfg.readers, r)
 }
 
 type probes struct {

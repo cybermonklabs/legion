@@ -499,6 +499,18 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	askID := openAskAs(t, seed, routed, "s1", "Routed question?")
 	unrecorded, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database), settle: time.Hour, envoyURL: listener.URL})
 	served.rosters.ttl = time.Hour
+	roundTripSeedRead[askRead](t, unrecorded, "/api/v1/asks/"+askID)
+	emptyRig := newReadWireRig(t, database, 2, testServerOptions{envoyURL: listener.URL})
+	emptyResponse, emptyTrips := emptyRig.request(t, "/api/v1/asks/"+askID, false)
+	if emptyResponse.Code != http.StatusOK {
+		t.Fatalf("read the routed ask without replies: %d %s", emptyResponse.Code, emptyResponse.Body.String())
+	}
+	emptyRead := decodeBody[askRead](t, emptyResponse)
+	if deref(emptyRead.RouteStatus) != "live" || deref(emptyRead.RouteHolder) != "s1" || len(emptyRead.Replies) != 0 {
+		t.Fatalf("routed ask without replies: reach=%+v replies=%+v", emptyRead.askReach, emptyRead.Replies)
+	}
+	requireReadStages(t, measureRead(t, names, descriptions, emptyTrips),
+		slices.Concat(sightGateStages, roundTripRoutes[0].stages[:1], []readStage{{"routeRosterQuery"}}))
 	comment := createThreadComment(t, unrecorded, routed, map[string]any{
 		"body": "Please see the routed question.", "ask_id": askID, "mentions": []map[string]string{{"target": "session:s1"}},
 	}, "bob")

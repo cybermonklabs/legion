@@ -121,6 +121,7 @@ case $name in
   -* | "") die "the step name comes first, before the flags, not '$name'" ;;
 esac
 [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || die "step name '$name' may hold only letters, digits, '.', '_' and '-'"
+((${#name} <= 184)) || die "step name must hold at most 184 ASCII characters so its sequence and full user-agent tag fit Dispatch's 256-byte access-log field"
 
 replay=false
 for flag in "$@"; do

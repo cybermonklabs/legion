@@ -36,6 +36,16 @@ func credentialAuthoredKind(load nodeLoader) nodeKind {
 	return nodeKind{load: load, visibility: nodeVisibility{compares: comparesCredential}, authorOnly: true, stated: true}
 }
 
+var declaredNodeKinds = make(map[string]nodeKind)
+
+func declareNodeKind(kind string, entry nodeKind) bool {
+	if _, held := declaredNodeKinds[kind]; held {
+		panic("refs: the node kind " + kind + " is registered more than once")
+	}
+	declaredNodeKinds[kind] = entry
+	return true
+}
+
 var nodeRegistry map[string]nodeKind
 
 var nodeKinds []string
@@ -48,32 +58,11 @@ var registrySQL struct {
 	storedRewrites     string
 }
 
+var _ = declareNodeKind("supertag", unresolvedKind())
+var _ = declareNodeKind("attribute", unresolvedKind())
+
 func init() {
-	nodeRegistry = map[string]nodeKind{
-		"issue":                    resolvedKind(loadIssueNodes),
-		"artifact":                 resolvedKind(loadArtifactNodes),
-		"ask":                      resolvedKind(loadAskNodes),
-		"comment":                  resolvedKind(loadCommentNodes),
-		"message":                  resolvedKind(loadMessageNodes),
-		"component":                resolvedKind(loadComponentNodes),
-		"block":                    resolvedKind(loadBlockNodes),
-		"ask_block":                resolvedKind(loadAskBlockNodes),
-		"comment_block":            resolvedKind(loadCommentBlockNodes),
-		"message_block":            resolvedKind(loadMessageBlockNodes),
-		ResultNodeKind:             resolvedKind(loadResultNodes),
-		graphstore.KindPerson:      resolvedKind(loadStoreNodes),
-		graphstore.KindSession:     resolvedKind(loadStoreNodes),
-		graphstore.KindRole:        resolvedKind(loadStoreNodes),
-		graphstore.KindPage:        resolvedKind(loadStoreNodes),
-		graphstore.KindLensKind:    resolvedKind(loadLensKindNodes),
-		graphstore.KindConstraint:  authoredKind(loadConstraintNodes),
-		graphstore.KindLens:        authoredKind(loadReasoningNodes),
-		graphstore.KindLensBlock:   authoredKind(loadReasoningNodes).storedAsBlock(),
-		graphstore.KindRisk:        authoredKind(loadReasoningNodes),
-		graphstore.KindInteraction: credentialAuthoredKind(loadInteractionNodes),
-		"supertag":                 unresolvedKind(),
-		"attribute":                unresolvedKind(),
-	}
+	nodeRegistry = declaredNodeKinds
 	for _, kind := range slices.Sorted(maps.Keys(nodeRegistry)) {
 		if !nodeRegistry[kind].stated {
 			panic("refs: the node kind " + kind + " is registered with no visibility predicate: " +
@@ -212,8 +201,10 @@ func VisibilityArg(who model.Actor) any {
 // A node of a standing kind - a lens, a finding, a risk, a constraint - that is stale (StaleSQL)
 // is no node the person may see either, as a gone one is none any read answers: the predicate of
 // each such kind holds the node to not stale, so no read of these kinds can answer one.
+//
+// It panics when rendered before init has filled the registry (registered).
 func VisibleKind(kind, address, param string) string {
-	entry, held := nodeRegistry[kind]
+	entry, held := registered(kind)
 	if !held {
 		return "false"
 	}
@@ -343,6 +334,15 @@ func (k NodeKinds) mayBeStanding() bool {
 	return k.any || slices.ContainsFunc(k.kinds, func(kind string) bool { return slices.Contains(standingKinds, kind) })
 }
 
+func registered(kind string) (nodeKind, bool) {
+	if nodeRegistry == nil {
+		panic("refs: a visibility predicate of " + kind + " was rendered before init filled nodeRegistry; " +
+			"render the statement at its first use (sync.OnceValue), as linksOutQuery is")
+	}
+	entry, held := nodeRegistry[kind]
+	return entry, held
+}
+
 // VisibleEnd is the predicate over an end of an edge, whose node kind is a column rather than a
 // literal: one read of `graph_nodes` keyed on that column and on the id beside it, with the
 // artifact's address rewrite (artifactStoreAddress) applied where the column says artifact, the
@@ -432,7 +432,7 @@ func VisibleGoneRow(alias, param string) string {
 // is there, and a read binds this only where it answers nothing for a node that has none. A stale
 // row of a standing kind is no row it admits, as VisibleKind holds one.
 func VisibleKindRow(kind, alias, param string) string {
-	entry, held := nodeRegistry[kind]
+	entry, held := registered(kind)
 	if !held {
 		return "false"
 	}
@@ -478,6 +478,30 @@ func visibleHeldRow(alias, authorIs string) string {
 func visibleWhere(kindExpr, address, authorIs string) string {
 	return `coalesce((select visible_node.visibility <> '` + graphstore.VisibilityAuthor + `' or ` + authorIs + `
 		from graph_nodes visible_node where visible_node.kind = ` + kindExpr + ` and visible_node.id = ` + address + `), true)`
+}
+
+func visibilityEvidence(kind, address string) string {
+	return VisibilityMarker + kind + ` */(select row(visible_node.visibility, visible_node.made_by, (
+			select visible_tuple.seq from graph_tuples visible_tuple
+			where visible_tuple.from_kind = visible_node.kind and visible_tuple.from_id = visible_node.id
+			  and visible_tuple.kind = '` + graphstore.AttributeVisibility + `' and visible_tuple.to_kind = '` + graphstore.KindValue + `'
+			order by visible_tuple.seq desc
+			limit 1))::text
+		from graph_nodes visible_node where visible_node.kind = '` + StoredKindOf(kind) + `' and visible_node.id = ` + address + `)`
+}
+
+func reservedNode(kind, address string) string {
+	return VisibilityMarker + kind + ` */exists(select 1 from graph_nodes visible_node where visible_node.kind = '` +
+		StoredKindOf(kind) + `' and visible_node.id = ` + address + ` and visible_node.visibility = '` + graphstore.VisibilityAuthor + `')`
+}
+
+func anyScopeNodeReserved() string {
+	kinds := make([]string, len(scopedKinds))
+	for index, kind := range scopedKinds {
+		kinds[index] = `'` + StoredKindOf(kind) + `'`
+	}
+	return `(select ` + VisibilityMarker + `the kinds a scope reads */exists(select 1 from graph_nodes visible_node where visible_node.kind in (` +
+		strings.Join(kinds, ", ") + `) and visible_node.visibility <> '` + graphstore.VisibilityProject + `'))`
 }
 
 func authorIsOfRow(alias, param string) string {

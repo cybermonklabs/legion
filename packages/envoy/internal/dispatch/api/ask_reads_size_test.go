@@ -137,7 +137,7 @@ func (b *readSize) singleAsk(call askSizeCall) {
 	ctx := b.t.Context()
 	id := call.subject
 	ids := []string{id}
-	b.stage(call, "askRowStatement", askRowStatement(ctx), id)
+	b.stage(call, "askRowStatement", askRowStatement(ctx), id, refs.VisibilityArg(call.who))
 	b.askCountsAndParts(call, ids)
 	sql := fmt.Sprintf(replyChainQuery, "ask_id")
 	b.stage(call, "replyChainQuery(ask_id)", sql, id)
@@ -151,7 +151,7 @@ func (b *readSize) singleAsk(call askSizeCall) {
 	b.replySides(call, b.replyRows(sql, false, id))
 
 	call.route = v2AskRoute
-	read := askV2Read{order: "a.id"}
+	read := askV2Read{order: "a.id", scopeFor: &call.who}
 	read.where("a.id = " + read.argument(id))
 	sql, args := askV2RowsQuery(read, nil)
 	b.stage(call, "askV2RowsQuery(by id)", sql, args...)
@@ -159,7 +159,7 @@ func (b *readSize) singleAsk(call askSizeCall) {
 
 func (b *readSize) issueAskLists(call askSizeCall) {
 	key := call.subject
-	b.stage(call, "listIssueAsksQueryAll", listIssueAsksQueryAll, key)
+	b.stage(call, "readerIssueAsksQueryAll", readerIssueAsksQueryAll, key, refs.VisibilityArg(call.who))
 	ids := b.ids("the issue's ask IDs", `select id::text from asks where issue_key = $1 order by created_at, id`, key)
 	b.askDetails(call, ids)
 	call.route = issueAsksRoute + "?thread=1"
@@ -176,14 +176,14 @@ func (b *readSize) issueAskLists(call askSizeCall) {
 		b.t.Fatalf("read activity page of %s: %v", key, err)
 	}
 	if ids := selected.ids(); len(ids) > 0 {
-		b.stage(call, "askThreadRowsQuery", askThreadRowsQuery, ids)
+		b.stage(call, "askThreadRowsQuery", askThreadRowsQuery, ids, refs.VisibilityArg(call.who))
 		b.askDetails(call, ids)
 		b.listedAskThreads(call, ids, true)
 	}
 
 	call.route = v2IssueAsksRoute
 	b.stage(call, "issueHeldV2Query", issueHeldV2Query, key)
-	read := askV2Read{order: "a.created_at, a.id"}
+	read := askV2Read{order: "a.created_at, a.id", scopeFor: &call.who}
 	read.where("a.issue_key = " + read.argument(key))
 	b.stage(call, "askV2Read.ownerCountQuery(issue)", read.ownerCountQuery(), read.arguments...)
 	_, fallback, _ := v2AskList.limits()
@@ -291,7 +291,8 @@ func (b *readSize) replySides(call askSizeCall, replies []model.Comment) {
 			blocks[owner] = append(blocks[owner], reply.ID)
 		}
 	}
-	b.stage(call, "inboxsql.CommentSideTablesAtCut", inboxsql.CommentSideTablesAtCut, ids, (*time.Time)(nil))
+	b.stage(call, "scopedCommentSideTablesQuery", scopedCommentSideTablesQuery,
+		append([]any{ids, (*time.Time)(nil), refs.VisibilityArg(call.who)}, refs.CommentScopeArgs(replies)...)...)
 	var batch pgx.Batch
 	for _, kind := range []refs.ItemKind{refs.ItemAsk, refs.ItemComment} {
 		if err := refs.QueueReplyBlocks(&batch, call.who, kind, blocks[kind], nil, nil); err != nil {
@@ -316,11 +317,11 @@ func (b *readSize) credential(call askSizeCall) []byte {
 func (b *readSize) inboxReads(call askSizeCall, open []string) {
 	login := model.CanonicalLogin(call.who.ID)
 	credential := b.credential(call)
-	b.stage(call, "inboxRowsQuery", inboxRowsQuery(false), call.subject, "", "", string(credential), login)
+	b.stage(call, "inboxRowsQuery", inboxRowsQuery(false), call.subject, "", "", string(credential), login, refs.VisibilityArg(call.who))
 	if call.reader == "person" {
 		filtered := call
 		filtered.route += "?assignee=me"
-		b.stage(filtered, "inboxRowsQuery", inboxRowsQuery(false), call.subject, "login", login, string(credential), login)
+		b.stage(filtered, "inboxRowsQuery", inboxRowsQuery(false), call.subject, "login", login, string(credential), login, refs.VisibilityArg(call.who))
 	}
 	call.subject = fmt.Sprintf("%d sampled open asks", len(open))
 	b.askDetails(call, open)
@@ -348,7 +349,7 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 		}
 		call.route = v2AsksRoute + "?state=open&include=thread"
 		call.subject = "first page"
-		read := askV2Read{order: askListOrder(querySort{})}
+		read := askV2Read{order: askListOrder(querySort{}), scopeFor: &call.who}
 		read.where(askStateCondition("open", true))
 		if mode == "me" {
 			call.route += "&waiting_on=me"
@@ -403,10 +404,10 @@ func (b *readSize) personalReplies(call askSizeCall) {
 	}
 	countArgs := []any{model.CanonicalLogin(call.who.ID), "", (*string)(nil), access.VisibilityArgument(viewer)}
 	b.stage(call, "myRepliesCountQuery", myRepliesCountQuery, countArgs...)
-	b.stage(call, "myRepliesPageQuery", myRepliesPageQuery, myRepliesPageArgs(countArgs, nil, nil)...)
+	b.stage(call, "myRepliesPageQuery", myRepliesPageQuery, append(myRepliesPageArgs(countArgs, nil, nil), refs.VisibilityArg(call.who))...)
 	reach := 50
 	call.route += "?kind=reply,agent&limit=50"
-	replyArgs := myRepliesPageArgs(countArgs, &reach, nil)
+	replyArgs := append(myRepliesPageArgs(countArgs, &reach, nil), refs.VisibilityArg(call.who))
 	b.stage(call, "myRepliesPageQuery", myRepliesPageQuery, replyArgs...)
 	replyRows, err := b.conn.Query(ctx, myRepliesPageQuery, replyArgs...)
 	if err != nil {

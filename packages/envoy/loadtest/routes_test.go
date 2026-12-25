@@ -44,6 +44,8 @@ func TestRouteMixRendersEachPlaceholder(t *testing.T) {
 func TestRouteMixRefusalsNameTheirLine(t *testing.T) {
 	for name, line := range map[string]string{
 		"write":               "1 cli agent POST /api/v1/issues/{key}/comments",
+		"unknown option":      "1 cli agent GET-IF /api/v1/projects tree",
+		"extra option":        "1 cli agent GET-IF /api/v1/projects trees trees",
 		"unknown placeholder": "1 cli agent GET /api/v1/issues/{issue}",
 		"missing field":       "1 cli agent GET",
 		"zero weight":         "0 cli agent GET /api/v1/projects",
@@ -312,5 +314,21 @@ func TestAMixLineNamesAPollsSource(t *testing.T) {
 				t.Errorf("request path=%q, person=%t, needs poll seed=%t; want %q, %t, true", got, route.Person, mix.usesPolls(), tc.want, tc.person)
 			}
 		})
+	}
+}
+
+func TestRouteMixKeepsConditionalAndTreeModes(t *testing.T) {
+	mix, err := parseRouteMix("test", "1 browser person GET-IF /api/v1/issues/{key}/events trees\n1 browser person GET /api/v1/issues/{key}/events trees")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"browser GET-IF /api/v1/issues/{key}/events", "browser GET /api/v1/issues/{key}/events"} {
+		rt := mix.Routes[i]
+		if rt.Name != want || !rt.Trees || rt.Conditional != (i == 0) {
+			t.Errorf("route %+v, want %s with trees and conditional=%t", rt, want, i == 0)
+		}
+	}
+	if _, err := parseRouteMix("test", "1 browser person GET-IF /api/v1/issues/{key}/events\n1 browser person GET-IF /api/v1/issues/{key}/events trees"); err == nil {
+		t.Fatal("one route name with different tree headers is accepted twice")
 	}
 }

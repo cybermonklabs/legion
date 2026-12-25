@@ -105,33 +105,37 @@ type authorCredential struct {
 
 // ActingCredential is the one value an author-private read binds beside its own arguments: the
 // acting credential as AuthorCredentialIsSQL compares it, and beside it the author it proved
-// (provedAuthor), as AuthorIsSQL compares that. A credential that proves no author binds nil,
-// which is SQL null, which both comparisons answer false for - so a reader the store cannot name
-// reads no author-private node at all, rather than every node written on the shared bearer.
+// (provedAuthor), as AuthorIsSQL compares that, in ActingCredentialBytes's encoding. A credential
+// that proves no author binds nil, which is SQL null, which both comparisons answer false for - so
+// a reader the store cannot name reads no author-private node at all, rather than every node
+// written on the shared bearer.
 // The JSON is a json.RawMessage so an undescribed parameter is encoded as JSON, not bytea.
 func ActingCredential(actor model.Actor) any {
-	if encoded := ActingCredentialBytes(actor); encoded != nil {
-		return json.RawMessage(encoded)
+	encoded, proved := ActingCredentialBytes(actor)
+	if !proved {
+		return nil
 	}
-	return nil
+	return json.RawMessage(encoded)
 }
 
-// ActingCredentialBytes is the JSON ActingCredential binds, and nil for a credential that proves
-// no author. A key or a digest of the reader reads it here rather than through ActingCredential's
-// interface value, so a change of what ActingCredential returns does not change those bytes.
-func ActingCredentialBytes(actor model.Actor) []byte {
+// ActingCredentialBytes is the JSON ActingCredential binds, as bytes, and whether the credential
+// proved an author: nil and false for a credential that proves none. AuthorIsSQL and
+// AuthorCredentialIsSQL read only these bytes, so two actors that answer the same bytes are
+// answered alike by every predicate, and a kept value is keyed by them (api's readerCredential)
+// rather than by ActingCredential's interface type.
+func ActingCredentialBytes(actor model.Actor) ([]byte, bool) {
 	proved, ok := provedAuthor(actor)
 	if !ok {
-		return nil
+		return nil, false
 	}
 	encoded, err := json.Marshal(authorCredential{
 		Kind: actor.Kind, ID: actor.ID, Owner: actor.Owner, Service: actor.Service, Author: proved,
 		PersonScope: actor.Credential.Holds(model.ScopePerson),
 	})
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	return encoded
+	return encoded, true
 }
 
 // AuthorKeySQL is the stored side of AuthorIsSQL alone: the author a node's `made_by` column

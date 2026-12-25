@@ -427,3 +427,55 @@ func latencyCommandCells(t *testing.T, text, route string) map[string]string {
 	t.Fatalf("report omits route %q", route)
 	return nil
 }
+
+func TestSequencedRouteTagsKeepTheRequestWindow(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "window-requests.txt")
+	const requests = "1 cli GET /api/v1/references?to={key_ref}\n2 cli GET /api/v1/references?from={key_ref}\n3 browser GET-IF /api/v1/issues/{key}/events\n4 browser GET /api/v1/inbox\n"
+	if err := os.WriteFile(path, []byte(requests), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, agent string
+		want        bool
+	}{
+		{"unknown tag", "loadgen/1 measured 1 unknown-tag", false},
+		{"invalid sequence", "loadgen/1 measured nope loadgen-route-cost/references-to", false},
+		{"priming", "dispatch-loadgen-conditional", false},
+		{"legacy tag", "Go-http-client/1.1 loadgen-route-cost/references-to", false},
+		{"references to", "loadgen/1 measured 1 loadgen-route-cost/references-to", true},
+		{"references from", "loadgen/1 measured 2 loadgen-route-cost/references-from", true},
+		{"conditional", "loadgen/1 measured 3 dispatch-loadgen-conditional", true},
+		{"plain", "loadgen/1 measured 4", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			window, err := readLatencyWindow(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := window.match(requestLine{agent: tc.agent, routeKey: routeKey{"GET", "/api/v1/inbox"}})
+			if err != nil || got != tc.want {
+				t.Fatalf("match %q = %t, %v, want %t", tc.agent, got, err, tc.want)
+			}
+			if tc.want {
+				if _, err := window.match(requestLine{agent: tc.agent}); err == nil || !strings.Contains(err.Error(), "duplicate request") {
+					t.Errorf("duplicate tagged request: %v", err)
+				}
+				window.finish()
+				if window.step != "measured" {
+					t.Errorf("step %q, want measured", window.step)
+				}
+			}
+		})
+	}
+	window, err := readLatencyWindow(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := window.match(requestLine{agent: "loadgen/1 measured 1 loadgen-route-cost/references-to"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := window.match(requestLine{agent: "loadgen/1 other 2 loadgen-route-cost/references-from"}); err == nil || !strings.Contains(err.Error(), "not \"measured\"") {
+		t.Errorf("another step's tagged request: %v", err)
+	}
+}

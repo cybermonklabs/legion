@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+var _ = declareNodeKind("comment_block", resolvedKind(loadCommentBlockNodes))
 
 func loadCommentBlockNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	return loadItemBlockNodes(read, ItemComment, kind, ids, nodes)
@@ -50,10 +53,11 @@ func readItemBlockNodes(read nodeRead, kind ItemKind, ids []string, includeRemov
 	if kind == ItemAsk {
 		part = "b.type"
 	}
+	scope := read.scopes.column(func() string { return itemBlockNodeScopes()[kind] })
 	return read.query(string(kind)+" block", `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_revision, b.changed_at, b.removed_at,
 		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+maker+`,
-		       `+part+`, `+storedColumns+`, `+kind.postMarkColumns("t")+`
+		       `+part+`, `+storedColumns+`, `+kind.postMarkColumns("t")+`, `+scope+`
 		from `+tables.blocks+` b
 		join `+tables.items+` t on t.id = b.`+tables.item+`
 		left join issues i on i.key = t.issue_key
@@ -61,10 +65,10 @@ func readItemBlockNodes(read nodeRead, kind ItemKind, ids []string, includeRemov
 		`+storedJoin+`
 		where b.node_id = any($1) and ($2 or b.position is not null)
 		and `+seen,
-		func(rows pgx.Rows) error { return scanItemBlockNodes(rows, kind, apply) }, ids, includeRemoved, read.credential)
+		func(rows pgx.Rows) error { return scanItemBlockNodes(rows, kind, read.scopes, apply) }, ids, includeRemoved, read.credential)
 }
 
-func scanItemBlockNodes(rows pgx.Rows, kind ItemKind, apply func(itemBlockNode)) error {
+func scanItemBlockNodes(rows pgx.Rows, kind ItemKind, scopes nodeScopes, apply func(itemBlockNode)) error {
 	for rows.Next() {
 		var block itemBlockNode
 		var nodeID, blockID, itemID, project, slug, name string
@@ -75,8 +79,9 @@ func scanItemBlockNodes(rows pgx.Rows, kind ItemKind, apply func(itemBlockNode))
 		var author []byte
 		var stored StoredNode
 		var marks postMarks
-		if err := rows.Scan(append([]any{&nodeID, &blockID, &block.excerpt, &madeAt, &changedRevision, &changedAt, &block.removedAt,
-			&itemID, &issueKey, &project, &slug, &name, &author, &block.askPart, &stored.State, &stored.Visibility}, marks.targets()...)...); err != nil {
+		var scope *string
+		if err := rows.Scan(append(append([]any{&nodeID, &blockID, &block.excerpt, &madeAt, &changedRevision, &changedAt, &block.removedAt,
+			&itemID, &issueKey, &project, &slug, &name, &author, &block.askPart, &stored.State, &stored.Visibility}, marks.targets()...), &scope)...); err != nil {
 			return fmt.Errorf("scan %s block node: %w", string(kind), err)
 		}
 		block.documentName = projectDocumentName(issueKey, project, slug, name)
@@ -96,7 +101,7 @@ func scanItemBlockNodes(rows pgx.Rows, kind ItemKind, apply func(itemBlockNode))
 			MadeAt:         madeAt,
 			ChangedBy:      authors,
 			ChangedAt:      &changedAt,
-			Parent:         itemParent(string(kind), issueKey, project, slug, itemID),
+			Parent:         itemParentNamed(string(kind), issueKey, project, slug, itemID, scopes.named(scope)),
 			ParentVersion:  &changedRevision,
 			EditedAt:       marks.editedAt,
 		}
@@ -109,22 +114,25 @@ func scanItemBlockNodes(rows pgx.Rows, kind ItemKind, apply func(itemBlockNode))
 	return rows.Err()
 }
 
+var _ = declareNodeKind("message_block", resolvedKind(loadMessageBlockNodes))
+
 func loadMessageBlockNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns, seen := visibleStoredKind("message_block", "b.node_id", "$2")
 	return read.query("message block", `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_at,
 		       m.id::text, m.issue_key, coalesce(i.project_key, ''), m.author, `+storedColumns+`,
-		       `+ItemMessage.postMarkColumns("m")+`
+		       `+ItemMessage.postMarkColumns("m")+`,
+		       `+read.scopes.column(messageBlockNodeScope)+`
 		from message_blocks b
 		join messages m on m.id = b.message_id
 		left join issues i on i.key = m.issue_key
 		`+storedJoin+`
 		where b.node_id = any($1) and b.position is not null and m.issue_key is not null
 		and `+seen,
-		func(rows pgx.Rows) error { return scanMessageBlockNodes(rows, kind, nodes) }, ids, read.credential)
+		func(rows pgx.Rows) error { return scanMessageBlockNodes(rows, kind, read.scopes, nodes) }, ids, read.credential)
 }
 
-func scanMessageBlockNodes(rows pgx.Rows, kind string, nodes map[[2]string]resolvedNode) error {
+func scanMessageBlockNodes(rows pgx.Rows, kind string, scopes nodeScopes, nodes map[[2]string]resolvedNode) error {
 	for rows.Next() {
 		var nodeID, blockID, excerpt, messageID, project string
 		var issueKey *string
@@ -132,8 +140,9 @@ func scanMessageBlockNodes(rows pgx.Rows, kind string, nodes map[[2]string]resol
 		var madeAt, changedAt time.Time
 		var stored StoredNode
 		var marks postMarks
-		if err := rows.Scan(append([]any{&nodeID, &blockID, &excerpt, &madeAt, &changedAt, &messageID, &issueKey, &project, &author,
-			&stored.State, &stored.Visibility}, marks.targets()...)...); err != nil {
+		var scope *string
+		if err := rows.Scan(append(append([]any{&nodeID, &blockID, &excerpt, &madeAt, &changedAt, &messageID, &issueKey, &project, &author,
+			&stored.State, &stored.Visibility}, marks.targets()...), &scope)...); err != nil {
 			return fmt.Errorf("scan message block node: %w", err)
 		}
 		authors, err := storedActor(author)
@@ -151,7 +160,7 @@ func scanMessageBlockNodes(rows pgx.Rows, kind string, nodes map[[2]string]resol
 			MadeAt:    &madeAt,
 			ChangedBy: authors,
 			ChangedAt: &changedAt,
-			Parent:    itemParent("message", issueKey, project, "", messageID),
+			Parent:    itemParentNamed("message", issueKey, project, "", messageID, scopes.named(scope)),
 			EditedAt:  marks.editedAt,
 		}
 		if node.DeletedAt, node.DeletedBy, err = marks.deleted(); err != nil {
@@ -162,6 +171,16 @@ func scanMessageBlockNodes(rows pgx.Rows, kind string, nodes map[[2]string]resol
 	}
 	return rows.Err()
 }
+
+var (
+	itemBlockNodeScopes = sync.OnceValue(func() map[ItemKind]string {
+		return map[ItemKind]string{
+			ItemAsk:     ScopeColumn(string(ItemAsk), "t.id", "$3"),
+			ItemComment: ScopeColumn(string(ItemComment), "t.id", "$3"),
+		}
+	})
+	messageBlockNodeScope = sync.OnceValue(func() string { return ScopeColumn("message", "m.id", "$2") })
+)
 
 func CurrentItemBlockText(ctx context.Context, q store.Queryer, kind ItemKind, nodeID string) (string, error) {
 	tables, err := kind.tables()
@@ -205,9 +224,9 @@ func messageBlockText(blocks []itemblocks.Block, position int, sum, excerpt stri
 	return excerpt
 }
 
-func itemBlockParent(issueKey *string, project, slug, nodeID string) *model.NodeParent {
+func itemBlockParent(issueKey *string, project, slug, nodeID string, named model.NamedDocument) *model.NodeParent {
 	kind, itemID, blockID, _ := ParseItemBlockNode(nodeID)
-	return &model.NodeParent{Kind: "block", ID: nodeID, Ref: BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), blockID)}
+	return &model.NodeParent{Kind: "block", ID: nodeID, Ref: BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), blockID), NamedDocument: named}
 }
 
 type ItemBlockRevision struct {
@@ -312,7 +331,7 @@ func itemRemovedAtSQL(tables itemTables, item, block string) string {
 
 func RemovedItemBlockNode(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, nodeID string, removedRevision int) (model.GraphNode, bool, error) {
 	var block itemBlockNode
-	read := nodeRead{ctx: ctx, q: q, credential: VisibilityArg(who)}
+	read := nodeRead{ctx: ctx, q: q, credential: VisibilityArg(who), scopes: allScopes}
 	err := readItemBlockNodes(read, kind, []string{nodeID}, true, func(found itemBlockNode) {
 		if block.node.ID == "" {
 			block = found

@@ -77,9 +77,11 @@ const inboxViewer = "(select arg from ask_visibility)"
 
 func inboxRowsQuery(atCut bool) string {
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
+	scopeParam := 5
 	if !atCut {
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $5`
+		scopeParam = 6
 	}
 	listed := inboxsql.InboxListedAsks("$1", inboxViewer)
 	return `
@@ -92,7 +94,7 @@ func inboxRowsQuery(atCut bool) string {
 		), ` + refs.IssuePriorityTerms + `
 		select ` + inboxsql.AskReadColumns + `,
 		       i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
-		       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `
+		       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `, ` + askReaderScopeColumn(scopeParam) + `
 		` + inboxsql.AskReadFrom + `
 		` + refs.IssuePriorityJoin + snoozeJoin + `
 		where ` + listed + `
@@ -171,6 +173,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	if atCut {
 		args = args[:4]
 	}
+	args = append(args, refs.VisibilityArg(caller))
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
@@ -180,13 +183,15 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	asks := []inboxAsk{}
 	b.Queue(inboxRowsQuery(atCut), args...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
-			ask, err := scanInboxAsk(rows)
+			var scope *string
+			ask, err := scanInboxAsk(rows, &scope)
 			if err != nil {
 				return err
 			}
 			if atCut && assigneeMode != "" && ask.WaitingOnPerson == "" {
 				continue
 			}
+			ask.Scope = model.ScopeNamed(scope)
 			asks = append(asks, ask)
 		}
 		return rows.Err()
