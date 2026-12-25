@@ -1569,19 +1569,10 @@ func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservat
 	if observation.CheckName == "" {
 		apply = s.applySuite
 	}
-	return s.recordHeldRecords(ctx, observation.Owner, observation.Repo, observation.SHA, "", func(head contracts.CIHead) func(*State) (bool, Decision) {
+	return s.recordHeldRecords(ctx, observation.Owner, observation.Repo, observation.SHA, "", observation.Repository, func(head contracts.CIHead) func(*State) (bool, Decision) {
 		held := observation
 		held.Owner, held.Repo, held.Number = head.Owner, head.Repo, head.Number
-		var decision Decision
-		mutate := identified(held.Repository, func(st *State) bool {
-			applied, decided := apply(st, held)
-			decision = decided
-			return applied
-		})
-		return func(st *State) (bool, Decision) {
-			changed := mutate(st)
-			return changed, decision
-		}
+		return func(st *State) (bool, Decision) { return apply(st, held) }
 	})
 }
 
@@ -1608,14 +1599,14 @@ func (s *Store) RecordStatusHeld(ctx context.Context, observation contracts.Stat
 	if !contracts.TerminalStatusState(observation.State) || observation.NoBranchHead {
 		return 0, nil
 	}
-	heads, err := s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, observation.Context, func(contracts.CIHead) func(*State) bool {
-		return identified(observation.Repository, func(st *State) bool { return s.applyStatus(st, observation) })
+	heads, err := s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, observation.Context, observation.Repository, func(contracts.CIHead) func(*State) bool {
+		return func(st *State) bool { return s.applyStatus(st, observation) }
 	})
 	return len(heads), err
 }
 
-func (s *Store) recordHeld(ctx context.Context, owner, repo, sha, status string, write func(head contracts.CIHead) func(*State) bool) ([]contracts.CIHead, error) {
-	records, err := s.recordHeldRecords(ctx, owner, repo, sha, status, func(head contracts.CIHead) func(*State) (bool, Decision) {
+func (s *Store) recordHeld(ctx context.Context, owner, repo, sha, status string, repository contracts.RepositoryIDs, write func(head contracts.CIHead) func(*State) bool) ([]contracts.CIHead, error) {
+	records, err := s.recordHeldRecords(ctx, owner, repo, sha, status, repository, func(head contracts.CIHead) func(*State) (bool, Decision) {
 		mutate := write(head)
 		return func(st *State) (bool, Decision) { return mutate(st), "" }
 	})
@@ -1626,7 +1617,7 @@ func (s *Store) recordHeld(ctx context.Context, owner, repo, sha, status string,
 	return heads, err
 }
 
-func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status string, write func(head contracts.CIHead) func(*State) (bool, Decision)) ([]HeldRecord, error) {
+func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status string, repository contracts.RepositoryIDs, write func(head contracts.CIHead) func(*State) (bool, Decision)) ([]HeldRecord, error) {
 	wait, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	_ = s.watcher.WaitReady(wait)
 	cancel()
@@ -1638,12 +1629,13 @@ func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status 
 	var refused error
 	for _, head := range heads {
 		mutate := write(head)
-		var decision Decision
-		changed, err := s.updateHeld(ctx, head.Owner, head.Repo, head.Number, sha, status, s.marked(byHeld, func(st *State) bool {
+		pending := &pendingMutation{status: status, heldOnly: true, done: make(chan combineOutcome, 1)}
+		pending.mutate = identified(repository, s.marked(byHeld, func(st *State) bool {
 			applied, decided := mutate(st)
-			decision = decided
+			pending.decision = decided
 			return applied
 		}))
+		changed, err := s.updateWith(ctx, head.Owner, head.Repo, head.Number, sha, pending)
 		if errors.Is(err, bus.ErrTooLarge) {
 			if refused == nil {
 				refused = err
@@ -1655,8 +1647,8 @@ func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status 
 		if err != nil {
 			return records, err
 		}
-		if changed || decision == DecisionRepeat {
-			records = append(records, HeldRecord{CIHead: head, Decision: decision, Changed: changed})
+		if changed || pending.decision == DecisionRepeat {
+			records = append(records, HeldRecord{CIHead: head, Decision: pending.decision, Changed: changed})
 		}
 	}
 	return records, refused

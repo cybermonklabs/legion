@@ -1327,10 +1327,13 @@ A delivery whose signature fails writes none.
 GitHub's event and the hook's id come from headers the signature does not cover, so a signed body sent again with other headers chooses them, and the line writes each in a fixed form (`eventline.NewWebhook`): an event of lower-case letters, digits and `_` of at most 64 bytes, and a hook empty, `none` or of at most 20 digits; any other value is written `other`.
 A listener delivery takes one result, however many topics it publishes to: `refused` where the route's first answer after its signature checked has a status of 400 or more, as it has where its CI record or a publish failed (`webhookLine`, which keeps that status as the route commits it); otherwise `stored` where any publish stored a message or the CI record took an observation as new or changed; otherwise `duplicate` where a publish or the record found a copy it held already; and `ignored` where it published and recorded nothing.
 A check run that the listener records also carries `observation`, what its CI record made of the delivery: `new`, `change` or `redelivery` (`cistore.DecisionNew`, `DecisionTransition`, `DecisionRepeat`).
-A delivery that names no pull request, which the listener folds into each record it holds of the commit (`cistore.Store.RecordHeld`), takes one decision from what each of those records decided (`heldDecision`): new where any record took it as new, otherwise a change where any changed with it, and otherwise a redelivery, each record having held it already.
-So it is `stored` where it was new to or changed any record, a check run's observation `new` or `change`, and `duplicate` where each record of the commit held it already, a check run's observation `redelivery`.
+A delivery that names one or more pull requests takes one observation from the returned decisions of their records: new where any record took it as new, otherwise change where any took it as a change, and otherwise redelivery, independent of the order GitHub lists the pull requests.
+A delivery that names no pull request, which the listener folds into each record it holds of the commit (`cistore.Store.RecordHeld`), follows the same precedence (`heldDecision`).
+A separate publication (such as a CI copy or a readiness envelope) never raises or removes `observation`.
+A check run new to or changed for any record is `stored` with observation `new` or `change`.
+When every record held it already, its observation is `redelivery`: the result is `stored` if a separate publication stored a message (including a resend), and `duplicate` otherwise.
 A commit with no record adds nothing to the result, and neither does a record past its bounds that refused the delivery, which the delivery goes on past.
-A held write that fails after it wrote some records of the commit is `refused`, and a check run's line still carries the observation those records made of it (`heldDecision`).
+A record write (attributed or held) that fails after some records were written is `refused`, and a check run's line carries the observation of only the decisions returned before or with that failure.
 The receiver records no check run, and its line for Slack's `url_verification` has the result `ignored`.
 A reading takes the lines of the program that serves the public route, never the listener's and the receiver's added together.
 
@@ -1413,6 +1416,7 @@ A raw request whose subject the census cannot read writes its line in its own fu
 A subscribe that binds a durable without `SkipConsumerLookup` reads the consumer inside nats.go's `Subscribe` or `PullSubscribe`, which returns that read's API error and creates no consumer, so the function that subscribes writes its line as `CONSUMER.INFO`: `bind` in the bus, since `Client.Subscribe` takes the stream and the durable and always binds, and `RunnerConsumer.Bind`.
 After its read finds the consumer, `refusalReads.AddConsumer` calls nats.go's `AddConsumer`, which reads the consumer again and, where that read finds no consumer or no stream, sends the create and returns the create's answer.
 The error does not say which of the two requests it answers, so `refusalReads.AddConsumer` makes that call on a copy of its JetStream context, built again with the options the bus built it with and a trace of the requests the copy sends: it leaves an answer that follows a create to its caller's `CONSUMER.CREATE` line, and writes any other as `CONSUMER.INFO`.
+An `AddConsumer` call on a JetStream context whose options the bus did not record returns an error, since the bus cannot build the traced copy.
 These answers write no line:
 
 - an answer with no error, and a transport error, which carries no code;

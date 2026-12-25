@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -11,7 +12,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -233,4 +237,183 @@ func TestGitHubCIMultipleRecordsMustAllSucceedToAnswer200(t *testing.T) {
 			})
 		}
 	}
+}
+
+type perPRCIRecorder struct {
+	mockRecorder
+	decisions map[string]cistore.Decision
+	errs      map[string]error
+}
+
+func (r *perPRCIRecorder) Record(_ context.Context, o contracts.CIObservation) (cistore.Decision, error) {
+	r.calls = append(r.calls, o)
+	if err := r.errs[o.Number]; err != nil {
+		return "", err
+	}
+	decision, ok := r.decisions[o.Number]
+	if !ok {
+		return "", fmt.Errorf("no decision for pull request %q", o.Number)
+	}
+	return decision, nil
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestGitHubCheckRunLineUsesHighestRecordDecisionInEitherPullRequestOrder(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "record-decisions", time.Hour)
+	for i, row := range []struct {
+		name                string
+		decisions           map[string]cistore.Decision
+		result, observation string
+	}{
+		{"repeat_and_new", map[string]cistore.Decision{"42": cistore.DecisionRepeat, "43": cistore.DecisionNew}, "stored", "new"},
+		{"repeat_and_change", map[string]cistore.Decision{"42": cistore.DecisionRepeat, "43": cistore.DecisionTransition}, "stored", "change"},
+		{"change_and_new", map[string]cistore.Decision{"42": cistore.DecisionTransition, "43": cistore.DecisionNew}, "stored", "new"},
+		{"all_repeat", map[string]cistore.Decision{"42": cistore.DecisionRepeat, "43": cistore.DecisionRepeat}, "duplicate", "redelivery"},
+	} {
+		for j, numbers := range [][2]int{{42, 43}, {43, 42}} {
+			t.Run(fmt.Sprintf("%s/%d_then_%d", row.name, numbers[0], numbers[1]), func(t *testing.T) {
+				hook := fmt.Sprintf("%d", 92000+i*2+j)
+				pulls := []any{map[string]any{"number": numbers[0]}, map[string]any{"number": numbers[1]}}
+				raw, err := json.Marshal(heldRunBody("unit", contracts.GithubActionsAppID, "feature/x", pulls))
+				if err != nil {
+					t.Fatalf("encode the delivery: %v", err)
+				}
+				recorder := &perPRCIRecorder{decisions: row.decisions}
+				handler := GitHubHandler("s", "@legion", "77", &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+				req := httptest.NewRequest(http.MethodPost, "/webhook/github", strings.NewReader(string(raw)))
+				req.Header.Set("X-GitHub-Delivery", "d-"+hook)
+				req.Header.Set("X-GitHub-Event", "check_run")
+				req.Header.Set("X-GitHub-Hook-ID", hook)
+				req.Header.Set("X-Hub-Signature-256", githubSign("s", raw))
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, req)
+				if response.Code != http.StatusOK {
+					t.Fatalf("the delivery answered %d (%s), want 200", response.Code, response.Body.String())
+				}
+				var recorded []string
+				for _, call := range recorder.calls {
+					recorded = append(recorded, call.Number)
+				}
+				wantNumbers := []string{strconv.Itoa(numbers[0]), strconv.Itoa(numbers[1])}
+				if !slices.Equal(recorded, wantNumbers) || len(recorder.heldCalls) != 0 {
+					t.Fatalf("Record calls = %v, held calls = %d, want %v and no held call", recorded, len(recorder.heldCalls), wantNumbers)
+				}
+				var got []map[string]any
+				for _, entry := range lines.Entries(t) {
+					if entry["event"] == "envoy.webhook" && entry["hook"] == hook {
+						got = append(got, entry)
+					}
+				}
+				if len(got) != 1 {
+					t.Fatalf("the delivery wrote %d webhook lines, want one: %v", len(got), got)
+				}
+				if got[0]["webhook_event"] != "check_run" || got[0]["result"] != row.result || got[0]["observation"] != row.observation {
+					t.Fatalf("the webhook line is %v, want event check_run, result %s and observation %s", got[0], row.result, row.observation)
+				}
+			})
+		}
+	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestGitHubCheckRunLineKeepsRecordObservationSeparateFromPublicationsAndErrors(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "record-pub-err", time.Hour)
+	head := githubFixtureBody(t, "recorded/check_run-created.json")
+	for i, setting := range []struct {
+		name, targetID      string
+		copies              bool
+		wantPublished       int
+		result, observation string
+	}{
+		{"readiness_and_copy", ciCopyStatusApp, true, 3, "stored", "redelivery"},
+		{"copy_only", "5341240", true, 2, "stored", "redelivery"},
+		{"copies_off", ciCopyStatusApp, false, 0, "duplicate", "redelivery"},
+	} {
+		t.Run(setting.name, func(t *testing.T) {
+			hook := fmt.Sprintf("%d", 93000+i)
+			publisher := &mockPublisher{}
+			recorder := &perPRCIRecorder{decisions: map[string]cistore.Decision{"2": cistore.DecisionRepeat}}
+			handler := GitHubHandler("s", "@legion", "", publisher, recorder,
+				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+				WithCICopies(setting.copies, func() int64 { return 12345 }, nil), WithStatusApp(ciCopyStatusApp))
+			req := httptest.NewRequest(http.MethodPost, "/webhook/github", strings.NewReader(string(head)))
+			req.Header.Set("X-GitHub-Delivery", "d-"+hook)
+			req.Header.Set("X-GitHub-Event", "check_run")
+			req.Header.Set("X-GitHub-Hook-ID", hook)
+			req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
+			req.Header.Set("X-GitHub-Hook-Installation-Target-ID", setting.targetID)
+			req.Header.Set("X-Hub-Signature-256", githubSign("s", head))
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, req)
+			if response.Code != http.StatusOK {
+				t.Fatalf("status = %d (%s), want 200", response.Code, response.Body.String())
+			}
+			if len(recorder.calls) != 1 || recorder.calls[0].Number != "2" {
+				t.Fatalf("Record calls = %+v, want one call for PR #2", recorder.calls)
+			}
+			if len(publisher.published) != setting.wantPublished {
+				t.Fatalf("published %d messages, want %d", len(publisher.published), setting.wantPublished)
+			}
+			var got []map[string]any
+			for _, entry := range lines.Entries(t) {
+				if entry["event"] == "envoy.webhook" && entry["hook"] == hook {
+					got = append(got, entry)
+				}
+			}
+			if len(got) != 1 {
+				t.Fatalf("the delivery wrote %d webhook lines, want one: %v", len(got), got)
+			}
+			if got[0]["webhook_event"] != "check_run" || got[0]["result"] != setting.result || got[0]["observation"] != setting.observation {
+				t.Fatalf("the webhook line is %v, want event check_run, result %s and observation %s", got[0], setting.result, setting.observation)
+			}
+		})
+	}
+
+	t.Run("error_after_returned_decision_keeps_only_prior_decisions_and_stops", func(t *testing.T) {
+		hook := "93099"
+		pulls := []any{map[string]any{"number": 42}, map[string]any{"number": 43}, map[string]any{"number": 44}}
+		raw, err := json.Marshal(heldRunBody("unit", contracts.GithubActionsAppID, "feature/x", pulls))
+		if err != nil {
+			t.Fatalf("encode the delivery: %v", err)
+		}
+		publisher := &mockPublisher{}
+		recorder := &perPRCIRecorder{
+			decisions: map[string]cistore.Decision{"42": cistore.DecisionRepeat, "44": cistore.DecisionNew},
+			errs:      map[string]error{"43": errors.New("store unavailable")},
+		}
+		handler := GitHubHandler("s", "@legion", "77", publisher, recorder,
+			bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+			WithCICopies(true, func() int64 { return 12345 }, nil), WithStatusApp(ciCopyStatusApp))
+		req := httptest.NewRequest(http.MethodPost, "/webhook/github", strings.NewReader(string(raw)))
+		req.Header.Set("X-GitHub-Delivery", "d-"+hook)
+		req.Header.Set("X-GitHub-Event", "check_run")
+		req.Header.Set("X-GitHub-Hook-ID", hook)
+		req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
+		req.Header.Set("X-GitHub-Hook-Installation-Target-ID", ciCopyStatusApp)
+		req.Header.Set("X-Hub-Signature-256", githubSign("s", raw))
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		if response.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d (%s), want 503", response.Code, response.Body.String())
+		}
+		var recorded []string
+		for _, call := range recorder.calls {
+			recorded = append(recorded, call.Number)
+		}
+		if !slices.Equal(recorded, []string{"42", "43"}) || len(publisher.published) != 0 {
+			t.Fatalf("Record calls = %v, published = %d, want [42 43] and no publish", recorded, len(publisher.published))
+		}
+		var got []map[string]any
+		for _, entry := range lines.Entries(t) {
+			if entry["event"] == "envoy.webhook" && entry["hook"] == hook {
+				got = append(got, entry)
+			}
+		}
+		if len(got) != 1 {
+			t.Fatalf("the delivery wrote %d webhook lines, want one: %v", len(got), got)
+		}
+		if got[0]["webhook_event"] != "check_run" || got[0]["result"] != "refused" || got[0]["observation"] != "redelivery" {
+			t.Fatalf("the webhook line is %v, want event check_run, result refused and observation redelivery", got[0])
+		}
+	})
 }

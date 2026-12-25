@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -194,6 +195,128 @@ func TestRecordHeldMakesNoRecord(t *testing.T) {
 	})
 }
 
+func TestRecordHeldOmitsARecordDeletedBeforeItsRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		number   string
+		recreate bool
+	}{
+		{"the final attempt finds no record", "7", false},
+		{"another mutation recreates the record without the held run", "8", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			s := openStore(t, conn)
+			seed := func(h head) contracts.CIObservation {
+				run := heldRun(h.owner, h.repo, h.sha)
+				putRecord(t, s, h, func(st *State) {
+					st.Checks[run.CheckName] = Check{
+						Name: run.CheckName, CheckRunID: checkRunID(run.CheckRunID), URL: run.URL,
+						Status: run.Status, Conclusion: run.Conclusion, ObservedAt: run.ObservedAt,
+					}
+				})
+				run.SuiteID = "9021"
+				return run
+			}
+			control := head{"acme", "widgets", "21", heldCommit2}
+			controlRun := seed(control)
+			records, err := s.RecordHeld(t.Context(), controlRun)
+			want := []HeldRecord{{
+				CIHead:   contracts.CIHead{Owner: control.owner, Repo: control.repo, Number: control.number, SHA: control.sha},
+				Decision: DecisionRepeat, Changed: true,
+			}}
+			if err != nil || !slices.Equal(records, want) {
+				t.Fatalf("the metadata-only control answered %+v, %v, want %+v", records, err, want)
+			}
+			if run := getRecord(t, s, control.key()).state.Checks["lint"]; run.CheckRunID != 500 || run.SuiteID != "9021" {
+				t.Fatalf("the control holds lint %+v, want run 500 with suite 9021", run)
+			}
+
+			h := head{"acme", "widgets", tc.number, heldCommit}
+			run := seed(h)
+			ctx := testnats.Context(t)
+			entered, release := make(chan struct{}), make(chan struct{})
+			var releaseOnce sync.Once
+			releaseLead := func() { releaseOnce.Do(func() { close(release) }) }
+			t.Cleanup(releaseLead)
+			calls, deleteAt := 0, 1
+			if tc.recreate {
+				deleteAt = 2
+			}
+			var deleteErr error
+			s.casHook = func(key string) {
+				if key != h.key() {
+					return
+				}
+				calls++
+				if tc.recreate && calls == 1 {
+					close(entered)
+					<-release
+				}
+				if calls == deleteAt {
+					deleteErr = s.watcher.KV().WatchHandle().Delete(ctx, key)
+				}
+			}
+			lead, other := make(chan error, 1), make(chan error, 1)
+			if tc.recreate {
+				go func() {
+					_, err := s.Record(t.Context(), h.check("deploy", 9101, "completed", "success", "2026-12-17T03:00:00Z"))
+					lead <- err
+				}()
+				testwait.Receive(t, "the leading write to reach its compare-and-swap", entered)
+			}
+			type answer struct {
+				records []HeldRecord
+				err     error
+			}
+			held := make(chan answer, 1)
+			go func() {
+				records, err := s.RecordHeld(t.Context(), run)
+				held <- answer{records, err}
+			}()
+			if tc.recreate {
+				testwait.Eventually(t, "the held write to queue behind the leading write", func() bool { return queued(s, h.key()) == 1 })
+				go func() {
+					_, err := s.Record(t.Context(), h.check("e2e", 9102, "completed", "success", "2026-12-17T03:00:00Z"))
+					other <- err
+				}()
+				testwait.Eventually(t, "the other mutation to join the held write's batch", func() bool { return queued(s, h.key()) == 2 })
+				releaseLead()
+				if err := testwait.Receive(t, "the leading write to return", lead); err != nil {
+					t.Fatalf("the leading write failed: %v", err)
+				}
+				if err := testwait.Receive(t, "the recreating mutation to return", other); err != nil {
+					t.Fatalf("the recreating mutation failed: %v", err)
+				}
+			}
+			got := testwait.Receive(t, "the held write to return", held)
+			if calls < deleteAt || deleteErr != nil {
+				t.Fatalf("deleting the record before compare-and-swap %d: %d attempts, %v", deleteAt, calls, deleteErr)
+			}
+			if got.err != nil {
+				t.Fatalf("RecordHeld after the record was deleted: %v", got.err)
+			}
+			if len(got.records) != 0 {
+				t.Errorf("RecordHeld answered %+v for a record its final attempt did not hold, want no held record", got.records)
+			}
+			if !tc.recreate {
+				if entry, err := s.watcher.KV().WatchHandle().Get(ctx, h.key()); !errors.Is(err, jetstream.ErrKeyNotFound) {
+					t.Fatalf("the deleted record is %+v, %v, want it still missing", entry, err)
+				}
+				return
+			}
+			st := getRecord(t, s, h.key()).state
+			if check := st.Checks["e2e"]; len(st.Checks) != 1 || check.CheckRunID != 9102 {
+				t.Fatalf("the recreated record holds %+v, want only the unrelated e2e run 9102", st.Checks)
+			}
+			if _, held := st.Checks["lint"]; held || len(st.Runs["lint"]) != 0 {
+				t.Fatalf("the recreated record holds the skipped lint run in checks %+v or runs %+v", st.Checks, st.Runs)
+			}
+		})
+	}
+}
+
 type staleKV struct {
 	natsgo.KeyValue
 	key   string
@@ -375,5 +498,110 @@ func TestRecordHeldKeepsTheWebhookMarkAsFound(t *testing.T) {
 	}
 	if st := getState(t, s, webhook.owner, webhook.repo, webhook.number, webhook.sha); !st.Webhook || st.WebhookAt != marked.WebhookAt {
 		t.Fatalf("a held write moved the webhook record's mark to %t at %d, want it kept at %d", st.Webhook, st.WebhookAt, marked.WebhookAt)
+	}
+}
+
+func TestHeldWritersStampOnlyChangedRecords(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		held    func(*Store, head, contracts.RepositoryIDs) (int, error)
+		webhook func(*Store, head, contracts.RepositoryIDs) error
+		repeats int
+	}{
+		{"a check run", func(s *Store, h head, repository contracts.RepositoryIDs) (int, error) {
+			observation := heldRun(h.owner, h.repo, h.sha)
+			observation.Repository = repository
+			records, err := s.RecordHeld(t.Context(), observation)
+			return len(records), err
+		}, func(s *Store, h head, repository contracts.RepositoryIDs) error {
+			observation := heldRun(h.owner, h.repo, h.sha)
+			observation.Number, observation.Repository = h.number, repository
+			_, err := s.Record(t.Context(), observation)
+			return err
+		}, 2},
+		{"a check suite", func(s *Store, h head, repository contracts.RepositoryIDs) (int, error) {
+			observation := h.suite("901", "completed", "success", "2026-12-17T03:10:00Z")
+			observation.Number, observation.Repository = "", repository
+			records, err := s.RecordHeld(t.Context(), observation)
+			return len(records), err
+		}, func(s *Store, h head, repository contracts.RepositoryIDs) error {
+			observation := h.suite("901", "completed", "success", "2026-12-17T03:10:00Z")
+			observation.Repository = repository
+			_, err := s.RecordSuite(t.Context(), observation)
+			return err
+		}, 2},
+		{"a commit status", func(s *Store, h head, repository contracts.RepositoryIDs) (int, error) {
+			observation := heldStatus(h.owner, h.repo, h.sha, "success", "2026-12-17T03:10:00Z")
+			observation.Repository = repository
+			return s.RecordStatusHeld(t.Context(), observation)
+		}, nil, 0},
+		{"a workflow run", func(s *Store, h head, repository contracts.RepositoryIDs) (int, error) {
+			records, err := s.RecordSuiteEventHeld(t.Context(), contracts.SuiteEventObservation{
+				Owner: h.owner, Repo: h.repo, SHA: h.sha, Repository: repository,
+				SuiteID: "901", Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "902", Attempt: 1,
+			})
+			return len(records), err
+		}, func(s *Store, h head, repository contracts.RepositoryIDs) error {
+			return s.RecordSuiteEvent(t.Context(), contracts.SuiteEventObservation{
+				Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, Repository: repository,
+				SuiteID: "901", Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "902", Attempt: 1,
+			})
+		}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			s := openStore(t, conn)
+			heads := []head{{"acme", "widgets", "7", heldCommit}, {"acme", "widgets", "8", heldCommit}}
+			for i, h := range heads {
+				putRecord(t, s, h, func(st *State) {
+					st.RepositoryID, st.RepositoryNodeID = "100", "R_initial"
+					if i == 1 {
+						st.Webhook, st.WebhookAt = true, 1234
+					}
+				})
+			}
+			delivered := contracts.RepositoryIDs{ID: "200", NodeID: "R_delivered"}
+			if records, err := tc.held(s, heads[0], delivered); err != nil || records != 2 {
+				t.Fatalf("the first held write answered %d records, %v, want both records changed", records, err)
+			}
+			written := make([]storedRecord, len(heads))
+			for i, h := range heads {
+				written[i] = getRecord(t, s, h.key())
+				st := written[i].state
+				if st.RepositoryID != "200" || st.RepositoryNodeID != "R_delivered" {
+					t.Fatalf("%s holds repository IDs %q %q after the held write, want 200 R_delivered", h.key(), st.RepositoryID, st.RepositoryNodeID)
+				}
+				if st.Webhook != (i == 1) || (i == 0 && st.WebhookAt != 0) || (i == 1 && st.WebhookAt != 1234) {
+					t.Fatalf("%s has webhook mark %t at %d after the held write, want its original mark", h.key(), st.Webhook, st.WebhookAt)
+				}
+			}
+			repeated := contracts.RepositoryIDs{ID: "300", NodeID: "R_repeated"}
+			if records, err := tc.held(s, heads[0], repeated); err != nil || records != tc.repeats {
+				t.Fatalf("the repeated held write answered %d records, %v, want %d", records, err, tc.repeats)
+			}
+			for i, h := range heads {
+				got := getRecord(t, s, h.key())
+				if got.revision != written[i].revision || got.state.RepositoryID != "200" || got.state.RepositoryNodeID != "R_delivered" {
+					t.Fatalf("%s changed on a repeated held write: revision %d -> %d, IDs %q %q", h.key(), written[i].revision, got.revision, got.state.RepositoryID, got.state.RepositoryNodeID)
+				}
+				if tc.webhook == nil {
+					continue
+				}
+				if err := tc.webhook(s, h, repeated); err != nil {
+					t.Fatalf("the attributed webhook: %v", err)
+				}
+				got = getRecord(t, s, h.key())
+				if i == 0 {
+					if got.revision == written[i].revision || !got.state.Webhook || got.state.WebhookAt == 0 ||
+						got.state.RepositoryID != "300" || got.state.RepositoryNodeID != "R_repeated" {
+						t.Fatalf("the marking-only webhook left revision %d with mark %t at %d and IDs %q %q, want a marked write with 300 R_repeated",
+							got.revision, got.state.Webhook, got.state.WebhookAt, got.state.RepositoryID, got.state.RepositoryNodeID)
+					}
+				} else if got.revision != written[i].revision {
+					t.Fatalf("the already-marked record changed on a repeated attributed webhook: revision %d -> %d", written[i].revision, got.revision)
+				}
+			}
+		})
 	}
 }

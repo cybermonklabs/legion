@@ -51,15 +51,15 @@ func JetStreamOn(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, er
 }
 
 func jetStreamOn(conn *nats.Conn, bucketCreateWait time.Duration, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
+	opts = slices.Clone(opts)
 	if bucketCreateWait != 0 {
-		opts = append(slices.Clip(opts), nats.MaxWait(bucketCreateWait))
+		opts = append(opts, nats.MaxWait(bucketCreateWait))
 	}
 	js, err := conn.JetStream(opts...)
 	if err != nil {
 		return nil, err
 	}
-	recorded := slices.Clone(opts)
-	return namedRequests{JetStreamContext: js, conn: conn, bucketCreateWait: bucketCreateWait, opts: &recorded}, nil
+	return namedRequests{JetStreamContext: js, conn: conn, bucketCreateWait: bucketCreateWait, opts: &opts}, nil
 }
 
 func namedJetStream(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamContext {
