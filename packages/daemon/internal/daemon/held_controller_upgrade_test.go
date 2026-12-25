@@ -17,7 +17,7 @@ import (
 
 const lastV34Migration = 20261223125516
 
-func TestAnUpgradeSettlesEscalatedHoldCopiesAndDeliversAnAddressedMessage(t *testing.T) {
+func TestAnUpgradeSettlesOnlyEachProjectsHeldControllerCopies(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -44,13 +44,26 @@ func TestAnUpgradeSettlesEscalatedHoldCopiesAndDeliversAnAddressedMessage(t *tes
 	}
 	const escalation = "Decide whether the runner may use the artifact store"
 	const heldPayload = `{"kind":"held","phase":"testing","summary":"task default, step 2","reason":"escalated","escalation":"` + escalation + `"}`
-	marked := seed("controller_notice", "LEGION-2", heldPayload, now)
-	architect := seed("notice", "LEGION-2", heldPayload, now)
+	alpha := seed("controller_notice", "LEGION-2", heldPayload, now)
+	beta := seed("controller_notice", "BETA-2", heldPayload, now)
+	later := now.Add(time.Minute)
+	retrying := seed("controller_notice", "LEGION-3", heldPayload, later)
+	leased := seed("controller_notice", "LEGION-4", heldPayload, now)
+	if _, err := pool.Exec(ctx, `update outbox set attempts = 1, last_error = 'connection reset',
+		first_publish = '{"message":"held on LEGION-3","payload":"{\"kind\":\"held\"}","dedupe_key":"held-retry"}'
+		where id = $1`, retrying); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `update outbox set lease_token = 'previous-daemon', lease_until = $2 where id = $1`, leased, later); err != nil {
+		t.Fatal(err)
+	}
+	architect := seed("notice", "LEGION-2", heldPayload, later)
 	const addressedText = "I sent the migration report for your review."
-	addressed := seed("role_message", "LEGION-4",
-		`{"role":"legion-legion-controller","body":"`+addressedText+`"}`, now)
-	const nearMatchPayload = `{"kind":"production-check-held","role":"tester"}`
-	seed("controller_notice", "LEGION-5", nearMatchPayload, now.Add(time.Hour))
+	addressed := seed("role_message", "LEGION-5",
+		`{"role":"legion-legion-controller","body":"`+addressedText+`"}`, later)
+	const betaText = "This message is for the second project."
+	betaAddressed := seed("role_message", "BETA-5",
+		`{"role":"legion-beta-controller","body":"`+betaText+`"}`, now)
 
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the store: %v", err)
@@ -63,12 +76,14 @@ func TestAnUpgradeSettlesEscalatedHoldCopiesAndDeliversAnAddressedMessage(t *tes
 		}
 		return ids
 	}
-	if got, want := readRows(), []int64{architect, addressed}; !slices.Equal(got, want) {
-		t.Errorf("rows after the upgrade = %v, want %v: the escalated-hold controller copy %d and the retired check copy should be removed", got, want, marked)
+	beforeDrain := []int64{alpha, beta, retrying, leased, architect, addressed, betaAddressed}
+	if got, want := readRows(), beforeDrain; !slices.Equal(got, want) {
+		t.Fatalf("rows after upgrading the shared store = %v, want %v before either project drains", got, want)
 	}
+	late := seed("controller_notice", "LEGION-6", heldPayload, later)
+	whileReleased := append(slices.Clone(beforeDrain), late)
 
 	listener := newControllerRoleListener()
-	listener.answer("ses_controller", notify.StateLive)
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	records := record.NewStore()
@@ -79,11 +94,36 @@ func TestAnUpgradeSettlesEscalatedHoldCopiesAndDeliversAnAddressedMessage(t *tes
 	runner := &outbox{
 		log: quietLogger(), pool: pool, records: records, notices: notify.New(server.URL, ""), supervisor: sup,
 		project: "legion", dispatchProject: "LEGION", now: clock, coreNow: clock,
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, release: releasedMark(t),
 	}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := readRows(); !slices.Equal(got, whileReleased) {
+		t.Errorf("rows while LEGION's release is active = %v, want %v", got, whileReleased)
+	}
+	var tried string
+	if err := pool.QueryRow(ctx, "select last_error from outbox where id = $1", alpha).Scan(&tried); err != nil || tried == "" {
+		t.Errorf("expected LEGION's held copy to reach the release gate: last_error %q, read error %v", tried, err)
+	}
+
+	runner.release = nil
+	now = now.Add(45 * time.Second)
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := readRows(), []int64{beta, retrying, leased, architect, addressed, betaAddressed, late}; !slices.Equal(got, want) {
+		t.Errorf("rows after LEGION drains with its controller vacant = %v, want %v", got, want)
+	}
+	if got := listener.attemptedTopics(); len(got) != 0 {
+		t.Errorf("LEGION attempted to publish %v while retiring the held copy, want no attempts", got)
+	}
+
+	now = later
+	listener.answer("ses_controller", notify.StateLive)
 	registerProjectControllerAs(t, dsn, "legion", "ses_controller")
 	if err := runner.RunOnce(ctx); err != nil {
-		t.Errorf("run the outbox: %v", err)
+		t.Fatal(err)
 	}
 	published := listener.publishes()
 	var addressedDelivered, architectDelivered bool
@@ -101,19 +141,28 @@ func TestAnUpgradeSettlesEscalatedHoldCopiesAndDeliversAnAddressedMessage(t *tes
 	if len(published) != 2 || len(listener.attemptedTopics()) != 2 || !addressedDelivered || !architectDelivered {
 		t.Errorf("want only the original architect notice and addressed controller message; publications: %+v, attempts: %v", published, listener.attemptedTopics())
 	}
-	if got := readRows(); len(got) != 0 {
-		t.Fatalf("rows after both deliveries = %v, want none", got)
+	if got, want := readRows(), []int64{beta, betaAddressed}; !slices.Equal(got, want) {
+		t.Errorf("rows after LEGION drains the retry and expired lease = %v, want both BETA rows %v", got, want)
 	}
 
-	if _, err := pool.Exec(ctx, wayBackOf(t, "_retire_held_controller_copies.up.sql")); err != nil {
-		t.Fatalf("remove only the held-copy migration's version record: %v", err)
+	betaListener := newControllerRoleListener()
+	betaListener.answer("ses_beta", notify.StateLive)
+	betaServer := httptest.NewServer(betaListener)
+	t.Cleanup(betaServer.Close)
+	betaRunner := &outbox{
+		log: quietLogger(), pool: pool, records: records, notices: notify.New(betaServer.URL, ""),
+		project: "beta", dispatchProject: "BETA", now: clock, coreNow: clock,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
 	}
-	seed("controller_notice", "LEGION-2", heldPayload, now)
-	nearMatch := seed("controller_notice", "LEGION-5", nearMatchPayload, now.Add(time.Hour))
-	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("reapply only the held-copy migration: applied %d migrations, error %v", applied, err)
+	if err := betaRunner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
 	}
-	if got, want := readRows(), []int64{nearMatch}; !slices.Equal(got, want) {
-		t.Errorf("rows after the held-copy migration alone = %v, want only the near-match row %v", got, want)
+	got := betaListener.publishes()
+	if len(got) != 1 || got[0].Topic != "notifications.role.legion-beta-controller" || got[0].Message != betaText ||
+		len(betaListener.attemptedTopics()) != 1 {
+		t.Errorf("BETA publications = %+v, want only the addressed message", got)
+	}
+	if got := readRows(); len(got) != 0 {
+		t.Errorf("rows after both projects drain = %v, want none", got)
 	}
 }

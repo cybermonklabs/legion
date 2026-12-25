@@ -541,7 +541,6 @@
 ["TestARealWriteTheDatabaseIsSlowToTakeIsNotCutShortByTheRowsBound"]	120
 ["TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure"]	120
 ["TestARebuiltLaunchComposesItsRepositorysRoleFile"]	120
-["TestARebuiltProjectsControllerIsToldItsWakesAndEscalations"]	120
 ["TestAReconcileCutBeforeItsCommitTakesNoSlotUntilItsRetry"]	120
 ["TestAReconcileWithNothingChangedAppliesNothing"]	120
 ["TestARecordBehindItsReadTakesNoLinks"]	120

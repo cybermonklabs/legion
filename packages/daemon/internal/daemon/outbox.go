@@ -2454,7 +2454,7 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, key, t
 }
 
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
-	if payload.Kind == record.ArchitectEscalationNotice || payload.Kind == record.StallStoppedNotice ||
+	if payload.Kind == record.ArchitectEscalationNotice || payload.Kind == record.StallStoppedNotice || payload.Kind == "held" ||
 		record.RetiredControllerNoticeKind(payload.Kind) {
 		return nil
 	}

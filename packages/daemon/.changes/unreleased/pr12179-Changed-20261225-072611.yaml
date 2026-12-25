@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  Upgrading Legion discards pending copies of escalated holds addressed to the controller.
-  The architect's notice stays queued.
+  Each upgraded project's outbox discards old escalated-hold copies instead of sending them to the controller.
+  The architect's original notice is not affected.
 time: 2026-12-25T07:26:11Z
 custom:
   Issue: pr12179

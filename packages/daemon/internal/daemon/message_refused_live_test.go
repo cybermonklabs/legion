@@ -194,7 +194,7 @@ func (p *refusalProof) setUp() {
 	}{
 		{record.Notice{Kind: "phase-finished", Role: claim.RoleMerger, Phase: phase.Merging, Reason: pad},
 			notify.RoleTopicPrefix + string(p.architect), len(pad)},
-		{record.ControllerNotice{Kind: "held", Role: claim.RoleMerger, Phase: phase.Merging, Reason: pad},
+		{record.ControllerNotice{Kind: record.TickNotice, Reason: pad},
 			notify.RoleTopicPrefix + string(p.controller), len(pad)},
 		{record.MergeQueueRemoval{Number: 86, Head: forward}, mergerTopic, len(forward)},
 		{record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleMerger, From: phase.Reviewing, To: phase.Implementing,

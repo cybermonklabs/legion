@@ -15,9 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -35,7 +33,8 @@ func TestAControllerRoleMessageKeepsItsAddressAndKey(t *testing.T) {
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
-	row := mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock)
+	const text = "Please review the release report."
+	row := mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: legionController, Body: text}, clock)
 	enqueueOutbox(t, pool, records, row)
 	row.ID = noticeRowID(t, pool)
 	key := rowKey(t, pool, row.ID)
@@ -49,13 +48,8 @@ func TestAControllerRoleMessageKeepsItsAddressAndKey(t *testing.T) {
 	if len(published) != 1 {
 		t.Fatalf("published %+v with a live holder; want the notice once", published)
 	}
-	if p := published[0]; p.Topic != controllerRoleTopic || p.Message != "held on LEGION-2" || p.DedupeKey != key ||
-		p.Keep == nil || !*p.Keep {
-		keep := "absent"
-		if p.Keep != nil {
-			keep = fmt.Sprint(*p.Keep)
-		}
-		t.Fatalf("published %+v (keep %s), want held on LEGION-2 on %s under %s with keep true", p, keep, controllerRoleTopic, key)
+	if p := published[0]; p.Topic != controllerRoleTopic || p.Message != text || p.DedupeKey != key {
+		t.Fatalf("published %+v, want the addressed message on %s under %s", p, controllerRoleTopic, key)
 	}
 	if rows := outboxRows(t, pool); rows != 0 {
 		t.Fatalf("%d outbox rows once the notice was published, want none", rows)
@@ -71,7 +65,7 @@ func TestAVacantControllerRoleKeepsTheMessageInEnvoyRatherThanInTheDaemon(t *tes
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION", record.ControllerNotice{Kind: record.TickNotice}, clock))
 	var logged syncBuffer
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
