@@ -191,6 +191,65 @@ func TestKeptLinesPostsAWriteTakenAfterTheRestartWithBothTimes(t *testing.T) {
 	}
 }
 
+// TestKeptLinesKeepsTheSwapsLinesInItsPeriod: the index swap is one more period, its pods' logs
+// swap-<pod>.log. It keeps the swap's own lines with the fields named for them alone (a pod's start of
+// the build, the build's two waits, the advisory lock's by the start of its message, the drop of an
+// index a swap replaced with index and took, the build's failure with error and built) beside the
+// lines every period keeps, and posts the number kept in each period. The pod the swap's kill deleted
+// ends at that planned kill, no gap, and its replacement starts at its own start; a write the keyword
+// index took in the swap is no write taken after item 2's restart.
+func TestKeptLinesKeepsTheSwapsLinesInItsPeriod(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	from, kill, to := keptT0.Add(3*time.Hour), keptT0.Add(3*time.Hour+30*time.Minute), keptT0.Add(5*time.Hour)
+	at := func(d time.Duration) string { return from.Add(d).Format(time.RFC3339Nano) }
+	writeKeptLog(t, dir, "swap-dispatch-a1.log",
+		`time=`+at(time.Minute)+` level=INFO msg="http: GET /readyz 200"`,
+		`time=`+at(29*time.Minute)+` level=INFO msg="dispatch: the keyword index took a write" kind=comment id=c-9 committed_at=2026-12-24T13:28:59.5Z batch=2`)
+	writeKeptLog(t, dir, "swap-dispatch-a2.log",
+		`time=`+at(36*time.Minute)+` level=INFO msg="dispatch: the search indexes are missing; this process builds them in the background now that it is ready" indexes=1`,
+		`time=`+at(37*time.Minute)+` level=INFO msg="dispatch: building a search index" index=search_items_search_next leftover=false`,
+		`time=`+at(38*time.Minute)+` level=INFO msg="dispatch: meaning graph builds are running; the search index build waits for them" builds=2`,
+		`time=`+at(39*time.Minute)+` level=INFO msg="dispatch: another session holds the search index build's advisory lock; this process waits" pid=4411`,
+		`time=`+at(80*time.Minute)+` level=INFO msg="dispatch: dropping a search index a swap of definitions replaced or left" index=search_items_search_old took=0s why=old`,
+		`time=`+at(81*time.Minute)+` level=INFO msg="dispatch: dropped a search index a swap of definitions replaced or left" index=search_items_search_old took=1.2s`,
+		`time=`+at(90*time.Minute)+` level=ERROR msg="dispatch: the background build of the search indexes failed; trying again later" error="lock timeout" built=[] retry=1m0s`,
+		`time=`+at(119*time.Minute)+` level=INFO msg="outbox: published 3"`)
+	pods := []keptPod{{Pod: "dispatch-a1", StartedAt: &from, StoppedAt: &kill}, {Pod: "dispatch-a2", StartedAt: new(from.Add(35 * time.Minute))}}
+	rec, kept := runKeptLines(t, dir, []keptPeriod{{Name: keptSwapPeriod, From: from, To: to, Logs: swapLogPrefix, Ends: keptPlannedStop, Pods: pods}})
+	line := func(pod string, d time.Duration, msg string, fields ...string) map[string]string {
+		m := map[string]string{"period": keptSwapPeriod, "pod": pod, "time": at(d), "msg": msg}
+		for i := 0; i < len(fields); i += 2 {
+			m[fields[i]] = fields[i+1]
+		}
+		return m
+	}
+	want := []map[string]string{
+		line("dispatch-a1", 29*time.Minute, "dispatch: the keyword index took a write", "kind", "comment", "id", "c-9", "committed_at", "2026-12-24T13:28:59.5Z"),
+		line("dispatch-a2", 36*time.Minute, "dispatch: the search indexes are missing; this process builds them in the background now that it is ready"),
+		line("dispatch-a2", 38*time.Minute, "dispatch: meaning graph builds are running; the search index build waits for them"),
+		line("dispatch-a2", 39*time.Minute, "dispatch: another session holds the search index build's advisory lock; this process waits"),
+		line("dispatch-a2", 80*time.Minute, "dispatch: dropping a search index a swap of definitions replaced or left", "index", "search_items_search_old", "took", "0s"),
+		line("dispatch-a2", 81*time.Minute, "dispatch: dropped a search index a swap of definitions replaced or left", "index", "search_items_search_old", "took", "1.2s"),
+		line("dispatch-a2", 90*time.Minute, "dispatch: the background build of the search indexes failed; trying again later", "error", "lock timeout", "built", "[]"),
+	}
+	if !reflect.DeepEqual(kept, want) {
+		t.Fatalf("the kept lines are\n%v\nwant\n%v", kept, want)
+	}
+	if rec.ByPeriod[keptSwapPeriod] != 7 || len(rec.TakenAfterRestart) != 0 {
+		t.Errorf("the record posts %v kept by period and %v taken after a restart, want 7 in the swap's period and none", rec.ByPeriod, rec.TakenAfterRestart)
+	}
+	for _, c := range rec.Pods {
+		planned := []keptPlanned{{At: to, What: keptPlannedStop}}
+		if c.Pod == "dispatch-a1" {
+			planned = []keptPlanned{{At: kill, What: keptPlannedKill}}
+		}
+		if !c.Covers || !reflect.DeepEqual(c.Planned, planned) {
+			t.Errorf("%s's coverage of the swap is %+v, want it covered and planned %+v", c.Pod, c, planned)
+		}
+	}
+}
+
 // TestKeptLinesNamesASilenceAGapOnlyInALogThatServesRequests: in the counted hour a serving pod writes
 // a request line for each request it serves, so a silence past gap_after_s between them is lines the
 // follow missed, a gap. A worker pod under --layout split serves no request and can be silent for

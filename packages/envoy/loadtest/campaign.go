@@ -193,6 +193,7 @@ type campaignState struct {
 	CopyRulings     []string                 `json:"copy_rulings,omitempty"`
 	RecallFixes     []string                 `json:"recall_fixes,omitempty"`
 	RecallVersions  []*campaignRecallVersion `json:"recall_versions,omitempty"`
+	SwapAgain       []string                 `json:"swap_again,omitempty"`
 	Dumps           []*campaignDump          `json:"dumps"`
 	Jobs            []*campaignJob           `json:"jobs"`
 	Waves           []*campaignWaveState     `json:"waves"`
@@ -773,6 +774,7 @@ type campaignJob struct {
 	Decided         bool                      `json:"decided,omitempty"`
 	PrewarmSessions []campaignPrewarmSessions `json:"prewarm_sessions,omitempty"`
 	PausedAt        *time.Time                `json:"paused_at,omitempty"`
+	Swap            *campaignSwap             `json:"swap,omitempty"`
 }
 
 type campaignPrewarmSessions struct {
@@ -850,6 +852,8 @@ type campaignCluster interface {
 	Paused(ctx context.Context, name string) (bool, error)
 	Resume(ctx context.Context, name string) error
 	Room(ctx context.Context, runs []string) (campaignRoom, error)
+	SwapAsked(ctx context.Context, name string) (bool, error)
+	SwapAnswer(ctx context.Context, name, answer string) error
 }
 
 type campaignTools interface {
@@ -1012,6 +1016,9 @@ func (c *campaign) run(ctx context.Context) error {
 		}
 	}
 	if err := c.writeResults(); err != nil {
+		return err
+	}
+	if err := c.swapDryRunEnd(); err != nil {
 		return err
 	}
 	if c.listingOwed() {
@@ -1796,6 +1803,9 @@ func (c *campaign) makeRun(ctx context.Context, j *campaignJob, room campaignRoo
 		return false, err
 	}
 	j.Args, j.PrewarmSessions, j.Store, j.Step4, j.CreatedAt, j.State = args, sessions, store, step4, c.now(), jobCreating
+	if mode := argAfterFlag(args, "--swap-index"); mode != "" {
+		j.Swap = &campaignSwap{Mode: mode}
+	}
 	if err := c.save(); err != nil {
 		return false, err
 	}
@@ -1977,6 +1987,8 @@ type campaignRunStore struct {
 	ClaimBytes   int64   `json:"claim_bytes"`
 	RoomBytes    float64 `json:"room_bytes"`
 	Cut          bool    `json:"cut"`
+	SwapS        float64 `json:"swap_s,omitempty"`
+	SwapBytes    float64 `json:"swap_bytes,omitempty"`
 }
 
 func (c *campaign) storePlan(r campaignPlannedRun) (campaignRunStore, error) {
@@ -2038,6 +2050,10 @@ func hubStreams(hub *campaignHubFile, seconds float64) ([]campaignStreamBytes, f
 func (c *campaign) taking(s campaignRunStore, step4 float64) campaignRunStore {
 	_, s.Bytes = hubStreams(c.st.Config.Hub, s.BeforeStep4S+step4)
 	_, s.FullBytes = hubStreams(c.st.Config.Hub, s.BeforeStep4S+s.FullS)
+	if s.SwapS > 0 {
+		_, with := hubStreams(c.st.Config.Hub, s.BeforeStep4S+step4+s.SwapS)
+		s.SwapBytes, s.Bytes = with-s.Bytes, with
+	}
 	s.Step4S = step4
 	s.ClaimBytes = int64(math.Ceil(s.Bytes / campaignHubWatchShare))
 	s.RoomBytes = campaignHubReplicas * math.Ceil(float64(s.ClaimBytes)/(1<<30)) * (1 << 30)
@@ -2186,6 +2202,12 @@ func (c *campaign) storeFor(j *campaignJob, room campaignRoom) (*campaignRunStor
 		return nil, nil
 	}
 	if full := c.taking(plan, plan.FullS); full.RoomBytes <= free-waiting {
+		if c.swapMode(*j.Planned) == swapModeSwap {
+			plan.SwapS = campaignSwapBound.Seconds()
+			if both := c.taking(plan, plan.FullS); both.RoomBytes <= free-waiting {
+				return &both, nil
+			}
+		}
 		return &full, nil
 	}
 	lo, hi := plan.LeastS, plan.FullS
@@ -2224,13 +2246,9 @@ func (c *campaign) refuseLeastStores(runs []campaignPlannedRun, room campaignRoo
 }
 
 func (c *campaign) yield(ctx context.Context, jobs []*campaignJob) error {
-	owed := 0
+	owed := c.waitingForPlace(jobs)
 	for _, o := range jobs {
-		cp, _ := c.copyOf(c.st.Dumps[o.Dump-1], o.Shape)
-		switch {
-		case o.Role == campaignRoleShape && o.State == jobQueued && cp.Instance != "":
-			owed++
-		case o.State == jobRunning && o.Yielded != "":
+		if o.State == jobRunning && o.freesItsPlace() {
 			owed--
 		}
 	}
@@ -2238,7 +2256,7 @@ func (c *campaign) yield(ctx context.Context, jobs []*campaignJob) error {
 		if owed <= 0 {
 			return nil
 		}
-		if j.Role != campaignRoleShape || j.State != jobRunning || j.Yielded != "" || !slices.Contains(j.Args, "--prewarm") {
+		if j.Role != campaignRoleShape || j.State != jobRunning || !(j.swapping() || (j.Yielded == "" && slices.Contains(j.Args, "--prewarm"))) {
 			continue
 		}
 		step, err := c.kube.Yield(ctx, j.Name)
@@ -2248,14 +2266,32 @@ func (c *campaign) yield(ctx context.Context, jobs []*campaignJob) error {
 		if step == "" {
 			continue
 		}
-		j.Yielded = step
 		owed--
-		c.say("the run %s's step %s ends at its next read of its yield file, and its later steps are skipped: a run waits for its place", j.Name, step)
+		if j.swapping() && step == campaignSwapStep {
+			j.Swap.Ended = "yield"
+			c.say("the run %s's index swap ends at its next read of its yield file, its replay stopped before it posts: a run waits for its place", j.Name)
+		} else {
+			j.Yielded = step
+			c.say("the run %s's step %s ends at its next read of its yield file, and its later steps are skipped: a run waits for its place", j.Name, step)
+		}
 		if err := c.save(); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (c *campaign) waitingForPlace(jobs []*campaignJob) int {
+	n := 0
+	for _, o := range jobs {
+		if o.Role != campaignRoleShape || o.State != jobQueued {
+			continue
+		}
+		if cp, _ := c.copyOf(c.st.Dumps[o.Dump-1], o.Shape); cp.Instance != "" {
+			n++
+		}
+	}
+	return n
 }
 
 type campaignInstance struct {
@@ -2298,7 +2334,7 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--headroom", "--headroom-duration", "--prewarm", "--prewarm-duration", "--prewarm-at", "--prewarm-past-60", "--prewarm-past-60-size",
 	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--seed-manifest", "--seed-issue",
 	"--before-multiply-sql", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
-	"--start-by", "--schedule", "--schedule-start-minute", "--neighbour-start-minute", "--prepare-record", "--search-index-fix"}
+	"--start-by", "--schedule", "--schedule-start-minute", "--neighbour-start-minute", "--prepare-record", "--search-index-fix", "--swap-index", "--swap-index-bytes"}
 
 func (c *campaign) toolArgs() []string {
 	return append(c.scratchToolArgs(), "--prod-address", c.st.Config.ProdAddress)
@@ -2446,6 +2482,11 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 				default:
 					if j.Role == campaignRoleShape && !j.Measured {
 						if err := c.measure(ctx, j); err != nil {
+							return err
+						}
+					}
+					if j.Role == campaignRoleShape && j.Measured && j.Swap != nil {
+						if err := c.answerSwap(ctx, j, jobs); err != nil {
 							return err
 						}
 					}
@@ -3463,15 +3504,21 @@ func (c *campaign) cutForFixes(ctx context.Context) error {
 		}
 		host := c.job(lastHosted(rc).Host)
 		deleteAfter, err := time.Parse(time.RFC3339, argAfterFlag(host.Args, "--delete-after"))
-		if err != nil || host.State != jobRunning || host.Yielded != "" || c.now().Before(deleteAfter.Add(-campaignLifeMargin-c.recallBound()-c.readyMax()-campaignRecallStart)) {
+		if err != nil || host.State != jobRunning || (host.Yielded != "" && !host.swapping()) || (host.Swap != nil && host.Swap.Ended != "") ||
+			c.now().Before(deleteAfter.Add(-campaignLifeMargin-c.recallBound()-c.readyMax()-campaignRecallStart)) {
 			continue
 		}
 		step, err := c.kube.FixRoom(ctx, host.Name)
 		if err != nil || step == "" {
 			return err
 		}
-		host.Yielded = step
-		c.say("the run %s's step %s ends at its next read of its fix-room file, and its later steps are skipped: the fix %s of its copy's check needs a full bound of its instance's life after step 5", host.Name, step, ref)
+		if host.swapping() && step == campaignSwapStep {
+			host.Swap.Ended = "fix_room"
+			c.say("the run %s's index swap ends at its next read of its fix-room file, its replay stopped before it posts: the fix %s of its copy's check needs a full bound of its instance's life", host.Name, ref)
+		} else {
+			host.Yielded = step
+			c.say("the run %s's step %s ends at its next read of its fix-room file, and its later steps are skipped: the fix %s of its copy's check needs a full bound of its instance's life after step 5", host.Name, step, ref)
+		}
 		if err := c.save(); err != nil {
 			return err
 		}
@@ -5638,6 +5685,7 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 		size := max(time.Duration(full)*time.Second, time.Duration(cfg.PrewarmDuration))
 		args = append(args, "--prewarm-past-60-size", clusterSeconds(campaignDuration(size)))
 	}
+	args = append(args, c.swapArgs(r, store)...)
 	return args, p.sessions, p.step4, nil
 }
 
@@ -5887,6 +5935,7 @@ func (c *campaign) writeResults() error {
 		b.WriteString("\n## INFRA-7302's readings of each run: item 1's count each second, item 2's counts after the measured step, item 4's kept log lines\n\nNone of them changes a run's verdict or the named shape.\n\n")
 		b.WriteString(strings.Join(readings, ""))
 	}
+	b.WriteString(c.swapText())
 	b.WriteString("\n## Runs\n\n| Job | Dump | Wave | Shape | Kind | Fleet | Job's end | Verdict | Steps | Directory |\n| --- | ---: | ---: | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, j := range c.st.Jobs {
 		if j.Role != campaignRoleShape {
@@ -6165,7 +6214,7 @@ func campaignStorageCap(v, source string) (float64, string, error) {
 var campaignResumeFlags = []string{"state", "resume", "dump-bucket", "dump-prefix", "dump-snapshot", "second-run", "taken", "held-ruling",
 	"window-ruling", "stop-resolution", "case-none", "poll", "server-commit", "base-commit", "dispatch-image", "campaign-storage-cap",
 	"campaign-storage-cap-source", "recall-fix", "recall-decision", "depth-constant", "dry-run-stand-in", "degraded-ruling", "copy-ruling",
-	"instance-load", "sandbox-ruling", "search-index-fix"}
+	"instance-load", "sandbox-ruling", "search-index-fix", "swap-again"}
 
 var campaignVersionFlagNames = []string{"recall-version-command", "recall-version-input", "recall-version-commit", "recall-version-time",
 	"recall-version-takes", "recall-value", "recall-version-dry-run"}
@@ -6321,7 +6370,19 @@ carry. In order:
      --prewarm-past-60-size, the full step 4. For each run that waits for a place with its copy
      ready, one running run's prewarm step is told to end (run-job's runner's
      /work/steps/<step>/yield, once /work/steps/current names it), and cluster.sh skips its later
-     steps. Each run at the head's build of a copy whose recall check has no outcome yet
+     steps. While the index swap under load is owed (once, and once more for each -swap-again), a
+     first or second run of n4-48-inrow at the head's build takes the swap's bytes, the hub growth's
+     2 hours, beside its full store where the room holds both, and is given --swap-index swap and
+     --swap-index-bytes (the dry run's such run --swap-index first-commands, with no bytes): after
+     its last step it writes /work/steps/swap-index/asked, and the campaign writes
+     /work/steps/swap-index/answer, go only where the swap is owed, no run waits for a place, the
+     host's recall attempt is done and no recall result of its copy waits for a fix or a decision
+     (none does in the dry run, whose checks gate nothing), and its instance's life less an hour
+     holds the servers' start's own 15 minutes and the swap's 2 hours; else skip with why, and the
+     next such run takes it. A started swap's yield and fix-room files end it as they end step 4.
+     The result posts each host's record (swap-index.json), or why it ran none; a dry run where no
+     host ran the first commands fails, naming each host's refusal. Each run at the head's build of
+     a copy whose recall check has no outcome yet
      (-recall-command or -recall-test-package) pauses after its measured step
      (--pause-after-measured, --pause-max all its instance's 35 hours less an hour leave after its
      clone, warm-up, window, headroom steps and step 4's least: room for an attempt and a rerun)
@@ -6570,6 +6631,8 @@ server-code fix, with the version flags of the check their commit carries.`)
 	guardSource := fs.String("guard-source", "", "where -guard-sql was posted, with its version (required)")
 	var recallFixes repeatedValues
 	fs.Var(&recallFixes, "recall-fix", "with -resume, the check owner's fix of a recall check that was invalid, had no result, had no proof, or named an input the campaign passed (its correction given with it), as COPY@SNAPSHOT=REFERENCE, the copy's instance and its dump's snapshot: every later attempt runs with it, and a held check runs again once, after its host's last step on the instance the host kept, with a full bound while that instance's life holds it, else on the next run of the copy to end its step 2 (repeated)")
+	var swapAgain repeatedValues
+	fs.Var(&swapAgain, "swap-again", "with -resume, INFRA-7302's architect's request on the issue for one more index swap under load, as the REFERENCE where it was posted: the next first or second run of n4-48-inrow at the head's build whose instance's life holds the servers' start's own bound and the swap's 2 hours runs it (repeated, one more swap each)")
 	var recallDecisions repeatedValues
 	fs.Var(&recallDecisions, "recall-decision", "with -resume, the check owner's architect's decision on a check that had no proof, as COPY@SNAPSHOT=pass:REFERENCE or COPY@SNAPSHOT=miss:REFERENCE: the copy's check on that dump, recorded with decided_by REFERENCE (repeated)")
 	var copyRulings repeatedValues
@@ -6671,7 +6734,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 		c.tools = podCampaignTools{}
 	}
 	if !*resume {
-		for _, name := range []string{"taken", "held-ruling", "window-ruling", "stop-resolution", "case-none", "recall-fix", "recall-decision", "degraded-ruling", "copy-ruling", "sandbox-ruling", "search-index-fix"} {
+		for _, name := range []string{"taken", "held-ruling", "window-ruling", "stop-resolution", "case-none", "recall-fix", "recall-decision", "degraded-ruling", "copy-ruling", "sandbox-ruling", "search-index-fix", "swap-again"} {
 			if given[name] {
 				return fmt.Errorf("-%s comes with -resume, once a ruling came on a campaign under way", name)
 			}
@@ -6916,6 +6979,18 @@ server-code fix, with the version flags of the check their commit carries.`)
 			if err := c.proveWaiting(*recallVersionDryRun); err != nil {
 				return err
 			}
+		}
+		for _, v := range swapAgain {
+			switch {
+			case st.Config.DryRun:
+				return fmt.Errorf("-swap-again %q: the dry run runs the swap's first commands alone, never the swap", v)
+			case strings.TrimSpace(v) == "":
+				return errors.New("-swap-again needs the REFERENCE where INFRA-7302's architect asked for one more swap")
+			case slices.Contains(st.SwapAgain, v):
+				continue
+			}
+			st.SwapAgain = append(st.SwapAgain, v)
+			c.say("INFRA-7302's architect asked for one more index swap (%s): the next run of %s that holds its bound runs it", v, campaignSwapShape)
 		}
 		for _, v := range recallDecisions {
 			d, cp, decision, err := c.recallFixOf(v)
@@ -7748,7 +7823,7 @@ func (k kubeCampaignCluster) touchStep(ctx context.Context, name, file string) (
 		return "", err
 	}
 	current, err := k.kubectl(ctx, "exec", pod, "-c", "runner", "--", "cat", "/work/steps/current")
-	if err != nil || !strings.HasPrefix(current, "prewarm-") {
+	if err != nil || (current != campaignSwapStep && !strings.HasPrefix(current, "prewarm-")) {
 		return "", err
 	}
 	_, err = k.kubectl(ctx, "exec", pod, "-c", "runner", "--", "touch", "/work/steps/"+current+"/"+file)
@@ -7770,6 +7845,27 @@ func (k kubeCampaignCluster) Resume(ctx context.Context, name string) error {
 		return err
 	}
 	_, err = k.kubectl(ctx, "exec", pod, "-c", "runner", "--", "touch", "/work/steps/resume")
+	return err
+}
+
+// SwapAsked reads whether run name's runner asked for the index swap after its last step and holds
+// no answer yet.
+func (k kubeCampaignCluster) SwapAsked(ctx context.Context, name string) (bool, error) {
+	pod, err := k.runner(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	out, err := k.kubectl(ctx, "exec", pod, "-c", "runner", "--", "sh", "-c",
+		"test -e /work/steps/"+campaignSwapStep+"/asked && ! test -e /work/steps/"+campaignSwapStep+"/answer && echo asked; true")
+	return strings.TrimSpace(out) == "asked", err
+}
+
+func (k kubeCampaignCluster) SwapAnswer(ctx context.Context, name, answer string) error {
+	pod, err := k.runner(ctx, name)
+	if err != nil {
+		return err
+	}
+	_, err = k.kubectl(ctx, "exec", pod, "-c", "runner", "--", "sh", "-c", `printf '%s\n' "$1" >/work/steps/`+campaignSwapStep+`/answer`, "sh", answer)
 	return err
 }
 

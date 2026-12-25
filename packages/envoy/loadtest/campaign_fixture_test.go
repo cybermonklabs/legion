@@ -236,7 +236,12 @@ func (f *fakeCampaignCluster) Status(_ context.Context, name string) (campaignJo
 	}
 	polls := map[string]int{"fast": f.polls - 1, "slow": 20 * f.polls, "measures-late": 8 + f.polls, "last-ends-after-measured": 40 * f.polls,
 		"long-later-steps": 40 * f.polls}[j.outcome]
-	if polls == 0 {
+	switch {
+	case j.outcome == "swap-early":
+		polls = f.polls
+	case strings.HasPrefix(j.outcome, "swap-") || argAfter(j.args, "--swap-index") == swapModeFirst:
+		polls = 20 * f.polls
+	case polls == 0:
 		polls = f.polls
 	}
 	paused := f.paused(j)
@@ -249,6 +254,8 @@ func (f *fakeCampaignCluster) Status(_ context.Context, name string) (campaignJo
 	case j.reads < polls:
 		j.reads++
 		return campaignJobStatus{State: jobRunning}, nil
+	case f.swapping(j):
+		return campaignJobStatus{State: jobRunning}, nil
 	default:
 		j.ended, j.endedAt = true, f.clock.now()
 	}
@@ -256,6 +263,38 @@ func (f *fakeCampaignCluster) Status(_ context.Context, name string) (campaignJo
 		return campaignJobStatus{State: jobFailed, Reason: "BackoffLimitExceeded: Job has reached the specified backoff limit"}, nil
 	}
 	return campaignJobStatus{State: jobSucceeded}, nil
+}
+
+// swapping: a run given --swap-index whose outcome is a swap's, or any host of the dry run's first
+// commands, asks for it after its last step and runs until it is answered, and one poll more where it
+// is answered go, unless told to end sooner.
+func (f *fakeCampaignCluster) swapping(j *fakeCampaignJob) bool {
+	if mode := argAfter(j.args, "--swap-index"); mode == "" || (mode != swapModeFirst && !strings.HasPrefix(j.outcome, "swap-")) {
+		return false
+	}
+	switch {
+	case j.swapAnswer == "":
+		j.swapAsked = true
+		return true
+	case j.swapAnswer == swapGo && j.swapEnded == "" && j.swapPolls < 1:
+		j.swapPolls++
+		return true
+	}
+	return false
+}
+
+func (f *fakeCampaignCluster) SwapAsked(_ context.Context, name string) (bool, error) {
+	j := f.jobs[name]
+	return j != nil && !j.ended && j.swapAsked && j.swapAnswer == "", nil
+}
+
+func (f *fakeCampaignCluster) SwapAnswer(_ context.Context, name, answer string) error {
+	if j := f.jobs[name]; j == nil || !j.swapAsked || j.swapAnswer != "" {
+		f.t.Errorf("the campaign answered the run %s's swap with %q, which it had not asked for or was answered", name, answer)
+		return nil
+	}
+	f.jobs[name].swapAnswer = answer
+	return nil
 }
 
 // Yield records the step a run was told to end early, the prewarm step its runner is in: its shape's
@@ -266,6 +305,11 @@ func (f *fakeCampaignCluster) Yield(_ context.Context, name string) (string, err
 	if !ok || j.ended {
 		f.t.Errorf("the campaign told the Job %s, not running, to end its step", name)
 		return "", nil
+	}
+	if j.swapAnswer == swapGo && j.swapEnded == "" {
+		j.swapEnded = "yield"
+		f.yields[name] = campaignSwapStep
+		return campaignSwapStep, nil
 	}
 	first, _, _ := strings.Cut(argAfter(j.args, "--prewarm"), ":")
 	step, given := f.steps[j.shape]
@@ -458,6 +502,9 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 				write(name, v)
 			}
 		}
+		if j.swapAnswer != "" {
+			write(campaignSwapFile, fakeSwapRecord(j))
+		}
 	case campaignRoleRecall:
 		if j.outcome == "recall-absent" {
 			return nil
@@ -481,6 +528,11 @@ type fakeCampaignJob struct {
 	endedAt   time.Time
 	pausedAt  time.Time
 	resumed   bool
+	// The swap's ask after the run's last step, the campaign's answer and the end it told a started one.
+	swapAsked  bool
+	swapAnswer string
+	swapPolls  int
+	swapEnded  string
 }
 
 func (j *fakeCampaignJob) claim() (float64, int) {
@@ -1425,9 +1477,51 @@ func fakeAfterHourFiles(outcome string, created time.Time) map[string]any {
 		Pods: []keptCoverage{{Period: "hour", Pod: "dispatch-5d9c", Covers: true, Gaps: []keptGap{}, Planned: []keptPlanned{}},
 			{Period: "after_hour", Pod: "dispatch-7c4f-x1", Gaps: []keptGap{{From: ready, To: ready.Add(20 * time.Minute), Why: "the pod's container restarted 1 times"}},
 				Planned: []keptPlanned{{At: ready.Add(-40 * time.Second), What: keptPlannedRestart}}}},
-		TakenAfterRestart: []keptTaken{{Pod: "dispatch-7c4f-x1", Kind: "comment", ID: "c-7", CommittedAt: "2026-12-20T09:59:59Z", TakenAt: ready.Add(time.Minute)}}}
+		TakenAfterRestart: []keptTaken{{Pod: "dispatch-7c4f-x1", Kind: "comment", ID: "c-7", CommittedAt: "2026-12-20T09:59:59Z", TakenAt: ready.Add(time.Minute)}},
+		ByPeriod:          map[string]int{"hour": 2400}}
+	if strings.HasPrefix(outcome, "swap-") {
+		kept.ByPeriod[keptSwapPeriod] = 42
+		kept.Pods = append(kept.Pods, keptCoverage{Period: keptSwapPeriod, Pod: "dispatch-7c4f-x2", Covers: true, Gaps: []keptGap{},
+			Planned: []keptPlanned{{At: ready.Add(5 * time.Hour), What: keptPlannedKill}}})
+	}
 	count := pgQueueCountThrough{pgQueueCount: pgQueueCount{Table: queueCountTable, IntervalS: 1,
 		Seconds: []queueCountSecond{{At: created, Count: 3}, {At: created.Add(time.Second), Count: 9}, {At: ready, Count: 48}},
 		Missed:  []time.Time{created.Add(2 * time.Second)}}, WindowEnd: created.Add(time.Hour), EndedAt: ready.Add(11 * time.Minute)}
 	return map[string]any{afterHourFile: rec, keptLinesFile: kept, queueCountFile: count}
+}
+
+const (
+	testSwapStartLine  = `time=2026-12-20T12:10:00Z level=INFO msg="dispatch: building a search index" index=search_items_search_next leftover=false`
+	testSwapFailedLine = `time=2026-12-20T13:05:00Z level=ERROR msg="dispatch: the background build of the search indexes failed; trying again later" error="build the search index search_items_search_next: ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)" built=[]`
+	testSwapBuiltLine  = `time=2026-12-20T13:20:00Z level=INFO msg="dispatch: built the search indexes in the background; a search of the present now reads them" built=1 took=1h10m0s`
+)
+
+// fakeSwapRecord: the swap-index.json a host ships: its not_run where the campaign refused it; else
+// main's index put back 20 minutes after the servers' start, and the build's start line 30 minutes
+// on, then its first failure line 55 minutes later (outcome swap-failed), its end line (swap-built),
+// or the first commands alone (swap-first, the dry run's).
+func fakeSwapRecord(j *fakeCampaignJob) swapIndexRecord {
+	mode := argAfter(j.args, "--swap-index")
+	if j.swapAnswer != swapGo {
+		return swapIndexRecord{Mode: mode, NotRun: strings.TrimPrefix(j.swapAnswer, "skip: ")}
+	}
+	up := time.Date(2026, 12, 20, 11, 20, 0, 0, time.UTC)
+	back := up.Add(20 * time.Minute)
+	at := func(d time.Duration) *time.Time { return new(back.Add(d)) }
+	rec := swapIndexRecord{Mode: mode, ScaleUpAt: &up, IndexBack: &swapIndexBack{StartedAt: back, EndedAt: at(19*time.Minute + 40*time.Second),
+		PsqlTimes: []string{"Time: 1180123.456 ms (19:40.123)"}, Read: testMainSearchIndex + "|t", OK: true},
+		Definition: testMainSearchIndex, Ended: swapEndedFirst, EndedAt: at(20 * time.Minute)}
+	if mode == swapModeFirst {
+		return rec
+	}
+	rec.BoundEnd, rec.BuildStart = at(2*time.Hour), &swapLine{At: at(30 * time.Minute), Line: testSwapStartLine}
+	switch j.outcome {
+	case "swap-failed":
+		rec.BuildFailure, rec.Ended, rec.EndedAt, rec.StoppedAt = &swapLine{At: at(85 * time.Minute), Line: testSwapFailedLine}, swapEndedFailed, at(85*time.Minute), at(85*time.Minute)
+		rec.Cut, rec.BuildLowerBoundS, rec.Old = true, new(3300.0), true
+	default:
+		rec.BuildEnd, rec.Ended, rec.EndedAt, rec.StoppedAt = &swapLine{At: at(100 * time.Minute), Line: testSwapBuiltLine}, swapEndedBuilt, at(100*time.Minute), at(100*time.Minute)
+		rec.Definition = testHeadSearchIndex
+	}
+	return rec
 }

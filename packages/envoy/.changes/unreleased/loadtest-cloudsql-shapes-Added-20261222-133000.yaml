@@ -74,7 +74,17 @@ body: |-
   INFRA-7302's checks read from the head build's Dispatch pods' logs for the counted hour, the drain
   and item 2's restart, with each pod's coverage and its gaps. `campaign-plan -after-hour` plans
   item 2's time before step 3, the campaign posts items 1, 2 and 4 in shapes-result.md, and a dry
-  run posts item 2's times and fails on a mark at the bound.
+  run posts item 2's times and fails on a mark at the bound. Item 3: once in the campaign, and once
+  more for each `-swap-again`, a first or second run of n4-48-inrow at the head's build that took
+  the swap's bytes beside its full store runs the index swap under load after its last step, where
+  the campaign answers its ask go: the head's servers start again, main's `gin (search)` goes back,
+  and a replay of 100 minutes kills a Dispatch pod at 5 minutes so its replacement builds the head's
+  index under load, for at most 2 hours from putting main's index back. It ends at the build's end
+  line or first failure line, its bound, a run waiting for a place, a named recall fix or the store
+  watch, stopping the replay before it posts swap-index.json; item 4 keeps it as one more period.
+  The dry run runs its first commands with no replay, and shapes-result.md posts each swap's record;
+  a dry run where no host ran the first commands fails, naming each host's refusal, and no recall
+  result of a dry run's copy, whose checks gate nothing, keeps its host from them.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

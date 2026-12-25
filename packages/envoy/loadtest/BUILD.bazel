@@ -40,6 +40,7 @@ go_library(
         "backlog.go",
         "campaign.go",
         "campaign_plan.go",
+        "campaign_swap.go",
         "campaign_table.go",
         "catalog_price.go",
         "cgroup.go",
@@ -1626,6 +1627,7 @@ go_test(
 # gazelle:exclude campaign_recall_test.go
 # gazelle:exclude campaign_seed_test.go
 # gazelle:exclude campaign_store_test.go
+# gazelle:exclude campaign_swap_test.go
 # keep
 go_test(
     name = "loadtest_campaign_recall_test",
@@ -1636,6 +1638,7 @@ go_test(
         "campaign_recall_test.go",
         "campaign_seed_test.go",
         "campaign_store_test.go",
+        "campaign_swap_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
         "shape_fixture_test.go",

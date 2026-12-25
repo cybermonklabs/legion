@@ -24,12 +24,17 @@ const (
 	keptPeriodsFile    = "kept-periods.json"
 	keptPlannedStop    = "planned_stop"
 	keptPlannedRestart = "planned_restart"
+	keptPlannedKill    = "planned_kill"
+	keptSwapPeriod     = "swap_index"
+	swapLogPrefix      = "swap-"
 	keptEdgeSlack      = 2 * time.Minute
 	keywordTookMessage = "dispatch: the keyword index took a write"
 )
 
+// keptRule keeps the lines whose msg is msg, or begins with it where prefix is set, with fields alone.
 type keptRule struct {
 	msg    string
+	prefix bool
 	fields []string
 	needs  string
 }
@@ -40,12 +45,19 @@ var keptLineRules = []keptRule{
 	{msg: "dispatch: committed a searchable write", fields: []string{"kind", "id", "committed_at"}},
 	{msg: keywordTookMessage, fields: []string{"kind", "id", "committed_at"}},
 	{msg: termStatsRefreshedMessage, fields: []string{"duration", "projects", "failed", "items", "changes", "swept"}},
+	{msg: "dispatch: the search indexes are missing; this process builds them in the background now that it is ready"},
+	{msg: "dispatch: dropping a search index a swap of definitions replaced or left", fields: []string{"index", "took"}},
+	{msg: "dispatch: dropped a search index a swap of definitions replaced or left", fields: []string{"index", "took"}},
+	{msg: "dispatch: the background build of the search indexes failed; trying again later", fields: []string{"error", "built"}},
+	{msg: "dispatch: meaning graph builds are running; the search index build waits for them"},
+	{msg: "dispatch: another session holds the search index build's advisory lock", prefix: true},
 }
 
 type keptPod struct {
 	Pod       string     `json:"pod"`
 	StartedAt *time.Time `json:"started_at"`
 	Restarts  int        `json:"restarts"`
+	StoppedAt *time.Time `json:"stopped_at,omitempty"`
 }
 
 type keptPeriod struct {
@@ -112,6 +124,7 @@ type keptLinesRecord struct {
 	ByMessage         map[string]int   `json:"by_message"`
 	Pods              []keptCoverage   `json:"pods"`
 	TakenAfterRestart []keptTaken      `json:"taken_after_restart"`
+	ByPeriod          map[string]int   `json:"by_period"`
 }
 
 var openKeptLog = func(path string) (io.ReadCloser, error) { return os.Open(path) }
@@ -209,7 +222,7 @@ func (l *keptLog) scan(periods []keptPeriod, keep func(period int, at time.Time,
 
 func keptFieldsOf(f map[string]string) (map[string]string, bool) {
 	for _, r := range keptLineRules {
-		if f["msg"] != r.msg || (r.needs != "" && f[r.needs] == "") {
+		if (r.prefix && !strings.HasPrefix(f["msg"], r.msg)) || (!r.prefix && f["msg"] != r.msg) || (r.needs != "" && f[r.needs] == "") {
 			continue
 		}
 		out := map[string]string{"time": f["time"], "msg": f["msg"]}
@@ -234,7 +247,10 @@ func coverageOf(p keptPeriod, u *keptUse) keptCoverage {
 		}
 		c.Planned = append(c.Planned, keptPlanned{At: at, What: keptPlannedRestart})
 	}
-	if p.Ends == keptPlannedStop {
+	switch {
+	case pod.StoppedAt != nil:
+		c.Planned = append(c.Planned, keptPlanned{At: to, What: keptPlannedKill})
+	case p.Ends == keptPlannedStop:
 		c.Planned = append(c.Planned, keptPlanned{At: to, What: keptPlannedStop})
 	}
 	if l.err != nil || l.lines == 0 {
@@ -274,7 +290,7 @@ func coverageOf(p keptPeriod, u *keptUse) keptCoverage {
 }
 
 func keepLines(step string, periods []keptPeriod, out string) (keptLinesRecord, error) {
-	rec := keptLinesRecord{File: filepath.Base(out), ByMessage: map[string]int{}, Pods: []keptCoverage{}, TakenAfterRestart: []keptTaken{}}
+	rec := keptLinesRecord{File: filepath.Base(out), ByMessage: map[string]int{}, Pods: []keptCoverage{}, TakenAfterRestart: []keptTaken{}, ByPeriod: map[string]int{}}
 	f, err := os.Create(out)
 	if err != nil {
 		return rec, err
@@ -308,6 +324,9 @@ func keepLines(step string, periods []keptPeriod, out string) (keptLinesRecord, 
 			if pod.StartedAt != nil {
 				u.from = maxTime(u.from, *pod.StartedAt)
 			}
+			if pod.StoppedAt != nil && pod.StoppedAt.Before(u.to) {
+				u.to = *pod.StoppedAt
+			}
 			l.uses = append(l.uses, u)
 			uses[i] = append(uses[i], u)
 		}
@@ -331,6 +350,7 @@ func keepLines(step string, periods []keptPeriod, out string) (keptLinesRecord, 
 			rec.Lines++
 			rec.Bytes += int64(len(b)) + 1
 			rec.ByMessage[kept["msg"]]++
+			rec.ByPeriod[p.Name]++
 			if kept["msg"] == keywordTookMessage && p.Starts == keptPlannedRestart {
 				rec.TakenAfterRestart = append(rec.TakenAfterRestart, keptTaken{Pod: pod, Kind: kept["kind"], ID: kept["id"], CommittedAt: kept["committed_at"], TakenAt: at})
 			}
@@ -371,25 +391,33 @@ line (period, pod, time, msg and the fields), and writes `+keptLinesFile+` besid
 request" lines that carry near_copy_step (route, status, elapsed_ms, near_copy_step, near_copy_ms,
 related_check_step, related_check_ms, related_answer_ms, related_embed_ms); "dispatch: committed a searchable
 write" and "`+keywordTookMessage+`" (kind, id, committed_at); and "`+termStatsRefreshedMessage+`"
-(duration, projects, failed, items, changes, swept). A log line is JSON or logfmt with its own time. Each log
-is read once, line by line, for every period that reads it.
+(duration, projects, failed, items, changes, swept); and the index swap's lines: "dispatch: the search indexes
+are missing; this process builds them in the background now that it is ready", "dispatch: dropping a search
+index a swap of definitions replaced or left" and "dispatch: dropped a search index a swap of definitions
+replaced or left" (index, took), "dispatch: the background build of the search indexes failed; trying again
+later" (error, built), "dispatch: meaning graph builds are running; the search index build waits for them",
+and each line whose msg begins "dispatch: another session holds the search index build's advisory lock". A
+log line is JSON or logfmt with its own time. Each log is read once, line by line, for every period that
+reads it.
 
 -periods is a JSON list, in order, of the periods to keep, each name, from, to, logs (the file-name prefix of
-its pods' logs in -step, as final-metrics- or `+afterHourLogPrefix+`, each <logs><pod>.log), starts ("`+keptPlannedRestart+`":
+its pods' logs in -step, as final-metrics-, `+afterHourLogPrefix+` or `+swapLogPrefix+`, each <logs><pod>.log), starts ("`+keptPlannedRestart+`":
 its pods start in it as planned), ends ("`+keptPlannedStop+`": its pods stop at its end as planned), gap_after_s
 (a silence longer than this inside it is a gap in a log that holds "dispatch: request" lines in it; 0, no such
-test) and pods (pod, started_at, restarts). A line is kept in the first period whose logs prefix its file and
-whose span holds its time.
+test) and pods (pod, started_at, restarts, and stopped_at where the swap's kill deleted the pod as planned,
+its period's end for it). A line is kept in the first period whose logs prefix its file and whose span holds
+its time.
 
 kept-lines.json fields: periods (name, from, to); file; lines, bytes (the lines uncompressed) and
-compressed_bytes (the file's); by_message; pods, each period's coverage by each pod (period, pod, log,
-first_line, last_line, request_lines (its "dispatch: request" lines in the period), longest_silence (with
-gap_after_s: from, to and s; a pod with no request line, as a worker, is only silent), covers, gaps, each
-from, to and why: a start after the period's start or the pod's by more than `+keptEdgeSlack.String()+`, an end
-before the period's by more, a silence past gap_after_s between a serving pod's lines, a container's restart;
-planned, the planned restart and stop, each at and what, which are no gap); and
-taken_after_restart, each write whose "`+keywordTookMessage+`" line came in a period that starts at a
-planned restart (pod, kind, id, committed_at and taken_at, the line's time).`)
+compressed_bytes (the file's); by_message; by_period, the lines kept in each period; pods, each period's
+coverage by each pod (period, pod, log, first_line, last_line, request_lines (its "dispatch: request" lines in
+the period), longest_silence (with gap_after_s: from, to and s; a pod with no request line, as a worker, is
+only silent), covers, gaps, each from, to and why: a start after the period's start or the pod's by more than
+`+keptEdgeSlack.String()+`, an end before the period's or the pod's planned kill by more, a silence past
+gap_after_s between a serving pod's lines, a container's restart; planned, the planned restart, stop and kill
+("`+keptPlannedKill+`"), each at and what, which are no gap); and taken_after_restart, each write whose
+"`+keywordTookMessage+`" line came in a period that starts at a planned restart (pod, kind, id, committed_at
+and taken_at, the line's time).`)
 	step := fs.String("step", "", "the step directory holding the pods' logs (required)")
 	periodsFile := fs.String("periods", "", "the periods' list, a file name in -step (required)")
 	if err := parseCommandFlags(fs, args); err != nil {

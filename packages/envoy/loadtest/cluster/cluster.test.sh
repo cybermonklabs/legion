@@ -915,6 +915,15 @@ case $verb in
       done
       exit 0
     fi
+    # FAKE_KILL_REPLACES=NAME: a pod deleted by name is replaced in every listing after it by the
+    # pod NAME, running and as ready as it was, as its Deployment replaces it.
+    if [ -n "${FAKE_KILL_REPLACES:-}" ] && [ -z "$sel" ] && [[ " $* " == *" delete pod "* ]]; then
+      pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "pod") { print $(i + 1); exit } }' <<<"$*")
+      for f in "$FAKE_DIR"/pods.json "$FAKE_DIR"/pods.role.*.json; do
+        jq --arg p "$pod" --arg n "$FAKE_KILL_REPLACES" '.items |= map(if .metadata.name == $p then .metadata.name = $n else . end)' "$f" >"$f.new" && mv -- "$f.new" "$f"
+      done
+      exit 0
+    fi
     if [[ $sel == *,dispatch-loadtest/role=dispatch ]]; then
       printf 'delete-dispatch %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >>"$FAKE_DIR/dispatch-delete.log"
       exit 0
@@ -1221,6 +1230,8 @@ case $verb in
         printf '{"form": "pass-end", "passes": [{"partitions": 2}], "totals": {"read_bytes": 4000000000}, "first_pass_start": "2026-12-22T10:00:01Z", "last_pass_end": "2026-12-22T10:20:00Z", "rate_bytes_per_s": 2000000}\n' >"$FAKE_DIR/runner$graph_out"
         ;;
       "cat /work/steps/"*"/prewarm-rate"*.json) cat -- "$FAKE_DIR/runner${cmd[1]}" ;;
+      # The campaign's answer to a run's ask for the index swap, where the part wrote one.
+      "cat /work/steps/swap-index/answer") cat -- "$FAKE_DIR/runner${cmd[1]}" ;;
       # Which step runs, written as each replay-mix step starts (steps-current keeps each): where
       # FAKE_YIELD_AT_CURRENT names that step, the campaign's yield of it follows at once.
       'sh -c printf "%s\n" "$1" >/work/steps/current sh '*)
@@ -1974,9 +1985,15 @@ case $verb in
         text=$(migrate_fail_text)
         if [ -n "$text" ]; then echo "$text"; else echo 'migrate: completed release build fake'; fi
         ;;
-      # A Dispatch pod's followed log (-f), which ends here once printed: the lines of its
-      # meaning-vector prewarm, one in each build's words, among its other lines.
+      # A Dispatch pod's followed log (-f), which ends here once printed: FAKE_DIR/followlog.POD where
+      # a part writes one, else the lines of its meaning-vector prewarm, one in each build's words,
+      # among its other lines.
       *" -c envoy-dispatch -f ")
+        pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "logs") { print $(i + 1); exit } }' <<<"$*")
+        if [ -f "$FAKE_DIR/followlog.$pod" ]; then
+          cat -- "$FAKE_DIR/followlog.$pod"
+          exit 0
+        fi
         printf '%s\n' 'time=2026-12-22T10:00:00Z level=INFO msg="http: GET /readyz 200"' \
           'time=2026-12-22T10:00:01Z level=INFO msg="dispatch: prewarming meaning vector partitions"' \
           'time=2026-12-22T10:00:02Z level=INFO msg="outbox: published 12"' \
@@ -2935,6 +2952,13 @@ case $file in
     echo "psql:$file:11: ERROR:  refusing: not the marked copy" >&2
     exit 3
     ;;
+  # The index swap's putting main's index back: its three statements timed by \timing, then its read,
+  # main's definition, valid.
+  */swap-index.sql)
+    printf '%s\n' 'Timing is on.' 'Time: 2.110 ms' 'Time: 1180123.456 ms (19:40.123)' 'Time: 0.912 ms' \
+      'CREATE INDEX search_items_search ON public.search_items USING gin (search) WITH (fastupdate=off)|t'
+    exit 0
+    ;;
 esac
 if [ -n "$file" ]; then
   if [[ $file == */before-multiply-*.sql ]]; then
@@ -3035,7 +3059,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_UNTIL_TERM FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_JUDGE_RC FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \
   FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB \
-  CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES CLUSTER_TEST_REFUSE \
+  CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES FAKE_KILL_REPLACES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
@@ -3150,7 +3174,7 @@ reset_fake() {
     "$fake/guard-runs" "$fake/rank-clone-runs" "$fake/rank-clone-done" "$fake/copy-full-failed" "$fake/reuse-checks" \
     "$fake/drive-job.log" "$fake/drive-credentials" "$fake/drive-term" "$fake/drive-term-at" "$fake/drive-pod-wait-polls" \
     "$fake/pods.role.drive.json" "$fake/cgroup-merge-roles.log" \
-    "$fake/pods.role.restore.json" "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/pod-cpu.log" "$fake"/podlog.* \
+    "$fake/pods.role.restore.json" "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/pod-cpu.log" "$fake"/podlog.* "$fake"/followlog.* \
     "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql" "$fake/fixture-preparation.sql" "$fake/mix-credentials-runs" \
     "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/runner-running" \
     "$fake/run-objects.json" "$fake/events.json" \
@@ -9583,6 +9607,219 @@ run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${base_args[@]
 [ -z "$(kline_after "$(kline '/work/loadgen judge-input ')" 'scale deployment dispatch --replicas 1')" ] ||
   fail "the base's control started Dispatch again after its measured step: $(grep -n 'scale deployment dispatch' "$fake/kubectl.log")"
 pass "--after-hour-bound is refused with --base-build and at 0; the base's control starts no server after its measured step, keeps no line and its count of the queue ends with its step's load"
+}
+
+readonly swap_start_line='time=2026-12-22T10:20:00Z level=INFO msg="dispatch: building a search index" index=search_items_search_next leftover=false'
+readonly swap_failed_line='time=2026-12-22T10:30:00Z level=ERROR msg="dispatch: the background build of the search indexes failed; trying again later" error="build the search index search_items_search_next: ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)" built=[] retry=1m0s'
+readonly swap_retry_line='time=2026-12-22T10:31:00Z level=INFO msg="dispatch: building a search index" index=search_items_search_next leftover=true'
+readonly swap_built_line='time=2026-12-22T10:40:00Z level=INFO msg="dispatch: built the search indexes in the background; a search of the present now reads them" built=1 took=20m0s'
+readonly swap_main_read='CREATE INDEX search_items_search ON public.search_items USING gin (search) WITH (fastupdate=off)|t'
+
+# swap_setup: a first run at the head's build on the fake clock, its Dispatch pod ready when it
+# starts again, and the campaign's answer to its ask for the swap already in the runner.
+swap_setup() {
+  local snap
+  shape_start_by_setup
+  snap=$(date -u -d "@$((clock_start - 7200))" +%Y-%m-%dT%H:%M:%SZ)
+  jq -n --arg s "$snap" --arg r "$fready" '{schema: 1, copy_id: "copy-20261219T030000Z", finished_at: "2026-12-20T05:00:00Z",
+    source: {kind: "dump", snapshot_time: $s, build_started_at: $s}, ready_at: $r}' >"$reuse"
+  reset_fake
+  after_hour_ready_pods
+  mkdir -p "$fake/runner/work/steps/swap-index" && printf '%s\n' "${1:-go}" >"$fake/runner/work/steps/swap-index/answer"
+}
+
+part_shape_swap_index() {
+
+local rec back replay kill stop reads
+swap_setup
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-swap-index
+printf '%s\n' "$swap_start_line" "$swap_failed_line" "$swap_retry_line" "$swap_built_line" >"$fake/followlog.dispatch-5d9c-r2"
+FAKE_KILL_REPLACES=dispatch-5d9c-r2 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" \
+  --swap-index swap --swap-index-bytes 1073741824 --hub-claim-bytes 64424509440
+((RC == 0)) || fail "shape with the swap exited $RC: $(cat "$tmp/out")"
+rec=$fake/runner/work/steps/shape/swap-index.json
+jq -e --arg s "$swap_start_line" --arg f "$swap_failed_line" --arg r "$swap_main_read" '.mode == "swap" and .ended == "build_failed" and .cut and .build_end == null
+  and .build_start.line == $s and .build_failure.line == $f and .index_back.ok and .index_back.read == $r and (.index_back.psql_times | length) == 3
+  and (.search_items_search | endswith("USING gin (search) WITH (fastupdate=off)")) and .search_items_search_next == false and .search_items_search_old == false
+  and (.scale_up_at | fromdateiso8601) <= (.index_back.started_at | fromdateiso8601)
+  and (.bound_end | fromdateiso8601) == (.index_back.started_at | fromdateiso8601) + 7200
+  and .build_lower_bound_s == ((.replay_stopped_at | fromdateiso8601) - (.build_start.at | fromdateiso8601))' "$rec" >/dev/null ||
+  fail "the swap's record does not end at the build's first failure line, cut with its lower bound, its 2 hours counted from putting main's index back after the servers' start, with main's read and the reads after: $(cat "$rec" 2>/dev/null)"
+grep '^replay-mix-swap-index ' "$fake/runner-starts" | grep -qF -- ' -duration 100m -window-end-file /work/steps/swap-index/window-end -warmup 30s ' &&
+  ! grep '^replay-mix-swap-index ' "$fake/runner-starts" | grep -qF -- '-schedule' && [ "$(grep -c '^replay-mix-swap-index ' "$fake/runner-starts")" = 1 ] ||
+  fail "the swap's replay did not run once for 100 minutes, with no schedule and its window ended by its file: $(grep '^replay-mix-' "$fake/runner-starts")"
+back=$(kline '/work/swap-index.sql')
+replay=$(kline '/work/loadgen run -source mix -allow-foreign -name swap-index ')
+kill=$(kline_after "$replay" 'delete pod dispatch-5d9c --grace-period=0')
+stop=$(kline 'touch /work/steps/swap-index/window-end')
+reads=$(kline_after "$stop" "pg_get_indexdef(to_regclass('public.search_items_search'))")
+in_order "servers-up=$(kline_after "$(kline '/work/loadgen judge-input ')" 'scale deployment dispatch --replicas 1')" "index-back=$back" "replay=$replay" "kill=$kill" \
+  "stop=$stop" "stopped=$(kline_after "$stop" 'scale deployment dispatch --replicas 0')" "reads=$reads" "posted=$(kline_after "$reads" 'swap-index.json')" \
+  "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)"
+grep -qxF "$swap_failed_line" "$fake/runner/work/steps/shape/swap-dispatch-5d9c-r2.log" ||
+  fail "the replacement pod's log is not in swap-dispatch-5d9c-r2.log in the runner: $(ls "$fake/runner/work/steps/shape")"
+jq -e '[.[].name] == ["hour", "drain", "swap_index"] and .[2].logs == "swap-" and .[2].ends == "planned_stop"
+  and ([.[2].pods[] | select(.pod == "dispatch-5d9c") | .stopped_at | strings] | length) == 1 and any(.[2].pods[]; .pod == "dispatch-5d9c-r2")' "$fake/kept-periods.json" >/dev/null ||
+  fail "item 4's periods do not end with the swap's, its killed pod's stop planned: $(cat "$fake/kept-periods.json" 2>/dev/null)"
+pass "the swap starts the head's servers again, puts main's index back from its SQL file, its 2 hours counted from there, replays with no schedule for 100 minutes and kills a Dispatch pod at 5 minutes; it ends at the replacement's first failure line, stopping the replay before the reads and the post, cut with the build's lower bound, and item 4 keeps its period with the killed pod's planned stop"
+}
+
+part_shape_swap_index_first() {
+
+local up rec
+swap_setup
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-swap-index-first
+run_cluster_fake_clock shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$fda" --swap-index first-commands
+((RC == 0)) || fail "shape with the swap's first commands exited $RC: $(cat "$tmp/out")"
+rec=$fake/runner/work/steps/shape/swap-index.json
+jq -e --arg r "$swap_main_read" '.mode == "first-commands" and .ended == "first_commands" and (.cut | not) and .index_back.read == $r and .index_back.ok
+  and (.search_items_search | endswith("USING gin (search) WITH (fastupdate=off)")) and .replay_stopped_at == null' "$rec" >/dev/null ||
+  fail "the swap's first commands did not post the servers' start, main's index back and pg_get_indexdef with no replay: $(cat "$rec" 2>/dev/null)"
+! grep -q '^replay-mix-swap-index ' "$fake/runner-starts" || fail "the swap's first commands ran a replay: $(grep '^replay-mix-' "$fake/runner-starts")"
+up=$(kline_after "$(kline '/work/loadgen judge-input ')" 'scale deployment dispatch --replicas 1')
+in_order "up=$up" "index-back=$(kline '/work/swap-index.sql')" "stopped=$(kline_after "$up" 'scale deployment dispatch --replicas 0')" \
+  "reads=$(kline "pg_get_indexdef(to_regclass('public.search_items_search'))")" "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)"
+jq -e '[.[].name] == ["hour", "drain", "swap_index"]' "$fake/kept-periods.json" >/dev/null || fail "item 4 kept no period of the swap's first commands: $(cat "$fake/kept-periods.json" 2>/dev/null)"
+pass "the dry run's host runs the swap's first commands with no replay: the head's servers up, main's index put back, then pg_get_indexdef, and posts what they read"
+}
+
+# swap_unit KIND BODY: BODY run in a shell that sources cluster.sh as the shape run at its swap, on
+# the fake's clock, the fake's runner and kubectl; its last line printed.
+swap_unit() {
+  local kind=$1 body=$2 run_dir=$tmp/root-swap-unit-$1
+  rm -rf -- "$run_dir" && mkdir -p "$run_dir/steps/shape" "$run_dir/logs" "$fake/runner/work/steps/shape" "$fake/runner/work/steps/swap-index"
+  (
+    # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+    source "$cluster"
+    NS=$ns RUNNER_POD=$runner_pod RUN=lt-swap RUN_DIR=$run_dir CMD=shape STATE=$run_dir/state.json
+    printf '{"runner_pod": "%s"}\n' "$runner_pod" >"$STATE"
+    copy_is_ours() { :; }
+    dispatch_replicas() { echo 'dispatch 1'; }
+    printf '%s\n' "$clock_start" >"$fake/clock"
+    now() { printf %s "$(<"$fake/clock")"; }
+    swap_kind=$kind
+    eval "$body"
+  ) 2>&1 | tail -n1 || :
+}
+
+part_shape_swap_index_servers() {
+
+local kind got want bad flags
+for kind in not-ready built ready; do
+  reset_fake
+  [ "$kind" = not-ready ] || after_hour_ready_pods
+  [ "$kind" != built ] ||
+    printf '%s\n' 'time=2026-12-22T10:00:01Z level=INFO msg="dispatch: the search indexes are missing; this process builds them in the background now that it is ready"' >"$fake/followlog.dispatch-5d9c"
+  # shellcheck disable=SC2016 # the body's variables are the sourcing shell's
+  got=$(swap_unit "$kind" '
+    sleep() { printf "%s\n" "$(($(<"$FAKE_DIR/clock") + $1))" >"$FAKE_DIR/clock"; command sleep 0.3; }
+    SWAP_SCALE_UP_S=$(now)
+    swap_servers_ready
+    after_hour_streams_stop
+    printf "%s|%s|%s\n" "${SWAP_ENDED:-none}" "$(($(now) - SWAP_SCALE_UP_S))" "$SWAP_WHY"')
+  case $kind in
+    not-ready) want='server_not_ready|9[0-5][0-9]|*was ready within the start'"'"'s own bound, 900 s from the scale-up*' ;;
+    built) want='server_built|*|*the search indexes are missing; this process builds them*' ;;
+    ready) want='none|30|' ;;
+  esac
+  # shellcheck disable=SC2053 # want is a pattern
+  [[ $got == $want ]] || fail "the swap's servers' start ($kind) ended '$got', want '$want'"
+done
+reset_fake
+mkdir -p "$fake/runner/work/steps/swap-index" && printf 'skip: a run waits for a place (1 of them), which this run frees by ending\n' >"$fake/runner/work/steps/swap-index/answer"
+# shellcheck disable=SC2016
+got=$(swap_unit skip 'sleep() { printf "%s\n" "$(($(<"$FAKE_DIR/clock") + $1))" >"$FAKE_DIR/clock"; }; swap_ask; printf "%s|%s\n" "$?" "$SWAP_NOT_RUN"')
+[[ $got == '1|the campaign answered: a run waits for a place (1 of them), which this run frees by ending' ]] && [ -s "$fake/runner/work/steps/swap-index/asked" ] &&
+  [ "$(cat "$fake/runner/work/steps/current")" = swap-index ] || fail "the swap's ask answered skip gave '$got', its ask or its current step unwritten"
+rm -f -- "$fake/runner/work/steps/swap-index/answer"
+# shellcheck disable=SC2016
+got=$(swap_unit unanswered 'sleep() { printf "%s\n" "$(($(<"$FAKE_DIR/clock") + $1))" >"$FAKE_DIR/clock"; }; swap_ask; printf "%s|%s\n" "$?" "$SWAP_NOT_RUN"')
+[[ $got == '1|the campaign gave no answer within 3600 s of its ask' ]] || fail "the swap's unanswered ask gave '$got'"
+for kind in main other; do
+  reset_fake
+  # shellcheck disable=SC2016 # the body's variables are the sourcing shell's
+  got=$(swap_unit "$kind" '
+    copy_guard() { :; }
+    sql_pod_up() { RESTORE_POD=restore-x; }
+    restore_delete() { :; }
+    kube() { :; }
+    sql_pod_psql() {
+      printf "%s\n" "$(($(<"$FAKE_DIR/clock") + 1180))" >"$FAKE_DIR/clock"
+      printf "%s\n" "Timing is on." "Time: 1180123.456 ms (19:40.123)"
+      if [ "$swap_kind" = main ]; then echo "$SWAP_MAIN_READ"; else echo "CREATE INDEX search_items_search ON public.search_items USING gin (project_key, kind, search) WITH (fastupdate=off)|t"; fi
+    }
+    SWAP_SCALE_UP_S=$(($(now) - 900))
+    swap_index_back
+    printf "%s|%s|%s|%s\n" "$((SWAP_BOUND_END_S - SWAP_SCALE_UP_S))" "$((SWAP_BACK_END_S - SWAP_BACK_START_S))" "${SWAP_ENDED:-none}" "$SWAP_PSQL_TIMES"')
+  want='8100|1180|none|["Time: 1180123.456 ms (19:40.123)"]'
+  [ "$kind" = main ] || want='8100|1180|index_back_failed|["Time: 1180123.456 ms (19:40.123)"]'
+  [ "$got" = "$want" ] || fail "putting main's index back ($kind) after a 900 s servers' start gave '$got', want '$want': its bound counted from its own start, psql's times and its read checked"
+done
+shape_start_by_setup
+reuse_at "$built" "$ready"
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-swap-index-refusals
+for bad in "--swap-index all|--swap-index 'all' is neither swap nor first-commands" "--swap-index swap|--swap-index swap needs --swap-index-bytes" \
+  "--swap-index swap --swap-index-bytes 0|--swap-index-bytes '0' is not a whole number of bytes above 0" \
+  "--swap-index first-commands --swap-index-bytes 5|--swap-index-bytes belongs to --swap-index swap" "--swap-index-bytes 5|--swap-index-bytes belongs to --swap-index swap" \
+  "--swap-index swap --swap-index-bytes 5|--swap-index swap needs --hub-claim-bytes"; do
+  read -r -a flags <<<"${bad%%|*}"
+  run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" "${flags[@]}"
+  { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "shape took '${bad%%|*}': $(tail -n 3 "$tmp/out")"
+done
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]/#first/control-delay}" --delete-after "$da" --fault-delay 'GET /api/v1/search=2s' --swap-index first-commands
+{ ((RC != 0)) && grep -qF -- "--swap-index runs on a first or second run, never a control (--run-kind control-delay)" "$tmp/out"; } ||
+  fail "shape took --swap-index on the head's 2 s-delay control: $(tail -n 3 "$tmp/out")"
+no_create || fail "a refused --swap-index created something"
+pass "the swap goes on only once each server is ready and has logged no build; a server not ready within the start's own bound, or one that logs a build, ends the swap with that cause before its bound; a skip or no answer within its bound runs no swap and says why; main's index goes back with its read checked and the 2 hours counted from its own start, not the servers'; --swap-index is refused but as swap with its bytes and claims or first-commands with none, on a first or second run"
+}
+
+part_shape_swap_index_ends() {
+
+local kind got want lo
+for kind in failed built bound store yield replay-end; do
+  reset_fake
+  rm -f -- "$fake/runner/work/steps/swap-index/window-end"
+  # shellcheck disable=SC2016 # the body's variables are the sourcing shell's
+  got=$(swap_unit "$kind" '
+    start=$(now)
+    sleep() {
+      local t=$(($(<"$FAKE_DIR/clock") + $1))
+      printf "%s\n" "$t" >"$FAKE_DIR/clock"
+      ((t >= start + 1800)) || return 0
+      case $swap_kind in
+        failed) printf "%s\n" "$swap_start_line" "$swap_failed_line" "$swap_retry_line" "$swap_built_line" >"$RUN_DIR/steps/shape/swap-dispatch-5d9c-r2.log" ;;
+        built) printf "%s\n" "$swap_start_line" "$swap_built_line" >"$RUN_DIR/steps/shape/swap-dispatch-5d9c-r2.log" ;;
+        store) hub_store_stop nats-0 107374182400 96636764160 ;;
+        yield) : >"$FAKE_DIR/runner/work/steps/swap-index/yield" ;;
+      esac
+    }
+    after_hour_pods() { echo "[]"; }
+    SWAP_POLL_SECONDS=120
+    printf "%s\n" swap-index >"$RUN_DIR/$HUB_STORE_CUT_STEP"
+    SWAP_BOUND_END_S=$((start + 7200)) REPLAY_WINDOW_END_S=$((start + 9000))
+    [ "$swap_kind" != replay-end ] || REPLAY_WINDOW_END_S=$((start + 3600))
+    swap_watch swap-index || :
+    printf "%s %s %s|%s|%s\n" "$SWAP_ENDED" "$((SWAP_STOPPED_S - start))" "$([ -e "$RUN_DIR/$HUB_STORE_STOP" ] && echo stopped || echo running)" "$SWAP_START_LINE" "$SWAP_FAIL_LINE$SWAP_END_LINE"')
+  case $kind in
+    failed) want=build_failed lo=1800 ;;
+    built) want=built lo=1800 ;;
+    bound) want=bound lo=7200 ;;
+    store) want=hub_store lo=1800 ;;
+    yield) want=yield lo=1800 ;;
+    replay-end) want=replay_end lo=3600 ;;
+  esac
+  read -r -a rec <<<"${got%%|*}"
+  [ "${rec[0]:-}" = "$want" ] && ((${rec[1]:-0} >= lo && ${rec[1]:-0} < lo + 120)) && [ "${rec[2]:-}" = running ] ||
+    fail "the swap's watch ($kind) ended '$got', want $want within two looks of $lo s, the run not stopped"
+  case $kind in
+    failed) [ "${got#*|}" = "$swap_start_line|$swap_failed_line" ] || fail "the swap ended at a failure line other than the first, or kept no start line: $got" ;;
+    built) [ "${got#*|}" = "$swap_start_line|$swap_built_line" ] || fail "the swap that ended at the build's end line kept '$got'" ;;
+  esac
+  [ -e "$fake/runner/work/steps/swap-index/window-end" ] && [ "$(grep -c 'touch /work/steps/swap-index/window-end' "$fake/kubectl.log")" = 1 ] ||
+    fail "the swap's watch ($kind) did not stop its replay by its window-end file, once"
+done
+pass "the swap's replay stops by its window-end file at the build's end line, at its first failure line though the retry then built, at its 2 hours' bound, at the store watch's cut, which stops nothing else of the run, at its yield file and at its replay's end"
 }
 
 reuse_at() {

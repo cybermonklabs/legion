@@ -976,7 +976,7 @@
 #                  [--prewarm STEP[,STEP...] --prewarm-duration D --prewarm-at OFFSET
 #                   [--prewarm-past-60 ID [--prewarm-past-60-size D] --prewarm-scope-bytes N]]
 #                  [--hub-claim-bytes N] [--pause-after-measured --pause-max D] [--after-hour-bound D]
-#                  [--start-by T]
+#                  [--swap-index swap --swap-index-bytes N | --swap-index first-commands] [--start-by T]
 #                  <up's flags but the database's> <replay-mix's flags, --warmup of 30m or more>
 #       Before the tool runs, --prepare-record and --search-index-fix refuse or let through the clone
 #       as derive's do (a derived copy's runs give its prepared copy's prepare.json).
@@ -1216,6 +1216,30 @@
 #       Dispatch pods' logs, for the counted hour, the drain and item 2's restart, the lines
 #       INFRA-7302's checks read (loadgen kept-lines), and job-files ships kept-lines.jsonl.gz and
 #       kept-lines.json, its count, size and each pod's coverage, before down.
+#       --swap-index swap --swap-index-bytes N (the campaign's, on a first or second run of
+#       n4-48-inrow at the head's build while the index swap under load is owed, never a control or
+#       --base-build) runs the swap after the run's last step: every step before it leaves N bytes of
+#       each hub claim free (the store watch stops, and cuts step 4, that much below its stop line), so
+#       its step 4 never uses them. It writes /work/steps/swap-index/asked and waits up to
+#       SWAP_ASK_SECONDS (1 hour) for the campaign's /work/steps/swap-index/answer: go, else skip and
+#       why, which runs no swap. Then: the head's servers start again with no load (the stub embedder
+#       and a holding Legion stand-in up), and it goes on only once each is ready and has logged no
+#       build, a server not ready within the start's own bound (READY_SECONDS) or one that logs a build
+#       ending it before its bound; main's gin (search) goes back as search_items_search from one SQL
+#       file in the SQL pod behind the copy's guard (psql -v ON_ERROR_STOP=1, \timing on, its read
+#       checked against main's definition, valid), its 2 hours counting from that file's start; the
+#       replay at the measured step's rate with no schedule, --duration 100m --kill-at 5m --kill
+#       dispatch-pod, the replacement's boot building the head's index under load. It ends at the
+#       build's end line, at its first failure line (the server would try again a minute later and
+#       start a second build), at its 2 hours, at its yield or fix-room file, at the store watch's cut
+#       or at the replay's end; at any end it stops the replay first (its window-end file), then reads
+#       pg_get_indexdef(search_items_search) and whether search_items_search_next or _old is left and
+#       posts swap-index.json: the build's start, end or failure line, main's index's time back and its
+#       psql times, the reads, the end and its cause, and for an end but the end line the build's lower
+#       bound, from its start line to the stop. Each Dispatch pod's log from the servers' start goes to
+#       swap-<pod>.log, and item 4 keeps one more period, swap_index, its killed pod's stop planned.
+#       --swap-index first-commands (the dry run's) runs the same ask, servers' start, main's index back
+#       and reads with no replay. The instance is then deleted as for every run.
 #       The copy's build start, its ready time and its source's kind are the --reuse-copy
 #       copy.json's source.build_started_at, ready_at and source.kind, copied as it gives them and
 #       never measured again; shape.json records them as copy_build_started_at, copy_ready_at and
@@ -2033,7 +2057,28 @@ KEPT_LINES_GZ_FILE=kept-lines.jsonl.gz
 KEPT_HOUR_GAP_AFTER_SECONDS=60
 AFTER_HOUR_STEP="" AFTER_HOUR_BOUND_S="" AFTER_HOUR_SEEN=" " AFTER_HOUR_STREAM_PIDS=() AFTER_HOUR_PODS='[]' AFTER_HOUR_LOST="" AFTER_HOUR_RC=""
 SHAPE_PAUSE_START_S=""
-REPLAY_STOPPING_AT="" REPLAY_STOPPED_AT=""
+REPLAY_STOPPING_AT="" REPLAY_STOPPED_AT="" REPLAY_KILLED_POD="" REPLAY_KILLED_AT=""
+SWAP_STEP=swap-index
+SWAP_FILE=swap-index.json
+SWAP_BOUND_SECONDS=7200
+SWAP_ASK_SECONDS=3600
+SWAP_POLL_SECONDS=30
+SWAP_REPLAY_DURATION=100m
+SWAP_KILL_AT=5m
+SWAP_MAIN_READ='CREATE INDEX search_items_search ON public.search_items USING gin (search) WITH (fastupdate=off)|t'
+SWAP_BUILT_RE='msg="dispatch: built the search indexes in the background'
+SWAP_BUILDING_RE='msg="dispatch: building a search index"'
+SWAP_START_RE="$SWAP_BUILDING_RE index=search_items_search_next"
+HUB_STORE_RESERVE=hub-store-reserve.txt
+read -r -d '' SWAP_INDEX_BACK_SQL <<'SQL' || true
+\timing on
+drop index concurrently if exists search_items_search;
+create index concurrently search_items_search on search_items using gin (search) with (fastupdate = off);
+select pg_get_indexdef(i.indexrelid), i.indisvalid from pg_index i where i.indexrelid = 'search_items_search'::regclass;
+SQL
+SWAP_MODE="" SWAP_BYTES="" SWAP_NOT_RUN="" SWAP_ASKED_AT="" SWAP_ENDED="" SWAP_WHY="" SWAP_ENDED_S="" SWAP_STOPPED_S=""
+SWAP_SCALE_UP_S="" SWAP_SERVERS_STOPPED_S="" SWAP_BACK_START_S="" SWAP_BACK_END_S="" SWAP_BOUND_END_S="" SWAP_BACK_READ="" SWAP_PSQL_TIMES='[]'
+SWAP_START_LINE="" SWAP_END_LINE="" SWAP_FAIL_LINE="" SWAP_PODS_SEEN='[]' SWAP_DEF="" SWAP_NEXT=null SWAP_OLD=null SWAP_SQL_POD=""
 CALIBRATE_TIERS=" db-custom-32-212992 db-custom-48-319488 db-custom-64-425984 db-custom-96-638976 "
 CALIBRATE_DIR=/work/steps/calibrate
 BASELINE_DOCUMENTS_DEFAULT=130089
@@ -3357,7 +3402,8 @@ hub_store_read() {
 }
 
 hub_store_poll() {
-  local file=$1 pod out size used
+  local file=$1 pod out size used reserve
+  reserve=$(cat -- "$RUN_DIR/$HUB_STORE_RESERVE" 2>/dev/null) && [[ $reserve =~ ^[0-9]+$ ]] || reserve=0
   for pod in "${HUB_PODS[@]}"; do
     if ! out=$(hub_store_read "$pod"); then
       jq -nc --arg at "$(utc_now)" --arg pod "$pod" --arg why "$out" '{at: $at, pod: $pod, error: $why}' >>"$file"
@@ -3366,7 +3412,7 @@ hub_store_poll() {
     read -r size used <<<"$out"
     jq -nc --arg at "$(utc_now)" --arg pod "$pod" --argjson size "$size" --argjson used "$used" \
       '{at: $at, pod: $pod, size_bytes: $size, used_bytes: $used}' >>"$file"
-    ((size == 0 || used * 100 <= size * HUB_STORE_STOP_PCT)) || hub_store_stop "$pod" "$size" "$used"
+    ((size == 0 || (used + reserve) * 100 <= size * HUB_STORE_STOP_PCT)) || hub_store_stop "$pod" "$size" "$used"
   done
 }
 
@@ -3401,6 +3447,7 @@ hub_store_stop() {
   local pod=$1 size=$2 used=$3 why f pid jobs job guard held
   [ ! -e "$RUN_DIR/$HUB_STORE_STOP" ] && [ ! -e "$RUN_DIR/$HUB_STORE_CUT" ] && [ -z "$HUB_STORE_STOPPED" ] || return 0
   held="$pod's claim holds $(pg_disk_gib "$used") of its $(pg_disk_gib "$size") ($(awk -v u="$used" -v s="$size" 'BEGIN { printf "%.1f", u * 100 / s }')%), past the $HUB_STORE_STOP_PCT% stop line"
+  [ ! -s "$RUN_DIR/$HUB_STORE_RESERVE" ] || held+=" less the $(<"$RUN_DIR/$HUB_STORE_RESERVE") bytes the index swap keeps"
   if [ -s "$RUN_DIR/$HUB_STORE_CUT_STEP" ]; then
     printf "the hub's store watch cut the step %s of run %s: %s\n" "$(<"$RUN_DIR/$HUB_STORE_CUT_STEP")" "$RUN" "$held" >"$RUN_DIR/$HUB_STORE_CUT"
     note "$(<"$RUN_DIR/$HUB_STORE_CUT")"
@@ -7568,6 +7615,8 @@ replay_mix_arms_fire() {
     elif ((sec > elapsed)); then
       if [ -n "$unjudged" ]; then
         prewarm_watch "$name" "" $((sec - elapsed)) || return 0
+      elif [ "$name" = "$SWAP_STEP" ]; then
+        swap_watch "$name" $((sec - elapsed)) || return 0
       else
         sleep $((sec - elapsed))
       fi
@@ -7582,6 +7631,7 @@ replay_mix_arms_fire() {
     replay_logs_follow "$name" "$RUN_DIR/steps/$name"
   done < <(printf '%s\n' "${lines[@]}" | sort -n -k1,1)
   [ -z "$unjudged" ] || prewarm_watch "$name" "replay-mix-$name" $((REPLAY_WINDOW_END_S - $(now))) || :
+  [ "$name" != "$SWAP_STEP" ] || swap_watch "$name" || :
 }
 
 replay_window_read() {
@@ -7617,6 +7667,7 @@ replay_arm_kill() {
   kube delete pod "$pod" --grace-period=0 --force >/dev/null 2>&1 ||
     note "replay-mix --kill-at: deleting pod $pod failed"
   note "replay-mix $name: --kill-at deleted the $target pod $pod with --grace-period=0 at offset ${OPT[kill-at]}"
+  REPLAY_KILLED_POD=$pod REPLAY_KILLED_AT=$(hold_at "$(now)")
 }
 
 replay_outbox_holder_pod() {
@@ -10383,7 +10434,7 @@ cmd_shape() {
   scratch_shape_split "$@"
   dispatch_env_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound swap-index swap-index-bytes $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   local prepared=${OPT[prepared]:-} part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-} reuse=${OPT[reuse-copy]:-} f neighbour_start neighbour_seconds
   scratch_target_opts shape
@@ -10443,6 +10494,23 @@ cmd_shape() {
       die "shape: --after-hour-bound '${OPT[after-hour-bound]}' is not a whole number of s, m or h above 0: item 2's bound from the first restarted pod's readiness, which the campaign gives"
     AFTER_HOUR_BOUND_S=$(duration_seconds "${OPT[after-hour-bound]}")
   fi
+  SWAP_MODE=${OPT[swap-index]:-} SWAP_BYTES=""
+  case $SWAP_MODE in
+    "" | swap | first-commands) ;;
+    *) die "shape: --swap-index '$SWAP_MODE' is neither swap nor first-commands: the index swap under load after the run's last step, or the dry run's first commands of it with no replay" ;;
+  esac
+  if [ -n "$SWAP_MODE" ] && { [ -n "$REPLAY_BASE_BUILD" ] || [[ ${OPT[run-kind]} != first && ${OPT[run-kind]} != second ]]; }; then
+    die "shape: --swap-index runs on a first or second run, never a control (--run-kind ${OPT[run-kind]}${REPLAY_BASE_BUILD:+ --base-build}), whose build or delay would carry into the swap's replay"
+  fi
+  if [ -n "${OPT[swap-index-bytes]+set}" ]; then
+    [ "$SWAP_MODE" = swap ] || die "shape: --swap-index-bytes belongs to --swap-index swap: the bytes of each hub claim the steps before the swap leave it"
+    [[ ${OPT[swap-index-bytes]} =~ ^[1-9][0-9]*$ ]] || die "shape: --swap-index-bytes '${OPT[swap-index-bytes]}' is not a whole number of bytes above 0"
+    SWAP_BYTES=${OPT[swap-index-bytes]}
+  elif [ "$SWAP_MODE" = swap ]; then
+    die "shape: --swap-index swap needs --swap-index-bytes N, the bytes of each hub claim the steps before the swap leave it, which the campaign gives"
+  fi
+  [ "$SWAP_MODE" != swap ] || [ -n "${OPT[hub-claim-bytes]+set}" ] ||
+    die "shape: --swap-index swap needs --hub-claim-bytes, claims that hold the swap's bytes beside the run's store, which the campaign gives"
   SHAPE_WARMUP_S=$(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}")
   ((SHAPE_WARMUP_S >= SHAPE_WARMUP_MIN_SECONDS)) ||
     die "shape: the measured replay's warm-up (--warmup ${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}) is under $((SHAPE_WARMUP_MIN_SECONDS / 60)) minutes at the ten-times rate; give --warmup ${SHAPE_WARMUP_MIN_SECONDS}s or more"
@@ -10672,6 +10740,7 @@ shape_run() {
   shape_warmup_plan
   REPLAY_STEP_FILES=("$RUN_DIR/instance.json") REPLAY_NEIGHBOUR_PROFILE=${OPT[neighbour-profile]:-}
   [ -n "$REPLAY_BASE_BUILD" ] || REPLAY_GRAPHS_WARM=deadline AFTER_HOUR_STEP=shape
+  [ -z "$SWAP_BYTES" ] || printf '%s\n' "$SWAP_BYTES" >"$RUN_DIR/$HUB_STORE_RESERVE" || die "shape: writing $RUN_DIR/$HUB_STORE_RESERVE failed"
   REPLAY_STARTED_AT="" warmup=${OPT[warmup]-}
   if [ -n "$SHAPE_CACHE_ON" ]; then
     OPT[warmup]=${SHAPE_CACHE_WARMUP_SECONDS}s REPLAY_WARMUP_MIN=${SHAPE_WARMUP_S}s REPLAY_WARMUP_END_FILE=$SHAPE_WARMUP_END_FILE
@@ -10699,6 +10768,7 @@ shape_run() {
   fi
   REPLAY_GRAPHS_WARM=""
   if [ -z "$REPLAY_VOID$REPLAY_LATE" ] && ((${#PREWARM_LIST[@]} > 0)); then shape_prewarm; fi
+  swap_index_step
   shape_record
   runner_put "$RUN_DIR/verbs.json" /work/steps/shape/verbs.json
   runner_put "$RUN_DIR/shape.json" /work/steps/shape/shape.json
@@ -10890,17 +10960,17 @@ after_hour_pods() {
 }
 
 after_hour_follow() {
-  local pods=$1 dir=$2 step=$3 pod
+  local pods=$1 dir=$2 step=$3 prefix=${4:-after} pod
   local -
   set +m
   for pod in $(jq -r '.[] | select(.running) | .pod' <<<"$pods"); do
-    [[ $AFTER_HOUR_SEEN != *" $pod "* ]] || continue
-    AFTER_HOUR_SEEN+="$pod "
+    [[ $AFTER_HOUR_SEEN != *" $prefix-$pod "* ]] || continue
+    AFTER_HOUR_SEEN+="$prefix-$pod "
     # shellcheck disable=SC2016 # expanded by the stream's own sh
     setsid sh -c 'kubectl -n "$1" logs "$2" -c envoy-dispatch -f 2>/dev/null | tee -a "$3" | kubectl -n "$1" exec -i "$4" -c runner -- sh -c "cat >>$5"' \
-      sh "$NS" "$pod" "$dir/after-$pod.log" "$RUNNER_POD" "$step/after-$pod.log" </dev/null >/dev/null 2>&1 &
+      sh "$NS" "$pod" "$dir/$prefix-$pod.log" "$RUNNER_POD" "$step/$prefix-$pod.log" </dev/null >/dev/null 2>&1 &
     AFTER_HOUR_STREAM_PIDS+=("$!")
-    note "shape: item 2: following the restarted pod $pod's log into after-$pod.log here and in the runner, apart from the measured step's final-metrics logs"
+    note "shape: following the started pod $pod's log into $prefix-$pod.log here and in the runner, apart from the steps' final-metrics logs"
   done
 }
 
@@ -11043,6 +11113,279 @@ after_hour_run() {
   note "shape: item 2 ended; the run goes on to its next step"
 }
 
+swap_index_step() {
+  [ -n "$SWAP_MODE" ] || return 0
+  if [ -n "$REPLAY_VOID$REPLAY_LATE" ]; then
+    swap_post_not_run "the measured step replayed nothing (it was ${REPLAY_LATE:+late}${REPLAY_VOID:+void at $REPLAY_VOID}), so the run hosts no swap"
+  elif ! swap_ask; then
+    swap_post_not_run "$SWAP_NOT_RUN"
+  else
+    swap_run
+  fi
+}
+
+swap_post_not_run() {
+  local dir=$RUN_DIR/steps/shape
+  note "shape: the index swap does not run: $1"
+  # shellcheck disable=SC2016 # jq's variables
+  jq -n --arg m "$SWAP_MODE" --arg why "$1" '{mode: $m, not_run: $why}' >"$dir/$SWAP_FILE" || die "shape: writing $dir/$SWAP_FILE failed"
+  runner_put "$dir/$SWAP_FILE" "/work/steps/shape/$SWAP_FILE"
+  step_job_files shape "$SWAP_FILE"
+}
+
+swap_ask() {
+  local deadline answer
+  runner_exec mkdir -p "/work/steps/$SWAP_STEP" || die "shape: mkdir /work/steps/$SWAP_STEP in the runner failed"
+  # shellcheck disable=SC2016 # expanded by the runner's sh
+  runner_exec sh -c 'printf "%s\n" "$1" >/work/steps/current' sh "$SWAP_STEP" || die "shape: writing /work/steps/current in the runner failed"
+  SWAP_ASKED_AT=$(hold_at "$(now)")
+  printf '%s\n' "$SWAP_ASKED_AT" >"$RUN_DIR/swap-asked" || die "shape: writing $RUN_DIR/swap-asked failed"
+  runner_put "$RUN_DIR/swap-asked" "/work/steps/$SWAP_STEP/asked"
+  note "shape: the index swap ($SWAP_MODE) asks at $SWAP_ASKED_AT whether it starts; the campaign answers in /work/steps/$SWAP_STEP/answer, go or skip: WHY, within $SWAP_ASK_SECONDS s"
+  deadline=$(($(now) + SWAP_ASK_SECONDS))
+  until answer=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/steps/$SWAP_STEP/answer" 2>/dev/null) && [ -n "$answer" ]; do
+    if (($(now) >= deadline)); then
+      SWAP_NOT_RUN="the campaign gave no answer within $SWAP_ASK_SECONDS s of its ask"
+      return 1
+    fi
+    sleep "$SWAP_POLL_SECONDS"
+  done
+  [ "$answer" = go ] && return 0
+  SWAP_NOT_RUN="the campaign answered: ${answer#skip: }"
+  return 1
+}
+
+swap_end() {
+  SWAP_ENDED=$1 SWAP_WHY=$2 SWAP_ENDED_S=$(now)
+  note "shape: the index swap ends ($1) at $(hold_at "$SWAP_ENDED_S"): $2"
+}
+
+swap_stand_ins() {
+  stub_embed_serve swap "shape: the index swap's stub embedder"
+  stub_legion_serve swap "${OPT[rate-multiple]}" "shape: the index swap's Legion daemons' stand-in" -hold
+}
+
+swap_follow() {
+  # shellcheck disable=SC2016 # jq's variables
+  SWAP_PODS_SEEN=$(jq -c --argjson n "$1" '[(. + $n) | group_by(.pod)[] | last]' <<<"$SWAP_PODS_SEEN") || die "shape: recording the swap's pods failed"
+  after_hour_follow "$1" "$RUN_DIR/steps/shape" /work/steps/shape swap
+}
+
+swap_build_logged() {
+  local files=("$RUN_DIR"/steps/shape/swap-*.log)
+  [ -e "${files[0]}" ] || return 1
+  awk -v r="$PREPARE_SEARCH_BUILD_START_RE|$SWAP_BUILDING_RE" '$0 ~ r { print; found = 1; exit } END { exit !found }' "${files[@]}"
+}
+
+swap_servers_ready() {
+  local want ready pods line
+  want=$(dispatch_replicas | awk '{ n += $2 } END { print n + 0 }')
+  while :; do
+    pods=$(after_hour_pods) || pods='[]'
+    swap_follow "$pods"
+    ready=$(jq '[.[] | select(.ready_at != null)] | length' <<<"$pods")
+    ((ready < want)) || break
+    if (($(now) >= SWAP_SCALE_UP_S + READY_SECONDS)); then
+      swap_end server_not_ready "$ready of $want Dispatch servers was ready within the start's own bound, $READY_SECONDS s from the scale-up at $(hold_at "$SWAP_SCALE_UP_S")"
+      return 0
+    fi
+    sleep "$SWAP_POLL_SECONDS"
+  done
+  # A server logs its build as its readiness opens, so one more look gives the streams that line.
+  sleep "$SWAP_POLL_SECONDS"
+  if pods=$(after_hour_pods); then swap_follow "$pods"; fi
+  if line=$(swap_build_logged); then
+    swap_end server_built "a server logged a build before main's index went back, though one that found the head's index builds nothing: $line"
+  fi
+}
+
+swap_cut_seen() {
+  if kube_read exec "$RUNNER_POD" -c runner -- test -e "/work/steps/$SWAP_STEP/yield" 2>/dev/null; then
+    swap_end yield "its yield file is there: a run waits for this run's place"
+  elif kube_read exec "$RUNNER_POD" -c runner -- test -e "/work/steps/$SWAP_STEP/fix-room" 2>/dev/null; then
+    swap_end fix_room "its fix-room file is there: a named fix to the recall check needs the instance's life"
+  elif [ -e "$RUN_DIR/$HUB_STORE_CUT" ]; then
+    swap_end hub_store "$(<"$RUN_DIR/$HUB_STORE_CUT")"
+  elif [ -n "$SWAP_BOUND_END_S" ] && (($(now) >= SWAP_BOUND_END_S)); then
+    swap_end bound "its 2 hours from the start of putting main's index back ended at $(hold_at "$SWAP_BOUND_END_S")"
+  else
+    return 1
+  fi
+}
+
+swap_index_back() {
+  local what="shape: the index swap's putting main's index back" log=$RUN_DIR/logs/sql-swap-index.log out rc=0
+  copy_guard "$what" ", so main's index was not put back; its message is above"
+  sql_pod_up "$what"
+  SWAP_SQL_POD=$RESTORE_POD
+  printf '%s\n' "$SWAP_INDEX_BACK_SQL" >"$RUN_DIR/swap-index.sql" || die "$what: writing $RUN_DIR/swap-index.sql failed"
+  if ! copy_is_ours "the SQL pod $RESTORE_POD" || ! kube cp "$RUN_DIR/swap-index.sql" "$RESTORE_POD:/work/swap-index.sql" -c restore >/dev/null; then
+    restore_delete
+    SWAP_SQL_POD=""
+    swap_end index_back_failed "copying swap-index.sql into the SQL pod $RESTORE_POD failed, so main's index was not put back"
+    return 0
+  fi
+  SWAP_BACK_START_S=$(now)
+  SWAP_BOUND_END_S=$((SWAP_BACK_START_S + SWAP_BOUND_SECONDS))
+  note "$what: main's gin (search) goes back as search_items_search with no load at $(hold_at "$SWAP_BACK_START_S") (psql -f swap-index.sql in $RESTORE_POD); the swap's 2 hours run from here to $(hold_at "$SWAP_BOUND_END_S")"
+  out=$(sql_pod_psql "$SWAP_BOUND_SECONDS" dispatch -f /work/swap-index.sql 2>>"$log") || rc=$?
+  SWAP_BACK_END_S=$(now)
+  SWAP_PSQL_TIMES=$(awk '/^Time: /' <<<"$out" | jq -Rsc 'split("\n") | map(select(. != ""))') || die "$what: recording psql's times failed"
+  SWAP_BACK_READ=$(awk '!/^(Time: |Timing is )/ && NF { line = $0 } END { print line }' <<<"$out")
+  note "$what: psql gave $(jq -r 'join("; ")' <<<"$SWAP_PSQL_TIMES") and read '$SWAP_BACK_READ'"
+  if ((rc != 0)); then
+    swap_end index_back_failed "psql -f swap-index.sql ended with $rc; $log says why"
+  elif [ "$SWAP_BACK_READ" != "$SWAP_MAIN_READ" ]; then
+    swap_end index_back_failed "its read is '$SWAP_BACK_READ', not main's definition, valid ('$SWAP_MAIN_READ')"
+  fi
+}
+
+swap_build_lines() {
+  local files=("$RUN_DIR"/steps/shape/swap-*.log) first
+  SWAP_START_LINE="" SWAP_END_LINE="" SWAP_FAIL_LINE=""
+  [ -e "${files[0]}" ] || return 0
+  SWAP_START_LINE=$(awk -v r="$SWAP_START_RE" '$0 ~ r' "${files[@]}" | LC_ALL=C sort | awk 'NR == 1')
+  first=$(awk -v b="$SWAP_BUILT_RE" -v f="$PREPARE_SEARCH_BUILD_FAILED_RE" '$0 ~ b || $0 ~ f' "${files[@]}" | LC_ALL=C sort | awk 'NR == 1')
+  if [[ $first =~ $SWAP_BUILT_RE ]]; then SWAP_END_LINE=$first; else SWAP_FAIL_LINE=$first; fi
+}
+
+swap_seen() {
+  local pods
+  # The servers' logs are followed from their start; only the kill's replacement is a pod to find.
+  if [ -n "$REPLAY_KILLED_POD" ] && pods=$(after_hour_pods); then swap_follow "$pods"; fi
+  swap_build_lines
+  if [ -n "$SWAP_END_LINE" ]; then
+    swap_end built "the build's end line: $SWAP_END_LINE"
+  elif [ -n "$SWAP_FAIL_LINE" ]; then
+    swap_end build_failed "the build's first failure line, after which the server would try again a minute later and start a second build under load: $SWAP_FAIL_LINE"
+  elif swap_cut_seen; then
+    :
+  elif (($(now) >= REPLAY_WINDOW_END_S)); then
+    swap_end replay_end "the replay's window ended at $(hold_at "$REPLAY_WINDOW_END_S") with no end of the build"
+  else
+    return 1
+  fi
+}
+
+swap_watch() {
+  local name=$1 left=${2:-} nap
+  until swap_seen; do
+    if [ -z "$left" ]; then
+      sleep "$SWAP_POLL_SECONDS"
+      continue
+    fi
+    ((left > 0)) || return 0
+    nap=$((left < SWAP_POLL_SECONDS ? left : SWAP_POLL_SECONDS))
+    sleep "$nap"
+    left=$((left - nap))
+  done
+  SWAP_STOPPED_S=$(now)
+  runner_exec touch "/work/steps/$name/window-end" || die "replay-mix $name: touching /work/steps/$name/window-end in the runner failed, so the swap's replay would run on after its end"
+  note "replay-mix $name: the swap's replay stops at $(hold_at "$SWAP_STOPPED_S"), before anything is posted: its loadgen run ends its window at /work/steps/$name/window-end"
+  return 1
+}
+
+swap_replay() {
+  local warmup=${OPT[warmup]-} duration=${OPT[duration]}
+  OPT[warmup]=${HUB_WARMUP_SECONDS}s OPT[duration]=$SWAP_REPLAY_DURATION OPT[kill-at]=$SWAP_KILL_AT OPT[kill]=dispatch-pod
+  prewarm_window_end "$SWAP_STEP"
+  note "shape: the index swap's replay at the measured step's rates with no schedule, for $SWAP_REPLAY_DURATION at the longest; a Dispatch pod is killed at $SWAP_KILL_AT, and its replacement's boot builds the head's index under load"
+  replay_mix_run "$SWAP_STEP" "${OPT[mix]}" "${OPT[rate-multiple]}" "${OPT[session-multiple]}" "${OPT[mix-hour]}" "$SWAP_REPLAY_DURATION" "${OPT[probe]:-}"
+  REPLAY_WINDOW_END_FILE=""
+  unset 'OPT[kill-at]' 'OPT[kill]'
+  OPT[warmup]=$warmup OPT[duration]=$duration
+}
+
+swap_reads() {
+  local log=$RUN_DIR/logs/sql-swap-reads.log def left rc=0 next old
+  [ -n "$SWAP_SQL_POD" ] || sql_pod_up "shape: the index swap's reads"
+  def=$(sql_pod_psql 600 dispatch -c "$PREPARE_SEARCH_INDEX_SQL" 2>>"$log") && left=$(sql_pod_psql 600 dispatch -c "$PREPARE_SEARCH_LEFT_SQL" 2>>"$log") || rc=$?
+  restore_delete
+  SWAP_SQL_POD=""
+  if ((rc != 0)); then
+    note "shape: the index swap's reads of search_items_search ended with $rc ($log says why); they are posted unread"
+    return 0
+  fi
+  IFS='|' read -r next old <<<"$left"
+  SWAP_DEF=$def SWAP_NEXT=$([ "$next" = t ] && echo true || echo false) SWAP_OLD=$([ "$old" = t ] && echo true || echo false)
+}
+
+swap_at() { if [ -n "$1" ]; then hold_at "$1"; fi; }
+
+swap_line_at() {
+  local re='time["=:]+([0-9][0-9TZ:.+-]*)' s
+  [[ $1 =~ $re ]] && s=$(date -u -d "${BASH_REMATCH[1]}" +%s 2>/dev/null) && echo "$s"
+}
+
+swap_post() {
+  local dir=$RUN_DIR/steps/shape step=/work/steps/shape start_s="" end_s="" fail_s="" lb=null
+  [ -z "$SWAP_START_LINE" ] || start_s=$(swap_line_at "$SWAP_START_LINE") || start_s=""
+  [ -z "$SWAP_END_LINE" ] || end_s=$(swap_line_at "$SWAP_END_LINE") || end_s=""
+  [ -z "$SWAP_FAIL_LINE" ] || fail_s=$(swap_line_at "$SWAP_FAIL_LINE") || fail_s=""
+  if [ "$SWAP_MODE" = swap ] && [ "$SWAP_ENDED" != built ] && [ -n "$start_s" ] && [ -n "$SWAP_STOPPED_S" ]; then
+    lb=$((SWAP_STOPPED_S - start_s))
+  fi
+  # shellcheck disable=SC2016 # jq's variables
+  jq -n --arg mode "$SWAP_MODE" --arg asked "$SWAP_ASKED_AT" --arg up "$(swap_at "$SWAP_SCALE_UP_S")" --argjson pods "$SWAP_PODS_SEEN" \
+    --arg bs "$(swap_at "$SWAP_BACK_START_S")" --arg be "$(swap_at "$SWAP_BACK_END_S")" --argjson times "$SWAP_PSQL_TIMES" --arg read "$SWAP_BACK_READ" \
+    --arg main "$SWAP_MAIN_READ" --arg bound "$(swap_at "$SWAP_BOUND_END_S")" --argjson bound_s "$SWAP_BOUND_SECONDS" \
+    --arg sl "$SWAP_START_LINE" --arg sa "$(swap_at "$start_s")" --arg el "$SWAP_END_LINE" --arg ea "$(swap_at "$end_s")" \
+    --arg fl "$SWAP_FAIL_LINE" --arg fa "$(swap_at "$fail_s")" --arg stopped "$(swap_at "$SWAP_STOPPED_S")" --arg def "$SWAP_DEF" \
+    --argjson next "$SWAP_NEXT" --argjson old "$SWAP_OLD" --arg ended "$SWAP_ENDED" --arg at "$(swap_at "$SWAP_ENDED_S")" --arg why "$SWAP_WHY" --argjson lb "$lb" '
+    def t: if . == "" then null else . end;
+    def line($l; $a): if $l == "" then null else {at: ($a | t), line: $l} end;
+    {mode: $mode, asked_at: ($asked | t), scale_up_at: ($up | t), servers: $pods,
+     index_back: (if $bs == "" then null else {started_at: $bs, ended_at: ($be | t), psql_times: $times, read: $read, ok: ($read == $main)} end),
+     bound_s: $bound_s, bound_end: ($bound | t), build_start: line($sl; $sa), build_end: line($el; $ea), build_failure: line($fl; $fa),
+     replay_stopped_at: ($stopped | t), search_items_search: ($def | t), search_items_search_next: $next, search_items_search_old: $old,
+     ended: $ended, ended_at: ($at | t), why: $why, cut: ($mode == "swap" and $ended != "built"), build_lower_bound_s: $lb}' >"$dir/$SWAP_FILE" ||
+    die "shape: writing $dir/$SWAP_FILE failed"
+  runner_put "$dir/$SWAP_FILE" "$step/$SWAP_FILE"
+  if [ -n "$SWAP_SCALE_UP_S" ] && [ -s "$dir/$KEPT_PERIODS_FILE" ] && ((SWAP_SERVERS_STOPPED_S > SWAP_SCALE_UP_S)); then
+    # shellcheck disable=SC2016 # jq's variables
+    jq --arg from "$(hold_at "$SWAP_SCALE_UP_S")" --arg to "$(hold_at "$SWAP_SERVERS_STOPPED_S")" --argjson pods "$SWAP_PODS_SEEN" \
+      --arg killed "$REPLAY_KILLED_POD" --arg kat "$REPLAY_KILLED_AT" \
+      '. + [{name: "swap_index", from: $from, to: $to, logs: "swap-", ends: "planned_stop", gap_after_s: 0,
+        pods: [$pods[] | {pod, started_at, restarts} + (if .pod == $killed then {stopped_at: $kat} else {} end)]}]' \
+      "$dir/$KEPT_PERIODS_FILE" >"$dir/$KEPT_PERIODS_FILE.new" && mv -- "$dir/$KEPT_PERIODS_FILE.new" "$dir/$KEPT_PERIODS_FILE" ||
+      die "shape: adding the swap to $dir/$KEPT_PERIODS_FILE failed"
+  fi
+  step_job_files shape "$SWAP_FILE"
+  note "shape: the index swap ended ($SWAP_ENDED): $SWAP_WHY; $SWAP_FILE: $(jq -c '{index_back, bound_end, build_start, build_end, build_failure, replay_stopped_at, search_items_search, search_items_search_next, search_items_search_old, cut, build_lower_bound_s}' "$dir/$SWAP_FILE")"
+}
+
+swap_run() {
+  rm -f -- "$RUN_DIR/$HUB_STORE_RESERVE"
+  printf '%s\n' "$SWAP_STEP" >"$RUN_DIR/$HUB_STORE_CUT_STEP" || die "shape: writing $RUN_DIR/$HUB_STORE_CUT_STEP failed"
+  AFTER_HOUR_SEEN=" " AFTER_HOUR_STREAM_PIDS=() SWAP_PODS_SEEN='[]' REPLAY_KILLED_POD="" REPLAY_KILLED_AT=""
+  note "shape: the index swap ($SWAP_MODE): the head's servers start again with no load, and it goes on once each is ready and has logged no build"
+  isolated swap_stand_ins
+  if ((ISOLATED_RC != 0)); then
+    swap_end servers_failed "the stub embedder or the Legion daemons' stand-in, which the servers' background work calls, did not start (exit $ISOLATED_RC, above)"
+  else
+    SWAP_SCALE_UP_S=$(now)
+    isolated after_hour_servers_up
+    ((ISOLATED_RC == 0)) || swap_end servers_failed "the head's servers' start failed (exit $ISOLATED_RC, above)"
+  fi
+  [ -n "$SWAP_ENDED" ] || swap_servers_ready
+  [ -n "$SWAP_ENDED" ] || swap_cut_seen || swap_index_back
+  [ -n "$SWAP_ENDED" ] || swap_cut_seen || :
+  runner_stop stub-embed-swap TERM || note "shape: stopping the index swap's stub embedder returned non-zero"
+  runner_stop stub-legion-swap TERM || note "shape: stopping the index swap's Legion daemons' stand-in returned non-zero"
+  if [ -z "$SWAP_ENDED" ] && [ "$SWAP_MODE" = swap ]; then
+    swap_replay
+  else
+    [ -n "$SWAP_ENDED" ] || swap_end first_commands "the dry run's host runs the swap's first commands alone, with no replay"
+    isolated dispatch_stop
+    ((ISOLATED_RC == 0)) || note "shape: stopping the index swap's servers did not complete (exit $ISOLATED_RC)"
+  fi
+  SWAP_SERVERS_STOPPED_S=$(now)
+  after_hour_streams_stop
+  rm -f -- "$RUN_DIR/$HUB_STORE_CUT_STEP"
+  swap_reads
+  swap_post
+}
+
 shape_warmup_plan() {
   SHAPE_CACHE_ON=""
   [ "$(jq -r '.dataCacheEnabled == true' "$RUN_DIR/instance.json")" = true ] || return 0
@@ -11161,10 +11504,10 @@ shape_store_short() {
   [ -s "$readings" ] || return 1
   seconds=$(($(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}") + SHAPE_PREWARM_SECONDS))
   # shellcheck disable=SC2016
-  jq -rs -e --argjson pct "$HUB_STORE_STOP_PCT" --argjson s "$seconds" --arg id "$1" '
+  jq -rs -e --argjson pct "$HUB_STORE_STOP_PCT" --argjson s "$seconds" --arg id "$1" --argjson reserve "$(cat -- "$RUN_DIR/$HUB_STORE_RESERVE" 2>/dev/null || echo 0)" '
     [group_by(.pod)[] | map(select(has("error") | not)) | sort_by(.at) | select(length >= 2) | first as $f | last as $l
       | (($l.at | fromdateiso8601) - ($f.at | fromdateiso8601)) as $dt | select($dt > 0)
-      | {pod: $l.pod, room: ($l.size_bytes * $pct / 100 - $l.used_bytes), need: (($l.used_bytes - $f.used_bytes) * $s / $dt | ceil)}
+      | {pod: $l.pod, room: ($l.size_bytes * $pct / 100 - $l.used_bytes - $reserve), need: (($l.used_bytes - $f.used_bytes) * $s / $dt | ceil)}
       | select(.need > .room)] | first // empty
     | "the hub'"'"'s store left cannot hold the step prewarm-\($id): \(.pod)'"'"'s growth so far writes \(.need) bytes over its \($s) s, and \(.room | floor) bytes are left below the store watch'"'"'s \($pct)% stop line"' \
     "$readings" 2>/dev/null
