@@ -106,11 +106,14 @@ const (
 )
 
 // headIdentityCheck is a write's headIdentity input (in), the answer on the row it read (first),
-// and whether the no-issue guard left its commits unread (guarded).
+// and whether the no-issue guard left its commits unread (guarded). judge is what a complete write
+// that carries no attribution check (the refresh) judges its credit with again where the locked row
+// changed (The recheck, step 4); nil where the write carries one.
 type headIdentityCheck struct {
 	in      identityIn
 	first   identityOut
 	guarded bool
+	judge   *headAttributionCheck
 }
 
 type headAttributionCheck struct {
@@ -722,8 +725,15 @@ func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int
 // repository it names.
 func recheckHeadWrite(ctx context.Context, tx pgx.Tx, head *PullRequestHead, locked storedHead) (bool, error) {
 	check := head.attributionCheck
-	judgeWith := func(facts attributionFacts, headRepo string) (bool, error) {
-		again, err := check.attributor.headAttribution(ctx, silentLog, tx, nil, facts, headRepo)
+	judgeWith := func(c headAttributionCheck, heldName, keptIssue string, held bool) (bool, error) {
+		facts, headRepo := c.facts, c.headRepo
+		if held {
+			if heldName != "" {
+				facts.Repo, headRepo = heldName, heldName
+			}
+			facts.keptIssue = keptIssue
+		}
+		again, err := c.attributor.headAttribution(ctx, silentLog, tx, nil, facts, headRepo)
 		if err != nil {
 			return false, markHeadNotStored(err)
 		}
@@ -738,7 +748,7 @@ func recheckHeadWrite(ctx context.Context, tx pgx.Tx, head *PullRequestHead, loc
 		if check == nil {
 			return false, nil
 		}
-		held, err := judgeWith(check.facts, check.headRepo)
+		held, err := judgeWith(*check, "", "", false)
 		return !held, err
 	}
 	again := identity.in
@@ -750,25 +760,22 @@ func recheckHeadWrite(ctx context.Context, tx pgx.Tx, head *PullRequestHead, loc
 		}
 	}
 	head.HeadRepo, head.HeadRepoID = second.writeName, second.writeID
-	if check == nil {
-		// A complete write that carries no attribution check (the refresh, whose credit
-		// leaveUnreadIfOvertaken judges again after the write) is still overtaken where its
-		// identity changed under the lock and the second call answers otherwise.
-		if !head.AttributionComplete || identityRecheck(identity.first, second, identity.in.stored, locked, identity.guarded,
-			func(string, string) bool { return true }) != recheckOvertaken {
+	judge := check
+	if judge == nil {
+		// A complete write that carries no attribution check (the refresh) stands on the row it read
+		// as today (leaveUnreadIfOvertaken judges its credit again after the write); where the locked
+		// row changed, it is judged again with the second call's heldName and keptIssue (step 4).
+		if !head.AttributionComplete {
 			return false, nil
 		}
-		head.HeadRepo, head.HeadRepoID, head.CheckedAt = locked.name, locked.id, nil
-		return true, nil
+		judge = identity.judge
 	}
 	var judgeErr error
 	judged := func(heldName, keptIssue string) bool {
-		facts, headRepo := check.facts, check.headRepo
-		if heldName != "" {
-			facts.Repo, headRepo = heldName, heldName
+		if judge == nil || check == nil && identity.in.stored.sameRow(locked) {
+			return true
 		}
-		facts.keptIssue = keptIssue
-		held, err := judgeWith(facts, headRepo)
+		held, err := judgeWith(*judge, heldName, keptIssue, true)
 		judgeErr = errors.Join(judgeErr, err)
 		return held
 	}
@@ -3566,6 +3573,9 @@ func (a *Attributor) readPullRequestHead(
 	// (leaveUnreadIfOvertaken) judges with those keys, which facts carry.
 	facts.CommitMessages = attributed.messages
 	head := read.identified(headRow(repoFull, "", payload, attributed, &now, ReadIDOf(ctx), now), attributed.guarded)
+	if head.identity != nil {
+		head.identity.judge = &headAttributionCheck{attributor: a, facts: facts, headRepo: headRepo}
+	}
 	// An unanswered history leaves the row unread, so a pass reads it again: the head refresh a row
 	// with no read_via, the parent pull requests step a merged parent row. An open parent row stays
 	// stamped, since that step reads it again a period on whatever its read left.

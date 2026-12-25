@@ -255,7 +255,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			}
 		}
 		p.check.Results = newestResultsFirst(p.check.Results)
-		p.check.CI = ciAt(*p.check, p.name, reader.at, p.heads, atHead, words)
+		p.check.CI = ciAt(*p.check, p.name, reader.at, gateHeadFirst(reader, p.heads), atHead, words)
 		answers[p.check.BlockID] = atHead
 	}
 	return answers, nil
@@ -656,6 +656,25 @@ func withNamedCommitHeads(heads []delivery.NewestHead, attributed []delivery.Att
 		}
 	}
 	return heads
+}
+
+// gateHeadFirst is heads with, in the gate, the pull request the gate reads for (gateOpenHeads)
+// first where it heads the named commit, so the check's answer there (ciAt) is that pull request's
+// head repository's at the commit: another repository's pull request at the same commit answers
+// its own head, not the gate's.
+func gateHeadFirst(reader *comparisonReader, heads []delivery.NewestHead) []delivery.NewestHead {
+	g := reader.gateHeads
+	if g == nil {
+		return heads
+	}
+	at := slices.IndexFunc(heads, func(head delivery.NewestHead) bool {
+		return head.Number == g.number && strings.EqualFold(head.Repo, g.repo) && head.HeadSHA == reader.at
+	})
+	if at <= 0 {
+		return heads
+	}
+	ordered := append([]delivery.NewestHead{heads[at]}, heads[:at]...)
+	return append(ordered, heads[at+1:]...)
 }
 
 // applyingCIHeads is, in a read at a named commit, the heads among heads that check applies to

@@ -684,9 +684,34 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			head.checks = append(head.checks, check.BlockID)
 			head.states = append(head.states, stateAtSubject(check, subject, reads[index].unproven[check.BlockID], read, proved, derived[check.BlockID][subject.head]))
 		}
-		computed.heads = append(computed.heads, head)
+		computed.heads = withHeadStates(computed.heads, head)
 	}
 	return computed, nil
+}
+
+// withHeadStates adds head's states to heads, merged into the entry of its key (repo, head) where
+// another head repository's subject at that commit already has one: the pull requests are both
+// subjects', and a check both publish keeps the state of the subject of the lower pull request
+// number, which subjectsOf orders first.
+func withHeadStates(heads []headStates, head headStates) []headStates {
+	at := slices.IndexFunc(heads, func(held headStates) bool { return held.repo == head.repo && held.head == head.head })
+	if at < 0 {
+		return append(heads, head)
+	}
+	merged := &heads[at]
+	for _, number := range head.pullRequests {
+		if !slices.Contains(merged.pullRequests, number) {
+			merged.pullRequests = append(merged.pullRequests, number)
+		}
+	}
+	slices.Sort(merged.pullRequests)
+	for index, check := range head.checks {
+		if !slices.Contains(merged.checks, check) {
+			merged.checks = append(merged.checks, check)
+			merged.states = append(merged.states, head.states[index])
+		}
+	}
+	return heads
 }
 
 func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, unproven bool, read checkStateCI, proved bool, derivedThere []displaymodel.CheckResult) checkStateAt {
@@ -785,7 +810,10 @@ func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) st
 }
 
 func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
-	type subjectKey struct{ repo, head string }
+	// A subject is one head repository's pull requests of one repository at one commit: two forks'
+	// pull requests of one parent at a commit are two subjects, each with its own applicability and
+	// CI, and compute publishes them under the one key (repo, head).
+	type subjectKey struct{ repo, headRepo, head string }
 	type pullKey struct {
 		repo   string
 		number int
@@ -794,10 +822,10 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 	unproven := map[pullKey]bool{}
 	var order []subjectKey
 	add := func(repo, headRepo, head, branch, headRef string, number int, isFormer bool) {
-		key := subjectKey{strings.ToLower(repo), head}
+		key := subjectKey{strings.ToLower(repo), strings.ToLower(cmp.Or(headRepo, repo)), head}
 		subject, held := grouped[key]
 		if !held {
-			subject = &checkStateSubject{repo: key.repo, headRepo: strings.ToLower(cmp.Or(headRepo, repo)), head: key.head}
+			subject = &checkStateSubject{repo: key.repo, headRepo: key.headRepo, head: key.head}
 			grouped[key] = subject
 			order = append(order, key)
 		}
@@ -854,11 +882,26 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 			add(f.repo, f.headRepo, f.head, f.branch, f.headRef, f.number, true)
 		}
 	}
+	lowest := func(key subjectKey) int {
+		low := 0
+		for _, pr := range grouped[key].pullRequests {
+			if low == 0 || pr.number < low {
+				low = pr.number
+			}
+		}
+		return low
+	}
 	slices.SortFunc(order, func(a, b subjectKey) int {
 		if byRepo := strings.Compare(a.repo, b.repo); byRepo != 0 {
 			return byRepo
 		}
-		return strings.Compare(a.head, b.head)
+		if byHead := strings.Compare(a.head, b.head); byHead != 0 {
+			return byHead
+		}
+		if byNumber := lowest(a) - lowest(b); byNumber != 0 {
+			return byNumber
+		}
+		return strings.Compare(a.headRepo, b.headRepo)
 	})
 	subjects := make([]checkStateSubject, 0, len(order))
 	for _, key := range order {

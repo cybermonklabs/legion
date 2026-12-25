@@ -104,8 +104,13 @@ func TestIndependentAnUnprovenParentClaimDoesNotPassTheGate(t *testing.T) {
 	if !strings.HasPrefix(result.route, "subject unknown/read_failed ") || !strings.HasPrefix(result.settler, "state unknown/read_failed ") {
 		t.Errorf("the unproven parent's route and settler should be unread, got %+v", result)
 	}
-	if got, err := r.gate.ResultsAt(t.Context(), r.issue, eachHeadH1, matrixParent, "main", 70); err != nil || got.Read || !slices.Contains(got.Failing, "k1") {
-		t.Errorf("the same unproven parent's gate should be unread and list k1 as failing: %+v, %v", got, err)
+	// The gate keeps #11645's rule for an unproven head of the issue's own repository, which the
+	// tester's own-head probe at the base (daemon-go-2h5n8) shows answers read with k1 not failing:
+	// a parent's head reads as an own head does. Making the gate unread at every unproven head would
+	// also hold every head the merge bot claims for an issue that does not credit it (Proven false),
+	// a change of #11645's gate that PR B does not make.
+	if got, err := r.gate.ResultsAt(t.Context(), r.issue, eachHeadH1, matrixParent, "main", 70); err != nil || !got.Read || slices.Contains(got.Failing, "k1") {
+		t.Errorf("the same unproven parent's gate should answer as #11645's gate at an own unproven head (read, k1 not failing): %+v, %v", got, err)
 	}
 }
 

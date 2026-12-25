@@ -363,18 +363,18 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 				continue
 			}
 			j.head.issue, j.head.state, j.head.complete = head.issue, head.state, head.complete
-			// The pass calls headIdentity again on the locked head row; where its answer differs
-			// from the first call's, it writes nothing for the row this time.
-			if j.identified {
-				again := j.in
-				again.stored = head.stored
-				if head.issue != nil {
-					again.stored.issueKey = *head.issue
-				}
-				if headIdentity(again) != j.out {
-					j.locked = false
-					continue
-				}
+			// The pass calls headIdentity again on the locked rows, with the input storedPassIdentity
+			// builds from them, so a head row that records a fork only under the lock (S11's override)
+			// is judged by it; where the input or the answer differs from the first call's, it writes
+			// nothing for the row this time.
+			lockedHead := head.stored
+			if head.issue != nil {
+				lockedHead.issueKey = *head.issue
+			}
+			in, identified := storedPassIdentity(j.repo, row.headRepo, lockedHead)
+			if identified != j.identified || identified && (!strings.EqualFold(in.headName, j.in.headName) || headIdentity(in) != j.out) {
+				j.locked = false
+				continue
 			}
 		}
 	}
