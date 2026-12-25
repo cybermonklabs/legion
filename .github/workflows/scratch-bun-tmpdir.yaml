@@ -110,11 +110,21 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          bazel query 'tests(rdeps(//..., //bazel/bun:runner.sh))' --output=label > "$RUNNER_TEMP/reached.txt"
-          printf 'scratch: %s tests reach //bazel/bun:runner.sh\n' "$(wc -l < "$RUNNER_TEMP/reached.txt")"
-          grep -E '^//bazel/' "$RUNNER_TEMP/reached.txt" | sed 's/^/scratch: reached /' || :
-          bazel query 'attr(size, small, tests(rdeps(//bazel/..., //bazel/bun:runner.sh)))' --output=label | sed 's/^/scratch: small under bazel: /'
-          bazel query 'attr(size, small, tests(rdeps(//bazel/..., //bazel/bun:runner.sh)))' --output=label > "$RUNNER_TEMP/reached-small.txt"
+          snapshots=$(mktemp -d "$RUNNER_TEMP/bun-reached-base.XXXXXX")
+          export LEGION_BASE_SNAPSHOTS=$snapshots/snapshots
+          python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$LEGION_BASE_SNAPSHOTS"
+          status=0
+          git grep -l -E '//bazel/bun:defs[.]bzl|runner[.]sh' -- 'bazel/**/BUILD.bazel' > "$RUNNER_TEMP/bun-reached-builds.txt" || status=$?
+          if ((status > 1)); then exit "$status"; fi
+          universe=()
+          while IFS= read -r build; do universe+=("//${build%/BUILD.bazel}:*"); done < "$RUNNER_TEMP/bun-reached-builds.txt"
+          ((${#universe[@]} > 0)) || { echo 'No Bazel BUILD file declares the Bun macros or runner' >&2; exit 1; }
+          printf 'scratch: source-derived universe %s\n' "${universe[*]}"
+          query="tests(rdeps(set(${universe[*]}), //bazel/bun:runner.sh))"
+          bazel query "$query" --output=label > "$RUNNER_TEMP/reached.txt"
+          printf 'scratch: reached under bazel: %s\n' "$(wc -l < "$RUNNER_TEMP/reached.txt")"
+          cat "$RUNNER_TEMP/reached.txt"
+          bazel query "attr(size, small, $query)" --output=label > "$RUNNER_TEMP/reached-small.txt"
           if [[ -s "$RUNNER_TEMP/reached-small.txt" ]]; then
             bazel test --config=ci --remote_upload_local_results=false --nocache_test_results --test_output=all \
               "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND" \
