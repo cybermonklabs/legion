@@ -113,9 +113,13 @@ func (held *repositoryHeads) shaOf(repository string, number int) string {
 }
 
 type pull struct {
-	head   string
-	closed bool
-	merged *merged
+	head    string
+	closed  bool
+	merged  *merged
+	title   string
+	author  string
+	headRef string
+	baseRef string
 }
 
 func (f *Fake) pullOf(full string, number int) pull {
@@ -123,7 +127,10 @@ func (f *Fake) pullOf(full string, number int) pull {
 	defer f.headsMu.RUnlock()
 	if h := f.histories[strings.ToLower(full)]; h != nil && h.pulls[number] != nil {
 		told := h.pulls[number]
-		answer := pull{head: h.head(told).sha, closed: told.state == pullClosed}
+		answer := pull{
+			head: h.head(told).sha, closed: told.state == pullClosed, title: told.title, author: told.author,
+			headRef: told.headRef, baseRef: cmp.Or(told.baseRef, h.defaultBranch),
+		}
 		if told.state == pullMerged {
 			fact := h.merged(told)
 			answer.merged = &fact

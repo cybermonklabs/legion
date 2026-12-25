@@ -20,7 +20,11 @@ const (
 
 const historyBodyLimit = 1 << 28
 
-const comparePerPage = 250
+const (
+	compareUnpaged     = 250
+	comparePerPage     = 250
+	comparePerPageMost = 1000
+)
 
 type historyModel struct {
 	name          string
@@ -372,28 +376,45 @@ func (c *call) toldRepository() (answer, bool) {
 	})
 }
 
+func (h *historyModel) lacksRef(ref string) bool {
+	_, held := h.resolve(ref)
+	return !held && !wholeSHA.MatchString(ref)
+}
+
+func gitHubRefusal(status int, message, documentation string) answer {
+	return jsonAnswer(status, map[string]string{
+		"message": message, "documentation_url": "https://docs.github.com/rest/" + documentation, "status": strconv.Itoa(status),
+	})
+}
+
 func (c *call) toldCommit() (answer, bool) {
 	full := c.repository()
+	ref := c.params["ref"]
 	return c.fake.readHistory(full, func(h *historyModel) (answer, bool) {
-		at, held := h.resolve(c.params["ref"])
-		if !held {
-			return answer{}, false
-		}
-		if strings.Contains(c.request.Header.Get("Accept"), "vnd.github.sha") {
+		at, held := h.resolve(ref)
+		switch {
+		case held && strings.Contains(c.request.Header.Get("Accept"), "vnd.github.sha"):
 			return answer{status: http.StatusOK, body: []byte(h.ancestry.commits[at].sha), header: http.Header{"Content-Type": {"application/vnd.github.sha; charset=utf-8"}}}, true
+		case held:
+			return jsonAnswer(http.StatusOK, h.restCommit(full, at)), true
+		case h.lacksRef(ref):
+			return gitHubRefusal(http.StatusUnprocessableEntity, "No commit found for SHA: "+ref, "commits/commits#get-a-commit"), true
 		}
-		return jsonAnswer(http.StatusOK, h.restCommit(full, at)), true
+		return answer{}, false
 	})
 }
 
 func (c *call) toldGitCommit() (answer, bool) {
 	full := c.repository()
+	sha := c.params["sha"]
 	return c.fake.readHistory(full, func(h *historyModel) (answer, bool) {
-		at, held := h.ancestry.bySHA[c.params["sha"]]
-		if !held {
-			return answer{}, false
+		if at, held := h.ancestry.bySHA[sha]; held {
+			return jsonAnswer(http.StatusOK, h.gitCommit(full, at)), true
 		}
-		return jsonAnswer(http.StatusOK, h.gitCommit(full, at)), true
+		if !wholeSHA.MatchString(sha) {
+			return gitHubRefusal(http.StatusNotFound, "Not Found", "git/commits#get-a-commit-object"), true
+		}
+		return answer{}, false
 	})
 }
 
@@ -401,7 +422,7 @@ func (c *call) toldBranch() (answer, bool) {
 	return c.fake.readHistory(c.repository(), func(h *historyModel) (answer, bool) {
 		tip, held := h.branches[c.params["branch"]]
 		if !held {
-			return answer{}, false
+			return gitHubRefusal(http.StatusNotFound, "Not Found", "git/refs#get-a-reference"), true
 		}
 		return jsonAnswer(http.StatusOK, map[string]any{
 			"ref": "refs/heads/" + c.params["branch"], "object": map[string]string{"sha": tip, "type": "commit"},
@@ -416,6 +437,9 @@ func (c *call) toldComparison() (answer, bool) {
 		return answer{}, false
 	}
 	return c.fake.readHistory(full, func(h *historyModel) (answer, bool) {
+		if h.lacksRef(base) || h.lacksRef(head) {
+			return gitHubRefusal(http.StatusNotFound, "Not Found", "commits/commits#compare-two-commits"), true
+		}
 		from, held := h.resolve(base)
 		to, alsoHeld := h.resolve(head)
 		if !held || !alsoHeld {
@@ -434,7 +458,7 @@ func (c *call) toldComparison() (answer, bool) {
 		case found.behind > 0:
 			status = "behind"
 		}
-		first, last, link := paginateBy(c.request, len(found.ahead), comparePerPage, comparePerPage)
+		first, last, link := comparisonPage(c.request, len(found.ahead))
 		commits := make([]any, 0, last-first)
 		for _, at := range found.ahead[first:last] {
 			commits = append(commits, h.restCommit(full, at))
@@ -484,8 +508,15 @@ func (c *call) toldPullCommits() (answer, bool) {
 
 func (c *call) toldCommitPulls() (answer, bool) {
 	full := c.repository()
+	ref := c.params["sha"]
 	return c.fake.readHistory(full, func(h *historyModel) (answer, bool) {
-		numbers := h.pullsOf[c.params["sha"]]
+		if h.lacksRef(ref) {
+			return gitHubRefusal(http.StatusUnprocessableEntity, "No commit found for SHA: "+ref, "commits/commits#list-pull-requests-associated-with-a-commit"), true
+		}
+		var numbers []int
+		if at, held := h.resolve(ref); held {
+			numbers = h.pullsOf[h.ancestry.commits[at].sha]
+		}
 		first, last, link := paginate(c.request, len(numbers))
 		list := make([]any, 0, last-first)
 		for _, number := range numbers[first:last] {
@@ -493,4 +524,12 @@ func (c *call) toldCommitPulls() (answer, bool) {
 		}
 		return withLink(jsonAnswer(http.StatusOK, list), link), true
 	})
+}
+
+func comparisonPage(r *http.Request, total int) (first, last int, link string) {
+	query := r.URL.Query()
+	if !query.Has("per_page") && !query.Has("page") {
+		return max(total-compareUnpaged, 0), total, ""
+	}
+	return paginateBy(r, total, comparePerPage, comparePerPageMost)
 }

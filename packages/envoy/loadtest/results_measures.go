@@ -61,7 +61,7 @@ func resultsMeasures(in judgeInput) []measure {
 		l := limit
 		return measure{ID: id, Unit: unit, Limit: &l, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: reason}
 	}
-	history := in.ResultsHistory != nil
+	history := in.ResultsHistory != nil && !in.ResultsHistory.FillOnly
 	var out []measure
 	if in.Window.Unmeasured {
 		if in.ResultsMix {

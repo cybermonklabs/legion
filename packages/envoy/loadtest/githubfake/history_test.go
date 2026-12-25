@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
@@ -202,7 +204,7 @@ func (b *historyBuilder) checkComparison(t *testing.T, got comparisonAnswer, fro
 // does: the status, the counts of the commits each side holds that the other does not, the best
 // common ancestor as the merge base, and the commits the head holds that the base does not, oldest
 // first with their messages, parents and dates; the same pair read from many readers at once
-// answers alike. A side the history does not hold answers as a fake told no history answers.
+// answers alike. A side that is a whole sha the history lacks answers as a fake told no history.
 func TestAToldHistoryComparesAsGitHubDoes(t *testing.T) {
 	t.Parallel()
 	b := newHistoryBuilder()
@@ -239,12 +241,12 @@ func TestAToldHistoryComparesAsGitHubDoes(t *testing.T) {
 		}
 	}
 	madeUp := strings.Repeat("ab", 20)
-	for _, pair := range [][2]string{{"main", madeUp}, {madeUp, a}, {"no-such-branch", madeUp}} {
+	for _, pair := range [][2]string{{"main", madeUp}, {madeUp, a}} {
 		path := "/repos/acme/widgets/compare/" + pair[0] + "..." + pair[1]
 		_, told := call(t, http.MethodGet, base+path, token, nil, nil)
 		_, before := call(t, http.MethodGet, untold+path, mint(t, untold, "acme/widgets"), nil, nil)
 		if !bytes.Equal(told, before) {
-			t.Errorf("compare %s...%s, a side the history does not hold, answered %s; want the answer of a fake told no history, %s", pair[0], pair[1], told, before)
+			t.Errorf("compare %s...%s, a whole sha the history lacks on one side, answered %s; want the answer of a fake told no history, %s", pair[0], pair[1], told, before)
 		}
 	}
 	want := map[[2]string]string{}
@@ -279,10 +281,13 @@ func TestAToldHistoryComparesAsGitHubDoes(t *testing.T) {
 	readers.Wait()
 }
 
-// A comparison lists at most 250 commits a page, 250 where the read names no page size, with
-// GitHub's Link header to the next and last pages, and the commits of every page together are
-// the commits the head holds and the base does not, oldest first.
-func TestAComparisonPagesItsCommits(t *testing.T) {
+// A comparison lists its commits oldest first as GitHub's did when read on cybermonklabs/legion
+// with 399 and 1,599 commits between the sides: a read naming neither per_page nor page answers the
+// newest 250 with no Link header; a read naming either answers per_page a page (250 where it names
+// none) with the Link header to the next and last pages, and a per_page above the commits lists
+// them all. The commits of every page together are the commits the head holds and the base does
+// not.
+func TestAComparisonPagesItsCommitsAsGitHubDoes(t *testing.T) {
 	t.Parallel()
 	b := newHistoryBuilder()
 	names := []string{"c0"}
@@ -297,18 +302,33 @@ func TestAComparisonPagesItsCommits(t *testing.T) {
 		Repository: "acme/widgets", DefaultBranch: "main", Commits: b.commits, Branches: map[string]string{"main": last},
 	})
 	token := mint(t, base, "acme/widgets")
-	ahead := len(b.expect(first, last).ahead)
+	ahead := make([]string, 0, len(names)-1)
+	for _, name := range names[1:] {
+		ahead = append(ahead, b.shas[name])
+	}
+	const unpaged = 250
 	for _, row := range []struct {
-		query string
-		count int
-		next  bool
+		query      string
+		want       []string
+		bare, next bool
 	}{
-		{"", 250, true}, {"?page=2", ahead - 250, false}, {"?per_page=1000", 250, true}, {"?per_page=100&page=3", ahead - 200, false},
-		{"?per_page=1&page=2", 1, true},
+		{"", ahead[len(ahead)-unpaged:], true, false},
+		{"?page=1", ahead[:unpaged], false, true},
+		{"?page=2", ahead[unpaged:], false, false},
+		{"?per_page=" + strconv.Itoa(2*len(ahead)), ahead, false, false},
+		{"?per_page=100&page=3", ahead[200:], false, false},
+		{"?per_page=7&page=2", ahead[7:14], false, true},
+		{"?per_page=1&page=2", ahead[1:2], false, true},
 	} {
 		got, header := compareOf(t, base, token, "acme/widgets", first, last, row.query)
-		if len(got.Commits) != row.count || strings.Contains(header.Get("Link"), `rel="next"`) != row.next || got.AheadBy != ahead {
-			t.Errorf("compare%s listed %d commits of %d with the Link %q; want %d, a next page %t", row.query, len(got.Commits), got.AheadBy, header.Get("Link"), row.count, row.next)
+		var listed []string
+		for _, commit := range got.Commits {
+			listed = append(listed, commit.SHA)
+		}
+		link := header.Get("Link")
+		if !slices.Equal(listed, row.want) || row.bare && link != "" || strings.Contains(link, `rel="next"`) != row.next || got.AheadBy != len(ahead) {
+			t.Errorf("compare%s listed %d of %d commits with the Link %q; want %d, from the %dth, no Link %t, a next page %t",
+				row.query, len(listed), got.AheadBy, link, len(row.want), slices.Index(ahead, row.want[0]), row.bare, row.next)
 		}
 	}
 	var listed []string
@@ -321,12 +341,8 @@ func TestAComparisonPagesItsCommits(t *testing.T) {
 			break
 		}
 	}
-	want := make([]string, 0, len(names)-1)
-	for _, name := range names[1:] {
-		want = append(want, b.shas[name])
-	}
-	if !slices.Equal(listed, want) {
-		t.Errorf("the pages of compare listed %d commits; want the %d after the base, oldest first", len(listed), len(want))
+	if !slices.Equal(listed, ahead) {
+		t.Errorf("the pages of compare listed %d commits; want the %d after the base, oldest first", len(listed), len(ahead))
 	}
 }
 
@@ -712,8 +728,8 @@ func setOf(list []string) map[string]bool {
 // names every one of its names (or any, with match any), each name a whole segment or run of
 // segments; while it has answered fewer than its Times, it answers its Status in place of the
 // read, counted under the request's class and charged to no installation, and then answers
-// as before. Arming a rule again under its ID starts its counts anew; a rule the fake cannot match
-// is refused.
+// as before. Arming a rule again under its ID starts its counts anew; a rule the fake cannot match,
+// and a rule with a Status that it would answer no times, is refused.
 func TestARuleRefusesOnceThenAnswersAndCountsWhatItMatched(t *testing.T) {
 	t.Parallel()
 	const compare = "GET /repos/{owner}/{repo}/compare/{basehead}"
@@ -781,6 +797,7 @@ func TestARuleRefusesOnceThenAnswersAndCountsWhatItMatched(t *testing.T) {
 		{ID: "repository", Class: compare, Repository: "widgets", Names: []string{s1}},
 		{ID: "any", Class: compare, Repository: "acme/widgets", Match: githubfake.RuleMatchAny},
 		{ID: "status", Class: compare, Repository: "acme/widgets", Names: []string{s1}, Status: http.StatusOK, Times: 1},
+		{ID: "never", Class: compare, Repository: "acme/widgets", Names: []string{s1}, Status: http.StatusBadGateway},
 	} {
 		if response, body := call(t, http.MethodPost, base+githubfake.RulesPath, "", refused, nil); response.StatusCode != http.StatusBadRequest {
 			t.Errorf("POST %s %+v answered %d %s; want 400", githubfake.RulesPath, refused, response.StatusCode, body)
@@ -788,71 +805,151 @@ func TestARuleRefusesOnceThenAnswersAndCountsWhatItMatched(t *testing.T) {
 	}
 }
 
-// Each request is counted under the dependency of a results answer it reads: a head's CI, a
-// commit's pull requests, the default branch, a pull request's merge state, commit messages,
-// whether a branch holds a commit, a comparison of two fixed commits, the App's token path, or
-// none of them; DependencyOf names the same for each, and every dependency is in the counts from
-// the start. The fake's own paths count nothing.
-func TestEachRequestCountsUnderItsDependency(t *testing.T) {
+type dependencyDelta map[string]int
+
+func dependenciesSince(before, after githubfake.Counts) dependencyDelta {
+	delta := dependencyDelta{}
+	for dependency, count := range after.Dependencies {
+		if moved := count - before.Dependencies[dependency]; moved != 0 {
+			delta[dependency] = moved
+		}
+	}
+	return delta
+}
+
+// Each read the server's own GitHub client makes for a results answer is counted under the fact it
+// reads: a head's CI, a commit's pull requests, the repository's default branch, a pull request's
+// merge state and commit messages, a commit, whether a branch holds a commit (a comparison of a
+// branch and a commit, and the branch's own ref), a comparison of two fixed commits (the merge
+// hold), and the App's token path. A read that mints its own token may add token-path sends and
+// nothing else. Each dependency is in a new fake's counts at 0.
+func TestEachServerReadCountsUnderTheFactItReads(t *testing.T) {
 	t.Parallel()
 	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone, Sample: sampleOf(nil, 2)})
 	start := countsOf(t, base)
-	if len(start.Dependencies) != 9 {
-		t.Errorf("a new fake's counts hold the dependencies %v; want each of the nine at 0", start.Dependencies)
-	}
-	for dependency, count := range start.Dependencies {
-		if count != 0 {
-			t.Errorf("a new fake counted %d under %s; want 0", count, dependency)
+	client := appClient(t, base)
+	token := mint(t, base, "acme/widgets")
+	ctx := t.Context()
+	s1, s2 := strings.Repeat("a1", 20), strings.Repeat("b2", 20)
+	tokenOf := func() (string, error) { return token, nil }
+	for _, row := range []struct {
+		read string
+		want []string
+		send func() error
+	}{
+		{"CommitCheckRuns", []string{githubfake.DependencyCI}, func() error {
+			_, err := client.CommitCheckRuns(ctx, token, "acme", "widgets", s1, 10, nil)
+			return err
+		}},
+		{"CommitCheckSuites", []string{githubfake.DependencyCI}, func() error {
+			_, err := client.CommitCheckSuites(ctx, token, "acme", "widgets", s1, 10, nil)
+			return err
+		}},
+		{"CommitStatuses", []string{githubfake.DependencyCI}, func() error {
+			_, err := client.CommitStatuses(ctx, token, "acme", "widgets", s1, 10, nil)
+			return err
+		}},
+		{"ListCommitPullRequests", []string{githubfake.DependencyCommitPulls}, func() error {
+			return client.ListCommitPullRequests(ctx, "acme", "widgets", s1, 10, nil, func([]byte) error { return nil })
+		}},
+		{"Repository", []string{githubfake.DependencyDefaultBranch}, func() error {
+			_, err := client.Repository(ctx, token, "acme", "widgets")
+			return err
+		}},
+		{"FetchPullRequest", []string{githubfake.DependencyMergeState, githubfake.DependencyCommitMessages}, func() error {
+			_, err := delivery.FetchPullRequest(ctx, clock.Real(), client, "acme", "widgets", 3)
+			return err
+		}},
+		{"PullRequestCommitMessages", []string{githubfake.DependencyCommitMessages}, func() error {
+			_, _, err := client.PullRequestCommitMessages(ctx, "acme", "widgets", 3, 10, 1<<20, tokenOf, nil)
+			return err
+		}},
+		{"GitCommit", []string{githubfake.DependencyCommitMessages}, func() error {
+			_, err := client.GitCommit(ctx, token, "acme", "widgets", s1)
+			return err
+		}},
+		{"HasCommit", []string{githubfake.DependencyCommitMessages}, func() error {
+			_, err := client.HasCommit(ctx, token, "acme", "widgets", s1)
+			return err
+		}},
+		{"CommitOnBranch of a branch", []string{githubfake.DependencyOnBranch}, func() error {
+			_, err := client.CommitOnBranch(ctx, token, "acme", "widgets", "main", s1)
+			return err
+		}},
+		{"Branch", []string{githubfake.DependencyOnBranch}, func() error {
+			_, err := client.Branch(ctx, token, "acme", "widgets", "main")
+			return err
+		}},
+		{"CommitOnBranch of two commits", []string{githubfake.DependencyFixedComparison}, func() error {
+			_, err := client.CommitOnBranch(ctx, token, "acme", "widgets", s1, s2)
+			return err
+		}},
+		{"RepositoryToken", []string{githubfake.DependencyToken}, func() error {
+			_, err := appClient(t, base).RepositoryToken(ctx, "acme", "widgets")
+			return err
+		}},
+	} {
+		for _, dependency := range row.want {
+			if count, present := start.Dependencies[dependency]; !present || count != 0 {
+				t.Errorf("a new fake's counts hold %s %t at %d; want it present at 0", dependency, present, count)
+			}
+		}
+		before := countsOf(t, base)
+		if err := row.send(); err != nil {
+			t.Fatalf("%s: %v", row.read, err)
+		}
+		delta := dependenciesSince(before, countsOf(t, base))
+		for _, dependency := range row.want {
+			if delta[dependency] < 1 {
+				t.Errorf("%s counted %v; want a send under %s", row.read, delta, dependency)
+			}
+		}
+		for dependency, count := range delta {
+			if !slices.Contains(row.want, dependency) && dependency != githubfake.DependencyToken {
+				t.Errorf("%s counted %d under %s; want only %v and the token path", row.read, count, dependency, row.want)
+			}
 		}
 	}
+}
+
+// A comparison counts as a comparison of two fixed commits only in the one shape a results read
+// may send, two whole shas asking per_page=1&page=2 and nothing else; two whole shas in any other
+// shape of fewer than 100 a page count apart from it; a comparison of 100 or more a page, or of
+// GitHub's 250 where it names no page, counts as commit messages; one of fewer a page with a branch
+// on a side counts as whether the branch holds the commit. DependencyOf names the same for each.
+// GraphQL counts as no dependency of a results answer, and the fake's own paths count nothing.
+func TestAComparisonCountsUnderTheShapeItAsks(t *testing.T) {
+	t.Parallel()
+	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone})
 	token := mint(t, base, "acme/widgets")
-	id := strconv.FormatInt(installationOf(t, base, "acme/widgets"), 10)
 	s1, s2 := strings.Repeat("a1", 20), strings.Repeat("b2", 20)
+	pair := "/repos/acme/widgets/compare/" + s1 + "..." + s2
 	for _, row := range []struct {
-		method, path, bearer string
-		want                 string
+		method, path string
+		want         string
 	}{
-		{"GET", "/repos/acme/widgets/commits/" + s1 + "/check-runs?filter=all", token, githubfake.DependencyCI},
-		{"GET", "/repos/acme/widgets/commits/" + s1 + "/check-suites", token, githubfake.DependencyCI},
-		{"GET", "/repos/acme/widgets/commits/" + s1 + "/status", token, githubfake.DependencyCI},
-		{"GET", "/repos/acme/widgets/actions/runs?head_sha=" + s1, token, githubfake.DependencyCI},
-		{"GET", "/repos/acme/widgets/actions/runs/12/attempts/1/jobs", token, githubfake.DependencyCI},
-		{"GET", "/repos/acme/widgets/commits/" + s1 + "/pulls", token, githubfake.DependencyCommitPulls},
-		{"GET", "/repos/acme/widgets", token, githubfake.DependencyDefaultBranch},
-		{"GET", "/repos/acme/widgets/pulls/3", token, githubfake.DependencyMergeState},
-		{"GET", "/repos/acme/widgets/pulls/3/commits?per_page=100", token, githubfake.DependencyCommitMessages},
-		{"GET", "/repos/acme/widgets/git/commits/" + s1, token, githubfake.DependencyCommitMessages},
-		{"GET", "/repos/acme/widgets/commits/" + s1, token, githubfake.DependencyCommitMessages},
-		{"GET", "/repos/acme/widgets/compare/" + s1 + "..." + s2 + "?per_page=100", token, githubfake.DependencyCommitMessages},
-		{"GET", "/repos/acme/widgets/compare/main..." + s1, token, githubfake.DependencyCommitMessages},
-		{"GET", "/repos/acme/widgets/compare/main..." + s1 + "?per_page=1&page=2", token, githubfake.DependencyOnBranch},
-		{"GET", "/repos/acme/widgets/compare/" + s1 + "...main?per_page=99", token, githubfake.DependencyOnBranch},
-		{"GET", "/repos/acme/widgets/compare/" + s1 + "..." + s2 + "?per_page=1&page=2", token, githubfake.DependencyFixedComparison},
-		{"POST", "/app/installations/" + id + "/access_tokens", appJWT, githubfake.DependencyToken},
-		{"GET", "/app/installations", appJWT, githubfake.DependencyToken},
-		{"GET", "/app/installations/" + id, appJWT, githubfake.DependencyToken},
-		{"GET", "/repos/acme/widgets/installation", appJWT, githubfake.DependencyToken},
-		{"GET", "/rate_limit", token, githubfake.DependencyOther},
-		{"GET", "/repos/acme/widgets/actions/runs/12/artifacts", token, githubfake.DependencyOther},
-		{"POST", "/repos/acme/widgets/check-runs", token, githubfake.DependencyOther},
+		{"GET", pair + "?per_page=1&page=2", githubfake.DependencyFixedComparison},
+		{"GET", pair + "?page=2&per_page=1", githubfake.DependencyFixedComparison},
+		{"GET", pair + "?per_page=99&page=1", "comparison_other_page"},
+		{"GET", pair + "?per_page=1", "comparison_other_page"},
+		{"GET", pair + "?per_page=1&page=2&direction=asc", "comparison_other_page"},
+		{"GET", pair + "?per_page=100", githubfake.DependencyCommitMessages},
+		{"GET", pair, githubfake.DependencyCommitMessages},
+		{"GET", "/repos/acme/widgets/compare/main..." + s1 + "?per_page=1&page=2", githubfake.DependencyOnBranch},
+		{"GET", "/repos/acme/widgets/compare/" + s1 + "...main?per_page=99", githubfake.DependencyOnBranch},
+		{"POST", "/graphql", githubfake.DependencyOther},
 	} {
 		before := countsOf(t, base)
 		var body any
 		if row.method == http.MethodPost {
-			body = map[string]any{}
+			body = map[string]string{"query": `{ repository(owner: "acme", name: "widgets") { nameWithOwner } }`}
 		}
-		if response, answered := call(t, row.method, base+row.path, row.bearer, body, nil); response.StatusCode >= 300 {
+		if response, answered := call(t, row.method, base+row.path, token, body, nil); response.StatusCode >= 300 {
 			t.Fatalf("%s %s answered %d %s", row.method, row.path, response.StatusCode, answered)
 		}
 		after := countsOf(t, base)
-		for dependency, count := range after.Dependencies {
-			want := 0
-			if dependency == row.want {
-				want = 1
-			}
-			if got := count - before.Dependencies[dependency]; got != want {
-				t.Errorf("%s %s counted %d under %s; want %d", row.method, row.path, got, dependency, want)
-			}
+		if delta := dependenciesSince(before, after); len(delta) != 1 || delta[row.want] != 1 {
+			t.Errorf("%s %s counted %v; want one send under %s", row.method, row.path, delta, row.want)
 		}
 		for class, byToken := range after.Requests {
 			if sum(byToken) == sum(before.Requests[class]) {
@@ -867,8 +964,8 @@ func TestEachRequestCountsUnderItsDependency(t *testing.T) {
 	for _, path := range []string{githubfake.CIMadePath, githubfake.MovesPath, githubfake.CountsPath} {
 		call(t, http.MethodGet, base+path, "", nil, nil)
 	}
-	if after := countsOf(t, base); !maps.Equal(after.Dependencies, before.Dependencies) || after.Unhandled != before.Unhandled {
-		t.Errorf("the fake's own paths counted %v and %d unhandled; want %v and %d", after.Dependencies, after.Unhandled, before.Dependencies, before.Unhandled)
+	if after := countsOf(t, base); len(dependenciesSince(before, after)) != 0 || after.Unhandled != before.Unhandled {
+		t.Errorf("the fake's own paths counted %v and %d unhandled; want nothing", dependenciesSince(before, after), after.Unhandled-before.Unhandled)
 	}
 }
 
@@ -993,5 +1090,136 @@ func TestAnAncestryHoldsWhatTheComparisonHolds(t *testing.T) {
 	if !lenient.Contains(orphan.SHA, b.shas["root"]) || lenient.Contains(orphan.SHA, madeUp) {
 		t.Errorf("an ancestry of a commit naming an unknown parent holds root %t and that parent %t; want true and false",
 			lenient.Contains(orphan.SHA, b.shas["root"]), lenient.Contains(orphan.SHA, madeUp))
+	}
+}
+
+// In a told repository a name that is neither a whole sha nor a branch of the history is answered
+// as GitHub answered such a name on cybermonklabs/legion: a comparison naming it and its ref 404
+// "Not Found", a commit of it and its pull requests 422 "No commit found for SHA: <name>", which
+// the server's own reads take for a branch that is not there; a whole sha the history lacks keeps
+// the answer of a fake told no history, and so does a repository told no history.
+func TestAToldRepositoryAnswersANameItLacksAsGitHubDoes(t *testing.T) {
+	t.Parallel()
+	b := newHistoryBuilder()
+	b.add("root")
+	a := b.add("a", "root")
+	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone})
+	untold := serve(t, githubfake.Options{Latency: githubfake.LatencyNone})
+	tellHistory(t, base, githubfake.RepositoryHistory{Repository: "acme/widgets", DefaultBranch: "main", Commits: b.commits, Branches: map[string]string{"main": a}})
+	token, untoldToken := mint(t, base, "acme/widgets"), mint(t, untold, "acme/widgets")
+	client, untoldClient := appClient(t, base), appClient(t, untold)
+	const lacking = "no-such-branch"
+	outside := strings.Repeat("cd", 20)
+	for _, row := range []struct {
+		path    string
+		status  int
+		message string
+	}{
+		{"/compare/" + lacking + "...main", http.StatusNotFound, "Not Found"},
+		{"/compare/" + a + "..." + lacking + "?per_page=1&page=2", http.StatusNotFound, "Not Found"},
+		{"/compare/" + lacking + "..." + outside, http.StatusNotFound, "Not Found"},
+		{"/git/ref/heads/" + lacking, http.StatusNotFound, "Not Found"},
+		{"/commits/" + lacking, http.StatusUnprocessableEntity, "No commit found for SHA: " + lacking},
+		{"/commits/" + lacking + "/pulls", http.StatusUnprocessableEntity, "No commit found for SHA: " + lacking},
+	} {
+		response, body := call(t, http.MethodGet, base+"/repos/acme/widgets"+row.path, token, nil, nil)
+		if got := decode[struct {
+			Message string `json:"message"`
+		}](t, body).Message; response.StatusCode != row.status || got != row.message {
+			t.Errorf("GET %s answered %d %s; want %d %q", row.path, response.StatusCode, body, row.status, row.message)
+		}
+	}
+	if _, err := client.Branch(t.Context(), token, "acme", "widgets", lacking); !errors.Is(err, githubapp.ErrNoBranch) {
+		t.Errorf("the server read the branch %s as %v; want ErrNoBranch", lacking, err)
+	}
+	if _, err := client.Ref(t.Context(), token, "acme", "widgets", lacking); !errors.Is(err, githubapp.ErrNoBranch) {
+		t.Errorf("the server resolved %s as %v; want ErrNoBranch", lacking, err)
+	}
+	if held, err := client.CommitOnBranch(t.Context(), token, "acme", "widgets", lacking, a); !errors.Is(err, githubapp.ErrCompareNotFound) {
+		t.Errorf("the server read %s holding a as %t, %v; want ErrCompareNotFound", lacking, held, err)
+	}
+	if tip, err := client.Ref(t.Context(), token, "acme", "widgets", "main"); err != nil || tip != a {
+		t.Errorf("the server resolved main as %s, %v; want the history's tip %s", tip, err, a)
+	}
+	for _, path := range []string{"/commits/" + outside, "/commits/" + outside + "/pulls", "/git/commits/" + outside, "/compare/main..." + outside} {
+		_, told := call(t, http.MethodGet, base+"/repos/acme/widgets"+path, token, nil, nil)
+		_, before := call(t, http.MethodGet, untold+"/repos/acme/widgets"+path, untoldToken, nil, nil)
+		if !bytes.Equal(told, before) {
+			t.Errorf("GET %s, a whole sha the history lacks, answered %s; want the answer of a fake told no history, %s", path, told, before)
+		}
+	}
+	held, err := client.HasCommit(t.Context(), token, "acme", "widgets", outside)
+	heldBefore, errBefore := untoldClient.HasCommit(t.Context(), untoldToken, "acme", "widgets", outside)
+	if held != heldBefore || (err == nil) != (errBefore == nil) {
+		t.Errorf("the server read a whole sha the history lacks as held %t, %v; want the answer of a fake told no history, %t, %v", held, err, heldBefore, errBefore)
+	}
+	gadgetsToken := mint(t, base, "acme/gadgets")
+	for _, path := range []string{"/commits/" + lacking, "/git/ref/heads/" + lacking, "/compare/" + lacking + "...main"} {
+		_, told := call(t, http.MethodGet, base+"/repos/acme/gadgets"+path, gadgetsToken, nil, nil)
+		_, before := call(t, http.MethodGet, untold+"/repos/acme/gadgets"+path, mint(t, untold, "acme/gadgets"), nil, nil)
+		if !bytes.Equal(told, before) {
+			t.Errorf("GET %s of acme/gadgets, told no history, answered %s; want the answer of a fake told none, %s", path, told, before)
+		}
+	}
+}
+
+// GraphQL answers a told pull request's title, author, head and base refs and head commit from the
+// history, as REST does, the base of one that names none being the history's default branch, and
+// lists the open ones it holds.
+func TestAToldPullRequestAnswersGraphQLFromItsHistory(t *testing.T) {
+	t.Parallel()
+	b := newHistoryBuilder()
+	b.add("root")
+	b.add("a", "root")
+	release := b.add("release", "root")
+	p1 := b.add("p1", "release")
+	q1 := b.add("q1", "a")
+	mq := b.add("merge q", "a", "q1")
+	open := githubfake.Pull{Number: 7, Title: "WID-7: change", Author: "bob", HeadRef: "wid-7", BaseRef: "release", Commits: []string{p1}, State: "open"}
+	merged := githubfake.Pull{
+		Number: 5, Title: "WID-5: change", Author: "carol", HeadRef: "wid-5", Commits: []string{q1}, State: "merged",
+		MergeCommit: mq, MergedAt: historyStart.Add(time.Hour),
+	}
+	history := githubfake.RepositoryHistory{
+		Repository: "acme/widgets", DefaultBranch: "trunk", Commits: b.commits,
+		Branches: map[string]string{"trunk": mq, "release": release}, Pulls: []githubfake.Pull{open, merged},
+	}
+	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone})
+	tellHistory(t, base, history)
+	token := mint(t, base, "acme/widgets")
+	type pullFields struct {
+		Number      int    `json:"number"`
+		Title       string `json:"title"`
+		HeadRefName string `json:"headRefName"`
+		BaseRefName string `json:"baseRefName"`
+		HeadRefOid  string `json:"headRefOid"`
+		Author      struct {
+			Login string `json:"login"`
+		} `json:"author"`
+	}
+	const fields = "number title headRefName baseRefName headRefOid author { login }"
+	got := graphQLData[struct {
+		Repository struct {
+			Open         pullFields `json:"open"`
+			Merged       pullFields `json:"merged"`
+			PullRequests struct {
+				Nodes []pullFields `json:"nodes"`
+			} `json:"pullRequests"`
+		} `json:"repository"`
+	}](t, base, token, `{ repository(owner: "acme", name: "widgets") { open: pullRequest(number: 7) { `+fields+` } merged: pullRequest(number: 5) { `+fields+
+		` } pullRequests(states: OPEN, first: 100) { nodes { `+fields+` } } } }`)
+	for _, row := range []struct {
+		got  pullFields
+		told githubfake.Pull
+		base string
+	}{{got.Repository.Open, open, open.BaseRef}, {got.Repository.Merged, merged, history.DefaultBranch}} {
+		if row.got.Title != row.told.Title || row.got.HeadRefName != row.told.HeadRef || row.got.BaseRefName != row.base ||
+			row.got.HeadRefOid != row.told.Commits[len(row.told.Commits)-1] || row.got.Author.Login != row.told.Author {
+			t.Errorf("GraphQL answered #%d as %+v; want %q by %s from %s into %s at %s", row.told.Number, row.got, row.told.Title, row.told.Author,
+				row.told.HeadRef, row.base, row.told.Commits[len(row.told.Commits)-1])
+		}
+	}
+	if nodes := got.Repository.PullRequests.Nodes; len(nodes) != 1 || nodes[0].Number != open.Number || nodes[0].BaseRefName != open.BaseRef {
+		t.Errorf("GraphQL lists the open pull requests %+v; want #%d into %s alone", nodes, open.Number, open.BaseRef)
 	}
 }

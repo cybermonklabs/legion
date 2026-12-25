@@ -24,12 +24,12 @@ import (
 const (
 	historyReadTimeout     = 30 * time.Second
 	historyChecksPageLimit = 200
-	historyUnreadFile      = "results-history-unread.json"
+	historyUnreadFmt       = "results-history-unread-%s.json"
+	historyTallyDefault    = 200
 )
 
 const (
 	historyAnswerUnknown      = "unknown"
-	historyAnswerNo           = "no"
 	historyAnswerOtherCommit  = "other_commit"
 	historyAnswerAtBasis      = "at_basis"
 	historyCIUnread           = "unread"
@@ -39,18 +39,8 @@ const (
 
 var historyRoutes = []string{historyRouteV1, historyRouteV2}
 
-var historyDependencies = []string{
-	githubfake.DependencyCI, githubfake.DependencyCommitPulls, githubfake.DependencyDefaultBranch,
-	githubfake.DependencyMergeState, githubfake.DependencyCommitMessages, githubfake.DependencyOnBranch,
-	githubfake.DependencyFixedComparison, githubfake.DependencyToken, githubfake.DependencyOther,
-}
+var historyUnreadTables = []string{"commit_holds_unread", "branch_commit_reads", "repository_default_branches", "commit_pull_coverage", "pull_request_merge_unread"}
 
-var historyUnreadTables = []string{"commit_holds_unread", "branch_commit_reads", "repository_default_branches", "commit_pull_coverage"}
-
-// historyUnreadRecord is what results-history-capture -pg-file writes beside its answers
-// (results-history-unread.json): each table of unread facts the copy holds with a failed_by
-// column, and the distinct log ids its rows' failed_by name; a table the copy does not hold, or
-// holds without that column, is listed absent.
 type historyUnreadRecord struct {
 	Label    string              `json:"label"`
 	At       time.Time           `json:"at"`
@@ -74,20 +64,23 @@ func historyCaptureClass(label string) string { return historyReadCapture + "-" 
 
 func runResultsHistoryCapture(args []string) error {
 	fs := newCommandFlagSet("results-history-capture",
-		"-plan <plan> -url <dispatch url> -token-file <file> -label before|head|main [-fake <url>] [-concurrency 1] [-pg-file <file>] -out results-history-answers-<label>.json",
+		"-plan <plan> -url <dispatch url> -token-file <file> -label before|head|main [-fake <url>] [-tally 200] [-concurrency 1] [-pg-file <file>] -out results-history-answers-<label>.json",
 		"Reads GET /api/v1/issues/{key}/results and GET /api/v2/issues/{key}/checks once for each capture issue of\n"+
 			"the plan, each with the User-Agent "+historyUserAgentPrefix+"capture-<label>/<read id>, which names the read's\n"+
 			"access line, and writes each answer cut to its merge-hold, on-branch, commit-message and CI answers,\n"+
-			"with each read's status, time and not-known items. With -fake and -concurrency 1 each read also records\n"+
-			"the fake's requests by dependency while it was in flight. With -pg-file it writes, beside -out,\n"+
-			historyUnreadFile+": the log ids each table of unread facts names in failed_by.")
+			"with each read's status, time and not-known items. With -fake, the first -tally reads run one at a\n"+
+			"time, each with the fake's requests by dependency while it was in flight and, as its baseline, the\n"+
+			"fake's requests by dependency over as long again right after it with no read in flight; the other\n"+
+			"reads run -concurrency at a time. With -pg-file it writes, beside -out, results-history-unread-<label>.json:\n"+
+			"the log ids each table of unread facts names in failed_by, and each such table the copy does not hold.")
 	planPath := fs.String("plan", "", "loadgen results-history-plan's plan, whose capture issues are read (required)")
 	dispatchURL := fs.String("url", "", "the copy's Dispatch (required)")
 	tokenFile := fs.String("token-file", "", "file holding a personal token of the copy, the bearer of each read (required; never printed)")
 	label := fs.String("label", "", "the capture: before (before the window's first move), head (after the window) or main (main's build against the same store and fake) (required)")
-	fakeURL := fs.String("fake", "", "the GitHub fake, whose counts by dependency are read around each read when -concurrency is 1")
-	concurrency := fs.Int("concurrency", 1, "reads in flight at once, 1 or more")
-	pgFile := fs.String("pg-file", "", "file holding the copy's Postgres URL, whose unread facts' failed_by are written to "+historyUnreadFile)
+	fakeURL := fs.String("fake", "", "the GitHub fake, whose counts by dependency are read around each of the first -tally reads")
+	tally := fs.Int("tally", historyTallyDefault, "with -fake, how many reads run one at a time with the fake's counts by dependency and a baseline, 0 or more")
+	concurrency := fs.Int("concurrency", 1, "the other reads in flight at once, 1 or more")
+	pgFile := fs.String("pg-file", "", "file holding the copy's Postgres URL, whose unread facts' failed_by are written to results-history-unread-<label>.json")
 	out := fs.String("out", "", "where the capture is written, results-history-answers-<label>.json in the step (required)")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
@@ -101,6 +94,8 @@ func runResultsHistoryCapture(args []string) error {
 		return fmt.Errorf("-label %q is none of %s, %s and %s", *label, historyCaptureBefore, historyCaptureHead, historyCaptureMain)
 	case *concurrency < 1:
 		return fmt.Errorf("-concurrency %d is under 1", *concurrency)
+	case *tally < 0:
+		return fmt.Errorf("-tally %d is under 0", *tally)
 	}
 	for _, u := range []struct{ flag, value string }{{"-url", *dispatchURL}, {"-fake", *fakeURL}} {
 		if u.value == "" {
@@ -121,7 +116,7 @@ func runResultsHistoryCapture(args []string) error {
 	ctx := context.Background()
 	c := historyCapture{
 		base: strings.TrimRight(*dispatchURL, "/"), token: token, label: *label, fake: strings.TrimRight(*fakeURL, "/"),
-		concurrency: *concurrency, client: &http.Client{Timeout: historyReadTimeout}, lg: newLogger("results-history-capture"),
+		tally: *tally, concurrency: *concurrency, client: &http.Client{Timeout: historyReadTimeout}, lg: newLogger("results-history-capture"),
 	}
 	answers, err := c.capture(ctx, plan.Issues)
 	if err != nil {
@@ -130,8 +125,9 @@ func runResultsHistoryCapture(args []string) error {
 	if err := writeIndentedJSON(*out, answers); err != nil {
 		return err
 	}
-	c.lg.Printf("wrote %s: %d issues, %d reads, %d answered 200, %d not-known items", *out, len(answers.Issues), len(answers.Reads),
-		historyCountReads(answers.Reads, func(r historyRead) bool { return r.Status == http.StatusOK }), historySumNotKnown(answers.Reads))
+	c.lg.Printf("wrote %s: %d issues, %d reads, %d answered 200, %d with the fake's counts, %d not-known items", *out, len(answers.Issues), len(answers.Reads),
+		historyCountReads(answers.Reads, func(r historyRead) bool { return r.Status == http.StatusOK }),
+		historyCountReads(answers.Reads, func(r historyRead) bool { return r.Fake != nil }), historySumNotKnown(answers.Reads))
 	if pg == "" {
 		return nil
 	}
@@ -139,7 +135,7 @@ func runResultsHistoryCapture(args []string) error {
 	if err != nil {
 		return err
 	}
-	dst := filepath.Join(filepath.Dir(*out), historyUnreadFile)
+	dst := filepath.Join(filepath.Dir(*out), historyUnreadFile(*label))
 	if err := writeIndentedJSON(dst, unread); err != nil {
 		return err
 	}
@@ -149,7 +145,7 @@ func runResultsHistoryCapture(args []string) error {
 
 type historyCapture struct {
 	base, token, label, fake string
-	concurrency              int
+	tally, concurrency       int
 	client                   *http.Client
 	lg                       *log.Logger
 }
@@ -176,65 +172,78 @@ func (c historyCapture) capture(ctx context.Context, issues []historyIssue) (his
 	if len(jobs) == 0 {
 		return answers, errors.New("the plan names no capture issue")
 	}
-	var spanBefore *githubFakeTally
+	tallied := 0
+	var spanBefore githubFakeTally
 	if c.fake != "" {
-		tally, err := c.fakeTally(ctx)
-		if err != nil {
+		var err error
+		if spanBefore, err = c.fakeTally(ctx); err != nil {
 			return answers, err
 		}
-		spanBefore = &tally
+		tallied = min(c.tally, len(jobs))
 	}
-	byDependency := c.fake != "" && c.concurrency == 1
 	answered := make([]historyRouteAnswer, len(jobs))
+	for i := range jobs[:tallied] {
+		var err error
+		if answered[i], err = c.tallied(ctx, &jobs[i].read); err != nil {
+			return answers, err
+		}
+	}
 	next := make(chan int)
 	var wg sync.WaitGroup
-	var mu sync.Mutex
-	var firstErr error
 	for range c.concurrency {
 		wg.Go(func() {
 			for i := range next {
-				answer, err := c.read(ctx, &jobs[i].read, byDependency)
-				if err != nil {
-					mu.Lock()
-					if firstErr == nil {
-						firstErr = err
-					}
-					mu.Unlock()
-				}
-				answered[i] = answer
+				answered[i] = c.read(ctx, &jobs[i].read)
 			}
 		})
 	}
-	for i := range jobs {
+	for i := tallied; i < len(jobs); i++ {
 		next <- i
 	}
 	close(next)
 	wg.Wait()
-	if firstErr != nil {
-		return answers, firstErr
-	}
 	for i, job := range jobs {
 		answers.Issues[job.issue].Routes[job.route] = answered[i]
 		answers.Reads = append(answers.Reads, job.read)
 	}
-	if spanBefore != nil {
+	if c.fake != "" {
 		after, err := c.fakeTally(ctx)
 		if err != nil {
 			return answers, err
 		}
-		answers.Fake = after.requestsSince(*spanBefore)
+		answers.Fake = after.requestsSince(spanBefore)
 	}
 	return answers, nil
 }
 
-func (c historyCapture) read(ctx context.Context, r *historyRead, byDependency bool) (historyRouteAnswer, error) {
-	var before githubFakeTally
-	if byDependency {
-		var err error
-		if before, err = c.fakeTally(ctx); err != nil {
-			return historyRouteAnswer{}, err
-		}
+func (c historyCapture) tallied(ctx context.Context, r *historyRead) (historyRouteAnswer, error) {
+	before, err := c.fakeTally(ctx)
+	if err != nil {
+		return historyRouteAnswer{}, err
 	}
+	start := time.Now()
+	answer := c.read(ctx, r)
+	after, err := c.fakeTally(ctx)
+	if err != nil {
+		return answer, err
+	}
+	r.Fake = after.dependenciesSince(before)
+	timer := time.NewTimer(time.Since(start))
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		return answer, ctx.Err()
+	case <-timer.C:
+	}
+	baseline, err := c.fakeTally(ctx)
+	if err != nil {
+		return answer, err
+	}
+	r.Baseline = baseline.dependenciesSince(after)
+	return answer, nil
+}
+
+func (c historyCapture) read(ctx context.Context, r *historyRead) historyRouteAnswer {
 	r.At = time.Now().UTC()
 	status, body, elapsed, err := getHistoryRoute(ctx, c.client, c.base, c.token, r.Route, r.Issue, historyUserAgent(historyCaptureClass(c.label), r.ID))
 	r.ElapsedMS = float64(elapsed.Microseconds()) / 1000
@@ -255,14 +264,7 @@ func (c historyCapture) read(ctx context.Context, r *historyRead, byDependency b
 		answer = projected
 		r.NotKnown, r.Reasons = notKnownOf(answer)
 	}
-	if byDependency {
-		after, err := c.fakeTally(ctx)
-		if err != nil {
-			return answer, err
-		}
-		r.Fake = after.dependenciesSince(before)
-	}
-	return answer, nil
+	return answer
 }
 
 func (c historyCapture) build(ctx context.Context) string {
@@ -301,8 +303,6 @@ func getHistoryRoute(ctx context.Context, client *http.Client, base, token, rout
 	return resp.StatusCode, body, time.Since(start), err
 }
 
-// githubFakeTally is what the capture reads of the fake's counts: its requests by route class
-// and token class, and by dependency.
 type githubFakeTally struct {
 	requests     map[string]map[string]int
 	dependencies map[string]int
@@ -321,16 +321,21 @@ func (c historyCapture) fakeTally(ctx context.Context) (githubFakeTally, error) 
 	if err := json.NewDecoder(body).Decode(&counts); err != nil {
 		return githubFakeTally{}, fmt.Errorf("the GitHub fake's counts: %w", err)
 	}
-	if counts.Dependencies == nil {
+	if len(counts.Dependencies) == 0 {
 		return githubFakeTally{}, fmt.Errorf("the GitHub fake at %s counts no request by dependency: it is a build before results histories", c.fake)
 	}
 	return githubFakeTally{requests: counts.Requests, dependencies: counts.Dependencies}, nil
 }
 
 func (t githubFakeTally) dependenciesSince(before githubFakeTally) map[string]int {
-	out := make(map[string]int, len(historyDependencies))
-	for _, d := range historyDependencies {
-		out[d] = t.dependencies[d] - before.dependencies[d]
+	out := make(map[string]int, len(t.dependencies))
+	for d, n := range t.dependencies {
+		out[d] = n - before.dependencies[d]
+	}
+	for d, n := range before.dependencies {
+		if _, held := t.dependencies[d]; !held {
+			out[d] = -n
+		}
 	}
 	return out
 }
@@ -378,8 +383,6 @@ type historyAnswerCheck struct {
 	} `json:"results"`
 }
 
-// projectResultsAnswer cuts the body of a 200 answer of either results route (v1's checks, v2's
-// page of items) to its historyChecks; the caller sets Status.
 func projectResultsAnswer(body []byte) (historyRouteAnswer, error) {
 	var answer struct {
 		Checks *[]historyAnswerCheck `json:"checks"`
@@ -421,9 +424,6 @@ func projectResultsAnswer(body []byte) (historyRouteAnswer, error) {
 	return out, nil
 }
 
-// notKnownOf counts the items of an answer that are not known, and names each: a pass, subject
-// or result standing answered unknown, a CI read unread, and a check that compared nothing
-// because a read failed or the repository is unreadable.
 func notKnownOf(a historyRouteAnswer) (int, []string) {
 	var reasons []string
 	for _, c := range a.Checks {

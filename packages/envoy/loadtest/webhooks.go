@@ -35,6 +35,8 @@ const webhookBase = "main"
 
 const webhookBaseRedirect = "loadgen-base"
 
+var webhookHistoryLeavesOut = map[string]bool{"pull_request": true, "merge_group": true}
+
 const webhookInflight = 256
 
 type webhookDraw struct {
@@ -441,6 +443,7 @@ type webhooksRecord struct {
 	MergeState   *webhooksMergeState `json:"merge_state,omitempty"`
 	Redirected   *int                `json:"base_pushes_redirected,omitempty"`
 	HeadsLeftOut *int                `json:"history_left_out_heads,omitempty"`
+	Unsent       map[string]int      `json:"history_left_out,omitempty"`
 	statuses     map[string]*webhooksSent
 	mu           sync.Mutex
 }
@@ -633,19 +636,32 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 			}
 			rec.mu.Unlock()
 		}
-		draws := make([]webhookDraw, w.copies)
-		redirected := 0
-		for k := range draws {
+		draws := make([]webhookDraw, 0, w.copies)
+		redirected, leftOut := 0, 0
+		for k := range w.copies {
 			head := w.replicas[k][j]
-			draws[k] = webhookDraw{event: planned.event, action: planned.action, head: head, base: base, redirected: base && w.modelled[head.Repo], at: at, run: w.run, seq: seq}
-			if draws[k].redirected {
+			d := webhookDraw{event: planned.event, action: planned.action, head: head, base: base, redirected: base && w.modelled[head.Repo], at: at, run: w.run, seq: seq}
+			seq++
+			switch {
+			case w.modelled[head.Repo] && webhookHistoryLeavesOut[d.event]:
+				leftOut++
+				continue
+			case d.redirected:
 				redirected++
 			}
-			seq++
+			draws = append(draws, d)
 		}
-		if redirected > 0 && rec.Redirected != nil {
+		if redirected > 0 || leftOut > 0 {
 			rec.mu.Lock()
-			*rec.Redirected += redirected
+			if rec.Redirected != nil {
+				*rec.Redirected += redirected
+			}
+			if leftOut > 0 {
+				if rec.Unsent == nil {
+					rec.Unsent = map[string]int{}
+				}
+				rec.Unsent[planned.event] += leftOut
+			}
 			rec.mu.Unlock()
 		}
 		inflight.Add(int64(len(draws)))
@@ -681,15 +697,16 @@ func runWebhooks(args []string) error {
 	rateMultiple := fs.Float64("rate-multiple", 1, "the window's multiple: without -phase-copies the deliveries come at this many times the day's rate, each naming a head of any replica")
 	seed := fs.Uint64("rng-seed", 1, "the seed of the arrivals and of each delivery's event and head, so one seed sends one schedule")
 	subscribedPath := fs.String("subscribed", "", "loadgen pr-subscribers' record: each pull_request delivery of an action that owes a merge-state read names a subscribed pull request at the record's share of the named day, and each push names the base main at the day's share of pushes to a base")
-	historyPath := fs.String("history-plan", "", "loadgen results-history-plan's plan: no delivery names a head it leaves out of the events, and a push to the base of a repository its history models goes to refs/heads/"+webhookBaseRedirect+", so no made-up commit moves a branch of that history")
+	historyPath := fs.String("history-plan", "", "loadgen results-history-plan's plan: no delivery names a head it leaves out of the events, no pull_request or merge_group delivery names a repository its history models, whose refs and commits the sender would make up, and a push to the base of such a repository goes to refs/heads/"+webhookBaseRedirect+", so no made-up commit moves a branch of that history")
 	out := fs.String("out", "", "where the record is written (required)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen webhooks -listener <url> -secret-file <path> -rates <file> -mix <file> -heads <seeded-heads.json> -copy <copy.json> -hour <day|peak|HH> -duration <d> [-phase-copies <m> | -rate-multiple <r>] [-subscribed <pr-subscribers.json>] [-history-plan <results-history-plan.json>] -out <file>")
 		_, _ = fmt.Fprintln(fs.Output(), "Posts GitHub webhook deliveries to the copy's listener, signed with its secret, at the rate of each event and action")
 		_, _ = fmt.Fprintln(fs.Output(), "on the named day of -mix, which -rates must be of, each naming an open pull request head the copy holds, and writes")
 		_, _ = fmt.Fprintln(fs.Output(), `{"from","to","source","hour","rate_multiple","copies","started","ended","last_sent","sent":[{"event","action","sent","answered"}],"dropped","left_out":[{"event","deliveries","why"}],"deliveries","answered",`)
-		_, _ = fmt.Fprintln(fs.Output(), `"merge_state":{"subscribed","subscribed_trigger_share","base_push_share","subscribed_triggers","base_pushes"},"base_pushes_redirected","history_left_out_heads"}, merge_state with -subscribed`)
-		_, _ = fmt.Fprintln(fs.Output(), "and the last two with -history-plan: the base pushes sent to refs/heads/"+webhookBaseRedirect+" and the heads no delivery names.")
+		_, _ = fmt.Fprintln(fs.Output(), `"merge_state":{"subscribed","subscribed_trigger_share","base_push_share","subscribed_triggers","base_pushes"},"base_pushes_redirected","history_left_out_heads","history_left_out":{event: n}}, merge_state with -subscribed`)
+		_, _ = fmt.Fprintln(fs.Output(), "and the last three with -history-plan: the base pushes sent to refs/heads/"+webhookBaseRedirect+", the heads no delivery names, and the pull_request and merge_group")
+		_, _ = fmt.Fprintln(fs.Output(), "deliveries of modelled repositories left out, by event.")
 		_, _ = fmt.Fprintln(fs.Output(), "Events: "+strings.Join(slices.Sorted(maps.Keys(webhookBodies)), ", ")+". Left out, with the reason in the record: "+strings.Join(slices.Sorted(maps.Keys(webhookLeftOut)), ", ")+".")
 		fs.PrintDefaults()
 	}

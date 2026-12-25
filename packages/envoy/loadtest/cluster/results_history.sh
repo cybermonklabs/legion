@@ -7,6 +7,7 @@ RESULTS_HISTORY_WINDOW_FILE=results-history-window.json
 RESULTS_HISTORY_ANSWERS_PREFIX=results-history-answers-
 RESULTS_HISTORY_JOB_SECONDS=7200
 RESULTS_HISTORY_WARMUP_SECONDS=30
+RESULTS_HISTORY_CAPTURE_CONCURRENCY=8
 RESULTS_FILL_PROGRAM=/usr/local/bin/envoy-dispatch
 RESULTS_FILL_SUBCOMMAND=results-fill
 RESULTS_FILL_LOG=results-history-fill.log
@@ -99,12 +100,24 @@ results_history_prewindow() {
     return 0
   fi
   note "replay-mix $name: the results history: one history that the fed events and the GitHub fake both describe, fed before the window and moved in it (results_history.sh)"
+  results_history_listener "$name"
   results_history_plan "$name"
   results_history_feed "$name"
   results_fill_prewindow "$name" "$dir"
   results_history_feed "$name" -results
   results_history_capture "$name" before ||
     die "replay-mix $name: the results history stopped the run before load: the before capture failed (above)"
+}
+
+results_history_listener() {
+  local name=$1
+  copy_is_ours "deployment listener" ||
+    die "replay-mix $name: the results history stopped the run before load: the lock does not give this run deployment listener to set ENVOY_GITHUB_BODIES=on on"
+  kube set env deployment/listener ENVOY_GITHUB_BODIES=on >/dev/null ||
+    die "replay-mix $name: the results history stopped the run before load: kubectl could not set ENVOY_GITHUB_BODIES=on on deployment listener"
+  kube_for 960 rollout status deployment/listener --timeout=900s >/dev/null ||
+    die "replay-mix $name: the results history stopped the run before load: deployment listener did not finish rolling to ENVOY_GITHUB_BODIES=on within 900 s"
+  note "replay-mix $name: the results history: the copy's listener runs with ENVOY_GITHUB_BODIES=on, so each pull request, review and push envelope it publishes carries GitHub's body"
 }
 
 results_history_plan() {
@@ -139,7 +152,7 @@ results_history_capture() {
   note "replay-mix $name: the results history: the $label capture of the history's issues (loadgen results-history-capture -label $label)"
   runner_start -C "$secrets" "$job" /work/loadgen results-history-capture -plan "/work/steps/$name/$RESULTS_HISTORY_PLAN_FILE" \
     -url "http://dispatch.$NS.svc:8766" -token-file "$secrets/dispatch-token" -pg-file "$secrets/pg-url" -label "$label" \
-    -fake "http://github-fake.$NS.svc:9022" -out "/work/steps/$name/$RESULTS_HISTORY_ANSWERS_PREFIX$label.json"
+    -fake "http://github-fake.$NS.svc:9022" -concurrency "$RESULTS_HISTORY_CAPTURE_CONCURRENCY" -out "/work/steps/$name/$RESULTS_HISTORY_ANSWERS_PREFIX$label.json"
   rc=$(runner_wait "$job" "$RESULTS_HISTORY_JOB_SECONDS" "$RUN_DIR/steps/$name")
   [ "$rc" != 0 ] || return 0
   note "replay-mix $name: the results history: loadgen results-history-capture -label $label ended with $rc (see $RUN_DIR/steps/$name/$job.log)"

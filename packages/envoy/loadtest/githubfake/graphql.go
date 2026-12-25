@@ -430,7 +430,8 @@ func ReviewCount(sha string) int {
 func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 	facts := f.pullOf(full, number)
 	head := facts.head
-	state, created, updated, merged, author := "OPEN", recorded, recorded, any(nil), appSlug
+	state, created, updated, merged, author := "OPEN", recorded, recorded, any(nil), cmp.Or(facts.author, appSlug)
+	base := cmp.Or(facts.baseRef, defaultBranch)
 	if facts.closed {
 		state = "CLOSED"
 	}
@@ -470,20 +471,20 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 	return objectOf("PullRequest", fields{
 		"number":            scalar(number),
 		"state":             scalar(state),
-		"title":             scalar("Pull request " + strconv.Itoa(number)),
+		"title":             scalar(cmp.Or(facts.title, "Pull request "+strconv.Itoa(number))),
 		"url":               scalar("https://github.com/" + full + "/pull/" + strconv.Itoa(number)),
 		"createdAt":         scalar(created),
 		"updatedAt":         scalar(updated),
 		"mergedAt":          scalar(merged),
 		"headRefOid":        scalar(head),
-		"headRefName":       scalar("head-" + strconv.Itoa(number)),
-		"baseRefName":       scalar("main"),
+		"headRefName":       scalar(cmp.Or(facts.headRef, "head-"+strconv.Itoa(number))),
+		"baseRefName":       scalar(base),
 		"isCrossRepository": scalar(false),
 		"isDraft":           scalar(false),
 		"mergeable":         scalar("MERGEABLE"),
 		"reviewDecision":    scalar(decision),
 		"stack": scalar(graphQLNull{of: func() *graphQLObject {
-			return objectOf("PullRequestStack", fields{"number": scalar(number), "baseRefName": scalar("main")})
+			return objectOf("PullRequestStack", fields{"number": scalar(number), "baseRefName": scalar(base)})
 		}}),
 		"author": object(actor(author)),
 		"labels": connection("LabelConnection", func() []*graphQLObject { return labels }, func() *graphQLObject { return objectOf("Label", fields{"name": scalar("label")}) }, nil),

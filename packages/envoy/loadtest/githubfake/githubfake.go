@@ -36,17 +36,25 @@
 // A repository the fake is told a history of (HistoryPath, History) answers from that history in
 // place of the heads, as GitHub answers: its default branch; a commit's message, parents and date
 // (GET .../commits/{ref}, a branch naming its tip, and .../git/commits/{sha}); a branch's tip; a
-// pull request's title, author, head and base, state and merge, and its commits with their
-// messages; a commit's pull requests, those whose commits hold it and the merged one whose merge
-// commit it is; and a comparison of base...head, each a commit or a branch of the history, by
-// their merge base (Ancestry), the commits head holds that base does not (ahead_by, listed oldest
-// first, 250 a page) and those base holds that head does not (behind_by), and its status,
-// identical, ahead, behind or diverged. A commit, a pull request or a side of a comparison the
-// history does not hold is answered from the heads, as in a repository without a history. A move
-// (MovesPath, Move) puts a branch at a commit of the history, and the merge it carries merges its
-// pull request there; a merge told at MergesPath merges the pull request at its planned merge
-// commit, else MergeCommitSHA, with the base's tip and the head as its parents, and moves the base
-// there; a GET of MovesPath lists each move the fake took, a merge's included (MoveRecord).
+// pull request's title, author, head and base, state and merge, in REST and GraphQL, and its
+// commits with their messages; a commit's pull requests, those whose commits hold it and the
+// merged one whose merge commit it is; and a comparison of base...head, each a commit or a branch
+// of the history, by their merge base (Ancestry), the commits head holds that base does not
+// (ahead_by) and those base holds that head does not (behind_by), and its status, identical,
+// ahead, behind or diverged. It lists the commits head holds oldest first, as GitHub does: the
+// newest 250 of them where the read asks for no page, else per_page of them a page, 250 where it
+// names none and at most 1000. A whole sha the history does not hold is answered from the heads,
+// as in a repository without a history: it stands for a commit of production's that the history
+// does not model, which the copy's results and the replay's writes name, and GitHub's refusal of
+// it would turn each of those into a refused write or an unknown answer. A name that is neither a
+// whole sha nor a branch of the history is answered as GitHub answers a branch it lacks: a
+// comparison naming it and its ref (git/ref/heads) 404 "Not Found", a commit of it and its pull
+// requests 422 "No commit found for SHA: <name>", and git/commits of it 404. A pull request the
+// history does not hold is answered from the heads. A move (MovesPath, Move) puts a branch at a
+// commit of the history, and the merge it carries merges its pull request there; a merge told at
+// MergesPath merges the pull request at its planned merge commit, else MergeCommitSHA, with the
+// base's tip and the head as its parents, and moves the base there; a GET of MovesPath lists each
+// move the fake took, a merge's included (MoveRecord).
 //
 // A rule (RulesPath, Rule) counts the requests of one endpoint class to one repository whose path
 // after the repository names its names: a name is named where it is one of the path's segments
@@ -89,7 +97,9 @@ import (
 // {"made_at": T}, and completed (completed_at and updated_at) at that clock, so no time it answers
 // is after the call, and the same on every read from then on; a GET answers that T, or 2026-12-01
 // until a POST, as {"made_at": T}. GitHub has none of these paths, so no request of the server's
-// reaches them, and the fake counts no request to them.
+// reaches them. The fake counts neither a GET of CountsPath, a POST of MergesPath, nor any request
+// to LimitsPath or CIMadePath; another method at CountsPath or MergesPath is a path no route
+// names, answered 501 and counted unhandled.
 const (
 	CountsPath = "/_githubfake/counts"
 	MergesPath = "/_githubfake/merges"

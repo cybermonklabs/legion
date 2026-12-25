@@ -51,8 +51,8 @@ func (f *Fake) armRule(r *http.Request) answer {
 		refusal = fmt.Sprintf("githubfake: the rule %s matches any of no names", told.ID)
 	case told.Status != 0 && (told.Status < 400 || told.Status > 599):
 		refusal = fmt.Sprintf("githubfake: the rule %s answers %d, no refusal", told.ID, told.Status)
-	case told.Times < 0:
-		refusal = fmt.Sprintf("githubfake: the rule %s answers %d times", told.ID, told.Times)
+	case told.Times < 0 || told.Status != 0 && told.Times == 0:
+		refusal = fmt.Sprintf("githubfake: the rule %s answers %d %d times", told.ID, told.Status, told.Times)
 	}
 	if _, err := ownerOf(told.Repository); refusal == "" && err != nil {
 		refusal = err.Error()
@@ -192,10 +192,12 @@ func classesOf(table []route) map[string]route {
 // workflow runs or jobs, or commit statuses, DependencyCI; GET .../commits/{sha}/pulls,
 // DependencyCommitPulls; GET /repos/{owner}/{repo}, DependencyDefaultBranch; GET
 // .../pulls/{number}, DependencyMergeState; GET .../pulls/{number}/commits, .../git/commits/{sha}
-// and .../commits/{ref}, and a comparison asked for 100 or more commits a page (GitHub's 250
-// where it names no per_page), DependencyCommitMessages; a comparison of fewer a page with a side
-// that is no whole sha, DependencyOnBranch, and with two whole shas, DependencyFixedComparison;
-// POST .../access_tokens, GET /app/installations and /app/installations/{installation}, and GET
+// and .../commits/{ref}, and a comparison of 100 or more commits a page (250 where the read asks
+// for no page size, as GitHub answers), DependencyCommitMessages; a comparison of fewer a page with
+// a side that is no whole sha, and GET .../git/ref/heads/{branch}, DependencyOnBranch; a comparison
+// of two whole shas asking per_page=1&page=2 and nothing else, DependencyFixedComparison, and of
+// two whole shas in any other shape of fewer than 100 a page, DependencyComparisonOtherPage; POST
+// .../access_tokens, GET /app/installations and /app/installations/{installation}, and GET
 // /repos/{owner}/{repo}/installation, DependencyToken; any other request, DependencyOther.
 func DependencyOf(class string, r *http.Request) string {
 	matched, known := routeByClass[class]
@@ -222,21 +224,33 @@ func comparisonDependency(r *http.Request, params map[string]string) string {
 		return DependencyCommitMessages
 	}
 	base, head, _ := strings.Cut(params["basehead"], "...")
-	if wholeSHA.MatchString(base) && wholeSHA.MatchString(head) {
+	switch {
+	case !wholeSHA.MatchString(base) || !wholeSHA.MatchString(head):
+		return DependencyOnBranch
+	case fixedComparisonShape(r.URL.Query()):
 		return DependencyFixedComparison
+	default:
+		return DependencyComparisonOtherPage
 	}
-	return DependencyOnBranch
+}
+
+func fixedComparisonShape(query url.Values) bool {
+	return len(query) == 2 && slices.Equal(query["per_page"], []string{"1"}) && slices.Equal(query["page"], []string{"2"})
 }
 
 func comparePageSize(r *http.Request) int {
-	perPage, err := strconv.Atoi(r.URL.Query().Get("per_page"))
+	query := r.URL.Query()
+	if !query.Has("per_page") && !query.Has("page") {
+		return compareUnpaged
+	}
+	perPage, err := strconv.Atoi(query.Get("per_page"))
 	if err != nil || perPage < 1 {
 		return comparePerPage
 	}
-	return min(perPage, comparePerPage)
+	return min(perPage, comparePerPageMost)
 }
 
 var dependencies = []string{
 	DependencyCI, DependencyCommitPulls, DependencyDefaultBranch, DependencyMergeState, DependencyCommitMessages,
-	DependencyOnBranch, DependencyFixedComparison, DependencyToken, DependencyOther,
+	DependencyOnBranch, DependencyFixedComparison, DependencyComparisonOtherPage, DependencyToken, DependencyOther,
 }

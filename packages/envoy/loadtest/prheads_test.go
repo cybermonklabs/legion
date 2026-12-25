@@ -306,9 +306,10 @@ func TestASeedsCopyGetsItsCloneHeadsBeforeTheReplicaSeed(t *testing.T) {
 }
 
 // Each listed head carries its pull request's base and head refs, title, merge commit and merge
-// time from its row, and whether its issue is closed; a replica of a merged source with a merge
-// commit gets the merge commit githubfake.MergeCommitSHA gives its own number, in its row and in
-// the list, so no two pull requests share one, and keeps the source's merge time.
+// time from its row; a replica of a merged source with a merge commit gets a merge commit of its
+// own, in its row and in the list, no source's and no other head's, and keeps the source's merge
+// time; and the seed lists each head's issue once, with when it closed, its explicit links and
+// the checks of its Verification document, read at the copy's clock.
 func TestTheHeadSeedListsEachPullAndGivesEachReplicaItsOwnMergeCommit(t *testing.T) {
 	t.Parallel()
 	sample, err := githubfake.DefaultSample()
@@ -328,11 +329,13 @@ func TestTheHeadSeedListsEachPullAndGivesEachReplicaItsOwnMergeCommit(t *testing
 	for _, stmt := range []string{
 		`update pull_request_heads set merge_commit_sha = md5(repo || number::text || 'merge') || '01234567', merged_at = '2026-11-20T10:00:00Z' where state = 'merged'`,
 		`update issues set closed_at = now(), status = 'done' where key in ('PRH-2', 'PRH-14')`,
+		`insert into issue_external_links (issue_key, url, kind) values ('PRH-3', 'https://github.com/acme/gears/pull/9', 'github_pr')`,
 	} {
 		if _, err := tx.Exec(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
+	before := time.Now().Add(-time.Minute)
 	seeded, err := seedPullRequestHeads(ctx, tx, map[string]int{"PRH": prHeadsSourceIssues}, multiple, sample)
 	if err != nil {
 		t.Fatalf("seed: %v", err)
@@ -350,14 +353,21 @@ func TestTheHeadSeedListsEachPullAndGivesEachReplicaItsOwnMergeCommit(t *testing
 		stored[id] = merge
 	}
 	rows.Close()
+	sources := map[string]bool{}
+	for _, h := range seeded.Heads {
+		if !h.Seeded && h.MergeCommit != "" {
+			sources[h.MergeCommit] = true
+		}
+	}
 	merges := map[string]string{}
+	keys := map[string]bool{}
 	for _, h := range seeded.Heads {
 		id := h.Repo + "#" + strconv.Itoa(h.Number)
+		if h.IssueKey != "" {
+			keys[h.IssueKey] = true
+		}
 		if h.BaseRef != "main" || !strings.HasPrefix(h.HeadRef, "branch-") || !strings.HasPrefix(h.Title, "Pull ") {
 			t.Errorf("head %s lists base %q, head %q and title %q; want its row's", id, h.BaseRef, h.HeadRef, h.Title)
-		}
-		if h.IssueClosed != (h.IssueKey == "PRH-2" || h.IssueKey == "PRH-14") {
-			t.Errorf("head %s of %s lists its issue closed %t", id, h.IssueKey, h.IssueClosed)
 		}
 		if h.State != "merged" {
 			if h.MergeCommit != "" || !h.MergedAt.IsZero() {
@@ -368,8 +378,8 @@ func TestTheHeadSeedListsEachPullAndGivesEachReplicaItsOwnMergeCommit(t *testing
 		if h.MergeCommit == "" || h.MergeCommit != stored[id] || !h.MergedAt.Equal(merged) {
 			t.Errorf("merged head %s lists the merge commit %q at %s; its row holds %q, merged at %s", id, h.MergeCommit, h.MergedAt, stored[id], merged)
 		}
-		if h.Seeded && h.MergeCommit != githubfake.MergeCommitSHA(h.Repo, h.Number) {
-			t.Errorf("replica %s lists the merge commit %s; want githubfake.MergeCommitSHA's %s", id, h.MergeCommit, githubfake.MergeCommitSHA(h.Repo, h.Number))
+		if h.Seeded && (len(h.MergeCommit) != 40 || sources[h.MergeCommit]) {
+			t.Errorf("replica %s lists the merge commit %q; want a full sha of its own, no source's", id, h.MergeCommit)
 		}
 		if other, twice := merges[h.MergeCommit]; twice {
 			t.Errorf("heads %s and %s share the merge commit %s", other, id, h.MergeCommit)
@@ -378,5 +388,18 @@ func TestTheHeadSeedListsEachPullAndGivesEachReplicaItsOwnMergeCommit(t *testing
 	}
 	if len(merges) != 3*multiple {
 		t.Errorf("the seed lists %d merge commits; want one for each of the %d merged heads", len(merges), 3*multiple)
+	}
+	if seeded.ReadAt.Before(before) || seeded.ReadAt.After(time.Now().Add(time.Minute)) || len(seeded.Issues) != len(keys) {
+		t.Errorf("the seed read its facts at %s and lists %d issues; want the copy's clock now and each of the %d issues of a head once", seeded.ReadAt, len(seeded.Issues), len(keys))
+	}
+	for _, issue := range seeded.Issues {
+		closed := issue.Key == "PRH-2" || issue.Key == "PRH-14"
+		links := 0
+		if issue.Key == "PRH-3" {
+			links = 1
+		}
+		if (issue.ClosedAt != nil) != closed || issue.ExternalLinks != links || issue.VerificationChecks != 0 {
+			t.Errorf("the seed lists %s as %+v; want closed %t, %d explicit links and no Verification check", issue.Key, issue, closed, links)
+		}
 	}
 }

@@ -157,7 +157,7 @@ var routes = compile([]route{
 			"commits": []any{commitPayload(sha)}, "files": []any{},
 		})
 	}},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/git/ref/heads/{branch...}", answer: func(c *call) answer {
+	{method: "GET", pattern: "/repos/{owner}/{repo}/git/ref/heads/{branch...}", dependency: dependsOn(DependencyOnBranch), answer: func(c *call) answer {
 		if told, ok := c.toldBranch(); ok {
 			return told
 		}

@@ -1468,6 +1468,7 @@ case $verb in
           ENVOY_GITHUB_CI_COPIES=on) : >"$FAKE_DIR/listener-copies" ;;
           ENVOY_GITHUB_CI_COPIES-) rm -f "$FAKE_DIR/listener-copies" ;;
           ENVOY_CI_VERIFY=*) printf '%s\n' "${setting#*=}" >"$FAKE_DIR/listener-verify" ;;
+          ENVOY_GITHUB_BODIES=*) printf '%s\n' "${setting#*=}" >"$FAKE_DIR/listener-bodies" ;;
         esac
       done
     fi
@@ -2190,7 +2191,7 @@ reset_fake() {
     "$fake/ci-lane" "$fake/ci-lane-reads" "$fake/ci-lane-calls" "$fake/ci-lane-evidence" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" \
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
     "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
-    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/results-fill-runs" "$fake/results-fill-polls"
+    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/results-fill-runs" "$fake/results-fill-polls" "$fake/listener-bodies"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"

@@ -26,6 +26,9 @@ const (
 	historyWindowMerges  = 4
 	historyFollowUps     = 3
 	historyOffBranch     = historyFollowUps - 1
+	historyStaleBound    = 20
+	historyStaleNos      = 24
+	historyWithheldReads = 10
 )
 
 var historyEpoch = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -73,16 +76,6 @@ func historyKeyOf(h prHead) string {
 		return h.IssueKey
 	}
 	return h.Repo + "#" + strconv.Itoa(h.Number)
-}
-
-func historyClassOf(key string, seed uint64) string {
-	switch historyHash(seed, "class", key) % 20 {
-	case 0:
-		return historyClassLeftOut
-	case 1, 2:
-		return historyClassFill
-	}
-	return historyClassFed
 }
 
 func historyBaseOf(h prHead) string {
@@ -168,14 +161,20 @@ func historyMergeMessage(repo string, h prHead, title string) string {
 
 type historyIssueInfo struct {
 	key, class, repo string
-	closed           bool
+	facts            *seededIssue
 	heads            []int
+	all              []int
 	ci               bool
 	result           []string
 }
 
+func (info *historyIssueInfo) closed() bool {
+	return info.facts != nil && info.facts.ClosedAt != nil
+}
+
 type historyPlanner struct {
 	seed    uint64
+	readAt  time.Time
 	heads   []prHead
 	planned []historyHead
 	repos   map[string]*historyRepoPlan
@@ -185,16 +184,18 @@ type historyPlanner struct {
 	plan    resultsHistoryPlan
 }
 
-func planResultsHistory(heads []prHead, seed uint64, results, capture int) (resultsHistoryPlan, error) {
-	if len(heads) == 0 {
+func planResultsHistory(seeded seededHeads, seed uint64, results, capture int) (resultsHistoryPlan, error) {
+	if len(seeded.Heads) == 0 {
 		return resultsHistoryPlan{}, errors.New("the seeded heads list no head")
 	}
-	p := &historyPlanner{seed: seed, heads: slices.Clone(heads), repos: map[string]*historyRepoPlan{}, issues: map[string]*historyIssueInfo{}}
+	p := &historyPlanner{seed: seed, readAt: seeded.ReadAt, heads: slices.Clone(seeded.Heads), repos: map[string]*historyRepoPlan{}, issues: map[string]*historyIssueInfo{}}
 	slices.SortFunc(p.heads, func(a, b prHead) int { return cmp.Or(strings.Compare(a.Repo, b.Repo), a.Number-b.Number) })
 	p.plan = resultsHistoryPlan{Schema: resultsHistorySchema, Seed: seed, Checks: historyCheckIDs,
 		Verification: historyVerificationOf(historyCheckIDs, true), Watches: []githubfake.Rule{}, Window: []historyStep{},
+		LeftOut:   historyLeftOut{ReadAt: seeded.ReadAt, Rule: historyLeftOutRule, Refused: map[string]int{}},
 		Prewindow: historyPrewindow{CIHeads: []historyCIHead{}, Events: []historyEvent{}, Results: []historyResult{}},
 		Counts:    historyPlanCounts{Events: map[string]int{}, Results: map[string]int{}}}
+	p.gather(seeded.Issues)
 	p.classify()
 	for _, repo := range p.order {
 		p.buildRepository(p.repos[repo])
@@ -212,13 +213,20 @@ func planResultsHistory(heads []prHead, seed uint64, results, capture int) (resu
 	return p.plan, nil
 }
 
-func (p *historyPlanner) classify() {
+const historyLeftOutRule = "A left-out head is merged more than 30 days before pr-heads read the copy, or closed unmerged, " +
+	"on an issue that is closed, either more than 30 days before that read or holding no merged pull request, that holds no explicit link, " +
+	"and whose Verification document holds at least one check, since a closed issue takes no new document. " +
+	"envoy-dispatch results-fill settles open issues, issues with explicit links and issues closed in the last 30 days that hold a merged pull request, " +
+	"and the CI lane's backfill lists open heads, the former heads of open pull requests and heads merged in the last 30 days, so neither reaches such a head."
+
+const historyRecentDays = 30 * 24 * time.Hour
+
+func (p *historyPlanner) gather(facts []seededIssue) {
+	byKey := make(map[string]*seededIssue, len(facts))
+	for i := range facts {
+		byKey[facts[i].Key] = &facts[i]
+	}
 	for i, h := range p.heads {
-		key := historyKeyOf(h)
-		class := historyClassOf(key, p.seed)
-		whole := class != historyClassLeftOut && h.CheckRuns > 0
-		p.planned = append(p.planned, historyHead{Repo: h.Repo, Number: h.Number, SHA: h.SHA, State: h.State, IssueKey: h.IssueKey,
-			IssueClosed: h.IssueClosed, BaseRef: historyBaseOf(h), Class: class, CheckRuns: h.CheckRuns, Whole: whole})
 		r := p.repos[h.Repo]
 		if r == nil {
 			r = &historyRepoPlan{repo: h.Repo, has: map[string]bool{}, headSHAs: map[string]bool{}, pullIndex: map[int]int{},
@@ -229,25 +237,106 @@ func (p *historyPlanner) classify() {
 		}
 		r.heads = append(r.heads, i)
 		r.headSHAs[h.SHA] = true
-		if whole {
-			p.plan.Prewindow.CIHeads = append(p.plan.Prewindow.CIHeads, historyCIHead{Repo: h.Repo, SHA: h.SHA, Number: h.Number})
-		}
 		if h.IssueKey == "" {
 			continue
 		}
-		info := p.issues[key]
+		info := p.issues[h.IssueKey]
 		if info == nil {
-			info = &historyIssueInfo{key: key, class: class, repo: h.Repo, closed: h.IssueClosed}
-			p.issues[key] = info
-			p.keys = append(p.keys, key)
+			info = &historyIssueInfo{key: h.IssueKey, repo: h.Repo, facts: byKey[h.IssueKey]}
+			p.issues[h.IssueKey] = info
+			p.keys = append(p.keys, h.IssueKey)
 		}
-		info.closed = info.closed || h.IssueClosed
+		info.all = append(info.all, i)
 		if h.Repo == info.repo {
 			info.heads = append(info.heads, i)
 			info.ci = info.ci || h.CheckRuns > 0
 		}
 	}
 	slices.Sort(p.keys)
+}
+
+func (p *historyPlanner) holdsMerge(info *historyIssueInfo) bool {
+	return slices.ContainsFunc(info.all, func(i int) bool { return p.heads[i].State == "merged" })
+}
+
+func (p *historyPlanner) leftOutRefusals(info *historyIssueInfo) []string {
+	if info.facts == nil || p.readAt.IsZero() {
+		return []string{"facts_unread"}
+	}
+	recent := p.readAt.Add(-historyRecentDays)
+	var refused []string
+	switch {
+	case info.facts.ClosedAt == nil:
+		refused = append(refused, "issue_open")
+	case info.facts.ClosedAt.After(recent) && p.holdsMerge(info):
+		refused = append(refused, "closed_recently_holding_a_merged_pull_request")
+	}
+	if info.facts.ExternalLinks > 0 {
+		refused = append(refused, "explicit_links")
+	}
+	if info.facts.VerificationChecks == 0 {
+		refused = append(refused, "no_verification_check")
+	}
+	if slices.ContainsFunc(info.all, func(i int) bool {
+		h := p.heads[i]
+		return h.State != "closed" && (h.State != "merged" || h.MergedAt.IsZero() || h.MergedAt.After(recent))
+	}) {
+		refused = append(refused, "head_open_or_merged_recently")
+	}
+	return refused
+}
+
+func (p *historyPlanner) fillReaches(info *historyIssueInfo) bool {
+	if info.facts == nil || p.readAt.IsZero() {
+		return true
+	}
+	return info.facts.ClosedAt == nil || info.facts.ExternalLinks > 0 ||
+		(info.facts.ClosedAt.After(p.readAt.Add(-historyRecentDays)) && p.holdsMerge(info))
+}
+
+func (p *historyPlanner) classify() {
+	var eligible []*historyIssueInfo
+	for _, key := range p.keys {
+		info := p.issues[key]
+		refused := p.leftOutRefusals(info)
+		for _, reason := range refused {
+			p.plan.LeftOut.Refused[reason]++
+		}
+		if len(refused) == 0 {
+			eligible = append(eligible, info)
+		}
+	}
+	p.plan.LeftOut.Eligible = len(eligible)
+	slices.SortStableFunc(eligible, func(a, b *historyIssueInfo) int {
+		return cmp.Compare(historyHash(p.seed, "left out", a.key), historyHash(p.seed, "left out", b.key))
+	})
+	for _, info := range eligible[:min(len(eligible), (len(p.keys)+10)/20)] {
+		info.class = historyClassLeftOut
+		p.plan.LeftOut.Issues++
+	}
+	for _, key := range p.keys {
+		info := p.issues[key]
+		switch {
+		case info.class != "":
+		case p.fillReaches(info) && historyHash(p.seed, "fill", key)%10 == 0:
+			info.class = historyClassFill
+		default:
+			info.class = historyClassFed
+		}
+	}
+	for _, h := range p.heads {
+		class := historyClassFed
+		closed := false
+		if info := p.issues[h.IssueKey]; info != nil {
+			class, closed = info.class, info.closed()
+		}
+		whole := class != historyClassLeftOut && h.CheckRuns > 0
+		p.planned = append(p.planned, historyHead{Repo: h.Repo, Number: h.Number, SHA: h.SHA, State: h.State, IssueKey: h.IssueKey,
+			IssueClosed: closed, BaseRef: historyBaseOf(h), Class: class, CheckRuns: h.CheckRuns, Whole: whole})
+		if whole {
+			p.plan.Prewindow.CIHeads = append(p.plan.Prewindow.CIHeads, historyCIHead{Repo: h.Repo, SHA: h.SHA, Number: h.Number})
+		}
+	}
 }
 
 func (p *historyPlanner) buildRepository(r *historyRepoPlan) {
@@ -336,7 +425,7 @@ func (p *historyPlanner) event(e historyEvent) {
 }
 
 func (p *historyPlanner) eligible(info *historyIssueInfo) bool {
-	return info.class != historyClassLeftOut && !info.closed && len(info.result) == 0
+	return info.class != historyClassLeftOut && !info.closed() && len(info.result) == 0
 }
 
 func (p *historyPlanner) openHead(info *historyIssueInfo, base string) (prHead, bool) {
@@ -378,6 +467,7 @@ func (p *historyPlanner) shuffled(tag string, keep func(*historyIssueInfo) bool)
 }
 
 func (p *historyPlanner) windowRepository() string {
+	need := historyStaleNos + historyOffBranch + 2
 	best, bestOpen, bestMerged := "", -1, -1
 	for _, repo := range p.order {
 		open, merged := 0, 0
@@ -393,8 +483,9 @@ func (p *historyPlanner) windowRepository() string {
 				merged++
 			}
 		}
-		if min(open, historyWindowMerges) > min(bestOpen, historyWindowMerges) ||
-			(min(open, historyWindowMerges) == min(bestOpen, historyWindowMerges) && merged > bestMerged) {
+		better := cmp.Or(cmp.Compare(min(merged, need), min(bestMerged, need)), cmp.Compare(min(open, historyWindowMerges), min(bestOpen, historyWindowMerges)),
+			cmp.Compare(merged, bestMerged))
+		if better > 0 {
 			best, bestOpen, bestMerged = repo, open, merged
 		}
 	}
@@ -404,8 +495,9 @@ func (p *historyPlanner) windowRepository() string {
 type historySelection struct {
 	merges     []prHead
 	mergeIssue []*historyIssueInfo
-	stale      *historyIssueInfo
+	stale      []*historyIssueInfo
 	offBranch  []*historyIssueInfo
+	late       *historyIssueInfo
 	refused    *historyIssueInfo
 	complete   []*historyIssueInfo
 }
@@ -423,25 +515,34 @@ func (p *historyPlanner) selectResults(window string, results int) historySelect
 			info.result = append(info.result, historyResultBeforeMerge, historyResultAfterMerge)
 		}
 	}
-	mergedInWindow := func(info *historyIssueInfo) bool {
+	merged := p.shuffled("window results", func(info *historyIssueInfo) bool {
 		_, ok := p.mergedOnMain(info)
 		return inWindow(info) && ok
-	}
-	for _, info := range p.shuffled("window results", mergedInWindow) {
-		switch {
-		case s.stale == nil:
-			s.stale = info
+	})
+	if others := historyOffBranch + 2; len(merged) > historyStaleBound+others {
+		for _, info := range merged[:min(historyStaleNos, len(merged)-others)] {
+			s.stale = append(s.stale, info)
 			info.result = append(info.result, historyResultStaleNo)
+		}
+		merged = merged[len(s.stale):]
+	}
+	for _, info := range merged {
+		switch {
 		case len(s.offBranch) < historyOffBranch:
 			s.offBranch = append(s.offBranch, info)
-			info.result = append(info.result, historyResultOffBranch)
+		case s.late == nil:
+			s.late = info
 		case s.refused == nil:
 			s.refused = info
 			info.result = append(info.result, historyResultRefusedWrite)
+			continue
+		default:
+			continue
 		}
+		info.result = append(info.result, historyResultOffBranch)
 	}
-	left := results - 2*len(s.merges) - len(s.offBranch)
-	if s.stale != nil {
+	left := results - 2*len(s.merges) - len(s.stale) - len(s.offBranch)
+	if s.late != nil {
 		left--
 	}
 	if s.refused != nil {
@@ -544,12 +645,13 @@ func (p *historyPlanner) buildWindow(window string, s historySelection) {
 		r.add(follow[i], at, fmt.Sprintf("loadgen: follow-up %d", i+1), tip)
 		tip = follow[i]
 	}
+	pushed := follow[historyFollowUps-1]
 	forced := historyPlanSHA(window, "forced follow-up")
-	stale := historyPlanSHA(window, "stale")
+	carried := historyPlanSHA(window, "carried by the late push")
 	late := []string{historyPlanSHA(window, "late 1"), historyPlanSHA(window, "late 2")}
 	r.add(forced, at.Add(time.Minute), "loadgen: the forced follow-up", follow[historyFollowUps-2])
-	r.add(stale, at.Add(2*time.Minute), "loadgen: the commit of a stale no", forced)
-	r.add(late[0], at.Add(3*time.Minute), "loadgen: late push 1", stale)
+	r.add(carried, at.Add(2*time.Minute), "loadgen: a commit the late push carries", forced)
+	r.add(late[0], at.Add(3*time.Minute), "loadgen: late push 1", carried)
 	r.add(late[1], at.Add(4*time.Minute), "loadgen: late push 2", late[0])
 
 	if s.refused != nil {
@@ -564,29 +666,43 @@ func (p *historyPlanner) buildWindow(window string, s historySelection) {
 	var offBranch []string
 	for i, info := range s.offBranch {
 		h, _ := p.mergedOnMain(info)
-		p.plan.Prewindow.Results = append(p.plan.Prewindow.Results, p.result(info, historyResultOffBranch, historyCheckIDs.AfterMerge, follow[i], h.Number))
+		result := p.result(info, historyResultOffBranch, historyCheckIDs.AfterMerge, follow[i], h.Number)
+		result.Carried = pushed
+		p.plan.Prewindow.Results = append(p.plan.Prewindow.Results, result)
 		offBranch = append(offBranch, info.key)
 	}
-	p.step(historyAtMainPush, historyStepPush, historyStep{Move: &githubfake.Move{Repository: window, Branch: historyDefaultBranch, Tip: follow[historyFollowUps-1]},
+	var stale []string
+	for _, info := range s.stale {
+		h, _ := p.mergedOnMain(info)
+		commit := historyPlanSHA(window, "stale no of "+info.key)
+		r.add(commit, at.Add(5*time.Minute), "loadgen: a commit of "+info.key+" no push carries", r.mergedOf[h.Number])
+		p.plan.Prewindow.Results = append(p.plan.Prewindow.Results, p.result(info, historyResultStaleNo, historyCheckIDs.AfterMerge, commit, h.Number))
+		stale = append(stale, info.key)
+	}
+	p.step(historyAtMainPush, historyStepPush, historyStep{Move: &githubfake.Move{Repository: window, Branch: historyDefaultBranch, Tip: pushed},
 		Issues: offBranch,
-		Events: []historyEvent{{Kind: "push", Repo: window, Ref: mainRef, Before: afterMerges, After: follow[historyFollowUps-1], Commits: slices.Clone(follow)}}})
+		Events: []historyEvent{{Kind: "push", Repo: window, Ref: mainRef, Before: afterMerges, After: pushed, Commits: slices.Clone(follow)}}})
+	if len(stale) > 0 {
+		p.step(historyAtMainPush, historyStepStaleOpen, historyStep{Issues: stale, After: pushed})
+	}
 	p.baseMoves()
-	var staleIssue []string
-	if s.stale != nil {
-		h, _ := p.mergedOnMain(s.stale)
-		p.plan.Prewindow.Results = append(p.plan.Prewindow.Results, p.result(s.stale, historyResultStaleNo, historyCheckIDs.AfterMerge, stale, h.Number))
-		staleIssue = []string{s.stale.key}
+	var lateIssue []string
+	if s.late != nil {
+		h, _ := p.mergedOnMain(s.late)
+		result := p.result(s.late, historyResultOffBranch, historyCheckIDs.AfterMerge, carried, h.Number)
+		result.Carried = late[0]
+		p.plan.Prewindow.Results = append(p.plan.Prewindow.Results, result)
+		lateIssue = []string{s.late.key}
 	}
 	p.step(historyAtForced, historyStepForced, historyStep{Move: &githubfake.Move{Repository: window, Branch: historyDefaultBranch, Tip: forced},
-		Rule: &githubfake.Rule{ID: historyForcedRule, Class: historyCompareClass, Repository: window, Names: []string{forced, stale},
-			Match: githubfake.RuleMatchAny, Status: 502, Times: 1},
-		Events: []historyEvent{{Kind: "push", Repo: window, Ref: mainRef, Before: follow[historyFollowUps-1], After: forced, Commits: []string{forced}, Forced: true}}})
-	p.step(historyAtForced, historyStepStaleOpen, historyStep{Issues: staleIssue})
-	p.step(historyAtLateFirst, historyStepLatePush, historyStep{Move: &githubfake.Move{Repository: window, Branch: historyDefaultBranch, Tip: late[0]}, Issues: staleIssue})
+		Rule: &githubfake.Rule{ID: historyForcedRule, Class: historyCompareClass, Repository: window, Names: []string{pushed, forced},
+			Match: githubfake.RuleMatchAll, Status: 502, Times: 1},
+		Events: []historyEvent{{Kind: "push", Repo: window, Ref: mainRef, Before: pushed, After: forced, Commits: []string{forced}, Forced: true}}})
+	p.step(historyAtLateFirst, historyStepLatePush, historyStep{Move: &githubfake.Move{Repository: window, Branch: historyDefaultBranch, Tip: late[0]}, Issues: lateIssue})
 	p.step(historyAtLateSecond, historyStepLatePush, historyStep{Move: &githubfake.Move{Repository: window, Branch: historyDefaultBranch, Tip: late[1]},
 		Events: []historyEvent{
 			{Kind: "push", Repo: window, Ref: mainRef, Before: late[0], After: late[1], Commits: []string{late[1]}},
-			{Kind: "push", Repo: window, Ref: mainRef, Before: forced, After: late[0], Commits: []string{stale, late[0]}},
+			{Kind: "push", Repo: window, Ref: mainRef, Before: forced, After: late[0], Commits: []string{carried, late[0]}},
 		}})
 	slices.SortStableFunc(p.plan.Window, func(a, b historyStep) int { return cmp.Compare(a.At, b.At) })
 }
@@ -626,7 +742,7 @@ func (p *historyPlanner) chooseIssues(s historySelection, capture int) {
 		if issue := chosen[info.key]; issue != nil {
 			return issue
 		}
-		issue := &historyIssue{Key: info.key, Class: info.class, Repo: info.repo, Pulls: []int{}, CI: info.ci}
+		issue := &historyIssue{Key: info.key, Class: info.class, Repo: info.repo, Pulls: []int{}, CI: info.ci, Document: len(info.result) > 0}
 		for _, i := range info.heads {
 			issue.Pulls = append(issue.Pulls, p.heads[i].Number)
 		}
@@ -634,55 +750,32 @@ func (p *historyPlanner) chooseIssues(s historySelection, capture int) {
 		order = append(order, info.key)
 		return issue
 	}
-	captured := 0
-	take := func(issue *historyIssue) {
-		if !issue.Capture && captured < capture {
-			issue.Capture = true
-			captured++
-		}
+	for _, info := range s.stale {
+		add(info).Stale = true
 	}
-	if s.stale != nil {
-		issue := add(s.stale)
-		issue.Stale, issue.Moved = true, true
-		take(issue)
+	for _, info := range slices.Concat(s.mergeIssue, s.offBranch) {
+		add(info).Moved = true
 	}
-	for _, info := range s.mergeIssue {
-		issue := add(info)
-		issue.Moved = true
-		take(issue)
-	}
-	for _, info := range s.offBranch {
-		issue := add(info)
-		issue.Moved = true
-		take(issue)
+	if s.late != nil {
+		add(s.late).Moved = true
 	}
 	if s.refused != nil {
-		take(add(s.refused))
+		add(s.refused)
 	}
-	samples := max(1, capture/10)
-	fill := p.shuffled("fill sample", func(info *historyIssueInfo) bool {
-		return info.class == historyClassFill && !info.closed && len(info.result) == 0
-	})
-	leftOut := p.shuffled("left-out sample", func(info *historyIssueInfo) bool {
-		return info.class == historyClassLeftOut && !info.closed
-	})
-	fill, leftOut = fill[:min(samples, len(fill))], leftOut[:min(samples, len(leftOut))]
-	room := max(capture-captured-len(fill)-len(leftOut), 0)
 	for _, info := range s.complete {
-		issue := add(info)
-		issue.Complete = true
-		if room > 0 {
-			take(issue)
-			room--
-		}
+		add(info).Complete = true
 	}
-	for _, info := range slices.Concat(fill, leftOut) {
-		if captured < capture {
-			take(add(info))
-		}
+	withheld := p.shuffled("withheld", func(info *historyIssueInfo) bool { return info.class == historyClassLeftOut })
+	for _, info := range withheld[:min(historyWithheldReads, len(withheld))] {
+		add(info).Withheld = true
 	}
-	for _, key := range order {
-		p.plan.Issues = append(p.plan.Issues, *chosen[key])
+	for _, key := range p.keys {
+		add(p.issues[key])
+	}
+	for n, key := range order {
+		issue := chosen[key]
+		issue.Capture = capture == 0 || n < capture
+		p.plan.Issues = append(p.plan.Issues, *issue)
 	}
 }
 
@@ -766,12 +859,15 @@ func (p *historyPlanner) count() {
 		if issue.Moved {
 			c.MovedIssues++
 		}
+		if issue.Stale {
+			c.StaleIssues++
+		}
 		if issue.Capture {
 			c.CaptureIssues++
 		}
 	}
 	for _, key := range p.keys {
-		if info := p.issues[key]; info.closed && info.class != historyClassLeftOut {
+		if info := p.issues[key]; info.closed() && info.class != historyClassLeftOut {
 			c.ClosedIssues++
 		}
 	}
@@ -796,6 +892,7 @@ func printHistoryPlanCounts(w io.Writer, c historyPlanCounts) {
 	line("closed_issues", c.ClosedIssues)
 	line("complete_issues", c.CompleteIssues)
 	line("moved_issues", c.MovedIssues)
+	line("stale_issues", c.StaleIssues)
 	line("capture_issues", c.CaptureIssues)
 	line("watches", c.Watches)
 	for _, kind := range slices.Sorted(maps.Keys(c.Events)) {
@@ -821,19 +918,19 @@ func readResultsHistoryPlan(path string) (resultsHistoryPlan, error) {
 	return plan, nil
 }
 
-func readSeededHeads(path string) ([]prHead, error) {
+func readSeededHeads(path string) (seededHeads, error) {
+	var seeded seededHeads
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("-heads: %w", err)
+		return seeded, fmt.Errorf("-heads: %w", err)
 	}
-	var seeded seededHeads
 	if err := json.Unmarshal(b, &seeded); err != nil {
-		return nil, fmt.Errorf("-heads %s is not seeded-heads.json: %w", path, err)
+		return seeded, fmt.Errorf("-heads %s is not seeded-heads.json: %w", path, err)
 	}
 	if len(seeded.Heads) == 0 {
-		return nil, fmt.Errorf("-heads %s lists no head", path)
+		return seeded, fmt.Errorf("-heads %s lists no head", path)
 	}
-	return seeded.Heads, nil
+	return seeded, nil
 }
 
 func runResultsHistoryPlan(args []string) error {
@@ -841,16 +938,17 @@ func runResultsHistoryPlan(args []string) error {
 }
 
 func runResultsHistoryPlanTo(args []string, stdout io.Writer) error {
-	fs := newCommandFlagSet("results-history-plan", "-heads seeded-heads.json -out results-history-plan.json [-seed 1] [-results 120] [-capture 400]",
+	fs := newCommandFlagSet("results-history-plan", "-heads seeded-heads.json -out results-history-plan.json [-seed 1] [-results 120] [-capture 0]",
 		"Plans, with no network, the one history a results-history run tells the GitHub fake and feeds Dispatch: each seeded head's class\n"+
-			"(fed by events, left to the history fill, or left out of both, by issue), the commits, branches and pull requests of each\n"+
-			"repository, the Verification document and results of each chosen issue, the events and CI fed before the window, the window's\n"+
-			"moves, events and result writes, and the fake's watches on the left-out heads. Writes the plan and prints its counts, one per line.")
+			"(by issue: left out of both the events and the fill where neither the fill nor the CI backfill reaches it, left to the fill,\n"+
+			"or fed by events), the commits, branches and pull requests of each repository, the Verification document and results of each\n"+
+			"chosen issue, the events and CI fed before the window, the window's moves, events and result writes, and the fake's watches on\n"+
+			"the left-out heads. Writes the plan and prints its counts, one per line.")
 	headsPath := fs.String("heads", "", "seeded-heads.json of loadgen pr-heads (required)")
 	out := fs.String("out", "", "where the plan is written (required)")
-	seed := fs.Uint64("seed", 1, "the seed of each head's class and of the plan's choices")
+	seed := fs.Uint64("seed", 1, "the seed of the plan's choices")
 	results := fs.Int("results", 120, "how many results the plan writes before and in the window")
-	capture := fs.Int("capture", 400, "how many issues the answers captures read at most")
+	capture := fs.Int("capture", 0, "how many issues the answers captures read at most; 0 captures every issue of a seeded head")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
@@ -863,14 +961,14 @@ func runResultsHistoryPlanTo(args []string, stdout io.Writer) error {
 		return errors.New("-out is required: where the plan is written")
 	case *results < 0:
 		return fmt.Errorf("-results must be at least 0, not %d", *results)
-	case *capture < 1:
-		return fmt.Errorf("-capture must be at least 1, not %d", *capture)
+	case *capture < 0:
+		return fmt.Errorf("-capture must be at least 0, not %d", *capture)
 	}
-	heads, err := readSeededHeads(*headsPath)
+	seeded, err := readSeededHeads(*headsPath)
 	if err != nil {
 		return err
 	}
-	plan, err := planResultsHistory(heads, *seed, *results, *capture)
+	plan, err := planResultsHistory(seeded, *seed, *results, *capture)
 	if err != nil {
 		return err
 	}

@@ -167,7 +167,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	keepOptionalJudgePart(unread, partBusStream, &busStream, err)
 	ciLane, err := readStepCILane(step)
 	keepOptionalJudgePart(unread, partCILane, &ciLane, err)
-	resultsHistory, err := readStepResultsHistory(step)
+	resultsHistory, err := readStepResultsHistory(step, ws, we)
 	keepOptionalJudgePart(unread, partResultsHistory, &resultsHistory, err)
 	attribution, attributionFound, err := readStepFile[attributionPassesRecord](filepath.Join(step, attributionPassesFile), "attribution passes", "an attribution passes record", true)
 	attributionFound = keepOptionalJudgePart(unread, partAttribution, &attribution, err) && attributionFound

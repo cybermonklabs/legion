@@ -242,11 +242,22 @@ func TestTheFeedTellsTheFakeTheHistoryAndPostsEachLaneInOrder(t *testing.T) {
 		}
 	}
 	documents, _, _ := dispatch.taken()
+	written := 0
 	for _, issue := range plan.Issues {
 		content, ok := documents[issue.Key]
-		if !ok || strings.Contains(content, "#"+plan.Checks.CI+" ") != issue.CI || !strings.Contains(content, "#"+plan.Checks.AfterMerge+" ") {
+		if ok != issue.Document {
+			t.Errorf("the feed wrote the Verification document of %s %t; the plan writes one there %t", issue.Key, ok, issue.Document)
+		}
+		if !ok {
+			continue
+		}
+		written++
+		if strings.Contains(content, "#"+plan.Checks.CI+" ") != issue.CI || !strings.Contains(content, "#"+plan.Checks.AfterMerge+" ") {
 			t.Errorf("the Verification document of %s (CI %t) is %q; want the after_merge check, and the CI check where a head runs CI", issue.Key, issue.CI, content)
 		}
+	}
+	if written == 0 || written != rec.Verifications.Sent {
+		t.Errorf("the feed wrote %d documents and records %d; want the plan's documents, each recorded", written, rec.Verifications.Sent)
 	}
 	got, forged := listener.deliveries()
 	if forged != 0 {
@@ -350,12 +361,12 @@ func TestTheFeedsResultsRetryARefusalAfterItsRetryAfter(t *testing.T) {
 	}
 	tries := rec.Results[0].Tries
 	if len(tries) != 2 || tries[0].Status != http.StatusBadGateway || tries[0].Code != "GITHUB_UNREADABLE" || tries[0].RetryAfter != "1" ||
-		tries[1].Status != http.StatusCreated || tries[1].At.Sub(tries[0].At) < time.Second || tries[0].At.Before(started.Add(-time.Second)) {
-		t.Errorf("the refused write's tries are %+v; want 502 GITHUB_UNREADABLE naming Retry-After 1, then 201 a second later", tries)
+		tries[1].Status != http.StatusCreated || tries[1].At.Sub(tries[0].At) < time.Second || tries[0].At.Before(started.Add(-time.Second)) || !rec.Results[0].Recorded {
+		t.Errorf("the refused write is %+v; want 502 GITHUB_UNREADABLE naming Retry-After 1, then 201 a second later, recorded", rec.Results[0])
 	}
 	for i, w := range rec.Results[1:] {
-		if len(w.Tries) != 1 || w.Tries[0].Status != http.StatusCreated {
-			t.Errorf("result %d's tries are %+v; want one 201", i+1, w.Tries)
+		if len(w.Tries) != 1 || w.Tries[0].Status != http.StatusCreated || !w.Recorded {
+			t.Errorf("result %d is %+v; want one 201, recorded", i+1, w)
 		}
 	}
 	_, written, _ := dispatch.taken()

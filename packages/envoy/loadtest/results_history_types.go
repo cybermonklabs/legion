@@ -15,24 +15,18 @@ const (
 	resultsHistorySchema     = 1
 )
 
-// The classes of a seeded head, and of its issue: fed by events, left to the history fill, or
-// left out of both.
 const (
 	historyClassFed     = "fed"
 	historyClassFill    = "fill"
 	historyClassLeftOut = "left_out"
 )
 
-// The labels of the answers captures: before the window's first move, after the window on the
-// build under test, and on main's build against the same store and fake.
 const (
 	historyCaptureBefore = "before"
 	historyCaptureHead   = "head"
 	historyCaptureMain   = "main"
 )
 
-// The read classes a results-history read names in its User-Agent, as
-// historyUserAgentPrefix + class + "/" + read id, so the judge finds each read's access line.
 const (
 	historyUserAgentPrefix = "loadgen-results-history/"
 	historyReadComplete    = "complete"
@@ -42,7 +36,6 @@ const (
 	historyReadMoved       = "moved"
 )
 
-// The kinds of a planned result write.
 const (
 	historyResultAtHead       = "at_head"
 	historyResultHoldsMerge   = "holds_merge"
@@ -54,7 +47,6 @@ const (
 	historyResultRefusedWrite = "refused_write"
 )
 
-// The kinds of a window step.
 const (
 	historyStepMerge     = "merge"
 	historyStepPush      = "push"
@@ -65,10 +57,6 @@ const (
 	historyStepStaleOpen = "stale_probe"
 )
 
-// resultsHistoryPlan is what loadgen results-history-plan writes: the one history the fake is
-// told, each seeded head's class, the issues the run writes a Verification document on, reads
-// and captures, the events fed before the window, and the window's steps. Everything in it is a
-// pure function of the seeded heads and the seed.
 type resultsHistoryPlan struct {
 	Schema       int                `json:"schema"`
 	Seed         uint64             `json:"seed"`
@@ -77,15 +65,13 @@ type resultsHistoryPlan struct {
 	Verification string             `json:"verification"`
 	Checks       historyChecks      `json:"checks"`
 	Issues       []historyIssue     `json:"issues"`
+	LeftOut      historyLeftOut     `json:"left_out"`
 	Watches      []githubfake.Rule  `json:"watches"`
 	Prewindow    historyPrewindow   `json:"prewindow"`
 	Window       []historyStep      `json:"window"`
 	Counts       historyPlanCounts  `json:"counts"`
 }
 
-// historyChecks names the Verification checks the plan's document holds: a before_merge check CI
-// proves, by its check run's name; a before_merge check results at open heads are written to; and
-// an after_merge check results are written to.
 type historyChecks struct {
 	CI          string `json:"ci"`
 	CIRun       string `json:"ci_run"`
@@ -106,26 +92,28 @@ type historyHead struct {
 	Whole       bool   `json:"whole"`
 }
 
-// historyIssue is one issue the run writes a Verification document on: its class, the
-// repository and pull requests of its heads the plan reads it by, whether its document holds the
-// CI check (a head of it draws a check run), and the reads it gets: complete, stale, moved (a
-// result at a commit a window move puts on a branch) and the answers captures.
 type historyIssue struct {
 	Key      string `json:"key"`
 	Class    string `json:"class"`
 	Repo     string `json:"repo"`
 	Pulls    []int  `json:"pulls"`
+	Document bool   `json:"document,omitempty"`
 	CI       bool   `json:"ci,omitempty"`
 	Complete bool   `json:"complete,omitempty"`
 	Stale    bool   `json:"stale,omitempty"`
 	Moved    bool   `json:"moved,omitempty"`
+	Withheld bool   `json:"withheld,omitempty"`
 	Capture  bool   `json:"capture,omitempty"`
 }
 
-// historyEvent is one GitHub webhook delivery the run feeds, before its body: historyEventBody
-// builds the body from it and the plan's history at send time. A pull_request event names the
-// pull's state at the event (Merged, its MergeCommit) since the history holds its state at the
-// end; At is the event's time, the send's time where it is zero.
+type historyLeftOut struct {
+	ReadAt   time.Time      `json:"read_at,omitzero"`
+	Rule     string         `json:"rule"`
+	Issues   int            `json:"issues"`
+	Eligible int            `json:"eligible"`
+	Refused  map[string]int `json:"refused"`
+}
+
 type historyEvent struct {
 	Kind        string    `json:"kind"`
 	Action      string    `json:"action,omitempty"`
@@ -151,12 +139,10 @@ type historyResult struct {
 	Commit  string           `json:"commit"`
 	Verdict string           `json:"verdict"`
 	Kind    string           `json:"kind"`
+	Carried string           `json:"carried,omitempty"`
 	Refuse  *githubfake.Rule `json:"refuse,omitempty"`
 }
 
-// historyPrewindow is what the run feeds before the window: the CI of each whole head (built at
-// send time from githubfake.HeadCIOf and the fake's made time), the events of the fed heads in
-// order, and, after the history fill, the results written before the window.
 type historyPrewindow struct {
 	CIHeads []historyCIHead `json:"ci_heads"`
 	Events  []historyEvent  `json:"events"`
@@ -169,10 +155,6 @@ type historyCIHead struct {
 	Number int    `json:"number"`
 }
 
-// historyStep is one step of the window, At (a fraction of the window's duration) after the window
-// opens: Rule is armed and the fake told Move before Events are posted in their order, or Result
-// is written. Issues names the issues whose moved reads start at the step (on a move) or the
-// stale issue (on the stale probe). A Move's Merge takes its time when the step runs.
 type historyStep struct {
 	At     float64          `json:"at"`
 	Kind   string           `json:"kind"`
@@ -181,11 +163,9 @@ type historyStep struct {
 	Events []historyEvent   `json:"events,omitempty"`
 	Result *historyResult   `json:"result,omitempty"`
 	Issues []string         `json:"issues,omitempty"`
+	After  string           `json:"after,omitempty"`
 }
 
-// historyPlanCounts are the plan's own counts, which the dry run prints and the judge posts.
-// ClosedIssues counts the issues of fed and fill heads the plan writes nothing on, since Dispatch
-// takes no new document version on a closed issue.
 type historyPlanCounts struct {
 	SeededHeads    int            `json:"seeded_heads"`
 	WholeHeads     int            `json:"whole_heads"`
@@ -201,13 +181,12 @@ type historyPlanCounts struct {
 	ClosedIssues   int            `json:"closed_issues"`
 	CompleteIssues int            `json:"complete_issues"`
 	MovedIssues    int            `json:"moved_issues"`
+	StaleIssues    int            `json:"stale_issues"`
 	CaptureIssues  int            `json:"capture_issues"`
 	Watches        int            `json:"watches"`
 	Commits        int            `json:"commits"`
 }
 
-// historyFeedRecord is what loadgen results-history-feed writes: what it told the fake, the
-// deliveries it posted by event and answer, the Verification documents and results it wrote.
 type historyFeedRecord struct {
 	Schema        int                    `json:"schema"`
 	Started       time.Time              `json:"started"`
@@ -226,11 +205,10 @@ type historySent struct {
 	Answered map[string]int `json:"answered"`
 }
 
-// historyWrite is one result write and its tries: each try's status and, refused, the
-// Retry-After it named.
 type historyWrite struct {
-	Result historyResult `json:"result"`
-	Tries  []historyTry  `json:"tries"`
+	Result   historyResult `json:"result"`
+	Recorded bool          `json:"recorded"`
+	Tries    []historyTry  `json:"tries"`
 }
 
 type historyTry struct {
@@ -240,9 +218,6 @@ type historyTry struct {
 	RetryAfter string    `json:"retry_after,omitempty"`
 }
 
-// historyWindowRecord is what loadgen results-history-window writes: each step as it ran, each
-// result write with its tries, each read with its answer, and, read from the fake at the end, its
-// rule counts and the moves it took.
 type historyWindowRecord struct {
 	Schema  int                              `json:"schema"`
 	Started time.Time                        `json:"started"`
@@ -254,8 +229,6 @@ type historyWindowRecord struct {
 	Moves   []githubfake.MoveRecord          `json:"moves"`
 }
 
-// historyStepRun is one window step as it ran: its move (Repo, Branch, Tip), when the listener
-// answered its push (PushedAt) and when Dispatch's branch_tips first named the tip (StoredAt).
 type historyStepRun struct {
 	Kind       string         `json:"kind"`
 	Planned    time.Duration  `json:"planned"`
@@ -270,14 +243,11 @@ type historyStepRun struct {
 	Error      string         `json:"error,omitempty"`
 }
 
-// The two routes a results-history read names.
 const (
 	historyRouteV1 = "v1"
 	historyRouteV2 = "v2"
 )
 
-// historyAnswers is one answers capture: for each captured issue and route, the projection of
-// the answer that carries its merge-hold, on-branch, commit-message and CI answers.
 type historyAnswers struct {
 	Schema int                       `json:"schema"`
 	Label  string                    `json:"label"`
@@ -299,11 +269,6 @@ type historyRouteAnswer struct {
 	Checks []historyCheck `json:"checks"`
 }
 
-// historyRead is one GET of a results route the run made: its id, which its User-Agent names, its
-// class and route, its answer projected, what that answer held that was not known; for a capture
-// read, the fake's requests by dependency (githubfake.Dependency*) while it was in flight; and, for
-// a withheld read, which the window makes one at a time, how many requests each watch rule of its
-// issue's left-out heads matched while it was in flight, by rule id.
 type historyRead struct {
 	ID        int64               `json:"id"`
 	Class     string              `json:"class"`
@@ -316,12 +281,10 @@ type historyRead struct {
 	Reasons   []string            `json:"reasons,omitempty"`
 	Answer    *historyRouteAnswer `json:"answer,omitempty"`
 	Fake      map[string]int      `json:"fake,omitempty"`
+	Baseline  map[string]int      `json:"baseline,omitempty"`
 	Rules     map[string]int      `json:"rules,omitempty"`
 }
 
-// historyCheck is one check block of an answer, cut to what the merge-hold, on-branch,
-// commit-message and CI answers decide: its bases, why it compared nothing, its pass and each
-// subject's, and where each result's commit stands. learned_at and every time are dropped.
 type historyCheck struct {
 	BlockID         string            `json:"block_id"`
 	ComparedWith    []historyBasis    `json:"compared_with"`
@@ -358,9 +321,6 @@ type historyStanding struct {
 	Repo   string        `json:"repo,omitempty"`
 }
 
-// historyFill is what the harness around the run writes of the one-time history fill it ran
-// before the window (results-history-fill.json): the command, where it was placed (prewindow,
-// window:<offset> or off), whether the build has it, its exit and its last line.
 type historyFill struct {
 	Command   string    `json:"command"`
 	Placement string    `json:"placement,omitempty"`

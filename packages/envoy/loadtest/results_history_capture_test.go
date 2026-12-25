@@ -137,6 +137,19 @@ func TestTheCaptureReadsEachCaptureIssueOnBothRoutes(t *testing.T) {
 		t.Fatalf("results-history-capture: %v", err)
 	}
 	a := readCapture(t, out)
+	counts, err := http.Get(fakeServer.URL + githubfake.CountsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var counted map[string]int
+	var answer struct {
+		Dependencies map[string]int `json:"dependencies"`
+	}
+	err = json.NewDecoder(counts.Body).Decode(&answer)
+	_ = counts.Body.Close()
+	if counted = answer.Dependencies; err != nil || len(counted) == 0 {
+		t.Fatalf("the fake's counts hold no dependency (%v)", err)
+	}
 	if a.Label != "head" || a.Build != "buildsha" || len(a.Issues) != 2 || a.Issues[0].Key != "HIST-1" || a.Issues[1].Key != "HIST-2" {
 		t.Fatalf("the capture is %+v, want label head, build buildsha and HIST-1 then HIST-2", a)
 	}
@@ -161,6 +174,14 @@ func TestTheCaptureReadsEachCaptureIssueOnBothRoutes(t *testing.T) {
 		}
 		if r.Fake == nil || r.Fake[githubfake.DependencyCommitPulls] != pulls || r.Fake[githubfake.DependencyCI] != 0 {
 			t.Errorf("read %d (%s %s) records the fake's requests %v, want %d under commit_pulls and none under ci", r.ID, w.issue, w.route, r.Fake, pulls)
+		}
+		if r.Baseline == nil || r.Baseline[githubfake.DependencyCommitPulls] != 0 {
+			t.Errorf("read %d (%s %s) records the baseline %v, want one with no request, since no read was in flight", r.ID, w.issue, w.route, r.Baseline)
+		}
+		for key := range counted {
+			if _, held := r.Fake[key]; !held {
+				t.Errorf("read %d records the fake's requests %v, which lack the fake's dependency %q", r.ID, r.Fake, key)
+			}
 		}
 	}
 	if _, read := d.agent("HIST-3 " + historyRouteV1); read {
@@ -196,8 +217,8 @@ func TestTheCaptureReadsEachCaptureIssueOnBothRoutes(t *testing.T) {
 	}
 }
 
-// Above -concurrency 1 the fake's counts cannot be told apart by read, so no read records them;
-// a read Dispatch refuses keeps its status and the refusal as its reason, and no check.
+// With -tally 0 no read records the fake's counts; a read Dispatch refuses keeps its status and
+// the refusal as its reason, and no check.
 func TestTheCaptureRecordsARefusedReadAndNoDependenciesInParallel(t *testing.T) {
 	t.Parallel()
 	fake, err := githubfake.New(githubfake.Options{Repositories: []string{"acme/widgets"}, Latency: githubfake.LatencyNone})
@@ -216,13 +237,13 @@ func TestTheCaptureRecordsARefusedReadAndNoDependenciesInParallel(t *testing.T) 
 	plan := writeCapturePlan(t, dir)
 	out := filepath.Join(dir, "answers.json")
 	if err := runResultsHistoryCapture([]string{"-plan", plan, "-url", d.server.URL, "-token-file", filepath.Join(dir, "token"),
-		"-label", "before", "-fake", fakeServer.URL, "-concurrency", "2", "-out", out}); err != nil {
+		"-label", "before", "-fake", fakeServer.URL, "-tally", "0", "-concurrency", "2", "-out", out}); err != nil {
 		t.Fatalf("results-history-capture: %v", err)
 	}
 	a := readCapture(t, out)
 	for _, r := range a.Reads {
 		if r.Fake != nil {
-			t.Errorf("read %d at -concurrency 2 records the fake's requests %v, want none", r.ID, r.Fake)
+			t.Errorf("read %d at -tally 0 records the fake's requests %v, want none", r.ID, r.Fake)
 		}
 		if r.Issue == "HIST-2" && (r.Status != http.StatusInternalServerError || len(r.Reasons) != 1 || !strings.Contains(r.Reasons[0], "500")) {
 			t.Errorf("the refused read %+v keeps no status 500 with the refusal as its reason", r)
@@ -286,9 +307,9 @@ func TestNotKnownOfCountsUnknownAnswersAndFailedComparisonsAlone(t *testing.T) {
 	}
 }
 
-// With -pg-file the capture writes, beside its answers, the distinct failed_by log ids of each
-// table of unread facts the database holds with that column, and lists the rest absent: a table
-// with no failed_by column is absent too.
+// With -pg-file the capture writes, beside its answers and under its label, the distinct failed_by
+// log ids of each table of unread facts the database holds with that column, and lists absent a
+// table the database does not hold or holds with no failed_by column.
 func TestTheCaptureWritesTheUnreadFactsFailedBy(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -300,9 +321,15 @@ func TestTheCaptureWritesTheUnreadFactsFailedBy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	created := map[string][]string{"commit_holds_unread": {"log-1", "log-2"}, "pull_request_merge_unread": {"log-3"}}
 	exec(`create schema unread_fixture`)
-	exec(`create table unread_fixture.commit_holds_unread (sha text, failed_by text)`)
-	exec(`insert into unread_fixture.commit_holds_unread values ('a', 'log-2'), ('b', 'log-1'), ('c', 'log-2'), ('d', null)`)
+	for table, ids := range created {
+		exec(`create table unread_fixture.` + table + ` (sha text, failed_by text)`)
+		exec(`insert into unread_fixture.` + table + ` values ('x', null)`)
+		for _, id := range ids {
+			exec(`insert into unread_fixture.` + table + ` values ('a', '` + id + `'), ('b', '` + id + `')`)
+		}
+	}
 	exec(`create table unread_fixture.branch_commit_reads (sha text)`)
 	sep := "?"
 	if strings.Contains(base, "?") {
@@ -318,14 +345,66 @@ func TestTheCaptureWritesTheUnreadFactsFailedBy(t *testing.T) {
 		t.Fatalf("the fixture's connection reads schema %q (%v), want unread_fixture", schema, err)
 	}
 	_ = conn.Close(ctx)
-	rec, err := readHistoryUnread(ctx, pg, "head")
+
+	d := newCaptureDispatch(t, "", func(string, string) (int, string) { return http.StatusOK, `{"checks":[],"items":[]}` })
+	dir := t.TempDir()
+	plan := writeCapturePlan(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, "pg-url"), []byte(pg+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runResultsHistoryCapture([]string{"-plan", plan, "-url", d.server.URL, "-token-file", filepath.Join(dir, "token"),
+		"-label", "head", "-pg-file", filepath.Join(dir, "pg-url"), "-out", filepath.Join(dir, "results-history-answers-head.json")}); err != nil {
+		t.Fatalf("results-history-capture: %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "results-history-unread-head.json"))
+	if err != nil {
+		t.Fatalf("the head capture wrote no unread record under its label: %v", err)
+	}
+	var rec historyUnreadRecord
+	if err := json.Unmarshal(b, &rec); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Label != "head" || len(rec.FailedBy) != len(created) {
+		t.Errorf("the record is %+v, want the head's, reading the %d tables the fixture made with failed_by", rec, len(created))
+	}
+	for table, ids := range created {
+		if got := rec.FailedBy[table]; !slices.Equal(got, ids) {
+			t.Errorf("%s's failed_by is %v, want %v", table, got, ids)
+		}
+	}
+	for _, table := range []string{"branch_commit_reads", "repository_default_branches"} {
+		if !slices.Contains(rec.Absent, table) {
+			t.Errorf("the record lists %v absent, which lacks %s", rec.Absent, table)
+		}
+	}
+	for _, table := range rec.Absent {
+		if _, read := rec.FailedBy[table]; read {
+			t.Errorf("the record lists %s both read and absent", table)
+		}
+	}
+}
+
+// With -tally 1 the first read alone runs with the fake's counts and a baseline; the others run
+// with neither.
+func TestTheCaptureTalliesTheFirstReadsAlone(t *testing.T) {
+	t.Parallel()
+	fake, err := githubfake.New(githubfake.Options{Repositories: []string{"acme/widgets"}, Latency: githubfake.LatencyNone})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := rec.FailedBy["commit_holds_unread"]; !slices.Equal(got, []string{"log-1", "log-2"}) || len(rec.FailedBy) != 1 {
-		t.Errorf("failed_by is %v, want commit_holds_unread's log-1 and log-2 alone", rec.FailedBy)
+	fakeServer := httptest.NewServer(fake)
+	t.Cleanup(fakeServer.Close)
+	d := newCaptureDispatch(t, fakeServer.URL, func(string, string) (int, string) { return http.StatusOK, `{"checks":[],"items":[]}` })
+	dir := t.TempDir()
+	plan := writeCapturePlan(t, dir)
+	out := filepath.Join(dir, "answers.json")
+	if err := runResultsHistoryCapture([]string{"-plan", plan, "-url", d.server.URL, "-token-file", filepath.Join(dir, "token"),
+		"-label", "head", "-fake", fakeServer.URL, "-tally", "1", "-concurrency", "3", "-out", out}); err != nil {
+		t.Fatalf("results-history-capture: %v", err)
 	}
-	if !slices.Equal(rec.Absent, []string{"branch_commit_reads", "repository_default_branches", "commit_pull_coverage"}) || rec.Label != "head" {
-		t.Errorf("the record lists %v absent (label %q), want branch_commit_reads, repository_default_branches and commit_pull_coverage", rec.Absent, rec.Label)
+	for _, r := range readCapture(t, out).Reads {
+		if tallied := r.ID == 1; tallied != (r.Fake != nil) || tallied != (r.Baseline != nil) {
+			t.Errorf("read %d records the fake's requests %v and the baseline %v, want both on read 1 alone", r.ID, r.Fake, r.Baseline)
+		}
 	}
 }

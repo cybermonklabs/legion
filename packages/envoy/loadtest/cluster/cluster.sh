@@ -570,38 +570,43 @@
 #       --github-fake, and is refused beside --merges-per-day, each of whose merges would move the
 #       fake's history with no push event the copy reads) runs one history that the fed events and
 #       the GitHub fake both describe. After the pull request subscribers and the pre-window phase,
-#       before the arms, each in the runner: loadgen results-history-plan of the seeded heads
-#       (<step>/results-history-plan.json); loadgen results-history-feed, which tells the fake the
-#       history and feeds each whole head's CI, the fed heads' events and the Verification
-#       documents through the listener, signed with its webhook secret (the job reads the copy's two
-#       tokens, its DSN and that secret by file); the history fill at its placement (below); loadgen
-#       results-history-feed -results, the results written before the window (both into
-#       <step>/results-history-feed.json); and the before capture (loadgen
-#       results-history-capture -label before). One of these that fails stops the run before load,
-#       naming it. Through the window loadgen results-history-window runs beside loadgen run, its
-#       moves, result writes and reads in <step>/results-history-window.json, waited for as the
-#       webhook sender is, and the window's loadgen webhooks takes -history-plan. After the window and
-#       the drain, while Dispatch still serves, comes the head capture. With
+#       before the arms: the copy's listener rolled to ENVOY_GITHUB_BODIES=on, so each pull request,
+#       review and push envelope it publishes carries GitHub's body; then, each in the runner,
+#       loadgen results-history-plan of the seeded heads (<step>/results-history-plan.json); loadgen
+#       results-history-feed, which tells the fake the history and feeds each whole head's CI, the
+#       fed heads' events and the Verification documents through the listener, signed with its
+#       webhook secret (the job reads the copy's two tokens, its DSN and that secret by file); the
+#       history fill at its placement (below); loadgen results-history-feed -results, the results
+#       written before the window (both into <step>/results-history-feed.json); and the before
+#       capture (loadgen results-history-capture -label before). One of these that fails stops the
+#       run before load, naming it. Through the window loadgen results-history-window runs beside
+#       loadgen run, its moves, result writes and reads in <step>/results-history-window.json,
+#       waited for as the webhook sender is, and the window's loadgen webhooks takes -history-plan.
+#       After the window and the drain, while Dispatch still serves, comes the head capture. With
 #       --results-history-main-commit SHA (in-cluster its image by digest,
 #       --results-history-main-image, which run-job checks against the commit's image before it
 #       prints the Job), once each Dispatch process has written its final metrics lines, the run
 #       renders main's build as redeploy does, starts it with its own probe and migrate step, takes
 #       the main capture against the same store and fake, stops it, and renders the head's build back
 #       at 0 replicas; a main capture that fails leaves the step without
-#       results-history-answers-main.json and the run goes on. Each capture (-pg-file the copy's DSN,
-#       -fake the GitHub fake) writes <step>/results-history-answers-<label>.json, and the run names
-#       the results_history part (-step-parts).
+#       results-history-answers-main.json and the run goes on. Each capture reads every issue the
+#       plan captures, 8 at a time (-concurrency 8), with -fake the GitHub fake and -pg-file the
+#       copy's DSN, into <step>/results-history-answers-<label>.json and
+#       results-history-unread-<label>.json; the step ships the head's unread record, and the run
+#       names the results_history part (-step-parts).
 #       --results-fill before-window|at-minute:M|off (default before-window with --results-history,
 #       else off; unless off it needs --github-fake and the copy's Postgres pod, and is refused
 #       otherwise before anything is made) places the one-time history fill: envoy-dispatch
 #       results-fill of the build under test, run once in a Dispatch pod on the copy's database, its
 #       GitHub reads answered by the fake: before the window, where a fill that fails stops the run
-#       before load; or from minute M of the judged window (M a whole minute below --duration's), in
-#       the background, waited for before the window's end handling, so its sends fall in the judged
-#       hour; off runs none (the fill-off control). <step>/results-history-fill.json records the
-#       command, its placement, start, end, exit status and last line, and a build whose
+#       before load; or started in the background at minute M of the judged window (M a whole
+#       minute below --duration's), so its sends from then to the window's end fall in the judged
+#       hour, and waited for after the window, before the window's end handling, its record holding
+#       when it ended; off runs none (the fill-off control). <step>/results-history-fill.json records
+#       the command, its placement, start, end, exit status and last line, and a build whose
 #       envoy-dispatch has no results-fill as absent with the words it answered, which does not stop
-#       the run; the fill's log is <step>/results-history-fill.log.
+#       the run; the fill's log is <step>/results-history-fill.log. With --results-fill and no
+#       --results-history, the fill's record and log are the step's only results-history files.
 #   cluster.sh replay-prepare --namespace NS [--manifest FILE] [--from-dir DIR]
 #       INFRA-639's LINUX replay inputs (default manifest ../replay-2026-10-26.json) into the
 #       template database dispatch_replay. Refuses, before it touches the copy, a manifest whose
@@ -6722,7 +6727,7 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json attribution-passes.json bus-stream.json ci-lane.json replay-prepared.json pods-window-deleted.json effects-faults.json results-history-fill.json results-history-feed.json results-history-window.json results-history-answers-before.json results-history-answers-head.json results-history-answers-main.json 2>/dev/null)' sh "$name" "$RUN" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json attribution-passes.json bus-stream.json ci-lane.json replay-prepared.json pods-window-deleted.json effects-faults.json results-history-fill.json results-history-feed.json results-history-window.json results-history-answers-before.json results-history-answers-head.json results-history-answers-main.json results-history-unread-head.json 2>/dev/null)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 

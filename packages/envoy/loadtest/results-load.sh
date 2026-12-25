@@ -42,20 +42,24 @@ From the repository root:
 
 --results-history runs the results history of cluster.sh's replay-mix on this machine: the
 listener takes GitHub's webhooks with a throwaway secret and the copy's listener's GitHub
-settings; before the window loadgen results-history-plan of seeded-heads.json, loadgen
-results-history-feed (the history told to the fake, CI, events and Verification documents
-through the listener), the history fill at its placement, loadgen results-history-feed -results
-and the before capture (loadgen results-history-capture -label before); loadgen
-results-history-window beside the run; then the head capture and BINARY's log copied into the
-step as results-history-dispatch-head.log; with --main-dispatch MAIN, BINARY stopped and MAIN
-started in its place with the same settings, database, NATS, listener and fake, the main capture,
-and MAIN's log as results-history-dispatch-main.log. Each capture reads with -pg-file and -fake.
+settings, and runs with ENVOY_GITHUB_BODIES=on, so each pull request, review and push envelope
+carries GitHub's body; before the window loadgen results-history-plan of seeded-heads.json,
+loadgen results-history-feed (the history told to the fake, CI, events and Verification
+documents through the listener), the history fill at its placement, loadgen
+results-history-feed -results and the before capture (loadgen results-history-capture -label
+before); loadgen results-history-window beside the run; then the head capture and BINARY's log
+copied into the step as results-history-dispatch-head.log; with --main-dispatch MAIN, BINARY
+stopped and MAIN started in its place with the same settings, database, NATS, listener and
+fake, the main capture, and MAIN's log as results-history-dispatch-main.log. Each capture reads
+every issue the plan captures, 8 at a time, with -pg-file and -fake.
 --results-fill (default before-window with --results-history, else off) runs BINARY results-fill
-once with BINARY's settings: before the window, where a fill that fails stops the run, or from
-minute M of the window (a whole minute below D, given in s, m or h), waited for once the run
-ends; a BINARY that answers results-fill as an unknown subcommand is recorded absent with its
-words. The step's results-history-fill.json records the placement, start, end, exit status and
-last line; off runs none and records that alone.
+once with BINARY's settings: before the window, where a fill that fails stops the run, or
+started at minute M of the window (a whole minute below D, given in s, m or h), so its sends from
+then to the window's end fall in the window, and waited for once the run ends; a BINARY that
+answers results-fill as an unknown subcommand is recorded absent with its words. The step's
+results-history-fill.json records the placement, start, end, exit status and last line; off runs
+none and records that alone. With --results-fill and no --results-history, that record is the
+step's only results-history file.
 
 On the cluster copy, cluster.sh's --github-fake and --github-fake-image run
 the same parts beside a run at ten times, with loadgen run's
@@ -177,7 +181,7 @@ done
 listener_github=()
 [ "$history" = false ] ||
   listener_github=(ENVOY_WEBHOOKS=github "ENVOY_GITHUB_WEBHOOK_SECRET=$(cat "$run/webhook-secret")" ENVOY_REVIEWER_APP_ID=5341243
-    ENVOY_VERDICT_APP_ID=5341240 ENVOY_MERGE_WINDOW_APP_ID=5341305 ENVOY_CI_VERIFY=on ENVOY_CI_LANE=on)
+    ENVOY_VERDICT_APP_ID=5341240 ENVOY_MERGE_WINDOW_APP_ID=5341305 ENVOY_CI_VERIFY=on ENVOY_CI_LANE=on ENVOY_GITHUB_BODIES=on)
 env -i PATH="$PATH" HOME="$run/home" PORT="$listener_port" ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="results-load-$label" \
   NATS_URLS="nats://127.0.0.1:$nats_port" ENVOY_API_TOKEN="$(cat "$run/listener-token")" ENVOY_OIDC_ISSUER="$issuer" \
   ENVOY_OIDC_AUDIENCE=envoy-listener-loadtest ENVOY_DISPATCH_PRINCIPAL=system:serviceaccount:loadtest:dispatch \
@@ -292,7 +296,7 @@ history_feed() {
 }
 history_capture() {
   "$loadgen" results-history-capture -plan "$step/results-history-plan.json" -url "http://127.0.0.1:$dispatch_port" -token-file "$run/token" \
-    -pg-file "$run/pg-url" -label "$1" -fake "http://127.0.0.1:$fake_port" -out "$step/results-history-answers-$1.json" >"$run/results-history-capture-$1.log" 2>&1 ||
+    -pg-file "$run/pg-url" -label "$1" -fake "http://127.0.0.1:$fake_port" -concurrency 8 -out "$step/results-history-answers-$1.json" >"$run/results-history-capture-$1.log" 2>&1 ||
     { echo "results-load $label: the $1 capture failed (see $run/results-history-capture-$1.log)" >&2; return 1; }
 }
 if [ "$history" = true ]; then

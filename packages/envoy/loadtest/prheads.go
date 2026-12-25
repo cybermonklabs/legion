@@ -23,7 +23,6 @@ type prHead struct {
 	SHA         string    `json:"sha"`
 	State       string    `json:"state"`
 	IssueKey    string    `json:"issue_key,omitempty"`
-	IssueClosed bool      `json:"issue_closed,omitempty"`
 	BaseRef     string    `json:"base_ref,omitempty"`
 	HeadRef     string    `json:"head_ref,omitempty"`
 	Title       string    `json:"title,omitempty"`
@@ -46,10 +45,29 @@ func (h *prHead) readRow(row map[string]any) {
 }
 
 type seededHeads struct {
-	Multiple int      `json:"multiple"`
-	Written  int      `json:"written"`
-	Heads    []prHead `json:"heads"`
+	Multiple int           `json:"multiple"`
+	Written  int           `json:"written"`
+	ReadAt   time.Time     `json:"read_at,omitzero"`
+	Heads    []prHead      `json:"heads"`
+	Issues   []seededIssue `json:"issues,omitempty"`
 }
+
+type seededIssue struct {
+	Key                string     `json:"key"`
+	ClosedAt           *time.Time `json:"closed_at,omitempty"`
+	ExternalLinks      int        `json:"external_links"`
+	VerificationChecks int        `json:"verification_checks"`
+}
+
+const selectIssueFacts = `
+	select i.key, i.closed_at,
+		(select count(*) from issue_external_links l where l.issue_key = i.key),
+		(select count(*) from artifacts a join document_blocks d on d.artifact_id = a.id and d.type = 'check'
+			where a.issue_key = i.key and (a.role = 'verification' or (a.role is null and a.slug = 'verification-md'))
+				and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
+				and not exists (select 1 from artifact_deletions x where x.artifact_id = a.id and x.deleted_at is not null))
+	from issues i where i.key = any($1::text[])
+	order by i.key`
 
 const selectCopyHeads = `
 	select h.repo, h.number, h.head_sha, h.state, coalesce(h.issue_key, ''), coalesce(i.project_key, ''),
@@ -169,7 +187,7 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 		list(h.head, h.seededAlready)
 	}
 	if seeded {
-		if err := markClosedIssues(ctx, tx, out.Heads); err != nil {
+		if err := readIssueFacts(ctx, tx, &out); err != nil {
 			return seededHeads{}, err
 		}
 		return out, nil
@@ -238,36 +256,43 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 	if err := flush(); err != nil {
 		return seededHeads{}, err
 	}
-	if err := markClosedIssues(ctx, tx, out.Heads); err != nil {
+	if err := readIssueFacts(ctx, tx, &out); err != nil {
 		return seededHeads{}, err
 	}
 	return out, nil
 }
 
-func markClosedIssues(ctx context.Context, tx pgx.Tx, heads []prHead) error {
-	keys := make([]string, 0, len(heads))
-	for _, h := range heads {
-		if h.IssueKey != "" {
+func readIssueFacts(ctx context.Context, tx pgx.Tx, out *seededHeads) error {
+	if err := tx.QueryRow(ctx, `select now()`).Scan(&out.ReadAt); err != nil {
+		return fmt.Errorf("read the copy's clock: %w", err)
+	}
+	out.ReadAt = out.ReadAt.UTC()
+	seen := map[string]bool{}
+	var keys []string
+	for _, h := range out.Heads {
+		if h.IssueKey != "" && !seen[h.IssueKey] {
+			seen[h.IssueKey] = true
 			keys = append(keys, h.IssueKey)
 		}
 	}
 	if len(keys) == 0 {
 		return nil
 	}
-	rows, err := tx.Query(ctx, `select key from issues where closed_at is not null and key = any($1::text[])`, keys)
+	rows, err := tx.Query(ctx, selectIssueFacts, keys)
 	if err != nil {
-		return fmt.Errorf("read which issues of the heads are closed: %w", err)
+		return fmt.Errorf("read the facts of the heads' issues: %w", err)
 	}
-	closed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	out.Issues, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (seededIssue, error) {
+		var issue seededIssue
+		err := r.Scan(&issue.Key, &issue.ClosedAt, &issue.ExternalLinks, &issue.VerificationChecks)
+		if issue.ClosedAt != nil {
+			at := issue.ClosedAt.UTC()
+			issue.ClosedAt = &at
+		}
+		return issue, err
+	})
 	if err != nil {
-		return fmt.Errorf("read which issues of the heads are closed: %w", err)
-	}
-	held := make(map[string]bool, len(closed))
-	for _, key := range closed {
-		held[key] = true
-	}
-	for i := range heads {
-		heads[i].IssueClosed = held[heads[i].IssueKey]
+		return fmt.Errorf("read the facts of the heads' issues: %w", err)
 	}
 	return nil
 }
@@ -286,7 +311,8 @@ func runPRHeads(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "Writes, in one transaction, the pull request heads of each replica of the copy as its clone issue")
 		_, _ = fmt.Fprintln(fs.Output(), "holds them, at the shas the GitHub fake answers, a replica of a head with a merge commit at the one")
 		_, _ = fmt.Fprintln(fs.Output(), "githubfake.MergeCommitSHA gives its own number, and lists every head with its check runs, its pull")
-		_, _ = fmt.Fprintln(fs.Output(), "request's base and head refs, title, merge commit and merge time, and whether its issue is closed. A copy")
+		_, _ = fmt.Fprintln(fs.Output(), "request's base and head refs, title, merge commit and merge time, and every head's issue with when it")
+		_, _ = fmt.Fprintln(fs.Output(), "closed, its explicit links and the checks of its Verification document, read at the copy's clock. A copy")
 		_, _ = fmt.Fprintln(fs.Output(), "seeded already is listed and not written again. On the copy of a seed (copy.json's source), which")
 		_, _ = fmt.Fprintln(fs.Output(), "holds no head since no GitHub intake ran on it, it first writes one head for each clone issue in the")
 		_, _ = fmt.Fprintln(fs.Output(), "-seed-repos in turn, six of each ten open, three merged and one closed.")

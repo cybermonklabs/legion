@@ -188,7 +188,11 @@ func (d *historyDispatch) writeResult(ctx context.Context, r historyResult, chec
 			wait, try.RetryAfter = historyRetryAfter(header)
 		}
 		w.Tries = append(w.Tries, try)
-		if (err == nil && status/100 == 2) || !historyRetries(status, try.Code) || !sleep(ctx, now().Add(wait)) {
+		if err == nil && status/100 == 2 {
+			w.Recorded = true
+			break
+		}
+		if !historyRetries(status, try.Code) || !sleep(ctx, now().Add(wait)) {
 			break
 		}
 	}
@@ -363,7 +367,9 @@ func (f *historyFeed) writeDocuments(ctx context.Context) historySent {
 		})
 	}
 	for _, issue := range f.plan.Issues {
-		queue <- issue
+		if issue.Document {
+			queue <- issue
+		}
 	}
 	close(queue)
 	wg.Wait()

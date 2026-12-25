@@ -85,7 +85,8 @@ type MoveRecord struct {
 // Rule counts the requests of one route class (as Counts.Requests names classes) to one
 // repository whose path after the repository names each of Names (Match "all", the default) or
 // one of them (Match "any"), and answers the first Times of them Status in place of the read.
-// Status 0 only counts. A rule armed under an ID another rule holds replaces it.
+// Status 0 only counts; a rule with a Status and no Times is refused. A rule armed under an ID
+// another rule holds replaces it.
 type Rule struct {
 	ID         string   `json:"id"`
 	Class      string   `json:"class"`
@@ -113,17 +114,20 @@ type RuleCounts struct {
 // head's CI (check runs, check suites, workflow runs and jobs, commit statuses), a commit's pull
 // requests, a repository's default branch (GET /repos/{owner}/{repo}), a pull request's merge
 // state (GET .../pulls/{number}), commit messages (a pull request's commits, a commit, and a
-// comparison of 100 or more commits a page), whether a commit is on a branch (a comparison with a
-// branch on one side), a comparison of two fixed commits, the App's token path (installations
-// and token mints), and every other request.
+// comparison of 100 or more commits a page), whether a commit is on a branch (a comparison of
+// fewer a page with a branch on one side, and a branch's ref), a comparison of two fixed commits
+// in the one shape a results read may send (per_page=1&page=2 and nothing else), a comparison of
+// two fixed commits of fewer than 100 a page in any other shape, the App's token path
+// (installations and token mints), and every other request.
 const (
-	DependencyCI              = "ci"
-	DependencyCommitPulls     = "commit_pulls"
-	DependencyDefaultBranch   = "default_branch"
-	DependencyMergeState      = "merge_state"
-	DependencyCommitMessages  = "commit_messages"
-	DependencyOnBranch        = "on_branch"
-	DependencyFixedComparison = "fixed_comparison"
-	DependencyToken           = "token"
-	DependencyOther           = "other"
+	DependencyCI                  = "ci"
+	DependencyCommitPulls         = "commit_pulls"
+	DependencyDefaultBranch       = "default_branch"
+	DependencyMergeState          = "merge_state"
+	DependencyCommitMessages      = "commit_messages"
+	DependencyOnBranch            = "on_branch"
+	DependencyFixedComparison     = "fixed_comparison"
+	DependencyComparisonOtherPage = "comparison_other_page"
+	DependencyToken               = "token"
+	DependencyOther               = "other"
 )

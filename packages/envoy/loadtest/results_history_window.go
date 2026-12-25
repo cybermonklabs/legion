@@ -67,6 +67,7 @@ type historyWindow struct {
 	ids    atomic.Int64
 	mu     sync.Mutex
 	rec    historyWindowRecord
+	stored map[string]chan struct{}
 	probe  sync.WaitGroup
 	writes sync.WaitGroup
 }
@@ -121,7 +122,11 @@ func (w *historyWindow) withheldRead(ctx context.Context, route, key string, rul
 	} else {
 		r.Rules = make(map[string]int, len(rules))
 		for _, id := range rules {
-			r.Rules[id] = after[id].Matched - before[id].Matched
+			was, held := before[id]
+			now, holds := after[id]
+			if held && holds {
+				r.Rules[id] = now.Matched - was.Matched
+			}
 		}
 	}
 	if ok {
@@ -161,7 +166,7 @@ func (w *historyWindow) startProbes(ctx context.Context) {
 		if issue.Complete {
 			complete = append(complete, issue.Key)
 		}
-		if issue.Class == historyClassLeftOut && issue.Capture {
+		if issue.Withheld {
 			withheld = append(withheld, issue.Key)
 			for _, number := range issue.Pulls {
 				watches[issue.Key] = append(watches[issue.Key], historyWatchesOf(issue.Repo, number)...)
@@ -215,10 +220,25 @@ func (w *historyWindow) moved(ctx context.Context, keys []string) {
 	}
 }
 
+func (w *historyWindow) storedSignal(tip string) chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stored == nil {
+		w.stored = map[string]chan struct{}{}
+	}
+	signal := w.stored[tip]
+	if signal == nil {
+		signal = make(chan struct{})
+		w.stored[tip] = signal
+	}
+	return signal
+}
+
 func (w *historyWindow) storedAt(ctx context.Context, index int, move githubfake.Move) {
 	if w.tips == nil {
 		return
 	}
+	signal := w.storedSignal(move.Tip)
 	w.probe.Go(func() {
 		deadline := w.now().Add(w.storedLongest)
 		for {
@@ -230,12 +250,24 @@ func (w *historyWindow) storedAt(ctx context.Context, index int, move githubfake
 				w.mu.Lock()
 				w.rec.Steps[index].StoredAt = w.now().UTC()
 				w.mu.Unlock()
+				close(signal)
 				return
 			}
 			next := w.now().Add(w.storedEvery)
 			if next.After(deadline) || !w.sleep(ctx, next) {
 				return
 			}
+		}
+	})
+}
+
+func (w *historyWindow) staleAfter(ctx context.Context, tip string, keys []string) {
+	signal := w.storedSignal(tip)
+	w.probe.Go(func() {
+		select {
+		case <-signal:
+			w.stale(ctx, keys)
+		case <-ctx.Done():
 		}
 	})
 }
@@ -307,7 +339,7 @@ func (w *historyWindow) step(ctx, probes context.Context, s historyStep, n int) 
 	}
 	switch {
 	case s.Kind == historyStepStaleOpen:
-		w.stale(probes, s.Issues)
+		w.staleAfter(probes, s.After, s.Issues)
 	case s.Move != nil && len(s.Issues) > 0:
 		w.moved(probes, s.Issues)
 	}
@@ -350,10 +382,11 @@ func runResultsHistoryWindow(args []string) error {
 	fs := newCommandFlagSet("results-history-window", "-plan <plan> -fake <url> -listener <url> -secret-file <path> -url <dispatch> -token-file <path> -duration <d> [-warmup 30s] [-complete-rate 1] [-pg-file <path>] -out <record>",
 		"Runs the window of loadgen results-history-plan's plan after -warmup: each step at its offset (the rule armed and the fake told\n"+
 			"the move before its events are posted in order, or a result written, retried after a refusal's Retry-After), and reads of the\n"+
-			"results routes, each naming its class and id in its User-Agent: the complete issues at -complete-rate, the stale issue every 5 s\n"+
-			"from the forced push until three in a row are known, the moved issues every 10 s from their move, and the withheld issues every\n"+
-			"30 s. With -pg-file it polls branch_tips each second after a move until it names the move's tip. At the end it reads the\n"+
-			"fake's rule counts and moves, and writes the record.")
+			"results routes, each naming its class and id in its User-Agent: the complete issues at -complete-rate; the stale issues every 5 s,\n"+
+			"each until three reads in a row are known, from when branch_tips names the tip of the push they follow, so never without\n"+
+			"-pg-file; the moved issues every 10 s from their move; and the withheld issues every 30 s, one read at a time, each with the\n"+
+			"matches of its issue's watches the fake counted while it was in flight. With -pg-file it polls branch_tips each second after a\n"+
+			"move until it names the move's tip. At the end it reads the fake's rule counts and moves, and writes the record.")
 	planPath := fs.String("plan", "", "loadgen results-history-plan's plan (required)")
 	fakeURL := fs.String("fake", "", "the GitHub fake's base URL (required)")
 	listener := fs.String("listener", "", "the listener's GitHub route, http://<listener>/webhook/github (required)")

@@ -19,7 +19,13 @@ import (
 
 var historyFixtureRepos = []string{"acme/widgets", "acme/gears"}
 
+var historyFixtureReadAt = time.Date(2027, 2, 1, 12, 0, 0, 0, time.UTC)
+
 func historyFixtureHeads(n int) []prHead {
+	sample, err := githubfake.DefaultSample()
+	if err != nil {
+		panic(err)
+	}
 	numbers := map[string]int{}
 	at := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	heads := make([]prHead, 0, n)
@@ -27,8 +33,10 @@ func historyFixtureHeads(n int) []prHead {
 		k := i * 4 / 5
 		repo := historyFixtureRepos[k%2]
 		numbers[repo]++
-		h := prHead{Repo: repo, Number: 100 + numbers[repo], SHA: fmt.Sprintf("%040x", 0xabc000000+i), State: "open",
-			IssueKey: "FIX-" + strconv.Itoa(k+1), BaseRef: "main", HeadRef: "fix-" + strconv.Itoa(i), Title: "Fix " + strconv.Itoa(k+1), CheckRuns: i % 4}
+		sha := fmt.Sprintf("%040x", 0xabc000000+i)
+		h := prHead{Repo: repo, Number: 100 + numbers[repo], SHA: sha, State: "open",
+			IssueKey: "FIX-" + strconv.Itoa(k+1), BaseRef: "main", HeadRef: "fix-" + strconv.Itoa(i), Title: "Fix " + strconv.Itoa(k+1),
+			CheckRuns: sample.CheckRunCount(sha)}
 		switch i % 10 {
 		case 6, 7, 8:
 			h.State = "merged"
@@ -58,15 +66,47 @@ func historyFixtureHeads(n int) []prHead {
 		if k%15 == 7 {
 			h.IssueKey = ""
 		}
-		h.IssueClosed = h.IssueKey != "" && k%6 == 0
 		heads = append(heads, h)
 	}
 	return heads
 }
 
+func historyFixtureSeeded(n int) seededHeads {
+	seeded := seededHeads{Multiple: 1, ReadAt: historyFixtureReadAt, Heads: historyFixtureHeads(n)}
+	seen := map[string]bool{}
+	for _, h := range seeded.Heads {
+		if h.IssueKey == "" || seen[h.IssueKey] {
+			continue
+		}
+		seen[h.IssueKey] = true
+		k, _ := strconv.Atoi(strings.TrimPrefix(h.IssueKey, "FIX-"))
+		issue := seededIssue{Key: h.IssueKey}
+		if k%3 == 0 {
+			closed := historyFixtureReadAt.Add(-60 * 24 * time.Hour)
+			if k%9 == 0 {
+				closed = historyFixtureReadAt.Add(-5 * 24 * time.Hour)
+			}
+			issue.ClosedAt = &closed
+		}
+		if k%7 == 0 {
+			issue.ExternalLinks = 1
+		}
+		if k%2 == 0 {
+			issue.VerificationChecks = 3
+		}
+		seeded.Issues = append(seeded.Issues, issue)
+	}
+	return seeded
+}
+
 func mustPlanHistory(t *testing.T, heads []prHead, seed uint64, results, capture int) resultsHistoryPlan {
 	t.Helper()
-	plan, err := planResultsHistory(heads, seed, results, capture)
+	return mustPlanSeeded(t, seededHeads{Heads: heads}, seed, results, capture)
+}
+
+func mustPlanSeeded(t *testing.T, seeded seededHeads, seed uint64, results, capture int) resultsHistoryPlan {
+	t.Helper()
+	plan, err := planResultsHistory(seeded, seed, results, capture)
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
@@ -102,21 +142,7 @@ func historyDAGs(t *testing.T, plan resultsHistoryPlan) map[string]historyDAG {
 }
 
 func (d historyDAG) reaches(tip, sha string) bool {
-	seen := map[string]bool{}
-	queue := []string{tip}
-	for len(queue) > 0 {
-		c := queue[0]
-		queue = queue[1:]
-		if c == sha {
-			return true
-		}
-		if seen[c] {
-			continue
-		}
-		seen[c] = true
-		queue = append(queue, d.parents[c]...)
-	}
-	return false
+	return d.ancestry(tip)[sha]
 }
 
 func (d historyDAG) ancestry(tip string) map[string]bool {
@@ -143,25 +169,26 @@ func historyResultsOf(plan resultsHistoryPlan) []historyResult {
 	return results
 }
 
-// The plan is a pure function of the seeded heads and the seed: two plans of the same heads, in any
-// order, are the same bytes, and another seed classes the issues anew.
+// The plan is a pure function of the seeded heads, their issues' facts and the seed: two plans of
+// the same input, its heads in any order, are the same bytes, and another seed chooses anew.
 func TestTheHistoryPlanIsAPureFunctionOfTheHeadsAndTheSeed(t *testing.T) {
 	t.Parallel()
-	heads := historyFixtureHeads(600)
-	shuffled := slices.Clone(heads)
-	rand.New(rand.NewPCG(3, 4)).Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
-	first, err := json.Marshal(mustPlanHistory(t, heads, 1, 120, 400))
+	seeded := historyFixtureSeeded(600)
+	shuffled := seeded
+	shuffled.Heads = slices.Clone(seeded.Heads)
+	rand.New(rand.NewPCG(3, 4)).Shuffle(len(shuffled.Heads), func(i, j int) { shuffled.Heads[i], shuffled.Heads[j] = shuffled.Heads[j], shuffled.Heads[i] })
+	first, err := json.Marshal(mustPlanSeeded(t, seeded, 1, 120, 0))
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := json.Marshal(mustPlanHistory(t, shuffled, 1, 120, 400))
+	again, err := json.Marshal(mustPlanSeeded(t, shuffled, 1, 120, 0))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(first, again) {
 		t.Error("two plans of the same heads and seed differ")
 	}
-	one, other := mustPlanHistory(t, heads, 1, 120, 400), mustPlanHistory(t, heads, 2, 120, 400)
+	one, other := mustPlanSeeded(t, seeded, 1, 120, 0), mustPlanSeeded(t, seeded, 2, 120, 0)
 	moved := 0
 	for i := range one.Heads {
 		if one.Heads[i].Class != other.Heads[i].Class {
@@ -173,39 +200,92 @@ func TestTheHistoryPlanIsAPureFunctionOfTheHeadsAndTheSeed(t *testing.T) {
 	}
 }
 
-// Each issue's heads share one class; about one issue in twenty is left out and two in twenty are
-// left to the fill; a left-out head is in no event, no CI delivery and no result, and is watched on
-// each of its facts; a head left to the fill gets CI and no pull_request, merge_group or push event;
-// and no closed issue gets a document or a result.
-func TestTheHistoryPlanClassesIssuesAndKeepsEachClassToItsFeed(t *testing.T) {
-	t.Parallel()
-	heads := historyFixtureHeads(1200)
-	plan := mustPlanHistory(t, heads, 1, 120, 400)
-	classOf := map[string]string{}
-	byKey := map[string]int{}
-	for _, h := range plan.Heads {
-		key := historyKeyOf(prHead{Repo: h.Repo, Number: h.Number, IssueKey: h.IssueKey})
-		if class, ok := classOf[key]; ok && class != h.Class {
-			t.Errorf("the heads of %s are classed %s and %s; want one class for an issue", key, class, h.Class)
+type historyFixtureIssue struct {
+	facts seededIssue
+	heads []prHead
+}
+
+func historyFixtureIssues(seeded seededHeads) map[string]*historyFixtureIssue {
+	issues := map[string]*historyFixtureIssue{}
+	for _, f := range seeded.Issues {
+		issues[f.Key] = &historyFixtureIssue{facts: f}
+	}
+	for _, h := range seeded.Heads {
+		if issue := issues[h.IssueKey]; issue != nil {
+			issue.heads = append(issue.heads, h)
 		}
-		classOf[key] = h.Class
 	}
-	for _, class := range classOf {
-		byKey[class]++
+	return issues
+}
+
+func (issue *historyFixtureIssue) heldMerge() bool {
+	return slices.ContainsFunc(issue.heads, func(h prHead) bool { return h.State == "merged" })
+}
+
+func (issue *historyFixtureIssue) fillReaches(readAt time.Time) bool {
+	f := issue.facts
+	return f.ClosedAt == nil || f.ExternalLinks > 0 || (readAt.Sub(*f.ClosedAt) < 30*24*time.Hour && issue.heldMerge())
+}
+
+func (issue *historyFixtureIssue) backfillReaches(readAt time.Time) bool {
+	return slices.ContainsFunc(issue.heads, func(h prHead) bool {
+		return h.State == "open" || (h.State == "merged" && (h.MergedAt.IsZero() || readAt.Sub(h.MergedAt) < 30*24*time.Hour))
+	})
+}
+
+// Each issue's heads share one class. A left-out issue is one that neither the history fill (open
+// issues, issues with explicit links, issues closed in the last 30 days that hold a merged pull
+// request) nor the CI backfill (open heads, heads merged in the last 30 days) reaches, and that
+// already holds a Verification check; at most one issue in twenty is left out, and the plan
+// counts the issues that qualify and why the others do not. An issue left to the fill is one the
+// fill reaches. A left-out head is in no event, no CI delivery and no result, and is watched; a
+// head left to the fill gets CI and no pull_request, merge_group or push event; no closed issue
+// gets a document; and only issues with planned results get one.
+func TestTheHistoryPlanLeavesOutOnlyHeadsNeitherTheFillNorTheBackfillReaches(t *testing.T) {
+	t.Parallel()
+	seeded := historyFixtureSeeded(1200)
+	plan := mustPlanSeeded(t, seeded, 1, 120, 0)
+	issues := historyFixtureIssues(seeded)
+	classOf := map[string]string{}
+	for _, h := range plan.Heads {
+		if h.IssueKey == "" {
+			if h.Class != historyClassFed {
+				t.Errorf("%s#%d names no issue and is %s; want it fed", h.Repo, h.Number, h.Class)
+			}
+			continue
+		}
+		if class, ok := classOf[h.IssueKey]; ok && class != h.Class {
+			t.Errorf("the heads of %s are classed %s and %s; want one class for an issue", h.IssueKey, class, h.Class)
+		}
+		classOf[h.IssueKey] = h.Class
 	}
-	keys := float64(len(classOf))
-	if share := float64(byKey[historyClassLeftOut]) / keys; share < 0.02 || share > 0.09 {
-		t.Errorf("%d of %d issues are left out (%.3f); want about 1 in 20", byKey[historyClassLeftOut], len(classOf), share)
+	qualified, leftOut := 0, 0
+	for key, issue := range issues {
+		qualifies := issue.facts.ClosedAt != nil && !issue.fillReaches(seeded.ReadAt) && !issue.backfillReaches(seeded.ReadAt) &&
+			issue.facts.VerificationChecks > 0
+		if qualifies {
+			qualified++
+		}
+		switch classOf[key] {
+		case historyClassLeftOut:
+			leftOut++
+			if !qualifies {
+				t.Errorf("%s is left out, and the fill or the backfill reaches it or it holds no check: %+v, heads %+v", key, issue.facts, issue.heads)
+			}
+		case historyClassFill:
+			if !issue.fillReaches(seeded.ReadAt) {
+				t.Errorf("%s is left to the fill, which does not reach it: %+v", key, issue.facts)
+			}
+		}
 	}
-	if share := float64(byKey[historyClassFill]) / keys; share < 0.05 || share > 0.16 {
-		t.Errorf("%d of %d issues are left to the fill (%.3f); want about 2 in 20", byKey[historyClassFill], len(classOf), share)
+	if qualified == 0 || leftOut == 0 || leftOut > len(issues)/20+1 || plan.LeftOut.Issues != leftOut || plan.LeftOut.Eligible != qualified {
+		t.Errorf("%d of %d issues qualify and %d are left out (the plan says %d of %d); want some, at most one in twenty", qualified, len(issues), leftOut, plan.LeftOut.Issues, plan.LeftOut.Eligible)
+	}
+	if plan.LeftOut.ReadAt != seeded.ReadAt || plan.LeftOut.Rule == "" || len(plan.LeftOut.Refused) == 0 {
+		t.Errorf("the plan records the left-out choice as %+v; want the read time, the rule and the refusals", plan.LeftOut)
 	}
 	class := map[string]string{}
 	headOf := map[string]string{}
-	closed := map[string]bool{}
-	for _, h := range heads {
-		closed[h.IssueKey] = h.IssueClosed
-	}
 	for _, h := range plan.Heads {
 		id := h.Repo + "#" + strconv.Itoa(h.Number)
 		class[id], headOf[h.Repo+"@"+h.SHA] = h.Class, id
@@ -227,10 +307,10 @@ func TestTheHistoryPlanClassesIssuesAndKeepsEachClassToItsFeed(t *testing.T) {
 	for _, c := range plan.Prewindow.CIHeads {
 		ci[c.Repo+"#"+strconv.Itoa(c.Number)] = true
 	}
-	watched := map[string]int{}
+	watched := map[string]bool{}
 	for _, rule := range plan.Watches {
 		for _, name := range rule.Names {
-			watched[rule.Repository+"@"+name]++
+			watched[rule.Repository+"@"+name] = true
 		}
 	}
 	for _, h := range plan.Heads {
@@ -240,46 +320,98 @@ func TestTheHistoryPlanClassesIssuesAndKeepsEachClassToItsFeed(t *testing.T) {
 			t.Errorf("left-out %s gets CI deliveries", id)
 		case h.Class != historyClassLeftOut && h.CheckRuns > 0 && !ci[id]:
 			t.Errorf("%s %s draws %d runs and gets no CI", h.Class, id, h.CheckRuns)
-		case h.Class == historyClassLeftOut && watched[h.Repo+"@"+h.SHA] != 3:
-			t.Errorf("left-out %s's head is named by %d watches; want its comparisons, its pull requests and its check runs", id, watched[h.Repo+"@"+h.SHA])
+		case h.Class == historyClassLeftOut && (!watched[h.Repo+"@"+h.SHA] || !watched[h.Repo+"@"+strconv.Itoa(h.Number)]):
+			t.Errorf("left-out %s is watched by its sha %t and its number %t; want both", id, watched[h.Repo+"@"+h.SHA], watched[h.Repo+"@"+strconv.Itoa(h.Number)])
 		}
 	}
+	written := map[string]bool{}
 	for _, r := range historyResultsOf(plan) {
-		if classOf[r.Issue] == historyClassLeftOut || closed[r.Issue] {
-			t.Errorf("the plan writes a %s result on %s, which is %s (closed %t)", r.Kind, r.Issue, classOf[r.Issue], closed[r.Issue])
-		}
-	}
-	for _, issue := range plan.Issues {
-		if closed[issue.Key] {
-			t.Errorf("the plan writes the document of the closed issue %s", issue.Key)
+		written[r.Issue] = true
+		if classOf[r.Issue] == historyClassLeftOut || issues[r.Issue].facts.ClosedAt != nil {
+			t.Errorf("the plan writes a %s result on %s, which is %s (facts %+v)", r.Kind, r.Issue, classOf[r.Issue], issues[r.Issue].facts)
 		}
 	}
 	withheld := 0
 	for _, issue := range plan.Issues {
-		if issue.Class == historyClassLeftOut && issue.Capture {
+		if issue.Document != written[issue.Key] {
+			t.Errorf("%s gets a document %t and holds planned results %t; want a document exactly where a result is written", issue.Key, issue.Document, written[issue.Key])
+		}
+		if issue.Withheld {
 			withheld++
+			if issue.Class != historyClassLeftOut {
+				t.Errorf("%s is read withheld and is %s", issue.Key, issue.Class)
+			}
 		}
 	}
 	if withheld == 0 {
-		t.Error("no left-out issue is captured; want at least one withheld read")
+		t.Error("no left-out issue is read withheld")
+	}
+}
+
+// Every issue of a seeded head, fed, filled or left out, is captured with -capture 0, and a
+// positive -capture caps the captured issues.
+func TestTheHistoryPlanCapturesEveryIssueOfASeededHead(t *testing.T) {
+	t.Parallel()
+	seeded := historyFixtureSeeded(600)
+	keys := map[string]bool{}
+	for _, h := range seeded.Heads {
+		if h.IssueKey != "" {
+			keys[h.IssueKey] = true
+		}
+	}
+	plan := mustPlanSeeded(t, seeded, 1, 120, 0)
+	captured := map[string]bool{}
+	for _, issue := range plan.Issues {
+		if issue.Capture {
+			captured[issue.Key] = true
+		}
+	}
+	for key := range keys {
+		if !captured[key] {
+			t.Errorf("%s holds a seeded head and is not captured", key)
+		}
+	}
+	capped := mustPlanSeeded(t, seeded, 1, 120, 25)
+	n := 0
+	for _, issue := range capped.Issues {
+		if issue.Capture {
+			n++
+		}
+	}
+	if n != 25 {
+		t.Errorf("-capture 25 captures %d issues", n)
 	}
 }
 
 // The plan's counts are what it holds: the seeded heads, the whole heads and their runs, each
-// event and result by kind, the moves, the issues and the commits.
+// event by kind (the CI deliveries as the feed builds them from the fake's CI of each whole head),
+// each result by kind, the moves, the issues and the commits.
 func TestTheHistoryPlanCountsWhatItHolds(t *testing.T) {
 	t.Parallel()
-	heads := historyFixtureHeads(600)
-	plan := mustPlanHistory(t, heads, 1, 120, 400)
-	c := plan.Counts
-	whole, runs := 0, 0
-	for _, h := range heads {
-		if class := historyClassOf(historyKeyOf(h), 1); class != historyClassLeftOut && h.CheckRuns > 0 {
-			whole++
-			runs += h.CheckRuns
-		}
+	seeded := historyFixtureSeeded(1500)
+	plan := mustPlanSeeded(t, seeded, 1, 120, 0)
+	sample, err := githubfake.DefaultSample()
+	if err != nil {
+		t.Fatal(err)
 	}
-	events := map[string]int{"check_run": runs, "check_suite": whole, "workflow_run": whole}
+	idx := newHistoryIndex(plan.History)
+	events := map[string]int{}
+	whole, runs := 0, 0
+	for _, head := range plan.Prewindow.CIHeads {
+		pull, err := idx.pull(head.Repo, head.Number)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deliveries, err := historyCIDeliveries(githubfake.HeadCIOf(sample, head.Repo, head.SHA, historyFixtureReadAt), pull, idx.defaults[head.Repo])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range deliveries {
+			events[d.event]++
+		}
+		whole++
+	}
+	runs = events["check_run"]
 	results := map[string]int{}
 	moves, commits := 0, 0
 	for _, e := range plan.Prewindow.Events {
@@ -299,10 +431,11 @@ func TestTheHistoryPlanCountsWhatItHolds(t *testing.T) {
 	for _, r := range plan.History.Repositories {
 		commits += len(r.Commits)
 	}
-	if c.SeededHeads != len(heads) || c.WholeHeads != whole || c.Runs != runs || c.FedHeads+c.FillHeads+c.LeftOutHeads != len(heads) ||
+	c := plan.Counts
+	if c.SeededHeads != len(seeded.Heads) || c.WholeHeads != whole || c.Runs != runs || c.FedHeads+c.FillHeads+c.LeftOutHeads != len(seeded.Heads) ||
 		c.BranchMoves != moves || c.Commits != commits || c.Issues != len(plan.Issues) || c.Watches != len(plan.Watches) {
 		t.Errorf("counts %+v; want %d seeded, %d whole with %d runs, %d moves, %d commits, %d issues, %d watches",
-			c, len(heads), whole, runs, moves, commits, len(plan.Issues), len(plan.Watches))
+			c, len(seeded.Heads), whole, runs, moves, commits, len(plan.Issues), len(plan.Watches))
 	}
 	if fmt.Sprint(c.Events) != fmt.Sprint(events) || fmt.Sprint(c.Results) != fmt.Sprint(results) {
 		t.Errorf("counts events %v and results %v; want %v and %v", c.Events, c.Results, events, results)
@@ -320,24 +453,27 @@ func TestTheHistoryPlanCountsWhatItHolds(t *testing.T) {
 			t.Errorf("the plan writes no %s result", kind)
 		}
 	}
-	if c.LatePushes != 1 || c.CompleteIssues == 0 || c.MovedIssues == 0 {
-		t.Errorf("counts %d late pushes, %d complete and %d moved issues; want 1 late push and some of each", c.LatePushes, c.CompleteIssues, c.MovedIssues)
+	if c.LatePushes != 1 || c.CompleteIssues == 0 || c.MovedIssues == 0 || c.StaleIssues != results[historyResultStaleNo] {
+		t.Errorf("counts %d late pushes, %d complete, %d moved and %d stale issues; want 1 late push, some of each, a stale issue per stale no",
+			c.LatePushes, c.CompleteIssues, c.MovedIssues, c.StaleIssues)
 	}
 }
 
 // The history is one DAG each read and event agrees with: each commit after its parents, each
 // pull request's commits in it with its head last at the seeded sha, each merge commit's parents
 // the base before it and the head, each branch at one of its commits; each result's commit in it,
-// where its kind says (at the open head, holding the merge or lacking it); the follow-ups off the
-// default branch until the window's push carries them; a forced push that drops one commit no
-// result names; the stale commit on the forced tip; and the late pushes fed in reverse order.
+// where its kind says; each result marked carried is off its branch as told and under the tip of
+// the move it names; the forced push drops one commit no result names, and its rule refuses once
+// the comparison of its own old tip and new tip alone; the late pushes are fed in reverse order;
+// and the stale nos, more than the intake's 20 reads of a push, each hold their merge and are on no
+// branch any move reaches, read from when the main push's tip is stored.
 func TestTheHistoryPlansHistoryIsOneDAG(t *testing.T) {
 	t.Parallel()
-	heads := historyFixtureHeads(600)
-	plan := mustPlanHistory(t, heads, 1, 120, 400)
+	seeded := historyFixtureSeeded(1500)
+	plan := mustPlanSeeded(t, seeded, 1, 120, 0)
 	dags := historyDAGs(t, plan)
 	headSHA := map[string]string{}
-	for _, h := range heads {
+	for _, h := range seeded.Heads {
 		headSHA[h.Repo+"#"+strconv.Itoa(h.Number)] = h.SHA
 	}
 	merges := map[string]string{}
@@ -367,51 +503,53 @@ func TestTheHistoryPlansHistoryIsOneDAG(t *testing.T) {
 		}
 	}
 	window := ""
-	var tips []string
-	var forcedFrom, forced string
-	var lateFirst, lateSecond *historyStep
+	var mainTips []string
+	var mainPush, forcedStep, staleStep *historyStep
+	var late []*historyStep
+	moveTips := map[string][]string{}
 	for i := range plan.Window {
 		s := &plan.Window[i]
 		if i > 0 && s.At < plan.Window[i-1].At || s.At <= 0 || s.At >= 1 {
 			t.Errorf("step %d (%s) is at %g; want steps in order inside the window", i, s.Kind, s.At)
 		}
-		if s.Move == nil || s.Move.Branch != historyDefaultBranch || s.Kind == historyStepBasePush {
+		if s.Kind == historyStepStaleOpen {
+			staleStep = s
+		}
+		if s.Move == nil {
+			continue
+		}
+		moveTips[s.Move.Repository] = append(moveTips[s.Move.Repository], s.Move.Tip)
+		if s.Move.Branch != historyDefaultBranch || s.Kind == historyStepBasePush {
 			continue
 		}
 		window = s.Move.Repository
 		switch s.Kind {
+		case historyStepPush:
+			mainPush = s
 		case historyStepForced:
-			forcedFrom, forced = tips[len(tips)-1], s.Move.Tip
-			if s.Rule == nil || !slices.Contains(s.Rule.Names, s.Move.Tip) || s.Rule.Times != 1 || s.Rule.Status == 0 {
-				t.Errorf("the forced push arms %+v; want a rule that refuses once a comparison naming its tip %s", s.Rule, s.Move.Tip)
+			forcedStep = s
+			if s.Rule == nil || s.Rule.Times != 1 || s.Rule.Status == 0 || s.Rule.Match != githubfake.RuleMatchAll ||
+				!slices.Equal(slices.Sorted(slices.Values(s.Rule.Names)), slices.Sorted(slices.Values([]string{mainTips[len(mainTips)-1], s.Move.Tip}))) {
+				t.Errorf("the forced push arms %+v; want a rule that refuses once the comparison of its old tip %s and its tip %s, both named", s.Rule, mainTips[len(mainTips)-1], s.Move.Tip)
 			}
 		case historyStepLatePush:
-			if lateFirst == nil {
-				lateFirst = s
-			} else {
-				lateSecond = s
-			}
+			late = append(late, s)
 		}
-		tips = append(tips, s.Move.Tip)
+		mainTips = append(mainTips, s.Move.Tip)
+	}
+	if mainPush == nil || forcedStep == nil || len(late) != 2 || staleStep == nil {
+		t.Fatalf("the window holds no main push, forced push, two late pushes or stale probe: %+v", plan.Window)
 	}
 	d := dags[window]
 	mainTold := d.repo.Branches[historyDefaultBranch]
-	var mainPush *historyStep
-	for i := range plan.Window {
-		if plan.Window[i].Kind == historyStepPush {
-			mainPush = &plan.Window[i]
-		}
-	}
-	if mainPush == nil || forced == "" || lateFirst == nil || lateSecond == nil {
-		t.Fatalf("the window holds no main push, forced push or two late pushes: %+v", plan.Window)
-	}
 	for _, sha := range mainPush.Events[0].Commits {
 		if d.reaches(mainTold, sha) || !d.reaches(mainPush.Move.Tip, sha) {
 			t.Errorf("follow-up %s: on main as told %t, under the push's tip %t; want it off main until the push carries it", sha, d.reaches(mainTold, sha), d.reaches(mainPush.Move.Tip, sha))
 		}
 	}
+	forcedFrom := forcedStep.Events[0].Before
 	dropped := []string{}
-	kept := d.ancestry(forced)
+	kept := d.ancestry(forcedStep.Move.Tip)
 	for sha := range d.ancestry(forcedFrom) {
 		if !kept[sha] {
 			dropped = append(dropped, sha)
@@ -419,17 +557,19 @@ func TestTheHistoryPlansHistoryIsOneDAG(t *testing.T) {
 	}
 	results := historyResultsOf(plan)
 	if len(dropped) != 1 {
-		t.Errorf("the forced push from %s to %s drops %v; want one commit", forcedFrom, forced, dropped)
+		t.Errorf("the forced push from %s to %s drops %v; want one commit", forcedFrom, forcedStep.Move.Tip, dropped)
 	}
 	for _, r := range results {
 		if slices.Contains(dropped, r.Commit) {
 			t.Errorf("the forced push drops %s, at which the %s result on %s is written", r.Commit, r.Kind, r.Issue)
 		}
 	}
-	if len(lateSecond.Events) != 2 || lateSecond.Events[0].After != lateSecond.Move.Tip || lateSecond.Events[1].After != lateFirst.Move.Tip ||
-		lateSecond.Events[1].Before != forced || d.parents[lateSecond.Move.Tip][0] != lateFirst.Move.Tip {
-		t.Errorf("the late pushes are %+v then %+v; want the move to L1, then the move to L2 feeding L2's push before L1's", lateFirst, lateSecond)
+	if len(late[1].Events) != 2 || late[1].Events[0].After != late[1].Move.Tip || late[1].Events[1].After != late[0].Move.Tip ||
+		late[1].Events[1].Before != forcedStep.Move.Tip || d.parents[late[1].Move.Tip][0] != late[0].Move.Tip {
+		t.Errorf("the late pushes are %+v then %+v; want the move to L1, then the move to L2 feeding L2's push before L1's", late[0], late[1])
 	}
+	staleIssues := map[string]bool{}
+	carried := 0
 	for _, r := range results {
 		rd := dags[r.Repo]
 		if _, ok := rd.position[r.Commit]; !ok {
@@ -437,6 +577,12 @@ func TestTheHistoryPlansHistoryIsOneDAG(t *testing.T) {
 			continue
 		}
 		merge := merges[r.Repo+"#"+strconv.Itoa(r.Number)]
+		if r.Carried != "" {
+			carried++
+			if rd.reaches(rd.repo.Branches[historyDefaultBranch], r.Commit) || !rd.reaches(r.Carried, r.Commit) || !slices.Contains(moveTips[r.Repo], r.Carried) {
+				t.Errorf("the %s result on %s at %s is marked carried by %s; want it off main as told and under that move's tip", r.Kind, r.Issue, r.Commit, r.Carried)
+			}
+		}
 		switch r.Kind {
 		case historyResultAtHead, historyResultBeforeMerge:
 			if r.Commit != headSHA[r.Repo+"#"+strconv.Itoa(r.Number)] {
@@ -451,31 +597,39 @@ func TestTheHistoryPlansHistoryIsOneDAG(t *testing.T) {
 				t.Errorf("the %s result on %s is at %s, which holds the merge %q", r.Kind, r.Issue, r.Commit, merge)
 			}
 		case historyResultOffBranch:
-			if !slices.Contains(mainPush.Events[0].Commits, r.Commit) {
-				t.Errorf("the off-branch result on %s is at %s, which the main push does not carry", r.Issue, r.Commit)
+			if r.Carried == "" {
+				t.Errorf("the off-branch result on %s at %s names no move that carries it", r.Issue, r.Commit)
 			}
 		case historyResultStaleNo:
-			if d.parents[r.Commit][0] != forced || d.reaches(forced, r.Commit) {
-				t.Errorf("the stale result on %s is at %s with the parents %v; want a commit on the forced tip %s", r.Issue, r.Commit, d.parents[r.Commit], forced)
+			staleIssues[r.Issue] = true
+			if !rd.reaches(r.Commit, merge) || rd.reaches(rd.repo.Branches[historyDefaultBranch], r.Commit) ||
+				slices.ContainsFunc(moveTips[r.Repo], func(tip string) bool { return rd.reaches(tip, r.Commit) }) {
+				t.Errorf("the stale no on %s at %s: holds its merge %t; want it held, and on no branch a move reaches", r.Issue, r.Commit, rd.reaches(r.Commit, merge))
 			}
 		}
 		if r.Kind == historyResultRefusedWrite && (r.Refuse == nil || !slices.Contains(r.Refuse.Names, r.Commit) || !slices.Contains(r.Refuse.Names, merge) || r.Refuse.Times != 1) {
 			t.Errorf("the refused write arms %+v; want a rule that refuses once the comparison of %s and %s", r.Refuse, r.Commit, merge)
 		}
 	}
+	if len(staleIssues) <= 20 || carried == 0 {
+		t.Errorf("the plan writes stale nos on %d issues and %d carried results; want more than 20 and some", len(staleIssues), carried)
+	}
+	if staleStep.At != mainPush.At || staleStep.After != mainPush.Move.Tip || len(staleStep.Issues) != len(staleIssues) {
+		t.Errorf("the stale probe %+v; want it at the main push, after its tip %s is stored, reading the %d stale issues", staleStep, mainPush.Move.Tip, len(staleIssues))
+	}
 }
 
 // A plan of thirty thousand heads holds each of them, in a history of every pull request's commits.
 func TestTheHistoryPlanHoldsTensOfThousandsOfHeads(t *testing.T) {
 	t.Parallel()
-	heads := historyFixtureHeads(30000)
-	plan := mustPlanHistory(t, heads, 1, 120, 400)
+	seeded := historyFixtureSeeded(30000)
+	plan := mustPlanSeeded(t, seeded, 1, 120, 0)
 	pulls := 0
 	for _, r := range plan.History.Repositories {
 		pulls += len(r.Pulls)
 	}
-	if plan.Counts.SeededHeads != len(heads) || pulls != len(heads) || plan.Counts.Commits < 2*len(heads) {
-		t.Errorf("a plan of %d heads holds %d seeded heads, %d pull requests and %d commits", len(heads), plan.Counts.SeededHeads, pulls, plan.Counts.Commits)
+	if plan.Counts.SeededHeads != len(seeded.Heads) || pulls != len(seeded.Heads) || plan.Counts.Commits < 2*len(seeded.Heads) {
+		t.Errorf("a plan of %d heads holds %d seeded heads, %d pull requests and %d commits", len(seeded.Heads), plan.Counts.SeededHeads, pulls, plan.Counts.Commits)
 	}
 }
 
@@ -483,8 +637,8 @@ func TestTheHistoryPlanHoldsTensOfThousandsOfHeads(t *testing.T) {
 func TestTheHistoryPlansDryRunPrintsItsCounts(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	heads := historyFixtureHeads(300)
-	b, err := json.Marshal(seededHeads{Multiple: 1, Heads: heads})
+	seeded := historyFixtureSeeded(300)
+	b, err := json.Marshal(seeded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,11 +664,11 @@ func TestTheHistoryPlansDryRunPrintsItsCounts(t *testing.T) {
 		}
 		printed[name] = n
 	}
-	if printed["seeded_heads"] != len(heads) || printed["whole_heads"] != plan.Counts.WholeHeads || printed["capture_issues"] != plan.Counts.CaptureIssues ||
+	if printed["seeded_heads"] != len(seeded.Heads) || printed["whole_heads"] != plan.Counts.WholeHeads || printed["capture_issues"] != plan.Counts.CaptureIssues ||
 		printed["events.push"] != plan.Counts.Events["push"] || printed["results.at_head"] != plan.Counts.Results["at_head"] {
-		t.Errorf("the dry run printed %v; want the plan's counts %+v of %d heads", printed, plan.Counts, len(heads))
+		t.Errorf("the dry run printed %v; want the plan's counts %+v of %d heads", printed, plan.Counts, len(seeded.Heads))
 	}
-	if plan.Counts.CaptureIssues > 50 {
-		t.Errorf("the plan captures %d issues; want at most the -capture 50", plan.Counts.CaptureIssues)
+	if plan.Counts.CaptureIssues != 50 || plan.LeftOut.ReadAt != historyFixtureReadAt {
+		t.Errorf("the plan captures %d issues and read its facts at %s; want the -capture 50 and the seeded heads' %s", plan.Counts.CaptureIssues, plan.LeftOut.ReadAt, historyFixtureReadAt)
 	}
 }

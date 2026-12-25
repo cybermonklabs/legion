@@ -64,8 +64,9 @@ installation's charged calls by counter (core, graphql) and hour, and serves tho
 %s, which loadgen run -github-fake reads at the window's start and end into
 github-fake.json. It logs to standard error the address it listens on, its latency, each
 installation and the heads it read, then one line for each request it has no route for, each
-limit switch, each making of the heads' CI, each history, move and rule it takes. It counts no
-request to a path under /_githubfake/.
+limit switch, each making of the heads' CI, each history, move and rule it takes. It counts
+neither a GET of its counts, a POST of a merge, nor any request to its other paths above; any
+other request under /_githubfake/ is a path no route names, answered 501 and counted unhandled.
 
 cluster.sh up --github-fake sample|0 --github-fake-image <ref> runs it as the Deployment and Service
 github-fake of the loadtest image, reading the copy's database, and results-load.sh runs it beside

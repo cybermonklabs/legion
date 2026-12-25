@@ -31,7 +31,7 @@ func TestTheWindowArmsEachRuleBeforeItsMoveAndPostsEachStepInOrder(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := mustPlanHistory(t, historyFixtureHeads(300), 1, 40, 60)
+	plan := mustPlanSeeded(t, historyFixtureSeeded(1500), 1, 60, 0)
 	fake := historyFakeServer(t, sample)
 	if err := newHistoryFakeClient(fake).post(context.Background(), githubfake.HistoryPath, plan.History); err != nil {
 		t.Fatalf("tell the fake the history: %v", err)
@@ -137,7 +137,7 @@ func TestTheWindowArmsEachRuleBeforeItsMoveAndPostsEachStepInOrder(t *testing.T)
 		t.Errorf("the refused write is %+v; want 502 GITHUB_UNREADABLE with Retry-After 1, then 201 at least a second later", refused)
 	}
 	classes := map[string]int{}
-	stale := 0
+	stale := map[string]int{}
 	_, _, agents := dispatch.taken()
 	for _, agent := range agents {
 		class, _, ok := strings.Cut(strings.TrimPrefix(agent, historyUserAgentPrefix), "/")
@@ -148,14 +148,19 @@ func TestTheWindowArmsEachRuleBeforeItsMoveAndPostsEachStepInOrder(t *testing.T)
 	}
 	for _, r := range rec.Reads {
 		if r.Class == historyReadStale {
-			stale++
+			stale[r.Issue]++
 		}
 		if r.Status != http.StatusOK || r.Answer == nil || r.NotKnown != 0 {
 			t.Errorf("read %d of %s (%s, %s) answered %d with %d not known; want 200 with its answer projected", r.ID, r.Issue, r.Class, r.Route, r.Status, r.NotKnown)
 		}
 	}
-	if stale != 2*historyStaleKnown || classes[historyReadComplete] == 0 || classes[historyReadMoved] == 0 || classes[historyReadWithheld] == 0 {
-		t.Errorf("the reads by class are %v with %d stale; want each class, and the stale issue read on both routes until three in a row were known", classes, stale)
+	for _, issue := range plan.Issues {
+		if issue.Stale && stale[issue.Key] != 2*3 {
+			t.Errorf("the stale issue %s was read %d times; want both routes until its answer was known for 3 reads in a row", issue.Key, stale[issue.Key])
+		}
+	}
+	if len(stale) == 0 || classes[historyReadComplete] == 0 || classes[historyReadMoved] == 0 || classes[historyReadWithheld] == 0 {
+		t.Errorf("the reads by class are %v with stale reads %v; want each class", classes, stale)
 	}
 	if rec.Rules[historyForcedRule].Refused != 1 || rec.Rules[historyRefusedRule].Refused != 1 {
 		t.Errorf("the fake's rules counted %v; want the forced push's and the refused write's each refusing once", rec.Rules)
@@ -185,7 +190,7 @@ func TestEachWithheldReadRecordsTheWatchesItsIssueMatchedInFlight(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := mustPlanHistory(t, historyFixtureHeads(300), 1, 40, 60)
+	plan := mustPlanSeeded(t, historyFixtureSeeded(600), 1, 40, 0)
 	fake := historyFakeServer(t, sample)
 	client := newHistoryFakeClient(fake)
 	ctx := context.Background()
@@ -204,7 +209,7 @@ func TestEachWithheldReadRecordsTheWatchesItsIssueMatchedInFlight(t *testing.T) 
 	want := map[string][]string{}
 	var target historyIssue
 	for _, issue := range plan.Issues {
-		if issue.Class != historyClassLeftOut || !issue.Capture {
+		if !issue.Withheld {
 			continue
 		}
 		if target.Key == "" {
@@ -220,7 +225,7 @@ func TestEachWithheldReadRecordsTheWatchesItsIssueMatchedInFlight(t *testing.T) 
 		}
 	}
 	if target.Key == "" {
-		t.Fatal("the plan captures no left-out issue")
+		t.Fatal("the plan reads no left-out issue withheld")
 	}
 	pull := "/repos/" + target.Repo + "/pulls/" + strconv.Itoa(target.Pulls[0])
 	var pullRule string
