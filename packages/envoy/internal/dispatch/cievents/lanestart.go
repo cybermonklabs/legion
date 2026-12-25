@@ -165,25 +165,32 @@ func sameInstant(a, b *time.Time) bool {
 }
 
 const lockHeadKeysSQL = `select pg_advisory_xact_lock(hashtext('ci_lane_head_holds'), k)
-	from (select distinct hashtext(lower(h.repo) || '@' || h.sha) as k from unnest($1::text[], $2::text[]) as h (repo, sha)) keys
+	from (
+		select hashtext(lower(h.repo) || '@' || h.sha) as k from unnest($1::text[], $2::bigint[], $3::text[]) as h (repo, id, sha)
+		union
+		select hashtext('id:' || i.id || '@' || i.sha) from (
+			select coalesce(nullif(h.id, 0), case when $4 then ci_evidence_repository_id(h.repo) end) as id, h.sha
+			from unnest($1::text[], $2::bigint[], $3::text[]) as h (repo, id, sha)) i
+		where i.id is not null
+	) keys
 	order by k`
 
-func lockHeadKeys(ctx context.Context, tx pgx.Tx, heads []headKey) error {
+func lockHeadKeys(ctx context.Context, tx pgx.Tx, heads []headKey, lookUpIDs bool) error {
 	if len(heads) == 0 {
 		return nil
 	}
-	repos, shas := make([]string, len(heads)), make([]string, len(heads))
+	repos, ids, shas := make([]string, len(heads)), make([]int64, len(heads)), make([]string, len(heads))
 	for i, head := range heads {
-		repos[i], shas[i] = head.repo, head.sha
+		repos[i], ids[i], shas[i] = head.repo, head.repoID, head.sha
 	}
-	if err := store.ExecLockWait(ctx, tx, lockHeadKeysSQL, repos, shas); err != nil {
+	if err := store.ExecLockWait(ctx, tx, lockHeadKeysSQL, repos, ids, shas, lookUpIDs); err != nil {
 		return fmt.Errorf("cievents: lock the holds of %d heads: %w", len(heads), err)
 	}
 	return nil
 }
 
-func holdReplacedHead(ctx context.Context, tx pgx.Tx, repo, sha string, replaced *time.Time, msg Message) error {
-	if err := lockHeadKeys(ctx, tx, []headKey{{repo: repo, sha: sha}}); err != nil {
+func holdReplacedHead(ctx context.Context, tx pgx.Tx, repo string, repoID int64, sha string, replaced *time.Time, msg Message) error {
+	if err := lockHeadKeys(ctx, tx, []headKey{{repo: repo, repoID: repoID, sha: sha}}, false); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, holdOnReplace, repo, sha, replaced, msg.Kind, msg.ID)
@@ -286,7 +293,7 @@ func HoldHead(ctx context.Context, pool *store.Pool, hold HeadHold) error {
 	if err := CheckLane(ctx, tx, hold.Activation); err != nil {
 		return err
 	}
-	if err := lockHeadKeys(ctx, tx, []headKey{{repo: hold.Repo, sha: hold.SHA}}); err != nil {
+	if err := lockHeadKeys(ctx, tx, []headKey{{repo: hold.Repo, sha: hold.SHA}}, true); err != nil {
 		return err
 	}
 	held, err := tx.Exec(ctx, holdBackfillHead, hold.Activation, hold.Repo, hold.SHA, hold.Kind, hold.Cause, hold.Replaces)
@@ -374,11 +381,11 @@ func LaneStartCoverHandler() Handler {
 		Head: laneStartCoverHead}
 }
 
-func laneStartCoverHead(msg Message) (string, string, bool) {
+func laneStartCoverHead(msg Message) (string, int64, string, bool) {
 	if r := msg.Repair; r != nil {
-		return r.Repo, r.HeadSHA, true
+		return r.Repo, 0, r.HeadSHA, true
 	}
-	return "", "", false
+	return "", 0, "", false
 }
 
 var errNotLaneStartCover = errors.New("cievents: a lane_start_cover message is no cold-start read with a body")

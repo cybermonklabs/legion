@@ -290,12 +290,15 @@ func payloadKind(payload string) string {
 // since a suspension or a later activation followed it. Any other error is the whole batch's, which
 // the caller hands back: its transaction has to be rolled back.
 //
-// Before any row it takes the hold lock of every head its messages name (Handler.Head), each a
-// transaction advisory lock whose key hashes the head, in one statement that takes the distinct keys
-// in the order of the keys themselves (lockHeads), so two heads that share a key take it once and
-// in its place; only then each kind's Lock and each message's apply. Every transaction that writes a
-// head's CI rows or holds, a batch, a retry (ApplyAlone), a replay (Replayer.Batch) and HoldHead,
-// takes its heads' locks so, in one order and before any row lock.
+// Before any row it takes the hold locks of every head its messages name (Handler.Head): for each
+// head a transaction advisory lock whose key hashes its repository's name and commit, and one whose
+// key hashes GitHub's id of the repository and the commit, where the message names that id or, where
+// it names none, the record holds one for the name (ci_evidence_repository_id), so a repository's
+// rename does not split them. One statement takes the distinct keys in the order of the keys
+// themselves (lockHeads), so two heads that share a key take it once and in its place; only then
+// come each kind's Lock and each message's apply. Every transaction that writes a head's CI rows or
+// holds, a batch, a retry (ApplyAlone), a replay (Replayer.Batch) and HoldHead, takes its heads'
+// locks so, in one order and before any row lock.
 func ApplyBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw) ([]Result, error) {
 	messages := make([]decoded, len(batch))
 	msgs := make([]Message, 0, len(batch))

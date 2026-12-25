@@ -62,9 +62,9 @@ func CheckRunHandler() Handler {
 		Head: checkRunHead}
 }
 
-func checkRunHead(msg Message) (string, string, bool) {
+func checkRunHead(msg Message) (string, int64, string, bool) {
 	in, err := incomingOf(msg)
-	return in.repo, in.sha, err == nil
+	return in.repo, in.repoID, in.sha, err == nil
 }
 
 func lockCheckRuns(ctx context.Context, tx pgx.Tx, msgs []Message) error {

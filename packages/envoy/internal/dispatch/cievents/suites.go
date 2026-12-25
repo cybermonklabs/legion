@@ -50,9 +50,9 @@ func CheckSuiteHandler() Handler {
 		Head: checkSuiteHead}
 }
 
-func checkSuiteHead(msg Message) (string, string, bool) {
+func checkSuiteHead(msg Message) (string, int64, string, bool) {
 	in, err := incomingSuiteOf(msg)
-	return in.repo, in.sha, err == nil
+	return in.repo, in.repoID, in.sha, err == nil
 }
 
 func lockCheckSuites(ctx context.Context, tx pgx.Tx, msgs []Message) error {

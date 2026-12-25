@@ -35,9 +35,9 @@ func WorkflowJobHandler() Handler {
 		Lock: lockWorkflowJobs, Head: workflowJobHead}
 }
 
-func workflowJobHead(msg Message) (string, string, bool) {
+func workflowJobHead(msg Message) (string, int64, string, bool) {
 	in, ok, err := jobMessageOf(msg)
-	return in.repo, in.sha, ok && err == nil
+	return in.repo, in.repoID, in.sha, ok && err == nil
 }
 
 type jobRow struct {
@@ -90,6 +90,7 @@ type jobState struct {
 type jobMessage struct {
 	id          int64
 	repo, sha   string
+	repoID      int64
 	state       *jobState
 	delivery    bool
 	epoch, seq  int64
@@ -127,6 +128,7 @@ func jobMessageOf(msg Message) (jobMessage, bool, error) {
 		if err := repository.text("full_name", &in.repo); err != nil {
 			return jobMessage{}, false, err
 		}
+		_ = repository.number("id", &in.repoID)
 		job, in.delivery = member, true
 	}
 	state := jobState{}

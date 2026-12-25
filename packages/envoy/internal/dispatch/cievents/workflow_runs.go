@@ -48,9 +48,9 @@ func WorkflowRunHandler() Handler {
 		Head: workflowRunHead}
 }
 
-func workflowRunHead(msg Message) (string, string, bool) {
+func workflowRunHead(msg Message) (string, int64, string, bool) {
 	in, err := incomingAttemptOf(msg)
-	return in.repo, in.sha, err == nil
+	return in.repo, in.repoID, in.sha, err == nil
 }
 
 type attemptKey struct {
@@ -258,6 +258,7 @@ type incomingAttempt struct {
 	run     int64
 	attempt int32
 	repo    string
+	repoID  int64
 	sha     string
 	marker  bool
 	fields  object
@@ -330,6 +331,7 @@ func (in incomingAttempt) withRun(run, repository object, want int64) (incomingA
 		if err := repository.text("full_name", &in.repo); err != nil {
 			return incomingAttempt{}, err
 		}
+		_ = repository.number("id", &in.repoID)
 		if raw, ok := repository["default_branch"]; ok && !isNull(raw) {
 			var branch string
 			if json.Unmarshal(raw, &branch) == nil {

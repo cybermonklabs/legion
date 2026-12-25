@@ -62,18 +62,23 @@ func (a Applied) EvidenceChanged() bool { return a.Changed || a.evidenceChanged 
 
 // Handler applies one kind; several may register on a kind, each under its own effect name, the
 // claim of a message's apply in applied_deliveries (delivery_id, effect). Head, where set, answers
-// the head (repository and commit) whose CI rows or holds a message of the kind writes: the intake
-// takes the hold lock of each head a transaction's messages name before any row lock (lockHeads).
+// the head whose CI rows or holds a message of the kind writes: its repository's name, GitHub's id
+// of the repository where the message names it (0 where it does not), and its commit. The intake
+// takes the hold locks of each head a transaction's messages name before any row lock (lockHeads).
 type Handler struct {
 	Kind, Effect string
 	Version      int
 	Apply        func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error)
 	Rederive     func(ctx context.Context, pool *store.Pool) error
 	Lock         func(ctx context.Context, tx pgx.Tx, msgs []Message) error
-	Head         func(msg Message) (repo, sha string, ok bool)
+	Head         func(msg Message) (repo string, repoID int64, sha string, ok bool)
 }
 
-type headKey struct{ repo, sha string }
+type headKey struct {
+	repo   string
+	repoID int64
+	sha    string
+}
 
 func lockHeads(ctx context.Context, tx pgx.Tx, registry *Registry, msgs []Message) error {
 	var heads []headKey
@@ -82,12 +87,12 @@ func lockHeads(ctx context.Context, tx pgx.Tx, registry *Registry, msgs []Messag
 			if handler.Head == nil {
 				continue
 			}
-			if repo, sha, ok := handler.Head(msg); ok && repo != "" && sha != "" {
-				heads = append(heads, headKey{repo: repo, sha: sha})
+			if repo, repoID, sha, ok := handler.Head(msg); ok && repo != "" && sha != "" {
+				heads = append(heads, headKey{repo: repo, repoID: repoID, sha: sha})
 			}
 		}
 	}
-	return lockHeadKeys(ctx, tx, heads)
+	return lockHeadKeys(ctx, tx, heads, true)
 }
 
 func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decoded) error {
@@ -308,8 +313,9 @@ type parkedRow struct {
 // Batch replays up to ReplayBatchSize due rows at now in one transaction of pool, and marks owed in
 // it the check states of the issues at each head the rows changed (MarkOwed). Once it has claimed
 // its parked rows, which only a replay locks and every other replay skips, and before any row of
-// the CI record, it takes the hold lock of each head its rows name, sorted as ApplyBatch takes them
-// (lockHeads), so it never deadlocks with a batch, a retry or a hold. An error other than a row's
+// the CI record, it takes the hold locks of each head its rows name as ApplyBatch takes them
+// (lockHeads), and then each kind's Lock over its rows, so it locks the record's rows in the order a
+// live batch does and never deadlocks with a batch, a retry or a hold. An error other than a row's
 // own (RetryLater, NeedsMessage, ErrPoison, a data or integrity error) rolls the whole batch back,
 // leaving every row as it was.
 func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (ReplayOutcome, error) {
@@ -328,13 +334,18 @@ func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (
 		return outcome, err
 	}
 	outcome.Rows = len(parked)
+	messages := make([]decoded, len(parked))
 	msgs := make([]Message, 0, len(parked))
-	for _, row := range parked {
-		if msg, err := Decode(row.raw()); err == nil {
-			msgs = append(msgs, msg)
+	for i, row := range parked {
+		messages[i] = decodeRaw(row.raw())
+		if messages[i].err == nil {
+			msgs = append(msgs, messages[i].msg)
 		}
 	}
 	if err := lockHeads(ctx, tx, r.registry, msgs); err != nil {
+		return outcome, err
+	}
+	if err := lockBatch(ctx, tx, r.registry, messages); err != nil {
 		return outcome, err
 	}
 	var applied []Applied

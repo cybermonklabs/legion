@@ -46,9 +46,9 @@ func StatusHandler() Handler {
 		Head: statusHead}
 }
 
-func statusHead(msg Message) (string, string, bool) {
+func statusHead(msg Message) (string, int64, string, bool) {
 	in, err := incomingStatusOf(msg)
-	return in.repo, in.sha, err == nil
+	return in.repo, in.repoID, in.sha, err == nil
 }
 
 type statusKey struct{ repo, sha, context string }
@@ -101,7 +101,7 @@ func applyStatus(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 		}
 		applied := Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: !found || next.served() != held.served()}
 		if found && held.State != nil && !sameInstant(held.CreatedAt, next.CreatedAt) {
-			if err := holdReplacedHead(ctx, tx, in.repo, in.sha, held.CreatedAt, msg); err != nil {
+			if err := holdReplacedHead(ctx, tx, in.repo, in.repoID, in.sha, held.CreatedAt, msg); err != nil {
 				return Applied{}, fmt.Errorf("cievents: hold %s@%s after its status %q was replaced: %w", in.repo, in.sha, in.context, err)
 			}
 		}
