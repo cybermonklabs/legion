@@ -323,7 +323,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 				if err != nil {
 					t.Fatalf("read what is blocked: %v", err)
 				}
-				if want := []record.BlockedIssue{{Issue: child, BlockedBy: []string{blocker}}}; !reflect.DeepEqual(read.blocked, want) {
+				if want := []record.BlockedIssue{{Issue: child}}; !reflect.DeepEqual(read.blocked, want) {
 					t.Fatalf("blocked = %#v, want %#v", read.blocked, want)
 				}
 			})

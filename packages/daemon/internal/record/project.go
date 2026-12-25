@@ -862,7 +862,7 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 	if _, live := line.Live[issue.Tree]; !recorded || root.Lingers() || !live {
 		return false
 	}
-	if _, awaits := unopened[issue.Tree]; awaits || (issue.Readmitted() != nil && !issue.HandedOver) {
+	if _, awaits := unopened[issue.Tree]; awaits || (claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Readmitted() != nil && !issue.HandedOver) {
 		return false
 	}
 	if root.AwaitingPerson() || !line.Facts.Gates[issue.Tree].Open() {
@@ -901,7 +901,7 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 }
 
 func ran(issue Issue, gate TreeGate) bool {
-	gateSaysRan := gate.EverOpened() && issue.Readmitted() == nil && !OnNextChange(issue)
+	gateSaysRan := gate.EverOpened() && issue.Readmitted() == nil
 	return issue.HandedOverFrom == "" && (issue.CarriesRun() || gateSaysRan)
 }
 

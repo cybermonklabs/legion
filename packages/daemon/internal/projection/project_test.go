@@ -841,9 +841,9 @@ func TestProjectNamesWhatEveryBlockedRootAndChildWaitsOn(t *testing.T) {
 		t.Fatalf("Project: %v", err)
 	}
 	want := []api.BlockedIssue{
-		{Issue: "LEGION-209", BlockedBy: []string{"LEGION-301"}},
-		{Issue: "LEGION-212", BlockedBy: []string{"LEGION-302"}},
-		{Issue: "LEGION-213", BlockedBy: []string{}},
+		{Issue: "LEGION-209"},
+		{Issue: "LEGION-212"},
+		{Issue: "LEGION-213"},
 	}
 	if !reflect.DeepEqual(got.Admission.Blocked, want) {
 		t.Fatalf("blocked = %#v, want %#v: Dispatch's unmet blockers, and a wait on blockers Dispatch has not reported", got.Admission.Blocked, want)

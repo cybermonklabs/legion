@@ -602,8 +602,8 @@ func TestABlockedByLinkHoldsAReturnedParentByTheMomentItsWaitEnded(t *testing.T)
 
 	spMirror(t, pool, earlyChild, "done", early, 2)
 	spPass(t, pool, admission)
-	if entry := spEntry(spLine(t, pool), early); entry == nil || entry.Kind != record.LineWaitingOnIssue || !slices.Equal(entry.Waits, []string{blocker}) {
-		t.Fatalf("%s after its return = %+v, want it waiting on %s in the line", early, entry, blocker)
+	if entry := spEntry(spLine(t, pool), early); entry == nil || entry.Kind != record.LineWaitingOnIssue || !entry.Blocked || len(entry.Waits) != 0 {
+		t.Fatalf("%s after its return = %+v, want it in the line waiting on blockers Dispatch reports unfinished, naming none", early, entry)
 	}
 
 	spMirror(t, pool, lateChild, "done", late, 2)

@@ -29,6 +29,7 @@ func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
 	}{
 		{name: "the design gate opens first", first: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			registerApprovedSpec(t, pool, admission, "root-gate")
+			promoteRoot(t, pool, admission)
 		}},
 		{name: "the promotion comes first", first: promoteRoot},
 	} {

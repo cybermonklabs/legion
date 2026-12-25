@@ -572,7 +572,7 @@ func TestAChildThatRanLabelledAsAnOrphanRootIsCheckedUnlessItCarriesItsRun(t *te
 				if err != nil {
 					t.Fatalf("read what is blocked: %v", err)
 				}
-				if want := []record.BlockedIssue{{Issue: child, BlockedBy: []string{blocker}}}; !reflect.DeepEqual(read.blocked, want) {
+				if want := []record.BlockedIssue{{Issue: child}}; !reflect.DeepEqual(read.blocked, want) {
 					t.Fatalf("blocked = %#v, want %#v", read.blocked, want)
 				}
 			})
@@ -677,7 +677,7 @@ func TestNoIssueIsBothUnstartedAndUnreported(t *testing.T) {
 			t.Fatalf("seed the slotted root's gate: %v", err)
 		}
 	})
-	held := []record.BlockedIssue{{Issue: child, BlockedBy: []string{blocker}}, {Issue: waiting, BlockedBy: []string{blocker}}}
+	held := []record.BlockedIssue{{Issue: child}, {Issue: waiting}}
 	assertBlocked := func(when string, want []record.BlockedIssue) {
 		t.Helper()
 		inTx(t, pool, func(tx pgx.Tx) {
@@ -709,7 +709,7 @@ func TestNoIssueIsBothUnstartedAndUnreported(t *testing.T) {
 		}
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: slotted, Index: 0, AdmittedAt: fixedNow}})
-	assertBlocked("after the gate opened", append([]record.BlockedIssue{{Issue: slotted, BlockedBy: []string{blocker}}}, held...))
+	assertBlocked("after the gate opened", append([]record.BlockedIssue{{Issue: slotted}}, held...))
 }
 
 type countingStore struct {

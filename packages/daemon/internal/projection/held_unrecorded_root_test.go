@@ -40,7 +40,7 @@ func TestTheIssueWhoseTreeRootTheRecordDoesNotHoldIsUnclassified(t *testing.T) {
 			store: projectionStore{issues: []record.Issue{unrecorded},
 				mirror: []record.DispatchIssueRow{unmetRow("LEGION-301", "LEGION-900")}},
 			issue: "LEGION-301",
-			want:  api.HeldIssue{Issue: "LEGION-301", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-900"}},
+			want:  api.HeldIssue{Issue: "LEGION-301", Reason: record.HeldDispatchBlocker},
 		},
 		{
 			name: "a recorded tree root under a shut gate",

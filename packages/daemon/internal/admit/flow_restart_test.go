@@ -28,9 +28,10 @@ func TestFlowGateFirstRestartOpensNewMemberRun(t *testing.T) {
 	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
 	registerApprovedSpec(t, pool, admission, "root-gate")
-	if holdsSlot(t, pool, rmRoot) {
-		t.Fatal("the gate-first path promoted the root; want its registration to restart the member without promotion")
+	if holdsSlot(t, pool, rmRoot) || len(memberStarts(t, pool, rmImplementing)) != 0 {
+		t.Fatal("the registration admitted the root or restarted the member; want both to wait for the root's own admission")
 	}
+	promoteRoot(t, pool, admission)
 	assertMembersBack(t, pool, admission, lines)
 	var restarted int64
 	if err := pool.QueryRow(ctx, `select id from flow_runs where project=$1 and issue=$2 and ended_at is null`,
@@ -61,9 +62,10 @@ func TestFlowGateFirstRestartOpensRunForPreRecordMember(t *testing.T) {
 	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
 	registerApprovedSpec(t, pool, admission, "root-gate")
-	if holdsSlot(t, pool, rmRoot) {
-		t.Fatal("the gate-first path promoted the root, want the restart to run without promotion")
+	if holdsSlot(t, pool, rmRoot) || len(memberStarts(t, pool, rmImplementing)) != 0 {
+		t.Fatal("the registration admitted the root or restarted the member; want both to wait for the root's own admission")
 	}
+	promoteRoot(t, pool, admission)
 	assertMembersBack(t, pool, admission, lines)
 	var restarted int64
 	if err := pool.QueryRow(ctx, `select id from flow_runs where project=$1 and issue=$2 and ended_at is null`,
@@ -86,9 +88,10 @@ func TestFlowGateFirstRestartOpensRunForMemberParkedBeforeBoot(t *testing.T) {
 	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3,
 		Type: "issue.updated", Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
 	registerApprovedSpec(t, pool, admission, "root-gate")
-	if holdsSlot(t, pool, rmRoot) {
-		t.Fatal("the gate-first path promoted the root, want the restart to run without promotion")
+	if holdsSlot(t, pool, rmRoot) || len(memberStarts(t, pool, rmImplementing)) != 0 {
+		t.Fatal("the registration admitted the root or restarted the member; want both to wait for the root's own admission")
 	}
+	promoteRoot(t, pool, admission)
 	assertMembersBack(t, pool, admission, lines)
 	var restarted int64
 	if err := pool.QueryRow(ctx, `select id from flow_runs where project=$1 and issue=$2 and ended_at is null`,

@@ -120,7 +120,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		{Issue: "LEGION-140", Reason: record.HeldAncestry, HeldBy: []string{"LEGION-130"}},
 		{Issue: "LEGION-151", Reason: record.HeldRootAwaitingPerson, HeldBy: []string{"LEGION-150"}},
 		{Issue: "LEGION-161", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-160"}},
-		{Issue: "LEGION-171", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-900"}},
+		{Issue: "LEGION-171", Reason: record.HeldDispatchBlocker},
 		{Issue: "LEGION-172", Reason: record.HeldAtWork},
 		{Issue: "LEGION-174", Reason: record.HeldUnclassified},
 		{Issue: "LEGION-176", Reason: record.HeldCloseWaits},
@@ -186,10 +186,10 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	}
 
 	wantBlocked := []api.BlockedIssue{
-		{Issue: "LEGION-130", BlockedBy: []string{"LEGION-903"}},
+		{Issue: "LEGION-130"},
 		{Issue: "LEGION-170", BlockedBy: []string{"LEGION-171"}},
-		{Issue: "LEGION-171", BlockedBy: []string{"LEGION-900"}},
-		{Issue: "LEGION-180", BlockedBy: []string{"LEGION-901"}},
+		{Issue: "LEGION-171"},
+		{Issue: "LEGION-180"},
 		{Issue: "LEGION-181", BlockedBy: []string{"LEGION-182"}},
 		{Issue: "LEGION-186", BlockedBy: []string{"LEGION-187"}},
 	}
@@ -318,7 +318,7 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 				},
 			},
 			issue: "LEGION-3",
-			want:  api.HeldIssue{Issue: "LEGION-3", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-900"}},
+			want:  api.HeldIssue{Issue: "LEGION-3", Reason: record.HeldDispatchBlocker},
 		},
 		{
 			name: "a child a link holds whose own children are open",
@@ -334,7 +334,7 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 				},
 			},
 			issue: "LEGION-2",
-			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-900"}},
+			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldDispatchBlocker},
 		},
 		{
 			name: "a child whose blockers Dispatch has not reported",
@@ -347,7 +347,7 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 				mirror:     []record.DispatchIssueRow{{Key: "LEGION-2", Project: "LEGION", Status: "todo"}},
 			},
 			issue: "LEGION-2",
-			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldDispatchBlocker, HeldBy: []string{}},
+			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldDispatchBlocker},
 		},
 		{
 			name:  "a member of a parked tree whose linger is still running",

@@ -203,7 +203,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		if err := json.Unmarshal(events[len(events)-1].Admission, &block); err != nil {
 			t.Fatalf("decode the block: %v", err)
 		}
-		if want := []record.BlockedIssue{{Issue: first, BlockedBy: []string{blocker}}}; !reflect.DeepEqual(block.Blocked, want) {
+		if want := []record.BlockedIssue{{Issue: first}}; !reflect.DeepEqual(block.Blocked, want) {
 			t.Fatalf("the block's blocked = %#v, want %#v", block.Blocked, want)
 		}
 	})

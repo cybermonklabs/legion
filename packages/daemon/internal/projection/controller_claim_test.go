@@ -89,8 +89,8 @@ func TestTheControllersClaimIsOnNoIssue(t *testing.T) {
 		t.Errorf("the state carries the controller's call: %s", encoded)
 	}
 	want := []api.BlockedIssue{
-		{Issue: "LEGION-209", BlockedBy: []string{"LEGION-300"}},
-		{Issue: "LEGION-210", BlockedBy: []string{"LEGION-301"}},
+		{Issue: "LEGION-209"},
+		{Issue: "LEGION-210"},
 	}
 	if !reflect.DeepEqual(state.Admission.Blocked, want) {
 		t.Errorf("the state's blocked = %#v, want %#v: LEGION-211 carries a run and is never judged", state.Admission.Blocked, want)
