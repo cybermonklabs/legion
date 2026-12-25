@@ -20,12 +20,12 @@ import (
 
 const scopeAckWait = 3 * time.Second
 
-type scopeRig struct {
+type relayScopeRig struct {
 	*relaySocketRig
 	cfg listenerDeliveryHandlerConfig
 }
 
-func newScopeRig(t *testing.T, configure ...func(*sessionRelays)) *scopeRig {
+func newRelayScopeRig(t *testing.T, configure ...func(*sessionRelays)) *relayScopeRig {
 	t.Helper()
 	grant, err := newEdgeGrant("edge-a", []string{relaySocketProject}, metrics.New())
 	if err != nil {
@@ -40,10 +40,10 @@ func newScopeRig(t *testing.T, configure ...func(*sessionRelays)) *scopeRig {
 	owner.relays.setOwned(true)
 	rig := newRelaySocketReplica(t, owner.url, relaySocketRigConfig{checkEvery: relaySocketTestCheck})
 	rig.owner = owner
-	return &scopeRig{relaySocketRig: rig, cfg: owner.harness.config}
+	return &relayScopeRig{relaySocketRig: rig, cfg: owner.harness.config}
 }
 
-func (rig *scopeRig) open(t *testing.T, sessionID string, relay, socket []string) (*relaySocketClient, *sessionStandIn) {
+func (rig *relayScopeRig) open(t *testing.T, sessionID string, relay, socket []string) (*relaySocketClient, *sessionStandIn) {
 	t.Helper()
 	token := "scope-token-of-" + sessionID
 	rig.broker.Says(token, relaySocketAnswer(sessionID, rig.caller.JKT(), time.Hour, socket...))
@@ -55,7 +55,7 @@ func (rig *scopeRig) open(t *testing.T, sessionID string, relay, socket []string
 	return client, tap
 }
 
-func (rig *scopeRig) store(t *testing.T, subject string, item contracts.Envelope, header natsgo.Header) bus.StoredMessage {
+func (rig *relayScopeRig) store(t *testing.T, subject string, item contracts.Envelope, header natsgo.Header) bus.StoredMessage {
 	t.Helper()
 	msg := &natsgo.Msg{Subject: subject, Header: header, Data: marshalListenerEnvelope(t, item)}
 	if msg.Header == nil {
@@ -75,7 +75,7 @@ func (rig *scopeRig) store(t *testing.T, subject string, item contracts.Envelope
 	return stored
 }
 
-func (rig *scopeRig) handOver(t *testing.T, previous, successor, subject string, item contracts.Envelope) {
+func (rig *relayScopeRig) handOver(t *testing.T, previous, successor, subject string, item contracts.Envelope) {
 	t.Helper()
 	message := rig.store(t, subject, item, nil)
 	frame, err := readRoleFrame(message.Data)
@@ -113,7 +113,7 @@ func requireHosted(t *testing.T, client *relaySocketClient, eventID string) rela
 	return frame
 }
 
-func (rig *scopeRig) requireWithheldAtTheSocket(t *testing.T, client *relaySocketClient, tap *sessionStandIn, sessionID, eventID, scope string) {
+func (rig *relayScopeRig) requireWithheldAtTheSocket(t *testing.T, client *relaySocketClient, tap *sessionStandIn, sessionID, eventID, scope string) {
 	t.Helper()
 	sent := tapNext(t, tap)
 	if sent.item.EventID != eventID {
@@ -127,7 +127,7 @@ func (rig *scopeRig) requireWithheldAtTheSocket(t *testing.T, client *relaySocke
 	tapNext(t, tap)
 }
 
-func (rig *scopeRig) requireWithheldAtTheRelay(t *testing.T, client *relaySocketClient, tap *sessionStandIn, sessionID, eventID string) {
+func (rig *relayScopeRig) requireWithheldAtTheRelay(t *testing.T, client *relaySocketClient, tap *sessionStandIn, sessionID, eventID string) {
 	t.Helper()
 	marker, _ := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	if sent := tapNext(t, tap); sent.item.EventID != marker.EventID {
@@ -143,7 +143,7 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 
 	t.Run("a projected Dispatch event on Dispatch's form, delivered and redelivered", func(t *testing.T) {
 		t.Parallel()
-		rig := newScopeRig(t, func(relays *sessionRelays) {
+		rig := newRelayScopeRig(t, func(relays *sessionRelays) {
 			relays.receiptWait = 1<<63 - 1
 			relays.delivery.consumers.SetAckWait(scopeAckWait)
 		})
@@ -184,7 +184,7 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 
 	t.Run("a hand-over copy whose origin is a predecessor's notice form", func(t *testing.T) {
 		t.Parallel()
-		rig := newScopeRig(t)
+		rig := newRelayScopeRig(t)
 		origin := native.NoticePrefix + relaySocketProject + "." + previous
 		for _, socket := range []string{relaySocketOtherProject, relaySocketProject} {
 			session := "ses_scope_notice_handed_" + strings.ToLower(socket)
@@ -202,7 +202,7 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 
 	t.Run("a hand-over copy of a direct message on the predecessor's project agent subject", func(t *testing.T) {
 		t.Parallel()
-		rig := newScopeRig(t)
+		rig := newRelayScopeRig(t)
 		origin := contracts.AgentSubject(relaySocketProject, previous)
 		for _, row := range []struct {
 			name          string
@@ -234,7 +234,7 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 
 	t.Run("the drained kept copy of a role-marked frame on the predecessor's project agent subject", func(t *testing.T) {
 		t.Parallel()
-		rig := newScopeRig(t)
+		rig := newRelayScopeRig(t)
 		const holder = "ses_scope_drained_holder"
 		origin := contracts.AgentSubject(relaySocketProject, previous)
 		claimRoleFor(t, rig.owner.harness.registry, rig.owner.harness.sessions, holder, pubRole, nil)
@@ -248,7 +248,7 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 
 	t.Run("a direct message on a session's private project agent subject carrying a forged scope subject", func(t *testing.T) {
 		t.Parallel()
-		rig := newScopeRig(t)
+		rig := newRelayScopeRig(t)
 		for _, socket := range []string{relaySocketOtherProject, relaySocketProject} {
 			session := "ses_scope_forged_" + strings.ToLower(socket)
 			client, tap := rig.open(t, session, []string{relaySocketProject, relaySocketOtherProject}, []string{socket})
@@ -273,7 +273,7 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 
 	t.Run("a generated status comment reaches a socket of its parent project with the private issue redacted", func(t *testing.T) {
 		t.Parallel()
-		rig := newScopeRig(t)
+		rig := newRelayScopeRig(t)
 		const session = "ses_scope_status_comment"
 		const alpha, hidden = "ALPHA", "PRIV-2"
 		subject := contracts.DispatchIssueSubject(alpha, alpha+"-1", "comment.created")
@@ -306,7 +306,7 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 
 	t.Run("a plain successor's hand-over copy and a send route's keep drained to a new holder", func(t *testing.T) {
 		t.Parallel()
-		rig := newScopeRig(t)
+		rig := newRelayScopeRig(t)
 		const successor, holder, target = "ses_scope_plain_successor", "ses_scope_send_holder", "ses_scope_send_target"
 		sendRole := relaySocketProject + ".scope-send"
 		claimRoleFor(t, rig.owner.harness.registry, rig.owner.harness.sessions, holder, sendRole, nil)

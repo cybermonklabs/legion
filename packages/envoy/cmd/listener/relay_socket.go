@@ -481,23 +481,20 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 
 func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict, cause error) {
 	answer := bus.RelayReplyDone
+	marked, gapReason := bus.RelayGapOf(msg.Header)
+	switch {
+	case verdict.action == frameEnd:
+		if marked {
+			socket.owePendingGap(gapReason)
+		}
+	case verdict.action == frameAnswerUnknown, verdict.action == frameHold, marked:
+		answer = bus.RelayReplyNak
+	}
 	switch {
 	case laneRefusal(verdict.reason):
 		socket.sockets.laneRefused.Inc([2]string{"reason", verdict.reason}, [2]string{"path", laneRefusedSocketNotice})
 		subject = verdict.storedSubject
-		if marked, reason := bus.RelayGapOf(msg.Header); marked {
-			socket.owePendingGap(reason)
-		}
-	case verdict.reason == withheldScopeSubject, verdict.reason == withheldShownFormSubject:
-		if socket.repositories != nil {
-			socket.repositories.withheld.Inc([2]string{"reason", verdict.reason})
-		}
-		if marked, reason := bus.RelayGapOf(msg.Header); marked {
-			socket.owePendingGap(reason)
-		}
-	case verdict.action == frameAnswerUnknown, verdict.action == frameHold, msg.Header.Get(bus.RelayHeaderGap) == "true":
-		answer = bus.RelayReplyNak
-	case socket.repositories != nil:
+	case answer == bus.RelayReplyDone && socket.repositories != nil:
 		socket.repositories.withheld.Inc([2]string{"reason", verdict.reason})
 	}
 	switch {
@@ -510,11 +507,11 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 		socket.sockets.logger.Info("listener: the relay socket withheld a frame from its session for want of a fresh repository answer; it answers each such frame nak, unlogged, until a fresh answer decides a GitHub frame of its session, which is logged",
 			slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("reason", verdict.reason), slog.String("answer", answer))
 	}
-	marked := &nats.Msg{Subject: msg.Reply, Header: nats.Header{}, Data: []byte(answer)}
-	marked.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
-	marked.Header.Set(relayHeaderAnswerReason, verdict.reason)
-	marked.Header.Set(relayHeaderWithheld, "true")
-	if err := socket.sockets.client.Connection().PublishMsg(marked); err != nil {
+	withheld := &nats.Msg{Subject: msg.Reply, Header: nats.Header{}, Data: []byte(answer)}
+	withheld.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
+	withheld.Header.Set(relayHeaderAnswerReason, verdict.reason)
+	withheld.Header.Set(relayHeaderWithheld, "true")
+	if err := socket.sockets.client.Connection().PublishMsg(withheld); err != nil {
 		socket.sockets.logger.Warn("listener: the relay socket could not answer a frame it withheld; the relay sends it again",
 			slog.String("session_id", socket.session), slog.String("error", bus.Reconnecting(err).Error()))
 	}

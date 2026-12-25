@@ -28,31 +28,30 @@ func noticeHold(reason string) frameVerdict {
 
 func (socket *relaySocket) frameVerdict(shown string, msg *nats.Msg) (frameVerdict, error) {
 	if contracts.UnderPerSessionFormPrefix(shown) {
-		return frameDrops(withheldShownFormSubject), nil
+		return frameEnds(withheldShownFormSubject), nil
 	}
-	scope, ok := relayScopeSubject(shown, msg.Header)
+	subject, origin, ok := relayFrameCopy(shown, msg.Header)
 	if !ok {
-		return frameDrops(withheldScopeSubject), nil
+		return frameEnds(withheldScopeSubject), nil
 	}
 	if relayNoticeClaimed(msg.Data) {
 		return socket.noticeVerdict(msg)
 	}
-	subject, origin := relayFrameStored(shown, scope)
 	return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, subject, origin, msg.Data)), nil
 }
 
-func relayScopeSubject(shown string, header nats.Header) (string, bool) {
+func relayFrameCopy(shown string, header nats.Header) (subject, origin string, ok bool) {
 	if _, _, varied := relayHeaderVariant(header, bus.RelayHeaderScopeSubject); varied {
-		return "", false
+		return "", "", false
 	}
 	values, named := header[bus.RelayHeaderScopeSubject]
 	switch {
 	case !named:
-		return "", true
-	case len(values) != 1 || values[0] == "" || !bus.IsRelayFramePair(shown, values[0]):
-		return "", false
+		return bus.RelayFrameCopy(shown, "")
+	case len(values) != 1 || values[0] == "":
+		return "", "", false
 	}
-	return values[0], true
+	return bus.RelayFrameCopy(shown, values[0])
 }
 
 func relayHeaderVariant(header nats.Header, names ...string) (string, string, bool) {
@@ -93,7 +92,7 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 		return noticeHold(withheldNoticeUnread), err
 	}
 	if reason := bus.LaneMessageRefusal(original); reason != "" {
-		return frameVerdict{action: frameDrop, reason: reason, storedSubject: original.Subject}, nil
+		return frameVerdict{action: frameEnd, reason: reason, storedSubject: original.Subject}, nil
 	}
 	if bytes.Equal(msg.Data, original.Data) {
 		socket.endNoticeHolds()

@@ -46,6 +46,7 @@ const (
 	frameHold
 	frameAnswerUnknown
 	frameGiveBack
+	frameEnd
 )
 
 type frameVerdict struct {
@@ -65,6 +66,7 @@ func (verdict frameVerdict) data(data []byte) []byte {
 
 func framePasses() frameVerdict             { return frameVerdict{action: framePass} }
 func frameDrops(reason string) frameVerdict { return frameVerdict{action: frameDrop, reason: reason} }
+func frameEnds(reason string) frameVerdict  { return frameVerdict{action: frameEnd, reason: reason} }
 func frameHolds() frameVerdict              { return frameVerdict{action: frameHold, reason: withheldNotAdmitted} }
 func frameAnswerUnknownVerdict() frameVerdict {
 	return frameVerdict{action: frameAnswerUnknown, reason: withheldAnswerUnknown}

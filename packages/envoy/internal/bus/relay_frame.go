@@ -117,20 +117,24 @@ func isRelayScopeSubject(subject string) bool {
 	return token == contracts.NoProject || project == token
 }
 
-// IsRelayFramePair reports whether RelayFrameSubjects gives shown and scope, "" for none, for a
-// copy stored on some subject with the origin KeepOf trusts on it: the pair a relay can write.
-func IsRelayFramePair(shown, scope string) bool {
-	stored, origin := shown, scope
+// RelayFrameCopy is the inverse of RelayFrameSubjects: the stored subject and the origin of the copy
+// a relay shows under shown with the scope subject scope, "" for none, and whether a relay can
+// write that pair at all.
+func RelayFrameCopy(shown, scope string) (stored, origin string, writes bool) {
+	stored, origin = shown, scope
 	switch form, ok := contracts.PerSessionFormOf(scope); {
 	case scope == "":
 		origin = shown
 	case ok && contracts.LegacyAgentSubject(form.Session) == shown:
 		stored = scope
 	case !originHeaderTrusted(shown):
-		return false
+		return "", "", false
 	}
 	gotShown, gotScope := RelayFrameSubjects(stored, origin)
-	return gotShown == shown && gotScope == scope
+	if gotShown != shown || gotScope != scope {
+		return "", "", false
+	}
+	return stored, origin, true
 }
 
 var relayFrameHeaderBase, relayScopeLineBytes = largestRelayFrameHeader()

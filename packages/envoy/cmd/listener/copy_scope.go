@@ -60,16 +60,6 @@ func copyScopeOf(reader, subject, origin string, data []byte) copyScope {
 	return scope
 }
 
-func relayFrameStored(shown, scope string) (subject, origin string) {
-	if scope == "" {
-		return shown, shown
-	}
-	if form, ok := contracts.PerSessionFormOf(scope); ok && contracts.LegacyAgentSubject(form.Session) == shown {
-		return scope, scope
-	}
-	return shown, scope
-}
-
 func subjectSession(subject string) string {
 	if form, ok := contracts.PerSessionFormOf(subject); ok {
 		return form.Session

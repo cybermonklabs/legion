@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func outcomeSeries(outcome string) string {
@@ -2511,6 +2512,10 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			privateRefusalRow(withheldPrivateProject)},
 		"refusal/" + withheldFrameUnread: {"the private-project rule's verdict on an agent-subject frame no read can place (acknowledgeWithheld)",
 			privateRefusalRow(withheldFrameUnread)},
+		"refusal/" + withheldAnotherSessionForm: {"the relay's verdict on a copy of another session's per-session form (judgeFrame)", ownSubjectRefusalRow(withheldAnotherSessionForm)},
+		"refusal/" + bus.LaneRefusedHeaderBlock: {"the relay's verdict on a lane message whose header block names two ids (laneRead)", ownSubjectRefusalRow(bus.LaneRefusedHeaderBlock)},
+		"refusal/" + bus.LaneRefusedDirectGet:   {"the relay's verdict on a lane message that is a direct get's answer (laneRead)", ownSubjectRefusalRow(bus.LaneRefusedDirectGet)},
+		"refusal/" + bus.LaneRefusedMessageID:   {"the relay's verdict on a lane message with no writer's id (laneRead)", ownSubjectRefusalRow(bus.LaneRefusedMessageID)},
 		"refusal/socket": {"the socket bridge's marked answer (relaySocket.withhold, onReply)", func(t *testing.T) {
 			rig, frames := socketRefusal(t)
 			testwait.Receive(t, "the socket's refused frame", frames)
@@ -2708,6 +2713,36 @@ func privateRefusalRow(reason string) func(t *testing.T) {
 		standIn.noneBefore(t, marker)
 		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(reason): 1})
 		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 1})
+	}
+}
+
+func ownSubjectRefusalRow(reason string) func(t *testing.T) {
+	return func(t *testing.T) {
+		rig := startOutcomeRig(t)
+		const sessionID, other = "ses_outcome_forms", "ses_outcome_forms_other"
+		addStreamSubject(t, rig.harness.client.JS(), native.BrokerWakePrefix+">")
+		standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.>"))
+		subject, writer := brokerWakeOf(t, sessionID), writersID(t, native.BrokerWakeMessageID)
+		header := natsgo.Header{natsgo.MsgIdHdr: {writer}}
+		switch reason {
+		case withheldAnotherSessionForm:
+			subject, header = formSubject(t, "INFRA", other), natsgo.Header{}
+		case bus.LaneRefusedHeaderBlock:
+			header[natsgo.MsgIdHdr] = []string{writer, writersID(t, native.BrokerWakeMessageID)}
+		case bus.LaneRefusedDirectGet:
+			header.Set(natsgo.JSStream, bus.Stream)
+		case bus.LaneRefusedMessageID:
+			header = natsgo.Header{natsgo.MsgIdHdr: {"publish." + id.New()}}
+		}
+		item := listenerTestEnvelope(contracts.LegacyAgentSubject(sessionID), "outcome-refused-"+id.New())
+		if _, err := rig.harness.client.JS().PublishMsg(&natsgo.Msg{Subject: subject, Header: header, Data: marshalListenerEnvelope(t, item)}); err != nil {
+			t.Fatalf("store the refused message on %s: %v", subject, err)
+		}
+		marker, _ := storeAs(t, rig.relayRig, sessionID, "marker-")
+		standIn.noneBefore(t, marker)
+		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(reason): 1})
+		requireCounts(t, rig.met, outcomeCounts{refusalSeries("other"): 0})
 	}
 }
 
