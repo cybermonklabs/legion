@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -65,7 +66,7 @@ func TestEachDirectPostFramePassesTheGuardsEdgeListener(t *testing.T) {
 
 	client := setupTestNATS(t)
 	uri := client.Conn.ConnectedUrl()
-	provisionListenerServer(t, uri, nil)
+	listenertest.Provision(t, uri, nil)
 	broker := ciphertokentest.NewStubBroker(t)
 	repositories := newRepositoryStandIn(t, []string{edgeProject}, edgeRepositoryFixture())
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
