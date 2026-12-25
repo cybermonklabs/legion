@@ -109,8 +109,23 @@ func editWhileOlderTextEmbeds(t *testing.T, schema, edit string, enqueued bool) 
 	model.holdDocuments.Store(true)
 	finished := make(chan heldStore, 1)
 	go func() {
-		n, _, _, _, err := embedqueue.ProcessBatch(t.Context(), deps)
-		finished <- heldStore{n, err}
+		for {
+			if err := awaitOwnerFree(t.Context(), db, issue.Key); err != nil {
+				finished <- heldStore{err: err}
+				return
+			}
+			n, _, _, _, err := embedqueue.ProcessBatch(t.Context(), deps)
+			select {
+			case <-model.releaseDocuments:
+				finished <- heldStore{n, err}
+				return
+			default:
+			}
+			if err != nil || n != 0 {
+				finished <- heldStore{n, err}
+				return
+			}
+		}
 	}()
 	testwait.Receive(t, "the intermediate text's model call", model.documentsHeld)
 	change(finalTitle, middleSpec, finalSpec, 3)
@@ -136,6 +151,15 @@ func editWhileOlderTextEmbeds(t *testing.T, schema, edit string, enqueued bool) 
 	release()
 	processAllPending(t, db, model)
 	requireOnly("after the new vector was stored", 2)
+}
+
+func awaitOwnerFree(ctx context.Context, database *store.Store, key string) error {
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	return store.LockOwners(ctx, tx, store.IssueOwner(key))
 }
 
 func windowEditWhileOlderTextEmbeds(t *testing.T, schema string) {
