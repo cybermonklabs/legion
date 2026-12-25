@@ -8,13 +8,6 @@ type AgentMessage struct {
 	Session  string                `json:"session"`
 	Text     string                `json:"text"`
 	Decision *AgentMessageDecision `json:"decision,omitempty"`
-	Report   *ReturnedReport       `json:"report,omitempty"`
-}
-
-type ReturnedReport struct {
-	Run     string `json:"run"`
-	Launch  uint64 `json:"launch"`
-	Receipt string `json:"receipt"`
 }
 
 type AgentMessageDecision struct {

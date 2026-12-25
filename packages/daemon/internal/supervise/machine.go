@@ -500,8 +500,6 @@ type Deps struct {
 	RootTask                func(ctx context.Context, c Claim, d Delivery) (task string, kept, news []byte, err error)
 	DesignNews              func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	TaskText                func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
-	ReportTaskText          func(context.Context, Claim, Delivery) string
-	RetireBoundReports      func(context.Context, Claim) (bool, error)
 	WorkingCopy             func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	TreeClosable            func(ctx context.Context, c Claim) (bool, error)
 	ClaimActivity           func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
@@ -691,7 +689,6 @@ type Machine struct {
 	previous              *runtime.Locator
 	stopUnconfirmed       bool
 	relaunch              *waitingRelaunch
-	reportRelaunch        func(context.Context) error
 	launchCheckWaiting    bool
 	bootRelaunchOwed      bool
 	startMu               sync.Mutex
@@ -804,9 +801,6 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 }
 
 func (m *Machine) build(c Claim, event string) {
-	if c.Generation != m.claim.Generation || c.Session != m.claim.Session || c.State != m.claim.State {
-		m.reportRelaunch = nil
-	}
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
@@ -1388,28 +1382,6 @@ func (m *Machine) Claim() Claim {
 	return m.current()
 }
 
-// SendReportReturn tells only the session still working under the report's process launch.
-func (m *Machine) SendReportReturn(ctx context.Context, issue string, generation uint64, session string, send func() error) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	c := &m.claim
-	if m.evicted.Load() || c.Issue != issue || c.Session != session || c.Generation != generation ||
-		c.Locator == nil || c.Gone() || m.processGone || !c.ProcessEndedAt().IsZero() {
-		return nil
-	}
-	if m.rereadOwed != "" {
-		return wait.Errorf("the report return waits for the record of claim %s to be read again", c.Token)
-	}
-	if err := m.HoldsItsSession(ctx); err != nil {
-		var refusal claim.Refusal
-		if errors.As(err, &refusal) {
-			return nil
-		}
-		return err
-	}
-	return send()
-}
-
 func (m *Machine) View() ClaimView {
 	p := m.view.Load()
 	v := p.ClaimView
@@ -1556,7 +1528,7 @@ func (m *Machine) unlock() {
 }
 
 func (m *Machine) evictableLocked() bool {
-	return m.claim.State == StateRetired && m.reportRelaunch == nil && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
+	return m.claim.State == StateRetired && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
 }
 
 func (m *Machine) quiescentLocked() func(*Machine) {
@@ -1889,7 +1861,6 @@ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bo
 
 func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string,
 	gate func(context.Context) (bool, error)) error {
-	m.reportRelaunch = nil
 	again := func(ctx context.Context) error { return m.launchGated(ctx, charged, exempt, false, nil, cause, gate) }
 	if err := m.checkLaunch(ctx); err != nil {
 		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), again, err)
@@ -1906,42 +1877,9 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 			return err
 		}
 	}
-	if m.deps.RetireBoundReports != nil && m.claim.Launched() {
-		holds, err := m.deps.RetireBoundReports(ctx, m.current())
-		if errors.Is(err, ErrStartLeft) {
-			if m.claim.Locator == nil {
-				return m.startLeft(ctx, err)
-			}
-			if !m.claim.ProcessEndedAt().IsZero() {
-				m.claim.Start = StartWork{}
-				m.claim.RetireNoStop = true
-				return errors.Join(err, m.retire(ctx, noEnd, releaseOwed, 0))
-			}
-			return err
-		}
-		if err != nil {
-			return m.retryLaunchAtProbe(ctx, m.pluginRelaunch.waitsUnder(), again, err)
-		}
-		if holds {
-			m.reportRelaunch = m.retryHolding(m.pluginRelaunch, again)
-			return nil
-		}
-	}
 	return m.reserveWake(ctx, exempt, place, func(ctx context.Context) error {
 		return m.launchNow(ctx, charged, exempt, requested, cause)
 	}, again)
-}
-
-func relaunchAfterReport(m *Machine, ctx context.Context, ev Event) error {
-	if retry := m.reportRelaunch; retry != nil {
-		m.reportRelaunch = nil
-		return retry(ctx)
-	}
-	settled := ev.(ReportSettled)
-	if !m.claim.Gone() && m.claim.DeathCharged && m.claim.Generation == settled.Generation && !m.claim.ProcessEndedAt().IsZero() {
-		return relaunchRecordedDeath(m, ctx, RecordedDeath{Claim: settled.Claim, Generation: settled.Generation})
-	}
-	return nil
 }
 
 func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, again func(context.Context) error) (bool, error) {
@@ -3137,7 +3075,6 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	}
 	m.disarmAll()
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
-	m.reportRelaunch = nil
 	m.wake = nil
 	if m.sendUnproven() {
 		cleared, _ := m.takeBackConfirmation(m.claim.Pending)
@@ -3840,8 +3777,6 @@ func claimOf(ev Event) claim.Token {
 	case StalePlugin:
 		return ev.Claim
 	case RecordedDeath:
-		return ev.Claim
-	case ReportSettled:
 		return ev.Claim
 	case StallBackstop:
 		return ev.Claim

@@ -81,7 +81,6 @@ type StepRecord struct {
 	Type        string        `json:"type"`
 	Agent       string        `json:"agent"`
 	Generation  uint64        `json:"generation"`
-	Reportable  bool          `json:"reportable,omitempty"`
 	Session     *string       `json:"session,omitempty"`
 	Model       *string       `json:"model,omitempty"`
 	SetModel    *string       `json:"set_model,omitempty"`

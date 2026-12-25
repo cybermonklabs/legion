@@ -558,7 +558,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 	}
 	for _, lane := range OutboxLanes() {
 		for _, kind := range LaneKinds(lane) {
-			if _, ok := decided[kind]; !ok && kind != OutboxKindReportRead {
+			if _, ok := decided[kind]; !ok {
 				t.Errorf("%s runs on the %s lane and nobody decided whether a project's pause holds it: add it to pauseHolds or to this test as not held", kind, lane)
 			}
 		}
@@ -583,43 +583,6 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 			t.Errorf("pauseHolds names %s, which this test decides nothing of", kind)
 		}
 	}
-}
-
-func TestReportReadsAreClaimableWhileAProjectIsPaused(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	ctx, records, now := t.Context(), NewStore(), time.Now()
-	const issue = "LEGION-208"
-	const run = "ecf5a91f-8791-46cb-985e-741a81c75aa4"
-	read, err := NewOutboxRow(issue, RunReportRead{Run: run}, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	notice, err := NewOutboxRow(issue, AgentMessage{Role: claim.RoleImplementer, Session: "ses_original", Text: "A notice waits for resume."}, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	inTx(t, st, func(tx pgx.Tx) {
-		for _, row := range []OutboxRow{read, notice} {
-			must(t, records.Enqueue(ctx, tx, row))
-		}
-		kinds := []OutboxKind{OutboxKindReportRead, OutboxKindAgentMessage}
-		due, err := records.DueRows(ctx, tx, "LEGION", issue, kinds, now)
-		must(t, err)
-		if len(due) != 2 {
-			t.Fatalf("unpaused: got %d of the two queued rows", len(due))
-		}
-		_, err = tx.Exec(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
-			values ('LEGION', $1, 'operator', 'a test pause')`, now)
-		must(t, err)
-		for _, row := range due {
-			_, claimed, err := records.ClaimRow(ctx, tx, row.ID, now, time.Minute)
-			must(t, err)
-			if want := row.Kind == OutboxKindReportRead; claimed != want {
-				t.Errorf("while paused, claimed %s = %t, want %t", row.Kind, claimed, want)
-			}
-		}
-	})
 }
 
 func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {

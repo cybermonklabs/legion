@@ -41,7 +41,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var tokens appauth.Source
 	var grants *credential.Grants
 	var claimReady func(supervise.Claim)
-	var claimRegistered func(supervise.Claim)
 	var handoffCompleted func(issue, task string)
 	var confirmReportedMerge func(context.Context, record.PullRequest, string, string) (bool, error)
 	var roleHoldersChanged func(context.Context, supervise.Claim) error
@@ -67,7 +66,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
 		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
 		handoffCompleted = workflow.handoffCompleted
-		claimRegistered = workflow.prepareReport
 		confirmReportedMerge = workflow.confirmReportedMerge
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
@@ -155,7 +153,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Trees:                   st,
 		Experiments:             cfg.ExperimentsDeclared(),
 		ClaimReady:              claimReadyHook(keeper, claimReady),
-		ClaimRegistered:         claimRegistered,
 		HandoffCompleted:        handoffCompleted,
 		ConfirmReportedMerge:    confirmReportedMerge,
 		WorkingCopyArg:          workingCopyArg,

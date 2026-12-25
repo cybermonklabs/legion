@@ -4,16 +4,14 @@ import { readFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import type { LegionStepRole } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
-import { bearerCredential } from "@legion/envoy-client/bearer"
-import { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
-import { type HandoffRecordFields, paneHandoffReport } from "@legion/pi-shared/handoff-record"
+import type { HandoffRecordFields } from "@legion/pi-shared/handoff-record"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
 import { withImageManifest } from "@legion/pi-shared/test/image-manifest"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import pkg, { name, version } from "../package.json" with { type: "json" }
-import { answerLegionTool, executeLegionTool, legionToolDefinition } from "../src/legion-tool"
+import { answerLegionTool, executeLegionTool } from "../src/legion-tool"
 import { UPDATE_ANSWERED_MARKER, updateAnsweredMarked } from "../src/update-answered-marker"
 
 const SESSION_OF_THE_PANE = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
@@ -420,72 +418,6 @@ test("handoff_complete sends the report it is given and the commit the pane find
       },
     },
   ])
-})
-
-test("Claude sends a bound review using the head in the report, not the review clone or daemon", async () => {
-  const { client, requests } = await daemon()
-  const run = "00000000-0000-4000-8000-000000000001"
-  const binding = "00000000-0000-4000-8000-000000000002"
-  const report = JSON.stringify({ head: "a".repeat(40) })
-  const env = { ...paneEnv, LEGION_WORKSPACE: "/legion/reviews/acme/widgets/legion-208" }
-  const receipt = {
-    id: "00000000-0000-4000-8000-000000000003",
-    issue: "LEGION-208",
-    run,
-    launch: 2,
-    session: "ses_reviewer",
-    summary: "Reviewed.",
-    body: report,
-    status: "applied",
-  }
-  const sent: Request[] = []
-  const fetchReport = (async (input, init) => {
-    sent.push({
-      method: init?.method ?? "",
-      path: new URL(input.toString()).pathname,
-      body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
-    })
-    return Response.json(receipt)
-  }) as typeof fetch
-  expect(legionToolDefinition().inputSchema.properties).toHaveProperty("task_report")
-  const answer = await executeLegionTool(
-    {
-      daemon: client,
-      claim: () => ({ ...implementer, role: "reviewer", sessionID: "ses_reviewer" }),
-      env,
-      handoffReport: paneHandoffReport(env),
-      branchHead: noBranchHead,
-      dispatch: async () =>
-        new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
-    },
-    {
-      op: "handoff_complete",
-      summary: "Reviewed.",
-      report,
-      task_report: {
-        run,
-        launch: 2,
-        binding_id: binding,
-        phase: "reviewing",
-        branch: "legion/LEGION-208.part",
-      },
-    },
-  )
-  expect(answer).toEqual(receipt)
-  expect(sent).toEqual([
-    {
-      method: "PUT",
-      path: `/api/v2/issues/LEGION-208/runs/${run}/report`,
-      body: {
-        launch: 2,
-        binding_id: binding,
-        summary: "Reviewed.",
-        commit: "a".repeat(40),
-        body: report,
-      },
-    },
-  ])
-  expect(requests).toEqual([])
 })
 
 test("submit_review posts the review, its inline comments and the pull request it names, and answers the review's id and head", async () => {

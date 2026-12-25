@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -31,7 +32,9 @@ type runReportReturnInput struct {
 }
 
 type runLaunchRetirementQuery struct {
-	Cancel bool `query:"cancel"`
+	Cancel          bool   `query:"cancel"`
+	Downgrade       bool   `query:"downgrade"`
+	ObsoleteReceipt string `query:"obsolete_receipt"`
 }
 
 type runReportRecovery struct {
@@ -159,7 +162,7 @@ func (write *runReportWrite) projectedRun() (workflowstore.ReportRun, error) {
 	return run, err
 }
 
-func (write *runReportWrite) currentRun() (workflowstore.ReportRun, error) {
+func (write *runReportWrite) currentRun(startOrdinal int64) (workflowstore.ReportRun, error) {
 	if !write.open {
 		return workflowstore.ReportRun{}, errIssueClosed
 	}
@@ -167,11 +170,12 @@ func (write *runReportWrite) currentRun() (workflowstore.ReportRun, error) {
 	if err != nil {
 		return workflowstore.ReportRun{}, err
 	}
-	if !run.Started || run.Ended || run.Result != "" {
+	if run.StartedAt == nil || run.Ended || run.Result != "" ||
+		(run.StartOrdinal != nil && *run.StartOrdinal != startOrdinal) {
 		return workflowstore.ReportRun{}, errReportStale
 	}
-	newer, err := run.NewerGeneration(write.request.Context(), write.tx)
-	if newer {
+	blocked, err := run.SupersededOrUnresolved(write.request.Context(), write.tx, startOrdinal)
+	if blocked {
 		return workflowstore.ReportRun{}, errReportStale
 	}
 	return run, err
@@ -198,19 +202,37 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 	if input.Start < 1 || !text.IsSessionID(input.Session) {
 		return nil, errorf(apicode.RunReportInput, "a launch requires a session ID and positive start ordinal")
 	}
-	run, err := write.currentRun()
+	ctx := r.Context()
+	launch := workflowstore.RunLaunch{Run: write.run, Session: input.Session, BindingID: id, Number: number, Start: input.Start}
+	bound, err := workflowstore.ReadRunLaunch(ctx, write.tx, write.issue, write.run, number)
+	if err == nil {
+		if bound.Placement != nil {
+			return nil, errReportMissing
+		}
+		if bound.Session == launch.Session && bound.BindingID == launch.BindingID && bound.Start == launch.Start {
+			return struct{}{}, nil
+		}
+		return nil, errReportStale
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	sealed, err := workflowstore.RunLaunchSealed(ctx, write.tx, write.issue, write.run, number)
 	if err != nil {
 		return nil, err
 	}
-	ctx := r.Context()
-	launch := workflowstore.RunLaunch{Run: write.run, Session: input.Session, BindingID: id, Number: number, Start: input.Start}
+	if sealed {
+		return nil, errReportStale
+	}
+	run, err := write.currentRun(input.Start)
+	if err != nil {
+		return nil, err
+	}
 	latest, err := run.LatestLaunch(ctx, write.tx)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
 		return nil, err
-	case latest == launch:
-		return struct{}{}, nil
 	case latest.Run == launch.Run:
 		if latest.Start != launch.Start || latest.Number >= launch.Number {
 			return nil, errReportStale
@@ -257,18 +279,42 @@ func retireReportLaunch(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	query := v2Query[runLaunchRetirementQuery](write.request)
+	if query.Downgrade && query.Cancel {
+		return nil, errorf(apicode.RunReportInput, "downgrade retirement cannot force cancellation")
+	}
+	if query.ObsoleteReceipt != "" && !query.Downgrade {
+		return nil, errorf(apicode.RunReportInput, "obsolete_receipt requires downgrade retirement")
+	}
 	ctx := write.request.Context()
 	launch, err := workflowstore.ReadRunLaunch(ctx, write.tx, write.issue, write.run, number)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, errReportMissing
+		if !query.Downgrade || query.ObsoleteReceipt != "" {
+			return nil, errReportMissing
+		}
+		if err := workflowstore.SealRunLaunch(ctx, write.tx, write.issue, write.run, number); err != nil {
+			return nil, err
+		}
+		return report.Retirement{Retired: true}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if !v2Query[runLaunchRetirementQuery](write.request).Cancel && !launch.Retired {
+	if query.ObsoleteReceipt != "" {
+		if err := write.returnObsoleteReport(launch, query.ObsoleteReceipt); err != nil {
+			return nil, err
+		}
+	}
+	if !query.Cancel && (!launch.Retired || query.Downgrade) {
 		receipt, err := workflowstore.StandingRunReport(ctx, write.tx, write.issue, write.run)
-		if err == nil && receipt.Launch == uint64(number) {
-			return report.Retirement{Receipt: &receipt}, nil
+		if err == nil && receipt.Launch == uint64(number) && (!query.Downgrade || receipt.Status == report.Accepted) {
+			if !launch.Retired {
+				return report.Retirement{Receipt: &receipt}, nil
+			}
+			const reason = "The report's launch was already retired when downgrade preparation read it."
+			if err := workflowstore.SetRunReportDisposition(ctx, write.tx, receipt, report.Returned, reason); err != nil {
+				return nil, err
+			}
 		}
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
@@ -279,7 +325,34 @@ func retireReportLaunch(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 	}
-	return report.Retirement{}, nil
+	return report.Retirement{Retired: query.Downgrade}, nil
+}
+
+func (write *runReportWrite) returnObsoleteReport(launch workflowstore.RunLaunch, id string) error {
+	id, err := runReportUUID("obsolete_receipt", id)
+	if err != nil {
+		return err
+	}
+	ctx := write.request.Context()
+	receipt, err := workflowstore.ReadRunReport(ctx, write.tx, write.issue, write.run, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errReportStale
+	}
+	if err != nil {
+		return err
+	}
+	if !receipt.ForLaunch(write.issue, write.run, uint64(launch.Number), launch.Session) {
+		return errReportStale
+	}
+	switch receipt.Status {
+	case report.Accepted:
+		const reason = "The report's original launch no longer runs this step."
+		return workflowstore.SetRunReportDisposition(ctx, write.tx, receipt, report.Returned, reason)
+	case report.Returned:
+		return nil
+	default:
+		return errReportStale
+	}
 }
 
 func reportSubmitter(r *http.Request, writer issueWriter, project string, input report.Submission, session string) (model.Actor, error) {
@@ -316,6 +389,13 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	afterReceipt := input.AfterReceipt
+	if afterReceipt != "" {
+		afterReceipt, err = runReportUUID("after_receipt", afterReceipt)
+		if err != nil {
+			return nil, err
+		}
+	}
 	ctx := r.Context()
 	launch, err := workflowstore.ReadRunLaunch(ctx, write.tx, write.issue, write.run, int64(input.Launch))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -343,8 +423,11 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, errorf(apicode.RunReportInput, "the result pull request belongs to a different repository from the task")
 		}
 	}
-	receipt, err := workflowstore.MatchingStandingRunReport(ctx, write.tx, write.issue, write.run, launch.Number, input.Facts)
+	receipt, err := workflowstore.ReportBySubmission(ctx, write.tx, write.issue, write.run, launch.Number, afterReceipt)
 	if err == nil {
+		if !input.Facts.SameAs(receipt.Facts) {
+			return nil, errorf(apicode.RunReportConflict, "this submission already holds different report facts")
+		}
 		return receipt, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID})
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -352,8 +435,9 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	var taskReport *taskReportWrite
 	var role string
+	var legacyRetro bool
 	if launch.Placement == nil {
-		run, err := write.currentRun()
+		run, err := write.currentRun(launch.Start)
 		if err != nil {
 			return nil, err
 		}
@@ -365,7 +449,25 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, errReportStale
 		}
 		role = run.Role
-		if refused := report.Validate(role, !slices.Contains(legionclaim.Roles, role), input.Facts); refused != nil {
+		legacyRetro = run.Kind == contracts.StepKindRetro
+		if legacyRetro {
+			role = contracts.StepKindRetro
+		}
+	}
+	if afterReceipt != "" {
+		prior, err := workflowstore.LatestRunReport(ctx, write.tx, write.issue, write.run)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if prior.ID != afterReceipt || prior.Launch != input.Launch || prior.Status != report.Returned {
+			return nil, errorf(apicode.RunReportConflict, "a correction must identify the latest returned receipt for this launch")
+		}
+	}
+	if launch.Placement == nil {
+		if refused := report.ValidateRating(legacyRetro, input.Facts); refused != nil {
+			return nil, errorf(apicode.RunReportInput, "%s", refused.Message)
+		}
+		if refused := report.Validate(role, !legacyRetro && !slices.Contains(legionclaim.Roles, role), input.Facts); refused != nil {
 			return nil, errorf(apicode.RunReportInput, "%s", refused.Message)
 		}
 	} else {
@@ -374,7 +476,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		if taskReport.historical {
-			return write.historicalTaskReport(launch, input, taskReport)
+			return s.historicalTaskReport(write, launch, input, taskReport, afterReceipt, author)
 		}
 		role = taskReport.attempt.Definition.Role
 	}
@@ -394,7 +496,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 		receipt.HandoffID, receipt.HandoffVersion = handoff.ID, handoff.Version
 		events = append(events, handoffRecordedEvent(handoff, author, input.Body))
 	}
-	receipt.ID, err = workflowstore.InsertRunReport(ctx, write.tx, receipt)
+	receipt.ID, err = workflowstore.InsertRunReport(ctx, write.tx, receipt, afterReceipt)
 	if err != nil {
 		return nil, err
 	}

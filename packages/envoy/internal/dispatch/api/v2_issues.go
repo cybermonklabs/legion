@@ -1155,6 +1155,9 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	s.putIssueStepFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
 		held := body
 		held.stepRecordInput = stepHeld(body.stepRecordInput, stored)
+		if body.StartOrdinal != nil {
+			held.StartOrdinal = stored.StartOrdinal
+		}
 		return putChangesNothing(body, held, noSetterRecorded, "")
 	})
 }

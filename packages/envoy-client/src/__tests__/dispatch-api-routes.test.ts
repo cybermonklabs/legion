@@ -11,7 +11,6 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
   acceptMessageDelivery:
     "Oh My Pi's acceptance of a person's direct message as its user's turn (pi-shared's accept-user-turn.ts)",
   nameArtifactVersion: "no caller outside DispatchClient's own tests",
-  reportWorkflowRun: "the Legion phase tool reports a task's bound launch, not a handoff CLI write",
   sendRoute: "dispatch api's write of the route its caller names (src/dispatch-commands/api.ts)",
 };
 

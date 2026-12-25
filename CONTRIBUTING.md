@@ -11,13 +11,16 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - On a pull request, the `ci` job builds the affected targets and runs their tests in Bazel's `small` size category.
   Explicit timeouts already in the budget ledger still apply.
-  Bazel-diff selects the affected targets; it can miss package-level defaults such as `package(features = ...)`, which the full suite checks after merge.
+  Bazel-diff selects the affected targets.
+  It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
+  The full suite checks these cases after each merge.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
   Tests that run outside the sandbox must also declare every input they read.
   For a push to `main`, `main-cache` compares the new tip with the latest successful main push in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
   Both jobs restore the Bazel repository cache; only a successful `main-cache` job saves it.
-  The build service runs the full suite. Releases do not wait for these GitHub checks.
+  The build service runs the full suite.
+  Releases do not wait for these GitHub checks.
   Run a test yourself with `bazel test --config=ci <label>`.
 
 - Every tracked path has a `quality-class` in `.gitattributes`.
@@ -28,10 +31,17 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The inventory check compares `bazel/test-size-exceptions.tsv` and the rule graph with their counterparts at the comparison base.
   An unchanged violation at the comparison base is a warning; an added or increased violation fails.
   Remove or lower exceptions as tests get smaller.
+  An unchanged row for a removed target or a Go case that no longer runs warns instead of failing.
+  A new Bazel target or Go case cannot inherit a budget from a stale row of the same name.
   When moving an exception, name the removed base row in the fifth column, `from`.
-  Only one replacement may use that row. The replacement stays within the row's limits and the budget its runnable test had at the base.
-  It refuses increases to the CI limits in `.bazelrc` and to each CI Bazel test command's effective limits. Without a command-line pin, `--config=ci` uses `.bazelrc` and other commands use Bazel defaults. Test deadlines must fit those limits.
-  If checker files change, the comparison base's checker runs on both trees concurrently. Before the candidate's checker starts, the comparison saves new findings from the base checker. A new finding from either checker fails the check.
+  Only one replacement may use that row.
+  The replacement stays within the row's limits and the budget its runnable test had at the base.
+  It refuses increases to the CI limits in `.bazelrc` and to each CI Bazel test command's effective limits.
+  Without a command-line pin, `--config=ci` uses `.bazelrc` and other commands use Bazel defaults.
+  Test deadlines must fit those limits.
+  If checker files change, the comparison base's checker runs on both trees concurrently.
+  Before the candidate's checker starts, the comparison saves new findings from the base checker.
+  A new finding from either checker fails the check.
   Run `LEGION_BASE_SHA=<commit> bash bazel/check-inventory.sh` to compare with that commit and check changes to the checker.
   Run `bazel/test-inventory.sh` without a base to check the current tree without comparing exceptions.
 

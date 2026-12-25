@@ -1009,6 +1009,7 @@ export const QUESTION_MAP_RULES: Record<
   "user_agent_state.updated": "none",
   "user_state.updated": "none",
   "user_thread_state.updated": "none",
+  "workflow.task.changed": "none",
 };
 
 const QUESTION_MAPS = ["references", "questions"] as const;

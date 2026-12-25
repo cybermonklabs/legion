@@ -49,13 +49,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		return value.validate()
 	case CorePoint:
 		return value.validate()
-	case RunReportRead:
-		if uuid.Validate(value.Run) != nil || value.Receipt != "" && uuid.Validate(value.Receipt) != nil {
-			return fmt.Errorf("a report read requires a run id and may name a receipt id")
-		}
-		if value.Cancel && (value.Launch == 0 || value.Receipt != "") {
-			return fmt.Errorf("a report cancellation names a launch, not a receipt")
-		}
 	case TaskAttestationRead:
 		if value.Task == "" {
 			return fmt.Errorf("a task attestation read names the task whose inputs it reads")
@@ -545,10 +538,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Decision != nil && value.Decision.ID == "" {
 			return fmt.Errorf("a decision a message for a released agent carries names the decision's id")
-		}
-		if notice := value.Report; notice != nil && (value.Claim == "" || notice.Launch == 0 ||
-			uuid.Validate(notice.Run) != nil || uuid.Validate(notice.Receipt) != nil || value.Decision != nil) {
-			return fmt.Errorf("a returned report notice names its claim, run, launch and receipt, and carries no decision")
 		}
 	case StepRecord:
 		if _, err := uuid.Parse(value.ID); err != nil {

@@ -43,13 +43,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.event.after }}
-          fetch-depth: 0
+          fetch-depth: 1
           filter: blob:none
           persist-credentials: false
 
       - name: Find the comparison base
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           PUSH_HEAD: ${{ github.event.after }}
           PUSH_BEFORE: ${{ github.event.before }}
           # Read on a push to main alone: the newest run of this workflow there that passed.
@@ -58,7 +59,12 @@ jobs:
           set -euo pipefail
           head=$(git rev-parse HEAD)
           select_all=
+          # Checkout's depth 0 fetches every branch and tag. Keep the ancestry of the event's exact commits.
+          fetch_history() {
+            git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$@"
+          }
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            fetch_history "$head" "+$PR_BASE:refs/remotes/origin/$PR_BASE_REF"
             base=$(git merge-base HEAD "$PR_BASE")
             kind=pull-request
             registry_mode='head'
@@ -68,8 +74,12 @@ jobs:
               printf '::error::Expected a push to main at %s; checked out %s for %s.\n' "$PUSH_HEAD" "$head" "$GITHUB_REF" >&2
               exit 1
             fi
-            if [[ ! "$PUSH_BEFORE" =~ ^[a-f0-9]{40}$ ]] ||
-               ! base=$(git rev-parse --verify --quiet "$PUSH_BEFORE^{commit}") ||
+            if [[ ! "$PUSH_BEFORE" =~ ^[a-f0-9]{40}$ ]]; then
+              printf '::error::The push event before value (%s) is not a commit.\n' "$PUSH_BEFORE" >&2
+              exit 1
+            fi
+            fetch_history "+$head:refs/remotes/origin/main" "$PUSH_BEFORE"
+            if ! base=$(git rev-parse --verify --quiet "$PUSH_BEFORE^{commit}") ||
                [[ "$base" != "$PUSH_BEFORE" ]]; then
               printf '::error::The push event before value (%s) is not an available commit.\n' "$PUSH_BEFORE" >&2
               exit 1

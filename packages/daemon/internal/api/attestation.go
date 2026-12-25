@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -34,49 +33,53 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 
 const AttestationCaller = "attestation"
 
-func (s *completionWork) readAttestation(ctx context.Context, p completionPosition, req HandoffCompleteRequest, role claim.Role, entry int64) (*intake.AttestationRead, *completionProblem) {
+func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, req HandoffCompleteRequest, role claim.Role, entry int64) (*intake.AttestationRead, bool) {
 	head := req.Commit
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
-		return nil, nil
+		return nil, true
 	}
 	if run := p.run; run.Mark == record.RunEnded && run.Role == role && run.Entry.Entry == entry {
 		if at := run.Ref.Place(); at.Kind == record.PlaceStep && at.Task == p.task {
-			return nil, nil
+			return nil, true
 		}
 	}
 	place := p.attestationPlace()
 	step, ok := record.StepAt(p.steps, place)
 	if !ok || !record.AttestingStep(step) && step.Type != plan.TypeImplementation {
-		return nil, nil
+		return nil, true
 	}
 	task, _ := p.plan.TaskOf(p.task)
 	row, run := p.roleRow(role), p.roleEntry(role)
 	if intake.LateAttestationReport(p.plan, p.task, place.Position, row, run, head) {
-		return nil, nil
+		return nil, true
 	}
 	switch {
 	case task.StepWait == record.StepWaitNone:
 	case task.StepWait == record.StepWaitJoin && !row.CompletedAt.IsZero() && !row.CompletedAt.Before(run.StartedAt):
-		return nil, retryingCompletion(http.StatusConflict, "ATTESTATION_WAITING", "this step waits for the join of its inputs and accepts no completion now; "+
+		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_WAITING", "this step waits for the join of its inputs and accepts no completion now; "+
 			"a completion this step's run already sent stands; this call recorded nothing")
+		return nil, false
 	default:
-		return nil, retryingCompletion(http.StatusConflict, "ATTESTATION_WAITING", attestationWaitingMessage(p.plan, task))
+		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_WAITING", attestationWaitingMessage(p.plan, task))
+		return nil, false
 	}
 	inputs, ready := p.plan.CompletionInputs(p.task, place.Position)
 	if !ready {
 		inputs, ready = workflowcore.SharedReturnReadInputs(*p.issue, p.plan, p.task, place.Position, row, role, req.Verdict, req.FailedTasks)
 	}
 	if !ready {
-		return nil, retryingCompletion(http.StatusConflict, "ATTESTATION_INPUT_RUNNING", "An input has no usable recorded pass. Nothing was recorded.")
+		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_INPUT_RUNNING", "An input has no usable recorded pass. Nothing was recorded.")
+		return nil, false
 	}
 	if len(inputs) == 0 {
-		return nil, nil
+		return nil, true
 	}
 	if head == "" {
-		return nil, refusingCompletion(http.StatusBadRequest, "ATTESTATION_HEAD_REQUIRED", "an attesting completion must name the commit it read; nothing was recorded")
+		s.writeFailure(w, r, http.StatusBadRequest, "ATTESTATION_HEAD_REQUIRED", "an attesting completion must name the commit it read; nothing was recorded")
+		return nil, false
 	}
 	proof := &intake.AttestationRead{Task: p.task, Position: place.Position, Entry: p.readEntry(run, place.Position), Attempt: task.JoinAttempt, Head: head, Inputs: inputs}
-	ctx = githubrate.WithCaller(ctx, AttestationCaller)
+	ctx := githubrate.WithCaller(r.Context(), AttestationCaller)
 	var github githubrest.Client
 	for id, source := range inputs {
 		if source == head || task.JoinedHead == head && task.JoinedInputs[id] == source {
@@ -84,7 +87,8 @@ func (s *completionWork) readAttestation(ctx context.Context, p completionPositi
 		}
 		if github.Token == "" {
 			if s.tokens == nil {
-				return nil, retryingCompletion(http.StatusBadGateway, "ATTESTATION_READ_FAILED", "GitHub token source is unavailable; nothing was recorded; retry this completion")
+				s.writeFailure(w, r, http.StatusBadGateway, "ATTESTATION_READ_FAILED", "GitHub token source is unavailable; nothing was recorded; retry this completion")
+				return nil, false
 			}
 			repo, err := p.issue.Repository()
 			if err == nil {
@@ -94,22 +98,26 @@ func (s *completionWork) readAttestation(ctx context.Context, p completionPositi
 				github = githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(s.githubAPI, repo)}
 			}
 			if err != nil {
-				return nil, retryingCompletion(http.StatusBadGateway, "ATTESTATION_READ_FAILED", fmt.Sprintf("could not read input ancestry: %v; nothing was recorded; retry this completion", err))
+				s.writeFailure(w, r, http.StatusBadGateway, "ATTESTATION_READ_FAILED", fmt.Sprintf("could not read input ancestry: %v; nothing was recorded; retry this completion", err))
+				return nil, false
 			}
 		}
 		comparison, err := github.Compare(ctx, source, head)
 		if err != nil {
-			return nil, retryingCompletion(http.StatusBadGateway, "ATTESTATION_READ_FAILED", fmt.Sprintf("could not compare input %s at %s with read head %s: %v; nothing was recorded; retry this completion", id, source, head, err))
+			s.writeFailure(w, r, http.StatusBadGateway, "ATTESTATION_READ_FAILED", fmt.Sprintf("could not compare input %s at %s with read head %s: %v; nothing was recorded; retry this completion", id, source, head, err))
+			return nil, false
 		}
 		switch comparison.Status {
 		case "ahead", "identical":
 		case "behind", "diverged":
-			return nil, refusingCompletion(http.StatusConflict, "ATTESTATION_OLD_HEAD", fmt.Sprintf("read head %s does not contain input %s at %s; nothing was recorded", head, id, source))
+			s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_OLD_HEAD", fmt.Sprintf("read head %s does not contain input %s at %s; nothing was recorded", head, id, source))
+			return nil, false
 		default:
-			return nil, retryingCompletion(http.StatusBadGateway, "ATTESTATION_READ_FAILED", "GitHub returned an unknown comparison status; nothing was recorded; retry this completion")
+			s.writeFailure(w, r, http.StatusBadGateway, "ATTESTATION_READ_FAILED", "GitHub returned an unknown comparison status; nothing was recorded; retry this completion")
+			return nil, false
 		}
 	}
-	return proof, nil
+	return proof, true
 }
 
 func (p completionPosition) readEntry(run record.Run, place int) int64 {
