@@ -107,6 +107,7 @@ type catchupField struct {
 	kind                 catchupKind
 	optional, nullable   bool
 	allowEmpty           bool
+	natsTimeStamp        bool
 	min, max             uint64
 	signedMin, signedMax int64
 	maxBytes             int
@@ -886,6 +887,14 @@ func decodeCatchupValue(what string, field catchupField, raw json.RawMessage, ou
 		setOptional(out, reflect.ValueOf(b))
 	case catchupTime:
 		text, _ := catchupString(raw)
+		if field.natsTimeStamp {
+			t, ok := native.ParseNatsTimeStamp(text)
+			if !ok {
+				return catchupFail(what, "not a canonical Nats-Time-Stamp")
+			}
+			setOptional(out, reflect.ValueOf(t))
+			return nil
+		}
 		t, ok := parseCatchupTime(text)
 		if !ok {
 			return catchupFail(what, "not a canonical RFC 3339 time in UTC")

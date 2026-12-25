@@ -23,10 +23,8 @@ func TestAReconnectToTheSameServerWhoseINFODoesNotDecodeIsUnread(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	rule := natsversion.HubRule{Minimum: "2.15.5", Patched: []natsversion.HubBuild{listed}}
-	gate := func() *HubGate {
-		return NewHubGateForTest(t, natsversion.ServiceCatchUp, rule, &Client{Conn: conn})
-	}
-	require.NoError(t, gate().Serving(testwait.Context(t)), "the gate on the listed build")
+	gate := NewHubGateForTest(t, natsversion.ServiceCatchUp, rule, &Client{Conn: conn})
+	require.NoError(t, gate.Serving(testwait.Context(t)), "the gate on the listed build")
 	server := conn.ConnectedServerId()
 
 	proxy.AnnounceUnreadableBuild()
@@ -37,6 +35,6 @@ func TestAReconnectToTheSameServerWhoseINFODoesNotDecodeIsUnread(t *testing.T) {
 		return reconnects, reconnects > 0 && conn.IsConnected()
 	})
 	require.Equal(t, server, conn.ConnectedServerId(), "the reconnect reached another server")
-	require.ErrorIs(t, gate().Serving(testwait.Context(t)), natsversion.ErrHubUnread,
+	require.ErrorIs(t, gate.Serving(testwait.Context(t)), natsversion.ErrHubUnread,
 		"a gate after the reconnect to the same server, whose new INFO names no build the bus can read")
 }

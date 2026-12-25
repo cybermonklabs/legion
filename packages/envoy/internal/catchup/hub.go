@@ -3,6 +3,7 @@ package catchup
 import (
 	"context"
 	"log/slog"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsversion"
@@ -22,8 +23,9 @@ const (
 // and so reads anew the server a reconnect or a new dial reaches, whatever its server ID. One check
 // runs at a time, the one whose entry turn holds.
 type hubCheck struct {
-	turn chan struct{}
-	gate *bus.HubGate
+	turn    chan struct{}
+	gate    *bus.HubGate
+	refused atomic.Bool
 	// pinned is the pinned client the gate checks, nil while none stands, and storeChanged and
 	// answerChanged the connection events of the storage and answering clients the gate was made
 	// before.
@@ -73,6 +75,7 @@ func (s *Service) checkHub(ctx context.Context) bool {
 	if err != nil {
 		reason = err.Error()
 	}
+	s.hub.refused.Store(err != nil)
 	s.setServing(servingHubCheck, err == nil, reason)
 	if fresh || held != (err == nil) {
 		s.logHubCheck(ctx, []hubConnection{{"pinned", pinned}, {"storage", store}, {"answering", answer}}, err)

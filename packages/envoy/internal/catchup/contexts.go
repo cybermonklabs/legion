@@ -1312,13 +1312,6 @@ func (s *Service) registrationResult(ctx context.Context, conn *bus.Client, sid,
 	}, nil
 }
 
-// firstWatermark is the minimum sequence and oldest time of reg's captured triple, the context's
-// own saved position and each earlier context's position, all under the captured mailbox identity.
-// The head enumeration is anchored at the revision that held reg. A sibling is earlier by its
-// registration identity or by a retained head record before seq. An own position is read even when
-// the context's earlier records have expired; without a usable one, an earlier record or this
-// registration's nonunknown status_before requires a zero watermark. An activation whose floor is
-// unknown also requires a zero watermark, so its first read reports a retention gap.
 func (s *Service) firstWatermark(ctx context.Context, conn *bus.Client, sid, cid string, anchor, seq uint64, reg listenerwire.CatchupHeadRegistration) (uint64, time.Time, error) {
 	if reg.Transfer != nil && reg.Transfer.FloorUnknown {
 		return 0, time.Time{}, nil
@@ -1347,24 +1340,44 @@ func (s *Service) firstWatermark(ctx context.Context, conn *bus.Client, sid, cid
 		}
 	}
 	for _, h := range heads {
-		earlier := h.cid != cid && h.value != nil && identityBefore(h.value.Registration.Identity, h.revision, reg.Identity.Origin, revision)
 		if h.cid == cid {
 			if ownHeld {
 				continue
 			}
-			earlier = h.value != nil && h.value.Change.Kind == listenerwire.CatchupChangeRegistration &&
-				h.value.Change.ID == reg.ID && h.value.StatusBefore != listenerwire.CatchupStatusUnknown
+			before, found, err := s.registrationBefore(ctx, conn, h, reg, physical)
+			if err != nil {
+				return 0, time.Time{}, err
+			}
+			if !found || before != listenerwire.CatchupStatusUnknown {
+				return 0, time.Time{}, nil
+			}
+			continue
 		}
+		earlier := h.value != nil && identityBefore(h.value.Registration.Identity, h.revision, reg.Identity.Origin, revision)
+		firstRegistration := h.value != nil && registrationBeforeImage(h.value, h.revision, h.value.Registration, h.revision) &&
+			h.value.StatusBefore == listenerwire.CatchupStatusUnknown
 		if !earlier {
-			if earlier, err = s.headBefore(ctx, conn, h, seq); err != nil {
+			earlier, err = s.headBefore(ctx, conn, h, seq)
+			if err != nil {
+				if firstRegistration && errors.Is(err, errYoungHeadUnlisted) {
+					continue
+				}
 				return 0, time.Time{}, err
 			}
 		}
 		if !earlier {
-			continue
-		}
-		if h.cid == cid {
-			return 0, time.Time{}, nil
+			if firstRegistration || h.value == nil {
+				continue
+			}
+			record, found, err := s.firstWatermarkRecord(ctx, conn, h)
+			if err != nil {
+				return 0, time.Time{}, err
+			}
+			if found && !identityBefore(record.value.Registration.Identity, record.revision, reg.Identity.Origin, revision) &&
+				registrationBeforeImage(record.value, record.revision, record.value.Registration, record.revision) &&
+				record.value.StatusBefore == listenerwire.CatchupStatusUnknown {
+				continue
+			}
 		}
 		position, held, err := s.position(ctx, conn, sid, h.cid)
 		if err != nil {
@@ -1379,6 +1392,74 @@ func (s *Service) firstWatermark(ctx context.Context, conn *bus.Client, sid, cid
 		}
 	}
 	return accountedSeq, at, nil
+}
+
+func registrationBeforeImage(value *listenerwire.CatchupContextHead, physical uint64, reg listenerwire.CatchupHeadRegistration, regPhysical uint64) bool {
+	if value == nil || value.Change.Kind != listenerwire.CatchupChangeRegistration || value.Change.ID != reg.ID || value.Registration.ID != reg.ID {
+		return false
+	}
+	revision := contextstate.Revision(reg.Identity, regPhysical)
+	return value.Registration.Identity.Origin == reg.Identity.Origin &&
+		contextstate.Revision(value.Registration.Identity, physical) == revision &&
+		value.Change.Identity.Origin == reg.Identity.Origin &&
+		contextstate.Revision(value.Change.Identity, physical) == revision
+}
+
+func (s *Service) registrationBefore(ctx context.Context, conn *bus.Client, h head, reg listenerwire.CatchupHeadRegistration, physical uint64) (listenerwire.CatchupContextStatus, bool, error) {
+	if registrationBeforeImage(h.value, h.revision, reg, physical) {
+		return h.value.StatusBefore, true, nil
+	}
+	_, subject, err := headSubjects(h.sid, h.cid)
+	if err != nil {
+		return "", false, err
+	}
+	epoch, err := s.currentHeadEpoch(ctx, conn)
+	if err != nil {
+		return "", false, err
+	}
+	var before listenerwire.CatchupContextStatus
+	var recovered bool
+	for from := uint64(1); ; {
+		record, found, err := s.firstRecordOf(ctx, conn, h, subject, reg.ID, from)
+		if errors.Is(err, errNoProgressAnchor) {
+			break
+		}
+		if err != nil {
+			return "", false, err
+		}
+		if !found {
+			break
+		}
+		if registrationBeforeImage(record.value, record.revision, reg, physical) {
+			before, recovered = record.value.StatusBefore, true
+			break
+		}
+		from = record.seq + 1
+	}
+	_, err = s.unchangedEpoch(ctx, ctx, conn, epoch, landing{})
+	return before, recovered, err
+}
+
+func (s *Service) firstWatermarkRecord(ctx context.Context, conn *bus.Client, h head) (headRecord, bool, error) {
+	_, subject, err := headSubjects(h.sid, h.cid)
+	if err != nil {
+		return headRecord{}, false, err
+	}
+	epoch, err := s.currentHeadEpoch(ctx, conn)
+	if err != nil {
+		return headRecord{}, false, err
+	}
+	for from := uint64(1); ; {
+		record, found, err := s.nextRecord(ctx, conn, subject, from, epoch.apiPrefix)
+		if err != nil {
+			return headRecord{}, false, err
+		}
+		if !found || record.value != nil {
+			_, err := s.unchangedEpoch(ctx, ctx, conn, epoch, landing{})
+			return record, found, err
+		}
+		from = record.seq + 1
+	}
 }
 
 // identityBefore reports whether id, a registration identity a head key holds at revision physical,
@@ -1474,6 +1555,9 @@ func (s *Service) changeStep2(ctx context.Context, conn *bus.Client, sid, cid, c
 	c, stale, err := s.classifyHead(ctx, conn, h, at, landingStep2)
 	if err != nil || stale {
 		return step2{again: stale}, err
+	}
+	if c.class.Kind == ClassUnavailable {
+		return step2{answered: true}, s.withheld(ctx, conn, c, change)
 	}
 	if c.class.Confirms() {
 		if err := s.settle(ctx, conn, c); err != nil && !errors.Is(err, errHeadMoved) {

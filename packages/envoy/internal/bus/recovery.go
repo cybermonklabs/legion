@@ -17,6 +17,7 @@ import (
 
 func (c *Client) callbacks() connectCallbacks {
 	return connectCallbacks{
+		dialGate:     c.dialGate,
 		reconnected:  c.queueReconnect,
 		disconnected: c.onDisconnect,
 		closed:       c.onClosed,

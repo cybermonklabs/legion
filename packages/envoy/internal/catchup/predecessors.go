@@ -159,41 +159,50 @@ func (s *Service) readProgress(ctx context.Context, conn *bus.Client, sid, cid, 
 	return key, nil
 }
 
-// An unacknowledged write may already be durable. Reading its revision again avoids overwriting
-// progress another replica committed while this replica waited for the acknowledgement; the value
-// has one encoding, so the key holds that write where it holds the bytes the write sent. A key that
-// holds no value is written through the guard (createIfAbsent): a value it finds is read again as a
-// refused write's is, and a record the leader cannot read is an error.
-func (s *Service) changeProgress(ctx context.Context, conn *bus.Client, sid, cid, pred, identity string, change func(listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool)) (bool, error) {
-	var unconfirmed []byte
+type progressChange struct {
+	before, after listenerwire.CatchupPredecessorProgress
+	unconfirmed   []byte
+	stored        bool
+}
+
+func (s *Service) changeProgress(ctx context.Context, conn *bus.Client, sid, cid, pred, identity string, change func(listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool)) (progressChange, error) {
+	var result progressChange
 	for {
 		key, err := s.readProgress(ctx, conn, sid, cid, pred, identity)
 		if err != nil {
-			return false, err
+			return result, err
 		}
-		if unconfirmed != nil && bytes.Equal(key.data, unconfirmed) {
-			return true, nil
+		if result.unconfirmed != nil && bytes.Equal(key.data, result.unconfirmed) {
+			result.stored, result.unconfirmed = true, nil
 		}
 		next, changed := change(key.value)
 		if !changed {
-			return false, nil
+			return result, nil
 		}
 		next.MailboxStreamID = identity
 		data, err := listenerwire.EncodeCatchup(next)
 		if err != nil {
-			return false, fmt.Errorf("encode the predecessor progress %s: %w", key.subject, err)
+			return result, fmt.Errorf("encode the predecessor progress %s: %w", key.subject, err)
 		}
+		same := bytes.Equal(key.data, data)
 		err = s.writeProgress(ctx, conn, key, data)
+		if errors.Is(err, bus.ErrUnacknowledged) {
+			if same {
+				return result, err
+			}
+			result = progressChange{before: key.value, after: next, unconfirmed: data}
+		}
 		switch {
 		case err == nil:
-			return true, nil
+			if same && result.stored {
+				return result, nil
+			}
+			return progressChange{before: key.value, after: next, stored: true}, nil
 		case ctx.Err() != nil:
-			return false, ctx.Err()
-		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectExists):
-		case errors.Is(err, bus.ErrUnacknowledged):
-			unconfirmed = data
+			return result, ctx.Err()
+		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectExists), errors.Is(err, bus.ErrUnacknowledged):
 		default:
-			return false, fmt.Errorf("write the predecessor progress %s: %w", key.subject, err)
+			return result, fmt.Errorf("write the predecessor progress %s: %w", key.subject, err)
 		}
 	}
 }
@@ -211,7 +220,11 @@ func (s *Service) writeProgress(ctx context.Context, conn *bus.Client, key progr
 		if err := s.hooks.conditional(attempt, kind, key.subject, expected); err != nil {
 			return 0, err
 		}
-		return conn.UpdateKey(attempt, native.PositionsBucket, key.name, data, expected)
+		ack, err := conn.UpdateKeyAck(attempt, native.PositionsBucket, key.name, data, expected)
+		if err == nil && ack.Duplicate {
+			return 0, bus.ErrUnacknowledged
+		}
+		return ack.Sequence, err
 	}
 	if key.empty {
 		_, err := s.createIfAbsent(ctx, conn, positionsStream, key.subject, kindProgress, write)
@@ -265,17 +278,18 @@ func (s *Service) storeProgress(ctx context.Context, conn *bus.Client, sid, cid,
 		if state, ok := states[entry.Session]; !ok || state == PredecessorLive {
 			continue
 		}
-		var capped bool
 		changed, err := s.changeProgress(ctx, conn, sid, cid, entry.Session, identity, func(value listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool) {
-			capped = entry.LastSeq > value.SentThrough
 			target := min(entry.LastSeq, value.SentThrough)
 			if target <= value.Progress {
-				return value, capped && value.MailboxStreamID != identity
+				return value, entry.LastSeq > value.SentThrough
 			}
 			value.Progress = target
 			value.Unsent = unsentAbove(value.Unsent, target)
 			return value, true
 		})
+		if changed.stored && changed.after.Progress > changed.before.Progress && entry.LastSeq > changed.after.SentThrough {
+			s.logger.Warn("catch-up stored a predecessor progress report capped at the last sequence it sent", "session", sid, "context", cid, "predecessor", entry.Session, "reported", entry.LastSeq)
+		}
 		if err != nil {
 			return err
 		}
@@ -284,33 +298,29 @@ func (s *Service) storeProgress(ctx context.Context, conn *bus.Client, sid, cid,
 			return err
 		}
 		s.visibilityWaits.forgetInherited(sid, cid, identity, entry.Session, progress.value.Progress)
-		if changed && capped {
-			s.logger.Warn("catch-up stored a predecessor progress report capped at the last sequence it sent", "session", sid, "context", cid, "predecessor", entry.Session, "reported", entry.LastSeq)
-		}
 	}
 	return nil
 }
 
-// raiseSentThrough stores what an inherited read sent N of pred's mailboxes on pred's progress key
-// (predecessorSends.raised), in one compare-and-set on its revision, and logs each merge of unsent
-// ranges the stored value holds. Sends that do not fit the value read then do not encode, so the
-// raise fails and stores nothing.
 func (s *Service) raiseSentThrough(ctx context.Context, conn *bus.Client, sid, cid, pred, identity string, sends *predecessorSends) error {
-	var merges []rangeMerge
 	stored, err := s.changeProgress(ctx, conn, sid, cid, pred, identity, func(value listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool) {
-		var changed bool
-		value, merges, changed = sends.raised(value)
-		return value, changed
+		next, _, changed := sends.raised(value)
+		return next, changed
 	})
-	if err != nil || !stored {
+	if !sends.merges || !stored.stored && stored.unconfirmed == nil {
 		return err
 	}
+	_, merges, _ := sends.raised(stored.before)
+	message := "catch-up merged two unsent ranges of a predecessor's progress, so a refusal of a copy between them is answered copy_not_found"
+	if !stored.stored {
+		message = "catch-up may have merged two unsent ranges of a predecessor's progress, so a refusal of a copy between them may be answered copy_not_found"
+	}
 	for _, merge := range merges {
-		s.logger.Warn("catch-up merged two unsent ranges of a predecessor's progress, so a refusal of a copy between them is answered copy_not_found",
+		s.logger.Warn(message,
 			"session", sid, "context", cid, "predecessor", pred,
 			"range_first", merge.low.First, "range_last", merge.high.Last, "between_first", merge.low.Last+1, "between_last", merge.high.First-1)
 	}
-	return nil
+	return err
 }
 
 // predecessorSends is what an inherited read sent N of one predecessor's mailboxes: through, its
@@ -815,6 +825,9 @@ func (o owedGaps) carry(in *inheritance, record inheritedRecord) (missing uint64
 }
 
 func (s *Service) applyProgress(ctx context.Context, sid, cid string, report native.ProgressReport) error {
+	if s.chain == nil {
+		return errNoChainReader
+	}
 	if len(report) == 0 {
 		return nil
 	}

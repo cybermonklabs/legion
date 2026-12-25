@@ -83,6 +83,89 @@ func TestTheCollectorRemovesAnEntryBeforeItDeletesTheRetiredHead(t *testing.T) {
 	}
 }
 
+func TestTheCollectorFencesARetirementBeforeRemovingAReusedContextIDsSlot(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now, env: capOf2})
+	c := r.contextOf(1, rigSession, 0)
+	answer, original := c.admit(c.registerRequest(alphaTopic))
+	admitted(t, "the original registration", answer)
+	c.retired()
+	kept := r.contextOf(1, rigSession, 1)
+	kept.registered(betaTopic)
+	clock.advance(73 * time.Hour)
+	collector := passCollector(a)
+	p := collectedPass(t, r, collector, c)
+	stale := headMessage(t, r, c)
+	expire := r.writer.Landed(c.sid, c.ctx, stale.Sequence)
+	resolutionState{expireThrough: expire}.expireRecords(t, r)
+	intervening := c.registered(alphaTopic)
+	if intervening.Commit.Change == original.Change {
+		t.Fatal("the intervening registration reused the original change id")
+	}
+	c.retired()
+	clock.advance(73 * time.Hour)
+	collectedPass(t, r, passCollector(a), c)
+	retry := retryOf(original)
+	retry.Acknowledges = nil
+	probe := c.registerWith(retry)
+	for range unavailableRetries {
+		if probe.Refusal == nil || probe.Refusal.Refused != native.ContextRefusalUnavailable {
+			break
+		}
+		probe = c.registerWith(retry)
+	}
+	challenge := challenged(t, "the aged-out registration retry", probe)
+	bindsHead(t, r, c, "the aged-out registration retry", challenge)
+	if challenge.Challenge.Revision <= stale.Sequence {
+		t.Fatalf("the retry's challenge names revision %d, want a recovery head newer than the stale retirement at %d", challenge.Challenge.Revision, stale.Sequence)
+	}
+	retry.RequestID, retry.Acknowledges = newRequestID(), &challenge.Challenge
+	var reused atomic.Bool
+	var staleReads atomic.Int64
+	var active atomic.Bool
+	restore := answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if active.Load() && read.Stream == catchuptest.ContextRecordsStream && read.Subject == stale.Subject && read.Seq == 0 {
+			staleReads.Add(1)
+			if reused.CompareAndSwap(false, true) {
+				active.Store(false)
+				again := c.registerWith(retry)
+				for range unavailableRetries {
+					if again.Refusal == nil || again.Refusal.Refused != native.ContextRefusalUnavailable {
+						break
+					}
+					again = c.registerWith(retry)
+				}
+				registered := admitted(t, "the reused registration id", again)
+				if registered.Commit.Change != original.Change {
+					t.Fatalf("the registration reused change %s, want %s", registered.Commit.Change, original.Change)
+				}
+				active.Store(true)
+			}
+			return stale, nil
+		}
+		return leader()
+	})
+	active.Store(true)
+	left := p.DeleteHeads(testnats.Context(t))
+	restore()
+	if !reused.Load() || staleReads.Load() < 2 {
+		t.Fatalf("the collector took %d stale retirement reads and reused=%v, want both retirement reads after the live-key check", staleReads.Load(), reused.Load())
+	}
+	if left == nil {
+		t.Error("the collector accepted the stale retirement's head revision")
+	}
+	listsExactly(t, r, "after the stale retirement's refused fence", c.sid, c, kept)
+	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Status != listenerwire.CatchupStatusRegistered {
+		t.Fatalf("the reused context lost its registration: %+v", h)
+	}
+	third := r.contextOf(1, rigSession, 2)
+	refused, _ := third.admit(third.registerRequest(gammaTopic))
+	if refused.Refusal == nil || refused.Refusal.Refused != native.ContextRefusalTooManyContexts {
+		t.Fatalf("the registration at the cap answered %+v, want too_many_contexts", refused)
+	}
+}
+
 // A registration of a new context that commits while the collector, having deleted the session's
 // last head, reads the session's keys keeps its slot entry: the collector writes the slot record
 // only on the revision it read before it lists the session's heads, so the registration's head,
@@ -104,7 +187,16 @@ func TestARegistrationDuringTheCollectorsSessionReadsKeepsItsSlot(t *testing.T) 
 	c, _ := collectableRetirement(t, r)
 	clock.advance(73 * time.Hour)
 	late = r.contextOf(1, rigSession, 1)
-	p := collectionAttempt(t, passCollector(a), c.ctx)
+	collector := passCollector(a)
+	head := catchuptest.HeadKey(t, c.sid, c.ctx)
+	catchup.SetCollectorDeletesForTest(collector, func(_ context.Context, key string) {
+		if key == head {
+			if err := purgeKey(testnats.Context(t), r, catchuptest.ContextRecordsStream, fence); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	p := collectionAttempt(t, collector, c.ctx)
 	if err := p.Collect(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +271,16 @@ func TestAnAnswerOlderThanTheSlotRecordFreesNoSlot(t *testing.T) {
 				before.below = slotted - 1
 				listings.Store(before)
 			}
-			p := collectionAttempt(t, passCollector(a), gone.ctx)
+			collector := passCollector(a)
+			goneHead := catchuptest.HeadKey(t, gone.sid, gone.ctx)
+			catchup.SetCollectorDeletesForTest(collector, func(_ context.Context, key string) {
+				if key == goneHead {
+					if err := purgeKey(testnats.Context(t), r, catchuptest.ContextRecordsStream, fence); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			p := collectionAttempt(t, collector, gone.ctx)
 			if err := p.Collect(testnats.Context(t)); err != nil {
 				t.Fatal(err)
 			}

@@ -646,7 +646,11 @@ const DeadLetterOperationWait = deadLetterOperationWait
 // StoreDeadLetterForTest stores record on subject as a permanent refusal's dead letter is stored
 // (storeDeadLetter), and answers the sequence it is stored at.
 func StoreDeadLetterForTest(ctx context.Context, s *Service, subject string, record listenerwire.CatchupDeadLetterRecord) (uint64, error) {
-	stored, err := s.storeDeadLetter(ctx, subject, record, "")
+	conn, err := s.pinned()
+	if err != nil {
+		return 0, err
+	}
+	stored, err := s.storeDeadLetter(ctx, conn, subject, record, "")
 	return stored.seq, err
 }
 

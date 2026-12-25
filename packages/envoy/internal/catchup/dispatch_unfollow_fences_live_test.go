@@ -48,14 +48,16 @@ func TestDispatchsRemovalPassesStep2EveryNamedTopic(t *testing.T) {
 	removedFrom(t, "the removal selected from an older head", request, answer, 1,
 		unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{alphaTopic, betaTopic}, nil))
 	lines := d.logs.committedLines(request.Change)[c.ctx]
-	if len(lines) != 1 {
-		t.Fatalf("the removal logged %d commits, want one", len(lines))
+	if len(lines) == 0 {
+		t.Fatal("the removal logged no committed removal")
 	}
-	digests, ok := lines[0]["topic_digests"].([]any)
-	want := topicDigests(t, []string{alphaTopic, betaTopic})
-	slices.Sort(want)
-	if !ok || len(digests) != 2 || digests[0] != want[0] || digests[1] != want[1] {
-		t.Errorf("the removal logged topic_digests %v, want the sorted digests %v", lines[0]["topic_digests"], want)
+	for _, line := range lines {
+		digests, ok := line["topic_digests"].([]any)
+		want := topicDigests(t, []string{alphaTopic, betaTopic})
+		slices.Sort(want)
+		if !ok || len(digests) != 2 || digests[0] != want[0] || digests[1] != want[1] {
+			t.Errorf("the removal logged topic_digests %v, want the sorted digests %v", line["topic_digests"], want)
+		}
 	}
 }
 

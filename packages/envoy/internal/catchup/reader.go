@@ -234,6 +234,7 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedReq
 			return listenerwire.CatchupFramesResult{}, err
 		}
 	}
+	recaptured := false
 	for {
 		taken, err := s.captureTail(ctx, s.store)
 		if err != nil {
@@ -246,12 +247,6 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedReq
 		f := framing{request: queued, filter: filter, live: live, identity: taken.identity, tail: taken.tail}
 		var replaced bool
 		if merged {
-			if f.view, err = s.mergedView(ctx, queued.SessionID, queued.ContextID, taken.identity); err != nil {
-				return listenerwire.CatchupFramesResult{}, err
-			}
-			s.mu.Lock()
-			f.pageBytes = s.pageBytes
-			s.mu.Unlock()
 			f.start = *queued.Request.ReadSeq
 			replaced = queued.Request.MailboxStreamID != taken.identity
 			if held && position.MailboxStreamID != taken.identity {
@@ -264,13 +259,28 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedReq
 		if held && position.MailboxStreamID == taken.identity {
 			f.handled = position.MailboxSeq
 		}
-		s.hooks.tailCaptured(ctx, queued, taken.tail)
 		if replaced {
 			f.start, f.replaced = 0, true
 		} else if s.retentionDue(taken.at, position.AccountedAt) {
 			accounted := position.AccountedSeq
 			f.retentionAbove = &accounted
 		}
+		if f.start > taken.tail {
+			if recaptured {
+				return listenerwire.CatchupFramesResult{}, fmt.Errorf("captured mailbox tail %d remains below read start %d", taken.tail, f.start)
+			}
+			recaptured = true
+			continue
+		}
+		if merged {
+			if f.view, err = s.mergedView(ctx, queued.SessionID, queued.ContextID, taken.identity); err != nil {
+				return listenerwire.CatchupFramesResult{}, err
+			}
+			s.mu.Lock()
+			f.pageBytes = s.pageBytes
+			s.mu.Unlock()
+		}
+		s.hooks.tailCaptured(ctx, queued, taken.tail)
 		sent, again, err := s.sendUnderIdentity(ctx, f, opened)
 		if again {
 			continue
@@ -420,7 +430,7 @@ type framed struct {
 // own item or, for an item of a window that sent no frame, a copy above it; the read ends before
 // any other.
 func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
-	out := framed{last: f.start, tail: min(f.start, f.tail)}
+	out := framed{last: f.start, tail: f.start}
 	mailbox := f.filter
 	if f.view != nil {
 		mailbox = ""
@@ -504,7 +514,7 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 					return true
 				})
 			}
-			if first == 0 && out.first != 0 {
+			if f.replaced && first == 0 && out.first != 0 {
 				for _, kept := range append(pending, window[i+1:]...) {
 					if kept.expired && kept.missing.seq > out.first {
 						told = append(told, kept)

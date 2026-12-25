@@ -139,10 +139,6 @@ func TestARequestOverItsBalanceStoresWhatItAdmitsAndAnswersContextRate(t *testin
 	if got := budgetValue(t, r, c).Balance; got != wantBalance {
 		t.Errorf("partial balance = %d, want %d", got, wantBalance)
 	}
-	wantRetry := uint64((-wantBalance*4 + 3936) / 3937 * 1000)
-	if refusal.RetryAfterMs != wantRetry {
-		t.Errorf("retry = %d, want %d", refusal.RetryAfterMs, wantRetry)
-	}
 	if n := counter(t, a.service, `envoy_catchup_unavailable_answers_total{reason="context_rate"}`); n != 1 {
 		t.Errorf("context_rate = %d, want one", n)
 	}

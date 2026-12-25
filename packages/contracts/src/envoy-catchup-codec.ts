@@ -94,6 +94,7 @@ import {
   isStreamId,
   JSON_SEQUENCE_MAX,
   parseCanonicalTime,
+  parseNatsTimeStamp,
   parseSequence,
   type StoredReadPage,
 } from "./envoy-native-frames";
@@ -903,6 +904,9 @@ function decodeValue(
       if (typeof value !== "boolean") fail(what, "not true or false");
       return value;
     case "time":
+      if (type.natsTimeStamp) {
+        return text((t) => parseNatsTimeStamp(t) !== undefined, "a canonical Nats-Time-Stamp");
+      }
       return text(
         (t) => t !== GO_ZERO_TIME && parseCanonicalTime(t) !== undefined,
         "a canonical RFC 3339 time in UTC"

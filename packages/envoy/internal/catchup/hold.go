@@ -200,6 +200,7 @@ func (p *collectionPass) takeContextHold(ctx context.Context, conn *bus.Client, 
 	if err != nil {
 		return nil, err
 	}
+	var began time.Time
 	put := func(ctx context.Context, expected uint64) (uint64, error) {
 		s.hooks.bucketWrites(ctx, subject)
 		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
@@ -207,9 +208,11 @@ func (p *collectionPass) takeContextHold(ctx context.Context, conn *bus.Client, 
 		if err := s.hooks.conditional(attempt, kindHoldFirst, subject, expected); err != nil {
 			return 0, err
 		}
+		if began.IsZero() {
+			began = time.Now()
+		}
 		return conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: subject, Data: body, Header: map[string][]string{messageTTLHeader: {cmp.Or(s.hooks.holdTTL, contextHoldTTL).String()}}}, "", expected)
 	}
-	began := time.Now()
 	if revision == 0 {
 		revision, err = s.createIfAbsent(ctx, conn, contextRecordsStream, subject, kindHoldFirst, put)
 	} else {

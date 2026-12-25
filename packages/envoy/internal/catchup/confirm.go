@@ -260,11 +260,39 @@ var errStoresHeld = errors.New("catch-up stores nothing while its hub check refu
 // replica's connections ask it just before each store, each retry's included (holdStores, their
 // bus.WithStoreGate).
 func (s *Service) mayStore(ctx context.Context) bool {
-	return s.checkHub(ctx) && s.causeHolds(servingRecordForm)
+	return s.recordFormHolds() && s.checkHub(ctx) && s.recordFormHolds()
 }
 
 func (s *Service) holdStores(ctx context.Context) error {
 	if !s.mayStore(ctx) {
+		return errStoresHeld
+	}
+	return nil
+}
+
+func (s *Service) recordFormRefused() bool {
+	w := s.confirmation
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.formBad
+}
+
+func (s *Service) recordFormHolds() bool {
+	return !s.recordFormRefused() && s.causeHolds(servingRecordForm)
+}
+
+func (s *Service) storePermission() error {
+	if s.recordFormRefused() || s.hub.refused.Load() {
+		return errStoresHeld
+	}
+	return nil
+}
+
+func (s *Service) replyPermission() error {
+	if s.recordFormRefused() {
 		return errStoresHeld
 	}
 	return nil
@@ -357,8 +385,8 @@ func (s *Service) confirmationTry(ctx context.Context, started time.Time, life, 
 			w.formBad = true
 			w.mu.Unlock()
 			w.formRefused.Inc()
-			s.logger.Error("catch-up read a confirmation record it cannot take, and serves, sends and stores nothing", "seq", msg.Sequence, "error", err)
 			s.setServing(servingRecordForm, false, fmt.Sprintf("the confirmation record at %d: %v", msg.Sequence, err))
+			s.logger.Error("catch-up read a confirmation record it cannot take, and serves, sends and stores nothing", "seq", msg.Sequence, "error", err)
 			return nil
 		}
 	}

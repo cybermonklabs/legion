@@ -475,15 +475,13 @@ func (r *rig) requests() *jetstream.StreamInfo {
 
 func (r *rig) streamInfo(name string) *jetstream.StreamInfo {
 	r.t.Helper()
-	stream, err := r.js.Stream(testnats.Context(r.t), name)
+	stream, err := testnats.ReadAgain(testnats.Context(r.t), testnats.NewReadLimit(), func(ctx context.Context) (jetstream.Stream, error) {
+		return r.js.Stream(ctx, name)
+	})
 	if err != nil {
 		r.t.Fatalf("read %s: %v", name, err)
 	}
-	info, err := stream.Info(testnats.Context(r.t))
-	if err != nil {
-		r.t.Fatalf("read %s's information: %v", name, err)
-	}
-	return info
+	return stream.CachedInfo()
 }
 
 // roleLeasesLast is the last sequence of the role leases' stream, which the rig made.

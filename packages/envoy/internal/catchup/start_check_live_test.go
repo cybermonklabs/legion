@@ -755,7 +755,12 @@ func (c *checkedReplica) requireServing(t *testing.T, r *rig) {
 
 func TestABadConfirmationRecordDoesNotSuppressTheNoSlotAlertDuringTheStartWait(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.launch("waiting", 0, replicaConfig{step: confirmationStepOff{}})
+	a := r.launch("waiting", 0, replicaConfig{
+		step: confirmationStepOff{},
+		hooks: catchup.Hooks{WriterTurn: func(ctx context.Context) {
+			<-ctx.Done()
+		}},
+	})
 	if got := counter(t, a.service, catchup.StartWaitingSeries); got != 1 {
 		t.Fatalf("a healthy replica waiting for Dispatch reports start_waiting %d, want 1", got)
 	}

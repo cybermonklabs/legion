@@ -591,14 +591,14 @@ func (s *Service) followPasses(ctx context.Context) {
 	ticker := time.NewTicker(passFollowEvery)
 	defer ticker.Stop()
 	var workers sync.WaitGroup
-	scans := make(chan passView, 1)
+	scans := make(chan visibilityWaitScan, 1)
 	workers.Go(func() {
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case view := <-scans:
-				s.forgetHeldWaits(ctx, store, view)
+			case scan := <-scans:
+				s.forgetHeldWaits(ctx, store, scan)
 			}
 		}
 	})
@@ -611,12 +611,13 @@ func (s *Service) followPasses(ctx context.Context) {
 		}
 		walk, err := s.learnPass(ctx, store)
 		if err == nil {
+			cutoff := s.visibilityWaits.cutoff()
 			view := s.applied()
 			select {
 			case <-scans:
 			default:
 			}
-			scans <- view
+			scans <- visibilityWaitScan{view: view, cutoff: cutoff}
 		}
 		switch view := s.applied(); {
 		case err != nil:

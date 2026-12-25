@@ -286,7 +286,6 @@ func removalOf(change listenerwire.CatchupHeadChange, named map[string]string) b
 }
 
 func (s *Service) foundUnfollow(ctx context.Context, conn *bus.Client, c dispatchContext) (uint64, bool, error) {
-	var resolved *native.ContextRetirementPair
 	if c.h.registered() {
 		classified, stale, err := s.classifyHead(ctx, conn, c.h, s.now(), landingStep2)
 		if err != nil {
@@ -296,7 +295,7 @@ func (s *Service) foundUnfollow(ctx context.Context, conn *bus.Client, c dispatc
 			return 0, false, errHeadMoved
 		}
 		c.h = classified.head
-		if classified.class.Kind == ClassUnavailable && c.h.change() == c.derived {
+		if classified.class.Kind == ClassUnavailable {
 			return 0, false, refusedWith(listenerwire.CatchupRefusalUnavailable)
 		}
 		if classified.class.Confirms() {
@@ -304,9 +303,6 @@ func (s *Service) foundUnfollow(ctx context.Context, conn *bus.Client, c dispatc
 				return 0, false, err
 			}
 			return 0, false, errHeadMoved
-		}
-		if classified.class.Kind == ClassRegistered {
-			resolved = &classified.class.Pair
 		}
 	}
 	if !c.h.registered() && c.h.change() == c.derived {
@@ -320,14 +316,18 @@ func (s *Service) foundUnfollow(ctx context.Context, conn *bus.Client, c dispatc
 		c.h.anchor = landed.anchor
 		c.h.minNotificationSeq = max(c.h.minNotificationSeq, landed.last)
 	}
-	commit, found, err := s.committedChange(ctx, conn, c.h, c.derived, resolved)
+	_, subject, err := headSubjects(c.h.sid, c.h.cid)
 	if err != nil {
-		return 0, false, noFollowInForce(err)
+		return 0, false, err
+	}
+	record, found, err := s.ownRecordOf(ctx, conn, c.h, subject, c.derived, 1)
+	if err != nil {
+		return 0, false, err
 	}
 	if !found {
 		return 0, true, nil
 	}
-	return commit.Seq, true, nil
+	return record.seq, true, nil
 }
 
 func (s *Service) dispatchCommit(ctx context.Context, c dispatchContext, texts []string) (uint64, bool, error) {
@@ -341,6 +341,23 @@ func (s *Service) dispatchCommit(ctx context.Context, c dispatchContext, texts [
 		var refused *refusedError
 		if errors.As(err, &refused) && refused.refusal.Code == listenerwire.CatchupRefusalRetired {
 			return 0, false, errHeadMoved
+		}
+		if errors.As(err, &refused) && refused.refusal.Code == listenerwire.CatchupRefusalUnknown {
+			h, readErr := s.readHead(ctx, c.conn, c.h.sid, c.h.cid)
+			if readErr != nil {
+				return 0, false, readErr
+			}
+			_, subject, readErr := headSubjects(h.sid, h.cid)
+			if readErr != nil {
+				return 0, false, readErr
+			}
+			_, found, readErr := s.ownRecordOf(ctx, c.conn, h, subject, c.derived, 1)
+			if readErr != nil {
+				return 0, false, readErr
+			}
+			if found {
+				return 0, false, errHeadMoved
+			}
 		}
 		return 0, false, noFollowInForce(err)
 	}

@@ -106,6 +106,7 @@ type connectOpts struct {
 	startCheck                  func(*Client) error
 	sendCheck                   sendCheck
 	storeGate                   storeGate
+	dialGate                    func() error
 	closedHook                  func()
 	closeSettleBound            time.Duration
 	clock                       clock.Clock
@@ -444,6 +445,7 @@ type Client struct {
 	conditionalSends            atomic.Pointer[sendRecorder]
 	sendCheck                   sendCheck
 	storeGate                   storeGate
+	dialGate                    func() error
 	closedHook                  func()
 	closeSettleBound            time.Duration
 	mu                          sync.Mutex
@@ -724,6 +726,7 @@ func clientOf(opts connectOpts) *Client {
 		closeSettleBound:            opts.closeSettleBound,
 		sendCheck:                   opts.sendCheck,
 		storeGate:                   opts.storeGate,
+		dialGate:                    opts.dialGate,
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
 	}

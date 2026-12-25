@@ -361,6 +361,94 @@ func TestAStaleOpenReadAtOrBelowTheLatchBindsNothing(t *testing.T) {
 	latchIs(t, r, "after the second forward move", sid, &listenerwire.CatchupSlotLatch{Transfer: newer, Place: forward.Place})
 }
 
+func TestAStaleOpenReadAfterTheSessionsLastHeadIsCollectedStaysOrdinary(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	config := r.streamInfo(transfersKV).Config
+	if config.Metadata == nil {
+		config.Metadata = map[string]string{}
+	}
+	config.Metadata[bus.StreamIDMetadataKey] = id.New()
+	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
+		t.Fatal(err)
+	}
+	clock := &collectionClock{}
+	histories := catchuptest.NewHistories()
+	a := r.start("a", 0, replicaConfig{now: clock.now, histories: histories})
+	g := &gate{t: t, r: r, a: a, histories: histories, sid: rigSession, keyState: native.TransferOpen}
+	transferID := id.New()
+	history := moved(t, transferID)
+	histories.Set(rigSession, history)
+	open := g.put(g.key(native.TransferOpen, transferID, ""))
+	c, answer := g.register(0, nil)
+	g.activation(c, answer, open)
+	keySubject, err := native.TransferKeySubject(c.sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), transfersKV, keySubject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.retired()
+	landedHead(t, r, c)
+	g.keyState = native.TransferActivated
+	g.put(g.key(native.TransferActivated, transferID, ""))
+	slot, err := native.ContextSlotKey(c.sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var activatedReads atomic.Int64
+	restoreActivated := answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		msg, err := leader()
+		if err == nil && read.Stream == transfersKV && read.Subject == keySubject && read.Seq == 0 {
+			key, err := native.DecodeTransfer(msg.Data)
+			if err != nil {
+				return bus.SubjectMessage{}, err
+			}
+			if key.State == native.TransferActivated {
+				activatedReads.Add(1)
+			}
+		}
+		return msg, err
+	})
+	collector := passCollector(a)
+	monotonic := time.Now()
+	catchup.SetCollectorClockForTest(collector, func() time.Time { return monotonic })
+	clock.advance(73 * time.Hour)
+	collectionPass(t, collector)
+	headMarked(t, r, c.ctx)
+	latch := &listenerwire.CatchupSlotLatch{Transfer: transferID, Place: history.NewestMove.Place}
+	latchIs(t, r, "after collection of the session's last head", c.sid, latch)
+	slots, _ := slotRecord(t, r, c.sid)
+	if len(slots.Slots) != 0 {
+		t.Fatalf("the collected session still lists contexts: %+v", slots)
+	}
+	collectionPresent(t, r, slot)
+	monotonic = monotonic.Add(2 * time.Hour)
+	clock.advance(2 * time.Hour)
+	collectionPass(t, collector)
+	restoreActivated()
+	if activatedReads.Load() == 0 {
+		t.Fatal("the collector never read the activated transfer before the stale-open registration")
+	}
+	latchIs(t, r, "after another pass still reads activated", c.sid, latch)
+	var staleReads atomic.Int64
+	restore := answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read.Stream == transfersKV && read.Subject == keySubject && read.Seq == 0 {
+			staleReads.Add(1)
+			return stale, nil
+		}
+		return leader()
+	})
+	next, answer := g.register(1, nil)
+	restore()
+	if staleReads.Load() == 0 {
+		t.Fatal("the registration read no earlier open transfer")
+	}
+	g.ordinary(next, answer)
+	latchIs(t, r, "after the stale-open ordinary registration", c.sid, latch)
+}
+
 // The gate reads the transfer key, the listing of its topic keys and each topic key in answers that
 // name one last sequence of envoy_transfers, read before and after them. A new context's
 // acknowledged registration writes its creation record, its step 1 and its batch in the attempt

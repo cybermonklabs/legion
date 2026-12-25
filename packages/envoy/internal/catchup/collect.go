@@ -437,9 +437,10 @@ func (p *collectionPass) leave(a *collection, step string, err error) error {
 // deletes after its steps once it is older than deleteAge (collectOrphans). A pass that reads a
 // bucket identity its replica's last pass did not read meets every head the bucket's index lists,
 // and a later pass under that identity meets again each context an earlier one did not finish
-// (passMemory). A session whose slot record the first read finds, while neither read finds a value on
-// any of its head keys, has its own keys deleted after the steps (deleteSessionKeys), so a session
-// that an earlier pass left is met again once its slot record is older than refreshAge. A miss ends
+// (passMemory). A session whose read-fence key or slot record the first read finds, while neither
+// read finds a value on any of its head keys, has its own keys deleted after the steps
+// (deleteSessionKeys), so a session that an earlier pass left, and one whose contexts never
+// committed, is met again once either key is older than refreshAge. A miss ends
 // either scan, also a key that the leader holds and cannot read, which leaves the keys after it to a
 // later pass; each delete has its own guarded or revision-checked basis. It reads each met context's
 // keys (read), and creates the generation key of the bucket's current generation (generationKey).
@@ -476,7 +477,7 @@ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 			order = append(order, h)
 		}
 	}
-	slotted, headed := map[string]bool{}, map[string]bool{}
+	keyed, headed := map[string]bool{}, map[string]bool{}
 	from := status.FirstSequence
 	for from <= status.LastSequence {
 		msg, err := s.nextStored(ctx, p.scanConn, contextRecordsStream, prefix+">", from, ReadMissKey)
@@ -509,9 +510,7 @@ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 			continue
 		}
 		if token, sid, _ := strings.Cut(key, "."); token == native.ContextReadFenceKeyToken || token == native.ContextSlotKeyToken {
-			if token == native.ContextSlotKeyToken {
-				slotted[sid] = true
-			}
+			keyed[sid] = true
 			continue
 		}
 		h, ckey, ok := headKeyOf(msg.Subject)
@@ -559,7 +558,7 @@ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 			meet(h, ckey)
 		}
 	}
-	for sid := range slotted {
+	for sid := range keyed {
 		if !headed[sid] {
 			p.sessions[sid] = true
 		}
@@ -806,8 +805,8 @@ func (p *collectionPass) generationKey(ctx context.Context) error {
 // last sourced revision at or above the head's), and writes, on a proved head that its class
 // confirms, the confirmation or the witness record (settle), then proves the rewritten head by the
 // same reads. It writes neither on a head that carries lost or on a retirement. A head it cannot
-// prove stays met for the third step; a failed read, or a bucket identity other than the scan's,
-// leaves the context to the next pass.
+// prove stays met for the third step; a failed read, a registered head the resolver leaves
+// unresolved, or a bucket identity other than the scan's, leaves the context to the next pass.
 func (p *collectionPass) prove(ctx context.Context) error {
 	var left []error
 	for _, a := range p.contexts {
@@ -881,6 +880,9 @@ func (p *collectionPass) proveOne(ctx context.Context, a *collection) error {
 			return nil
 		}
 		class := Classify(ClassInput{Creation: h.creation, Evidence: read.ev, Records: read.records})
+		if class.Kind == ClassUnavailable {
+			return fmt.Errorf("resolve the head's registration: %s", class.Resolution.Cause)
+		}
 		if class.Kind != ClassRegistered || !class.Confirms() {
 			a.state = collectionProved
 			return nil
@@ -2146,6 +2148,9 @@ func (p *collectionPass) removeSlotEntry(ctx context.Context, conn *bus.Client, 
 		if h.value == nil || h.value.Status != listenerwire.CatchupStatusRetired ||
 			h.value.Registration.ID != entry.Change && registrationRevision(h) <= revision {
 			return false, errHeadMoved
+		}
+		if _, err := s.storeReadFence(ctx, conn, h); err != nil {
+			return false, err
 		}
 		slots.Slots = slices.Delete(slots.Slots, index, index+1)
 		body, err := listenerwire.EncodeCatchup(slots)
