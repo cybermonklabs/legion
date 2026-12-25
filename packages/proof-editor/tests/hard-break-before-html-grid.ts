@@ -129,7 +129,7 @@ function gridRows(from: number, to: number): GridRow[] {
 
 const GRID_CHUNK = 500;
 
-const GRID_PARTS = [0, 4500, 12000, 16500, 19000, 21500] as const;
+const GRID_PARTS: readonly [number, number, number, number, number, number] = [0, 4500, 12000, 16500, 19000, 21500];
 
 export function registerHardBreakGridTests(part: 0 | 1 | 2 | 3 | 4 | 5): void {
   let engine: HeadlessProofEditor;
@@ -139,6 +139,10 @@ export function registerHardBreakGridTests(part: 0 | 1 | 2 | 3 | 4 | 5): void {
 
   if (part === 0) {
     test("holds every row Go's test writes", () => {
+      expect(GRID_PARTS[0], "the first part starts at row 0").toBe(0);
+      for (let index = 1; index < GRID_PARTS.length; index++) {
+        expect(GRID_PARTS[index], `bound ${index + 1} rises above bound ${index}`).toBeGreaterThan(GRID_PARTS[index - 1]);
+      }
       expect(gridLength).toBeGreaterThan(GRID_PARTS[GRID_PARTS.length - 1]);
     });
   }
