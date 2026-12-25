@@ -51,7 +51,9 @@ import {
   workCoverageLabel,
 } from "./present";
 
-const Minimap = lazy(() => import("./minimap"));
+/** The chart's code, a separate chunk of about 500 KB. */
+export const minimapChunk = { load: () => import("./minimap") };
+const Minimap = lazy(() => minimapChunk.load());
 const timelinePath = "/api/timeline";
 const rowHeight = 44;
 
@@ -634,6 +636,11 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
     {},
     (page) => page.experiments ?? page.issues
   );
+  // The chart's chunk loads while the data is on its way, not after it: on a cold page the two
+  // would otherwise follow one another.
+  useEffect(() => {
+    void minimapChunk.load().catch(() => undefined);
+  }, []);
   // The first page has the totals and the density; later pages have only rows.
   const head = query.data?.pages[0];
   const first = head && "totals" in head ? head : undefined;
