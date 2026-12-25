@@ -174,47 +174,47 @@ _AGAIN_PROPERTIES = _AGAIN_HOLDS + [
 ]
 
 _AGAIN_PIECES = [
-    struct(
-        name = "formal_model_delivery_promise_restore_streams_again_tick_" + tick + "_typecheck",
-        model = "delivery-promise-restore-streams-again-tick-" + tick,
-        selectors = [
+    {
+        "name": "formal_model_delivery_promise_restore_streams_again_tick_" + tick + "_typecheck",
+        "model": "delivery-promise-restore-streams-again-tick-" + tick,
+        "selectors": [
             "--stage",
             "typecheck",
             "--property",
             "othersUndelayed",
         ],
-    )
+    }
     for tick in [
         "unspent",
         "spent",
     ]
 ] + [
-    struct(
-        name = "formal_model_delivery_promise_restore_streams_again_tick_" + tick + "_simulate_" + suffix,
-        model = "delivery-promise-restore-streams-again-tick-" + tick,
-        selectors = [
+    {
+        "name": "formal_model_delivery_promise_restore_streams_again_tick_" + tick + "_simulate_" + suffix,
+        "model": "delivery-promise-restore-streams-again-tick-" + tick,
+        "selectors": [
             "--stage",
             "simulate",
             "--property",
             prop,
         ],
-    )
+    }
     for tick in [
         "unspent",
         "spent",
     ]
     for prop, suffix in _AGAIN_PROPERTIES
 ] + [
-    struct(
-        name = "formal_model_delivery_promise_restore_streams_again_tick_" + tick + "_" + kept.replace("-", "_") + "_exhaustive",
-        model = "delivery-promise-restore-streams-again-tick-" + tick + "-" + kept,
-        selectors = [
+    {
+        "name": "formal_model_delivery_promise_restore_streams_again_tick_" + tick + "_" + kept.replace("-", "_") + "_exhaustive",
+        "model": "delivery-promise-restore-streams-again-tick-" + tick + "-" + kept,
+        "selectors": [
             "--stage",
             "typecheck",
             "--stage",
             "exhaustive",
         ],
-    )
+    }
     for tick in [
         "unspent",
         "spent",
@@ -230,7 +230,7 @@ _AGAIN_PIECES = [
 # keep
 [
     with_tools_test(
-        name = piece.name,
+        name = piece["name"],
         size = "small",
         timeout = "short",
         args = [
@@ -240,9 +240,9 @@ _AGAIN_PIECES = [
             "group",
             "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
             "ci",
-            piece.model,
+            piece["model"],
             "--",
-        ] + piece.selectors,
+        ] + piece["selectors"],
         data = [
             "//tests/models:delivery_promise_model_reads",
             "//tools/models/cmd/models",
