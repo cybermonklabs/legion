@@ -1,4 +1,4 @@
-/** @stack real original Conversation controls survive incomplete and non-atomic comment refreshes */
+/** @stack real original Threads controls survive incomplete and non-atomic comment refreshes */
 import type { CommentThreadPage } from "@legion/contracts";
 
 import {
@@ -9,19 +9,37 @@ import {
   createIssue,
   createProject,
 } from "./api";
+import {
+  drawEveryPage,
+  openedRecord,
+  openRow,
+  pickChoice,
+  recordBox,
+  recordEntry,
+  showNextControl,
+  threadRow,
+  threadRows,
+  threadsPath,
+  threadsView,
+} from "./issue-page-threads";
 import { tenAtATime } from "./scale-seed";
 import { expect, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { asUser } from "./users";
 
+const THREADS_PAGE = 20;
+
 function commentPageRead(url: URL, issueKey: string): boolean {
   return (
     url.pathname === `/api/v1/issues/${issueKey}/comments` &&
-    url.searchParams.get("order") === "activity"
+    url.searchParams.get("order") === "activity" &&
+    url.searchParams.get("person") === "in" &&
+    !url.searchParams.has("author") &&
+    !url.searchParams.has("artifact")
   );
 }
 
-// SLOW(>=2s): writes exactly one page of roots, then holds the new next-page response.
+// SLOW(>=2s): writes five pages of roots, then holds the page a new root pushes the last onto.
 test("older ask and handoff controls keep their original elements and local state while a refreshed comments page is incomplete", async ({
   browser,
 }) => {
@@ -41,55 +59,83 @@ test("older ask and handoff controls keep their original elements and local stat
     { summary: "The reader expanded this handoff." },
     actor
   );
-  await tenAtATime(100, (index) => createComment(issue.key, { body: `Newer root ${index}` }));
+  const roots = 100;
+  await tenAtATime(roots, (index) => createComment(issue.key, { body: `Newer root ${index}` }));
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1_440 } });
   const nextCaptured = Promise.withResolvers<CommentThreadPage>();
   const releaseNext = Promise.withResolvers<void>();
+  let refreshing = false;
   try {
     const page = await context.newPage();
     const traffic = watchTraffic(page);
     await page.route(
       (url) => commentPageRead(url, issue.key) && url.searchParams.has("before"),
       async (route) => {
+        if (!refreshing) return route.continue();
         const response = await route.fetch();
-        nextCaptured.resolve((await response.json()) as CommentThreadPage);
-        await releaseNext.promise;
+        const answer = (await response.json()) as CommentThreadPage;
+        if (answer.before === null) {
+          nextCaptured.resolve(answer);
+          await releaseNext.promise;
+        }
         await route.fulfill({ response });
       }
     );
-    await page.goto(`/issues/${issue.key}/conversation`);
-    const cards = page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li");
-    await expect(cards).toHaveCount(102);
-    await expect(page.getByText("Loading older comments…", { exact: true })).toHaveCount(0);
+    await page.goto(threadsPath(issue.key));
+    await drawEveryPage(page, "the list of a hundred roots and an ask");
+    const cards = threadRows(page);
+    await expect(cards).toHaveCount(roots + 1);
+    await expect(showNextControl(page)).toHaveCount(0);
     expect(
-      traffic.gets.filter((path) => commentPageRead(new URL(path, page.url()), issue.key))
-    ).toHaveLength(1);
+      traffic.gets.filter((path) => commentPageRead(new URL(path, page.url()), issue.key)),
+      "the list reads each page of comment threads once"
+    ).toHaveLength(Math.ceil(roots / THREADS_PAGE));
 
-    const askCard = page.locator(`[data-turn="ask:${ask.id}"]`);
+    const handoffs = threadsView(page).locator("details", {
+      has: page.locator("summary", { hasText: /^Handoffs$/ }),
+    });
+    await handoffs.locator("summary").click();
+    const handoffLink = handoffs.getByRole("link", { name: "implement handoff, version 1" });
+    await handoffLink.click();
+    const summary = threadsView(page)
+      .locator(`[data-thread-handoff="${handoff.id}"]`)
+      .locator('[data-handoff-field="summary"]');
+    await expect(summary).toContainText("The reader expanded this handoff.");
+
+    await openRow(page, issue.key, ask.id);
+    const askCard = recordEntry(page, ask.id);
+    const askRow = threadRow(page, ask.id);
     await askCard.getByRole("button", { name: "Change answer" }).click();
     const hold = askCard.getByRole("radio", { name: "Hold", exact: true });
     await hold.check();
-    const handoffCard = page.locator(`[data-turn="handoff:${handoff.id}"]`);
-    await handoffCard.getByRole("button", { name: "Show fields" }).click();
-    const summary = handoffCard.locator('[data-handoff-field="summary"]');
-    await expect(summary).toContainText("The reader expanded this handoff.");
     const originalAsk = await askCard.elementHandle();
     const originalChoice = await hold.elementHandle();
-    const originalHandoff = await handoffCard.elementHandle();
-    const originalSummary = await summary.elementHandle();
-    if (!originalAsk || !originalChoice || !originalHandoff || !originalSummary) {
-      throw new Error("expected the original ask controls and expanded handoff");
+    const originalRow = await askRow.elementHandle();
+    const originalHandoffs = await handoffs.elementHandle();
+    const originalLink = await handoffLink.elementHandle();
+    if (!originalAsk || !originalChoice || !originalRow || !originalHandoffs || !originalLink) {
+      throw new Error("expected the original ask controls, its row and the opened handoff list");
     }
     await hold.focus();
     await expect(hold).toBeFocused();
 
+    refreshing = true;
     await createComment(issue.key, { body: "Root 101 makes another page." }, { login: "bob" });
     const next = await nextCaptured.promise;
     expect(next.before).toBeNull();
     expect(next.threads).toHaveLength(1);
     expect(await originalAsk.evaluate((node) => node.isConnected)).toBe(true);
-    expect(await originalHandoff.evaluate((node) => node.isConnected)).toBe(true);
-    expect(await originalSummary.evaluate((node) => node.isConnected)).toBe(true);
+    expect(
+      await originalRow.evaluate((node) => node.isConnected),
+      "the ask's row stays drawn while the page it was pushed onto is out"
+    ).toBe(true);
+    expect(await originalLink.evaluate((node) => node.isConnected)).toBe(true);
+    expect(
+      await originalHandoffs.evaluate((node) => ({
+        connected: node.isConnected,
+        open: (node as HTMLDetailsElement).open,
+      }))
+    ).toEqual({ connected: true, open: true });
     expect(
       await originalChoice.evaluate((node) => ({
         checked: (node as HTMLInputElement).checked,
@@ -98,27 +144,24 @@ test("older ask and handoff controls keep their original elements and local stat
       }))
     ).toEqual({ checked: true, connected: true, focused: true });
     await expect(askCard.getByRole("button", { name: "Save answer" })).toBeVisible();
-    await expect(handoffCard.getByRole("button", { name: "Hide fields" })).toHaveAttribute(
-      "aria-expanded",
-      "true"
-    );
 
     releaseNext.resolve();
-    await expect(cards).toHaveCount(103);
+    await expect(cards).toHaveCount(roots + 2);
     expect(await originalChoice.evaluate((node) => node.isConnected)).toBe(true);
-    expect(await originalSummary.evaluate((node) => node.isConnected)).toBe(true);
+    expect(await originalRow.evaluate((node) => node.isConnected)).toBe(true);
+    expect(await originalLink.evaluate((node) => node.isConnected)).toBe(true);
     await expect(hold).toBeChecked();
     await expect(hold).toBeFocused();
-    await page.getByRole("button", { name: "Open", exact: true }).click();
-    await expect(askCard).toHaveCount(0);
-    await expect(handoffCard).toHaveCount(0);
+    await pickChoice(page, "waiting");
+    await expect(askRow).toHaveCount(0);
+    await expect(threadRow(page, handoff.id)).toHaveCount(0);
   } finally {
     releaseNext.resolve();
     await context.close();
   }
 });
 
-// SLOW(>=2s): reads two pages, moves a held root above an already-read cursor, then gates recovery.
+// SLOW(>=2s): reads six pages, moves a held root above an already-read cursor, then gates recovery.
 test("a thread omitted by a complete non-atomic refetch keeps its original Reply through the owed refetch", async ({
   browser,
 }) => {
@@ -128,7 +171,10 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
   const oldest = await createComment(issue.key, {
     body: "Keep this thread while its activity moves.",
   });
-  await tenAtATime(100, (index) => createComment(issue.key, { body: `Standing root ${index}` }));
+  const standing = 100;
+  await tenAtATime(standing, (index) =>
+    createComment(issue.key, { body: `Standing root ${index}` })
+  );
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1_440 } });
   const laterAsked = Promise.withResolvers<void>();
   const releaseLaterRead = Promise.withResolvers<void>();
@@ -140,6 +186,7 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
   const frames: string[] = [];
   let refreshing = false;
   let firstRefetch = true;
+  let laterRead = true;
   let finalRefetch = true;
   try {
     const page = await context.newPage();
@@ -164,26 +211,32 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
           }
           return route.fulfill({ response });
         }
-        if (!finalRefetch) return route.continue();
-        finalRefetch = false;
-        laterAsked.resolve();
-        await releaseLaterRead.promise;
+        if (laterRead) {
+          laterRead = false;
+          laterAsked.resolve();
+          await releaseLaterRead.promise;
+        }
         const response = await route.fetch();
-        finalCaptured.resolve((await response.json()) as CommentThreadPage);
-        await releaseFinal.promise;
+        const answer = (await response.json()) as CommentThreadPage;
+        if (finalRefetch && answer.before === null) {
+          finalRefetch = false;
+          finalCaptured.resolve(answer);
+          await releaseFinal.promise;
+        }
         await route.fulfill({ response });
       }
     );
-    await page.goto(`/issues/${issue.key}/conversation`);
-    const cards = page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li");
-    await expect(cards).toHaveCount(101);
-    await expect(page.getByText("Loading older comments…", { exact: true })).toHaveCount(0);
+    await page.goto(threadsPath(issue.key));
+    await drawEveryPage(page, "the list of a hundred and one threads");
+    const cards = threadRows(page);
+    await expect(cards).toHaveCount(standing + 1);
+    await expect(showNextControl(page)).toHaveCount(0);
     expect(
-      traffic.gets.filter((path) => commentPageRead(new URL(path, page.url()), issue.key))
-    ).toHaveLength(2);
-    const card = page.locator(`[data-turn="comment:${oldest.id}"]`);
-    await card.getByRole("button", { name: "Expand thread" }).click();
-    const field = card.getByRole("textbox", { name: "Reply", exact: true });
+      traffic.gets.filter((path) => commentPageRead(new URL(path, page.url()), issue.key)),
+      "the list reads each page of comment threads once"
+    ).toHaveLength(Math.ceil((standing + 1) / THREADS_PAGE));
+    await openRow(page, issue.key, oldest.id);
+    const field = recordBox(page, "foot").getByRole("textbox", { exact: true, name: "Reply" });
     await field.fill("Keep these words");
     await expect(field).toBeFocused();
     const original = await field.elementHandle();
@@ -197,7 +250,7 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
     );
     const first = await firstCaptured.promise;
     expect(first.before).not.toBeNull();
-    expect(first.threads).toHaveLength(100);
+    expect(first.threads).toHaveLength(THREADS_PAGE);
     expect(first.threads?.some((row) => row.comment.id === oldest.id)).toBe(false);
     expect(first.threads?.some((row) => row.comment.id === trigger.id)).toBe(true);
     await laterAsked.promise;
@@ -218,7 +271,7 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
     releaseFinal.resolve();
     const owed = await owedCaptured.promise;
     expect(owed.threads?.some((row) => row.comment.id === oldest.id)).toBe(true);
-    await expect(page.locator(`[data-turn="comment:${trigger.id}"]`)).toHaveCount(1);
+    await expect(threadRow(page, trigger.id)).toHaveCount(1);
     expect(
       await original.evaluate((node) => ({
         connected: node.isConnected,
@@ -230,11 +283,12 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
     await expect(field).toHaveValue("Keep these words and keep typing");
 
     releaseOwed.resolve();
-    await expect(card.getByText(reply.body, { exact: true })).toBeVisible();
+    await expect(recordEntry(page, reply.id).getByText(reply.body, { exact: true })).toBeVisible();
+    await expect(openedRecord(page)).toHaveAttribute("data-thread-record", oldest.id);
     expect(await original.evaluate((node) => node.isConnected)).toBe(true);
     await expect(field).toBeFocused();
     await expect(field).toHaveValue("Keep these words and keep typing");
-    await expect(cards).toHaveCount(102);
+    await expect(cards).toHaveCount(standing + 2);
   } finally {
     releaseLaterRead.resolve();
     releaseFinal.resolve();
