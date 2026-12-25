@@ -156,7 +156,7 @@ interface MountedSurface {
   readonly sockets: FakeLiveSockets;
   readonly unmount: () => void;
   readonly user: UserEvent;
-  control(): HTMLButtonElement;
+  control(): HTMLElement;
   countBox(): HTMLElement;
   deliverNotice(count?: number | null): void;
   openLiveSocket(): string;
@@ -239,8 +239,8 @@ function mountSurface(surface: Surface, issueKey = ISSUE_KEY): MountedSurface {
     });
   };
 
-  const control = (): HTMLButtonElement => {
-    const el = view.container.querySelector<HTMLButtonElement>("[data-referenced-by-control]");
+  const control = (): HTMLElement => {
+    const el = view.container.querySelector<HTMLElement>("[data-referenced-by-control]");
     if (el === null) throw new Error(`ReferencedByCountControl not found on ${surface} surface`);
     return el;
   };
@@ -271,19 +271,13 @@ function mountSurface(surface: Surface, issueKey = ISSUE_KEY): MountedSurface {
 }
 
 function boxSignature(surface: Surface, mounted: MountedSurface) {
-  const button = mounted.control();
-  const box = mounted.countBox();
-  const tokens = [...button.classList];
-  const layoutTokens = tokens
+  const layoutTokens = [...mounted.control().classList]
     .filter((t) =>
-      /^(inline-flex|min-h-|items-|justify-|gap-|rounded-|px-|py-|text-sm|leading-|font-medium|md:|xl:)/.test(
-        t
-      )
+      /^(inline-flex|min-h-|items-|justify-|gap-|px-|py-|text-sm|font-medium|md:|xl:)/.test(t)
     )
     .sort();
   return {
-    boxClasses: [...box.classList].sort(),
-    buttonTag: button.tagName,
+    boxClasses: [...mounted.countBox().classList].sort(),
     layoutTokens,
     minWidthToken: surface === "today" ? "min-w-[5ch]" : "min-w-[7ch]",
   };
@@ -294,14 +288,21 @@ function expectControlState(
   mounted: MountedSurface,
   expectedCount: number | null
 ) {
-  const button = mounted.control();
+  const control = mounted.control();
   const box = mounted.countBox();
-  const expectedName =
-    expectedCount === null ? "Referenced by" : `Referenced by (${expectedCount})`;
 
-  expect(button.tagName).toBe("BUTTON");
-  expect(button).toHaveAccessibleName(expectedName);
-  expect(button.disabled).toBe(expectedCount === 0);
+  if (expectedCount === 0) {
+    expect(control.tagName).toBe("SPAN");
+    expect(control).not.toHaveAttribute("role");
+    expect(control).not.toHaveAttribute("tabindex");
+    expect(screen.queryByRole("button", { name: /^Referenced by/ })).toBeNull();
+  } else {
+    expect(control.tagName).toBe("BUTTON");
+    expect(control).toHaveAccessibleName(
+      expectedCount === null ? "Referenced by" : `Referenced by (${expectedCount})`
+    );
+    expect(control).toBeEnabled();
+  }
 
   expect(box).toHaveClass("inline-block");
   expect(box).toHaveClass("tabular-nums");
@@ -311,9 +312,9 @@ function expectControlState(
     expect(box).toHaveAttribute("aria-hidden", "true");
     expect(box.textContent).toBe("\u00A0");
     if (surface === "margin") {
-      expect(button.textContent?.trim()).toBe("Referenced by");
+      expect(control.textContent?.trim()).toBe("Referenced by");
     } else {
-      expect(button.textContent?.trim()).toBe("");
+      expect(control.textContent?.trim()).toBe("");
     }
   } else {
     expect(box).not.toHaveAttribute("aria-hidden");
@@ -321,11 +322,11 @@ function expectControlState(
       surface === "today" ? String(expectedCount) : `(${expectedCount})`
     );
     if (surface === "margin") {
-      expect(button.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      expect(control.textContent?.replace(/\s+/g, " ").trim()).toBe(
         `Referenced by (${expectedCount})`
       );
     } else {
-      expect(button.textContent?.trim()).toBe(String(expectedCount));
+      expect(control.textContent?.trim()).toBe(String(expectedCount));
     }
   }
 }
@@ -463,8 +464,28 @@ describe("ReferencedByCountControlStates", () => {
       answer = 0;
       mounted.deliverNotice();
 
-      await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (0)"));
-      expectControlState(surface, mounted, 0);
+      await waitFor(() => expectControlState(surface, mounted, 0));
+      expect(boxSignature(surface, mounted)).toEqual(beforeBox);
+    } finally {
+      mounted.unmount();
+      mounted.restore();
+      getIssue.mockRestore();
+    }
+  });
+
+  test.each(SURFACES)("null to 0 (%s)", async (surface) => {
+    let answer: number | null = null;
+    const getIssue = spyOn(api, "getIssue").mockImplementation(async () => issueWithCount(answer));
+    const mounted = mountSurface(surface);
+    try {
+      await waitFor(() => expect(mounted.control()).toBeInTheDocument());
+      expectControlState(surface, mounted, null);
+      const beforeBox = boxSignature(surface, mounted);
+
+      answer = 0;
+      mounted.deliverNotice();
+
+      await waitFor(() => expectControlState(surface, mounted, 0));
       expect(boxSignature(surface, mounted)).toEqual(beforeBox);
     } finally {
       mounted.unmount();

@@ -2366,7 +2366,11 @@ test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus 
     const list = await screen.findByRole("region", { name: "Referenced by" });
     const retry = await within(list).findByRole("button", { name: "Retry" });
     drawIssue(getIssue, queryClient, { ...issue, referenced_by_count: 0 });
-    await screen.findByRole("button", { name: referencedByControlName(0) });
+    await waitFor(() => {
+      const zero = document.querySelector('[data-referenced-by-control="margin"]');
+      expect(zero?.textContent).toBe(referencedByControlName(0));
+      expect(zero).not.toHaveRole("button");
+    });
 
     getReferences.mockResolvedValue(NOTHING_REFERENCES);
     act(() => retry.focus());
