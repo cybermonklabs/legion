@@ -462,8 +462,8 @@ func (r *takeoverRace) claimOnly(ctx context.Context, claim func(context.Context
 // records read through passRecords and their passes run. A takeover record that did not store
 // refuses the claim (takeoverTries.beforeTry), so no handover follows it; a handover
 // record's handover runs whatever its write answered (roleSetHandler). The answer is the
-// write's, and answered marks its moment for the trial. The planted reader holds each subject
-// STREAM.INFO lists that the read left out as removed (the test's doc comment).
+// write's. The planted reader holds each subject STREAM.INFO lists that the read left out as
+// removed (the test's doc comment).
 func (r *takeoverRace) claimAndHandOver(ctx context.Context, claim func(context.Context) error, answered func(), afterRefusal bool) error {
 	answer := claim(ctx)
 	answered()

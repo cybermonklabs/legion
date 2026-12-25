@@ -253,6 +253,20 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	// The faulted read is armed on every member, so it meets the second writer's read whichever
 	// member serves it, and taken back once that writer reaches its write or answers, so the read
 	// it fails is that writer's own and never a later reader's.
+	declined := func(where string) {
+		if second.ranOut() {
+			t.Fatalf("the second writer's send gave up before its write %s, so its answer shows neither a write nor a choice not to write: %s", where, answerText(second))
+		}
+		if !second.MayDecline {
+			t.Fatalf("the second writer answered before its write %s, and its write always publishes, so the answer is not the write's: %s", where, answerText(second))
+		}
+		// In an AfterLanding case a writer that reads first can find the first record and
+		// write nothing: that answer is the trial's outcome. Before the landing it must write.
+		if c.Shape == BeforeLanding {
+			t.Fatalf("the second writer answered before its write %s, so it wrote nothing to race: %s", where, answerText(second))
+		}
+		wroteNothing = true
+	}
 	startSecond := func() {
 		started = rig.Hooks.Mark()
 		if run.Variant == FaultedRead {
@@ -278,37 +292,13 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		if hold.Disarm() {
 			return
 		}
-		if second.ranOut() {
-			t.Fatalf("the second writer's send gave up before its write reached the seam, so its answer shows neither a write nor a choice not to write: %s", answerText(second))
-		}
-		if !second.MayDecline {
-			t.Fatalf("the second writer answered before its write reached the seam, and its write always publishes, so the answer is not the write's: %s", answerText(second))
-		}
-		// In an AfterLanding case a writer that reads first can find the first record and
-		// write nothing: that answer is the trial's outcome. Before the landing it must write.
-		if c.Shape == BeforeLanding {
-			t.Fatalf("the second writer answered before its write reached the seam, so it wrote nothing to race: %s", answerText(second))
-		}
-		wroteNothing = true
+		declined("reached the seam")
 	}
 	land := func() {
 		write(first)
 		requireLanded(t, first)
 		acked = rig.Hooks.Mark()
 		rig.Cluster.AwaitMemberApplied(t, c.Stream, leaderMember)
-	}
-	requireOwnAnswer := func(check testnats.Event) {
-		gaveUp := second.sendDeadline.Sub(second.start).Round(time.Millisecond)
-		switch {
-		case second.ranOut() && !check.At.Before(second.sendDeadline):
-			t.Fatalf("the second writer's send gave up %s after the write's start, before its write's last-sequence check ran %s after it, so the fault cannot be shown to have met the write while it waited, and its answer is Envoy's read-back: %s",
-				gaveUp, check.At.Sub(second.start).Round(time.Millisecond), answerText(second))
-		case second.ranOut() && second.answer == nil:
-			if owners := rig.leaderRecordOwners(t, c, first.Contender, second.Contender); !slices.Equal(owners, []string{second.Name}) {
-				t.Fatalf("the second writer's send gave up %s after the write's start, and its answer after that is a success, which Envoy gives from a read-back of the record; the stream leader's current record of %s is owned by %s, not by that writer alone, so the read-back does not show that writer's own write landed",
-					gaveUp, c.Subject, ownersText(owners))
-			}
-		}
 	}
 	release := func() {
 		if wroteNothing {
@@ -327,23 +317,17 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		if second.answeredAt.Before(releasedAt) {
 			t.Fatalf("the second writer answered before its held write was released, so its budget ran out before the fault could meet the write: %s", answerText(second))
 		}
-		requireOwnAnswer(check)
+		rig.requireOwnAnswer(t, c, first, second, check)
 	}
 	unheld := func() {
 		published := rig.Hooks.Events(testnats.ClientPublish, testnats.After(started), testnats.Subject(c.Subject), testnats.ClientNamed(second.Name))
 		if len(published) == 0 {
-			switch {
-			case second.ranOut():
-				t.Fatalf("the second writer's send gave up before its write published, so its answer shows neither a write nor a choice not to write: %s", answerText(second))
-			case !second.MayDecline:
-				t.Fatalf("the second writer answered and no publish of its write reached a server, and its write always publishes, so the answer is not the write's: %s", answerText(second))
-			}
-			wroteNothing = true
+			declined("published")
 			return
 		}
 		check := rig.Hooks.Await(t, testnats.LastSeqCheck, testnats.After(started), testnats.Subject(c.Subject), testnats.Stream(c.Stream))
 		rig.requireFaultedCheck(t, run, check)
-		requireOwnAnswer(check)
+		rig.requireOwnAnswer(t, c, first, second, check)
 	}
 	switch {
 	case run.Placement == BeforeReads:
@@ -509,10 +493,25 @@ func (r *Rig) requireFaultedCheck(t *testing.T, run Trial, check testnats.Event)
 	}
 	on := r.serverOf(check.Store)
 	if run.Fault != EveryCopy && on != r.Cluster.Name(leaderMember) {
-		t.Fatalf("the released write's last-sequence check ran on %s, and the %s fault is on %s alone: %+v", on, run.Fault, r.Cluster.Name(leaderMember), check)
+		t.Fatalf("the second writer's last-sequence check ran on %s, and the %s fault is on %s alone: %+v", on, run.Fault, r.Cluster.Name(leaderMember), check)
 	}
 	if check.Err == "" {
-		t.Fatalf("the released write's last-sequence check on %s loaded the block, so it never met the %s fault: %+v", on, run.Fault, check)
+		t.Fatalf("the second writer's last-sequence check on %s loaded the block, so it never met the %s fault: %+v", on, run.Fault, check)
+	}
+}
+
+func (r *Rig) requireOwnAnswer(t *testing.T, c Case, first, second *entrant, check testnats.Event) {
+	t.Helper()
+	gaveUp := second.sendDeadline.Sub(second.start).Round(time.Millisecond)
+	if !check.At.Before(second.sendDeadline) {
+		t.Fatalf("the second writer's send gives up %s after the write's start, and its write's last-sequence check ran %s after it, so the fault cannot be shown to have met the write while the send waited: %s",
+			gaveUp, check.At.Sub(second.start).Round(time.Millisecond), answerText(second))
+	}
+	if second.ranOut() && second.answer == nil {
+		if owners := r.leaderRecordOwners(t, c, first.Contender, second.Contender); !slices.Equal(owners, []string{second.Name}) {
+			t.Fatalf("the second writer's send gave up %s after the write's start, and its answer after that is a success, which Envoy gives from a read-back of the record; the stream leader's current record of %s is owned by %s, not by that writer alone, so the read-back does not show that writer's own write landed",
+				gaveUp, c.Subject, ownersText(owners))
+		}
 	}
 }
 
