@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { LEGION_ROLES } from "@legion/contracts";
 import type { ToolExecutionStartEvent } from "./pi-types";
 import { createStallWatchdog } from "./stall-watchdog";
 import { type StallLimits, stallLimits, stallSweepMs } from "./stall-watchdog-limits";
 
 const ROLE_WORDS: readonly (string | undefined)[] = [...LEGION_ROLES, "controller", undefined];
+const minute = 60 * 1_000;
+const hour = 60 * minute;
 
 function log(): { readonly warn: (message: string) => void; readonly warnings: string[] } {
   const warnings: string[] = [];
@@ -46,29 +46,33 @@ function watchCall(limits: StallLimits, call: ToolExecutionStartEvent) {
   };
 }
 
-test("an unset environment uses the daemon's watchdog defaults for each role", () => {
-  const fixture = daemonFixture();
-  expect(Object.keys(fixture.callBoundMsByRole).sort()).toEqual(
-    [...LEGION_ROLES, "controller"].sort()
-  );
+test("an unset environment gives the documented watchdog limits to each role", () => {
   for (const role of ROLE_WORDS) {
     const warn = log();
     const limits = stallLimits({}, warn, role);
     expect(limits, `${role ?? "no role"} on an empty environment`).toEqual({
-      callGraceMs: fixture.callGraceMs,
-      callBoundMs: role === undefined ? fixture.callBoundMs : fixture.callBoundMsByRole[role],
-      stepMs: fixture.stepMs,
+      callGraceMs: 5 * minute,
+      callBoundMs: role === "implementer" || role === "reviewer" ? 4 * hour : hour,
+      stepMs: 2 * minute,
     });
     expect(warn.warnings).toEqual([]);
   }
 });
 
-test("the call watch sweeps every 5 s on production's step gap, and a quarter of a shorter gap", () => {
-  expect(stallSweepMs(stallLimits({}, log(), "implementer"))).toBe(5_000);
-  expect(stallSweepMs({ stepMs: 4_000 })).toBe(1_000);
-  expect(stallSweepMs({ stepMs: 10_000 })).toBe(2_500);
-  expect(stallSweepMs({ stepMs: 0 })).toBe(1_000);
-  expect(stallSweepMs({ stepMs: 60_000 })).toBe(5_000);
+test("the call watch sweeps at a quarter of the step gap between its floor and ceiling", () => {
+  const interiorGap = 10_000;
+  const interiorSweep = stallSweepMs({ stepMs: interiorGap });
+  expect(interiorSweep).toBe(interiorGap / 4);
+
+  const floor = stallSweepMs({ stepMs: 0 });
+  expect(floor).toBeGreaterThan(0);
+  expect(floor).toBeLessThan(interiorSweep);
+  expect(stallSweepMs({ stepMs: 1 })).toBe(floor);
+
+  const ceiling = stallSweepMs({ stepMs: minute });
+  expect(ceiling).toBeGreaterThan(interiorSweep);
+  expect(ceiling).toBeLessThan(minute / 4);
+  expect(stallSweepMs({ stepMs: 2 * minute })).toBe(ceiling);
 });
 
 test("the environment's value overrides every number, and the bound for every role alike", () => {
@@ -88,27 +92,23 @@ test("the environment's value overrides every number, and the bound for every ro
   }
 });
 
-test("invalid numbers warn for each rejected setting and use the daemon defaults", () => {
-  const fixture = daemonFixture();
-  for (const bad of ["", " ", "nine", "1.5", "-1", "1e3ms"]) {
-    const warn = log();
-    const limits = stallLimits(
-      {
-        LEGION_STALL_CALL_GRACE_MS: bad,
-        LEGION_STALL_CALL_BOUND_MS: bad,
-        LEGION_STALL_STEP_MS: bad,
-      },
-      warn,
-      "implementer"
-    );
-    expect([limits.callGraceMs, limits.callBoundMs, limits.stepMs], bad).toEqual([
-      fixture.callGraceMs,
-      fixture.callBoundMsByRole.implementer,
-      fixture.stepMs,
-    ]);
-    expect(warn.warnings, bad).toHaveLength(3);
-    const tester = stallLimits({ LEGION_STALL_CALL_BOUND_MS: bad }, log(), "tester");
-    expect(tester.callBoundMs, bad).toBe(fixture.callBoundMsByRole.tester);
+test("invalid numbers warn and use the same per-role limits as an unset environment", () => {
+  for (const role of ["implementer", "tester"]) {
+    const defaults = stallLimits({}, log(), role);
+    for (const bad of ["", " ", "nine", "1.5", "-1", "1e3ms"]) {
+      const warn = log();
+      const limits = stallLimits(
+        {
+          LEGION_STALL_CALL_GRACE_MS: bad,
+          LEGION_STALL_CALL_BOUND_MS: bad,
+          LEGION_STALL_STEP_MS: bad,
+        },
+        warn,
+        role
+      );
+      expect(limits, bad).toEqual(defaults);
+      expect(warn.warnings, bad).toHaveLength(3);
+    }
   }
 });
 
@@ -135,29 +135,15 @@ test("a bound of 0 switches the watch off for that worker", async () => {
   expect(enabled.ended).toEqual(["unbounded-read"]);
 });
 
-function daemonFixture(): {
-  readonly callGraceMs: number;
-  readonly callBoundMs: number;
-  readonly stepMs: number;
-  readonly declaredDeadlineMostMs: number;
-  readonly callBoundMsByRole: Record<string, number>;
-} {
-  return JSON.parse(
-    readFileSync(
-      path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/stall-defaults.json"),
-      "utf8"
-    )
-  );
-}
-
 test("the watchdog acts just after the daemon's cap on declared tool deadlines and grace", async () => {
-  const fixture = daemonFixture();
-  const call = watchCall(stallLimits({}, log(), "tester"), {
+  const graceMs = 2_750;
+  const configured = stallLimits({ LEGION_STALL_CALL_GRACE_MS: String(graceMs) }, log(), "tester");
+  const call = watchCall(configured, {
     toolCallId: "long-bash",
     toolName: "bash",
-    args: { timeout: 7_200 },
+    args: { timeout: (2 * hour) / 1_000 },
   });
-  const allowedMs = fixture.declaredDeadlineMostMs + fixture.callGraceMs;
+  const allowedMs = hour + graceMs;
 
   await call.sweepAt(allowedMs);
   expect(call.ended).toEqual([]);

@@ -3,7 +3,7 @@ import type { LegionOwed } from "@legion/contracts/legion-api";
 import type { PublishInput } from "@legion/envoy-client/transport";
 import type { ClaimCapability } from "./legion-phase-ops";
 import { createWaitNews } from "./wait-news";
-import { createWorkerTurnEnd } from "./worker-turn-end";
+import { createWorkerTurnEnd, type EnvoyPublish } from "./worker-turn-end";
 
 const claim: ClaimCapability = {
   claimToken: "legion-repo-repo-27-implementer",
@@ -34,7 +34,7 @@ const owed: LegionOwed = {
   architect: "legion-repo-repo-27-architect",
 };
 
-function worker() {
+function worker(publish: EnvoyPublish = async () => ({})) {
   let answer = owed;
   const notices: PublishInput[] = [];
   const log = { debug: () => {}, warn: () => {} };
@@ -48,7 +48,7 @@ function worker() {
     }),
     publisher: async () => async (input) => {
       notices.push(input);
-      return {};
+      return publish(input);
     },
     project: "repo",
     log,
@@ -130,4 +130,31 @@ test("a tool call written as text gets a different prompt from an ordinary reply
   expect(ordinary).toEqual(expect.stringMatching(/\S/));
   expect(prompt).toEqual(expect.stringMatching(/\S/));
   expect(prompt).not.toBe(ordinary);
+});
+
+test("an unanswered architect notice keeps its identity until Envoy accepts it", async () => {
+  const received = new Map<string, PublishInput>();
+  let attempts = 0;
+  const session = worker(async (input) => {
+    attempts += 1;
+    const key = input.idempotencyKey;
+    if (key === undefined) throw new Error("the notice needs a delivery key");
+    if (!received.has(key)) received.set(key, input);
+    if (attempts === 1) throw new Error("the Envoy reply was lost after recording the notice");
+    return {};
+  });
+
+  expect(await session.ends("First unreported reply.")).toEqual(expect.stringMatching(/\S/));
+  expect(await session.ends("Second unreported reply.")).toBeUndefined();
+  expect(attempts).toBe(1);
+  expect(received.size).toBe(1);
+  expect(await session.ends("Another observed end.")).toBeUndefined();
+  expect(attempts).toBe(2);
+  expect(received.size).toBe(1);
+  expect(session.notices[1]).toEqual(session.notices[0]);
+  expect(JSON.parse(session.notices[1]?.payload ?? "null")).toMatchObject({
+    lastMessage: "Second unreported reply.",
+  });
+  expect(await session.ends("A still later observed end.")).toBeUndefined();
+  expect(attempts).toBe(2);
 });

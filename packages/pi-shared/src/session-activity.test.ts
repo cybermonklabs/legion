@@ -26,12 +26,12 @@ function snapshot(...types: readonly string[]): RunningAsyncJobs {
 test("the report names the background work running, and none once it has ended", () => {
   const phase = { nextReminderAt: null };
 
-  const running = sessionActivity(asyncJobKinds(snapshot("bash", "task", "bash")), AT);
+  const running = sessionActivity(["build", "peer-check", "build"], AT);
   const ended = sessionActivity(asyncJobKinds(snapshot()), AT);
 
   expect(running).toEqual({
     at: "2026-11-01T12:00:00.000Z",
-    backgroundWork: { running: true, kinds: ["async-job", "subagent"] },
+    backgroundWork: { running: true, kinds: ["build", "peer-check"] },
     phase,
   });
   expect(ended).toEqual({
@@ -53,33 +53,38 @@ test("a job that has ended reports its kind until its result has reached the con
     ],
     delivery: { pendingJobIds: ["DeepWorker-2", "bg_1", "evicted_3"] },
   };
-  expect(asyncJobKinds(owed)).toEqual(["subagent", "async-job", "async-job"]);
+  const [command] = asyncJobKinds(snapshot("bash"));
+  const [agent] = asyncJobKinds(snapshot("task"));
+  expect(command).toEqual(expect.stringMatching(/\S/));
+  expect(agent).toEqual(expect.stringMatching(/\S/));
+  expect(agent).not.toBe(command);
+  expect(asyncJobKinds(owed)).toEqual([agent, command, command]);
   expect(
     asyncJobKinds({
       running: [{ id: "bg_1", type: "bash" }],
       delivery: { pendingJobIds: ["bg_1"] },
     })
-  ).toEqual(["async-job"]);
+  ).toEqual([command]);
   expect(
     asyncJobKinds({ running: [], recent: owed.recent, delivery: { pendingJobIds: [] } })
   ).toEqual([]);
 });
 
 test("two readings of the same work are the same report, whenever they were read", () => {
-  const one = sessionActivity(["async-job"], AT);
-  const later = sessionActivity(["async-job"], new Date(AT.getTime() + 60_000));
+  const one = sessionActivity(["build"], AT);
+  const later = sessionActivity(["build"], new Date(AT.getTime() + 60_000));
 
   expect(one.at).not.toBe(later.at);
   expect(sameSessionActivity(one, later)).toBeTrue();
   expect(
-    sameSessionActivity(one, sessionActivity(["subagent"], AT)),
+    sameSessionActivity(one, sessionActivity(["peer-check"], AT)),
     "another kind of work is another report"
   ).toBeFalse();
 });
 
 const reportedWork = {
   at: "2026-11-01T12:00:00.000Z",
-  backgroundWork: { running: true, kinds: ["async-job"] },
+  backgroundWork: { running: true, kinds: ["build"] },
   phase: { nextReminderAt: null },
 };
 

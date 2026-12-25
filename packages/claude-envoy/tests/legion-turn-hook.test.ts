@@ -1440,3 +1440,45 @@ test("a call naming no event, or one this endpoint does not know, is refused and
     await close()
   }
 })
+
+test("a running Claude background task defers the unreported turn until its result arrives", async () => {
+  const { endpoint, published, reports, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesWork,
+  })
+  try {
+    const running = JSON.stringify([{ id: "own-build", status: "running" }])
+    for (const reply of ["The build is running.", "The build still runs."]) {
+      expect(
+        await endpoint.handle({
+          event: "Stop",
+          lastAssistantMessage: reply,
+          backgroundTasks: running,
+        }),
+      ).toEqual({})
+      expect(published).toEqual([])
+      expect(reports.at(-1)?.activity.backgroundWork.running).toBe(true)
+    }
+    await endpoint.handle({ event: "UserPromptSubmit", prompt: taskNotification("own-build") })
+    expect(
+      await endpoint.handle({
+        event: "Stop",
+        lastAssistantMessage: "The build finished.",
+        backgroundTasks: "[]",
+      }),
+    ).toEqual(continuation)
+    expect(reports.at(-1)?.activity.backgroundWork.running).toBe(false)
+    expect(published).toEqual([])
+    expect(
+      await endpoint.handle({
+        event: "Stop",
+        lastAssistantMessage: "Still unreported.",
+        backgroundTasks: "[]",
+      }),
+    ).toEqual({})
+    expect(published).toHaveLength(1)
+  } finally {
+    await close()
+  }
+})

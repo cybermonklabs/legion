@@ -19,11 +19,15 @@ export interface TurnEndLog {
   readonly warn: (message: string, context?: Record<string, unknown>) => void;
 }
 
+type TurnEndProgress =
+  | { readonly stage: "prompted"; readonly notice: PublishInput | undefined }
+  | { readonly stage: "publishing" | "notified" };
+
 interface WorkerTurnEndState {
   readonly claimToken: string;
   readonly generation: number;
   readonly seenDeliveries?: Set<string>;
-  readonly ends?: 1 | 2;
+  readonly progress?: TurnEndProgress;
 }
 
 interface WorkerTurnEndDeps {
@@ -85,8 +89,8 @@ export function createWorkerTurnEnd(deps: WorkerTurnEndDeps) {
       state = { claimToken: claim.claimToken, generation: claim.generation, seenDeliveries };
     },
     waitDeclared(claim: ClaimCapability): void {
-      const { ends, ...remaining } = currentWork(claim);
-      if (ends !== undefined) state = remaining;
+      const { progress, ...remaining } = currentWork(claim);
+      if (progress !== undefined) state = remaining;
     },
     async settle(
       claim: ClaimCapability,
@@ -120,41 +124,46 @@ export function createWorkerTurnEnd(deps: WorkerTurnEndDeps) {
       }
       if (!options.current() || state !== checkedWork) return undefined;
       const waiting = readWait(answer.wait?.id);
-      const { ends, ...identity } = currentWork(claim);
+      const { progress, ...identity } = currentWork(claim);
       if (!answer.owes || waiting) {
-        if (ends !== undefined) state = identity;
+        if (progress !== undefined) state = identity;
         return undefined;
       }
       if (options.completing === false) return undefined;
-      if (ends === undefined) {
-        state = { ...identity, ends: 1 };
+      if (progress === undefined) {
+        state = { ...identity, progress: { stage: "prompted", notice: undefined } };
         return workerTurnPrompt(answer.work, lastText);
       }
-      if (ends === 2) return undefined;
-      const notified = { ...identity, ends: 2 } as const;
-      state = notified;
+      if (progress.stage !== "prompted") return undefined;
+      const publishing = { ...identity, progress: { stage: "publishing" } } as const;
+      state = publishing;
+      let notice = progress.notice;
       try {
+        if (notice === undefined) {
+          const architect =
+            answer.architect ?? roleToken(deps.project ?? "", claim.tree, "architect");
+          notice = {
+            topic: roleTopic(architect),
+            message: `The ${claim.role} of ${claim.issue} is idle with ${answer.work} still unreported.`,
+            payload: JSON.stringify({
+              issue: claim.issue,
+              role: claim.role,
+              work: answer.work,
+              lastMessage: lastText.slice(0, 500),
+            }),
+            idempotencyKey: randomUUID(),
+            sourceSessionID: claim.sessionID,
+          };
+        }
         const publish = await deps.publisher();
-        if (publish === undefined || !options.current() || state !== notified) return undefined;
-        const architect =
-          answer.architect ?? roleToken(deps.project ?? "", claim.tree, "architect");
-        const lastMessage = lastText.slice(0, 500);
-        const result = await publish({
-          topic: roleTopic(architect),
-          message: `The ${claim.role} of ${claim.issue} is idle with ${answer.work} still unreported.`,
-          payload: JSON.stringify({
-            issue: claim.issue,
-            role: claim.role,
-            work: answer.work,
-            lastMessage,
-          }),
-          idempotencyKey: randomUUID(),
-          sourceSessionID: claim.sessionID,
-        });
+        if (publish === undefined || !options.current() || state !== publishing) return undefined;
+        const result = await publish(notice);
         if ("keyTaken" in result || (result.kept === true && result.keptUntil === undefined)) {
           deps.log.warn("legion: Envoy did not accept the worker's idle notice", {
             issue: claim.issue,
           });
+        } else if (state === publishing) {
+          state = { ...identity, progress: { stage: "notified" } };
         }
       } catch (error) {
         deps.log.warn(
@@ -164,6 +173,10 @@ export function createWorkerTurnEnd(deps: WorkerTurnEndDeps) {
             error: messageFor(error),
           }
         );
+      } finally {
+        if (state === publishing) {
+          state = { ...identity, progress: { stage: "prompted", notice } };
+        }
       }
       return undefined;
     },

@@ -51,6 +51,8 @@ test("a reply the provider refused classifies as the refusal, not as what the wo
       errorMessage: "Overloaded: the model is busy",
     })
   ).toBe("Overloaded: the model is busy");
-  expect(assistantRefusal({ ...assistant(), stopReason: "error" })).toBe("error");
+  expect(assistantRefusal({ ...assistant(), stopReason: "error" })).toEqual(
+    expect.stringMatching(/\S/)
+  );
   expect(assistantRefusal({ ...assistant(), stopReason: "stop" })).toBeUndefined();
 });

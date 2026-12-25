@@ -24,6 +24,7 @@ func TestWorkerSilenceTakesEveryValueFromTheFloorUp(t *testing.T) {
 		{value: "6", want: 6 * time.Minute},
 		{value: "10", want: 10 * time.Minute},
 		{value: "20", want: 20 * time.Minute},
+		{value: "30", want: 30 * time.Minute},
 		{value: "90", want: 90 * time.Minute},
 		{value: "20.5", want: 20*time.Minute + 30*time.Second},
 		{value: "35791", want: 35791 * time.Minute},
@@ -58,12 +59,36 @@ func TestWorkerSilenceUnderTheFloorNamesAValueOfATokensRunByItsKey(t *testing.T)
 }
 
 func TestWorkerSilenceRefusesAValueThatIsNoPositiveBoundedNumber(t *testing.T) {
-	for _, value := range []string{"soon", "\"30\"", "{}", "0", "-30", "0.0000000000001", "35791.5", "1000000"} {
-		t.Run(value, func(t *testing.T) {
-			_, err := LoadForValidation(writeConfigFile(t, minimalFile+"worker_silence_minutes: "+value+"\n"), noEnv)
-			if err == nil || !strings.Contains(err.Error(), "worker_silence_minutes") {
-				t.Fatalf("LoadForValidation error = %v, want a refusal naming worker_silence_minutes", err)
+	groups := []struct {
+		name   string
+		values []string
+	}{
+		{"not numeric", []string{"soon", "\"30\"", "{}"}},
+		{"not a positive duration", []string{"0", "-30", "0.0000000000001"}},
+		{"over the maximum", []string{"35791.5", "1000000"}},
+	}
+	diagnostics := make(map[string]string)
+	for _, group := range groups {
+		t.Run(group.name, func(t *testing.T) {
+			var groupMessage string
+			for _, value := range group.values {
+				_, err := LoadForValidation(writeConfigFile(t, minimalFile+"worker_silence_minutes: "+value+"\n"), noEnv)
+				if err == nil || !strings.Contains(err.Error(), "worker_silence_minutes") {
+					t.Fatalf("LoadForValidation with %q returned %v, want a refusal naming worker_silence_minutes", value, err)
+				}
+				message := err.Error()
+				if groupMessage == "" {
+					groupMessage = message
+					continue
+				}
+				if message != groupMessage {
+					t.Errorf("different %s diagnostic for %q: %q and %q", group.name, value, groupMessage, message)
+				}
 			}
+			if other, found := diagnostics[groupMessage]; found {
+				t.Errorf("%s and %s must have different diagnostics", group.name, other)
+			}
+			diagnostics[groupMessage] = group.name
 		})
 	}
 }

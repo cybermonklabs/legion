@@ -264,6 +264,7 @@ interface WorkerRun {
   readonly events: readonly Record<string, unknown>[]
   readonly turns: readonly Request[]
   readonly daemonPaths: readonly string[]
+  readonly published: readonly Request[]
   readonly hooks: readonly HookRun[]
   readonly mcpHookCalls: readonly string[]
   readonly stopHookActive: readonly string[]
@@ -362,6 +363,19 @@ async function runWorker(options: {
       return Response.json(assigned ? { owes: true, work: WORK } : { owes: false, work: "" })
     }
     if (url.pathname === "/legion/v1/claims/activity") return new Response(null, { status: 204 })
+    if (url.pathname === "/v1/messages/publish") {
+      return Response.json({
+        event_id: "architect-notice",
+        source_event_id: "agent.architect-notice",
+        source: "agent",
+        source_session: body["source_session"],
+        topic: body["topic"],
+        issued_at: 1,
+        payload_summary: body["message"],
+        trace_id: "architect-notice",
+        dedupe_key: "architect-notice",
+      })
+    }
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 })
     }
@@ -513,6 +527,7 @@ async function runWorker(options: {
     daemonPaths: requests
       .map(({ path }) => path)
       .filter((path) => path.startsWith("/legion/") || path === "/healthz"),
+    published: requests.filter(({ path }) => path === "/v1/messages/publish"),
     hooks: hookRuns(debug),
     mcpHookCalls: debug.split("\n").flatMap((line) => {
       const match = /Hooks: mcp_tool calling (\S+) with \d+ arg\(s\)$/.exec(line)
@@ -654,7 +669,7 @@ test.skipIf(skipped)(
 )
 
 test.skipIf(skipped)(
-  "a completed turn with a background task running prompts once and the task's result still starts a turn",
+  "a completed turn with a background task running defers the worker prompt until its result starts a turn",
   async () => {
     useRowGuard(60_000)
     if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
@@ -670,8 +685,8 @@ test.skipIf(skipped)(
         [{ type: "text", text: "Seeded." }],
         [background.tool],
         [{ type: "text", text: "I started the build; I will be woken when it is done." }],
-        [{ type: "text", text: "The build is still running." }],
         [{ type: "text", text: "The build completed." }],
+        [{ type: "text", text: "I will finish the report." }],
       ],
     })
 
@@ -681,22 +696,22 @@ test.skipIf(skipped)(
       "UserPromptSubmit",
       "PostToolUse",
       "Stop",
-      "Stop",
       "UserPromptSubmit",
       "Stop",
+      "Stop",
     ])
-    expect(run.backgroundWork.slice(-3)).toEqual([true, true, false])
+    expect(run.backgroundWork.slice(-3)).toEqual([true, false, false])
     expect(run.hooks.map(({ answer }) => answer)).toEqual([
+      {},
+      {},
       {},
       {},
       {},
       {},
       continuation,
       {},
-      {},
-      {},
     ])
-    expect(run.stopHookActive.slice(-3)).toEqual(["false", "true", "false"])
+    expect(run.stopHookActive.slice(-3)).toEqual(["false", "false", "true"])
     expect(run.turns).toHaveLength(5)
     const notification = run.events.find(
       (event) => event["type"] === "system" && event["subtype"] === "task_notification",
@@ -707,10 +722,17 @@ test.skipIf(skipped)(
       throw new Error("the background completion did not name its task and output file")
     }
     expect(notification?.["status"]).toBe("completed")
-    expect(userText(run.turns[4] as Request)).toContain(`<task-id>${taskId}</task-id>`)
+    expect(userText(run.turns[3] as Request)).toContain(`<task-id>${taskId}</task-id>`)
     expect((await readFile(output, "utf8")).split("\n")[0]).toBe("background-done")
-    const reason = expectModelContinuation(run.hooks[4], run.turns[3])
+    const reason = expectModelContinuation(run.hooks[6], run.turns[4])
     expect(syntheticMessages(run)).toEqual([expect.stringContaining(reason)])
+    expect(run.published).toHaveLength(1)
+    expect(run.published[0]?.body).toMatchObject({
+      topic: "notifications.role.legion-legion-legion-208-architect",
+    })
+    expect(JSON.parse(String(run.published[0]?.body["payload"]))).toMatchObject({
+      lastMessage: "I will finish the report.",
+    })
     expect(run.events.filter((event) => event["subtype"] === "init")).toHaveLength(3)
     expect(run.record).toEqual({})
   },
@@ -758,18 +780,23 @@ for (const kind of ["a background subagent", "a backgrounded command"]) {
         },
       })
 
-      expect(run.backgroundWork.slice(-3)).toEqual([true, true, false])
-      expect(run.activity.slice(-3)).toEqual([
-        { running: true, kinds: ["claude-background-task"] },
-        { running: true, kinds: ["claude-background-task"] },
+      expect(run.backgroundWork.slice(-3)).toEqual([true, false, false])
+      const activity = run.activity.slice(-3)
+      expect(activity[0]?.kinds).toHaveLength(1)
+      expect(activity.slice(1)).toEqual([
+        { running: false, kinds: [] },
         { running: false, kinds: [] },
       ])
       expect(run.turns).toHaveLength(5)
-      expect(userText(run.turns[4] as Request)).toContain("task-notification")
+      expect(userText(run.turns[3] as Request)).toContain("task-notification")
       expect(run.events.filter((event) => event["subtype"] === "init")).toHaveLength(3)
       const stops = run.hooks.filter(({ event }) => event === "Stop").slice(-3)
-      expect(stops.map(({ answer }) => answer)).toEqual([continuation, {}, {}])
-      expectModelContinuation(stops[0], run.turns[3])
+      expect(stops.map(({ answer }) => answer)).toEqual([{}, continuation, {}])
+      expectModelContinuation(stops[1], run.turns[4])
+      expect(run.published).toHaveLength(1)
+      expect(JSON.parse(String(run.published[0]?.body["payload"]))).toMatchObject({
+        lastMessage: "I will complete the step.",
+      })
     },
     180_000,
   )

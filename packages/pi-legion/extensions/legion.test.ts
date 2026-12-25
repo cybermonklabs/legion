@@ -3245,7 +3245,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const result = await worker.settles("I pushed the change and CI is green.");
 
       expect(result).toEqual(followUp);
-      expect(steered(worker)).toEqual([]);
+      expect([...worker.sentMessages, ...worker.sentUserMessages]).toEqual([]);
       expect(worker.timers).toEqual([]);
     });
 
@@ -3261,7 +3261,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         expect(continuation).toEqual(followUp);
         if (announcesContinuation) {
           await worker.ends({ messages, willContinue: true });
-          expect(steered(worker)).toEqual([]);
+          expect([...worker.sentMessages, ...worker.sentUserMessages]).toEqual([]);
         }
         await worker.ends({ messages });
         expect(steered(worker)).toEqual([
@@ -3280,7 +3280,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const worker = await bootStalling({});
       await worker.starts();
       expect(await worker.refuses("Overloaded: the model is busy")).toBeUndefined();
-      expect(steered(worker)).toEqual([]);
+      expect([...worker.sentMessages, ...worker.sentUserMessages]).toEqual([]);
       expect(worker.timers).toEqual([]);
       await worker.starts();
       expect(await worker.settles("Pushed.")).toEqual(followUp);

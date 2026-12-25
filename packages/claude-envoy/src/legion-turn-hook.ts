@@ -478,7 +478,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           })
           const prompt = await workerTurnEnd.settle(claim, event.lastAssistantMessage ?? "", {
             current: () => !closed,
-            completing: !updateAnswered,
+            completing: !updateAnswered && !backgroundWork,
           })
           await sendActivity(claim, backgroundWork, reportActivityWithin)
           return prompt === undefined ? {} : { decision: "block", reason: prompt }
