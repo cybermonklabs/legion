@@ -86,7 +86,7 @@ func BeginFenced(ctx context.Context, db Writer, options pgx.TxOptions) (pgx.Tx,
 	}
 	var generation int64
 	err = tx.QueryRow(ctx, `
-		select generation, set_config('idle_in_transaction_session_timeout', $2, true)
+		select generation, $2::text
 		from duty_lease_generations where name = $1 for share`,
 		held.name, strconv.FormatInt(held.idle.Milliseconds(), 10)).Scan(&generation, nil)
 	if err == nil && generation == held.generation {
