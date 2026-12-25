@@ -665,7 +665,8 @@ func presentIndexExplain(t *testing.T, ctx context.Context, conn *pgx.Conn, sent
 
 // presentIndexTryExplain runs explain and sent's text with args in a transaction that makes sent's
 // begin and settings first and rolls back, and answers the plan. A statement with no arguments
-// goes over the simple protocol, which leaves a generic plan's $n in its text for the server.
+// goes as its text stands over the simple protocol (presentIndexExplainText), which leaves a
+// generic plan's $n for the server.
 func presentIndexTryExplain(ctx context.Context, conn *pgx.Conn, sent presentIndexSent, explain string, args []any) (json.RawMessage, error) {
 	begin := "begin"
 	settings := sent.setup
@@ -681,22 +682,40 @@ func presentIndexTryExplain(ctx context.Context, conn *pgx.Conn, sent presentInd
 			return nil, fmt.Errorf("setting %q: %w", setting.sql, err)
 		}
 	}
-	var plan json.RawMessage
 	query := explain + strings.TrimRight(strings.TrimSpace(sent.sql), ";")
+	if len(args) == 0 {
+		return presentIndexExplainText(ctx, conn, query)
+	}
+	var plan json.RawMessage
 	if err := conn.QueryRow(ctx, query, presentIndexArguments(args)...).Scan(&plan); err != nil {
 		return nil, err
 	}
 	return plan, nil
 }
 
+// presentIndexExplainText runs query over the simple protocol through the connection's wire layer,
+// which sends the text as it stands: pgx's own simple protocol substitutes each $n on the client
+// and refuses a $n it has no value for.
+func presentIndexExplainText(ctx context.Context, conn *pgx.Conn, query string) (json.RawMessage, error) {
+	results, err := conn.PgConn().Exec(ctx, query).ReadAll()
+	if err != nil {
+		return nil, err
+	}
+	if len(results) != 1 || len(results[0].Rows) != 1 || len(results[0].Rows[0]) != 1 {
+		return nil, fmt.Errorf("explain answered %d results, not one plan", len(results))
+	}
+	return slices.Clone(results[0].Rows[0][0]), nil
+}
+
 // presentIndexArguments is args after the query mode they are sent in: the extended protocol's
-// unnamed statement, planned for its values, where there are any, and the simple protocol where
-// there are none.
+// unnamed statement, described first so that each value is encoded as its parameter's type (a
+// []byte for a json parameter is json, not bytea) and planned for its values, where there are any,
+// and the simple protocol where there are none.
 func presentIndexArguments(args []any) []any {
 	if len(args) == 0 {
 		return []any{pgx.QueryExecModeSimpleProtocol}
 	}
-	return append([]any{pgx.QueryExecModeExec}, args...)
+	return append([]any{pgx.QueryExecModeDescribeExec}, args...)
 }
 
 // readPresentIndexScans is search_items_search's idx_scan, with this backend's counts flushed.
