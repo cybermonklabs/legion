@@ -474,7 +474,7 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 		return InterestRemoval{Removed: removed, Superseded: superseded}, nil
 	}
 	others := r.otherFormsHeld(ctx, sessionID, removed)
-	err = r.removeInterestTopics(ctx, sessionID, removed, nil, sent)
+	err = r.removeInterestTopics(ctx, sessionID, removed, sent)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return InterestRemoval{Superseded: superseded}, nil
 	}
@@ -490,17 +490,14 @@ type InterestRemoval struct {
 }
 
 func (r *Registry) deregisterInterests(ctx context.Context, sessionID string, topics, superseded []string, sent kvchunk.Sent) error {
-	if len(superseded) == 0 {
-		return r.removeInterestTopics(ctx, sessionID, nil, nil, sent)
-	}
 	keep := func(topic string) bool {
 		role, ok := roleOfTopic(topic)
 		return ok && slices.Contains(superseded, role)
 	}
 	if !slices.ContainsFunc(topics, keep) {
-		return r.removeInterestTopics(ctx, sessionID, nil, nil, sent)
+		keep = nil
 	}
-	return r.removeInterestTopics(ctx, sessionID, nil, keep, sent)
+	return r.removeInterestTopicsExcept(ctx, sessionID, keep, sent)
 }
 
 func (r *Registry) otherFormsHeld(ctx context.Context, sessionID string, topics []string) []string {
@@ -540,7 +537,15 @@ var ErrInterestTopicsNotRemoved = errors.New("the interest record changed under 
 
 var ErrInterestTopicsNotMerged = errors.New("the interest record changed under every attempt to merge topics into it")
 
-func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, topics []string, keep func(topic string) bool, sent kvchunk.Sent) error {
+func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, topics []string, sent kvchunk.Sent) error {
+	return r.removeFromInterestRow(ctx, sessionID, topics, nil, sent)
+}
+
+func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID string, keep func(topic string) bool, sent kvchunk.Sent) error {
+	return r.removeFromInterestRow(ctx, sessionID, nil, keep, sent)
+}
+
+func (r *Registry) removeFromInterestRow(ctx context.Context, sessionID string, topics []string, keep func(topic string) bool, sent kvchunk.Sent) error {
 	for attempt := range interestWriteAttempts {
 		from := readCache
 		if attempt > 0 {
@@ -559,10 +564,11 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 			}
 			continue
 		case errors.Is(err, ErrMalformedInterest):
-			r.logger().Warn("registry left an interest record it cannot decode unchanged",
-				slog.String("session_id", sessionID),
-				slog.Any("topics", topics),
-			)
+			attrs := []any{slog.String("session_id", sessionID)}
+			if len(topics) > 0 {
+				attrs = append(attrs, slog.Any("topics", topics))
+			}
+			r.logger().Warn("registry left an interest record it cannot decode unchanged", attrs...)
 			return nil
 		case err != nil:
 			return err
@@ -570,8 +576,11 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		removing := topics
 		if keep != nil && slices.ContainsFunc(read.Topics, keep) {
 			removing = slices.DeleteFunc(slices.Clone(read.Topics), keep)
-			if len(removing) == 0 {
+			if len(removing) == 0 && from == readLeader {
 				return nil
+			}
+			if len(removing) == 0 {
+				continue
 			}
 		}
 		item := Remove(read.Interest, removing)

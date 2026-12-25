@@ -56,7 +56,7 @@ func claimForRelease(t *testing.T, path claimReleasePath, role, holder, instance
 	}
 	claimRoleAs(t, reg, holder, "example-host", role, instance)
 	if !path.handsBack {
-		if err := reg.removeInterestTopics(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, nil, nil); err != nil {
+		if err := reg.removeInterestTopics(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, nil); err != nil {
 			t.Fatalf("take %s's lane topic off %s's record: %v", role, holder, err)
 		}
 		assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic)

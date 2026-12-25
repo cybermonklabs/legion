@@ -219,7 +219,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	}
 	cancelEnsure()
 	if oldSessionID != "" && oldSessionID != req.SessionID {
-		err := r.removeInterestTopics(ctx, oldSessionID, []string{roleTopic}, nil, req.Sent)
+		err := r.removeInterestTopics(ctx, oldSessionID, []string{roleTopic}, req.Sent)
 		switch {
 		case err == nil, errors.Is(err, nats.ErrKeyNotFound):
 		case errors.Is(err, bus.ErrRefused):
@@ -282,7 +282,7 @@ func (r *Registry) rollBackUnlessHeld(cleanup context.Context, req RoleClaimRequ
 	if holderErr == nil && current.HolderSessionID == req.SessionID {
 		return nil
 	}
-	if err := r.removeInterestTopics(cleanup, req.SessionID, []string{roleTopic}, nil, req.Sent); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+	if err := r.removeInterestTopics(cleanup, req.SessionID, []string{roleTopic}, req.Sent); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 		return err
 	}
 	r.restoreClaimTopic(cleanup, req, roleTopic)

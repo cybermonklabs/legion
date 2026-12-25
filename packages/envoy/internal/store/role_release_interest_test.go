@@ -148,14 +148,7 @@ const supersededRole = "legion-controller"
 
 func supersededClaimRow(t *testing.T, holder string, claimants ...string) (*Registry, *afterGetKeyValue, RoleClaim, RoleClaim) {
 	t.Helper()
-	reg, _, _, _ := clockedColdRegistry(t)
-	base := reg.watcher.KV()
-	reads := &afterGetKeyValue{KeyValue: base.Legacy(), leader: base}
-	reg.watcher = kvwatch.New("interest registry", withTwin(reads, base), interestCache{reg})
-	if _, err := reg.Upsert(Interest{SessionID: holder, MachineID: "example-host"}, []string{releaseKeptTopic}); err != nil {
-		t.Fatalf("register %s's interests: %v", holder, err)
-	}
-	claimRoleAs(t, reg, holder, "example-host", supersededRole, roleClaimInstance)
+	reg := releasableRoleClaim(t, supersededRole, holder, roleClaimInstance)
 	lost := storedRoleClaim(t, reg, supersededRole)
 	for _, claimant := range claimants {
 		instance := roleClaimSecondInstance
@@ -169,7 +162,33 @@ func supersededClaimRow(t *testing.T, holder string, claimants ...string) (*Regi
 	if last := claimants[len(claimants)-1]; standing.HolderSessionID != last || standing.HolderEpoch() <= lost.HolderEpoch() {
 		t.Fatalf("the claim that stands is %+v, want %s's at an epoch above %d, the claim %s lost", standing, last, lost.HolderEpoch(), holder)
 	}
+	base := reg.watcher.KV()
+	reads := &afterGetKeyValue{KeyValue: base.Legacy(), leader: base}
+	reg.watcher = kvwatch.New("interest registry", withTwin(reads, base), interestCache{reg})
 	return reg, reads, lost, standing
+}
+
+func deregisterAfterItsRead(t *testing.T, reg *Registry, reads *afterGetKeyValue, holder string, stated uint64, superseded []string, after func()) {
+	t.Helper()
+	reads.after = after
+	authority := RoleReleaseAuthority{ClientInstanceID: roleClaimInstance, HolderEpochs: HolderEpochs{supersededRole: stated}}
+	removal, err := reg.Remove(t.Context(), holder, nil, authority, nil)
+	if err != nil {
+		t.Fatalf("deregister %s: %v", holder, err)
+	}
+	if reads.after != nil {
+		t.Fatalf("the deregistration made no bucket read of %s's row, so nothing landed after its read and the case proves nothing", holder)
+	}
+	if !slices.Equal(removal.Superseded, superseded) {
+		t.Fatalf("the deregistration answered %v superseded, want %v", removal.Superseded, superseded)
+	}
+}
+
+func storeRowElsewhere(t *testing.T, reg *Registry, kv natsgo.KeyValue, sessionID string, topics ...string) {
+	t.Helper()
+	if _, err := kv.Put(sessionID, interestFixture(t, sessionID, Interest{SessionID: sessionID, MachineID: "example-host", Topics: topics}, reg.now)); err != nil {
+		t.Errorf("store %s's row %v in the bucket: %v", sessionID, topics, err)
+	}
 }
 
 func TestADeregistrationThatKeepsASupersededLaneRemovesATopicSubscribedSinceItsRead(t *testing.T) {
@@ -180,53 +199,75 @@ func TestADeregistrationThatKeepsASupersededLaneRemovesATopicSubscribedSinceItsR
 		late    = "notifications.team.subscribed-since-the-read"
 	)
 	lane := contracts.RoleTopicPrefix + supersededRole
+	subscribeHere := func(t *testing.T, reg *Registry, _ natsgo.KeyValue) {
+		if _, err := reg.Upsert(Interest{SessionID: holder, MachineID: "example-host"}, []string{late}); err != nil {
+			t.Errorf("subscribe %s to %s through the deregistering registry: %v", holder, late, err)
+		}
+	}
+	lostEpoch := func(lost, _ RoleClaim) uint64 { return lost.HolderEpoch() }
 	for _, tc := range []struct {
 		name       string
+		read       []string
+		after      func(t *testing.T, reg *Registry, kv natsgo.KeyValue)
 		stated     func(lost, standing RoleClaim) uint64
 		superseded []string
 		topics     []string
 		holder     string
 	}{
 		{
-			name:       "stating the epoch of the claim the holder lost",
-			stated:     func(lost, _ RoleClaim) uint64 { return lost.HolderEpoch() },
+			name:       "a topic subscribed through the deregistering registry",
+			read:       []string{releaseKeptTopic, lane},
+			after:      subscribeHere,
+			stated:     lostEpoch,
+			superseded: []string{supersededRole},
+			topics:     []string{lane},
+			holder:     holder,
+		},
+		{
+			name: "a topic another writer stored while the registry's copy trails, over a read of the lane alone",
+			read: []string{lane},
+			after: func(t *testing.T, reg *Registry, kv natsgo.KeyValue) {
+				storeRowElsewhere(t, reg, kv, holder, lane, late)
+			},
+			stated:     lostEpoch,
+			superseded: []string{supersededRole},
+			topics:     []string{lane},
+			holder:     holder,
+		},
+		{
+			name: "a topic the registry's copy saw removed that another writer stored again",
+			read: []string{lane, late},
+			after: func(t *testing.T, reg *Registry, kv natsgo.KeyValue) {
+				if _, err := reg.Remove(t.Context(), holder, []string{late}, RoleReleaseAuthority{}, nil); err != nil {
+					t.Errorf("unsubscribe %s from %s through the deregistering registry: %v", holder, late, err)
+				}
+				storeRowElsewhere(t, reg, kv, holder, lane, late)
+			},
+			stated:     lostEpoch,
 			superseded: []string{supersededRole},
 			topics:     []string{lane},
 			holder:     holder,
 		},
 		{
 			name:   "control: stating the epoch of the claim that stands",
+			read:   []string{releaseKeptTopic, lane},
+			after:  subscribeHere,
 			stated: func(_, standing RoleClaim) uint64 { return standing.HolderEpoch() },
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			reg, reads, lost, standing := supersededClaimRow(t, holder, between, holder)
-			assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic, lane)
+			storeRowElsewhere(t, reg, reads.KeyValue, holder, tc.read...)
 
-			reads.after = func() {
-				if _, err := reg.Upsert(Interest{SessionID: holder, MachineID: "example-host"}, []string{late}); err != nil {
-					t.Errorf("subscribe %s to %s after the deregistration read its row: %v", holder, late, err)
-				}
-			}
-			authority := RoleReleaseAuthority{ClientInstanceID: roleClaimInstance, HolderEpochs: HolderEpochs{supersededRole: tc.stated(lost, standing)}}
-			removal, err := reg.Remove(t.Context(), holder, nil, authority, nil)
-			if err != nil {
-				t.Fatalf("deregister %s: %v", holder, err)
-			}
-			if reads.after != nil {
-				t.Fatalf("the deregistration made no bucket read of %s's row, so no subscribe landed after it and the case proves nothing", holder)
-			}
+			deregisterAfterItsRead(t, reg, reads, holder, tc.stated(lost, standing), tc.superseded, func() { tc.after(t, reg, reads.KeyValue) })
 
-			if !slices.Equal(removal.Superseded, tc.superseded) {
-				t.Fatalf("the deregistration answered %v superseded, want %v", removal.Superseded, tc.superseded)
-			}
-			row, _, err := reg.RefreshAt(t.Context(), holder)
+			row, _, err := reg.FromLeader(t.Context(), holder)
 			if err != nil {
-				t.Fatalf("read %s's row from the bucket: %v", holder, err)
+				t.Fatalf("read %s's row from the bucket stream's leader: %v", holder, err)
 			}
 			if !slices.Equal(row.Topics, tc.topics) {
-				t.Fatalf("after the deregistration %s's row holds %v, want %v: neither %s, subscribed after the deregistration read the row, nor %s is a kept lane",
+				t.Fatalf("after the deregistration the leader holds %s's row as %v, want %v: neither %s, which landed after the deregistration read the row, nor %s is a kept lane",
 					holder, row.Topics, tc.topics, late, releaseKeptTopic)
 			}
 			assertRoleHolder(t, reg, supersededRole, tc.holder)
@@ -283,23 +324,12 @@ func TestARowUndecodableAtADeregistrationsWriteIsLeftOnlyWhenItsReadFoundASupers
 			reg.log = logger
 			assertInterestTopicsForSession(t, reg, holder, tc.read...)
 
-			reads.after = func() {
+			deregisterAfterItsRead(t, reg, reads, holder, tc.stated(lost, standing), tc.superseded, func() {
 				if _, err := reads.KeyValue.Put(holder, []byte(undecodableInterestRecord)); err != nil {
-					t.Errorf("store a row this build cannot decode under %s after the deregistration read its row: %v", holder, err)
+					t.Errorf("store a row this build cannot decode under %s: %v", holder, err)
 				}
-			}
-			authority := RoleReleaseAuthority{ClientInstanceID: roleClaimInstance, HolderEpochs: HolderEpochs{supersededRole: tc.stated(lost, standing)}}
-			removal, err := reg.Remove(t.Context(), holder, nil, authority, nil)
-			if err != nil {
-				t.Fatalf("deregister %s: %v", holder, err)
-			}
-			if reads.after != nil {
-				t.Fatalf("the deregistration made no bucket read of %s's row, so no undecodable row landed after it and the case proves nothing", holder)
-			}
+			})
 
-			if !slices.Equal(removal.Superseded, tc.superseded) {
-				t.Fatalf("the deregistration answered %v superseded, want %v", removal.Superseded, tc.superseded)
-			}
 			entry, err := reads.KeyValue.Get(holder)
 			var stored string
 			if err == nil {
@@ -308,8 +338,8 @@ func TestARowUndecodableAtADeregistrationsWriteIsLeftOnlyWhenItsReadFoundASupers
 			switch {
 			case tc.left && (err != nil || stored != undecodableInterestRecord):
 				t.Fatalf("after the deregistration the bucket's read of %s answered %q, %v; want the undecodable row left as it was", holder, stored, err)
-			case tc.left && !strings.Contains(logs.String(), left):
-				t.Fatalf("the registry logged %q, want %q", logs.String(), left)
+			case tc.left && (!strings.Contains(logs.String(), left) || strings.Contains(logs.String(), "topics=")):
+				t.Fatalf("the registry logged %q, want %q naming no topics: the deregistration names none, and the lanes it keeps are in no row it can read", logs.String(), left)
 			case !tc.left && !errors.Is(err, natsgo.ErrKeyNotFound):
 				t.Fatalf("after the deregistration the bucket's read of %s answered %q, %v; want the undecodable row deleted", holder, stored, err)
 			}
