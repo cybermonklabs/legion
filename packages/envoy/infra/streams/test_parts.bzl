@@ -10,6 +10,13 @@ load("//bazel/go:defs.bzl", "anchored", "go_test_part")
 load("//bazel/go:required_cases.bzl", "selected_cases_check")
 
 _PARTS = {
+    "streams_census_rule_test": [
+        "TestHeldStreamsCensusDeletesOnlyOnALimitsStream",
+        "TestTheCensusDeletesAnOSSVFindDurableThatReadsAPrivateFamily",
+        "TestTheCensusKeepsTheDurablesOfTheCIRepairAnswers",
+        "TestTheCensusLeavesARetiredStreamAlone",
+        "TestTheCensusSetsTheNotificationStreamToLimitsFirst",
+    ],
     "streams_check_test": ["TestStreamsCheckChangesNothing"],
     "streams_lower_test": [
         "TestStreamsLowerCountsAReadingOnlyAtItsBarrier",

@@ -20,6 +20,7 @@ const (
 	StepReport    = "report"
 	StepPostcheck = "postcheck"
 	StepMeasure   = "measure"
+	StepRetired   = "retired streams"
 )
 
 // Refusal is a finding that stops the hold: a writer, a fault or a configuration the hold does not

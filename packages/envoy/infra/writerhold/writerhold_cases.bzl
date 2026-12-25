@@ -165,8 +165,6 @@ PARTS = [
         "TestHoldNothingTrustedIsInNATS",
     ],
     [
-        "TestHoldTheCensusTakesEveryFamilyFromTheCutoverRows",
-        "TestHoldACensusStopNamesEveryChangeItLeft",
         "TestHoldTheStreamsWordsRunOnlyInTheirHolds",
         "TestHoldARowLostInPrepareAfterAKilledReleaseIsRestoredReleased",
         "TestHoldTheProbesFirstRunMustConnect",
@@ -259,6 +257,21 @@ PARTS = [
     ],
     [
         "TestHoldMeasureReadsMoreThanTheHubMayOweIt",
+    ],
+    [
+        "TestHeldRouteDeletesOnlyARetiredStream",
+    ],
+    [
+        "TestHoldARetiredStreamsDeleteCutShortEndsOnTheRerun",
+    ],
+    [
+        "TestHoldTheCensusNamesOnStandardErrorWhatAPersonMustSeeTo",
+    ],
+    [
+        "TestHoldTheCensusTakesEveryFamilyFromTheCutoverRows",
+    ],
+    [
+        "TestHoldACensusStopNamesEveryChangeItLeft",
     ],
 ]
 

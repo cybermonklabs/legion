@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  The topology table keeps a retired list, `topology.Retired()`: the streams no row declares now that a
+  hub can still hold, today `ENVOY_CI_REVISIONS` with its durable `dispatch-ci-revisions`. `envoy-infra
+  topology list --json` prints it in a new field, `retired`, each with its last byte limit, copies and
+  durables. `fileStore` and the hub's file-store fit count those limits. Every held command (`buckets`
+  and `streams`) deletes a retired stream it finds before anything else it does, but not while the
+  table declares a stream of that name or with an overlapping subject. Its journal entries name the
+  delete.
+
+  `envoy-infra streams census` deletes a consumer no declaration names only on a stream at limits
+  retention, and reports it as a change with exit 0. It no longer deletes a declared consumer whose
+  configuration differs, but for an `ossv-find-builder` whose filters read a private family: it prints
+  each one `LEFT`. It sets `ENVOY_NOTIFICATIONS` to limits retention first where a listener has moved it
+  to interest, and says so on standard error. It keeps the webhook listener's `listener-ci-repairs`.
+time: 2026-12-25T18:15:00Z
+custom:
+  Issue: INFRA-7052

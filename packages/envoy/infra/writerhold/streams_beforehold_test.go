@@ -16,7 +16,7 @@ import (
 // A --daemon-consumer's filters are the daemon's consumer's, read as it declares them, and an empty
 // filter between, before or after its commas is a usage error (2) naming the flag, before anything
 // opens: as a filter of the declared shape it would make the daemon's real consumer, whose filters
-// hold no empty one, read as undeclared, and the census would delete it (CONSUMER.DELETE). The
+// hold no empty one, differ from its declaration, which every census would then report. The
 // control is a daemonShapes that splits the filters keeping each empty part, under which the
 // census goes on to open the broker's routes.
 func TestAnEmptyDaemonConsumerFilterIsAUsageError(t *testing.T) {

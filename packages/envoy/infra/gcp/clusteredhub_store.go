@@ -39,9 +39,9 @@ var clusteredHubPSrcMax = func() *big.Rat {
 }()
 
 // clusteredHubTable is what the sizing reads from the topology table once: every declared byte
-// limit but ENVOY_NOTIFICATIONS', which depends on streamMaxBytes, the barriers of the holds other
-// than the lossy recoveries, the subject count of every declared store, and the owed terms of
-// each.
+// limit but ENVOY_NOTIFICATIONS', which depends on streamMaxBytes, each retired stream's limit,
+// the barriers of the holds other than the lossy recoveries, the subject count of every declared
+// store, and the owed terms of each.
 type clusteredHubTable struct {
 	others, otherHolds *big.Rat
 	notifications      int64
@@ -75,6 +75,9 @@ var readClusteredHubTable = sync.OnceValues(func() (clusteredHubTable, error) {
 			return clusteredHubTable{}, err
 		}
 		table.otherHolds.Add(table.otherHolds, barriers)
+	}
+	for _, stream := range topology.Retired() {
+		table.others.Add(table.others, big.NewRat(stream.MaxBytes, 1))
 	}
 	for _, store := range topology.Declared() {
 		count := store.SubjectCount()
@@ -136,10 +139,11 @@ func owedLimit(name string, counted int64, owners []string) string {
 
 // clusteredHubStoreNeed is the file store each server needs for the topology table: every declared
 // byte limit, ENVOY_NOTIFICATIONS' at the larger of streamMaxBytes and its own, since a stream the
-// listener made at streamMaxBytes keeps it until the held update applies the row; a tenth of their
-// sum for the Raft log; and the held raise's headroom, n_r × (the largest W + P_src_max) plus the W
-// of every other hold in 72 hours. Each owed term counts at the least the spec or the table states
-// and is named in owed, so the need is a lower bound while owed is not empty.
+// listener made at streamMaxBytes keeps it until the held update applies the row; each retired
+// stream's last limit; a tenth of their sum for the Raft log; and the held raise's headroom,
+// n_r × (the largest W + P_src_max) plus the W of every other hold in 72 hours. Each owed term counts
+// at the least the spec or the table states and is named in owed, so the need is a lower bound while
+// owed is not empty.
 func clusteredHubStoreNeed(streamMaxBytes *int) (need *big.Rat, owed []string, err error) {
 	table, err := readClusteredHubTable()
 	if err != nil {

@@ -123,9 +123,9 @@ func oneMetaLeader(ctx context.Context, listing func(context.Context) error) err
 }
 
 // The census, under exactly the held operator's grant, fails naming and removes a stream PLANT
-// that sources ENVOY_NOTIFICATIONS, a durable filtered to every private issue event that delivers to
-// _INBOX.plant, and a consumer named for listener x whose filter is a private project's. It fails
-// naming and puts back to the build's configuration, without its republish, ENVOY_MEASURE and the
+// that sources ENVOY_NOTIFICATIONS. It removes a durable filtered to every private issue event that
+// delivers to _INBOX.plant, and leaves, naming it, a consumer named for listener x whose filter is a
+// private project's. It fails naming and puts back to the build's configuration, without its republish, ENVOY_MEASURE and the
 // Legion task bucket, a declared bucket no listener copies, which the Legion daemon writes, here
 // republishing to the literal subject plant.tasks: neither is a stream the hold's preflight reads.
 // A stream the preflight reads that republishes, the declared interest bucket, it fails naming and
@@ -175,8 +175,8 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	require.Empty(t, report.Unknown)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
 	requireFinding(t, report.Failures, "PLANT", "", "undeclared")
-	requireFinding(t, report.Failures, bus.Stream, "plant", "matches no declared consumer")
-	requireFinding(t, report.Failures, bus.Stream, bus.ListenerDurable("x"), "filter subjects")
+	requireFinding(t, report.Changes, bus.Stream, "plant", "removed: its name matches no declared consumer")
+	requireFinding(t, report.Left, bus.Stream, bus.ListenerDurable("x"), "filter subjects")
 	requireFinding(t, report.Failures, interests, "", "republish")
 	requireFinding(t, report.Failures, streamset.MeasureStream, "", "republish")
 	require.Contains(t, report.Lines(), "CHANGED "+streamset.MeasureStream+": updated back to the build's configuration, without republish")
@@ -203,7 +203,7 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	require.Nil(t, info.Config.RePublish, "the census left KV_%s's republish", legiontasks.Bucket)
 	left := c.consumers(t, bus.Stream)
 	require.NotContains(t, left, "plant")
-	require.NotContains(t, left, bus.ListenerDurable("x"))
+	require.Contains(t, left, bus.ListenerDurable("x"))
 	require.Contains(t, left, bus.ListenerDurable("hub"))
 	require.Contains(t, left, sessionConsumer)
 	converted := 0
@@ -374,8 +374,7 @@ func TestStreamsCensusRetainedTaskStreamStillReconciles(t *testing.T) {
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
 	requireFinding(t, report.Failures, taskStream, "", "republish")
 	require.Contains(t, report.Changes, streams.Finding{Stream: taskStream, What: "updated back to the build's configuration, without republish"})
-	requireFinding(t, report.Failures, taskStream, "plant", "matches no declared consumer")
-	require.Contains(t, report.Changes, streams.Finding{Stream: taskStream, Consumer: "plant", What: "removed"})
+	require.Contains(t, report.Changes, streams.Finding{Stream: taskStream, Consumer: "plant", What: "removed: its name matches no declared consumer"})
 	require.Equal(t, []string{"$JS.API.STREAM.UPDATE." + taskStream}, writes.Take(t))
 	after, err := c.js.StreamInfo(taskStream)
 	require.NoError(t, err)
@@ -487,7 +486,7 @@ func TestStreamsCensusListsInsideTheMetaBarrier(t *testing.T) {
 	require.Empty(t, report.Unknown)
 	requireFinding(t, report.Failures, "PLANT", "", "undeclared")
 	requireFinding(t, report.Failures, "BEFORE", "", "undeclared")
-	requireFinding(t, report.Failures, bus.Stream, "before", "matches no declared consumer")
+	requireFinding(t, report.Changes, bus.Stream, "before", "matches no declared consumer")
 	for _, finding := range slices.Concat(report.Failures, report.Changes, report.Left) {
 		require.False(t, finding.Stream == "AFTER" || finding.Consumer == "after", "the census named %v, made after its barrier's listing: %v", finding, report.Lines())
 	}
@@ -578,15 +577,15 @@ func TestStreamsCensusKeepsDispatchsLegionStateDurable(t *testing.T) {
 	in.Consumers = slices.DeleteFunc(in.Consumers, func(shape streams.ConsumerShape) bool { return shape.Name == bus.DispatchLegionStateDurable })
 	report, err = streams.Census(t.Context(), conn, in)
 	require.NoError(t, err)
-	requireFinding(t, report.Failures, bus.Stream, bus.DispatchLegionStateDurable, "matches no declared consumer")
+	requireFinding(t, report.Changes, bus.Stream, bus.DispatchLegionStateDurable, "matches no declared consumer")
 	require.NotContains(t, c.consumers(t, bus.Stream), bus.DispatchLegionStateDurable, "control: a census without the shape kept the durable")
 }
 
 // Dispatch's delivery durable in the fallback form its intake creates while its grant refuses the
 // shape's several filters (bus.DispatchDeliveryConsumer with the one filter
-// bus.DispatchDeliveryFallbackFilter, and a reply inbox of its own) survives the census. Control:
-// a census whose declared consumers leave that form out removes the durable, naming its filter
-// subjects. It fails when the declared set lacks the fallback form, or when the intake's fallback
+// bus.DispatchDeliveryFallbackFilter, and a reply inbox of its own) passes the census as declared.
+// Control: a census whose declared consumers leave that form out names the durable's filter subjects
+// among what it left. It fails when the declared set lacks the fallback form, or when the intake's fallback
 // takes another filter.
 func TestStreamsCensusKeepsTheDeliveryDurablesFallbackForm(t *testing.T) {
 	t.Parallel()
@@ -601,7 +600,7 @@ func TestStreamsCensusKeepsTheDeliveryDurablesFallbackForm(t *testing.T) {
 	report, err := streams.Census(t.Context(), conn, c.input())
 	require.NoError(t, err)
 	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
-	require.Contains(t, c.consumers(t, bus.Stream), bus.DispatchDeliveryDurable, "the census removed the delivery durable's fallback form")
+	require.Empty(t, report.Left)
 
 	in := c.input()
 	in.Consumers = slices.DeleteFunc(in.Consumers, func(shape streams.ConsumerShape) bool {
@@ -609,15 +608,14 @@ func TestStreamsCensusKeepsTheDeliveryDurablesFallbackForm(t *testing.T) {
 	})
 	report, err = streams.Census(t.Context(), conn, in)
 	require.NoError(t, err)
-	requireFinding(t, report.Failures, bus.Stream, bus.DispatchDeliveryDurable, "its filter subjects are")
-	require.NotContains(t, c.consumers(t, bus.Stream), bus.DispatchDeliveryDurable, "control: a census without the fallback form kept the durable")
+	requireFinding(t, report.Left, bus.Stream, bus.DispatchDeliveryDurable, "its filter subjects are")
 }
 
 // The session listener's retention durable, made as a listener's start makes it
-// (bus.RetentionDurableConfig, named bus.RetentionDurable), survives the census on a notification
-// stream that runs interest retention, with the events only it keeps: two events stored on a
+// (bus.RetentionDurableConfig, named bus.RetentionDurable), survives the census of a notification
+// stream found at interest retention, with the events only it keeps: two events stored on a
 // subject no other consumer covers are still stored, and still pending on the durable, after the
-// census, which changes nothing. Control: a census whose declared consumers leave that shape out
+// census, which sets the stream to limits and changes nothing else. Control: a census whose declared consumers leave that shape out
 // removes the durable, naming it, as every census did before DeclaredConsumers listed it. It fails
 // when the declared set lacks the shape, or when a listener's start builds the durable on another.
 func TestStreamsCensusKeepsTheRetentionDurable(t *testing.T) {
@@ -647,18 +645,18 @@ func TestStreamsCensusKeepsTheRetentionDurable(t *testing.T) {
 	report, err := streams.Census(t.Context(), conn, c.input())
 	require.NoError(t, err)
 	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
-	require.Empty(t, report.Changes)
+	require.Len(t, report.Changes, 1)
+	requireFinding(t, report.Changes, bus.Stream, "", "to Limits")
 	c.requireConsumerKept(t, bus.Stream, before)
 	after, err := c.js.StreamInfo(bus.Stream)
 	require.NoError(t, err)
-	require.Equal(t, natsgo.InterestPolicy, after.Config.Retention)
 	require.Equal(t, uint64(2), after.State.Msgs, "the stream dropped the events the retention durable keeps")
 
 	in := c.input()
 	in.Consumers = slices.DeleteFunc(in.Consumers, func(shape streams.ConsumerShape) bool { return shape.Name == bus.RetentionDurable })
 	report, err = streams.Census(t.Context(), conn, in)
 	require.NoError(t, err)
-	requireFinding(t, report.Failures, bus.Stream, bus.RetentionDurable, "matches no declared consumer")
+	requireFinding(t, report.Changes, bus.Stream, bus.RetentionDurable, "matches no declared consumer")
 	require.NotContains(t, c.consumers(t, bus.Stream), bus.RetentionDurable, "control: a census without the shape kept the retention durable")
 }
 
@@ -692,9 +690,9 @@ func (c *census) pullWithAFloor(t *testing.T, name, filter, subject string) *nat
 // runner's ossv-find-builder, the consumer drill's clickhouse-drill and the merge bot's
 // merge-bot-runner-events, each a pull consumer with explicit acknowledgement under the filter its
 // maker chose, and proof-frontier-dispatch-EXAMPLE, a pull consumer with explicit acknowledgement
-// and its project's one filter. Under the proof-frontier prefix it removes, naming why, a durable
-// of any other shape: one filtered to another project's events, one with two filters, a push one,
-// and one whose suffix is no project key. A second census changes nothing.
+// and its project's one filter. Under the proof-frontier prefix it leaves, naming why, a durable
+// of any other shape: one filtered to another project's events, one with two filters and a push one;
+// and it removes one whose suffix is no project key. A second census changes nothing.
 func TestStreamsCensusKeepsTheDurablesTheGrantsRead(t *testing.T) {
 	t.Parallel()
 	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
@@ -705,7 +703,7 @@ func TestStreamsCensusKeepsTheDurablesTheGrantsRead(t *testing.T) {
 		c.pullWithAFloor(t, bus.DispatchMergeBotRunnerDurable, "notifications.legion.EXAMPLE.mergebot.run.>", "notifications.legion.EXAMPLE.mergebot.run.started"),
 		c.pullWithAFloor(t, frontier, natsgrant.ProofFrontierFilter("EXAMPLE"), "notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.updated"),
 	}
-	removed := map[string]struct {
+	other := map[string]struct {
 		config natsgo.ConsumerConfig
 		why    string
 	}{
@@ -714,7 +712,7 @@ func TestStreamsCensusKeepsTheDurablesTheGrantsRead(t *testing.T) {
 		"PUSH":    {natsgo.ConsumerConfig{FilterSubject: natsgrant.ProofFrontierFilter("PUSH"), DeliverSubject: natsgo.NewInbox()}, "its deliver subject is"},
 		"example": {natsgo.ConsumerConfig{FilterSubject: "notifications.dispatch.issue.example.>"}, "matches no declared consumer"},
 	}
-	for suffix, planted := range removed {
+	for suffix, planted := range other {
 		config := planted.config
 		config.Durable, config.AckPolicy = natsgrant.ProofFrontierDurablePrefix+suffix, natsgo.AckExplicitPolicy
 		_, err := c.js.AddConsumer(bus.Stream, &config)
@@ -724,13 +722,17 @@ func TestStreamsCensusKeepsTheDurablesTheGrantsRead(t *testing.T) {
 
 	report, err := streams.Census(t.Context(), conn, c.input())
 	require.NoError(t, err)
-	require.Empty(t, report.Unknown)
-	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
+	require.Zero(t, report.ExitCode(), "%v", report.Lines())
 	left := c.consumers(t, bus.Stream)
-	for suffix, planted := range removed {
+	for suffix, planted := range other {
 		name := natsgrant.ProofFrontierDurablePrefix + suffix
-		requireFinding(t, report.Failures, bus.Stream, name, planted.why)
-		require.NotContains(t, left, name, "the census kept %s", name)
+		if suffix == "example" {
+			requireFinding(t, report.Changes, bus.Stream, name, planted.why)
+			require.NotContains(t, left, name, "the census kept %s", name)
+			continue
+		}
+		requireFinding(t, report.Left, bus.Stream, name, planted.why)
+		require.Contains(t, left, name, "the census removed %s", name)
 	}
 	for _, before := range kept {
 		c.requireConsumerKept(t, bus.Stream, before)
@@ -738,13 +740,14 @@ func TestStreamsCensusKeepsTheDurablesTheGrantsRead(t *testing.T) {
 
 	report, err = streams.Census(t.Context(), conn, c.input())
 	require.NoError(t, err)
-	require.Equal(t, []string{"CLEAN"}, report.Lines())
+	require.Zero(t, report.ExitCode(), "%v", report.Lines())
+	require.Empty(t, report.Changes)
 }
 
-// A push consumer under the OSS Verify runner's name the census removes, naming its deliver
-// subject: its creator chooses where a push consumer delivers (natsgrant.OSSVFindConsumers), and
-// the runner reads a pull durable.
-func TestStreamsCensusRemovesAPushOSSVFindDurable(t *testing.T) {
+// A push consumer under the OSS Verify runner's name is not of its shape, so the census names its
+// deliver subject, which its creator chooses (natsgrant.OSSVFindConsumers), and leaves it, since it
+// reads no private family.
+func TestStreamsCensusLeavesAPushOSSVFindDurable(t *testing.T) {
 	t.Parallel()
 	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
 	_, err := c.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
@@ -754,8 +757,8 @@ func TestStreamsCensusRemovesAPushOSSVFindDurable(t *testing.T) {
 
 	report, err := streams.Census(t.Context(), c.connect(t, operatorInbox, nil), c.input())
 	require.NoError(t, err)
-	requireFinding(t, report.Failures, bus.Stream, natsgrant.OSSVFindDurable, "its deliver subject is")
-	require.NotContains(t, c.consumers(t, bus.Stream), natsgrant.OSSVFindDurable)
+	requireFinding(t, report.Left, bus.Stream, natsgrant.OSSVFindDurable, "its deliver subject is")
+	require.Contains(t, c.consumers(t, bus.Stream), natsgrant.OSSVFindDurable)
 }
 
 // Every durable of the notification stream that natsgrant's grants name
@@ -809,7 +812,7 @@ func TestStreamsCensusKeepsAnEdgeListenersConsumers(t *testing.T) {
 	report, err := streams.Census(t.Context(), c.connect(t, operatorInbox, nil), c.input())
 	require.NoError(t, err)
 	require.Empty(t, report.Unknown)
-	requireFinding(t, report.Failures, interests, planted, "matches no declared consumer")
+	requireFinding(t, report.Changes, interests, planted, "matches no declared consumer")
 	require.Contains(t, c.consumers(t, bus.Stream), bus.ListenerDurable("x"), "the census removed the edge listener's durable: %v", report.Lines())
 	left := c.consumers(t, interests)
 	require.Contains(t, left, kept, "the census removed the edge listener's watcher: %v", report.Lines())
@@ -902,7 +905,7 @@ func TestStreamsCensusRemovesAnUnrecordedFreshName(t *testing.T) {
 	require.Empty(t, report.Unknown)
 	left := c.consumers(t, bus.Stream)
 	for family, orphan := range unrecorded {
-		requireFinding(t, report.Failures, bus.Stream, orphan, "no selection record names")
+		requireFinding(t, report.Changes, bus.Stream, orphan, "no selection record names")
 		require.NotContains(t, left, orphan, "the census kept %s's unrecorded fresh name", family)
 	}
 	for _, kept := range recorded {

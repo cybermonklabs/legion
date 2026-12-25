@@ -92,6 +92,13 @@ func ownerNotificationCaptures() []string {
 	return []string{markOwnerCaptures, ownerWakeCaptures}
 }
 
+// PrivateFamilies are the families of Stream's subjects whose messages name one session or project
+// and are its own readers' alone: the keyed lanes (Store.HeldSubjects) and the owner captures
+// (Store.CreateOnlySubjects). Each call returns a fresh slice.
+func PrivateFamilies() []string {
+	return append(heldNotificationSubjects(), ownerNotificationCaptures()...)
+}
+
 func clickHouseNotificationFilters() []string {
 	return []string{
 		"notifications.dispatch.>",
