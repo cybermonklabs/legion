@@ -67,7 +67,7 @@ func genIssueCreate(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, 
 	}
 	var spec string
 	if specs := s.pools.specs; len(specs) > 0 {
-		spec = specs[r.IntN(len(specs))]
+		spec = specs[(s.pools.specNext.Add(1)-1)%uint64(len(specs))]
 	} else {
 		spec = s.text(r, in.marker, min(max(sizeFrom(s.copy.Census.Sizes.Copy.IssueBytes, r.Float64()), 64), mixBodyMax))
 	}

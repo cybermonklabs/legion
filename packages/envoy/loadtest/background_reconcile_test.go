@@ -257,8 +257,10 @@ func (c backgroundCopy) insertDeliveryPullRequests(t *testing.T, first, n int, s
 // build's attribution rule are left unread and others stamped below it, which the server's pass then
 // lists (delivery.ListStalePullRequestHeads); the deliveries the intake could not store are copied,
 // each under a delivery id of its own; and read attribution inputs are marked stale, which the
-// server's pass then reads (delivery.ListUnreadAttributionPullRequests). A part whose B the copy
-// holds no done work to raise to stops the raise, naming the loop and the part, and marks nothing.
+// server's pass then reads (delivery.ListUnreadAttributionPullRequests). A partial or an unfetchable
+// pull request is not counted when its inputs are stale, nor marked when they are read. A part whose
+// B the copy holds no done work to raise to stops the raise, naming the loop and the part, and marks
+// nothing.
 func TestTheDeliveryReconcileIsRaisedPartByPart(t *testing.T) {
 	t.Parallel()
 	c := openBackgroundCopy(t)
@@ -271,6 +273,11 @@ func TestTheDeliveryReconcileIsRaisedPartByPart(t *testing.T) {
 	c.exec(t, `update pull_request_heads set attribution_rule = 0 where number = 2`)
 	c.exec(t, `insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action) values ('guid-1', 'notifications.github.acme.app.pr', '{"kind":"pr"}', 'pr', 'closed')`)
 	c.insertDeliveryPullRequests(t, 100, 1, "stale")
+	c.insertDeliveryPullRequests(t, 101, 1, "partial")
+	c.insertDeliveryPullRequests(t, 102, 1, "unfetchable")
+	c.insertDeliveryPullRequests(t, 103, 2, "read")
+	c.exec(t, `update delivery_pull_requests set partial = true where number = 103`)
+	c.exec(t, `update delivery_pull_requests set unfetchable_at = now() where number = 104`)
 	c.insertDeliveryPullRequests(t, 200, 10, "read")
 
 	c.run(t, backgroundPhaseBefore, "3", "-copy", copyFile(t, 10))

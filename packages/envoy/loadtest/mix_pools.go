@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -36,8 +37,12 @@ type mixPools struct {
 	uploadSizes   []int
 	targets       map[string]*mixTargetPool
 	specs         []string
-	dry           bool
-	read          bool
+	// specNext walks specs in their loaded order across every drawer, so a run's creates repeat
+	// no spec until each has gone once: two open issues of one spec refuse each other's create
+	// 409 POSSIBLE_DUPLICATE, which production's creates of distinct specs do not meet.
+	specNext *atomic.Uint64
+	dry      bool
+	read     bool
 }
 
 type mixDoc struct {

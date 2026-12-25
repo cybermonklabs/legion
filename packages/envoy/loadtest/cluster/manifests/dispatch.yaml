@@ -190,9 +190,10 @@ spec:
             - name: DISPATCH_PPROF_PORT
               value: "6060"
             # Only the copy logs its final envoy_dispatch_ prefix on clean shutdown so the judge
-            # retains the last observations of processes that exit between scrapes.
-            - name: DISPATCH_FINAL_METRICS_LOG
-              value: "1"
+            # retains the last observations of processes that exit between scrapes. The line is
+            # left out for a build whose envoy-dispatch settings does not list it (cluster.sh's
+            # migrate-probe), since a build refuses a DISPATCH_* setting it does not define.
+            - {name: DISPATCH_FINAL_METRICS_LOG, value: "__DISPATCH_FINAL_METRICS_LOG__"}
             - name: NATS_URLS
               value: nats://nats.__NAMESPACE__.svc:4222
             - name: ENVOY_ALLOW_REMOTE_NATS

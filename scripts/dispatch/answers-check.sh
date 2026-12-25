@@ -1,39 +1,48 @@
 #!/usr/bin/env bash
-# answers-check.sh: check an issue's implement-handoff answer table against its findings and
+# answers-check.sh: check an implement-handoff answer table against an issue's findings and
 # proposals documents and against the specs its answers name.
 #
 #   answers-check.sh -h | --help
-#   answers-check.sh --issue <KEY> [--table <file>] [--findings-version <n>]
-#                    [--proposals-version <n>]
+#   answers-check.sh --issue <KEY> [--table <file> | [--handoff-issue <KEY>] [--table-key <key>]]
+#                    [--findings-version <n>] [--proposals-version <n> | --no-proposals]
+#
+# The docs_answers form checks the `docs_answers` table of PARENT's implement handoff against the
+# findings document of FOLDED, an issue folded into PARENT that has no proposals document:
+#   answers-check.sh --issue <FOLDED> --handoff-issue <PARENT> --table-key docs_answers
+#                    --findings-version <n> --no-proposals
 #
 # The table is one JSON array of rows, each
 #   {"entry", "parent_answer", "answer", "evidence", "holders": [<link>...],
 #    "rejected_by": <link or null>}.
 # By default it is the `answers` array of the newest `implement` handoff of the issue
 # (`dispatch handoff-read --issue <KEY> --phase implement` prints a header line and then the JSON
-# body; the body's `answers` array is the table). With --table <file> the array is read from that
-# file instead, which is the array itself.
-# Both flags also accept --issue=KEY and --table=FILE.
+# body; the body's `answers` array is the table). --handoff-issue <KEY> reads that issue's handoff
+# instead, and --table-key <key> the body's `<key>` array instead. With --table <file> the array
+# is read from that file, which is the array itself; --table takes neither --handoff-issue nor
+# --table-key.
+# Each flag that takes a value also accepts the form --flag=value.
 #
 # The ids are every entry id of the issue's findings document at version 3 and proposals document
 # at version 2 (`dispatch doc-read --issue <KEY> --artifact findings-md --version 3`, and
 # `--artifact proposals-md --version 2`): each heading line `### <id>: ...` whose id starts `F-` or
 # `P-`. --findings-version <n> and --proposals-version <n> (each a positive whole number) read
-# other versions. Each id must have exactly one row; a row whose entry is in neither document is
-# refused.
+# other versions; --no-proposals reads the findings document alone, for an issue that has no
+# proposals document, and takes no --proposals-version. Each id must have exactly one row; a row
+# whose entry is in neither document is refused.
 #
 # Each row: `answer` and `evidence` are not empty, and neither holds the word PENDING (a row that
 # waits for a run is not answered; its fault is `pending: ` and the first 80 characters of its
 # evidence); a rejected answer (its `answer` or `parent_answer` begins "reject") must carry
 # `rejected_by`, a `dispatch://<KEY>/comment/<uuid>` link. Each Go test name the evidence holds
 # (`Test`, an upper-case letter, then letters, digits and `_`) must be declared as a top-level
-# function by a `_test.go` file of the working copy of the current directory's git repository that
-# git does not ignore, so run it at the head: a line of that file begins `func <Name>(` outside a
-# comment and a string literal, raw strings included. A name that no such file declares is the
-# fault `evidence names <Name>, which no test of the tree declares`. The repository is read once,
-# and only when a row names a test: `git grep --untracked -z` lists each such file that has a line
-# beginning `func <Name>(` for a named test, its names delimited by NUL, so a name may hold a
-# newline, and awk reads those files.
+# function by a `_test.go` file that the current directory's git repository tracks (an untracked
+# file is in no commit), outside any directory named `testdata` (the go command builds no test
+# there), as the working copy holds it, so run it at the head: a line of that file begins
+# `func <Name>(` outside a comment and a string literal, raw strings included. A name that no such
+# file declares is the fault `evidence names <Name>, which no test of the tree declares`. The
+# repository is read once, and only when a row names a test: `git grep -z` lists each such file
+# that has a line beginning `func <Name>(` for a named test, its names delimited by NUL, so a name
+# may hold a newline, and awk reads those files.
 # Each holder names the version the row read as the last part of its link, `@v<n>`; a holder
 # with no version is wrong. A holder has one of two forms:
 #   dispatch://<KEY>/spec#b-<block>@v<n>
@@ -61,7 +70,7 @@ prog=answers-check
 # usage MSG: a usage error. It names the fault and the command line, and exits 2.
 usage() {
   printf '%s: %s\n' "$prog" "$1" >&2
-  printf 'Usage: %s --issue <KEY> [--table <file>] [--findings-version <n>] [--proposals-version <n>]\n' "$prog" >&2
+  printf 'Usage: %s --issue <KEY> [--table <file> | [--handoff-issue <KEY>] [--table-key <key>]] [--findings-version <n>] [--proposals-version <n> | --no-proposals]\n' "$prog" >&2
   exit 2
 }
 
@@ -75,17 +84,23 @@ issue=
 table_file=
 have_table=false
 findings_version=3
-proposals_version=2
+read_proposals=true
+unset handoff_issue table_key proposals_version
 while [ $# -gt 0 ]; do
   case $1 in
     --issue) [ $# -ge 2 ] || usage "--issue needs a value"; issue=$2; shift 2 ;;
     --issue=*) issue=${1#--issue=}; shift ;;
     --table) [ $# -ge 2 ] || usage "--table needs a value"; table_file=$2; have_table=true; shift 2 ;;
     --table=*) table_file=${1#--table=}; have_table=true; shift ;;
+    --handoff-issue) [ $# -ge 2 ] || usage "--handoff-issue needs a value"; handoff_issue=$2; shift 2 ;;
+    --handoff-issue=*) handoff_issue=${1#--handoff-issue=}; shift ;;
+    --table-key) [ $# -ge 2 ] || usage "--table-key needs a value"; table_key=$2; shift 2 ;;
+    --table-key=*) table_key=${1#--table-key=}; shift ;;
     --findings-version) [ $# -ge 2 ] || usage "--findings-version needs a value"; findings_version=$2; shift 2 ;;
     --findings-version=*) findings_version=${1#--findings-version=}; shift ;;
     --proposals-version) [ $# -ge 2 ] || usage "--proposals-version needs a value"; proposals_version=$2; shift 2 ;;
     --proposals-version=*) proposals_version=${1#--proposals-version=}; shift ;;
+    --no-proposals) read_proposals=false; shift ;;
     -h | --help)
       sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'
       exit 0
@@ -94,10 +109,20 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$issue" ] || usage "--issue <KEY> is required"
+if "$have_table" && [ -n "${handoff_issue+set}${table_key+set}" ]; then
+  usage "--table reads the table from a file, so it takes neither --handoff-issue nor --table-key"
+fi
+handoff_issue=${handoff_issue-$issue}
+table_key=${table_key-answers}
 [[ $findings_version =~ ^[1-9][0-9]*$ ]] ||
   usage "--findings-version must be a positive whole number, not '$findings_version'"
-[[ $proposals_version =~ ^[1-9][0-9]*$ ]] ||
-  usage "--proposals-version must be a positive whole number, not '$proposals_version'"
+if "$read_proposals"; then
+  proposals_version=${proposals_version-2}
+  [[ $proposals_version =~ ^[1-9][0-9]*$ ]] ||
+    usage "--proposals-version must be a positive whole number, not '$proposals_version'"
+elif [ -n "${proposals_version+set}" ]; then
+  usage "--no-proposals reads no proposals document, so it takes no --proposals-version"
+fi
 
 # ---- the table ------------------------------------------------------------------------------
 
@@ -109,13 +134,13 @@ if "$have_table"; then
     die_read "table file is not readable JSON: $table_file: $table_json"
   fi
 else
-  if ! handoff=$(dispatch handoff-read --issue "$issue" --phase implement 2>&1); then
-    die_read "dispatch handoff-read --issue $issue --phase implement failed: $handoff"
+  if ! handoff=$(dispatch handoff-read --issue "$handoff_issue" --phase implement 2>&1); then
+    die_read "dispatch handoff-read --issue $handoff_issue --phase implement failed: $handoff"
   fi
   # The command prints a header line and then the JSON body; the body is the rest.
   body=${handoff#*$'\n'}
-  if ! table_json=$(jq -ce '.answers' <<<"$body" 2>&1); then
-    die_read "the implement handoff of $issue has no readable JSON answers array: $table_json"
+  if ! table_json=$(jq -ce --arg key "$table_key" '.[$key]' <<<"$body" 2>&1); then
+    die_read "the implement handoff of $handoff_issue has no readable JSON $table_key array: $table_json"
   fi
 fi
 if [ "$(jq -r 'type' <<<"$table_json" 2>/dev/null)" != array ]; then
@@ -158,7 +183,9 @@ doc_ids_of() {
 declare -a doc_ids=()
 declare -A is_doc_id=()
 doc_ids_of findings-md "$findings_version"
-doc_ids_of proposals-md "$proposals_version"
+if "$read_proposals"; then
+  doc_ids_of proposals-md "$proposals_version"
+fi
 
 # ---- the rows -------------------------------------------------------------------------------
 
@@ -309,16 +336,17 @@ go_test_decls() {
   ' "$@"
 }
 
-# read_tree_tests NAME...: fill tree_test with each Go test that a `_test.go` file of the working
-# copy of the current directory's repository, one git does not ignore, declares (go_test_decls),
-# reading only the files that have a line beginning `func <NAME>(` for a NAME. A failed read (as
-# outside a repository) exits 2.
+# read_tree_tests NAME...: fill tree_test with each Go test that a `_test.go` file the current
+# directory's repository tracks, outside any `testdata` directory, declares in the working copy
+# (go_test_decls), reading only the files that have a line beginning `func <NAME>(` for a NAME. A
+# failed read (as outside a repository) exits 2.
 read_tree_tests() {
   local names out name rc
   local -a files=()
   printf -v names '%s|' "$@"
-  mapfile -d '' -t files < <(git grep --untracked --no-color --no-full-name -l -z \
-    -E "^func[[:space:]]+(${names%|})[[:space:]]*\\(" -- ':(top)*_test.go')
+  mapfile -d '' -t files < <(git grep --no-color --no-full-name -l -z \
+    -E "^func[[:space:]]+(${names%|})[[:space:]]*\\(" \
+    -- ':(top)*_test.go' ':(top,exclude,glob)**/testdata/**')
   wait "$!"
   rc=$?
   [ "$rc" -le 1 ] || die_read "git grep for the Go tests of the repository at $PWD failed (exit $rc)"

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -148,5 +149,40 @@ func TestAReplayedSpecCarriesACopiedSpecsText(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestTheReplaysCreatesTakeEachCopiedSpecOnceBeforeAnyTwice: the replay's issue creates draw the
+// copy's closed specs in their loaded order, whatever the drawer's random state, so 20 creates
+// over a pool of 20 specs carry each spec once and the 21st carries the first again. Two open
+// issues of one spec would refuse each other's create 409 POSSIBLE_DUPLICATE.
+func TestTheReplaysCreatesTakeEachCopiedSpecOnceBeforeAnyTwice(t *testing.T) {
+	t.Parallel()
+	r := mixRoute{Method: http.MethodPost, Route: "/api/v1/issues", Family: classifyRoute(http.MethodPost, "/api/v1/issues").Family, Kind: kindWrite,
+		RequestsPerDay: 1000, Basis: mixBasisExact, Statuses: landing, CallerKinds: map[string]float64{accesslog.KindSession: 1000}, AnswerBytes: mixBytes{P50: 100, P95: 200}}
+	doc := mixDocument{Schema: mixSchema, Routes: []mixRoute{r}}
+	rec := copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 2}},
+		WriteTargets: copyWriteTargets{Targets: []copyWriteTarget{{EventType: evIssueCreated, Project: "ED", Count: 1}}}}
+	pools := dryMixPools(16)
+	for i := range 20 {
+		pools.specs = append(pools.specs, "# Spec "+strconv.Itoa(i)+"\n\nThe queue's side "+strconv.Itoa(i)+".\n")
+	}
+	pools.specNext = new(atomic.Uint64)
+	s, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7}, doc, "", rec, "", pools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := newMixDrawer(s, []string{traceSession}, 7159, func() int64 { return 1 })
+	rng := rand.New(rand.NewPCG(3, 9))
+	seen := map[string]int{}
+	for i := range len(pools.specs) + 1 {
+		spec, _ := d.draw(rng).body.(map[string]any)["spec"].(string)
+		if first, again := seen[spec]; again && i < len(pools.specs) {
+			t.Fatalf("create %d carried the spec of create %d before each of the %d specs had gone once: %q", i+1, first+1, len(pools.specs), spec)
+		}
+		seen[spec] = i
+	}
+	if len(seen) != len(pools.specs) {
+		t.Fatalf("%d creates carried %d distinct specs, want the pool's %d", len(pools.specs)+1, len(seen), len(pools.specs))
 	}
 }

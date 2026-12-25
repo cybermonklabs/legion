@@ -87,6 +87,7 @@ jq -n '{phase: "start", multiple: 1, at: "2026-12-20T10:00:00Z", loops: [{loop: 
 replay_mix_setup "$tmp/root-prewindow" --layout split --api-replicas 2 --github-fake sample --github-fake-image "$fake_image" \
   --merge-window-no-record "the test's merge window worker has no record of the day"
 split_pods
+export FAKE_FAST_SLEEP="$FAKE_FAST_SLEEP 1 10"
 hook=$(jq -r .secrets.github_webhook_secret "$run_dir/state.json")
 { jq '.github_fake.merge_group_cancels = "cybermonklabs/legion/ci.yaml"' "$run_dir/state.json" >"$tmp/prewindow-state.json" &&
   mv "$tmp/prewindow-state.json" "$run_dir/state.json"; } || fail "could not name the copy's merge-group cancel in state.json"
