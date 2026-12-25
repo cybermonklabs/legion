@@ -1,0 +1,119 @@
+name: Exact-head checkout timing proof
+on:
+  push:
+    branches: [scratch/ci-checkout-pair-6469]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  checkout-pair:
+    name: Checkout ${{ matrix.order }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [filtered-first, unfiltered-first]
+    env:
+      PROOF_ORDER: ${{ matrix.order }}
+      EXPECTED_HEAD: 56a0aa616bc15cff0a7937bef8ce86b24e3a1ced
+      PR_BASE: 3f670058875b23225304324b64a540573f77a738
+      EXPECTED_BASE: 59eefbc559464a5cf549724df2c9c907b5c99e5a
+    steps:
+      - name: Prepare private trace files
+        shell: bash
+        run: |
+          install -m 0600 /dev/null "$RUNNER_TEMP/checkout-first.trace"
+          install -m 0600 /dev/null "$RUNNER_TEMP/checkout-second.trace"
+          printf 'CHECKOUT_RUNNER order=%s image=%s version=%s git=%s cpu=%s\n' "$PROOF_ORDER" "$ImageOS" "$ImageVersion" "$(git --version)" "$(nproc)"
+          df -B1 .
+      - name: Check out first arm
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_TRACE2_EVENT: ${{ runner.temp }}/checkout-first.trace
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          path: first
+          fetch-depth: 1
+          filter: ${{ matrix.order == 'filtered-first' && 'blob:none' || '' }}
+          persist-credentials: false
+      - name: Check out second arm
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_TRACE2_EVENT: ${{ runner.temp }}/checkout-second.trace
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          path: second
+          fetch-depth: 1
+          filter: ${{ matrix.order == 'unfiltered-first' && 'blob:none' || '' }}
+          persist-credentials: false
+      - name: Verify checkout traces and comparison base parity
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import time
+
+          head, pr_base, expected_base = [os.environ[name] for name in ('EXPECTED_HEAD', 'PR_BASE', 'EXPECTED_BASE')]
+          filtered_first = os.environ['PROOF_ORDER'] == 'filtered-first'
+          traces = [Path(os.environ['RUNNER_TEMP']) / f'checkout-{slot}.trace' for slot in ('first', 'second')]
+          summaries = []
+          try:
+              for trace, filtered in zip(traces, (filtered_first, not filtered_first)):
+                  events = [json.loads(line) for line in trace.read_text().splitlines()]
+                  starts = {row['sid']: row['argv'] for row in events if row['event'] == 'start'}
+                  exits = {row['sid']: row for row in events if row['event'] == 'exit'}
+                  checkout, = [sid for sid, argv in starts.items() if argv[1:3] == ['checkout', '--progress']]
+                  fetch, = [sid for sid, argv in starts.items() if 'fetch' in argv[1:] and '--depth=1' in argv]
+                  assert filtered == ('--filter=blob:none' in starts[fetch])
+                  nested = [sid for sid, argv in starts.items() if sid.startswith(checkout + '/')
+                            and 'fetch' in argv[1:] and '--stdin' in argv]
+                  assert len(nested) == int(filtered), 'Missing deferred blob fetch or unexpected fetch in unfiltered checkout'
+                  assert all(exits[sid]['code'] == 0 for sid in (fetch, checkout, *nested))
+                  summaries.append((filtered, exits[fetch]['t_abs'], exits[checkout]['t_abs'],
+                                    sum(exits[sid]['t_abs'] for sid in nested)))
+          finally:
+              for trace in traces:
+                  trace.unlink(missing_ok=True)
+
+          def git(tree, *args):
+              return subprocess.check_output(['git', '-C', tree, *args])
+
+          def index(tree, revision):
+              assert git(tree, 'rev-parse', 'HEAD').decode().strip() == revision
+              assert not git(tree, 'status', '--porcelain', '--untracked-files=no')
+              entries = git(tree, 'ls-files', '-z', '--stage')
+              count = entries.count(b'\0')
+              assert count > 40000
+              return count, hashlib.sha256(entries).hexdigest()
+
+          receipts = []
+          for slot, (filtered, fetch_s, checkout_s, nested_s) in zip(('first', 'second'), summaries):
+              assert git(slot, 'rev-parse', '--is-shallow-repository').strip() == b'true'
+              head_index = index(slot, head)
+              start = time.monotonic()
+              git(slot, '-c', 'protocol.version=2', 'fetch', '--no-tags', '--unshallow', '--filter=blob:none',
+                  'origin', head, f'+{pr_base}:refs/remotes/origin/main')
+              base = git(slot, 'merge-base', 'HEAD', pr_base).decode().strip()
+              assert base == expected_base
+              assert git(slot, 'rev-parse', '--is-shallow-repository').strip() == b'false'
+              history_s = time.monotonic() - start
+              start = time.monotonic()
+              base_dir = str(Path(os.environ['RUNNER_TEMP']) / f'base-{slot}')
+              git(slot, 'worktree', 'add', '--quiet', '--detach', base_dir, base)
+              base_tree_s = time.monotonic() - start
+              base_index = index(base_dir, base)
+              receipts.append((head_index, base_index))
+              print(f'CHECKOUT_TIMING slot={slot} filtered={filtered} initial_fetch_s={fetch_s:.6f} checkout_s={checkout_s:.6f} deferred_blob_s={nested_s:.6f} history_s={history_s:.6f} base_tree_s={base_tree_s:.6f}', flush=True)
+              print(f'CHECKOUT_CONTENTS slot={slot} head={head} files={head_index[0]} index={head_index[1]} base={base} files={base_index[0]} base_index={base_index[1]}', flush=True)
+          assert receipts[0] == receipts[1]
+          PY
+      - name: Remove local trace files even if checkout failed
+        if: always()
+        shell: bash
+        run: rm -f -- "$RUNNER_TEMP/checkout-first.trace" "$RUNNER_TEMP/checkout-second.trace"
