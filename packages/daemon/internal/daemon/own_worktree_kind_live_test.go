@@ -643,7 +643,7 @@ func (p *ownWorktreeRun) run(out string) {
 	p.standin.script(p.token("b"), "b", "", []issueCreateStep{ownWorktreeWhereStep("where-3")})
 	p.report("b", report.Facts{Summary: "b's first attempt is done.", Commit: p.revision, Body: fmt.Sprintf(`{"head":%q}`, p.revision)})
 	p.report("c", report.Facts{Summary: "b's first attempt fails on purpose.", Verdict: "fail", FailedTasks: []string{"b"},
-		Body: "The case fails b's first attempt so that b gets its next attempt."})
+		Body: fmt.Sprintf(`{"head":%q}`, p.revision)})
 	var next ownWorktreeProcess
 	r.await("b's next attempt to launch", ownWorktreeStart, func() bool {
 		attempt, current := p.currentAttempt("b", p.snapshot())
