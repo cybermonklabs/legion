@@ -17,9 +17,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -557,5 +559,198 @@ func assertDaemonSettlementParentHeld(t *testing.T, pool *store.Pool, parent, ch
 	read := recordOf(t, pool, record.NewStore(), parent)
 	if read.Phase != phase.AwaitingChildren || read.ChildrenWait == nil || !slices.Equal(read.ChildrenWait.Children, []string{child}) {
 		t.Fatalf("%s stands at %s with wait %+v, want awaiting_children for %s", parent, read.Phase, read.ChildrenWait, child)
+	}
+}
+
+func TestATaskWaitKeepsTheIssueSlotUntilTheOtherTasksWait(t *testing.T) {
+	t.Parallel()
+	r := newLeftRig(t)
+	issue := record.Issue{Key: leftRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: leftRoot, Title: "Task waits", Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+		Rank: "U", HandedOver: true, LastDispatchSeq: 5}
+	r.put(issue)
+	holdSlot(t, r.pool, leftRoot)
+	steps := []stepplan.Step{{Role: "implementer"}}
+	tasks := []stepplan.Task{
+		{ID: "dependencies", Text: "Update dependencies.", Steps: steps},
+		{ID: "package", Text: "Update the package.", Steps: steps},
+		{ID: "checks", Text: "Update the checks.", Steps: steps},
+		{ID: "integrate", Text: "Integrate the three changes.", Steps: steps,
+			Needs: []string{"dependencies", "package", "checks"}, Merges: true},
+	}
+	applyFact(t, r.pool, "api", "give-wait-plan", intake.PlanGiven{Issue: leftRoot, Generation: 1,
+		GivenBy: mustClaimToken(t, leftRoot, claim.RoleArchitect), Plan: stepplan.Plan{ArtifactID: "wait-plan", Version: 1, Tasks: tasks}}, r.engine)
+	if err := store.TransactScoped(r.engine.OpenFact(r.ctx), r.pool, "start the waiting plan's first steps", treelock.Exclusive(),
+		func(ctx context.Context, tx pgx.Tx) error {
+			if err := r.engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
+				return err
+			}
+			return r.engine.SettleFact(ctx, tx)
+		}); err != nil {
+		t.Fatalf("start the plan's first steps: %v", err)
+	}
+	if held := slotHolders(t, r.pool); !slices.Equal(held, []string{leftRoot}) {
+		t.Fatalf("slot holders before declaring any waits = %v, want [%s]", held, leftRoot)
+	}
+	if starts := entryStartRows(t, r.pool, leftRoot); len(starts) != 3 {
+		t.Fatalf("the plan queued %d starts, want one per independent task while integrate waits for its inputs", len(starts))
+	}
+	deps := r.takeWaitSlotStart("dependencies")
+	pack := r.takeWaitSlotStart("package")
+	due := r.waitSlotStart("checks")
+	_, runnable := r.waitSlotDueRow(due.row.ID)
+	if _, found := r.sup.Machine(due.token); found || !runnable {
+		t.Fatalf("checks before the wait has a claim %t and runnable start %t (row %d); want a runnable start and no claim yet", found, runnable, due.row.ID)
+	}
+
+	r.declareTaskWait(deps)
+	r.requireTaskWaits("dependencies")
+	if working := r.machine(pack.token).Claim(); working.State != supervise.StateWorking {
+		t.Fatalf("package's claim is %s after dependencies declared a wait, want it still in its turn", working.State)
+	}
+	if held := slotHolders(t, r.pool); !slices.Contains(held, leftRoot) {
+		t.Errorf("%s returned its admission slot after dependencies declared a wait while package was in a turn and checks had a step due; slot holders = %v, releasedForWaitAt = %v",
+			leftRoot, held, r.issue(leftRoot).ReleasedForWaitAt)
+	}
+	due = r.waitSlotStart("checks")
+	if _, ready := r.waitSlotDueRow(due.row.ID); !ready {
+		_, claimed := r.sup.Machine(due.token)
+		t.Fatalf("checks' queued start row %d is blocked from worker dispatch after dependencies declared a wait; claim %s exists = %t, launches = %d",
+			due.row.ID, due.token, claimed, launchesOfToken(r.rt, due.token))
+	}
+
+	r.declareTaskWait(pack)
+	r.requireTaskWaits("dependencies", "package")
+	if held := slotHolders(t, r.pool); !slices.Contains(held, leftRoot) {
+		t.Errorf("%s returned its admission slot with checks still due after both other workers declared waits; slot holders = %v", leftRoot, held)
+	}
+	checks := r.takeWaitSlotStart("checks")
+	r.declareTaskWait(checks)
+	r.requireTaskWaits("checks", "dependencies", "package")
+	if held, released := slotHolders(t, r.pool), r.issue(leftRoot).ReleasedForWaitAt; slices.Contains(held, leftRoot) || released == nil {
+		t.Fatalf("%s did not return its admission slot after checks, its last live task, declared a wait; slot holders = %v, releasedForWaitAt = %v",
+			leftRoot, held, released)
+	}
+}
+
+type waitSlotStart struct {
+	entryStartRow
+	token claim.Token
+}
+
+func (r *leftRig) waitSlotStart(task string) waitSlotStart {
+	r.t.Helper()
+	for _, start := range entryStartRows(r.t, r.pool, leftRoot) {
+		if start.request.PlanTask != task {
+			continue
+		}
+		token, err := start.request.ClaimOf("legion", leftRoot)
+		if err != nil || !start.request.NeedsSlot || start.request.Entry == 0 {
+			r.t.Fatalf("task %s start row %d: claim %s (%v), needs slot %t, entry %d; want a worker start with a slot and entry",
+				task, start.row.ID, token, err, start.request.NeedsSlot, start.request.Entry)
+		}
+		return waitSlotStart{entryStartRow: start, token: token}
+	}
+	r.t.Fatalf("task %s has no queued worker start", task)
+	return waitSlotStart{}
+}
+
+func (r *leftRig) waitSlotDueRow(id int64) (record.OutboxRow, bool) {
+	r.t.Helper()
+	rows, err := r.runner.listDue(r.ctx, leftRoot, []record.OutboxKind{record.OutboxKindSupervise}, r.clock.Now())
+	if err != nil {
+		r.t.Fatalf("read runnable worker starts: %v", err)
+	}
+	index := slices.IndexFunc(rows, func(row record.OutboxRow) bool { return row.ID == id })
+	if index == -1 {
+		return record.OutboxRow{}, false
+	}
+	return rows[index], true
+}
+
+type waitSlotWorker struct {
+	token    claim.Token
+	task     string
+	session  string
+	secret   string
+	delivery string
+	entry    int64
+}
+
+func (r *leftRig) takeWaitSlotStart(task string) waitSlotWorker {
+	r.t.Helper()
+	start := r.waitSlotStart(task)
+	row, due := r.waitSlotDueRow(start.row.ID)
+	if !due {
+		r.t.Fatalf("%s's start row %d is blocked from worker dispatch; slot holders = %v", task, start.row.ID, slotHolders(r.t, r.pool))
+	}
+	_, agent, _ := start.token.Cut()
+	token := r.token(leftRoot, claim.Role(agent))
+	if err := r.runner.runRow(r.ctx, row); err != nil {
+		r.t.Fatalf("execute %s's start row %d: %v", task, row.ID, err)
+	}
+	r.settle()
+	if spawnsOfToken(r.rt, token) != 1 {
+		r.t.Fatalf("start row %d did not launch %s's worker %s exactly once", start.row.ID, task, token)
+	}
+	session := "ses-wait-" + task
+	secret := r.registersThroughTheAPI(token, session)
+	held := r.machine(token).Claim()
+	prompts := r.conns[token].Prompts()
+	if held.Pending == nil || held.Pending.PlanTask != task || held.Pending.Entry != start.request.Entry ||
+		len(prompts) != 1 || prompts[0].DeliveryID != held.Pending.ID {
+		r.t.Fatalf("%s's claim %s has pending delivery %+v and %d prompts; want its own entry %d delivered to the worker",
+			task, token, held.Pending, len(prompts), start.request.Entry)
+	}
+	delivery := held.Pending.ID
+	r.must(token, supervise.StreamTurnStart{Claim: token, DeliveryID: delivery})
+	if got := r.machine(token).Claim(); got.State != supervise.StateWorking || got.GivenEntry != start.request.Entry {
+		r.t.Fatalf("%s's worker %s is %s with given entry %d, want a turn on entry %d", task, token, got.State, got.GivenEntry, start.request.Entry)
+	}
+	return waitSlotWorker{token: token, task: task, session: session, secret: secret, delivery: delivery, entry: start.request.Entry}
+}
+
+func (r *leftRig) declareTaskWait(worker waitSlotWorker) {
+	r.t.Helper()
+	reply := r.call(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{ClaimToken: worker.token, SessionID: worker.session,
+		Secret: worker.secret, WaitingOn: "An external check", WakeAt: r.clock.Now().Add(time.Hour).UTC().Format(time.RFC3339)}, "")
+	if reply.Code != http.StatusOK {
+		r.t.Fatalf("declare a wait for %s: status %d, body %s", worker.task, reply.Code, reply.Body)
+	}
+	var answer api.WaitResponse
+	if err := json.Unmarshal(reply.Body.Bytes(), &answer); err != nil {
+		r.t.Fatalf("decode %s's declared wait: %v", worker.task, err)
+	}
+	if w := answer.Wait; w == nil || w.ID == "" || w.Task != worker.task || w.Position != 1 || w.TakenEntry != worker.entry || w.Claim != worker.token {
+		r.t.Fatalf("%s's declaration recorded %+v, want a wait on step 1 at entry %d on %s", worker.task, w, worker.entry, worker.token)
+	}
+	r.must(worker.token, supervise.StreamPromptResult{Claim: worker.token, DeliveryID: worker.delivery, AgentInvoked: true})
+	r.must(worker.token, supervise.StreamTurnEnd{Claim: worker.token})
+	if got := r.machine(worker.token).Claim(); got.State != supervise.StateIdle {
+		r.t.Fatalf("%s's worker is %s after declaring its wait and ending its turn, want idle", worker.task, got.State)
+	}
+	r.admitPass()
+}
+
+func (r *leftRig) requireTaskWaits(want ...string) {
+	r.t.Helper()
+	var waiting []string
+	if err := store.TransactWith(r.ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		runs, err := r.records.OpenRuns(ctx, tx, []string{leftRoot})
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			if run.Wait != nil && run.Wait.EndedAt == nil {
+				waiting = append(waiting, run.Ref.Task().String())
+			}
+		}
+		return nil
+	}); err != nil {
+		r.t.Fatalf("read the tasks' stored waits: %v", err)
+	}
+	slices.Sort(waiting)
+	if !slices.Equal(waiting, want) {
+		r.t.Fatalf("the plan has open waits on %v, want %v", waiting, want)
 	}
 }

@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -25,13 +26,10 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 	if err != nil {
 		return nil, nil, err
 	}
-	standing := make(map[string]RunWait)
+	waiting := make(map[string][]Run)
 	for _, run := range open {
 		issue, ours := byKey[run.Ref.Issue()]
 		if !ours || run.Wait == nil {
-			continue
-		}
-		if _, kept := standing[issue.Key]; kept {
 			continue
 		}
 		cause, err := WaitEndCause(ctx, store, tx, issue, run)
@@ -39,12 +37,16 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 			return nil, nil, err
 		}
 		if cause == "" {
-			standing[issue.Key] = *run.Wait
+			waiting[issue.Key] = append(waiting[issue.Key], run)
 		}
 	}
+	standing := make(map[string]RunWait, len(waiting))
 	var released []string
 	for _, issue := range issues {
-		if _, waits := standing[issue.Key]; issue.ReleasedForWaitAt != nil && !waits {
+		runs := waiting[issue.Key]
+		if len(runs) != 0 && !hasOtherTaskWork(issue, runs) {
+			standing[issue.Key] = *runs[0].Wait
+		} else if issue.ReleasedForWaitAt != nil {
 			released = append(released, issue.Key)
 		}
 	}
@@ -63,4 +65,22 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 		}
 	}
 	return standing, returns, nil
+}
+
+func hasOtherTaskWork(issue Issue, waiting []Run) bool {
+	if issue.Hold != nil {
+		return false
+	}
+	for _, step := range issue.Running {
+		if step.Held {
+			continue
+		}
+		if _, waits := RunOfStep(waiting, issue.Key, step); waits {
+			continue
+		}
+		if slices.ContainsFunc(waiting, func(run Run) bool { return run.Ref.Task().String() != step.Task }) {
+			return true
+		}
+	}
+	return false
 }
