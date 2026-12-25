@@ -988,6 +988,29 @@ func TestReadJUnitSeparatesSuiteMetadataFromCaseOutcomes(t *testing.T) {
 	}
 }
 
+func TestReadJUnitDiscoversCasesOnlyInReportStructure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, xml, testcase string
+	}{
+		{"a suite in captured output supplies no cases", `<testsuite><system-out><TestSuite><TestCase name="case"/></TestSuite></system-out></testsuite>`, ""},
+		{"captured suite outcomes do not affect the real case", `<testsuite><system-out><TestSuite status="notrun"/></system-out><testcase name="real"/></testsuite>`, "real"},
+		{"captured testcases inside the real case are not outcomes", `<testsuite><testcase name="real"><system-out><TestCase name="fake"><failure/></TestCase></system-out></testcase></testsuite>`, "real"},
+		{"a suite in the report list supplies its cases", `<testsuites><TestSuite><TestCase name="real"/></TestSuite></testsuites>`, "real"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var want []junitCase
+			if tc.testcase != "" {
+				want = []junitCase{{Name: tc.testcase, Status: "PASSED"}}
+			}
+			cases, err := readJUnit([]byte(tc.xml))
+			if err != nil || !slices.Equal(cases, want) {
+				t.Fatalf("read %+v, %v; want %+v and no gap", cases, err, want)
+			}
+		})
+	}
+}
+
 func TestReadJUnitOutcomeNeedsKnownValue(t *testing.T) {
 	t.Parallel()
 	for _, field := range []string{"status", "result"} {

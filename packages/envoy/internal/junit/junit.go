@@ -44,23 +44,26 @@ func Parse(raw []byte) ([]Case, error) {
 				}
 				root = true
 			}
-			if name == "testsuite" || name == "testsuites" {
+			switch name {
+			case "testsuite", "testsuites":
 				if err := validateSuiteOutcomes(element); err != nil {
 					return nil, err
 				}
-			}
-			if name != "testcase" {
 				parents = append(parents, name)
-				continue
+			case "testcase":
+				if parents[len(parents)-1] != "testsuite" {
+					return nil, errors.New("the report contains a JUnit testcase outside a suite")
+				}
+				c, err := readCase(decoder, element)
+				if err != nil {
+					return nil, err
+				}
+				cases = append(cases, c)
+			default:
+				if err := discardElement(decoder); err != nil {
+					return nil, fmt.Errorf("unreadable JUnit <%s>: %w", element.Name.Local, err)
+				}
 			}
-			if parents[len(parents)-1] != "testsuite" {
-				return nil, errors.New("the report contains a JUnit testcase outside a suite")
-			}
-			c, err := readCase(decoder, element)
-			if err != nil {
-				return nil, err
-			}
-			cases = append(cases, c)
 		case xml.EndElement:
 			parents = parents[:len(parents)-1]
 		case xml.CharData:
@@ -69,6 +72,23 @@ func Parse(raw []byte) ([]Case, error) {
 			}
 		}
 	}
+}
+
+// discardElement checks the XML in metadata and output without interpreting its contents.
+func discardElement(decoder *xml.Decoder) error {
+	for depth := 1; depth > 0; {
+		token, err := nextToken(decoder)
+		if err != nil {
+			return err
+		}
+		switch token.(type) {
+		case xml.StartElement:
+			depth++
+		case xml.EndElement:
+			depth--
+		}
+	}
+	return nil
 }
 
 func nextToken(decoder *xml.Decoder) (xml.Token, error) {
@@ -171,11 +191,10 @@ func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
 		switch element := token.(type) {
 		case xml.StartElement:
 			name := localName(element.Name)
-			if name == "testcase" {
-				return Case{}, errors.New("the report contains a nested JUnit testcase")
-			}
 			if depth == 1 {
 				switch name {
+				case "testcase":
+					return Case{}, errors.New("the report contains a nested JUnit testcase")
 				case "failure", "error":
 					failed = true
 				case "skipped", "disabled":
