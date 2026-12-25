@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The `deep-worker` agent reads Actions runs, jobs and steps with `tq sql` from `events.ci_runs_public` and `events.ci_jobs_public`, and asks GitHub only for a log, an artifact or a run older than the store.
+  The `deep-worker`, `goal-red-team`, `plan-reviewer`, `spec-reviewer`, `thermonuclear-code-quality` and `thermonuclear-deep-review` agents read finished Actions runs and jobs with `tq sql` from `events.ci_runs_public` and `events.ci_jobs_public`, and read a running run once from GitHub, since the store holds a run only from its completion.
 time: 2026-12-25T03:45:30Z
 custom:
     Issue: INFRA-3663
