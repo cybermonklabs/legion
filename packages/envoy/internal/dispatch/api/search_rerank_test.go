@@ -115,40 +115,16 @@ func TestSearchReranksBeforePaginationAndKeepsOrderOnFailure(t *testing.T) {
 func TestSearchRerankInputFollowsAnItemTheIndexHasNotCaughtUpWith(t *testing.T) {
 	const word = "quillmarrow"
 	const removed = "PRIVY-1"
+	const spec = "The survey counts every lantern of the shore."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{word: queryVector()}}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		embedder: embedder, searchItemsWorkerRuns: true,
 	})
 	ctx := t.Context()
-	issue := createInteractionIssue(t, handler, "STALE", "A "+word+" survey", "")
+	issue := createInteractionIssue(t, handler, "STALE", "A "+word+" survey", spec)
 	comment := searchComment(t, handler, issue.Key, "alice", "A comment of the "+word+" naming "+removed+".")
 	message := searchIssueMessage(t, handler, issue.Key, "alice", "A message of the "+word+" naming "+removed+".")
 	drainSearchItems(t, ctx, database)
-
-	requireEdit(t, "drop the key from the comment", editCommentAs(t, handler, comment, "A comment of the "+word+" naming nothing.", nil, nil))
-	editIssueMessage(t, handler, message, "A message of the "+word+" naming nothing.", "alice")
-	if _, err := database.Pool.Exec(ctx,
-		`update issues set title = $2, updated_at = now() where key = $1`, issue.Key, "A "+word+" survey, renamed"); err != nil {
-		t.Fatalf("rewrite the issue's title: %v", err)
-	}
-	for kind, id := range map[string]string{"comment": comment, "message": message, "issue": issue.Key} {
-		var queued int
-		if err := database.Pool.QueryRow(ctx,
-			`select count(*) from search_items_queue where kind = $1 and item_id = $2`, kind, id).Scan(&queued); err != nil {
-			t.Fatalf("count the queue rows of the %s %s: %v", kind, id, err)
-		}
-		if queued == 0 {
-			t.Fatalf("search_items_queue holds no row of the written %s %s, so nothing is behind the item and this probe decides nothing", kind, id)
-		}
-	}
-	var indexed int
-	if err := database.Pool.QueryRow(ctx,
-		`select count(*) from search_items where text like '%' || $1 || '%'`, removed).Scan(&indexed); err != nil {
-		t.Fatalf("count the indexed rows that still hold %s: %v", removed, err)
-	}
-	if indexed != 2 {
-		t.Fatalf("search_items holds %d rows naming %s; want the comment's and the message's, the rows the worker has not rewritten", indexed, removed)
-	}
 
 	var sent []rerank.Input
 	served.deps.SearchReranking = SearchReranking{
@@ -162,30 +138,111 @@ func TestSearchRerankInputFollowsAnItemTheIndexHasNotCaughtUpWith(t *testing.T) 
 			return order, nil
 		}),
 	}
-	page := searchResponse(t, handler, url.Values{"q": {word}}.Encode())
-	if page.RerankFallback != "" || len(page.Results) < 3 {
-		t.Fatalf("want the issue, its comment and its message reranked: %+v", page)
-	}
-	texts := map[string]string{}
-	for _, input := range sent {
-		texts[input.Kind] = input.Text
-	}
-	for _, kind := range []string{"issue", "comment", "message"} {
-		if _, found := texts[kind]; !found {
-			t.Fatalf("the provider got no %s among %+v", kind, sent)
+	providerTexts := func(t *testing.T) map[string]string {
+		t.Helper()
+		sent = nil
+		page := searchResponse(t, handler, url.Values{"q": {word}}.Encode())
+		if page.RerankFallback != "" || len(page.Results) < 3 {
+			t.Fatalf("want the issue, its comment and its message reranked: %+v", page)
 		}
-		if strings.Contains(texts[kind], removed) {
-			t.Errorf("the provider's %s text holds %s, which the answer no longer shows: %q", kind, removed, texts[kind])
+		texts := map[string]string{}
+		for _, input := range sent {
+			texts[input.Kind] = input.Text
+		}
+		for _, kind := range []string{"issue", "comment", "message"} {
+			if _, found := texts[kind]; !found {
+				t.Fatalf("the provider got no %s among %+v", kind, sent)
+			}
+		}
+		return texts
+	}
+	requireQueued := func(t *testing.T, kind, id string, want bool) {
+		t.Helper()
+		var queued int
+		if err := database.Pool.QueryRow(ctx,
+			`select count(*) from search_items_queue where kind = $1 and item_id = $2`, kind, id).Scan(&queued); err != nil {
+			t.Fatalf("count the queue rows of the %s %s: %v", kind, id, err)
+		}
+		if (queued > 0) != want {
+			t.Fatalf("the %s %s has %d queue rows; want %v, so this probe decides something", kind, id, queued, want)
 		}
 	}
-	if want := "A " + word + " survey, renamed"; texts["issue"] != want {
-		t.Errorf("the provider's issue text is %q; want the issue's own title %q, since its indexed row is older than the issue", texts["issue"], want)
-	}
-	for _, kind := range []string{"comment", "message"} {
-		if !strings.Contains(texts[kind], "naming nothing") {
-			t.Errorf("the provider's %s text is %q; want the written text the answer is cut from", kind, texts[kind])
+
+	t.Run("an indexed row the worker built from the current text carries the issue's own text", func(t *testing.T) {
+		requireQueued(t, "issue", issue.Key, false)
+		if texts := providerTexts(t); !strings.Contains(texts["issue"], "lantern") {
+			t.Errorf("the provider's issue text is %q; want the indexed text, which holds the issue's specification", texts["issue"])
 		}
-	}
+	})
+
+	t.Run("a title change that leaves the issue's time no later than the indexed row's stamp", func(t *testing.T) {
+		if _, err := database.Pool.Exec(ctx, `update issues set title = $2,
+			 updated_at = (select si.written_at from search_items si where si.kind = 'issue' and si.id = $1)
+			 where key = $1`, issue.Key, "A "+word+" survey of "+removed); err != nil {
+			t.Fatalf("rewrite the issue's title: %v", err)
+		}
+		var ahead bool
+		if err := database.Pool.QueryRow(ctx, `select i.updated_at > si.written_at from issues i
+			 join search_items si on si.kind = 'issue' and si.id = i.key where i.key = $1`, issue.Key).Scan(&ahead); err != nil {
+			t.Fatalf("compare the issue's time with the indexed row's stamp: %v", err)
+		}
+		if ahead {
+			t.Fatal("the issue's time is later than the indexed row's stamp; this case needs a write that leaves it no later, as greatest(updated_at, clock_timestamp()) can")
+		}
+		requireQueued(t, "issue", issue.Key, true)
+		texts := providerTexts(t)
+		if want := "A " + word + " survey of " + removed; texts["issue"] != want {
+			t.Errorf("the provider's issue text is %q; want the issue's own title %q, the text the answer is cut from", texts["issue"], want)
+		}
+	})
+
+	t.Run("a write of each kind the index has not caught up with", func(t *testing.T) {
+		requireEdit(t, "drop the key from the comment",
+			editCommentAs(t, handler, comment, "A comment of the "+word+" naming nothing.", nil, nil))
+		editIssueMessage(t, handler, message, "A message of the "+word+" naming nothing.", "alice")
+		if _, err := database.Pool.Exec(ctx,
+			`update issues set title = $2, updated_at = clock_timestamp() where key = $1`,
+			issue.Key, "A "+word+" survey, renamed"); err != nil {
+			t.Fatalf("rename the issue: %v", err)
+		}
+		for kind, id := range map[string]string{"comment": comment, "message": message, "issue": issue.Key} {
+			requireQueued(t, kind, id, true)
+		}
+		var indexed int
+		if err := database.Pool.QueryRow(ctx,
+			`select count(*) from search_items where text like '%' || $1 || '%'`, removed).Scan(&indexed); err != nil {
+			t.Fatalf("count the indexed rows that still hold %s: %v", removed, err)
+		}
+		if indexed != 2 {
+			t.Fatalf("search_items holds %d rows naming %s; want the comment's and the message's, the rows the worker has not rewritten", indexed, removed)
+		}
+		texts := providerTexts(t)
+		for kind, text := range texts {
+			if strings.Contains(text, removed) {
+				t.Errorf("the provider's %s text holds %s, which the answer no longer shows: %q", kind, removed, text)
+			}
+		}
+		if want := "A " + word + " survey, renamed"; texts["issue"] != want {
+			t.Errorf("the provider's issue text is %q; want the issue's own title %q, since its indexed row is older than the issue", texts["issue"], want)
+		}
+		for _, kind := range []string{"comment", "message"} {
+			if !strings.Contains(texts[kind], "naming nothing") {
+				t.Errorf("the provider's %s text is %q; want the written text the answer is cut from", kind, texts[kind])
+			}
+		}
+	})
+
+	t.Run("a rebuilt row carries the issue's text again", func(t *testing.T) {
+		drainSearchItems(t, ctx, database)
+		requireQueued(t, "issue", issue.Key, false)
+		texts := providerTexts(t)
+		if !strings.Contains(texts["issue"], "lantern") || !strings.Contains(texts["issue"], "renamed") {
+			t.Errorf("the provider's issue text is %q; want the rebuilt indexed text, which holds the new title and the specification", texts["issue"])
+		}
+		if strings.Contains(texts["issue"], removed) {
+			t.Errorf("the provider's issue text still holds %s: %q", removed, texts["issue"])
+		}
+	})
 }
 
 func TestSearchRerankKeepsNamedKeyConditions(t *testing.T) {
