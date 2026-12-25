@@ -38,7 +38,7 @@
       "head_sha": "9c715778818bddbafebc9b15e6ab5b11b8e246d4",
       "status": "completed",
       "conclusion": "success",
-      "name": "lint / private-names",
+      "name": "lint / archived-check",
       "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/142387789012"
     },
     {

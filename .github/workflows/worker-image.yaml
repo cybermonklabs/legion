@@ -6,9 +6,6 @@ on:
       builds:
         required: true
         type: string
-    secrets:
-      PRIVATE_NAME_TERMS:
-        required: true
 
 permissions: {}
 
@@ -110,24 +107,11 @@ jobs:
           touch "$notes"
           "$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/pi-envoy "$PI_ENVOY" "$RUNNER_TEMP"/packages/pi-envoy-tarball/*.tgz
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "pi-envoy-v$PI_ENVOY" "$notes" "$RUNNER_TEMP"/packages/pi-envoy-tarball/*.tgz
-      - id: pi_legion_names
-        if: ${{ !cancelled() && steps.pi_legion_package.outcome == 'success' }}
-        uses: ./.github/actions/private-names-packed-plugin
-        with:
-          package: pi-legion
-          directory: ${{ runner.temp }}/packages/pi-legion-tarball
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-      - id: pi_legion_notes
-        if: ${{ !cancelled() && steps.download_pi_legion_notes.outcome == 'success' }}
-        uses: ./.github/actions/private-names-release-notes
-        with:
-          artifact: pi-legion-notes
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
       - name: Publish Pi Legion
         id: pi_legion
         if: >-
-          !cancelled() && steps.npm.outcome == 'success' && steps.pi_legion_names.outcome == 'success' &&
-          (fromJSON(inputs.builds).pi_legion_build.outputs.notes != 'true' || steps.pi_legion_notes.outcome == 'success')
+          !cancelled() && steps.npm.outcome == 'success' && steps.pi_legion_package.outcome == 'success' &&
+          (fromJSON(inputs.builds).pi_legion_build.outputs.notes != 'true' || steps.download_pi_legion_notes.outcome == 'success')
         env: *release_token
         run: |
           mkdir -p "$RUNNER_TEMP/notes/pi-legion-notes"
@@ -135,36 +119,17 @@ jobs:
           touch "$notes"
           "$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/pi-legion "$PI_LEGION" "$RUNNER_TEMP"/packages/pi-legion-tarball/*.tgz
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "pi-legion-v$PI_LEGION" "$notes" "$RUNNER_TEMP"/packages/pi-legion-tarball/*.tgz
-      - id: claude_names
-        if: ${{ !cancelled() && steps.claude_package.outcome == 'success' }}
-        uses: ./.github/actions/private-names-packed-plugin
-        with:
-          directory: ${{ runner.temp }}/packages/claude-envoy-tarball
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-      - id: codex_names
-        if: ${{ !cancelled() && steps.codex_package.outcome == 'success' }}
-        uses: ./.github/actions/private-names-packed-plugin
-        with:
-          package: codex-envoy
-          directory: ${{ runner.temp }}/packages/codex-envoy-tarball
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-      - id: claude_notes
-        if: ${{ !cancelled() && steps.download_claude_notes.outcome == 'success' }}
-        uses: ./.github/actions/private-names-release-notes
-        with:
-          artifact: claude-envoy-notes
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
       - name: Publish Claude Envoy to npm
         id: claude
         if: >-
-          !cancelled() && steps.npm.outcome == 'success' && steps.claude_names.outcome == 'success' &&
-          (fromJSON(inputs.builds).claude_envoy_build.outputs.notes != 'true' || steps.claude_notes.outcome == 'success')
+          !cancelled() && steps.npm.outcome == 'success' && steps.claude_package.outcome == 'success' &&
+          (fromJSON(inputs.builds).claude_envoy_build.outputs.notes != 'true' || steps.download_claude_notes.outcome == 'success')
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/claude-envoy "$CLAUDE" "$RUNNER_TEMP"/packages/claude-envoy-tarball/*.tgz'
       - name: Publish Codex Envoy to npm
         id: codex
         if: >-
-          !cancelled() && steps.npm.outcome == 'success' && steps.codex_names.outcome == 'success' &&
-          (fromJSON(inputs.builds).claude_envoy_build.outputs.notes != 'true' || steps.claude_notes.outcome == 'success')
+          !cancelled() && steps.npm.outcome == 'success' && steps.codex_package.outcome == 'success' &&
+          (fromJSON(inputs.builds).claude_envoy_build.outputs.notes != 'true' || steps.download_claude_notes.outcome == 'success')
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-envoy "$CLAUDE" "$RUNNER_TEMP"/packages/codex-envoy-tarball/*.tgz'
       - name: Publish the Claude and Codex Envoy release
         if: >-
@@ -181,8 +146,7 @@ jobs:
           !cancelled() && steps.checkout.outcome == 'success' && fromJSON(inputs.builds).worker_image.result == 'success' &&
           fromJSON(inputs.builds).pi_envoy_build.result == 'success' && fromJSON(inputs.builds).pi_legion_build.result == 'success' &&
           (env.PI_ENVOY == '' || steps.pi_envoy.outcome == 'success') &&
-          (env.PI_LEGION == '' || steps.pi_legion.outcome == 'success') &&
-          (env.CLAUDE == '' || steps.claude_names.outcome == 'success')
+          (env.PI_LEGION == '' || steps.pi_legion.outcome == 'success')
         env:
           WORKER_PI_ENVOY: ${{ fromJSON(inputs.builds).worker_image.outputs.pi_envoy_version }}
           WORKER_PI_LEGION: ${{ fromJSON(inputs.builds).worker_image.outputs.pi_legion_version }}
@@ -254,16 +218,10 @@ jobs:
         with:
           name: legion-notes
           path: ${{ runner.temp }}/notes/legion-notes
-      - id: legion_notes
-        if: ${{ !cancelled() && steps.download_legion_notes.outcome == 'success' }}
-        uses: ./.github/actions/private-names-release-notes
-        with:
-          artifact: legion-notes
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
       - id: legion_assets
         if: >-
           !cancelled() && steps.legion_pair.outcome == 'success' &&
-          (fromJSON(inputs.builds).legion_build.outputs.notes != 'true' || steps.legion_notes.outcome == 'success')
+          (fromJSON(inputs.builds).legion_build.outputs.notes != 'true' || steps.download_legion_notes.outcome == 'success')
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: legion-assets

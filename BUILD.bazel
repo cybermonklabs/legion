@@ -1,9 +1,7 @@
 load("@gazelle//:def.bzl", "gazelle")
 load("@legion_workspace_packages//:gazelle_paths.bzl", "GAZELLE_PATHS")  # keep
-load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_gazelle_test", "workspace_sources")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
 # gazelle:go_naming_convention import
@@ -21,8 +19,6 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/check-release-credentials.sh",
     data = [
-        ".github/actions/private-names-packed-plugin/action.yml",
-        ".github/actions/private-names-release-notes/action.yml",
         ".github/scripts/shell_commands.py",
         ".github/scripts/workflow_conditions.py",
         ".github/workflows/aws-provider.yaml",
@@ -54,46 +50,16 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
-    name = "check_private_names_terms_test",
+    name = "check_pr_title_test",
     size = "small",
-    src = ".github/scripts/check-private-names-terms.test.sh",
+    src = ".github/scripts/check-pr-title.test.sh",
     data = [
-        ".github/scripts/check-pr-text.sh",
         ".github/scripts/check-pr-title.sh",
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        ".github/scripts/gh-read.sh",
+        ".github/workflows/pull-request-title.yaml",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
-    tools = [
-        "git",
-        "jq",
-    ],
-)
-
-# The public-only private-name scan over every file of //:tree. The case-cap files (bazel/casecap/
-# fragments and bazel/test-case-exceptions.tsv) are left out: bazel/casecap/graph.py lets no
-# test but their owner read them, and they hold only test labels, case names and seconds.
-# keep
-harness_test(
-    name = "check_private_names",
-    size = "small",
-    src = ".github/scripts/check-private-names.sh",
-    args = ["."],
-    data = [":tree"],
-    env = {"PRIVATE_NAME_PUBLIC_ONLY": "yes"},
-)
-
-# keep
-harness_test(
-    name = "check_gitleaks_version",
-    size = "small",
-    src = ".github/scripts/check-gitleaks-version.sh",
-    data = [
-        ".github/scripts/release-push.sh",
-        "//packages/daemon:go.mod",
-    ],
+    tools = ["pyyaml"],
 )
 
 # keep
@@ -123,120 +89,6 @@ tool_harness_test(
 )
 
 # keep
-harness_test(
-    name = "check_gitleaks_version_test",
-    size = "small",
-    src = ".github/scripts/check-gitleaks-version.test.sh",
-    data = [
-        ".github/scripts/check-gitleaks-version.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-)
-
-# keep
-tool_harness_test(
-    name = "check_private_names_test",
-    size = "small",
-    src = ".github/scripts/check-private-names.test.sh",
-    data = [
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = ["git"],
-)
-
-# keep
-tool_harness_test(
-    name = "check_private_names_pr_text_test",
-    size = "small",
-    src = ".github/scripts/check-private-names-pr-text.test.sh",
-    data = [
-        ".github/scripts/check-pr-text.sh",
-        ".github/scripts/check-pr-title.sh",
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        ".github/scripts/gh-read.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = [
-        "git",
-        "jq",
-    ],
-)
-
-# keep
-tool_harness_test(
-    name = "check_private_names_pr_lists_test",
-    size = "small",
-    src = ".github/scripts/check-private-names-pr-lists.test.sh",
-    data = [
-        ".github/scripts/check-pr-text.sh",
-        ".github/scripts/check-pr-title.sh",
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        ".github/scripts/gh-read.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = [
-        "git",
-        "jq",
-    ],
-)
-
-# keep
-tool_harness_test(
-    name = "check_private_names_pr_reads_test",
-    size = "small",
-    src = ".github/scripts/check-private-names-pr-reads.test.sh",
-    data = [
-        ".github/scripts/check-pr-text.sh",
-        ".github/scripts/check-pr-title.sh",
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        ".github/scripts/gh-read.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = [
-        "git",
-        "jq",
-    ],
-)
-
-# keep
-bun_script_test(
-    name = "check_private_names_audited_test",
-    size = "small",
-    command = [
-        "bash",
-        ".github/scripts/check-private-names-audited.test.sh",
-    ],
-    data = [
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-audited.test.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    directory = "",
-    tools = ["git"],
-)
-
-# keep
-tool_harness_test(
-    name = "check_private_names_port_test",
-    size = "small",
-    src = ".github/scripts/check-private-names-port.test.sh",
-    data = [
-        ".github/private-names.toml",
-        ".github/scripts/check-private-names.sh",
-        "//bazel/sh:test-lib.sh",
-        "//packages/daemon/cmd/legion",
-    ],
-    env = {"PRIVATE_NAMES_PORT_LEGION": "$(rootpath //packages/daemon/cmd/legion)"},
-    tools = ["git"],
-)
-
-# keep
 tool_harness_test(
     name = "workflow_lint",
     size = "small",
@@ -259,9 +111,6 @@ tool_harness_test(
     timeout = "long",
     src = ".github/scripts/release-push.test.sh",
     data = [
-        ".github/ci-tools.yaml",
-        ".github/private-names.toml",
-        ".github/scripts/ci-tools.sh",
         ".github/scripts/gh-read.sh",
         ".github/scripts/release-bump.sh",
         ".github/scripts/release-push.sh",
@@ -322,8 +171,6 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/release-publish.test.sh",
     data = [
-        ".github/private-names.toml",
-        ".github/scripts/check-private-names.sh",
         ".github/scripts/release-create.sh",
         ".github/scripts/release-publish-npm.sh",
         ".github/scripts/release-push.sh",

@@ -16,8 +16,6 @@ func VerdictJobName(hasCIOK, onlyCI bool) string {
 	return contracts.CIVerdictJob(hasCIOK, onlyCI)
 }
 
-const PrivateNamesCheck = "private-names"
-
 type IssueResults struct {
 	Read               bool
 	DependsOnCI        bool
