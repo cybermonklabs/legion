@@ -181,7 +181,7 @@ const LANES = {
   "direct-holds": { omp: ["S"], frames: true, issue: true },
   "direct-acts": { omp: ["S", "T"], frames: true },
   "message-acts": { omp: ["T"], frames: true, issue: true },
-  claude: { claude: ["S2"], issue: true, baseProcess: true },
+  claude: { claude: ["S2"], issue: true, baseProcess: true, listenerProxy: true },
   browser: { omp: ["S"] },
   "base-first": { baseFirst: true, claudeRows: true },
   "base-first-rollout": { baseFirst: true, ompRows: true, frames: true },

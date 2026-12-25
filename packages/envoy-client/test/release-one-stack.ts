@@ -974,44 +974,6 @@ export function framesOf(capture: FrameCapture, session: string, post: string): 
   );
 }
 
-/** A session's durable consumer that `pauseSessionConsumer` paused. */
-export interface PausedConsumer {
-  /** Resumes the consumer, so the listener relays the session what it stored meanwhile. */
-  resume(): Promise<void>;
-}
-
-/**
- * Pauses `session`'s durable consumer on the stack's NATS, `s-<session>` on `ENVOY_NOTIFICATIONS`
- * (the listener's fixed consumer names, envoy internal/bus nats.go `WithConsumerNames`), so the
- * listener relays the session no frame until `resume`: a post published to the session meanwhile
- * is stored on its subject and the session has not received it.
- */
-export async function pauseSessionConsumer(
-  natsUrl: string,
-  session: string
-): Promise<PausedConsumer> {
-  const stream = "ENVOY_NOTIFICATIONS";
-  const name = `s-${session}`;
-  const connection = await connect({ servers: natsUrl, name: "release-one-consumer-pause" });
-  try {
-    const consumers = (await connection.jetstreamManager()).consumers;
-    const paused = await consumers.pause(stream, name, new Date(Date.now() + 10 * 60_000));
-    if (!paused.paused) throw new Error(`the consumer ${name} on ${stream} did not pause`);
-    return {
-      resume: async () => {
-        try {
-          await consumers.resume(stream, name);
-        } finally {
-          await connection.close();
-        }
-      },
-    };
-  } catch (error) {
-    await connection.close();
-    throw error;
-  }
-}
-
 /**
  * Publishes, on `session`'s own subject of the stack's NATS, a frame forged to look like a direct
  * post's: a targeted `comment.created` that names `post`'s real attempt 1 to the session, carrying
