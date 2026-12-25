@@ -193,7 +193,8 @@ stdout, and `family <family> of stream <stream> refused: <reasons>` on stderr, a
 refused any family. A run that adds no such capture, or whose pod input makes `apply` exit without
 acting, passes.
 
-`StaticUserCensus` of `github.com/sjawhar/envoy/infra/topology` judges the static users of one
+`StaticUserCensus` of `github.com/sjawhar/envoy/staticcensus`, a package of the Envoy module that
+imports nothing of this one, so a caller needs no Pulumi, judges the static users of one
 stack's rendered `auth.conf` by the same rule, over each row of a family table its caller gives
 whose capture overlaps a subject the stack's streams capture, which the caller also gives, matched
 as the deny read matches a capture with a family, so a wider capture such as `notifications.envoy.>`

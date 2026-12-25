@@ -1,4 +1,4 @@
-package topology
+package staticcensus
 
 import (
 	"cmp"
@@ -13,74 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/topology"
 )
-
-// CapturePublishers is a subject a family table captures and its effective publishers among the
-// static users of auth.conf: each as a row's Writers name a static user, static:<name>, or as
-// nkey:<public nkey> where auth.conf gives the user no name.
-type CapturePublishers struct {
-	Capture    string
-	Publishers []string
-}
-
-// StaticUserCensus reads the static users of one stack's rendered auth.conf, the users of its
-// authorization block and of each account, and judges each row of families whose capture overlaps
-// a subject of captured, the subjects the stack's streams capture, compared as NATS subject
-// wildcards as the deny read matches a capture with a family, so a wider capture such as
-// notifications.envoy.> judges a notifications.envoy.mailbox.> row. It returns the judged rows
-// alone, in the order of families, each with each static user that can publish on the row's
-// capture. A user can publish on a subject where its publish allow minus deny reaches it, or where
-// that allow minus deny reaches the local subject of an import that carries the publish onto it: a
-// service import of the user's account, onto its subject in the exporting account and onto each
-// subject the exporting account's mappings map that subject to; a stream import another account
-// takes from the user's account, onto its local subject there; and every chain of those. A mapping
-// of the user's own account adds nothing, since nats-server checks the allow against the subject
-// the mapping gives. A token that holds a placeholder ($1 or {{...}}) widens its subject to every
-// subject from that token on.
-//
-// Its error names each such user of a judged row that the row's Writers do not name, and a user
-// whose name auth.conf does not give is named by no row; with that error it still returns the whole
-// census. Where captured overlaps no row's capture it returns an empty census and no error. It
-// refuses an empty families, an empty captured, an auth.conf it cannot read and an import of
-// neither one service nor one stream. The deny read of `envoy-infra topology` judges the static
-// users of the hub by the same rule.
-func StaticUserCensus(authConf string, families []Family, captured []string) ([]CapturePublishers, error) {
-	switch {
-	case len(families) == 0:
-		return nil, errors.New("the family table is empty, so the census judges no capture's writers")
-	case len(captured) == 0:
-		return nil, errors.New("no subject is captured, so the census judges no capture's writers")
-	}
-	users, err := staticUsersOf(authConf)
-	if err != nil {
-		return nil, fmt.Errorf("read the static users of auth.conf: %w", err)
-	}
-	census := make([]CapturePublishers, 0, len(families))
-	var refusals []error
-	for _, row := range families {
-		if !slices.ContainsFunc(captured, func(subject string) bool { return topology.SubjectsOverlap(subject, row.Capture) }) {
-			continue
-		}
-		publishers, refused := row.staticCensus(users, row.Capture)
-		census = append(census, CapturePublishers{Capture: row.Capture, Publishers: publishers})
-		for _, reason := range refused {
-			refusals = append(refusals, errors.New(reason))
-		}
-	}
-	return census, errors.Join(refusals...)
-}
-
-func (row Family) staticCensus(users []staticUser, subject string) (publishers, refusals []string) {
-	for _, user := range users {
-		if !user.publishesOn(subject) {
-			continue
-		}
-		publishers = append(publishers, user.identity())
-		if user.name == "" || !slices.Contains(row.Writers, user.identity()) {
-			refusals = append(refusals, fmt.Sprintf("%s, no writer of %s, can publish on it", user, row.Capture))
-		}
-	}
-	return publishers, refusals
-}
 
 type staticUser struct {
 	name, nkey  string
@@ -103,7 +35,7 @@ func (u staticUser) String() string {
 }
 
 func (u staticUser) publishesOn(subject string) bool {
-	return reaches(u.allow, u.deny, subject) ||
+	return Reaches(u.allow, u.deny, subject) ||
 		slices.ContainsFunc(u.carried, func(carried string) bool { return topology.SubjectsOverlap(carried, subject) })
 }
 
@@ -273,7 +205,7 @@ func carriedOf(user staticUser, account string, paths []importPath) []string {
 	type landing struct{ account, subject string }
 	var queue []landing
 	for _, path := range paths {
-		if path.from == account && reaches(user.allow, user.deny, path.on) {
+		if path.from == account && Reaches(user.allow, user.deny, path.on) {
 			queue = append(queue, landing{path.into, path.onto})
 		}
 	}

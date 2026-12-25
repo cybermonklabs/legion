@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/staticcensus"
 )
 
 var ApplyWhileMomentary = applyWhileMomentary
@@ -73,7 +74,7 @@ func CommandWithRecord(ctx context.Context, args []string, stdout, stderr io.Wri
 // cluster's API: the table's rows and builders, and each ConfigMap by <namespace>/<name>, the
 // record among them. A ConfigMap it does not hold reads as the API's not found.
 type Fixture struct {
-	Families   []Family
+	Families   []staticcensus.Family
 	Builders   map[string]natsgrant.Permissions
 	ConfigMaps map[string]*FakeRecord
 }
@@ -110,12 +111,16 @@ func ShortenProbeWait(t *testing.T, wait time.Duration) {
 }
 
 // PlantReleasedFamilies stands families and builders in for the release's own family table, the
-// one Command and ReleasedFamilies read, until the test ends.
-func PlantReleasedFamilies(t *testing.T, families []Family, builders map[string]natsgrant.Permissions) {
+// one Command and staticcensus.ReleasedFamilies read, until the test ends.
+func PlantReleasedFamilies(t *testing.T, families []staticcensus.Family, builders map[string]natsgrant.Permissions) {
 	t.Helper()
-	held := released
-	released = tableOf(families, builders)
-	t.Cleanup(func() { released = held })
+	held := releasedBuilders
+	restore := staticcensus.ReplaceReleasedFamiliesForTest(families)
+	releasedBuilders = builders
+	t.Cleanup(func() {
+		restore()
+		releasedBuilders = held
+	})
 }
 
 // ExpectedGrantOf is the grant the pod input env expects, "pre-cut" or "post-cut", or "" where the

@@ -14,6 +14,7 @@ import (
 	command "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/staticcensus"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -54,7 +55,7 @@ func denyFixture(proofs map[string]string) command.Fixture {
 		fixture.ConfigMaps["envoy/envoy-deny-proofs"] = &command.FakeRecord{Data: proofs}
 	}
 	for _, family := range command.GatedFamilies {
-		fixture.Families = append(fixture.Families, command.Family{Capture: family, Writers: []string{"kind:fixture-writer"}})
+		fixture.Families = append(fixture.Families, staticcensus.Family{Capture: family, Writers: []string{"kind:fixture-writer"}})
 	}
 	return fixture
 }
@@ -248,9 +249,9 @@ func denyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T, h *commandHub) {
 			"the release's family table is empty, so it judges no family's writers", notificationFamilies), stderr)
 	})
 	t.Run("a row planted in the release's table, which ReleasedFamilies and the command's deny-check both read", func(t *testing.T) {
-		planted := []command.Family{{Capture: "notifications.envoy.hold.barrier", Writers: []string{"kind:planted"}}}
+		planted := []staticcensus.Family{{Capture: "notifications.envoy.hold.barrier", Writers: []string{"kind:planted"}}}
 		command.PlantReleasedFamilies(t, planted, map[string]natsgrant.Permissions{"Planted": {Publish: []string{"notifications.agent.>"}}})
-		require.Equal(t, planted, command.ReleasedFamilies())
+		require.Equal(t, planted, staticcensus.ReleasedFamilies())
 		unsetenv(t, "ENVOY_TOPOLOGY_AUTH_CONF")
 		code, stdout, stderr := check(t, released)
 		require.Equal(t, 1, code)

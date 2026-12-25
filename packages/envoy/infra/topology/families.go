@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/staticcensus"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -37,15 +38,8 @@ var gatedFamilies = []string{
 	"notifications.envoy.control.>",
 }
 
-// Family is a row of a family table: a subject the topology's streams capture, and the declared
-// publishers of it, each a writer identity, with a static user of auth.conf as static:<name>.
-type Family struct {
-	Capture string
-	Writers []string
-}
-
 type familyTable struct {
-	families []Family
+	families []staticcensus.Family
 	builders map[string]natsgrant.Permissions
 }
 
@@ -53,22 +47,18 @@ func tableOf[F ~struct {
 	Capture string
 	Writers []string
 }](families []F, builders map[string]natsgrant.Permissions) familyTable {
-	table := familyTable{families: make([]Family, len(families)), builders: builders}
+	table := familyTable{families: make([]staticcensus.Family, len(families)), builders: builders}
 	for i, family := range families {
-		table.families[i] = Family(family)
+		table.families[i] = staticcensus.Family(family)
 	}
 	return table
 }
 
-var released = tableOf[Family](nil, nil)
+var releasedBuilders map[string]natsgrant.Permissions
 
-func releasedFamilies() familyTable { return released }
-
-// ReleasedFamilies returns the rows of the release's own family table, the table the deny read of
-// `envoy-infra topology apply` and `deny-check` judges with: no rows until natsgrant exports the
-// declared ones, those rows after. StaticUserCensus takes them as its families, and refuses them
-// while they are empty.
-func ReleasedFamilies() []Family { return slices.Clone(releasedFamilies().families) }
+func releasedFamilies() familyTable {
+	return tableOf(staticcensus.ReleasedFamilies(), releasedBuilders)
+}
 
 type familyVerdict struct {
 	family  string
@@ -100,7 +90,7 @@ type denyRead struct {
 	configMap func(configMapName) configMaps
 
 	usersRead bool
-	users     []staticUser
+	users     staticcensus.StaticUsers
 	usersErr  error
 
 	layoutRead bool
@@ -150,7 +140,7 @@ func (d *denyRead) judge(ctx context.Context, captures []string) judgment {
 	return j
 }
 
-func (d *denyRead) familyReasons(family string, users []staticUser) []string {
+func (d *denyRead) familyReasons(family string, users staticcensus.StaticUsers) []string {
 	var reasons []string
 	covered := false
 	for _, row := range d.table.families {
@@ -166,11 +156,11 @@ func (d *denyRead) familyReasons(family string, users []staticUser) []string {
 		}
 		for _, name := range slices.Sorted(maps.Keys(d.table.builders)) {
 			grant := d.table.builders[name]
-			if !slices.Contains(row.Writers, name) && reaches(grant.Publish, grant.PublishDeny, family) {
+			if !slices.Contains(row.Writers, name) && staticcensus.Reaches(grant.Publish, grant.PublishDeny, family) {
 				reasons = append(reasons, fmt.Sprintf("the builder %s, no writer of %s, can publish on it", name, row.Capture))
 			}
 		}
-		_, refused := row.staticCensus(users, family)
+		_, refused := users.Judge(row, family)
 		reasons = append(reasons, refused...)
 	}
 	if !covered {
@@ -179,25 +169,7 @@ func (d *denyRead) familyReasons(family string, users []staticUser) []string {
 	return slices.Compact(reasons)
 }
 
-// A deny that covers neither the family nor the allow entry is judged as no deny: that may refuse an
-// identity whose denies cover the overlap only together, but never passes one that reaches the
-// family.
-func reaches(allow, deny []string, family string) bool {
-	if len(allow) == 0 {
-		allow = []string{">"}
-	}
-	for _, entry := range allow {
-		if !topology.SubjectsOverlap(entry, family) {
-			continue
-		}
-		if !slices.ContainsFunc(deny, func(d string) bool { return contracts.FilterCovers(d, family) || contracts.FilterCovers(d, entry) }) {
-			return true
-		}
-	}
-	return false
-}
-
-func (d *denyRead) staticUsers(ctx context.Context) ([]staticUser, error) {
+func (d *denyRead) staticUsers(ctx context.Context) (staticcensus.StaticUsers, error) {
 	if !d.usersRead {
 		d.usersRead = true
 		d.users, d.usersErr = d.readStaticUsers(ctx)
@@ -205,21 +177,21 @@ func (d *denyRead) staticUsers(ctx context.Context) ([]staticUser, error) {
 	return d.users, d.usersErr
 }
 
-func (d *denyRead) readStaticUsers(ctx context.Context) ([]staticUser, error) {
+func (d *denyRead) readStaticUsers(ctx context.Context) (staticcensus.StaticUsers, error) {
 	if d.pod.authConf == nil {
-		return nil, errors.New(authConfEnv + " is unset, so the hub's static users are not read")
+		return staticcensus.StaticUsers{}, errors.New(authConfEnv + " is unset, so the hub's static users are not read")
 	}
 	object, err := d.configMap(*d.pod.authConf).read(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read the hub's static users: %w", err)
+		return staticcensus.StaticUsers{}, fmt.Errorf("read the hub's static users: %w", err)
 	}
 	text, ok := object.data[authConfKey]
 	if !ok {
-		return nil, fmt.Errorf("the ConfigMap %s holds no key %s", d.pod.authConf, authConfKey)
+		return staticcensus.StaticUsers{}, fmt.Errorf("the ConfigMap %s holds no key %s", d.pod.authConf, authConfKey)
 	}
-	users, err := staticUsersOf(text)
+	users, err := staticcensus.ReadStaticUsers(text)
 	if err != nil {
-		return nil, fmt.Errorf("read the key %s of the ConfigMap %s: %w", authConfKey, d.pod.authConf, err)
+		return staticcensus.StaticUsers{}, fmt.Errorf("read the key %s of the ConfigMap %s: %w", authConfKey, d.pod.authConf, err)
 	}
 	return users, nil
 }
