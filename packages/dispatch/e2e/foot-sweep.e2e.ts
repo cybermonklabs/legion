@@ -330,7 +330,7 @@ test("both floats leave the foot of the Board clear on a phone and wide desktop 
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const board = page.getByRole("region", { name: "Project board" });
+    const board = page.getByRole("region", { exact: true, name: "Project board" });
     await sweepSurface(page, refused.key, {
       name: "board",
       path: "/projects/CORE/issues",
