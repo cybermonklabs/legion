@@ -18,7 +18,7 @@ import (
 func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
-	r.giveTasksPlan(implementerTesterReviewer)
+	r.giveTasksPlanWithInputCheck(implementerTesterReviewer)
 	r.openGate(phase.Implementing)
 	starts := r.takeStarts("a", "b")
 	waiter, asker := starts["a"].agent, starts["b"].agent
