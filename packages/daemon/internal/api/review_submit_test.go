@@ -281,6 +281,87 @@ func TestAReviewerCanHandOffAfterApprovingItsTasksCleanPullRequest(t *testing.T)
 	}
 }
 
+func TestAnApprovedReviewWaitsForTheCurrentDraftFlag(t *testing.T) {
+	t.Parallel()
+	h, engine, _ := newReviewHarness(t)
+	reviewer, run := reviewFinalStep(t, h, true)
+	at := time.Now().UTC()
+	applyEntryFact(t, h, engine, "read-clean-merge-state", intake.PullRequestMergeability{
+		Repo: "acme/widgets", Number: 42, Base: "main", HeadSHA: headSHA,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: at,
+	})
+	approveFinalStep(t, h, reviewer)
+	draft := intake.PullRequestDraft{Repo: "acme/widgets", Number: 42, HeadSHA: headSHA,
+		Draft: true, UpdatedAt: at.Add(time.Second)}
+	applyEntryFact(t, h, engine, "converted-to-draft", draft)
+	if pr := reviewPullRequestRecord(t, h); !pr.Draft || pr.MergeState != record.MergeStateClean {
+		t.Fatalf("the pull request holds draft=%t and cached state %q, want draft with the earlier clean read", pr.Draft, pr.MergeState)
+	}
+
+	handoff := completeFinalReview(t, h, reviewer)
+	assertFinalReviewStillRunning(t, h, run)
+
+	draft.Draft, draft.UpdatedAt = false, at.Add(2*time.Second)
+	applyEntryFact(t, h, engine, "ready-for-review", draft)
+	if pr := reviewPullRequestRecord(t, h); pr.Draft {
+		t.Fatal("the pull request is still draft after ready_for_review")
+	}
+	assertFinalReviewFinished(t, h, run, handoff, record.TaskPassed)
+}
+
+func TestAnAppApprovalAndMergeWaitForTheReviewersHandoff(t *testing.T) {
+	t.Parallel()
+	h, engine, _ := newReviewHarness(t)
+	reviewer, run := reviewFinalStep(t, h, true)
+	approveFinalStep(t, h, reviewer)
+	applyEntryFact(t, h, engine, "merged", intake.PullRequestMerged{
+		Repo: "acme/widgets", Number: 42, HeadSHA: headSHA, MergeSHA: strings.Repeat("c", 40), MergedAt: time.Now(),
+	})
+	if got := reviewPullRequestRecord(t, h).State; got != record.PullRequestMerged {
+		t.Fatalf("the pull request is %s, want merged", got)
+	}
+	assertFinalReviewStillRunning(t, h, run)
+
+	handoff := completeFinalReview(t, h, reviewer)
+	assertFinalReviewFinished(t, h, run, handoff, record.TaskPassed)
+}
+
+func TestALaterRequestForChangesReturnsTheWorkBeforeTheReviewersHandoff(t *testing.T) {
+	t.Parallel()
+	h, engine, _ := newReviewHarness(t)
+	reviewer := inReview(t, h)
+	applyEntryFact(t, h, engine, "read-clean-merge-state", intake.PullRequestMergeability{
+		Repo: "acme/widgets", Number: 42, Base: "main", HeadSHA: headSHA,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: time.Now(),
+	})
+	approveFinalStep(t, h, reviewer)
+	approval := reviewerDecision(t, h).ReviewID
+	assertIssuePhase(t, h, phase.Reviewing)
+	rejection := submitted(t, submitReview(h, map[string]any{
+		"grantId": reviewer.grant(t), "event": "request_changes", "head": headSHA, "body": "Cover the empty list.",
+	}))
+	if rejection.ReviewID <= approval || rejection.Head != headSHA {
+		t.Fatalf("the request for changes was %+v, want a later review at %s after approval %d", rejection, headSHA, approval)
+	}
+	assertIssuePhase(t, h, phase.Implementing)
+
+	completeFinalReview(t, h, reviewer)
+	assertIssuePhase(t, h, phase.Implementing)
+}
+
+func reviewPullRequestRecord(t *testing.T, h *harness) *record.PullRequest {
+	t.Helper()
+	var pr *record.PullRequest
+	if err := store.TransactWith(t.Context(), h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		pr, err = record.NewStore().PullRequestRowByNumber(ctx, tx, "acme/widgets", 42)
+		return err
+	}); err != nil || pr == nil {
+		t.Fatalf("read the pull request: %+v, %v", pr, err)
+	}
+	return pr
+}
+
 func TestAReviewerCanHandOffBeforeItsTasksChecksConclude(t *testing.T) {
 	t.Parallel()
 	h, engine, _ := newReviewHarness(t)
