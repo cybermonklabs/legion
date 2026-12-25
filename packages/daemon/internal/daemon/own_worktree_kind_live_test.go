@@ -85,12 +85,16 @@ var ownWorktreeSlots = map[string]string{
 }
 
 type ownWorktreeProcess struct {
-	Pod        string `json:"pod"`
-	Cwd        string `json:"cwd"`
-	Alive      bool   `json:"alive"`
-	Attempt    string `json:"attempt,omitempty"`
-	Launch     uint64 `json:"launch,omitempty"`
-	StartedAt  string `json:"started_at,omitempty"`
+	Pod       string `json:"pod"`
+	Cwd       string `json:"cwd"`
+	Alive     bool   `json:"alive"`
+	Attempt   string `json:"attempt,omitempty"`
+	Launch    uint64 `json:"launch,omitempty"`
+	StartedAt string `json:"started_at,omitempty"`
+	// The placement Dispatch bound to this attempt's launch: the judge reads where a process ran
+	// against this, never against a name it builds itself.
+	Place      string `json:"place"`
+	PlaceKey   string `json:"place_key"`
 	PodName    string `json:"pod_name"`
 	Workspace  string `json:"workspace"`
 	Session    string `json:"session"`
@@ -505,9 +509,13 @@ func (p *ownWorktreeRun) observe(id, step string) ownWorktreeProcess {
 		}
 		row = ownWorktreeProcess{Pod: string(pod.UID), PodName: pod.Name, Cwd: w.cwd, Workspace: w.workspace, Alive: alive && generation == w.generation,
 			Attempt: a.ID, Launch: launch.Number, StartedAt: w.at.UTC().Format(time.RFC3339Nano), Session: session, Generation: w.generation}
+		if launch.Placement != nil {
+			row.Place, row.PlaceKey = launch.Placement.Workspace, launch.Placement.PlaceKey
+		}
 		return true
 	})
-	p.r.note("task %s (%s): pod %s (%s), directory %s, LEGION_WORKSPACE %s, attempt %s launch %d, generation %d", id, step, row.PodName, row.Pod, row.Cwd, row.Workspace, row.Attempt, row.Launch, row.Generation)
+	p.r.note("task %s (%s): pod %s (%s), directory %s, LEGION_WORKSPACE %s, attempt %s launch %d, generation %d, bound to %s %s",
+		id, step, row.PodName, row.Pod, row.Cwd, row.Workspace, row.Attempt, row.Launch, row.Generation, row.Place, row.PlaceKey)
 	return row
 }
 

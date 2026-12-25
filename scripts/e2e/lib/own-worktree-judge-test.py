@@ -16,8 +16,18 @@ ISSUE = '/state/workspaces/sjawhar/legion-smoke/snab-1'
 HEAD = 'a' * 40
 
 
-def proc(cwd, pod='host', alive=True, **extra):
-    return {'pod': pod, 'cwd': cwd, 'alive': alive, **extra}
+# The copies a placement makes are named from Dispatch's place key, so the judge reads a directory
+# against the binding rather than against a name of its own: these are of that shape.
+B_COPY = ISSUE + '.snab-1-default-b-88d6d808c041'
+D_COPY = ISSUE + '.snab-1-default-d-f0afdfaf69ac'
+
+
+def proc(cwd, pod='host', alive=True, place='issue', place_key='SNAB-1', **extra):
+    return {'pod': pod, 'cwd': cwd, 'alive': alive, 'place': place, 'place_key': place_key, **extra}
+
+
+def placed_proc(cwd, pod, place, task):
+    return proc(cwd, pod, place=place, place_key=f'SNAB-1/default/{task}')
 
 
 def state(file='edited\n', branch='legion/SNAB-1', head=HEAD):
@@ -47,12 +57,12 @@ def placed(runtime='tmux'):
     row = {
         'runtime': runtime,
         'issue_copy': ISSUE,
-        'tasks': {'a': shared(), 't': shared(), 'r': shared(), 'b': proc(ISSUE + '.b', pod), 'j': shared()},
+        'tasks': {'a': shared(), 't': shared(), 'r': shared(), 'b': placed_proc(B_COPY, pod, 'worktree', 'b'), 'j': shared()},
         'foreground': {'ticks_before': 3, 'ticks_joined': 9, 'ticks_after': 20,
                        'a': shared(), 't': shared(), 'r': shared(), 'before': state(), 'after': state()},
         'background': {'ticks_before': 40, 'ticks_joined': 44, 'ticks_after': 60,
                        'a': shared(), 't': shared(), 'before': state(), 'after': state()},
-        'copies': [ISSUE + '.b', ISSUE + '.a'],
+        'copies': [B_COPY],
         'git': trace(DAEMON_FETCH, AGENT_STATUS),
         'attaches': [
             {'task': 't', 'from': '2026-12-25T10:05:00Z', 'to': '2026-12-25T10:06:00Z'},
@@ -60,14 +70,14 @@ def placed(runtime='tmux'):
             {'task': 't', 'from': '2026-12-25T10:20:00Z', 'to': '2026-12-25T10:21:00Z'},
         ],
         'plan_change': {
-            'first': proc(ISSUE + '.b', pod, attempt='att-1', launch=1, started_at='2026-12-25T10:01:00Z'),
+            'first': placed_proc(B_COPY, pod, 'worktree', 'b') | {'attempt': 'att-1', 'launch': 1, 'started_at': '2026-12-25T10:01:00Z'},
             'selected_at': '2026-12-25T10:10:00Z',
-            'relaunch': proc(ISSUE + '.b', pod, attempt='att-1', launch=2, started_at='2026-12-25T10:12:00Z'),
+            'relaunch': placed_proc(B_COPY, pod, 'worktree', 'b') | {'attempt': 'att-1', 'launch': 2, 'started_at': '2026-12-25T10:12:00Z'},
             'next': proc(ISSUE, pod, attempt='att-2', launch=1, started_at='2026-12-25T10:30:00Z'),
         },
     }
     if runtime == 'kubernetes':
-        row['tasks']['d'] = proc(ISSUE + '.d', 'task-uid')
+        row['tasks']['d'] = placed_proc(D_COPY, 'task-uid', 'pod', 'd')
         row['pods'] = ['issue-uid', 'task-uid']
         row['codegraph'] = read_query()
     return row
@@ -112,11 +122,12 @@ class PlacedTest(unittest.TestCase):
             control('background-overlap', lambda row: row['background'].update(ticks_after=44)),
             control('preserved', lambda row: row['foreground']['after'].update(file='')),
             control('preserved', lambda row: row['background']['after'].update(branch='legion/SNAB-1.t')),
-            control('b-placement', lambda row: row['tasks']['b'].update(cwd=ISSUE + '.x')),
-            control('resources', lambda row: row['copies'].append(ISSUE + '.t')),
+            control('b-placement', lambda row: row['tasks']['b'].update(cwd=ISSUE)),
+            control('b-placement', lambda row: row['tasks']['b'].update(place='issue')),
+            control('resources', lambda row: row['copies'].append(ISSUE + '.snab-1-default-t-ea61313d9a7a')),
             control('forbidden-trace', lambda row: row.update(git=trace(DAEMON_FETCH, RUNTIME_STATUS))),
-            control('b-placement', lambda row: row['plan_change']['relaunch'].update(cwd=ISSUE)),
-            control('plan-change', lambda row: row['plan_change']['next'].update(cwd=ISSUE + '.b')),
+            control('b-placement', lambda row: row['plan_change']['relaunch'].update(cwd=ISSUE + '.snab-1-default-b-0000c0ffee00')),
+            control('plan-change', lambda row: row['plan_change']['next'].update(cwd=B_COPY)),
             control('plan-change', lambda row: row['plan_change']['relaunch'].update(attempt='att-2')),
             control('plan-change', lambda row: row['plan_change'].update(selected_at='2026-12-25T10:13:00Z')),
             control('d-placement', lambda row: row['tasks']['d'].update(pod='issue-uid'), 'kubernetes'),
@@ -140,13 +151,31 @@ class PlacedTest(unittest.TestCase):
         self.assertEqual(self.failures(dropped), {'b-placement', 'resources'})
         # The same shape whose next attempt stayed in b's copy fails plan-change as well.
         stayed = copy.deepcopy(dropped)
-        stayed['plan_change']['next']['cwd'] = ISSUE + '.b'
+        stayed['plan_change']['next']['cwd'] = B_COPY
         self.assertEqual(self.failures(stayed), {'b-placement', 'resources', 'plan-change'})
+
+    def test_a_copy_is_judged_against_the_binding_and_not_against_a_name(self):
+        # The directory a placement makes is named from Dispatch's place key, so these are the two
+        # cases a literal name let through once that naming changed.
+        issue = placed('kubernetes')
+        issue['tasks']['b']['cwd'] = ISSUE
+        issue['plan_change']['first']['cwd'] = ISSUE
+        self.assertIn('b-placement', self.failures(issue))
+        other = placed('kubernetes')
+        # Distinct from the issue copy and beside it, but not the one this attempt kept: its
+        # relaunch, under the same binding, ran elsewhere.
+        other['plan_change']['relaunch']['cwd'] = ISSUE + '.snab-1-default-b-0000c0ffee00'
+        self.assertEqual(self.failures(other), {'b-placement'})
+        renamed = placed('kubernetes')
+        for row in (renamed['tasks']['b'], renamed['plan_change']['first'], renamed['plan_change']['relaunch']):
+            row['cwd'] = ISSUE + '.whatever-the-naming-becomes-next'
+        renamed['copies'] = [ISSUE + '.whatever-the-naming-becomes-next']
+        self.assertEqual(self.failures(renamed), set())
 
     def test_a_copy_left_out_of_place_fails_placement_and_resources(self):
         row = placed()
         row['tasks']['b']['cwd'] = ISSUE
-        row['copies'].remove(ISSUE + '.b')
+        row['copies'].remove(B_COPY)
         self.assertEqual(self.failures(row), {'b-placement', 'resources'})
         row = placed('kubernetes')
         row['tasks']['d']['pod'] = 'issue-uid'
@@ -223,7 +252,7 @@ class CommandLineTest(unittest.TestCase):
 
     def test_a_control_passes_only_when_it_fails_exactly_its_check(self):
         row = placed()
-        row['tasks']['b']['cwd'] = ISSUE + '.x'
+        row['tasks']['b']['place'] = 'issue'
         rejected = self.run_judge(row, 'placed', '--reject', 'b-placement')
         self.assertEqual((rejected.returncode, rejected.stdout.strip()), (0, 'PASS arm: rejected b-placement'))
         unrejected = self.run_judge(placed(), 'placed', '--reject', 'b-placement')

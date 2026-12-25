@@ -70,6 +70,9 @@ It reads that head through its GitHub App client, which the driver points at a G
 5. The driver selects a second plan generation that moves `b` to `issue`, ends `b`'s process, and records the relaunch of that attempt.
 6. The driver submits `b`'s report and `c`'s failing report of `b` through the daemon's Dispatch client, and records where `b`'s next attempt runs.
    The judge's `plan-change` check reads where that next attempt started; that `b`'s own launches stayed in `b`'s copy is `b-placement`'s, so an arm with no copy of `b`'s own fails that one alone.
+
+A placed task's copy is named from Dispatch's place key, so the judge never builds that name or takes it from the process's own working directory.
+It reads each observation against the launch binding the driver records beside it (`place` and `place_key` from Dispatch): the task's binding gives it a copy of its own, its process ran beside the issue copy rather than in it, and the attempt kept one directory across its relaunch.
    It takes that place only from the process the daemon bound the next attempt's launch to: `b`'s earlier process can still take a turn before the daemon stops it.
 
 Each session prints its own working directory (`pwd -P`), `LEGION_WORKSPACE`, its pod's name, `POD_UID` and its process's `LEGION_GENERATION`.

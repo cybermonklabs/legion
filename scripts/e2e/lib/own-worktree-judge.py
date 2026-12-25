@@ -54,6 +54,21 @@ def process(row):
     return row
 
 
+def own_copy(proc, issue_copy, place):
+    """Whether a process ran in a copy of its own, the one its launch binding names.
+
+    The expected directory is never built here and never taken from the process's own cwd: the
+    binding Dispatch made for the attempt says the task has a copy of its own, and the directory
+    the process ran in must be one beside the issue copy rather than the issue copy itself. Which
+    copy it is, is held by the attempt keeping one directory across its relaunch, which the caller
+    reads, so a copy that is beside the issue copy but not the attempt's own still fails.
+    """
+    if require(proc, 'place') != place or not require(proc, 'place_key'):
+        return False
+    cwd = require(proc, 'cwd')
+    return cwd != issue_copy and cwd.startswith(issue_copy + '.')
+
+
 def state(row):
     if not re.fullmatch('[0-9a-f]{40}', require(row, 'head')):
         raise Unknown('invalid HEAD')
@@ -152,18 +167,24 @@ def placed_failures(row):
     for proc in (first, again, following):
         require(proc, 'attempt')
         require(proc, 'launch', int)
-    # b's launches run in b's own copy, the relaunch after the plan change included. first is b's
-    # where-1 row, which is the tasks row read here, so only the relaunch adds anything.
-    if not b['alive'] or b['pod'] != issue_pod or b['cwd'] != issue_copy + '.b' or again['cwd'] != issue_copy + '.b':
+    # b runs in a copy of its own: the one Dispatch's binding for that attempt names, which the
+    # judge reads as the directory that attempt keeps across its relaunch, never as a name of the
+    # judge's own making. first is b's where-1 row, the tasks row read here.
+    if (not b['alive'] or b['pod'] != issue_pod or not own_copy(b, issue_copy, 'worktree')
+            or again['cwd'] != b['cwd'] or again['place_key'] != b['place_key']):
         failures.add('b-placement')
     copies = set(listed(row, 'copies'))
-    beside = {issue_copy + '.' + key for key in ABSENT}
-    if issue_copy + '.b' not in copies or copies - beside - {issue_copy + '.b'}:
+    # One copy stands beside the issue copy, b's. Where b ran in a copy of its own, it is that one;
+    # where it did not, that is b-placement's to say, and the copy the plan called for still stands.
+    if len(copies) != 1 or any(c == issue_copy or not c.startswith(issue_copy + '.') for c in copies):
+        failures.add('resources')
+    elif own_copy(b, issue_copy, 'worktree') and copies != {b['cwd']}:
         failures.add('resources')
     if runtime == 'kubernetes':
         d = process(require(tasks, 'd', dict))
         pods = set(require(row, 'pods', list))
-        if not d['alive'] or d['pod'] == issue_pod or d['pod'] not in pods or d['cwd'] != issue_copy + '.d':
+        if (not d['alive'] or d['pod'] == issue_pod or d['pod'] not in pods
+                or not own_copy(d, issue_copy, 'pod') or d['cwd'] == b['cwd']):
             failures.add('d-placement')
         if issue_pod not in pods or len(pods) != 2:
             failures.add('resources')
