@@ -257,6 +257,7 @@ def measure(dispatch, case, query, limit, mode, start_search):
         "took_ms": answer.get("took_ms"),
         "wall_ms": round(wall, 1),
         "degraded": answer.get("degraded"),
+        "rerank_fallback": answer.get("rerank_fallback"),
 
         "broadened": (answer.get("query") or {}).get("broadened"),
 
