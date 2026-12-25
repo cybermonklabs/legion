@@ -24,7 +24,23 @@ type CollectorForTest struct{ collector collector }
 // CollectionPassForTest is one collection pass, run step by step: Scan or ScanContext is its first
 // step, and Prove, Fallback, Collect and DeleteHeads are the second to the fifth. Each step answers
 // why it left each context it left to the next pass, nil when it left none.
-type CollectionPassForTest struct{ pass *collectionPass }
+type CollectionPassForTest struct {
+	pass *collectionPass
+	mark *collectionPassMark
+}
+
+// collectionPassMark names one pass, or one run of passes, in the context its work runs under.
+type collectionPassMark struct{ _ bool }
+
+type collectionPassKey struct{}
+
+func (m *collectionPassMark) on(ctx context.Context) context.Context {
+	return context.WithValue(ctx, collectionPassKey{}, m)
+}
+
+// CollectionPassOf names the pass of a CollectorForTest that work under ctx belongs to, every step
+// of one pass and every pass of one Run alike, and is nil for any other work of the replica.
+func CollectionPassOf(ctx context.Context) any { return ctx.Value(collectionPassKey{}) }
 
 // NewCollectorForTest is the collection of s at ages.
 func NewCollectorForTest(s *Service, ages CollectionAges) *CollectorForTest {
@@ -32,43 +48,55 @@ func NewCollectorForTest(s *Service, ages CollectionAges) *CollectorForTest {
 }
 
 // Pass runs one collection pass.
-func (c *CollectorForTest) Pass(ctx context.Context) error { return c.collector.pass(ctx) }
+func (c *CollectorForTest) Pass(ctx context.Context) error {
+	return c.collector.pass(new(collectionPassMark).on(ctx))
+}
 
 // Run runs passes until ctx ends.
-func (c *CollectorForTest) Run(ctx context.Context) error { return c.collector.run(ctx) }
+func (c *CollectorForTest) Run(ctx context.Context) error {
+	return c.collector.run(new(collectionPassMark).on(ctx))
+}
 
 // Scan is the first step of a pass over the whole bucket, which creates the generation key.
 func (c *CollectorForTest) Scan(ctx context.Context) (*CollectionPassForTest, error) {
-	p, err := c.collector.scan(ctx)
+	mark := new(collectionPassMark)
+	p, err := c.collector.scan(mark.on(ctx))
 	if err != nil {
 		return nil, err
 	}
-	return &CollectionPassForTest{pass: p}, nil
+	return &CollectionPassForTest{pass: p, mark: mark}, nil
 }
 
 // ScanContext is the first step of a pass of context cid of session sid alone, on the replica's
 // connections.
 func (c *CollectorForTest) ScanContext(ctx context.Context, sid, cid string) (*CollectionPassForTest, error) {
 	s := c.collector.s
-	p, err := c.collector.scanContext(ctx, s.store, s.pinned, sid, cid)
+	mark := new(collectionPassMark)
+	p, err := c.collector.scanContext(mark.on(ctx), s.store, s.pinned, sid, cid)
 	if err != nil {
 		return nil, err
 	}
-	return &CollectionPassForTest{pass: p}, nil
+	return &CollectionPassForTest{pass: p, mark: mark}, nil
 }
 
 // Prove is the second step.
-func (p *CollectionPassForTest) Prove(ctx context.Context) error { return p.pass.prove(ctx) }
+func (p *CollectionPassForTest) Prove(ctx context.Context) error {
+	return p.pass.prove(p.mark.on(ctx))
+}
 
 // Fallback is the third step.
-func (p *CollectionPassForTest) Fallback(ctx context.Context) error { return p.pass.fallback(ctx) }
+func (p *CollectionPassForTest) Fallback(ctx context.Context) error {
+	return p.pass.fallback(p.mark.on(ctx))
+}
 
 // Collect is the fourth step.
-func (p *CollectionPassForTest) Collect(ctx context.Context) error { return p.pass.collect(ctx) }
+func (p *CollectionPassForTest) Collect(ctx context.Context) error {
+	return p.pass.collect(p.mark.on(ctx))
+}
 
 // DeleteHeads is the fifth step.
 func (p *CollectionPassForTest) DeleteHeads(ctx context.Context) error {
-	return p.pass.deleteHeads(ctx)
+	return p.pass.deleteHeads(p.mark.on(ctx))
 }
 
 func CollectionFollowForTest(ctx context.Context, s *Service, sid, cid, change string, topics []string) (native.ContextCommitAnswer, error) {
