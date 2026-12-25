@@ -31,6 +31,7 @@ const waiting: NonNullable<LegionOwed["wait"]> = {
 const owed: LegionOwed = {
   owes: true,
   work: "the implementation of REPO-27",
+  workId: "work-a",
   architect: "legion-repo-repo-27-architect",
 };
 
@@ -61,7 +62,9 @@ function worker(publish: EnvoyPublish = async () => ({})) {
       answer = next;
     },
     ends: (text = "Still working.", responseId = `response-${++response}`) =>
-      turnEnd.settle(claim, text, { current: () => true, responseId }),
+      turnEnd.settle(claim, text, { current: () => true, responseId, workId: answer.workId }),
+    completedStep: (workId: string | undefined, responseId: string) =>
+      turnEnd.settle(claim, "Still working.", { current: () => true, responseId, workId }),
   };
 }
 
@@ -76,7 +79,6 @@ test("replaying a completed response neither prompts again nor notifies the arch
 
 test("a replacement task with the same description starts a fresh turn-end sequence", async () => {
   const session = worker();
-  session.turnEnd.newWork(claim);
   expect(await session.ends()).toEqual(expect.stringMatching(/\S/));
   expect(await session.ends()).toBeUndefined();
   expect(session.notices).toEqual([
@@ -94,16 +96,44 @@ test("a replacement task with the same description starts a fresh turn-end seque
   });
   expect(await session.ends()).toBeUndefined();
   expect(session.notices).toHaveLength(1);
-  session.turnEnd.newWork(claim);
+  session.answer({ ...owed, workId: "work-b" });
   expect(await session.ends()).toEqual(expect.stringMatching(/\S/));
   expect(session.notices).toHaveLength(1);
+});
+
+test.each(["work-a", undefined])(
+  "a response from a step with work identity %s cannot count toward a new assignment",
+  async (previous) => {
+    const session = worker();
+    session.answer({ ...owed, workId: "work-b" });
+
+    expect(await session.completedStep(previous, "earlier-reply")).toBeUndefined();
+    expect(session.notices).toEqual([]);
+    expect(await session.completedStep("work-b", "first-reply-for-b")).toEqual(
+      expect.stringMatching(/\S/)
+    );
+    expect(session.notices).toEqual([]);
+    expect(await session.completedStep("work-b", "second-reply-for-b")).toBeUndefined();
+    expect(session.notices).toHaveLength(1);
+  }
+);
+
+test("a different owed identity starts at zero even before the replacement card arrives", async () => {
+  const session = worker();
+  expect(await session.completedStep("work-a", "reply-for-a")).toEqual(expect.stringMatching(/\S/));
+  session.answer({ ...owed, workId: "work-b" });
+
+  expect(await session.completedStep("work-a", "late-reply-for-a")).toBeUndefined();
+  expect(await session.completedStep("work-b", "first-reply-for-b")).toEqual(
+    expect.stringMatching(/\S/)
+  );
+  expect(session.notices).toEqual([]);
 });
 
 test("a retrospective keeps its turn count across issue closure", async () => {
   const before = "retrospective beside the merge for REPO-27";
   const after = "retrospective after closure for REPO-27";
   const session = worker();
-  session.turnEnd.newWork(claim);
   session.answer({ ...owed, work: before });
   expect(await session.ends()).toEqual(expect.stringMatching(/\S/));
   expect(session.notices).toEqual([]);

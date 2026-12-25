@@ -190,6 +190,8 @@ const OWED_ROUTE = "/legion/v1/claims/owed";
 
 const OWED_WORK = "the implementing phase of FALL-2";
 
+const OWED_WORK_ID = "work-fall-2";
+
 const TYPED_INPUT_EXTENSION = path.resolve(import.meta.dir, "../test/typed-input.ts");
 
 const TYPED_TAG = "switch-message-1";
@@ -299,7 +301,11 @@ async function fallbackPane(options: {
           return Response.json({ refusedRun: 0, failed: false });
         }
         if (url.pathname === OWED_ROUTE) {
-          return Response.json({ owes: true, work: OWED_WORK } satisfies LegionOwed);
+          return Response.json({
+            owes: true,
+            work: OWED_WORK,
+            workId: OWED_WORK_ID,
+          } satisfies LegionOwed);
         }
         if (url.pathname === ACTIVITY_ROUTE) return new Response(null, { status: 204 });
         if (url.pathname === TYPED_LINE_ROUTE) {
@@ -642,7 +648,7 @@ test.skipIf(skip)(
       pane.requests.flatMap((request) =>
         request.path === OWED_ROUTE ? ["owed"] : request.path === MESSAGES ? ["turn"] : []
       )
-    ).toEqual(["turn", "turn", "turn", "owed", "turn", "owed"]);
+    ).toEqual(["owed", "turn", "owed", "turn", "owed", "turn", "owed", "owed", "turn", "owed"]);
     expect(userText(turns[3] as Request)).not.toBe(userText(turns[2] as Request));
     const settledActivity = activitiesAfter(pane, 4);
     expect(settledActivity.length).toBeGreaterThan(0);

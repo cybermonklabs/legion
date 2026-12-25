@@ -36,8 +36,9 @@ const implementer: ClaimCapability = {
 }
 
 const WORK = "the implementing phase of LEGION-208"
+const WORK_ID = "implementing-work-208"
 const continuation = expect.stringMatching(/\S/)
-const owesWork = () => Response.json({ owes: true, work: WORK })
+const owesWork = () => Response.json({ owes: true, work: WORK, workId: WORK_ID })
 const owesNothing = () => Response.json({ owes: false, work: "" })
 const owedReadWarning = expect.objectContaining({
   issue: "LEGION-208",
@@ -193,7 +194,7 @@ async function harness(
     endpoint,
     endTurn: async (text, backgroundTasks) => {
       await endpoint.handle({ event: "Stop", lastAssistantMessage: text, backgroundTasks })
-      return await endpoint.completed({ id: `reply-${++responses}`, text })
+      return await endpoint.completed({ id: `reply-${++responses}`, text, workId: WORK_ID })
     },
     file,
     record,
@@ -272,12 +273,12 @@ test("one completed reply prompts the worker and the next notifies the architect
 
 test("replaying an identified completion does not notify the architect early", async () => {
   const { endpoint, published, close } = await harness({ claim: implementer })
-  const first = { id: "msg_first", text: "Still working." }
+  const first = { id: "msg_first", text: "Still working.", workId: WORK_ID }
   try {
     expect(await endpoint.completed(first)).toEqual(continuation)
     expect(await endpoint.completed({ ...first })).toBeUndefined()
     expect(published).toEqual([])
-    expect(await endpoint.completed({ id: "msg_second", text: first.text })).toBeUndefined()
+    expect(await endpoint.completed({ ...first, id: "msg_second" })).toBeUndefined()
     expect(published).toHaveLength(1)
   } finally {
     await close()
@@ -1256,7 +1257,12 @@ test("the architect notice of a child goes to the architect the daemon names as 
     const { endTurn, published, close } = await harness({
       claim: child,
       owed: () =>
-        Response.json({ owes: true, work, ...(named === undefined ? {} : { architect: named }) }),
+        Response.json({
+          owes: true,
+          work,
+          workId: WORK_ID,
+          ...(named === undefined ? {} : { architect: named }),
+        }),
     })
     try {
       expect(await endTurn("Pushed the change.")).toEqual(continuation)

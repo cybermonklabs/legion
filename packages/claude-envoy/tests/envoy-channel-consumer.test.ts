@@ -506,41 +506,34 @@ test("a Claude inbox refusal releases the reservation but a lost reply does not"
   }
 })
 
-test("a new task resets the turn sequence only after Claude Code takes its first card", async () => {
+test("Claude Code takes a first task card, its linked resend, and a replacement", async () => {
   const inbox = await heldInbox()
   const nats = new FakeNats()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
-  let resets = 0
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
       connection: nats,
       notifier: inbox.notifier,
       capabilities: () => INBOX_CAPABILITIES,
-      taskTaken: () => {
-        resets += 1
-      },
       client,
     }),
   )
   try {
     const cases = [
-      { event: "taken-first", delivery: "row:287", key: "row:287", before: 0, after: 1 },
+      { event: "taken-first", delivery: "row:287", key: "row:287" },
       {
         event: "linked-resend",
         delivery: "row:287",
         key: "row:287.taken-first",
-        before: 1,
-        after: 1,
       },
-      { event: "replacement", delivery: "row:913", key: "row:913", before: 1, after: 2 },
+      { event: "replacement", delivery: "row:913", key: "row:913" },
     ]
-    for (const [i, { event, delivery, key, before, after }] of cases.entries()) {
+    for (const [i, { event, delivery, key }] of cases.entries()) {
       const done = relayTaskCard(nats, i + 1, event, delivery, "legion-task", key)
       await waitFor(async () => inbox.lines[i]?.id === event, `the inbox write for ${event}`)
-      expect(resets).toBe(before)
+      expect(takeTaskInput(SESSION, delivery, { event_id: "unlinked-copy" })).toBeUndefined()
       inbox.lines[i]?.answer(true)
       expect(await done).toBe("done")
-      expect(resets).toBe(after)
     }
   } finally {
     inbox.close()

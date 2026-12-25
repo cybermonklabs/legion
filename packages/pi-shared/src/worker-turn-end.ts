@@ -26,6 +26,7 @@ type TurnEndProgress =
 interface WorkerTurnEndState {
   readonly claimToken: string;
   readonly generation: number;
+  readonly workId: string | undefined;
   readonly progress?: TurnEndProgress;
 }
 
@@ -75,15 +76,22 @@ export function createWorkerTurnEnd(deps: WorkerTurnEndDeps) {
   const settledResponses = new Set<string>();
   let state: WorkerTurnEndState | undefined;
 
-  const currentWork = (claim: ClaimCapability): WorkerTurnEndState =>
-    state?.claimToken === claim.claimToken && state.generation === claim.generation
+  const currentWork = (claim: ClaimCapability, workId?: string): WorkerTurnEndState =>
+    state?.claimToken === claim.claimToken &&
+    state.generation === claim.generation &&
+    (workId === undefined || state.workId === workId)
       ? state
-      : { claimToken: claim.claimToken, generation: claim.generation };
+      : { claimToken: claim.claimToken, generation: claim.generation, workId };
 
   return {
-    newWork(claim: ClaimCapability): void {
-      if (claim.role === "architect") return;
-      state = { claimToken: claim.claimToken, generation: claim.generation };
+    async workAtStepStart(claim: ClaimCapability): Promise<string | undefined> {
+      if (claim.role === "architect") return undefined;
+      try {
+        const answer = await readOwedWithin(deps.readOwed, claim, OWED_READ_BOUND_MS);
+        return answer.owes ? answer.workId : undefined;
+      } catch {
+        return undefined;
+      }
     },
     waitDeclared(claim: ClaimCapability): void {
       const { progress, ...remaining } = currentWork(claim);
@@ -95,6 +103,7 @@ export function createWorkerTurnEnd(deps: WorkerTurnEndDeps) {
       options: {
         readonly current: () => boolean;
         readonly responseId: string | undefined;
+        readonly workId: string | undefined;
         readonly signal?: AbortSignal;
         readonly completing?: boolean;
       }
@@ -131,12 +140,19 @@ export function createWorkerTurnEnd(deps: WorkerTurnEndDeps) {
         settledResponses.add(response);
       }
       const waiting = readWait(answer.wait?.id);
-      const { progress, ...identity } = currentWork(claim);
       if (!answer.owes || waiting) {
+        const { progress, ...identity } = currentWork(claim);
         if (progress !== undefined) state = identity;
         return undefined;
       }
-      if (response === undefined) return undefined;
+      if (
+        response === undefined ||
+        options.workId === undefined ||
+        options.workId !== answer.workId
+      ) {
+        return undefined;
+      }
+      const { progress, ...identity } = currentWork(claim, options.workId);
       if (progress === undefined) {
         state = { ...identity, progress: { stage: "prompted", notice: undefined } };
         return workerTurnPrompt(answer.work, lastText);

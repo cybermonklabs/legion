@@ -281,6 +281,7 @@ async function runWorker(options: {
   readonly runs?: number
   readonly onResult?: (ended: number) => void
   readonly expectNotice?: boolean
+  readonly assignBeforeSeedCompletes?: boolean
   readonly role?: Role
   readonly prepare?: (workspace: string) => Promise<void>
   readonly holdReply?: {
@@ -316,6 +317,7 @@ async function runWorker(options: {
   const events: Record<string, unknown>[] = []
   const eventWaiters: (() => void)[] = []
   let assigned = false
+  const assignedWork = Promise.withResolvers<void>()
   const { requests, base } = serveStandin(async (url, body) => {
     if (url.pathname === "/v1/messages") {
       const messages = Array.isArray(body["messages"]) ? body["messages"] : []
@@ -374,7 +376,14 @@ async function runWorker(options: {
       return new Response(null, { status: 204 })
     }
     if (url.pathname === "/legion/v1/claims/owed") {
-      return Response.json(assigned ? { owes: true, work: WORK } : { owes: false, work: "" })
+      if (options.assignBeforeSeedCompletes === true && answered === 1) {
+        await assignedWork.promise
+      }
+      return Response.json(
+        assigned
+          ? { owes: true, work: WORK, workId: "implementing-work-208" }
+          : { owes: false, work: "" },
+      )
     }
     if (url.pathname === "/legion/v1/claims/activity") return new Response(null, { status: 204 })
     if (url.pathname === "/v1/messages/publish") {
@@ -525,10 +534,13 @@ async function runWorker(options: {
         "the pane's ready report to the daemon stand-in (POST /legion/v1/claims/ready), which its legion MCP server sends once the claim boots",
         () => ready,
       )
-      await until("the seed completion to read its own owed status before assigning work", () =>
-        requests.some(({ path }) => path === "/legion/v1/claims/owed"),
-      )
+      if (options.assignBeforeSeedCompletes !== true) {
+        await until("the seed completion to read its own owed status before assigning work", () =>
+          requests.some(({ path }) => path === "/legion/v1/claims/owed"),
+        )
+      }
       assigned = true
+      assignedWork.resolve()
       prompt(next)
     }
   }
@@ -601,6 +613,7 @@ test.skipIf(skipped)(
     const run = await runWorker({
       binary: claude,
       prompts: ["Seed the session.", `Implement ${ISSUE}.`],
+      assignBeforeSeedCompletes: true,
       runs: 3,
       expectNotice: true,
       replies: [

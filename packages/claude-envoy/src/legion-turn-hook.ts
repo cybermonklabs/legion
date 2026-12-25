@@ -75,14 +75,15 @@ export interface PhaseHookAnswer {
 
 export interface PhaseHookEndpoint {
   readonly handle: (input: unknown) => Promise<PhaseHookAnswer>
+  readonly workAtStepStart: () => Promise<string | undefined>
   readonly completed: (response: {
     readonly id: string
     readonly text: string
+    readonly workId?: string
   }) => Promise<string | undefined>
   readonly bridgeStopSettled: (outcome: BridgeStopOutcome["outcome"]) => void
   readonly updateAnswered: () => void
   readonly news: (deliveryKey?: string) => Promise<void>
-  readonly taskTaken: () => void
   readonly waitDeclared: (id: string) => void
   readonly stop: () => void
 }
@@ -408,6 +409,12 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   armOwedBound()
 
   return {
+    async workAtStepStart() {
+      const claim = deps.claim()
+      if (closed || claim === undefined) return undefined
+      const workId = await workerTurnEnd.workAtStepStart(claim)
+      return !closed && deps.claim() === claim ? workId : undefined
+    },
     async completed(response) {
       const claim = deps.claim()
       if (closed || claim === undefined) return undefined
@@ -415,6 +422,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
         current: () => !closed && deps.claim() === claim,
         completing: !updateAnswered && !reportedWork(readingOf(claim)),
         responseId: response.id,
+        workId: response.workId,
       })
     },
     bridgeStopSettled(outcome) {
@@ -428,10 +436,6 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       updateAnswered = true
     },
     news: waitNews.news,
-    taskTaken: () => {
-      const claim = deps.claim()
-      if (claim !== undefined) workerTurnEnd.newWork(claim)
-    },
     waitDeclared: (id) => {
       waitNews.waitDeclared(id)
       const claim = deps.claim()

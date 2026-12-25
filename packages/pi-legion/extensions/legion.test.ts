@@ -37,6 +37,7 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { readSessionTitle } from "@legion/envoy-client/dispatch-session-state";
 import { RelayHeader, type RelayMessage } from "@legion/envoy-client/relay-frame";
+import { rememberEnvoyCardInput } from "@legion/pi-shared/card-input";
 import { OWED_READ_BOUND_MS } from "@legion/pi-shared/claim-owed";
 import { noteInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
@@ -2278,7 +2279,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const architect = "legion-omp-repo-43-architect";
     const destination = "notifications.role.legion-omp-repo-43-architect";
 
-    async function workerTurnEnd(reported = false) {
+    async function workerTurnEnd(reported = false, owed?: () => Record<string, unknown>) {
       const waiting = {
         id: "wait-for-ci",
         waitingOn: "CI on the pull request",
@@ -2291,12 +2292,15 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         extraRoutes: (url, body) => {
           switch (url.pathname) {
             case "/legion/v1/claims/owed":
-              return Response.json({
-                owes: !reported,
-                work: reported ? "" : "the implementing phase of REPO-43",
-                architect,
-                wait,
-              });
+              return Response.json(
+                owed?.() ?? {
+                  owes: !reported,
+                  work: reported ? "" : "the implementing phase of REPO-43",
+                  architect,
+                  wait,
+                  ...(reported ? {} : { workId: "work-implementing" }),
+                }
+              );
             case "/legion/v1/claims/wait":
               wait = waiting;
               return Response.json({ wait });
@@ -2356,6 +2360,12 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         stopReason: "stop",
         responseId: `reply-${turn}`,
       });
+      const step = async (turn: number) => {
+        await emit("before_provider_request", { payload: {} });
+        const reply = { message: replyFor(turn) };
+        await emit("assistant_message", reply);
+        await emit("message_end", reply);
+      };
       const stop = async (turn: number) => {
         const reply = replyFor(turn);
         const answer = (await emit("session_stop", {
@@ -2386,6 +2396,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       };
       const continueAfterFirstStop = async () => {
         await start();
+        await step(1);
         const first = await stop(1);
         expect(first).toMatchObject({
           continue: true,
@@ -2404,6 +2415,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         emit,
         start,
         stop,
+        step,
         replyFor,
         declareWait,
         noticeRequests,
@@ -2425,6 +2437,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           },
         ],
       };
+      await worker.emit("before_provider_request", { payload: {} });
+      await worker.emit("assistant_message", { message: closed.messages[0] });
+      await worker.emit("message_end", { message: closed.messages[0] });
       await worker.emit("agent_end", closed);
       expect(worker.queuedPrompts()).toHaveLength(1);
       await worker.emit("agent_end", { ...closed });
@@ -2436,6 +2451,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const worker = await workerTurnEnd();
       await worker.continueAfterFirstStop();
 
+      await worker.step(2);
       expect(await worker.stop(2)).toBeUndefined();
       expect(worker.queuedPrompts()).toEqual([]);
       expect(worker.noticeRequests()).toEqual([
@@ -2450,8 +2466,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     test("another Stop in one run is distinct from another observation of its end", async () => {
       const worker = await workerTurnEnd();
       await worker.start();
+      await worker.step(1);
       expect(await worker.stop(1)).toMatchObject({ continue: true });
-      await worker.emit("before_provider_request", { payload: {} });
+      await worker.step(2);
       expect(await worker.stop(2)).toBeUndefined();
       expect(worker.queuedPrompts()).toEqual([]);
       expect(worker.noticeRequests()).toEqual([expect.objectContaining({ topic: destination })]);
@@ -2462,9 +2479,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       async (replayed) => {
         const worker = await workerTurnEnd();
         await worker.start();
+        await worker.step(1);
         const first = await worker.stop(1);
         expect(first).toMatchObject({ continue: true });
-        await worker.emit("before_provider_request", { payload: {} });
+        await worker.step(1);
         const reply = worker.replyFor(1);
         if (replayed === "session_stop") {
           expect(
@@ -2480,10 +2498,97 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         expect(worker.queuedPrompts()).toEqual([]);
         expect(worker.noticeRequests()).toEqual([]);
         await worker.start(first?.additionalContext);
+        await worker.step(2);
         expect(await worker.stop(2)).toBeUndefined();
         expect(worker.noticeRequests()).toEqual([expect.objectContaining({ topic: destination })]);
       }
     );
+
+    test.each([
+      [
+        "work A",
+        { owes: true, work: "the implementing phase of REPO-43", architect, workId: "work-a" },
+      ],
+      ["no work", { owes: false, work: "" }],
+    ] as const)(
+      "a reply whose model step saw %s does not count toward work B with the same description",
+      async (_seen, before) => {
+        let answer: Record<string, unknown> = before;
+        const worker = await workerTurnEnd(false, () => answer);
+        await worker.start();
+        await worker.step(1);
+        answer = {
+          owes: true,
+          work: "the implementing phase of REPO-43",
+          architect,
+          workId: "work-b",
+        };
+
+        expect(await worker.stop(1)).toBeUndefined();
+        expect(worker.queuedPrompts()).toEqual([]);
+        expect(worker.noticeRequests()).toEqual([]);
+
+        await worker.start();
+        await worker.step(2);
+        const first = await worker.stop(2);
+        expect(first).toMatchObject({
+          continue: true,
+          additionalContext: expect.stringMatching(/\S/),
+        });
+        expect(worker.noticeRequests()).toEqual([]);
+
+        await worker.start(first?.additionalContext);
+        await worker.step(3);
+        expect(await worker.stop(3)).toBeUndefined();
+        expect(worker.queuedPrompts()).toEqual([]);
+        expect(worker.noticeRequests()).toEqual([expect.objectContaining({ topic: destination })]);
+      }
+    );
+
+    test("another provider request cannot give an unfinished reply the new assignment's identity", async () => {
+      const first = {
+        owes: true,
+        work: "the implementing phase of REPO-43",
+        architect,
+        workId: "work-a",
+      };
+      let answer = first;
+      const worker = await workerTurnEnd(false, () => answer);
+      await worker.start();
+      await worker.emit("before_provider_request", { payload: {} });
+      answer = { ...first, workId: "work-b" };
+      await worker.emit("before_provider_request", { payload: {} });
+      await worker.emit("assistant_message", { message: worker.replyFor(1) });
+      await worker.emit("message_end", { message: worker.replyFor(1) });
+
+      expect(await worker.stop(1)).toBeUndefined();
+      expect(worker.queuedPrompts()).toEqual([]);
+      expect(worker.noticeRequests()).toEqual([]);
+
+      await worker.start();
+      await worker.step(2);
+      expect(await worker.stop(2)).toMatchObject({ continue: true });
+      expect(worker.noticeRequests()).toEqual([]);
+    });
+
+    test("a second request before message_end makes even a finalized reply ambiguous", async () => {
+      const worker = await workerTurnEnd();
+      await worker.start();
+      await worker.emit("before_provider_request", { payload: {} });
+      const reply = { message: worker.replyFor(1) };
+      await worker.emit("assistant_message", reply);
+      await worker.emit("before_provider_request", { payload: {} });
+      await worker.emit("message_end", reply);
+
+      expect(await worker.stop(1)).toBeUndefined();
+      expect(worker.queuedPrompts()).toEqual([]);
+      expect(worker.noticeRequests()).toEqual([]);
+
+      await worker.start();
+      await worker.step(2);
+      expect(await worker.stop(2)).toMatchObject({ continue: true });
+      expect(worker.noticeRequests()).toEqual([]);
+    });
 
     test.each([
       ["different task", "task", undefined],
@@ -2542,6 +2647,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           wakeAt: new Date(Date.now() + 60 * 60 * 1_000).toISOString(),
         };
         let standing = actualNews !== undefined;
+        let workId = "work-implementation";
         const pane = await bootPane({
           role: "implementer",
           sessionId: id,
@@ -2553,6 +2659,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
                   owes: true,
                   work: "the implementation of REPO-43",
                   architect,
+                  workId,
                   ...(standing ? { wait } : {}),
                 });
               case "/legion/v1/claims/wait-news":
@@ -2668,6 +2775,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
               stopReason: "stop",
               responseId: `card-reply-${seq}`,
             };
+            await emit("before_provider_request", { payload: {} });
+            await emit("assistant_message", { message: reply });
+            await emit("message_end", { message: reply });
             const answer = (await emit("session_stop", {
               messages: [reply],
               turn_id: seq,
@@ -2681,6 +2791,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
           await emit("agent_start", {});
           if (actualNews === undefined) {
+            workId = "work-outbox-42";
             const firstEvent = await sendCard(1, "envoy.role.forward.legion-task:outbox:42", {
               deliveryId: "outbox:42",
             });
@@ -2699,6 +2810,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
               .at(-1);
             expect(outcome?.body).toMatchObject({ carried: retryKey });
 
+            workId = "work-outbox-43";
             await emit("agent_start", {});
             await sendCard(4, "envoy.role.forward.legion-task:outbox:43", {
               deliveryId: "outbox:43",
@@ -2740,6 +2852,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     test("a worker left idle after its second stop gets no prompt from the old timer", async () => {
       const worker = await workerTurnEnd();
       await worker.continueAfterFirstStop();
+      await worker.step(2);
       expect(await worker.stop(2)).toBeUndefined();
       const noticesAtStop = worker.noticeRequests();
       const clock = Date.now();
@@ -2765,6 +2878,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         await worker.start();
         if (state === "waiting") await worker.declareWait();
 
+        await worker.step(1);
         expect(await worker.stop(1)).toBeUndefined();
         expect(worker.queuedPrompts()).toEqual([]);
         expect(worker.noticeRequests()).toEqual([]);
@@ -2827,8 +2941,16 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     };
     const session = (handlers: Map<string, Handler>, context: SessionContext) => ({
       arrives: (message: unknown) => hook(handlers, "message_start")(message, context),
-      settles: (text: string, signal?: AbortSignal) =>
-        hook(handlers, "session_stop")(settlingOn(text, signal), context),
+      settles: async (text: string, signal?: AbortSignal) => {
+        const stop = settlingOn(text, signal);
+        await hook(handlers, "before_provider_request")({ payload: {} }, context);
+        await hook(handlers, "assistant_message")(
+          { message: stop.last_assistant_message },
+          context
+        );
+        await hook(handlers, "message_end")({ message: stop.last_assistant_message }, context);
+        return hook(handlers, "session_stop")(stop, context);
+      },
       refuses: (message: string) => hook(handlers, "session_stop")(refusedBy(message), context),
       ends: (event: unknown) => hook(handlers, "agent_end")(event, context),
       prompted: (text: string) => hook(handlers, "input")({ text, source: "rpc" }, context),
@@ -2836,7 +2958,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
     const ROOT_COMMIT = "0000000000000000000000000000000000000000";
     const STALL_WORK = "the retro phase of REPO-43";
-    const owesWork = () => Response.json({ owes: true, work: STALL_WORK });
+    const STALL_WORK_ID = "work-retro-43";
+    const owesWork = () => Response.json({ owes: true, work: STALL_WORK, workId: STALL_WORK_ID });
     const owesNothing = () => Response.json({ owes: false, work: "" });
     const bootStalling = async (options: {
       readonly role?: LegionRole;
@@ -3492,6 +3615,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           Response.json({
             owes: true,
             work: STALL_WORK,
+            workId: STALL_WORK_ID,
             wait: {
               id: "wait-43",
               waitingOn: "CI on the pull request",
@@ -3506,7 +3630,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         daemonRequests(resumed.requests).filter(
           (request) => request.path === "/legion/v1/claims/owed"
         )
-      ).toHaveLength(1);
+      ).toHaveLength(2);
       expect(steered(resumed)).toEqual([]);
     });
 
@@ -3515,7 +3639,13 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       let standing = true;
       const worker = await bootStalling({
         branch: [{ type: "custom", customType: "legion-phase-stall", data: { waitId: "wait-43" } }],
-        owed: () => Response.json({ owes: true, work: STALL_WORK, ...(standing ? { wait } : {}) }),
+        owed: () =>
+          Response.json({
+            owes: true,
+            work: STALL_WORK,
+            workId: STALL_WORK_ID,
+            ...(standing ? { wait } : {}),
+          }),
         news: () => {
           standing = false;
           return Response.json({ ended: true });
@@ -3532,8 +3662,16 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(news()).toEqual([]);
 
       await worker.starts();
+      const eventId = "ci-result-event";
+      rememberEnvoyCardInput(worker.context.sessionManager.getSessionId(), eventId, {
+        newTask: false,
+        waitNewsKey: "ci-result",
+      });
       await worker.arrives({
-        message: { ...envoyEvent.message, details: { dedupe_key: "ci-result" } },
+        message: {
+          ...envoyEvent.message,
+          details: { event_id: eventId, dedupe_key: "unverified-card-key" },
+        },
       });
       expect(news()).toEqual([
         {
@@ -3602,18 +3740,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(await worker.settles("I think I already completed.")).toBeUndefined();
       expect(steered(worker)).toEqual([]);
       expect(worker.timers).toEqual([]);
+      const owedRead = {
+        path: "/legion/v1/claims/owed",
+        body: {
+          claimToken: worker.claimToken,
+          sessionId: "ses_stall",
+          secret: worker.registration.secret,
+        },
+      };
       expect(
         daemonRequests(worker.requests).filter((r) => r.path === "/legion/v1/claims/owed")
-      ).toEqual([
-        {
-          path: "/legion/v1/claims/owed",
-          body: {
-            claimToken: worker.claimToken,
-            sessionId: "ses_stall",
-            secret: worker.registration.secret,
-          },
-        },
-      ]);
+      ).toEqual([owedRead, owedRead]);
     });
 
     test("a retired claim's owed answer writes no warning, unlike a live claim's 403", async () => {
@@ -3652,7 +3789,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         jest.useFakeTimers();
         try {
           const started = performance.now();
-          void loggedWarnings(async () => worker.settles("Pushed.")).then(
+          void loggedWarnings(async () =>
+            hook(worker.handlers, "session_stop")(settlingOn("Pushed."), worker.context)
+          ).then(
             (settled) => {
               ended.settled = settled;
             },
@@ -4001,7 +4140,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       for (const timer of [...worker.timers]) await timer.callback();
       expect(steered(worker)).toEqual([]);
 
-      worker.answersOwed(owesWork);
+      worker.answersOwed(() =>
+        Response.json({ owes: true, work: STALL_WORK, workId: "work-retro-43-round-2" })
+      );
       await worker.arrives(assignment);
       await worker.starts();
       expect(await worker.settles("Round 2 pushed.")).toEqual(followUp);

@@ -14,6 +14,8 @@ export const MOD_ROUTE_RESULTS = "/results"
 
 export const MOD_ROUTE_REQUESTS = "/requests"
 
+export const MOD_ROUTE_STEP_WORK = "/step-work"
+
 export const MOD_SOCKET_PATH_MAX_BYTES = 100
 
 export const MOD_STATUS_TAKEN = 409
@@ -255,7 +257,11 @@ export type ModEvent =
       readonly kind: "turn-complete"
       readonly turnId: string
       readonly stopReason: ModTurnReason
-      readonly response?: { readonly id: string; readonly text: string }
+      readonly response?: {
+        readonly id: string
+        readonly text: string
+        readonly workId?: string
+      }
       readonly stop?: ModWithdrawal
     }
   | { readonly kind: "command-complete"; readonly token: string }
@@ -463,6 +469,11 @@ export type ModResult =
 
 export interface ModHealthBody {
   readonly link: string
+  readonly stepWork?: true
+}
+
+export interface ModStepWorkBody {
+  readonly workId?: string
 }
 
 export interface ModEventsBody {

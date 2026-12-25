@@ -417,7 +417,6 @@ export interface ChannelSessionOptions {
     taken: UserTurnRouterOptions["taken"],
   ) => UserTurnRouter
   readonly deliveryWritten?: (waitNewsKey: string | undefined) => void
-  readonly taskTaken?: () => void
   readonly client: Pick<
     EnvoyClient,
     "subscribe" | "unsubscribe" | "unregisterSession" | "setRole" | "getRole" | "getInterest"
@@ -571,7 +570,6 @@ export function createChannelDelivery(input: {
   readonly reply: ChannelReply
   readonly routing?: () => UserTurnRouting | undefined
   readonly deliveryWritten?: ((waitNewsKey: string | undefined) => void) | undefined
-  readonly taskTaken?: (() => void) | undefined
   readonly taken?: (take: TakenMessage) => void
   readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
   readonly bridgeQueue?: boolean
@@ -992,7 +990,6 @@ export function createChannelDelivery(input: {
                   offered = true
                   const result = await writing
                   if (typeof result === "object") task.release()
-                  if (result === "taken" && task.first) input.taskTaken?.()
                   return result
                 } catch (error) {
                   if (task !== undefined) {
@@ -1244,7 +1241,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       ),
     routing: () => routing,
     deliveryWritten: options.deliveryWritten,
-    taskTaken: options.taskTaken,
     dispatch: options.dispatch,
     bridgeQueue: options.claudeStop !== undefined && bridgeSupportsStop(options.claudeStop),
     ...(terminalMod === undefined
@@ -2774,6 +2770,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const linking = startModLink({
     sessionId: claudeRuntimeId,
     env: process.env,
+    ...(phaseHook === undefined ? {} : { workAtStepStart: phaseHook.workAtStepStart }),
     warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
   }).then(
     (link) => {
@@ -2910,7 +2907,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
           ? {}
           : {
               deliveryWritten: (key: string | undefined) => void phaseHook.news(key),
-              taskTaken: phaseHook.taskTaken,
             }),
         client,
         heartbeatMs: envoy.heartbeatMs,
@@ -2943,6 +2939,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       void linked.promise.then((link) => {
         if (stopping || connection === undefined) return
         const followsSessionId = configuredValue(overrideSessionId) === undefined
+        let completedTurns = Promise.resolve()
         agentStream = startAgentStream({
           connection,
           liveView: dialled.liveView,
@@ -2972,10 +2969,11 @@ export async function runEnvoyChannelServer(): Promise<void> {
                 response.id !== "" &&
                 typeof response.text === "string"
               ) {
-                void phaseHook
-                  .completed(response)
-                  .then(async (text) => {
-                    if (text === undefined) return
+                completedTurns = completedTurns
+                  .then(async () => {
+                    if (stopping) return
+                    const text = await phaseHook.completed(response)
+                    if (text === undefined || stopping) return
                     await claude.show({ text, content: [{ type: "text", text }] })
                   })
                   .catch((error: unknown) => {

@@ -327,6 +327,18 @@ export default function legionExtension(pi: PiApi): void {
     }
   };
 
+  interface RequestedWork {
+    workId: string | undefined;
+    responseId: string | undefined;
+    ambiguous: boolean;
+  }
+  interface AnsweredWork {
+    readonly responseId: string;
+    readonly workId: string | undefined;
+  }
+  const requestedWork = new Map<string, RequestedWork>();
+  const answeredWork = new Map<string, AnsweredWork>();
+
   const settleTurn = async (
     reply: unknown,
     context: SessionContext,
@@ -336,9 +348,13 @@ export default function legionExtension(pi: PiApi): void {
     const sessionID = context.sessionManager.getSessionId();
     const claim = claimSession.capability(sessionID);
     if (claim === undefined) return undefined;
+    const responseId = assistantResponseID(reply);
+    const answered = answeredWork.get(sessionID);
+    const workId = answered?.responseId === responseId ? answered?.workId : undefined;
     return workerTurnEnd.settle(claim, assistantText(reply), {
       current,
-      responseId: assistantResponseID(reply),
+      responseId,
+      workId,
       ...(signal === undefined ? {} : { signal }),
       completing:
         reply !== undefined &&
@@ -718,6 +734,11 @@ export default function legionExtension(pi: PiApi): void {
     if (!(await modelFallbackSession(context))) return;
     modelFallback.replyFinalized(event.message, context);
   });
+  pi.on("assistant_message", async (event, context) => {
+    if (subagentEvent(context)) return;
+    const request = requestedWork.get(context.sessionManager.getSessionId());
+    if (request !== undefined) request.responseId = assistantResponseID(event.message);
+  });
 
   pi.on("agent_end", async (event, context) => {
     if (!(await modelFallbackSession(context))) return;
@@ -783,12 +804,36 @@ export default function legionExtension(pi: PiApi): void {
         : undefined;
     const taskKey = legionTaskKey(key) ?? eventId;
     if (taskKey !== undefined) carriedTask = taskKey;
-    if (input?.newTask === true) workerTurnEnd.newWork(claim);
     await waitNews.news(input?.waitNewsKey);
   });
 
   pi.on("message_end", async (event, context) => {
-    if (!subagentEvent(context)) stallWatch?.assistantMessage(event.message);
+    if (subagentEvent(context)) return;
+    const { message } = event;
+    stallWatch?.assistantMessage(message);
+    if (
+      typeof message !== "object" ||
+      message === null ||
+      !("role" in message) ||
+      message.role !== "assistant"
+    ) {
+      return;
+    }
+    const sessionID = context.sessionManager.getSessionId();
+    const request = requestedWork.get(sessionID);
+    if (request?.responseId === undefined || request.responseId !== assistantResponseID(message)) {
+      return;
+    }
+    requestedWork.delete(sessionID);
+    if (request.ambiguous) {
+      logger.debug("legion: overlapping provider requests left the reply's work unknown", {
+        sessionID,
+      });
+    }
+    answeredWork.set(sessionID, {
+      responseId: request.responseId,
+      workId: request.ambiguous ? undefined : request.workId,
+    });
   });
 
   interface SessionRun {
@@ -834,6 +879,17 @@ export default function legionExtension(pi: PiApi): void {
         if (!hasTrialJournalEntry(entries, record)) pi.appendEntry("experiments", record);
       }
     }
+    if (subagentEvent(context)) return undefined;
+    const claim = claimSession.capability(sessionID);
+    if (claim?.role === "architect") return undefined;
+    const pending = requestedWork.get(sessionID);
+    if (pending !== undefined) {
+      pending.ambiguous = true;
+      return undefined;
+    }
+    const request: RequestedWork = { workId: undefined, responseId: undefined, ambiguous: false };
+    requestedWork.set(sessionID, request);
+    if (claim !== undefined) request.workId = await workerTurnEnd.workAtStepStart(claim);
     return undefined;
   });
   pi.on("agent_end", async (event, context) => {
