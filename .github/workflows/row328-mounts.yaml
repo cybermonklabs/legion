@@ -10,7 +10,7 @@ on:
 permissions: {}
 
 jobs:
-  mounts:
+  sandbox-env:
     strategy:
       fail-fast: false
       matrix:
@@ -18,25 +18,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
-      - name: Read and try the mounts
+      - name: Allow linux-sandbox's user namespaces, as setup-bazel does
         run: |
-          set -x
-          mkdir -p "$GITHUB_WORKSPACE" "$HOME/.cache"
-          findmnt -T "$GITHUB_WORKSPACE" || true
-          findmnt -T "$HOME/.cache" || true
-          findmnt -T "$RUNNER_TEMP" || true
-          findmnt -T /tmp || true
-          findmnt -T /dev/shm || true
-          findmnt -T /mnt || true
-          df -h / /mnt /dev/shm /tmp "$GITHUB_WORKSPACE" || true
-          free -m || true
-          nproc || true
-          id || true
-          sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone || true
-          sudo -n true && echo "sudo: passwordless" || true
-          target=$(findmnt -no TARGET -T "$GITHUB_WORKSPACE")
-          sudo -n mount -o remount,noatime "$target" && findmnt -T "$GITHUB_WORKSPACE" || true
-          sudo -n mount -o remount,relatime,lazytime "$target" && findmnt -T "$GITHUB_WORKSPACE" || true
+          sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare --user --map-root-user true
       - name: Where a sandboxed test's temporary directories land
         run: |
           set -x
