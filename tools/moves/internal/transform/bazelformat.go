@@ -65,7 +65,7 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 	}
 	formatFiles := map[string]bool{}
 	for _, p := range changed {
-		if d := path.Dir(p); strings.HasSuffix(p, ".go") && dirs[d] {
+		if d := path.Dir(p); strings.HasSuffix(p, ".go") && dirs[d] && !(m.Kind == manifest.GoDeclExtract && slices.ContainsFunc(m.Destinations, func(destination string) bool { return path.Dir(destination) == d })) {
 			update[d] = true
 		}
 		if e, present := afterByPath[p]; present && bazelFile(p) && e.Type == "blob" && e.Mode != "120000" {
