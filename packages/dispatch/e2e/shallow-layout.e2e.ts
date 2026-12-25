@@ -30,6 +30,7 @@ import {
   PHONE,
   readBlocks,
   readLevels,
+  type SeededVersion,
   type SeededView,
   type StepRecord,
   seedProject,
@@ -46,7 +47,9 @@ import { type Browser, expect, type Page, type TestInfo, test } from "./test";
 const DEEP_NAMES: readonly string[] = DEEP_DOCUMENTS.map(({ name }) => name);
 const SHALLOW = pmdocFixtures.filter(({ name }) => !DEEP_NAMES.includes(name));
 
-const PARTS = 12;
+const LANES = 2;
+
+const SEEDED_AT_ONCE = 12;
 
 const WINDOWS: readonly Viewport[] = [WINDOW, PHONE];
 
@@ -74,6 +77,125 @@ const REFUSED_TEXTS: Readonly<Record<string, Refusal>> = {
   "task-form-typed-check": POINTER_REFUSED,
   "task-form-typed-plan_task": POINTER_REFUSED,
 };
+
+const DRAWN_AT_BOTH_WINDOWS = [
+  "ask",
+  "ask-answered",
+  "ask-taking-several-answers",
+  "editor-frames-decision",
+  "editor-frames-plain",
+  "editor-frames-plan_role",
+  "editor-frames-reading",
+  "editor-frames-requirement",
+  "email-autolinks-in-a-spec",
+  "emphasis",
+  "emphasis-beside-another-marker",
+  "emphasis-rule-of-three",
+  "empty-footnote-definitions-in-quoted-items",
+  "empty-items-holding-the-next-line",
+  "empty-items-in-a-quote-after-indented-code",
+  "escaped-block-markers",
+  "escapes",
+  "explicit-url-space",
+  "explicit-url-title",
+  "fence-in-a-quote-unclosed-over-a-tab-line",
+  "fence-indented-in-a-quote-over-shorter-whitespace-lines",
+  "fence-indented-over-shorter-whitespace-lines",
+  "fenced-code-whitespace-lines-short-of-the-fence-indent",
+  "generated-indented-code-g21-g9305-round6",
+  "generated-indented-code-g22-g6373-round6",
+  "generated-indented-code-g22-g6776-round6",
+  "item-callout-code-ending-in-a-short-whitespace-line",
+  "item-callout-holding-two-paragraphs-after-an-empty-item",
+  "item-callout-holding-two-paragraphs-beside-an-unreferenced-definition",
+  "item-callout-paragraph-ending-in-a-blank-line",
+  "item-callout-quote-ending-in-a-blank-line",
+  "item-callouts-holding-an-unclosed-fence-before-a-lazy-line",
+  "item-definition-callout-opening-with-a-blank-line",
+  "item-fence-before-a-callout-after-blank-lines",
+  "item-nested-callouts-ending-in-a-blank-line",
+  "item-unclosed-callout-code-ending-in-a-short-whitespace-line",
+  "items-spaced-around-callouts-holding-an-unclosed-fence",
+  "lazy-lines-holding-only-an-html-tag",
+  "link-addresses-after-a-bracket-no-link-opens",
+  "link-delimiters",
+  "links",
+  "links-after-an-address-written-in-full",
+  "links-followed-by-a-word-or-an-email",
+  "list-item-code-blank-lines",
+  "list-item-headings-with-hard-breaks",
+  "list-item-opening-with-a-code-block-after-words",
+  "ordered-list-prefixes",
+  "quoted-callouts-holding-an-unclosed-fence",
+  "quoted-definition-fences-over-two-blank-lines",
+  "task-after-empty-blank-line",
+  "task-after-empty-box-only",
+  "task-after-empty-browser-code",
+  "task-after-empty-browser-table",
+  "task-after-empty-escaped",
+  "task-after-empty-full-item",
+  "task-after-empty-link",
+  "task-after-empty-ordered",
+  "task-after-empty-paragraph",
+  "task-after-empty-tab",
+  "task-after-empty-upper",
+  "task-after-empty-words",
+  "task-emptied-browser",
+  "task-emptied-go",
+  "task-eof-both",
+  "task-eof-both-nl",
+  "task-eof-space",
+  "task-eof-tab",
+  "task-eof-tab-nl",
+  "task-escaped-box",
+  "task-form-noblank-empty-first-item-then-words-checked",
+  "task-form-noblank-ordered-start-2-checked",
+  "task-form-noblank-ordered-start-2-unchecked",
+  "task-literal-box-checked-ordered-list",
+  "task-literal-box-checked-quote",
+  "task-literal-box-checked-rule",
+  "task-literal-box-go",
+  "task-literal-box-unchecked-bullet-list",
+  "task-literal-box-unchecked-callout",
+  "task-literal-box-unchecked-footnote-definition",
+  "task-literal-box-unchecked-heading",
+  "task-literal-box-unchecked-ordered-list",
+  "task-literal-box-unchecked-rule",
+  "task-markers",
+  "tasks",
+  "twice-quoted-item-callout-fence-ending-in-a-blank-line",
+  "typed-block-definitions-before-a-lone-tag-line",
+  "typed-block-in-a-quote-ending-in-blank-lines",
+  "typed-block-items-before-a-container",
+  "typed-block-opening-a-list-item-then-blank-lines",
+  "typed-block-with-a-server-attribute",
+  "typed-blocks-of-every-type",
+  "unclosed-fences-before-the-next-block",
+  "witness-L-plain-callout-siblings",
+  "witness-L-plain-none-siblings",
+  "witness-L-plain-ordered-list-only",
+];
+
+const anchorNames = new Set(DRAWN_AT_BOTH_WINDOWS);
+const corpusParts = SHALLOW.filter(({ name }) => anchorNames.has(name)).map((entry) => [entry]);
+if (
+  anchorNames.size === 0 ||
+  anchorNames.size !== DRAWN_AT_BOTH_WINDOWS.length ||
+  corpusParts.length !== anchorNames.size
+) {
+  throw new Error("the shallow corpus anchors must be distinct shallow corpus documents");
+}
+const otherDocuments = SHALLOW.filter(({ name }) => !anchorNames.has(name)).sort(
+  (a, b) => b.markdown.length - a.markdown.length
+);
+const partCount = corpusParts.length;
+for (let first = 0; first < otherDocuments.length; first += partCount) {
+  const reversed = (first / partCount) % 2 !== 0;
+  for (const [part, documents] of corpusParts.entries()) {
+    const entry = otherDocuments[first + (reversed ? partCount - 1 - part : part)];
+    if (entry !== undefined) documents.push(entry);
+  }
+}
 
 type Control = "parted" | "held" | "draws no list or quote" | "not run";
 
@@ -322,6 +444,17 @@ async function openPages(
   return other === undefined ? { head } : { base: other, head };
 }
 
+type Seeded = { readonly version: SeededVersion } | { readonly error: unknown };
+
+function seedDocument(entry: PmdocFixture): Promise<Seeded> {
+  return seedView("version", entry.markdown, entry.name, {
+    waitForOpenAsk: entry.name === "task-before-ask-reconciliation-control",
+  }).then(
+    (version) => ({ version }),
+    (error: unknown) => ({ error })
+  );
+}
+
 async function readCorpus(
   browser: Browser,
   base: BaseSource,
@@ -329,56 +462,72 @@ async function readCorpus(
   steps: StepRecord[],
   enough: (readings: readonly ShallowReading[]) => boolean
 ): Promise<ShallowReading[]> {
-  const readings: ShallowReading[] = [];
-  let pages = await openPages(browser, base);
+  const byDocument: ShallowReading[][] = [];
+  const lanes = await Promise.all(
+    Array.from({ length: Math.min(LANES, documents.length) }, async () => ({
+      pages: await openPages(browser, base),
+    }))
+  );
   try {
-    for (const entry of documents) {
-      if (enough(readings)) break;
-      const windows = WINDOWS.map((viewport) => ({
-        reading: readingOf(entry.name, viewport),
-        viewport,
-      }));
-      readings.push(...windows.map(({ reading }) => reading));
-      const seeded = await seedView("version", entry.markdown, entry.name, {
-        waitForOpenAsk: entry.name === "task-before-ask-reconciliation-control",
-      }).then(
-        (version) => ({ version }),
-        (error: unknown) => ({ error })
+    for (let first = 0; first < documents.length; first += SEEDED_AT_ONCE) {
+      if (enough(byDocument.flat())) break;
+      const batch = await Promise.all(
+        documents.slice(first, first + SEEDED_AT_ONCE).map(async (entry, offset) => ({
+          entry,
+          index: first + offset,
+          seeded: await seedDocument(entry),
+        }))
       );
-      if (!("version" in seeded)) {
-        const refusal = textRefusal(seeded.error, entry.name);
-        const unstored = `the server stores no version of it: ${errorText(seeded.error)}`;
-        for (const { reading } of windows) {
-          if (refusal === undefined) reading.problems.push(unstored);
-          else reading.reasons.push(`the server refuses its text: ${refusal}`);
-        }
-        continue;
-      }
-      const { version } = seeded;
-      const { base: basePage, head } = pages;
-      const outcome = await deadlineStep(steps, entry.name, DOCUMENT_MS, async () => {
-        const stored = await version.stored();
-        await awaitSeededAsks(version, stored, DRAW_MS);
-        return compareDocument(
-          head.page,
-          basePage?.page,
-          { ...version, stored: async () => stored },
-          windows,
-          entry.name === "empty" && entry.markdown.length === 0
-        );
-      });
-      if (!outcome.ok) {
-        for (const { reading } of windows) reading.problems.push(outcome.error);
-        await head.context.close();
-        await basePage?.context.close();
-        pages = await openPages(browser, base);
-      }
+      const queue = batch.values();
+      const read = await Promise.allSettled(
+        lanes.map(async (lane) => {
+          for (const { entry, index, seeded } of queue) {
+            if (enough(byDocument.flat())) break;
+            const windows = WINDOWS.map((viewport) => ({
+              reading: readingOf(entry.name, viewport),
+              viewport,
+            }));
+            byDocument[index] = windows.map(({ reading }) => reading);
+            if (!("version" in seeded)) {
+              const refusal = textRefusal(seeded.error, entry.name);
+              const unstored = `the server stores no version of it: ${errorText(seeded.error)}`;
+              for (const { reading } of windows) {
+                if (refusal === undefined) reading.problems.push(unstored);
+                else reading.reasons.push(`the server refuses its text: ${refusal}`);
+              }
+              continue;
+            }
+            const { version } = seeded;
+            const { base: basePage, head } = lane.pages;
+            const outcome = await deadlineStep(steps, entry.name, DOCUMENT_MS, async () => {
+              const stored = await version.stored();
+              await awaitSeededAsks(version, stored, DRAW_MS);
+              return compareDocument(
+                head.page,
+                basePage?.page,
+                { ...version, stored: async () => stored },
+                windows,
+                entry.name === "empty" && entry.markdown.length === 0
+              );
+            });
+            if (!outcome.ok) {
+              for (const { reading } of windows) reading.problems.push(outcome.error);
+              await head.context.close();
+              await basePage?.context.close();
+              lane.pages = await openPages(browser, base);
+            }
+          }
+        })
+      );
+      for (const lane of read) if (lane.status === "rejected") throw lane.reason;
     }
   } finally {
-    await pages.head.context.close();
-    await pages.base?.context.close();
+    for (const { pages } of lanes) {
+      await pages.head.context.close();
+      await pages.base?.context.close();
+    }
   }
-  return readings;
+  return byDocument.flat();
 }
 
 async function attachReadings(
@@ -434,8 +583,7 @@ function readingFailures(readings: readonly ShallowReading[]): string[] {
   ];
 }
 
-for (let part = 0; part < PARTS; part += 1) {
-  const documents = SHALLOW.filter((_, index) => index % PARTS === part);
+for (const [part, documents] of corpusParts.entries()) {
   const title = `corpus documents that fit their column draw where the base does, part ${part + 1}`;
   // SLOW(>=2s): each corpus document opened at each viewport at the base and at kept viewports at
   test(title, async ({ browser }, testInfo) => {

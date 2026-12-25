@@ -26,7 +26,7 @@ go_seconds() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix>] [-norace] [-compile <dir> | -build-only <dir> | -binaries <dir>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix> | -tests <test>/<subtest path>] [-norace] [-compile <dir> | -build-only <dir> | -binaries <dir>] <package>..." >&2
   echo "       forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... -prepare <dir>" >&2
   exit 2
 }
@@ -80,7 +80,8 @@ while [ $# -gt 0 ]; do
       ;;
     -tests)
       [ $# -ge 2 ] || usage
-      [[ "$2" =~ ^Test[A-Za-z0-9_]*$ ]] || die "-tests '$2' is no test-name prefix: give Test followed by letters, digits or underscores"
+      [[ "$2" =~ ^Test[A-Za-z0-9_]*(/[A-Za-z0-9_-]+)*$ ]] ||
+        die "-tests '$2' is no test-name prefix and no test with a subtest path: give Test followed by letters, digits or underscores, then any /<subtest> of letters, digits, underscores or hyphens"
       tests="$2"
       shift 2
       ;;
@@ -129,6 +130,16 @@ if [ -n "$binaries" ]; then
   binaries="$(cd "$binaries" && pwd)" || die "-binaries $binaries names no directory"
   [ -f "$binaries/manifest" ] && [ -f "$binaries/nats-version" ] && [ -x "$binaries/test2json" ] ||
     die "-binaries $binaries holds no manifest, nats-version and test2json: build them with -build-only"
+fi
+top_pattern="^$tests"
+run_pattern="^$tests"
+if [[ $tests == */* ]]; then
+  top_pattern="^${tests%%/*}\$"
+  run_pattern="$top_pattern"
+  IFS=/ read -r -a subtests <<<"${tests#*/}"
+  for subtest in "${subtests[@]}"; do
+    run_pattern+="/^$subtest\$"
+  done
 fi
 timeout="${GO_TEST_TIMEOUT:-10m}"
 deadline_margin=60
@@ -190,6 +201,10 @@ follow() {
     "$runner" "$@" |
       tee --output-error=exit "$events" |
       jq --unbuffered -nRj --arg tests "$tests" '
+        def selected($name):
+          if $tests | contains("/") then $name == $tests or ($name | startswith($tests + "/"))
+          else $name | test("^" + $tests + "[^/]*$") end;
+
         def start_line: if .open_source == null then "" else "\n" end;
 
         # The output of a package (source "" for an event with no Package) can leave a line open, and
@@ -214,12 +229,12 @@ follow() {
                 | ($event.Output // "") as $output
                 | if $package == "" then emit($output; $package)
                   elif ($event.Action == "pass" or $event.Action == "fail")
-                    and ($event.Test // "" | test("^" + $tests + "[^/]*$")) then
+                    and selected($event.Test // "") then
                     .ran[$package] = true | emit($output; $package)
                   elif $event.Action == "output" and $event.Test == null
                     and ($output | test("^ok[[:blank:]]")) and (.ran[$package] | not) then
                     .refused += [$package]
-                    | emit("FAIL\t\($package)\t(forced-order.sh: every \($tests) test of the package skipped, so none ran)\n"; null)
+                    | emit("FAIL\t\($package)\t(forced-order.sh: no \($tests) test of the package ran: each skipped, or none matched)\n"; null)
                   else emit($output; $package) end
               end
           end;
@@ -260,9 +275,9 @@ if [ -n "$binaries" ]; then
 
   undeclared=()
   for i in "${!given_binaries[@]}"; do
-    listed="$(cd "${given_dirs[$i]}" && "${given_binaries[$i]}" -test.list "^$tests")" ||
+    listed="$(cd "${given_dirs[$i]}" && "${given_binaries[$i]}" -test.list "$top_pattern")" ||
       die "${given_imports[$i]}'s test binary could not list its tests: $listed"
-    grep -q "^$tests" <<<"$listed" || undeclared+=("${given_imports[$i]}")
+    grep -q -- "$top_pattern" <<<"$listed" || undeclared+=("${given_imports[$i]}")
   done
   [ ${#undeclared[@]} -eq 0 ] || die "no $tests test in: ${undeclared[*]}"
 
@@ -301,7 +316,7 @@ if [ -n "$binaries" ]; then
           code=0
           (cd "${given_dirs[$i]}" &&
             exec "$binaries/test2json" -t -p "${given_imports[$i]}" ${launch[@]+"${launch[@]}"} "${given_binaries[$i]}" \
-              -test.v=test2json -test.paniconexit0 -test.count=1 -test.timeout="$timeout" -test.run "^$tests") ||
+              -test.v=test2json -test.paniconexit0 -test.count=1 -test.timeout="$timeout" -test.run "$run_pattern") ||
             code=$?
           printf '{"ForcedOrderExit":%d}\n' "$code"
           exit "$code"
@@ -455,9 +470,9 @@ if [ -n "$build_only" ]; then
   exit 0
 fi
 
-"${go_cmd[@]}" test "${flags[@]}" ${exec_flags[@]+"${exec_flags[@]}"} -list "^$tests" "$@" >"$work/list" ||
+"${go_cmd[@]}" test "${flags[@]}" ${exec_flags[@]+"${exec_flags[@]}"} -list "$top_pattern" "$@" >"$work/list" ||
   { cat "$work/list" >&2; die "go test -list failed"; }
-empty="$(awk -v prefix="^$tests" '
+empty="$(awk -v prefix="$top_pattern" '
   $0 ~ prefix { n++; next }
   /^ok[ \t]/ { if (n == 0) print $2; n = 0; seen++; next }
   /^\?[ \t]/ { print $2; n = 0; seen++; next }
@@ -466,7 +481,7 @@ empty="$(awk -v prefix="^$tests" '
 [ -z "$empty" ] || die "no $tests test in: $empty"
 
 run_forced_order_tests() {
-  "${go_cmd[@]}" test -json "${flags[@]}" ${exec_flags[@]+"${exec_flags[@]}"} -count=1 -v -timeout "$timeout" -run "^$tests" "$@"
+  "${go_cmd[@]}" test -json "${flags[@]}" ${exec_flags[@]+"${exec_flags[@]}"} -count=1 -v -timeout "$timeout" -run "$run_pattern" "$@"
 }
 
 follow run_forced_order_tests "$@"

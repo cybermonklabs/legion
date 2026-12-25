@@ -1,3 +1,0 @@
-exit 0
-invocation	playwright test	.github/workflows/w.yaml#browser / step 1	packages/web		bun x playwright test --config e2e/playwright.config.ts --project=chromium --project=stub --workers 4	2 spec files, config packages/web/e2e/playwright.config.ts	run by .github/scripts/shard.sh
-invocation	playwright test	.github/workflows/w.yaml#browser / step 1	packages/web		bun x playwright test --config e2e/playwright.config.ts --project=chromium --project=firefox --project=stub --workers 4	2 spec files, config packages/web/e2e/playwright.config.ts	run by .github/scripts/shard.sh

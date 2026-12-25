@@ -26,9 +26,7 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
   One that comes after Bun has ended, while it writes its report, is named in the report beside Bun's results.
   A worker, or Bun's test process, killed from outside, as the out-of-memory killer kills one, is named the same way:
   each file it was in, with the run and the row.
-  `.github/workflows/dispatch-unit-repeat.yaml` runs it weekly, each lane under three seeds, under a deadline that sends it that SIGTERM;
-  the step `exec`s `timeout`, so the SIGINT that GitHub's runner sends a cancelled step, or one at its budget, reaches it too.
-  The step also gives it that deadline as `--deadline`:
+  For a standalone repeat with an outer deadline, pass the same limit as `--deadline` so the tool can report a forecast before the process is stopped.
   Bun runs every run of a file one after another in one worker, so once a file's ended runs project its runs past the deadline (its latest ended run's end, then each run to come as fast as its fastest), the tool stops the leg then and names that file, its runs ended, its fastest run and the projection, rather than run on to the deadline.
   A file whose projection stays inside the deadline does not trigger a stop of the leg.
   A nonempty `DISPATCH_UNIT_REPEAT_PROJECTION_MS` that is not a whole number of milliseconds of at least 1 is refused with exit 2 before Bun starts, even without `--deadline`.

@@ -36,7 +36,7 @@ func TestAKeptLaneCursorWriteWhoseAckTheDropLostIsReadBackAsLanded(t *testing.T)
 		err    error
 	}
 	answered := make(chan answer, 1)
-	own, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t, testwait.Margin+5*time.Second))
+	own, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t, testwait.Margin()+5*time.Second))
 	defer cancel()
 	go func() {
 		confirmed, err := lane.confirm(own, cursor)

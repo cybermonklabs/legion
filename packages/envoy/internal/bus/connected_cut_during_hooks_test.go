@@ -50,12 +50,19 @@ func TestConnectedReadsDownAtACutWhileTheReconnectHooksRun(t *testing.T) {
 
 	proxy.delay.Store(int64(time.Minute))
 	cut := time.Now()
+	ctx, cancel := context.WithDeadline(t.Context(), cut.Add(connectedClearedWithin))
+	defer cancel()
 	proxy.drop()
-	for client.Connected() {
-		if took := time.Since(cut); took > connectedClearedWithin {
-			t.Fatalf("the client still reads connected %s after the link was cut while its reconnect hooks run, want the cut read within %s", took.Round(time.Millisecond), connectedClearedWithin)
+	for {
+		changed := client.ConnectionChanged()
+		if !client.Connected() {
+			break
 		}
-		time.Sleep(5 * time.Millisecond)
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("the client still reads connected %s after the link was cut while its reconnect hooks run, want the cut read within %s", time.Since(cut).Round(time.Millisecond), connectedClearedWithin)
+		}
 	}
 	t.Logf("the client read the cut %s after it, with the reconnect hooks still running", time.Since(cut).Round(time.Millisecond))
 
@@ -63,5 +70,9 @@ func TestConnectedReadsDownAtACutWhileTheReconnectHooksRun(t *testing.T) {
 		close(finish)
 	}
 	proxy.delay.Store(0)
-	waitFor(t, "the client to read connected again once its link is back", client.Connected)
+	testwait.UntilChanged(t, "the client to read connected again once its link is back", func() (bool, bool, <-chan struct{}) {
+		changed := client.ConnectionChanged()
+		up := client.Connected()
+		return up, up, changed
+	})
 }

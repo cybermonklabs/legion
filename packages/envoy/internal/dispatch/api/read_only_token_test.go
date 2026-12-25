@@ -53,6 +53,7 @@ func (token readOnlyWalkToken) probe(t *testing.T, caller *brokerCaller, route a
 }
 
 var readWalkScopeCode = apicode.OAuthScopeRequired.Name()
+var browserSignInCode = apicode.BrowserSignInRequired.Name()
 
 func gateRefusalOf(response *httptest.ResponseRecorder) refusalAnswer {
 	var refusal refusalAnswer
@@ -169,6 +170,9 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 			return contracts.DispatchReadOnlyToken
 		}
 	}
+	if route.Auth == authBrowser {
+		return browserSignInCode
+	}
 	for _, scope := range route.OAuthScopes {
 		if !token.credential.Holds(scope) {
 			return readWalkScopeCode
@@ -218,7 +222,7 @@ func liveSocketAnswer(token readOnlyWalkToken) string {
 }
 
 type readOnlyTally struct {
-	walked, readOnly, cut, scopes, served int
+	walked, readOnly, cut, browser, scopes, served int
 }
 
 func (tally *readOnlyTally) count(want string) {
@@ -228,9 +232,11 @@ func (tally *readOnlyTally) count(want string) {
 		tally.readOnly++
 	case contracts.DispatchAsOfTokenNotServed:
 		tally.cut++
+	case browserSignInCode:
+		tally.browser++
 	case readWalkScopeCode:
 		tally.scopes++
-	default:
+	case "":
 		tally.served++
 	}
 }
@@ -241,6 +247,7 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	caller := newBrokerCaller(t)
 	tokens := readOnlyWalkTokens(t, rig, caller)
 	table := readOnlyTable()
+	mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2)
 
 	for _, token := range tokens {
 		var tally readOnlyTally
@@ -288,9 +295,14 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			t.Errorf("%s: GET %s %s, want 403 %s", token.name, liveSocketPattern, why, liveWant)
 		}
 
-		if tally.walked == 0 {
-			t.Fatalf("%s: walked no row", token.name)
+		if tally.walked == 0 || tally.walked != mounted {
+			t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.name, tally.walked, mounted)
 		}
+		if classified := tally.readOnly + tally.cut + tally.browser + tally.scopes + tally.served; classified != tally.walked {
+			t.Fatalf("%s: classified %d of %d walked rows", token.name, classified, tally.walked)
+		}
+		t.Logf("%s: walked and classified %d rows: %d read-only refusals, %d cut refusals, %d browser refusals, %d scope refusals, %d served",
+			token.name, tally.walked, tally.readOnly, tally.cut, tally.browser, tally.scopes, tally.served)
 	}
 }
 

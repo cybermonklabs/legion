@@ -100,7 +100,7 @@ func helperTimeoutArg(t testing.TB) string {
 }
 
 func cleanupBound(t testing.TB) waitEnd {
-	share := testwait.CleanupShare
+	share := testwait.CleanupShare()
 	if timed, ok := t.(interface{ Deadline() (time.Time, bool) }); ok {
 		if deadline, bounded := timed.Deadline(); bounded {
 			remaining := time.Until(deadline)

@@ -356,7 +356,9 @@ type roleProfileContribution struct {
 	before, after int
 }
 
-func locateContribution(blocks []string, rolePart, deployment, addressingPrefix string) (roleProfileContribution, error) {
+var roleProfileSlotGitHubReach = regexp.MustCompile(`^Your slot has GitHub credentials for these owners: [a-z0-9][a-z0-9_-]{0,38}(, [a-z0-9][a-z0-9_-]{0,38})*\. Each token reaches every repository in its GitHub App installation\.$`)
+
+func locateContribution(blocks []string, rolePart, deployment, addressingPrefix string, allowSlotReach bool) (roleProfileContribution, error) {
 	for i, block := range blocks {
 		at := strings.Index(block, rolePart)
 		if at < 0 {
@@ -383,9 +385,15 @@ func locateContribution(blocks []string, rolePart, deployment, addressingPrefix 
 				i, at, promptShown(rest))
 		}
 		addressing := rest[:end]
-		if strings.Contains(addressing, "\n\n") {
-			return roleProfileContribution{}, fmt.Errorf("system block %d holds the role's composed text at byte %d, and what stands where its addressing goes, %s, is no one paragraph opening with this launch's addressing %s",
-				i, at, promptShown(addressing), promptShown(addressingPrefix))
+		if _, slotReach, extra := strings.Cut(addressing, "\n\n"); extra {
+			if _, trailing, more := strings.Cut(slotReach, "\n\n"); more {
+				return roleProfileContribution{}, fmt.Errorf("system block %d holds the role's composed text at byte %d, but more than one paragraph follows its addressing: %s",
+					i, at, promptShown(trailing))
+			}
+			if !allowSlotReach || (slotReach != "Your slot has no GitHub credentials." && !roleProfileSlotGitHubReach.MatchString(slotReach)) {
+				return roleProfileContribution{}, fmt.Errorf("system block %d holds the role's composed text at byte %d, but its addressing ends with an unexpected paragraph: %s",
+					i, at, promptShown(slotReach))
+			}
 		}
 		length := len(rolePart) + 2 + len(addressing) + 2 + len(deployment)
 		if repository != "" {

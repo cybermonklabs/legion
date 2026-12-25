@@ -4,7 +4,7 @@ go_library(
     name = "legiond_lib",
     srcs = ["main.go"],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legiond",
-    visibility = ["//.github/scripts:__pkg__"],  # keep
+    visibility = ["//visibility:private"],
     deps = ["//packages/daemon/internal/app"],
 )
 

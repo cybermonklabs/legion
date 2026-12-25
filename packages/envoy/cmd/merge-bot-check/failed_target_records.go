@@ -100,8 +100,6 @@ func readFailureRecords(stem, workspace, label, class string) (records, paths []
 	switch {
 	case label == "//:gazelle_test":
 		records, paths = gazelleFailureRecords(lines)
-	case label == "//.github/scripts:check_biome_tree":
-		records, paths = biomeFailureRecords(lines)
 	default:
 		marked := hasGoTestFrame(lines)
 		if class == "go_test" || marked {
@@ -242,95 +240,6 @@ func gazelleHunkEnd(lines []string, start int) (int, bool) {
 		}
 	}
 	return i, i > start+1
-}
-
-var (
-	biomeHeading  = regexp.MustCompile(`^(.+?)[[:blank:]]+━+[[:blank:]]*$`)
-	biomeLocation = regexp.MustCompile(`^(.+?):[0-9]+:[0-9]+[[:blank:]]+[^[:blank:]]+(?:[[:blank:]]+FIXABLE)?$`)
-	biomeFile     = regexp.MustCompile(`^(.+?)[[:blank:]]+(?:format|check|parse|lint/[^[:blank:]]+|assist/[^[:blank:]]+)(?:[[:blank:]]+FIXABLE)?$`)
-	biomeChecked  = regexp.MustCompile(`^Checked [0-9]+ files? in [0-9.]+(?:ns|µs|ms|s|m)\.(?: No fixes applied\.| Fixed [0-9]+ files?\.)?$`)
-	biomeFound    = regexp.MustCompile(`^Found ([0-9]+) (errors?|warnings?|infos?)\.$`)
-	biomeMessage  = regexp.MustCompile(`^  [i!×] \S`)
-	biomeGutter   = regexp.MustCompile(`^ {2,}(?:> +)?(?:(?:[0-9]+ +){0,2}|·+ +)│(?:[[:blank:]].*)?$`)
-)
-
-func biomeFailureRecords(lines []string) (records, paths []string) {
-	const footerMessage = "  × Some errors were emitted while running checks."
-	start, total := -1, 0
-	var header string
-	var message, checked, footer, footerDone bool
-	seenKinds := make(map[string]bool)
-	finish := func(end int) bool {
-		if start < 0 {
-			return true
-		}
-		if !message {
-			return false
-		}
-		for end > start+1 && strings.TrimSpace(lines[end-1]) == "" {
-			end--
-		}
-		records = append(records, header+"\n"+strings.Join(lines[start+1:end], "\n"))
-		start, message = -1, false
-		return true
-	}
-	for i, line := range lines {
-		switch {
-		case strings.TrimSpace(line) == "":
-		case strings.HasPrefix(line, "  "):
-			switch {
-			case footer && !footerDone && line == footerMessage:
-				footerDone = true
-			case start >= 0 && biomeMessage.MatchString(line):
-				message = true
-			case start >= 0 && message && biomeGutter.MatchString(line):
-			default:
-				return nil, nil
-			}
-		case !finish(i):
-			return nil, nil
-		case biomeChecked.MatchString(line):
-			if checked {
-				return nil, nil
-			}
-			checked = true
-		case strings.HasPrefix(line, "Found "):
-			fields := biomeFound.FindStringSubmatch(line)
-			if fields == nil {
-				return nil, nil
-			}
-			kind := strings.TrimSuffix(fields[2], "s")
-			count, err := strconv.Atoi(fields[1])
-			if err != nil || count > len(lines)-total || seenKinds[kind] {
-				return nil, nil
-			}
-			seenKinds[kind] = true
-			total += count
-		default:
-			match := biomeHeading.FindStringSubmatch(line)
-			if match == nil || footer {
-				return nil, nil
-			}
-			header = match[1]
-			if header == "check" {
-				footer = true
-				continue
-			}
-			loc := biomeLocation.FindStringSubmatch(header)
-			if loc == nil {
-				loc = biomeFile.FindStringSubmatch(header)
-			}
-			if loc == nil || !namedFailurePath(loc[1]) {
-				return nil, nil
-			}
-			paths = append(paths, loc[1])
-			start = i
-		}
-	}
-	if !finish(len(lines)) || !checked || (footer && !footerDone) || total != len(records) {
-		return nil, nil
-	}
-	return records, paths
 }
 
 var (
