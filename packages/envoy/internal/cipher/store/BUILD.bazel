@@ -61,11 +61,15 @@ go_test(
         "project_standing_test.go",
         "signin_status_test.go",
         "store_test.go",
+        "supersede_test.go",
         "token_issuer_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(["TestProofTablesAreLoggedAndNoTableIsUnlogged"]),
+        anchored([
+            "TestProofTablesAreLoggedAndNoTableIsUnlogged",
+            "TestASupersededMigrationIsSkipped",
+        ]),
     ],  # keep
     data = [":files_migrations_any"],  # keep
     embed = [":store"],
@@ -97,6 +101,19 @@ go_test_part(
         "-test.run",
         anchored(["TestProofTablesAreLoggedAndNoTableIsUnlogged"]),
     ],
+)
+
+# keep
+go_test_part(
+    name = "store_supersede_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(["TestASupersededMigrationIsSkipped"]),
+    ],
+    deadline = 60,
 )
 
 # keep

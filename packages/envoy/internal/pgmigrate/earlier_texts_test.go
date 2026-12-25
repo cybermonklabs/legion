@@ -44,11 +44,11 @@ func TestRecordEarlierTextsRecordsTheTextAStoreNamesForAnEditedFile(t *testing.T
 		t.Errorf("the release before the comment edit refuses the row the edit's runner records: %v", err)
 	}
 	ownText := Recorded{Version: 2, Identity: set[1].RecordedIdentity(), Applied: set[1].Checksum}
-	if _, err := Reconcile(releaseOfSecond, []Recorded{ownText}); err == nil || !strings.Contains(err.Error(), "the text applied under it has sha256 "+set[1].Checksum) {
+	if _, err := Reconcile(releaseOfSecond, []Recorded{ownText}); err == nil || !strings.Contains(err.Error(), "records applied text sha256:"+set[1].Checksum) {
 		t.Errorf("control: the release before the comment edit judged the edit's own text as %v; want it refused", err)
 	}
 	releaseOfThird := loadSet(t, map[string]string{"0003_third.up.sql": before})
-	if _, err := Reconcile(releaseOfThird, []Recorded{recorded(set[2])}); err == nil || !strings.Contains(err.Error(), "the text applied under it has sha256 "+sha256Hex(statementEdit)) {
+	if _, err := Reconcile(releaseOfThird, []Recorded{recorded(set[2])}); err == nil || !strings.Contains(err.Error(), "records applied text sha256:"+sha256Hex(statementEdit)) {
 		t.Errorf("the release before the statement edit judged the row its runner records as %v; want the edit's own text refused", err)
 	}
 	releaseOfFourth := loadSet(t, map[string]string{"0004_fourth.up.sql": chainSecond})

@@ -29,8 +29,6 @@ func writeFixtureModuleNamed(repo string, firstText, exportEmbedded bool) error 
 
 const fixtureModule = "module github.com/sjawhar/envoy\n\ngo 1.27.3\n"
 
-// The fixture's metadata and migration modes share the same loader and recording rule, so an
-// archive built from an older commit reports and writes that commit's values.
 const fixtureStore = `package store
 
 import (
@@ -53,7 +51,7 @@ const recordFirstText = RECORD_FIRST_TEXT
 
 type Migration struct {
 	Version int
-	Name, SQL, Checksum, RecordedName, RecordedChecksum, Applied string
+	Name, SQL, Checksum, RecordedName, RecordedChecksum, Applied, Supersedes string
 }
 
 func (m Migration) AppliedChecksum() string { return m.Applied }
@@ -73,12 +71,14 @@ func EmbeddedMigrations() ([]Migration, error) {
 		m := Migration{Version: version, Name: name, SQL: string(text), Checksum: checksum,
 			RecordedName: name, RecordedChecksum: checksum, Applied: checksum}
 		for line := range strings.Lines(m.SQL) {
-			if strings.HasPrefix(line, "-- replaces: ") {
+			if strings.HasPrefix(line, "-- replaces: ") && m.RecordedName == name && m.RecordedChecksum == checksum {
 				parts := strings.Fields(line)
 				m.RecordedName = parts[2]
 				m.RecordedChecksum = strings.TrimPrefix(parts[3], "sha256:")
 				if recordFirstText { m.Applied = m.RecordedChecksum }
-				break
+			}
+			if strings.HasPrefix(line, "-- pgmigrate:supersedes ") {
+				m.Supersedes = strings.Fields(line)[2]
 			}
 		}
 		migrations = append(migrations, m)
@@ -105,10 +105,16 @@ func (s *Store) Migrate(ctx context.Context) error {
 	migrations, err := EmbeddedMigrations()
 	if err != nil { return err }
 	for _, m := range migrations {
+		if slices.ContainsFunc(migrations, func(n Migration) bool { return n.Supersedes == m.Name }) { continue }
 		var sql strings.Builder
 		sql.WriteString("create table if not exists schema_migrations (version bigint primary key, applied_at timestamptz not null default now(), name text, checksum text, applied_checksum text);\n")
 		sql.WriteString(m.SQL)
 		fmt.Fprintf(&sql, "\ninsert into schema_migrations (version, name, checksum, applied_checksum) values (%d, '%s', '%s', '%s');\n", m.Version, m.RecordedName, m.RecordedChecksum, m.Applied)
+		for _, old := range migrations {
+			if old.Name == m.Supersedes {
+				fmt.Fprintf(&sql, "insert into schema_migrations (version, name, checksum, applied_checksum) values (%d, '%s', '%s', '%s');\n", old.Version, old.RecordedName, old.RecordedChecksum, m.Applied)
+			}
+		}
 		command := exec.CommandContext(ctx, "psql", "--no-psqlrc", "--quiet", "--single-transaction", "-v", "ON_ERROR_STOP=1", "--dbname=" + s.databaseURL)
 		command.Stdin = strings.NewReader(sql.String())
 		if output, err := command.CombinedOutput(); err != nil {

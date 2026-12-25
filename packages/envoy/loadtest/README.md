@@ -1115,8 +1115,8 @@ project, `artifact_id` (the spec), `spec_name`, `spec_bytes`, `quotes` (the requ
 `anchored_comment_ids`, `plain_comment_ids` and `route`. `loadgen seed-refs` reads the same file
 for the issue keys.
 
-`$LOADTEST_ROOT/seed.meta.json` records `migration` (the highest Dispatch migration applied),
-`migrations` (every Dispatch migration version applied, in order), `build_commit` and `build_dirty` (the Dispatch checkout), `dispatch_commit`,
+`$LOADTEST_ROOT/seed.meta.json` records `migration` (the highest Dispatch migration version recorded),
+`migrations` (every recorded Dispatch migration version, applied or skipped, in order), `build_commit` and `build_dirty` (the Dispatch checkout), `dispatch_commit`,
 `dispatch_binary_sha256` and `dispatch_build` (the whole of
 `$LOADTEST_ROOT/bin/envoy-dispatch.json`: the Dispatch that made the seed, another commit than
 `build_commit` when `setup` ran with `LOADTEST_DISPATCH_COMMIT`), `created_at`, `seed_seconds`,
@@ -1403,7 +1403,8 @@ template and `seed.meta.json` exist. Then it compares the Dispatch that `setup` 
 and, without that record, the migration files in the Dispatch checkout
 (`packages/envoy/internal/dispatch/store/migrations` of `LOADTEST_DISPATCH_SRC`), with the set
 `seed.meta.json` records. It refuses a build that lacks a version the seed holds, naming it; a
-build holding the seed's set runs. A migration merged below the seed's highest is caught too,
+build holding the seed's set passes this version-presence check; Dispatch still judges the recorded identities and applied texts at startup, including superseded migrations.
+A migration merged below the seed's highest is caught too,
 which comparing only the highest would read as equal. For a build that holds versions the seed
 lacks, it prints a note naming how many: a backfill that those migrations start runs inside each
 step of that build. A `seed.meta.json` or a build record written before it recorded `migrations`

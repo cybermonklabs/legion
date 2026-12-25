@@ -45,6 +45,12 @@ The three share one module, which pins their dependency versions, and one image;
 - Only required migrations gate readiness.
   Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
 
+- Dispatch and the broker can supersede a landed migration without running its text on a database that has not applied it.
+  The skip records the superseded file's identity and the superseder's applied text in the same write that records the superseder, preserving an existing applied row.
+  A release that holds only the superseded file refuses that text before serving rather than starting without the objects it reads.
+  Dispatch judges these records at readiness too when a separate migrate step owns schema changes.
+  Deferred index builds cannot be either side of a superseding pair.
+
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.

@@ -173,6 +173,7 @@ go_library(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/roles",
@@ -428,6 +429,20 @@ _DISPATCH_TEST_PARTS = [
             },
             gotags = ["bazel"],
             services = ["postgres"],
+        ),
+    ),
+    dict(
+        cases = ["TestASupersededMigrationKeepsTheLOnlyServerSafe"],
+        rule = dict(
+            name = "dispatch_supersede_server_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            data = [":dispatch_test_plain"] + glob(["testdata/supersede-server/*.sql"]),
+            deadline = 60,
+            env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
+            shared = True,
+            tools = ["postgresql"],
         ),
     ),
     dict(
@@ -912,7 +927,7 @@ go_test_part(
 go_tagged_inner(
     name = "dispatch_twobuild_inner",
     of = "dispatch_test",
-    data = [
+    data = glob(["testdata/supersede-release/*.sql"]) + [
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
@@ -1004,6 +1019,16 @@ _CURRENT_ENV = {
             }],
             "command": "envoy-dispatch-rank-cutover",
         },
+        {
+            "binaries": [{
+                "flags": [
+                    "-tags",
+                    SERVER_TAG,
+                ],
+                "path": "$(rlocationpath :dispatch_planted_migration_builds)/supersede-release/envoy-dispatch",
+            }],
+            "command": "envoy-dispatch-supersede",
+        },
     ]),
 }
 
@@ -1033,6 +1058,7 @@ dispatch_next_release_build(
 
 dispatch_planted_migration_builds(
     name = "dispatch_planted_migration_builds",
+    fixture_sets = glob(["testdata/supersede-release/*.sql"]),
     migrations = "packages/envoy/internal/dispatch/store/migrations",
     plants = {
         "20991231235959_twobuild_blocked.up.sql": "alter table projects add column twobuild_pending int;",

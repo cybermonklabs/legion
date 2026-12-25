@@ -1,9 +1,9 @@
 // Package pgmigrate holds what Envoy's two PostgreSQL migration runners share:
 // Dispatch's (internal/dispatch/store) and the secrets broker's (internal/cipher/store).
-// Both record applied migrations by version and file identity, apply every pending version
-// in numeric order, and bound the waits for locks that can hold up reads and writes. Dispatch's
-// starts a database that records no version from its set's baseline instead, as Baselines below
-// says.
+// Both record migrations by version and file identity, plan pending work in numeric order,
+// and bound the waits for locks that can hold up reads and writes. A superseding migration can
+// replace a pending file's text, as Superseding a migration below says. Dispatch starts a
+// database that records no version from its set's baseline where the run permits one.
 //
 // # Loading a migration set
 //
@@ -20,8 +20,9 @@
 //   - A version is not decimal digits of a positive number that fits in a bigint.
 //   - A forward file or a rollback script cannot be read. The loader reads each down file onto
 //     its forward migration (Migration.Down) and applies none.
-//   - A replaces line or non-transactional marker breaks the rules below, or the marked
-//     statement is neither an admitted concurrent index build nor an admitted concurrent drop.
+//   - A replaces line, supersedes line, baseline directive or non-transactional marker breaks
+//     the rules below, or a marked statement is neither an admitted concurrent index build nor
+//     an admitted concurrent drop. An unknown -- pgmigrate: directive is refused too.
 //
 // [LoadBuilt] omits only the parse of each marked statement with libpg_query's WebAssembly,
 // which costs about 1.7 s of CPU and 220 MiB of heap to compile in a process, ten times that
@@ -35,6 +36,56 @@
 // An embedded editor swap file therefore fails the load until it is removed and the binary is
 // rebuilt. Symlinks, .git and names that Go's embed rules exclude never reach the loader;
 // the stores check those separately with pgmigratetest.CheckEmbedsEveryFile.
+//
+// # Superseding a migration
+//
+// Leave a migration that merged to main unchanged. Where its lock, including the wait for it,
+// would stop a serving release, or its effect is wrong, add a new migration N that supersedes
+// the landed migration L. Above N's first statement, alone on its line, write:
+//
+//	-- pgmigrate:supersedes <L's file name> sha256:<L's checksum>
+//
+// The identity must name a lower version of the same set and match L's own identity or one of
+// its replaces identities. The loader refuses a second line, a misplaced line (inside a literal
+// included), two files that supersede L, a superseded migration that itself supersedes another,
+// and the apparent directive -- supersedes:. A baseline may cover both L and N, never L alone.
+// Dispatch refuses either side of a pair whose index build store.DeferredIndexVersion defers.
+// A runner without skip support, including the event store's ClickHouse runner, refuses the line.
+//
+// In a normal run, [PlanRun] skips all of L's text where L has no recorded row and N is recorded
+// or selected to run. Applying N records N and the skip in one write: L's recorded identity with
+// N's applied checksum. An existing row of L stays unchanged. A failed N records no new row.
+// A run that finds N recorded and L missing records the skip again; one that finds L's skip and
+// N missing applies N again. A run that leaves N out applies L. An exact list of versions applies
+// each listed file, without superseding or a baseline that covers a superseded migration.
+// A landed file between L and N that needs an object of L needs its own superseding new file.
+//
+// N runs both where L ran and where L was skipped. It creates the new schema on both and moves
+// rows that L's release wrote in L's form. The resulting schemas, ordered columns, rows and
+// accepted writes must agree, apart from the reviewed differences that the Dispatch store README's
+// "Migration guardrails" permits. N keeps the objects that a release holding L reads or writes.
+// In Dispatch, TestASupersedingMigrationAgreesOnEveryDatabase checks reachable histories while
+// the newest baseline does not cover the pair. A broker migration that supersedes another brings
+// its own test of the same schema, row, write, sequence and rollback requirements.
+//
+// N moves rows once. An older release can write more rows in L's form during a roll or after an
+// image rollback. Supply the idempotent repair pass described in the store README, at boot and
+// on a later path that reaches those rows. Superseding does not run that repair again.
+//
+// A failed concurrent build of L can leave an INVALID index even where L has no recorded row.
+// Skipping L never runs its leftover-index cleanup. N, or a migration after N, explicitly drops
+// that index by name, using a separate marked concurrent drop where needed.
+//
+// Run rollback scripts newest first: N's before L's, and L's only on a database that actually ran
+// L. The versions command distinguishes an applied L from a skipped one. N's down script must
+// restore the schema before N on both histories. On a skipped-L history, removing N's row leaves
+// L's skip in place; the next head run applies N again without running L.
+//
+// A release holding L but not N refuses a skipped L before running L's text. A release holding
+// neither file leaves their rows alone. Deploy the newest release the database ran, or a later
+// one; where that newest release introduced N, the release before it is safe too. The deployment
+// records those safe releases. Do not reset a retained database or add replaces lines to bypass
+// this refusal. The Dispatch operations guide describes the separate-migrate-step rollback gap.
 //
 // # Baselines
 //
@@ -56,9 +107,11 @@
 // Store.MigrateForServing). Where the version table records no version, the newest baseline the run
 // selects with every version it records runs: its statements, the record of each file it covers,
 // each older baseline and its own, in one transaction ([Locking.ExecBaseline], [RecordBaseline]),
-// then each selected file it does not cover in version order. Every other table never runs a
-// baseline's statements: it applies each selected file it lacks, as before, and records each
-// selected baseline once every file the baseline covers is recorded. The version table decides,
+// then each selected file it does not cover in version order, except a superseded file the normal
+// run skips. Every other table never runs a baseline's statements: it applies the planned pending
+// files and records each selected baseline once every file the baseline covers is recorded.
+// An exact run starts from no baseline that covers a superseded migration. A baseline covering
+// both sides pins the same skipped record for L as a normal run. The version table decides,
 // never a look at the schema, so a table that records only a version a later release wrote runs no
 // baseline. Dispatch's runner reads the table again under its advisory lock before it runs a
 // baseline, and, once the baseline's transaction commits, vacuums each table it rewrote under that
@@ -73,9 +126,10 @@
 // An [Identity] consists of the file name without its directory and the SHA-256 of its
 // whole text in lower-case hex. [Migration.RecordedIdentity] uses the file's own identity
 // if it has no replaces lines; otherwise it uses the first line's identity, the version's
-// first file. The applied checksum is that of the file that ran ([Migration.AppliedChecksum]),
-// but where its store names an earlier text of the version whose statements the file's are. A
-// baseline's covered rows hold the values it pins, which mean what an ordinary run's rows mean.
+// first file. The applied checksum is that of the text that ran ([Migration.AppliedChecksum]),
+// or an earlier text the store names as having the same statements. A skipped L instead holds
+// N's applied checksum. A baseline's covered rows pin the same identities and applied texts that
+// an ordinary run records, skips included.
 //
 // A comment edit of a shipped file changes no statement, so a database that applied the edit
 // holds what one that applied the earlier text holds. A release before the edit cannot name the
@@ -114,9 +168,10 @@
 //     checksum: pgmigrate: recorded the identity of a migration applied before the runners recorded identities
 //   - A row whose identity is neither the file's own nor one of its replaces identities
 //     is refused.
-//   - A row whose identity passes but whose applied checksum, if present, matches neither
-//     the file's text nor a replaces checksum is refused.
-//   - All other rows pass unchanged, so a release that accepted them before still does.
+//   - A row whose identity passes but whose applied checksum, if present, matches neither the
+//     file's text, a replaces checksum nor a text its superseding file accepts is refused.
+//   - All other rows pass unchanged. An L-only release refuses the skip because it cannot accept
+//     N's applied text.
 //
 // A refusal at preparation applies no migration and writes no fills. Dispatch skips the
 // versions preparation already judged. For each other version, it takes the key again and
@@ -131,20 +186,28 @@
 // # Refusal messages and recovery
 //
 // [Refusal.Error] owns the identity and applied-text refusal messages and their variants.
-// A refusal names the recorded identity, this build's file and the accepted replaces identities.
-// It offers valid replaces lines in the order required below, or says that no such line can name
-// the recorded identity or applied text and a reset is the only remedy.
+// Every unaccepted applied-text refusal reads "records applied text sha256:...", naming the
+// refused migration and, while another recorded row matches that checksum, the apparent
+// superseder. It gives the safe-release advice above and offers neither a reset nor a replaces
+// line, because after N's down script removes N's row a skipped L cannot be distinguished from
+// another unaccepted applied text. An identity refusal
+// (a recorded name or file checksum matching neither the file nor its replaces lines) lists the
+// accepted replaces identities and offers a valid replaces line in the order required below, or
+// says that no such line can name what the row records. Reset advice applies only to a
+// disposable database.
 //
 // Reset a disposable database that ran another branch's or commit's migration text that this
 // build refuses. A replaces line accepts the existing schema and repairs none of it. A schema
 // edit can name an earlier text only where every later release supports both schema histories,
-// as the edited file's header explains and its tests demonstrate. Otherwise reset the database.
+// as the edited file's header explains and its tests demonstrate.
+// Otherwise reset only a disposable database.
 // In one history the database ran the earlier text, and in the other it ran the edit. A separate
 // forward migration can support both by supplying the edit's new schema while keeping the
 // earlier schema and preserving every earlier reader and writer. Accepting a checksum supplies
-// none of that schema: without such support a database that ran the earlier text must be reset.
-// Roll production back only to a release that ran against it. Dispatch's auto-deployer returns
-// to the previous image only if no version changed (deploy/scripts/autodeploy.sh, roll_back_or_stop).
+// none of that schema. Investigate a refusal on a retained database and deploy a compatible release.
+// Roll production back only to a safe release identified in the deployment's release record.
+// Dispatch's auto-deployer returns to the previous image only if no version changed
+// (deploy/scripts/autodeploy.sh, roll_back_or_stop).
 //
 // For an intentional rename or edit that changes no statement (a comment, or the space between
 // tokens), put the line the refusal names at the start of a line of its own, outside every literal
@@ -169,7 +232,10 @@
 // base and head files of each version in each store. It refuses a removed version or a changed
 // file whose replaces lines do not begin with the base's lines in order followed by the base
 // file's own name and checksum. This includes a comment edit or its revert: a database may already
-// have applied the edited text. The built command exits 2 if it could not check; go run reports
+// have applied the edited text. Both edit rules also refuse an added, removed, changed or moved
+// supersedes line, with valid replaces lines present. [CheckEdits] accepts an optional deferred-version
+// predicate; the command uses Dispatch's exported DeferredIndexVersion, not a separate version list.
+// The built command exits 2 if it could not check; go run reports
 // that as exit 1.
 //
 // Dispatch's store is held to the statement rule there ([StatementRule]): a head file that
@@ -177,14 +243,15 @@
 // identifier and a dollar-quoted body each one token), or one of its -- pgmigrate: directive
 // lines, the whole line byte for byte with each carriage return in it, or the line it stands on,
 // is refused whatever replaces lines it holds. The refusal names the file, the line, and the token
-// or directive line that differs, with the base's where it has one, asks for a new migration and
-// offers no replaces line. So a marker line that changes from a line feed to CRLF is refused,
-// although the runner reads both as marked: it reads line 1 up to its line feed less one carriage
-// return (nonTransactionalHeader), so a second carriage return, or another byte after one on that
-// line, makes it read the file as unmarked. The broker's store keeps the replaces rule alone
-// ([ReplacesRule]), so an edit there passes with its replaces lines. Edits of Dispatch migrations
-// that changed a statement and took replaces lines, such as
-// 20261204090404_message_send_request_key, landed before Dispatch's store took the statement rule.
+// or directive line that differs, with the base's where it has one, and offers no replaces line.
+// For an eligible file it gives the supersedes line to put in a new migration. For a covered file,
+// a baseline, an already superseded file, a file that supersedes another, or a deferred index
+// migration, it asks for an ordinary new migration instead. A new superseding file passes.
+// A marker line that changes from a line feed to CRLF is refused, although the runner reads both
+// as marked: it reads line 1 up to its line feed less one carriage return (nonTransactionalHeader),
+// so a second carriage return, or another byte after one on that line, makes it read the file as
+// unmarked. The broker's store keeps [ReplacesRule]: other edits pass with their replaces lines,
+// but its landed supersedes lines stay unchanged too.
 //
 // Bazel reads the comparison commit from LEGION_BASE_SHA. The Actions job uses the pull
 // request's merge base or the previous main tip on a push.
@@ -213,7 +280,8 @@
 // any recorded version has no file, any row is refused, or the table has no rows or does not
 // exist on the connection's search_path (NOTHING CHECKED). A search_path that names no existing
 // schema is an error, exit 2. A recorded version with no file is reported here even though boot
-// leaves it alone.
+// leaves it alone. Both commands name the migrations the next normal boot skips and those already skipped,
+// so a rollback operator can identify which L scripts must not run.
 //
 // # Non-transactional migrations
 //

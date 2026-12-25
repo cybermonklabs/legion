@@ -91,9 +91,6 @@ func writeNewFile(path, text string) error {
 	return nil
 }
 
-// The replay is one deterministic run, the literals stand in for every value that varies, and the
-// rewrite fixes each keyed table's row order, so identical inputs, with the same pg_dump and server
-// major versions, give identical bytes.
 func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, error) {
 	from, err := commitOfMain(ctx, in.repo, "--from", in.from)
 	if err != nil {
@@ -271,17 +268,28 @@ func coveredBy(source []pgmigrate.Migration, cut, version int) ([]pgmigrate.Cove
 		if m.Version > cut {
 			continue
 		}
+		if next, ok := pgmigrate.SupersededBy(source, m); ok && next.Version > cut {
+			return nil, nil, fmt.Errorf("--cut %d covers %s but not %s, which supersedes it: a baseline must cover both files", cut, m.Name, next.Name)
+		}
 		prefix = append(prefix, m)
 		if m.Baseline != nil {
 			continue
 		}
 		pinned, ok := older[m.Version]
 		if !ok {
-			pinned = pgmigrate.CoveredRecord(m)
+			pinned = coveredRunRecord(source, m)
 		}
 		covers = append(covers, pinned)
 	}
 	return covers, prefix, nil
+}
+
+func coveredRunRecord(set []pgmigrate.Migration, migration pgmigrate.Migration) pgmigrate.Covered {
+	record := pgmigrate.CoveredRecord(migration)
+	if next, ok := pgmigrate.SupersededBy(set, migration); ok {
+		record.Applied = next.AppliedChecksum()
+	}
+	return record
 }
 
 func copyFiles(files fs.FS, migrations []pgmigrate.Migration, dir string) error {

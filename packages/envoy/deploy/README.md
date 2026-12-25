@@ -265,9 +265,10 @@ it rolls, is supported under the preconditions the server's own guidance names â
 in every process (`DISPATCH_SIGNING_KEY`, or one shared data directory), which the server checks
 itself (a process whose keys a live process does not share refuses to start), and every
 migration written to leave the release before it able to read and write the schema
-([Running more than one process](../../../docs/site/src/content/docs/dispatch/server/processes.md) and the [Dispatch store README](../internal/dispatch/store/README.md)). What
-no deployment does is start an image older than its database's schema: migrations `0113` and
-`0117` are each deployed with no earlier release running, and none is started over either again.
+([Running more than one process](../../../docs/site/src/content/docs/dispatch/server/processes.md) and the [Dispatch store README](../internal/dispatch/store/README.md)).
+An arbitrary older image is not a safe rollback target.
+Use the deployment's release record and the [skipped-migration recovery rule](../../../docs/site/src/content/docs/dispatch/running-dispatch.md#a-release-refuses-a-skipped-migration); this deployer restores its previous image only when the recorded version set is unchanged.
+Migrations `0113` and `0117` impose older rollback floors: each is deployed with no earlier release running, and none is started over either again.
 
 Run it continuously in its supervised host service, or use one pass for a
 smoke check:
@@ -287,14 +288,14 @@ reads `DISPATCH_SERVER_URL` from `compose/.env` and checks that `/auth/start`
 emits exactly `$DISPATCH_SERVER_URL/auth/callback`. It persists the new
 `ENVOY_IMAGE_TAG` only after both checks. A pull that fails keeps the previous image serving.
 A deploy that fails after the new image starts restores the previous reference and restarts
-only `dispatch`, unless the failed image changed the set of migrations the database has applied.
+only `dispatch`, unless the failed image changed the set of migration versions the database records.
 Before each deploy the deployer reads every version in `schema_migrations` and records, as
 `ENVOY_IMAGE_SCHEMA=<ENVOY_IMAGE_TAG>:<max>-<count>-<digest>` in `compose/.env`, the set the
-deployed image runs against: the highest version applied, how many are applied,
+deployed image runs against: the highest recorded version, how many versions are recorded,
 and the SHA-256 of the versions, ascending, one per line. The last colon separates the image
 selector from the schema record, so a selector that includes `@sha256:â€¦` works too. It is the set and not
 `max(version)` alone because a migration whose version is below one already
-applied, a numbered migration merged after a timestamped one deployed, leaves
+recorded, a numbered migration merged after a timestamped one deployed, leaves
 the max where it was. The deployer keeps that record until the image reference changes, so a
 retry of a failed image compares against the set the previous image ran against,
 not the one the failed attempt left. When a deploy fails, it first stops the

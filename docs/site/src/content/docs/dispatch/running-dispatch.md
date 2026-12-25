@@ -518,6 +518,11 @@ order:
 - `assets` when this version's dashboard build or its asset links are not stored.
 - `database` when Postgres cannot be read.
 
+A step-on start also judges recorded migration identities and applied texts before it opens the gate.
+A refused row, including a skipped migration this image cannot accept, keeps the readiness gate closed.
+The process stays running and `/readyz` answers `503` with the refusal text in `missing`.
+See [A release refuses a skipped migration](#a-release-refuses-a-skipped-migration) for recovery.
+
 Once those pass, `missing` is `registry` while the server waits to register, with `assets` added
 if its assets disappear during that wait and `database` if its last read failed.
 While it registers, a step-on server treats these as Postgres being unreachable: a connect that
@@ -536,7 +541,7 @@ A server with the step off serves before it builds six optional indexes
 ([Migrations](#migrations)), so until one read finds nothing missing its `/readyz` reads the
 release prerequisites on the server's shared pool, within one second, and answers `503` naming
 what is missing as the list above does (`migration <version>_<name>` for each optional index not
-yet built), or naming only `database` when that read fails.
+yet built), or the refusal text for an unaccepted recorded migration, or only `database` when another read fails.
 After the gate opens, or after that first `200` of a server with the step off, `/readyz` answers
 `200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on a dedicated health
 connection within one second, and `503` with `"missing":["database"]` otherwise. It does not
@@ -573,7 +578,7 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
 - `fleet_commit` is the commit every running server was last found serving, the latest announced
   build, or `null` before any was found. It is read from the database, so it is reported while NATS
   is down too. It can trail by a few seconds.
-- `schema_version` is the newest database migration applied.
+- `schema_version` is the highest recorded migration version; a recorded version can have been skipped in favor of a superseding migration.
 - `outbox_publisher` is whether this server is the one publishing notifications to NATS now. One
   server publishes at a time, so a healthy server can say `false`, and it always does when NATS is
   turned off. It never decides `ok` or the status.
@@ -1458,54 +1463,74 @@ What the release passes leave, and how each one fails:
   ([Configuration](/legion/dispatch/reference/configuration/)) or give each project an owner,
   then run it again.
 
-Dispatch records each migration it applies: the name and sha256 of the file the version first
-shipped with, which a later edit of the file names in its first `-- replaces:` line, and the sha256
-of the text it applied. Before applying anything, the migration runner compares each recorded
-migration with the file of the same version in the release it runs. A migration recorded before
-this check, with no name, takes the identity the release records of the file and is never
-refused, so the first start of the release that brings the check refuses nothing. When the
-database records another file under a version, or a text of it the release's file does not name,
-as a database that ran another branch's edit does, the start fails before it applies any
-migration, and the log names the version, what the database records and what the release's file
-is. Dispatch judges every recorded migration again before each one it applies, so a start that
-finds such a row only then, because another server recorded it meanwhile, stops before that
-migration and keeps the ones it applied. A database that ran another branch's or an earlier
-commit's migration, or an edit of one, such as a test or preview database, is reset: drop it,
-create it empty, and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
-or a start with the step off. This includes a
-fresh preview or development database that a newer build created and an older build then starts
-on: the older build refuses it, and you reset it. It includes too a development or preview database
-whose rows recorded no name when a branch's build first started on it under this check, where that
-branch edits a migration in place and its file does not yet declare the main branch's identity of
-it in a replaces line: that start recorded the branch's own identity, not the main branch's, and
-the main branch's release refuses it. A branch whose edited file already declares the main
-branch's identity, as the pre-merge check requires, records that identity, and the main branch's
-release starts on it. A migration edited or renamed on purpose takes the
-`-- replaces: <name> sha256:<hex>` line the refusal gives, after the replaces lines it has, and the
-next start accepts the recorded row as it is. A release cannot accept a text it has never seen, so
-it refuses a database whose migration a
-later release applied from an edited text. On a production database, created once, that happens
-only on a rollback by hand to a release the database never ran: roll back only to a release it
-ran, as the auto-deployer does, which goes back to the image that was running. An edited text a
-database ran before this check is not detected: the first start records its own file. To see
-what a start would do, without changing the database, run
-`DATABASE_URL='<your database URL>' envoy-dispatch versions` with the image you mean to roll
-out, where the server would run. On the Kubernetes component
-(`packages/envoy/infra/README.md`, "The pods"), it runs in a one-off pod of that image under the
-app's account, with the app's Cloud SQL Auth Proxy sidecar and its `DATABASE_URL`; the README
-gives the commands.
+Dispatch records each applied migration's first file identity (name and SHA-256) and the SHA-256 of the text that ran.
+An edited file names that first identity in its first `-- replaces:` line.
+A normal run can skip a pending landed migration L in favor of a new migration N that declares `-- pgmigrate:supersedes <L's file name> sha256:<L's checksum>`.
+It runs none of L's text and records L's identity with N's applied checksum in the same write that records N.
+An existing applied row of L stays unchanged and N runs too, moving L's data to the new form.
+The [migration author's guardrails](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#migration-guardrails) describe the proof required on both histories.
+
+Before applying anything, the runner judges each recorded version it holds a file for.
+A row with no name takes the file's recorded identity without an applied checksum: the runner cannot tell which text ran before identities were recorded.
+A named row must match the file's identity or a replaces identity.
+Its applied text must match the file, a replaces text, or a text its superseding file accepts.
+A refusal names the version, what the database records and this release's file.
+Every unaccepted applied-text refusal reads `records applied text sha256:…`, gives the safe-release advice below, and offers neither a reset nor a replaces line, because once N's down script removes N's row a skipped L cannot be told apart from another unaccepted applied text.
+The runner judges recorded rows again before each pending migration, so a refusal found then stops that migration and keeps earlier committed work.
+A step-on server judges the rows too without applying migrations itself.
+A refusal keeps its readiness gate closed and `/readyz` answering `503` with the refusal text in `missing`; it does not exit the process.
+
+### A release refuses a skipped migration
+
+Deploy the newest release this database ran, or a later release.
+If that newest release introduced the superseding migration N, the release immediately before it is safe too.
+The deployment's release record identifies these releases; do not choose an arbitrary image that holds L but not N.
+Such an image refuses L's skipped row without running L, because the row records N's text rather than objects that L would have made.
+The current refusal names L and, while N's version row remains, N.
+After N's down script removes N's row, the refusal can name L alone.
+
+Do not reset a retained or production database, delete its skip row, or add a `-- replaces:` line to bypass this refusal.
+An older release's refusal may offer a reset and a replaces line: neither is the recovery for a skipped migration on a retained database.
+Resetting a disposable development or preview database is still allowed: drop it, create it empty and run the chosen release's `envoy-dispatch migrate` or start it with the step off.
+
+Every release since `9f88fd72` (2026-11-19) refuses an unaccepted skip when it migrates, at boot or in a separate migrate step.
+The rollback floor `91be99d7ce57` is later.
+This release also judges skips when `DISPATCH_MIGRATE_STEP=on`.
+Releases from `de27144a` (2026-12-22) up to this change check version presence but do not judge these rows with that setting.
+They normally do not serve a database that skipped L, because their own build must have migrated it before their readiness gate opens.
+One unsafe rollback history remains: that build migrated and ran L; L's down script then ran; N later skipped L.
+Changing only the image back to that build with the step on could then serve without L's objects.
+Production does not use this setting.
+A deployment that enables it must exclude those builds as rollback targets for that history.
+
+Run rollback scripts newest first, N's before L's, and run L's only on a database that actually ran L.
+`DATABASE_URL='<your database URL>' envoy-dispatch versions` with the intended image reports both the migrations its next boot skips and those already skipped.
+On a skipped-L history, N's rollback leaves L's skip recorded; a later head run applies N again without running L.
+
+### Other migration identity refusals
+
+A development or preview database can hold another branch's file, an earlier edit, or a newer text an older image does not know.
+Reset it only if its data is disposable.
+A retained database needs a release that supports its recorded history; stop and investigate rather than accept a checksum as a schema repair.
+A comment-only edit or intentional rename keeps the file's replaces chain in order and appends the preceding file identity.
+Dispatch's pre-merge check refuses a changed statement regardless of replaces lines and asks for a new migration, superseding where eligible.
+It also refuses any edit of a landed supersedes line.
+An edit applied before identities were recorded is not detected: the first identity-aware run fills its own file identity and no applied text.
+
+To judge a database without changing it, run `DATABASE_URL='<your database URL>' envoy-dispatch versions` with the image about to roll out, where the server would run.
+On the Kubernetes component it runs in a one-off pod with the app's account, Cloud SQL Auth Proxy sidecar and `DATABASE_URL`; [Checking migration versions before an image update](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-operations.md#checking-migration-versions-before-an-image-update) gives the commands.
 
 Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
 lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
-Dispatch applies each migration, in `envoy-dispatch migrate` or at a start with the step off,
-under a lock timeout, with retries.
+Dispatch applies each planned migration, in `envoy-dispatch migrate` or at a start with the step off,
+under a lock timeout, with retries; a skipped L runs no statement and takes none of L's locks.
 Each transactional migration also runs under a five-minute statement timeout, which it can change
 with `SET LOCAL statement_timeout`. A concurrent index build runs with no statement timeout, and a
 migration that declares one for a build is refused; a concurrent index drop runs under its declared
 bound (`-- pgmigrate:statement-timeout`) or ten minutes. A migration that exceeds its timeout fails
 that run.
-Dispatch repairs rows it already holds in release passes or leased background jobs rather than
-in a migration.
+Data work that could exceed the migrate step's deadline runs in release passes or leased background jobs, not a migration.
+A superseding migration moves L's existing rows once; rows an older release writes afterward need an idempotent repair at boot and on a later path that reaches them, as the store guardrails require.
 
 Every server starts four background repairs, and a step-on server a fifth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs
@@ -1555,13 +1580,13 @@ lasts ([Running more than one copy](#running-more-than-one-copy)). A change that
 written that way is called out in its pull request, and that deploy stops the running server
 before the new version starts (on Kubernetes, `strategy: Recreate`).
 
-Once a new version has migrated, don't start the older one again: if the new version fails, fix
-it forward. Dispatch does not refuse to start against a schema newer than its own, so an older
-server keeps writing to the migrated database as if nothing changed. Some releases depend on that
-never happening: the one that adds each issue's repository (migration `0113`) holds every issue to
-32 links below its root in its API alone, and an issue an older server puts deeper fails to load
-until you clear the parent of an ancestor that still loads. That release was deployed with the
-running server stopped first, and no server older than it has run against the database since.
+Rollback only to a compatible release identified in the deployment's release record, and never below the floor below.
+For a skipped migration, use the [safe-release rule above](#a-release-refuses-a-skipped-migration).
+The runner leaves versions it has no file for alone, so version checking is not a general guarantee that an arbitrary older image can read and write a newer schema.
+Some older schema transitions impose a stricter floor.
+The release that adds each issue's repository (migration `0113`) holds every issue to 32 links below its root in its API alone.
+An older server can write a deeper issue that fails to load until the parent of an ancestor that still loads is cleared.
+That release was deployed with the running server stopped first, and no server older than it has run against the database since.
 
 The release that moves live updates onto one WebSocket per tab and adds keyed writes (INFRA-258)
 is one of those changes: deploy it with no server of the earlier version running. An earlier

@@ -389,6 +389,7 @@ go_test(
         "issue_facts_body_test.go",
         "issue_lives_starting_state_test.go",
         "linear_views_test.go",
+        "migrate_supersede_test.go",
         "no_loss_test.go",
         "prerequisite_edges_test.go",
         "project_deploys_test.go",

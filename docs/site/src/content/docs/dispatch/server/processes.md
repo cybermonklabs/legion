@@ -863,6 +863,17 @@ Release N+1, which the two next-release rows boot (`nextRelease`), is declared t
 With no such variable, a native Go test run builds N+1 itself with `go build -overlay` in the checkout, leaving out the same baselines.
 The two rows that plant a migration of their own (`candidateWithLaneMigration`) are declared the same way: `DISPATCH_PLANTED_MIGRATION_BUILDS` names `dispatch_planted_migration_builds`, this tree's `envoy-dispatch` built offline with each planted file added to the store's migrations, beside the file, which the row compares with its own SQL before it runs the binary, and with no such variable the row builds it with `go build -overlay` in the checkout.
 
+The superseding-migration rows of `dispatch_twobuild_previous_test` use that same offline action with `fixture_sets`, a label list of SQL files grouped by parent directory.
+For `testdata/supersede-release/*.sql`, it produces `dispatch_planted_migration_builds/supersede-release/envoy-dispatch` beside byte-identical copies of the crafted L and N files.
+The action declares those SQL files, `dispatch_go_sources`, the pinned Go SDK and the offline module proxy as inputs.
+`ENVOY_TEST_BINARIES` maps the command `envoy-dispatch-supersede` with exactly `["-tags", "testhooks"]` to that executable.
+The rows compare the copied SQL before running it against the real pinned previous release; an absent or unmatched command mapping fails rather than compiling during the test.
+
+The small target `//packages/envoy/cmd/dispatch:dispatch_supersede_server_test` instead uses the unmodified `dispatch_test_plain`, through the existing `envoy-dispatch` mapping with `["-tags", "testhooks"]`.
+Its L is the real landed `20261222194901_new_issue_settings.up.sql`; N comes only from `testdata/supersede-server/*.sql` and is applied through the migration API, so the L-only server executable never embeds N.
+The target declares the executable and SQL fixtures, uses its PostgreSQL service and inherited schema inputs, and creates dashboard assets in its temporary directory.
+Neither superseding-migration check compiles a server or downloads an input during the test run.
+
 The forward-repair row (`twobuild_forward_repair_test.go`) keeps served build R live while failed build F migrates and writes, kills F with SIGKILL, then starts repair build N on the surviving database.
 Before the kill, R reads F's issue, comment, created document and edit of R's document.
 N reads the surviving data; after N writes, R reads N's issue, comment and specification.

@@ -216,7 +216,7 @@ func requireNoReplacesLine(t *testing.T, report string) {
 	}
 }
 
-func TestAChangedStatementOfALandedMigrationIsRefused(t *testing.T) {
+func TestCheckEditsRefusesAChangedStatementOfALandedMigration(t *testing.T) {
 	t.Parallel()
 	const name = "0002_second.up.sql"
 	const baseText = "create table \"Second\" (id integer, note text);\ninsert into \"Second\" (id, note) values (1, 'one');\n"
@@ -247,7 +247,7 @@ func TestAChangedStatementOfALandedMigrationIsRefused(t *testing.T) {
 	}
 }
 
-func TestAProseOnlyEditWithItsReplacesLinePasses(t *testing.T) {
+func TestCheckEditsAcceptsAProseOnlyEditWithItsReplacesLine(t *testing.T) {
 	t.Parallel()
 	const name = "0002_second.up.sql"
 	const baseText = "-- The second table.\ncreate table \"Second\" (id integer, note text);\ninsert into \"Second\" (id, note) values (1, 'one');\n"
@@ -269,7 +269,7 @@ func TestAProseOnlyEditWithItsReplacesLinePasses(t *testing.T) {
 	}
 }
 
-func TestARemovedDirectiveOfALandedMigrationIsRefused(t *testing.T) {
+func TestCheckEditsRefusesARemovedDirectiveOfALandedMigration(t *testing.T) {
 	t.Parallel()
 	const name = "0001_index.up.sql"
 	const rest = "create index concurrently if not exists things_kind on things (kind);\n"
@@ -279,7 +279,7 @@ func TestARemovedDirectiveOfALandedMigrationIsRefused(t *testing.T) {
 	for rowName, tc := range map[string]struct{ head, difference string }{
 		"control: the base's own file":        {head: baseText},
 		"the directive line removed":          {head: rest + declares, difference: `it lacks the directive line "-- pgmigrate:non-transactional" of the base's line 1`},
-		"the directive's text changed":        {head: "-- pgmigrate:transactional\n" + rest + declares, difference: `its line 1 has the directive line "-- pgmigrate:transactional" where the base's line 1 has "-- pgmigrate:non-transactional"`},
+		"the directive's text changed":        {head: "-- pgmigrate:statement-timeout 1s\n" + rest + declares, difference: `its line 1 has the directive line "-- pgmigrate:statement-timeout 1s" where the base's line 1 has "-- pgmigrate:non-transactional"`},
 		"the directive's line ending changed": {head: nonTransactionalMarker + "\r\n" + rest + declares, difference: `its line 1 has the directive line "-- pgmigrate:non-transactional\r" where the base's line 1 has "-- pgmigrate:non-transactional"`},
 	} {
 		t.Run(rowName, func(t *testing.T) {
@@ -295,7 +295,7 @@ func TestARemovedDirectiveOfALandedMigrationIsRefused(t *testing.T) {
 	}
 }
 
-func TestAChangeInsideAFunctionBodyIsRefused(t *testing.T) {
+func TestCheckEditsRefusesAChangeInsideAFunctionBody(t *testing.T) {
 	t.Parallel()
 	const name = "0003_second_note.up.sql"
 	const body = "$$\nbegin\n  -- The note of a row.\n  return (select note from second where second.id = $1);\nend\n$$"
@@ -316,6 +316,104 @@ func TestAChangeInsideAFunctionBodyIsRefused(t *testing.T) {
 				fmt.Sprintf("%s changes a statement of a landed migration: its line 1 has the token %q where the base's line 1 has %q", name, changed, body),
 				"leave the file as the base has it, and write the change as a new migration")
 			requireNoReplacesLine(t, report)
+		})
+	}
+}
+
+func TestCheckEditsKeepsLandedSupersedesLines(t *testing.T) {
+	t.Parallel()
+	const first, second, next = "0001_first.up.sql", "0002_second.up.sql", "0003_next.up.sql"
+	const firstText, secondText, nextText = "select 1;\n", "select 2;\n", "select 3;\n"
+	firstLine := "-- pgmigrate:supersedes " + Identity{Name: first, Checksum: sha256Hex(firstText)}.String()
+	secondLine := "-- pgmigrate:supersedes " + Identity{Name: second, Checksum: sha256Hex(secondText)}.String()
+	ordinary := map[string]string{first: firstText, second: secondText, next: nextText}
+	for _, rule := range []EditRule{StatementRule, ReplacesRule} {
+		t.Run(rule.String(), func(t *testing.T) {
+			t.Run("a new superseding file passes", func(t *testing.T) {
+				head := withFile(ordinary, "0004_superseding.up.sql", firstLine+"\nselect 4;\n")
+				checkEdits(t, rule, ordinary, head, 3, 0)
+			})
+			for name, tc := range map[string]struct {
+				base, head string
+				line       string
+			}{
+				"added":               {base: nextText, head: firstLine + "\n" + nextText, line: firstLine},
+				"removed":             {base: firstLine + "\n" + nextText, head: nextText, line: firstLine},
+				"changed target":      {base: firstLine + "\n" + nextText, head: secondLine + "\n" + nextText, line: secondLine},
+				"changed line ending": {base: firstLine + "\n" + nextText, head: firstLine + "\r\n" + nextText, line: firstLine},
+				"moved":               {base: firstLine + "\n" + nextText, head: "-- A header.\n" + firstLine + "\n" + nextText, line: firstLine},
+			} {
+				t.Run(name+" with valid replaces lines", func(t *testing.T) {
+					base := withFile(ordinary, next, tc.base)
+					head := withFile(ordinary, next, tc.head+"-- replaces: "+Identity{Name: next, Checksum: sha256Hex(tc.base)}.String()+"\n")
+					report := checkEdits(t, rule, base, head, 2, 0, next, "line", tc.line, "leave the file as the base has it", "ordinary new migration")
+					requireNoReplacesLine(t, report)
+				})
+			}
+		})
+	}
+}
+
+func TestCheckEditsGivesAnEligibleSupersedesLine(t *testing.T) {
+	t.Parallel()
+	const name, baseText = "0001_first.up.sql", "select 1;\n"
+	base := map[string]string{name: baseText}
+	head := withFile(base, name, "select 2;\n-- replaces: "+Identity{Name: name, Checksum: sha256Hex(baseText)}.String()+"\n")
+	line := "-- pgmigrate:supersedes " + Identity{Name: name, Checksum: sha256Hex(baseText)}.String()
+	for _, rule := range []EditRule{StatementRule, ReplacesRule} {
+		t.Run(rule.String(), func(t *testing.T) {
+			if rule == StatementRule {
+				report := checkEdits(t, rule, base, head, 0, 0, "write the change as a new migration", line)
+				requireNoReplacesLine(t, report)
+			} else {
+				checkEdits(t, rule, base, head, 0, 1)
+			}
+			checkEdits(t, rule, base, withFile(base, "0002_next.up.sql", line+"\nselect 2;\n"), 1, 0)
+		})
+	}
+}
+
+func TestCheckEditsAsksForAnOrdinaryMigrationWhenSupersedingIsIneligible(t *testing.T) {
+	t.Parallel()
+	const first, second = "0001_first.up.sql", "0002_second.up.sql"
+	const firstText, secondText = "select 1;\n", "select 2;\n"
+	pair := map[string]string{first: firstText, second: secondText}
+	superseding := "-- pgmigrate:supersedes " + Identity{Name: first, Checksum: sha256Hex(firstText)}.String() + "\n" + secondText
+	covered := withFile(pair, "0003_baseline.up.sql", baselineText(coveredRecords(loadSet(t, pair), 1, 2), "select 3;\n"))
+	for name, tc := range map[string]struct {
+		base     map[string]string
+		head     map[string]string
+		file     string
+		deferred bool
+	}{
+		"covered by a landed baseline": {base: covered, file: first},
+		"covered by a new baseline":    {base: pair, head: covered, file: first},
+		"already superseded":           {base: withFile(pair, second, superseding), file: first},
+		"superseded by a new file":     {base: pair, head: withFile(pair, "0003_next.up.sql", "-- pgmigrate:supersedes "+Identity{Name: first, Checksum: sha256Hex(firstText)}.String()+"\nselect 3;\n"), file: first},
+		"supersedes another":           {base: withFile(pair, second, superseding), file: second},
+		"baseline itself":              {base: covered, file: "0003_baseline.up.sql"},
+		"deferred index":               {base: pair, file: first, deferred: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			head := tc.head
+			if head == nil {
+				head = tc.base
+			}
+			text := tc.base[tc.file]
+			changed := strings.Replace(text, "select ", "select 10 + ", 1)
+			head = withFile(head, tc.file, changed+"-- replaces: "+Identity{Name: tc.file, Checksum: sha256Hex(text)}.String()+"\n")
+			baseSet, headSet := loadSet(t, tc.base), loadSet(t, head)
+			check := CheckEdits("dispatch", StatementRule, baseSet, headSet, func(version int) bool {
+				return tc.deferred && version == 1
+			})
+			var report strings.Builder
+			check.Write(&report)
+			t.Logf("report:\n%s", report.String())
+			if len(check.Refusals) != 1 || !strings.Contains(report.String(), "ordinary new migration") || strings.Contains(report.String(), "-- pgmigrate:supersedes") {
+				t.Errorf("report = %q; want one refusal asking for an ordinary new migration and no supersedes line", report.String())
+			}
+			requireNoReplacesLine(t, report.String())
+			checkEdits(t, StatementRule, tc.base, withFile(tc.base, "0004_repair.up.sql", "select 4;\n"), len(tc.base), 0)
 		})
 	}
 }

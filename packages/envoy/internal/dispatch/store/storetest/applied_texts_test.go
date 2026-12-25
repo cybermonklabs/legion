@@ -1,55 +1,57 @@
 package storetest
 
 import (
-	"context"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const releasedArtifacts = "d518e82f7a8e38dec26be79b4f7b3785f207cfd2225f6d704ab0f9a104a1ba25"
 
-// A database Open hands a test records, of each embedded migration, the text Dispatch's runner
-// records as applied in production (store.EmbeddedMigrations, AppliedChecksum): of a file edited
-// after it shipped, an earlier text of the version with its statements, so a test reads the rows a
-// served database holds. Of 0009_project_artifacts, which #7055 edited in comments alone, that is
-// the released text, not the edited file's own.
 func TestOpenRecordsTheTextTheRunnerRecordsInProduction(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	database := Open(t)
 	set, err := store.EmbeddedMigrations()
 	if err != nil {
 		t.Fatalf("the embedded set: %v", err)
 	}
-	applied := map[int]string{}
-	rows, err := database.Pool.Query(ctx, "select version, applied_checksum from schema_migrations")
+	recorded := map[int]pgmigrate.Recorded{}
+	rows, err := database.Pool.Query(ctx, "select version, name, checksum, applied_checksum from schema_migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer rows.Close()
 	for rows.Next() {
-		var version int
-		var checksum *string
-		if err := rows.Scan(&version, &checksum); err != nil {
+		var row pgmigrate.Recorded
+		if err := rows.Scan(&row.Version, &row.Identity.Name, &row.Identity.Checksum, &row.Applied); err != nil {
 			t.Fatal(err)
 		}
-		if checksum != nil {
-			applied[version] = *checksum
-		}
+		recorded[row.Version] = row
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if applied[9] != releasedArtifacts {
-		t.Errorf("version 9 records the applied text %q, want the released %s, as a served database records it", applied[9], releasedArtifacts)
+	if recorded[9].Applied != releasedArtifacts {
+		t.Errorf("version 9 records the applied text %q, want the released %s, as a served database records it", recorded[9].Applied, releasedArtifacts)
 	}
 	differ := 0
 	for _, m := range set {
-		if applied[m.Version] != m.AppliedChecksum() {
-			differ++
-			if differ <= 5 {
-				t.Errorf("%s records the applied text %q, want %s, the one the runner records in production", m.Name, applied[m.Version], m.AppliedChecksum())
-			}
+		row := recorded[m.Version]
+		want := m.AppliedChecksum()
+		if superseder, ok := pgmigrate.SupersededBy(set, m); ok {
+			want = superseder.AppliedChecksum()
+		}
+		identity := m.RecordedIdentity()
+		if row.Identity == identity && row.Applied == want {
+			continue
+		}
+		differ++
+		if differ <= 5 {
+			t.Errorf("%s records %s, applied %s; want %s, applied %s",
+				m.Name, row.Identity, row.Applied, identity, want)
 		}
 	}
 	if differ > 5 {

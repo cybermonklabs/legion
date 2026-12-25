@@ -78,6 +78,9 @@ func MigrateBefore(ctx context.Context, client *Client, version int) ([]int, err
 
 func migrate(ctx context.Context, client *Client, lock Lock, migrations []pgmigrate.Migration) ([]int, error) {
 	for _, migration := range migrations {
+		if migration.Supersedes != nil {
+			return nil, fmt.Errorf("clickhouse migration %s supersedes %s, but this runner cannot skip superseded migrations; none applied", migration.Name, migration.Supersedes.Name)
+		}
 		if migration.NonTransactional {
 			return nil, fmt.Errorf("clickhouse migration %s carries the Postgres runner's non-transactional marker, which this runner has no use for; none applied", migration.Name)
 		}

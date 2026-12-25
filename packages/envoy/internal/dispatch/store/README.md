@@ -9,11 +9,13 @@ Give each migration's own `.up.sql` a header comment that describes it, as `0129
 This README sits beside the directory because the directory is embedded with `all:`.
 Both readers, `pgmigrate.LoadBuilt` at boot and `pgmigrate.Load` in the store's tests, refuse a set holding anything but `<version>_<name>.up.sql` or `.down.sql`.
 
-`envoy-dispatch migrate` applies each embedded forward migration that `schema_migrations` lacks in numeric version order, or the boot does with `DISPATCH_MIGRATE_STEP` off (`Store.Migrate` and `migrateSet` in `store.go`); a database that records no version starts from the baseline and then applies the files it does not name in version order, but for six optional index migrations, which a step-off boot builds once it serves (below, "An empty database starts from the baseline").
+`envoy-dispatch migrate` plans the embedded forward migrations that `schema_migrations` lacks in numeric version order, or the boot does with `DISPATCH_MIGRATE_STEP` off (`Store.Migrate` and `migrateSet` in `store.go`).
+A normal run skips a pending migration L where a superseding migration N is recorded or selected to run, and records the skip with N instead.
+A database that records no version starts from an eligible baseline and then applies the planned files it does not name; a step-off boot leaves six optional index builds until it serves (below, "An empty database starts from the baseline").
 A release's migrate run must fit in what is left of its Job's deadline after the pod's start and any earlier attempt, and data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: the paragraph below that begins "Under `DISPATCH_MIGRATE_STEP=on`" gives the bound and where that work runs.
 Dispatch creates the table under its advisory lock so that any two runs at once, of one kind or of two (`envoy-dispatch migrate`, a step-off boot, or a database subcommand that migrates), do not race to create it.
-It records each version once even if that version merges below one already applied (`TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied`).
-If T2 deploys before T1 merges, that database applies T2 then T1, but a fresh database applies T1 then T2.
+It records each version once, whether applied or skipped, even if that version merges below one already recorded (`TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied`).
+Without a superseding file, if T2 deploys before T1 merges, that database applies T2 then T1, but a fresh database applies T1 then T2.
 Do not depend on a migration in a concurrent pull request; write a migration that needs another's effect after that migration merges.
 See [migration `0008`](migrations/0008_legacy_documents.up.sql) for why version 8 has no SQL.
 
@@ -22,7 +24,7 @@ The timestamp format exceeds PostgreSQL's `integer` range, so new `schema_migrat
 `prepareVersionTable` widens an existing `integer` column only when the embedded set contains a version greater than `math.MaxInt32`.
 It widens the column in the locked preparation transaction, using the same `ALTER TABLE` that adds any missing identity columns, if both changes are due.
 The widening rewrites the version table.
-`/healthz` reports `schema_version` as the highest applied version from `readSchemaVersion` (`max(version)`), not proof that every lower version has applied.
+`/healthz` reports `schema_version` as the highest recorded version from `readSchemaVersion` (`max(version)`), not proof that every lower version has applied; a recorded version can have been skipped.
 The auto-deployer's `schema_applied` and `schema_changed` compare the recorded set rather than just its maximum when deciding whether to roll back.
 
 `TestTheAddedAndMergedMigrationsAgreeInBothOrders` (`apply_order_test.go`) holds each pull request to the order rule above in CI.
@@ -34,7 +36,7 @@ Its key holds the two sets of migrations and no commit, so a new base with the s
 CI never sets them, and the Bazel target inherits neither.
 Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
 A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
-`schema_migrations` is compared on each version, name and checksum; in each clone, each `applied_checksum` must be the checksum of the file that clone applied, or, for a file that a baseline among the migrations both orders share covers, the applied text that baseline pins, since the seeded database started from that baseline.
+`schema_migrations` is compared on each version, name and checksum; in each clone, each `applied_checksum` must be the checksum of the text that ran for it, its superseder's for a skip, or, for a file that a shared baseline covers, the applied text that baseline pins.
 A difference fails the test and names the pair and its two files, with the schemas' diff or the first table and row that differ; where no pair alone differs, it names every pair, with the difference of the whole orders.
 The seed writes each table after every table its foreign keys take a parent row from, but a key whose columns the table's entry gives in every row orders nothing (`seedWritesKey`).
 Among the tables whose parents are written, it takes first tier 0, a table with a non-internal INSERT trigger, then tier 1, a table that a tier-0 table needs through those keys at any depth, then tier 2, the rest, and within a tier the first by name (`seedOrder`).
@@ -69,7 +71,7 @@ The seed logs growth in logical tables as `seeded rows: <table> <count>` and req
 `TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration` checks that order for an intentional edit with a replaces line, and its control checks that the earlier build refuses the applied edit on a database the newer build migrated from empty.
 A migration that cannot run over the rows production holds, such as a `not null` column with no default on a table the seed fills, fails the lane.
 
-Under `DISPATCH_MIGRATE_STEP=on`, one `envoy-dispatch migrate` run applies a release's pending migrations, then runs its release passes, the last of which publishes the dashboard assets, then builds the search indexes where `search_items` is small; under the default `off`, the server does this work at boot, before it listens.
+Under `DISPATCH_MIGRATE_STEP=on`, one `envoy-dispatch migrate` run applies a release's pending plan, skips included, then runs its release passes, the last of which publishes the dashboard assets, then builds the search indexes where `search_items` is small; under the default `off`, the server does this work at boot, before it listens.
 Where a deployment runs that step as a Job before its rollout, the Job's `activeDeadlineSeconds` bounds the whole run, its retries included, and counts the pod's start too: the wait for a node, the image pull and the start of the cloud-sql-proxy sidecar.
 `gcp:Dispatch` with `migrateStep` renders that Job's `activeDeadlineSeconds` as 1800 unless `migrateDeadlineSeconds` sets it (`defaultDispatchMigrateDeadlineSeconds` in `packages/envoy/infra/gcp/dispatch.go`).
 The run's own work has what is left of that deadline after its pod has started and after any earlier attempt in the same Job, so a migration's time is planned against the deadline less the slowest start of the migrate pod seen on earlier applies.
@@ -120,6 +122,68 @@ A reviewed statement-local exception uses Squawk's `-- squawk-ignore <rule>` com
 
 What the pre-merge check refuses in a landed Dispatch migration, a change of a statement or a directive line whatever its replaces lines, is in [`pgmigrate`'s documentation](../../pgmigrate/doc.go), "Checking edits before merge": a change of behaviour is a new migration.
 
+### A new migration can supersede a landed one
+
+Where a landed migration L takes an unsafe lock, its wait included, or has a wrong effect, leave L unchanged and add N with `-- pgmigrate:supersedes <L's file name> sha256:<L's checksum>` above its first statement.
+The [pgmigrate package documentation](../../pgmigrate/doc.go), "Superseding a migration", gives the loader's rules and how both runners record the skip.
+A baseline-covered file, an already superseded file, a file that supersedes another and an index whose build `DeferredIndexVersion` defers need an ordinary new migration instead.
+A file between L and N that needs L's objects needs its own superseding new file.
+
+Every pull request that adds N to Dispatch's set supplies an entry in `internal/dispatch/store/supersedecases.Entries`, keyed by N's file name:
+
+- `OldRows` writes rows in the form L's release writes, immediately before N on a history that applied L.
+  `NewRows` writes the same rows in N's form immediately after N on a history that skipped L.
+  If there are no such rows, `NoRowsReason` explains why.
+
+- `Objects` lists each object that can remain on only some histories, with its name, why it changes no head read or write, and `RemoveSQL`, which also succeeds where the object is absent.
+  A constraint or index entry explains why it refuses no write that the other histories accept.
+  A trigger must be harmless, not merely unused.
+  If L deliberately drops the object and N leaves it, mark `PurposefulDrop` and give `LockReason`: why the lock test's rule prevents N from dropping it.
+  A missing lock reason fails the comparison.
+  Keep the object until a later migration can remove it within that lock rule.
+
+- `Losses` identifies the table, rows (`Where`), columns or whole rows that L destroyed by mistake and no SQL can reconstruct, and gives the reason.
+  This is not permission to preserve data that L deletes or overwrites on purpose: N must do that deliberate work where L was skipped too.
+
+- `Sequences` names each sequence and the table and column holding its allocated values, with the reason that histories can use different numbers.
+  The comparison checks that those values exist and that the sequence stands at or above their maximum.
+
+- `Requires` names the landed migrations a superseded migration needs, so the comparison leaves out histories no release can create.
+
+N keeps every reader-facing effect that L added or changed on an applied-L history: relations, column order, types and typmods, nullability, defaults, identity and generated definitions, keys, constraints, indexes, views, triggers and their referenced functions.
+A new constraint, index or trigger that affects L's tables or columns counts as a change too, including a foreign key on another table that references them.
+The comparison checks this retention before it removes any listed object.
+An object on the `Objects` list is not a retention exception.
+
+A necessary retention exception belongs in `Exceptions` and names the exact object, every supported release holding L but not N, and a compatibility-evidence review reference.
+For those releases, give the source file and symbol of every relevant read or write statement, its SQL, and exactly one expected result: `WantRows` (a JSON array of row arrays), `WantTag`, or `WantSQLState`.
+The reviewer checks that the statements are complete and their expected outcomes are correct, not just that their sources exist.
+On every applied-L history the comparison runs the same assertions on equivalent disposable copies immediately before and after N.
+It discards those copies before normalization; a transaction rollback alone would leave sequence increments behind.
+An exception is not proof that arbitrary future releases can drop the object.
+
+`TestASupersedingMigrationAgreesOnEveryDatabase` runs in `ci` for each pull request that adds a migration while the newest baseline does not cover a superseding pair.
+It compares every reachable applied/skipped mix for up to three pairs; above three, it compares none skipped, all skipped, each one skipped alone and each all-but-one skipped.
+It seeds every table, applies the entry's rows at N's place, exercises inserts, updates and deletes with listed objects still present, then compares schema including column order, rows and sequences apart from the listed differences.
+Where N has a down script, it tries it at N's place on both histories, requires the schema before N, and applies N again.
+The upgrade half of `baseline prove` uses the same listed object removals and sequence allowances; it does not mask accidental losses.
+A broker migration that supersedes another brings its own test of these requirements.
+
+The pull request also gives evidence that N obeys the lock test on both histories and leaves the release before N able to read and write.
+List the newest release the database ran and, if it introduced N, its predecessor as safe rollback releases in the deployment's release record.
+The expanding release keeps L's objects and supports both forms; a later contraction waits until no supported reader needs the old form.
+Review that expand/contract policy: the comparison tests its specified histories and assertions, not the completeness of the release policy.
+
+N moves existing rows once.
+An older release can still write L's form during a roll or after an image rollback, so the release also supplies the [idempotent repair at boot and on a later path](#rolling-releases) described below.
+A failed concurrent build of L can leave an INVALID index without recording L.
+Skipping L does not clean it up: N or a later migration explicitly drops that index by name.
+
+Run down scripts newest first, N before L.
+Run L's only where `envoy-dispatch versions` says L actually ran, never where it was skipped.
+N's down script must work with and without L and restore the schema that stood before N.
+On a skipped-L history, deleting N's version row leaves L's skip; a head run then applies N again without running L.
+
 Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
 `TestEveryDownFileRestoresTheSchemaBeforeItsUp` (`down_files_test.go`) applies each one right after its up file on a fresh database and requires the schema that stood before the up file; it holds the scripts it ran to the `*.down.sql` files of `migrations/`, so a new down file is tested with no change to the test.
 
@@ -147,15 +211,20 @@ A database whose `schema_migrations` records no version runs the baseline's stat
 Once that transaction commits, the runner vacuums each table the transaction updated or deleted rows of, under the migration key, with `INDEX_CLEANUP ON` and no `ANALYZE`: for this baseline, `embeddings_rate_limit`, `graph_nodes`, `graph_tuples` and `search_items_fill`, whose varying cells its `UPDATE` statements compute again.
 A row an `UPDATE` sets anew by an update that is not HOT, one that changes an indexed column or finds no room on the row's page, leaves a dead version, which pruning makes a dead item that only a vacuum that also vacuums the table's indexes frees; once the table grows, a plain `VACUUM` skips index vacuuming while such items sit on fewer than 2% of its pages, and a page that holds one is not set all-visible.
 A vacuum the run does not complete after the baseline's commit, because it or one before it failed, the process stopped or the run was cancelled, or the commit's answer was lost, is not done again: the next run finds versions recorded and runs no baseline, so the dead items stay until a vacuum of the table with index cleanup frees them; a failed vacuum fails the run.
-After the vacuum, the run applies, in version order, each file the baseline does not name, including a file merged later with a lower version; a run through `Store.MigrateForServing` leaves the six optional index migrations (`deferredIndexVersion`) to the background runner below.
-Every other database never runs the baseline's statements: it applies each file it lacks, as before, and records the baseline once it records every file the baseline names.
-A run of exactly the versions a caller lists (`Store.MigrateVersions`, `cmd/dispatch-migrate`) starts from the baseline only where the list holds the baseline, every file it names and each older baseline, since the baseline records all of them; a copy of a database that records no baseline row applies the files one by one.
+After the vacuum, the run applies, in version order, the planned files the baseline does not name, including a file merged later with a lower version, except an L skipped in favor of N.
+A run through `Store.MigrateForServing` leaves the six optional index migrations (`DeferredIndexVersion`) to the background runner below; neither side of a superseding pair can be one of them.
+Every other database never runs the baseline's statements: it applies its pending plan and records the baseline once every file the baseline names is recorded.
+A run of exactly the versions a caller lists (`Store.MigrateVersions`, `cmd/dispatch-migrate`) executes the listed files, without superseding.
+It starts from a baseline only where the list holds the baseline, every file it names and each older baseline, and that baseline covers no superseded migration.
+A cut that covers L must cover N too, and pins the same skipped record of L that a normal run writes.
 The files the baseline names stay in the set, unchanged, and the edit rule holds them and the baseline as any landed file.
 `cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove`, which `baseline_prove_test` runs in every merge group, compares a database built from each baseline with one its source commit's whole set built.
 The cut builds each table's indexes in the order the files built them, since the planner reads them in that order and keeps the first of two plans of equal cost, and the history proof compares that order too.
 The cut puts the baseline's `UPDATE` statements after the indexes and the constraints that build one, and before the triggers and foreign keys, so no trigger fires on them and no index is built over a row they updated; in this baseline they also come before the `NOT VALID` check constraints.
 An index whose build meets a row a HOT update left dead, in the build's own transaction or while a running transaction may still see it, gets `indcheckxmin`, and the planner then leaves it out of a statement's plans while a transaction that holds a transaction ID older than the index's `pg_index` row runs, in any database of the server; the proof fails on an index that has `indcheckxmin` in a database a baseline built and not in one the files migrated.
 The upgrade proof first migrates database C with the newest baseline's pinned pre-baseline release, then moves C forward with this build and compares it with a fresh database of this build.
+Before comparing the upgraded database with the fresh one, it removes the listed superseding objects from both and checks the listed sequence allowances.
+It permits no unlisted difference and does not normalize accidental-loss entries.
 It compares only which indexes each table has, since a database a release migrated builds a late lower-version file's index after the indexes of higher files.
 The next cut covers every file through its own cut, the earlier baseline's among them; an empty database runs only the newest baseline at most its target and records the older ones.
 The next cut is due by 2026-12-31: at `f1717f69` the cold migration took 3.21 s for the baseline and 212 files ([run 50584978437](https://github.com/cybermonklabs/legion/actions/runs/50584978437)), main adds 16.21 files a day (the migration directory's 454 up files at 2026-12-06T05:15:40Z to its 681 at 2026-12-20T05:15:40Z, counted at main's heads at those times in GitHub's activity log for refs/heads/main, 14 days before that run and at it), and each added file costs 46.3 ms (the larger of 22 ms, the spec's highest measured growth, and the slope of 8 readings of `coldmigration_test` on main from 2026-12-19 to 2026-12-20, spanning 679 to 681 files), so the time reaches the 12 s target after (12 − 3.21) × 1000 / (16.21 × 46.3) days.
@@ -186,6 +255,7 @@ Older observers remain correct: the migration takes its xid before an event defa
 A baseline does not run `select pg_current_xact_id()`: recorded on a table that records versions, it returns before it and runs none of its statements, and run where the version table records nothing (`executeBaselineWith`), it inserts no event.
 
 A release repairs existing rows with an idempotent pass at boot and again on a later path that reaches them, so an earlier build still serving during a roll cannot undo the repair.
+This applies to rows a superseding migration moves too: its one run cannot move rows an older release writes afterward.
 [`docs.Service.RestoreDecidedWordings`](../docs/decided_wording.go) is one such repair: a one-shot job under its own lease runs it once the registry of live servers admits the process (a step-on process: once its readiness gate opens) (`bootRepairJobs` in `cmd/dispatch/boot_repairs.go`), and each document's settlement, a write, runs it again on that document's asks (`restoreDocumentDecidedWordings`).
 [`api.RunIssueAskRepair`](../api/issue_ask_repair.go) is the exception: it runs a full pass under its lease at that same point and then one on each `api.IssueAskRepairInterval`, never on a read, because it can write documents.
 During a roll, a close or reopen by the earlier build can remain unconverged for one interval and one pass.

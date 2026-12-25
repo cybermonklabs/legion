@@ -119,16 +119,8 @@ func accepts(m pgmigrate.Migration, checksum string) bool {
 }
 
 func appliedTextRefusal(m pgmigrate.Migration, applied string) string {
-	declared := ""
-	if len(m.Replaces) > 0 {
-		names := make([]string, len(m.Replaces))
-		for i, replaced := range m.Replaces {
-			names[i] = replaced.String()
-		}
-		declared = ", whose replaces lines name only " + strings.Join(names, ", ")
-	}
 	version := strconv.Itoa(m.Version)
-	return "version " + version + " is recorded as " + m.RecordedIdentity().String() + ", which this build's file of version " + version + ", " + m.Identity().String() + declared + ", accepts, but the text applied under it has sha256 " + applied
+	return "version " + version + ", " + m.RecordedIdentity().String() + ", records applied text sha256:" + applied + ", which this build's file " + m.Identity().String() + " does not accept"
 }
 
 func refusedBoot(t *testing.T, b *twoBuilds, url, binary, which, want string) {

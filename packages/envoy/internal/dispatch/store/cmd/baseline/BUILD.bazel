@@ -17,6 +17,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dbcompare",
+        "//packages/envoy/internal/dispatch/store/supersedecases",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/pgdsn",
@@ -44,6 +45,7 @@ go_test(
         "prove_test.go",
         "source_driver_test.go",
         "source_metadata_test.go",
+        "supersede_test.go",
         "varying_test.go",
     ],
     # The pinned-history builds run only in the proof part below.
@@ -69,6 +71,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/supersedecases",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",

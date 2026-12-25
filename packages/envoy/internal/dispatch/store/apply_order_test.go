@@ -157,6 +157,32 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 	for version, pinned := range pinnedByThePrefix(baseSet, lowestAdded) {
 		deployedFiles[version], freshFiles[version] = pinned, pinned
 	}
+	acceptSkippedChecksums := func(applied map[int]appliedFile, previouslyApplied map[int]appliedFile) {
+		for _, old := range headSet {
+			next, ok := pgmigrate.SupersededBy(headSet, old)
+			if !ok {
+				continue
+			}
+			if _, alreadyApplied := previouslyApplied[old.Version]; alreadyApplied {
+				continue
+			}
+			file := applied[old.Version]
+			file.checksum = next.AppliedChecksum()
+			applied[old.Version] = file
+		}
+	}
+	beforeDeployed := map[int]appliedFile{}
+	for _, migration := range baseSet {
+		beforeDeployed[migration.Version] = appliedFileOf(t, base, migration)
+	}
+	acceptSkippedChecksums(deployedFiles, beforeDeployed)
+	beforeFresh := pinnedByThePrefix(baseSet, lowestAdded)
+	for _, migration := range baseSet {
+		if migration.Version < lowestAdded {
+			beforeFresh[migration.Version] = appliedFileOf(t, base, migration)
+		}
+	}
+	acceptSkippedChecksums(freshFiles, beforeFresh)
 	var differences []string
 	for i, store := range deployed {
 		differences = append(differences, appliedChecksumMismatches(t, ctx, store, fmt.Sprintf("the deployed order's clone %d", i+1), deployedFiles)...)
@@ -204,7 +230,7 @@ func pinnedByThePrefix(baseSet []pgmigrate.Migration, lowestAdded int) map[int]a
 		}
 	}
 	pinned := map[int]appliedFile{}
-	baseline := pgmigrate.PlanRun(prefix, nil, pgmigrate.Through(math.MaxInt)).Baseline
+	baseline := pgmigrate.PlanRun(prefix, nil, pgmigrate.Through(math.MaxInt), pgmigrate.NormalRun).Baseline
 	if baseline == nil {
 		return pinned
 	}
@@ -607,8 +633,9 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"target_key": "(select min(key) from issues)"},
 		},
 	},
-	"issue_links.kind":        {meets: "issue_links_kind_check", literal: "'blocked_by'"},
-	"issue_role_holders.role": {meets: "issue_role_holders_role_check", literal: "'implementer'"},
+	"issue_links.kind":                  {meets: "issue_links_kind_check", literal: "'blocked_by'"},
+	"issue_resolved_fill.migration_xid": {meets: "the xid8 of the fill's migration transaction", literal: "pg_current_xact_id()"},
+	"issue_role_holders.role":           {meets: "issue_role_holders_role_check", literal: "'implementer'"},
 	"item_person_mentions": {
 		meets: "item_person_mentions_check, a comment's mention and a message's",
 		rows: []map[string]string{
@@ -707,11 +734,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"own": "false", "inherited": "true"},
 		},
 	},
-	"project_access.principal_kind":         {meets: "project_access_principal_kind_check", literal: "'person'"},
-	"project_privacy_preparations.revision": {meets: "project_privacy_preparations_revision_check", literal: "1"},
-	"project_privacy_preparations.state":    {meets: "project_privacy_preparations_state_check", literal: "'preparing'"},
-	"project_privacy_acks.held":             {meets: "project_privacy_acks_held_check", literal: "'held'"},
-	"project_rank_orders.rank_order":        {meets: "project_rank_orders_rank_order_check", literal: "'priority_first'"},
+	"priority_members_fill.migration_xid":        {meets: "the xid8 of the fill's migration transaction", literal: "pg_current_xact_id()"},
+	"priority_members_fields_fill.migration_xid": {meets: "the xid8 of the fields fill's migration transaction", literal: "pg_current_xact_id()"},
+	"priority_members_order_fill.migration_xid":  {meets: "the xid8 of the order fill's migration transaction", literal: "pg_current_xact_id()"},
+	"project_access.principal_kind":              {meets: "project_access_principal_kind_check", literal: "'person'"},
+	"project_privacy_preparations.revision":      {meets: "project_privacy_preparations_revision_check", literal: "1"},
+	"project_privacy_preparations.state":         {meets: "project_privacy_preparations_state_check", literal: "'preparing'"},
+	"project_privacy_acks.held":                  {meets: "project_privacy_acks_held_check", literal: "'held'"},
+	"project_rank_orders.rank_order":             {meets: "project_rank_orders_rank_order_check", literal: "'priority_first'"},
 	"projects": {
 		meets: "projects_key_check, a key of capitals, unique as the key",
 		rows:  []map[string]string{{"key": "'SEEDA'"}, {"key": "'SEEDB'"}},

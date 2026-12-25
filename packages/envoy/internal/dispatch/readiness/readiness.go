@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const (
@@ -103,14 +104,13 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 
-	recorded, err := recordedVersions(ctx, tx)
+	recorded, err := migrationRows(ctx, tx, migrations)
 	if err != nil {
 		return Report{}, err
 	}
 	var report Report
 	for _, migration := range migrations {
 		if _, ok := recorded[migration.Version]; !ok {
-			// Name already includes the version, including the leading zeros of numbered files.
 			report.Missing = append(report.Missing, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
 		}
 	}
@@ -168,27 +168,22 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 	return report, nil
 }
 
-func recordedVersions(ctx context.Context, q store.Queryer) (map[int]struct{}, error) {
-	if exists, err := tableExists(ctx, q, "schema_migrations"); err != nil || !exists {
+func migrationRows(ctx context.Context, q store.Queryer, migrations []pgmigrate.Migration) (map[int]struct{}, error) {
+	rows, err := pgmigrate.ReadRecorded(ctx, q, "schema_migrations")
+	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, `select version from public.schema_migrations`)
-	if err != nil {
-		return nil, fmt.Errorf("read recorded migration versions: %w", err)
+	if _, err := pgmigrate.Reconcile(migrations, rows); err != nil {
+		return nil, fmt.Errorf("release migrations refused: %w", err)
 	}
-	recorded := make(map[int]struct{})
-	var version int
-	if _, err := pgx.ForEachRow(rows, []any{&version}, func() error {
-		recorded[version] = struct{}{}
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read recorded migration versions: %w", err)
+	recorded := make(map[int]struct{}, len(rows))
+	for _, row := range rows {
+		recorded[row.Version] = struct{}{}
 	}
 	return recorded, nil
 }
 
 func checkProjectOwners(ctx context.Context, q store.Queryer) (bool, error) {
-	// The projects table predates its owner column. If either is absent, the pass is not ready.
 	found, err := readBool(ctx, q, `select exists (
 		select 1 from pg_catalog.pg_attribute where attrelid = to_regclass('public.projects')
 			and attname = 'owner' and attnum > 0 and not attisdropped)`)

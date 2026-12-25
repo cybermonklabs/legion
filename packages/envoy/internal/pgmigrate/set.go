@@ -20,6 +20,7 @@ type Migration struct {
 	SQL              string
 	Checksum         string
 	Replaces         []Identity
+	Supersedes       *Identity
 	AppliedAs        string
 	NonTransactional bool
 	StatementTimeout time.Duration
@@ -144,6 +145,10 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 			problems = append(problems, err)
 			continue
 		}
+		if migration.Supersedes, err = readSupersedes(name, migration.SQL); err != nil {
+			problems = append(problems, err)
+			continue
+		}
 		header := 0
 		if IsBaselineText(migration.SQL) {
 			if migration.Baseline, header, err = readBaseline(name, migration.SQL); err != nil {
@@ -208,6 +213,7 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 		start = end
 	}
 	problems = append(problems, checkBaselines(migrations)...)
+	problems = append(problems, checkSupersedes(migrations)...)
 	if len(problems) > 0 {
 		return nil, errors.Join(problems...)
 	}

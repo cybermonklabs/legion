@@ -2,6 +2,8 @@
 
 Dispatch's server applies the store's migrations (`schema/`) in the background when `DISPATCH_CLICKHOUSE_URL` is set: a step-off server once its Postgres migrations have run, a step-on server once its readiness gate has opened.
 `envoy-dispatch migrate` does not apply them, and no ClickHouse fact is a readiness prerequisite.
+This ClickHouse runner has no superseding-migration mode and refuses any `-- pgmigrate:supersedes` line.
+Its migration records therefore always describe applied files, unlike a skipped PostgreSQL migration's record.
 The reader, Redpanda Connect, reads the bus and inserts each message into `events.bus_in`, whose materialized view writes it into `events.bus`.
 A view on `events.bus` fills each typed table as rows arrive.
 

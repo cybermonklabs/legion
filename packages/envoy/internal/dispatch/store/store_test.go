@@ -1527,6 +1527,9 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 				break
 			}
 			versions = append(versions, int64(migration.Version))
+			if superseder, ok := pgmigrate.SupersededBy(migrations, migration); ok && superseder.Version <= rung.version {
+				migration = superseder
+			}
 			applied = append(applied, migration.AppliedChecksum())
 		}
 		if _, err := database.Pool.Exec(ctx, `update schema_migrations m set applied_checksum = f.applied

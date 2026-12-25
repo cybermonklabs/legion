@@ -2454,7 +2454,7 @@ to start while the removed `BROKER_DATABASE_PASSWORD` is set or the URL names it
 
 | Dependency | What the broker needs from it |
 | --- | --- |
-| Postgres | A database the broker owns (`BROKER_DATABASE_URL`). The broker applies its own migrations at startup; they only move forward, so never run an older broker against a database a newer one has migrated. Each process also holds one connection outside its pool, for as long as it runs, to hear what the other processes reread ([Running more than one pod](#running-more-than-one-pod)). On Amazon RDS it can sign in by IAM token instead of a password ([Signing in to RDS by IAM token](#signing-in-to-rds-by-iam-token)). |
+| Postgres | A database the broker owns (`BROKER_DATABASE_URL`). The broker plans its own forward migrations at startup, skipping a pending file where a superseding migration replaces it. Rollbacks use a compatible release from the deployment's release record, not an arbitrary older image ([A migration recorded under another file](#a-migration-recorded-under-another-file)). Each process also holds one connection outside its pool, for as long as it runs, to hear what the other processes reread ([Running more than one pod](#running-more-than-one-pod)). On Amazon RDS it can sign in by IAM token instead of a password ([Signing in to RDS by IAM token](#signing-in-to-rds-by-iam-token)). |
 | Rolling back | Once any secret carries `type`, never roll the broker back past the first release that reads it, the first whose `GET /v1/settings` answers `secret_type_tag: true`: that release is the rollback floor. Every broker from legion-envoy-v16.0.0 to the release before the floor reads only the old `kind` tag, and serves a secret that carries `type` alone as a stored secret, releasing its stored GitHub App key or refresh token to every grant as its value. The `mint-service-account: type-secret` tag `agent-secrets secret` writes beside every type does not stop such a broker: only the brokers from legion-envoy-v13.19.0 to the release before v16.0.0 read it, and refuse the secret as `mint-target-malformed`, while every broker from v16.0.0 to the release before the floor ignores it and one older than legion-envoy-v13.19.0 reads no such tag. A rolling deploy to the floor leaves the same hole while a pod of an earlier release still serves, so write no type until every pod runs the floor or later. To go back past the floor anyway, first disable every type secret's versions. |
 | Rolling back past the project tags | Never roll back past the release that reads `dispatch-project` and `project-channels` while any secret carries either tag without its rollback guard ([Rolling back past the project tags](#rolling-back-past-the-project-tags)). |
 | The secret store | The agent secrets: every secret whose name starts with `BROKER_SECRETS_PREFIX`, carrying `owner` and `tier` (AWS tags, Secret Manager annotations, or the fields of a 1Password item's `cipher` section), encrypted with the agent-secrets key (on 1Password, the vault's own), and holding a current value. A `type` tag makes the broker mint a release from that value. [Concepts](/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret) describes the tags, the name each secret is asked for by, and how often the broker rereads them. `BROKER_SECRETS_STORE` names which store, and the rows below say what each needs. |
@@ -5035,8 +5035,8 @@ file of that version in its own image:
 - A version recorded under a name and sha256 that is neither the file's own nor one its
   `-- replaces: <name> sha256:<hex>` lines name stops the start.
 - A version whose applied text is neither the file's own text nor one its replaces lines name
-  stops the start too: the database ran an edit of the file this image does not hold, such as
-  another branch's.
+  stops the start too, unless its superseding file accepts that text.
+  A skipped migration records the superseder's applied text, not the skipped file's.
 - A version no file of the image has is left as it is, as an image rolled back finds them.
 - Any other version passes and is left as it is, so a pod of the release that recorded it still
   starts beside this one and after a rollback.
@@ -5052,12 +5052,24 @@ The refusal names the version, what the database records and what the image's fi
 migrations refused, none applied: version 32 is recorded as 0032_another_branch.up.sql sha256:<recorded>, and this build's file of version 32 is 0032_oauth_pod_sessions_binding.up.sql sha256:<file>: if this database ran another branch's or an earlier commit's migration, or an edited schema migration, reset it (drop it, create it empty and let the server migrate it); if the edit is intended (a replaces line accepts this database as it is, so it is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's header says and its tests show; otherwise a database that ran an edited schema migration is reset instead), add this line to 0032_oauth_pod_sessions_binding.up.sql, after the replaces lines it has (its first replaces line names the identity version 32 first shipped with): -- replaces: 0032_another_branch.up.sql sha256:<recorded>
 ```
 
-A refusal of the applied text says so instead (`the text applied under it has sha256 …`), and
-offers the lines that would accept that text. A lock timeout, or a failed read or write of the
-table, reads `read or record what broker_schema_migrations records, none applied: …`, and is no
-reason to reset anything.
+A refusal of an unaccepted applied text reads `records applied text sha256:…` instead (adding
+`by <name> (version <N>)` while another recorded row matches that checksum).
+Every unaccepted applied-text refusal asks for the compatible releases below and offers neither a
+reset nor a replaces line, because once a superseder's down script removes N's row a skipped L
+cannot be told apart from another unaccepted applied text.
+An identity refusal (where the recorded name or file checksum matches neither the file nor its
+replaces lines, as in the example above) lists the accepted replaces lines and offers the replaces
+line for the recorded identity, or says no replaces line can name it.
+A lock timeout, or a failed read or write of the table, reads `read or record what broker_schema_migrations records, none applied: …`, and is no reason to reset anything.
 
 What you do depends on how the database came to hold another file:
+
+- **A superseding migration skipped L**: deploy the newest release the database ran, or a later one.
+  If that newest release introduced N, its predecessor is safe too.
+  Use the deployment's release record to choose, not an arbitrary release that holds L but not N: that release refuses the skip without running L's text.
+  Do not reset a retained database, delete the skip row or add replaces lines to bypass the refusal, even if an older release's message offers a reset and a replaces line.
+  A disposable development or preview database can still be reset.
+  After N's down script removes N's row, the refusal may name L alone; a new head run reapplies N without running L.
 
 - **It ran another branch's or an earlier commit's migration, or an edit of one** (a development,
   test or preview database): its schema is not the one this image's files make. Reset it: drop
@@ -5072,8 +5084,9 @@ What you do depends on how the database came to hold another file:
   records that identity, and the main branch's image starts on it. Never reset the production
   database this way; a refusal there is a release to stop and investigate.
 - **The file was edited or renamed on purpose**, and the database already holds the schema it
-  means: add the line the refusal names, alone on a line of its own and outside every quoted
-  string or function body, to the file, after the replaces lines it has, and ship it. The next
+  means: add the replaces line for the previous file identity (which an identity refusal names),
+  alone on a line of its own and outside every quoted string or function body, to the file, after
+  the replaces lines it has, and ship it. The next
   start accepts the row as it is. The first replaces line names the identity the version first
   shipped with; a later edit of the same file keeps every replaces line it has, in their order,
   and adds one after them naming the edit before it, its file name and checksum. The line names a
@@ -5083,14 +5096,13 @@ What you do depends on how the database came to hold another file:
   such lines, or whose lines do not begin with main's file's lines, in their order, then the one
   naming main's file itself, fails CI's `//packages/envoy:edited_migrations` check before it
   merges.
+  The check also refuses any added, removed, changed or moved supersedes line of a landed broker file, even with valid replaces lines.
 
-An image cannot accept a text it has never seen, so it refuses a database whose migration a later
-image applied from an edited text: one that an image with the edit created from empty, and a
-production database rolled back by hand to an image it never ran, one older than the image that
-first applied a migration it holds. Roll back only to an image the database ran, as a Deployment
-rollout undo to the revision that was serving does. An image starts on a database a later image
-only filled, and an edited text a database ran before this check is not detected: the first start
-records its own file.
+An image that holds neither L nor N leaves both version rows alone.
+An image that holds L but not N refuses a skipped L before running its text.
+For other migration edits, an image can refuse an applied text it has never seen, including a text a later image ran from empty.
+Choose a compatible rollback release from the deployment's release record and obey the broker's other rollback floors.
+An image starts on a database a later image only filled, and an edit applied before identity checking is not detected: the first identity-aware start records its own file and no applied text.
 
 A start fills the rows that record no name as it judges them. `envoy-broker versions` makes the
 same judgment without changing the database, against the files of the image it runs: it reads the
@@ -5104,6 +5116,9 @@ serving.
 It prints what the next start would do with each version, and exits 1 when a version would be
 refused or has no file in that release, or when the table records nothing, which it prints as
 `NOTHING CHECKED`: a check of the wrong database must not read as a clean one.
+The report also names each migration the next boot skips and each already skipped migration.
+Run down scripts newest first, N before L, and L's only on a database that actually ran L.
+The author of a broker superseding migration supplies its own test that applied-L and skipped-L databases agree on schema, rows and writes, apart from reviewed object, accidental-loss and sequence differences, and that N's rollback works on both.
 
 ## The audit record
 
