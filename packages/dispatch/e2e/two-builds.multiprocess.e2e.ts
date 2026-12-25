@@ -497,6 +497,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       shows: (page) => [page.getByRole("list", { name: "Issue activity" })],
       url: `${issue}/activity`,
     },
+    { route: "/issues", shows: (page) => [heading(page, "Page not found")], url: "/issues" },
     {
       route: "/priorities",
       shows: (page) => [

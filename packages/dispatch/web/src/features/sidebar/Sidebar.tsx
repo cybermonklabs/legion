@@ -5,7 +5,7 @@ import { Link, useLocation } from "react-router-dom";
 import { api } from "../../api/client";
 import { prioritySummaryQuery, projectsQuery, userAgentStateQuery } from "../../api/queries";
 import type { AuthenticatedUser } from "../../api/types";
-import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
+import { AGENT_WORKSPACE_PATH, ISSUES_PATH } from "../../app-route-paths";
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { PinButton } from "../../components/PinButton";
 import {
@@ -29,6 +29,7 @@ import { InboxCountBadge } from "../inbox/InboxCountBadge";
 import { preloadInboxDrawer } from "../inbox/inbox-drawer-loader";
 import { useDrawnInboxCount } from "../inbox/useInboxCount";
 import { useIssuePageChoice } from "../issue-page/choice";
+import { useIssuesAcrossPreview } from "../issues-across/IssuesAcrossPreference";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import {
@@ -203,6 +204,7 @@ export function Sidebar({
   );
   const currentLiveView = workspace?.activeSession;
   const newPage = useIssuePageChoice()[0] === "outline";
+  const [issuesAcross] = useIssuesAcrossPreview();
   const currentIssue = unknownToShell(location.pathname, newPage)
     ? undefined
     : parseIssuePath(location.pathname)?.key;
@@ -338,6 +340,17 @@ export function Sidebar({
         <section>
           {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
           <ul className="mt-1 space-y-0.5">
+            {issuesAcross ? (
+              <RailRow
+                badge={undefined}
+                detail="Open issues across projects"
+                detailUnder
+                label="Issues"
+                onNavigate={onNavigate}
+                selected={location.pathname === ISSUES_PATH}
+                to={ISSUES_PATH}
+              />
+            ) : null}
             <RailRow
               badge={priorityFaults}
               detail="Priorities and the work under them"
