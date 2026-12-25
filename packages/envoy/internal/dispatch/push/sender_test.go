@@ -449,7 +449,7 @@ func TestSlowMembershipCheckDoesNotHoldAnotherRecipientsFirstPush(t *testing.T) 
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(12 * time.Second):
+			case <-f.clock.After(12 * time.Second):
 				return ErrMembershipUnavailable
 			}
 		}
@@ -457,9 +457,16 @@ func TestSlowMembershipCheckDoesNotHoldAnotherRecipientsFirstPush(t *testing.T) 
 	}
 	f.sender = NewSender(cfg)
 	f.reconcile()
-	start := time.Now()
-	f.send()
-	if elapsed := time.Since(start); elapsed >= 10*time.Second {
+	start := f.clock.Now()
+	sent := make(chan error, 1)
+	go func() {
+		_, err := f.sender.sendDue(f.ctx, f.waiting)
+		sent <- err
+	}()
+	armed := f.clock.AwaitArmedAt(t, "the slow membership check's own wait", start.Add(12*time.Second))
+	f.clock.Set(armed[0])
+	checkTest(t, testwait.Receive(t, "the sender's pass", sent))
+	if elapsed := f.clock.Now().Sub(start); elapsed >= 10*time.Second {
 		t.Fatalf("first push to the other recipient took %s, want less than 10s", elapsed)
 	}
 	if !slices.Equal(checked, []string{subscriberLogin, other}) {

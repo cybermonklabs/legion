@@ -286,6 +286,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the run's database: %v", err)
 	}
+	storetest.WithTestDeadline(t, migrated)
 	t.Cleanup(migrated.Pool.Close)
 	if err := migrated.Migrate(ctx); err != nil {
 		t.Fatalf("apply this build's migrations: %v", err)
