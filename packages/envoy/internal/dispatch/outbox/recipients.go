@@ -109,9 +109,9 @@ func lookupPathRecipients(event *batchEvent) []eventRecipient {
 			}
 			row.Kind, row.Addressee = model.RecipientKindSession, session
 		}
-		// A session past Envoy's bound would fail the batch's one record statement and hold back
-		// every later event of the owner (recipients.Statement says why); a role that
-		// model.MaxRoleSubjectBytes holds back is no destination at all (addRole).
+		// Envoy's bound on a session id keeps every session row inside event_recipients_session's
+		// entry limit, so no row fails the batch's one record statement (recipients.Statement says
+		// why); a role that model.MaxRoleSubjectBytes holds back is no destination at all (addRole).
 		if row.Kind == model.RecipientKindSession && len(row.Addressee) > native.NativeSessionIDMaxBytes {
 			continue
 		}

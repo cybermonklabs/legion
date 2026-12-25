@@ -17,7 +17,7 @@ const (
 // (index row size 2720 exceeds maximum 2712). A refused entry fails the outbox's record of its
 // batch on every try, which holds back every later event of the owner, and no API bounds a role's
 // name, so for such an event each writer records a role, its row and its copy, only while that
-// subject is at most this cap. Any other event's role gets its row and its copy at any length.
+// subject is at most this cap. No other event's role is held to this cap.
 const MaxRoleSubjectBytes = 2696
 
 // Why an event goes to a recipient (event_recipients.reason): the route of the event's issue; the
