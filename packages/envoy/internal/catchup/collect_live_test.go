@@ -398,7 +398,7 @@ func TestCollectionDeletesLoseToAChangeAfterTheCollectionRecord(t *testing.T) {
 	defer deleting.Release()
 	done := make(chan error, 1)
 	go func() { done <- attempt.Collect(testnats.Context(t)) }()
-	testwait.Receive(t, "the collector's delete of the text", deleting.Held())
+	awaitHeld(t, "the collector's delete of the text", deleting, done)
 	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Collect == nil {
 		t.Fatalf("the collector deletes a text before its collection record: %+v", h)
 	}
@@ -917,7 +917,7 @@ func TestCollectionRetiredHeadDeleteAndAuthorityDeletesLoseToRegistration(t *tes
 	defer deleting.Release()
 	done := make(chan error, 1)
 	go func() { done <- attempt.Collect(testnats.Context(t)) }()
-	testwait.Receive(t, "the collector's delete of authority part 0", deleting.Held())
+	awaitHeld(t, "the collector's delete of authority part 0", deleting, done)
 	collectionMultipartRegister(c, parts, "notifications.test.collect.new.registration")
 	registered := r.writer.Head(rigSession, c.ctx)
 	deleting.Release()
@@ -1431,7 +1431,7 @@ func TestCollectionHeadDeleteRestsOnTheCollectionRecordsRevisionAlone(t *testing
 		defer held.Release()
 		done := make(chan error, 1)
 		go func() { done <- attempt.DeleteHeads(testnats.Context(t)) }()
-		testwait.Receive(t, "the collector's head delete", held.Held())
+		awaitHeld(t, "the collector's head delete", held, done)
 		between()
 		held.Release()
 		if err := testwait.Receive(t, "the end of the fifth step", done); err != nil {
@@ -1614,7 +1614,7 @@ func TestCollectionRestoresAKeyDeletedAfterStepTwoReadIt(t *testing.T) {
 			defer deleting.Release()
 			collected := make(chan error, 1)
 			go func() { collected <- attempt.Collect(testnats.Context(t)) }()
-			testwait.Receive(t, "the pass's delete of the text, after its collection record", deleting.Held())
+			awaitHeld(t, "the pass's delete of the text, after its collection record", deleting, collected)
 			recorded := r.writer.Head(c.sid, c.ctx)
 			if recorded.Value == nil || recorded.Value.Collect == nil {
 				t.Fatalf("the head before the follow is %+v, want the pass's collection record", recorded)
@@ -2245,7 +2245,7 @@ func TestCollectionDeletesLoseToAnUnfollowThatTouchesTheirText(t *testing.T) {
 			defer deleting.Release()
 			done := make(chan error, 1)
 			go func() { done <- attempt.Collect(testnats.Context(t)) }()
-			testwait.Receive(t, "the collector's delete of the text", deleting.Held())
+			awaitHeld(t, "the collector's delete of the text", deleting, done)
 			before := collectionPresent(t, r, key)
 			if manifest {
 				digest, _ := native.TopicDigest(topic)

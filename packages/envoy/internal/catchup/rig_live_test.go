@@ -231,6 +231,20 @@ func (r *rig) start(name string, member int, config replicaConfig) *replica {
 	return p
 }
 
+// awaitHeld waits for hold to hold what the call that ends with ended sends, and fails t with the
+// call's own end where it ends before, as a step whose wait for a landing timed out does.
+func awaitHeld(t *testing.T, what string, hold *testnats.Withheld, ended <-chan error) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, what, "the call that sends it", ended, func() (bool, bool) {
+		select {
+		case <-hold.Held():
+			return true, true
+		default:
+			return false, false
+		}
+	})
+}
+
 // standDown stops the endpoints of p, a replica that start started, and returns once the servers
 // send it no request: its own member has read the end of its subscriptions, and, where that member
 // lists no other replica's, no other member routes a request there. A request sent sooner can still
