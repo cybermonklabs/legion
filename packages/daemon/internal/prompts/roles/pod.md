@@ -19,7 +19,7 @@ Legion runs each role of an issue in one pod. The roles share its memory, its `$
   The planner, or the architect where the task has no planner step, the tester and the reviewer then find on Envoy the root cause, the architectural problem behind all the findings, and write one new plan that fixes it and answers every finding, with the architect's diagnosis.
   The implementer changes no code until it is written.
   Then the implementer, the tester and the reviewer work through it together on Envoy in one pass, until the head is right: at each head, the tester and the reviewer send the implementer their findings together in one Envoy message, the implementer pushes the fixes for that message together, and they read its next push, with no fail, no `changes` verdict and no new round.
-  The implementer hands off when the tester passes and the reviewer approves the same head, with no open finding, other CI failure or pending required check.
+  The implementer hands off when the tester passes and the reviewer approves the same head, with no open finding, pending required check or CI result that blocks approval.
   A defect found after the implementer's handoff goes to the architect while the tester and the reviewer hold their verdicts; it is never a fourth round.
 
 ### Working with Legion

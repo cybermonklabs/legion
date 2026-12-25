@@ -12,7 +12,7 @@ These steps follow the steps above.
 
 6. **REQUIRED: read the head's required checks in every round.**
    Read the logs: a run that judged no test gives you no test result.
-   Use a passing build-service run of the affected checks at that exact head when the only red required check is `ci` and "Build and test" stopped solely at its 20-minute limit without judging a test.
+   Where the only red required check is `ci` and its "Build and test" stopped at the 20-minute limit without judging a test, approve on a passing run of the same tests at that exact head on the build service (`legion-remote-test.sh`).
    Apart from the holds in "Wakes, not polls", a red required check without that evidence blocks `approve`.
    A test, build or lint failure still blocks `approve`.
    Wait to `approve` while a required check is queued or running.
