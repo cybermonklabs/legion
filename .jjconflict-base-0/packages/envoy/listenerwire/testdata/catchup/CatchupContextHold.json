@@ -1,0 +1,15 @@
+{
+  "description": "The collector's hold of one context: r, its replica's 64-bit nonce, and a, its attempt's 64-bit nonce, each 16 lowercase hexadecimal characters. It carries no protocol, refuses a field it does not know, and encodes in at most 64 bytes; the longest legal value encodes in 47.",
+  "type": "CatchupContextHold",
+  "valid": [
+    {"name":"longest","value":"{\"r\":\"ffffffffffffffff\",\"a\":\"ffffffffffffffff\"}"},
+    {"name":"zero nonces","value":"{\"r\":\"0000000000000000\",\"a\":\"0000000000000000\"}"}
+  ],
+  "refused": [
+    {"name":"65 bytes","value":"{\"r\":\"ffffffffffffffff\",\"a\":\"ffffffffffffffff\"}                  "},
+    {"name":"unknown field","value":"{\"r\":\"ffffffffffffffff\",\"a\":\"ffffffffffffffff\",\"x\":0}"},
+    {"name":"uppercase replica","value":"{\"r\":\"Ffffffffffffffff\",\"a\":\"ffffffffffffffff\"}"},
+    {"name":"short attempt","value":"{\"r\":\"ffffffffffffffff\",\"a\":\"fffffffffffffff\"}"},
+    {"name":"missing attempt","value":"{\"r\":\"ffffffffffffffff\"}"}
+  ]
+}

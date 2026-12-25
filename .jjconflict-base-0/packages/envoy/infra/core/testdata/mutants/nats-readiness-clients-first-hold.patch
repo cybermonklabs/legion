@@ -1,0 +1,16 @@
+# nats-readiness-clients-first-hold: at the first hold CLIENTS also imports the literal readiness get, beside the whole API import that already carries it.
+# package: ./infra/core/
+# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/first-hold/clients
+# must fail: TestNoMessageReachesTwoServiceImports/first-hold
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -214,6 +214,7 @@
+ 		b.service(JetStreamAccount, ClientsAccount, jsAPI+">", streamedResponse)
+ 		b.service(JetStreamAccount, ClientsAccount, jsAck+">", Response{})
+ 		b.service(JetStreamAccount, ClientsAccount, jsFlow+">", Response{})
++		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
+ 	} else {
+ 		for _, subject := range []string{info, jsAPI + "STREAM.NAMES", jsAPI + "STREAM.LIST"} {
+ 			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)

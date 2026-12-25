@@ -1,0 +1,347 @@
+package cipherclient
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+var outageStart = time.Date(2026, 11, 28, 4, 0, 0, 0, time.UTC)
+
+type outageBroker struct {
+	url      string
+	mu       sync.Mutex
+	arrivals []time.Time
+}
+
+func newOutageBroker(t *testing.T, clock *waitingClock, outage func(n int) *unreadablekeysettest.Answer, ok func(n int) map[string]any) *outageBroker {
+	t.Helper()
+	broker := &outageBroker{}
+	broker.url = newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != TokenPath {
+			http.Error(w, "not the token endpoint", http.StatusNotFound)
+			return
+		}
+		broker.mu.Lock()
+		n := len(broker.arrivals)
+		broker.arrivals = append(broker.arrivals, clock.Now())
+		broker.mu.Unlock()
+		if answer := outage(n); answer != nil {
+			answer.Write(w)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(ok(n))
+	})
+	return broker
+}
+
+func (b *outageBroker) Arrivals() []time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]time.Time(nil), b.arrivals...)
+}
+
+func sinceStart(arrivals []time.Time) []time.Duration {
+	offsets := make([]time.Duration, len(arrivals))
+	for i, at := range arrivals {
+		offsets[i] = at.Sub(outageStart)
+	}
+	return offsets
+}
+
+func keySetOutage(t *testing.T) unreadablekeysettest.Answer {
+	t.Helper()
+	answer := unreadablekeysettest.Read(t).TokenEndpoint
+	if answer.Status != http.StatusServiceUnavailable || answer.RetryAfter != "5" {
+		t.Fatalf("the broker's token endpoint answer through an unreadable key set is %d with Retry-After %q; these rows read it as 503 asking for 5 s", answer.Status, answer.RetryAfter)
+	}
+	return answer
+}
+
+func firstOnly(answer *unreadablekeysettest.Answer) func(int) *unreadablekeysettest.Answer {
+	return func(n int) *unreadablekeysettest.Answer {
+		if n == 0 {
+			return answer
+		}
+		return nil
+	}
+}
+
+func always(answer *unreadablekeysettest.Answer) func(int) *unreadablekeysettest.Answer {
+	return func(int) *unreadablekeysettest.Answer { return answer }
+}
+
+func outageClient(t *testing.T, broker *outageBroker, clock *waitingClock, after func(time.Duration) <-chan time.Time) *Client {
+	t.Helper()
+	if after == nil {
+		after = clock.After
+	}
+	client, err := New(Config{BrokerURL: cipheraddr.New(broker.url), Key: testKey(t), Subject: projectedStub(), Now: clock.Now, After: after, HTTP: &http.Client{Transport: ownTransport(t)}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return client
+}
+
+func noRefusal(t *testing.T, what string, err error) {
+	t.Helper()
+	var refused *RefusedError
+	if errors.As(err, &refused) || IsFinalRefusal(err) {
+		t.Fatalf("%s = %v; want the outage, which is no refusal of the identity", what, err)
+	}
+	var outage *UnavailableError
+	if !errors.As(err, &outage) || outage.Status != http.StatusServiceUnavailable || outage.OAuthError != "temporarily_unavailable" ||
+		outage.Code != "ISSUER_UNAVAILABLE" || !outage.IssuerUnavailable() || outage.RetryAfter != 5*time.Second {
+		t.Fatalf("%s = %v (%+v); want the UnavailableError of a 503 temporarily_unavailable ISSUER_UNAVAILABLE asking for 5 s", what, err, outage)
+	}
+	for _, words := range []string{"could not check the token of this machine's identity", "because its issuer's discovery document or key set could not be read", "HTTP 503", "tried for"} {
+		if !strings.Contains(err.Error(), words) {
+			t.Errorf("%s reads %q; want it to say %q", what, err, words)
+		}
+	}
+}
+
+func TestARunWaitsOutA503sRetryAfter(t *testing.T) {
+	t.Parallel()
+	outage := keySetOutage(t)
+	for _, row := range []struct {
+		name   string
+		answer unreadablekeysettest.Answer
+		want   time.Duration
+	}{
+		{"45 s", outage.Asking("45"), 45 * time.Second},
+		{"5 s at 15 s", outage, 15 * time.Second},
+		{"90 s", outage.Asking("90"), 60 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			clock := &waitingClock{now: outageStart, stop: ctx}
+			broker := newOutageBroker(t, clock, firstOnly(&row.answer), mintedToken)
+			var landed []string
+			err := outageClient(t, broker, clock, nil).Run(ctx, func(_ context.Context, token *Token) error {
+				landed = append(landed, token.AccessToken)
+				cancel()
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("Run = %v; want it to end with its context", err)
+			}
+			arrivals := broker.Arrivals()
+			if len(arrivals) != 2 || len(landed) != 1 || landed[0] != "access-token-1" {
+				t.Fatalf("the broker saw trades at %v and the loop handed on %v; want two trades, the 503 and the one after it, and that one's token", sinceStart(arrivals), landed)
+			}
+			if got := arrivals[1].Sub(arrivals[0]); got != row.want {
+				t.Fatalf("the trade after a 503 asking for %s s came %s after it; want %s", row.answer.RetryAfter, got, row.want)
+			}
+		})
+	}
+
+	t.Run("loop keeps going", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		clock := &waitingClock{now: outageStart, stop: ctx}
+		broker := newOutageBroker(t, clock, func(n int) *unreadablekeysettest.Answer {
+			switch n {
+			case 0:
+				return nil
+			case 3:
+				cancel()
+			}
+			return &outage
+		}, mintedToken)
+		client := outageClient(t, broker, clock, nil)
+		landed := 0
+		if err := client.Run(ctx, func(context.Context, *Token) error { landed++; return nil }); err != nil {
+			t.Fatalf("Run through the outage = %v; want no error once its context ends: the outage is no refusal", err)
+		}
+		arrivals := broker.Arrivals()
+		if len(arrivals) != 4 || landed != 1 {
+			t.Fatalf("the broker saw trades at %v and the loop handed on %d tokens; want the first trade's token and three renewals that met the outage", sinceStart(arrivals), landed)
+		}
+		if steps := [2]time.Duration{arrivals[2].Sub(arrivals[1]), arrivals[3].Sub(arrivals[2])}; steps != [2]time.Duration{15 * time.Second, 30 * time.Second} {
+			t.Fatalf("the renewals after the outage came %v apart; want the loop's own steps, 15 s then 30 s, each longer than the 5 s asked for", steps)
+		}
+		if held := client.held.Load(); held == nil || held.AccessToken != "access-token-0" || !clock.Now().Before(held.Expiry) {
+			t.Fatalf("the token in hand after the loop = %+v; want the first trade's, still live", held)
+		}
+	})
+}
+
+func TestATokenCallWaitsOutA503sRetryAfterInsideItsContext(t *testing.T) {
+	t.Parallel()
+	outage := keySetOutage(t)
+
+	t.Run("waits inside ctx", func(t *testing.T) {
+		clock := &waitingClock{now: outageStart, stop: context.Background()}
+		broker := newOutageBroker(t, clock, firstOnly(&outage), mintedToken)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		token, err := outageClient(t, broker, clock, nil).Token(ctx)
+		if err != nil || token.AccessToken != "access-token-1" {
+			t.Fatalf("Token through a 503 asking for 5 s = %+v, %v; want the token of the trade after the wait", token, err)
+		}
+		if arrivals := broker.Arrivals(); len(arrivals) != 2 || arrivals[1].Sub(arrivals[0]) < 5*time.Second {
+			t.Fatalf("the broker saw trades at %v; want two, the second at least 5 s after the first", sinceStart(arrivals))
+		}
+	})
+
+	t.Run("short deadline", func(t *testing.T) {
+		clock := &waitingClock{now: outageStart, stop: context.Background()}
+		broker := newOutageBroker(t, clock, always(&outage), mintedToken)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		token, err := outageClient(t, broker, clock, nil).Token(ctx)
+		var unavailable *UnavailableError
+		if token != nil || !errors.As(err, &unavailable) {
+			t.Fatalf("Token under a 3 s deadline through a 503 asking for 5 s = %+v, %v; want the outage", token, err)
+		}
+		if trades, waits := len(broker.Arrivals()), clock.Waits(); trades != 1 || len(waits) != 0 {
+			t.Fatalf("the call made %d trades and waited %v; want one trade and no wait: the 5 s asked for run past its deadline", trades, waits)
+		}
+	})
+
+	t.Run("bounded", func(t *testing.T) {
+		clock := &waitingClock{now: outageStart, stop: context.Background()}
+		broker := newOutageBroker(t, clock, always(&outage), mintedToken)
+		token, err := outageClient(t, broker, clock, nil).Token(context.Background())
+		var unavailable *UnavailableError
+		if token != nil || !errors.As(err, &unavailable) {
+			t.Fatalf("Token with no deadline through a broker answering 503 every time = %+v, %v; want the outage", token, err)
+		}
+		if took := clock.Now().Sub(outageStart); took > 2*time.Minute {
+			t.Fatalf("Token with no deadline answered the outage %s after it began; want 2 minutes at most", took)
+		}
+		arrivals := broker.Arrivals()
+		for i := 1; i < len(arrivals); i++ {
+			if gap := arrivals[i].Sub(arrivals[i-1]); gap != 5*time.Second {
+				t.Fatalf("the broker saw trades at %v; want each 5 s after the one before, the wait each 503 asked for", sinceStart(arrivals))
+			}
+		}
+		if last := arrivals[len(arrivals)-1].Sub(outageStart); last+5*time.Second < 2*time.Minute {
+			t.Fatalf("the last trade came %s after the call began; want the call to try until no 5 s wait is left inside its 2 minutes", last)
+		}
+	})
+
+	t.Run("outage error is no refusal", func(t *testing.T) {
+		clock := &waitingClock{now: outageStart, stop: context.Background()}
+		broker := newOutageBroker(t, clock, always(&outage), mintedToken)
+		client := outageClient(t, broker, clock, nil)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_, err := client.Token(ctx)
+		noRefusal(t, "Token under a 3 s deadline", err)
+		_, err = client.Token(context.Background())
+		noRefusal(t, "Token with no deadline", err)
+	})
+
+	t.Run("live token", func(t *testing.T) {
+		clock := &waitingClock{now: outageStart, stop: context.Background()}
+		broker := newOutageBroker(t, clock, func(n int) *unreadablekeysettest.Answer {
+			if n == 1 {
+				return &outage
+			}
+			return nil
+		}, mintedToken)
+		client := outageClient(t, broker, clock, nil)
+		ctx := context.Background()
+		first, err := client.Token(ctx)
+		if err != nil {
+			t.Fatalf("the first trade: %v", err)
+		}
+		clock.Advance(client.RenewalAt(first).Sub(clock.Now()))
+		for _, step := range []time.Duration{0, 4 * time.Second} {
+			clock.Advance(step)
+			if token, err := client.Token(ctx); err != nil || token.AccessToken != first.AccessToken {
+				t.Fatalf("Token %s into the wait the 503 asked for = %+v, %v; want the live token in hand", step, token, err)
+			}
+		}
+		if trades, waits := len(broker.Arrivals()), clock.Waits(); trades != 2 || len(waits) != 0 {
+			t.Fatalf("the broker saw %d trades and the calls waited %v before the wait ended; want two, the first and the renewal the 503 answered, and no wait", trades, waits)
+		}
+		clock.Advance(time.Second)
+		if renewed, err := client.Token(ctx); err != nil || renewed.AccessToken != "access-token-2" {
+			t.Fatalf("Token once the wait has passed = %+v, %v; want the renewal's fresh token", renewed, err)
+		}
+		if trades := len(broker.Arrivals()); trades != 3 {
+			t.Fatalf("the broker saw %d trades; want three: the renewal is traded once the wait has passed", trades)
+		}
+	})
+
+	t.Run("second caller", func(t *testing.T) {
+		clock := &waitingClock{now: outageStart, stop: context.Background()}
+		broker := newOutageBroker(t, clock, firstOnly(&outage), mintedToken)
+		waiting := make(chan time.Duration, 1)
+		release := make(chan struct{})
+		releaseOnce := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(releaseOnce)
+		client := outageClient(t, broker, clock, func(d time.Duration) <-chan time.Time {
+			waiting <- d
+			<-release
+			return clock.After(d)
+		})
+		type answer struct {
+			token *Token
+			err   error
+		}
+		firstAnswer := make(chan answer, 1)
+		go func() {
+			token, err := client.Token(context.Background())
+			firstAnswer <- answer{token, err}
+		}()
+		if wait := testwait.Receive(t, "the first caller's wait for the 503's Retry-After", waiting); wait != 5*time.Second {
+			t.Fatalf("the first caller waits %s; want the 5 s the 503 asked for", wait)
+		}
+
+		testwait.Returns(t, "a second Token to answer before the first caller is released", func() {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				token, err := client.Token(ctx)
+				var unavailable *UnavailableError
+				if token != nil || !errors.As(err, &unavailable) || ctx.Err() != nil {
+					t.Errorf("the second Token = %+v, %v (context: %v); want the outage without waiting or trading", token, err, ctx.Err())
+				}
+			})
+		})
+		firstTrade := "access-token-0"
+		testwait.Returns(t, "Drop while the first caller waits", func() { client.Drop(&Token{AccessToken: firstTrade}) })
+		if trades := len(broker.Arrivals()); trades != 1 {
+			t.Fatalf("the broker saw %d trades while the first caller waited; want the one the 503 answered: the second caller sends nothing", trades)
+		}
+
+		releaseOnce()
+		got := testwait.Receive(t, "the first caller's answer once its wait has passed", firstAnswer)
+		if got.err != nil || got.token == nil || got.token.AccessToken != "access-token-1" {
+			t.Fatalf("the first caller's Token = %+v, %v; want the token of the trade after its wait", got.token, got.err)
+		}
+		if arrivals := broker.Arrivals(); len(arrivals) != 2 || arrivals[1].Sub(arrivals[0]) != 5*time.Second {
+			t.Fatalf("the broker saw trades at %v; want the first caller to retry exactly 5s after the 503", sinceStart(arrivals))
+		}
+	})
+}
+
+func TestAnAirlockPlaceholderWaitsOutA503sRetryAfter(t *testing.T) {
+	t.Parallel()
+	outage := keySetOutage(t)
+	clock := &waitingClock{now: outageStart, stop: context.Background()}
+	broker := newOutageBroker(t, clock, firstOnly(&outage), func(int) map[string]any { return c8Answer(resultPlaceholder) })
+	grant, err := outageClient(t, broker, clock, nil).AirlockPlaceholder(t.Context())
+	if err != nil || grant == nil || grant.Placeholder != resultPlaceholder {
+		t.Fatalf("AirlockPlaceholder through a 503 asking for 5 s = %+v, %v; want the placeholder of the trade after the wait", grant, err)
+	}
+	if arrivals := broker.Arrivals(); len(arrivals) != 2 || arrivals[1].Sub(arrivals[0]) != 5*time.Second {
+		t.Fatalf("the broker saw trades at %v; want two trades exactly 5s apart", sinceStart(arrivals))
+	}
+}

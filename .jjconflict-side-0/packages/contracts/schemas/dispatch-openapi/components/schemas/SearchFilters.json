@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "author": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "updated_since": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

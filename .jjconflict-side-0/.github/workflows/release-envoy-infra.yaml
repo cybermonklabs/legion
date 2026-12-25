@@ -1,0 +1,141 @@
+name: Publish the Envoy infrastructure release
+on:
+  workflow_call:
+    inputs:
+      infra_version:
+        type: string
+        default: ''
+      provider_version:
+        type: string
+        default: ''
+      provider_identity:
+        type: string
+        default: ''
+      nats_digest:
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: release
+      deployment: false
+    cache-mode: none
+    permissions:
+      contents: write
+      packages: write
+      attestations: write
+      id-token: write
+    env:
+      VERSION: ${{ inputs.infra_version }}
+      AWS_VERSION: ${{ inputs.provider_version }}
+      AWS_IDENTITY: ${{ inputs.provider_identity }}
+      NATS_IMAGE: ghcr.io/cybermonklabs/legion/ci
+      NATS_DIGEST: ${{ inputs.nats_digest }}
+    steps:
+      - name: Check the caller
+        run: |
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/main
+          case "$GITHUB_WORKFLOW_REF" in
+            "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"|\
+            "$GITHUB_REPOSITORY/.github/workflows/aws-provider.yaml@refs/heads/main") ;;
+            *) exit 1 ;;
+          esac
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        if: inputs.nats_digest != ''
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Check the existing NATS image
+        if: inputs.nats_digest != ''
+        id: nats
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" \
+            "$NATS_IMAGE:nats-hub-sha-$GITHUB_SHA" release-envoy-infra.yaml "$NATS_DIGEST" --allow-unsigned)
+          if grep -qx 'signed=true' <<< "$held" ||
+            gh attestation verify "oci://$NATS_IMAGE@$NATS_DIGEST" --repo "$GITHUB_REPOSITORY" \
+              --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release-envoy-infra.yaml@refs/heads/main" \
+              --source-ref refs/heads/main --deny-self-hosted-runners; then
+            printf 'held=true\nsigned=true\n' >> "$GITHUB_OUTPUT"
+          elif [ -n "$held" ]; then
+            echo 'held=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: inputs.nats_digest != '' && steps.nats.outputs.held != 'true'
+        with:
+          name: nats-hub-oci
+      - name: Push the NATS image
+        if: inputs.nats_digest != '' && steps.nats.outputs.held != 'true'
+        run: |
+          ref="$NATS_IMAGE:nats-hub-sha-$GITHUB_SHA"
+          skopeo copy --all --preserve-digests oci-archive:nats-hub.oci.tar "docker://$ref"
+          stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
+          if [ "$stored" != "$NATS_DIGEST" ]; then
+            printf '%s holds digest %s; expected %s.\n' "$ref" "$stored" "$NATS_DIGEST" >&2
+            exit 1
+          fi
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: inputs.nats_digest != '' && steps.nats.outputs.signed != 'true'
+        with:
+          subject-name: ${{ env.NATS_IMAGE }}
+          subject-digest: ${{ inputs.nats_digest }}
+      - name: Check that the pinned AWS provider was published
+        if: inputs.infra_version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="envoy-infra-aws-v$AWS_VERSION"
+          if ! draft=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq .draft) || [ "$draft" != false ]; then
+            printf '%s is not published. Re-run this job after aws-provider.yaml publishes it.\n' "$tag" >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: inputs.infra_version != ''
+        with:
+          name: envoy-infra-assets
+          path: infra-assets
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: inputs.infra_version != ''
+        with:
+          subject-path: infra-assets/*.tar.gz
+      - name: Publish the Pulumi component
+        if: inputs.infra_version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd infra-assets && sha256sum -- *.tar.gz > SHA256SUMS)
+          printf '## AWS provider\n\nUse the [AWS provider version %s](https://github.com/%s/releases/tag/envoy-infra-aws-v%s).\n' \
+            "$AWS_VERSION" "$GITHUB_REPOSITORY" "$AWS_VERSION" > notes.md
+          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "envoy-infra-v$VERSION" "$GITHUB_WORKSPACE/notes.md" infra-assets/*
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: inputs.provider_identity != ''
+        with:
+          name: aws-provider-assets
+          path: provider-assets
+      - name: Check the pinned provider build record
+        if: inputs.provider_identity != ''
+        run: test "$(jq -er .identity "provider-assets/pulumi-resource-aws-v$AWS_VERSION-build.json")" = "$AWS_IDENTITY"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: inputs.provider_identity != ''
+        with:
+          subject-path: provider-assets/*
+      - name: Publish the pinned AWS provider
+        if: inputs.provider_identity != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf 'Patched Pulumi AWS provider `%s`.\n' "$AWS_VERSION" > notes.md
+          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --provider "envoy-infra-aws-v$AWS_VERSION" "$GITHUB_WORKSPACE/notes.md" provider-assets/*

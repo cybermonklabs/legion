@@ -1,0 +1,256 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/store"
+)
+
+var roleClaimRepairGauges = []string{
+	"envoy_role_claim_repair_completed_timestamp_seconds",
+	"envoy_role_claim_repair_put_back",
+	"envoy_role_claim_repair_took_out",
+}
+
+func newHealthzRepairRig(t *testing.T, consumer string) *grantGuardRig {
+	t.Helper()
+	rig := newGrantGuardRig(t)
+	bindBoundDurable(t, rig.client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	t.Cleanup(func() { _ = rig.client.JS().DeleteConsumer(bus.Stream, consumer) })
+	rig.deps.caches = listenerCaches(rig.deps.registry, rig.deps.sessions, nil, nil)
+	rig.deps.consumer = consumer
+	return rig
+}
+
+type listenerReports struct {
+	healthz http.Handler
+	metrics http.Handler
+}
+
+func reportsOver(d *listenerDeps) listenerReports {
+	var served atomic.Pointer[listenerDeps]
+	served.Store(d)
+	met := metrics.New()
+	registerListGauges(met, &served)
+	return listenerReports{healthz: healthzHandler(&served, nil, nil, nil), metrics: met.Handler()}
+}
+
+type healthzAnswer struct {
+	code int
+	body map[string]any
+}
+
+func (r listenerReports) health(t *testing.T, when string) healthzAnswer {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	r.healthz.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	t.Logf("%s: /healthz answered %d %s", when, recorder.Code, strings.TrimSpace(recorder.Body.String()))
+	var body map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode the /healthz answer %s: %v", recorder.Body.String(), err)
+	}
+	return healthzAnswer{code: recorder.Code, body: body}
+}
+
+func requireHealthy(t *testing.T, answer healthzAnswer, why string) {
+	t.Helper()
+	if _, failed := answer.body["error"]; answer.code != http.StatusOK || answer.body["status"] != "healthy" || failed {
+		t.Fatalf("/healthz = %d %v, want 200 healthy with no error: %s", answer.code, answer.body, why)
+	}
+}
+
+func repairField(completedAt time.Time, age time.Duration, putBack, tookOut int) map[string]any {
+	field := map[string]any{
+		"completed_at":  nil,
+		"age_seconds":   nil,
+		"bound_seconds": float64(120),
+		"put_back":      float64(putBack),
+		"took_out":      float64(tookOut),
+	}
+	if !completedAt.IsZero() {
+		field["completed_at"] = completedAt.UTC().Format(time.RFC3339Nano)
+		field["age_seconds"] = age.Seconds()
+	}
+	return field
+}
+
+func requireRepairField(t *testing.T, answer healthzAnswer, want map[string]any) {
+	t.Helper()
+	got, ok := answer.body["role_claim_repair"].(map[string]any)
+	if !ok || !reflect.DeepEqual(got, want) {
+		t.Fatalf("/healthz's role_claim_repair = %#v, want %#v", answer.body["role_claim_repair"], want)
+	}
+	if at, ok := got["completed_at"].(string); ok {
+		if _, err := time.Parse(time.RFC3339, at); err != nil || !strings.HasSuffix(at, "Z") {
+			t.Fatalf("/healthz's role_claim_repair.completed_at %q is not RFC 3339 in UTC (%v)", at, err)
+		}
+	}
+}
+
+func (r listenerReports) requireRepairSamples(t *testing.T, completedAt time.Time, putBack, tookOut int) {
+	t.Helper()
+	want := []int64{completedAt.Unix(), int64(putBack), int64(tookOut)}
+	for i, gauge := range roleClaimRepairGauges {
+		got, ok := gaugeSample(t, r.metrics, gauge)
+		if !ok || got != want[i] {
+			t.Fatalf("/metrics %s = %d (sample present: %v), want %d", gauge, got, ok, want[i])
+		}
+		t.Logf("/metrics %s %d", gauge, got)
+	}
+}
+
+func (r listenerReports) requireNoRepairSamples(t *testing.T) {
+	t.Helper()
+	for _, gauge := range roleClaimRepairGauges {
+		if got, ok := gaugeSample(t, r.metrics, gauge); ok {
+			t.Fatalf("/metrics has %s %d before any whole read of the role claims completed, want no sample", gauge, got)
+		}
+	}
+}
+
+func (r *grantGuardRig) loseRoleFromCopy(t *testing.T, role string) store.RoleClaimRepairReport {
+	t.Helper()
+	settled := r.settle(t)
+	guard, roleCopy, _ := roleClaimCopy(t, r.deps.registry)
+	guard.Lock()
+	defer guard.Unlock()
+	roleCopy.Remove(role)
+	return settled
+}
+
+func TestHealthzReportsTheRoleClaimRescanAndIsDegradedPastItsBound(t *testing.T) {
+	t.Parallel()
+	const (
+		consumer = "listener-healthz-role-claim-repair"
+		holder   = "ses_healthz_role_claim_repair"
+		lost     = "healthz-repair-lost"
+	)
+	surplus := []string{"healthz-repair-surplus-a", "healthz-repair-surplus-b"}
+	rig := newHealthzRepairRig(t, consumer)
+
+	restarted := unreadRegistry(t, rig.client, rig.clock)
+	unread := reportsOver(&listenerDeps{client: rig.client, registry: restarted, sessions: rig.deps.sessions,
+		caches: listenerCaches(restarted, rig.deps.sessions, nil, nil), consumer: consumer})
+	answer := unread.health(t, "no whole read of the role claims completed")
+	if reported, _ := answer.body["error"].(string); answer.code != http.StatusOK || answer.body["status"] != "degraded" ||
+		!strings.HasPrefix(reported, "role claim view unavailable: ") {
+		t.Fatalf("/healthz of a listener that completed no whole read = %d %v, want 200 degraded naming the role claim view", answer.code, answer.body)
+	}
+	requireRepairField(t, answer, repairField(time.Time{}, 0, 0, 0))
+	unread.requireNoRepairSamples(t)
+
+	reports := reportsOver(rig.deps)
+	rig.seed(t, holder, lost)
+	started := rig.deps.registry.RoleClaimRepair()
+	answer = reports.health(t, "after the start's whole read")
+	requireHealthy(t, answer, "the start's read completed and nothing is late")
+	requireRepairField(t, answer, repairField(started.CompletedAt, rig.clock.Now().Sub(started.CompletedAt), 0, 0))
+	reports.requireRepairSamples(t, started.CompletedAt, 0, 0)
+
+	settled := rig.loseRoleFromCopy(t, lost)
+	requireDrift(t, rig.deps.registry, lost, "", holder)
+	for _, role := range surplus {
+		holdRoleInCopy(t, rig.deps.registry, role, holder)
+		requireDrift(t, rig.deps.registry, role, holder, "")
+	}
+	late := store.RoleClaimRepairBound + time.Second
+	rig.clock.Advance(settled.CompletedAt.Add(late).Sub(rig.clock.Now()))
+	repairErr := rig.deps.registry.RoleClaimRepair().Err()
+	if repairErr == nil {
+		t.Fatalf("the repair error is nil %s after the last whole read, past the %s bound", late, store.RoleClaimRepairBound)
+	}
+	answer = reports.health(t, "past the bound with no whole read since")
+	if answer.code != http.StatusOK || answer.body["status"] != "degraded" {
+		t.Fatalf("/healthz past the repair bound = %d %v, want 200 degraded: a late repair is never unhealthy", answer.code, answer.body)
+	}
+	if reported, want := answer.body["error"], dependencyUnavailable("role claim repair", repairErr); reported != want ||
+		!strings.HasPrefix(want, "role claim repair unavailable: ") || !strings.Contains(want, "past the 2m0s bound") {
+		t.Fatalf("/healthz past the repair bound reports the error %q, want %q, naming the repair and its bound", reported, want)
+	}
+	for _, field := range []string{"session_cache_ready", "session_cache_size", "session_watch_error", "session_max_age", "ci_cache", "num_pending", "num_ack_pending"} {
+		if _, ok := answer.body[field]; !ok {
+			t.Errorf("the degraded answer %v has no %s; a reader of that field loses it while the repair is late", answer.body, field)
+		}
+	}
+	requireRepairField(t, answer, repairField(settled.CompletedAt, late, 0, 0))
+	reports.requireRepairSamples(t, settled.CompletedAt, 0, 0)
+
+	repaired := rig.repair(t)
+	if !repaired.CompletedAt.Equal(rig.clock.Now()) || repaired.PutBack != 1 || repaired.TookOut != len(surplus) {
+		t.Fatalf("the scheduled read's report = %+v, want it completed at %s with 1 claim put back and %d taken out",
+			repaired, rig.clock.Now(), len(surplus))
+	}
+	answer = reports.health(t, "after the scheduled read")
+	requireHealthy(t, answer, "the scheduled read completed on the registry's clock just now")
+	requireRepairField(t, answer, repairField(repaired.CompletedAt, 0, 1, len(surplus)))
+	reports.requireRepairSamples(t, repaired.CompletedAt, 1, len(surplus))
+}
+
+func TestARoleCopyLostClaimIsBackInTheSessionsRowsAndTheRegistryWithinTheBound(t *testing.T) {
+	t.Parallel()
+	const (
+		holder = "ses_role_copy_lost_rows"
+		role   = "role-copy-lost-rows"
+	)
+	rig := newGrantGuardRig(t)
+	rig.seed(t, holder, role)
+	rolesNamed := func(when string) (listed, entry []string) {
+		t.Helper()
+		row, ok := sessionRows(t, rig.deps.registry, rig.deps)[holder]
+		if !ok {
+			t.Fatalf("%s: GET /v1/sessions lists no row for %s", when, holder)
+		}
+		answer := sessionEntryRoute(t, rig.deps, holder)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("%s: GET /v1/registry/%s: status %d %s, want 200", when, holder, answer.Code, answer.Body.String())
+		}
+		entry = decodeSessionInfo(t, answer).Roles
+		t.Logf("%s: GET /v1/sessions gives %s the roles %v, GET /v1/registry/%s %v", when, holder, row.Roles, holder, entry)
+		return row.Roles, entry
+	}
+	if listed, entry := rolesNamed("after the claim"); !slices.Equal(listed, []string{role}) || !slices.Equal(entry, []string{role}) {
+		t.Fatalf("control: after the claim the routes give %s the roles %v and %v, want [%s] in both", holder, listed, entry, role)
+	}
+	claim := rig.storedClaim(t, role)
+
+	rig.loseRoleFromCopy(t, role)
+	lostAt := rig.clock.Now()
+	requireDrift(t, rig.deps.registry, role, "", holder)
+	if listed, entry := rolesNamed("with the claim lost from the copy"); len(listed) != 0 || len(entry) != 0 {
+		t.Fatalf("with the claim lost from the copy the routes give %s the roles %v and %v, want none: the copy still holds the claim", holder, listed, entry)
+	}
+
+	wait := rig.scheduled(t)
+	if wait.Delay() > store.RoleClaimRepairBound {
+		t.Fatalf("the role claim watcher armed its scheduled read %s after its last read, past the repair bound of %s", wait.Delay(), store.RoleClaimRepairBound)
+	}
+	rig.clock.Advance(wait.Delay())
+	repaired := rig.repair(t)
+
+	if listed, entry := rolesNamed("after the scheduled read"); !slices.Equal(listed, []string{role}) || !slices.Equal(entry, []string{role}) {
+		t.Fatalf("after the scheduled read the routes give %s the roles %v and %v, want [%s] in both: the read did not put back the claim the copy lost",
+			holder, listed, entry, role)
+	}
+	if repaired.PutBack != 1 || repaired.TookOut != 0 {
+		t.Fatalf("the scheduled read's report = %+v, want one claim put back and none taken out", repaired)
+	}
+	if back := repaired.CompletedAt.Sub(lostAt); back > store.RoleClaimRepairBound {
+		t.Fatalf("the claim the copy lost was back %s after the loss, past the repair bound of %s", back, store.RoleClaimRepairBound)
+	}
+	if after := rig.storedClaim(t, role); after.Revision != claim.Revision || after.RenewedAt != claim.RenewedAt {
+		t.Fatalf("%s's claim moved from revision %d renewed at %d to revision %d renewed at %d: a write put it back, not the read",
+			role, claim.Revision, claim.RenewedAt, after.Revision, after.RenewedAt)
+	}
+	t.Logf("the claim the copy lost was back %s after the loss, at claim revision %d", repaired.CompletedAt.Sub(lostAt), claim.Revision)
+}

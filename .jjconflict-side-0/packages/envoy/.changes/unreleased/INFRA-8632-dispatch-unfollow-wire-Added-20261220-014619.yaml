@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  `listenerwire` declares Dispatch's removal of a session's follow on catch-up's endpoint
+  `envoy.catchup.v1.unfollow.dispatch.<identity>`: `CatchupDispatchUnfollowRequest` (the session,
+  one to 16 topics, Dispatch's change id and who asked, a person or the session itself),
+  `CatchupDispatchUnfollowAnswer` and its `CatchupDispatchUnfollowResult`, whose decoders refuse a
+  request past 136,840 bytes, an answer past 163 or, when it carries a refusal, past 120, a person
+  asker's id past 256 bytes, a session asker whose id is not the request's session, and a `seq` with
+  no context or of 0. The endpoint's
+  builder `CatchupDispatchUnfollowSubject`, its pattern `CatchupDispatchUnfollowPattern`, Dispatch's
+  reply prefix `CatchupDispatchReplyPrefix` (`_INBOX_envoy.dispatch.<identity>`) and the derived
+  change id of each context's commit, `CatchupDispatchUnfollowChangeID`, are exported beside
+  `CatchupReplaySubject`, with `CatchupImportReplyPrefix`, the session import's reply family.
+  `natsgrant.Dispatch`, and with it
+  `core.DispatchPermissions`, each hub's rendered Dispatch user and each release's
+  `dispatch-grant.json`, gains one publish row, the endpoint's builder for Dispatch's own machine id
+  in the listener's spelling; a machine id the builder refuses gets no row. `natsgrant` now imports
+  `listenerwire`.
+time: 2026-12-20T01:46:19Z
+custom:
+    Issue: INFRA-8632

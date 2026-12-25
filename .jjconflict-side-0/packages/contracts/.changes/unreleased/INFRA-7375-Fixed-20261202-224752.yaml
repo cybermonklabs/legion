@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    The `dispatch_result` tool help now says a role can contain up to 32 lowercase letters, digits or hyphens.
+time: 2026-12-02T22:47:52Z
+custom:
+    Issue: INFRA-7375

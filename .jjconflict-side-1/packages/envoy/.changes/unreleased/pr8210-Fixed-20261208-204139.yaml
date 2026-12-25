@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch's migration runner refuses a non-public or missing effective schema before applying
+  anything, instead of leaving a partially migrated database or failing while creating its version
+  table.
+  The refusal explains how to set search_path=public in DATABASE_URL.
+time: 2026-12-08T20:41:39Z
+custom:
+  Issue: pr8210

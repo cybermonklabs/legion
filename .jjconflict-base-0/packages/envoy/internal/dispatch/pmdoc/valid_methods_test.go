@@ -1,0 +1,104 @@
+package pmdoc
+
+import (
+	"fmt"
+	"testing"
+)
+
+func validOf(t *testing.T, tree *Node) ValidDocument {
+	t.Helper()
+	valid, err := ValidateDocument(tree, "test")
+	if err != nil {
+		t.Fatalf("ValidateDocument: %v", err)
+	}
+	return valid
+}
+
+func sameAnswer(wantValue, gotValue any, wantErr, gotErr error) string {
+	if (wantErr == nil) != (gotErr == nil) {
+		return fmt.Sprintf("errors: want %v, got %v", wantErr, gotErr)
+	}
+	if wantErr != nil {
+		if wantErr.Error() != gotErr.Error() {
+			return fmt.Sprintf("errors: want %q, got %q", wantErr, gotErr)
+		}
+		return ""
+	}
+	if want, got := fmt.Sprintf("%#v", wantValue), fmt.Sprintf("%#v", gotValue); want != got {
+		return fmt.Sprintf("values: want %s, got %s", want, got)
+	}
+	return ""
+}
+
+func quoteProbes(tree *Node) []string {
+	probes := []string{"", " ", "no document holds this text \u2014 zzqq", "the"}
+	text := TextContent(tree)
+	for _, width := range []int{5, 17, 40} {
+		if len(text) > width {
+			probes = append(probes, text[:width])
+		}
+	}
+	return probes
+}
+
+func TestValidDocumentQuoteFinderAnswersFindQuote(t *testing.T) {
+	t.Parallel()
+	for _, document := range corpusMarkdown(t) {
+		t.Run(document.name, func(t *testing.T) {
+			tree, err := Parse(document.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finder := validOf(t, tree).QuoteFinder()
+			for _, quote := range quoteProbes(tree) {
+				wantRange, wantErr := FindQuote(tree, quote, nil, nil)
+				gotRange, gotErr := finder.Find(quote, nil, nil)
+				if diff := sameAnswer(wantRange, gotRange, wantErr, gotErr); diff != "" {
+					t.Fatalf("QuoteFinder().Find(%q) %s", quote, diff)
+				}
+			}
+		})
+	}
+}
+
+func TestTheZeroValidDocumentWantsADocument(t *testing.T) {
+	t.Parallel()
+	zero := ValidDocument{}
+	for _, test := range []struct {
+		name string
+		got  func() error
+	}{
+		{"BlockIndexes", func() error { _, _, err := zero.BlockIndexes(Range{}); return err }},
+		{"BlockBoundary", func() error { _, err := zero.BlockBoundary(Range{}, true); return err }},
+		{"BlockRange", func() error { _, err := zero.BlockRange("b"); return err }},
+		{"BlockDescendantIDs", func() error { _, err := zero.BlockDescendantIDs("b"); return err }},
+		{"DeleteBlock", func() error { _, err := zero.DeleteBlock("b"); return err }},
+		{"DeleteTextblock", func() error { _, _, err := zero.DeleteTextblock(Range{}); return err }},
+		{"InsertTableRows", func() error {
+			_, _, err := zero.InsertTableRows(Range{}, "| a |", true, NewWriteBudget())
+			return err
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			want := wantsDocument(test.name)
+			if diff := sameAnswer(nil, nil, want, test.got()); diff != "" {
+				t.Fatalf("the zero ValidDocument's %s %s", test.name, diff)
+			}
+		})
+	}
+	if _, err := zero.Splice(Range{}, &Node{Type: "doc"}); err == nil || !isSchemaRefusal(err, "invalid splice") {
+		t.Fatalf("the zero ValidDocument's Splice = %v, want the invalid-splice refusal", err)
+	}
+	if out, cut, err := zero.SpliceCut(Range{}, &Node{Type: "doc"}); out != nil || cut != (CutRows{}) || !isSchemaRefusal(err, "invalid splice") {
+		t.Fatalf("the zero ValidDocument's SpliceCut = %v, %v, %v, want no tree or rows and the invalid-splice refusal", out, cut, err)
+	}
+	_, wantErr := FindQuote(nil, "x", nil, nil)
+	_, gotErr := zero.QuoteFinder().Find("x", nil, nil)
+	if diff := sameAnswer(nil, nil, wantErr, gotErr); diff != "" {
+		t.Fatalf("the zero ValidDocument's finder %s", diff)
+	}
+}
+
+func isSchemaRefusal(err error, reason string) bool {
+	return err != nil && err.Error() == fmt.Sprintf("%v: %s", ErrSchema, reason)
+}

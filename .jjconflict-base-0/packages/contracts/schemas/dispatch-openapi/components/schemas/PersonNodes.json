@@ -1,0 +1,33 @@
+{
+  "properties": {
+    "limit": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "person": {
+      "type": "string"
+    },
+    "rows": {
+      "items": {
+        "$ref": "#/components/schemas/PersonNode"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "person",
+    "rows",
+    "total",
+    "limit",
+    "offset"
+  ],
+  "type": "object"
+}

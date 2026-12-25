@@ -1,0 +1,218 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func recordedMachineLoginRevocation(t *testing.T, database *Store, email string) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := RecordMachineLoginRevocation(ctx, tx, email); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func claimEndingAfter(t *testing.T, database *Store, email string, window, span time.Duration) time.Time {
+	t.Helper()
+	var end time.Time
+	if err := database.Pool.QueryRow(context.Background(), `
+		update machine_login_revocations set tried_at = clock_timestamp() + make_interval(secs => $2) - make_interval(secs => $3)
+		where email = $1
+		returning tried_at + make_interval(secs => $3)
+	`, email, span.Seconds(), window.Seconds()).Scan(&end); err != nil {
+		t.Fatalf("stage %s's claim so its %s window ends %s past the database's clock: %v", email, window, span, err)
+	}
+	return end
+}
+
+func TestARemovalRecordedAgainIsNotSettledByAnEarlierClaim(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	revocations := NewMachineLoginRevocations(database.Pool)
+	const email = "erin@other.example"
+	record := func() { recordedMachineLoginRevocation(t, database, " Erin@Other.example ") }
+
+	if owed, _, err := revocations.Owing(ctx, email); err != nil || owed {
+		t.Fatalf("Owing(%s) before any removal = %t, %v; want nothing owed", email, owed, err)
+	}
+	record()
+	claimedAt := databaseNow(t, database.Pool)
+	revocations.judgeAt = &claimedAt
+	claimed, err := revocations.Claim(ctx, time.Minute, 5)
+	if err != nil || len(claimed) != 1 || claimed[0].Email != email {
+		t.Fatalf("Claim after the removal = %+v, %v; want %s's one revocation", claimed, err, email)
+	}
+	inside, past := claimedAt.Add(time.Minute-time.Second), claimedAt.Add(time.Minute+time.Second)
+	revocations.judgeAt = &inside
+	if again, err := revocations.Claim(ctx, time.Minute, 5); err != nil || len(again) != 0 {
+		t.Fatalf("Claim inside the retry window = %+v, %v; want nothing", again, err)
+	}
+	revocations.judgeAt = &past
+	if again, err := revocations.Claim(ctx, time.Minute, 5); err != nil || len(again) != 1 || again[0].Generation != claimed[0].Generation {
+		t.Fatalf("Claim 1 s after the retry window = %+v, %v; want %s's revocation again at generation %d", again, err, email, claimed[0].Generation)
+	}
+	if _, due, err := revocations.NextDue(ctx, time.Minute); err != nil || !due {
+		t.Fatalf("NextDue with a claimed revocation owed = due %t, %v; want due", due, err)
+	}
+
+	revocations.judgeAt = nil
+	record()
+	if settled, err := revocations.Settle(ctx, claimed[0], 0); err != nil || settled {
+		t.Fatalf("Settle of the earlier claim after the removal was recorded again = %t, %v; want nothing settled", settled, err)
+	}
+	if owed, generation, err := revocations.Owing(ctx, email); err != nil || !owed || generation != claimed[0].Generation+1 {
+		t.Fatalf("Owing(%s) = %t at generation %d, %v; want owed at %d", email, owed, generation, err, claimed[0].Generation+1)
+	}
+
+	if _, err := database.Pool.Exec(ctx, `update machine_login_revocations set tried_at = now() - interval '2 minutes'`); err != nil {
+		t.Fatal(err)
+	}
+	next, err := revocations.Claim(ctx, time.Minute, 5)
+	if err != nil || len(next) != 1 || next[0].Generation != claimed[0].Generation+1 {
+		t.Fatalf("Claim after the window = %+v, %v; want the later generation", next, err)
+	}
+	judgedAroundTheCall(t, database.Pool, "Claim on the database's clock", func(span time.Duration) time.Time {
+		return claimEndingAfter(t, database, email, time.Minute, span)
+	}, func() string {
+		again, err := revocations.Claim(ctx, time.Minute, 5)
+		if err != nil {
+			t.Fatalf("Claim: %v", err)
+		}
+		switch {
+		case len(again) == 0:
+			return "claimed nothing"
+		case len(again) == 1 && again[0].Email == email && again[0].Generation == next[0].Generation:
+			return "claimed the row"
+		}
+		return fmt.Sprintf("claimed %+v", again)
+	}, "claimed nothing", "claimed the row")
+	if settled, err := revocations.Settle(ctx, next[0], 0); err != nil || !settled {
+		t.Fatalf("Settle of the later claim = %t, %v; want it settled", settled, err)
+	}
+	if owed, _, err := revocations.Owing(ctx, email); err != nil || owed {
+		t.Fatalf("Owing(%s) after the later claim settled = %t, %v; want nothing owed", email, owed, err)
+	}
+	if _, due, err := revocations.NextDue(ctx, time.Minute); err != nil || due {
+		t.Fatalf("NextDue with nothing owed = due %t, %v; want none", due, err)
+	}
+}
+
+func TestAClaimOfAnEarlierGenerationIsNotSettledAfterTheClockStepsBack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	revocations := NewMachineLoginRevocations(database.Pool)
+	const email = "erin@other.example"
+
+	recordedMachineLoginRevocation(t, database, email)
+	claimed, err := revocations.Claim(ctx, time.Minute, 5)
+	if err != nil || len(claimed) != 1 || claimed[0].Email != email {
+		t.Fatalf("Claim after the removal = %+v, %v; want %s's one revocation", claimed, err, email)
+	}
+	recordedMachineLoginRevocation(t, database, email)
+	if _, err := database.Pool.Exec(ctx, `update machine_login_revocations set recorded_at = $2::timestamptz - interval '2 minutes' where email = $1`, email, claimed[0].ClaimedAt); err != nil {
+		t.Fatal(err)
+	}
+
+	if settled, err := revocations.Settle(ctx, claimed[0], time.Minute); err != nil || settled {
+		t.Fatalf("Settle of the claim of generation %d, the removal recorded again two minutes before the claim, asking a minute = %t, %v; want nothing settled", claimed[0].Generation, settled, err)
+	}
+	owed, generation, err := revocations.Owing(ctx, email)
+	if err != nil || !owed || generation != claimed[0].Generation+1 {
+		t.Fatalf("Owing(%s) = %t at generation %d, %v; want owed at %d", email, owed, generation, err, claimed[0].Generation+1)
+	}
+	atTheRowsGeneration := claimed[0]
+	atTheRowsGeneration.Generation = generation
+	if settled, err := revocations.Settle(ctx, atTheRowsGeneration, time.Minute); err != nil || !settled {
+		t.Fatalf("Settle of the same claim at the row's generation %d, asking a minute = %t, %v; want it settled, the bound passing", generation, settled, err)
+	}
+}
+
+func TestAClaimTooSoonAfterItsRemovalIsNotSettled(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	revocations := NewMachineLoginRevocations(database.Pool)
+	const email = "erin@other.example"
+
+	recordedMachineLoginRevocation(t, database, email)
+	claimed, err := revocations.Claim(ctx, time.Minute, 5)
+	if err != nil || len(claimed) != 1 || claimed[0].Email != email {
+		t.Fatalf("Claim after the removal = %+v, %v; want %s's one revocation", claimed, err, email)
+	}
+
+	if settled, err := revocations.Settle(ctx, claimed[0], 24*time.Hour); err != nil || settled {
+		t.Fatalf("Settle of a claim %s after the removal, asking a day = %t, %v; want nothing settled", claimed[0].ClaimedAt.Sub(claimed[0].RecordedAt), settled, err)
+	}
+	if owed, generation, err := revocations.Owing(ctx, email); err != nil || !owed || generation != claimed[0].Generation {
+		t.Fatalf("Owing(%s) = %t at generation %d, %v; want owed at the claim's %d", email, owed, generation, err, claimed[0].Generation)
+	}
+	if settled, err := revocations.Settle(ctx, claimed[0], 0); err != nil || !settled {
+		t.Fatalf("Settle of the same claim asking no time past the removal = %t, %v; want it settled, its generation passing", settled, err)
+	}
+}
+
+func TestARecordOfAMachineLoginRevocationTakesThePersonsApprovalLock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	const email = "erin@other.example"
+	begin := func() pgx.Tx {
+		t.Helper()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(ctx) })
+		return tx
+	}
+
+	removal := begin()
+	if err := RecordMachineLoginRevocation(ctx, removal, " Erin@Other.example "); err != nil {
+		t.Fatalf("a record in a transaction that took no approval lock = %v, want it recorded", err)
+	}
+	approval := begin()
+	if owed, err := HoldMachineLoginApprovals(ctx, approval, email); !errors.Is(err, ErrMachineLoginApprovalInFlight) {
+		t.Fatalf("an approval of erin's while the record's transaction is open = owed %t, %v; want ErrMachineLoginApprovalInFlight, the record holding her approval lock", owed, err)
+	}
+	if err := RecordMachineLoginRevocation(ctx, removal, email); err != nil {
+		t.Fatalf("a second record in the transaction that holds erin's approval lock = %v, want it recorded", err)
+	}
+	for _, tx := range []pgx.Tx{approval, removal} {
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	inFlight := begin()
+	if owed, err := HoldMachineLoginApprovals(ctx, inFlight, email); err != nil || owed {
+		t.Fatalf("an approval of erin's with nothing owed = owed %t, %v; want it to hold her approval lock", owed, err)
+	}
+	bounded := testwait.Context(t)
+	if err := RecordMachineLoginRevocation(bounded, begin(), email); !errors.Is(err, ErrMachineLoginApprovalInFlight) {
+		t.Fatalf("a record while an approval of erin's holds her approval lock = %v, want ErrMachineLoginApprovalInFlight at once", err)
+	}
+	if err := inFlight.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if owed, _, err := NewMachineLoginRevocations(database.Pool).Owing(ctx, email); err != nil || owed {
+		t.Fatalf("Owing(%s) after every record was rolled back or refused = %t, %v; want nothing owed", email, owed, err)
+	}
+}

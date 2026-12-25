@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The dispatch-first skill says what to do when `dispatch search` fails on Dispatch''s side or gets no answer: run no search again, write no new wording of it, and go on without it. The bundled `dispatch` command sends a busy search once and no longer tells the agent to try again.'
+time: 2026-12-09T20:02:03.368437716Z
+custom:
+    Issue: pr8491

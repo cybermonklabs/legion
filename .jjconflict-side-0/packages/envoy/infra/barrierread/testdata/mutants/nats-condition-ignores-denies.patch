@@ -1,0 +1,17 @@
+# nats-condition-ignores-denies: condition 1 counts each overlapped subject as admitted whatever the denies, so a supported custom allow with all four denies is refused.
+# package: ./infra/core/
+# must fail: TestAdmittedRequiredDenySubjects/all-four-denies
+# must fail: TestTheSnapshotComparisonRefusesAnAdmittingUser/all-four-denies
+# package: ./infra/barrierread/
+# must fail: TestABroadCustomAllowPassesOnlyWithCompleteDenies/all-four-denies
+# must fail: TestTheStepReadChecksTheExpectedRender/all-four-denies
+--- a/packages/envoy/infra/core/protected.go
++++ b/packages/envoy/infra/core/protected.go
+@@ -41,5 +41,6 @@
+ 	if len(publish.Allow) > 0 && !slices.ContainsFunc(publish.Allow, func(allow string) bool { return natsgrant.SubjectsOverlap(allow, subject) }) {
+ 		return false
+ 	}
+-	return !slices.ContainsFunc(publish.Deny, func(deny string) bool { return server.SubjectMatchesFilter(subject, deny) })
++	_ = server.SubjectMatchesFilter
++	return true
+ }

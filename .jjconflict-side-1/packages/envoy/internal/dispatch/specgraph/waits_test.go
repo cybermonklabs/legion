@@ -1,0 +1,97 @@
+package specgraph
+
+import (
+	"slices"
+	"testing"
+)
+
+var none = []string{}
+
+func TestTwoUnitsThatWaitOnEachOthersStatementsCloseACycle(t *testing.T) {
+	t.Parallel()
+	expectCycle(t, []Unit{
+		{ID: "u-a", Serves: []string{"s-a"}, Needs: none, WaitsOn: []string{"s-b"}},
+		{ID: "u-b", Serves: []string{"s-b"}, Needs: none, WaitsOn: []string{"s-a"}},
+	}, []string{"u-a", "s-b", "u-b", "s-a", "u-a"})
+}
+
+func TestAUnitThatWaitsOnItsOwnStatementIsACycle(t *testing.T) {
+	t.Parallel()
+	expectCycle(t, []Unit{{ID: "u-a", Serves: []string{"s-a"}, Needs: none, WaitsOn: []string{"s-a"}}}, []string{"u-a", "s-a", "u-a"})
+}
+
+func TestNeedsAndWaitsJoin(t *testing.T) {
+	t.Parallel()
+	expectCycle(t, []Unit{
+		{ID: "u-a", Serves: []string{"s-a"}, Needs: []string{"u-b"}, WaitsOn: none},
+		{ID: "u-b", Serves: none, Needs: none, WaitsOn: []string{"s-a"}},
+	}, []string{"u-a", "u-b", "s-a", "u-a"})
+}
+
+func TestNoCycle(t *testing.T) {
+	t.Parallel()
+	expectCycle(t, []Unit{
+		{ID: "u-a", Serves: []string{"s-a"}, Needs: none, WaitsOn: []string{"s-b"}},
+		{ID: "u-b", Serves: []string{"s-b"}, Needs: []string{"u-c"}, WaitsOn: []string{"s-c"}},
+		{ID: "u-c", Serves: []string{"s-d"}, Needs: none, WaitsOn: none},
+	}, nil)
+}
+
+func TestTheShortestCycleFromTheSmallestUnit(t *testing.T) {
+	t.Parallel()
+	units := []Unit{
+		{ID: "u-z", Serves: []string{"s-z"}, Needs: none, WaitsOn: []string{"s-y"}},
+		{ID: "u-y", Serves: []string{"s-y"}, Needs: none, WaitsOn: []string{"s-z"}},
+		{ID: "u-e", Serves: []string{"s-e"}, Needs: none, WaitsOn: []string{"s-c"}},
+		{ID: "u-d", Serves: []string{"s-d"}, Needs: none, WaitsOn: []string{"s-e"}},
+		{ID: "u-c", Serves: []string{"s-c"}, Needs: none, WaitsOn: []string{"s-d", "s-e"}},
+		{ID: "u-b", Serves: none, Needs: none, WaitsOn: []string{"s-c"}},
+		{ID: "u-a", Serves: none, Needs: []string{"u-b"}, WaitsOn: none},
+	}
+	want := []string{"u-c", "s-e", "u-e", "s-c", "u-c"}
+	expectCycle(t, units, want)
+	slices.Reverse(units)
+	expectCycle(t, units, want)
+}
+
+func expectCycle(t *testing.T, units []Unit, want []string) {
+	t.Helper()
+	if got, err := WaitCycle(units); err != nil || !slices.Equal(got, want) || (got == nil) != (want == nil) {
+		t.Errorf("WaitCycle = %q, %v, want %q", got, err, want)
+	}
+}
+
+func TestWaitCycleRefusesAUnitThatIsNotWhole(t *testing.T) {
+	t.Parallel()
+	other := Unit{ID: "u-a", Serves: []string{"s-a"}, Needs: none, WaitsOn: []string{"s-b"}}
+	for _, row := range []struct {
+		name string
+		unit Unit
+		want string
+	}{
+		{"control: u-b serves s-b and waits on s-a", Unit{ID: "u-b", Serves: []string{"s-b"}, Needs: none, WaitsOn: []string{"s-a"}}, ""},
+		{"no id", Unit{Serves: []string{"s-b"}, Needs: none, WaitsOn: []string{"s-a"}}, "specgraph: unit 2 has no id"},
+		{"an id of no letter and no digit", Unit{ID: " ", Serves: []string{"s-b"}, Needs: none, WaitsOn: []string{"s-a"}},
+			"specgraph: unit 2: its id has no letter and no digit, so it names no unit"},
+		{"no serves", Unit{ID: "u-b", Needs: none, WaitsOn: []string{"s-a"}}, `specgraph: unit "u-b": it sets no serves; a unit with none sets an empty list`},
+		{"no needs", Unit{ID: "u-b", Serves: []string{"s-b"}, WaitsOn: []string{"s-a"}}, `specgraph: unit "u-b": it sets no needs; a unit with none sets an empty list`},
+		{"no waits_on", Unit{ID: "u-b", Serves: []string{"s-b"}, Needs: none}, `specgraph: unit "u-b": it sets no waits_on; a unit with none sets an empty list`},
+		{"a statement of no letter and no digit in waits_on", Unit{ID: "u-b", Serves: []string{"s-b"}, Needs: none, WaitsOn: []string{" "}},
+			`specgraph: unit "u-b": waits_on holds " ", which names no statement`},
+		{"a unit of no letter and no digit in needs", Unit{ID: "u-b", Serves: []string{"s-b"}, Needs: []string{""}, WaitsOn: []string{"s-a"}},
+			`specgraph: unit "u-b": needs holds "", which names no unit`},
+		{"the id of the unit before it", Unit{ID: "u-a", Serves: none, Needs: none, WaitsOn: []string{"s-a"}},
+			`specgraph: unit "u-a" is in the list two times`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := WaitCycle([]Unit{other, row.unit})
+			switch {
+			case row.want == "" && (err != nil || got == nil):
+				t.Errorf("WaitCycle = %q, %v, want a cycle and no error", got, err)
+			case row.want != "" && (err == nil || err.Error() != row.want || got != nil):
+				t.Errorf("WaitCycle = %q, %v, want no cycle and the error %q", got, err, row.want)
+			}
+		})
+	}
+}

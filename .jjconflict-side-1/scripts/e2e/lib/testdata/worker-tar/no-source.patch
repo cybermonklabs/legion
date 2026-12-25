@@ -1,0 +1,10 @@
+Description: a fixture with a reason and no source
+ Bug: the word alone, with no https:// address, names no upstream report.
+Origin: vendor
+---
+--- a/README
++++ b/README
+@@ -1 +1 @@
+-old
++new
+Origin: upstream, https://git.example.org/tar.git/commit/?id=0123456789abcdef0123456789abcdef01234567

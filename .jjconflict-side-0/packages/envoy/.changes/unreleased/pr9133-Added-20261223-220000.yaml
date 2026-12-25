@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    Envoy's alert rules file holds catch-up's fourteen rules, each with the field `owner: catchup`, which the render writes as an `owner` annotation, and a runbook under its alert name in `packages/envoy/alerts/README.md`. Catch-up's and fan-out's selectors carry the stack placeholders `${project_id}`, `${cluster}`, `${namespace}` and `${catchup_deployment}`: the production render keeps them, `alertrules.File.RenderForStack` fills them, and the rule tests run on a committed render for a fixed test stack.
+time: 2026-12-23T22:00:00Z
+custom:
+    Issue: pr9133

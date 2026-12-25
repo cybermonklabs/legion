@@ -1,0 +1,130 @@
+groups:
+  - name: envoy_delivery
+    rules:
+      - alert: envoy_registration_refused
+        expr: sum by (cause) (increase(envoy_registrations_refused_total[10m])) > 100
+        for: 0s
+        annotations:
+          summary: Listeners refused more registrations of one cause in 10 minutes than the threshold allows.
+      - alert: envoy_session_without_consumer
+        expr: sum(envoy_sessions_without_consumer) > 0
+        for: 10m
+        annotations:
+          summary: A session has had no consumer on its listener for 10 minutes.
+      - alert: envoy_session_consumer_restart
+        expr: sum(increase(envoy_session_consumer_restarts_total{reason=~"lost|repair"}[10m])) > 5
+        for: 0s
+        annotations:
+          summary: Listeners recreated more lost or repaired session consumers in 10 minutes than the threshold allows.
+      - alert: envoy_probe_delivery_overdue
+        expr: sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > 0
+        for: 0s
+        annotations:
+          summary: A delivery probe message had no receipt 60 seconds after its send.
+      - alert: envoy_probe_stopped
+        expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])) > 120 or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])
+        for: 0s
+        annotations:
+          summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
+      - alert: envoy_catchup_read_refusals
+        expr: max by (kind) (sum by (kind) (increase(envoy_catchup_stored_read_refusals_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[10m])) / sum by (kind) (increase(envoy_catchup_stored_reads_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[10m]))) > 0.01
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: Stored-read refusals of one caller kind exceeded one percent of admitted reads over ten minutes.
+      - alert: envoy_catchup_no_slot
+        expr: max((max(envoy_catchup_slots_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}) < 1) and on () (min(envoy_catchup_start_waiting{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}) < 1))
+        for: 1m
+        annotations:
+          owner: catchup
+          summary: No replica has held a read slot for one minute and not every replica is waiting at its start.
+      - alert: EnvoyCatchupCollectionPassUnfinished
+        expr: sum(increase(envoy_catchup_collection_passes_unfinished_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[5m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A collection pass reached its hour unfinished.
+      - alert: EnvoySessionHoldOver15Minutes
+        expr: envoy_fanout_hold_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"} > 900
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A session hold has lasted more than fifteen minutes.
+      - alert: EnvoyCatchupContextHoldOverdue
+        expr: sum(increase(envoy_catchup_context_hold_overdue_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[5m])) > 0 or sum(increase(envoy_catchup_context_hold_seconds_count{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[5m]) - ignoring (le) increase(envoy_catchup_context_hold_seconds_bucket{project_id="test-project",cluster="test-cluster",namespace="test-namespace",le="150"}[5m])) > 0 or sum(increase(envoy_catchup_context_holds_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",outcome!~"landed|cancelled"}[5m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A context hold exceeded its bound or its attempt ended with a fault.
+      - alert: EnvoyCatchupBudgetOvercharge
+        expr: sum(increase(envoy_catchup_budget_faults_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",kind=~"refund_unknown|refund_dropped"}[5m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A context byte-budget refund was left unknown or dropped.
+      - alert: EnvoyCatchupRetirementRecordFault
+        expr: sum(increase(envoy_catchup_retirement_record_fault_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[5m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A store fault removed a retirement's record from ENVOY_NOTIFICATIONS before its age.
+      - alert: envoy_catchup_lease_store_refused
+        expr: sum(increase(envoy_catchup_lease_events_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",event="store_refused"}[5m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A sending lease store was refused.
+      - alert: envoy_catchup_iat_offset
+        expr: sum(increase(cipher_callout_iat_offset_exceeded_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[120s])) > 0 or absent_over_time(cipher_callout_iat_offset_exceeded_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[600s])
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A broker observed a catch-up answer authentication whose issued-at offset exceeded three seconds or exported no counter sample for ten minutes.
+      - alert: envoy_catchup_peer_inactive
+        expr: max((max(max_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[60s])) > 60 or absent_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[60s])) and on () kube_deployment_spec_replicas{project_id="test-project",cluster="test-cluster",namespace="test-namespace",deployment="test-catchup"})
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A notification peer has been inactive for more than sixty seconds or its gauge has no fresh sample.
+      - alert: envoy_catchup_clock_offset
+        expr: max(abs(envoy_catchup_clock_offset_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}) - envoy_catchup_witness_round_trip_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"} / 2) > 0.5
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A catch-up replica's absolute clock offset less half its witness round trip exceeded half a second.
+      - alert: envoy_catchup_context_cap_refusal
+        expr: sum(increase(envoy_catchup_context_cap_refusals_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[5m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A registration was refused at the session's context cap.
+      - alert: envoy_catchup_read_miss_persisting
+        expr: sum(increase(envoy_catchup_read_misses_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",outcome="persisting"}[5m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A read miss persisted after its second read or the frame builder refused a stored item.
+      - alert: envoy_catchup_stream_lost_messages
+        expr: max(envoy_catchup_stream_lost_messages{project_id="test-project",cluster="test-cluster",namespace="test-namespace",stream=~"ENVOY_NOTIFICATIONS|ENVOY_MAILBOXES"}) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A notification or mailbox stream reports lost messages.
+      - alert: envoy_catchup_undecided_copy_wait
+        expr: max(envoy_catchup_visibility_wait_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",read=~"merged|inherited"}) > 720
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A merged or inherited read has waited more than twelve minutes before one undecided GitHub copy.
+      - alert: EnvoyCatchupTransferLatchWrittenBack
+        expr: sum(increase(envoy_catchup_transfer_latch_written_back_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[5m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A registration wrote back a moved session's activation latch after a restore of envoy_context_records that envoy_transfers did not share, a restore of envoy_transfers to before an operator's or a fault's delete of the session's transfer key after the collector deleted the session's slot record, or an operator's write or a fault.
+      - alert: EnvoyCatchupTransferKeyMissing
+        expr: max(envoy_catchup_transfer_key_missing_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}) > 0 or max(increase(envoy_catchup_transfer_key_latch_place_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[5m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A confirming read found a moved session's transfer key missing, naming another transfer or standing at another place than its newest move.

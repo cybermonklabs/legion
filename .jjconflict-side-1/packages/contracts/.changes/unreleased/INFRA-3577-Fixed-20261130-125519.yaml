@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `dispatch-openapi.json` says that `POST /api/v1/projects/{key}/results` reads the job of a
+  check run from the workflow file the job ran, at the commit its token's `job_workflow_sha`
+  names, and how it reads a check run named `<calling job> / <job>`, the check run of a job of a
+  called workflow.
+time: 2026-11-30T12:55:19Z
+custom:
+    Issue: INFRA-3577

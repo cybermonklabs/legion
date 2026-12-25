@@ -1,0 +1,10 @@
+# lib/merge-base.sh
+
+`merge_base_with_main ROOT HEAD WORK` prints the merge base of commit HEAD with `main`, as git reads it from the commits alone.
+It fetches `main`'s history and HEAD's without trees or files (`--filter=tree:0`) from ROOT's `origin` into a bare repository of its own, `WORK/merge-base.git`, so the checkout at ROOT stays as it was, shallow or not.
+HEAD must be on `origin`.
+A failed fetch or merge-base leaves git's words on stderr, prints nothing on stdout and returns git's status.
+
+`fetch_base_commit ROOT SHA` leaves the checkout at ROOT untouched when it already has commit SHA.
+Otherwise it fetches SHA from `origin`: `--depth=1` into a shallow checkout, and with its history into a full one, which stays full.
+It returns the fetch's status, so each caller prints its own refusal.

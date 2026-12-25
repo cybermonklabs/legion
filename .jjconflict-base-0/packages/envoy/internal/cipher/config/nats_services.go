@@ -1,0 +1,257 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
+)
+
+const NATSServicesVariable = "BROKER_NATS_SERVICES"
+
+type NATSServiceKind string
+
+const (
+	NATSDispatch          NATSServiceKind = natsgrant.KindDispatch
+	NATSListener          NATSServiceKind = natsgrant.KindListener
+	NATSWebhookListener   NATSServiceKind = natsgrant.KindWebhookListener
+	NATSIntakeReceiver    NATSServiceKind = natsgrant.KindIntakeReceiver
+	NATSDaemon            NATSServiceKind = natsgrant.KindDaemon
+	NATSMeasure           NATSServiceKind = natsgrant.KindMeasure
+	NATSJSRead            NATSServiceKind = natsgrant.KindJSRead
+	NATSProofFrontier     NATSServiceKind = natsgrant.KindProofFrontier
+	NATSStepDown          NATSServiceKind = natsgrant.KindStepDown
+	NATSOSSVFind          NATSServiceKind = natsgrant.KindOSSVFind
+	NATSOSSVFindConsumers NATSServiceKind = natsgrant.KindOSSVFindConsumers
+	NATSOperator          NATSServiceKind = natsgrant.KindOperator
+	NATSProbe             NATSServiceKind = natsgrant.KindProbe
+	NATSEdgeListener      NATSServiceKind = natsgrant.KindEdgeListener
+	NATSTopology          NATSServiceKind = natsgrant.KindTopology
+	NATSConsumerAge       NATSServiceKind = natsgrant.KindConsumerAge
+	NATSConsumerDrill     NATSServiceKind = natsgrant.KindConsumerDrill
+	NATSCaptureRead       NATSServiceKind = natsgrant.KindCaptureRead
+	NATSCatchupStore      NATSServiceKind = natsgrant.KindCatchupStore
+	NATSCatchupAnswer     NATSServiceKind = natsgrant.KindCatchupAnswer
+)
+
+var natsServiceMachines = map[NATSServiceKind]bool{
+	NATSDispatch: true, NATSListener: true, NATSWebhookListener: true, NATSEdgeListener: true,
+	NATSIntakeReceiver: false, NATSDaemon: false, NATSMeasure: false, NATSJSRead: false,
+	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
+	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
+	NATSConsumerDrill: false, NATSCaptureRead: false, NATSCatchupStore: false, NATSCatchupAnswer: true,
+}
+
+func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsServiceMachines)) }
+
+func (kind NATSServiceKind) RequiresKubernetes() bool {
+	return kind == NATSProofFrontier || kind == NATSCaptureRead
+}
+
+func onlyOne(kind NATSServiceKind) bool {
+	return kind == NATSOperator || kind == NATSProbe || kind == NATSProofFrontier || kind == NATSConsumerDrill
+}
+
+type NATSService struct {
+	Kind        NATSServiceKind
+	MachineID   string
+	Account     identity.Account
+	Issuers     []string
+	AllProjects bool
+	Projects    []string
+	Text        string
+}
+
+func (s NATSService) Name() string {
+	if s.MachineID != "" {
+		return string(s.Kind) + "/" + s.MachineID
+	}
+	return string(s.Kind) + "/" + s.Account.Address
+}
+
+func (s NATSService) User() string {
+	switch s.Kind {
+	case NATSStepDown:
+		return natscred.StepDownUser
+	case NATSCaptureRead:
+		return string(NATSCaptureRead)
+	case NATSCatchupStore:
+		return natscred.CatchupStoreUser
+	case NATSCatchupAnswer:
+		return natscred.CatchupAnswerUser
+	default:
+		return natscred.ServiceUser
+	}
+}
+
+func (s NATSService) Users() []string {
+	if s.Kind == NATSOperator {
+		return append([]string{natscred.ServiceUser, natscred.HoldCensusUser}, natslayout.OperatorUsers()...)
+	}
+	return []string{s.User()}
+}
+
+func (s NATSService) HasUser(user string) bool {
+	if s.Kind == NATSOperator {
+		return user == natscred.ServiceUser || user == natscred.HoldCensusUser || natslayout.IsOperatorUser(user)
+	}
+	return user == s.User()
+}
+
+const (
+	noMachineID      = "-"
+	allProjectsScope = "*"
+	exchangeScope    = "-"
+)
+
+func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, error) {
+	var services []NATSService
+	type asked struct{ user, account string }
+	seen := map[asked]string{}
+	kinds := map[NATSServiceKind]string{}
+	for _, text := range strings.Fields(raw) {
+		entry, err := parseNATSService(text, identities)
+		if err != nil {
+			return nil, err
+		}
+		users := entry.Users()
+		for _, user := range users {
+			if other, twice := seen[asked{user, entry.Account.Address}]; twice {
+				return nil, fmt.Errorf("%s names the account %s in both %q and %q; one account connects as one service for each CONNECT user, and both entries are asked for by the user %q, so name it once", NATSServicesVariable, entry.Account.Address, other, text, user)
+			}
+		}
+		if other, twice := kinds[entry.Kind]; twice && onlyOne(entry.Kind) {
+			return nil, fmt.Errorf("%s lists a second %s entry, %q, beside %q; a deployment has one %s identity, so list one", NATSServicesVariable, entry.Kind, text, other, entry.Kind)
+		}
+		for _, user := range users {
+			seen[asked{user, entry.Account.Address}] = text
+		}
+		kinds[entry.Kind] = text
+		services = append(services, entry)
+	}
+	return services, nil
+}
+
+func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
+	form := func() error {
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the machine id of a catchup-answer entry the catch-up identity its grant names, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, catchup-store, catchup-answer, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
+	}
+	withAccount, names, named := cutIssuerNames(text)
+	head, account, ok := strings.Cut(withAccount, "=")
+	if !ok || !named {
+		return NATSService{}, form()
+	}
+	parts := strings.Split(head, "/")
+	if len(parts) != 3 {
+		return NATSService{}, form()
+	}
+	entry := NATSService{Kind: NATSServiceKind(parts[0]), Text: text}
+	machineID, scope := parts[1], parts[2]
+	requiresMachine, known := natsServiceMachines[entry.Kind]
+	if !known {
+		return NATSService{}, form()
+	}
+	if requiresMachine {
+		if machineID == noMachineID {
+			return NATSService{}, fmt.Errorf("%s entry %q names no machine id, which the %s grant is built for", NATSServicesVariable, text, entry.Kind)
+		}
+		if !natsgrant.ServiceMachineID(machineID) {
+			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that is empty or holds a wildcard, a space or a control character", NATSServicesVariable, text)
+		}
+		if entry.Kind == NATSCatchupAnswer {
+			if _, err := natsgrant.CatchupAnswer(machineID); err != nil {
+				return NATSService{}, fmt.Errorf("%s entry %q names a catch-up identity that is not one NATS subject token, which the catchup-answer grant's reply prefix takes: %w", NATSServicesVariable, text, err)
+			}
+		} else if err := bus.CheckListenerMachineID(machineID); err != nil {
+			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that %w", NATSServicesVariable, text, err)
+		}
+		entry.MachineID = machineID
+	} else if machineID != noMachineID {
+		return NATSService{}, fmt.Errorf("%s entry %q names a machine id, which a %s's grant does not take; write -", NATSServicesVariable, text, entry.Kind)
+	}
+	switch {
+	case entry.Kind == NATSEdgeListener && (scope == allProjectsScope || scope == exchangeScope):
+		return NATSService{}, fmt.Errorf("%s entry %q gives an edge listener %s, and an edge listener serves only the projects its entry names: write them as <KEY>[,<KEY>…]", NATSServicesVariable, text, scope)
+	case entry.Kind == NATSEdgeListener || entry.Kind == NATSProofFrontier:
+		projects, err := serviceProjects(text, scope)
+		if err != nil {
+			return NATSService{}, err
+		}
+		entry.Projects = projects
+	case scope == allProjectsScope:
+		entry.AllProjects = true
+	case scope == exchangeScope:
+		switch entry.Kind {
+		case NATSIntakeReceiver:
+			return NATSService{}, fmt.Errorf("%s entry %q scopes the receiver to exchange projects; its stores span all projects, so write *", NATSServicesVariable, text)
+		case NATSMeasure:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the measurement job to its exchange projects, which its grant cannot be held to: it reads a KV bucket and no project's messages, so write *", NATSServicesVariable, text)
+		case NATSJSRead:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the JetStream reader to its exchange projects, which its grant cannot be held to: its stream reads list every project's subjects, so write *", NATSServicesVariable, text)
+		case NATSStepDown:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the leader step-down service to its exchange projects, which its grant cannot be held to: it holds the leader step-down of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
+		case NATSOSSVFind:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the OSS Verify find-index runner to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
+		case NATSOSSVFindConsumers:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the Job that makes the OSS Verify find-index runner's durable to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
+		case NATSTopology:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the topology service to its exchange projects, which its grant cannot be held to: it creates and updates streams, and no project scope can hold a stream create, so write *", NATSServicesVariable, text)
+		case NATSConsumerAge, NATSConsumerDrill:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the %s job to its exchange projects, which its grant cannot be held to: it reads the notification stream, which serves every project, so write *", NATSServicesVariable, text, entry.Kind)
+		case NATSCaptureRead:
+			return NATSService{}, fmt.Errorf("%s entry %q scopes capture reads to exchange projects; the notification stream serves all projects, so write *", NATSServicesVariable, text)
+		case NATSOperator, NATSProbe:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it reaches no project's messages and no project scope can hold a stream create, so write *", NATSServicesVariable, text, entry.Kind)
+		}
+	default:
+		return NATSService{}, form()
+	}
+	parsed, err := ParseAccount(NATSServicesVariable, text, account)
+	if errors.Is(err, boot.ErrAccountForm) {
+		return NATSService{}, form()
+	}
+	if err != nil {
+		return NATSService{}, err
+	}
+	if entry.Kind.RequiresKubernetes() && !boot.IsPodKind(parsed.Kind) {
+		return NATSService{}, fmt.Errorf("%s entry %q must name a Kubernetes ServiceAccount", NATSServicesVariable, text)
+	}
+	entry.Account = parsed
+	if entry.Issuers, err = identities.EntryIssuers(parsed, NATSServicesVariable, text, names); err != nil {
+		return NATSService{}, err
+	}
+	return entry, nil
+}
+
+func serviceProjects(text, scope string) ([]string, error) {
+	projects := strings.Split(scope, ",")
+	if len(projects) <= oauthwire.MaxProjects {
+		slices.Sort(projects)
+	}
+	if err := oauthwire.ValidProjects(projects); err != nil {
+		return nil, fmt.Errorf("%s entry %q lists projects that are no list of project keys: %w", NATSServicesVariable, text, err)
+	}
+	return projects, nil
+}
+
+func (n NATSCallout) EdgeListeners() []api.EdgeListener {
+	var edges []api.EdgeListener
+	for _, entry := range n.Services {
+		if entry.Kind == NATSEdgeListener {
+			edges = append(edges, api.EdgeListener{
+				Account: entry.Account, Issuers: slices.Clone(entry.Issuers), Projects: slices.Clone(entry.Projects),
+			})
+		}
+	}
+	return edges
+}

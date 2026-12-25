@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Catch-up's tail check proves its head's landing by reads: a head at or below the bucket's
+  `restored_through`, or at or below the revision that the newest current-epoch record of
+  `notifications.envoy.context.>` names, has landed. While such a record names a lower revision the
+  tail check reads again until `landing_wait` and then answers `unavailable`, with no sync. When no
+  current-epoch record is there, each replica puts at most one `h.sync` in each `landing_wait`,
+  which every tail check of that replica shares, and the tail check answers `unavailable` with its
+  one-second retry at once. A change's step 2 keeps its landing wait with its sync. After a restore
+  of the bucket, no record of an earlier epoch lands a value above `restored_through`, a restore's
+  loss mark among them, for any reader: such a value lands only by a current-epoch record.
+time: 2026-12-22T07:31:00Z
+custom:
+  Issue: INFRA-8632

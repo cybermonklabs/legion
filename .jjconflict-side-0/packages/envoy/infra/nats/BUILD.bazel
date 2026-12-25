@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "nats",
+    srcs = [
+        "callout.go",
+        "rules.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/nats",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/infra/core",
+        "@com_github_pulumi_pulumi_go_provider//infer",
+    ],
+)

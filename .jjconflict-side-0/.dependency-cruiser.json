@@ -1,0 +1,17 @@
+{
+  "forbidden": [
+    {
+      "name": "no-circular",
+      "severity": "error",
+      "comment": "A cycle: each module of it loads the others first. The quality report counts each cycle once.",
+      "from": {},
+      "to": { "circular": true }
+    }
+  ],
+  "options": {
+    "doNotFollow": { "path": "node_modules" },
+    "exclude": { "path": "(^|/)(upstream|fixtures|__fixtures__|testdata|__recordings__)/" },
+    "tsPreCompilationDeps": true,
+    "tsConfig": { "fileName": "packages/dispatch/tsconfig.json" }
+  }
+}

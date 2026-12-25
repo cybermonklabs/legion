@@ -1,0 +1,30 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "blocks": {
+      "items": {
+        "$ref": "#/components/schemas/CarriedBlock"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "body": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "body"
+  ],
+  "type": "object"
+}

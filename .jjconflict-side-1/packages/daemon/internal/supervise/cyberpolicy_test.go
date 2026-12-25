@@ -1,0 +1,252 @@
+package supervise
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+)
+
+func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingPromptAsItIs(t *testing.T) {
+	t.Parallel()
+	h := idleClaim(t)
+	sent := len(h.prompts())
+	h.must(StreamTurnStart{Claim: h.token})
+	h.must(RequestDeliver{Claim: h.token, Task: providerErrorTaskText, Phase: phase.Implementing, Generation: 7, Entry: 1})
+
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.wantPrompts(sent + 1)
+	h.must(StreamTurnStart{Claim: h.token})
+	h.errorTurn(StreamPromptResult{Error: "cyber_policy: synthetic refusal text", Provider: "openai", Model: "gpt-5.5", Code: codeCyberPolicy})
+	h.wantNoFailure()
+
+	h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true,
+		Message: "cyber_policy: synthetic refusal text", Unprompted: true, Code: codeCyberPolicy})
+	h.wantNoFailure()
+	message := h.climbs(sent+1, 30*time.Second)
+	if !strings.Contains(message, "cyber_policy") || !strings.HasSuffix(message, providerErrorTaskText) || strings.Contains(message, "synthetic refusal text") {
+		t.Fatalf("the task went again as %q, want it behind a sentence naming cyber_policy and none of the provider's own words", message)
+	}
+	if c := h.claim(); c.ProviderErrorRun != 2 {
+		t.Errorf("the claim's run of provider-error turns is %d, want 2: the prompt's refusal and the report's", c.ProviderErrorRun)
+	}
+}
+
+func TestACyberPolicyRefusalEndsOnlyItsTurnOnEitherPath(t *testing.T) {
+	t.Parallel()
+	type refusal struct {
+		status int
+		code   string
+		live   bool
+	}
+	refusals := []refusal{{0, codeCyberPolicy, true}, {400, codeCyberPolicy, true}, {503, codeCyberPolicy, true}, {400, "", false}}
+	name := func(r refusal) string {
+		if r.code == "" {
+			return fmt.Sprintf("HTTP %d with no class, the control", r.status)
+		}
+		return fmt.Sprintf("cyber_policy with HTTP %d", r.status)
+	}
+	for _, r := range refusals {
+		t.Run("a prompt's result/"+name(r), func(t *testing.T) {
+			h := workingClaim(t)
+			before := h.claim()
+
+			h.errorTurn(StreamPromptResult{Error: "503 cyber_policy: synthetic refusal text", HTTPStatus: r.status,
+				Provider: "openai", Model: "gpt-5.5", Code: r.code})
+
+			if !h.outlivesTheRefusal(before, r.live) {
+				return
+			}
+			if p := h.pending(); !p.ConfirmedAt.IsZero() || p.ProviderErrorRetries != 1 {
+				t.Fatalf("the refused turn's task is %+v, want it taken back unconfirmed and counted 1 send", p)
+			}
+			message := h.climbs(1, 30*time.Second)
+			if !strings.Contains(message, "cyber_policy") || !strings.HasSuffix(message, providerErrorTaskText) ||
+				strings.Contains(message, "synthetic refusal text") {
+				t.Fatalf("the ladder's first step sent %q, want the refused turn's task behind a sentence naming cyber_policy and none of the provider's own words", message)
+			}
+			h.outlivesTheRefusal(before, true)
+		})
+		t.Run("an unprompted turn's report/"+name(r), func(t *testing.T) {
+			h := idleClaim(t)
+			before := h.claim()
+			sent := len(h.prompts())
+			h.must(StreamTurnStart{Claim: h.token})
+			h.must(RequestDeliver{Claim: h.token, Task: providerErrorTaskText, Phase: phase.Implementing, Generation: 7, Entry: 1})
+
+			h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true,
+				Message: "cyber_policy: synthetic refusal text", HTTPStatus: r.status, Unprompted: true, Code: r.code})
+			h.wantPrompts(sent)
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+
+			if !h.outlivesTheRefusal(before, r.live) {
+				h.wantPrompts(sent)
+				return
+			}
+			if c := h.claim(); c.ProviderErrorRun != 1 {
+				t.Errorf("the claim's run of provider-error turns is %d, want 1", c.ProviderErrorRun)
+			}
+			if prompts := h.wantPrompts(sent + 1); !strings.HasSuffix(prompts[sent].Message, providerErrorTaskText) {
+				t.Fatalf("the refused turn's end sent %q, want the task queued while it ran", prompts[sent].Message)
+			}
+		})
+	}
+}
+
+func (h *harness) outlivesTheRefusal(before Claim, live bool) bool {
+	h.t.Helper()
+	c := h.claim()
+	if !live {
+		if c.State != StateFailed || c.FailureCause != CauseProviderError {
+			h.t.Fatalf("the claim is %s with cause %q, want it failed under %q", c.State, c.FailureCause, CauseProviderError)
+		}
+		return false
+	}
+	h.wantNoFailure()
+	if c.State == StateFailed || c.Session != before.Session || c.Generation != before.Generation {
+		h.t.Fatalf("the claim is %s in session %q at generation %d, want it live in session %q at generation %d",
+			c.State, c.Session, c.Generation, before.Session, before.Generation)
+	}
+	return true
+}
+
+const heldForCyberPolicyFailure = "a provider error that cannot clear ended a turn this claim's agent ran with no prompt of the daemon's: OpenAI's cyber_policy refusal of this session's content"
+
+func failedByAnEarlierDaemon(h *harness, cause FailureCause) {
+	h.t.Helper()
+	h.pluginTurn(1, true, 400)
+	h.wantState(StateFailed)
+	c := h.store.load(h.token)
+	c.FailureCause, c.Failure = cause, heldForCyberPolicyFailure
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		h.t.Fatal(err)
+	}
+	h.restart()
+	if c := h.claim(); c.State != StateFailed || c.FailureCause != cause || c.Session != session {
+		h.t.Fatalf("the claim is %s under %q recording %q, want it failed under %q with %q", c.State, c.FailureCause, c.Session, cause, session)
+	}
+}
+
+func TestEveryRetryResumesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
+	t.Parallel()
+	for _, cause := range []FailureCause{CauseCyberPolicy, CauseProviderError} {
+		for _, tc := range []struct {
+			name    string
+			stopped bool
+			retry   Event
+		}{
+			{"the daemon's own retry", false, RequestRetry{Claim: testToken}},
+			{"the daemon's own retry of a claim an operator stopped after it failed", true, RequestRetry{Claim: testToken}},
+			{"the operator's retry", false, RequestAskedRetry{Claim: testToken, By: SuspendedByOperator}},
+			{"the controller's retry", false, RequestAskedRetry{Claim: testToken, By: SuspendedByController}},
+		} {
+			t.Run(string(cause)+": "+tc.name, func(t *testing.T) {
+				h := idleClaim(t)
+				failedByAnEarlierDaemon(h, cause)
+				if tc.stopped {
+					h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+					h.wantState(StateRetired)
+				}
+				resumes, spawns := len(h.calls("Resume")), len(h.calls("Spawn"))
+				h.must(tc.retry)
+				h.wantState(StateLaunching)
+				h.wantNoFailure()
+				h.wantCalls("Resume", resumes+1)
+				h.wantCalls("Spawn", spawns)
+				if c := h.claim(); c.Session != session || c.Abandoned.Session != "" {
+					t.Fatalf("the retried claim records session %q and abandoned %+v, want %q resumed", c.Session, c.Abandoned, session)
+				}
+			})
+		}
+	}
+}
+
+func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
+	t.Parallel()
+	for _, cause := range []FailureCause{CauseCyberPolicy, CauseProviderError} {
+		t.Run(string(cause), func(t *testing.T) {
+			h := newHarnessOf(t, controllerClaim())
+			h.reach(StateIdle)
+			failedByAnEarlierDaemon(h, cause)
+
+			if err := h.handle(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrRetryNotTheController) {
+				t.Fatalf("the operator's retry of the controller returned %v, want ErrRetryNotTheController", err)
+			}
+			h.wantState(StateFailed)
+			h.must(RequestRetry{Claim: h.token})
+			h.wantState(StateLaunching)
+			if c := h.claim(); c.Role != claim.RoleController || c.FailureCause != "" {
+				t.Fatalf("the retried controller is %+v, want it launching with no failure record", c)
+			}
+		})
+	}
+}
+
+func TestARefusedAdmissionLeavesTheSessionARetryInANewSessionWouldLeaveBehind(t *testing.T) {
+	t.Parallel()
+	stopped := retiredOfEpoch(1)
+	stopped.ProviderErrorRun = 3
+	store := &epochStore{epoch: 1, reserved: true}
+	h := lifecycleHarness(t, store, stopped)
+	retry := RequestAskedRetry{Claim: h.token, FreshSession: true, By: SuspendedByOperator}
+	before := h.m.Claim()
+	lines := len(h.records.of("supervise: retrying in a new session"))
+
+	if err := h.handle(retry); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
+		t.Fatalf("the retry during a reserved cleanup = %v, want the reservation's wait", err)
+	}
+	after := h.m.Claim()
+	if after.Session != before.Session || after.SessionFile != before.SessionFile || after.Abandoned.Session != "" ||
+		after.ProviderErrorRun != before.ProviderErrorRun || after.FailureCause != before.FailureCause || after.State != before.State {
+		t.Fatalf("the refused retry left the live claim %s with session %q (%s), abandoned %q, %d provider-error turns and cause %q; want it as it was: %s, %q (%s), nothing abandoned, %d, %q",
+			after.State, after.Session, after.SessionFile, after.Abandoned.Session, after.ProviderErrorRun, after.FailureCause,
+			before.State, before.Session, before.SessionFile, before.ProviderErrorRun, before.FailureCause)
+	}
+	if got := h.records.of("supervise: retrying in a new session"); len(got) != lines {
+		t.Errorf("the refused retry logged %d lines of a retry in a new session, want none", len(got)-lines)
+	}
+	if calls := len(h.rt.CallsOf("Resume")) + len(h.rt.CallsOf("Spawn")); calls != 0 {
+		t.Fatalf("the refused retry started %d launches, want none", calls)
+	}
+
+	store.reserved = false
+	h.must(retry)
+	if c := h.m.Claim(); c.State != StateLaunching || c.Session != "" || c.Abandoned.Session != before.Session || c.ProviderErrorRun != 0 {
+		t.Fatalf("the admitted retry left the claim %s with session %q, abandoned %q and %d provider-error turns; want it launching in a new session, %q abandoned, the run at 0",
+			c.State, c.Session, c.Abandoned.Session, c.ProviderErrorRun, before.Session)
+	}
+	if spawns := len(h.rt.CallsOf("Spawn")); spawns != 1 || len(h.rt.CallsOf("Resume")) != 0 {
+		t.Fatalf("the admitted retry made %d spawns and %d resumes, want one spawn", spawns, len(h.rt.CallsOf("Resume")))
+	}
+}
+
+func TestOneClassificationNamesAProviderErrorAndDecidesItsFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status int
+		code   string
+		cause  string
+		fails  FailureCause
+	}{
+		{0, codeCyberPolicy, "OpenAI's cyber_policy refusal of this session's content", ""},
+		{400, codeCyberPolicy, "OpenAI's cyber_policy refusal of this session's content (HTTP 400)", ""},
+		{503, codeCyberPolicy, "OpenAI's cyber_policy refusal of this session's content (HTTP 503)", ""},
+		{0, fault.CostCap, "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)", ""},
+		{400, fault.CostCap, "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)", CauseProviderError},
+		{400, "", "a provider error (HTTP 400)", CauseProviderError},
+		{429, "", "a provider error (HTTP 429)", ""},
+		{401, "", "a provider error (HTTP 401)", ""},
+		{529, "", "a provider error (HTTP 529)", ""},
+		{0, "", "a provider error", ""},
+	} {
+		if got := classifyProviderError(tc.status, tc.code); got != (providerErrorClass{cause: tc.cause, fails: tc.fails}) {
+			t.Errorf("classifyProviderError(%d, %q) = %+v, want cause %q failing under %q", tc.status, tc.code, got, tc.cause, tc.fails)
+		}
+	}
+}

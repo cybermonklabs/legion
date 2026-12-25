@@ -1,0 +1,97 @@
+kind: Added
+body: |-
+  `envoy-catchup` (`cmd/catchup` with `internal/catchup`), Envoy's catch-up service of native
+  delivery, ships in the Envoy image: a NATS Services service, run as two or more replicas, that
+  answers a session context's catch-up verbs, a Legion daemon's trusted read, Dispatch's removal of
+  a follow and paged native followers read, and the operator's replay, with `/healthz`, `/readyz`
+  and `/metrics` on its health port. Followers pages use filtered topic indexes and the newest
+  heads, list each session once, and fail unavailable on unreadable input. Pages fit 524,288 bytes;
+  each replica permits one read per topic in flight and defaults to 40 page requests a second,
+  configured by `ENVOY_CATCHUP_FOLLOWS_RATE`, with rate, in-flight and bad-value refusal counters.
+  It bounds a context change's landing wait by `ENVOY_CATCHUP_LANDING_WAIT`, and refuses an
+  `ENVOY_CATCHUP_CONTEXT_CAP` outside 2 to 64, the cap at which the slot record's largest case is
+  asserted, naming the setting, in its environment reader and in hand-built settings alike. It
+  refuses to start unless the provisioned
+  `catchup-retirements` durable is pulled with explicit acknowledgement, filters only
+  `notifications.envoy.retire.*`, and has MaxAckPending 1, AckWait 30 seconds and unlimited
+  MaxDeliver (-1); its startup checks never create or change the durable. The program binds no
+  reader of a session's verified transition history, so it answers every registration of a native
+  session unavailable with a retry and admits none. S, the bound on the skew between a replica's
+  clock and the NATS servers', is `contracts.ClockSkewBound`, 5 minutes, which fan-out reads too;
+  no setting moves it, and the start refuses a response threshold that is not above Q + 2S + D +
+  1 minute.
+
+  Each replica connects with the projected ServiceAccount token `ENVOY_CATCHUP_NATS_TOKEN_FILE`
+  names, read afresh at each CONNECT, as the CONNECT user of each kind: `catchup-answer` for its
+  answering connection and `catchup-store` for its storage connection and a third connection, made
+  with `bus.WithoutReconnect`: nats.go does not reconnect it in place, the bus dials no
+  replacement on a call and runs no token keeper on it (`bus.WithServiceToken`), and the replica
+  ends it `natscred.ServiceRenewBefore` before the token it presented lapses, or when a hub reload
+  closes it, and then dials its replacement, only with a token whose own end is still to come:
+  until the kubelet has rewritten the file the pin is unavailable and the replica reads the file
+  again each second. Every attempt that writes
+  `envoy_context_records` makes all its calls on the storage streams on that pinned connection as
+  it stands at the attempt's start; once that connection ends, each call answers
+  `bus.ErrConnectionEnded` and sends nothing, the attempt answers `unavailable` with its retry, and
+  the replica dials one replacement. A write in flight at the drop answers `bus.ErrUnacknowledged`,
+  which the next attempt reads back. The service starts only once the pinned connection connects,
+  its health counts all three connections, and its stop waits for the pinned connection's watcher.
+
+  Frames, inherited-read and replay frames included, and stored-read and daemon-read answers use
+  separate non-reconnecting `catchup-answer` sending connections. Each passes its own hub check,
+  reads its own positive user expiry through `$SYS.REQ.USER.INFO`, refuses an expiry longer than
+  `contracts.CatchupSendingLife`, and removes and flushes its expiry inbox before sending.
+  Sending connections renew at half that life and close before their user expires; a failed flush
+  ends its connection. A refused renewal keeps a still-usable sender serving. Losing the last
+  sender removes endpoint subscriptions, ping answers and rate slots, and admission recovers with
+  no restart. `envoy_catchup_lease_events_total` declares all five event labels and counts renewal
+  and expiry refusals. The storage identity no longer publishes live frames.
+  Sending admission also requires a new witness acknowledgement in ENVOY_CONTROL on the pinned
+  connection, followed by an identity check and application of its pass copies. A duplicate or
+  unanswered witness admits nothing. The confirmation writer stores the newest applied copy whose
+  actual read is at least L + M old, independently of serving and renewals; an unknown or undecodable
+  confirmation record stops serving, sending and record stores.
+
+  Context changes use revision-guarded head keys of `envoy_context_records` that the bucket's
+  source copies into ENVOY_NOTIFICATIONS. A registration's commit writes the session's slot record,
+  which lists the contexts that hold a slot, and the head in one atomic batch, each conditional on
+  its own revision: admission counts the slot record's entries, reads each entry's head only at the
+  cap, frees there the entry of a retired registration, and counts each `too_many_contexts` in
+  `envoy_catchup_context_cap_refusals_total`. Context changes answer bare native forms, and
+  register, follow and unfollow also take multipart staging. Catch-up decides each change from the
+  context's classification, read on the attempt's pinned connection after the change's own id is
+  looked up. A registration of a context that classifies `unknown` or `retired` gets the native
+  challenge answer, with its binding and the bucket generation key's stored time as
+  `generation_seen`, and commits nothing; it replaces that state only when it is sent again with
+  `acknowledges` equal to that binding in every field but `at`, and at most 72 hours older than the
+  read. A registration equal to the one in force commits nothing and answers the resolved pair, the
+  captured triple and the change id in force. A follow, an unfollow or a session's own retirement
+  over a registration that resolves `unknown` is refused `unknown`, and so is a session's own
+  retirement over one that only the expiry fallback resolves. A follow whose follows would pass 256
+  topics is refused `too_many_topics` before it stores any topic text. A reader that resolves a
+  registration through its own record writes the registration's witness, and every rewrite of a
+  head keeps the registration's identity and witness. A classification reads only the head-subject
+  records that the resolver's rows reach, so its cost does not grow with the context's churn: a
+  confirmed registration reads none, an unconfirmed one reads up to its own record or the first
+  record above its revision stored since the bucket's latest restore, and a witness the restores
+  excluded reads from above that pair up to the first record that carries the registration. A
+  corrupt or unread record gives `unavailable` only where such a read reaches it. A replica finds a
+  change's earlier records by reading only the head records stored since that context's previous
+  search.
+
+  After a restore of `envoy_context_records`, a head value counts as landed through the consumer of
+  every epoch from the bucket's restore to the one ENVOY_NOTIFICATIONS's source names. No reader
+  confirms or witnesses the registration of a head that carries `lost` or is a retirement, and an
+  owner's retirement over a lost head keeps `lost`.
+
+  `contextstate.ReadSourceOrigin` reads a head record's `Nats-Stream-Source` header in both forms
+  nats-server writes, with `contextstate.SourceHash` (nats-server's `getHash`). The direct form,
+  `KV_envoy_context_records:C=<consumer hash>`, is taken whatever account the source reads the
+  bucket from, so records sourced before the bucket moves stay readable. The cross-account form,
+  `KV_envoy_context_records:<prefix hash>:C=<consumer hash>`, is taken only where the prefix hash is
+  that of the external API prefix that ENVOY_NOTIFICATIONS's source of the bucket is configured
+  with, read from the stream's STREAM.INFO. Any other prefix hash, a `C=` part that is no hash, and
+  a revision of 0 or one that does not parse are refused.
+time: 2026-12-21T14:00:00Z
+custom:
+    Issue: INFRA-8632

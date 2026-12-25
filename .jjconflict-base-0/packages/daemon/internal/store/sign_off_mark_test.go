@@ -1,0 +1,121 @@
+package store
+
+import (
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+func TestASignOffMarkStandsForItsStartRowUntilTheMergersReadyOrTurnOrALaterStart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-209-merger")
+	c.Role = claim.RoleMerger
+	c.LastStartRow = 41
+	put := func() {
+		t.Helper()
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark := func(what string, row int64, at time.Time, wantRow int64, wantAt time.Time) {
+		t.Helper()
+		got, err := MarkClaimSignOff(ctx, st.Pool(), c.Token, row, at, row+100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Row != wantRow || !got.At.Equal(wantAt) || got.Entry != wantRow+100 || got.Claim != c.Token {
+			t.Fatalf("%s: a mark of row %d at %s answers %+v, want the claim's mark of row %d at %s of entry %d",
+				what, row, at, got, wantRow, wantAt, wantRow+100)
+		}
+	}
+	read := func(what string, wantRow int64, wantAt time.Time, standing bool) {
+		t.Helper()
+		claims, err := everyStoredClaim(ctx, st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := claims[0]; got.SignOffMarkRow != wantRow || !got.SignOffMarkAt.Equal(wantAt) || got.SignOffMarkEntry != wantRow+100 ||
+			got.SignOffMarked() != standing {
+			t.Fatalf("%s: the claim reads the mark of row %d at %s of entry %d, standing %t; want row %d at %s of entry %d, %t",
+				what, got.SignOffMarkRow, got.SignOffMarkAt, got.SignOffMarkEntry, got.SignOffMarked(), wantRow, wantAt, wantRow+100, standing)
+		}
+	}
+	put()
+	at := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	mark("the sign-off's start", 41, at, 41, at)
+	mark("an older row's retry", 40, at.Add(time.Minute), 41, at)
+	mark("the same row's retry", 41, at.Add(time.Minute), 41, at)
+	put()
+	read("a machine's write after the mark", 41, at, true)
+
+	c.LastStartRow = 42
+	put()
+	read("a later start row", 41, at, false)
+	mark("a retry of the marked row after a later start row", 41, at, 41, at)
+	read("that retry", 41, at, false)
+
+	next := at.Add(time.Hour)
+	c.LastStartRow = 43
+	put()
+	mark("the next sign-off's start", 43, next, 43, next)
+	c.LastReady = next.Add(time.Minute)
+	put()
+	read("the merger's ready after the mark", 43, next, false)
+	mark("a retry of the row after the ready", 43, next, 43, next)
+
+	third := next.Add(time.Hour)
+	c.LastStartRow = 44
+	put()
+	mark("a sign-off's start over a live session", 44, third, 44, third)
+	c.LastTurnStart = third.Add(time.Second)
+	put()
+	read("a turn of the live session after the mark", 44, third, false)
+
+	fourth := third.Add(time.Hour)
+	c.LastStartRow = 45
+	put()
+	mark("a sign-off's start whose launch then fails", 45, fourth, 45, fourth)
+	c.SignOffMarkRow, c.SignOffMarkAt = 45, time.Time{}
+	put()
+	read("the machine's end of the mark", 45, time.Time{}, false)
+	mark("a retry of the row whose mark ended", 45, fourth, 45, time.Time{})
+	read("that retry", 45, time.Time{}, false)
+
+	fifth := fourth.Add(time.Hour)
+	c.LastStartRow = 46
+	mark("a newer sign-off's start", 46, fifth, 46, fifth)
+	put()
+	read("a write of the end of the older mark after a newer one", 46, fifth, true)
+
+	c.SignOffMarkRow, c.SignOffMarkAt = 46, fifth
+	c.State = supervise.StateRetired
+	put()
+	read("the retirement", 46, time.Time{}, false)
+	var ended bool
+	if err := st.Pool().QueryRow(ctx, `select sign_off_mark_row = 46 and sign_off_mark_at is null from claims where token = $1`,
+		string(c.Token)).Scan(&ended); err != nil {
+		t.Fatal(err)
+	}
+	if !ended {
+		t.Fatal("the retirement left the sign-off mark's time set, or dropped its row")
+	}
+	c.SignOffMarkAt = time.Time{}
+
+	sixth := fifth.Add(time.Hour)
+	c.LastStartRow = 47
+	put()
+	mark("the sign-off's start of the retired claim", 47, sixth, 47, sixth)
+	put()
+	read("the admission of the retired claim", 47, sixth, true)
+	c.State = supervise.StateLaunching
+	put()
+	read("the launch that brings the claim back", 47, sixth, true)
+
+	if got, err := MarkClaimSignOff(ctx, st.Pool(), "legion-LEGION-404-merger", 45, at, 145); err != nil || got != (supervise.SignOffMarked{}) {
+		t.Fatalf("a mark of a token of no claim answers %+v, %v; want no mark and no error", got, err)
+	}
+}

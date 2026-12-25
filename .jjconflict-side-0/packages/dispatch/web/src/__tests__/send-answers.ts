@@ -1,0 +1,257 @@
+import { type Mock, mock, spyOn } from "bun:test";
+import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+
+import {
+  ApiError,
+  api,
+  type CreateArtifactReviewInput,
+  type DeclineAskInput,
+  type WriteBounds,
+  type WriteMethod,
+  type WriteRequest,
+} from "../api/client";
+import type { Body, Result } from "../api/paths";
+import type {
+  AnswerAskInput,
+  ArtifactReview,
+  Ask,
+  AskSnooze,
+  Comment,
+  CreateAgentMessageInput,
+  CreateCommentInput,
+  InboxDismissRequest,
+  InboxDismissResponse,
+  InboxReadRequest,
+  InboxReadResponse,
+  InboxTypedDismissRequest,
+  InboxTypedReadRequest,
+  Issue,
+  Message,
+  PatchPriorityInput,
+  Priority,
+  UpdateIssueInput,
+  UserAgentState,
+  UserAgentStateInput,
+  UserIssueState,
+} from "../api/types";
+
+export interface SendAnswers {
+  readonly answer: <R extends WriteRequest>(
+    request: R,
+    fn: (bounds: WriteBounds) => Promise<unknown>
+  ) => R;
+  readonly calls: readonly WriteRequest[];
+  readonly restore: () => void;
+}
+
+export function answerSends(): SendAnswers {
+  const answers = new WeakMap<WriteRequest, (bounds: WriteBounds) => Promise<unknown>>();
+  const calls: WriteRequest[] = [];
+  const real = api.send.bind(api);
+  const spy = spyOn(api, "send").mockImplementation(((
+    request: WriteRequest,
+    bounds: WriteBounds,
+    timingRoute?: Parameters<typeof api.send>[2]
+  ) => {
+    const answer = answers.get(request);
+    if (answer === undefined) return real(request, bounds, timingRoute);
+    calls.push(request);
+    bounds.sent?.(request);
+    return answer(bounds);
+  }) as typeof api.send);
+  return {
+    answer: (request, fn) => {
+      answers.set(request, fn);
+      return request;
+    },
+    calls,
+    restore: () => spy.mockRestore(),
+  };
+}
+
+type RouteAnswer = (...args: never[]) => Promise<unknown>;
+
+type RouteCall = (...args: unknown[]) => Promise<unknown>;
+
+interface Route {
+  readonly method: WriteMethod;
+  readonly path: RegExp;
+  readonly answer: RouteCall;
+}
+
+const routes: Route[] = [];
+let routing: { restore: () => void } | undefined;
+
+export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: string): Mock<F> {
+  const pattern = new RegExp(
+    `^${path
+      .split("*")
+      .map((part) => part.replace(/[.?+^$|()[\]{}\\]/gu, "\\$&"))
+      .join("([^/?]+)")}$`,
+    "u"
+  );
+  const unanswered = (async () => undefined) as unknown as F;
+  const answer = mock<F>(unanswered);
+  const call = answer as unknown as RouteCall;
+  const route: Route = { answer: call, method, path: pattern };
+  routes.unshift(route);
+  if (routing === undefined) {
+    const real = api.send.bind(api);
+    const spy = spyOn(api, "send").mockImplementation(((
+      request: WriteRequest,
+      bounds: WriteBounds,
+      timingRoute?: Parameters<typeof api.send>[2]
+    ) => {
+      for (const { answer: answered, method: on, path: at } of routes) {
+        const matched = request.method === on ? at.exec(request.path) : null;
+        if (matched === null) continue;
+        bounds.sent?.(request);
+        return answered(...matched.slice(1).map(decodeURIComponent), request.body, bounds);
+      }
+      return real(request, bounds, timingRoute);
+    }) as typeof api.send);
+    routing = { restore: () => spy.mockRestore() };
+  }
+  return answer;
+}
+
+export type IssuePatchRoute = (
+  key: string,
+  input: UpdateIssueInput,
+  bounds: WriteBounds
+) => Promise<Issue>;
+
+export const answerIssuePatches = () => answerRoute<IssuePatchRoute>("PATCH", "/api/v1/issues/*");
+
+export const answerPriorityPatches = () =>
+  answerRoute<(id: string, input: PatchPriorityInput, bounds: WriteBounds) => Promise<Priority>>(
+    "PATCH",
+    "/api/v1/priorities/*"
+  );
+
+export const PRIORITY_TITLE_CHANGED = new ApiError(409, {
+  code: "PRIORITY_CHANGED",
+  error: "the title was written meanwhile",
+});
+
+export const PRIORITY_DESCRIPTION_CHANGED = new ApiError(409, {
+  code: "PRIORITY_CHANGED",
+  error: "the description was written meanwhile",
+});
+
+export function namesStored(
+  expected: string | readonly string[] | null | undefined,
+  stored: string
+): boolean {
+  return Array.isArray(expected) ? expected.includes(stored) : expected === stored;
+}
+
+export const answerIssueStates = () =>
+  answerRoute<
+    (key: string, input: Partial<UserIssueState>, bounds: WriteBounds) => Promise<UserIssueState>
+  >("PUT", "/api/v1/me/issues/*/state");
+
+export const answerAgentStates = () =>
+  answerRoute<
+    (session: string, input: UserAgentStateInput, bounds: WriteBounds) => Promise<UserAgentState>
+  >("PUT", "/api/v1/me/agents/*/state");
+
+export const answerThreadReads = () =>
+  answerRoute<
+    (id: string, body: { read_through: string }, bounds: WriteBounds) => Promise<unknown>
+  >("PUT", "/api/v1/me/threads/*/read");
+
+export const answerInboxReads = () =>
+  answerRoute<(body: InboxReadRequest, bounds: WriteBounds) => Promise<InboxReadResponse>>(
+    "POST",
+    "/api/v1/me/inbox/read"
+  );
+
+export const answerInboxDismisses = () =>
+  answerRoute<(body: InboxDismissRequest, bounds: WriteBounds) => Promise<InboxDismissResponse>>(
+    "POST",
+    "/api/v1/me/inbox/dismiss"
+  );
+
+export const answerInboxReadsByType = () =>
+  answerRoute<(body: InboxTypedReadRequest, bounds: WriteBounds) => Promise<InboxReadResponse>>(
+    "POST",
+    "/api/v1/me/inbox/read-by-type"
+  );
+
+export const answerInboxDismissesByType = () =>
+  answerRoute<
+    (body: InboxTypedDismissRequest, bounds: WriteBounds) => Promise<InboxDismissResponse>
+  >("POST", "/api/v1/me/inbox/dismiss-by-type");
+
+export const answerAskAnswers = () =>
+  answerRoute<(id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>>(
+    "POST",
+    "/api/v1/asks/*/answer"
+  );
+
+export const answerAskDeclines = () =>
+  answerRoute<(id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>>(
+    "POST",
+    "/api/v1/asks/*/decline"
+  );
+
+export const answerArtifactReviews = () =>
+  answerRoute<
+    (id: string, input: CreateArtifactReviewInput, bounds: WriteBounds) => Promise<ArtifactReview>
+  >("POST", "/api/v1/artifacts/*/reviews");
+
+export const answerAskSnoozes = () =>
+  answerRoute<
+    (id: string, body: { snoozed_until: string }, bounds: WriteBounds) => Promise<AskSnooze>
+  >("PUT", "/api/v1/me/asks/*/snooze");
+
+export const answerAgreements = () =>
+  answerRoute<
+    (
+      id: string,
+      body: Body<"/api/v1/asks/{id}/agreement", "put">,
+      bounds: WriteBounds
+    ) => Promise<Result<"/api/v1/asks/{id}/agreement", "put">>
+  >("PUT", "/api/v1/asks/*/agreement");
+
+export const answerAskUnsnoozes = () =>
+  answerRoute<(id: string, body: undefined, bounds: WriteBounds) => Promise<void>>(
+    "DELETE",
+    "/api/v1/me/asks/*/snooze"
+  );
+
+export const answerAskHandOns = () =>
+  answerRoute<(id: string, body: { asked_of: string }, bounds: WriteBounds) => Promise<Ask>>(
+    "PUT",
+    "/api/v1/asks/*/asked-of"
+  );
+
+export const answerIssueComments = () =>
+  answerRoute<(key: string, input: CreateCommentInput, bounds: WriteBounds) => Promise<Comment>>(
+    "POST",
+    "/api/v1/issues/*/comments"
+  );
+
+export const answerArtifactComments = () =>
+  answerRoute<(id: string, input: CreateCommentInput, bounds: WriteBounds) => Promise<Comment>>(
+    "POST",
+    "/api/v1/artifacts/*/comments"
+  );
+
+export const answerCommentBodies = () =>
+  answerRoute<(id: string, input: CommentBodyInput, bounds: WriteBounds) => Promise<CommentBodyV2>>(
+    "PUT",
+    "/api/v2/comments/*/body"
+  );
+
+export const answerAgentMessages = () =>
+  answerRoute<
+    (session: string, input: CreateAgentMessageInput, bounds: WriteBounds) => Promise<Message>
+  >("POST", "/api/v1/agents/*/messages");
+
+export function resetRouteAnswers(): void {
+  routes.length = 0;
+  routing?.restore();
+  routing = undefined;
+}

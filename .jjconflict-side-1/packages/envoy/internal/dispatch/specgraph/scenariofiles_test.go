@@ -1,0 +1,375 @@
+package specgraph
+
+import (
+	"bytes"
+	"encoding/json/v2"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+func scenarioFS(t *testing.T, dir string) fstest.MapFS {
+	t.Helper()
+	fsys := fstest.MapFS{}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		fsys[filepath.ToSlash(rel)] = &fstest.MapFile{Data: data}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fsys
+}
+
+type treeEdit func(tree any) any
+
+func editTree(t *testing.T, base fstest.MapFS, name string, edit treeEdit) fstest.MapFS {
+	t.Helper()
+	data := encodeTree(t, edit(fileTree(t, base, name)))
+	fsys := cloneFiles(base)
+	fsys[name] = &fstest.MapFile{Data: data}
+	filesRead(t, base, fsys, map[string][]byte{name: data}, nil)
+	return fsys
+}
+
+func filesRead(t *testing.T, base, fsys fstest.MapFS, written map[string][]byte, changed map[string]meantTree) {
+	t.Helper()
+	for _, name := range slices.Sorted(maps.Keys(fsys)) {
+		switch f := fsys[name]; {
+		case f == nil:
+			t.Fatalf("the scenario that the sweep wrote holds %s as no file (nil)", name)
+		case f.Mode != 0 || !f.ModTime.IsZero() || f.Sys != nil:
+			t.Fatalf("the scenario that the sweep wrote holds %s with the mode %v, the time %v and a sys of the type %T, where a file of a scenario is its bytes alone", name, f.Mode, f.ModTime, f.Sys)
+		}
+	}
+	meant := map[string]bool{}
+	for _, name := range slices.Sorted(maps.Keys(written)) {
+		meant[name] = true
+		file, held := fsys[name]
+		switch data := written[name]; {
+		case data == nil && held:
+			t.Fatalf("the sweep took %s out, and the scenario holds it", name)
+		case data != nil && !held:
+			t.Fatalf("the sweep wrote %s, and the scenario holds no file of that name", name)
+		case data != nil && !bytes.Equal(file.Data, data):
+			t.Fatalf("the sweep wrote %d bytes to %s, and the scenario holds %d other bytes there", len(data), name, len(file.Data))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(changed)) {
+		meant[name] = true
+		want := changed[name]
+		file, held := fsys[name]
+		if !held {
+			t.Fatalf("the sweep changed %s at %q, and the scenario holds no file of that name", name, want.at)
+		}
+		var got any
+		if err := json.Unmarshal(file.Data, &got); err != nil {
+			t.Fatalf("the sweep changed %s at %q, and the file is no JSON: %v", name, want.at, err)
+		}
+		if at, differ := treeDiff(got, want.tree, nil); differ {
+			x, xHeld := treeAt(got, at)
+			w, wHeld := treeAt(want.tree, at)
+			t.Fatalf("the sweep changed %s at %q, and the file differs from that change at %q: it holds %s there (held %t), where it should hold %s (held %t)",
+				name, want.at, treePointer(at), encodeTree(t, x), xHeld, encodeTree(t, w), wHeld)
+		}
+	}
+	names := slices.Sorted(maps.Keys(meant))
+	for _, name := range slices.Sorted(maps.Keys(fsys)) {
+		if meant[name] {
+			continue
+		}
+		if was, held := base[name]; !held || !bytes.Equal(fsys[name].Data, was.Data) {
+			t.Fatalf("the sweep wrote %q, and the scenario holds %s, which the base does not hold as it is (held %t)", names, name, held)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(base)) {
+		if _, held := fsys[name]; !meant[name] && !held {
+			t.Fatalf("the sweep wrote %q, and the scenario no longer holds %s", names, name)
+		}
+	}
+}
+
+type treeChange struct {
+	place        []string
+	value        any
+	out, renamed bool
+}
+
+type meantTree struct {
+	at   string
+	tree any
+}
+
+func (c treeChange) meant(t *testing.T, base fstest.MapFS, name string) meantTree {
+	t.Helper()
+	return meantTree{at: treePointer(c.place), tree: c.on(t, fileTree(t, base, name))}
+}
+
+func (c treeChange) on(t *testing.T, v any) any {
+	t.Helper()
+	c.value = jsonCopy(t, c.value)
+	if len(c.place) == 0 && !c.out && !c.renamed {
+		return c.value
+	}
+	if len(c.place) > 0 {
+		parent, _ := treeAt(v, c.place[:len(c.place)-1])
+		last := c.place[len(c.place)-1]
+		switch p := parent.(type) {
+		case map[string]any:
+			x, held := p[last]
+			switch {
+			case !c.out && !c.renamed:
+				p[last] = c.value
+				return v
+			case held:
+				delete(p, last)
+				if c.renamed {
+					p[c.value.(string)] = x
+				}
+				return v
+			}
+		case []any:
+			if i, err := strconv.Atoi(last); err == nil && i >= 0 && i < len(p) && !c.renamed {
+				if !c.out {
+					p[i] = c.value
+					return v
+				}
+				return treeChange{place: c.place[:len(c.place)-1], value: slices.Delete(p, i, i+1)}.on(t, v)
+			}
+		}
+	}
+	t.Fatalf("the sweep means a change at %q, where the base holds no member or element", treePointer(c.place))
+	return nil
+}
+
+func treeDiff(a, b any, at []string) ([]string, bool) {
+	switch x := a.(type) {
+	case map[string]any:
+		y, object := b.(map[string]any)
+		if !object {
+			return at, true
+		}
+		names := slices.Collect(maps.Keys(x))
+		for name := range y {
+			if _, held := x[name]; !held {
+				names = append(names, name)
+			}
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			xv, inA := x[name]
+			yv, inB := y[name]
+			place := append(slices.Clone(at), name)
+			if !inA || !inB {
+				return place, true
+			}
+			if p, differ := treeDiff(xv, yv, place); differ {
+				return p, true
+			}
+		}
+		return nil, false
+	case []any:
+		y, list := b.([]any)
+		if !list || len(x) != len(y) {
+			return at, true
+		}
+		for i := range x {
+			if p, differ := treeDiff(x[i], y[i], append(slices.Clone(at), strconv.Itoa(i))); differ {
+				return p, true
+			}
+		}
+		return nil, false
+	}
+	return at, !reflect.DeepEqual(a, b)
+}
+
+func (c treeChange) copied(t *testing.T) treeChange {
+	t.Helper()
+	c.place, c.value = slices.Clone(c.place), jsonCopy(t, c.value)
+	return c
+}
+
+type treeWriter func(tree any, c treeChange) any
+
+func nullAt(tree any, c treeChange) any    { return treeChanged(tree, c.place, false) }
+func leftOutAt(tree any, c treeChange) any { return treeChanged(tree, c.place, true) }
+func renamedAt(tree any, c treeChange) any { return treeRenamed(tree, c.place, c.value.(string)) }
+func valueAt(tree any, c treeChange) any   { return treeWith(tree, c.place, c.value) }
+
+func changedFile(t *testing.T, base fstest.MapFS, name string, want treeChange, write treeWriter) fstest.MapFS {
+	t.Helper()
+	meant := want.meant(t, base, name)
+	fsys := maps.Clone(base)
+	fsys[name] = &fstest.MapFile{Data: encodeTree(t, write(fileTree(t, base, name), want.copied(t)))}
+	filesRead(t, base, fsys, nil, map[string]meantTree{name: meant})
+	return fsys
+}
+
+func cloneFiles(fsys fstest.MapFS) fstest.MapFS {
+	c := make(fstest.MapFS, len(fsys))
+	for name, file := range fsys {
+		f := *file
+		f.Data = slices.Clone(file.Data)
+		c[name] = &f
+	}
+	return c
+}
+
+type fileWriter func(fsys fstest.MapFS)
+
+func filesWritten(t *testing.T, base fstest.MapFS, written map[string][]byte, write fileWriter) fstest.MapFS {
+	t.Helper()
+	handed := cloneFiles(base)
+	write(handed)
+	filesRead(t, base, handed, written, nil)
+	return cloneFiles(handed)
+}
+
+func takenOut(name string) fileWriter {
+	return func(fsys fstest.MapFS) { delete(fsys, name) }
+}
+
+func fileTree(t *testing.T, fsys fstest.MapFS, name string) any {
+	t.Helper()
+	var tree any
+	if err := json.Unmarshal(fsys[name].Data, &tree); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return tree
+}
+
+func placeMatches(pattern, at []string) bool {
+	if len(pattern) != len(at) {
+		return false
+	}
+	for i, name := range pattern {
+		if name != "*" && name != at[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func treeChanged(v any, place []string, leftOut bool) any {
+	if len(place) == 0 {
+		return nil
+	}
+	switch v := v.(type) {
+	case map[string]any:
+		c := maps.Clone(v)
+		if len(place) == 1 && leftOut {
+			delete(c, place[0])
+		} else {
+			c[place[0]] = treeChanged(v[place[0]], place[1:], leftOut)
+		}
+		return c
+	case []any:
+		i, _ := strconv.Atoi(place[0])
+		if len(place) == 1 && leftOut {
+			return slices.Delete(slices.Clone(v), i, i+1)
+		}
+		c := slices.Clone(v)
+		c[i] = treeChanged(v[i], place[1:], leftOut)
+		return c
+	}
+	panic(fmt.Sprintf("no value at %q", place))
+}
+
+func treeWith(v any, place []string, x any) any {
+	if len(place) == 0 {
+		return x
+	}
+	switch v := v.(type) {
+	case map[string]any:
+		c := maps.Clone(v)
+		c[place[0]] = treeWith(v[place[0]], place[1:], x)
+		return c
+	case []any:
+		i, _ := strconv.Atoi(place[0])
+		c := slices.Clone(v)
+		c[i] = treeWith(v[i], place[1:], x)
+		return c
+	}
+	panic(fmt.Sprintf("no value at %q", place))
+}
+
+func treeAt(v any, place []string) (any, bool) {
+	for _, name := range place {
+		switch o := v.(type) {
+		case map[string]any:
+			x, held := o[name]
+			if !held {
+				return nil, false
+			}
+			v = x
+		case []any:
+			i, err := strconv.Atoi(name)
+			if err != nil || i < 0 || i >= len(o) {
+				return nil, false
+			}
+			v = o[i]
+		default:
+			return nil, false
+		}
+	}
+	return v, true
+}
+
+func treeRenamed(v any, place []string, renamed string) any {
+	object := v
+	for _, name := range place[:len(place)-1] {
+		switch o := object.(type) {
+		case map[string]any:
+			object = o[name]
+		case []any:
+			i, _ := strconv.Atoi(name)
+			object = o[i]
+		}
+	}
+	c := maps.Clone(object.(map[string]any))
+	c[renamed] = c[place[len(place)-1]]
+	delete(c, place[len(place)-1])
+	return treeWith(v, place[:len(place)-1], c)
+}
+
+func treePointer(place []string) string {
+	var b strings.Builder
+	for _, name := range place {
+		b.WriteString("/" + pointerToken.Replace(name))
+	}
+	return b.String()
+}
+
+func encodeTree(t *testing.T, v any) []byte {
+	t.Helper()
+	data, err := json.Marshal(v, json.Deterministic(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func jsonCopy(t *testing.T, v any) any {
+	t.Helper()
+	var x any
+	if err := json.Unmarshal(encodeTree(t, v), &x); err != nil {
+		t.Fatal(err)
+	}
+	return x
+}

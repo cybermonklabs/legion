@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Project creation output explains that questions without an explicit recipient follow the
+  project's default when nobody holds the issue.
+time: 2026-12-04T10:06:14Z
+custom:
+  Issue: agent-recipient-guidance

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The going catalogue leaves out `dispatch_answer` on purpose, beside `dispatch_review`: an
+  answer records a person's answer to an ask in their name, so the loop that proposes
+  operations never proposes one. The descriptions of `GET /api/v1/going/catalogue` and
+  `GET /api/v2/going-actions` name it. No route and no authorization changes.
+time: 2026-12-03T04:02:57Z
+custom:
+  Issue: INFRA-7561

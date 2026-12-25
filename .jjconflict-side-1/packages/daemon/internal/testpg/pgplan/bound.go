@@ -1,0 +1,246 @@
+package pgplan
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+type Scan struct {
+	Index string
+	Key   []string
+	Range string
+	Rows  int64
+}
+
+type Bound struct {
+	Scans     []Scan
+	SeqRows   int64
+	Allowance int64
+}
+
+const OutboxExcessRowsLimit int64 = 28
+
+func OutboxBlockGrowthLimit(baseBlocks, baseReturned, grownReturned int64) (float64, error) {
+	if baseBlocks < 0 || baseReturned < 0 || grownReturned < 0 {
+		return 0, fmt.Errorf("negative block or returned-row count")
+	}
+	ratio := max(1.0, float64(grownReturned)/float64(max(int64(1), baseReturned)))
+	return 8 + 1.25*float64(baseBlocks)*ratio, nil
+}
+
+type OutboxGrowth struct {
+	Read, Returned, Blocks int64
+}
+
+func RequireOutboxGrowth(t testing.TB, name string, base, grown OutboxGrowth) bool {
+	t.Helper()
+	held := true
+	for _, m := range []struct {
+		label string
+		at    OutboxGrowth
+	}{{"base", base}, {"grown", grown}} {
+		switch {
+		case m.at.Read < 0 || m.at.Returned < 0:
+			t.Errorf("%s %s: negative read %d or returned %d", name, m.label, m.at.Read, m.at.Returned)
+			held = false
+		case m.at.Returned > m.at.Read:
+			t.Errorf("%s %s: outbox answers %d exceed reads %d", name, m.label, m.at.Returned, m.at.Read)
+			held = false
+		default:
+			if excess := m.at.Read - m.at.Returned; excess > OutboxExcessRowsLimit {
+				t.Errorf("%s %s: outbox rows read beyond returned = %d, above the limit %d", name, m.label, excess, OutboxExcessRowsLimit)
+				held = false
+			}
+		}
+	}
+	limit, err := OutboxBlockGrowthLimit(base.Blocks, base.Returned, grown.Returned)
+	if err != nil {
+		t.Errorf("%s: invalid block evidence: %v", name, err)
+		return false
+	}
+	if grown.Blocks < 0 || float64(grown.Blocks) > limit {
+		t.Errorf("%s: whole-plan shared blocks grew to %d, above the limit %.2f", name, grown.Blocks, limit)
+		held = false
+	}
+	return held
+}
+
+func Require(t testing.TB, subject string, statement *Statement, relation string, bound Bound) {
+	t.Helper()
+	for _, failure := range Breaches(t, statement, relation, bound) {
+		t.Errorf("%s: %s", subject, failure)
+	}
+}
+
+func Breaches(t testing.TB, statement *Statement, relation string, bound Bound) []string {
+	t.Helper()
+	var failures []string
+	if len(statement.Measured) == 0 {
+		return []string{fmt.Sprintf("no plan form of\n%s\nwas measured", statement.SQL)}
+	}
+	for _, measured := range statement.Measured {
+		failures = append(failures, breachesOf(t, statement, measured, relation, bound)...)
+	}
+	return failures
+}
+
+func breachesOf(t testing.TB, statement *Statement, measured Measurement, relation string, bound Bound) []string {
+	t.Helper()
+	var failures []string
+	fail := func(format string, args ...any) {
+		failures = append(failures, fmt.Sprintf("the %s plan of\n%s\n", measured.Form, statement.SQL)+fmt.Sprintf(format, args...)+"\n"+Outline(t, measured.Plan))
+	}
+	var allowed int64
+	for _, seq := range SeqScans(t, measured.Plan, relation) {
+		if bound.SeqRows == 0 {
+			fail("scans %s whole: %s", relation, seq)
+			continue
+		}
+		allowed += bound.SeqRows
+	}
+	for _, scan := range IndexScans(t, measured.Plan, relation) {
+		matched, ok := scanOf(bound, scan.Index)
+		if !ok {
+			fail("reads %s through %s, which its row does not name", relation, scan)
+			continue
+		}
+		if !scan.HasIndexCond {
+			fail("reads %s with no index condition: %s", scan.Index, scan)
+			continue
+		}
+		for _, column := range matched.Key {
+			if !equalityOn(scan.IndexCond, column) {
+				fail("reads %s with no equality on %s: %s", scan.Index, column, scan)
+			}
+		}
+		if matched.Range != "" && !rangeOn(scan.IndexCond, matched.Range) {
+			fail("reads %s with no range on %s: %s", scan.Index, matched.Range, scan)
+		}
+		allowed += matched.Rows
+	}
+	for _, lossy := range LossyScans(t, measured.Plan, relation) {
+		fail("reads %s through a lossy bitmap (%v lossy blocks, %v rows removed by recheck a loop): %s",
+			relation, lossy.LossyBlocks, lossy.RowsRemovedByIndexRecheck, lossy)
+	}
+	allowed += bound.Allowance
+	if measured.RowsRead > allowed {
+		fail("read %d rows of %s, more than the %d its scans' keys hold", measured.RowsRead, relation, allowed)
+	}
+	if measured.HeapRowsFetched > allowed {
+		fail("fetched %d heap rows of %s, more than the %d its scans' keys hold", measured.HeapRowsFetched, relation, allowed)
+	}
+	return failures
+}
+
+func scanOf(bound Bound, index string) (Scan, bool) {
+	for _, scan := range bound.Scans {
+		if scan.Index == index {
+			return scan, true
+		}
+	}
+	return Scan{}, false
+}
+
+func equalityOn(cond, column string) bool {
+	var pattern string
+	if open := strings.IndexByte(column, '('); open > 0 && strings.HasSuffix(column, ")") {
+		function, inner := column[:open], column[open+1:len(column)-1]
+		pattern = `\b` + regexp.QuoteMeta(function) + `\(\(?(?:\w+\.)?` + regexp.QuoteMeta(inner) + `\)?\)\s*=[^=]`
+	} else {
+		pattern = `(?:^|[^\w.])(?:\w+\.)?` + regexp.QuoteMeta(column) + `\)?(?:::\w+)?\)?\s*=[^=]`
+	}
+	return regexp.MustCompile(pattern).MatchString(cond) || rowPinned(cond, column)
+}
+
+type rowComparison struct {
+	columns, operator, values string
+}
+
+func rowPinned(cond, column string) bool {
+	comparisons := rowComparisons(cond)
+	for _, lower := range comparisons {
+		if lower.operator != ">=" || !slices.ContainsFunc(strings.Split(lower.columns, ","), func(c string) bool {
+			c = strings.TrimSpace(c)
+			return c == column || strings.HasSuffix(c, "."+column)
+		}) {
+			continue
+		}
+		if slices.Contains(comparisons, rowComparison{lower.columns, "<=", lower.values}) {
+			return true
+		}
+	}
+	return false
+}
+
+func rowComparisons(cond string) []rowComparison {
+	var found []rowComparison
+	for at := 0; ; {
+		start := strings.Index(cond[at:], "ROW(")
+		if start < 0 {
+			return found
+		}
+		at += start
+		columns, rest, ok := rowList(cond[at:])
+		if !ok {
+			return found
+		}
+		next := strings.TrimLeft(rest, " ")
+		operator, _, _ := strings.Cut(next, " ")
+		values, _, ok := rowList(strings.TrimLeft(strings.TrimPrefix(next, operator), " "))
+		if ok && (operator == ">=" || operator == "<=" || operator == ">" || operator == "<") {
+			found = append(found, rowComparison{columns, operator, values})
+		}
+		at += len("ROW(")
+	}
+}
+
+func rowList(s string) (list, rest string, ok bool) {
+	if !strings.HasPrefix(s, "ROW(") {
+		return "", "", false
+	}
+	depth, quoted := 0, false
+	for i := len("ROW"); i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\'':
+			quoted = !quoted
+		case quoted:
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+			if depth == 0 {
+				return s[len("ROW("):i], s[i+1:], true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func rangeOn(cond, column string) bool {
+	pattern := `(?:^|[^\w.])(?:\w+\.)?` + regexp.QuoteMeta(column) + `\)?(?:::\w+)?\s*(?:>=?|<=|<[^>=])`
+	return regexp.MustCompile(pattern).MatchString(cond)
+}
+
+func Outline(t testing.TB, plan []byte) string {
+	t.Helper()
+	nodes, err := nodesOf(plan)
+	if err != nil {
+		return err.Error()
+	}
+	depth := make([]int, len(nodes))
+	var lines []string
+	for i, node := range nodes {
+		if node.Parent >= 0 {
+			depth[i] = depth[node.Parent] + 1
+		}
+		line := strings.Repeat("  ", depth[i]) + node.String()
+		if node.Loops > 0 {
+			line += fmt.Sprintf(" [loops %v, rows %v]", node.Loops, node.Rows)
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}

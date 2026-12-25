@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `webhook` test log capture (`captureLog`) synchronizes writes from background NATS lifecycle
+  loggers through `logtest.Buffer` with a reader-owned reset offset, eliminating the data race
+  under `-race` between background log writes and test-goroutine `Reset()`/`String()` reads.
+time: 2026-12-08T22:17:42Z
+custom:
+    Issue: pr8224

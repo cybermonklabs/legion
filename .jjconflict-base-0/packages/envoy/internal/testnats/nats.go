@@ -1,0 +1,1423 @@
+//go:build unix
+
+package testnats
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nkeys"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const Image = "docker.io/library/nats:2.15.4@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d"
+
+const HubImage = "docker.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
+
+const LegacyImage = "docker.io/library/nats:2.10@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
+
+var Images = []struct{ Name, Ref string }{{"scratch", Image}, {"hub", HubImage}}
+
+var (
+	mainRuns      bool
+	sharedMu      sync.Mutex
+	shared        *accountServer
+	sharedCleanup *sharedTB
+)
+
+func init() {
+	for _, name := range []string{seedVariable, "NATS_NKEY_SEED_FILE"} {
+		if err := os.Unsetenv(name); err != nil {
+			panic(fmt.Sprintf("testnats: clear %s from the environment: %v", name, err))
+		}
+	}
+}
+
+func Main(m *testing.M) int {
+	return MainRun(func() int { return testwait.Run(m) })
+}
+
+func MainRun(run func() int) int {
+	mainRuns = true
+	code := run()
+	if sharedCleanup != nil {
+		sharedCleanup.runAfterTests()
+		if sharedCleanup.failed && code == 0 {
+			code = 1
+		}
+	}
+	return code
+}
+
+func URL(t testing.TB) string {
+	t.Helper()
+	if !mainRuns {
+		t.Fatal("testnats: the package's TestMain must return testnats.Main(m), or testnats.MainRun(run) with a run that calls testwait.Run(m), which shuts the shared NATS server down")
+	}
+	return sharedServer(t).url(t)
+}
+
+func sharedServer(t testing.TB) *accountServer {
+	t.Helper()
+	sharedMu.Lock()
+	defer sharedMu.Unlock()
+	if shared != nil {
+		return shared
+	}
+	attempt := &sharedTB{TB: t}
+	started := false
+	defer func() {
+		if !started {
+			attempt.run()
+		}
+	}()
+	server := startAccountServer(attempt)
+	started = true
+	shared, sharedCleanup = server, attempt
+	return server
+}
+
+type sharedTB struct {
+	testing.TB
+	cleanups   []func()
+	failed     bool
+	afterTests bool
+	report     io.Writer
+}
+
+func (s *sharedTB) Cleanup(clean func()) { s.cleanups = append(s.cleanups, clean) }
+
+func (s *sharedTB) Errorf(format string, args ...any) {
+	s.failed = true
+	report := s.report
+	if report == nil {
+		report = os.Stderr
+	}
+	fmt.Fprintf(report, format+"\n", args...)
+}
+
+func (s *sharedTB) Deadline() (time.Time, bool) {
+	var deadline time.Time
+	bounded := false
+	if timed, ok := s.TB.(interface{ Deadline() (time.Time, bool) }); ok {
+		deadline, bounded = timed.Deadline()
+	}
+	if !s.afterTests {
+		return deadline, bounded
+	}
+	if counted, ok := testwait.MainDeadline(); ok && (!bounded || counted.Before(deadline)) {
+		deadline, bounded = counted, true
+	}
+	if !bounded {
+		return time.Time{}, false
+	}
+	return testwait.DeadlineGivingUpAt(deadline), true
+}
+
+func (s *sharedTB) run() {
+	for i := len(s.cleanups) - 1; i >= 0; i-- {
+		s.cleanups[i]()
+	}
+}
+
+func (s *sharedTB) runAfterTests() {
+	s.afterTests = true
+	s.run()
+}
+
+type accountServer struct {
+	srv   *Server
+	host  string
+	users *accountUsers
+
+	mu        sync.Mutex
+	handedOut int
+	holders   map[string]string
+}
+
+func startAccountServer(t testing.TB) *accountServer {
+	t.Helper()
+	return startAccountServerWithConfig(t, "")
+}
+
+func startAccountServerWithConfig(t testing.TB, config string) *accountServer {
+	t.Helper()
+	users := &accountUsers{accounts: map[string]*natsserver.Account{}}
+	srv := startAuthenticated(t, config, []string{"-js"}, users)
+	return &accountServer{
+		srv:     srv,
+		host:    strings.TrimPrefix(srv.URL(), "nats://"),
+		users:   users,
+		holders: map[string]string{},
+	}
+}
+
+func (s *accountServer) url(t testing.TB) string {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if uri, ok := s.holders[t.Name()]; ok {
+		return uri
+	}
+	s.handedOut++
+	user := fmt.Sprintf("t%d", s.handedOut)
+	if err := s.users.add(s.srv.natsServer(), user); err != nil {
+		t.Fatalf("add the NATS account of user %s: %v", user, err)
+	}
+	uri := fmt.Sprintf("nats://%s:%s@%s", user, user, s.host)
+	Connect(t, uri).Close()
+	name := t.Name()
+	s.holders[name] = uri
+	t.Cleanup(func() {
+		s.mu.Lock()
+		delete(s.holders, name)
+		s.mu.Unlock()
+		deleteStreams(t, uri)
+	})
+	return uri
+}
+
+type accountUsers struct {
+	mu       sync.Mutex
+	accounts map[string]*natsserver.Account
+}
+
+func (u *accountUsers) Check(c natsserver.ClientAuthentication) bool {
+	opts := c.GetOpts()
+	u.mu.Lock()
+	account, ok := u.accounts[opts.Username]
+	u.mu.Unlock()
+	if !ok || opts.Password != opts.Username {
+		return false
+	}
+	c.RegisterUser(&natsserver.User{Username: opts.Username, Account: account})
+	return true
+}
+
+func (u *accountUsers) add(srv *natsserver.Server, user string) error {
+	if srv == nil {
+		return errors.New("the NATS server is stopped")
+	}
+	account, err := srv.RegisterAccount(strings.ToUpper(user))
+	if err != nil {
+		return err
+	}
+	if err := enableJetStream(account); err != nil {
+		return fmt.Errorf("enable JetStream: %w", err)
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.accounts[user] = account
+	return nil
+}
+
+func enableJetStream(account *natsserver.Account) error {
+	switch enabler := any(account).(type) {
+	case interface {
+		EnableJetStream(map[string]natsserver.JetStreamAccountLimits, chan<- func()) error
+	}:
+		return enabler.EnableJetStream(nil, nil)
+	case interface {
+		EnableJetStream(map[string]natsserver.JetStreamAccountLimits) error
+	}:
+		return enabler.EnableJetStream(nil)
+	}
+	return fmt.Errorf("nats-server %s's Account has neither EnableJetStream this package calls", natsserver.VERSION)
+}
+
+func deleteStreams(t testing.TB, uri string) {
+	t.Helper()
+	conn := Connect(t, uri)
+	defer conn.Close()
+	js, err := jetstream.New(conn, RequestTimeout(t))
+	if err != nil {
+		t.Errorf("open JetStream to delete the test's streams: %v", err)
+		return
+	}
+	ctx := Context(t)
+	end, _ := ctx.Deadline()
+	unanswered := func(err error) error {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("no answer by %s, short of the test's deadline: %w", end.Format(time.RFC3339Nano), err)
+		}
+		return err
+	}
+	names := js.StreamNames(ctx)
+	var streams []string
+	for name := range names.Name() {
+		streams = append(streams, name)
+	}
+	if err := names.Err(); err != nil {
+		t.Errorf("list the test's streams to delete them: %v", unanswered(err))
+		return
+	}
+	for _, name := range streams {
+		if err := js.DeleteStream(ctx, name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+			t.Errorf("delete the test's stream %s: %v", name, unanswered(err))
+		}
+	}
+}
+
+var serverIDs atomic.Uint64
+
+type Server struct {
+	id string
+
+	store              string
+	configPath         string
+	args               []string
+	authentication     natsserver.Authentication
+	log                *logCapture
+	relay              *relay
+	url                string
+	host               string
+	keepMonitorHost    bool
+	keepShortFirstPing bool
+	name               string
+
+	mu        sync.Mutex
+	srv       *natsserver.Server
+	jetStream bool
+	monitor   string
+	started   time.Time
+}
+
+func (s *Server) URL() string { return s.url }
+
+func (s *Server) Name() string { return s.name }
+
+func (s *Server) StoreDir() string { return s.store }
+
+func (s *Server) MonitorURL() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.monitor
+}
+
+func (s *Server) Connz() (*natsserver.Connz, error) {
+	srv := s.natsServer()
+	if srv == nil {
+		return nil, errors.New("the NATS server is stopped")
+	}
+	return srv.Connz(&natsserver.ConnzOptions{})
+}
+
+func (s *Server) Stop(t testing.TB) {
+	t.Helper()
+	s.stop(t)
+}
+
+func (s *Server) stop(t testing.TB) {
+	t.Helper()
+	end, bounded := testwait.GiveUpAt(t)
+	s.stopBy(t, end, bounded, "when every wait for a fact gives up")
+}
+
+func (s *Server) cleanup(t testing.TB) {
+	t.Helper()
+	if _, shared := t.(*sharedTB); shared {
+		s.stop(t)
+		return
+	}
+	end := time.Now().Add(testwait.CleanupShare())
+	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
+		latest := testwait.DeadlineGivingUpAt(giveUp).Add(-testwait.CleanupShare())
+		if latest.Before(end) {
+			end = latest
+		}
+	}
+	s.stopBy(t, end, true, "when its cleanup allowance ended")
+}
+
+func (s *Server) stopBy(t testing.TB, end time.Time, bounded bool, cutoff string) {
+	t.Helper()
+	srv := s.detach()
+	if srv == nil {
+		return
+	}
+	down := make(chan struct{})
+	go func() {
+		defer close(down)
+		srv.Shutdown()
+		srv.WaitForShutdown()
+	}()
+	began := time.Now()
+	var expired <-chan time.Time
+	if bounded {
+		timer := time.NewTimer(time.Until(end))
+		defer timer.Stop()
+		expired = timer.C
+	}
+	select {
+	case <-down:
+		return
+	case <-expired:
+	}
+	select {
+	case <-down:
+		return
+	default:
+	}
+	name := s.url
+	if s.name != "" {
+		name = s.name + " at " + s.url
+	}
+	t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, %s",
+		name, s.store, time.Since(began).Round(time.Millisecond), cutoff)
+}
+
+func (s *Server) detach() *natsserver.Server {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	srv := s.srv
+	s.srv = nil
+	s.monitor = ""
+	return srv
+}
+
+func (s *Server) LameDuck() error {
+	srv := s.detach()
+	if srv == nil {
+		return nil
+	}
+	srv.LameDuckShutdown()
+	srv.WaitForShutdown()
+	return nil
+}
+
+func (s *Server) Start(t testing.TB) {
+	t.Helper()
+	s.mu.Lock()
+	running := s.srv != nil
+	s.mu.Unlock()
+	if running {
+		t.Fatal("start a NATS server that is already running")
+	}
+	s.launch(t)
+}
+
+func (s *Server) Terminate(t testing.TB) {
+	t.Helper()
+	s.stop(t)
+	s.relay.Close(t)
+}
+
+func (s *Server) Freeze(t testing.TB) func() {
+	t.Helper()
+	return s.relay.freeze()
+}
+
+func (s *Server) FreezeReplies(t testing.TB) func() {
+	t.Helper()
+	return s.relay.freezeReplies()
+}
+
+func (s *Server) StoredOn(t testing.TB, ctx context.Context, stream, subject string) uint64 {
+	t.Helper()
+	srv := s.natsServer()
+	if srv == nil {
+		t.Fatalf("read stream %s of a NATS server that is not running", stream)
+	}
+	conn := Connect(t, srv.ClientURL())
+	defer conn.Close()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream on the NATS server in this process: %v", err)
+	}
+	info, err := js.StreamInfo(stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject}, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatalf("read what stream %s holds on %s in the NATS server itself: %v", stream, subject, err)
+	}
+	return info.State.Subjects[subject]
+}
+
+func (s *Server) ConsumersOn(t testing.TB, ctx context.Context, stream string) int {
+	t.Helper()
+	srv := s.natsServer()
+	if srv == nil {
+		t.Fatalf("read stream %s of a NATS server that is not running", stream)
+	}
+	conn := Connect(t, srv.ClientURL())
+	defer conn.Close()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream on the NATS server in this process: %v", err)
+	}
+	info, err := js.StreamInfo(stream, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatalf("read the consumers of stream %s in the NATS server itself: %v", stream, err)
+	}
+	return info.State.Consumers
+}
+
+func (s *Server) Reload(t testing.TB, config string) error {
+	t.Helper()
+	s.mu.Lock()
+	srv, jetStream := s.srv, s.jetStream
+	s.mu.Unlock()
+	if srv == nil {
+		t.Fatal("reload the configuration of a NATS server that is not running")
+	}
+	pending := s.configPath + ".pending"
+	if err := os.WriteFile(pending, []byte(config), 0o600); err != nil {
+		t.Fatalf("write the new configuration: %v", err)
+	}
+	defer func() { _ = os.Remove(pending) }()
+	opts, err := serverOptions(pending, s.args, s.store, s.host, s.authentication, startSettings{
+		keepMonitorHost: s.keepMonitorHost, keepShortFirstPing: s.keepShortFirstPing,
+	})
+	if err != nil {
+		return err
+	}
+	opts.ConfigFile = s.configPath
+	opts.JetStream = jetStream
+	if err := s.reloadHeld(t, srv, opts, boundOf(t)); err != nil {
+		return err
+	}
+	if err := os.Rename(pending, s.configPath); err != nil {
+		t.Fatalf("keep the configuration the server took: %v", err)
+	}
+	return nil
+}
+
+func (s *Server) reloadHeld(t testing.TB, srv *natsserver.Server, opts *natsserver.Options, end waitEnd) error {
+	t.Helper()
+	locked := false
+	defer func() {
+		if locked {
+			flagsMu.Unlock()
+		}
+	}()
+	for {
+		release, err := s.relay.hold(t, end)
+		defer release()
+		if err == nil {
+			err = s.relay.barrier(t, end)
+		}
+		if err == nil {
+			err = awaitServed(t, srv, end)
+		}
+		if err != nil {
+			release()
+			t.Fatalf("hold the NATS server's clients still for its reload: %v", err)
+		}
+		if locked || flagsMu.TryLock() {
+			locked = true
+			err = srv.ReloadOptions(opts)
+			release()
+			return err
+		}
+		release()
+		flagsMu.Lock()
+		locked = true
+	}
+}
+
+func awaitServed(t testing.TB, srv *natsserver.Server, end waitEnd) error {
+	t.Helper()
+	if _, err := srv.Connz(&natsserver.ConnzOptions{}); err != nil {
+		return fmt.Errorf("read the server's clients, which takes each one's lock: %w", err)
+	}
+	var failed error
+	until(t, end, "the JetStream API to serve every request it was sent before the relay's PING", func() (string, bool) {
+		info, err := srv.Jsz(nil)
+		if err != nil {
+			failed = err
+			return err.Error(), true
+		}
+		return fmt.Sprintf("%d requests in flight", info.API.Inflight), info.API.Inflight == 0
+	})
+	if failed != nil {
+		return fmt.Errorf("read the JetStream API's requests in flight: %w", failed)
+	}
+	return nil
+}
+
+func (s *Server) Restart(t testing.TB, config string) {
+	t.Helper()
+	s.stop(t)
+	if err := os.WriteFile(s.configPath, []byte(config), 0o600); err != nil {
+		t.Fatalf("write the new configuration: %v", err)
+	}
+	s.launch(t)
+}
+
+func (s *Server) Log() string { return s.log.String() }
+
+func (s *Server) CutStream(t testing.TB, stream string, keep func(size int64) int64) (before, after int64) {
+	t.Helper()
+	s.awaitConsumersStored(t, stream)
+	s.Stop(t)
+	messages := filepath.Join(s.store, "jetstream", "$G", "streams", stream, "msgs")
+	block, index := filepath.Join(messages, "1.blk"), filepath.Join(messages, "index.db")
+	stat, err := os.Stat(block)
+	if err != nil {
+		t.Fatalf("the stream's first message block: %v", err)
+	}
+	if _, err := os.Stat(index); err != nil {
+		t.Fatalf("the stream's index: %v", err)
+	}
+	before, after = stat.Size(), keep(stat.Size())
+	if err := os.Truncate(block, after); err != nil {
+		t.Fatalf("cut the stream's first message block: %v", err)
+	}
+	if err := os.Remove(index); err != nil {
+		t.Fatalf("remove the stream's index: %v", err)
+	}
+	s.Start(t)
+	return before, after
+}
+
+func (s *Server) address() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.srv == nil {
+		return "", errors.New("the NATS server is stopped")
+	}
+	addr := s.srv.Addr()
+	if addr == nil {
+		return "", errors.New("the NATS server has no client address")
+	}
+	return addr.String(), nil
+}
+
+func (s *Server) clusterAddress() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.srv == nil {
+		return "", errors.New("the NATS server is stopped")
+	}
+	addr := s.srv.ClusterAddr()
+	if addr == nil {
+		return "", errors.New("the NATS server has no route address")
+	}
+	return addr.String(), nil
+}
+
+func (s *Server) natsServer() *natsserver.Server {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.srv
+}
+
+func (s *Server) runningSince() (*natsserver.Server, time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.srv, s.started
+}
+
+func (s *Server) running() bool { return s.natsServer() != nil }
+
+const hostOnlyConfig = "host: 127.0.0.1\n"
+
+func start(t testing.TB, config string, serverArgs []string) *Server {
+	t.Helper()
+	return startIn(t, "", config, serverArgs, nil)
+}
+
+func startAuthenticated(t testing.TB, config string, serverArgs []string, authentication natsserver.Authentication) *Server {
+	t.Helper()
+	return startIn(t, "", config, serverArgs, authentication)
+}
+
+func startIn(t testing.TB, parent, config string, serverArgs []string, authentication natsserver.Authentication, options ...startSettings) *Server {
+	t.Helper()
+	var settings startSettings
+	if len(options) != 0 {
+		settings = options[0]
+	}
+	if config == "" {
+		config = hostOnlyConfig
+	}
+	if parent == "" {
+		parent = os.Getenv("TEST_TMPDIR")
+	}
+	dir, err := os.MkdirTemp(parent, "testnats")
+	if err != nil {
+		t.Fatalf("make the server's directory: %v", err)
+	}
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		t.Fatalf("hold the server's port: %v", err)
+	}
+	tcpListener, ok := listener.(*net.TCPListener)
+	if !ok {
+		_ = listener.Close()
+		_ = os.RemoveAll(dir)
+		t.Fatalf("hold the server's port: got %T, want *net.TCPListener", listener)
+	}
+	address := listener.Addr().String()
+	server := &Server{
+		store:              filepath.Join(dir, "store"),
+		configPath:         filepath.Join(dir, "nats.conf"),
+		args:               serverArgs,
+		authentication:     authentication,
+		log:                &logCapture{},
+		url:                "nats://" + address,
+		host:               listener.Addr().(*net.TCPAddr).IP.String(),
+		keepMonitorHost:    settings.keepMonitorHost,
+		keepShortFirstPing: settings.keepShortFirstPing,
+	}
+	if observing() {
+		server.id = fmt.Sprintf("nats-%d", serverIDs.Add(1))
+	}
+	server.relay = newRelay(tcpListener, server.address, true, settings.announce)
+	registerServer(address, server)
+	t.Cleanup(func() {
+		unregisterServer(address)
+		server.cleanup(t)
+		server.relay.Close(t)
+		if err := os.RemoveAll(dir); err != nil {
+			t.Errorf("remove the test NATS server's directory: %v", err)
+		}
+	})
+	if err := os.WriteFile(server.configPath, []byte(config), 0o600); err != nil {
+		t.Fatalf("write the server's configuration: %v", err)
+	}
+	server.launch(t).write(t, server.id)
+	return server
+}
+
+const unbounded = time.Duration(math.MaxInt64)
+
+const startMargin = 30 * time.Second
+
+func testDeadline(t testing.TB) (deadline time.Time, bounded bool) {
+	timed, ok := t.(interface{ Deadline() (time.Time, bool) })
+	if !ok {
+		return time.Time{}, false
+	}
+	if deadline, bounded = timed.Deadline(); !bounded {
+		return time.Time{}, false
+	}
+	remaining := max(time.Until(deadline), 0)
+	return deadline.Add(-min(startMargin, remaining/2)), true
+}
+
+type waitEnd struct {
+	end     time.Time
+	bounded bool
+}
+
+func boundOf(t testing.TB) waitEnd {
+	end, bounded := testDeadline(t)
+	return waitEnd{end: end, bounded: bounded}
+}
+
+func (b waitEnd) left() time.Duration {
+	if !b.bounded {
+		return unbounded
+	}
+	return max(time.Until(b.end), time.Millisecond)
+}
+
+func (b waitEnd) String() string { return b.end.Format(time.RFC3339Nano) }
+
+func left(t testing.TB) time.Duration { return boundOf(t).left() }
+
+func until[T any](t testing.TB, end waitEnd, what string, read func() (T, bool)) T {
+	t.Helper()
+	var value T
+	if !testwait.Holds(end.left(), testwait.Poll, func() bool {
+		var holds bool
+		value, holds = read()
+		return holds
+	}) {
+		end.gaveUp(t, what, fmt.Sprintf("%+v", value))
+	}
+	return value
+}
+
+func untilErr(t testing.TB, end waitEnd, what string, read func() (error, bool)) {
+	t.Helper()
+	until(t, end, what, func() (errReading, bool) {
+		err, holds := read()
+		return errReading{err}, holds
+	})
+}
+
+type errReading struct{ err error }
+
+func (r errReading) String() string { return fmt.Sprintf("%+v", r.err) }
+
+func receive[T any](t testing.TB, end waitEnd, what string, ch <-chan T) T {
+	t.Helper()
+	var expired <-chan time.Time
+	if end.bounded {
+		timer := time.NewTimer(time.Until(end.end))
+		defer timer.Stop()
+		expired = timer.C
+	}
+	select {
+	case value := <-ch:
+		return value
+	case <-expired:
+	}
+	select {
+	case value := <-ch:
+		return value
+	default:
+	}
+	end.gaveUp(t, what, "")
+	var zero T
+	return zero
+}
+
+func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
+	t.Helper()
+	text := fmt.Sprintf("testnats: %s: gave up waiting for %s at %s, short of the test binary's deadline (testDeadline)", t.Name(), what, b)
+	if reading != "" {
+		text += "; last read: " + reading
+	}
+	text = strings.NewReplacer("\n", `\n`, "\r", `\r`).Replace(text)
+	_, _ = os.Stderr.WriteString(text + "\n")
+	t.Fatalf("%s", text)
+}
+
+func (s *Server) launch(t testing.TB) startTimes {
+	t.Helper()
+	began := observeBegin()
+	opts, err := serverOptions(s.configPath, s.args, s.store, s.host, s.authentication, startSettings{
+		keepMonitorHost: s.keepMonitorHost, keepShortFirstPing: s.keepShortFirstPing,
+	})
+	if err != nil {
+		t.Fatalf("read the NATS configuration: %v", err)
+	}
+	srv, err := natsserver.NewServer(opts)
+	if err != nil {
+		t.Fatalf("create the NATS server: %v", err)
+	}
+	failed := s.log.newRun()
+	srv.SetLoggerV2(s.log, opts.Debug, opts.Trace, false)
+	starting := observeBegin()
+	returned := make(chan struct{})
+	started := time.Now()
+	go func() {
+		defer close(returned)
+		srv.Start()
+	}()
+	launched := false
+	defer func() {
+		if !launched {
+			srv.Shutdown()
+			srv.WaitForShutdown()
+		}
+	}()
+	if err := awaitStart(t, returned, failed); err != nil {
+		t.Fatalf("NATS did not start: %v: %s", err, s.log.String())
+	}
+	if err := awaitReady(t, srv, s.log); err != nil {
+		t.Fatalf("NATS did not accept connections: %v: %s", err, s.log.String())
+	}
+	if err := outliveResponseTimers(srv); err != nil {
+		t.Fatalf("keep the NATS server's response timers from firing during the test: %v", err)
+	}
+	var timing startTimes
+	if !began.IsZero() {
+		timing.made, timing.ran = starting.Sub(began), time.Since(starting)
+		timing.jetStream, timing.jetStreamLogged = s.log.jetStreamSpan()
+		timing.withJetStream = opts.JetStream
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.srv = srv
+	s.started = started
+	launched = true
+	s.jetStream = opts.JetStream
+	if addr := srv.MonitorAddr(); addr != nil {
+		s.monitor = "http://" + addr.String()
+	}
+	return timing
+}
+
+func awaitStart(t testing.TB, done, failed <-chan struct{}) error {
+	t.Helper()
+	end := boundOf(t)
+	var expired <-chan time.Time
+	if end.bounded {
+		timer := time.NewTimer(time.Until(end.end))
+		defer timer.Stop()
+		expired = timer.C
+	}
+	select {
+	case <-failed:
+		return errors.New("the server logged a fatal error")
+	case <-done:
+		return nil
+	case <-expired:
+		select {
+		case <-failed:
+			return errors.New("the server logged a fatal error")
+		case <-done:
+			return nil
+		default:
+		}
+		end.gaveUp(t, "nats-server's Start to return", "")
+		return nil
+	}
+}
+
+const readyProbe = time.Millisecond
+
+type readiness interface {
+	ReadyForConnections(time.Duration) bool
+}
+
+func awaitReady(t testing.TB, srv readiness, log *logCapture) error {
+	t.Helper()
+	fatal := false
+	until(t, boundOf(t), "the NATS server to accept connections", func() (string, bool) {
+		ready := srv.ReadyForConnections(readyProbe)
+		if log.fatalLogged() {
+			fatal = true
+			return "", true
+		}
+		if ready {
+			return "", true
+		}
+		return "not ready, its log: " + log.String(), false
+	})
+	if fatal {
+		return errors.New("the server logged a fatal error")
+	}
+	return nil
+}
+
+var flagsMu sync.Mutex
+
+const (
+	rigLameDuck      = 4 * time.Second
+	rigLameDuckGrace = time.Second
+)
+
+func ListenOn(opts *natsserver.Options, host string) {
+	opts.Host = host
+	opts.HTTPHost = host
+	for _, listener := range []struct {
+		port int
+		host *string
+	}{
+		{opts.Cluster.Port, &opts.Cluster.Host},
+		{opts.Gateway.Port, &opts.Gateway.Host},
+		{opts.LeafNode.Port, &opts.LeafNode.Host},
+		{opts.Websocket.Port, &opts.Websocket.Host},
+		{opts.MQTT.Port, &opts.MQTT.Host},
+	} {
+		if listener.port != 0 {
+			*listener.host = host
+		}
+	}
+}
+
+func serverOptions(path string, serverArgs []string, store, host string, authentication natsserver.Authentication, options ...startSettings) (*natsserver.Options, error) {
+	var settings startSettings
+	if len(options) != 0 {
+		settings = options[0]
+	}
+	flags := flag.NewFlagSet("nats-server", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	silent := func() {}
+	flagsMu.Lock()
+	opts, err := natsserver.ConfigureOptions(flags, append([]string{"-c", path}, serverArgs...), silent, silent, silent)
+	natsserver.FlagSnapshot = nil
+	flagsMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case !settings.keepMonitorHost:
+		opts.HTTPHost = host
+	case opts.HTTPHost == "":
+		opts.HTTPHost = cmp.Or(opts.Host, natsserver.DEFAULT_HOST)
+	}
+	opts.Host = host
+	opts.Port = -1
+	opts.HTTPPort = -1
+	opts.StoreDir = store
+	opts.NoSigs = true
+	opts.ConfigFile = path
+	opts.CustomClientAuthentication = authentication
+	if opts.LameDuckDuration == 0 && opts.LameDuckGracePeriod == 0 {
+		opts.LameDuckDuration = rigLameDuck
+		opts.LameDuckGracePeriod = rigLameDuckGrace
+	}
+	if opts.AuthCallout != nil && !settings.keepShortFirstPing {
+		opts.DisableShortFirstPing = true
+	}
+	slices.SortFunc(opts.Routes, func(a, b *url.URL) int {
+		return strings.Compare(a.String(), b.String())
+	})
+	return opts, nil
+}
+
+type logCapture struct {
+	mu                         sync.Mutex
+	text                       strings.Builder
+	fatal                      bool
+	failed                     chan struct{}
+	jetStreamFrom, jetStreamTo time.Time
+}
+
+const (
+	jetStreamStarting = "Starting JetStream"
+	clientsListening  = "Listening for client connections"
+)
+
+func (c *logCapture) write(level, format string, args ...any) {
+	line := fmt.Sprintf(format, args...)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	fmt.Fprintf(&c.text, "[%s] %s\n", level, line)
+	switch {
+	case c.jetStreamFrom.IsZero() && strings.HasPrefix(line, jetStreamStarting):
+		c.jetStreamFrom = observeBegin()
+	case !c.jetStreamFrom.IsZero() && c.jetStreamTo.IsZero() && strings.HasPrefix(line, clientsListening):
+		c.jetStreamTo = observeBegin()
+	}
+}
+
+func (c *logCapture) Noticef(format string, args ...any) { c.write("INF", format, args...) }
+func (c *logCapture) Warnf(format string, args ...any)   { c.write("WRN", format, args...) }
+func (c *logCapture) Errorf(format string, args ...any)  { c.write("ERR", format, args...) }
+func (c *logCapture) Fatalf(format string, args ...any) {
+	c.write("FTL", format, args...)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.fatal {
+		c.fatal = true
+		if c.failed != nil {
+			close(c.failed)
+		}
+	}
+}
+func (c *logCapture) Debugf(format string, args ...any) { c.write("DBG", format, args...) }
+func (c *logCapture) Tracef(format string, args ...any) { c.write("TRC", format, args...) }
+
+func (c *logCapture) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.text.String()
+}
+
+func (c *logCapture) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.text.Write(p)
+}
+
+func (c *logCapture) newRun() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.fatal = false
+	c.failed = make(chan struct{})
+	c.jetStreamFrom, c.jetStreamTo = time.Time{}, time.Time{}
+	return c.failed
+}
+
+func (c *logCapture) jetStreamSpan() (time.Duration, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.jetStreamFrom.IsZero() || c.jetStreamTo.IsZero() {
+		return 0, false
+	}
+	return c.jetStreamTo.Sub(c.jetStreamFrom), true
+}
+
+func (c *logCapture) fatalLogged() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.fatal
+}
+
+func Start(t testing.TB) (*Server, string) {
+	t.Helper()
+	server := start(t, "", []string{"-js"})
+	return server, server.URL()
+}
+
+func StartUnbound(t testing.TB) (server *Server, stop func() error) {
+	t.Helper()
+	held := &sharedTB{TB: t}
+	started := false
+	defer func() {
+		if !started {
+			held.run()
+		}
+	}()
+	server = start(held, "", []string{"-js"})
+	started = true
+	return server, func() error {
+		held.runAfterTests()
+		if held.failed {
+			return fmt.Errorf("the NATS server at %s did not shut down cleanly: its reasons are above", server.URL())
+		}
+		return nil
+	}
+}
+
+func StartNkeyAuthorized(t testing.TB, user string) string {
+	t.Helper()
+	_, uri := StartNkeyAuthorizedServer(t, user)
+	return uri
+}
+
+func StartNkeyAuthorizedServer(t testing.TB, user string) (*Server, string) {
+	t.Helper()
+	return StartNkeyUsers(t, NkeyUser{Public: user})
+}
+
+type NkeyUser struct {
+	Public      string
+	Permissions string
+}
+
+func StartNkeyUsers(t testing.TB, users ...NkeyUser) (*Server, string) {
+	t.Helper()
+	return startNkeyConfig(t, nkeyUsersConfig(users))
+}
+
+func nkeyUsersConfig(users []NkeyUser) string {
+	entries := make([]string, len(users))
+	for index, user := range users {
+		entry := fmt.Sprintf("{ nkey: %q", user.Public)
+		if user.Permissions != "" {
+			entry += ", permissions: " + user.Permissions
+		}
+		entries[index] = entry + " }"
+	}
+	return nkeyConfig(strings.Join(entries, ", "))
+}
+
+type NkeyGrant struct {
+	URL  string
+	user string
+	srv  *Server
+}
+
+func StartNkeyGranted(t testing.TB, user string, allow ...string) *NkeyGrant {
+	t.Helper()
+	server, uri := startNkeyConfig(t, publishGrantConfig(user, allow))
+	return &NkeyGrant{URL: uri, user: user, srv: server}
+}
+
+func (g *NkeyGrant) Grant(t testing.TB, allow ...string) {
+	t.Helper()
+	if err := g.srv.Reload(t, publishGrantConfig(g.user, allow)); err != nil {
+		t.Fatalf("NATS refused the new grant %q: %v", allow, err)
+	}
+}
+
+func (g *NkeyGrant) Log() string { return g.srv.Log() }
+
+func publishGrantConfig(user string, allow []string) string {
+	return grantConfig(user, "publish", allow)
+}
+
+func StartNkeyDenied(t testing.TB, user string, deny ...string) string {
+	t.Helper()
+	_, admin := User(t)
+	quoted := make([]string, len(deny))
+	for index, subject := range deny {
+		quoted[index] = fmt.Sprintf("%q", subject)
+	}
+	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ { nkey: %q, permissions: { publish: { deny: [%s] } } }, { nkey: %q } ]\n}\nno_auth_user: %q\n",
+		user, strings.Join(quoted, ", "), admin, admin)
+	_, uri := StartConfig(t, config, []string{"-js"}, true)
+	return uri
+}
+
+func SubscribeGrantConfig(user string, allow ...string) string {
+	return grantConfig(user, "subscribe", allow)
+}
+
+func grantConfig(user, direction string, allow []string) string {
+	return nkeyUsersConfig([]NkeyUser{{Public: user, Permissions: fmt.Sprintf("{ %s: { allow: %s } }", direction, quotedList(allow))}})
+}
+
+func nkeyConfig(entry string) string {
+	return fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ %s ]\n}\n", entry)
+}
+
+func startNkeyConfig(t testing.TB, config string) (*Server, string) {
+	t.Helper()
+	return StartConfig(t, config, []string{"-DV", "-js"}, false)
+}
+
+func StartConfig(t testing.TB, config string, serverArgs []string, anonymous bool, options ...StartOption) (*Server, string) {
+	t.Helper()
+	var settings startSettings
+	for _, option := range options {
+		option(&settings)
+	}
+	server := startIn(t, "", config, serverArgs, nil, settings)
+	began := observeBegin()
+	if settings.seed != "" {
+		awaitSeed(t, server.URL(), settings.seed)
+	} else {
+		awaitAuth(t, server.URL(), anonymous)
+	}
+	if !began.IsZero() {
+		writeTiming(t, "nats-ready", time.Since(began), server.id, "admission", nil)
+	}
+	return server, server.URL()
+}
+
+func StartAnnouncing(t testing.TB, version string) (*Server, string) {
+	t.Helper()
+	server := startIn(t, "", "", []string{"-js"}, nil, startSettings{announce: version})
+	return server, server.URL()
+}
+
+type StartOption func(*startSettings)
+
+type startSettings struct {
+	keepMonitorHost    bool
+	keepShortFirstPing bool
+	announce           string
+	seed               string
+}
+
+func KeepMonitorHost() StartOption {
+	return func(settings *startSettings) { settings.keepMonitorHost = true }
+}
+
+func KeepShortFirstPing() StartOption {
+	return func(settings *startSettings) { settings.keepShortFirstPing = true }
+}
+
+func Announcing(version string) StartOption {
+	return func(settings *startSettings) { settings.announce = version }
+}
+
+func AwaitSeed(seed string) StartOption {
+	return func(settings *startSettings) { settings.seed = seed }
+}
+
+func ServerVersion() string { return natsserver.VERSION }
+
+func awaitAuth(t testing.TB, uri string, admit bool) {
+	t.Helper()
+	what := fmt.Sprintf("NATS at %s to refuse a client with no credential with its authorization violation", uri)
+	if admit {
+		what = fmt.Sprintf("NATS at %s to admit a client with no credential", uri)
+	}
+	end := boundOf(t)
+	untilErr(t, end, what, func() (error, bool) {
+		conn, err := natsgo.Connect(uri, natsgo.NoReconnect(), endDial(end))
+		switch {
+		case err == nil:
+			conn.Close()
+			if admit {
+				return nil, true
+			}
+			t.Fatalf("NATS at %s admitted a client with no credential: it enforces no nkey users", uri)
+		case errors.Is(err, natsgo.ErrAuthorization):
+			if !admit {
+				return err, true
+			}
+			t.Fatalf("NATS at %s refused a client with no credential: it has no no_auth_user", uri)
+		}
+		return err, false
+	})
+}
+
+func ConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*natsgo.Conn, error) {
+	t.Helper()
+	options := append([]natsgo.Option{natsgo.Timeout(connectSeedTimeout(t)), natsgo.NoReconnect()}, seedOptions(t, seed)...)
+	return natsgo.Connect(uri, append(options, opts...)...)
+}
+
+func connectSeedTimeout(t testing.TB) time.Duration { return left(t) / 2 }
+
+func SeedOption(t testing.TB, seed string) natsgo.Option {
+	t.Helper()
+	user, err := nkeys.FromSeed([]byte(seed))
+	if err != nil {
+		t.Fatalf("read the seed: %v", err)
+	}
+	public, err := user.PublicKey()
+	if err != nil {
+		t.Fatalf("read the seed's public key: %v", err)
+	}
+	return natsgo.Nkey(public, user.Sign)
+}
+
+func seedOptions(t testing.TB, seed string) []natsgo.Option {
+	t.Helper()
+	if seed == "" {
+		return nil
+	}
+	return []natsgo.Option{SeedOption(t, seed)}
+}
+
+func AwaitConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*natsgo.Conn, error) {
+	t.Helper()
+	end := boundOf(t)
+	opts = append([]natsgo.Option{natsgo.Timeout(natsgo.DefaultTimeout), endDial(end)}, opts...)
+	dial := until(t, end, fmt.Sprintf("an answer of the NATS server at %s to a connect, a connection or a refusal rather than a timeout", uri), func() (dialAttempt, bool) {
+		conn, err := ConnectSeed(t, uri, seed, opts...)
+		return dialAttempt{conn: conn, err: err}, !timedOut(err)
+	})
+	return dial.conn, dial.err
+}
+
+func timedOut(err error) bool {
+	var timeout net.Error
+	return errors.As(err, &timeout) && timeout.Timeout()
+}
+
+func endDial(end waitEnd) natsgo.Option {
+	return natsgo.SetCustomDialer(endDialer{end: end})
+}
+
+type endDialer struct{ end waitEnd }
+
+func (d endDialer) Dial(network, address string) (net.Conn, error) {
+	conn, err := (&net.Dialer{Timeout: natsgo.DefaultTimeout}).Dial(network, address)
+	if err != nil {
+		return nil, err
+	}
+	if !d.end.bounded {
+		return conn, nil
+	}
+	deadline := d.end.end
+	if own := time.Now().Add(natsgo.DefaultTimeout); own.After(deadline) {
+		deadline = own
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		return nil, errors.Join(err, conn.Close())
+	}
+	return conn, nil
+}
+
+type dialAttempt struct {
+	conn *natsgo.Conn
+	err  error
+}
+
+func (a dialAttempt) String() string {
+	if a.err == nil {
+		return "connected"
+	}
+	return a.err.Error()
+}
+
+func Connect(t testing.TB, uri string, opts ...natsgo.Option) *natsgo.Conn {
+	t.Helper()
+	return connectAs(t, uri, "", opts...)
+}
+
+func connectAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Conn {
+	t.Helper()
+	end := boundOf(t)
+	options := slices.Concat([]natsgo.Option{natsgo.NoReconnect(), endDial(end)}, seedOptions(t, seed), opts)
+	dial := until(t, end, fmt.Sprintf("a connection to the NATS server at %s", uri), func() (dialAttempt, bool) {
+		conn, err := natsgo.Connect(uri, options...)
+		return dialAttempt{conn: conn, err: err}, err == nil
+	})
+	conn := dial.conn
+	returned := false
+	defer func() {
+		if !returned {
+			conn.Close()
+		}
+	}()
+	AwaitJetStream(t, conn)
+	returned = true
+	return conn
+}
+
+func AwaitJetStream(t testing.TB, conn *natsgo.Conn) {
+	t.Helper()
+	js, err := conn.JetStream(natsgo.MaxWait(readWait))
+	if err != nil {
+		t.Fatalf("open JetStream on the connection to %s: %v", conn.ConnectedUrlRedacted(), err)
+	}
+	waitForJetStream(t, func() error {
+		_, err := js.AccountInfo()
+		return err
+	})
+}
+
+func RequestTimeout(t testing.TB) jetstream.JetStreamOpt {
+	return jetstream.WithDefaultTimeout(left(t))
+}
+
+func MaxWait(t testing.TB) natsgo.JSOpt {
+	return natsgo.MaxWait(left(t))
+}
+
+func Context(t testing.TB) context.Context {
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if end := boundOf(t); end.bounded {
+		ctx, cancel = context.WithDeadline(context.Background(), end.end)
+	} else {
+		ctx, cancel = context.WithCancel(context.Background())
+	}
+	shown, release := clock.WithShownDeadline(ctx)
+	t.Cleanup(func() {
+		release()
+		cancel()
+	})
+	return shown
+}
+
+func waitForJetStream(t testing.TB, check func() error) {
+	t.Helper()
+	untilErr(t, boundOf(t), "JetStream to answer an operation", func() (error, bool) {
+		err := check()
+		return err, err == nil
+	})
+}
+
+const (
+	streamStoreFailed     = "error creating store for stream"
+	streamCreateErrorCode = natsgo.ErrorCode(10049)
+)
+
+func RecreateKeyValue(t testing.TB, js natsgo.JetStreamContext, config *natsgo.KeyValueConfig) natsgo.KeyValue {
+	t.Helper()
+	var kv natsgo.KeyValue
+	err := retryStreamStoreFailure(t, func() error {
+		var err error
+		kv, err = js.CreateKeyValue(config)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("recreate KV bucket %s: %v", config.Bucket, err)
+	}
+	return kv
+}
+
+func retryStreamStoreFailure(t testing.TB, create func() error) error {
+	t.Helper()
+	return until(t, boundOf(t), "a stream create the NATS server answers with other than its stream store failure", func() (error, bool) {
+		err := create()
+		var apiErr *natsgo.APIError
+		storeFailed := errors.As(err, &apiErr) && apiErr.ErrorCode == streamCreateErrorCode && apiErr.Description == streamStoreFailed
+		return err, !storeFailed
+	})
+}

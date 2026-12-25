@@ -1,0 +1,146 @@
+package daemon
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/promptrefs"
+)
+
+type promptKind struct {
+	noun, namedBy, consequence, remedy, discoveryName string
+}
+
+var promptKinds = [len(promptrefs.Kinds)]promptKind{
+	promptrefs.TaskAgents: {
+		noun:          "task agent",
+		namedBy:       "dispatched by",
+		consequence:   "a worker that calls one gets a tool result listing the agents it has, and carries on without it",
+		remedy:        "the " + pluginPackage + " and " + envoyPackage + " releases built from this daemon's commit ship every agent Legion's prompts dispatch; install both",
+		discoveryName: "agent discovery",
+	},
+	promptrefs.Skills: {
+		noun:        "skill",
+		namedBy:     "loaded by",
+		consequence: "a worker told to load one reads `Unknown skill` and carries on without it",
+		remedy: "the " + pluginPackage + " and " + envoyPackage + " releases built from this daemon's commit ship every skill Legion's prompts load; install both, " +
+			"and check that the settings this Oh My Pi reads (`disabledExtensions`, `skills`) neither disable nor filter it",
+		discoveryName: "skill discovery",
+	},
+}
+
+func promptReferences(manifest string, skills []string) (promptrefs.Names, error) {
+	names := promptrefs.New()
+	root := filepath.Dir(manifest)
+	for _, dir := range skills {
+		if err := names.Collect(root, filepath.Join(root, dir)); err != nil {
+			return names, fmt.Errorf("pi-legion at %s ships skills in %s, which the gate cannot read: %w", manifest, dir, err)
+		}
+	}
+	if err := names.Collect(root, filepath.Join(root, "agents")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return names, fmt.Errorf("pi-legion at %s ships agents in agents/, which the gate cannot read: %w", manifest, err)
+	}
+	return names, nil
+}
+
+type promptCheck struct {
+	names           promptrefs.Names
+	skipAgentModels bool
+}
+
+const (
+	agentModelsResolved     = "LEGION_AGENT_MODELS=resolved"
+	agentModelUnresolved    = "LEGION_AGENT_MODEL_UNRESOLVED="
+	agentModelsUnresolvable = "LEGION_AGENT_MODELS_UNRESOLVABLE="
+	skipAgentModels         = "LEGION_SKIP_AGENT_MODELS"
+)
+
+func (c promptCheck) assignments() []string {
+	var assignments []string
+	for _, kind := range promptrefs.Kinds {
+		if len(c.names[kind]) > 0 {
+			assignments = append(assignments, kind.Variable()+"='"+strings.Join(slices.Sorted(maps.Keys(c.names[kind])), ",")+"'")
+		}
+	}
+	if len(c.names[promptrefs.TaskAgents]) > 0 && c.skipAgentModels {
+		assignments = append(assignments, skipAgentModels+"=1")
+	}
+	return assignments
+}
+
+func (c promptCheck) refusal(output, lane string) error {
+	var refusals []error
+	for _, kind := range promptrefs.Kinds {
+		refusals = append(refusals, kindRefusal(kind, output, c.names[kind], lane))
+	}
+	if !c.skipAgentModels {
+		refusals = append(refusals, agentModelRefusal(output, c.names[promptrefs.TaskAgents], lane))
+	}
+	return errors.Join(refusals...)
+}
+
+func agentModelRefusal(output string, agents map[string][]string, lane string) error {
+	if len(agents) == 0 {
+		return nil
+	}
+	discoveryFailed := unresolvable(promptrefs.TaskAgents)
+	var unresolved []string
+	for line := range strings.Lines(output) {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == agentModelsResolved, strings.HasPrefix(line, discoveryFailed):
+			return nil
+		case strings.HasPrefix(line, agentModelsUnresolvable):
+			return fmt.Errorf("Oh My Pi, %s, could not resolve task agents' models for the load probe (%s): pin a fork release whose model resolver the probe can import",
+				lane, strings.TrimPrefix(line, agentModelsUnresolvable))
+		case strings.HasPrefix(line, agentModelUnresolved):
+			var answer struct{ Agent, Model, Why string }
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, agentModelUnresolved)), &answer); err != nil || answer.Agent == "" {
+				return fmt.Errorf("the load probe answered %q on the task agents' models, which the gate cannot read", line)
+			}
+			unresolved = append(unresolved, fmt.Sprintf("task agent %s (dispatched by %s) on its model %s: %s",
+				answer.Agent, strings.Join(agents[answer.Agent], ", "), answer.Model, answer.Why))
+		}
+	}
+	if len(unresolved) == 0 {
+		return fmt.Errorf("the load probe gave no answer on the models of the task agents Legion's prompts name (%s): "+
+			"it answers from Oh My Pi's session_shutdown handler, which Oh My Pi abandons after 2 s, so a key command or token refresh slower than that, "+
+			"under an Oh My Pi that ends when it abandons the handler, is the likely cause",
+			strings.Join(slices.Sorted(maps.Keys(agents)), ", "))
+	}
+	return fmt.Errorf("Oh My Pi, %s, cannot run %s. A worker that dispatches one runs it on another model, or not at all: configure each role the agents name in the settings this Oh My Pi reads (modelRoles, or task.agentModelOverrides), on a model whose key works",
+		lane, strings.Join(unresolved, "; "))
+}
+
+func unresolvable(kind promptrefs.Kind) string { return kind.Variable() + "_UNRESOLVABLE=" }
+
+func kindRefusal(kind promptrefs.Kind, output string, named map[string][]string, lane string) error {
+	if len(named) == 0 {
+		return nil
+	}
+	k := promptKinds[kind]
+	variable := kind.Variable()
+	for line := range strings.Lines(output) {
+		line = strings.TrimSpace(line)
+		if line == variable+"=resolved" {
+			return nil
+		}
+		if rest, ok := strings.CutPrefix(line, variable+"_MISSING="); ok {
+			var missing []string
+			for _, name := range strings.Split(rest, ",") {
+				missing = append(missing, name+" ("+k.namedBy+" "+strings.Join(named[name], ", ")+")")
+			}
+			return fmt.Errorf("Oh My Pi, %s, finds no %s %s: %s. %s", lane, k.noun, strings.Join(missing, "; "), k.consequence, k.remedy)
+		}
+		if rest, ok := strings.CutPrefix(line, unresolvable(kind)); ok {
+			return fmt.Errorf("Oh My Pi, %s, could not resolve %ss for the load probe (%s): pin a fork release whose %s the probe can import", lane, k.noun, rest, k.discoveryName)
+		}
+	}
+	return fmt.Errorf("the load probe gave no answer on the %ss Legion's prompts name (%s)", k.noun, strings.Join(slices.Sorted(maps.Keys(named)), ", "))
+}

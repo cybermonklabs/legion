@@ -1,0 +1,46 @@
+# nats-topology-rows-unchecked: topologyInputs checks no row of topology's table or context-source rows, so only Declared, its builder and the verifier refuse a fault of them, and Render names accountLayout for a fault of topology's own rows.
+# package: ./natslayout/
+# must fail: TestTopologyInputsRefusesAZeroResponseType
+# must fail: TestTopologyInputsRefusesAnEmptyLocal
+# must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/stream-no-subject
+# must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/presence-durable-dotted
+# must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/positions-durable-dotted
+# must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/durable-wildcard
+# must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/durable-empty
+# must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/two-responses
+# must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/named-twice
+# must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/alias-token-space
+# must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/alias-token-empty
+# must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/alias-token-wildcard
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -940,19 +940,10 @@
+ 	in := Inputs{EdgeMachines: slices.Clone(edgeMachines)}
+ 	for _, row := range rows.Services {
+ 		service := ContextService{Subject: row.Subject, Local: row.Local, Response: Response{Type: row.Response}}
+-		if err := checkContextService(service); err != nil {
+-			return Inputs{}, err
+-		}
+-		if slices.ContainsFunc(in.ContextSourceServices, func(s ContextService) bool { return s.Subject == service.Subject }) {
+-			return Inputs{}, fmt.Errorf("natslayout: two context-source service rows name %s", service.Subject)
+-		}
+ 		in.ContextSourceServices = append(in.ContextSourceServices, service)
+ 	}
+ 	for _, row := range rows.Streams {
+ 		source := ContextStream{Subject: row.Subject}
+-		if err := checkContextStream(source); err != nil {
+-			return Inputs{}, err
+-		}
+ 		in.ContextSourceStreams = append(in.ContextSourceStreams, source)
+ 	}
+ 	streams := fanoutReaderStreams()
+@@ -962,9 +953,6 @@
+ 		}
+ 		for _, consumer := range s.Consumers {
+ 			reader := Reader{Stream: s.Name(), Durable: consumer.Config.Durable}
+-			if err := checkReader(reader); err != nil {
+-				return Inputs{}, err
+-			}
+ 			in.FanoutReaders = append(in.FanoutReaders, reader)
+ 		}
+ 	}

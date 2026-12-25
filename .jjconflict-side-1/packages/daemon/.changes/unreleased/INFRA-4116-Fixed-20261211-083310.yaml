@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Stopping a task before the first step of a next change now judges the task against the plan that
+  first step would settle, rather than reading an earlier generation's owner plan. A next change
+  with no plan of its own stops only the task `default`, refuses tasks from the merged run's plan
+  with `TASK_NOT_FOUND` without writing plan rows, and no longer fails fact application when
+  `planFirstStep` settles the default steps.
+time: 2026-12-11T08:33:10Z
+custom:
+  Issue: INFRA-4116

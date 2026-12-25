@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+    `dispatch issue-update --remove-external-link <URL>` removes one exact linked URL. It keeps
+    every other link object, its kind and its order, and sends `[]` for the last link. The PATCH is
+    fenced on `--expected-sequence`, or else on the `last_seq` of the command's own read. A
+    concurrent update gets `409 ISSUE_CHANGED`, with no retry. A URL the issue does not link, or a
+    read without a valid sequence, exits 1 and sends no PATCH.
+time: 2026-12-11T23:52:02Z
+custom:
+    Issue: remove-external-link

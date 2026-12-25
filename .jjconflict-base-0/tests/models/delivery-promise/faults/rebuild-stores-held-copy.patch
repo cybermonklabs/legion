@@ -1,0 +1,12 @@
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -405,7 +405,7 @@
+   action rebuildStep(t: int): bool =
+     val p = proc(t)
+     val at = fanout.rebuildAt
+-    val ws = if (at < fanout.rebuildTo) writesFor(t, at).select(w => not(heldInWindow(w)))
++    val ws = if (at < fanout.rebuildTo) writesFor(t, at)
+       else COPY_ORDER.foldl([], (acc, c) =>
+         if (registeredIn(p.applied, c, fanout.rebuildTo)) acc.concat(completion(t, c, boundaryPair(p.applied, c, fanout.rebuildTo))) else acc)
+     val out = appendItems(ws)

@@ -1,0 +1,4780 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+// If this test fails because it is brittle, delete it.
+func TestStartingGate_Closed_Returns503(t *testing.T) {
+	t.Parallel()
+	handler := newStartingGate("v1", logging.NewWithWriter("test", io.Discard))
+
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest("GET", "/v1/interests/subscribe", nil))
+
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503, got %d", rr.Code)
+	}
+	if got := rr.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("Content-Type = %q, want application/json", got)
+	}
+	if body := rr.Body.String(); body != "{\"error\":\"service starting\"}\n" {
+		t.Fatalf("unexpected body: %q", body)
+	}
+}
+
+func TestStartingGateLogsEachRefusedRequest(t *testing.T) {
+	t.Parallel()
+	var buf markedLog
+	gate := newStartingGate("v1", logging.NewWithWriter("test", &buf))
+
+	rr := httptest.NewRecorder()
+	gate.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/messages/send", nil))
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("closed gate: status %d, want 503", rr.Code)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("one refused request logged %d lines, want 1:\n%s", len(lines), buf.String())
+	}
+	var record map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &record); err != nil {
+		t.Fatalf("the refusal line is not JSON: %v\n%s", err, lines[0])
+	}
+	for field, want := range map[string]string{
+		"msg":    "request refused while starting",
+		"level":  "WARN",
+		"gate":   "v1",
+		"method": http.MethodPost,
+		"path":   "/v1/messages/send",
+	} {
+		if record[field] != want {
+			t.Fatalf("the refusal line's %s = %v, want %q: %s", field, record[field], want, lines[0])
+		}
+	}
+
+	buf.Reset()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/messages/send", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	gate.open(mux)
+	rr = httptest.NewRecorder()
+	gate.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/messages/send", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("open gate: status %d, want 200", rr.Code)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("a request the open gate served logged:\n%s", buf.String())
+	}
+}
+
+func TestDependencyHealthStatus(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		terminal   bool
+		statusCode int
+		status     string
+	}{
+		{name: "transient", statusCode: http.StatusOK, status: "degraded"},
+		{name: "terminal watcher", terminal: true, statusCode: http.StatusServiceUnavailable, status: "unhealthy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := dependencyHealth("session kv", errors.New("probe failed"), tc.terminal)
+			if answer.code != tc.statusCode {
+				t.Fatalf("status code = %d, want %d", answer.code, tc.statusCode)
+			}
+			if answer.body.Status != tc.status {
+				t.Fatalf("status = %q, want %q", answer.body.Status, tc.status)
+			}
+		})
+	}
+}
+
+func TestFullMux_StartingState(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.Handle("/v1/", newStartingGate("v1", logging.NewWithWriter("test", io.Discard)))
+
+	for _, path := range []string{"/v1/sessions", "/v1/interests/"} {
+		t.Run("GET "+path+" answers refilling", func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
+			assertListRefilling(t, rr.Result())
+		})
+	}
+
+	for _, request := range []struct{ method, path string }{
+		{http.MethodPost, "/v1/sessions"},
+		{http.MethodDelete, "/v1/sessions/ses_x"},
+		{http.MethodGet, "/v1/interests/ses_x"},
+		{http.MethodPost, "/v1/interests/subscribe"},
+	} {
+		t.Run(request.method+" "+request.path+" answers service starting", func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			mux.ServeHTTP(rr, httptest.NewRequest(request.method, request.path, nil))
+			if body := rr.Body.String(); rr.Code != http.StatusServiceUnavailable || body != "{\"error\":\"service starting\"}\n" {
+				t.Fatalf("status %d body %q, want 503 service starting", rr.Code, body)
+			}
+			if retryAfter := rr.Header().Get("Retry-After"); retryAfter != "" {
+				t.Fatalf("Retry-After = %q, want none", retryAfter)
+			}
+		})
+	}
+	for _, path := range []string{"/v1/roles/set", "/v1/roles/set-if-holder"} {
+		t.Run("POST "+path+" reports no claim written", func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			mux.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, path, nil))
+			var answer listenerwire.APIError
+			if err := json.Unmarshal(rr.Body.Bytes(), &answer); err != nil || rr.Code != http.StatusServiceUnavailable || answer.Code != listenerwire.CodeRoleClaimNotWritten {
+				t.Fatalf("status %d body %s, want a 503 marking no claim written: %v", rr.Code, rr.Body.String(), err)
+			}
+		})
+	}
+}
+
+func TestPublishHandler_RejectsAgentTopics(t *testing.T) {
+	t.Parallel()
+	state := &listenerDeps{}
+	handler := publishHandler(state, logging.New("test"))
+
+	cases := []struct {
+		name       string
+		topic      string
+		wantStatus int
+		wantSubstr string
+	}{
+		{
+			name:       "bare agent prefix",
+			topic:      contracts.AgentTopicPrefix,
+			wantStatus: http.StatusBadRequest,
+			wantSubstr: "cannot publish to agent topics",
+		},
+		{
+			name:       "agent with session ID",
+			topic:      contracts.LegacyAgentSubject("ses_abc123"),
+			wantStatus: http.StatusBadRequest,
+			wantSubstr: "cannot publish to agent topics",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"source_session":"ses_test","topic":"` + tc.topic + `","message":"hello"}`
+			rr := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			handler.ServeHTTP(rr, req)
+
+			if rr.Code != tc.wantStatus {
+				t.Fatalf("expected status %d, got %d (body: %s)", tc.wantStatus, rr.Code, rr.Body.String())
+			}
+			if tc.wantSubstr != "" && !strings.Contains(rr.Body.String(), tc.wantSubstr) {
+				t.Fatalf("expected body to contain %q, got %q", tc.wantSubstr, rr.Body.String())
+			}
+		})
+	}
+}
+
+func TestPublishHandler_MethodNotAllowed(t *testing.T) {
+	t.Parallel()
+	state := &listenerDeps{}
+	handler := publishHandler(state, logging.New("test"))
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/messages/publish", nil)
+	handler.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405, got %d", rr.Code)
+	}
+}
+
+func TestPublishHandler_RejectsInvalidSource(t *testing.T) {
+	t.Parallel()
+	state := &listenerDeps{}
+	handler := publishHandler(state, logging.New("test"))
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/v1/messages/publish",
+		strings.NewReader(`{"source":"invalid","topic":"notifications.test.foo","message":"hello"}`),
+	)
+	req.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d (body: %s)", rr.Code, rr.Body.String())
+	}
+	if got := rr.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("Content-Type = %q, want application/json", got)
+	}
+	var response struct {
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
+		t.Fatalf("decode JSON error: %v", err)
+	}
+	const want = "source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch, dispatch-repair, legion-daemon"
+	if response.Error != want {
+		t.Fatalf("error = %q, want %q", response.Error, want)
+	}
+}
+
+func setupPublishTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
+	t.Helper()
+	return setupPublishTestClientOn(t, testnats.URL(t), options...)
+}
+
+func setupPublishTestClientOn(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
+	t.Helper()
+	options = append(heldClient(t, bus.WithReplicas(1)), options...)
+	client, err := bus.ConnectOwningStream([]string{uri}, options...)
+	if err != nil {
+		t.Fatalf("failed to connect bus: %v", err)
+	}
+	bustest.Fixture(client.Conn)
+	t.Cleanup(func() { bustest.Close(t, client) })
+	return client
+}
+
+func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
+	t.Helper()
+	delivery, err := connectSessionDelivery([]string{testnats.URL(t)}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard), heldClient(t)...)
+	if err != nil {
+		t.Fatalf("open the session-consumer connection: %v", err)
+	}
+	t.Cleanup(delivery.close)
+	awaitConsumerDeletesAtEnd(t, delivery)
+	delivery.relay = &recordingRelay{}
+	return delivery
+}
+
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it requires the publish to a team topic to answer within 1 s of its start.
+func TestPublishHandlerStoresATeamTopicNoSessionIsConnectedFor(t *testing.T) {
+	const topic = "notifications.team.deploy-squad"
+	harness := newListenerDeliveryHarness(t)
+	client := harness.client
+
+	state := harness.publishDeps(t)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"`+topic+`","message":"deploy complete","source_session":"ses_publisher","idempotency_key":"team-1"}`))
+	request.Header.Set("Content-Type", "application/json")
+	started := time.Now()
+	publishHandler(state, logging.New("test")).ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("publish to a team topic: status %d, body %s", recorder.Code, recorder.Body.String())
+	}
+	if elapsed := time.Since(started); elapsed >= time.Second {
+		t.Fatalf("publish to a team topic took %s", elapsed)
+	}
+	var answered contracts.Envelope
+	if err := json.Unmarshal(recorder.Body.Bytes(), &answered); err != nil {
+		t.Fatalf("decode the answer %s: %v", recorder.Body.String(), err)
+	}
+
+	stored, err := client.JS().GetLastMsg(bus.Stream, topic)
+	if err != nil {
+		t.Fatalf("the stream holds nothing on %s: %v", topic, err)
+	}
+	var retained contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &retained); err != nil {
+		t.Fatalf("decode the stored envelope: %v", err)
+	}
+	if retained.Topic != topic || retained.EventID != answered.EventID || retained.PayloadSummary != "deploy complete" ||
+		retained.SourceSession != "ses_publisher" || retained.DedupeKey != "publish.team-1" {
+		t.Fatalf("stored %+v, want the answered envelope %+v", retained, answered)
+	}
+}
+
+func TestPublishHandlerRefusesATopicOutsideNotifications(t *testing.T) {
+	t.Parallel()
+	const accepted = "notifications.team.probe.all"
+	refused := []string{"$KV.envoy_roles.x", "$JS.API.STREAM.INFO.x", "team.deploy-squad.all"}
+	harness := newListenerDeliveryHarness(t)
+	client := harness.client
+	received := make(chan *natsgo.Msg, 16)
+	for _, subject := range append(slices.Clone(refused), accepted) {
+		subscription, err := client.Conn.ChanSubscribe(subject, received)
+		if err != nil {
+			t.Fatalf("subscribe %s: %v", subject, err)
+		}
+		t.Cleanup(func() { _ = subscription.Unsubscribe() })
+	}
+	if err := client.Conn.Flush(); err != nil {
+		t.Fatalf("flush the subscriptions: %v", err)
+	}
+	state := harness.publishDeps(t)
+	publish := func(topic string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"`+topic+`","message":"hello"}`))
+		request.Header.Set("Content-Type", "application/json")
+		publishHandler(state, logging.New("test")).ServeHTTP(recorder, request)
+		return recorder
+	}
+
+	for _, topic := range refused {
+		recorder := publish(topic)
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("publish to %q: status %d, want 400; body %s", topic, recorder.Code, recorder.Body.String())
+		}
+		var refusal struct {
+			Error    string   `json:"error"`
+			Expected []string `json:"expected"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
+			t.Fatalf("decode the refusal %s: %v", recorder.Body.String(), err)
+		}
+		if refusal.Error != "topic must begin with notifications." || len(refusal.Expected) != 1 || refusal.Expected[0] != "topic" {
+			t.Fatalf("publish to %q: refusal %+v, want one naming notifications. and the topic field", topic, refusal)
+		}
+	}
+	if recorder := publish(accepted); recorder.Code != http.StatusOK {
+		t.Fatalf("publish to %q: status %d, want 200; body %s", accepted, recorder.Code, recorder.Body.String())
+	}
+	if msg := testwait.Receive(t, "the team publish to reach its subscriber", received); msg.Subject != accepted {
+		t.Fatalf("a refused publish reached NATS on %q before the accepted publish sent after it", msg.Subject)
+	}
+}
+
+func TestPublishHandlerReturnsWithinDeadline(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.team.acme-unbound"
+	start := time.Now()
+	acknowledgements := clocktest.New(start)
+	client := setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(acknowledgements))
+	info, err := client.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("stream info: %v", err)
+	}
+	originalConfig := info.Config
+	unboundConfig := originalConfig
+	unboundConfig.Subjects = []string{"notifications.bound.>"}
+	if _, err := client.JS().UpdateStream(&unboundConfig); err != nil {
+		t.Fatalf("remove publish subject binding: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := client.JS().UpdateStream(&originalConfig); err != nil {
+			t.Errorf("restore stream subject bindings: %v", err)
+		}
+	})
+
+	published := make(chan struct{}, 1)
+	noAck, err := client.Conn.Subscribe(topic, func(*natsgo.Msg) {
+		published <- struct{}{}
+	})
+	if err != nil {
+		t.Fatalf("subscribe to publish subject without sending an ack: %v", err)
+	}
+	t.Cleanup(func() { _ = noAck.Unsubscribe() })
+	if err := client.Conn.Flush(); err != nil {
+		t.Fatalf("flush no-ack subscription: %v", err)
+	}
+
+	state := &listenerDeps{client: client}
+	response := make(chan *httptest.ResponseRecorder, 1)
+	t.Cleanup(func() { acknowledgements.Advance(time.Hour) })
+	go func() {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"`+topic+`","message":"ping","source":"agent"}`))
+		request.Header.Set("Content-Type", "application/json")
+		publishHandler(state, logging.New("test")).ServeHTTP(recorder, request)
+		response <- recorder
+	}()
+
+	testwait.Receive(t, "the publish to reach the subject's subscriber, which sends no acknowledgement", published)
+	armed := acknowledgements.AwaitArmed(t, "the publish's acknowledgement deadline", 1)
+	if armed[0].After(start.Add(5 * time.Second)) {
+		t.Fatalf("publish acknowledgement deadline exceeded 5s: armed %s past the fake's moment", armed[0].Sub(start))
+	}
+	acknowledgements.Advance(5 * time.Second)
+	if recorder := testwait.Receive(t, "the publish handler to return once its acknowledgement deadline expired", response); recorder.Code != http.StatusOK && recorder.Code < http.StatusInternalServerError {
+		t.Fatalf("publish status = %d, want 200 or 5xx", recorder.Code)
+	}
+}
+
+func TestPublishHandler_RoleMessageReachesTheCurrentHolderWithoutTheRoleLane(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const role = "legion-delivery"
+	roleTopic := contracts.RoleTopicPrefix + role
+	if _, _, err := harness.registry.SetRole("ses_role_a", "test-machine", role, false); err != nil {
+		t.Fatalf("claim role for A: %v", err)
+	}
+	claimDeps := &listenerDeps{registry: harness.registry, sessions: harness.sessions, delivery: &harness.config}
+	if err := harness.sessions.Put("ses_role_b", session.SessionEntry{
+		MachineID:      "test-machine",
+		SelfSubscribed: true,
+	}); err != nil {
+		t.Fatalf("register role B: %v", err)
+	}
+
+	claimRecorder := httptest.NewRecorder()
+	claimRequest := httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(`{"session_id":"ses_role_b","role":"legion-delivery"}`))
+	roleSetHandler(claimDeps, "test-machine", logging.New("test")).ServeHTTP(claimRecorder, claimRequest)
+	if claimRecorder.Code != http.StatusOK {
+		t.Fatalf("claim registered role B: status = %d, body = %s", claimRecorder.Code, claimRecorder.Body.String())
+	}
+
+	probeA, err := harness.client.Conn.SubscribeSync(contracts.LegacyAgentSubject("ses_role_a"))
+	if err != nil {
+		t.Fatalf("subscribe A agent subject: %v", err)
+	}
+	t.Cleanup(func() { _ = probeA.Unsubscribe() })
+	probeB, err := harness.client.Conn.SubscribeSync(contracts.LegacyAgentSubject("ses_role_b"))
+	if err != nil {
+		t.Fatalf("subscribe B agent subject: %v", err)
+	}
+	t.Cleanup(func() { _ = probeB.Unsubscribe() })
+	laneProbe, err := harness.client.Conn.SubscribeSync(contracts.RoleTopicPrefix + ">")
+	if err != nil {
+		t.Fatalf("subscribe to the role lane: %v", err)
+	}
+	t.Cleanup(func() { _ = laneProbe.Unsubscribe() })
+	if err := harness.client.Conn.Flush(); err != nil {
+		t.Fatalf("flush role subscriptions: %v", err)
+	}
+	if harness.client.SubOK() {
+		t.Fatal("role lane should not create a JetStream consumer")
+	}
+
+	state := harness.publishDeps(t)
+	handler := publishHandler(state, logging.New("test"))
+	publishRole := func(topic, source string) contracts.Envelope {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"`+topic+`","message":"role event","source":"`+source+`"}`))
+		handler.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("publish role topic %q: status = %d, body = %s", topic, recorder.Code, recorder.Body.String())
+		}
+		var item contracts.Envelope
+		if err := json.NewDecoder(recorder.Body).Decode(&item); err != nil {
+			t.Fatalf("decode published role envelope: %v", err)
+		}
+		return item
+	}
+
+	item := publishRole(roleTopic, "agent")
+	forwardedMessage, err := probeB.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read forwarded role event for B: %v", err)
+	}
+	if forwardedMessage.Subject != contracts.LegacyAgentSubject("ses_role_b") {
+		t.Fatalf("forwarded subject = %q, want B agent subject", forwardedMessage.Subject)
+	}
+	var forwarded contracts.Envelope
+	if err := json.Unmarshal(forwardedMessage.Data, &forwarded); err != nil {
+		t.Fatalf("decode forwarded role envelope: %v", err)
+	}
+	if forwarded.Topic != roleTopic {
+		t.Fatalf("forwarded envelope topic = %q, want original role topic %q", forwarded.Topic, roleTopic)
+	}
+	if forwarded.EventID != item.EventID {
+		t.Fatalf("forwarded event id = %q, want %q", forwarded.EventID, item.EventID)
+	}
+	if forwarded.Source != item.Source {
+		t.Fatalf("forwarded source = %q, want original source %q", forwarded.Source, item.Source)
+	}
+	if !strings.HasPrefix(forwarded.DedupeKey, "envoy.role.forward.") {
+		t.Fatalf("forwarded dedupe key = %q, want arbiter prefix", forwarded.DedupeKey)
+	}
+	externalHuman := publishRole(roleTopic, "human")
+	externalMessage, err := probeB.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read human-sourced role event for B: %v", err)
+	}
+	var externalForwarded contracts.Envelope
+	if err := json.Unmarshal(externalMessage.Data, &externalForwarded); err != nil {
+		t.Fatalf("decode human-sourced forwarded envelope: %v", err)
+	}
+	if externalForwarded.EventID == item.EventID {
+		t.Fatalf("B received duplicate forwarded role event %s before the forward of the send after it", item.EventID)
+	}
+	if externalForwarded.Source != "human" {
+		t.Fatalf("human-sourced forwarded source = %q, want human", externalForwarded.Source)
+	}
+	if externalForwarded.EventID != externalHuman.EventID {
+		t.Fatalf("human-sourced forwarded event id = %q, want %q", externalForwarded.EventID, externalHuman.EventID)
+	}
+
+	agentForwards := func() uint64 {
+		info, err := harness.client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: contracts.AgentTopicPrefix + ">"})
+		if err != nil {
+			t.Fatalf("read notification stream: %v", err)
+		}
+		var held uint64
+		for _, count := range info.State.Subjects {
+			held += count
+		}
+		return held
+	}
+	testwait.Until(t, "the stream to hold the two agent-subject role forwards", func() (string, bool) {
+		forwards := agentForwards()
+		if forwards > 2 {
+			t.Fatalf("agent-subject role forwards were captured %d times, want at most two", forwards)
+		}
+		return fmt.Sprintf("%d forwards", forwards), forwards == 2
+	})
+	nothingHeardBefore(t, probeA, "a post-takeover role event for A")
+	nothingHeardBefore(t, probeB, "a second copy of a role forward for B")
+	nothingHeardBefore(t, laneProbe, "a role event the route published on the role lane")
+}
+
+func TestPublishHandler_RoleFreshDeafHolderIsAnsweredStored(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	role := "fresh-deaf-holder"
+	roleTopic := contracts.RoleTopicPrefix + role
+	claimState := &listenerDeps{registry: harness.registry, sessions: harness.sessions, delivery: &harness.config}
+	if err := harness.sessions.Put("ses_deaf", session.SessionEntry{
+		MachineID:      "test-machine",
+		SelfSubscribed: true,
+	}); err != nil {
+		t.Fatalf("register deaf holder: %v", err)
+	}
+
+	claimRecorder := httptest.NewRecorder()
+	claimRequest := httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(`{"session_id":"ses_deaf","role":"`+role+`"}`))
+	roleSetHandler(claimState, "test-machine", logging.New("test")).ServeHTTP(claimRecorder, claimRequest)
+	if claimRecorder.Code != http.StatusOK {
+		t.Fatalf("claim deaf holder: status = %d, body = %s", claimRecorder.Code, claimRecorder.Body.String())
+	}
+
+	probe := exceptionProbe(t, harness.client)
+
+	state := harness.publishDeps(t)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"`+roleTopic+`","message":"deaf role event","payload":"{\"type\":\"worker-queued\"}","source":"agent"}`))
+	publishHandler(state, logging.New("test")).ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("publish role event: status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
+	}
+	var answer listenerwire.PublishResponse
+	if err := json.NewDecoder(recorder.Body).Decode(&answer); err != nil {
+		t.Fatalf("decode the answer: %v", err)
+	}
+	if answer.Holder != "ses_deaf" {
+		t.Fatalf("answer %+v, want the forward stored for ses_deaf", answer)
+	}
+	noException(t, probe)
+	logs := harness.logs.String()
+	var lines []string
+	for _, candidate := range strings.Split(logs, "\n") {
+		if strings.Contains(candidate, `"msg":"listener publish role send"`) {
+			lines = append(lines, candidate)
+		}
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], `"delivery_status":"delivered"`) || !strings.Contains(lines[0], `"event_id":"`+answer.EventID+`"`) {
+		t.Fatalf("listener log does not name the delivered send once for %s:\n%s", answer.EventID, logs)
+	}
+	t.Logf("listener log line: %s", lines[0])
+}
+
+func TestPublishHandler_ExplicitDedupeKeyIsNotForwardedAgainOnceStored(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const role = "slow-holder"
+	roleTopic := contracts.RoleTopicPrefix + role
+	if err := harness.sessions.Put("ses_slow", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
+		t.Fatalf("register slow holder: %v", err)
+	}
+	if _, _, err := harness.registry.SetRole("ses_slow", "test-machine", role, false); err != nil {
+		t.Fatalf("claim role: %v", err)
+	}
+	forwards := make(chan contracts.Envelope, 8)
+	responder, err := harness.client.Conn.Subscribe(contracts.LegacyAgentSubject("ses_slow"), func(message *natsgo.Msg) {
+		var forwarded contracts.Envelope
+		if err := json.Unmarshal(message.Data, &forwarded); err == nil {
+			forwards <- forwarded
+		}
+	})
+	if err != nil {
+		t.Fatalf("subscribe holder responder: %v", err)
+	}
+	t.Cleanup(func() { _ = responder.Unsubscribe() })
+	probe := exceptionProbe(t, harness.client)
+	state := harness.publishDeps(t)
+	publish := func(what string, want int) {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		publishHandler(state, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"`+roleTopic+`","message":"re-sent role event","payload":"{\"type\":\"worker-queued\"}","source":"agent","dedupe_key":"publish.resend-1"}`)))
+		if recorder.Code != want {
+			t.Fatalf("%s: status = %d, want %d; body = %s", what, recorder.Code, want, recorder.Body.String())
+		}
+		var answer struct {
+			DedupeKey string `json:"dedupe_key"`
+		}
+		if err := json.NewDecoder(recorder.Body).Decode(&answer); err != nil {
+			t.Fatalf("%s: decode: %v", what, err)
+		}
+		if answer.DedupeKey != "publish.resend-1" {
+			t.Fatalf("%s: dedupe_key = %q, want publish.resend-1", what, answer.DedupeKey)
+		}
+	}
+	publish("first publish", http.StatusOK)
+	if forwarded := testwait.Receive(t, "the first publish's forward to the holder", forwards); forwarded.DedupeKey != roleForwardDedupePrefix+"publish.resend-1" {
+		t.Fatalf("first publish: holder received dedupe %q, want it with the forward prefix", forwarded.DedupeKey)
+	}
+
+	publish("re-publish after delivery", http.StatusOK)
+	noFurtherFrame(t, harness.client.Conn, "ses_slow", forwards)
+	noException(t, probe)
+	if !strings.Contains(harness.logs.String(), `"delivery_status":"dedupe"`) {
+		t.Fatalf("expected a dedupe log line:\n%s", harness.logs.String())
+	}
+}
+
+func TestPublishHandler_SourceFieldWithNATS(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	state := &listenerDeps{client: client}
+	handler := publishHandler(state, logging.New("test"))
+
+	cases := []struct {
+		name       string
+		body       string
+		wantSource string
+	}{
+		{
+			name:       "defaults to agent when source omitted",
+			body:       `{"topic":"notifications.team.acme-widgets.source","message":"hello"}`,
+			wantSource: "agent",
+		},
+		{
+			name:       "defaults to agent when source empty",
+			body:       `{"source":"","topic":"notifications.team.acme-widgets.source","message":"hello"}`,
+			wantSource: "agent",
+		},
+		{
+			name: "refuses legion-daemon source, which only a Legion daemon's own NATS connection writes",
+			body: `{"source":"legion-daemon","topic":"notifications.team.acme-widgets.pr","message":"{}"}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			handler.ServeHTTP(rr, req)
+
+			if tc.wantSource == "" {
+				requireRefusalNaming(t, "a publish as "+tc.body, rr.Code, rr.Body.String(), http.StatusBadRequest, "source")
+				return
+			}
+			if rr.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d (body: %s)", rr.Code, rr.Body.String())
+			}
+			var env contracts.Envelope
+			if err := json.NewDecoder(rr.Body).Decode(&env); err != nil {
+				t.Fatalf("failed to decode response: %v", err)
+			}
+			if env.Source != tc.wantSource {
+				t.Fatalf("expected source %q, got %q", tc.wantSource, env.Source)
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestSendHandler_RejectsEmptyTargetSession(t *testing.T) {
+	t.Parallel()
+	state := &listenerDeps{}
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/v1/messages/send",
+		strings.NewReader(`{"target_session":"","message":"hello"}`),
+	)
+	sendHandler(state, logging.New("test")).ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d (body: %s)", rr.Code, rr.Body.String())
+	}
+	if got := rr.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("Content-Type = %q, want application/json", got)
+	}
+	var response struct {
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
+		t.Fatalf("decode JSON error: %v", err)
+	}
+	if response.Error != "target_session is required" {
+		t.Fatalf("error = %q, want target_session is required", response.Error)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestSendHandler_RejectsInvalidSource(t *testing.T) {
+	t.Parallel()
+	state := &listenerDeps{}
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/v1/messages/send",
+		strings.NewReader(`{"source":"invalid","target_session":"ses_target","message":"hello"}`),
+	)
+	sendHandler(state, logging.New("test")).ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d (body: %s)", rr.Code, rr.Body.String())
+	}
+	if got := rr.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("Content-Type = %q, want application/json", got)
+	}
+	var response struct {
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
+		t.Fatalf("decode JSON error: %v", err)
+	}
+	const want = "source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch, dispatch-repair, legion-daemon"
+	if response.Error != want {
+		t.Fatalf("error = %q, want %q", response.Error, want)
+	}
+}
+
+func TestSendHandler_AcceptsHumanSource(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	registry, sessions := setupSessionsTest(t, nil, []string{"ses_target"})
+	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/v1/messages/send",
+		strings.NewReader(`{"source":"human","target_session":"ses_target","message":"hello"}`),
+	)
+	sendHandler(state, logging.New("test")).ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (body: %s)", rr.Code, rr.Body.String())
+	}
+	var envelope contracts.Envelope
+	if err := json.NewDecoder(rr.Body).Decode(&envelope); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if envelope.Source != "human" {
+		t.Fatalf("source = %q, want human", envelope.Source)
+	}
+}
+
+func deregisterHandler(sessions *session.SessionRegistry) http.HandlerFunc {
+	return deleteSessionHandler(holdRouteBounds(&listenerDeps{sessions: sessions}), logging.New("test"))
+}
+
+func TestDeleteSessionHandler_IsIdempotent(t *testing.T) {
+	t.Parallel()
+	_, sessions := setupSessionsTest(t, nil, []string{"ses_closed"})
+	handler := deregisterHandler(sessions)
+
+	for i := range 2 {
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodDelete, "/v1/sessions/ses_closed", nil)
+		handler.ServeHTTP(rr, req)
+
+		if rr.Code != http.StatusOK {
+			t.Fatalf("delete %d: expected 200, got %d (body: %s)", i+1, rr.Code, rr.Body.String())
+		}
+		if rr.Body.Len() != 0 {
+			t.Fatalf("delete %d: answered with a body: %s", i+1, rr.Body.String())
+		}
+	}
+	if _, err := sessions.Get("ses_closed"); err == nil {
+		t.Fatal("deleted session remains live")
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDeleteSessionHandler_DeletesTheSameClientInstancesRegistration(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionID  = "ses_instance_same"
+		instanceID = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
+	)
+	_, sessions := setupSessionsTest(t, nil, nil)
+	putSessionForInstance(t, sessions, sessionID, instanceID)
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodDelete, "/v1/sessions/"+sessionID+"?client_instance_id="+instanceID, nil)
+	deregisterHandler(sessions).ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (body: %s)", rr.Code, rr.Body.String())
+	}
+	if got := strings.TrimSpace(rr.Body.String()); got != `{"deleted":true}` {
+		t.Fatalf("body = %s, want {\"deleted\":true}", got)
+	}
+	if _, state := sessions.Lookup(sessionID); state != session.Gone {
+		t.Fatalf("the deleted session reads %s, want gone", state)
+	}
+}
+
+func TestDeleteSessionHandler_KeepsAnotherClientInstancesRegistration(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_instance_other"
+	_, sessions := setupSessionsTest(t, nil, nil)
+	putSessionForInstance(t, sessions, sessionID, "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2")
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(
+		http.MethodDelete,
+		"/v1/sessions/"+sessionID+"?client_instance_id=4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a",
+		nil,
+	)
+	deregisterHandler(sessions).ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (body: %s)", rr.Code, rr.Body.String())
+	}
+	var answer listenerwire.DeleteSessionResponse
+	if err := json.NewDecoder(rr.Body).Decode(&answer); err != nil {
+		t.Fatalf("decode the answer: %v", err)
+	}
+	if answer.Deleted == nil || *answer.Deleted || answer.Reason != "the registration belongs to another client instance" {
+		t.Fatalf("answer = %+v, want the registration kept with its reason", answer)
+	}
+	entry, err := sessions.Get(sessionID)
+	if err != nil {
+		t.Fatalf("the other client instance's registration is gone: %v", err)
+	}
+	if entry.ClientInstanceID != "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2" {
+		t.Fatalf("entry = %+v, want the other client instance's registration kept as it was", entry)
+	}
+}
+
+func TestDeleteSessionHandler_KeepsARegistrationWrittenAfterTheStopsMoment(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_relaunched_under_the_stop"
+	registrations := clocktest.New(time.Now())
+	_, sessions := setupSessionsTestAt(t, testnats.URL(t), registrations, nil, nil)
+	putSessionForInstance(t, sessions, sessionID, "")
+	dead, err := sessions.Get(sessionID)
+	if err != nil {
+		t.Fatalf("read the dead launch's registration: %v", err)
+	}
+	stop := dead.UpdatedAt
+	registrations.Advance(time.Millisecond)
+	putSessionForInstance(t, sessions, sessionID, "")
+	relaunched, err := sessions.Get(sessionID)
+	if err != nil {
+		t.Fatalf("read the relaunch's registration: %v", err)
+	}
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodDelete,
+		fmt.Sprintf("/v1/sessions/%s?if_not_registered_after=%d", sessionID, stop), nil)
+	deregisterHandler(sessions).ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (body: %s)", rr.Code, rr.Body.String())
+	}
+	var answer listenerwire.DeleteSessionResponse
+	if err := json.NewDecoder(rr.Body).Decode(&answer); err != nil {
+		t.Fatalf("decode the answer: %v", err)
+	}
+	if answer.Deleted == nil || *answer.Deleted || answer.Reason != "the registration was written after the moment the delete belongs to" {
+		t.Fatalf("answer = %+v, want the relaunch's registration kept with its reason", answer)
+	}
+	entry, err := sessions.Get(sessionID)
+	if err != nil {
+		t.Fatalf("the relaunch's registration is gone: %v", err)
+	}
+	if entry.UpdatedAt != relaunched.UpdatedAt {
+		t.Fatalf("the stored registration was written at %d, want the relaunch's %d", entry.UpdatedAt, relaunched.UpdatedAt)
+	}
+	if _, state := sessions.Lookup(sessionID); state != session.Live {
+		t.Fatalf("the relaunched session reads %s, want live", state)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDeleteSessionHandler_DeletesTheRegistrationTheStopsMomentCovers(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_dead_launch"
+	_, sessions := setupSessionsTest(t, nil, nil)
+	putSessionForInstance(t, sessions, sessionID, "")
+	dead, err := sessions.Get(sessionID)
+	if err != nil {
+		t.Fatalf("read the dead launch's registration: %v", err)
+	}
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodDelete,
+		fmt.Sprintf("/v1/sessions/%s?if_not_registered_after=%d", sessionID, dead.UpdatedAt), nil)
+	deregisterHandler(sessions).ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (body: %s)", rr.Code, rr.Body.String())
+	}
+	if got := strings.TrimSpace(rr.Body.String()); got != `{"deleted":true}` {
+		t.Fatalf("body = %s, want {\"deleted\":true}", got)
+	}
+	if _, state := sessions.Lookup(sessionID); state != session.Gone {
+		t.Fatalf("the deleted session reads %s, want gone", state)
+	}
+}
+
+func TestDeleteSessionHandler_RefusesAMomentThatIsNotMilliseconds(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_bad_moment"
+	_, sessions := setupSessionsTest(t, nil, nil)
+	putSessionForInstance(t, sessions, sessionID, "")
+
+	for _, asked := range []string{"just now", "0", "-1", "1762000000.5"} {
+		t.Run(asked, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodDelete,
+				"/v1/sessions/"+sessionID+"?if_not_registered_after="+url.QueryEscape(asked), nil)
+			deregisterHandler(sessions).ServeHTTP(rr, req)
+
+			if rr.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400, got %d (body: %s)", rr.Code, rr.Body.String())
+			}
+			if !strings.Contains(rr.Body.String(), "if_not_registered_after") {
+				t.Fatalf("body = %s, want a refusal naming the parameter", rr.Body.String())
+			}
+			if _, err := sessions.Get(sessionID); err != nil {
+				t.Fatalf("the refused request deleted the registration: %v", err)
+			}
+		})
+	}
+}
+
+func putSessionForInstance(t *testing.T, sessions *session.SessionRegistry, sessionID, instanceID string) {
+	t.Helper()
+	if err := sessions.Put(sessionID, session.SessionEntry{
+		SelfSubscribed:   true,
+		MachineID:        "test-machine",
+		Dir:              "/test/" + sessionID,
+		ClientInstanceID: instanceID,
+	}); err != nil {
+		t.Fatalf("put session entry for %s: %v", sessionID, err)
+	}
+}
+
+func TestDeleteSessionHandler_RejectsOtherMethods(t *testing.T) {
+	t.Parallel()
+	_, sessions := setupSessionsTest(t, nil, nil)
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/sessions/ses_closed", nil)
+	deregisterHandler(sessions).ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405, got %d", rr.Code)
+	}
+}
+
+func TestIsValidRole(t *testing.T) {
+	t.Parallel()
+	valid := []string{"legion-controller", "pi_dev", "r2d2", "a"}
+	for _, role := range valid {
+		if !roles.Valid(role) {
+			t.Fatalf("expected role %q to be valid", role)
+		}
+	}
+
+	invalid := []string{"", "Legion", "-bad", "bad.role", "bad role"}
+	for _, role := range invalid {
+		if roles.Valid(role) {
+			t.Fatalf("expected role %q to be invalid", role)
+		}
+	}
+}
+
+const stagedAhead = 24 * time.Hour
+
+func TestSessionHealthFields_PopulatedAfterReady(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionTTL(stagedAhead))
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	waitForSessions(t, sessions)
+	if err := sessions.Put("ses_health", session.SessionEntry{SelfSubscribed: true, MachineID: "m1"}); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+
+	fields := sessionHealthFields(sessions)
+	if !fields.SessionCacheReady {
+		t.Fatalf("expected session_cache_ready true, got %v", fields.SessionCacheReady)
+	}
+	if fields.SessionCacheSize != 1 {
+		t.Fatalf("expected session_cache_size 1, got %v", fields.SessionCacheSize)
+	}
+	if fields.SessionWatchError != "" {
+		t.Fatalf("expected empty session_watch_error, got %q", fields.SessionWatchError)
+	}
+}
+
+func TestRoleSetHandler_Validation(t *testing.T) {
+	t.Parallel()
+	registry := setupAdminTestRegistry(t, nil)
+	state := &listenerDeps{registry: registry}
+	handler := roleSetHandler(state, "test-machine", logging.New("test"))
+
+	cases := []struct {
+		name       string
+		body       string
+		wantStatus int
+		wantSubstr string
+	}{
+		{
+			name:       "empty session id",
+			body:       `{"session_id":"","role":"legion-controller"}`,
+			wantStatus: http.StatusBadRequest,
+			wantSubstr: "session_id is required",
+		},
+		{
+			name:       "empty role",
+			body:       `{"session_id":"ses_1","role":""}`,
+			wantStatus: http.StatusBadRequest,
+			wantSubstr: "role is required",
+		},
+		{
+			name:       "invalid role",
+			body:       `{"session_id":"ses_1","role":"Legion"}`,
+			wantStatus: http.StatusBadRequest,
+			wantSubstr: "role must match ^[a-z0-9][a-z0-9_-]*$",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("expected %d, got %d: %s", tc.wantStatus, rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), tc.wantSubstr) {
+				t.Fatalf("expected body to contain %q, got %q", tc.wantSubstr, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestRoleSetHandler_SetsRole(t *testing.T) {
+	t.Parallel()
+	registrations := clocktest.New(time.Now())
+	registry, sessions := setupSessionsTestAt(t, testnats.URL(t), registrations, nil, nil)
+	state := withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions})
+	handler := roleSetHandler(state, "test-machine", logging.New("test"))
+	if err := sessions.Put("ses_role", session.SessionEntry{MachineID: "test-machine"}); err != nil {
+		t.Fatalf("register role session: %v", err)
+	}
+	if _, err := registry.Upsert(store.Interest{SessionID: "ses_role", MachineID: "test-machine"}, nil); err != nil {
+		t.Fatalf("register role session's interest row: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(`{"session_id":"ses_role","role":"legion-controller"}`))
+	req.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var item store.Interest
+	if err := json.NewDecoder(rec.Body).Decode(&item); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if item.SessionID != "ses_role" {
+		t.Fatalf("expected session ses_role, got %s", item.SessionID)
+	}
+	if item.MachineID != "test-machine" {
+		t.Fatalf("expected machine test-machine, got %s", item.MachineID)
+	}
+	if len(item.Topics) != 1 || item.Topics[0] != "notifications.role.legion-controller" {
+		t.Fatalf("expected role topic, got %v", item.Topics)
+	}
+
+	persisted, err := registry.Get(context.Background(), "ses_role")
+	if err != nil {
+		t.Fatalf("Get failed: %v", err)
+	}
+	if len(persisted.Topics) != 1 || persisted.Topics[0] != "notifications.role.legion-controller" {
+		t.Fatalf("expected persisted role topic, got %v", persisted.Topics)
+	}
+
+	registered, err := sessions.Get("ses_role")
+	if err != nil {
+		t.Fatalf("registered role session missing after claim: %v", err)
+	}
+	if !registered.SelfSubscribed {
+		t.Fatal("role claim session registration is not self-subscribed")
+	}
+	firstUpdatedAt := registered.UpdatedAt
+	registrations.Advance(time.Millisecond)
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(`{"session_id":"ses_role","role":"legion-controller"}`))
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected re-claim 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	refreshed, err := sessions.Get("ses_role")
+	if err != nil {
+		t.Fatalf("read re-claimed session: %v", err)
+	}
+	if refreshed.UpdatedAt <= firstUpdatedAt {
+		t.Fatalf("re-claim did not refresh session heartbeat: first=%d refreshed=%d", firstUpdatedAt, refreshed.UpdatedAt)
+	}
+}
+
+func setupAdminTestRegistry(t *testing.T, interests map[string][]string) *store.Registry {
+	t.Helper()
+	client := setupPublishTestClient(t)
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("failed to create registry: %v", err)
+	}
+	for sessionID, topics := range interests {
+		allTopics := append([]string{contracts.LegacyAgentSubject(sessionID)}, topics...)
+		if _, err := registry.Upsert(store.Interest{
+			SessionID: sessionID,
+			MachineID: "test-machine",
+			Dir:       "/test",
+		}, allTopics); err != nil {
+			t.Fatalf("failed to upsert interest for %s: %v", sessionID, err)
+		}
+	}
+	return registry
+}
+
+func TestAdminInterestsHandler_GetAnswers404OnlyForAnUnknownSession(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("failed to create registry: %v", err)
+	}
+	if _, err := registry.Upsert(store.Interest{SessionID: "ses_known", MachineID: "test-machine", Dir: "/test"}, []string{contracts.LegacyAgentSubject("ses_known")}); err != nil {
+		t.Fatalf("failed to upsert interest: %v", err)
+	}
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("failed to create session registry: %v", err)
+	}
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
+	get := func(sessionID string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/interests/"+sessionID, nil))
+		return rec
+	}
+
+	if rec := get("ses_unknown"); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown session with NATS up: status %d %s, want 404", rec.Code, rec.Body.String())
+	}
+
+	testwait.Eventually(t, "the watcher to cache ses_known", func() bool {
+		return get("ses_known").Code == http.StatusOK
+	})
+	bustest.Close(t, client)
+	if rec := get("ses_known"); rec.Code != http.StatusOK {
+		t.Fatalf("cached session with NATS down: status %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if rec := get("ses_unknown"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unknown session with NATS down: status %d %s, want 503", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAdminInterestsHandler_DeleteBySession(t *testing.T) {
+	t.Parallel()
+	registry, sessions := setupSessionsTest(t, map[string][]string{
+		"ses_delete_target": {"notifications.test.>"},
+	}, nil)
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
+
+	req := httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_delete_target", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	interest, err := registry.Get(context.Background(), "ses_delete_target")
+	if err != nil || interest.SessionID != "ses_delete_target" || len(interest.Topics) != 0 {
+		t.Fatalf("the interest registry reads ses_delete_target as %+v (%v) after the DELETE, want its record with no topics", interest, err)
+	}
+}
+
+func TestAdminInterestsHandler_DeleteIdempotent(t *testing.T) {
+	t.Parallel()
+	registry, sessions := setupSessionsTest(t, nil, nil)
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
+
+	req := httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_nonexistent", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 for non-existent session, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAdminInterestsHandler_MethodNotAllowed(t *testing.T) {
+	t.Parallel()
+	registry, sessions := setupSessionsTest(t, nil, nil)
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/interests/", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405, got %d", rec.Code)
+	}
+}
+
+type interestRowLastSeen struct {
+	SessionID string `json:"session_id"`
+	UpdatedAt int64  `json:"updated_at"`
+	LastSeen  *int64 `json:"last_seen"`
+}
+
+func setupInterestLastSeenTest(t *testing.T, interests []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
+	t.Helper()
+	client := setupPublishTestClient(t)
+	rowsWritten := time.Now().Add(-3 * time.Minute)
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(func() time.Time { return rowsWritten }))
+	if err != nil {
+		t.Fatalf("failed to create registry: %v", err)
+	}
+	waitForRegistry(t, registry)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{session.WithSessionReplicas(1), session.WithSessionClock(clocktest.New(time.Now()).Now)}, options...)...)
+	if err != nil {
+		t.Fatalf("failed to create session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	waitForSessions(t, sessions)
+	for _, sessionID := range interests {
+		if _, err := registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine", Dir: "/test/" + sessionID}, []string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
+			t.Fatalf("failed to upsert interest for %s: %v", sessionID, err)
+		}
+	}
+	testwait.Until(t, fmt.Sprintf("the interest cache to hold every one of the %d rows", len(interests)), func() (string, bool) {
+		listed, err := registry.List()
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%d rows", len(listed)), len(listed) == len(interests)
+	})
+	return registry, sessions
+}
+
+func heartbeat(t *testing.T, sessions *session.SessionRegistry, sessionID string) int64 {
+	t.Helper()
+	if err := sessions.Put(sessionID, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + sessionID}); err != nil {
+		t.Fatalf("failed to put session entry for %s: %v", sessionID, err)
+	}
+	entry, err := sessions.Get(sessionID)
+	if err != nil {
+		t.Fatalf("Get(%s) right after its heartbeat: %v", sessionID, err)
+	}
+	return entry.UpdatedAt
+}
+
+func listedInterestRows(t *testing.T, handler http.Handler) (list, single map[string]interestRowLastSeen) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/interests/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/interests/: status %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	var rows []interestRowLastSeen
+	if err := json.NewDecoder(rec.Body).Decode(&rows); err != nil {
+		t.Fatalf("decode GET /v1/interests/: %v", err)
+	}
+	list, single = map[string]interestRowLastSeen{}, map[string]interestRowLastSeen{}
+	for _, row := range rows {
+		list[row.SessionID] = row
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/interests/"+row.SessionID, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /v1/interests/%s: status %d %s, want 200", row.SessionID, rec.Code, rec.Body.String())
+		}
+		var one interestRowLastSeen
+		if err := json.NewDecoder(rec.Body).Decode(&one); err != nil {
+			t.Fatalf("decode GET /v1/interests/%s: %v", row.SessionID, err)
+		}
+		single[row.SessionID] = one
+	}
+	return list, single
+}
+
+func wantLastSeen(t *testing.T, route string, row interestRowLastSeen, want int64) {
+	t.Helper()
+	if row.LastSeen == nil || *row.LastSeen != want {
+		t.Fatalf("%s row for %s: last_seen %v, want the session's heartbeat %d (the row's updated_at is %d)", route, row.SessionID, row.LastSeen, want, row.UpdatedAt)
+	}
+	if row.UpdatedAt >= want {
+		t.Fatalf("%s row for %s: updated_at %d is not older than the heartbeat %d; the test proves nothing", route, row.SessionID, row.UpdatedAt, want)
+	}
+}
+
+func TestAdminInterestsHandler_RowsCarryALiveSessionsHeartbeat(t *testing.T) {
+	t.Parallel()
+	const live, unknown = "ses_heartbeat_live", "ses_heartbeat_unknown"
+	registry, sessions := setupInterestLastSeenTest(t, []string{live, unknown})
+	beat := heartbeat(t, sessions, live)
+
+	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil))
+	wantLastSeen(t, "GET /v1/interests/", list[live], beat)
+	wantLastSeen(t, "GET /v1/interests/"+live, single[live], beat)
+	for route, row := range map[string]interestRowLastSeen{"GET /v1/interests/": list[unknown], "GET /v1/interests/" + unknown: single[unknown]} {
+		if row.SessionID != unknown || row.LastSeen != nil {
+			t.Fatalf("%s row for %s = %+v, want it listed with no last_seen", route, unknown, row)
+		}
+	}
+}
+
+func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testing.T) {
+	t.Parallel()
+	const expired = "ses_heartbeat_expired"
+	registryClock := clocktest.Held()
+	registry, sessions := setupInterestLastSeenTest(t, []string{expired},
+		session.WithSessionTTL(stagedAhead), session.WithLastSeenRetention(3*stagedAhead), session.WithSessionClock(registryClock.Now))
+	beat := heartbeat(t, sessions, expired)
+	registryClock.Advance(stagedAhead + time.Millisecond)
+	if entry, err := sessions.Get(expired); err == nil {
+		t.Fatalf("the session reads %+v a TTL past its heartbeat, want it expired from the cache", entry)
+	}
+	registryClock.Advance(stagedAhead + time.Millisecond)
+
+	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil))
+	wantLastSeen(t, "GET /v1/interests/", list[expired], beat)
+	wantLastSeen(t, "GET /v1/interests/"+expired, single[expired], beat)
+}
+
+func setupSessionsTest(t *testing.T, interests map[string][]string, live []string) (*store.Registry, *session.SessionRegistry) {
+	t.Helper()
+	return setupSessionsTestAt(t, testnats.URL(t), clocktest.New(time.Now()), interests, live)
+}
+
+func setupSessionsTestOn(t *testing.T, uri string, interests map[string][]string, live []string) (*store.Registry, *session.SessionRegistry) {
+	t.Helper()
+	return setupSessionsTestAt(t, uri, clocktest.New(time.Now()), interests, live)
+}
+
+func setupSessionsTestAt(t *testing.T, uri string, clock *clocktest.Fake, interests map[string][]string, live []string, roleWatch ...kvwatch.Option) (*store.Registry, *session.SessionRegistry) {
+	t.Helper()
+	client := setupPublishTestClientOn(t, uri)
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithClock(clock.Now),
+		store.WithRoleClaimWatch(roleWatch...))
+	if err != nil {
+		t.Fatalf("failed to create registry: %v", err)
+	}
+	waitForRegistry(t, registry)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
+		session.WithSessionReplicas(1),
+		session.WithSessionRequestWait(untilGiveUp(t)),
+		session.WithSessionClock(clock.Now))
+	if err != nil {
+		t.Fatalf("failed to create session registry: %v", err)
+	}
+	waitForSessions(t, sessions)
+	interestKV, err := client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatalf("open the interest bucket: %v", err)
+	}
+	for sessionID, topics := range interests {
+		allTopics := slices.Compact(slices.Sorted(slices.Values(append([]string{contracts.LegacyAgentSubject(sessionID)}, topics...))))
+		row, err := json.Marshal(store.Interest{
+			SessionID: sessionID,
+			MachineID: "test-machine",
+			Dir:       "/test/" + sessionID,
+			Topics:    allTopics,
+			UpdatedAt: time.Now().UnixMilli(),
+		})
+		if err != nil {
+			t.Fatalf("encode interest for %s: %v", sessionID, err)
+		}
+		if _, err := interestKV.Put(sessionID, row); err != nil {
+			t.Fatalf("failed to store interest for %s: %v", sessionID, err)
+		}
+		if _, err := registry.Get(context.Background(), sessionID); err != nil {
+			t.Fatalf("failed to read back interest for %s: %v", sessionID, err)
+		}
+	}
+	for _, sessionID := range live {
+		if err := sessions.Put(sessionID, session.SessionEntry{
+			SelfSubscribed: true,
+			MachineID:      "test-machine",
+			Dir:            "/test/" + sessionID,
+		}); err != nil {
+			t.Fatalf("failed to put session entry for %s: %v", sessionID, err)
+		}
+	}
+	return registry, sessions
+}
+
+func claimRoles(t *testing.T, registry *store.Registry, sessionID string, roles ...string) {
+	t.Helper()
+	for _, role := range roles {
+		if _, _, err := registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", Role: role}); err != nil {
+			t.Fatalf("claim %s for %s: %v", role, sessionID, err)
+		}
+	}
+}
+
+func waitForRegistry(t *testing.T, registry *store.Registry) {
+	t.Helper()
+	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for the registry's caches: %v", err)
+	}
+}
+
+func waitForSessions(t *testing.T, sessions *session.SessionRegistry) {
+	t.Helper()
+	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for the session registry's cache: %v", err)
+	}
+}
+
+func TestSessionsHandler_IncludesTitle(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("failed to create registry: %v", err)
+	}
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(clocktest.New(time.Now()).Now))
+	if err != nil {
+		t.Fatalf("failed to create session registry: %v", err)
+	}
+	if _, err := registry.Upsert(store.Interest{
+		SessionID: "ses_titled",
+		MachineID: "test-machine",
+		Dir:       "/test/ses_titled",
+	}, []string{contracts.LegacyAgentSubject("ses_titled")}); err != nil {
+		t.Fatalf("failed to upsert interest: %v", err)
+	}
+	if err := sessions.Put("ses_titled", session.SessionEntry{
+		SelfSubscribed: true,
+		MachineID:      "test-machine",
+		Dir:            "/test/ses_titled",
+		Title:          "My Session Title",
+	}); err != nil {
+		t.Fatalf("failed to put session entry: %v", err)
+	}
+	waitForRegistry(t, registry)
+	waitForSessions(t, sessions)
+	testwait.Until(t, "the session copy to hold ses_titled and the interest copy its row", func() (string, bool) {
+		entry, sessionErr := sessions.Get("ses_titled")
+		interest, cached := registry.Cached("ses_titled")
+		return fmt.Sprintf("session %+v (%v), interest %+v (cached %t)", entry, sessionErr, interest, cached), sessionErr == nil && cached
+	})
+
+	handler := sessionsHandler(registry, sessions, nil, nil)
+	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var items []listenerwire.SessionInfo
+	if err := json.NewDecoder(rec.Body).Decode(&items); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("expected 1 session, got %d", len(items))
+	}
+	if items[0].Title != "My Session Title" {
+		t.Fatalf("expected title 'My Session Title', got %q", items[0].Title)
+	}
+}
+
+func TestSubscribeHandler_RejectsEmptySessionID(t *testing.T) {
+	t.Parallel()
+	registry, sessions := setupSessionsTest(t, nil, nil)
+	state := &listenerDeps{registry: registry, sessions: sessions}
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/v1/interests/subscribe",
+		strings.NewReader(`{"session_id":"","topics":["notifications.test.>"],"self_subscribed":true}`),
+	)
+	subscribeHandler(state, "test-machine", logging.New("test")).ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("expected status 400, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if got := recorder.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("Content-Type = %q, want application/json", got)
+	}
+	var response struct {
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
+		t.Fatalf("decode JSON error: %v", err)
+	}
+	if response.Error != "session_id is required" {
+		t.Fatalf("error = %q, want session_id is required", response.Error)
+	}
+}
+
+func TestSubscribeHandler_StoresSelfSubscribedSessionWithoutPort(t *testing.T) {
+	t.Parallel()
+	registry, sessions := setupSessionsTest(t, nil, nil)
+	state := onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now()))
+	handler := subscribeHandler(state, "test-machine", logging.New("test"))
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/v1/interests/subscribe",
+		strings.NewReader(consumerRegistration("ses_omp", "e", "notifications.agent.ses_omp")),
+	)
+
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	entry, err := sessions.Get("ses_omp")
+	if err != nil {
+		t.Fatalf("get stored session: %v", err)
+	}
+	if entry.Port != 0 || !entry.SelfSubscribed {
+		t.Fatalf("expected portless self-subscribed session, got %+v", entry)
+	}
+}
+
+func TestSessionsHandler_ReportsSelfSubscribedSession(t *testing.T) {
+	t.Parallel()
+	registry, sessions := setupSessionsTest(t, map[string][]string{
+		"ses_omp": {"notifications.test.>"},
+	}, nil)
+	if err := sessions.Put("ses_omp", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
+		t.Fatalf("register self-subscribed session: %v", err)
+	}
+	handler := sessionsHandler(registry, sessions, nil, nil)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var payload []map[string]any
+	if err := json.NewDecoder(recorder.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode sessions response: %v", err)
+	}
+	if len(payload) != 1 {
+		t.Fatalf("expected one session, got %d", len(payload))
+	}
+	selfSubscribed, ok := payload[0]["self_subscribed"].(bool)
+	if !ok || !selfSubscribed {
+		t.Fatalf("expected self_subscribed session, got %#v", payload[0])
+	}
+}
+
+func TestSessionsHandler_MethodNotAllowed(t *testing.T) {
+	t.Parallel()
+	handler := sessionsHandler(nil, nil, nil, nil)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/sessions", nil)
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405, got %d", rec.Code)
+	}
+}
+
+func TestSessionsHandler_EmptyList(t *testing.T) {
+	t.Parallel()
+	registry, sessions := setupSessionsTest(t, nil, nil)
+	handler := sessionsHandler(registry, sessions, nil, nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var items []listenerwire.SessionInfo
+	if err := json.NewDecoder(rec.Body).Decode(&items); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("expected 0 sessions, got %d", len(items))
+	}
+}
+
+func TestSessionsHandler_OnlyLiveSessions(t *testing.T) {
+	t.Parallel()
+	registry, sessions := setupSessionsTest(t,
+		map[string][]string{
+			"ses_live": {"notifications.test.>"},
+			"ses_dead": {"notifications.github.>"},
+		},
+		[]string{"ses_live"},
+	)
+	handler := sessionsHandler(registry, sessions, nil, nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var items []listenerwire.SessionInfo
+	if err := json.NewDecoder(rec.Body).Decode(&items); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("expected 1 live session, got %d", len(items))
+	}
+	if items[0].SessionID != "ses_live" {
+		t.Fatalf("expected ses_live, got %s", items[0].SessionID)
+	}
+	if items[0].Port != 0 {
+		t.Fatalf("expected port 0, got %d", items[0].Port)
+	}
+	if len(items[0].Topics) == 0 {
+		t.Fatal("expected ses_live to have topics from interests")
+	}
+}
+
+func TestSessionsHandler_NoInterestsData(t *testing.T) {
+	t.Parallel()
+	registry, sessions := setupSessionsTest(t,
+		nil,
+		[]string{"ses_orphan"},
+	)
+	handler := sessionsHandler(registry, sessions, nil, nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var items []listenerwire.SessionInfo
+	if err := json.NewDecoder(rec.Body).Decode(&items); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("expected 1 session, got %d", len(items))
+	}
+	if items[0].Port != 0 {
+		t.Fatalf("expected port 0, got %d", items[0].Port)
+	}
+	if len(items[0].Topics) != 0 {
+		t.Fatalf("expected no topics for orphan session, got %v", items[0].Topics)
+	}
+}
+
+func TestIdempotencyKey_BackwardsCompat(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	state := &listenerDeps{client: client}
+	handler := publishHandler(state, logging.New("test"))
+
+	rr1 := httptest.NewRecorder()
+	req1 := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"notifications.team.acme-widgets.backwards","message":"hello"}`))
+	req1.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(rr1, req1)
+
+	if rr1.Code != http.StatusOK {
+		t.Fatalf("first request failed: expected 200, got %d (body: %s)", rr1.Code, rr1.Body.String())
+	}
+	var env1 contracts.Envelope
+	if err := json.NewDecoder(rr1.Body).Decode(&env1); err != nil {
+		t.Fatalf("failed to decode first response: %v", err)
+	}
+
+	rr2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"notifications.team.acme-widgets.backwards","message":"hello"}`))
+	req2.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(rr2, req2)
+
+	if rr2.Code != http.StatusOK {
+		t.Fatalf("second request failed: expected 200, got %d (body: %s)", rr2.Code, rr2.Body.String())
+	}
+	var env2 contracts.Envelope
+	if err := json.NewDecoder(rr2.Body).Decode(&env2); err != nil {
+		t.Fatalf("failed to decode second response: %v", err)
+	}
+
+	if env1.DedupeKey == env2.DedupeKey {
+		t.Fatalf("expected different DedupeKeys when no idempotency_key provided, got same: %q", env1.DedupeKey)
+	}
+	if !strings.HasPrefix(env1.DedupeKey, "publish.") {
+		t.Fatalf("expected DedupeKey to start with 'publish.', got %q", env1.DedupeKey)
+	}
+}
+
+func TestDurableConsumerRestart(t *testing.T) {
+	t.Parallel()
+	publisher, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, append([]bus.ConnectOption{bus.WithReplicas(1)}, eventPublisherBounds(t)...)...)
+	if err != nil {
+		t.Fatalf("failed to connect publisher bus: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, publisher) })
+	firstListener, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("failed to connect first listener bus: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, firstListener) })
+
+	consumer := "listener-durable-restart-test"
+	_ = publisher.JS().DeleteConsumer(bus.Stream, consumer)
+
+	var (
+		mu        sync.Mutex
+		delivered []string
+	)
+	handler := func(msg *natsgo.Msg) {
+		var item contracts.Envelope
+		if err := json.Unmarshal(msg.Data, &item); err != nil {
+			t.Errorf("failed to decode envelope: %v", err)
+			_ = msg.Ack()
+			return
+		}
+		mu.Lock()
+		delivered = append(delivered, item.EventID)
+		mu.Unlock()
+		_ = msg.Ack()
+	}
+
+	_, err = startListenerSubscription(t.Context(), firstListener, consumer, handler, nil)
+	if err != nil {
+		t.Fatalf("first subscribe failed: %v", err)
+	}
+	freshInfo, err := publisher.JS().ConsumerInfo(bus.Stream, consumer)
+	if err != nil {
+		t.Fatalf("read fresh consumer: %v", err)
+	}
+	if freshInfo.Config.InactiveThreshold != consumerInactiveThreshold {
+		t.Fatalf("fresh consumer inactive threshold = %v, want %v", freshInfo.Config.InactiveThreshold, consumerInactiveThreshold)
+	}
+
+	first := contracts.Envelope{
+		EventID:        "evt-restart-1",
+		Source:         "test",
+		SourceEventID:  "src-restart-1",
+		Topic:          "notifications.github.acme.widgets.restart",
+		DedupeKey:      "dedupe-restart-1",
+		IssuedAt:       contracts.NowMillis(),
+		PayloadSummary: "first",
+		TraceID:        "trace-restart-1",
+	}
+	if err := publisher.Publish(first); err != nil {
+		t.Fatalf("publish first failed: %v", err)
+	}
+
+	testwait.Until(t, "the first delivery before the restart", func() (string, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		return fmt.Sprintf("%d deliveries: %v", len(delivered), delivered), len(delivered) >= 1
+	})
+	mu.Lock()
+	firstCount := len(delivered)
+	mu.Unlock()
+	if firstCount != 1 {
+		t.Fatalf("expected first delivery before restart, got %d", firstCount)
+	}
+
+	bustest.Close(t, firstListener)
+	awaitPushBound(t, publisher, consumer, false, "the durable consumer to be released once the first listener closed")
+
+	second := contracts.Envelope{
+		EventID:        "evt-restart-2",
+		Source:         "test",
+		SourceEventID:  "src-restart-2",
+		Topic:          "notifications.github.acme.widgets.restart",
+		DedupeKey:      "dedupe-restart-2",
+		IssuedAt:       contracts.NowMillis(),
+		PayloadSummary: "second",
+		TraceID:        "trace-restart-2",
+	}
+	third := contracts.Envelope{
+		EventID:        "evt-restart-3",
+		Source:         "test",
+		SourceEventID:  "src-restart-3",
+		Topic:          "notifications.github.acme.widgets.restart",
+		DedupeKey:      "dedupe-restart-3",
+		IssuedAt:       contracts.NowMillis(),
+		PayloadSummary: "third",
+		TraceID:        "trace-restart-3",
+	}
+	if err := publisher.Publish(second); err != nil {
+		t.Fatalf("publish second failed: %v", err)
+	}
+	if err := publisher.Publish(third); err != nil {
+		t.Fatalf("publish third failed: %v", err)
+	}
+
+	secondListener, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("failed to connect second listener bus: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, secondListener) })
+
+	resub, err := startListenerSubscription(t.Context(), secondListener, consumer, handler, nil)
+	if err != nil {
+		t.Fatalf("second subscribe failed: %v", err)
+	}
+	defer resub.Unsubscribe()
+
+	testwait.Until(t, "the durable consumer to resume the pending messages after the restart", func() (string, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		return fmt.Sprintf("%d deliveries: %v", len(delivered), delivered), len(delivered) >= 3
+	})
+
+	mu.Lock()
+	got := append([]string(nil), delivered...)
+	mu.Unlock()
+	if len(got) != 3 {
+		t.Fatalf("expected durable consumer to resume pending messages after restart, got %d deliveries: %v", len(got), got)
+	}
+}
+
+func TestDurableConsumerSurvivesUnsubscribe(t *testing.T) {
+	t.Parallel()
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect bus: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+
+	consumer := "listener-survives-unsubscribe"
+	_ = client.JS().DeleteConsumer(bus.Stream, consumer)
+	t.Cleanup(func() { _ = client.JS().DeleteConsumer(bus.Stream, consumer) })
+
+	sub, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)
+	if err != nil {
+		t.Fatalf("subscribe failed: %v", err)
+	}
+	if err := sub.Unsubscribe(); err != nil {
+		t.Fatalf("unsubscribe failed: %v", err)
+	}
+	info, err := client.JS().ConsumerInfo(bus.Stream, consumer)
+	if err != nil {
+		t.Fatalf("consumer was deleted by unsubscribe of its own subscription: %v", err)
+	}
+	if info.Config.InactiveThreshold != consumerInactiveThreshold {
+		t.Fatalf("consumer inactive threshold = %v, want %v", info.Config.InactiveThreshold, consumerInactiveThreshold)
+	}
+
+	resub, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)
+	if err != nil {
+		t.Fatalf("rebind after unsubscribe failed: %v", err)
+	}
+	_ = resub.Unsubscribe()
+}
+
+func TestASettingNATSCannotChangeOnTheListenerDurableIsRefused(t *testing.T) {
+	t.Parallel()
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect bus: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	for _, tc := range []struct {
+		name     string
+		settings []string
+		apply    func(*natsgo.ConsumerConfig)
+	}{
+		{name: "heartbeat", settings: []string{"heartbeat"}, apply: func(c *natsgo.ConsumerConfig) { c.Heartbeat = 5 * time.Second }},
+		{name: "ack-policy", settings: []string{"ack policy"}, apply: func(c *natsgo.ConsumerConfig) { c.AckPolicy = natsgo.AckAllPolicy }},
+		{name: "both", settings: []string{"heartbeat", "ack policy"}, apply: func(c *natsgo.ConsumerConfig) {
+			c.Heartbeat = 5 * time.Second
+			c.AckPolicy = natsgo.AckAllPolicy
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			consumer := "listener-refused-" + tc.name
+			_ = client.JS().DeleteConsumer(bus.Stream, consumer)
+			t.Cleanup(func() { _ = client.JS().DeleteConsumer(bus.Stream, consumer) })
+			config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: natsgo.NewInbox()}
+			applyListenerConsumerPolicy(&config, bus.StreamSubjects())
+			config.AckWait = 30 * time.Second
+			tc.apply(&config)
+			created, err := client.JS().AddConsumer(bus.Stream, &config)
+			if err != nil {
+				t.Fatalf("add a durable with a %v the policy forbids: %v", tc.settings, err)
+			}
+
+			sub, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)
+			if err == nil {
+				_ = sub.Unsubscribe()
+				t.Fatalf("the listener bound a durable whose %v the policy forbids", tc.settings)
+			}
+			if !strings.Contains(err.Error(), consumer) {
+				t.Fatalf("refusal = %q, want it to name the consumer", err)
+			}
+			for _, setting := range tc.settings {
+				if !strings.Contains(err.Error(), setting) {
+					t.Fatalf("refusal = %q, want it to name every setting it refuses: %v", err, tc.settings)
+				}
+			}
+			info, err := client.JS().ConsumerInfo(bus.Stream, consumer)
+			if err != nil {
+				t.Fatalf("the refused durable is gone: %v", err)
+			}
+			if !info.Created.Equal(created.Created) {
+				t.Fatalf("the refused durable was recreated at %s, want the original from %s", info.Created, created.Created)
+			}
+			if info.Config.AckWait != 30*time.Second {
+				t.Fatalf("the refused durable's ack wait = %s, want its own 30s: a refused durable was corrected", info.Config.AckWait)
+			}
+		})
+	}
+}
+
+func TestARefusedDurableStopsTheListenerAtOnce(t *testing.T) {
+	t.Parallel()
+	client := setupTestNATS(t)
+	consumer := "listener-refused-durable-startup"
+	config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: natsgo.NewInbox()}
+	applyListenerConsumerPolicy(&config, bus.StreamSubjects())
+	config.Heartbeat = 5 * time.Second
+	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
+		t.Fatalf("add a durable with a heartbeat: %v", err)
+	}
+
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), client.Conn.ConnectedUrl(), "refused-durable-startup", githubWebhookEnv...)
+	listener.WaitExit(t, "meeting a refused durable")
+	output := listener.Output
+	if code := listener.Cmd.ProcessState.ExitCode(); code != 1 {
+		t.Fatalf("exit code = %d, want 1:\n%s", code, output.String())
+	}
+	if strings.Contains(output.String(), "subscribe failed, retrying") {
+		t.Fatalf("the listener retried a refused durable:\n%s", output.String())
+	}
+	if !strings.Contains(output.String(), consumer) || !strings.Contains(output.String(), "heartbeat") {
+		t.Fatalf("the listener's output does not name the refused durable and its heartbeat:\n%s", output.String())
+	}
+	if strings.Contains(output.String(), "envoy-listener /v1 open") {
+		t.Fatalf("the listener opened /v1 before it refused the durable:\n%s", output.String())
+	}
+	for _, bucket := range []string{bus.InterestBucket, bus.SessionBucket, bus.CIStateBucket} {
+		if _, err := client.JS().KeyValue(bucket); !errors.Is(err, natsgo.ErrBucketNotFound) {
+			t.Fatalf("KV bucket %s after the refused start: %v, want not found: the refusal came after the cache warm-ups", bucket, err)
+		}
+	}
+}
+
+func TestRebuildingALostDurableConsumerReplacesItsSubscription(t *testing.T) {
+	t.Parallel()
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect bus: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	consumer := "listener-rebuild-replaces-subscription"
+	_ = client.JS().DeleteConsumer(bus.Stream, consumer)
+	t.Cleanup(func() { _ = client.JS().DeleteConsumer(bus.Stream, consumer) })
+
+	var deliveries atomic.Int32
+	handler := func(msg *natsgo.Msg) {
+		deliveries.Add(1)
+		_ = msg.Ack()
+	}
+	if _, err := startListenerSubscription(t.Context(), client, consumer, handler, nil); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	subscriptions := client.Conn.NumSubscriptions()
+	durableProbe := func() error {
+		_, err := client.JS().ConsumerInfo(bus.Stream, consumer)
+		return err
+	}
+	for rebuild := 1; rebuild <= 2; rebuild++ {
+		if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
+			t.Fatalf("rebuild %d: lose the durable consumer: %v", rebuild, err)
+		}
+		if err := rebuildListenerDependencies(context.Background(), client, nil, durableProbe, consumer, handler, nil, nil); err != nil {
+			t.Fatalf("rebuild %d: %v", rebuild, err)
+		}
+		if got := client.Conn.NumSubscriptions(); got != subscriptions {
+			t.Fatalf("rebuild %d: the connection carries %d subscriptions, want the %d it had before any rebuild", rebuild, got, subscriptions)
+		}
+	}
+
+	if _, err := client.JS().Publish("notifications.github.acme.widgets.push.branch.main", []byte(`{}`)); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	testwait.Eventually(t, "the rebuilt subscription to deliver", func() bool { return deliveries.Load() > 0 })
+}
+
+func TestBoundDurableConsumerIsNotStolen(t *testing.T) {
+	t.Parallel()
+	first, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect first bus: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, first) })
+
+	consumer := "listener-not-stolen"
+	_ = first.JS().DeleteConsumer(bus.Stream, consumer)
+
+	firstSub, err := startListenerSubscription(t.Context(), first, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)
+	if err != nil {
+		t.Fatalf("first subscribe failed: %v", err)
+	}
+	t.Cleanup(func() { _ = firstSub.Unsubscribe(); _ = first.JS().DeleteConsumer(bus.Stream, consumer) })
+	awaitPushBound(t, first, consumer, true, "the first listener's consumer to become push-bound")
+
+	second, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect second bus: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, second) })
+
+	_, err = startListenerSubscription(t.Context(), second, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)
+	if err == nil {
+		t.Fatal("second listener bound a consumer that was already push-bound")
+	}
+	if errors.Is(err, errListenerDurableRefused) {
+		t.Fatalf("a bind race was classified as a refusal, so startup would exit instead of retrying: %v", err)
+	}
+	info, err := first.JS().ConsumerInfo(bus.Stream, consumer)
+	if err != nil {
+		t.Fatalf("consumer disappeared after rejected second bind: %v", err)
+	}
+	if !info.PushBound {
+		t.Fatalf("first listener lost its binding after rejected second bind: %+v", info)
+	}
+}
+
+func durableHeldElsewhere(t *testing.T, uri, consumer string) (*bus.Client, *natsgo.Subscription) {
+	t.Helper()
+	old, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the old task: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, old) })
+	holder, err := startListenerSubscription(t.Context(), old, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)
+	if err != nil {
+		t.Fatalf("bind the durable as the old task: %v", err)
+	}
+	awaitPushBound(t, old, consumer, true, "the old task's durable to become push-bound")
+	return old, holder
+}
+
+func awaitPushBound(t *testing.T, client *bus.Client, consumer string, want bool, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		info, err := client.JS().ConsumerInfo(bus.Stream, consumer)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("push_bound=%t", info.PushBound), info.PushBound == want
+	})
+}
+
+func waitFor(t *testing.T, desc string, cond func() bool) {
+	t.Helper()
+	testwait.WithinPolling(t, listenerWaitBound(t), 50*time.Millisecond, desc, cond)
+}
+
+func listenerWaitBound(t *testing.T) time.Duration {
+	return testwait.Bounded(t, time.Minute, time.Second)
+}
+
+type bindOutcome struct {
+	bind durableBind
+	err  error
+}
+
+func startBind(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, interval, deadline time.Duration) <-chan bindOutcome {
+	done := make(chan bindOutcome, 1)
+	go func() {
+		bind, err := bindListenerDurable(ctx, clk, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() },
+			logging.NewWithWriter("test", io.Discard), interval, deadline, nil)
+		done <- bindOutcome{bind, err}
+	}()
+	return done
+}
+
+func awaitBindRetry(t *testing.T, clk *clocktest.Fake, done <-chan bindOutcome, at time.Time, what string) {
+	t.Helper()
+	testwait.Until(t, what+" armed for "+at.Format(time.RFC3339Nano), func() (string, bool) {
+		select {
+		case outcome := <-done:
+			t.Fatalf("the bind returned before %s was armed, after %d attempts having waited %s: %v", what, outcome.bind.attempts, outcome.bind.waited, outcome.err)
+		default:
+		}
+		armed := clk.Armed()
+		return fmt.Sprintf("%v armed, the fake at %v", armed, clk.Now()), slices.ContainsFunc(armed, at.Equal)
+	})
+}
+
+func TestBindListenerDurableBindsWithinOneIntervalOfRelease(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	const consumer = "listener-bind-on-release"
+	old, _ := durableHeldElsewhere(t, uri, consumer)
+	replacement, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the replacement: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, replacement) })
+
+	start := time.Now()
+	clk := clocktest.New(start)
+	done := startBind(context.Background(), clk, replacement, consumer, durableBindInterval, durableBindDeadline)
+	const refused = 6
+	for attempt := 1; attempt <= refused; attempt++ {
+		if attempt > 1 {
+			clk.Advance(durableBindInterval)
+		}
+		awaitBindRetry(t, clk, done, start.Add(time.Duration(attempt)*durableBindInterval),
+			fmt.Sprintf("the bind's retry wait an interval after its attempt %d, which the old task's binding refused", attempt))
+	}
+	select {
+	case outcome := <-done:
+		t.Fatalf("the replacement returned while the old task held the durable: %+v", outcome)
+	default:
+	}
+	bustest.Close(t, old)
+	awaitPushBound(t, replacement, consumer, false, "the server to release the old task's binding once the old task exited")
+	clk.Advance(durableBindInterval)
+	outcome := testwait.Receive(t, "the replacement to bind the released durable at its retry", done)
+	if outcome.err != nil {
+		t.Fatalf("bind after the old task's exit: %v", outcome.err)
+	}
+	if want := refused + 1; outcome.bind.attempts != want || outcome.bind.waited != refused*durableBindInterval {
+		t.Fatalf("the bind took %d attempts and waited %s, want %d in %s: the %d the old task's binding refused, each followed by one %s retry wait, and the one after its exit that bound",
+			outcome.bind.attempts, outcome.bind.waited, want, refused*durableBindInterval, refused, durableBindInterval)
+	}
+	if !replacement.SubOK() {
+		t.Fatal("SubOK is false after the bind")
+	}
+}
+
+func TestBindListenerDurableGivesUpAtTheDeadline(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	const consumer = "listener-bind-deadline"
+	old, holder := durableHeldElsewhere(t, uri, consumer)
+	replacement, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the replacement: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, replacement) })
+
+	const interval, deadline = 50 * time.Millisecond, 525 * time.Millisecond
+	const wantAttempts, wantWaited = 12, 525 * time.Millisecond
+	start := time.Now()
+	clk := clocktest.New(start)
+	done := startBind(context.Background(), clk, replacement, consumer, interval, deadline)
+	retries := []time.Duration{}
+	for retry := interval; retry < deadline; retry += interval {
+		retries = append(retries, retry)
+	}
+	retries = append(retries, deadline)
+	for _, retry := range retries {
+		awaitBindRetry(t, clk, done, start.Add(retry), fmt.Sprintf("the bind's retry wait %s after its start", retry))
+		clk.Set(start.Add(retry))
+	}
+	outcome := testwait.Receive(t, "the bind to give up at its deadline", done)
+	bind, err := outcome.bind, outcome.err
+	if !errors.Is(err, errListenerDurableBindExhausted) {
+		t.Fatalf("bind against a durable held past the deadline: %v, want errListenerDurableBindExhausted", err)
+	}
+	if !strings.Contains(err.Error(), "consumer is already bound to a subscription") {
+		t.Fatalf("the exhaustion %q does not carry the bind's own refusal", err)
+	}
+	if bind.attempts != wantAttempts || bind.waited != wantWaited {
+		t.Fatalf("the bind gave up after %d attempts in %s, want %d in exactly %s over the %s deadline: one at its start, one after each of its %d retry waits of %s, and one after the last wait, the %s the deadline left",
+			bind.attempts, bind.waited, wantAttempts, wantWaited, deadline, len(retries)-1, interval, deadline-retries[len(retries)-2])
+	}
+	if !holder.IsValid() {
+		t.Fatal("the old task's subscription is gone")
+	}
+	info, err := old.JS().ConsumerInfo(bus.Stream, consumer)
+	if err != nil || !info.PushBound {
+		t.Fatalf("the old task's durable after the replacement gave up: %+v %v, want still push-bound", info, err)
+	}
+	if replacement.SubOK() {
+		t.Fatal("SubOK reports a durable the replacement never bound")
+	}
+}
+
+func TestBindListenerDurableStopsWhenTheContextEnds(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	const consumer = "listener-bind-cancelled"
+	durableHeldElsewhere(t, uri, consumer)
+	replacement, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the replacement: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, replacement) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	start := time.Now()
+	clk := clocktest.New(start)
+	done := startBind(ctx, clk, replacement, consumer, durableBindInterval, durableBindDeadline)
+	clk.AwaitArmedAt(t, "the bind's retry wait after the attempt the old task's binding refused", start.Add(durableBindInterval))
+	cancel()
+	outcome := testwait.Receive(t, "the bind to return once its context ended", done)
+	if !errors.Is(outcome.err, context.Canceled) {
+		t.Fatalf("bind after the context ended: %v, want context.Canceled", outcome.err)
+	}
+	if outcome.bind.attempts != 1 || outcome.bind.waited != 0 {
+		t.Fatalf("the bind returned after %d attempts, having waited %s on a clock no one moved, want 1 and none: at once rather than at its next %s attempt", outcome.bind.attempts, outcome.bind.waited, durableBindInterval)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestBindListenerDurablePassesARefusalThrough(t *testing.T) {
+	t.Parallel()
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect bus: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	const consumer = "listener-bind-refused"
+	config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: natsgo.NewInbox()}
+	applyListenerConsumerPolicy(&config, bus.StreamSubjects())
+	config.Heartbeat = 5 * time.Second
+	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
+		t.Fatalf("add a durable with a heartbeat: %v", err)
+	}
+
+	outcome := testwait.Receive(t, "the bind of a refused durable to return", startBind(context.Background(), clocktest.New(time.Now()), client, consumer, 50*time.Millisecond, 10*time.Second))
+	bind, err := outcome.bind, outcome.err
+	if !errors.Is(err, errListenerDurableRefused) || errors.Is(err, errListenerDurableBindExhausted) {
+		t.Fatalf("bind of a refused durable: %v, want errListenerDurableRefused alone", err)
+	}
+	if bind.attempts != 1 {
+		t.Fatalf("the bind made %d attempts at a refused durable, want 1", bind.attempts)
+	}
+}
+
+func deniedGrantClient(t *testing.T, deny ...string) *bus.Client {
+	t.Helper()
+	return deniedGrantClientWith(t, nil, deny...)
+}
+
+func deniedGrantClientWith(t *testing.T, options []bus.ConnectOption, deny ...string) *bus.Client {
+	t.Helper()
+	return deniedGrantClientOwnedWith(t, nil, options, deny...)
+}
+
+func deniedGrantClientOwnedWith(t *testing.T, ownerOptions, options []bus.ConnectOption, deny ...string) *bus.Client {
+	t.Helper()
+	seed, public := testnats.User(t)
+	uri := testnats.StartNkeyDenied(t, public, deny...)
+	owner, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, ownerOptions...)...)
+	if err != nil {
+		t.Fatalf("the admin creates the stream: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, owner) })
+	client, err := bus.Connect([]string{uri}, append([]bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed)), answeredRequests(t)}, options...)...)
+	if err != nil {
+		t.Fatalf("connect the listener's client: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	return client
+}
+
+func TestBindListenerDurableEndsAtTheGrantsRefusal(t *testing.T) {
+	t.Parallel()
+	const consumer = "listener-bind-denied"
+	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + consumer
+	client := deniedGrantClient(t, create, create+".>", "$JS.API.CONSUMER.DURABLE.CREATE."+bus.Stream+"."+consumer)
+
+	started := time.Now()
+	bind, err := bindListenerDurable(context.Background(), clock.Real(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() },
+		logging.NewWithWriter("test", io.Discard), 50*time.Millisecond, 10*time.Second, nil)
+	took := time.Since(started)
+	if !errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, errListenerDurableBindExhausted) || !durableRefused(err) {
+		t.Fatalf("bind of a durable the grant refuses: %v, want bus.ErrPublishDenied alone", err)
+	}
+	if want := `Permissions Violation for Publish to "` + create; !strings.Contains(err.Error(), want) {
+		t.Fatalf("bind of a durable the grant refuses: %v, want it to name %q", err, want)
+	}
+	if bind.attempts != 1 || took > 3*time.Second {
+		t.Fatalf("the bind made %d attempts in %s at a durable the grant refuses, want 1 within 3s", bind.attempts, took.Round(time.Millisecond))
+	}
+}
+
+func TestAwaitDurableBoundEndsAtTheGrantsRefusal(t *testing.T) {
+	t.Parallel()
+	const consumer = "listener-await-denied"
+	info := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + consumer
+	client := deniedGrantClient(t, info)
+
+	var err error
+	testwait.Returns(t, "the wait for a durable whose read the grant refuses to return", func() {
+		err = awaitDurableBound(context.Background(), clocktest.New(time.Now()), client, consumer, 50*time.Millisecond, 10*time.Second)
+	})
+	if !errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, errDurableUnbound) {
+		t.Fatalf("the wait for a durable whose read the grant refuses = %v, want bus.ErrPublishDenied alone", err)
+	}
+}
+
+func TestTheStoresFollowAConnectionReplacedWhileTheDurableIsHeld(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	const (
+		machineID = "replaced-during-bind"
+		holderID  = "ses_replaced_during_bind"
+		role      = "replaced-during-bind-role"
+	)
+	consumer := "listener-" + machineID
+	durableHeldElsewhere(t, uri, consumer)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the replacement: %v", err)
+	}
+	bustest.Fixture(client.Conn)
+	t.Cleanup(func() { bustest.Close(t, client) })
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open the interest registry: %v", err)
+	}
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	caches := listenerCaches(registry, sessions, nil, nil)
+	client.AddReconnectHook(func(ctx context.Context, conn *natsgo.Conn) error {
+		return rewatchListenerKVWatchers(ctx, conn, caches)
+	})
+	if _, err := client.SubscribeCore(contracts.RoleTopicPrefix+">", func(*natsgo.Msg) {}, "envoy-listener-"+machineID); err != nil {
+		t.Fatalf("open the role lane: %v", err)
+	}
+	if _, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil); err == nil {
+		t.Fatal("bound a durable the old task holds")
+	}
+	if _, _, err := registry.SetRole(holderID, machineID, role, false); err != nil {
+		t.Fatalf("claim %s: %v", role, err)
+	}
+
+	client.Conn.Close()
+	testwait.Until(t, "the role holder to be read on the replacement connection", func() (string, bool) {
+		holder, err := registry.RoleHolder(role)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("holder %q", holder), holder == holderID
+	})
+	if client.SubOK() {
+		t.Fatal("SubOK reports the durable bound while the old task holds it")
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	legacyConn := testnats.Connect(t, uri)
+	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open legacy JetStream: %v", err)
+	}
+	if _, err := legacyJS.AddStream(&natsgo.StreamConfig{
+		Name:      bus.Stream,
+		Subjects:  []string{"notifications.>"},
+		Retention: natsgo.LimitsPolicy,
+		MaxAge:    72 * time.Hour,
+		Storage:   natsgo.FileStorage,
+		Replicas:  1,
+	}); err != nil {
+		t.Fatalf("create legacy stream: %v", err)
+	}
+	const consumer = "listener-migration"
+	legacySub, err := legacyJS.Subscribe("notifications.>", func(*natsgo.Msg) {},
+		natsgo.Durable(consumer),
+		natsgo.DeliverNew(),
+		natsgo.AckExplicit(),
+		natsgo.ManualAck(),
+	)
+	if err != nil {
+		t.Fatalf("create legacy durable consumer: %v", err)
+	}
+	_ = legacySub
+	legacyConn.Close()
+
+	client, err := bus.ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("boot migrated listener bus: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	testwait.Until(t, "the server to report the legacy durable consumer no longer push-bound after the legacy connection closed", func() (string, bool) {
+		info, err := client.JS().ConsumerInfo(bus.Stream, consumer)
+		if err != nil {
+			t.Fatalf("read the legacy durable consumer: %v", err)
+		}
+		return fmt.Sprintf("push_bound=%t", info.PushBound), !info.PushBound
+	})
+	durableReceived := make(chan struct{}, 1)
+	durableSub, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) {
+		durableReceived <- struct{}{}
+		_ = msg.Ack()
+	}, nil)
+	if err != nil {
+		t.Fatalf("boot migrated durable consumer: %v", err)
+	}
+	t.Cleanup(func() { _ = durableSub.Unsubscribe() })
+	consumerInfo, err := client.JS().ConsumerInfo(bus.Stream, consumer)
+	if err != nil {
+		t.Fatalf("read migrated consumer: %v", err)
+	}
+	if consumerInfo.Config.FilterSubject != "" || !slices.Equal(consumerInfo.Config.FilterSubjects, bus.StreamSubjects()) {
+		t.Fatalf("migrated consumer filters = %#v", consumerInfo.Config)
+	}
+	if consumerInfo.Config.InactiveThreshold != consumerInactiveThreshold {
+		t.Fatalf("migrated consumer inactive threshold = %v, want %v", consumerInfo.Config.InactiveThreshold, consumerInactiveThreshold)
+	}
+
+	roleReceived := make(chan struct{}, 1)
+	roleSub, err := client.SubscribeCore("notifications.role.migration", func(*natsgo.Msg) {
+		roleReceived <- struct{}{}
+	}, "envoy-listener-test-machine")
+	if err != nil {
+		t.Fatalf("boot migrated role lane: %v", err)
+	}
+	t.Cleanup(func() { _ = roleSub.Unsubscribe() })
+	if err := client.Conn.Flush(); err != nil {
+		t.Fatalf("flush migrated listener subscriptions: %v", err)
+	}
+	publisher := connectPublisher(t, uri)
+	if _, err := publisher.JS().Publish("notifications.github.acme.widgets.migration", []byte("durable"), natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("publish durable migration message: %v", err)
+	}
+	testwait.Receive(t, "the migrated durable listener to receive a non-role message", durableReceived)
+	if err := publisher.Publish(contracts.Envelope{
+		EventID:        "evt-listener-migration-role",
+		Source:         "agent",
+		SourceEventID:  "source-listener-migration-role",
+		Topic:          "notifications.role.migration",
+		DedupeKey:      "listener-migration-role",
+		IssuedAt:       contracts.NowMillis(),
+		PayloadSummary: "core",
+		TraceID:        "trace-listener-migration-role",
+	}); err != nil {
+		t.Fatalf("publish core role migration message: %v", err)
+	}
+	testwait.Receive(t, "the migrated listener's role lane to receive the core message", roleReceived)
+}
+
+func TestDeadSessionACK(t *testing.T) {
+	t.Parallel()
+	if shouldNAKFanoutDelivery(false, errors.New("delivery failed")) {
+		t.Fatal("expected dead session fan-out failure to ACK instead of NAK")
+	}
+	if !shouldNAKFanoutDelivery(true, errors.New("delivery failed")) {
+		t.Fatal("expected live session delivery failure to NAK for retry")
+	}
+}
+
+func TestIsControlTopic(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		topic string
+		want  bool
+	}{
+		{topic: "notifications.role.legion-controller", want: true},
+		{topic: "notifications.envoy.exceptions.notifications.role.legion-controller", want: false},
+		{topic: "notifications.github.sjawhar.legion.issue.42.comment", want: false},
+	}
+
+	for _, tc := range cases {
+		if got := isControlTopic(tc.topic); got != tc.want {
+			t.Errorf("isControlTopic(%q) = %t, want %t", tc.topic, got, tc.want)
+		}
+	}
+}
+
+func TestListenerDeliveryHandler_RoleReleasedByReplacementIsKeptForItsNextHolder(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const controller = "legion-controller"
+	if _, _, err := harness.registry.SetRole("ses_role", "test-machine", controller, false); err != nil {
+		t.Fatalf("claim controller role: %v", err)
+	}
+	if _, _, err := harness.registry.SetRole("ses_role", "test-machine", "legion-reviewer", false); err != nil {
+		t.Fatalf("claim reviewer role: %v", err)
+	}
+	controllerTopic := contracts.RoleTopicPrefix + controller
+	if _, err := harness.registry.Remove(context.Background(), "ses_role", []string{controllerTopic}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
+		t.Fatalf("release controller role: %v", err)
+	}
+
+	item := listenerTestEnvelope(controllerTopic, "released-controller-role")
+	probe, err := harness.client.Conn.SubscribeSync("notifications.envoy.exceptions." + controllerTopic)
+	if err != nil {
+		t.Fatalf("subscribe exception probe: %v", err)
+	}
+	t.Cleanup(func() { _ = probe.Unsubscribe() })
+	handler, returned := returnedFor(harness.coreHandler, item.EventID)
+	sub, err := harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", handler)
+	if err != nil {
+		t.Fatalf("subscribe core role handler: %v", err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := harness.client.Conn.Flush(); err != nil {
+		t.Fatalf("flush subscriptions: %v", err)
+	}
+
+	if err := harness.client.Publish(item); err != nil {
+		t.Fatalf("publish released controller role: %v", err)
+	}
+	kept := waitForKeptRoleMessage(t, harness.client, controller, item.EventID)
+	if kept.Topic != controllerTopic {
+		t.Fatalf("the kept copy's topic is %q, want the role topic %s it was published on", kept.Topic, controllerTopic)
+	}
+	testwait.Receive(t, "the role lane's handler to return for the released role's message", returned)
+	noException(t, probe)
+}
+
+func TestListenerDeliveryHandler_RoleLaneForwardsToAHolderItsSessionCacheHasNotSeen(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const (
+		holderID = "ses_unseen_holder"
+		role     = "unseen-holder"
+	)
+	harness.sessions.StopWatch()
+	claimant, err := session.OpenSessionRegistry(t.Context(), harness.client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(harness.sessionClock.Now))
+	if err != nil {
+		t.Fatalf("open the claimant's session registry: %v", err)
+	}
+	if err := claimant.Put(holderID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
+		t.Fatalf("register the holder: %v", err)
+	}
+	if _, _, err := harness.registry.SetRole(holderID, "test-machine", role, false); err != nil {
+		t.Fatalf("claim the role: %v", err)
+	}
+	var mu sync.Mutex
+	var forwardedTo []string
+	cfg := harness.config
+	cfg.forwardRole = inlineForward(func(subject string, _ contracts.Envelope, _ string, _ time.Duration) error {
+		mu.Lock()
+		defer mu.Unlock()
+		forwardedTo = append(forwardedTo, subject)
+		return nil
+	})
+	cfg = wireTestRoleForwarder(t, cfg)
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "unseen-holder-delivery")
+	item.Payload = `{"type":"worker-queued"}`
+	probe, err := harness.client.Conn.SubscribeSync("notifications.envoy.exceptions." + item.Topic)
+	if err != nil {
+		t.Fatalf("subscribe exception probe: %v", err)
+	}
+	t.Cleanup(func() { _ = probe.Unsubscribe() })
+	if err := harness.client.Conn.Flush(); err != nil {
+		t.Fatalf("flush exception probe: %v", err)
+	}
+
+	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	cfg.roleForwards.settled(t)
+	if len(forwardedTo) != 1 || forwardedTo[0] != contracts.LegacyAgentSubject(holderID) {
+		t.Fatalf("the role message was forwarded to %v, want once to %s", forwardedTo, contracts.LegacyAgentSubject(holderID))
+	}
+	noException(t, probe)
+	if holder, err := harness.registry.RoleHolder(role); err != nil || holder != holderID {
+		t.Fatalf("the claim after the delivery = %q, %v; want %s's", holder, err, holderID)
+	}
+}
+
+func TestListenerDeliveryHandler_RoleForwardPublishErrorEmitsDeliveryFailed(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const role = "forward-publish-error"
+	if err := harness.sessions.Put("ses_unreachable", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
+		t.Fatalf("register holder: %v", err)
+	}
+	if _, _, err := harness.registry.SetRole("ses_unreachable", "test-machine", role, false); err != nil {
+		t.Fatalf("claim role: %v", err)
+	}
+	var forwards atomic.Int32
+	cfg := harness.config
+	cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
+		forwards.Add(1)
+		return errors.New("nats: connection closed")
+	})
+	cfg = wireTestRoleForwarder(t, cfg)
+	handler := coreNATSDeliveryHandler(cfg)
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "forward-publish-error")
+	item.Payload = `{"type":"worker-queued"}`
+	data := marshalListenerEnvelope(t, item)
+	probe, err := harness.client.Conn.SubscribeSync("notifications.envoy.exceptions." + item.Topic)
+	if err != nil {
+		t.Fatalf("subscribe exception probe: %v", err)
+	}
+	t.Cleanup(func() { _ = probe.Unsubscribe() })
+	if err := harness.client.Conn.Flush(); err != nil {
+		t.Fatalf("flush exception probe: %v", err)
+	}
+
+	handler(&natsgo.Msg{Data: data})
+	cfg.roleForwards.settled(t)
+	assertDeliveryException(t, probe, item, "delivery_failed")
+	handler(&natsgo.Msg{Data: data})
+	cfg.roleForwards.settled(t)
+	assertDeliveryException(t, probe, item, "delivery_failed")
+
+	if got := forwards.Load(); got != 2 {
+		t.Fatalf("forward attempts = %d, want 2: a failed forward must clear the attempt cache", got)
+	}
+	if logs := harness.logs.String(); !strings.Contains(logs, `"msg":"listener role forward failed"`) {
+		t.Fatalf("a forward publish error must log as a failed forward:\n%s", logs)
+	}
+}
+
+func TestListenerDeliveryHandler_RoleForwardRefusesUnadvertisedDeliveryMode(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const role = "refuse-unadvertised-mode"
+	if err := harness.sessions.Put("ses_holder", session.SessionEntry{
+		MachineID:      "test-machine",
+		SelfSubscribed: true,
+		Title:          "planner",
+		Capabilities:   []string{"aside"},
+	}); err != nil {
+		t.Fatalf("register holder: %v", err)
+	}
+	if _, _, err := harness.registry.SetRole("ses_holder", "test-machine", role, false); err != nil {
+		t.Fatalf("claim role: %v", err)
+	}
+	var forwards atomic.Int32
+	cfg := harness.config
+	cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
+		forwards.Add(1)
+		return nil
+	})
+	cfg = wireTestRoleForwarder(t, cfg)
+	handler := coreNATSDeliveryHandler(cfg)
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "refuse-unadvertised-mode")
+	item.Payload = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"btw"}}`
+	data := marshalListenerEnvelope(t, item)
+	probe, err := harness.client.Conn.SubscribeSync("notifications.envoy.exceptions." + item.Topic)
+	if err != nil {
+		t.Fatalf("subscribe exception probe: %v", err)
+	}
+	t.Cleanup(func() { _ = probe.Unsubscribe() })
+	if err := harness.client.Conn.Flush(); err != nil {
+		t.Fatalf("flush exception probe: %v", err)
+	}
+
+	handler(&natsgo.Msg{Data: data})
+	cfg.roleForwards.settled(t)
+	assertDeliveryException(t, probe, item, "delivery_failed")
+
+	if got := forwards.Load(); got != 0 {
+		t.Fatalf("forward attempts = %d, want 0: an unadvertised delivery mode must never reach the holder", got)
+	}
+	if logs := harness.logs.String(); !strings.Contains(logs, `"msg":"listener role holder does not advertise delivery mode"`) {
+		t.Fatalf("must log the specific capability refusal reason:\n%s", logs)
+	}
+}
+
+func TestListenerDeliveryHandler_RoleForwardDedupeSkipsCapabilityRecheckOnRedelivery(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const role = "dedupe-before-guard"
+	if err := harness.sessions.Put("ses_holder", session.SessionEntry{
+		MachineID:      "test-machine",
+		SelfSubscribed: true,
+		Title:          "planner",
+		Capabilities:   []string{"btw"},
+	}); err != nil {
+		t.Fatalf("register holder: %v", err)
+	}
+	if _, _, err := harness.registry.SetRole("ses_holder", "test-machine", role, false); err != nil {
+		t.Fatalf("claim role: %v", err)
+	}
+	var forwards atomic.Int32
+	cfg := harness.config
+	cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
+		forwards.Add(1)
+		return nil
+	})
+	cfg = wireTestRoleForwarder(t, cfg)
+	handler := coreNATSDeliveryHandler(cfg)
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "dedupe-before-guard")
+	item.Payload = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"btw"}}`
+	data := marshalListenerEnvelope(t, item)
+	probe, err := harness.client.Conn.SubscribeSync("notifications.envoy.exceptions." + item.Topic)
+	if err != nil {
+		t.Fatalf("subscribe exception probe: %v", err)
+	}
+	t.Cleanup(func() { _ = probe.Unsubscribe() })
+	if err := harness.client.Conn.Flush(); err != nil {
+		t.Fatalf("flush exception probe: %v", err)
+	}
+
+	handler(&natsgo.Msg{Data: data})
+	cfg.roleForwards.settled(t)
+	noException(t, probe)
+	if got := forwards.Load(); got != 1 {
+		t.Fatalf("forward attempts after first delivery = %d, want 1", got)
+	}
+
+	if err := harness.sessions.Put("ses_holder", session.SessionEntry{
+		MachineID:      "test-machine",
+		SelfSubscribed: true,
+		Title:          "planner",
+		Capabilities:   []string{"aside"},
+	}); err != nil {
+		t.Fatalf("re-register holder with a different capability set: %v", err)
+	}
+
+	handler(&natsgo.Msg{Data: data})
+	cfg.roleForwards.settled(t)
+	noException(t, probe)
+	if got := forwards.Load(); got != 1 {
+		t.Fatalf("forward attempts after redelivery = %d, want still 1: a delivered duplicate must never be re-forwarded", got)
+	}
+	logs := harness.logs.String()
+	if !strings.Contains(logs, `"msg":"listener role dedupe skip"`) {
+		t.Fatalf("must log a dedupe skip for the redelivery:\n%s", logs)
+	}
+	if strings.Contains(logs, "does not advertise delivery mode") {
+		t.Fatalf("must never re-evaluate capabilities for an already-delivered duplicate:\n%s", logs)
+	}
+}
+
+func TestListenerDeliveryHandler_RoleForwardFailureIsAlwaysDeliveryFailed(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name          string
+		forwardErr    error
+		reason        string
+		logMessage    string
+		beforePublish bool
+	}{
+		{"raw nats.ErrTimeout from the flush", natsgo.ErrTimeout, "delivery_failed", "listener role forward failed", false},
+		{"flush timeout wrapped by the client", fmt.Errorf("bus: flush publish to \"agent.x\": %w", natsgo.ErrTimeout), "delivery_failed", "listener role forward failed", false},
+		{"bus.ErrForwardNotStored", bus.ErrForwardNotStored, "delivery_failed", "listener role forward failed", false},
+		{"bus.ErrForwardNotStored wrapped", fmt.Errorf("forward: %w", bus.ErrForwardNotStored), "delivery_failed", "listener role forward failed", false},
+		{"a window that ended before the publish", fmt.Errorf("bus: window elapsed before the publish to \"agent.x\" was flushed: %w: %w", context.DeadlineExceeded, bus.ErrWindowEndedBeforePublish), "delivery_failed", "listener role forward failed", true},
+		{"a window that ended after the publish", errors.New(`bus: window elapsed before the publish to "agent.x" was flushed`), "delivery_failed", "listener role forward failed", false},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			harness := newListenerDeliveryHarness(t)
+			role := fmt.Sprintf("forward-error-kind-%d", i)
+			sessionID := fmt.Sprintf("ses_error_kind_%d", i)
+			if err := harness.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
+				t.Fatalf("register holder: %v", err)
+			}
+			if _, _, err := harness.registry.SetRole(sessionID, "test-machine", role, false); err != nil {
+				t.Fatalf("claim role: %v", err)
+			}
+			cfg := harness.config
+			cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error { return tc.forwardErr })
+			cfg = wireTestRoleForwarder(t, cfg)
+			handler := coreNATSDeliveryHandler(cfg)
+			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "forward-error-kind-"+role)
+			item.Payload = `{"type":"worker-queued"}`
+			probe, err := harness.client.Conn.SubscribeSync("notifications.envoy.exceptions." + item.Topic)
+			if err != nil {
+				t.Fatalf("subscribe exception probe: %v", err)
+			}
+			t.Cleanup(func() { _ = probe.Unsubscribe() })
+			if err := harness.client.Conn.Flush(); err != nil {
+				t.Fatalf("flush exception probe: %v", err)
+			}
+
+			handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+			cfg.roleForwards.settled(t)
+			assertDeliveryException(t, probe, item, tc.reason)
+
+			logs := harness.logs.String()
+			if !strings.Contains(logs, `"msg":"`+tc.logMessage+`"`) || !strings.Contains(logs, `"delivery_status":"failed"`) {
+				t.Fatalf("log does not carry %q for %s:\n%s", tc.logMessage, tc.reason, logs)
+			}
+			if strings.Contains(logs, "receipt") {
+				t.Fatalf("a failed forward must not be logged as a receipt outcome:\n%s", logs)
+			}
+			if marked := strings.Contains(logs, `"window_ended_before_publish":true`); marked != tc.beforePublish {
+				t.Fatalf("the failure line carries the window_ended_before_publish mark: %v, want %v:\n%s", marked, tc.beforePublish, logs)
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestListenerDeliveryHandler_NoHolderWakesAnAgent(t *testing.T) {
+	t.Parallel()
+	topic := contracts.LegacyAgentSubject("ses_unheld")
+	harness := newListenerDeliveryHarness(t)
+	item := listenerTestEnvelope(topic, "dedupe-no-holder-agent")
+	item.Payload = `{"reason":"no_holder"}`
+	item.SourceSession = "ses_source_agent"
+	exceptionTopic := "notifications.envoy.exceptions." + topic
+	wakes := agentWakeProbe(t, harness)
+	probe, err := harness.client.Conn.SubscribeSync(exceptionTopic)
+	if err != nil {
+		t.Fatalf("subscribe exception probe: %v", err)
+	}
+	t.Cleanup(func() { _ = probe.Unsubscribe() })
+	handler, returned := returnedFor(harness.handler, item.EventID)
+	consumer := "listener-no-holder-" + id.New()
+	sub, err := startListenerSubscription(t.Context(), harness.client, consumer, handler, nil)
+	if err != nil {
+		t.Fatalf("start listener subscription: %v", err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := harness.client.Conn.Flush(); err != nil {
+		t.Fatalf("flush listener subscription: %v", err)
+	}
+
+	if err := harness.client.Publish(item); err != nil {
+		t.Fatalf("publish control topic: %v", err)
+	}
+
+	awaitWake(t, wakes, wakeKindAgent, strings.TrimPrefix(topic, contracts.AgentTopicPrefix))
+	testwait.Receive(t, "the durable's handler to return for the agent subject's message", returned)
+	noException(t, probe)
+}
+
+func TestListenerDeliveryHandler_FanoutRefusesUnadvertisedDeliveryMode(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const (
+		topic     = "notifications.github.owner.repo.issue.1"
+		capable   = "ses_capable"
+		incapable = "ses_incapable"
+	)
+	harness.registerConsumerTarget(t, capable, topic, []string{"btw"})
+	harness.registerConsumerTarget(t, incapable, topic, nil)
+	item := listenerTestEnvelope(topic, "fanout-refuse-unadvertised-mode")
+	item.Payload = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"btw"}}`
+	probe, err := harness.client.Conn.SubscribeSync("notifications.envoy.exceptions." + item.Topic)
+	if err != nil {
+		t.Fatalf("subscribe exception probe: %v", err)
+	}
+	t.Cleanup(func() { _ = probe.Unsubscribe() })
+	if err := harness.client.Conn.Flush(); err != nil {
+		t.Fatalf("flush exception probe: %v", err)
+	}
+
+	started := time.Now()
+	harness.coreHandler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	elapsed := time.Since(started)
+	if elapsed >= 4*time.Second {
+		t.Fatalf("capability refusal took %s, want less than 4s", elapsed)
+	}
+	t.Logf("capability refusal completed in %s", elapsed)
+	if err := harness.client.Conn.Flush(); err != nil {
+		t.Fatalf("flush delivery exception: %v", err)
+	}
+
+	for _, target := range []string{capable, incapable} {
+		if harness.config.dedupeCache.Seen(bus.MsgIDKey(item), target) || harness.config.attemptCache.Seen(bus.MsgIDKey(item), target) {
+			t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", target)
+		}
+	}
+	if recipient := exceptionRecipient(t, assertDeliveryException(t, probe, item, "delivery_failed")); recipient != incapable {
+		t.Fatalf("exception recipient = %q, want %q", recipient, incapable)
+	}
+	recorder := httptest.NewRecorder()
+	harness.metrics.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := recorder.Body.String()
+	if !strings.Contains(body, `test_messages_delivered{delivery_status="failed"} 1`) {
+		t.Fatalf("expected per-recipient failure metric, got %s", body)
+	}
+	if !strings.Contains(body, `test_messages_delivered{delivery_status="skipped"} 1`) {
+		t.Fatalf("expected the capable subscriber's message to be its own consumer's to relay, got %s", body)
+	}
+	if strings.Contains(body, `test_messages_naked 1`) {
+		t.Fatalf("terminal refusal must not NAK the fanout envelope, got %s", body)
+	}
+	if logs := harness.logs.String(); strings.Contains(logs, exceptionPublishFailedLine) {
+		t.Fatalf("capability refusal must publish its exception successfully:\n%s", logs)
+	}
+}
+
+func TestListenerDeliveryHandler_FanoutRefusalOfATeamTopicIsStoredOnItsExceptionLane(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const (
+		topic     = "notifications.team.refusal-stored"
+		incapable = "ses_team_incapable"
+	)
+	harness.registerFanoutTarget(t, incapable, topic, nil)
+	item := listenerTestEnvelope(topic, "fanout-refusal-team-stored")
+	item.Payload = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"btw"}}`
+
+	harness.handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+
+	lane := bus.ExceptionTopicPrefix + topic
+	stored, err := harness.client.JS().GetLastMsg(bus.Stream, lane)
+	if err != nil {
+		t.Fatalf("the stream holds no report on %s: %v; a core publish of it would reach no session", lane, err)
+	}
+	var exception contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &exception); err != nil {
+		t.Fatalf("decode the stored report: %v", err)
+	}
+	if exception.Topic != lane || exception.SourceEventID != item.EventID {
+		t.Fatalf("stored report %+v, want the lane %s and the refused event %s", exception, lane, item.EventID)
+	}
+	var payload struct {
+		OriginalTopic    string `json:"original_topic"`
+		Reason           string `json:"reason"`
+		RecipientSession string `json:"recipient_session"`
+	}
+	if err := json.Unmarshal([]byte(exception.Payload), &payload); err != nil {
+		t.Fatalf("decode the stored report's payload: %v", err)
+	}
+	if payload.OriginalTopic != topic || payload.Reason != "delivery_failed" || payload.RecipientSession != incapable {
+		t.Fatalf("stored report payload = %+v, want delivery_failed for %s on %s", payload, incapable, topic)
+	}
+	if logs := harness.logs.String(); strings.Contains(logs, exceptionPublishFailedLine) {
+		t.Fatalf("the refusal's report must publish successfully:\n%s", logs)
+	}
+}
+
+func TestListenerDeliveryHandler_FanoutAllowsUntaggedPayload(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const (
+		topic       = "notifications.github.owner.repo.issue.2"
+		firstTarget = "ses_first"
+		nextTarget  = "ses_next"
+	)
+	harness.registerConsumerTarget(t, firstTarget, topic, nil)
+	harness.registerConsumerTarget(t, nextTarget, topic, nil)
+	var matched []string
+	for _, interest := range harness.registry.Match("test-machine", topic) {
+		matched = append(matched, interest.SessionID)
+	}
+	for _, target := range []string{firstTarget, nextTarget} {
+		if !slices.Contains(matched, target) {
+			t.Fatalf("the registry matches %q on %s, want %s among them", matched, topic, target)
+		}
+		if _, state := harness.sessions.Lookup(target); state != session.Live {
+			t.Fatalf("session %s reads %s before the delivery, want live", target, state)
+		}
+	}
+	item := listenerTestEnvelope(topic, "fanout-untagged")
+	item.Payload = `{"event":{"id":0,"issue_key":"CORE-1"}}`
+	probe := exceptionProbe(t, harness.client)
+
+	harness.coreHandler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	if err := harness.client.Conn.Flush(); err != nil {
+		t.Fatalf("flush what the fan-out published: %v", err)
+	}
+
+	body := metricsBody(t, harness)
+	if got := counterValue(t, body, deliveredSeries("skipped")); got != 2 {
+		t.Fatalf("%s = %d, want 2 - the untagged message is both subscribers' own consumers' to relay:\n%s", deliveredSeries("skipped"), got, body)
+	}
+	if got := counterValue(t, body, deliveredSeries("failed")); got != -1 {
+		t.Fatalf("%s = %d, want no series at all - an untagged message is refused for nobody:\n%s", deliveredSeries("failed"), got, body)
+	}
+	noException(t, probe)
+	for _, target := range []string{firstTarget, nextTarget} {
+		if harness.config.dedupeCache.Seen(bus.MsgIDKey(item), target) || harness.config.attemptCache.Seen(bus.MsgIDKey(item), target) {
+			t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", target)
+		}
+	}
+}
+
+func TestListenerDeliveryHandler_FanoutRefusesUnreadableOrAmbiguousDeliveryMode(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"missing delivery mode":   `{"delivery":{}}`,
+		"ambiguous delivery mode": `{"delivery":{"mode":"btw","Mode":"aside"}}`,
+	}
+	for name, payload := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			harness := newListenerDeliveryHarness(t)
+			const (
+				topic       = "notifications.github.owner.repo.issue.3"
+				firstTarget = "ses_first"
+				nextTarget  = "ses_next"
+			)
+			harness.registerFanoutTarget(t, firstTarget, topic, []string{"btw"})
+			harness.registerFanoutTarget(t, nextTarget, topic, []string{"aside"})
+			item := listenerTestEnvelope(topic, "fanout-unreadable-"+strings.ReplaceAll(name, " ", "-"))
+			item.Payload = payload
+			probe, err := harness.client.Conn.SubscribeSync("notifications.envoy.exceptions." + item.Topic)
+			if err != nil {
+				t.Fatalf("subscribe exception probe: %v", err)
+			}
+			t.Cleanup(func() { _ = probe.Unsubscribe() })
+			if err := harness.client.Conn.Flush(); err != nil {
+				t.Fatalf("flush exception probe: %v", err)
+			}
+
+			harness.coreHandler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+
+			for _, target := range []string{firstTarget, nextTarget} {
+				if harness.config.dedupeCache.Seen(bus.MsgIDKey(item), target) {
+					t.Fatalf("%s was given a message whose delivery mode cannot be read", target)
+				}
+			}
+			recipients := map[string]bool{}
+			for range 2 {
+				exception := assertDeliveryException(t, probe, item, "delivery_failed")
+				recipients[exceptionRecipient(t, exception)] = true
+			}
+			if !recipients[firstTarget] || !recipients[nextTarget] {
+				t.Fatalf("exception recipients = %#v, want both matching targets", recipients)
+			}
+		})
+	}
+}
+
+func TestListenerDeliveryHandler_PortlessSelfSubscribedEntryIsSkippedOnlyOnItsAgentSubject(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		topic   string
+		skipped int64
+	}{
+		{"notifications.github.owner.repo.issue.1", -1},
+		{contracts.LegacyAgentSubject("ses_omp"), 1},
+	} {
+		t.Run(tc.topic, func(t *testing.T) {
+			t.Parallel()
+			harness := newListenerDeliveryHarness(t)
+			item := listenerTestEnvelope(tc.topic, "self-subscribed-unreachable")
+			if _, err := harness.registry.Upsert(store.Interest{
+				SessionID: "ses_omp",
+				MachineID: "test-machine",
+			}, []string{item.Topic}); err != nil {
+				t.Fatalf("register interest: %v", err)
+			}
+			if err := harness.sessions.Put("ses_omp", session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"}); err != nil {
+				t.Fatalf("register self-subscribed session: %v", err)
+			}
+
+			harness.handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+
+			body := deliveredMetrics(t, harness)
+			if got := counterValue(t, body, deliveredSeries("skipped")); got != tc.skipped {
+				t.Fatalf("%s = %d, want %d; metrics %s", deliveredSeries("skipped"), got, tc.skipped, body)
+			}
+			if got := counterValue(t, body, deliveredSeries("wake_reported")); got != -1 {
+				t.Fatalf("%s = %d, want no series for a session on no consumer; metrics %s", deliveredSeries("wake_reported"), got, body)
+			}
+		})
+	}
+	t.Run("control: a session with no record", func(t *testing.T) {
+		t.Parallel()
+		harness := newListenerDeliveryHarness(t)
+		item := listenerTestEnvelope(contracts.LegacyAgentSubject("ses_no_record"), "no-record-wake")
+		harness.handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+		if body := deliveredMetrics(t, harness); counterValue(t, body, deliveredSeries("wake_reported")) != 1 {
+			t.Fatalf("%s is not 1 for a message to a session with no record; metrics %s", deliveredSeries("wake_reported"), body)
+		}
+	})
+}
+
+func TestListenerDeliveryHandler_FailedDeliveryOnExceptionTopic_NoException(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	item := listenerTestEnvelope("notifications.envoy.exceptions.notifications.role.some-role", "dedupe-exception-topic")
+	if _, err := harness.registry.Upsert(store.Interest{
+		SessionID: "ses_subscriber",
+		MachineID: "test-machine",
+	}, []string{item.Topic}); err != nil {
+		t.Fatalf("register interest: %v", err)
+	}
+	data := marshalListenerEnvelope(t, item)
+	probe, err := harness.client.Conn.SubscribeSync("notifications.envoy.exceptions." + item.Topic)
+	if err != nil {
+		t.Fatalf("subscribe exception probe: %v", err)
+	}
+	t.Cleanup(func() { _ = probe.Unsubscribe() })
+
+	harness.handler(&natsgo.Msg{Data: data})
+
+	noException(t, probe)
+}
+
+type listenerDeliveryHarness struct {
+	client       *bus.Client
+	registry     *store.Registry
+	sessions     *session.SessionRegistry
+	sessionClock *clocktest.Fake
+	metrics      *metrics.Registry
+	handler      natsgo.MsgHandler
+	coreHandler  natsgo.MsgHandler
+	logs         *cmdtest.LockedBuffer
+	config       listenerDeliveryHandlerConfig
+}
+
+func newListenerDeliveryHarness(t *testing.T) listenerDeliveryHarness {
+	t.Helper()
+	return newListenerDeliveryHarnessOn(t, setupPublishTestClient(t))
+}
+
+func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
+	t.Helper()
+	return newListenerDeliveryHarnessAt(t, client, nil, nil, sessionOptions...)
+}
+
+func newListenerDeliveryHarnessWith(t *testing.T, client *bus.Client, stores []store.OpenOption, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
+	t.Helper()
+	return newListenerDeliveryHarnessAt(t, client, nil, stores, sessionOptions...)
+}
+
+func newListenerDeliveryHarnessAt(t *testing.T, client *bus.Client, now func() time.Time, stores []store.OpenOption, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
+	t.Helper()
+	return newListenerDeliveryHarnessOver(t, client, client.Conn, now, stores, sessionOptions...)
+}
+
+func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests *natsgo.Conn, now func() time.Time, stores []store.OpenOption, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
+	t.Helper()
+	sessionClock := clocktest.New(time.Now())
+	if now == nil {
+		now = sessionClock.Now
+	}
+	bustest.Fixture(client.Conn)
+	registry, err := store.Open(t.Context(), bustest.Fixture(interests), append([]store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithClock(now)}, stores...)...)
+	if err != nil {
+		t.Fatalf("open interest registry: %v", err)
+	}
+	waitForRegistry(t, registry)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{
+		session.WithSessionReplicas(1),
+		session.WithSessionRequestWait(untilGiveUp(t)),
+		session.WithSessionClock(now),
+	}, sessionOptions...)...)
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	waitForSessions(t, sessions)
+	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
+	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)
+	t.Cleanup(dedupeCache.Stop)
+	t.Cleanup(attemptCache.Stop)
+	met := metrics.New()
+	logs := &cmdtest.LockedBuffer{}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("listener log:\n%s", logs.String())
+		}
+	})
+	deliveryConfig := listenerDeliveryHandlerConfig{
+		client:                client,
+		forwardRole:           startRoleForward(client, clock.Real()),
+		registry:              registry,
+		sessions:              sessions,
+		machineID:             "test-machine",
+		dedupeCache:           dedupeCache,
+		attemptCache:          attemptCache,
+		logger:                logging.NewWithWriter("test", logs),
+		messagesReceived:      met.NewCounter("test_messages_received", "test"),
+		messagesDelivered:     met.NewCounter("test_messages_delivered", "test"),
+		messagesNAKed:         met.NewCounter("test_messages_naked", "test"),
+		deliveryDuration:      met.NewHistogram("test_delivery_duration", "test", metrics.DefaultBuckets),
+		roleKeptExpired:       met.NewCounter("test_role_kept_expired", "test"),
+		roleDeadLetters:       met.NewCounter("test_role_dead_letters", "test"),
+		roleReceipts:          met.NewCounter("test_role_receipts", "test"),
+		roleKeptExpiryNotices: met.NewCounter("test_role_kept_expiry_notices", "test"),
+		roleKeptUndecodable:   met.NewCounter("test_role_kept_undecodable", "test"),
+		roleKeptSweepWalked:   met.NewCounter("test_role_kept_sweep_walked", "test"),
+		roleKeptSweepPasses:   met.NewCounter("test_role_kept_sweep_passes", "test"),
+		roleKeptSweepHoldAge:  met.NewGauge("test_role_kept_sweep_hold_age", "test"),
+		publishDeadLetter:     client.PublishStoredAs,
+		publishExpiryNotice:   client.PublishKeptCopyExpiry,
+		keepPublish:           client.PublishStoredAckKeptFor,
+		deferredUnplaceable:   newUnplaceableDeferrals(0),
+		roleKeepDrains:        newRoleKeepGuards(),
+		followedWakes:         &followedWakeMemo{},
+		now:                   time.Now,
+		takeoverFaults:        &takeoverFaultHooks{},
+		handoffGiveUpWindow:   legionHandoffGiveUpWindow,
+		consumerGrant: answeredBy(func(ctx context.Context) (bool, error) {
+			err := client.ProbeConsumerCalls(ctx)
+			return err == nil, err
+		}),
+	}
+	deliveryConfig = wireTestRoleForwarder(t, deliveryConfig)
+	return listenerDeliveryHarness{
+		client:       client,
+		registry:     registry,
+		sessions:     sessions,
+		sessionClock: sessionClock,
+		metrics:      met,
+		handler:      durableTestHandler(t, deliveryConfig),
+		coreHandler:  coreNATSDeliveryHandler(deliveryConfig),
+		logs:         logs,
+		config:       deliveryConfig,
+	}
+}
+
+func durableTestHandler(t *testing.T, cfg listenerDeliveryHandlerConfig) natsgo.MsgHandler {
+	handler := jetStreamDeliveryHandler(cfg)
+	return func(msg *natsgo.Msg) {
+		if msg.Subject == "" {
+			var stored struct {
+				Topic string `json:"topic"`
+			}
+			if err := json.Unmarshal(msg.Data, &stored); err != nil {
+				t.Errorf("read the topic of the message handed to the durable: %v", err)
+			}
+			msg.Subject = stored.Topic
+		}
+		handler(msg)
+	}
+}
+
+func wireTestRoleForwarder(t *testing.T, cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {
+	t.Helper()
+	return wireRoleForwarder(cfg)
+}
+
+func (f *roleForwarder) settled(t *testing.T) {
+	t.Helper()
+	if !f.wait(testwait.Context(t)) {
+		t.Fatalf("%d role forwards were still outstanding when the shared wait gave up", f.outstanding())
+	}
+}
+
+func (h listenerDeliveryHarness) registerFanoutTarget(t *testing.T, sessionID, topic string, capabilities []string) {
+	t.Helper()
+	if _, err := h.registry.Upsert(store.Interest{
+		SessionID: sessionID,
+		MachineID: "test-machine",
+	}, []string{topic}); err != nil {
+		t.Fatalf("register interest: %v", err)
+	}
+	if err := h.sessions.Put(sessionID, session.SessionEntry{
+		SelfSubscribed: true,
+		MachineID:      "test-machine",
+		Capabilities:   capabilities,
+	}); err != nil {
+		t.Fatalf("register session: %v", err)
+	}
+}
+
+func (h listenerDeliveryHarness) registerConsumerTarget(t *testing.T, sessionID, topic string, capabilities []string) {
+	t.Helper()
+	if _, err := h.registry.Upsert(store.Interest{
+		SessionID: sessionID,
+		MachineID: "test-machine",
+	}, []string{topic}); err != nil {
+		t.Fatalf("register interest: %v", err)
+	}
+	if err := h.sessions.Put(sessionID, session.SessionEntry{
+		SelfSubscribed: true,
+		MachineID:      "test-machine",
+		Capabilities:   capabilities,
+		Delivery:       session.DeliveryConsumer,
+		Epoch:          "e",
+	}); err != nil {
+		t.Fatalf("register session: %v", err)
+	}
+}
+
+func inlineForward(forward func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) error) roleForwardStart {
+	return func(_ context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, _ bus.Keep) (func() (bus.StoredAck, error), error) {
+		return func() (bus.StoredAck, error) { return bus.StoredAck{}, forward(subject, item, msgID, timeout) }, nil
+	}
+}
+
+func listenerTestEnvelope(topic, dedupeKey string) contracts.Envelope {
+	return contracts.Envelope{
+		EventID:        id.New(),
+		Source:         "agent",
+		SourceEventID:  "source-event",
+		Topic:          topic,
+		DedupeKey:      dedupeKey,
+		IssuedAt:       contracts.NowMillis(),
+		PayloadSummary: "listener test notification",
+		TraceID:        id.New(),
+	}
+}
+
+func marshalListenerEnvelope(t *testing.T, item contracts.Envelope) []byte {
+	t.Helper()
+	data, err := json.Marshal(item)
+	if err != nil {
+		t.Fatalf("marshal envelope: %v", err)
+	}
+	return data
+}
+
+func assertDeliveryException(t *testing.T, probe *natsgo.Subscription, original contracts.Envelope, reason string) contracts.Envelope {
+	t.Helper()
+	message, err := probe.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read delivery exception: %v", err)
+	}
+	var exception contracts.Envelope
+	if err := json.Unmarshal(message.Data, &exception); err != nil {
+		t.Fatalf("decode delivery exception: %v", err)
+	}
+	if err := exception.Validate(); err != nil {
+		t.Fatalf("exception envelope validation: %v", err)
+	}
+	if exception.Source != "envoy" {
+		t.Fatalf("exception source = %q, want envoy", exception.Source)
+	}
+	if exception.SourceEventID != original.EventID {
+		t.Fatalf("exception source event = %q, want %q", exception.SourceEventID, original.EventID)
+	}
+	if exception.Topic != "notifications.envoy.exceptions."+original.Topic {
+		t.Fatalf("exception topic = %q", exception.Topic)
+	}
+	var payload struct {
+		OriginalTopic  string `json:"original_topic"`
+		EventID        string `json:"event_id"`
+		Reason         string `json:"reason"`
+		PayloadSummary string `json:"payload_summary"`
+		Payload        string `json:"payload"`
+		DedupeKey      string `json:"dedupe_key"`
+		Source         string `json:"source"`
+		SourceSession  string `json:"source_session"`
+	}
+	if err := json.Unmarshal([]byte(exception.Payload), &payload); err != nil {
+		t.Fatalf("decode exception payload: %v", err)
+	}
+	if payload.OriginalTopic != original.Topic {
+		t.Fatalf("exception original topic = %q, want %q", payload.OriginalTopic, original.Topic)
+	}
+	if payload.EventID != original.EventID {
+		t.Fatalf("exception event ID = %q, want %q", payload.EventID, original.EventID)
+	}
+	if payload.Reason != reason {
+		t.Fatalf("exception reason = %q, want %q", payload.Reason, reason)
+	}
+	if payload.PayloadSummary != original.PayloadSummary {
+		t.Fatalf("exception payload summary = %q, want %q", payload.PayloadSummary, original.PayloadSummary)
+	}
+	if payload.Payload != original.Payload {
+		t.Fatalf("exception payload = %q, want %q", payload.Payload, original.Payload)
+	}
+	if payload.DedupeKey != original.DedupeKey {
+		t.Fatalf("exception dedupe key = %q, want %q", payload.DedupeKey, original.DedupeKey)
+	}
+	if payload.Source != original.Source {
+		t.Fatalf("exception source = %q, want %q", payload.Source, original.Source)
+	}
+	if payload.SourceSession != original.SourceSession {
+		t.Fatalf("exception source session = %q, want %q", payload.SourceSession, original.SourceSession)
+	}
+	return exception
+}
+
+func exceptionRecipient(t *testing.T, exception contracts.Envelope) string {
+	t.Helper()
+	var payload struct {
+		RecipientSession string `json:"recipient_session"`
+	}
+	if err := json.Unmarshal([]byte(exception.Payload), &payload); err != nil {
+		t.Fatalf("decode exception recipient: %v", err)
+	}
+	return payload.RecipientSession
+}
+
+// If this test fails because it is brittle, delete it.
+func TestHealthzConsumerLag(t *testing.T) {
+	t.Parallel()
+	natsURI := testnats.URL(t)
+	conn := testnats.Connect(t, natsURI)
+	defer conn.Close()
+
+	client, err := bus.ConnectOwningStream([]string{natsURI})
+	if err != nil {
+		t.Fatalf("failed to create bus client: %v", err)
+	}
+	defer bustest.Close(t, client)
+
+	consumerName := "listener-test-machine"
+	_ = client.JS().DeleteConsumer(bus.Stream, consumerName)
+	_, err = client.Subscribe(
+		"",
+		func(msg *natsgo.Msg) { _ = msg.Ack() },
+		natsgo.BindStream(bus.Stream),
+		natsgo.ConsumerFilterSubjects(bus.StreamSubjects()...),
+		natsgo.Durable(consumerName),
+		natsgo.AckExplicit(),
+		natsgo.ManualAck(),
+	)
+	if err != nil {
+		t.Fatalf("failed to create subscription: %v", err)
+	}
+	defer func() { _ = client.JS().DeleteConsumer(bus.Stream, consumerName) }()
+
+	consumerInfo, err := client.JS().ConsumerInfo(bus.Stream, consumerName)
+	if err != nil {
+		t.Fatalf("failed to get consumer info: %v", err)
+	}
+
+	if consumerInfo == nil {
+		t.Fatal("expected consumer info, got nil")
+	}
+
+	routeClient, err := bus.ConnectOwningStream([]string{natsURI})
+	if err != nil {
+		t.Fatalf("failed to create the route's bus client: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, routeClient) })
+	const routeConsumer = "listener-healthz-consumer-lag"
+	deps := openHealthzDeps(t, routeClient, routeConsumer, func(*natsgo.Msg) {})
+	var state atomic.Pointer[listenerDeps]
+	state.Store(deps)
+	handler := healthzHandler(&state, nil, nil, nil)
+
+	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
+	defer cancel()
+	routeInfo, err := client.JS().ConsumerInfo(bus.Stream, routeConsumer, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatalf("read the route's durable: %v", err)
+	}
+	if routeInfo == nil {
+		t.Fatal("the read of the route's durable answered no info")
+	}
+	if routeInfo.Config.MaxAckPending != 256 {
+		t.Fatalf("the route's durable has MaxAckPending %d, want the listener's 256, which the counts below rest on", routeInfo.Config.MaxAckPending)
+	}
+	config := routeInfo.Config
+	config.AckWait = testwait.Remaining(t, 0)
+	if _, err := client.JS().UpdateConsumer(bus.Stream, &config, natsgo.Context(ctx)); err != nil {
+		t.Fatalf("extend the route durable's ack wait past the test binary's deadline: %v", err)
+	}
+
+	published := 0
+	for _, observation := range []struct {
+		name       string
+		publish    int
+		breakView  bool
+		status     string
+		report     string
+		ackPending int
+		pending    uint64
+	}{
+		{"below MaxAckPending", 5, false, "healthy", "", 5, 0},
+		{"at MaxAckPending with messages left to deliver", 254, false, "healthy", "", 256, 3},
+		{"degraded at MaxAckPending", 0, true, "degraded", "role claim view unavailable", 256, 3},
+	} {
+		for range observation.publish {
+			published++
+			ack, err := client.JS().Publish("notifications.github.acme.widgets.push.branch.main", fmt.Appendf(nil, `{"n":%d}`, published),
+				natsgo.MsgId(fmt.Sprintf("%s-%d", routeConsumer, published)), natsgo.Context(ctx))
+			if err != nil {
+				t.Fatalf("%s: publish message %d: %v", observation.name, published, err)
+			}
+			if ack == nil || ack.Duplicate {
+				t.Fatalf("%s: the stream answered message %d with %+v, want it stored as a new message", observation.name, published, ack)
+			}
+		}
+		want := fmt.Sprintf("%d awaiting acknowledgement and %d pending", observation.ackPending, observation.pending)
+		before := testwait.Until(t, observation.name+": the route's durable to hold "+want, func() (*natsgo.ConsumerInfo, bool) {
+			info, err := client.JS().ConsumerInfo(bus.Stream, routeConsumer, natsgo.Context(ctx))
+			if err != nil {
+				t.Fatalf("%s: read the route's durable before /healthz: %v", observation.name, err)
+			}
+			if info == nil {
+				t.Fatalf("%s: the read of the route's durable before /healthz answered no info", observation.name)
+			}
+			return info, info.NumAckPending == observation.ackPending && info.NumPending == observation.pending
+		})
+		if observation.breakView {
+			breakRoleClaimView(t, deps.registry)
+		}
+
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		var body map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s: /healthz answered %d %q, not a JSON object: %v", observation.name, recorder.Code, recorder.Body.String(), err)
+		}
+		if recorder.Code != http.StatusOK || body["status"] != observation.status {
+			t.Fatalf("%s: /healthz = %d %v, want 200 %s", observation.name, recorder.Code, body, observation.status)
+		}
+		if reported := fmt.Sprint(body["error"]); observation.report != "" && !strings.Contains(reported, observation.report) {
+			t.Errorf("%s: /healthz reported %q, want it naming %q", observation.name, reported, observation.report)
+		}
+		for _, field := range []struct {
+			name string
+			want float64
+		}{
+			{"num_ack_pending", float64(before.NumAckPending)},
+			{"num_pending", float64(before.NumPending)},
+		} {
+			value, present := body[field.name]
+			if !present {
+				t.Errorf("%s: /healthz has no %s: %v", observation.name, field.name, body)
+				continue
+			}
+			got, ok := value.(float64)
+			if !ok {
+				t.Errorf("%s: /healthz %s = %v (%T), want a JSON number", observation.name, field.name, value, value)
+				continue
+			}
+			if got != field.want {
+				t.Errorf("%s: /healthz %s = %v, want %v, the durable's count", observation.name, field.name, got, field.want)
+			}
+		}
+
+		after, err := client.JS().ConsumerInfo(bus.Stream, routeConsumer, natsgo.Context(ctx))
+		if err != nil {
+			t.Fatalf("%s: read the route's durable after /healthz: %v", observation.name, err)
+		}
+		if after == nil {
+			t.Fatalf("%s: the read of the route's durable after /healthz answered no info", observation.name)
+		}
+		if after.NumAckPending != observation.ackPending || after.NumPending != observation.pending {
+			t.Fatalf("%s: after /healthz the route's durable holds %d awaiting acknowledgement and %d pending, want %s", observation.name, after.NumAckPending, after.NumPending, want)
+		}
+	}
+}
+
+func TestMetrics(t *testing.T) {
+	t.Parallel()
+	met := metrics.New()
+	received := met.NewCounter("envoy_messages_received_total", "Total messages received by the listener")
+	delivered := met.NewCounter(listenerDurableOutcomesMetric, "Outcomes for each recipient of the machine durable's deliveries and of role sends, by delivery_status; not receipts")
+	naked := met.NewCounter("envoy_messages_naked_total", "Total messages NAK'd for retry")
+	duration := met.NewHistogram("envoy_delivery_duration_seconds", "Duration of message delivery attempts", metrics.DefaultBuckets)
+	met.NewGauge("envoy_active_sessions", "Number of active sessions")
+	met.NewGauge("envoy_active_interests", "Number of active interest subscriptions")
+	met.NewGaugeFunc("envoy_consumer_pending", "Number of pending messages in the consumer", func() int64 { return 5 })
+
+	received.Inc([2]string{"source", "agent"}, [2]string{"topic_prefix", "notifications.github"})
+	received.Inc([2]string{"source", "agent"}, [2]string{"topic_prefix", "notifications.github"})
+	delivered.Inc([2]string{"delivery_status", "delivered"})
+	naked.Inc()
+	duration.Observe(0.05, [2]string{"delivery_status", "delivered"})
+
+	rr := httptest.NewRecorder()
+	met.Handler().ServeHTTP(rr, httptest.NewRequest("GET", "/metrics", nil))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rr.Code)
+	}
+
+	body := rr.Body.String()
+
+	expected := []string{
+		"envoy_messages_received_total",
+		listenerDurableOutcomesMetric,
+		"envoy_messages_naked_total",
+		"envoy_delivery_duration_seconds",
+		"envoy_active_sessions",
+		"envoy_active_interests",
+		"envoy_consumer_pending",
+	}
+	for _, name := range expected {
+		if !strings.Contains(body, name) {
+			t.Errorf("expected /metrics to contain %q, body:\n%s", name, body)
+		}
+	}
+
+	if !strings.Contains(body, `envoy_messages_received_total{source="agent",topic_prefix="notifications.github"} 2`) {
+		t.Errorf("expected received_total to be 2, body:\n%s", body)
+	}
+	if !strings.Contains(body, listenerDurableOutcomesMetric+`{delivery_status="delivered"} 1`) {
+		t.Errorf("expected %s{delivered} to be 1, body:\n%s", listenerDurableOutcomesMetric, body)
+	}
+	if !strings.Contains(body, `envoy_messages_naked_total 1`) {
+		t.Errorf("expected naked_total to be 1, body:\n%s", body)
+	}
+	if !strings.Contains(body, "envoy_consumer_pending 5") {
+		t.Errorf("expected consumer_pending gauge to be 5, body:\n%s", body)
+	}
+
+	ct := rr.Header().Get("Content-Type")
+	if !strings.Contains(ct, "text/plain") {
+		t.Errorf("expected text/plain Content-Type, got %q", ct)
+	}
+}
+
+func TestTopicPrefix(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		topic string
+		want  string
+	}{
+		{"notifications.github.acme.widgets.issue.42.comment", "notifications.github"},
+		{"notifications.agent.ses_abc123", "notifications.agent"},
+		{"notifications.slack.T01.C02.message", "notifications.slack"},
+		{"single", "single"},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		got := metrics.TopicPrefix(tc.topic)
+		if got != tc.want {
+			t.Errorf("TopicPrefix(%q) = %q, want %q", tc.topic, got, tc.want)
+		}
+	}
+}
+
+func TestCheckSelfHealth_HealthyReturnsNil(t *testing.T) {
+	t.Parallel()
+	client := setupTestNATS(t)
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open registry: %v", err)
+	}
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionTTL(time.Minute))
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	if err := checkSelfHealth([]listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, nil, nil); err != nil {
+		t.Fatalf("healthy probe should not error: %v", err)
+	}
+}
+
+func TestCheckSelfHealth_ClosedConnReturnsError(t *testing.T) {
+	t.Parallel()
+	client := setupTestNATS(t)
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open registry: %v", err)
+	}
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionTTL(time.Minute))
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+
+	bustest.Close(t, client)
+
+	if err := checkSelfHealth([]listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, nil, nil); err == nil {
+		t.Fatal("probe after conn close should return error")
+	}
+}
+
+func TestCheckSelfHealth_DurableProbeFailurePropagates(t *testing.T) {
+	t.Parallel()
+	if err := checkSelfHealth(nil, nil, func() error { return nil }); err != nil {
+		t.Fatalf("healthy durable probe should not error: %v", err)
+	}
+	err := checkSelfHealth(nil, nil, func() error { return natsgo.ErrConsumerNotFound })
+	if err == nil {
+		t.Fatal("missing durable consumer should surface as unhealthy")
+	}
+	if !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		t.Fatalf("probe error should be wrapped, got: %v", err)
+	}
+}
+
+const monitorTestInterval = time.Second
+
+func TestRunSelfHealthMonitor_RetriesPastTransientFailures(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		logger := logging.New("test")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var probeCalls int32
+		recovered := make(chan struct{}, 1)
+		probe := func() error {
+			if atomic.AddInt32(&probeCalls, 1) <= 3 {
+				return errors.New("transient NATS timeout")
+			}
+			select {
+			case recovered <- struct{}{}:
+			default:
+			}
+			return nil
+		}
+		done := make(chan struct{})
+		go func() {
+			runSelfHealthMonitor(ctx, clock.Real(), logger, probe, nil, nil, nil, nil, monitorTestInterval, 3)
+			close(done)
+		}()
+
+		testwait.Receive(t, "the probe to pass once the transient NATS failures are over", recovered)
+		if got := atomic.LoadInt32(&probeCalls); got < 4 {
+			t.Fatalf("probe calls = %d, want retry after the threshold", got)
+		}
+		cancel()
+		testwait.Receive(t, "the monitor to stop after shutdown", done)
+	})
+}
+
+func TestRunSelfHealthMonitor_TerminatesAfterSustainedDisconnection(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		stuck := errors.New("nats: outbound buffer limit exceeded")
+		var probes atomic.Int32
+		probe := func() error { probes.Add(1); return stuck }
+		isUnrecoverable := func(error) bool { return false }
+		connected := func() bool { return false }
+		var rebuilds atomic.Int32
+		rebuild := func() error { rebuilds.Add(1); return nil }
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		terminatedAt := make(chan int32, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runSelfHealthMonitor(ctx, clock.Real(), logging.New("test"), probe, isUnrecoverable, connected, rebuild,
+				func() { terminatedAt <- probes.Load() }, monitorTestInterval, 3)
+		}()
+		if got := testwait.Receive(t, "the monitor to terminate a disconnection that never recovered", terminatedAt); got != 20 {
+			t.Fatalf("the monitor terminated after %d disconnected probes, want exactly 20", got)
+		}
+		testwait.Receive(t, "the monitor to return after terminating", done)
+		if got := rebuilds.Load(); got != 0 {
+			t.Fatalf("rebuilds = %d, want 0: a disconnected client is never rebuilt", got)
+		}
+	})
+}
+
+func TestRunSelfHealthMonitor_CountsADisconnectedProbeAfterARebuild(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		terminal := errors.New("interest watcher stopped")
+		outage := errors.New("interest kv: nats: outbound buffer limit exceeded")
+		var calls, disconnectedProbes atomic.Int32
+		var disconnected atomic.Bool
+		probe := func() error {
+			if calls.Add(1) == 1 {
+				return terminal
+			}
+			disconnected.Store(true)
+			disconnectedProbes.Add(1)
+			return outage
+		}
+		var rebuilds atomic.Int32
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		terminatedAt := make(chan int32, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runSelfHealthMonitor(ctx, clock.Real(), logging.New("test"), probe,
+				func(err error) bool { return errors.Is(err, terminal) },
+				func() bool { return !disconnected.Load() },
+				func() error { rebuilds.Add(1); return nil },
+				func() { terminatedAt <- disconnectedProbes.Load() }, monitorTestInterval, 100)
+		}()
+		if got := testwait.Receive(t, "the monitor to terminate a disconnection that began on the probe after a rebuild", terminatedAt); got != 20 {
+			t.Fatalf("the monitor terminated after %d disconnected probes, the post-rebuild probe among them, want exactly 20", got)
+		}
+		testwait.Receive(t, "the monitor to return after terminating", done)
+		if got := rebuilds.Load(); got != 1 {
+			t.Fatalf("rebuilds = %d, want 1", got)
+		}
+	})
+}
+
+func TestRunSelfHealthMonitor_DoesNotTerminateOnSustainedConnectedTransientFailure(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		var probeCalls atomic.Int32
+		probe := func() error {
+			probeCalls.Add(1)
+			return errors.New("interest kv: context deadline exceeded")
+		}
+		isUnrecoverable := func(error) bool { return false }
+		connected := func() bool { return true }
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		terminated := make(chan struct{}, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runSelfHealthMonitor(ctx, clock.Real(), logging.New("test"), probe, isUnrecoverable, connected, nil,
+				func() { terminated <- struct{}{} }, monitorTestInterval, 3)
+		}()
+		testwait.Idle(t, 2*disconnectedFailureThreshold*monitorTestInterval,
+			"the monitor's ticker: twice the disconnected bound's count of ticks, each a failure read while connected")
+		select {
+		case <-terminated:
+			t.Fatalf("the monitor terminated after %d connected, non-terminal failures: the disconnected threshold must not count these", probeCalls.Load())
+		default:
+		}
+		if got := probeCalls.Load(); got < disconnectedFailureThreshold*2 {
+			t.Fatalf("probe calls = %d, want at least %d", got, disconnectedFailureThreshold*2)
+		}
+		cancel()
+		testwait.Receive(t, "the monitor to stop after shutdown", done)
+	})
+}
+
+func TestRunSelfHealthMonitor_DisconnectedFailuresDoNotAccumulateAcrossRecoveries(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		between error
+	}{
+		{name: "a healthy probe ends each outage", between: nil},
+		{name: "a failure while connected ends each outage", between: errors.New("interest kv: context deadline exceeded")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testwait.Bubble(t, func(t testing.TB) {
+				outage := errors.New("interest kv: nats: outbound buffer limit exceeded")
+				const outages = 3
+				cycle := disconnectedFailureThreshold
+				var calls atomic.Int32
+				var disconnected atomic.Bool
+				probe := func() error {
+					n := int(calls.Add(1))
+					if n > outages*cycle {
+						disconnected.Store(false)
+						return nil
+					}
+					if n%cycle == 0 {
+						disconnected.Store(false)
+						return tc.between
+					}
+					disconnected.Store(true)
+					return outage
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				terminated := make(chan struct{}, 1)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					runSelfHealthMonitor(ctx, clock.Real(), logging.New("test"), probe,
+						func(error) bool { return false },
+						func() bool { return !disconnected.Load() },
+						nil,
+						func() { terminated <- struct{}{} }, monitorTestInterval, 3)
+				}()
+				testwait.Idle(t, time.Duration(outages*cycle+1)*monitorTestInterval,
+					"the monitor's ticker: a tick for each probe of the outages, each a bound's worth less one of disconnected failures and the connected probe that ends it, and one for the probe after them")
+				select {
+				case <-terminated:
+					t.Fatalf("the monitor terminated after %d probes: %d outages of %d disconnected failures each, every one ended by a connected probe, must not add up to the bound",
+						calls.Load(), outages, disconnectedFailureThreshold-1)
+				default:
+				}
+				if got := calls.Load(); got <= int32(outages*cycle) {
+					t.Fatalf("probe calls = %d, want more than %d", got, outages*cycle)
+				}
+				cancel()
+				testwait.Receive(t, "the monitor to stop after shutdown", done)
+			})
+		})
+	}
+}
+
+func TestRunSelfHealthMonitor_MovesADeadInterestRegistryToTheLiveConnection(t *testing.T) {
+	t.Parallel()
+	client := setupTestNATS(t)
+	registryConn, err := natsgo.Connect(client.Conn.ConnectedUrl())
+	if err != nil {
+		t.Fatalf("connect registry: %v", err)
+	}
+	t.Cleanup(registryConn.Close)
+	registry, err := store.Open(t.Context(), bustest.Fixture(registryConn), store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open interest registry: %v", err)
+	}
+	waitForRegistry(t, registry)
+	registryConn.Close()
+	if err := registry.Ping(); err == nil {
+		t.Fatal("the registry still answered after its connection closed")
+	}
+
+	monitorUntilRecovered(t, "the registry on the live connection",
+		registry.Ping,
+		func(err error) bool { return errors.Is(err, natsgo.ErrConnectionClosed) },
+		client.Connected,
+		func() error {
+			return rewatchListenerKVWatchers(context.Background(), client.Conn, []listenerCache{{name: "interest", cache: registry}})
+		},
+	)
+
+	writer := testnats.Connect(t, client.Conn.ConnectedUrl())
+	t.Cleanup(writer.Close)
+	other, err := store.Open(t.Context(), writer, store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open the registry as another listener: %v", err)
+	}
+	if _, err := other.Upsert(store.Interest{SessionID: "ses_after_move", MachineID: "other-listener"}, []string{"notifications.agent.ses_after_move"}); err != nil {
+		t.Fatalf("subscribe through another listener: %v", err)
+	}
+	testwait.Until(t, "the moved registry's cache to see another listener's subscription", func() (string, bool) {
+		interests, err := registry.List()
+		if err != nil {
+			t.Fatalf("list interests: %v", err)
+		}
+		return fmt.Sprintf("%d interests", len(interests)), slices.ContainsFunc(interests, func(interest store.Interest) bool {
+			return interest.SessionID == "ses_after_move"
+		})
+	})
+}
+
+func TestRunSelfHealthMonitor_RebuildsTerminalWatcher(t *testing.T) {
+	t.Parallel()
+	client := setupTestNATS(t)
+	watcherConn, err := natsgo.Connect(client.Conn.ConnectedUrl())
+	if err != nil {
+		t.Fatalf("connect watcher: %v", err)
+	}
+	t.Cleanup(watcherConn.Close)
+	sessions, err := session.OpenSessionRegistry(t.Context(),
+		bustest.Fixture(watcherConn),
+		session.WithSessionReplicas(1),
+		session.WithSessionTTL(time.Minute))
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	waitForSessions(t, sessions)
+	watcherConn.Close()
+	testwait.Eventually(t, "the session watcher to end once its connection closed", func() bool {
+		return sessions.WatchErr() != nil
+	})
+
+	var rebuilds atomic.Int32
+	monitorUntilRecovered(t, "the session watcher",
+		sessions.Ping,
+		func(err error) bool {
+			return isUnrecoverableSelfHealthFailure(err, client, []listenerCache{{name: "session", cache: sessions}})
+		},
+		client.Connected,
+		func() error {
+			rebuilds.Add(1)
+			return rewatchListenerKVWatchers(context.Background(), client.Conn, []listenerCache{{name: "session", cache: sessions}})
+		},
+	)
+	if got := rebuilds.Load(); got != 1 {
+		t.Fatalf("watcher rebuilds = %d, want 1", got)
+	}
+}
+
+func TestRunSelfHealthMonitor_KeepsRunningThroughFaultsEachRebuildRepairs(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		const interval = monitorTestInterval
+		faults := []error{
+			errors.New("ci KV watcher stopped"),
+			errors.New("interest KV watcher stopped"),
+			errors.New("durable consumer: consumer not found"),
+			errors.New("session KV watcher stopped"),
+		}
+		var mu sync.Mutex
+		var current error
+		next := 0
+		landsAt := time.Now()
+		probe := func() error {
+			mu.Lock()
+			defer mu.Unlock()
+			if current == nil && next < len(faults) && !time.Now().Before(landsAt) {
+				current = faults[next]
+				next++
+			}
+			return current
+		}
+		isTerminal := func(err error) bool { return err != nil }
+		var rebuilds atomic.Int32
+		rebuild := func() error {
+			rebuilds.Add(1)
+			mu.Lock()
+			defer mu.Unlock()
+			current = nil
+			landsAt = time.Now().Add(interval / 2)
+			return nil
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		terminated := make(chan struct{}, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runSelfHealthMonitor(ctx, clock.Real(), logging.New("test"), probe, isTerminal, func() bool { return true }, rebuild,
+				func() { terminated <- struct{}{} }, interval, 3)
+		}()
+
+		testwait.Idle(t, time.Duration(len(faults)+2)*interval,
+			"the monitor's ticker: one tick for each fault, which lands and is repaired in it, and two more, each of which would read a fault were one left")
+		select {
+		case <-terminated:
+			t.Fatalf("the monitor terminated after %d repaired faults, each gone before the next landed", rebuilds.Load())
+		default:
+		}
+		if got := rebuilds.Load(); got != int32(len(faults)) {
+			t.Fatalf("rebuilds = %d, want %d: the monitor stopped rebuilding", got, len(faults))
+		}
+		cancel()
+		testwait.Receive(t, "the monitor to stop after shutdown", done)
+	})
+}
+
+func TestRunSelfHealthMonitor_ExitsAfterThreeRebuildsThatLeaveAFault(t *testing.T) {
+	t.Parallel()
+	stuck := errors.New("ci KV watcher stopped")
+	deadline := errors.New("interest kv: context deadline exceeded")
+	for _, tc := range []struct {
+		name         string
+		rebuildErr   error
+		afterRebuild error
+		wantError    error
+	}{
+		{name: "every rebuild fails", rebuildErr: errors.New("rewatch failed"), wantError: stuck},
+		{name: "every rebuild reports success and leaves the fault", afterRebuild: stuck, wantError: stuck},
+		{name: "the probe after every rebuild fails transiently", afterRebuild: deadline, wantError: deadline},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testwait.Bubble(t, func(t testing.TB) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var logs logtest.Buffer
+				var mu sync.Mutex
+				rebuilt := false
+				probe := func() error {
+					mu.Lock()
+					defer mu.Unlock()
+					if rebuilt {
+						rebuilt = false
+						return tc.afterRebuild
+					}
+					return stuck
+				}
+				var rebuilds atomic.Int32
+				rebuild := func() error {
+					rebuilds.Add(1)
+					mu.Lock()
+					defer mu.Unlock()
+					rebuilt = tc.rebuildErr == nil
+					return tc.rebuildErr
+				}
+				terminated := make(chan struct{}, 1)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", &logs),
+						probe,
+						func(err error) bool { return errors.Is(err, stuck) },
+						func() bool { return true },
+						rebuild,
+						func() { terminated <- struct{}{} },
+						monitorTestInterval,
+						3,
+					)
+				}()
+				testwait.Receive(t, "the monitor to terminate a fault three rebuilds left in place", terminated)
+				testwait.Receive(t, "the monitor to return after terminating", done)
+				if got := rebuilds.Load(); got != 3 {
+					t.Fatalf("rebuilds = %d, want 3", got)
+				}
+				var terminal []string
+				warned := false
+				for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+					var record struct {
+						Level string `json:"level"`
+						Msg   string `json:"msg"`
+						Error string `json:"error"`
+					}
+					if err := json.Unmarshal([]byte(line), &record); err != nil {
+						t.Fatalf("log line %q is not JSON: %v", line, err)
+					}
+					if strings.HasPrefix(record.Msg, "self-health terminal failure threshold exceeded") {
+						terminal = append(terminal, record.Error)
+					}
+					warned = warned || (tc.afterRebuild != nil && record.Level == "WARN" && record.Error == tc.afterRebuild.Error())
+				}
+				if len(terminal) != 1 || terminal[0] != tc.wantError.Error() {
+					t.Fatalf("terminal lines name %q, want one naming %q", terminal, tc.wantError)
+				}
+				if tc.afterRebuild != nil && !warned {
+					t.Fatalf("no WARN record carries the failed probe after a rebuild, %q", tc.afterRebuild)
+				}
+			})
+		})
+	}
+}
+
+func TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		stuck := errors.New("durable consumer not found")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var logs logtest.Buffer
+		rebuild := func() error {
+			cancel()
+			return fmt.Errorf("rebind durable consumer: %w", context.Canceled)
+		}
+		var terminates atomic.Int32
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", &logs),
+				func() error { return stuck },
+				func(error) bool { return true },
+				func() bool { return true },
+				rebuild,
+				func() { terminates.Add(1) },
+				monitorTestInterval,
+				3,
+			)
+		}()
+		testwait.Receive(t, "the monitor to return after the shutdown cut its rebuild", done)
+		if got := terminates.Load(); got != 0 {
+			t.Fatalf("terminate calls = %d, want 0: a shutdown is not a failure to restart from", got)
+		}
+		for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+			var record struct {
+				Level string `json:"level"`
+				Msg   string `json:"msg"`
+			}
+			if err := json.Unmarshal([]byte(line), &record); err != nil {
+				t.Fatalf("log line %q is not JSON: %v", line, err)
+			}
+			if record.Level == "ERROR" || strings.HasPrefix(record.Msg, "self-health rebuild failed") {
+				t.Fatalf("the shutdown-cut rebuild logged %q: an ordered shutdown writes no ERROR", line)
+			}
+		}
+	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
+	t.Parallel()
+	stuck := errors.New("interest watcher stopped")
+	for _, row := range []struct {
+		name    string
+		probe   func(cancel func(), call int32) error
+		rebuild func(cancel func()) func() error
+		probes  int32
+		allowed []string
+	}{
+		{
+			name: "the tick's probe",
+			probe: func(cancel func(), _ int32) error {
+				cancel()
+				return stuck
+			},
+			rebuild: func(func()) func() error { return nil },
+			probes:  1,
+			allowed: []string{"self-health monitor started"},
+		},
+		{
+			name:  "a rebuild the shutdown cut short with no error",
+			probe: func(func(), int32) error { return stuck },
+			rebuild: func(cancel func()) func() error {
+				return func() error { cancel(); return nil }
+			},
+			probes:  1,
+			allowed: []string{"self-health monitor started", "self-health probe failed"},
+		},
+		{
+			name: "the probe after a rebuild",
+			probe: func(cancel func(), call int32) error {
+				if call == 2 {
+					cancel()
+				}
+				return stuck
+			},
+			rebuild: func(func()) func() error {
+				return func() error { return nil }
+			},
+			probes:  2,
+			allowed: []string{"self-health monitor started", "self-health probe failed", "self-health rebuild started"},
+		},
+		{
+			name: "a healthy answer of the probe after a rebuild",
+			probe: func(cancel func(), call int32) error {
+				if call == 2 {
+					cancel()
+					return nil
+				}
+				return stuck
+			},
+			rebuild: func(func()) func() error {
+				return func() error { return nil }
+			},
+			probes:  2,
+			allowed: []string{"self-health monitor started", "self-health probe failed", "self-health rebuild started"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			testwait.Bubble(t, func(t testing.TB) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var logs logtest.Buffer
+				var calls, terminates atomic.Int32
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", &logs),
+						func() error { return row.probe(cancel, calls.Add(1)) },
+						func(error) bool { return true },
+						func() bool { return true },
+						row.rebuild(cancel),
+						func() { terminates.Add(1) },
+						monitorTestInterval,
+						1,
+					)
+				}()
+				testwait.Receive(t, "the monitor to return after the shutdown cut its probe", done)
+				if got := calls.Load(); got != row.probes {
+					t.Fatalf("probes = %d, want %d: the monitor probed after the shutdown began", got, row.probes)
+				}
+				if got := terminates.Load(); got != 0 {
+					t.Fatalf("terminate calls = %d, want 0: a shutdown is not a failure to restart from", got)
+				}
+				for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+					if line == "" {
+						continue
+					}
+					var record struct {
+						Msg string `json:"msg"`
+					}
+					if err := json.Unmarshal([]byte(line), &record); err != nil {
+						t.Fatalf("log line %q is not JSON: %v", line, err)
+					}
+					if !slices.Contains(row.allowed, record.Msg) {
+						t.Fatalf("the shutdown-cut probe logged %q: an ordered shutdown logs no failed probe", line)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestRunSelfHealthMonitor_TakesNoTickOnceStopped(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		const trials = 64
+		stuck := errors.New("durable consumer not found")
+		probedAfterStop, terminatedAfterStop := 0, 0
+		for range trials {
+			ctx, cancel := context.WithCancel(context.Background())
+			var probes, checks, terminates atomic.Int32
+			held, release := make(chan struct{}), make(chan struct{})
+			connected := func() bool {
+				if checks.Add(1) == 1 {
+					close(held)
+					<-release
+				}
+				return true
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", io.Discard),
+					func() error { probes.Add(1); return stuck },
+					func(error) bool { return true },
+					connected,
+					nil,
+					func() { terminates.Add(1) },
+					monitorTestInterval,
+					2,
+				)
+			}()
+			testwait.Receive(t, "the connected check after the first probe", held)
+			time.Sleep(2 * monitorTestInterval)
+			cancel()
+			close(release)
+			testwait.Receive(t, "the stopped monitor to return", done)
+			if probes.Load() > 1 {
+				probedAfterStop++
+			}
+			if terminates.Load() > 0 {
+				terminatedAfterStop++
+			}
+		}
+		if probedAfterStop > 0 || terminatedAfterStop > 0 {
+			t.Errorf("of %d monitors stopped while their next tick was due, %d probed again after the stop and %d terminated", trials, probedAfterStop, terminatedAfterStop)
+		}
+	})
+}
+
+func TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator(t *testing.T) {
+	t.Parallel()
+	client := setupTestNATS(t)
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open interest registry: %v", err)
+	}
+	waitForRegistry(t, registry)
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	if err := js.DeleteKeyValue(bus.RoleClaimBucket); err != nil {
+		t.Fatalf("delete the role bucket: %v", err)
+	}
+
+	missing := &missingBuckets{}
+	caches := listenerCaches(registry, nil, nil, missing)[:2]
+	logger := logging.NewWithWriter("test", &cmdtest.LockedBuffer{})
+	var rebuilds, probes atomic.Int32
+	var last atomic.Pointer[error]
+	clk := clocktest.New(time.Now())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ended := make(chan string, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runSelfHealthMonitor(ctx, clk, logger,
+			func() error {
+				checkCopiedBuckets(ctx, logger, client.JS(), []string{bus.InterestBucket, bus.RoleClaimBucket}, missing)
+				err := checkSelfHealth(caches, nil, nil)
+				if err == nil {
+					err = missing.err()
+				}
+				last.Store(&err)
+				probes.Add(1)
+				return err
+			},
+			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, caches) },
+			client.Connected,
+			func() error {
+				rebuilds.Add(1)
+				return rewatchListenerKVWatchers(context.Background(), client.Conn, caches)
+			},
+			func() { ended <- "terminated" },
+			monitorTestInterval,
+			3,
+		)
+	}()
+	testwait.Until(t, "ten self-health probes with the role bucket missing", func() (int32, bool) {
+		armed := clk.Armed()
+		select {
+		case <-ended:
+			t.Fatalf("the monitor restarted the listener over a missing role bucket after %d probes and %d rebuilds", probes.Load(), rebuilds.Load())
+		default:
+		}
+		count := probes.Load()
+		if len(armed) != 0 {
+			if count >= 10 {
+				return count, true
+			}
+			clk.Set(armed[0])
+		}
+		return count, false
+	})
+	cancel()
+	testwait.Receive(t, "the monitor to return after its cancel", done)
+	select {
+	case <-ended:
+		t.Fatal("the monitor restarted the listener over a missing role bucket")
+	default:
+	}
+	if got := rebuilds.Load(); got != 0 {
+		t.Fatalf("rebuilds = %d over %d probes, want 0: no rebuild brings a bucket back", got, probes.Load())
+	}
+	var missingErr *bucketsMissingError
+	if err := *last.Load(); !errors.As(err, &missingErr) || !slices.Equal(missingErr.buckets, []string{bus.RoleClaimBucket}) {
+		t.Fatalf("the last probe answered %v, want bucketsMissingError naming [%s]", err, bus.RoleClaimBucket)
+	}
+}
+
+func tickSelfHealthMonitor(t *testing.T, clk *clocktest.Fake, what string, ended <-chan string) string {
+	t.Helper()
+	return testwait.Until(t, what, func() (string, bool) {
+		armed := clk.Armed()
+		select {
+		case report := <-ended:
+			return report, true
+		default:
+		}
+		if len(armed) == 0 {
+			return fmt.Sprintf("the monitor working on its tick at %s", clk.Now().Format(time.TimeOnly)), false
+		}
+		clk.Set(armed[0])
+		return fmt.Sprintf("moved to the tick at %s", armed[0].Format(time.TimeOnly)), false
+	})
+}
+
+func monitorUntilRecovered(t *testing.T, what string, probe func() error, isUnrecoverable func(error) bool, connected func() bool, rebuild func() error) {
+	t.Helper()
+	clk := clocktest.New(time.Now())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ended := make(chan string, 2)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runSelfHealthMonitor(
+			ctx,
+			clk,
+			logging.New("test"),
+			func() error {
+				err := probe()
+				if err == nil {
+					select {
+					case ended <- "recovered":
+					default:
+					}
+				}
+				return err
+			},
+			isUnrecoverable,
+			connected,
+			rebuild,
+			func() { ended <- "terminated" },
+			monitorTestInterval,
+			3,
+		)
+	}()
+	if report := tickSelfHealthMonitor(t, clk, "the self-health monitor to recover "+what, ended); report != "recovered" {
+		t.Fatalf("the monitor terminated instead of recovering %s", what)
+	}
+	cancel()
+	testwait.Receive(t, "the monitor to return after its cancel", done)
+}
+
+func setupTestNATS(t *testing.T) *bus.Client {
+	t.Helper()
+	_, uri := testnats.Start(t)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("bus connect: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	bustest.Fixture(client.Conn)
+	return client
+}
+
+const listenerTestParallelism = 8
+
+func openInterestRegistryAlone(t *testing.T, client *bus.Client) (*store.Registry, *natsgo.Conn) {
+	t.Helper()
+	conn := bustest.Connect(t, client.Conn.ConnectedUrl())
+	t.Cleanup(conn.Close)
+	registry, err := store.Open(t.Context(), conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open interest registry: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
+	waitForRegistry(t, registry)
+	return registry, conn
+}
+
+func endInterestWatcherWhileConnected(t *testing.T, client *bus.Client, registry *store.Registry, conn *natsgo.Conn) {
+	t.Helper()
+	conn.Close()
+	testwait.Eventually(t, "the interest watcher to end once its connection closed", func() bool {
+		return registry.WatchErr() != nil
+	})
+	if !client.Connected() {
+		t.Fatal("the bus lost NATS; the watcher must end with the connection up")
+	}
+}
+
+type watcherWaits struct {
+	mu   sync.Mutex
+	kept []*watcherWait
+}
+
+type watcherWait struct {
+	delay   time.Duration
+	run     func()
+	stopped atomic.Bool
+}
+
+func (w *watcherWait) Stop() bool { return !w.stopped.Swap(true) }
+
+func (h *watcherWaits) after(d time.Duration, f func()) kvwatch.Timer {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	wait := &watcherWait{delay: d, run: f}
+	h.kept = append(h.kept, wait)
+	return wait
+}
+
+func (h *watcherWaits) fire(t *testing.T, d time.Duration) {
+	t.Helper()
+	var armed *watcherWait
+	testwait.Until(t, fmt.Sprintf("the watcher to arm a wait of %s", d), func() (string, bool) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		armed = nil
+		for _, wait := range h.kept {
+			if wait.delay == d && !wait.stopped.Load() {
+				armed = wait
+			}
+		}
+		return fmt.Sprintf("%d waits kept", len(h.kept)), armed != nil
+	})
+	armed.run()
+}
+
+func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T) {
+	t.Parallel()
+	const probeEvery = 2 * time.Second
+	client := setupTestNATS(t)
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open interest registry: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
+	waitForRegistry(t, registry)
+	waits := &watcherWaits{}
+	replaceWatcher(t, registry, "watcher", "interest registry", unwrappedKV,
+		kvwatch.WithStreamProbeInterval(probeEvery), kvwatch.WithAfterFunc(waits.after))
+	testwait.Eventually(t, "the interest copy's first read", func() bool { return registry.Servable() == nil })
+	caches := []listenerCache{{name: "interest", cache: registry}}
+
+	js := client.JS()
+	if err := js.DeleteKeyValue(bus.InterestBucket); err != nil {
+		t.Fatalf("delete the interest bucket: %v", err)
+	}
+	testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	waits.fire(t, probeEvery)
+	if registry.NeedsRead() {
+		t.Fatal("with its probe's re-read of the recreated bucket due, the interest copy reads as needing a read, which the self-health probe reports without the watcher's end")
+	}
+	probe := func() error { return checkSelfHealth(caches, nil, nil) }
+	err = probe()
+	if err == nil {
+		t.Fatal("the self-health probe passed with the interest bucket recreated under its watcher, want the watcher's end")
+	}
+	if !isUnrecoverableSelfHealthFailure(err, client, caches) {
+		t.Fatalf("the monitor reads the interest watcher's end (%v) as transient with NATS connected, want a rebuild", err)
+	}
+
+	var rebuilds atomic.Int32
+	monitorUntilRecovered(t, "the interest watcher",
+		probe,
+		func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, caches) },
+		client.Connected,
+		func() error {
+			rebuilds.Add(1)
+			return rebuildListenerDependencies(context.Background(), client, caches, nil, "", nil, nil, nil)
+		},
+	)
+	if rebuilds.Load() == 0 {
+		t.Fatal("the monitor recovered the interest watcher without rebuilding it")
+	}
+
+	writer := testnats.Connect(t, client.Conn.ConnectedUrl())
+	other, err := store.Open(t.Context(), writer, store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open a second registry: %v", err)
+	}
+	t.Cleanup(other.StopWatch)
+	if _, err := other.Upsert(store.Interest{SessionID: "ses_after_rebuild", MachineID: "m1"}, []string{"notifications.rebuilt"}); err != nil {
+		t.Fatalf("write an interest after the rebuild: %v", err)
+	}
+	testwait.Eventually(t, "the rebuilt registry's cache to see an interest written after the rebuild", func() bool {
+		return len(registry.Match("m1", "notifications.rebuilt")) > 0
+	})
+}
+
+func TestHealthzAnswersUnhealthyWhileTheInterestWatcherIsDead(t *testing.T) {
+	t.Parallel()
+	client := setupTestNATS(t)
+	bindBoundDurable(t, client, "listener-healthz-interest", func(msg *natsgo.Msg) { _ = msg.Ack() })
+	registry, conn := openInterestRegistryAlone(t, client)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	waitForSessions(t, sessions)
+	var state atomic.Pointer[listenerDeps]
+	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: []listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, consumer: "listener-healthz-interest"})
+	get := func() (int, map[string]any) {
+		recorder := httptest.NewRecorder()
+		healthzHandler(&state, nil, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		var body map[string]any
+		_ = json.Unmarshal(recorder.Body.Bytes(), &body)
+		return recorder.Code, body
+	}
+	if code, body := get(); code != http.StatusOK || body["status"] != "healthy" {
+		t.Fatalf("before the watcher ends: /healthz = %d %v, want 200 healthy", code, body)
+	}
+
+	endInterestWatcherWhileConnected(t, client, registry, conn)
+	code, body := get()
+	if code != http.StatusServiceUnavailable || body["status"] != "unhealthy" || !strings.Contains(fmt.Sprint(body["error"]), "interest KV watcher") {
+		t.Fatalf("with the interest watcher dead: /healthz = %d %v, want 503 unhealthy naming the interest KV watcher", code, body)
+	}
+}
+
+func consumerCreates(t *testing.T, observer, publisher *natsgo.Conn, consumer string) (count func() int32) {
+	t.Helper()
+	heard := make(chan *natsgo.Msg, 64)
+	marker := "test-marker.consumer-creates." + consumer
+	for _, subject := range []string{
+		"$JS.API.CONSUMER.CREATE." + bus.Stream + "." + consumer,
+		"$JS.API.CONSUMER.CREATE." + bus.Stream + "." + consumer + ".>",
+		"$JS.API.CONSUMER.DURABLE.CREATE." + bus.Stream + "." + consumer,
+		marker,
+	} {
+		sub, err := observer.ChanSubscribe(subject, heard)
+		if err != nil {
+			t.Fatalf("subscribe %s: %v", subject, err)
+		}
+		t.Cleanup(func() { _ = sub.Unsubscribe() })
+	}
+	if err := observer.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	return func() int32 {
+		t.Helper()
+		token := id.New()
+		if err := publisher.Publish(marker, []byte(token)); err != nil {
+			t.Fatalf("publish the marker to %s: %v", marker, err)
+		}
+		var creates int32
+		for {
+			msg := testwait.Receive(t, "the marker published to "+marker+" after the requests it counts", heard)
+			if msg.Subject != marker {
+				creates++
+				continue
+			}
+			if string(msg.Data) != token {
+				t.Fatalf("the observer was handed the marker %q before the one published last, %q", msg.Data, token)
+			}
+			return creates
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect bus: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	observer := testnats.Connect(t, uri)
+	t.Cleanup(observer.Close)
+
+	bind := func(consumer string) {
+		t.Helper()
+		sub, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)
+		if err != nil {
+			t.Fatalf("startListenerSubscription(%s): %v", consumer, err)
+		}
+		js, err := observer.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("open JetStream on the observer: %v", err)
+		}
+		pushBound := func(want bool, what string) {
+			t.Helper()
+			testwait.Until(t, what, func() (string, bool) {
+				info, err := js.ConsumerInfo(bus.Stream, consumer)
+				if err != nil {
+					return err.Error(), false
+				}
+				return fmt.Sprintf("push_bound=%t", info.PushBound), info.PushBound == want
+			})
+		}
+		pushBound(true, "the server to report "+consumer+" push-bound after its bind")
+		if err := sub.Unsubscribe(); err != nil {
+			t.Fatalf("unsubscribe %s: %v", consumer, err)
+		}
+		pushBound(false, "the server to report "+consumer+" no longer push-bound after its unsubscribe")
+	}
+	settle := func(count func() int32, want int32, what string) {
+		t.Helper()
+		if got := count(); got != want {
+			t.Fatalf("%s: %d consumer create requests, want %d", what, got, want)
+		}
+	}
+
+	fresh := "listener-drift-fresh"
+	_ = client.JS().DeleteConsumer(bus.Stream, fresh)
+	t.Cleanup(func() { _ = client.JS().DeleteConsumer(bus.Stream, fresh) })
+	creates := consumerCreates(t, observer, client.Conn, fresh)
+	bind(fresh)
+	settle(creates, 1, "first start on a new durable")
+	bind(fresh)
+	settle(creates, 0, "second start on a healthy durable")
+	bind(fresh)
+	settle(creates, 0, "third start on a healthy durable")
+
+	drifted := "listener-drift-corrected"
+	_ = client.JS().DeleteConsumer(bus.Stream, drifted)
+	t.Cleanup(func() { _ = client.JS().DeleteConsumer(bus.Stream, drifted) })
+	config := natsgo.ConsumerConfig{Durable: drifted, DeliverSubject: natsgo.NewInbox()}
+	applyListenerConsumerPolicy(&config, bus.StreamSubjects())
+	config.AckWait = 30 * time.Second
+	config.MaxDeliver = 5
+	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
+		t.Fatalf("add a drifted durable: %v", err)
+	}
+	creates = consumerCreates(t, observer, client.Conn, drifted)
+	bind(drifted)
+	settle(creates, 1, "first start on a drifted durable")
+	info, err := client.JS().ConsumerInfo(bus.Stream, drifted)
+	if err != nil {
+		t.Fatalf("consumer info: %v", err)
+	}
+	if info.Config.AckWait != consumerAckWait || info.Config.MaxDeliver != consumerMaxDeliver {
+		t.Fatalf("corrected durable: ack wait %s, max deliver %d, want %s and %d", info.Config.AckWait, info.Config.MaxDeliver, consumerAckWait, consumerMaxDeliver)
+	}
+	bind(drifted)
+	settle(creates, 0, "second start on the corrected durable")
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption(t *testing.T) {
+	t.Parallel()
+	if got := 2 * defaultSessionReapInterval; got > 2*time.Minute {
+		t.Fatalf("two passes at the default session reap interval take %s, want them inside the two minutes a maximum-age change is given to reach a running listener", got)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTwoRoleClaimReapPassesFitInsideTheGoneHorizon(t *testing.T) {
+	t.Parallel()
+	if got := 2 * defaultRoleClaimReapInterval; got > session.GoneHorizon {
+		t.Fatalf("two passes at the default role claim reap interval take %s, want them inside the %s gone horizon, so a gone holder's role is free well before an operator waits out another horizon", got, session.GoneHorizon)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheRegistrysLastSeenMemoryOutlastsWhatTheListenerReadsItFor(t *testing.T) {
+	t.Parallel()
+	if allowance := store.InterestReapAllowance(store.InterestReapGrace); session.LastSeenMemory <= allowance {
+		t.Fatalf("session.LastSeenMemory is %s and the reaper leaves a gone session's row unchanged for %s, so a row not yet stopped can have no last heartbeat", session.LastSeenMemory, allowance)
+	}
+	if session.LastSeenMemory <= session.GoneHorizon {
+		t.Fatalf("session.LastSeenMemory is %s and the gone horizon is %s, so a refusal for a session that has just gone cannot say when it was last seen", session.LastSeenMemory, session.GoneHorizon)
+	}
+}

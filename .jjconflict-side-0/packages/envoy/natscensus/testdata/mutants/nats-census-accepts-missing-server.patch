@@ -1,0 +1,24 @@
+# nats-census-accepts-missing-server: Read accepts a census with no answer from a declared server, and reads the servers that answered.
+# package: ./natscensus/
+# must fail: TestAMissingDeclaredServerRefuses
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -164,6 +164,9 @@
+ 	}
+ 	var census Census
+ 	for _, server := range o.Servers {
++		if _, ok := passes[server]; !ok {
++			continue
++		}
+ 		connections, graphs, err := r.server(ctx, server, passes[server])
+ 		if err != nil {
+ 			return Census{}, err
+@@ -242,7 +245,7 @@
+ 	}
+ 	loud := len(problems) > 0
+ 	for _, server := range r.o.Servers {
+-		if _, ok := passes[server]; !ok {
++		if _, ok := passes[server]; !ok && false {
+ 			problems = append(problems, strconv.Quote(server)+" did not answer")
+ 		}
+ 	}

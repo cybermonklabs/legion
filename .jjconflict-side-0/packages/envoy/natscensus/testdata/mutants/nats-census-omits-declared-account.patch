@@ -1,0 +1,15 @@
+# nats-census-omits-declared-account: the accounts read leave out the first declared account.
+# package: ./natscensus/
+# must fail: TestTheCensusOmitsNoDeclaredAccount
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -331,6 +331,9 @@
+ 	r.o.seam.beforeAccounts(server)
+ 	graphs := make([]AccountGraph, 0, len(p.accounts))
+ 	for _, account := range slices.Sorted(slices.Values(p.accounts)) {
++		if len(r.o.Accounts) > 0 && account == r.o.Accounts[0] {
++			continue
++		}
+ 		a, err := r.one(ctx, server, natsgrant.HoldCensusAccountz, accountzRequest{Account: account, Server: server, ExactMatch: true})
+ 		if err != nil {
+ 			return nil, err

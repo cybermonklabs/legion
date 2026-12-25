@@ -1,0 +1,12 @@
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -718,7 +718,7 @@
+ 
+   action registerN: bool =
+     val g = stream.length() + 1
+-    val acc = watermarkFrom("N", g, g, now, mailbox.sid)
++    val acc = now
+     val again = registrationOf("N") > 0
+     val budget = if (again) "registerAgain" else "register"
+     all {

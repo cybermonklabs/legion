@@ -1,0 +1,313 @@
+package githubfacts_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
+)
+
+const headSHA = "0123456789abcdef0123456789abcdef01234567"
+
+const (
+	gitHubPull      = `{"state":"open","title":"From GitHub"}`
+	gitHubCheckRuns = `{"check_runs":[{"id":1,"name":"from-github","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":2}}]}`
+)
+
+// gitHub is GitHub as the proxy reads it: the App installed on every repository, and every read
+// the proxy forwards recorded.
+type gitHub struct {
+	mu    sync.Mutex
+	reads []string
+}
+
+func (g *gitHub) seen() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.reads...)
+}
+
+func newGitHub(t *testing.T) (*githubapp.Client, *gitHub) {
+	t.Helper()
+	fake := &gitHub{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 11, "app_slug": "envoy",
+			"permissions": map[string]string{"pull_requests": "read", "checks": "read", "actions": "read"}})
+	})
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		var asked struct {
+			Permissions map[string]string `json:"permissions"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&asked)
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_installation_11", "expires_at": time.Now().Add(time.Hour), "permissions": asked.Permissions})
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		fake.mu.Lock()
+		fake.reads = append(fake.reads, r.Method+" "+r.URL.RequestURI())
+		fake.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/check-runs") {
+			fmt.Fprint(w, gitHubCheckRuns)
+			return
+		}
+		fmt.Fprint(w, gitHubPull)
+	})
+	base := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	_, pemText := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.facts", PEM: pemText}, base)
+	if err != nil {
+		t.Fatalf("githubapp.New: %v", err)
+	}
+	return client, fake
+}
+
+// poll is a dashboard's read of path through the GitHub proxy, as the server mounts it.
+func poll(t *testing.T, client *githubapp.Client, pool *store.Pool, path string) string {
+	t.Helper()
+	response := httptest.NewRecorder()
+	githubapi.ProxyREST(response, httptest.NewRequest(http.MethodGet, githubapi.Prefix+path, nil), client, githubfacts.Store{DB: pool})
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status %d body %s, want 200", path, response.Code, response.Body.String())
+	}
+	return strings.TrimSuffix(response.Body.String(), "\n")
+}
+
+func wantAnswer(t *testing.T, what, got, want string) {
+	t.Helper()
+	if got != want {
+		t.Fatalf("%s answered %s, want %s", what, got, want)
+	}
+}
+
+func wantGitHubReads(t *testing.T, fake *gitHub, want int, why string) {
+	t.Helper()
+	if seen := fake.seen(); len(seen) != want {
+		t.Fatalf("the proxy read GitHub %d times (%q), want %d: %s", len(seen), seen, want, why)
+	}
+}
+
+// storeHead writes acme/web#number's head row as the delivery intake writes it from a pull_request
+// event whose attribution read every source (Intake.recordPullRequestHead).
+func storeHead(t *testing.T, pool *store.Pool, number int, sha, state, title string, at time.Time) {
+	t.Helper()
+	checked := time.Now()
+	if err := delivery.UpsertPullRequestHead(t.Context(), pool, nil, delivery.PullRequestHead{
+		Repo: "acme/web", Number: number, HeadSHA: sha, HeadRef: "feature", BaseRef: "main", State: state,
+		AttributionSource: "none", AttributionComplete: true, Title: title,
+		URL: fmt.Sprintf("https://github.com/acme/web/pull/%d", number), EventAt: &at, CheckedAt: &checked, FromEvent: true,
+	}); err != nil {
+		t.Fatalf("store the head of acme/web#%d: %v", number, err)
+	}
+}
+
+func pullAnswer(sha string, merged bool, state, title string) string {
+	return fmt.Sprintf(`{"head":{"sha":%q},"merged":%t,"state":%q,"title":%q}`, sha, merged, state, title)
+}
+
+func TestAPollOfAPullRequestWhoseEventsAreStoredMakesNoGitHubCall(t *testing.T) {
+	database := storetest.Open(t)
+	client, fake := newGitHub(t)
+	at := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
+	storeHead(t, database.Pool, 701, headSHA, "open", "Ship it", at)
+	storeHead(t, database.Pool, 702, headSHA, "closed", "Dropped", at)
+	storeHead(t, database.Pool, 703, headSHA, "merged", "Landed", at)
+	for range 3 {
+		wantAnswer(t, "the open pull request", poll(t, client, database.Pool, "repos/Acme/Web/pulls/701"), pullAnswer(headSHA, false, "open", "Ship it"))
+		wantAnswer(t, "the closed pull request", poll(t, client, database.Pool, "repos/acme/web/pulls/702"), pullAnswer(headSHA, false, "closed", "Dropped"))
+		wantAnswer(t, "the merged pull request", poll(t, client, database.Pool, "repos/acme/web/pulls/703"), pullAnswer(headSHA, true, "closed", "Landed"))
+	}
+	wantGitHubReads(t, fake, 0, "the store holds every answer")
+}
+
+func TestAPullRequestEventChangesTheNextPollsAnswer(t *testing.T) {
+	database := storetest.Open(t)
+	client, fake := newGitHub(t)
+	at := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
+	const pushed = "89abcdef0123456789abcdef0123456789abcdef"
+	storeHead(t, database.Pool, 704, headSHA, "open", "Ship it", at)
+	wantAnswer(t, "the first poll", poll(t, client, database.Pool, "repos/acme/web/pulls/704"), pullAnswer(headSHA, false, "open", "Ship it"))
+	storeHead(t, database.Pool, 704, pushed, "open", "Ship it now", at.Add(time.Minute))
+	wantAnswer(t, "the poll after a push", poll(t, client, database.Pool, "repos/acme/web/pulls/704"), pullAnswer(pushed, false, "open", "Ship it now"))
+	storeHead(t, database.Pool, 704, pushed, "merged", "Ship it now", at.Add(2*time.Minute))
+	wantAnswer(t, "the poll after the merge", poll(t, client, database.Pool, "repos/acme/web/pulls/704"), pullAnswer(pushed, true, "closed", "Ship it now"))
+	wantGitHubReads(t, fake, 0, "each event's write is the next poll's answer")
+}
+
+// A pull request with no head row, a row no complete write stamped, or a row a release before
+// facts_at stamped (read time set, facts_at null) is no answer: the proxy reads it from GitHub, once.
+func TestAPullRequestTheStoreCannotStandBehindIsReadFromGitHub(t *testing.T) {
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `insert into pull_request_heads (repo, number, head_sha, state, title)
+		values ('acme/web', 706, $1, 'open', 'Unread')`, headSHA); err != nil {
+		t.Fatalf("store an unread head: %v", err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `insert into pull_request_heads (repo, number, head_sha, state, title, event_at, checked_at)
+		values ('acme/web', 711, $1, 'open', 'Stamped by the release before', now(), now())`, headSHA); err != nil {
+		t.Fatalf("store a head as the release before stamps one: %v", err)
+	}
+	for _, number := range []int{705, 706, 711} {
+		if _, ok, err := (githubfacts.Store{DB: database.Pool}).PullRequest(t.Context(), "acme/web", number); err != nil || ok {
+			t.Fatalf("PullRequest(acme/web#%d) = %t, %v; want no answer", number, ok, err)
+		}
+		client, fake := newGitHub(t)
+		wantAnswer(t, fmt.Sprintf("pull request %d", number), poll(t, client, database.Pool, fmt.Sprintf("repos/acme/web/pulls/%d", number)), gitHubPull)
+		wantGitHubReads(t, fake, 1, "the store holds no answer it stands behind")
+	}
+}
+
+// ciRecordRuns is a whole head of acme/web at headSHA: two runs of a GitHub Actions suite and one
+// of another App's.
+func ciRecordRuns() []cieventstest.Run {
+	return []cieventstest.Run{
+		{Repo: "acme/web", SHA: headSHA, Name: "build", ID: 3, SuiteID: 6, Conclusion: "success"},
+		{Repo: "acme/web", SHA: headSHA, Name: "lint", ID: 4, SuiteID: 6, Conclusion: "failure"},
+		{Repo: "acme/web", SHA: headSHA, Name: "scan", ID: 9, SuiteID: 8, AppID: 42, Conclusion: "neutral"},
+	}
+}
+
+const (
+	checksPath = "repos/acme/web/commits/" + headSHA + "/check-runs?per_page=100&page=1"
+	runsPath   = "repos/acme/web/actions/runs?head_sha=" + headSHA + "&per_page=100&page=1"
+	buildRun   = `{"id":3,"name":"build","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":6}}`
+	lintRun    = `{"id":4,"name":"lint","status":"completed","conclusion":"failure","app":{"id":15368},"check_suite":{"id":6}}`
+	scanRun    = `{"id":9,"name":"scan","status":"completed","conclusion":"neutral","app":{"id":42},"check_suite":{"id":8}}`
+	ciWorkflow = `{"check_suite_id":6,"event":"pull_request","path":".github/workflows/ci.yaml"}`
+)
+
+func TestAPollOfAHeadWholeInTheCIRecordMakesNoGitHubCall(t *testing.T) {
+	database := storetest.Open(t)
+	cieventstest.New(t, database.Pool).Head(ciRecordRuns()...)
+	cieventstest.ServeForTest(t, database.Pool)
+	client, fake := newGitHub(t)
+	for range 3 {
+		wantAnswer(t, "the check runs", poll(t, client, database.Pool, checksPath), `{"check_runs":[`+buildRun+`,`+lintRun+`,`+scanRun+`]}`)
+		wantAnswer(t, "the workflow runs", poll(t, client, database.Pool, runsPath), `{"total_count":1,"workflow_runs":[`+ciWorkflow+`]}`)
+	}
+	wantAnswer(t, "the second page of check runs", poll(t, client, database.Pool, "repos/acme/web/commits/"+headSHA+"/check-runs?per_page=2&page=2"), `{"check_runs":[`+scanRun+`]}`)
+	wantGitHubReads(t, fake, 0, "the CI record holds the head whole")
+}
+
+func TestACIEventChangesTheNextPollsAnswer(t *testing.T) {
+	database := storetest.Open(t)
+	writer := cieventstest.New(t, database.Pool)
+	writer.Head(ciRecordRuns()...)
+	cieventstest.ServeForTest(t, database.Pool)
+	client, fake := newGitHub(t)
+	wantAnswer(t, "the first poll", poll(t, client, database.Pool, checksPath), `{"check_runs":[`+buildRun+`,`+lintRun+`,`+scanRun+`]}`)
+
+	// A re-run of lint in a suite of its own, delivered whole.
+	writer.Head(cieventstest.Run{Repo: "acme/web", SHA: headSHA, Name: "lint", ID: 11, SuiteID: 12, Conclusion: "success"})
+	rerun := `{"id":11,"name":"lint","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":12}}`
+	wantAnswer(t, "the check runs after the re-run", poll(t, client, database.Pool, checksPath), `{"check_runs":[`+buildRun+`,`+lintRun+`,`+scanRun+`,`+rerun+`]}`)
+	wantAnswer(t, "the workflow runs after the re-run", poll(t, client, database.Pool, runsPath),
+		`{"total_count":2,"workflow_runs":[`+ciWorkflow+`,{"check_suite_id":12,"event":"pull_request","path":".github/workflows/ci.yaml"}]}`)
+	wantGitHubReads(t, fake, 0, "each delivery's write is the next poll's answer")
+
+	// A run that starts in a suite the record does not hold leaves the head short of whole: the next
+	// poll reads GitHub instead of answering what the record held before.
+	writer.Runs(cieventstest.Run{Repo: "acme/web", SHA: headSHA, Name: "deploy", ID: 20, SuiteID: 21, Status: "in_progress"})
+	wantAnswer(t, "the poll after the head left whole", poll(t, client, database.Pool, checksPath), gitHubCheckRuns)
+	wantGitHubReads(t, fake, 1, "a head short of whole is no answer")
+}
+
+func TestTheCIRecordAnswersNoPollBeforeTheOperatorServesIt(t *testing.T) {
+	database := storetest.Open(t)
+	cieventstest.New(t, database.Pool).Head(ciRecordRuns()...)
+	if _, ok, err := (githubfacts.Store{DB: database.Pool}).Head(t.Context(), "acme/web", headSHA); err != nil || ok {
+		t.Fatalf("Head before ci-lane serve = %t, %v; want no answer", ok, err)
+	}
+	client, fake := newGitHub(t)
+	wantAnswer(t, "the check runs", poll(t, client, database.Pool, checksPath), gitHubCheckRuns)
+	wantGitHubReads(t, fake, 1, "Dispatch's CI readers still read GitHub")
+}
+
+func TestAnAbbreviatedCommitIsNoAnswerOfTheCIRecord(t *testing.T) {
+	database := storetest.Open(t)
+	cieventstest.New(t, database.Pool).Head(ciRecordRuns()...)
+	cieventstest.ServeForTest(t, database.Pool)
+	if _, ok, err := (githubfacts.Store{DB: database.Pool}).Head(t.Context(), "acme/web", headSHA[:12]); err != nil || ok {
+		t.Fatalf("Head(%s) = %t, %v; want no answer: the record keys a head by its full SHA", headSHA[:12], ok, err)
+	}
+	client, fake := newGitHub(t)
+	wantAnswer(t, "the check runs", poll(t, client, database.Pool, "repos/acme/web/commits/"+headSHA[:12]+"/check-runs"), gitHubCheckRuns)
+	wantGitHubReads(t, fake, 1, "an abbreviated commit is no answer")
+}
+
+// A read that brought no facts (the repository unreadable, the pull request gone) stamps the row
+// refused, and a refused row is no answer until a write that carries the facts stamps it again.
+func TestAPullRequestStampedByARefusedReadIsNoAnswer(t *testing.T) {
+	database := storetest.Open(t)
+	at := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
+	storeHead(t, database.Pool, 709, headSHA, "open", "Ship it", at)
+	store := githubfacts.Store{DB: database.Pool}
+	if _, ok, err := store.PullRequest(t.Context(), "acme/web", 709); err != nil || !ok {
+		t.Fatalf("PullRequest before the refusal = %t, %v; want the stored head", ok, err)
+	}
+	refused := time.Now()
+	if err := delivery.MarkPullRequestHeadChecked(t.Context(), database.Pool, "acme/web", 709, refused); err != nil {
+		t.Fatalf("stamp the refused read: %v", err)
+	}
+	if _, ok, err := store.PullRequest(t.Context(), "acme/web", 709); err != nil || ok {
+		t.Fatalf("PullRequest after the refusal = %t, %v; want no answer", ok, err)
+	}
+	// A delayed copy of the event the row holds, of its own second and head and state, keeps the
+	// row's read time (delivery.UpsertPullRequestHead), so it proves no facts past the refusal,
+	// whether it carries no read time of its own or one equal to the refusal's.
+	for _, copied := range []*time.Time{nil, &refused} {
+		if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+			Repo: "acme/web", Number: 709, HeadSHA: headSHA, HeadRef: "feature", BaseRef: "main", State: "open",
+			AttributionSource: "none", AttributionComplete: copied != nil, Title: "Ship it",
+			URL: "https://github.com/acme/web/pull/709", EventAt: &at, CheckedAt: copied, FromEvent: true,
+		}); err != nil {
+			t.Fatalf("store the delayed copy read at %v: %v", copied, err)
+		}
+		if _, ok, err := store.PullRequest(t.Context(), "acme/web", 709); err != nil || ok {
+			t.Fatalf("PullRequest after the refusal and a delayed copy of one second read at %v = %t, %v; want no answer", copied, ok, err)
+		}
+	}
+	client, fake := newGitHub(t)
+	wantAnswer(t, "the refused pull request", poll(t, client, database.Pool, "repos/acme/web/pulls/709"), gitHubPull)
+	wantGitHubReads(t, fake, 1, "a refused row is no answer")
+	storeHead(t, database.Pool, 709, headSHA, "closed", "Ship it", at.Add(time.Minute))
+	if pull, ok, err := store.PullRequest(t.Context(), "acme/web", 709); err != nil || !ok || pull.State != "closed" {
+		t.Fatalf("PullRequest after the next event = %+v, %t, %v; want the event's closed head", pull, ok, err)
+	}
+}
+
+// A suite re-run past attempt 1 lists only its newest attempt's runs, as GitHub lists a commit's
+// check runs by default (filter=latest): an earlier attempt's cancelled run, of a name the re-run
+// does not repeat, would otherwise read as the head's failure.
+func TestARerunSuiteListsOnlyItsNewestAttemptsRuns(t *testing.T) {
+	database := storetest.Open(t)
+	writer := cieventstest.New(t, database.Pool)
+	writer.Runs(
+		cieventstest.Run{Repo: "acme/web", SHA: headSHA, Name: "build", ID: 3, SuiteID: 6, Conclusion: "failure"},
+		cieventstest.Run{Repo: "acme/web", SHA: headSHA, Name: "flaky", ID: 4, SuiteID: 6, Conclusion: "cancelled"},
+		cieventstest.Run{Repo: "acme/web", SHA: headSHA, Name: "build", ID: 5, SuiteID: 6, Conclusion: "success"},
+	)
+	writer.Place("acme/web", headSHA, 7, 1, 3, 4)
+	writer.Place("acme/web", headSHA, 7, 2, 5)
+	writer.Suite(cieventstest.Suite{Repo: "acme/web", SHA: headSHA, ID: 6, Count: 1, Attempt: 2})
+	cieventstest.ServeForTest(t, database.Pool)
+	client, fake := newGitHub(t)
+	wantAnswer(t, "the re-run head's check runs", poll(t, client, database.Pool, checksPath),
+		`{"check_runs":[{"id":5,"name":"build","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":6}}]}`)
+	wantAnswer(t, "the re-run head's workflow runs", poll(t, client, database.Pool, runsPath), `{"total_count":1,"workflow_runs":[`+ciWorkflow+`]}`)
+	wantGitHubReads(t, fake, 0, "the CI record holds the re-run head whole")
+}

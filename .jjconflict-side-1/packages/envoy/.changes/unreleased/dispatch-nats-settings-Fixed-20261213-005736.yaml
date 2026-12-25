@@ -1,0 +1,5 @@
+kind: Fixed
+body: The ENVOY_ALLOW_REMOTE_NATS setting description no longer says that Dispatch reconciles the notification stream on its first connection.
+time: 2026-12-13T00:57:36Z
+custom:
+    Issue: dispatch-nats-settings

@@ -1,0 +1,17 @@
+//go:build unix && !linux
+
+package testnats
+
+import (
+	"fmt"
+	"runtime"
+)
+
+func memoryFilesystem(string) error {
+	return fmt.Errorf("cannot be shown to be on a memory filesystem on %s, where this package reads no filesystem's type", runtime.GOOS)
+}
+
+// memoryFree answers that this build reads no filesystem's free bytes.
+func memoryFree(string) (uint64, error) {
+	return 0, fmt.Errorf("has no free bytes this package can read on %s", runtime.GOOS)
+}

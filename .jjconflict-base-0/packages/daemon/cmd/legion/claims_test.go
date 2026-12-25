@@ -1,0 +1,1409 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+)
+
+const (
+	claimsProject       = "legion"
+	claimsOperatorToken = "operator-bearer-for-claims-tests"
+	architectClaim      = legionclaim.Token("legion-legion-legion-208-architect")
+	operatorRoutes      = "/legion/v1/operator/"
+)
+
+type stillTime struct{}
+
+func (stillTime) Now() time.Time { return time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC) }
+
+func (stillTime) AfterFunc(time.Duration, func()) supervise.Cancel { return neverFires{} }
+
+func (stillTime) At(time.Time, func()) supervise.Cancel { return neverFires{} }
+
+func (stillTime) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+
+type neverFires struct{}
+
+func (neverFires) Stop() bool { return true }
+
+type anyLaunch struct{}
+
+func (anyLaunch) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec, error) {
+	return runtime.SpawnSpec{Prompt: runtime.PromptParts{RolePromptPaths: []string{"/dev/null"}}}, nil
+}
+
+type memoryClaims struct {
+	ctx  context.Context
+	deps supervise.Deps
+
+	mu       sync.Mutex
+	machines map[legionclaim.Token]*supervise.Machine
+
+	rowsMu sync.Mutex
+	rows   map[legionclaim.Token]supervise.Claim
+	supervisetest.Holds
+	retirementMark int64
+}
+
+func (s *memoryClaims) Machine(token legionclaim.Token) (*supervise.Machine, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, ok := s.machines[token]
+	return m, ok
+}
+
+func (s *memoryClaims) MachineOf(_ context.Context, token legionclaim.Token) (*supervise.Machine, func(), bool, error) {
+	m, ok := s.Machine(token)
+	if !ok {
+		return nil, nil, false, nil
+	}
+	return m, func() {}, true, nil
+}
+
+func (s *memoryClaims) Create(ctx context.Context, c supervise.Claim, _ string) (*supervise.Machine, func(), bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if m, ok := s.machines[c.Token]; ok {
+		return m, func() {}, false, nil
+	}
+	if err := s.deps.Store.PutClaim(ctx, c); err != nil {
+		return nil, nil, false, err
+	}
+	m, err := supervise.NewMachine(s.ctx, s.deps, c)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	s.machines[c.Token] = m
+	return m, func() {}, true, nil
+}
+
+func (s *memoryClaims) supervised() []supervise.Claim {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	claims := make([]supervise.Claim, 0, len(s.machines))
+	for _, m := range s.machines {
+		claims = append(claims, m.Claim())
+	}
+	slices.SortFunc(claims, func(a, b supervise.Claim) int { return strings.Compare(string(a.Token), string(b.Token)) })
+	return claims
+}
+
+func (s *memoryClaims) supervisedWhere(keep func(supervise.Claim) bool) []supervise.Claim {
+	var kept []supervise.Claim
+	for _, c := range s.supervised() {
+		if keep(c) {
+			kept = append(kept, c)
+		}
+	}
+	return kept
+}
+
+func (s *memoryClaims) firstSupervisedWhere(keep func(supervise.Claim) bool) (supervise.Claim, bool, error) {
+	claims := s.supervised()
+	if at := slices.IndexFunc(claims, keep); at >= 0 {
+		return claims[at], true, nil
+	}
+	return supervise.Claim{}, false, nil
+}
+
+func (s *memoryClaims) ShownClaims(context.Context) ([]supervise.Claim, error) {
+	return s.supervised(), nil
+}
+
+func (s *memoryClaims) ShownClaimsPage(_ context.Context, after legionclaim.Token, limit int) ([]supervise.Claim, bool, error) {
+	page := s.supervisedWhere(func(c supervise.Claim) bool { return c.Token > after })
+	if len(page) > limit {
+		return page[:limit], true, nil
+	}
+	return page, false, nil
+}
+
+func (s *memoryClaims) ClaimOfProject(_ context.Context, token legionclaim.Token) (supervise.Claim, bool, error) {
+	return s.firstSupervisedWhere(func(c supervise.Claim) bool { return c.Token == token })
+}
+
+func (s *memoryClaims) IssueClaims(_ context.Context, issue string) ([]supervise.Claim, error) {
+	return s.supervisedWhere(func(c supervise.Claim) bool { return c.Issue == issue }), nil
+}
+
+func (s *memoryClaims) TreeLiveClaims(_ context.Context, tree string) ([]supervise.Claim, error) {
+	return s.supervisedWhere(func(c supervise.Claim) bool { return c.Tree == tree && c.State != supervise.StateRetired }), nil
+}
+
+func (s *memoryClaims) GrantClaim(_ context.Context, issue, tree, session string) (supervise.Claim, bool, error) {
+	return s.firstSupervisedWhere(func(c supervise.Claim) bool { return c.Issue == issue && c.Tree == tree && c.HoldsSession(session) })
+}
+
+func (s *memoryClaims) Step(_ context.Context, token legionclaim.Token) (supervise.StepRecord, error) {
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	return s.rows[token].Step, nil
+}
+
+func (s *memoryClaims) PutClaim(_ context.Context, c supervise.Claim) error {
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	held := s.rows[c.Token].PodReplacement
+	c.PodReplacement = supervise.PodReplacementHold{}
+	if held.Matches(c.Locator) {
+		c.PodReplacement = held
+	}
+	c.BootTokenHash = slices.Clone(c.BootTokenHash)
+	s.rows[c.Token] = c
+	return nil
+}
+
+func (s *memoryClaims) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
+	return s.Holds.ReleaseWith(ctx, s.PutClaim, c, holds)
+}
+
+func (s *memoryClaims) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
+	return c, s.PutClaim(ctx, c)
+}
+
+func (s *memoryClaims) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+func (s *memoryClaims) StampStop(context.Context, legionclaim.Token, int64) (bool, error) {
+	return false, nil
+}
+
+func (s *memoryClaims) NextRetirementMark(context.Context) (int64, error) {
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	s.retirementMark++
+	return s.retirementMark, nil
+}
+
+func (s *memoryClaims) HoldPodReplacement(_ context.Context, token legionclaim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	c, found := s.rows[token]
+	if !found || !hold.Matches(c.Locator) ||
+		(!opened.IsZero() && (c.UpdateRound != round || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(opened))) ||
+		(c.PodReplacement != (supervise.PodReplacementHold{}) && c.PodReplacement != hold) {
+		return false, nil
+	}
+	c.PodReplacement = hold
+	s.rows[token] = c
+	return true, nil
+}
+
+func (s *memoryClaims) ReleasePodReplacement(_ context.Context, token legionclaim.Token, hold supervise.PodReplacementHold) error {
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	c := s.rows[token]
+	if c.PodReplacement == hold && hold.Matches(c.Locator) {
+		c.PodReplacement = supervise.PodReplacementHold{}
+		s.rows[token] = c
+	}
+	return nil
+}
+
+func (s *memoryClaims) PutDelivery(context.Context, legionclaim.Token, supervise.Delivery) error {
+	return nil
+}
+
+func (s *memoryClaims) PutClaimAndDelivery(context.Context, supervise.Claim, supervise.Delivery) error {
+	return nil
+}
+
+func (s *memoryClaims) RetireDelivery(context.Context, supervise.Claim, string) error { return nil }
+
+func (s *memoryClaims) MarkDeliveryRan(context.Context, legionclaim.Token, string) error { return nil }
+
+func (s *memoryClaims) PutClaimStep(_ context.Context, token legionclaim.Token, step supervise.StepRecord) (bool, error) {
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	row, known := s.rows[token]
+	if !known {
+		return false, nil
+	}
+	row.Step = step
+	s.rows[token] = row
+	return true, nil
+}
+
+func (s *memoryClaims) ClaimByBootTokenHash(_ context.Context, hash []byte) (supervise.Claim, bool, error) {
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	for _, row := range s.rows {
+		if bytes.Equal(row.BootTokenHash, hash) {
+			return row, true, nil
+		}
+	}
+	return supervise.Claim{}, false, nil
+}
+
+func (s *memoryClaims) ReadClaim(_ context.Context, token legionclaim.Token) (supervise.Claim, bool, error) {
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	row, known := s.rows[token]
+	return row, known, nil
+}
+
+func (s *memoryClaims) OpenOperatorTreeLifecycle(_ context.Context, project, tree string,
+	_ func(context.Context, pgx.Tx) error) (treelifecycle.Lifecycle, error) {
+	return treelifecycle.Lifecycle{Project: project, Tree: tree, Epoch: 1, Authority: treelifecycle.AuthorityOperator}, nil
+}
+
+func (s *memoryClaims) ReserveOperatorTreeCleanup(_ context.Context, project, tree string) (treelifecycle.Lifecycle, bool, error) {
+	return treelifecycle.Lifecycle{Project: project, Tree: tree, Epoch: 1, Authority: treelifecycle.AuthorityOperator, CleanupStarted: true}, true, nil
+}
+
+func (s *memoryClaims) CleanupReservedTree(ctx context.Context, _, tree string, _ uint64, releaser store.TreeReleaser) error {
+	return releaser.CleanupTree(ctx, tree)
+}
+
+type recordingDaemon struct {
+	url  string
+	port int
+
+	mu   sync.Mutex
+	seen []legiontest.SeenRequest
+}
+
+func serveRecorded(t *testing.T, handler http.Handler) *recordingDaemon {
+	t.Helper()
+	d := &recordingDaemon{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read the request body: %v", err)
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, r)
+		d.mu.Lock()
+		d.seen = append(d.seen, legiontest.SeenRequest{
+			Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Authorization: r.Header.Get("Authorization"),
+			ContentType: r.Header.Get("Content-Type"), Body: body, Status: recorder.Code, Answer: recorder.Body.Bytes(),
+		})
+		d.mu.Unlock()
+		for name, values := range recorder.Header() {
+			w.Header()[name] = values
+		}
+		w.WriteHeader(recorder.Code)
+		_, _ = w.Write(recorder.Body.Bytes())
+	}))
+	t.Cleanup(server.Close)
+	d.url = server.URL
+	d.port = server.Listener.Addr().(*net.TCPAddr).Port
+	return d
+}
+
+func (d *recordingDaemon) requests() []legiontest.SeenRequest {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.seen)
+}
+
+type operatorDaemon struct {
+	*recordingDaemon
+	t               *testing.T
+	runtime         *fake.Runtime
+	conns           *fake.Conns
+	claimSupervisor *memoryClaims
+	tokenFile       string
+}
+
+func newOperatorDaemon(t *testing.T, options ...func(*api.Options)) *operatorDaemon {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	rt, conns := fake.NewRuntime(), fake.NewConns()
+	claims := &memoryClaims{ctx: ctx, machines: map[legionclaim.Token]*supervise.Machine{}, rows: map[legionclaim.Token]supervise.Claim{}}
+	tokens := api.NewBootTokens(claims)
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	claims.deps = supervise.Deps{
+		Runtime: rt, Conns: conns, Store: tokens.Recording(claims), Specs: anyLaunch{}, Clock: stillTime{}, Log: quiet,
+		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2},
+		Timeouts: supervise.Timeouts{
+			Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second, Stop: 10 * time.Second, LaunchBackoff: time.Millisecond,
+		},
+		PluginContract: api.DaemonAPIVersion(),
+		RefreshGate:    supervise.NewRefreshGate(0),
+	}
+	records := testpg.CloneStore(t, "legion_cmd_claims")
+	opts := api.Options{
+		Steps:      config.DesignGateRootIssues.Steps(),
+		Supervisor: claims, Trees: claims, Releaser: rt, BootTokens: tokens, Project: claimsProject, OperatorToken: claimsOperatorToken, Log: quiet,
+		Pool: records.Pool(), Record: record.NewStore(),
+	}
+	for _, option := range options {
+		option(&opts)
+	}
+	handler := api.NewServer("127.0.0.1", 0, opts).Handler
+
+	d := &operatorDaemon{t: t, runtime: rt, conns: conns, claimSupervisor: claims, tokenFile: writeFile(t, "operator-token", claimsOperatorToken+"\n")}
+	d.recordingDaemon = serveRecorded(t, handler)
+	return d
+}
+
+func writeFile(t *testing.T, name, contents string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	return path
+}
+
+func (d *operatorDaemon) reach() []string {
+	return []string{"--port", strconv.Itoa(d.port), "--operator-token-file", d.tokenFile}
+}
+
+func (d *operatorDaemon) claims(args ...string) (int, string, string) {
+	d.t.Helper()
+	var out, errb bytes.Buffer
+	code := run(context.Background(), append([]string{"legion", "claims"}, args...), &out, &errb)
+	for name, stream := range map[string]string{"stdout": out.String(), "stderr": errb.String()} {
+		if strings.Contains(stream, claimsOperatorToken) {
+			d.t.Fatalf("legion claims %v printed the operator token on %s: %q", args, name, stream)
+		}
+	}
+	return code, out.String(), errb.String()
+}
+
+func (d *operatorDaemon) succeed(args ...string) string {
+	d.t.Helper()
+	code, out, errb := d.claims(args...)
+	if code != 0 || errb != "" {
+		d.t.Fatalf("legion claims %v = %d, stderr %q; want 0 and no stderr", args, code, errb)
+	}
+	return out
+}
+
+func (d *operatorDaemon) operatorRequests() []legiontest.SeenRequest {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var requests []legiontest.SeenRequest
+	for _, seen := range d.seen {
+		if strings.HasPrefix(seen.Path, operatorRoutes) {
+			requests = append(requests, seen)
+		}
+	}
+	return requests
+}
+
+func (d *operatorDaemon) lastOperatorRequest() legiontest.SeenRequest {
+	d.t.Helper()
+	requests := d.operatorRequests()
+	if len(requests) == 0 {
+		d.t.Fatal("no operator request reached the daemon")
+	}
+	return requests[len(requests)-1]
+}
+
+func (d *operatorDaemon) wantNothingReached() {
+	d.t.Helper()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.seen) != 0 {
+		d.t.Fatalf("%d requests reached the daemon, want none: first %s %s", len(d.seen), d.seen[0].Method, d.seen[0].Path)
+	}
+}
+
+func (d *operatorDaemon) post(path string, body any, into any) {
+	d.t.Helper()
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		d.t.Fatalf("encode %s: %v", path, err)
+	}
+	response, err := http.Post(d.url+path, "application/json", bytes.NewReader(encoded))
+	if err != nil {
+		d.t.Fatalf("POST %s: %v", path, err)
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		d.t.Fatalf("read %s's answer: %v", path, err)
+	}
+	if response.StatusCode/100 != 2 {
+		d.t.Fatalf("POST %s = %d %s", path, response.StatusCode, answer)
+	}
+	if into != nil {
+		if err := json.Unmarshal(answer, into); err != nil {
+			d.t.Fatalf("decode %s's answer %s: %v", path, answer, err)
+		}
+	}
+}
+
+func runtimeCallsOf(t *testing.T, rt *fake.Runtime, method string, n int) []fake.Call {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("the runtime to see %d %s calls", n, method), func() ([]fake.Call, bool) {
+		calls := rt.CallsOf(method)
+		return calls, len(calls) >= n
+	})
+}
+
+func (d *operatorDaemon) ready(token legionclaim.Token) {
+	d.t.Helper()
+	var bootToken string
+	for _, call := range d.runtime.CallsOf("Spawn") {
+		if call.Spec.Claim == token {
+			bootToken = call.Spec.BootToken
+		}
+	}
+	if bootToken == "" {
+		d.t.Fatalf("no launch of %s was made", token)
+	}
+	var registered legionclaim.RegisterResponse
+	d.post("/legion/v1/claims/register", legionclaim.RegisterRequest{
+		BootToken: bootToken, SessionID: "ses_" + string(token), OmpSessionFile: "/sessions/" + string(token) + ".jsonl",
+		AgentID: "agent", PluginContract: api.DaemonAPIVersion(),
+	}, &registered)
+	d.post("/legion/v1/claims/ready", legionclaim.ReadyRequest{
+		ClaimToken: token, SessionID: "ses_" + string(token), Secret: registered.Secret, Generation: registered.Generation,
+	}, nil)
+}
+
+func (d *operatorDaemon) spawnArgs(extra ...string) []string {
+	args := append([]string{"spawn"}, d.reach()...)
+	args = append(args, "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect",
+		"--prompt-file", writeFile(d.t, "architect.md", "Reply ready and wait.\n"))
+	return append(args, extra...)
+}
+
+func decodeStrict(t *testing.T, body []byte, into any) {
+	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(into); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+}
+
+func wantOperatorRequest(t *testing.T, seen legiontest.SeenRequest, method, path string) {
+	t.Helper()
+	if seen.Method != method || seen.Path != path {
+		t.Fatalf("request = %s %s, want %s %s", seen.Method, seen.Path, method, path)
+	}
+	if seen.Authorization != "Bearer "+claimsOperatorToken {
+		t.Fatalf("request %s carried Authorization %q, want the operator's bearer", path, seen.Authorization)
+	}
+	if len(seen.Body) > 0 && seen.ContentType != "application/json" {
+		t.Fatalf("request %s carried a body as %q, want application/json", path, seen.ContentType)
+	}
+}
+
+func TestClaimsSpawnPostsTheClaimWithTheOperatorBearer(t *testing.T) {
+	t.Parallel()
+	d := newOperatorDaemon(t)
+
+	out := d.succeed(d.spawnArgs("--task", "Say hello.")...)
+
+	seen := d.lastOperatorRequest()
+	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims")
+	var sent api.SpawnRequest
+	decodeStrict(t, seen.Body, &sent)
+	want := api.SpawnRequest{
+		Tree: "LEGION-208", Issue: "LEGION-208", Role: legionclaim.RoleArchitect, Prompt: "Reply ready and wait.\n", Task: "Say hello.",
+	}
+	if sent != want {
+		t.Fatalf("spawn sent %+v, want %+v", sent, want)
+	}
+	if seen.Status != http.StatusCreated {
+		t.Fatalf("the daemon answered the spawn %d %s, want 201", seen.Status, seen.Answer)
+	}
+	if spawns := d.runtime.CallsOf("Spawn"); len(spawns) != 1 || spawns[0].Spec.Claim != architectClaim {
+		t.Fatalf("spawns = %+v, want one launch of %s", spawns, architectClaim)
+	}
+	if want := "legion-legion-legion-208-architect architect LEGION-208 launching - 1 0 - - - -\n"; out != want {
+		t.Fatalf("stdout = %q, want %q", out, want)
+	}
+}
+
+func TestClaimsSpawnWithoutPromptFileUsesTheDaemonRolePrompt(t *testing.T) {
+	t.Parallel()
+	d := newOperatorDaemon(t)
+
+	args := append([]string{"spawn"}, d.reach()...)
+	args = append(args, "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect")
+	d.succeed(args...)
+
+	var sent map[string]any
+	decodeStrict(t, d.lastOperatorRequest().Body, &sent)
+	if _, ok := sent["prompt"]; ok {
+		t.Fatalf("spawn sent prompt override %q, want no prompt member", sent["prompt"])
+	}
+}
+
+func TestClaimsSpawnWithoutATaskSendsNone(t *testing.T) {
+	t.Parallel()
+	d := newOperatorDaemon(t)
+
+	d.succeed(d.spawnArgs()...)
+
+	var sent map[string]any
+	decodeStrict(t, d.lastOperatorRequest().Body, &sent)
+	if _, ok := sent["task"]; ok {
+		t.Fatalf("spawn sent %v, want no task member", sent)
+	}
+}
+
+func TestClaimsDeliverPostsTheTask(t *testing.T) {
+	t.Parallel()
+	d := newOperatorDaemon(t)
+	d.succeed(d.spawnArgs()...)
+
+	out := d.succeed(append(append([]string{"deliver"}, d.reach()...), "--claim", string(architectClaim), "--task", "Review the plan.")...)
+
+	seen := d.lastOperatorRequest()
+	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(architectClaim)+"/deliver")
+	var sent api.DeliverRequest
+	decodeStrict(t, seen.Body, &sent)
+	if sent != (api.DeliverRequest{Task: "Review the plan."}) {
+		t.Fatalf("deliver sent %+v, want the task", sent)
+	}
+	var answered api.OperatorClaim
+	decodeStrict(t, seen.Answer, &answered)
+	if answered.Pending == nil || answered.Pending.Task != "Review the plan." {
+		t.Fatalf("the daemon answered pending %+v, want the task queued", answered.Pending)
+	}
+	if want := "legion-legion-legion-208-architect architect LEGION-208 launching - 1 0 - - - -\n"; out != want {
+		t.Fatalf("stdout = %q, want %q", out, want)
+	}
+}
+
+func TestClaimsSuspendResumeAndStopDriveTheClaim(t *testing.T) {
+	t.Parallel()
+	d := newOperatorDaemon(t)
+	d.succeed(d.spawnArgs()...)
+	d.ready(architectClaim)
+	d.succeed(append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
+		"--role", "implementer", "--prompt-file", writeFile(t, "implementer.md", "Implement."))...)
+	const workerClaim = legionclaim.Token("legion-legion-legion-209-implementer")
+
+	for _, step := range []struct {
+		action, method, want string
+		claim                legionclaim.Token
+	}{
+		{"suspend", "Suspend", "legion-legion-legion-208-architect architect LEGION-208 suspended - 1 " + thisBinarysContract + " - - - -\n", architectClaim},
+		{"resume", "Resume", "legion-legion-legion-208-architect architect LEGION-208 launching - 2 " + thisBinarysContract + " - - - -\n", architectClaim},
+		{"stop", "Release", "legion-legion-legion-209-implementer implementer LEGION-209 retired - 1 0 - - - -\n", workerClaim},
+	} {
+		out := d.succeed(append(append([]string{step.action}, d.reach()...), "--claim", string(step.claim))...)
+
+		seen := d.lastOperatorRequest()
+		wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(step.claim)+"/"+step.action)
+		if len(seen.Body) != 0 {
+			t.Fatalf("%s sent a body %q, want none", step.action, seen.Body)
+		}
+		if out != step.want {
+			t.Fatalf("%s stdout = %q, want %q", step.action, out, step.want)
+		}
+		if calls := runtimeCallsOf(t, d.runtime, step.method, 1); len(calls) != 1 {
+			t.Fatalf("after %s the runtime saw %v, want one %s", step.action, d.runtime.Methods(), step.method)
+		}
+	}
+}
+
+func TestClaimsClosePostsToTheClaimsCloseRoute(t *testing.T) {
+	t.Parallel()
+	d := newOperatorDaemon(t)
+	d.succeed(d.spawnArgs()...)
+
+	d.claims(append(append([]string{"close"}, d.reach()...), "--claim", string(architectClaim))...)
+
+	seen := d.lastOperatorRequest()
+	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(architectClaim)+"/close")
+	if len(seen.Body) != 0 {
+		t.Fatalf("close sent a body %q, want none", seen.Body)
+	}
+}
+
+func TestClaimsRetryPostsToTheClaimsRetryRoute(t *testing.T) {
+	t.Parallel()
+	d := newOperatorDaemon(t)
+	refused := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
+	d.runtime.ScriptSpawn(refused, refused, refused)
+	if code, _, _ := d.claims(d.spawnArgs()...); code != 1 {
+		t.Fatalf("spawn whose every launch the runtime refused exited %d, want 1", code)
+	}
+	retry := append(append([]string{"retry"}, d.reach()...), "--claim", string(architectClaim))
+
+	out := d.succeed(retry...)
+
+	seen := d.lastOperatorRequest()
+	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(architectClaim)+"/retry")
+	if len(seen.Body) != 0 {
+		t.Fatalf("retry sent a body %q, want none", seen.Body)
+	}
+	if want := "legion-legion-legion-208-architect architect LEGION-208 launching - 4 0 - - - -\n"; out != want {
+		t.Fatalf("retry stdout = %q, want %q", out, want)
+	}
+	if spawns := runtimeCallsOf(t, d.runtime, "Spawn", 4); len(spawns) != 4 {
+		t.Fatalf("the runtime saw %d spawns, want the retry's launch after the three refused", len(spawns))
+	}
+
+	code, out, errb := d.claims(retry...)
+
+	if want := "the daemon answered 409 Conflict: retry refused: the claim is launching (the claim has not failed)"; code != 1 || out != "" || !strings.Contains(errb, want) {
+		t.Fatalf("retry of the launching claim: exit %d, stdout %q, stderr %q; want 1 naming %q", code, out, errb, want)
+	}
+}
+
+func TestClaimsForgetSessionPostsToTheClaimRoute(t *testing.T) {
+	t.Parallel()
+	d := newOperatorDaemon(t)
+	d.succeed(d.spawnArgs()...)
+	d.ready(architectClaim)
+	refused := fake.SpawnResult{Err: errors.New("the session table holds no such session")}
+	d.runtime.ScriptResume(refused, refused)
+	machine, _ := d.claimSupervisor.Machine(architectClaim)
+	if err := machine.Handle(context.Background(), supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *machine.Claim().Locator, Kind: runtime.Gone,
+	}}); err == nil {
+		t.Fatal("the missing-session relaunches answered no error")
+	}
+
+	session := machine.Claim().Session
+	out := d.succeed(append(append([]string{"forget-session"}, d.reach()...), "--claim", string(architectClaim), "--session", session)...)
+
+	seen := d.lastOperatorRequest()
+	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(architectClaim)+"/forget-session")
+	var sent api.ForgetSessionRequest
+	decodeStrict(t, seen.Body, &sent)
+	if sent.Session != session {
+		t.Fatalf("forget-session sent %+v, want %s", sent, session)
+	}
+	if want := "legion-legion-legion-208-architect architect LEGION-208 failed died 3 " + thisBinarysContract + " - - - -\n"; out != want {
+		t.Fatalf("forget-session stdout = %q, want %q", out, want)
+	}
+}
+
+func TestClaimsReleaseNamesPostsToTheClaimRoute(t *testing.T) {
+	t.Parallel()
+	d := newOperatorDaemon(t)
+	d.succeed(d.spawnArgs()...)
+	d.ready(architectClaim)
+
+	out := d.succeed(append(append([]string{"release-names"}, d.reach()...), "--claim", string(architectClaim))...)
+
+	seen := d.lastOperatorRequest()
+	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(architectClaim)+"/release-names")
+	if len(seen.Body) != 0 {
+		t.Fatalf("release-names sent the body %q, want none", seen.Body)
+	}
+	if want := string(architectClaim) + ": freed 0 names of its other sessions; " + supervise.CheckedNothing + "\n"; out != want {
+		t.Fatalf("release-names stdout = %q, want %q", out, want)
+	}
+}
+
+func TestClaimsRetryFailedRetriesEveryFailedClaim(t *testing.T) {
+	t.Parallel()
+	d := newOperatorDaemon(t)
+	refused := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
+	d.runtime.ScriptSpawn(refused, refused, refused)
+	if code, _, _ := d.claims(d.spawnArgs()...); code != 1 {
+		t.Fatalf("spawn whose every launch the runtime refused exited %d, want 1", code)
+	}
+	worker := append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
+		"--role", "implementer", "--prompt-file", writeFile(t, "implementer.md", "Implement."))
+	d.succeed(worker...)
+	before := len(d.operatorRequests())
+
+	out := d.succeed(append(append([]string{"retry"}, d.reach()...), "--failed")...)
+
+	var asked []string
+	for _, seen := range d.operatorRequests()[before:] {
+		asked = append(asked, seen.Method+" "+seen.Path)
+	}
+	if want := []string{"GET /legion/v1/operator/claims", "POST /legion/v1/operator/claims/" + string(architectClaim) + "/retry"}; !slices.Equal(asked, want) {
+		t.Fatalf("retry --failed asked %q, want %q", asked, want)
+	}
+	if want := "legion-legion-legion-208-architect architect LEGION-208 launching - 4 0 - - - -\n"; out != want {
+		t.Fatalf("retry --failed stdout = %q, want %q", out, want)
+	}
+
+	before = len(d.operatorRequests())
+	if out := d.succeed(append(append([]string{"retry"}, d.reach()...), "--failed")...); out != "" {
+		t.Fatalf("retry --failed with nothing failed printed %q, want nothing", out)
+	}
+	if asked := d.operatorRequests()[before:]; len(asked) != 1 || asked[0].Method != http.MethodGet {
+		t.Fatalf("retry --failed with nothing failed asked %v, want the list alone", asked)
+	}
+
+	for _, args := range [][]string{{"--failed", "--claim", string(architectClaim)}, {}} {
+		code, out, errb := d.claims(append(append([]string{"retry"}, d.reach()...), args...)...)
+		if code != 2 || out != "" || !strings.Contains(errb, "--claim") {
+			t.Errorf("retry %q: exit %d, stdout %q, stderr %q; want 2 naming --claim", args, code, out, errb)
+		}
+	}
+}
+
+const podUpdateNotSwept = "pod update rounds: the daemon has not swept yet"
+
+func TestClaimsListPrintsOneLinePerClaim(t *testing.T) {
+	t.Parallel()
+	d := newOperatorDaemon(t)
+	d.succeed(d.spawnArgs()...)
+	worker := append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
+		"--role", "implementer", "--prompt-file", writeFile(t, "implementer.md", "Implement."))
+	d.succeed(worker...)
+	d.ready(architectClaim)
+
+	out := d.succeed(append([]string{"list"}, d.reach()...)...)
+
+	wantOperatorRequest(t, d.lastOperatorRequest(), http.MethodGet, "/legion/v1/operator/claims")
+	want := "legion-legion-legion-208-architect architect LEGION-208 ready - 1 " + thisBinarysContract + " - - - -\n" +
+		"legion-legion-legion-209-implementer implementer LEGION-209 launching - 1 0 - - - -\n" +
+		podUpdateNotSwept + "\n"
+	if out != want {
+		t.Fatalf("stdout = %q, want %q", out, want)
+	}
+
+	out = d.succeed(append([]string{"list", "--json"}, d.reach()...)...)
+	if answer := d.lastOperatorRequest().Answer; out != string(answer) {
+		t.Fatalf("list --json printed %q, want the daemon's answer %q verbatim", out, answer)
+	}
+}
+
+func TestClaimsListFiltersByIssue(t *testing.T) {
+	t.Parallel()
+	d := newOperatorDaemon(t)
+	d.succeed(d.spawnArgs()...)
+	worker := append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
+		"--role", "implementer", "--prompt-file", writeFile(t, "implementer.md", "Implement."))
+	d.succeed(worker...)
+	out := d.succeed(append([]string{"list", "--json", "--issue", "LEGION-209"}, d.reach()...)...)
+	seen := d.lastOperatorRequest()
+	wantOperatorRequest(t, seen, http.MethodGet, "/legion/v1/operator/claims")
+	if seen.Query != "issue=LEGION-209" {
+		t.Fatalf("query = %q, want issue=LEGION-209", seen.Query)
+	}
+	var answer api.OperatorClaims
+	if err := json.Unmarshal([]byte(out), &answer); err != nil {
+		t.Fatal(err)
+	}
+	if len(answer.Claims) != 1 || answer.Claims[0].Issue != "LEGION-209" {
+		t.Fatalf("claims = %+v, want only LEGION-209", answer.Claims)
+	}
+}
+
+func TestClaimsListPodUpdateLine(t *testing.T) {
+	t.Parallel()
+	waiting := make([]string, 25)
+	for i := range waiting {
+		waiting[i] = fmt.Sprintf("INFRA-%d", 100+i)
+	}
+	for _, testCase := range []struct {
+		name   string
+		rounds *api.PodUpdateRounds
+		want   string
+	}{
+		{
+			name: "both limits set",
+			rounds: &api.PodUpdateRounds{
+				Swept: true, MaxOpenRounds: new(2), RoundsPerMinute: new(1),
+				InRound: []string{"INFRA-10", "INFRA-1000"}, WaitingOnMaxOpenRounds: []string{"INFRA-2"},
+			},
+			want: "pod update rounds: max open 2, 1 a minute; in a round: 2 — INFRA-10, INFRA-1000; " +
+				"waiting on the open-round limit: 1 — INFRA-2; waiting on the limit a minute: none",
+		},
+		{
+			name:   "neither key set",
+			rounds: &api.PodUpdateRounds{Swept: true, InRound: []string{"INFRA-10"}},
+			want: "pod update rounds: max open no limit, no limit a minute; in a round: 1 — INFRA-10; " +
+				"waiting on the open-round limit: none; waiting on the limit a minute: none",
+		},
+		{
+			name: "more issues waiting than the line names",
+			rounds: &api.PodUpdateRounds{
+				Swept: true, MaxOpenRounds: new(2), RoundsPerMinute: new(1),
+				InRound: []string{"INFRA-10", "INFRA-1000"}, WaitingOnMaxOpenRounds: waiting,
+			},
+			want: "pod update rounds: max open 2, 1 a minute; in a round: 2 — INFRA-10, INFRA-1000; " +
+				"waiting on the open-round limit: 25 — " + strings.Join(waiting[:20], ", ") + ", and 5 more; " +
+				"waiting on the limit a minute: none",
+		},
+		{
+			name:   "a daemon that has not swept",
+			rounds: &api.PodUpdateRounds{},
+			want:   podUpdateNotSwept,
+		},
+		{
+			name:   "a daemon that does not report the rounds",
+			rounds: nil,
+			want:   "pod update rounds: this daemon does not report them; it is older than this binary",
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			answer := []byte(`{"claims":[]}`)
+			if testCase.rounds != nil {
+				encoded, err := json.Marshal(api.OperatorClaims{PodUpdateRounds: testCase.rounds})
+				if err != nil {
+					t.Fatalf("encode the daemon's answer: %v", err)
+				}
+				answer = encoded
+			}
+			if listing := listingOf(t, answer); listing != testCase.want+"\n" {
+				t.Fatalf("the listing is %q, want %q", listing, testCase.want+"\n")
+			}
+		})
+	}
+}
+
+func listingOf(t *testing.T, answer []byte) string {
+	t.Helper()
+	var list api.OperatorClaims
+	if err := decodeAnswer(answer, &list); err != nil {
+		t.Fatalf("decode the daemon's answer: %v", err)
+	}
+	var out bytes.Buffer
+	writeClaims(&out, list)
+	return out.String()
+}
+
+func TestAWorkerReportedHeadIsPrintedQuoted(t *testing.T) {
+	t.Parallel()
+	const forged = "c0ffee\nlegion-legion-legion-299-tester tester LEGION-299 ready - 1 0 - - -"
+	const round = "pod:0f3c8d21-5b47-4e90-9a16-2c7d5e8b40af"
+
+	var line bytes.Buffer
+	writeClaimLine(&line, api.OperatorClaim{
+		Token: architectClaim, Tree: "LEGION-208", Issue: "LEGION-208", Role: "architect",
+		Generation: 1, State: "ready", UpdateRound: round, UpdateHead: forged,
+	})
+	if rows := strings.Count(line.String(), "\n"); rows != 1 {
+		t.Errorf("one claim printed %d rows: %q", rows, line.String())
+	}
+	if !strings.Contains(line.String(), strconv.Quote(forged)) {
+		t.Errorf("the claim line is %q, want the head quoted as %s", line.String(), strconv.Quote(forged))
+	}
+
+	summary := roundsSummary(map[string]api.Issue{"LEGION-208": {
+		Key:       "LEGION-208",
+		Architect: &api.ClaimView{State: "ready", UpdateRound: round, UpdateHead: forged},
+	}})
+	if strings.Contains(summary, "\n") {
+		t.Errorf("the open-rounds line is %q, want one line", summary)
+	}
+	if !strings.Contains(summary, strconv.Quote(forged)) {
+		t.Errorf("the open-rounds line is %q, want the head quoted as %s", summary, strconv.Quote(forged))
+	}
+}
+
+func TestStateSummariesNameEveryClaimOfARole(t *testing.T) {
+	t.Parallel()
+	const first = "legion-legion-legion-209-implementer"
+	const second = "legion-legion-legion-209-implementer-2"
+	var issue api.Issue
+	err := json.Unmarshal([]byte(`{
+		"key":"LEGION-209",
+		"claims":{
+			"`+first+`":{"role":"implementer","claim":{"state":"working","updateRound":"pod:round","step":{"tool":"bash","callId":"one","startedAt":"2026-12-01T00:00:00Z"}}},
+			"`+second+`":{"role":"implementer","claim":{"state":"working","updateRound":"pod:round","step":{"tool":"bash","callId":"two","startedAt":"2026-12-01T00:00:00Z"}}}
+		}
+	}`), &issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issues := map[string]api.Issue{"LEGION-209": issue}
+	wantRounds := "open update rounds: 1 — LEGION-209 on pod:round: implementer " + first + ", implementer " + second
+	wantCalls := "agents in a tool call: 2 — LEGION-209 implementer " + first +
+		` "bash one since 2026-12-01T00:00:00Z"; LEGION-209 implementer ` + second +
+		` "bash two since 2026-12-01T00:00:00Z"`
+	if got := roundsSummary(issues); got != wantRounds {
+		t.Errorf("round summary = %q, want %q", got, wantRounds)
+	}
+	if got := openCallsSummary(issues); got != wantCalls {
+		t.Errorf("call summary = %q, want %q", got, wantCalls)
+	}
+	delete(issue.Claims, legionclaim.Token(first))
+	issues["LEGION-209"] = issue
+	if roundsSummary(issues) == wantRounds || openCallsSummary(issues) == wantCalls {
+		t.Error("the second-only summary matched both claims")
+	}
+}
+
+func TestStateSummariesUseLegacyClaimsOnlyWithoutTokenEntries(t *testing.T) {
+	t.Parallel()
+	var issues map[string]api.Issue
+	err := json.Unmarshal([]byte(`{
+		"LEGION-208": {
+			"claims": {},
+			"workers": {"tester":{"claim":{"state":"working","updateRound":"pod:legacy","step":{"tool":"bash","callId":"legacy","startedAt":"2026-12-01T00:00:00Z"}}}}
+		},
+		"LEGION-209": {
+			"claims": {"legion-legion-legion-209-implementer":{"role":"implementer","claim":{"state":"working","updateRound":"pod:current","step":{"tool":"bash","callId":"current","startedAt":"2026-12-01T00:00:00Z"}}}},
+			"workers": {"implementer":{"claim":{"state":"working","updateRound":"pod:current","step":{"tool":"bash","callId":"current","startedAt":"2026-12-01T00:00:00Z"}}}}
+		}
+	}`), &issues)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issues["LEGION-208"].Claims == nil {
+		t.Fatal("the fixture must decode an empty, non-nil claim map")
+	}
+	if worker := issues["LEGION-209"].Workers[legionclaim.RoleImplementer].Claim; worker.UpdateRound == "" || worker.Step == nil {
+		t.Fatal("the fixture must decode the duplicate legacy claim's round and call")
+	}
+	wantRounds := "open update rounds: 2 — LEGION-208 on pod:legacy: tester; LEGION-209 on pod:current: implementer legion-legion-legion-209-implementer"
+	if got := roundsSummary(issues); got != wantRounds {
+		t.Errorf("round summary = %q, want %q", got, wantRounds)
+	}
+	wantCalls := `agents in a tool call: 2 — LEGION-208 tester "bash legacy since 2026-12-01T00:00:00Z"; LEGION-209 implementer legion-legion-legion-209-implementer "bash current since 2026-12-01T00:00:00Z"`
+	if got := openCallsSummary(issues); got != wantCalls {
+		t.Errorf("call summary = %q, want %q", got, wantCalls)
+	}
+}
+
+func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []struct {
+		name string
+		args func(d *operatorDaemon) []string
+		want string
+	}{
+		{
+			name: "a request the claim's state refuses",
+			args: func(d *operatorDaemon) []string {
+				return append(append([]string{"resume"}, d.reach()...), "--claim", string(architectClaim))
+			},
+			want: "the daemon answered 409 Conflict: resume refused: the claim is launching",
+		},
+		{
+			name: "the same refusal under --json",
+			args: func(d *operatorDaemon) []string {
+				return append(append([]string{"resume", "--json"}, d.reach()...), "--claim", string(architectClaim))
+			},
+			want: "the daemon answered 409 Conflict: resume refused: the claim is launching",
+		},
+		{
+			name: "a claim the daemon does not hold",
+			args: func(d *operatorDaemon) []string {
+				return append(append([]string{"stop"}, d.reach()...), "--claim", "legion-legion-legion-1-tester")
+			},
+			want: "the daemon answered 404 Not Found: no claim legion-legion-legion-1-tester",
+		},
+		{
+			name: "the operator's stop of the tree's root claim",
+			args: func(d *operatorDaemon) []string {
+				return append(append([]string{"stop"}, d.reach()...), "--claim", string(architectClaim))
+			},
+			want: "the daemon answered 409 Conflict: stop refused: the tree's root claim ends only when its tree closes; suspend it to stop its process once its agent has registered; no workflow issue backs its tree, so legion claims close ends it",
+		},
+		{
+			name: "a spawn the daemon cannot name",
+			args: func(d *operatorDaemon) []string {
+				args := append([]string{"spawn"}, d.reach()...)
+				return append(args, "--tree", "LEGION-208", "--issue", "LEGION-210", "--role", "controller",
+					"--prompt-file", writeFile(d.t, "controller.md", "Control."))
+			},
+			want: `the daemon answered 400 Bad Request: role "controller" is not one the operator spawns (architect, planner, implementer, tester, reviewer, merger)`,
+		},
+		{
+			name: "a bearer the daemon does not hold",
+			args: func(d *operatorDaemon) []string {
+				return []string{"list", "--port", strconv.Itoa(d.port), "--operator-token-file", writeFile(d.t, "wrong", "not-the-operator-bearer\n")}
+			},
+			want: "the daemon answered 403 Forbidden: Invalid operator token",
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			d := newOperatorDaemon(t)
+			d.succeed(d.spawnArgs()...)
+			args := testCase.args(d)
+
+			code, out, errb := d.claims(args...)
+
+			if code != 1 {
+				t.Fatalf("exit = %d, want 1; stderr %q", code, errb)
+			}
+			if out != "" {
+				t.Fatalf("stdout = %q, want nothing", out)
+			}
+			if !strings.HasPrefix(errb, "legion claims "+args[0]+": ") || !strings.Contains(errb, testCase.want) {
+				t.Fatalf("stderr = %q, want it to name the command and carry %q", errb, testCase.want)
+			}
+			if strings.Contains(errb, "not-the-operator-bearer") {
+				t.Fatalf("stderr = %q names the bearer the command sent", errb)
+			}
+		})
+	}
+}
+
+func TestClaimsFailsWhenNoDaemonAnswers(t *testing.T) {
+	t.Parallel()
+	_, port, err := net.SplitHostPort(testport.Refused(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &operatorDaemon{t: t, tokenFile: writeFile(t, "operator-token", claimsOperatorToken)}
+
+	code, out, errb := d.claims("list", "--port", port, "--operator-token-file", d.tokenFile)
+
+	if code != 1 || out != "" || !strings.Contains(errb, "127.0.0.1:"+port) {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want 1 naming 127.0.0.1:%s", code, out, errb, port)
+	}
+}
+
+func TestClaimsFindsTheDaemonFromTheConfiguration(t *testing.T) {
+	t.Parallel()
+	d := newOperatorDaemon(t)
+	dir := t.TempDir()
+	config := filepath.Join(dir, "legion.yaml")
+	body := fmt.Sprintf("project: DEMO\nbind: 127.0.0.1\nport: %d\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nstate_dir: %s\n", d.port, dir)
+	if err := os.WriteFile(config, []byte(body), 0o600); err != nil {
+		t.Fatalf("write the config: %v", err)
+	}
+
+	d.succeed("list", "--config", config, "--operator-token-file", d.tokenFile)
+
+	wantOperatorRequest(t, d.lastOperatorRequest(), http.MethodGet, "/legion/v1/operator/claims")
+}
+
+func TestClaimsRefusesAMissingFlagBeforeReachingTheDaemon(t *testing.T) {
+	t.Parallel()
+	token := writeFile(t, "operator-token", claimsOperatorToken)
+	for _, sub := range []struct {
+		name  string
+		flags [][2]string
+	}{
+		{"spawn", [][2]string{{"operator-token-file", token}, {"tree", "LEGION-208"}, {"issue", "LEGION-208"}, {"role", "architect"}}},
+		{"deliver", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}, {"task", "Review the plan."}}},
+		{"suspend", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}}},
+		{"resume", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}}},
+		{"stop", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}}},
+		{"retry", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}}},
+		{"close", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}}},
+		{"list", [][2]string{{"operator-token-file", token}}},
+	} {
+		for _, missing := range sub.flags {
+			for _, form := range []string{"absent", "empty"} {
+				t.Run(sub.name+"/"+missing[0]+"/"+form, func(t *testing.T) {
+					d := newOperatorDaemon(t)
+					args := []string{sub.name, "--port", strconv.Itoa(d.port)}
+					for _, flag := range sub.flags {
+						switch {
+						case flag[0] != missing[0]:
+							args = append(args, "--"+flag[0], flag[1])
+						case form == "empty":
+							args = append(args, "--"+flag[0], "")
+						}
+					}
+
+					code, out, errb := d.claims(args...)
+
+					if code != 2 || out != "" {
+						t.Fatalf("exit %d, stdout %q; want 2 and nothing on stdout", code, out)
+					}
+					if want := "legion claims " + sub.name + ": --" + missing[0] + " is required"; !strings.Contains(errb, want) {
+						t.Fatalf("stderr = %q, want %q", errb, want)
+					}
+					d.wantNothingReached()
+				})
+			}
+		}
+	}
+}
+
+func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
+	t.Parallel()
+	files := map[string]func(t *testing.T) string{
+		"absent": func(t *testing.T) string { return filepath.Join(t.TempDir(), "absent") },
+		"empty":  func(t *testing.T) string { return writeFile(t, "operator-token", "") },
+		"blank":  func(t *testing.T) string { return writeFile(t, "operator-token", " \n\t\n") },
+		"a directory": func(t *testing.T) string {
+			return t.TempDir()
+		},
+		"unreadable": func(t *testing.T) string {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads a 0000 file")
+			}
+			path := writeFile(t, "operator-token", claimsOperatorToken)
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatalf("chmod %s: %v", path, err)
+			}
+			return path
+		},
+		"group-readable": func(t *testing.T) string {
+			path := writeFile(t, "operator-token", claimsOperatorToken)
+			if err := os.Chmod(path, 0o640); err != nil {
+				t.Fatalf("chmod %s: %v", path, err)
+			}
+			return path
+		},
+	}
+	d := newOperatorDaemon(t)
+	prompt := writeFile(t, "prompt.md", "Reply ready and wait.")
+	for _, sub := range [][]string{
+		{"spawn", "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect", "--prompt-file", prompt},
+		{"deliver", "--claim", string(architectClaim), "--task", "Review the plan."},
+		{"suspend", "--claim", string(architectClaim)},
+		{"resume", "--claim", string(architectClaim)},
+		{"stop", "--claim", string(architectClaim)},
+		{"retry", "--claim", string(architectClaim)},
+		{"close", "--claim", string(architectClaim)},
+		{"list"},
+	} {
+		for name, file := range files {
+			t.Run(sub[0]+"/"+name, func(t *testing.T) {
+				path := file(t)
+				args := append(append([]string{"legion", "claims"}, sub...), "--port", strconv.Itoa(d.port), "--operator-token-file", path)
+
+				var stdout, stderr bytes.Buffer
+				code := run(context.Background(), args, &stdout, &stderr)
+				out, errb := stdout.String(), stderr.String()
+
+				if strings.Contains(out+errb, claimsOperatorToken) {
+					t.Fatalf("legion claims %v printed the operator token: stdout %q, stderr %q", args, out, errb)
+				}
+
+				if code != 1 || out != "" {
+					t.Fatalf("exit %d, stdout %q; want 1 and nothing on stdout", code, out)
+				}
+				want := "legion claims " + sub[0] + ": --operator-token-file "
+				if !strings.HasPrefix(errb, want+"names "+path+", which ") &&
+					!strings.HasPrefix(errb, want+path+" is readable by its group or others (mode 0640); chmod 0600 it") &&
+					!strings.HasPrefix(errb, want+"names a file that could not be read: ") {
+					t.Fatalf("stderr = %q, want it to start %q and name the path or the reason", errb, want)
+				}
+				if strings.Contains(errb, "could not be read") && strings.Contains(errb, path) {
+					t.Fatalf("stderr = %q names the path of a file that could not be read", errb)
+				}
+			})
+		}
+	}
+	d.wantNothingReached()
+}
+
+func TestClaimsSpawnRefusesAPromptFileItCannotRead(t *testing.T) {
+	t.Parallel()
+	d := newOperatorDaemon(t)
+	absent := filepath.Join(t.TempDir(), "absent.md")
+	args := append(append([]string{"spawn"}, d.reach()...),
+		"--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect", "--prompt-file", absent)
+
+	code, out, errb := d.claims(args...)
+
+	if code != 1 || out != "" || !strings.HasPrefix(errb, "legion claims spawn: ") || !strings.Contains(errb, absent) {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want 1 naming %s", code, out, errb, absent)
+	}
+	d.wantNothingReached()
+}
+
+func TestClaimsRefusesAPositionalArgument(t *testing.T) {
+	t.Parallel()
+	d := newOperatorDaemon(t)
+
+	code, _, errb := d.claims(append(append([]string{"stop"}, d.reach()...), string(architectClaim))...)
+
+	if code != 2 || !strings.Contains(errb, `legion claims stop: unexpected argument "`+string(architectClaim)+`"`) {
+		t.Fatalf("exit %d, stderr %q; want 2 naming the argument", code, errb)
+	}
+	d.wantNothingReached()
+}
+
+func TestClaimsForgetSessionRequiresTheRecordedSession(t *testing.T) {
+	t.Parallel()
+	d := newOperatorDaemon(t)
+
+	code, out, errb := d.claims(append(append([]string{"forget-session"}, d.reach()...), "--claim", string(architectClaim))...)
+
+	if code != 2 || out != "" || !strings.Contains(errb, "legion claims forget-session: --session is required") {
+		t.Fatalf("forget-session without --session: exit %d, stdout %q, stderr %q; want usage failure naming --session", code, out, errb)
+	}
+	d.wantNothingReached()
+}
+
+func TestClaimLineNamesAReleasedClaimApartFromASuspendedAndAFailedOne(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		claim api.OperatorClaim
+		want  string
+	}{
+		{
+			name: "released",
+			claim: api.OperatorClaim{Token: "legion-legion-legion-208-implementer", Role: "implementer", Issue: "LEGION-208",
+				State: "suspended", SuspendedBy: "released", Generation: 3, PluginContract: api.DaemonAPIVersion()},
+			want: "legion-legion-legion-208-implementer implementer LEGION-208 suspended:released - 3 " + thisBinarysContract + " - - - -\n",
+		},
+		{
+			name: "stopped by the project release",
+			claim: api.OperatorClaim{Token: "legion-legion-legion-211-architect", Role: "architect", Issue: "LEGION-211",
+				State: "suspended", SuspendedBy: "project_release", Generation: 4, PluginContract: api.DaemonAPIVersion()},
+			want: "legion-legion-legion-211-architect architect LEGION-211 suspended:project_release - 4 " + thisBinarysContract + " - - - -\n",
+		},
+		{
+			name: "suspended by the operator",
+			claim: api.OperatorClaim{Token: "legion-legion-legion-209-tester", Role: "tester", Issue: "LEGION-209",
+				State: "suspended", SuspendedBy: "operator", Generation: 1, PluginContract: api.DaemonAPIVersion()},
+			want: "legion-legion-legion-209-tester tester LEGION-209 suspended - 1 " + thisBinarysContract + " - - - -\n",
+		},
+		{
+			name: "suspended by the controller",
+			claim: api.OperatorClaim{Token: "legion-legion-legion-211-merger", Role: "merger", Issue: "LEGION-211",
+				State: "suspended", SuspendedBy: "controller", Generation: 4, PluginContract: api.DaemonAPIVersion()},
+			want: "legion-legion-legion-211-merger merger LEGION-211 suspended:controller - 4 " + thisBinarysContract + " - - - -\n",
+		},
+		{
+			name: "failed",
+			claim: api.OperatorClaim{Token: "legion-legion-legion-210-reviewer", Role: "reviewer", Issue: "LEGION-210",
+				State: "failed", Generation: 2, PluginContract: api.DaemonAPIVersion()},
+			want: "legion-legion-legion-210-reviewer reviewer LEGION-210 failed - 2 " + thisBinarysContract + " - - - -\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			writeClaimLine(&out, tc.claim)
+			if out.String() != tc.want {
+				t.Fatalf("claim line = %q, want %q", out.String(), tc.want)
+			}
+		})
+	}
+}
+
+func TestClaimLineNamesTheCallAClaimIsIn(t *testing.T) {
+	t.Parallel()
+	startedAt := time.Date(2026, 11, 7, 4, 15, 9, 0, time.UTC)
+	endedAt := startedAt.Add(3 * time.Second)
+	controller := api.OperatorClaim{
+		Token: "legion-legion-controller", Role: "controller", Issue: "", State: "working", Generation: 2,
+		Step: &api.StepView{
+			At: &startedAt, TurnStartedAt: &startedAt, Tool: "bash", CallID: "toolu_ctl_4",
+			ArgsBytes: 64, ArgsHash: "1f05c8a3b6e2497d", StartedAt: &startedAt,
+		},
+	}
+
+	var out bytes.Buffer
+	writeClaimLine(&out, controller)
+	want := "legion-legion-controller controller  working - 2 0 - - \"bash toolu_ctl_4 since 2026-11-07T04:15:09Z\" -\n"
+	if out.String() != want {
+		t.Fatalf("claim line = %q, want %q", out.String(), want)
+	}
+
+	ended := controller
+	step := *controller.Step
+	step.EndedAt = &endedAt
+	ended.Step = &step
+	out.Reset()
+	writeClaimLine(&out, ended)
+	if !strings.HasSuffix(out.String(), " - - - -\n") {
+		t.Fatalf("claim line of a claim whose call ended = %q, want the call column `-`", out.String())
+	}
+
+	forged := controller
+	forgedStep := *controller.Step
+	forgedStep.Tool = "bash\nlegion-legion-legion-299-tester tester LEGION-299 ready - 1 0 - - -"
+	forged.Step = &forgedStep
+	out.Reset()
+	writeClaimLine(&out, forged)
+	if rows := strings.Count(out.String(), "\n"); rows != 1 {
+		t.Fatalf("one claim printed %d rows: %q", rows, out.String())
+	}
+}
+
+func TestTheClaimsListPrintsTheCause(t *testing.T) {
+	t.Parallel()
+	failedAt := time.Date(2026, 11, 11, 18, 22, 14, 0, time.UTC)
+	list := api.OperatorClaims{Claims: []api.OperatorClaim{
+		{
+			Token: "legion-legion-legion-208-implementer", Role: "implementer", Issue: "LEGION-208",
+			State: "failed", Generation: 4, PluginContract: api.DaemonAPIVersion(),
+			Budgets: api.BudgetsView{LaunchFailures: 4, Deaths: 1},
+			Failure: &api.ClaimFailureView{
+				Cause: supervise.CauseDied, Detail: "launch failures ran out", At: &failedAt,
+				Attempts: api.BudgetsView{LaunchFailures: 4, Deaths: 1},
+			},
+		},
+		{
+			Token: "legion-legion-legion-209-tester", Role: "tester", Issue: "LEGION-209",
+			State: "working", Generation: 1, PluginContract: api.DaemonAPIVersion(),
+		},
+	}}
+	answer, err := json.Marshal(list)
+	if err != nil {
+		t.Fatalf("encode the daemon's answer: %v", err)
+	}
+
+	listing := listingOf(t, answer)
+
+	want := "legion-legion-legion-208-implementer implementer LEGION-208 failed died 4 " + thisBinarysContract + " - - - -\n" +
+		"legion-legion-legion-209-tester tester LEGION-209 working - 1 " + thisBinarysContract + " - - - -\n" +
+		podUpdateNotSwept + "\n"
+	if listing != want {
+		t.Fatalf("the listing is %q, want %q", listing, want)
+	}
+}
+
+func TestTheClaimsListPrintsTheLeakCheckCause(t *testing.T) {
+	t.Parallel()
+	const sentence = "the shared public leak check could not be installed: the pod's launcher did not answer the install of leak-check-v3 within 2m0s"
+	failedAt := time.Date(2026, 11, 12, 18, 5, 48, 0, time.UTC)
+	list := api.OperatorClaims{Claims: []api.OperatorClaim{
+		{
+			Token: "legion-legion-controller", Role: "controller", State: "launching", Generation: 2,
+			Budgets:        api.BudgetsView{LaunchFailures: 1},
+			LeakCheckCause: sentence,
+		},
+		{
+			Token: "legion-legion-legion-209-tester", Role: "tester", Issue: "LEGION-209",
+			State: "failed", Generation: 3, PluginContract: api.DaemonAPIVersion(),
+			Budgets: api.BudgetsView{LaunchFailures: 3},
+			Failure: &api.ClaimFailureView{
+				Cause:  supervise.CauseLaunchRefused,
+				Detail: "launch failures ran out: launch legion-legion-legion-209-tester: start through its authenticated launcher: " + sentence,
+				At:     &failedAt, Attempts: api.BudgetsView{LaunchFailures: 3},
+			},
+			LeakCheckCause: sentence,
+		},
+	}}
+	answer, err := json.Marshal(list)
+	if err != nil {
+		t.Fatalf("encode the daemon's answer: %v", err)
+	}
+
+	listing := listingOf(t, answer)
+
+	quoted := strconv.Quote(sentence)
+	want := "legion-legion-controller controller  launching - 2 0 - - - " + quoted + "\n" +
+		"legion-legion-legion-209-tester tester LEGION-209 failed launch_refused 3 " + thisBinarysContract + " - - - " + quoted + "\n" +
+		podUpdateNotSwept + "\n"
+	if listing != want {
+		t.Fatalf("the listing is %q, want %q", listing, want)
+	}
+
+	forged := list.Claims[0]
+	forged.LeakCheckCause = sentence + "\nlegion-legion-legion-299-tester tester LEGION-299 ready - 1 0 - - - -"
+	var out bytes.Buffer
+	writeClaimLine(&out, forged)
+	if rows := strings.Count(out.String(), "\n"); rows != 1 {
+		t.Fatalf("one claim printed %d rows: %q", rows, out.String())
+	}
+}

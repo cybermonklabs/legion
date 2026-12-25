@@ -1,0 +1,14 @@
+# nats-default-step-natslayout: no layout, the default, declares the first hold.
+# package: ./natslayout/
+# must fail: TestNoLayoutPlacesNothing
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -150,7 +150,7 @@
+ func Declared(step Step, in Inputs) (Layout, error) {
+ 	switch step {
+ 	case StepNone:
+-		return Layout{}, nil
++		step = StepFirstHold
+ 	case StepFirstHold, StepContainment:
+ 	default:
+ 		return Layout{}, fmt.Errorf("natslayout: %q is no layout step", step)

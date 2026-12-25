@@ -1,0 +1,117 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const (
+	itemsUnderTheBlockBound = 1_998
+	blocksUnderTheBound     = itemsUnderTheBlockBound + 1
+	itemsOverTheBlockBound  = 2_000
+	blocksOverTheBound      = itemsOverTheBlockBound + 1
+)
+
+func deferralList(items int, target string) string {
+	var body strings.Builder
+	for item := 1; item < items; item++ {
+		body.WriteString("- x\n")
+	}
+	body.WriteString("- Last " + target + "\n")
+	return body.String()
+}
+
+func blockIndexVersion(t *testing.T, database *store.Store, artifactID string) *int {
+	t.Helper()
+	var version *int
+	if err := database.Pool.QueryRow(context.Background(),
+		`select version from document_block_versions where artifact_id = $1`, artifactID).Scan(&version); err != nil {
+		t.Fatalf("read the block index version of %s: %v", artifactID, err)
+	}
+	return version
+}
+
+func mentionOf(t *testing.T, handler http.Handler, target string) model.GraphEdge {
+	t.Helper()
+	edges := graphEdges(t, handler, url.Values{"to": {target}, "kind": {"mentions"}}).Edges
+	if len(edges) != 1 {
+		t.Fatalf("mentions of %s = %#v, want exactly one", target, edges)
+	}
+	return edges[0]
+}
+
+func TestADocumentPastTheBlockBoundLeavesItsBlocksToTheReconciliation(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	ctx := context.Background()
+	createReferenceAPIProject(t, handler, "CORE")
+	mentioned := createReferenceAPIIssue(t, handler, "CORE")
+	holder := createSpecIssue(t, handler, "CORE", "The heavy document's issue.\n")
+	target := "dispatch://" + mentioned.Key
+	item := "Last " + target
+
+	notes := uploadDocument(t, handler, "/api/v1/issues/"+holder.Key, "heavy.md", deferralList(itemsOverTheBlockBound, target)).Artifact
+	if indexed := blockIndexVersion(t, database, notes.ID); indexed != nil {
+		t.Fatalf("the write indexed the blocks at version %d, want them left owed to the block-index reconciliation", *indexed)
+	}
+	if indexedBlocks, _ := readIndexedBlocks(t, database, notes.ID); len(indexedBlocks) != 0 {
+		t.Fatalf("the write recorded %d block nodes, want none", len(indexedBlocks))
+	}
+	if edge := mentionOf(t, handler, target); edge.Node.Kind != "artifact" || edge.Node.ID != notes.ID {
+		t.Fatalf("before the block-index reconciliation the mention of %s comes from %#v, want the document itself", target, edge.Node)
+	}
+
+	tick, err := deps.Docs.(*docs.Service).ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil)
+	if err != nil {
+		t.Fatalf("one pass of the block-index reconciliation: %v", err)
+	}
+	if tick.Documents < 1 {
+		t.Fatalf("the block-index reconciliation indexed %d documents (%+v), want the deferred one", tick.Documents, tick)
+	}
+	requireIndexedAt(t, database, notes.ID, 1)
+	indexedBlocks, _ := readIndexedBlocks(t, database, notes.ID)
+	if len(indexedBlocks) != blocksOverTheBound {
+		t.Fatalf("the block-index reconciliation recorded %d block nodes of the %d-item list, want %d",
+			len(indexedBlocks), itemsOverTheBlockBound, blocksOverTheBound)
+	}
+	holding := blockIDsByText(t, handler, notes.ID)[item]
+	if holding == "" {
+		t.Fatalf("no block of %s holds %q", notes.ID, item)
+	}
+	if edge := mentionOf(t, handler, target); edge.Node.Kind != "block" || edge.Node.BlockID != holding {
+		t.Fatalf("after the block-index reconciliation the mention of %s comes from %#v, want block %q", target, edge.Node, holding)
+	}
+}
+
+func TestADocumentUnderTheBlockBoundIsIndexedByItsOwnWrite(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	createReferenceAPIProject(t, handler, "CORE")
+	mentioned := createReferenceAPIIssue(t, handler, "CORE")
+	holder := createSpecIssue(t, handler, "CORE", "The heavy document's issue.\n")
+	target := "dispatch://" + mentioned.Key
+	item := "Last " + target
+
+	notes := uploadDocument(t, handler, "/api/v1/issues/"+holder.Key, "heavy.md", deferralList(itemsUnderTheBlockBound, target)).Artifact
+	requireIndexedAt(t, database, notes.ID, 1)
+	indexedBlocks, _ := readIndexedBlocks(t, database, notes.ID)
+	if len(indexedBlocks) != blocksUnderTheBound {
+		t.Fatalf("the write recorded %d block nodes of the %d-item list, want %d",
+			len(indexedBlocks), itemsUnderTheBlockBound, blocksUnderTheBound)
+	}
+	holding := blockIDsByText(t, handler, notes.ID)[item]
+	if holding == "" {
+		t.Fatalf("no block of %s holds %q", notes.ID, item)
+	}
+	if edge := mentionOf(t, handler, target); edge.Node.Kind != "block" || edge.Node.BlockID != holding {
+		t.Fatalf("the write's mention of %s comes from %#v, want block %q", target, edge.Node, holding)
+	}
+}

@@ -1,0 +1,23 @@
+kind: Changed
+body: |-
+  Catch-up's stored and daemon reads that find nothing now hold no subscription while they wait:
+  each reads once, answers at once when it finds an item, a held-back item or a gap, and otherwise
+  reads again as its wait ends and answers what it finds, or a page whose bound ended. The replica's
+  follower of the leading pass copies reads them every second and subscribes nothing, and
+  `bus.Client.AwaitPublication` is gone. A read of the copies no longer lowers the newest copy
+  another read found under the same identity of ENVOY_CONTROL, and a read of an earlier identity
+  never takes the place of a later one's, an empty restore's included. A stored read makes its hold
+  check, its head's read and its read fence on one pinned connection, and answers unavailable where
+  that connection ends before the fence; an admitted read that is refused keeps its context in
+  flight until its refusal is sent. A predecessor's progress is written on the pinned connection.
+  An inherited read takes the copies a re-read recovers into its page before its byte limit cuts
+  it, and a stop on one predecessor holds every later copy of the read. A late claim scan of an
+  earlier stream identity keeps and retires nothing, and a settled race write whose message aged out
+  lets the walk prove the age-out rather than fail. The tail decoders refuse a `transfer_topics` on
+  a registration and `follows` on a challenge by their rules, the TypeScript decoder refuses a
+  confirmation record's form written as `3.0` or `3e0` as an unknown form, and
+  `listenerwire.DecodeCatchupDispatchFollowsRequest` refuses forms of two topics through the
+  topic-forms function its caller passes.
+time: 2026-12-25T12:00:00Z
+custom:
+    Issue: INFRA-8632

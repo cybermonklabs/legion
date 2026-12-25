@@ -1,0 +1,550 @@
+package enroll
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+)
+
+func sessionNameHolder(t *testing.T, svc *Service, session string) string {
+	t.Helper()
+	var principal string
+	err := svc.Store.Pool.QueryRow(context.Background(),
+		`select coalesce((select principal from oauth_session_bindings where session=$1), '')`, session).Scan(&principal)
+	if err != nil {
+		t.Fatalf("read the holder of session name %s: %v", session, err)
+	}
+	return principal
+}
+
+func enrollmentsNaming(t *testing.T, svc *Service, session string) int {
+	t.Helper()
+	var rows int
+	if err := svc.Store.Pool.QueryRow(context.Background(),
+		`select count(*) from enrollments where session_id=$1`, session).Scan(&rows); err != nil {
+		t.Fatalf("count the enrollments naming session %s: %v", session, err)
+	}
+	return rows
+}
+
+func pairAccounts(t *testing.T, svc *Service, a, b string) {
+	t.Helper()
+	binder, ok := svc.Sessions.(*oauthstore.Store)
+	if !ok {
+		t.Fatalf("the service binds session names through %T, want the *oauthstore.Store cmd/cipherd wires", svc.Sessions)
+	}
+	binder.SetSessionPairs([][2]string{{kubernetes.Principal(a), kubernetes.Principal(b)}})
+}
+
+const enrollmentTookName = "broker: an enrollment took a session name from the account paired with its own"
+
+type nameTake struct {
+	Level                         slog.Level
+	Session, From, To, Enrollment string
+}
+
+func nameTakes(capture *logtest.Recorder) []nameTake {
+	var takes []nameTake
+	for _, r := range capture.Records() {
+		if r.Message != enrollmentTookName {
+			continue
+		}
+		take := nameTake{Level: r.Level}
+		r.Attrs(func(a slog.Attr) bool {
+			switch a.Key {
+			case "session":
+				take.Session = a.Value.String()
+			case "from":
+				take.From = a.Value.String()
+			case "to":
+				take.To = a.Value.String()
+			case "enrollment":
+				take.Enrollment = a.Value.String()
+			}
+			return true
+		})
+		takes = append(takes, take)
+	}
+	return takes
+}
+
+type adoption struct {
+	From                       uuid.UUID
+	Rule                       string
+	Grants, Requests, Withheld int64
+}
+
+func adoptionsOf(t *testing.T, svc *Service, to uuid.UUID) []adoption {
+	t.Helper()
+	rows, err := svc.Store.Pool.Query(context.Background(), `select (detail->>'from')::uuid, coalesce(detail->>'rule',''),
+			(detail->>'grants')::bigint, (detail->>'requests')::bigint, (detail->>'withheld_secrets')::bigint
+		from audit where kind='enrollment.adopted' and enrollment_id=$1 order by (detail->>'from')::uuid`, to)
+	if err != nil {
+		t.Fatalf("read the enrollment.adopted rows of %s: %v", to, err)
+	}
+	adoptions, err := pgx.CollectRows(rows, pgx.RowToStructByPos[adoption])
+	if err != nil {
+		t.Fatalf("read the enrollment.adopted rows of %s: %v", to, err)
+	}
+	return adoptions
+}
+
+const withheldFromReplacedPod = "AUTO_TOKEN"
+
+const replacedSession = "implementer-g1"
+
+type pairedMove struct {
+	svc                          *Service
+	issuer                       *oidctest.Issuer
+	key                          *oidctest.Key
+	capture                      *logtest.Recorder
+	cluster                      Credential
+	old                          Enrollment
+	grant                        uuid.UUID
+	request                      string
+	oldPrincipal, movedPrincipal string
+}
+
+func replacedPod(t *testing.T) pairedMove {
+	t.Helper()
+	ctx := context.Background()
+	svc := newService(t)
+	issuer, key := withPodVerifier(t, svc)
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	cluster := daemonLogin(t, svc)
+	svc.ServicesByAccount[workerPodAccount] = "legion-daemon"
+	svc.ServicesByAccount[pairedWorkerPodAccount] = "legion-daemon"
+	m := pairedMove{svc: svc, issuer: issuer, key: key, capture: capture, cluster: cluster,
+		oldPrincipal: kubernetes.Principal(workerPodAccount), movedPrincipal: kubernetes.Principal(pairedWorkerPodAccount)}
+	old, err := svc.Create(ctx, m.cluster, m.pod(t, workerPodAccount, "pod-uid-old"))
+	if err != nil {
+		t.Fatalf("the old account's pod enrolment: %v", err)
+	}
+	m.old = old
+	m.grant = insertLiveGrant(t, svc, old.ID)
+	m.request = insertPendingRequest(t, svc, old.ID)
+	withholdSecret(t, svc, old.ID, withheldFromReplacedPod)
+	if err := svc.Revoke(ctx, m.cluster, old.ID.String(), "launcher"); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	if left := readCarryState(t, svc, old.ID); !left.Dormant || left.LiveGrants != 1 || left.Pending != 1 {
+		t.Fatalf("the replaced pod's enrollment is %+v, want it dormant holding its grant and its pending request: this test measures what its successor takes", left)
+	}
+	return m
+}
+
+func (m pairedMove) pod(t *testing.T, account, uid string) Enrollment {
+	t.Helper()
+	return Enrollment{Kind: "pod", RuntimeID: uid, Thumbprint: "tp-" + uid, SessionID: str(replacedSession),
+		PodToken: mintPodToken(t, m.issuer, m.key, account, uid)}
+}
+
+func (m pairedMove) next(t *testing.T) Enrollment {
+	t.Helper()
+	return m.pod(t, pairedWorkerPodAccount, "pod-uid-new")
+}
+
+func (m pairedMove) otherDaemon(t *testing.T) Credential {
+	t.Helper()
+	const account = "system:serviceaccount:other-project:legion-daemon"
+	m.svc.ServiceLogins[account] = ServiceLogin{Service: "legion-daemon"}
+	return podRig{svc: m.svc}.login(t, account, "")
+}
+
+func (m pairedMove) tookAllOfIt(t *testing.T, moved Enrollment) {
+	t.Helper()
+	if holder := grantHolder(t, m.svc, m.grant); holder != moved.ID {
+		t.Fatalf("grant %s hangs off %s, want the moved account's pod %s: it takes the grant the replaced pod held", m.grant, holder, moved.ID)
+	}
+	if holder := requestHolder(t, m.svc, m.request); holder != moved.ID {
+		t.Fatalf("request %s hangs off %s, want the moved account's pod %s", m.request, holder, moved.ID)
+	}
+	if state, decidedBy, cancellations, _ := requestState(t, m.svc, m.request); state != "pending" || decidedBy != "" || cancellations != 0 {
+		t.Fatalf("request %s is %s, decided by %q, with %d cancellations; want it still pending: the move answers nothing", m.request, state, decidedBy, cancellations)
+	}
+	if got, want := withheldNames(t, m.svc, moved.ID), []string{withheldFromReplacedPod}; !slices.Equal(got, want) {
+		t.Fatalf("the moved account's pod withholds %v, want %v: a new account does not give back what an operator took back from the session", got, want)
+	}
+	if got := withheldNames(t, m.svc, m.old.ID); len(got) != 0 {
+		t.Fatalf("the replaced pod still withholds %v, want nothing: every withheld row moves to the enrollment the session runs on now", got)
+	}
+	if left := readCarryState(t, m.svc, m.old.ID); !left.Ended || left.Dormant || left.LiveGrants != 0 || left.Pending != 0 {
+		t.Fatalf("the replaced pod is %+v, want it ended, no longer dormant and holding nothing, so the carry sweep has nothing of it to revoke", left)
+	}
+	want := []adoption{{From: m.old.ID, Rule: "session", Grants: 1, Requests: 2, Withheld: 1}}
+	if got := adoptionsOf(t, m.svc, moved.ID); !slices.Equal(got, want) {
+		t.Fatalf("the moved account's pod has enrollment.adopted rows %+v, want %+v: the paired take is the session rule's, with its trail", got, want)
+	}
+	if rows := auditRows(t, m.svc, moved.ID, "grant.moved"); rows != 1 {
+		t.Fatalf("the moved account's pod has %d grant.moved rows, want one for the one grant", rows)
+	}
+	var from string
+	if err := m.svc.Store.Pool.QueryRow(context.Background(), `select detail->>'from' from audit where kind='grant.moved' and grant_id=$1 and enrollment_id=$2`,
+		m.grant, moved.ID).Scan(&from); err != nil || from != m.old.ID.String() {
+		t.Fatalf("grant %s is recorded as moved from %q (%v), want the replaced pod %s", m.grant, from, err, m.old.ID)
+	}
+}
+
+func (m pairedMove) tookNoneOfIt(t *testing.T, moved Enrollment) {
+	t.Helper()
+	if got := sessionNameHolder(t, m.svc, replacedSession); got != m.movedPrincipal {
+		t.Fatalf("the name %s is held by %q, want the moved account %q: the pair lets any pod of the moved account take the name, which is held under the account alone", replacedSession, got, m.movedPrincipal)
+	}
+	if holder := grantHolder(t, m.svc, m.grant); holder != m.old.ID {
+		t.Fatalf("grant %s hangs off %s, want the replaced pod's %s: another daemon's pod takes none of its grants", m.grant, holder, m.old.ID)
+	}
+	if holder := requestHolder(t, m.svc, m.request); holder != m.old.ID {
+		t.Fatalf("request %s hangs off %s, want the replaced pod's %s: another daemon's pod takes none of its requests", m.request, holder, m.old.ID)
+	}
+	if got, want := withheldNames(t, m.svc, m.old.ID), []string{withheldFromReplacedPod}; !slices.Equal(got, want) {
+		t.Fatalf("the replaced pod withholds %v, want %v still: another daemon's pod takes none of its withheld names", got, want)
+	}
+	if got := withheldNames(t, m.svc, moved.ID); len(got) != 0 {
+		t.Fatalf("another daemon's pod withholds %v, want nothing: it took nothing of the session", got)
+	}
+	if got := adoptionsOf(t, m.svc, moved.ID); len(got) != 0 {
+		t.Fatalf("another daemon's pod has enrollment.adopted rows %+v, want none: it adopted from no predecessor", got)
+	}
+	if left := readCarryState(t, m.svc, m.old.ID); !left.Dormant || left.LiveGrants != 1 || left.Pending != 1 {
+		t.Fatalf("the replaced pod is %+v, want it dormant holding its grant and its pending request for its own daemon's next pod", left)
+	}
+}
+
+func TestASessionNameAnotherPrincipalHoldsIsRefusedAndTakesNothing(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name  string
+		boxes func(t *testing.T, svc *Service) (Credential, Credential)
+	}{
+		{
+			name: "a second Google account of its own fleet",
+			boxes: func(t *testing.T, svc *Service) (Credential, Credential) {
+				t.Helper()
+				other := "other-fleet@example-project.iam.gserviceaccount.com"
+				first := machineCredentialFor(t, svc,
+					google.MachineSubject(google.Identity{Account: machineAccountEmail}, "tp-first"), "tp-first")
+				second := machineCredentialFor(t, svc,
+					google.MachineSubject(google.Identity{Account: other}, "tp-second"), "tp-second")
+				return first, second
+			},
+		},
+		{
+			name: "a second person on a box of their own",
+			boxes: func(t *testing.T, svc *Service) (Credential, Credential) {
+				t.Helper()
+				return mintCredential(t, svc, str("ada@example.com"), nil, "ada-devbox"),
+					mintCredential(t, svc, str("grace@example.com"), nil, "grace-devbox")
+			},
+		},
+		{
+			name: "a person signed in on the machine whose account holds it",
+			boxes: func(t *testing.T, svc *Service) (Credential, Credential) {
+				t.Helper()
+				machine := machineCredentialFor(t, svc,
+					google.MachineSubject(google.Identity{Account: machineAccountEmail}, "tp-machine"), "tp-machine")
+				return machine, personsSignIn(t, svc, "ada@example.com")
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			svc := newService(t)
+			session := "one-name-two-principals"
+			first, second := c.boxes(t, svc)
+			owner, err := svc.Create(ctx, first, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-box-1", SessionID: str(session)})
+			if err != nil {
+				t.Fatalf("the first principal's enrollment: %v", err)
+			}
+			held := carryPrincipalOf(t, svc, owner.ID)
+			if got := sessionNameHolder(t, svc, session); got != held {
+				t.Fatalf("the name %s is held by %q, want the first principal %q: an enrolment binds the name it enrols", session, got, held)
+			}
+			grant := insertLiveGrant(t, svc, owner.ID)
+			if err := svc.Revoke(ctx, first, owner.ID.String(), "launcher"); err != nil {
+				t.Fatalf("Revoke: %v", err)
+			}
+
+			_, err = svc.Create(ctx, second, Enrollment{Kind: "session", RuntimeID: "box-2", Thumbprint: "tp-box-2", SessionID: str(session)})
+			if !errors.Is(err, ErrSessionHeld) {
+				t.Fatalf("the second principal's enrollment = %v, want ErrSessionHeld: a session name belongs to one principal", err)
+			}
+			if !strings.Contains(err.Error(), session) {
+				t.Fatalf("the refusal reads %q, want it to name the session %s the caller reached for", err, session)
+			}
+			_, identity, split := strings.Cut(held, ":")
+			if !split || identity == "" {
+				t.Fatalf("the first principal reads %q, want <kind>:<identity>: both halves are measured against the refusal", held)
+			}
+			for _, leaked := range []string{held, identity} {
+				if strings.Contains(err.Error(), leaked) {
+					t.Fatalf("the refusal reads %q, want nothing of who holds the name in it (%q)", err, leaked)
+				}
+			}
+			if rows := enrollmentsNaming(t, svc, session); rows != 1 {
+				t.Fatalf("%d enrollments name %s, want the first principal's alone: a refused enrolment writes nothing", rows, session)
+			}
+			if got := sessionNameHolder(t, svc, session); got != held {
+				t.Fatalf("the name %s is held by %q after the refusal, want the first principal %q still", session, got, held)
+			}
+			if holder := grantHolder(t, svc, grant); holder != owner.ID {
+				t.Fatalf("grant %s moved to enrollment %s, want it left on %s: a grant follows one principal's name and no other's", grant, holder, owner.ID)
+			}
+			if left := readCarryState(t, svc, owner.ID); !left.Dormant || left.LiveGrants != 1 {
+				t.Fatalf("the first principal's enrollment is %+v, want it still dormant holding its grant: the refused box took nothing, so the carry sweep is what ends it", left)
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheSamePrincipalsSecondBoxTakesTheNameAndWhatItHeld(t *testing.T) {
+	ctx := context.Background()
+	svc := newService(t)
+	issuer, key := withPodVerifier(t, svc)
+	session := "one-principal-two-boxes"
+	cred, old := carryEnrollment(t, svc, issuer, key, "session", session)
+	grant := insertLiveGrant(t, svc, old.ID)
+	if err := svc.Revoke(ctx, cred, old.ID.String(), "launcher"); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+
+	_, moved := movedTo(t, svc, issuer, key, "session", session, session+"-2")
+	if holder := grantHolder(t, svc, grant); holder != moved.ID {
+		t.Fatalf("grant %s hangs off %s, want the second box's enrollment %s: one principal's second box takes the name and what it held", grant, holder, moved.ID)
+	}
+	if got, want := sessionNameHolder(t, svc, session), carryPrincipalOf(t, svc, moved.ID); got != want {
+		t.Fatalf("the name %s is held by %q, want %q: both boxes are the one principal's", session, got, want)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnEnrollmentNamingNoSessionBindsNothing(t *testing.T) {
+	ctx := context.Background()
+	svc := newService(t)
+	cred := mintCredential(t, svc, str("ada@example.com"), nil, "devbox")
+	var bound int
+	if err := svc.Store.Pool.QueryRow(ctx, `select count(*) from oauth_session_bindings`).Scan(&bound); err != nil {
+		t.Fatalf("count the session names held: %v", err)
+	}
+	for i, name := range []*string{nil, str("")} {
+		runtime := "no-name-" + sessionIDName(name)
+		if _, err := svc.Create(ctx, cred, Enrollment{Kind: "session", RuntimeID: runtime, Thumbprint: "tp-" + runtime, SessionID: name}); err != nil {
+			t.Fatalf("Create(session id %s): %v, want it refused nothing: an enrolment that names no session binds no name", sessionIDName(name), err)
+		}
+		var now int
+		if err := svc.Store.Pool.QueryRow(ctx, `select count(*) from oauth_session_bindings`).Scan(&now); err != nil {
+			t.Fatalf("count the session names held: %v", err)
+		}
+		if now != bound {
+			t.Fatalf("after enrolment %d, which named no session, %d session names are held, want the %d held before it", i+1, now, bound)
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAPodsEnrollmentAndTheExchangeHoldItsNameUnderTheSameAccount(t *testing.T) {
+	ctx := context.Background()
+	svc := newService(t)
+	issuer, key := withPodVerifier(t, svc)
+	const subject = "system:serviceaccount:legion:worker"
+	set, err := kubernetesPods([]kubernetes.AccountEntry{{Account: subject, Project: "LEGION", Person: "ada@example.com"}})
+	if err != nil {
+		t.Fatalf("exchange.NewSet: %v", err)
+	}
+	podToken := func(uid string) map[string]any {
+		return map[string]any{"sub": subject, "kubernetes.io": map[string]any{"pod": map[string]any{"uid": uid}}}
+	}
+	cred := daemonLogin(t, svc)
+	binder := oauthstore.New(svc.Store.Pool)
+	hour := time.Now().Add(time.Hour)
+
+	t.Run("the enrolment records the principal the exchange decides", func(t *testing.T) {
+		const session, uid = "implementer-g1", "pod-uid-enrolled-first"
+		enr, err := svc.Create(ctx, cred, Enrollment{Kind: "pod", RuntimeID: uid, Thumbprint: "tp-" + uid, SessionID: str(session),
+			PodToken: mintPodToken(t, issuer, key, subject, uid)})
+		if err != nil {
+			t.Fatalf("the pod's enrolment: %v", err)
+		}
+		claims, err := set.Pod(podToken(uid), session, nil)
+		if err != nil {
+			t.Fatalf("the exchange's reading of the same pod's token: %v", err)
+		}
+		if recorded, want := carryPrincipalOf(t, svc, enr.ID), exchange.LaunchedBy(kubernetes.Principal(subject), kubernetes.Principal(carryDaemonAccount)); recorded != want {
+			t.Fatalf("the enrolment's grants follow %q, want the pair of the pod's account and its daemon's login, %q", recorded, want)
+		}
+		if got := sessionNameHolder(t, svc, session); got != claims.Principal {
+			t.Fatalf("the name %s is held by %q, want the exchange's own %q", session, got, claims.Principal)
+		}
+		if _, err := binder.BindSession(ctx, session, claims.Principal, false, hour); err != nil {
+			t.Fatalf("the pod's trade under the name it enrolled = %v, want it claimed: the pod exchanges under its own name after enrolling", err)
+		}
+	})
+
+	t.Run("the pod enrols the name it has already traded under", func(t *testing.T) {
+		const session, uid = "implementer-g2", "pod-uid-traded-first"
+		claims, err := set.Pod(podToken(uid), session, nil)
+		if err != nil {
+			t.Fatalf("the exchange's reading of the pod's token: %v", err)
+		}
+		if _, err := binder.BindSession(ctx, session, claims.Principal, false, hour); err != nil {
+			t.Fatalf("the pod's first trade: %v", err)
+		}
+		_, err = svc.Create(ctx, cred, Enrollment{Kind: "pod", RuntimeID: uid, Thumbprint: "tp-" + uid, SessionID: str(session),
+			PodToken: mintPodToken(t, issuer, key, subject, uid)})
+		if err != nil {
+			t.Fatalf("the pod's enrolment after its trade = %v, want it enrolled: the name is already its own", err)
+		}
+		if got := sessionNameHolder(t, svc, session); got != claims.Principal {
+			t.Fatalf("the name %s is held by %q after the enrolment, want the principal its trade bound the name to, %q", session, got, claims.Principal)
+		}
+	})
+}
+
+func TestARevokedSignInTradesNothingSoItsBoxReachesNoEnrollment(t *testing.T) {
+	ctx := context.Background()
+	svc := newService(t)
+	cred := mintCredential(t, svc, str("ada@example.com"), nil, "signin-box")
+	signIn := insertSignIn(t, svc, cred, "ada@example.com")
+	var thumbprint string
+	if err := svc.Store.Pool.QueryRow(ctx, `select key_thumbprint from launcher_credentials where id=$1`, cred.ID).Scan(&thumbprint); err != nil {
+		t.Fatalf("read the box key's thumbprint: %v", err)
+	}
+	if _, err := svc.RevokePersonSignIn(ctx, signIn, "ada@example.com", "human:ada@example.com"); err != nil {
+		t.Fatalf("RevokePersonSignIn: %v", err)
+	}
+
+	tx, err := svc.Store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := svc.RecordPersonSignIn(ctx, tx, store.SignInTrade{
+		Person: "ada@example.com", Thumbprint: thumbprint, MachineAccount: "fleet@example.iam.gserviceaccount.com",
+		Account: store.IssuerSubject{Issuer: "https://accounts.google.com", Subject: "109ada@example.com"}, EndUnrecorded: true,
+	}, google.PersonSubject("ada@example.com", "fleet@example.iam.gserviceaccount.com", thumbprint)); !errors.Is(err, store.ErrSignInRevoked) {
+		t.Fatalf("the revoked box key's next trade = %v, want %v: the box trades nothing, so it is minted no credential to enrol with", err, store.ErrSignInRevoked)
+	}
+	if _, err := svc.Create(ctx, cred, Enrollment{Kind: "session", RuntimeID: "revoked-box", Thumbprint: "tp-revoked-box", SessionID: str("revoked-box-session")}); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("an enrolment under the revoked sign-in's credential = %v, want ErrUnauthenticated", err)
+	}
+	if got := sessionNameHolder(t, svc, "revoked-box-session"); got != "" {
+		t.Fatalf("the name revoked-box-session is held by %q, want nobody: the refused enrolment bound nothing", got)
+	}
+}
+
+func TestAPairedAccountsPodTakesTheNameAndWhatItCarries(t *testing.T) {
+	ctx := context.Background()
+	m := replacedPod(t)
+
+	_, err := m.svc.Create(ctx, m.cluster, m.next(t))
+	if !errors.Is(err, ErrSessionHeld) {
+		t.Fatalf("the moved account's pod enrolment with no pair = %v, want ErrSessionHeld: an unpaired account is refused a name another holds, as before", err)
+	}
+	if rows := enrollmentsNaming(t, m.svc, replacedSession); rows != 1 {
+		t.Fatalf("%d enrollments name %s after the refusal, want the replaced pod's alone", rows, replacedSession)
+	}
+	if got := sessionNameHolder(t, m.svc, replacedSession); got != m.oldPrincipal {
+		t.Fatalf("the name %s is held by %q after the refusal, want the old account %q still", replacedSession, got, m.oldPrincipal)
+	}
+	if holder := grantHolder(t, m.svc, m.grant); holder != m.old.ID {
+		t.Fatalf("grant %s hangs off %s after the refusal, want the replaced pod's %s", m.grant, holder, m.old.ID)
+	}
+	if holder := requestHolder(t, m.svc, m.request); holder != m.old.ID {
+		t.Fatalf("request %s hangs off %s after the refusal, want the replaced pod's %s", m.request, holder, m.old.ID)
+	}
+	if got := withheldNames(t, m.svc, m.old.ID); !slices.Equal(got, []string{withheldFromReplacedPod}) {
+		t.Fatalf("the replaced pod withholds %v after the refusal, want [%s]", got, withheldFromReplacedPod)
+	}
+	if takes := nameTakes(m.capture); len(takes) != 0 {
+		t.Fatalf("the refused enrolment logged takes %+v, want none: it took nothing", takes)
+	}
+
+	pairAccounts(t, m.svc, workerPodAccount, pairedWorkerPodAccount)
+	moved, err := m.svc.Create(ctx, m.cluster, m.next(t))
+	if err != nil {
+		t.Fatalf("the moved account's pod enrolment with the pair = %v, want it enrolled: a paired account takes the name its pair holds", err)
+	}
+	if got := sessionNameHolder(t, m.svc, replacedSession); got != m.movedPrincipal {
+		t.Fatalf("the name %s is held by %q, want the moved account %q", replacedSession, got, m.movedPrincipal)
+	}
+	m.tookAllOfIt(t, moved)
+	want := []nameTake{{Level: slog.LevelWarn, Session: replacedSession, From: m.oldPrincipal, To: m.movedPrincipal, Enrollment: moved.ID.String()}}
+	if got := nameTakes(m.capture); !slices.Equal(got, want) {
+		t.Fatalf("the take logged %+v, want exactly %+v: one line naming the name, the account it was taken from and the one that took it", got, want)
+	}
+}
+
+func TestAPairedAccountsPodAnotherDaemonLaunchedTakesTheNameAndNothingItCarries(t *testing.T) {
+	ctx := context.Background()
+	m := replacedPod(t)
+	pairAccounts(t, m.svc, workerPodAccount, pairedWorkerPodAccount)
+
+	moved, err := m.svc.Create(ctx, m.otherDaemon(t), m.next(t))
+	if err != nil {
+		t.Fatalf("another daemon's pod of the paired account enrolling = %v, want it enrolled: its account takes the name the pair lets it take", err)
+	}
+	m.tookNoneOfIt(t, moved)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAPairedAccountsPodTakesWhatItsPairsLegacyRowHolds(t *testing.T) {
+	ctx := context.Background()
+	t.Run("the same daemon's login takes all of it", func(t *testing.T) {
+		m := replacedPod(t)
+		spellAccountAlone(t, m.svc, m.old.ID)
+		pairAccounts(t, m.svc, workerPodAccount, pairedWorkerPodAccount)
+		moved, err := m.svc.Create(ctx, m.cluster, m.next(t))
+		if err != nil {
+			t.Fatalf("the moved account's pod enrolment with the pair = %v, want it enrolled", err)
+		}
+		m.tookAllOfIt(t, moved)
+	})
+	t.Run("another daemon's login takes none of it", func(t *testing.T) {
+		m := replacedPod(t)
+		spellAccountAlone(t, m.svc, m.old.ID)
+		pairAccounts(t, m.svc, workerPodAccount, pairedWorkerPodAccount)
+		moved, err := m.svc.Create(ctx, m.otherDaemon(t), m.next(t))
+		if err != nil {
+			t.Fatalf("another daemon's pod of the paired account enrolling = %v, want it enrolled: its account takes the name the pair lets it take", err)
+		}
+		m.tookNoneOfIt(t, moved)
+	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAPairedAccountsEnrollmentAfterItsExchangeTookTheNameTakesWhatItCarries(t *testing.T) {
+	ctx := context.Background()
+	m := replacedPod(t)
+	pairAccounts(t, m.svc, workerPodAccount, pairedWorkerPodAccount)
+
+	taken, err := m.svc.Sessions.BindSession(ctx, replacedSession, m.movedPrincipal, false, time.Now().Add(time.Hour))
+	if err != nil || taken != m.oldPrincipal {
+		t.Fatalf("the moved account's trade under %s = %q, %v; want it to take the name from %q", replacedSession, taken, err, m.oldPrincipal)
+	}
+	moved, err := m.svc.Create(ctx, m.cluster, m.next(t))
+	if err != nil {
+		t.Fatalf("the moved account's pod enrolment after its trade = %v, want it enrolled: the name is already its account's", err)
+	}
+	if got := sessionNameHolder(t, m.svc, replacedSession); got != m.movedPrincipal {
+		t.Fatalf("the name %s is held by %q, want the moved account %q", replacedSession, got, m.movedPrincipal)
+	}
+	m.tookAllOfIt(t, moved)
+	if takes := nameTakes(m.capture); len(takes) != 0 {
+		t.Fatalf("the enrolment logged takes %+v, want none: its account held the name already, so it took the name from nobody", takes)
+	}
+}

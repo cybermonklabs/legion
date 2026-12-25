@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+    The listener's CI record no longer loses a failed or cancelled run under a newer run of the
+    same check that GitHub concluded `skipped`. With graph-only CI a `pull_request` run skips a job
+    that a dispatched run of the same head ran, and the skipped run can have the higher check-run
+    id, so it replaced the failed run and no settlement reported the failure. The record now keeps
+    the newest older run of that check that concluded otherwise in the check's new `concluded`
+    field, also when that run arrives after the skipped one, and the settlement names it in
+    `concluded_runs` with the group it is in. `check_runs`, every group and `failing_checks` are as
+    before, so a consumer of an earlier release decides as it did. A `neutral` run is not
+    `skipped` here: `cievidence.Conclusion.RanNothing`, used by the listener and daemon, gives
+    that distinction beside the conclusion table's existing classes. A record without
+    `concluded` has the snapshot it had.
+time: 2026-12-12T17:54:24Z
+custom:
+    Issue: INFRA-6469

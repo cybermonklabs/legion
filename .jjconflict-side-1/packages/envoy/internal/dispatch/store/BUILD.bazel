@@ -1,0 +1,213 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+ISOLATED = {
+    "store_down_files_test": "TestEveryDownFileRestoresTheSchemaBeforeItsUp",
+    "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
+}
+
+go_library(
+    name = "store",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),  # keep
+    embedsrcs = glob(["migrations/**"]),  # keep
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/filetext",
+        "//packages/envoy/internal/dispatch/githubauthority",
+        "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/oplimit",
+        "//packages/envoy/pgdsn",
+        "//packages/envoy/poolguard",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "store_test",
+    timeout = "eternal",  # keep
+    srcs = glob(["*_test.go"]),  # keep
+    args = [
+        "-test.skip",
+        anchored(ISOLATED.values()),
+    ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
+    data = glob(["testdata/**"]) + [
+        "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
+        "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
+        "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
+        "//packages/envoy/loadtest:common_scripts",  # keep
+        "@dispatch_migrations_base//:base",  # keep
+    ],
+    deadline = 1800,  # keep
+    embed = [":store"],
+    env = {"DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)"},
+    race = "on",  # keep
+    services = ["postgres"],
+    shards = 30,  # keep
+    tags = ["cpu:3"],  # keep
+    # stored_order_export_delta_test.go's bash runs jq.
+    tools = [
+        "jq",
+        "postgresql",
+    ],  # keep
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/commitid",
+        "//packages/envoy/going/agentwire",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/cievents",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/deliveryrank",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
+        "//packages/envoy/internal/dispatch/eventidtest",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/files",
+        "//packages/envoy/internal/dispatch/files/filestest",
+        "//packages/envoy/internal/dispatch/githubauthority",
+        "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/goingplan",
+        "//packages/envoy/internal/dispatch/goingrun",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/legion/metrics",
+        "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/prclose",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/searchorigin",
+        "//packages/envoy/internal/dispatch/specresults",
+        "//packages/envoy/internal/dispatch/store/commitfaulttest",
+        "//packages/envoy/internal/dispatch/store/dbcompare",
+        "//packages/envoy/internal/dispatch/store/searchtest",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/pgmigrate/gitfs",
+        "//packages/envoy/internal/pgmigrate/pgmigratetest",
+        "//packages/envoy/internal/testbaseline",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/lockwaittest",
+        "//packages/envoy/migrationid",
+        "//packages/envoy/poolguard",
+        "//packages/envoy/testcheckout",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@com_github_wasilibs_go_pgquery//parser",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        timeout = "moderate",
+        of = "store_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        deadline = 120,
+        shared = True,
+        tags = ["cpu:3"],
+        tools = ["postgresql"],
+    )
+    for name, test in ISOLATED.items()
+]
+
+# keep
+filegroup(
+    name = "files_migrations_any",
+    srcs = glob(["migrations/**"]),
+    visibility = [
+        "//docs/site:__pkg__",
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch-migrate:__pkg__",
+        "//packages/envoy/cmd/dispatch-seed:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/asof:__pkg__",
+        "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/embedqueue:__pkg__",
+        "//packages/envoy/internal/dispatch/graphcensus:__pkg__",
+        "//packages/envoy/internal/dispatch/graphstore:__pkg__",
+        "//packages/envoy/internal/dispatch/issuetree:__pkg__",
+        "//packages/envoy/internal/dispatch/legion/legionbench:__pkg__",
+        "//packages/envoy/internal/dispatch/legion/metrics:__pkg__",
+        "//packages/envoy/internal/dispatch/refs:__pkg__",
+        "//packages/envoy/internal/dispatch/startup:__pkg__",
+        "//packages/envoy/internal/dispatch/textversions:__pkg__",
+        "//packages/envoy/internal/dispatch/versions:__pkg__",
+        "//packages/envoy/internal/pgmigrate:__pkg__",
+    ],
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_clients_old_constraint",
+    driver = "//scripts:e2e/issue-create-clients.sh",
+    library = ":store",
+    patch = "//scripts:e2e/testdata/issue-create-clients-old-constraint.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_receiver_backfill",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":store",
+    patch = "//scripts:e2e/testdata/issue-create-receiver-backfill.patch",
+)

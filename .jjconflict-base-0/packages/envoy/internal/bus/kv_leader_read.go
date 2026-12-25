@@ -1,0 +1,271 @@
+package bus
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
+)
+
+const (
+	kvOperationHeader = "KV-Operation"
+	kvDeleteMarker    = "DEL"
+	kvPurgeMarker     = "PURGE"
+)
+
+func kvOperation(header nats.Header) nats.KeyValueOp {
+	switch header.Get(kvOperationHeader) {
+	case kvDeleteMarker:
+		return nats.KeyValueDelete
+	case kvPurgeMarker:
+		return nats.KeyValuePurge
+	}
+	return nats.KeyValuePut
+}
+
+func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+	js, err := JetStreamOn(kv.streams.Conn())
+	if err != nil {
+		return nil, err
+	}
+	bucket := kv.Bucket()
+	return js.GetLastMsg("KV_"+bucket, "$KV."+bucket+"."+key, opts...)
+}
+
+type leaderEntry struct {
+	bucket   string
+	key      string
+	value    []byte
+	revision uint64
+	created  time.Time
+	op       nats.KeyValueOp
+	header   nats.Header
+}
+
+func (e leaderEntry) Bucket() string             { return e.bucket }
+func (e leaderEntry) Key() string                { return e.key }
+func (e leaderEntry) Value() []byte              { return e.value }
+func (e leaderEntry) Revision() uint64           { return e.revision }
+func (e leaderEntry) Created() time.Time         { return e.created }
+func (e leaderEntry) Delta() uint64              { return 0 }
+func (e leaderEntry) Operation() nats.KeyValueOp { return e.op }
+
+var serverWrittenHeaders = [...]string{nats.JSStream, nats.JSSubject, nats.JSSequence, nats.JSTimeStamp, "Nats-Stream-Source"}
+
+func isServerWritten(entry nats.KeyValueEntry) bool {
+	read, ok := entry.(leaderEntry)
+	if !ok {
+		return false
+	}
+	return serverWroteHeaders(read.header)
+}
+
+func serverWroteHeaders(header nats.Header) bool {
+	if header.Get("Status") != "" {
+		return true
+	}
+	for _, name := range serverWrittenHeaders {
+		if header.Get(name) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func leaderHeader(entry nats.KeyValueEntry) nats.Header {
+	read, ok := entry.(leaderEntry)
+	if !ok || len(read.header) == 0 {
+		return nil
+	}
+	return read.header
+}
+
+type LeaderKind uint8
+
+const (
+	LeaderAbsent LeaderKind = iota
+	LeaderMarker
+	LeaderServerWritten
+	LeaderPut
+)
+
+type LeaderEntry struct {
+	Kind     LeaderKind
+	Revision uint64
+	Value    []byte
+	Header   map[string][]string
+}
+
+func (e LeaderEntry) WrittenByServer() bool { return e.Kind == LeaderServerWritten }
+
+func (kv KeyValue) ReadFromLeader(ctx context.Context, key string) (LeaderEntry, error) {
+	newest, err := kv.NewestFromLeader(ctx, key)
+	switch {
+	case errors.Is(err, nats.ErrKeyNotFound):
+		return LeaderEntry{Kind: LeaderAbsent}, nil
+	case err != nil:
+		return LeaderEntry{}, err
+	case newest.Operation() != nats.KeyValuePut:
+		return LeaderEntry{Kind: LeaderMarker, Revision: newest.Revision(), Header: leaderHeader(newest)}, nil
+	case isServerWritten(newest):
+		return LeaderEntry{Kind: LeaderServerWritten, Revision: newest.Revision(), Header: leaderHeader(newest)}, nil
+	default:
+		return LeaderEntry{Kind: LeaderPut, Revision: newest.Revision(), Value: newest.Value(), Header: leaderHeader(newest)}, nil
+	}
+}
+
+// ReadKeyFromLeader is ReadFromLeader of key in bucket on the client's connection, for a service
+// that holds no bucket handle: it opens the existing bucket (OpenKeyValue) and reads the key from
+// the bucket's stream leader, with OpenKeyValue's errors and ReadFromLeader's answers and errors.
+func (c *Client) ReadKeyFromLeader(ctx context.Context, bucket, key string) (LeaderEntry, error) {
+	kv, err := OpenKeyValue(ctx, c.Connection(), c.JS(), bucket)
+	if err != nil {
+		return LeaderEntry{}, fmt.Errorf("bus: open %s to read %s from its leader: %w", bucket, key, err)
+	}
+	return kv.ReadFromLeader(ctx, key)
+}
+
+func (kv KeyValue) GetFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	entry, err := kv.NewestFromLeader(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if entry.Operation() != nats.KeyValuePut {
+		return nil, nats.ErrKeyNotFound
+	}
+	return entry, nil
+}
+
+func (kv KeyValue) GetLatestFromLeader(ctx context.Context, key string) (LatestEntry, error) {
+	entry, err := kv.NewestFromLeader(ctx, key)
+	switch {
+	case err != nil:
+		return LatestEntry{}, err
+	case entry.Operation() != nats.KeyValuePut || isServerWritten(entry):
+		return LatestEntry{Revision: entry.Revision()}, nats.ErrKeyNotFound
+	}
+	return LatestEntry{Entry: entry, Revision: entry.Revision()}, nil
+}
+
+type LeaderRevisionReads interface {
+	RevisionFromLeader(ctx context.Context, key string, revision uint64) (nats.KeyValueEntry, error)
+}
+
+func (kv KeyValue) GetRevisionFromLeader(ctx context.Context, key string, revision uint64) (nats.KeyValueEntry, error) {
+	if err := kv.RefusesRead(key); err != nil {
+		return nil, err
+	}
+	if reads, ok := kv.legacy.(LeaderRevisionReads); ok {
+		return reads.RevisionFromLeader(ctx, key, revision)
+	}
+	message, err := kv.leaderMessage(ctx, key, revision, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
+		return js.GetMsg(stream, revision, opt)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if message.Subject != "$KV."+kv.Bucket()+"."+key {
+		return nil, nats.ErrKeyNotFound
+	}
+	entry := kv.entryOf(key, message)
+	if entry.op != nats.KeyValuePut {
+		return nil, nats.ErrKeyNotFound
+	}
+	return entry, nil
+}
+
+type LeaderReads interface {
+	NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error)
+}
+
+func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	if err := kv.RefusesRead(key); err != nil {
+		return nil, err
+	}
+	if reads, ok := kv.legacy.(LeaderReads); ok {
+		return reads.NewestFromLeader(ctx, key)
+	}
+	message, err := kv.leaderMessage(ctx, key, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
+		return js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+key, opt)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return kv.entryOf(key, message), nil
+}
+
+type LastRevisionReads interface {
+	LastRevisionFromLeader(ctx context.Context, keys string) (uint64, error)
+}
+
+func (kv KeyValue) LastRevisionFromLeader(ctx context.Context, keys string) (uint64, error) {
+	if reads, ok := kv.legacy.(LastRevisionReads); ok {
+		return reads.LastRevisionFromLeader(ctx, keys)
+	}
+	message, err := kv.leaderMessage(ctx, keys, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
+		return js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+keys, opt)
+	})
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return message.Sequence, nil
+}
+
+func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint64, get func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error)) (*nats.RawStreamMsg, error) {
+	named := func(err error) error {
+		if revision == 0 {
+			return fmt.Errorf("read key %s of KV bucket %s from its stream's leader: %w", key, kv.Bucket(), err)
+		}
+		return fmt.Errorf("read key %s of KV bucket %s at revision %d from its stream's leader: %w", key, kv.Bucket(), revision, err)
+	}
+	stream := "KV_" + kv.Bucket()
+	js, err := JetStreamOn(kv.streams.Conn())
+	if err != nil {
+		return nil, named(err)
+	}
+	message, err := leaderGet(kv.owner, ctx, kv.owner.ownBucketReadTimeout(), stream, func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
+		if recorder := kv.owner.recording(); recorder != nil {
+			return recorder.keyRead(kv.owner, kv.streams.Conn(), stream, "$KV."+kv.Bucket()+"."+key, revision, func() (*nats.RawStreamMsg, error) {
+				return get(js, stream, opt)
+			})
+		}
+		return get(js, stream, opt)
+	})
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return nil, nats.ErrKeyNotFound
+	}
+	if err != nil {
+		return nil, named(err)
+	}
+	return message, nil
+}
+
+func leaderGet(owner *Client, ctx context.Context, wait time.Duration, stream string, get func(opt nats.JSOpt) (*nats.RawStreamMsg, error)) (*nats.RawStreamMsg, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = clock.WithShownTimeout(owner.ownClock(), ctx, wait)
+		defer cancel()
+	}
+	return refusedByContext(owner, ctx, func() []string { return []string{jsAPI("STREAM.MSG.GET", stream)} }, func(ctx context.Context) (*nats.RawStreamMsg, error) {
+		return get(nats.Context(ctx))
+	})
+}
+
+func (kv KeyValue) entryOf(key string, message *nats.RawStreamMsg) leaderEntry {
+	return leaderEntry{
+		bucket:   kv.Bucket(),
+		key:      key,
+		value:    message.Data,
+		revision: message.Sequence,
+		created:  message.Time,
+		op:       kvOperation(message.Header),
+		header:   message.Header,
+	}
+}

@@ -1,0 +1,66 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+exports_files(
+    ["testdata/split.go"],
+    visibility = ["//bazel/tools:__pkg__"],
+)
+
+go_library(
+    name = "splittest",
+    srcs = ["splittest.go"],
+    embedsrcs = [
+        "testdata/split.go",
+        "testdata/gosplit.go",
+        "testdata/join.go",
+        "testdata/pysplit.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/moves/internal/splittest",
+    visibility = ["//tools/moves:__subpackages__"],
+    deps = [
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/testrepo",
+        "//tools/moves/internal/transform",
+    ],
+)
+
+# keep
+go_binary(
+    name = "gosplit",
+    testonly = True,
+    srcs = ["testdata/gosplit.go"],
+)
+
+# keep
+go_binary(
+    name = "join",
+    testonly = True,
+    srcs = ["testdata/join.go"],
+)
+
+# keep
+go_binary(
+    name = "pysplit",
+    testonly = True,
+    srcs = ["testdata/pysplit.go"],
+)
+
+# keep
+go_binary(
+    name = "split",
+    testonly = True,
+    srcs = ["testdata/split.go"],
+)
+
+# keep
+filegroup(
+    name = "programs",
+    testonly = True,
+    srcs = [
+        ":gosplit",
+        ":join",
+        ":pysplit",
+        ":split",
+    ],
+    visibility = ["//tools/moves:__subpackages__"],
+)

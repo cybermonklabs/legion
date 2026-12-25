@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Envoy listener accepts direct messages to a task subagent's private address. It checks the parent session's authority and exact registered subject, then delivers the message on that parent's existing relay.
+time: 2026-12-22T05:53:37Z
+custom:
+    Issue: INFRA-9440

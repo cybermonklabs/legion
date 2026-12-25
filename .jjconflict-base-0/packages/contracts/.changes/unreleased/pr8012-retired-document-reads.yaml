@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `DISPATCH_DOCUMENT_RETIRED_HEADER` is `Dispatch-Document-Retired`, the response header on
+  Dispatch's read of one document whose retirement record holds it at the read's cut, and
+  `DISPATCH_DOCUMENT_RETIRED_VALUE` its value, `?1`. `bun run gen:go` writes both into the Go
+  package as `contracts.DispatchDocumentRetiredHeader` and `contracts.DispatchDocumentRetiredValue`.
+  `schemas/dispatch-openapi.json` describes the header on the three routes that read one document.
+time: 2026-12-08T07:31:23Z
+custom:
+  Issue: pr8012

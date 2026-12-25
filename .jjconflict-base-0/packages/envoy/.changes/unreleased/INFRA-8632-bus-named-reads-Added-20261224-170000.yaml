@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  The bus gains the operations through which catch-up and `fanoutready` reach NATS with no raw
+  connection, none of whose parameters, results or fields names a nats-io type.
+  `Client.DirectLastBySubject` reads a stream's newest message on one subject by the subject-form
+  direct get and checks each header the direct get adds: the server's own "no message" is
+  `ErrNoMessage`, a refused or unanswered get `ErrDirectGetRefused`, and any other answer that is
+  not the stored message `ErrBadDirectGet`; catch-up's served-key reader shares that check.
+  `Client.ReadKeyFromLeader` reads a bucket's key at its stream's leader. `Client.UserExpiry` reads
+  the time left on the connection's own user through `$SYS.REQ.USER.INFO`, and a refused
+  subscription of its reply subject is `ErrReplyRefused`. `WithServiceToken` connects as a
+  service's CONNECT user with the token a `natscred.TokenReader` answers at each CONNECT.
+  `PublishIfLastSubjectSequence` wraps `ErrLastSequenceZero` beside `ErrWrongLastSequence` where
+  the stream refused the write because it read the subject's last sequence as 0.
+time: 2026-12-24T17:00:00Z
+custom:
+    Issue: INFRA-8632

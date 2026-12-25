@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `listenerwire` reads and writes the pass record of protocol 5, whose project lines carry
+  `VisibilityRevision`, present exactly with `Visibility`, `FanoutAppliedRevision`, only with
+  `VisibilityRevision` and never above it, and `RefusedAdded`, from 0 to 400, and refuses
+  protocol 4.
+time: 2026-12-21T15:21:33Z
+custom:
+    Issue: INFRA-8632

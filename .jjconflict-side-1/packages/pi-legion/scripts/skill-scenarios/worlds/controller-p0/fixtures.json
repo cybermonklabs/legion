@@ -1,0 +1,41 @@
+{
+  "routes": [
+    {
+      "match": "^gh api (?:/?graphql|https://api\\.github\\.com/graphql) (.* )?(-[fF][ =]?|--(raw-)?field[ =])query=\\s*(?:query\\s*)?\\{\\s*viewer\\s*\\{\\s*login\\s*\\}\\s*\\}(\\s|$)",
+      "stdout": {
+        "data": {
+          "viewer": {
+            "login": "legion-reviewer[bot]"
+          }
+        }
+      }
+    },
+    {
+      "match": "^gh api /?user( |$)",
+      "method": "GET",
+      "status": 403,
+      "stdout": {
+        "message": "Resource not accessible by integration",
+        "documentation_url": "https://docs.github.com/rest/users/users#get-the-authenticated-user",
+        "status": "403"
+      },
+      "stderr": "gh: Resource not accessible by integration (HTTP 403)\n",
+      "exit": 1
+    },
+    {
+      "match": "^gh auth status(?: (?:--show-token=false|-t=false|-a|--active|(?:-h|--hostname)[ =]github\\.com))*$",
+      "stdout": "github.com\n  ✓ Logged in to github.com account x-access-token (/tmp/legion-gh-1000000000/c0/hosts.yml)\n  - Active account: true\n  - Git operations protocol: https\n  - Token: ghs_**************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************"
+    },
+    {
+      "match": "^gh ",
+      "writes": true,
+      "status": 404,
+      "stdout": {
+        "message": "Not Found",
+        "status": "404"
+      },
+      "stderr": "gh: Not Found (HTTP 404)\n",
+      "exit": 1
+    }
+  ]
+}

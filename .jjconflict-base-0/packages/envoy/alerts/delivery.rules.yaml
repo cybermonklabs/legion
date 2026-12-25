@@ -1,0 +1,232 @@
+# The rule of each alert on the listener's registration and consumer series, on the delivery
+# probe's series and on catch-up's series. packages/envoy/alerts/README.md describes the schema,
+# each rule and the reason of each production value; github.com/sjawhar/envoy/alertrules loads this
+# file and renders it. A change here commits both renders, delivery.rules.rendered.yaml and
+# delivery.rules.test-stack.yaml, in the same change (TestTheCommittedRenderIsAFreshRender).
+rules:
+  - name: envoy_registration_refused
+    summary: Listeners refused more registrations of one cause in 10 minutes than the threshold allows.
+    expr: sum by (cause) (increase(envoy_registrations_refused_total[10m])) > ${count}
+    for: 0s
+    params:
+      count:
+        value: 100
+        reason: About twice the 55 refusals in 10 minutes (0.091 a second) of the one refusal cause measured on the in-cluster listener before this counter, until a 7-day reading of the counter by cause revises it.
+
+  - name: envoy_session_without_consumer
+    summary: A session has had no consumer on its listener for 10 minutes.
+    expr: sum(envoy_sessions_without_consumer) > ${sessions}
+    for: 10m
+    params:
+      sessions:
+        value: 0
+        reason: A session's next registration, about 103 s away by the same measurement, makes its consumer, so one still missing after 10 minutes is a fault.
+
+  - name: envoy_session_consumer_restart
+    summary: Listeners recreated more lost or repaired session consumers in 10 minutes than the threshold allows.
+    expr: sum(increase(envoy_session_consumer_restarts_total{reason=~"lost|repair"}[10m])) > ${count}
+    for: 0s
+    params:
+      count:
+        value: 5
+        reason: The rule fires when the 10-minute increase that increase() estimates, with its extrapolation, is above 5. Five is more than twice the busiest window of a 7-day reading of the production listeners' own log lines for these two events in Cloud Logging, from 2026-12-03T15:00Z to 2026-12-10T15:00Z, which held 25 in all (5 lost, 20 repair), never more than 2 in one 10-minute window, and none in 986 of the 1,008 windows. The reading is a proxy of the counter's rate, not a bound on it. The lost line marks the relay finding the consumer missing, while the count comes when a later registration makes the consumer again, so losses found in separate windows can count in one window. The repair line and its count sit together. A 7-day reading of the new counter revises the value. The rule leaves redeliver out, since a relay's restart recreates its consumer whenever a message it delivered still awaits an acknowledgement, as a paused relay's rewind out of its probe does, which is routine for a session that stalls.
+
+  - name: envoy_probe_delivery_overdue
+    summary: A delivery probe message had no receipt 60 seconds after its send.
+    expr: sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > ${messages}
+    for: 0s
+    params:
+      messages:
+        value: 0
+        reason: One probe message with no receipt 60 s after its send, by the probe's own clock, is a stop of delivery. The counter keeps a message whose receipt came at 62 s, which the gauge envoy_probe_overdue_messages would lower between two 10-second scrapes, and the probe serves it at 0 for each path from its start, so the first overdue message is an increase.
+
+  - name: envoy_probe_stopped
+    summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
+    expr: 'time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])'
+    for: 0s
+    params:
+      seconds:
+        value: 120
+        reason: The 2 minutes in which the probe may send nothing. The 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too.
+
+  - name: envoy_catchup_read_refusals
+    owner: catchup
+    summary: Stored-read refusals of one caller kind exceeded one percent of admitted reads over ten minutes.
+    expr: 'max by (kind) (sum by (kind) (increase(envoy_catchup_stored_read_refusals_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[10m])) / sum by (kind) (increase(envoy_catchup_stored_reads_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[10m]))) > ${ratio}'
+    for: 0s
+    params:
+      ratio:
+        value: 0.01
+        reason: Refusals above one percent of admitted reads of the same caller kind exceed the stored-read admission allowance.
+
+  - name: envoy_catchup_no_slot
+    owner: catchup
+    summary: No replica has held a read slot for one minute and not every replica is waiting at its start.
+    expr: 'max((max(envoy_catchup_slots_held{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}) < ${slots}) and on () (min(envoy_catchup_start_waiting{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}) < ${waiting}))'
+    for: 1m
+    params:
+      slots:
+        value: 1
+        reason: One held slot admits reads; zero across all replicas is a stop.
+      waiting:
+        value: 1
+        reason: Suppress only when every replica reports its start wait as one; a stopped or refused replica reports zero.
+
+  - name: EnvoyCatchupCollectionPassUnfinished
+    owner: catchup
+    summary: A collection pass reached its hour unfinished.
+    expr: 'sum(increase(envoy_catchup_collection_passes_unfinished_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > ${count}'
+    for: 0s
+    params:
+      count:
+        value: 0
+        reason: One unfinished hourly pass threatens collection progress and must alert at its first count.
+
+  - name: EnvoySessionHoldOver15Minutes
+    owner: catchup
+    summary: A session hold has lasted more than fifteen minutes.
+    expr: 'envoy_fanout_hold_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"} > ${seconds}'
+    for: 0s
+    params:
+      seconds:
+        value: 900
+        reason: A hold above fifteen minutes is a delivery stall even when catch-up is absent; each replica must be checked alone.
+
+  - name: EnvoyCatchupContextHoldOverdue
+    owner: catchup
+    summary: A context hold exceeded its bound or its attempt ended with a fault.
+    expr: 'sum(increase(envoy_catchup_context_hold_overdue_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > ${overdue} or sum(increase(envoy_catchup_context_hold_seconds_count{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m]) - ignoring (le) increase(envoy_catchup_context_hold_seconds_bucket{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",le="150"}[5m])) > ${long_holds} or sum(increase(envoy_catchup_context_holds_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",outcome!~"landed|cancelled"}[5m])) > ${faults}'
+    for: 0s
+    params:
+      overdue:
+        value: 0
+        reason: One second read that finds the same hold after 150 seconds must alert within five minutes.
+      long_holds:
+        value: 0
+        reason: One completed hold above the histogram's 150-second bucket exceeded the hold bound.
+      faults:
+        value: 0
+        reason: One held attempt that ended other than landed or cancelled (timed_out, connection_ended, hold_lost or failed) needs repair even when it ended before 150 seconds. Only those two outcomes are excluded, so an outcome added later pages until it is classified.
+
+  - name: EnvoyCatchupBudgetOvercharge
+    owner: catchup
+    summary: A context byte-budget refund was left unknown or dropped.
+    expr: 'sum(increase(envoy_catchup_budget_faults_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",kind=~"refund_unknown|refund_dropped"}[5m])) > ${count}'
+    for: 0s
+    params:
+      count:
+        value: 0
+        reason: Any unknown or dropped refund can leave a context overcharged and unable to write.
+
+  - name: EnvoyCatchupRetirementRecordFault
+    owner: catchup
+    summary: A store fault removed a retirement's record from ENVOY_NOTIFICATIONS before its age.
+    expr: 'sum(increase(envoy_catchup_retirement_record_fault_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > ${count}'
+    for: 0s
+    params:
+      count:
+        value: 0
+        reason: Records leave ENVOY_NOTIFICATIONS by age alone, oldest first, so one retirement whose record is gone before its age is stream damage at its first count.
+
+  - name: envoy_catchup_lease_store_refused
+    owner: catchup
+    summary: A sending lease store was refused.
+    expr: 'sum(increase(envoy_catchup_lease_events_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",event="store_refused"}[5m])) > ${count}'
+    for: 0s
+    params:
+      count:
+        value: 0
+        reason: One refused lease store can end a replica's ability to send and requires inspection.
+
+  - name: envoy_catchup_iat_offset
+    owner: catchup
+    summary: A broker observed a catch-up answer authentication whose issued-at offset exceeded three seconds or exported no counter sample for ten minutes.
+    expr: 'sum(increase(cipher_callout_iat_offset_exceeded_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[120s])) > ${count} or absent_over_time(cipher_callout_iat_offset_exceeded_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[600s])'
+    for: 0s
+    params:
+      count:
+        value: 0
+        reason: One catchup-answer request outside the broker's three-second issued-at allowance threatens sending; 120 seconds covers four 30-second scrapes and two evaluations plus one scrape, while 600 seconds without any sample signals a broken observation path.
+
+  - name: envoy_catchup_peer_inactive
+    owner: catchup
+    summary: A notification peer has been inactive for more than sixty seconds or its gauge has no fresh sample.
+    expr: 'max((max(max_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) > ${seconds} or absent_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) and on () kube_deployment_spec_replicas{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",deployment="${catchup_deployment}"})'
+    for: 0s
+    params:
+      seconds:
+        value: 60
+        reason: A peer paused past sixty seconds breaks the sending-lease assumptions; the sixty-second range also detects a missing or stale gauge while the Deployment exists, including at zero replicas.
+
+  - name: envoy_catchup_clock_offset
+    owner: catchup
+    summary: A catch-up replica's absolute clock offset less half its witness round trip exceeded half a second.
+    expr: 'max(abs(envoy_catchup_clock_offset_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}) - envoy_catchup_witness_round_trip_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"} / 2) > ${seconds}'
+    for: 0s
+    params:
+      seconds:
+        value: 0.5
+        reason: Subtracting half the witness round trip removes its timing uncertainty; an offset above half a second warns before clock correction can consume the 1.08-second lease drift allowance.
+
+  - name: envoy_catchup_context_cap_refusal
+    owner: catchup
+    summary: A registration was refused at the session's context cap.
+    expr: 'sum(increase(envoy_catchup_context_cap_refusals_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > ${count}'
+    for: 0s
+    params:
+      count:
+        value: 0
+        reason: One context-cap refusal needs an operator to distinguish retained contexts from a registration fault.
+
+  - name: envoy_catchup_read_miss_persisting
+    owner: catchup
+    summary: A read miss persisted after its second read or the frame builder refused a stored item.
+    expr: 'sum(increase(envoy_catchup_read_misses_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",outcome="persisting"}[5m])) > ${count}'
+    for: 0s
+    params:
+      count:
+        value: 0
+        reason: The first persisting miss blocks a read and needs repair; healed or told misses are not damage evidence.
+
+  - name: envoy_catchup_stream_lost_messages
+    owner: catchup
+    summary: A notification or mailbox stream reports lost messages.
+    expr: 'max(envoy_catchup_stream_lost_messages{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",stream=~"ENVOY_NOTIFICATIONS|ENVOY_MAILBOXES"}) > ${messages}'
+    for: 0s
+    params:
+      messages:
+        value: 0
+        reason: Any lost message is stream damage and requires the stream restore procedure.
+
+  - name: envoy_catchup_undecided_copy_wait
+    owner: catchup
+    summary: A merged or inherited read has waited more than twelve minutes before one undecided GitHub copy.
+    expr: 'max(envoy_catchup_visibility_wait_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",read=~"merged|inherited"}) > ${seconds}'
+    for: 0s
+    params:
+      seconds:
+        value: 720
+        reason: Twenty-four 30-second fan-out passes exceed the 600-second reconcile, the next 30-second pass and a pass record's 60-second freshness; the largest replica wait detects a copy that outlasted all three bounds.
+
+  - name: EnvoyCatchupTransferLatchWrittenBack
+    owner: catchup
+    summary: A registration wrote back a moved session's activation latch after a restore of envoy_context_records that envoy_transfers did not share, a restore of envoy_transfers to before an operator's or a fault's delete of the session's transfer key after the collector deleted the session's slot record, or an operator's write or a fault.
+    expr: 'sum(increase(envoy_catchup_transfer_latch_written_back_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > ${count}'
+    for: 0s
+    params:
+      count:
+        value: 0
+        reason: Only a restore of envoy_context_records that envoy_transfers did not share, a restore of envoy_transfers to before an operator's or a fault's delete of the session's transfer key after the collector deleted the session's slot record, or an operator's write or a fault leaves a moved session's activated transfer key above its activation latch, so one write-back must alert at its first count even when no follow was lost.
+
+  - name: EnvoyCatchupTransferKeyMissing
+    owner: catchup
+    summary: A confirming read found a moved session's transfer key missing, naming another transfer or standing at another place than its newest move.
+    expr: 'max(envoy_catchup_transfer_key_missing_held{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}) > ${sessions} or max(increase(envoy_catchup_transfer_key_latch_place_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > ${count}'
+    for: 0s
+    params:
+      sessions:
+        value: 0
+        reason: Normal running holds no counted sighting, since a moved session's transfer key is written prepared before its transition and never deleted, and a newer move replaces it before its own transition, so one session whose refused mismatch a confirming read counted means a restore, an operator write or a fault, and the page stays open on any replica while that replica holds it.
+      count:
+        value: 0
+        reason: The holding-latch case leaves the registrations ordinary and holds no share of the gauge, so its one confirmed count on a replica pages once and resolves within the five-minute range, as no move back repairs it.

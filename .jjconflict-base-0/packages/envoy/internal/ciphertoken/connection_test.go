@@ -1,0 +1,286 @@
+package ciphertoken_test
+
+import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-jose/go-jose/v4"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/ratelimit"
+)
+
+const (
+	connectionToken = "access-token-of-ses_a1b2c3"
+	connectionNonce = "server-nonce-of-this-connection"
+)
+
+type connectionVector struct {
+	ProofSegments []string `json:"proof_segments"`
+	Token         string   `json:"token"`
+	Nonce         string   `json:"nonce"`
+	Thumbprint    string   `json:"thumbprint"`
+	Now           int64    `json:"now"`
+}
+
+func TestTheGoConnectionProofVectorVerifies(t *testing.T) {
+	raw, err := os.ReadFile("testdata/connection-proof-go.json")
+	require.NoError(t, err)
+	var vector connectionVector
+	require.NoError(t, json.Unmarshal(raw, &vector))
+	require.Len(t, vector.ProofSegments, 3)
+	proof := strings.Join(vector.ProofSegments, ".")
+	now := time.Unix(vector.Now, 0)
+	require.NoError(t, ciphertoken.VerifyConnectionProof(proof, vector.Token, vector.Nonce, vector.Thumbprint, now))
+	require.ErrorIs(t, ciphertoken.VerifyConnectionProof(proof, vector.Token, "another-nonce", vector.Thumbprint, now), ciphertoken.ErrProofInvalid)
+}
+
+type connectionSigner struct {
+	key crypto.Signer
+	alg jose.SignatureAlgorithm
+	typ string
+}
+
+func newConnectionSigner(t *testing.T) *connectionSigner {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	return &connectionSigner{key: key, alg: jose.ES256, typ: "dpop+jwt"}
+}
+
+func (s *connectionSigner) jkt(t *testing.T) string {
+	t.Helper()
+	sum, err := (&jose.JSONWebKey{Key: s.key.Public()}).Thumbprint(crypto.SHA256)
+	require.NoError(t, err)
+	return base64.RawURLEncoding.EncodeToString(sum)
+}
+
+func connectionClaims(token, nonce string, iat time.Time) map[string]any {
+	sum := sha256.Sum256([]byte(token))
+	return map[string]any{
+		"jti":   "proof-" + iat.Format(time.RFC3339Nano),
+		"htm":   ciphertoken.ConnectionProofMethod,
+		"htu":   ciphertoken.ConnectionProofTarget,
+		"iat":   iat.Unix(),
+		"ath":   base64.RawURLEncoding.EncodeToString(sum[:]),
+		"nonce": nonce,
+	}
+}
+
+func (s *connectionSigner) sign(t *testing.T, claims map[string]any) string {
+	t.Helper()
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: s.alg, Key: s.key},
+		(&jose.SignerOptions{EmbedJWK: true}).WithType(jose.ContentType(s.typ)))
+	require.NoError(t, err)
+	payload, err := json.Marshal(claims)
+	require.NoError(t, err)
+	signed, err := signer.Sign(payload)
+	require.NoError(t, err)
+	compact, err := signed.CompactSerialize()
+	require.NoError(t, err)
+	return compact
+}
+
+func TestAConnectionProofVerifies(t *testing.T) {
+	signer := newConnectionSigner(t)
+	now := time.Unix(time.Now().Unix(), 0)
+	proof := signer.sign(t, connectionClaims(connectionToken, connectionNonce, now))
+	require.NoError(t, ciphertoken.VerifyConnectionProof(proof, connectionToken, connectionNonce, signer.jkt(t), now))
+	for offset, verifies := range map[time.Duration]bool{
+		-ciphertoken.ProofClockSkew:                                          true,
+		-ciphertoken.ProofClockSkew - time.Second:                            false,
+		ciphertoken.ProofLifespan + ciphertoken.ProofClockSkew:               true,
+		ciphertoken.ProofLifespan + ciphertoken.ProofClockSkew + time.Second: false,
+	} {
+		err := ciphertoken.VerifyConnectionProof(proof, connectionToken, connectionNonce, signer.jkt(t), now.Add(offset))
+		require.Equal(t, verifies, err == nil, "at iat%+v: %v", offset, err)
+	}
+}
+
+func TestAConnectionProofIsRefused(t *testing.T) {
+	now := time.Now()
+	for _, row := range []struct {
+		name    string
+		prepare func(*connectionSigner, map[string]any)
+		nonce   string
+		claim   string
+	}{
+		{name: "another connection's nonce", nonce: "another-connection's-nonce", claim: "nonce"},
+		{name: "no nonce", prepare: func(_ *connectionSigner, c map[string]any) { delete(c, "nonce") }, claim: "nonce"},
+		{name: "another token's hash", prepare: func(_ *connectionSigner, c map[string]any) {
+			c["ath"] = connectionClaims("another-token", connectionNonce, now)["ath"]
+		}, claim: "ath"},
+		{name: "no token hash", prepare: func(_ *connectionSigner, c map[string]any) { delete(c, "ath") }, claim: "ath"},
+		{name: "an HTTP method", prepare: func(_ *connectionSigner, c map[string]any) { c["htm"] = "POST" }, claim: "htm"},
+		{name: "an HTTP target", prepare: func(_ *connectionSigner, c map[string]any) { c["htu"] = "https://x/" }, claim: "htu"},
+		{name: "two minutes old", prepare: func(_ *connectionSigner, c map[string]any) { c["iat"] = now.Add(-2 * time.Minute).Unix() }, claim: "iat"},
+		{name: "two minutes ahead", prepare: func(_ *connectionSigner, c map[string]any) { c["iat"] = now.Add(2 * time.Minute).Unix() }, claim: "iat"},
+		{name: "typ JWT", prepare: func(s *connectionSigner, _ map[string]any) { s.typ = "JWT" }, claim: "typ"},
+		{name: "an RS256 key", prepare: func(s *connectionSigner, _ map[string]any) {
+			key, err := rsa.GenerateKey(rand.Reader, 2048)
+			if err != nil {
+				panic(err)
+			}
+			s.key, s.alg = key, jose.RS256
+		}, claim: "alg"},
+		{name: "no jti", prepare: func(_ *connectionSigner, c map[string]any) { delete(c, "jti") }, claim: "jti"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			signer := newConnectionSigner(t)
+			bound := signer.jkt(t)
+			claims := connectionClaims(connectionToken, connectionNonce, now)
+			if row.prepare != nil {
+				row.prepare(signer, claims)
+			}
+			nonce := connectionNonce
+			if row.nonce != "" {
+				nonce = row.nonce
+			}
+			err := ciphertoken.VerifyConnectionProof(signer.sign(t, claims), connectionToken, nonce, bound, now)
+			require.ErrorIs(t, err, ciphertoken.ErrProofInvalid)
+			var refused *ciphertoken.ProofClaimError
+			require.True(t, errors.As(err, &refused), "%v names no claim", err)
+			require.Equal(t, row.claim, refused.Claim)
+			require.NotContains(t, err.Error(), connectionToken)
+		})
+	}
+	t.Run("another key's thumbprint", func(t *testing.T) {
+		signer, other := newConnectionSigner(t), newConnectionSigner(t)
+		proof := signer.sign(t, connectionClaims(connectionToken, connectionNonce, now))
+		err := ciphertoken.VerifyConnectionProof(proof, connectionToken, connectionNonce, other.jkt(t), now)
+		require.ErrorIs(t, err, ciphertoken.ErrKeyMismatch)
+	})
+	t.Run("a token bound to no key", func(t *testing.T) {
+		signer := newConnectionSigner(t)
+		proof := signer.sign(t, connectionClaims(connectionToken, connectionNonce, now))
+		err := ciphertoken.VerifyConnectionProof(proof, connectionToken, connectionNonce, "", now)
+		require.ErrorIs(t, err, ciphertoken.ErrKeyMismatch)
+	})
+	t.Run("no proof", func(t *testing.T) {
+		err := ciphertoken.VerifyConnectionProof("", connectionToken, connectionNonce, "jkt", now)
+		require.ErrorIs(t, err, ciphertoken.ErrProofInvalid)
+	})
+}
+
+func TestSessionCallerIsTheVerifyRule(t *testing.T) {
+	caller := newSigner(t)
+	inactive := liveToken(caller.jkt, time.Hour)
+	inactive.Active = false
+	unbound := liveToken(caller.jkt, time.Hour)
+	unbound.Thumbprint = ""
+	noSession := liveToken(caller.jkt, time.Hour)
+	noSession.Session = ""
+	nobody := liveToken(caller.jkt, time.Hour)
+	nobody.Person = ""
+	otherClient := liveToken(caller.jkt, time.Hour)
+	otherClient.ClientID = "another-client"
+	unknownScope := liveToken(caller.jkt, time.Hour)
+	unknownScope.ProjectScope = "everything"
+	namedNoProject := liveToken(caller.jkt, time.Hour)
+	namedNoProject.ProjectScope, namedNoProject.Projects = ciphertoken.ProjectScopeNamed, nil
+	namedForAnAccount := liveToken(caller.jkt, time.Hour)
+	namedForAnAccount.Person, namedForAnAccount.Service, namedForAnAccount.Projects, namedForAnAccount.Scope = "", "system:serviceaccount:example-ns:example-public", nil, ""
+	namedForAFleet := namedForAnAccount
+	namedForAFleet.Service = "example-fleet"
+	namedForAWorkflowNoProject := jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopeNamed)
+	namedForAWorkflowNoProject.Service = "example-org/example-repo/.github/workflows/sweep.yaml@refs/heads/main"
+	namedForAWorkflow := namedForAWorkflowNoProject
+	namedForAWorkflow.Projects = []string{"ACME"}
+	namedTwoProjects := liveToken(caller.jkt, time.Hour)
+	namedTwoProjects.ProjectScope, namedTwoProjects.Projects = ciphertoken.ProjectScopeNamed, []string{"ACME", "OTHER"}
+	serviceWithProjects := serviceToken(caller.jkt, time.Hour)
+	serviceWithProjects.Projects = []string{"ACME"}
+	projects := make([]string, 17)
+	for i := range projects {
+		projects[i] = fmt.Sprintf("P%02d", i)
+	}
+	publicForPerson := jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopePublic, "ACME")
+	publicForPerson.Person = "sjawhar"
+	publicRead := jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopePublic)
+	publicRead.Scope = ciphertoken.ScopeRead
+	publicScoped := jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopePublic)
+	publicScoped.Scope = "person"
+	publicCut := jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopePublic)
+	publicCut.AsOf = "2026-11-18T09:30:00.123456Z"
+	scoped := func(answer ciphertoken.Introspection, scope string) ciphertoken.Introspection {
+		answer.Scope = scope
+		return answer
+	}
+	namedForJob := jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopeNamed, "ACME")
+	type row struct {
+		name     string
+		answer   ciphertoken.Introspection
+		admitted bool
+	}
+	rows := []row{
+		{"live", liveToken(caller.jkt, time.Hour), true},
+		{"service", serviceToken(caller.jkt, time.Hour), true},
+		{"machine login", machineLoginToken(caller.jkt, time.Hour), false},
+		{"inactive", inactive, false},
+		{"bound to no key", unbound, false},
+		{"no session", noSession, false},
+		{"neither person nor service", nobody, false},
+		{"another client", otherClient, false},
+		{"unknown scope", unknownScope, false},
+		{"named with no project, for a person", namedNoProject, true},
+		{"named with no project, for an account", namedForAnAccount, true},
+		{"named with no project and no person, for a fleet", namedForAFleet, false},
+		{"named with no project, for an account, holding the scope person", scoped(namedForAnAccount, "person"), false},
+		{"named with two projects", namedTwoProjects, false},
+		{"service with projects", serviceWithProjects, false},
+		{"a job's named token", jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopeNamed, "ACME"), true},
+		{"a job's public token naming no project", jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopePublic), true},
+		{"a job's public token naming sixteen projects", jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopePublic, projects[:16]...), true},
+		{"a public token naming seventeen projects", jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopePublic, projects...), false},
+		{"a public token beside a person", publicForPerson, false},
+		{"a public token holding the scope read", publicRead, false},
+		{"a public token holding an OAuth scope", publicScoped, false},
+		{"a public token carrying a cut", publicCut, false},
+		{"a job's named token naming no project, for a workflow", namedForAWorkflowNoProject, false},
+		{"a job's named token naming one project, for a workflow", namedForAWorkflow, true},
+		{"a job's named token naming two projects", jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopeNamed, "ACME", "OTHER"), false},
+		{"a job's named token holding the scope person", scoped(namedForJob, "person"), false},
+		{"a job's named token holding the scope approve", scoped(namedForJob, "approve"), false},
+		{"a job's named token holding an unknown scope word", scoped(namedForJob, "write"), false},
+		{"a person's named token holding the scope person", scoped(liveToken(caller.jkt, time.Hour), "person"), true},
+		{"a public token whose list is not sorted", jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopePublic, "OTHER", "ACME"), false},
+	}
+	narrowed := ciphertokentest.NarrowedAnswers(t, caller.jkt, "ses_narrowed", time.Now().Add(time.Hour).Unix())
+	for _, kind := range slices.Sorted(maps.Keys(narrowed)) {
+		rows = append(rows, row{"narrowed from a " + kind, narrowed[kind], false})
+	}
+	rig := newRig(t, func(options *ciphertoken.Options) {
+		options.AddressLimit = ratelimit.Limit{Every: time.Nanosecond, Burst: len(rows)}
+	})
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			token := "token-" + row.name
+			rig.broker.Says(token, row.answer)
+			verified, verifyErr := rig.verifier.Verify(t.Context(), caller.at("/api/v1/issues", token))
+			read, readErr := ciphertoken.SessionCaller(row.answer)
+			require.Equal(t, row.admitted, verifyErr == nil, "Verify answered %v", verifyErr)
+			require.Equal(t, row.admitted, readErr == nil, "SessionCaller answered %v", readErr)
+			require.Empty(t, read.KeyThumbprint)
+			require.Equal(t, verifiedCaller(read, caller.jkt), verified)
+			for _, sentinel := range []error{ciphertoken.ErrNotActive, ciphertoken.ErrKeyMismatch, ciphertoken.ErrNotASession} {
+				require.Equal(t, errors.Is(verifyErr, sentinel), errors.Is(readErr, sentinel), "%v and %v", verifyErr, readErr)
+			}
+		})
+	}
+}

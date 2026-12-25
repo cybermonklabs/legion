@@ -1,0 +1,14 @@
+# nats-consumer-drill-placement-dropped: the declaration leaves consumer-drill out of the service kinds it places in CLIENTS, so neither step places it as the reviewed list does.
+# package: ./natslayout/
+# must fail: TestEachStepPlacesEveryOccupantAsTheReviewedListSays/first-hold
+# must fail: TestEachStepPlacesEveryOccupantAsTheReviewedListSays/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -618,7 +618,6 @@
+ 		natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
+ 		natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
+ 		natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe, natsgrant.KindConsumerAge,
+-		natsgrant.KindConsumerDrill,
+ 	} {
+ 		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
+ 	}

@@ -1,0 +1,215 @@
+package ciphertoken_test
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+)
+
+func resultsToken(jkt string, life time.Duration) ciphertoken.Introspection {
+	return ciphertoken.Introspection{
+		Active:       true,
+		Session:      resultsSession,
+		Person:       "ada@example.com",
+		ProjectScope: ciphertoken.ProjectScopeResults,
+		Projects:     []string{"ACME"},
+		Scope:        ciphertoken.ScopeResults,
+		CI:           resultsRun(),
+		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
+		ClientID:     ciphertoken.ExchangeClientID,
+		Thumbprint:   jkt,
+	}
+}
+
+const resultsSession = "ci-results:example-org/example-repo/.github/workflows/ci-results.yaml"
+
+func resultsRun() *ciphertoken.CIRun {
+	return &ciphertoken.CIRun{
+		Repository: "example-org/example-repo", WorkflowRef: "example-org/example-repo/.github/workflows/ci-results.yaml@refs/heads/main",
+		JobWorkflowSHA: "89abcdef0123456789abcdef0123456789abcdef", Ref: "refs/heads/topic", SHA: "0123456789abcdef0123456789abcdef01234567",
+		EventName: "push", RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97",
+	}
+}
+
+func decides(t *testing.T, rig *rig, caller *signer, token string) (ciphertoken.Caller, error) {
+	t.Helper()
+	decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
+	live, _, liveErr := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
+	if !errors.Is(liveErr, err) && !errors.Is(err, liveErr) ||
+		live.KeyThumbprint != "" || !sameCaller(verifiedCaller(live, caller.jkt), decided) {
+		t.Fatalf("LiveUntil = %+v, %v beside Verify's %+v, %v; an open connection is held to the rule the request was", live, liveErr, decided, err)
+	}
+	return decided, err
+}
+
+func sameCaller(got, want ciphertoken.Caller) bool {
+	return reflect.DeepEqual(got, want)
+}
+
+func TestAResultsTokenIsRefusedWhereNotServed(t *testing.T) {
+	caller := newSigner(t)
+	if decided, err := ciphertoken.SessionCaller(resultsToken(caller.jkt, time.Hour)); !errors.Is(err, ciphertoken.ErrNotASession) || !reflect.DeepEqual(decided, ciphertoken.Caller{}) {
+		t.Fatalf("SessionCaller admitted a results token without a route-scoped verifier: %+v, %v", decided, err)
+	}
+	for _, readOnly := range []bool{false, true} {
+		rig := newRig(t, func(options *ciphertoken.Options) { options.ServesReadOnly = readOnly })
+		const token = "a-results-token-where-none-is-served"
+		rig.broker.Says(token, resultsToken(caller.jkt, time.Hour))
+		if decided, err := decides(t, rig, caller, token); !errors.Is(err, ciphertoken.ErrNotASession) || !reflect.DeepEqual(decided, ciphertoken.Caller{}) {
+			t.Errorf("a verifier serving read-only tokens (%t) and no results token decided %+v, %v; want ErrNotASession and no caller", readOnly, decided, err)
+		}
+	}
+}
+
+func TestAResultsTokenIsServedAsResultsOnly(t *testing.T) {
+	rig := newRig(t, func(options *ciphertoken.Options) { options.ServesResults = true })
+	caller := newSigner(t)
+	const token = "a-results-token-where-one-is-served"
+	rig.broker.Says(token, resultsToken(caller.jkt, time.Hour))
+	decided, err := decides(t, rig, caller, token)
+	claims := resultsRun()
+	run := &oauthwire.Run{
+		Repository: claims.Repository, WorkflowRef: claims.WorkflowRef, JobWorkflowSHA: claims.JobWorkflowSHA, Ref: claims.Ref, SHA: claims.SHA,
+		EventName: claims.EventName, RunnerEnvironment: claims.RunnerEnvironment,
+		Workflow: ".github/workflows/ci-results.yaml", ID: 7, Attempt: 1, CheckRun: 97,
+	}
+	want := ciphertoken.Caller{Session: resultsSession, Person: "ada@example.com", Projects: []string{"ACME"}, ProjectScope: ciphertoken.ProjectScopeResults, ResultsOnly: true, CI: run}
+	want = verifiedCaller(want, caller.jkt)
+	if err != nil || !sameCaller(decided, want) {
+		t.Fatalf("Verify = %+v (run %+v), %v; want %+v (run %+v)", decided, decided.CI, err, want, want.CI)
+	}
+}
+
+func TestAResultsScopeBesideANamedProjectScopeIsRefused(t *testing.T) {
+	caller := newSigner(t)
+	namedResults := liveToken(caller.jkt, time.Hour)
+	namedResults.Scope = ciphertoken.ScopeResults
+	namedResultsAndRun := namedResults
+	namedResultsAndRun.CI = resultsRun()
+	personResults := liveToken(caller.jkt, time.Hour)
+	personResults.ProjectScope, personResults.Projects, personResults.Scope = ciphertoken.ProjectScopePerson, nil, "dispatch.write results"
+	noneResults := readOnlyToken(caller.jkt, time.Hour)
+	noneResults.Scope = ciphertoken.ScopeResults
+	noScope := resultsToken(caller.jkt, time.Hour)
+	noScope.Scope = ""
+	readScope := resultsToken(caller.jkt, time.Hour)
+	readScope.Scope = ciphertoken.ScopeRead
+	twoWords := resultsToken(caller.jkt, time.Hour)
+	twoWords.Scope = "results machine"
+	named := liveToken(caller.jkt, time.Hour)
+	named.Person = "ada@example.com"
+	namedCaller := ciphertoken.Caller{Session: "ses_a1b2c3", Person: "ada@example.com", Projects: []string{"INFRA"}, ProjectScope: ciphertoken.ProjectScopeNamed}
+	rows := []struct {
+		name   string
+		answer ciphertoken.Introspection
+		want   ciphertoken.Caller
+	}{
+		{name: "results beside the named scope", answer: namedResults},
+		{name: "results and a run beside the named scope", answer: namedResultsAndRun},
+		{name: "results among other scopes beside the person scope", answer: personResults},
+		{name: "results beside the project scope none", answer: noneResults},
+		{name: "the results project scope with no scope", answer: noScope},
+		{name: "the results project scope with the scope read", answer: readScope},
+		{name: "the results project scope with a second scope", answer: twoWords},
+		{name: "the named scope carrying another scope", answer: named, want: namedCaller},
+	}
+	for _, switches := range []struct {
+		name                    string
+		servesResults, readOnly bool
+	}{{"no switch", false, false}, {"the read-only switch", false, true}, {"the results switch", true, false}, {"both switches", true, true}} {
+		rig := newRig(t, func(options *ciphertoken.Options) {
+			options.ServesResults, options.ServesReadOnly = switches.servesResults, switches.readOnly
+		})
+		for _, row := range rows {
+			t.Run(switches.name+"/"+row.name, func(t *testing.T) {
+				token := "a-token-of-" + strings.ReplaceAll(switches.name+"-"+row.name, " ", "-")
+				rig.broker.Says(token, row.answer)
+				var wantErr error
+				if reflect.DeepEqual(row.want, ciphertoken.Caller{}) {
+					wantErr = ciphertoken.ErrNotASession
+				}
+				want := verifiedCaller(row.want, caller.jkt)
+				if decided, err := decides(t, rig, caller, token); !errors.Is(err, wantErr) || !sameCaller(decided, want) {
+					t.Fatalf("Verify = %+v, %v; want %+v, %v", decided, err, want, wantErr)
+				}
+			})
+		}
+	}
+}
+
+func TestAResultsTokenWithoutCIIsRefused(t *testing.T) {
+	rig := newRig(t, func(options *ciphertoken.Options) { options.ServesResults, options.ServesReadOnly = true, true })
+	caller := newSigner(t)
+	spoiled := func(change func(*ciphertoken.Introspection)) ciphertoken.Introspection {
+		answer := resultsToken(caller.jkt, time.Hour)
+		change(&answer)
+		return answer
+	}
+	for name, answer := range map[string]ciphertoken.Introspection{
+		"no run":                     spoiled(func(a *ciphertoken.Introspection) { a.CI = nil }),
+		"a run naming no commit":     spoiled(func(a *ciphertoken.Introspection) { a.CI.SHA = "" }),
+		"a run naming no check run":  spoiled(func(a *ciphertoken.Introspection) { a.CI.CheckRunID = "" }),
+		"a run naming no repository": spoiled(func(a *ciphertoken.Introspection) { a.CI.Repository = "" }),
+		"a run with a short commit":  spoiled(func(a *ciphertoken.Introspection) { a.CI.SHA = "0123456789abcdef" }),
+		"a run with an upper-case commit": spoiled(func(a *ciphertoken.Introspection) {
+			a.CI.SHA = "0123456789ABCDEF0123456789ABCDEF01234567"
+		}),
+		"a run whose check run is no number": spoiled(func(a *ciphertoken.Introspection) { a.CI.CheckRunID = "97a" }),
+		"a run whose run is zero":            spoiled(func(a *ciphertoken.Introspection) { a.CI.RunID = "0" }),
+		"a run whose attempt is negative":    spoiled(func(a *ciphertoken.Introspection) { a.CI.RunAttempt = "-1" }),
+		"a run whose check run is past int64": spoiled(func(a *ciphertoken.Introspection) {
+			a.CI.CheckRunID = "99999999999999999999"
+		}),
+		"a run whose workflow_ref names a commit and no branch": spoiled(func(a *ciphertoken.Introspection) {
+			a.CI.WorkflowRef = "example-org/example-repo/.github/workflows/ci-results.yaml@0123456789abcdef0123456789abcdef01234567"
+		}),
+		"a run naming no workflow commit":    spoiled(func(a *ciphertoken.Introspection) { a.CI.JobWorkflowSHA = "" }),
+		"a run with a short workflow commit": spoiled(func(a *ciphertoken.Introspection) { a.CI.JobWorkflowSHA = "89abcdef" }),
+		"a run whose workflow_ref is not under its repository": spoiled(func(a *ciphertoken.Introspection) {
+			a.CI.Repository = "example-org/other-repo"
+		}),
+		"no project":                  spoiled(func(a *ciphertoken.Introspection) { a.Projects = nil }),
+		"two projects":                spoiled(func(a *ciphertoken.Introspection) { a.Projects = []string{"ACME", "INFRA"} }),
+		"no person":                   spoiled(func(a *ciphertoken.Introspection) { a.Person, a.Service = "", "example-fleet" }),
+		"a service beside the person": spoiled(func(a *ciphertoken.Introspection) { a.Service = "example-fleet" }),
+		"a run beside a read-only token": func() ciphertoken.Introspection {
+			answer := readOnlyToken(caller.jkt, time.Hour)
+			answer.CI = resultsRun()
+			return answer
+		}(),
+		"a run beside a job's public token": func() ciphertoken.Introspection {
+			answer := jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopePublic)
+			answer.CI = resultsRun()
+			return answer
+		}(),
+		"a run beside a job's named token": func() ciphertoken.Introspection {
+			answer := jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopeNamed, "ACME")
+			answer.CI = resultsRun()
+			return answer
+		}(),
+		"a run beside an approve-only token": func() ciphertoken.Introspection {
+			answer := approveOnlyToken(caller.jkt, time.Hour)
+			answer.CI = resultsRun()
+			return answer
+		}(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			token := "a-results-token-with-" + strings.ReplaceAll(name, " ", "-")
+			rig.broker.Says(token, answer)
+			if decided, err := decides(t, rig, caller, token); !errors.Is(err, ciphertoken.ErrNotASession) || !reflect.DeepEqual(decided, ciphertoken.Caller{}) {
+				t.Fatalf("Verify = %+v, %v; want ErrNotASession and no caller", decided, err)
+			}
+		})
+	}
+	const whole = "a-whole-results-token"
+	rig.broker.Says(whole, resultsToken(caller.jkt, time.Hour))
+	if decided, err := decides(t, rig, caller, whole); err != nil || !decided.ResultsOnly {
+		t.Fatalf("the whole results token = %+v, %v; want it accepted as results-only", decided, err)
+	}
+}

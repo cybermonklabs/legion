@@ -1,0 +1,111 @@
+package listenerclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+type Client struct {
+	URL   string
+	Token string
+	HTTP  *http.Client
+}
+
+type Refusal struct {
+	URL    string
+	Status int
+	Body   []byte
+}
+
+func (r *Refusal) Error() string {
+	return fmt.Sprintf("%s: %d %s", r.URL, r.Status, truncate(r.Body))
+}
+
+func (c *Client) Subscribe(ctx context.Context, registration listenerwire.SubscribeRequest) (*listenerwire.SubscribeResponse, error) {
+	body, err := c.post(ctx, "/v1/interests/subscribe", registration)
+	if err != nil {
+		return nil, err
+	}
+	var answer listenerwire.SubscribeResponse
+	if json.Unmarshal(body, &answer) != nil {
+		return nil, nil
+	}
+	return &answer, nil
+}
+
+func (c *Client) Publish(ctx context.Context, message listenerwire.PublishRequest) error {
+	_, err := c.post(ctx, "/v1/messages/publish", message)
+	return err
+}
+
+func (c *Client) Unsubscribe(ctx context.Context, release listenerwire.UnsubscribeRequest) ([]string, error) {
+	body, err := c.post(ctx, "/v1/interests/unsubscribe", release)
+	if err != nil {
+		return nil, err
+	}
+	var answer listenerwire.UnsubscribeResponse
+	if json.Unmarshal(body, &answer) != nil {
+		return nil, fmt.Errorf("unreadable answer: %s", truncate(body))
+	}
+	return answer.Removed, nil
+}
+
+const SessionsRoute = "/v1/sessions"
+
+func (c *Client) Sessions(ctx context.Context) (int, []byte, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL+SessionsRoute, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	request.Header.Set("Accept", "application/json")
+	c.authorize(request)
+	response, err := c.HTTP.Do(request)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	return response.StatusCode, body, err
+}
+
+func (c *Client) post(ctx context.Context, path string, body any) ([]byte, error) {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL+path, bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	c.authorize(request)
+	response, err := c.HTTP.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	answer, _ := io.ReadAll(response.Body)
+	if response.StatusCode/100 != 2 {
+		return answer, &Refusal{URL: c.URL + path, Status: response.StatusCode, Body: answer}
+	}
+	return answer, nil
+}
+
+func (c *Client) authorize(request *http.Request) {
+	if c.Token != "" {
+		request.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+}
+
+func truncate(b []byte) string {
+	if len(b) > 300 {
+		return string(b[:300]) + "…"
+	}
+	return string(b)
+}

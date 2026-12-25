@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+    Legion's session proxy now recognizes Oh My Pi when its installed shell wrapper replaces itself with the executable beside it.
+    It still admits only the agent that the role's shim starts, matched by its process ID and start time.
+time: 2026-12-04T02:23:43Z
+custom:
+    Issue: omp-session-peer

@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  The five fields of a session's token answer that Envoy's native libraries read have one
+  declaration (`TokenAnswer`: the admission profile and its version, the canonical scope,
+  `read_only`, `approve_only` and the projects in byte order), with a Go and a TypeScript codec that
+  take only the text their encoder writes and run `fixtures/envoy-native/token-answer.json`;
+  `tokenAnswerContextId` and `TokenAnswer.ContextID` derive the context id, which `approve_only`
+  does not enter. `ScopePermits` (Go) and `scopePermits` (TypeScript) are the one predicate fan-out
+  and catch-up ask whether a context's scope sees a copy, from the scope, `read_only`,
+  `approve_only`, the projects, the copy's origin project and subject and that project's visibility
+  (`public`, `private` or unknown); both run `fixtures/envoy-native/scope-permits.json`. `bun run
+  gen:go` writes the token answer's bounds, the scope words and the visibilities into
+  `listenerwire/native/token_generated.go`.
+time: 2026-12-12T07:57:39Z
+custom:
+    Issue: native-token-scope

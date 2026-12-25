@@ -1,0 +1,876 @@
+package metrics
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+)
+
+const benchCommitEnv = "DISPATCH_BENCH_COMMIT"
+
+func benchCommit(t *testing.T) string {
+	t.Helper()
+	commit := os.Getenv(benchCommitEnv)
+	if commit == "" {
+		t.Fatalf("%s must name the commit this build is made from: the Job has no git to ask, and every line the measurement prints carries the commit", benchCommitEnv)
+	}
+	return commit
+}
+
+const (
+	fillBatchMessage    = "dispatch: issue_sessions fill committed a batch"
+	fillFinishedMessage = "dispatch: issue_sessions fill finished"
+)
+
+type measuredRead struct {
+	name              string
+	mainFile, headSQL string
+	mainTakesTypes    bool
+	answers           func(t *testing.T, ctx context.Context, q rowsQueryer, mainSQL string, mainArgs []any, headSQL string, headArgs []any) (int, string)
+}
+
+func answerDiff[T comparable](
+	t *testing.T, ctx context.Context, q rowsQueryer,
+	scan func(*testing.T, context.Context, rowsQueryer, string, ...any) []T,
+	differs func(got, want []T) string,
+	mainSQL string, mainArgs []any, headSQL string, headArgs []any,
+) (int, string) {
+	t.Helper()
+	want := scan(t, ctx, q, mainSQL, mainArgs...)
+	got := scan(t, ctx, q, headSQL, headArgs...)
+	return len(want), differs(got, want)
+}
+
+func measuredReads() []measuredRead {
+	return []measuredRead{
+		{
+			name: "readSessionIssues", mainFile: "read_session_issues.sql", headSQL: headReadSessionIssuesSQL,
+			answers: func(t *testing.T, ctx context.Context, q rowsQueryer, mainSQL string, mainArgs []any, headSQL string, headArgs []any) (int, string) {
+				return answerDiff(t, ctx, q, scanSessionIssues, func(got, want []sessionIssueRow) string {
+					return diffMultiset(got, want, compareSessionIssueRow)
+				}, mainSQL, mainArgs, headSQL, headArgs)
+			},
+		},
+		{
+			name: "readRoleEvents", mainFile: "read_role_events.sql", headSQL: headReadRoleEventsSQL,
+			answers: func(t *testing.T, ctx context.Context, q rowsQueryer, mainSQL string, mainArgs []any, headSQL string, headArgs []any) (int, string) {
+				return answerDiff(t, ctx, q, scanRoleEvents, func(got, want []roleEventRow) string {
+					return diffMultiset(got, want, compareRoleEventRow)
+				}, mainSQL, mainArgs, headSQL, headArgs)
+			},
+		},
+		{
+			name: "readAskTurns", mainFile: "read_ask_turns.sql", headSQL: headReadAskTurnsSQL, mainTakesTypes: true,
+			answers: func(t *testing.T, ctx context.Context, q rowsQueryer, mainSQL string, mainArgs []any, headSQL string, headArgs []any) (int, string) {
+				return answerDiff(t, ctx, q, scanAskTurns, diffOrderedList[askTurnRow], mainSQL, mainArgs, headSQL, headArgs)
+			},
+		},
+		{
+			name: "readStatusMarks", mainFile: "read_status_marks.sql", headSQL: headReadStatusMarksSQL,
+			answers: func(t *testing.T, ctx context.Context, q rowsQueryer, mainSQL string, mainArgs []any, headSQL string, headArgs []any) (int, string) {
+				return answerDiff(t, ctx, q, scanStatusMarks, diffOrderedList[statusMarkRow], mainSQL, mainArgs, headSQL, headArgs)
+			},
+		},
+	}
+}
+
+type measuredPlan struct {
+	name string
+	benchtime.PlanBuffers
+}
+
+func plansOf(buffers benchtime.Buffers) []measuredPlan {
+	return []measuredPlan{{"custom", buffers.ForValues}, {"generic", buffers.Generic}}
+}
+
+func buffersNotBelow(name string, main, head benchtime.Buffers) []string {
+	var failures []string
+	mainPlans := plansOf(main)
+	for number, plan := range plansOf(head) {
+		if before := mainPlans[number]; plan.Shared() >= before.Shared() {
+			failures = append(failures, fmt.Sprintf("%s: under the %s plan the new statement reads %d shared buffers at its top node, not below main's %d",
+				name, plan.name, plan.Shared(), before.Shared()))
+		}
+	}
+	return failures
+}
+
+func logReading(t *testing.T, side, statement, place, commit string, plan measuredPlan) {
+	t.Helper()
+	t.Logf("%s: %s, %s plan, at %s: %d shared buffers at the top node (%d hit, %d read), %d rows, execution %.3f ms; place %s, commit %s; its plan:\n%s",
+		side, statement, plan.name, time.Now().UTC().Format(time.RFC3339), plan.Shared(), plan.Hit, plan.Read, plan.Rows,
+		float64(plan.Execution)/float64(time.Millisecond), place, commit, plan.Explained)
+}
+
+//nolint:paralleltest // its assertions compare two readings, and one beside another test's work is that test's reading too.
+func TestStatementTimings(t *testing.T) {
+	databaseURL := os.Getenv(benchtime.DatabaseURLEnv)
+	runner := benchtime.Open(t, databaseURL)
+	commit := benchCommit(t)
+	database := benchtime.OpenStore(t, databaseURL)
+	ctx := t.Context()
+	project := runner.Subjects().Project
+
+	requireMainSchema(t, ctx, database.Pool)
+	root, keys := largestTree(t, ctx, database.Pool, project)
+	place := fmt.Sprintf("seed %s %s", project, root)
+	reads := measuredReads()
+
+	mains := make([]benchtime.Buffers, len(reads))
+	mainTexts := make([]string, len(reads))
+	for i, read := range reads {
+		args := []any{keys}
+		if read.mainTakesTypes {
+			args = append(args, askTurnEventTypes)
+		}
+		mainTexts[i] = readMainStatement(t, read.mainFile)
+		statement := benchtime.Statement{SQL: mainTexts[i], Args: args}
+		runner.Before(t, read.name+" on "+place+", main's text", statement)
+		mains[i] = runner.ReadBuffers(t, read.name+", main's text", statement)
+		for _, plan := range plansOf(mains[i]) {
+			logReading(t, "before (main's text on main's schema)", read.name, place, commit, plan)
+		}
+	}
+
+	applyHeadMigrations(t, ctx, database)
+	fillIssueSessionsTimed(t, ctx, database)
+	started := time.Now()
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events, issue_sessions`); err != nil {
+		t.Fatalf("analyze events, issue_sessions: %v", err)
+	}
+	t.Logf("analyze events, issue_sessions: %v wall", time.Since(started).Round(time.Millisecond))
+
+	tracer := &metricsStatementTracer{}
+	tracedPool := storetest.Traced(t, database.Pool, tracer, nil)
+	if _, err := ReadIssues(ctx, tracedPool, project, keys, nil, time.Now().UTC(), nil); err != nil {
+		t.Fatalf("ReadIssues over the tree of %s, every key of it as the keys and as the scope: %v", root, err)
+	}
+	news := make([]benchtime.Buffers, len(reads))
+	for i, read := range reads {
+		traced := tracer.find(t, "ReadIssues", read.headSQL)
+		if len(traced.args) != 1 {
+			t.Fatalf("%s: ReadIssues sent %d arguments, want 1", read.name, len(traced.args))
+		}
+		sent, ok := traced.args[0].([]string)
+		if !ok {
+			t.Fatalf("%s: ReadIssues sent $1 as a %T, want []string", read.name, traced.args[0])
+		}
+		requireSameKeys(t, read.name, sent, keys)
+
+		mainArgs := slices.Clone(traced.args)
+		if read.mainTakesTypes {
+			mainArgs = append(mainArgs, askTurnEventTypes)
+		}
+		rows, differs := read.answers(t, ctx, database.Pool, mainTexts[i], mainArgs, traced.sql, traced.args)
+		if differs != "" {
+			t.Errorf("%s: the new statement answers other rows than main's text on the tree of %s: %s", read.name, root, differs)
+		} else {
+			t.Logf("%s: the new statement and main's text answer the same %d rows on the tree of %s", read.name, rows, root)
+		}
+
+		statement := benchtime.Statement{SQL: traced.sql, Args: traced.args}
+		runner.After(t, read.name+" on "+place+", the new text", statement)
+		news[i] = runner.ReadBuffers(t, read.name+", the new text", statement)
+		for _, plan := range plansOf(news[i]) {
+			logReading(t, "after (the new text on this head's schema)", read.name, place, commit, plan)
+		}
+		for _, failure := range buffersNotBelow(read.name, mains[i], news[i]) {
+			t.Error(failure)
+		}
+	}
+
+	t.Logf("the summary table follows, unindented, as the pull request body takes it")
+	fmt.Println()
+	fmt.Println("| statement | place | plan | main's buffers | main's rows | new buffers | new rows | main's execution ms | new execution ms | measured (UTC) | commit |")
+	fmt.Println("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |")
+	at := time.Now().UTC().Format(time.RFC3339)
+	for i, read := range reads {
+		for number, plan := range plansOf(news[i]) {
+			before := plansOf(mains[i])[number]
+			fmt.Printf("| %s | %s | %s | %d | %d | %d | %d | %.3f | %.3f | %s | %s |\n",
+				read.name, place, plan.name, before.Shared(), before.Rows, plan.Shared(), plan.Rows,
+				float64(before.Execution)/float64(time.Millisecond), float64(plan.Execution)/float64(time.Millisecond), at, commit)
+		}
+	}
+	fmt.Println()
+}
+
+func requireMainSchema(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	rows, err := pool.Query(ctx, `
+		select name from unnest($1::text[]) as name where to_regclass(name) is not null order by name`,
+		[]string{"issue_sessions", "issue_sessions_fill", "events_issue_ask_turns", "events_issue_status_marks"})
+	if err != nil {
+		t.Fatalf("look for this change's tables and indexes: %v", err)
+	}
+	defer rows.Close()
+	var found []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("read a name: %v", err)
+		}
+		found = append(found, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("look for this change's tables and indexes: %v", err)
+	}
+	if len(found) > 0 {
+		t.Fatalf("%s already holds %s: TestStatementTimings starts from main's schema (a database cmd/dispatch-seed of 6fe28d84 migrated and seeded) and applies this head's migrations itself, so seed a database again",
+			benchtime.DatabaseURLEnv, strings.Join(found, ", "))
+	}
+}
+
+func largestTree(t *testing.T, ctx context.Context, pool *store.Pool, project string) (string, []string) {
+	t.Helper()
+	var root string
+	var keys []string
+	if err := pool.QueryRow(ctx, `
+		with recursive tree as (
+			select i.key as root, i.key from issues i where i.project_key = $1 and i.parent_key is null
+			union all
+			select t.root, c.key from tree t join issues c on c.parent_key = t.key
+		)
+		select root, array_agg(key order by key) from tree group by root order by count(*) desc, root limit 1`,
+		project).Scan(&root, &keys); err != nil {
+		t.Fatalf("find the largest tree of %s: %v", project, err)
+	}
+	t.Logf("the largest tree of %s by issues over issues.parent_key (ties broken by the root's key): root %s, %d issues", project, root, len(keys))
+	return root, keys
+}
+
+func requireSameKeys(t *testing.T, what string, sent, want []string) {
+	t.Helper()
+	got, wanted := slices.Clone(sent), slices.Clone(want)
+	slices.Sort(got)
+	slices.Sort(wanted)
+	if !slices.Equal(got, wanted) {
+		t.Fatalf("%s: ReadIssues sent %d keys, which are not the %d keys of the tree the before side read, so the two sides would read different keys", what, len(got), len(wanted))
+	}
+}
+
+type headMigration struct {
+	version int
+	name    string
+}
+
+func headMigrations(t *testing.T) []headMigration {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join("..", "..", "store", "migrations"))
+	if err != nil {
+		t.Fatalf("read the migrations directory: %v", err)
+	}
+	var found []headMigration
+	for _, entry := range entries {
+		name, isUp := strings.CutSuffix(entry.Name(), ".up.sql")
+		if !isUp {
+			continue
+		}
+		digits, rest, _ := strings.Cut(name, "_")
+		version, err := strconv.Atoi(digits)
+		if err != nil {
+			t.Fatalf("%s: %v", entry.Name(), err)
+		}
+		if version >= firstIssueSessionsMigration {
+			found = append(found, headMigration{version: version, name: rest})
+		}
+	}
+	slices.SortFunc(found, func(a, b headMigration) int { return a.version - b.version })
+	if len(found) == 0 {
+		t.Fatalf("no migration at or after %d", firstIssueSessionsMigration)
+	}
+	return found
+}
+
+func applyHeadMigrations(t *testing.T, ctx context.Context, database *store.Store) {
+	t.Helper()
+	if err := database.MigrateThrough(ctx, versionBeforeIssueSessions(t)); err != nil {
+		t.Fatalf("migrate through the version before this change's: %v", err)
+	}
+	migrations := headMigrations(t)
+	var total time.Duration
+	for _, migration := range migrations {
+		started := time.Now()
+		if err := database.MigrateThrough(ctx, migration.version); err != nil {
+			t.Fatalf("migrate through %d (%s): %v", migration.version, migration.name, err)
+		}
+		took := time.Since(started)
+		total += took
+		t.Logf("migration %d_%s: %v wall", migration.version, migration.name, took.Round(time.Millisecond))
+	}
+	t.Logf("this head's %d migrations: %v wall in all", len(migrations), total.Round(time.Millisecond))
+}
+
+type fillLog struct {
+	t        *testing.T
+	recorder logtest.Recorder
+}
+
+func (h *fillLog) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *fillLog) Handle(ctx context.Context, record slog.Record) error {
+	if err := h.recorder.Handle(ctx, record); err != nil {
+		return err
+	}
+	var line strings.Builder
+	line.WriteString(record.Message)
+	record.Attrs(func(attr slog.Attr) bool {
+		fmt.Fprintf(&line, " %s=%v", attr.Key, attr.Value)
+		return true
+	})
+	h.t.Logf("fill log %s %s", record.Time.UTC().Format(time.RFC3339Nano), line.String())
+	return nil
+}
+
+func (h *fillLog) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h *fillLog) WithGroup(string) slog.Handler { return h }
+
+type fillBatch struct {
+	retries  int64
+	duration time.Duration
+}
+
+func fillBatches(records []slog.Record) []fillBatch {
+	var batches []fillBatch
+	for _, record := range records {
+		if record.Message != fillBatchMessage {
+			continue
+		}
+		var batch fillBatch
+		record.Attrs(func(attr slog.Attr) bool {
+			switch attr.Key {
+			case "retries":
+				batch.retries = attr.Value.Int64()
+			case "duration":
+				batch.duration = attr.Value.Duration()
+			}
+			return true
+		})
+		batches = append(batches, batch)
+	}
+	return batches
+}
+
+func fillIssueSessionsTimed(t *testing.T, ctx context.Context, database *store.Store) {
+	t.Helper()
+	database.IssueSessionsFillRows = store.IssueSessionsFillBatch
+	log := &fillLog{t: t}
+	restore := logtest.Swap(t, log)
+	started := time.Now()
+	written, err := database.FillIssueSessions(ctx)
+	took := time.Since(started)
+	restore()
+	if err != nil {
+		t.Fatalf("fill issue_sessions: %v", err)
+	}
+	batches := fillBatches(log.recorder.Records())
+	if written == 0 || len(batches) == 0 {
+		t.Fatalf("the fill wrote %d rows in %d batches: its progress row was not there, so the events the seed wrote were not read", written, len(batches))
+	}
+	var longest time.Duration
+	var retries int64
+	for _, batch := range batches {
+		longest = max(longest, batch.duration)
+		retries += batch.retries
+	}
+	var finished bool
+	for _, record := range log.recorder.Records() {
+		finished = finished || record.Message == fillFinishedMessage
+	}
+	if !finished {
+		t.Errorf("the fill's log holds no %q line", fillFinishedMessage)
+	}
+	var pairs int64
+	if err := database.Pool.QueryRow(ctx, `select count(*) from issue_sessions`).Scan(&pairs); err != nil {
+		t.Fatalf("count issue_sessions: %v", err)
+	}
+	t.Logf("the issue_sessions fill at N = %d: %v wall, %d rows written, %d rows in the table, %d batches that read rows (the last one that reads none and ends the fill not counted), the longest %v, %d retries for the table lock",
+		store.IssueSessionsFillBatch, took.Round(time.Millisecond), written, pairs, len(batches), longest.Round(time.Millisecond), retries)
+}
+
+const insertCostSessionPrefix = "bench-insert-cost-"
+
+const insertTrigger = "events_issue_sessions_inserted"
+
+const (
+	insertCostRounds = 200
+	insertCostWarmup = 5
+)
+
+const insertCostNeeds = "TestEventInsertCost needs the server to run pg_stat_statements with pg_stat_statements.track = all: " +
+	"shared_preload_libraries must hold pg_stat_statements and pg_stat_statements.track must be all, so that every statement a trigger runs is recorded"
+
+type insertCostCase struct {
+	name     string
+	later    bool
+	triggers bool
+}
+
+type statementStats struct {
+	query                    string
+	toplevel                 bool
+	calls, rows              int64
+	hit, read, dirtied       int64
+	meanExecutionMillisecond float64
+}
+
+func (s statementStats) buffersPerCall() float64 {
+	return float64(s.hit+s.read) / float64(s.calls)
+}
+
+func (s statementStats) rowsPerCall() float64 {
+	return float64(s.rows) / float64(s.calls)
+}
+
+var (
+	appendStatementPattern = regexp.MustCompile(`(?is)^\s*with appended as\s*\(\s*insert into events\b`)
+	triggerUpsertPattern   = regexp.MustCompile(`(?is)^\s*insert into public\.issue_sessions\b`)
+)
+
+type insertCostResult struct {
+	insertCostCase
+	appendTimes, commitTimes []time.Duration
+	insert                   statementStats
+	commit                   *statementStats
+	trigger                  []statementStats
+	upsert                   *statementStats
+}
+
+//nolint:paralleltest // its assertions compare two readings, and one beside another test's work is that test's reading too (TestStatementTimings).
+func TestEventInsertCost(t *testing.T) {
+	databaseURL := os.Getenv(benchtime.DatabaseURLEnv)
+	if databaseURL == "" {
+		t.Skip(benchtime.DatabaseURLEnv + " must name the seeded measurement database (cmd/dispatch-seed) at this build's schema, which TestStatementTimings leaves; CI leaves it unset")
+	}
+	commit := benchCommit(t)
+	database := benchtime.OpenStore(t, databaseURL)
+	ctx := t.Context()
+	pool := database.Pool
+
+	requireStatementStatistics(t, ctx, pool)
+	requireInsertTrigger(t, ctx, pool)
+	issue := chooseInsertCostIssue(t, ctx, pool)
+	restoreInsertCostIssue(t, pool, issue)
+	t.Logf("TestEventInsertCost: events are written on %s, which held %d events and %d pairs in issue_sessions; commit %s", issue.key, issue.events, issue.pairs, commit)
+
+	broker := events.NewBroker()
+	run := strconv.FormatInt(time.Now().UTC().Unix(), 36)
+	var results []insertCostResult
+	for _, c := range []insertCostCase{
+		{name: "first event of a session on the issue", later: false, triggers: true},
+		{name: "later event of a session on the issue", later: true, triggers: true},
+		{name: "first event of a session on the issue", later: false, triggers: false},
+		{name: "later event of a session on the issue", later: true, triggers: false},
+	} {
+		result := measureInsertCost(t, ctx, pool, broker, issue.key, run, c)
+		logInsertCost(t, result, commit)
+		results = append(results, result)
+	}
+
+	t.Logf("the summary table follows, unindented, as the pull request body takes it")
+	fmt.Println()
+	fmt.Println("| event | triggers | rounds | insert median ms | insert p95 ms | insert buffers a call | commit median ms | commit p95 ms | trigger's statement calls | rows a call | buffers a call | measured (UTC) | commit |")
+	fmt.Println("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |")
+	at := time.Now().UTC().Format(time.RFC3339)
+	for _, result := range results {
+		state, calls, rows, buffers := triggerState(result.triggers), "-", "-", "-"
+		if result.upsert != nil {
+			calls = strconv.FormatInt(result.upsert.calls, 10)
+			rows = fmt.Sprintf("%.3f", result.upsert.rowsPerCall())
+			buffers = fmt.Sprintf("%.2f", result.upsert.buffersPerCall())
+		}
+		fmt.Printf("| %s | %s | %d | %.3f | %.3f | %.2f | %.3f | %.3f | %s | %s | %s | %s | %s |\n",
+			result.name, state, len(result.appendTimes),
+			milliseconds(medianTime(result.appendTimes)), milliseconds(percentileTime(result.appendTimes, 95)), result.insert.buffersPerCall(),
+			milliseconds(medianTime(result.commitTimes)), milliseconds(percentileTime(result.commitTimes, 95)),
+			calls, rows, buffers, at, commit)
+	}
+	fmt.Println()
+}
+
+func requireStatementStatistics(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	var track *string
+	if err := pool.QueryRow(ctx, `select current_setting('pg_stat_statements.track', true)`).Scan(&track); err != nil {
+		t.Fatalf("%s: read pg_stat_statements.track: %v", insertCostNeeds, err)
+	}
+	if track == nil || *track != "all" {
+		got := "not set"
+		if track != nil {
+			got = strconv.Quote(*track)
+		}
+		t.Fatalf("%s; pg_stat_statements.track is %s", insertCostNeeds, got)
+	}
+	if _, err := pool.Exec(ctx, `create extension if not exists pg_stat_statements`); err != nil {
+		t.Fatalf("%s: create extension pg_stat_statements: %v", insertCostNeeds, err)
+	}
+	if err := resetStatementStatistics(ctx, pool); err != nil {
+		t.Fatalf("%s: %v", insertCostNeeds, err)
+	}
+}
+
+func resetStatementStatistics(ctx context.Context, pool *store.Pool) error {
+	if _, err := pool.Exec(ctx, `select pg_stat_statements_reset(0, (select oid from pg_database where datname = current_database()), 0)`); err != nil {
+		return fmt.Errorf("reset pg_stat_statements: %w", err)
+	}
+	return nil
+}
+
+func requireInsertTrigger(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	var enabled string
+	err := pool.QueryRow(ctx, `select tgenabled::text from pg_trigger where tgrelid = 'events'::regclass and tgname = $1`, insertTrigger).Scan(&enabled)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		t.Fatalf("%s has no trigger %s on events: TestEventInsertCost measures this head's trigger, so it needs a database at this head's schema; run TestStatementTimings first, which migrates it",
+			benchtime.DatabaseURLEnv, insertTrigger)
+	case err != nil:
+		t.Fatalf("read the trigger %s: %v", insertTrigger, err)
+	}
+	if enabled != "O" {
+		t.Fatalf("the trigger %s on events is not enabled (tgenabled %q): an earlier run was interrupted while it was disabled. Run `alter table events enable trigger %s` and run again",
+			insertTrigger, enabled, insertTrigger)
+	}
+}
+
+type insertCostIssue struct {
+	key            string
+	lastSeq        int32
+	lastEventAt    *time.Time
+	lastEventAtSeq *int64
+	updatedAt      time.Time
+	events, pairs  int64
+}
+
+func chooseInsertCostIssue(t *testing.T, ctx context.Context, pool *store.Pool) insertCostIssue {
+	t.Helper()
+	var issue insertCostIssue
+	if err := pool.QueryRow(ctx, `
+		select i.key, i.last_seq, i.last_event_at, i.last_event_at_seq, i.updated_at
+		from issues i
+		where i.project_key = (select project_key from issues group by project_key order by count(*) desc, project_key limit 1)
+		order by (select count(*) from events e where e.issue_key = i.key), i.key
+		limit 1`).Scan(&issue.key, &issue.lastSeq, &issue.lastEventAt, &issue.lastEventAtSeq, &issue.updatedAt); err != nil {
+		t.Fatalf("choose the issue the events are written on: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `select count(*) from events where issue_key = $1`, issue.key).Scan(&issue.events); err != nil {
+		t.Fatalf("count the events of %s: %v", issue.key, err)
+	}
+	if err := pool.QueryRow(ctx, `select count(*) from issue_sessions where issue_key = $1`, issue.key).Scan(&issue.pairs); err != nil {
+		t.Fatalf("count the pairs of %s: %v", issue.key, err)
+	}
+	return issue
+}
+
+func restoreInsertCostIssue(t *testing.T, pool *store.Pool, issue insertCostIssue) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		if _, err := pool.Exec(ctx, `alter table events enable trigger `+insertTrigger); err != nil {
+			t.Errorf("enable the trigger %s again: %v", insertTrigger, err)
+		}
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Errorf("begin the cleanup: %v", err)
+			return
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		tag, err := tx.Exec(ctx, `delete from events where issue_key = $1 and actor->>'id' like $2`, issue.key, insertCostSessionPrefix+"%")
+		if err != nil {
+			t.Errorf("delete the events the test wrote on %s: %v", issue.key, err)
+			return
+		}
+		if _, err := tx.Exec(ctx, `
+			update issues set last_seq = $2, last_event_at = $3, last_event_at_seq = $4, updated_at = $5 where key = $1`,
+			issue.key, issue.lastSeq, issue.lastEventAt, issue.lastEventAtSeq, issue.updatedAt); err != nil {
+			t.Errorf("put the row of %s back: %v", issue.key, err)
+			return
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Errorf("commit the cleanup: %v", err)
+			return
+		}
+		var events, pairs int64
+		if err := pool.QueryRow(ctx, `select (select count(*) from events where issue_key = $1), (select count(*) from issue_sessions where issue_key = $1)`, issue.key).Scan(&events, &pairs); err != nil {
+			t.Errorf("count what is left on %s: %v", issue.key, err)
+			return
+		}
+		t.Logf("cleanup: deleted %d events of the sessions this test writes as, and put the row of %s back; it holds %d events and %d pairs, and held %d and %d", tag.RowsAffected(), issue.key, events, pairs, issue.events, issue.pairs)
+		if events != issue.events || pairs != issue.pairs {
+			t.Errorf("%s holds %d events and %d pairs after the cleanup, and held %d and %d before the test", issue.key, events, pairs, issue.events, issue.pairs)
+		}
+	})
+}
+
+func appendRound(ctx context.Context, pool *store.Pool, broker *events.Broker, issue, session string) (appendTook, commitTook time.Duration, err error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return 0, 0, fmt.Errorf("begin: %w", err)
+	}
+	started := time.Now()
+	_, err = broker.Append(ctx, tx, model.Event{
+		IssueKey: &issue, Type: "comment.created", Payload: map[string]any{},
+		Actor: model.Actor{Kind: "session", ID: session},
+	})
+	appendTook = time.Since(started)
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		return 0, 0, fmt.Errorf("append: %w", err)
+	}
+	started = time.Now()
+	if err := tx.Commit(ctx); err != nil {
+		return 0, 0, fmt.Errorf("commit: %w", err)
+	}
+	return appendTook, time.Since(started), nil
+}
+
+func measureInsertCost(t *testing.T, ctx context.Context, pool *store.Pool, broker *events.Broker, issue, run string, c insertCostCase) insertCostResult {
+	t.Helper()
+	if !c.triggers {
+		if _, err := pool.Exec(ctx, `alter table events disable trigger `+insertTrigger); err != nil {
+			t.Fatalf("disable the trigger %s: %v", insertTrigger, err)
+		}
+		defer func() {
+			if _, err := pool.Exec(context.Background(), `alter table events enable trigger `+insertTrigger); err != nil {
+				t.Errorf("enable the trigger %s again: %v", insertTrigger, err)
+			}
+		}()
+	}
+	state := triggerState(c.triggers)
+	t.Logf("TestEventInsertCost: %s, trigger %s: %d warm-up rounds, then %d counted", c.name, state, insertCostWarmup, insertCostRounds)
+
+	sessions := make([]string, insertCostWarmup+insertCostRounds)
+	for i := range sessions {
+		first := "first"
+		if c.later {
+			first = "later"
+		}
+		sessions[i] = fmt.Sprintf("%s%s-%s-%s-%03d", insertCostSessionPrefix, run, first, state, i)
+	}
+	if c.later {
+		for _, session := range sessions {
+			if _, _, err := appendRound(ctx, pool, broker, issue, session); err != nil {
+				t.Fatalf("write the first event of %s: %v", session, err)
+			}
+		}
+	}
+	for _, session := range sessions[:insertCostWarmup] {
+		if _, _, err := appendRound(ctx, pool, broker, issue, session); err != nil {
+			t.Fatalf("a warm-up round on %s: %v", session, err)
+		}
+	}
+	if err := resetStatementStatistics(ctx, pool); err != nil {
+		t.Fatalf("%v", err)
+	}
+	result := insertCostResult{insertCostCase: c}
+	for _, session := range sessions[insertCostWarmup:] {
+		appendTook, commitTook, err := appendRound(ctx, pool, broker, issue, session)
+		if err != nil {
+			t.Fatalf("a counted round on %s: %v", session, err)
+		}
+		result.appendTimes = append(result.appendTimes, appendTook)
+		result.commitTimes = append(result.commitTimes, commitTook)
+	}
+
+	rows, err := pool.Query(ctx, `
+		select query, toplevel, calls, rows, shared_blks_hit, shared_blks_read, shared_blks_dirtied, mean_exec_time
+		from pg_stat_statements
+		where dbid = (select oid from pg_database where datname = current_database())
+		order by query`)
+	if err != nil {
+		t.Fatalf("read pg_stat_statements: %v", err)
+	}
+	defer rows.Close()
+	var all []statementStats
+	for rows.Next() {
+		var s statementStats
+		if err := rows.Scan(&s.query, &s.toplevel, &s.calls, &s.rows, &s.hit, &s.read, &s.dirtied, &s.meanExecutionMillisecond); err != nil {
+			t.Fatalf("read a row of pg_stat_statements: %v", err)
+		}
+		all = append(all, s)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read pg_stat_statements: %v", err)
+	}
+	for i := range all {
+		s := &all[i]
+		switch {
+		case strings.Contains(s.query, "pg_stat_statements"):
+		case appendStatementPattern.MatchString(s.query):
+			if result.insert.calls < s.calls {
+				result.insert = *s
+			}
+		case strings.EqualFold(strings.TrimSpace(s.query), "commit"):
+			result.commit = s
+		case strings.Contains(s.query, "issue_sessions"):
+			result.trigger = append(result.trigger, *s)
+		}
+	}
+	for i := range result.trigger {
+		if triggerUpsertPattern.MatchString(result.trigger[i].query) {
+			result.upsert = &result.trigger[i]
+			break
+		}
+	}
+	checkInsertCost(t, result)
+	return result
+}
+
+func checkInsertCost(t *testing.T, r insertCostResult) {
+	t.Helper()
+	what := fmt.Sprintf("%s, trigger %s", r.name, triggerState(r.triggers))
+	if r.insert.calls == 0 {
+		t.Fatalf("%s: pg_stat_statements has no row of Append's insert, so there is nothing to read the trigger's cost beside", what)
+	}
+	if r.insert.calls != insertCostRounds {
+		t.Errorf("%s: pg_stat_statements counts %d calls of Append's insert, want %d", what, r.insert.calls, insertCostRounds)
+	}
+	if !r.triggers {
+		if len(r.trigger) > 0 {
+			t.Errorf("%s: pg_stat_statements holds %d statements that name issue_sessions (%q first) although the trigger was disabled", what, len(r.trigger), r.trigger[0].query)
+		}
+		return
+	}
+	if r.upsert == nil {
+		t.Errorf("%s: pg_stat_statements has no row of the trigger's statement (an insert into public.issue_sessions) after %d events, which it records for a trigger's statement under track = all", what, insertCostRounds)
+		return
+	}
+	if r.upsert.calls != insertCostRounds {
+		t.Errorf("%s: the trigger's statement ran %d times for %d events, want once for each", what, r.upsert.calls, insertCostRounds)
+	}
+	if rows := r.upsert.rowsPerCall(); rows > 1 {
+		t.Errorf("%s: the trigger's statement wrote %.3f rows a call, want at most 1", what, rows)
+	}
+	switch {
+	case r.later && r.upsert.rows > 0:
+		t.Errorf("%s: the trigger wrote %d rows for %d later events, want none: a later event's guard leaves the pair's row as it is", what, r.upsert.rows, insertCostRounds)
+	case !r.later && r.upsert.rows != r.upsert.calls:
+		t.Errorf("%s: the trigger wrote %d rows for %d first events, want one for each", what, r.upsert.rows, r.upsert.calls)
+	}
+}
+
+func milliseconds(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
+
+func triggerState(enabled bool) string {
+	if enabled {
+		return "enabled"
+	}
+	return "disabled"
+}
+
+func medianTime(times []time.Duration) time.Duration {
+	sorted := slices.Clone(times)
+	slices.Sort(sorted)
+	middle := len(sorted) / 2
+	if len(sorted)%2 == 1 {
+		return sorted[middle]
+	}
+	return (sorted[middle-1] + sorted[middle]) / 2
+}
+
+func percentileTime(times []time.Duration, percent int) time.Duration {
+	sorted := slices.Clone(times)
+	slices.Sort(sorted)
+	rank := (percent*len(sorted) + 99) / 100
+	return sorted[max(rank, 1)-1]
+}
+
+func logInsertCost(t *testing.T, r insertCostResult, commit string) {
+	t.Helper()
+	state := triggerState(r.triggers)
+	t.Logf("TestEventInsertCost: %s, trigger %s, %d rounds, at %s, commit %s:\n"+
+		"  Append on the client (the owner lock, the insert and the issue's update in one round trip): median %.3f ms, p95 %.3f ms\n"+
+		"  Commit on the client (the deferred triggers and the flush of the log): median %.3f ms, p95 %.3f ms\n"+
+		"  Append's insert, pg_stat_statements: %d calls, %.3f ms mean, %.2f shared buffers a call (%d hit, %d read), %d dirtied, %.3f rows a call",
+		r.name, state, len(r.appendTimes), time.Now().UTC().Format(time.RFC3339), commit,
+		milliseconds(medianTime(r.appendTimes)), milliseconds(percentileTime(r.appendTimes, 95)),
+		milliseconds(medianTime(r.commitTimes)), milliseconds(percentileTime(r.commitTimes, 95)),
+		r.insert.calls, r.insert.meanExecutionMillisecond, r.insert.buffersPerCall(), r.insert.hit, r.insert.read, r.insert.dirtied, r.insert.rowsPerCall())
+	if r.commit != nil {
+		t.Logf("  COMMIT, pg_stat_statements: %d calls, %.3f ms mean, %.2f shared buffers a call", r.commit.calls, r.commit.meanExecutionMillisecond, r.commit.buffersPerCall())
+	} else {
+		t.Logf("  COMMIT, pg_stat_statements: no row (pg_stat_statements.track_utility is off?)")
+	}
+	for _, s := range r.trigger {
+		t.Logf("  a statement naming issue_sessions, pg_stat_statements (toplevel %t): %d calls, %.3f rows a call, %.2f shared buffers a call (%d hit, %d read), %d dirtied, %.4f ms mean:\n    %s",
+			s.toplevel, s.calls, s.rowsPerCall(), s.buffersPerCall(), s.hit, s.read, s.dirtied, s.meanExecutionMillisecond, normalizedSQL(s.query))
+	}
+}
+
+func TestInsertCostQuantiles(t *testing.T) {
+	t.Parallel()
+	times := make([]time.Duration, 0, 200)
+	for i := 200; i >= 1; i-- {
+		times = append(times, time.Duration(i)*time.Millisecond)
+	}
+	if got, want := medianTime(times), 100500*time.Microsecond; got != want {
+		t.Errorf("the median of 1..200 ms is %v, want %v", got, want)
+	}
+	if got, want := percentileTime(times, 95), 190*time.Millisecond; got != want {
+		t.Errorf("the 95th percentile of 1..200 ms is %v, want %v", got, want)
+	}
+	if got, want := medianTime(times[:3]), 199*time.Millisecond; got != want {
+		t.Errorf("the median of 200, 199, 198 ms is %v, want %v", got, want)
+	}
+	if got, want := percentileTime(times[:1], 95), 200*time.Millisecond; got != want {
+		t.Errorf("the 95th percentile of one reading is %v, want that reading, %v", got, want)
+	}
+	if times[0] != 200*time.Millisecond {
+		t.Errorf("the quantiles sorted their caller's list: it starts with %v", times[0])
+	}
+}
+
+func TestTheBufferGateFailsWhereTheNewTextReadsNoFewerThanMains(t *testing.T) {
+	t.Parallel()
+	reading := func(shared int64) benchtime.PlanBuffers { return benchtime.PlanBuffers{Hit: shared - 1, Read: 1} }
+	buffers := func(custom, generic int64) benchtime.Buffers {
+		return benchtime.Buffers{ForValues: reading(custom), Generic: reading(generic)}
+	}
+	main := buffers(289, 289)
+	if failures := buffersNotBelow("readStatusMarks", main, buffers(140, 145)); len(failures) != 0 {
+		t.Errorf("a statement reading 140 and 145 buffers against main's 289 is reported: %v", failures)
+	}
+	for _, control := range []struct {
+		name          string
+		head          benchtime.Buffers
+		failingPlans  []string
+		readingsBelow string
+	}{
+		{"as many buffers under both plans", buffers(289, 289), []string{"custom", "generic"}, "none"},
+		{"more buffers under both plans", buffers(300, 400), []string{"custom", "generic"}, "none"},
+		{"fewer under the custom plan alone", buffers(100, 289), []string{"generic"}, "the custom plan"},
+		{"fewer under the generic plan alone", buffers(289, 100), []string{"custom"}, "the generic plan"},
+	} {
+		failures := buffersNotBelow("readAskTurns", main, control.head)
+		if len(failures) != len(control.failingPlans) {
+			t.Errorf("%s (below main's under %s): %d plans are reported, want %d: %v", control.name, control.readingsBelow, len(failures), len(control.failingPlans), failures)
+			continue
+		}
+		for number, plan := range control.failingPlans {
+			if !strings.Contains(failures[number], "under the "+plan+" plan") {
+				t.Errorf("%s: failure %d is %q, want one for the %s plan", control.name, number+1, failures[number], plan)
+			}
+		}
+	}
+}

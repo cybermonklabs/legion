@@ -1,0 +1,655 @@
+import { comparableLines } from "@legion/contracts"
+import { mayHaveReachedServer } from "@legion/contracts/http-status"
+import type {
+  DeliveryReplyArgs,
+  DispatchDelivery,
+  RenderInboundResult,
+} from "@legion/envoy-client/delivery"
+import {
+  type DispatchClient,
+  DispatchServiceError,
+  DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
+  stillRunningText,
+  writeStillRunning,
+} from "@legion/envoy-client/dispatch-http"
+import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
+import { messageFor } from "@legion/envoy-client/errors"
+import {
+  type AcceptedUserTurnDelivery,
+  acceptUserTurn,
+  isUserTurnCandidate,
+  type UserTurnAcceptFrame,
+} from "@legion/pi-shared/accept-user-turn"
+import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
+import {
+  type AcceptedUserTurn,
+  handledAttemptKey,
+  typedInputReply,
+} from "@legion/pi-shared/dispatch-user-turn"
+import type { ContentBlock } from "@legion/pi-shared/pi-types"
+import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol"
+import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
+import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
+import { rememberBounded } from "./bounded-set"
+import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
+import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
+import { ComposerSendRefused, type ModSession } from "./mod-session"
+import type { TakenMessage } from "./taken-messages"
+import type { UserTurnState } from "./user-turn-state"
+
+const ACCEPT_TIMEOUT_MS = 10_000
+
+const PICTURES_TIMEOUT_MS = 20_000
+
+export const COMMAND_WAITING_MS = 10_000
+
+export const COMMAND_WAITING_VARIABLE = "CLAUDE_ENVOY_COMMAND_WAITING_MS"
+
+const AWAITED_ROWS_MAX = 16
+
+const ANSWERED_DELIVERIES_MAX = 64
+
+export function commandStillRunning(command: string): string {
+  return `${command} is still running: it waits for the turn this session is in, or for an answer at the session's own terminal. Its output follows in another reply.`
+}
+
+export function commandPrintedNothing(command: string): string {
+  return `${command} ran in this session and printed nothing.`
+}
+
+export function modelPicked(model: string): string {
+  return `The session's model is now ${model}.`
+}
+
+export function modelNotSet(
+  model: string,
+  said: string,
+  offered: readonly string[] | { readonly error: string },
+): string {
+  const why = said.trim().replace(/[.!?\u2026]+$/u, "")
+  const models =
+    "error" in offered
+      ? `The models this session offers could not be read (${offered.error}).`
+      : offered.length === 0
+        ? "This session lists no model to pick."
+        : `The models this session offers: ${offered.join(", ")}.`
+  return `Claude Code did not set the model ${model} (${why === "" ? "it printed nothing" : why}). ${models}`
+}
+
+const CLAUDE_MODEL_SET = "Set model to "
+
+const NOTICE_NAME = String.raw`(?:[A-Za-z0-9._:/@[\]-]+…?|\(unrecognized model name\))`
+
+const CLAUDE_MODEL_SUBSTITUTED = new RegExp(
+  String.raw`^Model "${NOTICE_NAME}" is restricted by your organization's settings\. Using ${NOTICE_NAME} instead\.$`,
+)
+
+export function thinkingPicked(effort: ModEffort): string {
+  return `The session's thinking level is now ${effort}.`
+}
+
+export function acceptLanded(messageId: string, error: DispatchWriteLandedError): string {
+  return `Dispatch recorded this session's accept of message ${messageId} and gave no copy of its answer (${error.message}), so no turn follows; it arrives as a card`
+}
+
+function mayHaveBeenPosted(error: unknown): boolean {
+  return (
+    error instanceof DispatchWriteUnsettledError ||
+    (error instanceof DispatchServiceError && mayHaveReachedServer(error.status))
+  )
+}
+
+export function replyWarning(messageId: string, error: unknown): string {
+  if (writeStillRunning(error)) {
+    return `a reply to message ${messageId} ${stillRunningText(error.running.told)} on Dispatch under key ${error.key}`
+  }
+  if (error instanceof DispatchWriteLandedError) {
+    return `a reply to message ${messageId} landed on Dispatch, which gave no copy of its answer — ${error.message}`
+  }
+  if (mayHaveBeenPosted(error)) {
+    return `a reply to message ${messageId} may or may not have been posted — ${messageFor(error)}`
+  }
+  return `a reply to message ${messageId} was not posted — ${messageFor(error)}`
+}
+
+export function btwAnswerWarning(messageId: string, error: unknown): string {
+  if (writeStillRunning(error)) {
+    return `a BTW answer to message ${messageId} ${stillRunningText(error.running.told)} on Dispatch under key ${error.key}; nothing more is posted`
+  }
+  if (error instanceof DispatchWriteLandedError) {
+    return `a BTW answer to message ${messageId} landed on Dispatch, which gave no copy of its answer — ${error.message}`
+  }
+  if (mayHaveBeenPosted(error)) {
+    return `a BTW answer to message ${messageId} may or may not have been posted — ${messageFor(error)}`
+  }
+  return `a BTW answer to message ${messageId} was not posted — ${messageFor(error)}`
+}
+
+export async function postThenRecordTake(
+  post: () => Promise<void>,
+  recordTake: () => void,
+): Promise<void> {
+  try {
+    await post()
+  } catch (error) {
+    if (error instanceof DispatchWriteLandedError) recordTake()
+    throw error
+  }
+  recordTake()
+}
+
+export function answerBtw(
+  delivery: DispatchDelivery,
+  ask: (question: string) => Promise<string>,
+  reply: (
+    delivery: DispatchDelivery,
+    result: { readonly body?: string; readonly error?: string },
+  ) => Promise<void>,
+  warn: (text: string) => void,
+  taken: () => void,
+): void {
+  void (async () => {
+    let body: string
+    try {
+      body = await ask(delivery.body)
+    } catch (error) {
+      await reply(delivery, { error: messageFor(error) })
+      return
+    }
+    let answerPosted = false
+    try {
+      await postThenRecordTake(
+        () => reply(delivery, { body }),
+        () => {
+          answerPosted = true
+          taken()
+        },
+      )
+    } catch (error) {
+      if (answerPosted || writeStillRunning(error)) throw error
+      await reply(delivery, { error: messageFor(error) })
+    }
+  })().catch((error: unknown) => {
+    warn(btwAnswerWarning(delivery.id, error))
+  })
+}
+
+interface AwaitedRow {
+  readonly body: string
+  readonly messageId: string
+}
+
+export interface UserTurnRouterOptions {
+  readonly sessionId: () => string
+  readonly taken: (take: TakenMessage) => Promise<void>
+  readonly state: UserTurnState
+  readonly session: ModSession
+  readonly dispatch: (ms: number) => Promise<DispatchClient | undefined>
+  readonly reply: (
+    delivery: DispatchDelivery,
+    result: DeliveryReplyArgs,
+    acceptingSessionId?: string,
+  ) => Promise<void>
+  readonly inbox?: (input: ChannelNotification) => Promise<ChannelNotificationOutcome>
+  readonly refreshSettings: () => void
+  readonly effortPicked: (effort: ModEffort) => void
+  readonly warn: (text: string) => void
+  readonly commandWaitingMs?: number
+}
+
+type PersonWriteOutcome = ChannelNotificationOutcome | "withdrawn" | "refused"
+
+type GuardPersonWrite = (write: () => Promise<PersonWriteOutcome>) => Promise<PersonWriteOutcome>
+
+export type PreparedUserTurn =
+  | { readonly acceptedKind: "command"; readonly handoff: () => void }
+  | {
+      readonly acceptedKind?: "plain"
+      readonly handoff: () => void | Promise<void> | Promise<PersonWriteOutcome>
+    }
+
+export interface UserTurnRouter {
+  prepare(
+    rendered: RenderInboundResult,
+    checkRecipient: () => void,
+    startHandoff: () => void,
+    frame?: UserTurnAcceptFrame,
+    guardWrite?: GuardPersonWrite,
+  ): Promise<PreparedUserTurn | undefined>
+  withdrawalCandidate?(rendered: RenderInboundResult): DispatchDelivery | undefined
+  observe(event: ModEvent): void
+  idle(): Promise<void>
+}
+
+export function pendingWrites(): {
+  readonly track: (write: Promise<void>) => Promise<void>
+  readonly idle: () => Promise<void>
+  readonly pending: () => number
+} {
+  const pending = new Set<Promise<void>>()
+  return {
+    track(write) {
+      pending.add(write)
+      const settle = (): void => {
+        pending.delete(write)
+      }
+      write.then(settle, settle)
+      return write
+    },
+    async idle() {
+      while (pending.size > 0) await Promise.allSettled(pending)
+    },
+    pending: () => pending.size,
+  }
+}
+
+export function routerWrites(
+  taken: UserTurnRouterOptions["taken"],
+  state: UserTurnState,
+  warn: (text: string) => void,
+): {
+  readonly track: (write: Promise<void>) => Promise<void>
+  readonly take: (take: TakenMessage) => Promise<void>
+  readonly idle: () => Promise<void>
+} {
+  const writes = pendingWrites()
+  return {
+    track: writes.track,
+    take: (take) =>
+      writes.track(
+        taken(take).catch((error: unknown) => {
+          warn(
+            `could not record the take of Dispatch message ${take.messageId} — ${messageFor(error)}`,
+          )
+        }),
+      ),
+    async idle() {
+      for (;;) {
+        const queued = state.idle()
+        await writes.idle()
+        await queued
+        if (writes.pending() === 0 && state.idle() === queued) return
+      }
+    },
+  }
+}
+
+function rowText(content: readonly ModContentBlock[]): string {
+  const pieces: string[] = []
+  for (const block of content) {
+    const text = block["text"]
+    if (block.type === "text" && typeof text === "string") pieces.push(text)
+  }
+  return pieces.join("\n")
+}
+
+export function claudeContentBlocks(content: string | readonly ContentBlock[]): ModContentBlock[] {
+  if (typeof content === "string") return [{ type: "text", text: content }]
+  return content.map((block) =>
+    block.type === "text"
+      ? { type: "text", text: block.text }
+      : {
+          type: "image",
+          source: { type: "base64", media_type: block.mimeType, data: block.data },
+        },
+  )
+}
+
+function pickedEffort(value: string): ModEffort | undefined {
+  const named = CLAUDE_EFFORT_LEVELS.find((level) => level === value)
+  if (named !== undefined) return named
+  const number = Number(value)
+  return value !== "" && Number.isFinite(number) ? number : undefined
+}
+
+export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRouter {
+  const { reply, session, state, warn } = options
+  const rowRecipient = options.sessionId()
+  const inPane = options.inbox !== undefined
+  const waitingMs = options.commandWaitingMs ?? COMMAND_WAITING_MS
+  const shownPictures = new Set<string>()
+  const awaited: AwaitedRow[] = []
+  const answered = new Set<string>()
+
+  const expectRow = (body: string, messageId: string): AwaitedRow => {
+    const row = { body, messageId }
+    awaited.push(row)
+    while (awaited.length > AWAITED_ROWS_MAX) awaited.shift()
+    return row
+  }
+
+  const forgetRow = (row: AwaitedRow): void => {
+    const index = awaited.indexOf(row)
+    if (index >= 0) awaited.splice(index, 1)
+  }
+
+  const writes = routerWrites(options.taken, state, warn)
+  const record = (row: string, messageId: string): void => {
+    void writes.track(
+      state.delivered(row, messageId).then(
+        () => writes.take({ sessionId: rowRecipient, messageId }),
+        (error: unknown) =>
+          warn(
+            `could not record which Dispatch message a row of this session is — ${messageFor(error)}`,
+          ),
+      ),
+    )
+  }
+
+  const accepted = (
+    rendered: RenderInboundResult,
+    actorId: string,
+    checkRecipient: () => void,
+    frame: UserTurnAcceptFrame | undefined,
+  ): Promise<AcceptedUserTurnDelivery | undefined> =>
+    acceptUserTurn({
+      actorId,
+      checkRecipient,
+      dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+      frame,
+      handle: state.handle,
+      handled: state.handled,
+      rendered,
+      warn: (refusal) => {
+        const { delivery } = refusal
+        if (refusal.reason === "handled") {
+          warn(
+            `a frame names the Dispatch attempt ${delivery.attempt} of message ${delivery.id}, which this session has already delivered; it arrives as a card`,
+          )
+          return
+        }
+        if (refusal.reason === "no-body") {
+          warn(
+            `Dispatch accepted message ${delivery.id} without the stored body to inject; it arrives as a card`,
+          )
+          return
+        }
+        if (refusal.reason === "landed") {
+          warn(acceptLanded(delivery.id, refusal.error))
+          return
+        }
+        warn(
+          `Dispatch did not accept message ${delivery.id} as this session's turn (${messageFor(refusal.error)}); it arrives as a card`,
+        )
+      },
+    })
+
+  const inject = async (
+    delivery: DispatchDelivery,
+    turn: AcceptedUserTurn,
+    eventId: string | undefined,
+    startHandoff: () => void,
+    acceptingSessionId: string,
+    guardWrite: GuardPersonWrite | undefined,
+  ): Promise<PersonWriteOutcome> => {
+    const pictures = await withDeliveredPictures(
+      turn.body,
+      pictureAddresses(turn.body),
+      () => options.dispatch(PICTURES_TIMEOUT_MS),
+      false,
+      shownPictures,
+    )
+    const write = async (): Promise<PersonWriteOutcome> => {
+      startHandoff()
+      const blocks = claudeContentBlocks(pictures.content)
+      const expected = expectRow(turn.body, turn.messageId)
+      if (!inPane) {
+        let row: string | undefined
+        try {
+          row = await session.deliver({
+            content: blocks,
+            ...(eventId === undefined ? {} : { eventId }),
+            messageId: turn.messageId,
+            text: turn.body,
+            recordRecovered: async (uuid) => {
+              forgetRow(expected)
+              const landed = state.delivered(uuid, turn.messageId)
+              void writes.track(
+                landed.then(
+                  () => writes.take({ sessionId: acceptingSessionId, messageId: turn.messageId }),
+                  () => undefined,
+                ),
+              )
+              await landed
+            },
+            failed: (error) => {
+              forgetRow(expected)
+              void answer(delivery, typedInputReply(turn.body, { error: messageFor(error) }))
+            },
+          })
+        } catch (error) {
+          forgetRow(expected)
+          if (!(error instanceof ComposerSendRefused)) throw error
+          try {
+            await post(delivery, { error: error.message })
+          } catch (replyError) {
+            if (!(replyError instanceof DispatchWriteLandedError)) throw replyError
+            warn(replyWarning(delivery.id, replyError))
+          }
+          return "refused"
+        }
+        if (row !== undefined) record(row, turn.messageId)
+      } else {
+        const outcome = await options.inbox({
+          content: turn.body,
+          eventId: turn.messageId,
+          messageId: turn.messageId,
+          ...(blocks.length > 1 ? { blocks } : {}),
+        })
+        if (outcome !== "taken") {
+          forgetRow(expected)
+          return outcome
+        }
+        void writes.take({ sessionId: acceptingSessionId, messageId: turn.messageId })
+      }
+      for (const address of pictures.shown) shownPictures.add(address)
+      return "taken"
+    }
+    return guardWrite === undefined ? write() : guardWrite(write)
+  }
+
+  const post = async (
+    delivery: DispatchDelivery,
+    result: DeliveryReplyArgs,
+    acceptingSessionId?: string,
+  ): Promise<void> => {
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    const followUp = answered.has(key)
+    if (!followUp) {
+      rememberBounded(answered, key, ANSWERED_DELIVERIES_MAX)
+    }
+    await reply(delivery, { ...result, followUp }, acceptingSessionId)
+  }
+
+  const answer = async (
+    delivery: DispatchDelivery,
+    body: string | undefined,
+    final?: {
+      readonly acceptingSessionId: string
+      readonly outcome?: DeliveryReplyArgs["command_outcome"] | undefined
+    },
+  ): Promise<void> => {
+    if (body === undefined) return
+    const outcome = final?.outcome
+    const posting = () =>
+      post(
+        delivery,
+        { body, ...(outcome === undefined ? {} : { command_outcome: outcome }) },
+        final?.acceptingSessionId,
+      )
+    try {
+      await (final === undefined
+        ? posting()
+        : postThenRecordTake(posting, () =>
+            writes.take({ sessionId: final.acceptingSessionId, messageId: delivery.id }),
+          ))
+    } catch (error) {
+      warn(replyWarning(delivery.id, error))
+    }
+  }
+
+  const pickModel = async (value: string): Promise<string> => {
+    const model = value.startsWith(`${CLAUDE_PROVIDER}/`)
+      ? value.slice(CLAUDE_PROVIDER.length + 1)
+      : value
+    let refused: string
+    if (inPane) {
+      const printed = (await session.runCommand("model", model)).trim()
+      const lines = printed.split("\n")
+      const successAt = CLAUDE_MODEL_SUBSTITUTED.test(lines[0] ?? "") ? 1 : 0
+      if (lines[successAt]?.startsWith(CLAUDE_MODEL_SET) === true) {
+        return lines.length === 1 ? modelPicked(`${CLAUDE_PROVIDER}/${model}`) : printed
+      }
+      refused = printed
+    } else {
+      const set = await session.setModel(model)
+      if (set.deny === undefined) return modelPicked(`${CLAUDE_PROVIDER}/${String(set.value)}`)
+      refused = set.deny
+    }
+    const offered = await session
+      .listConfig(AGENT_STREAM_CALL_TIMEOUT_MS)
+      .then(listedModels)
+      .catch((error: unknown) => ({ error: messageFor(error) }))
+    throw new Error(modelNotSet(`${CLAUDE_PROVIDER}/${model}`, refused, offered))
+  }
+
+  const runTyped = async (
+    delivery: DispatchDelivery,
+    body: string,
+    acceptingSessionId: string,
+  ): Promise<void> => {
+    const typed = /^\/(\S+)/.exec(body)
+    const name = typed?.[1] ?? ""
+    const value = body.slice(typed?.[0].length ?? 0).trim()
+    const effort = name === "effort" ? pickedEffort(value) : undefined
+    if (!session.connected()) {
+      await answer(
+        delivery,
+        typedInputReply(body, { error: "this session has no link to Claude Code" }),
+        { acceptingSessionId, outcome: "refused" },
+      )
+      return
+    }
+    let running = true
+    const waiting = setTimeout(() => {
+      if (!running) return
+      void answer(
+        delivery,
+        typedInputReply(body, {
+          handled: "command",
+          output: commandStillRunning(`/${name}`),
+        }),
+      )
+    }, waitingMs)
+    waiting.unref()
+    let said: string | undefined
+    let outcome: DeliveryReplyArgs["command_outcome"] = "ran"
+    try {
+      if (name === "model" && value !== "") said = await pickModel(value)
+      else if (effort !== undefined) {
+        const inForce = (await session.setEffort(effort)) ?? effort
+        options.effortPicked(inForce)
+        said = thinkingPicked(inForce)
+      } else {
+        const output = await session.runCommand(name, value, body)
+        if (
+          name === "effort" &&
+          /^Invalid argument: [^\r\n]+\. Valid options are: [^\r\n]+$/.test(output)
+        ) {
+          outcome = "refused"
+        }
+        const printed = typedInputReply(body, { handled: "command", output })
+        said = printed ?? commandPrintedNothing(`/${name}`)
+      }
+    } catch (error) {
+      said = typedInputReply(body, { error: messageFor(error) })
+      outcome =
+        error instanceof ModRequestNotSentError
+          ? "not_sent"
+          : error instanceof ModRequestUnansweredError
+            ? undefined
+            : "refused"
+    } finally {
+      running = false
+      clearTimeout(waiting)
+    }
+    options.refreshSettings()
+    await answer(delivery, said, { acceptingSessionId, outcome })
+  }
+
+  const runBtw = (delivery: DispatchDelivery, acceptingSessionId: string): void => {
+    answerBtw(
+      delivery,
+      async (question) => {
+        if (!session.connected()) throw new Error("this session has no link to Claude Code")
+        return session.fork(question)
+      },
+      (target, result) => reply(target, result, acceptingSessionId),
+      warn,
+      () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
+    )
+  }
+
+  return {
+    withdrawalCandidate(rendered) {
+      if (!isUserTurnCandidate(rendered)) return undefined
+      const { delivery } = rendered
+      return state.handled(handledAttemptKey(delivery.id, delivery.attempt)) ? undefined : delivery
+    },
+    async prepare(rendered, checkRecipient, startHandoff, frame, guardWrite) {
+      const acceptingSessionId = options.sessionId()
+      const btw = rendered.delivery
+      if (btw?.mode === "btw") {
+        return {
+          handoff: () => {
+            startHandoff()
+            runBtw(btw, acceptingSessionId)
+          },
+        }
+      }
+      const accept = await accepted(rendered, acceptingSessionId, checkRecipient, frame)
+      if (accept === undefined) return undefined
+      const { delivery, turn } = accept
+      if (turn.body.startsWith("/")) {
+        return {
+          acceptedKind: "command",
+          handoff: () => {
+            void runTyped(delivery, turn.body, acceptingSessionId).catch((error: unknown) => {
+              warn(`a command from Dispatch failed — ${messageFor(error)}`)
+            })
+          },
+        }
+      }
+      return {
+        acceptedKind: "plain",
+        handoff: () =>
+          inject(
+            delivery,
+            turn,
+            rendered.envelope?.event_id,
+            startHandoff,
+            acceptingSessionId,
+            guardWrite,
+          ),
+      }
+    },
+    idle: writes.idle,
+    observe(event) {
+      if (event.kind !== "append") return
+      if (event.dispatchMessageId !== undefined) {
+        record(event.uuid, event.dispatchMessageId)
+        return
+      }
+      if (awaited.length === 0 || (!inPane && event.origin.kind === "composer")) return
+      const { message } = event
+      if (message.type !== "user" && message.role !== "user") return
+      const said = comparableLines(rowText(message.content)).join("\n")
+      const index = awaited.findIndex((row) => comparableLines(row.body).join("\n") === said)
+      const row = awaited[index]
+      if (row === undefined) return
+      awaited.splice(index, 1)
+      record(event.uuid, row.messageId)
+    },
+  }
+}

@@ -1,0 +1,278 @@
+package intake
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+)
+
+const replayBatch = 100
+
+const discardReasonRunes = storetext.FarSideErrorRunes
+
+type Records struct {
+	Pool         store.TxPool
+	Spec         ConsumerSpec
+	Repositories func() []ghrepo.Repository
+	Held         func(issue string) bool
+	links        *linkIndex
+	created      time.Time
+	Handoff      HandoffHandler
+}
+
+type GiveUps struct {
+	pool         store.TxPool
+	spec         ConsumerSpec
+	repositories func() []ghrepo.Repository
+	held         func(issue string) bool
+	links        *linkIndex
+	created      time.Time
+	handlers     []Handler
+	handoff      HandoffHandler
+	token        string
+	handoffs     string
+}
+
+func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
+	if records.Pool == nil {
+		return nil, errors.New("a replay of give-ups needs the Postgres pool they and every fact are kept in")
+	}
+	if records.Repositories == nil {
+		return nil, errors.New("a replay of give-ups needs the repositories GitHub intake hears, which it decodes a GitHub event against")
+	}
+	spec, err := normalizedSpec(records.Spec)
+	if err != nil {
+		return nil, err
+	}
+	token, err := claim.ProjectToken(spec.Project)
+	if err != nil {
+		return nil, err
+	}
+	return &GiveUps{pool: records.Pool, spec: spec, repositories: records.Repositories, held: records.Held, links: records.links,
+		created: records.created, handlers: handlers, handoff: records.Handoff, token: token, handoffs: handoffConsumerName(token)}, nil
+}
+
+type ReplayHeldError struct{ Issue string }
+
+func (e *ReplayHeldError) Error() string {
+	return fmt.Sprintf("admission holds a newer Dispatch row of %s until the Dispatch consumer catches up; replay this give-up after that", e.Issue)
+}
+
+type RequestError struct{ Err error }
+
+func (e *RequestError) Error() string { return e.Err.Error() }
+func (e *RequestError) Unwrap() error { return e.Err }
+
+type ReplayOutcome string
+
+const (
+	ReplayApplied        = ReplayOutcome(record.IntakeApplied)
+	ReplayAlreadyApplied = ReplayOutcome(record.IntakeAlreadyApplied)
+	ReplayNoFact         = ReplayOutcome(record.IntakeNoFact)
+	ReplayFailed         = ReplayOutcome("failed")
+)
+
+type ReplayedGiveUp struct {
+	ID        int64
+	Consumer  string
+	StreamSeq uint64
+	Outcome   ReplayOutcome
+	Error     string
+}
+
+type ReplayAnswer struct {
+	Replayed  []ReplayedGiveUp
+	Remaining int
+}
+
+func (g *GiveUps) Replay(ctx context.Context, selector record.IntakeSelector, caller string) (ReplayAnswer, error) {
+	if err := selector.Validate(); err != nil {
+		return ReplayAnswer{}, &RequestError{Err: err}
+	}
+	ctx = pg.Worker(context.WithoutCancel(ctx), pg.ClassSupervise)
+	var claim record.IntakeReplayClaim
+	if err := g.write(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		claim, err = record.NewStore().ClaimIntakeReplay(ctx, tx, g.spec.Project, selector, replayBatch, g.spec.HandlerLimit, g.spec.Clock.Now())
+		return err
+	}); err != nil {
+		return ReplayAnswer{}, err
+	}
+	answer := ReplayAnswer{Replayed: make([]ReplayedGiveUp, 0, len(claim.Records)), Remaining: claim.Unclaimed}
+	for _, given := range claim.Records {
+		replayed := g.replayOne(ctx, given, caller)
+		if replayed.Outcome == ReplayFailed && given.ClosedAt.IsZero() {
+			answer.Remaining++
+		}
+		answer.Replayed = append(answer.Replayed, replayed)
+	}
+	return answer, nil
+}
+
+func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, caller string) ReplayedGiveUp {
+	replayed := ReplayedGiveUp{ID: given.ID, Consumer: given.Consumer, StreamSeq: given.StreamSeq}
+	if given.Consumer == g.handoffs {
+		return g.replayHandoff(ctx, replayed, given, caller)
+	}
+	decoded, err := decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.links, given.Payload, g.spec.RankWatch)
+	if err != nil {
+		return g.failed(ctx, replayed, err)
+	}
+	if decoded.Fact == nil {
+		return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
+	}
+	if decoded.IssueKey != "" && g.held != nil && g.held(decoded.IssueKey) {
+		return g.failed(ctx, replayed, &ReplayHeldError{Issue: decoded.IssueKey})
+	}
+	log := func(level slog.Level, line string, attributes ...any) {
+		g.spec.Logger.Log(context.Background(), level, line,
+			append(attributes, "subject", storetext.Text(given.Subject), "stream_seq", given.StreamSeq, "replay", given.ID)...)
+	}
+	work, cancel := context.WithTimeout(withReplayClose(ctx, replayClose{project: g.spec.Project, id: given.ID, by: caller, now: g.spec.Clock.Now}),
+		g.spec.HandlerLimit)
+	defer cancel()
+	created := given.StreamCreated
+	if created.IsZero() {
+		created = g.created
+		if given.StoredAt.Before(created) {
+			created = time.Time{}
+		}
+	}
+	work = withStreamMessage(work, streamMessage{project: g.spec.Project, point: StreamPoint{Created: created, Seq: given.StreamSeq},
+		renames: g.spec.Renames, at: g.spec.Clock.Now(), message: func() record.IntakeMessage { return given.IntakeMessage }})
+	outcome := handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers)
+	switch outcome.kind {
+	case outcomeNak:
+		return g.failed(ctx, replayed, outcome.err)
+	case outcomeApplied:
+		replayed.Outcome = ReplayApplied
+	case outcomeDuplicate:
+		logDuplicate(log, decoded, given.Consumer, uint64(given.Deliveries))
+		replayed.Outcome = ReplayAlreadyApplied
+	case outcomeAcked, outcomeNotStored:
+		return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
+	}
+	return replayed
+}
+
+func (g *GiveUps) replayHandoff(ctx context.Context, replayed ReplayedGiveUp, given record.IntakeFailure, caller string) ReplayedGiveUp {
+	handoff, err := handoffOn(given.Subject, g.token, given.Payload)
+	if err != nil {
+		return g.failed(ctx, replayed, err)
+	}
+	if g.handoff == nil {
+		return g.failed(ctx, replayed, errors.New("the answer loop is off, so nothing takes the hand-off"))
+	}
+	work, cancel := context.WithTimeout(ctx, g.spec.AckWait)
+	dropped, err := g.handoff(work, handoff, given.Payload)
+	cancel()
+	if err != nil {
+		return g.failed(ctx, replayed, err)
+	}
+	if dropped {
+		return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
+	}
+	return g.closeAlone(ctx, replayed, record.IntakeApplied, caller)
+}
+
+func (g *GiveUps) closeAlone(ctx context.Context, replayed ReplayedGiveUp, how record.IntakeClosedHow, caller string) ReplayedGiveUp {
+	var closed bool
+	err := g.write(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		closed, err = record.NewStore().CloseIntakeGiveUp(ctx, tx, g.spec.Project, replayed.ID, how, caller, g.spec.Clock.Now())
+		return err
+	})
+	if err == nil && !closed {
+		err = closedByAnotherReplay(replayed.ID)
+	}
+	if err != nil {
+		return g.failed(ctx, replayed, err)
+	}
+	replayed.Outcome = ReplayOutcome(how)
+	return replayed
+}
+
+func (g *GiveUps) failed(ctx context.Context, replayed ReplayedGiveUp, cause error) ReplayedGiveUp {
+	replayed.Outcome, replayed.Error = ReplayFailed, cause.Error()
+	if err := g.write(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.NewStore().FailIntakeReplay(ctx, tx, g.spec.Project, replayed.ID, replayed.Error, g.spec.Clock.Now())
+		return err
+	}); err != nil {
+		g.spec.Logger.Warn("intake: the error of a failed replay was not kept; the give-up keeps its earlier error, and its claim until the claim goes stale",
+			"record", replayed.ID, "consumer", replayed.Consumer, "stream_seq", replayed.StreamSeq, "replay_error", replayed.Error, "error", err)
+	}
+	return replayed
+}
+
+func (g *GiveUps) Discard(ctx context.Context, selector record.IntakeSelector, caller, reason string) ([]int64, error) {
+	if err := selector.Validate(); err != nil {
+		return nil, &RequestError{Err: err}
+	}
+	reason = storetext.Text(reason)
+	if strings.TrimSpace(reason) == "" {
+		return nil, &RequestError{Err: errors.New("a discard names its reason")}
+	}
+	if runes := utf8.RuneCountInString(reason); runes > discardReasonRunes {
+		return nil, &RequestError{Err: fmt.Errorf("a discard's reason is at most %d characters, and this one has %d", discardReasonRunes, runes)}
+	}
+	var ids []int64
+	if err := g.write(pg.Worker(ctx, pg.ClassSupervise), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		ids, err = record.NewStore().DiscardIntakeGiveUps(ctx, tx, g.spec.Project, selector, caller, reason, g.spec.HandlerLimit, g.spec.Clock.Now())
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+func (g *GiveUps) write(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
+	bounded, cancel := context.WithTimeout(ctx, g.spec.AckWait)
+	defer cancel()
+	return store.Transact(bounded, g.pool, fn)
+}
+
+type replayClose struct {
+	project string
+	id      int64
+	by      string
+	now     func() time.Time
+}
+
+type replayCloseKey struct{}
+
+func withReplayClose(ctx context.Context, replay replayClose) context.Context {
+	return context.WithValue(ctx, replayCloseKey{}, replay)
+}
+
+func closeReplayed(ctx context.Context, tx pgx.Tx, how record.IntakeClosedHow) error {
+	replay, ok := ctx.Value(replayCloseKey{}).(replayClose)
+	if !ok {
+		return nil
+	}
+	closed, err := record.NewStore().CloseIntakeGiveUp(ctx, tx, replay.project, replay.id, how, replay.by, replay.now())
+	if err != nil {
+		return err
+	}
+	if !closed {
+		return closedByAnotherReplay(replay.id)
+	}
+	return nil
+}
+
+func closedByAnotherReplay(id int64) error {
+	return fmt.Errorf("give-up %d was closed by another replay while this one ran", id)
+}

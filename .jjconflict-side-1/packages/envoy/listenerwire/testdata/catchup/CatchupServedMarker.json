@@ -1,0 +1,71 @@
+{
+  "description": "Catch-up's marker, the value of the key served of envoy_context_records: a JSON object whose one field, served_at, holds the store's time in canonical RFC 3339 UTC. It carries no protocol, and its encoding is at most CatchupServedMarkerMaxBytes. A marker refuses a field it does not know. Its builder is Dispatch's one read of the key, the direct get CatchupServedDirectGetSubject gives, which takes no argument.",
+  "type": "CatchupServedMarker",
+  "valid": [
+    {
+      "name": "a store at a whole second",
+      "value": "{\"served_at\":\"2026-12-22T05:00:00Z\"}"
+    },
+    {
+      "name": "the longest, a store with nine fraction digits",
+      "value": "{\"served_at\":\"2999-12-31T23:59:59.999999999Z\"}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "an empty body",
+      "value": ""
+    },
+    {
+      "name": "a list",
+      "value": "[]"
+    },
+    {
+      "name": "no served_at",
+      "value": "{}"
+    },
+    {
+      "name": "a field it does not know",
+      "value": "{\"served_at\":\"2026-12-22T05:00:00Z\",\"replica\":\"a\"}"
+    },
+    {
+      "name": "a protocol",
+      "value": "{\"protocol\":1,\"served_at\":\"2026-12-22T05:00:00Z\"}"
+    },
+    {
+      "name": "a served_at of null",
+      "value": "{\"served_at\":null}"
+    },
+    {
+      "name": "a served_at as a number",
+      "value": "{\"served_at\":1766379600}"
+    },
+    {
+      "name": "a time with an offset",
+      "value": "{\"served_at\":\"2026-12-22T06:00:00+01:00\"}"
+    },
+    {
+      "name": "a time with a trailing zero",
+      "value": "{\"served_at\":\"2026-12-22T05:00:00.500Z\"}"
+    },
+    {
+      "name": "Go's zero time",
+      "value": "{\"served_at\":\"0001-01-01T00:00:00Z\"}"
+    },
+    {
+      "name": "the longest one byte past the bound",
+      "value": "{\"served_at\":\"2999-12-31T23:59:59.999999999Z\" }"
+    }
+  ],
+  "builders": [
+    {
+      "fn": "CatchupServedDirectGetSubject",
+      "args": [],
+      "want": "$JS.API.DIRECT.GET.KV_envoy_context_records.$KV.envoy_context_records.served"
+    }
+  ]
+}

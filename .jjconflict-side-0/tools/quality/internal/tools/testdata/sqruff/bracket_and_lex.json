@@ -1,0 +1,27 @@
+{
+  "bracket.sql": [
+    {
+      "range": { "start": { "line": 1, "character": 9 }, "end": { "line": 1, "character": 9 } },
+      "message": "Couldn't find closing bracket for opening bracket.",
+      "severity": "Warning",
+      "source": "sqruff",
+      "code": null
+    }
+  ],
+  "lex.sql": [
+    {
+      "range": { "start": { "line": 1, "character": 35 }, "end": { "line": 1, "character": 35 } },
+      "message": "Unable to lex characters: '§ ¤;'",
+      "severity": "Warning",
+      "source": "sqruff",
+      "code": "LXR"
+    },
+    {
+      "range": { "start": { "line": 1, "character": 35 }, "end": { "line": 1, "character": 35 } },
+      "message": "Unparsable section",
+      "severity": "Warning",
+      "source": "sqruff",
+      "code": null
+    }
+  ]
+}

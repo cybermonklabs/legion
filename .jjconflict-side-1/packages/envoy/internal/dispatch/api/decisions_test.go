@@ -1,0 +1,589 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func holdIt(body string) string {
+	return ":::callout{#hold-it kind=\"note\" title=\"\"}\n" + body + "\n:::"
+}
+
+func readIssueDecisions(t *testing.T, handler http.Handler, key string) issueDecisions {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/decisions", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/issues/%s/decisions: status=%d body=%s", key, response.Code, response.Body.String())
+	}
+	return decodeBody[issueDecisions](t, response)
+}
+
+const footnotedDecision = ":::decision{#d-table}\nWe chose the table[^1] over the file[^zz].\n:::\n\n# Notes\n\n[^1]: The table is the simplest storage.\n"
+
+func decisionEntryTree(t *testing.T, handler http.Handler, key, blockID string) (json.RawMessage, string) {
+	t.Helper()
+	view := readIssueDecisions(t, handler, key)
+	for index, entry := range view.Entries {
+		if entry.Document != nil && entry.Document.BlockID == blockID {
+			return treeAt(t, handler, "/api/v1/issues/"+key+"/decisions", fmt.Sprintf("entries.%d.text_tree", index)), entry.Text
+		}
+	}
+	t.Fatalf("the Decisions read holds no entry of the block %q: %#v", blockID, view.Entries)
+	return nil, ""
+}
+
+func TestTheDecisionsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", footnotedDecision)
+	tree, text := decisionEntryTree(t, handler, issue.Key, "d-table")
+	if !strings.Contains(text, "[^1]") || strings.Contains(text, "]:") {
+		t.Fatalf("the decision's text %q, want its call of the note and no footnote definition", text)
+	}
+	requireFootnotedTree(t, "the decision's text_tree", tree,
+		&footnotedReference{label: "1", follows: "We chose the table"},
+		"We chose the table", " over the file[^zz].")
+}
+
+const changeAnchorQuote = "We chose the table  over the file."
+
+type decisionCardNode struct {
+	Type    string             `json:"type"`
+	Text    *string            `json:"text"`
+	Content []decisionCardNode `json:"content"`
+}
+
+func decisionCardWords(node decisionCardNode) string {
+	var words strings.Builder
+	apart := false
+	var read func(current decisionCardNode)
+	read = func(current decisionCardNode) {
+		if current.Text != nil {
+			if apart && words.Len() > 0 {
+				words.WriteByte(' ')
+			}
+			words.WriteString(*current.Text)
+			apart = false
+			return
+		}
+		apart = true
+		for _, child := range current.Content {
+			read(child)
+		}
+		apart = true
+	}
+	read(node)
+	return words.String()
+}
+
+func decisionCardQuote(t *testing.T, tree json.RawMessage) string {
+	t.Helper()
+	var reading decisionCardNode
+	if err := json.Unmarshal(tree, &reading); err != nil {
+		t.Fatalf("decode the decision's text_tree %s: %v", tree, err)
+	}
+	for _, block := range reading.Content {
+		if block.Type != "heading" {
+			reading.Content = []decisionCardNode{block}
+			return decisionCardWords(reading)
+		}
+	}
+	t.Fatalf("the decision's text_tree holds no block, so the card quotes none:\n\t%s", tree)
+	return ""
+}
+
+func TestAChangeQuotingADecisionThatCallsADefinedNoteAnchorsToIt(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	const paragraph = "We chose the table[^1] over the file."
+	issue := createSpecIssue(t, handler, "CORE",
+		":::decision{#d-table}\n"+paragraph+"\n:::\n\n# Notes\n\n[^1]: The table is the simplest storage.\n")
+	tree, _ := decisionEntryTree(t, handler, issue.Key, "d-table")
+	if got := decisionCardQuote(t, tree); got != changeAnchorQuote {
+		t.Fatalf("the card quotes the decision's first block as %q, want %q:\n\t%s", got, changeAnchorQuote, tree)
+	}
+	ids := blockIDsByText(t, handler, issue.PrimaryArtifactID)
+	block, held := ids[paragraph]
+	if !held {
+		t.Fatalf("the spec holds no block %q; its blocks are %v", paragraph, ids)
+	}
+	anchor := map[string]string{"artifact": issue.PrimaryArtifactID, "quote": changeAnchorQuote}
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"anchor": anchor,
+		"body":   "Measure the file first.",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("the Change anchored to %q: status=%d body=%s", anchor["quote"], created.Code, created.Body.String())
+	}
+	if got := decodeBody[anchoredRecord](t, created).Anchor.BlockID; got != block {
+		t.Fatalf("the Change's anchor block_id = %q, want the decision's paragraph, %q", got, block)
+	}
+}
+
+func keepBlock(t *testing.T, handler http.Handler, artifactID, blockID, sum string) model.DecisionKeep {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodPost,
+		"/api/v1/artifacts/"+artifactID+"/blocks/"+blockID+"/keep",
+		map[string]any{"text_sha256": sum}, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("keep %s: status=%d body=%s", blockID, response.Code, response.Body.String())
+	}
+	return decodeBody[model.DecisionKeep](t, response)
+}
+
+const oldMembersSpec = ":::requirement{#r1}\nThe service answers over one transport.\n:::\n\n" +
+	":::ask{#a1 urgency=\"med\" multiple=\"false\" shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n\n" +
+	":::ask{#a2 urgency=\"low\" multiple=\"false\"}\nWhich region first?\n\n- East: Near the team\n- West: Near the users\n:::\n"
+
+// If this test fails because it is brittle, delete it.
+func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	documents := deps.Docs.(*docs.Service)
+	ctx := context.Background()
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", oldMembersSpec)
+	if issue.Key != "CORE-1" {
+		t.Fatalf("the seeded issue is %s, want CORE-1, which the answered ask's shaped link names", issue.Key)
+	}
+	spec := readDecisionDocument(t, database, issue.Key, "spec")
+	settleIssue(t, documents, issue.Key)
+	answered, open := blockAskID(t, handler, issue.Key, "a1"), blockAskID(t, handler, issue.Key, "a2")
+	answerDecisionBlock(t, handler, answered, "bob", []string{"REST"}, "REST, plain HTTP.", nil)
+	agentEdit(t, handler, spec.id, latestVersion(t, database, spec.id).Number+1, map[string]string{
+		"op": "insert", "after": "end",
+		"markdown": ":::decision{#d1 shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWe ship one region first.\n:::\n",
+	})
+
+	byRef := func(view issueDecisions) map[string]displaymodel.Decision {
+		decisions := make(map[string]displaymodel.Decision, len(view.Decisions))
+		for _, decision := range view.Decisions {
+			decisions[decision.Ref] = decision
+		}
+		return decisions
+	}
+	agentRef, personRef := "dispatch://CORE-1/spec#b-d1", "dispatch://CORE-1/ask/"+answered
+	requireOld := func(when string, view issueDecisions) {
+		t.Helper()
+		decisions := byRef(view)
+		agent, person := decisions[agentRef], decisions[personRef]
+		if len(view.Decisions) != 2 || agent.Kind != "agent" || person.Kind != "person" {
+			t.Fatalf("%s the old decisions member = %s, want the decision %s (agent) and the answered ask %s (person) and nothing else",
+				when, asJSON(t, view.Decisions), agentRef, personRef)
+		}
+		if _, listed := decisions["dispatch://CORE-1/ask/"+open]; listed {
+			t.Fatalf("%s the old decisions member lists the open ask %s", when, open)
+		}
+		for _, decision := range []displaymodel.Decision{agent, person} {
+			if len(decision.Links) != 1 || decision.Links[0].To.ID != spec.address("r1") {
+				t.Errorf("%s %s answers the links %s, want one, to %s, from its shaped tuple",
+					when, decision.Ref, asJSON(t, decision.Links), spec.address("r1"))
+			}
+		}
+		if !agent.WaitingReview || person.WaitingReview || agent.TextSHA256 != decisionread.TextSum(agent.Text) {
+			t.Errorf("%s the decision waits %t and the answered ask %t, want true and false, and the decision's sum is its words'",
+				when, agent.WaitingReview, person.WaitingReview)
+		}
+		for _, entry := range view.Entries {
+			if entry.Node.Kind == graphstore.KindAsk && entry.Node.ID == open {
+				return
+			}
+		}
+		t.Errorf("%s the entries hold no open ask %s: the old member leaves out what entries keep", when, open)
+	}
+
+	view := readIssueDecisions(t, handler, issue.Key)
+	requireOld("with no decisions document", view)
+	if view.Document != nil {
+		t.Fatalf("the old document member = %q with no decisions document, want null", *view.Document)
+	}
+	requireDisplayTree(t, handler, "/api/v1/issues/"+issue.Key+"/decisions", "decisions.0.text", "decisions.0.text_tree")
+
+	standing := seedDecisionsDocument(t, database, documents, issue.Key,
+		"# Decisions\n\n## Transport\n\nHTTP it is.\n\n## Regions\n\nOne region first. This shapes dispatch://CORE-1/spec#b-r1.\n")
+	if _, err := database.Pool.Exec(ctx, `update artifacts set role = null where id = $1`, standing); err != nil {
+		t.Fatalf("clear the stored role: %v", err)
+	}
+	view = readIssueDecisions(t, handler, issue.Key)
+	requireOld("while a decisions document stands", view)
+	if want := "dispatch://CORE-1/artifact/decisions-md"; view.Document == nil || *view.Document != want {
+		t.Fatalf("the old document member = %v while the decisions document stands, want %s", view.Document, want)
+	}
+	if named := readIssueRoleDocuments(t, handler, issue.Key); named.DecisionsArtifactID != standing {
+		t.Fatalf("the issue read names decisions_artifact_id %q while the roleless decisions document stands, want %s, found by its slug",
+			named.DecisionsArtifactID, standing)
+	}
+
+	retireTestDocument(t, database, standing)
+	view = readIssueDecisions(t, handler, issue.Key)
+	requireOld("once the decisions document is retired", view)
+	if view.Document != nil {
+		t.Fatalf("the old document member = %q once the decisions document is retired, want null", *view.Document)
+	}
+	if named := readIssueRoleDocuments(t, handler, issue.Key); named.DecisionsArtifactID != "" {
+		t.Fatalf("the issue read names decisions_artifact_id %q once the decisions document is retired, want \"\"", named.DecisionsArtifactID)
+	}
+}
+
+func TestTheOldDecisionsMemberAnswersAPersonsUnkeptDecisionAsAPersons(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", ":::decision{#p1}\nAlice's spec decides.\n:::\n")
+	agentUploadAs(t, handler, issue.Key, "agent.md", ":::decision{#a1}\nThe agent decides.\n:::\n", nil)
+	spec := readDecisionDocument(t, database, issue.Key, "spec")
+	requireDecidedBy(t, database, "the person's decision", spec.address("p1"), "alice")
+	read := func() (map[string]displaymodel.Decision, map[string]decisionEntry) {
+		t.Helper()
+		view := readIssueDecisions(t, handler, issue.Key)
+		decisions := make(map[string]displaymodel.Decision, len(view.Decisions))
+		for _, decision := range view.Decisions {
+			decisions[decision.BlockID] = decision
+		}
+		entries := make(map[string]decisionEntry, len(view.Entries))
+		for _, entry := range view.Entries {
+			entries[entry.Node.ID] = entry
+		}
+		return decisions, entries
+	}
+
+	decisions, entries := read()
+	person, agent := decisions["p1"], decisions["a1"]
+	if len(decisions) != 2 || person.Kind != "person" || person.WaitingReview || person.Kept != nil ||
+		agent.Kind != "agent" || !agent.WaitingReview || agent.Kept != nil {
+		t.Fatalf("the old decisions member = %s, want alice's p1 of kind person waiting for nobody and the agent's a1 of kind agent waiting for review, neither kept",
+			asJSON(t, decisions))
+	}
+	if entry, found := entries[spec.address("p1")]; !found || entry.Kind != "agent" || entry.DecidedBy == nil || entry.DecidedBy.Kind != graphstore.KindPerson {
+		t.Errorf("the entry of p1 reads %s (found %t), want kind agent, the node's shape, decided by a person", asJSON(t, entry), found)
+	}
+
+	keepBlock(t, handler, spec.id, "p1", person.TextSHA256)
+	decisions, _ = read()
+	if kept := decisions["p1"]; kept.Kind != "agent" || kept.Kept == nil || kept.Kept.KeptBy != "alice" || kept.WaitingReview {
+		t.Errorf("after alice's Keep the old decisions member answers p1 as %s, want kind agent with alice's Keep, waiting for nobody", asJSON(t, kept))
+	}
+}
+
+func TestBothOldMembersNameTheOldestOfAnIssuesTwoDecisionsDocuments(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	ctx := context.Background()
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", "A spec.\n")
+	const older, younger = "ffffffff-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+	if _, err := database.Pool.Exec(ctx, `
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, role, created_by, created_at)
+		select v.id::uuid, i.key, i.project_key, v.slug, v.name, 'doc', false, v.role,
+		       '{"kind":"session","id":"`+decidingSession+`"}', v.at
+		from issues i, (values ($2, 'decided-md', 'decided.md', 'decisions', now() - interval '1 hour'),
+		                       ($3, 'decisions-md', 'decisions.md', null, now())) v (id, slug, name, role, at)
+		where i.key = $1
+	`, issue.Key, older, younger); err != nil {
+		t.Fatalf("store the issue's two decisions documents: %v", err)
+	}
+	if named := readIssueRoleDocuments(t, handler, issue.Key); named.DecisionsArtifactID != older {
+		t.Fatalf("the issue read names decisions_artifact_id %q, want %s, the older of its two decisions documents", named.DecisionsArtifactID, older)
+	}
+	if view := readIssueDecisions(t, handler, issue.Key); view.Document == nil || !strings.HasSuffix(*view.Document, "/artifact/decided-md") {
+		t.Fatalf("the Decisions read's document = %v, want the address of decided-md, the document decisions_artifact_id names", view.Document)
+	}
+}
+
+func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	ctx := context.Background()
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", "A spec.\n")
+	decisions := seedDecisionsDocument(t, database, deps.Docs.(*docs.Service), issue.Key,
+		"# Decisions\n\n## Transport\n\nHTTP it is.\n\n## Replaced\n\n### Files\n\nReplaced by HTTP.\n")
+	blocks := blockIDsByText(t, handler, decisions)
+	transport, files, paragraph := blocks["## Transport"], blocks["### Files"], blocks["HTTP it is."]
+	if transport == "" || files == "" || paragraph == "" {
+		t.Fatalf("the decisions document's blocks = %v, want the two headings and the paragraph", blocks)
+	}
+	keepPath := func(block string) string { return "/api/v1/artifacts/" + decisions + "/blocks/" + block + "/keep" }
+	keeps := func() int {
+		t.Helper()
+		var count int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from decision_keeps where artifact_id = $1`, decisions).Scan(&count); err != nil {
+			t.Fatalf("count the Keeps: %v", err)
+		}
+		return count
+	}
+	sum := decisionread.TextSum("## Transport\n\nHTTP it is.")
+
+	changed := dispatchRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": decisionread.TextSum("## Transport\n\nHTTP/2 it is.")}, "alice")
+	if changed.Code != http.StatusConflict || !strings.Contains(changed.Body.String(), "DECISION_CHANGED") || keeps() != 0 {
+		t.Fatalf("a Keep of words the section does not hold: status=%d body=%s, %d Keeps; want 409 DECISION_CHANGED and none written",
+			changed.Code, changed.Body.String(), keeps())
+	}
+	keep := keepBlock(t, handler, decisions, transport, sum)
+	var keptSum string
+	if err := database.Pool.QueryRow(ctx, `select text_sha256 from decision_keeps where artifact_id = $1 and block_id = $2`,
+		decisions, transport).Scan(&keptSum); err != nil {
+		t.Fatalf("read the Keep's row: %v", err)
+	}
+	if keep.BlockID != transport || keptSum != sum || keep.KeptBy != "alice" || keeps() != 1 {
+		t.Fatalf("the Keep of the heading = %#v with the row's sum %q, %d Keeps; want %s kept by alice at %s, one decision_keeps row",
+			keep, keptSum, keeps(), transport, sum)
+	}
+	for _, refusal := range []struct{ what, block string }{
+		{"a heading under `## Replaced`", files},
+		{"a block that opens no section", paragraph},
+	} {
+		response := dispatchRequest(t, handler, http.MethodPost, keepPath(refusal.block), map[string]any{"text_sha256": sum}, "alice")
+		if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "TARGET_NOT_FOUND") {
+			t.Fatalf("a Keep on %s: status=%d body=%s, want 404 TARGET_NOT_FOUND", refusal.what, response.Code, response.Body.String())
+		}
+	}
+	bearer := sessionRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": sum, "actor": sessionActor()})
+	if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), apicode.OAuthScopeRequired.V1Name()) {
+		t.Fatalf("a bearer's Keep: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
+	}
+
+	retireTestDocument(t, database, decisions)
+	retired := dispatchRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": sum}, "alice")
+	if retired.Code != http.StatusNotFound || !strings.Contains(retired.Body.String(), "TARGET_NOT_FOUND") {
+		t.Fatalf("a Keep on a heading of the retired document: status=%d body=%s, want 404 TARGET_NOT_FOUND",
+			retired.Code, retired.Body.String())
+	}
+}
+
+func TestDocumentReadRecordsEachPersonsLastReadVersion(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", shipIt("Ship it.")+"\n\n"+holdIt("Hold it.")+"\n")
+	path := "/api/v1/me/documents/" + issue.PrimaryArtifactID + "/read"
+
+	first := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+	if first.Code != http.StatusOK {
+		t.Fatalf("read the read mark: status=%d body=%s", first.Code, first.Body.String())
+	}
+	if read := decodeBody[model.DocumentRead](t, first); read.Version != nil || read.ReadAt != nil {
+		t.Fatalf("before any read the mark = %#v, want a null version", read)
+	}
+
+	stored := dispatchRequest(t, handler, http.MethodPut, path, map[string]any{"version": 1}, "alice")
+	if stored.Code != http.StatusOK {
+		t.Fatalf("record the read mark: status=%d body=%s", stored.Code, stored.Body.String())
+	}
+	if read := decodeBody[model.DocumentRead](t, stored); read.Version == nil || *read.Version != 1 {
+		t.Fatalf("the recorded mark = %#v, want version 1", read)
+	}
+	again := decodeBody[model.DocumentRead](t, dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
+	if again.Version == nil || *again.Version != 1 || again.ReadAt == nil {
+		t.Fatalf("the stored mark = %#v, want version 1 with its time", again)
+	}
+	if bob := decodeBody[model.DocumentRead](t, dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")); bob.Version != nil {
+		t.Fatalf("another person's mark = %#v, want null: the mark is one person's", bob)
+	}
+
+	for _, probe := range []struct {
+		method string
+		body   any
+	}{
+		{http.MethodGet, nil},
+		{http.MethodPut, map[string]any{"version": 2, "actor": sessionActor()}},
+	} {
+		response := sessionRequest(t, handler, probe.method, path, probe.body)
+		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), apicode.OAuthScopeRequired.V1Name()) {
+			t.Fatalf("a bearer's %s: status=%d body=%s, want 403 %s", probe.method, response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
+		}
+	}
+}
+
+const firstIndexingSpec = ":::requirement{#r1}\nOne.\n:::\n\n:::requirement{#r2}\nTwo.\n:::\n\n" +
+	":::decision{#d1 shaped=\"dispatch://CORE-1/spec#b-r1 dispatch://CORE-1/spec#b-r2\"}\nOne transport for both.\n:::\n\n" +
+	":::decision{#d2 shaped=\"dispatch://CORE-1/spec#b-r2\"}\nThe second ships first.\n:::\n"
+
+func TestAFirstIndexingMarksNothingOutOfDate(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	ctx := context.Background()
+	createReferenceAPIProject(t, handler, "CORE")
+	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "CORE", "title": "A first indexing", "actor": sessionActor(), "spec": firstIndexingSpec,
+	})
+	requireAgentWrite(t, "the agent's issue", created, http.StatusCreated)
+	issue := decodeBody[model.Issue](t, created)
+	if issue.Key != "CORE-1" {
+		t.Fatalf("the seeded issue is %s, want CORE-1, which the decisions' shaped links name", issue.Key)
+	}
+	spec := readDecisionDocument(t, database, issue.Key, "spec")
+	ties := map[string][]string{
+		"d1": {spec.address("r1"), spec.address("r2")},
+		"d2": {spec.address("r2")},
+	}
+	judge := func(when string) {
+		t.Helper()
+		entries := readEntries(t, handler, issue.Key)
+		for _, block := range []string{"d1", "d2"} {
+			entry := requireEntry(t, entries, "the decision "+block, refs.BlockNodeKind+":"+spec.address(block))
+			if targets := shapedTargets(entry); !slices.Equal(targets, ties[block]) {
+				t.Fatalf("%s the decision %s answers the links %v, want %v", when, block, targets, ties[block])
+			}
+			for _, link := range entry.Shaped {
+				if link.TextChangedAt == nil || link.ChangedSinceTie || link.Stale {
+					t.Errorf("%s the link %s of %s reads %s, want its requirement's change recorded, changed_since_tie false and stale false",
+						when, link.To.ID, block, asJSON(t, link))
+				}
+			}
+		}
+	}
+
+	requireIndexedAt(t, database, spec.id, 1)
+	judge("at the first version,")
+	editSpec(t, handler, issue.Key, []map[string]any{{"op": "insert", "after": "end", "markdown": "A paragraph no decision shapes."}})
+
+	for _, statement := range []string{
+		`delete from block_refs where artifact_id = $1`,
+		`delete from document_blocks where artifact_id = $1`,
+		`delete from document_block_texts where artifact_id = $1`,
+		`delete from document_indexed_versions where artifact_id = $1`,
+		`update document_block_versions set version = null where artifact_id = $1`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement, spec.id); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if _, err := deps.Docs.(*docs.Service).ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil {
+		t.Fatalf("reconcile the block index: %v", err)
+	}
+	requireIndexedAt(t, database, spec.id, 2)
+	judge("after the backfill,")
+}
+
+func TestIssueDecisionsListTheSpecsOpenQuestions(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond})
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", ":::ask{#decide_first}\nWhich store?\n:::\n\nA paragraph.\n")
+	view, _ := waitForOpenQuestions(t, handler, issue.Key, 1)
+	if view.Document != nil || len(view.Decisions) != 0 {
+		t.Fatalf("an issue with no decisions document and no decision = %#v, want a null document and no decisions", view)
+	}
+
+	editSpec(t, handler, issue.Key, []map[string]any{
+		{"op": "insert", "after": "end", "markdown": ":::ask{#decide_second}\nWhich name?\n:::"},
+	})
+	_, questions := waitForOpenQuestions(t, handler, issue.Key, 2)
+	if fmt.Sprint(questions) != "[Which store? Which name?]" {
+		t.Fatalf("open_questions = %v, want the spec's two asks oldest first", questions)
+	}
+	requireDisplayTree(t, handler, "/api/v1/issues/"+issue.Key+"/decisions",
+		"open_questions.0.question", "open_questions.0.question_tree")
+
+	if tag, err := database.Pool.Exec(context.Background(), `update asks set block_id = 'decide_gone' where issue_key = $1 and block_id = 'decide_second'`, issue.Key); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("point the second ask's row at a block the spec does not hold: %v", err)
+	}
+	if _, questions := waitForOpenQuestions(t, handler, issue.Key, 1); fmt.Sprint(questions) != "[Which store?]" {
+		t.Fatalf("open_questions = %v once the second ask's block is none the spec holds, want the first ask alone", questions)
+	}
+}
+
+func TestAnAskWhoseNodeHoldsAValueThatDoesNotParseIsLeftOutOfTheDecisionsRead(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond})
+	ctx := context.Background()
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE",
+		":::ask{#fine}\nWhich store?\n:::\n\n:::ask{#late}\nWhich name?\n:::\n\n:::ask{#listed}\nWhich port?\n:::\n")
+	waitForOpenQuestions(t, handler, issue.Key, 3)
+	fine, late, listed := blockAskID(t, handler, issue.Key, "fine"), blockAskID(t, handler, issue.Key, "late"), blockAskID(t, handler, issue.Key, "listed")
+	for ask, written := range map[string][2]string{
+		late:   {graphstore.TupleAnsweredAt, "next Tuesday"},
+		listed: {graphstore.TupleSelected, "Yes, No"},
+	} {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ($1, $2, $3, $4, $5, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true)
+		`, graphstore.KindAsk, ask, written[0], graphstore.KindValue, written[1]); err != nil {
+			t.Fatalf("state %s %q on the node of ask %s: %v", written[0], written[1], ask, err)
+		}
+	}
+
+	view := readIssueDecisions(t, handler, issue.Key)
+	if len(view.OpenQuestions) != 1 || view.OpenQuestions[0].ID != fine {
+		ids := []string{}
+		for _, question := range view.OpenQuestions {
+			ids = append(ids, question.ID)
+		}
+		t.Errorf("open_questions = %v, want the one ask whose node parses, %s", ids, fine)
+	}
+	entries := entriesByNode(view.Entries)
+	if _, held := entries[graphstore.KindAsk+":"+fine]; !held {
+		t.Errorf("the entries hold no entry for the ask %s whose node parses: %s", fine, asJSON(t, view.Entries))
+	}
+	for _, dropped := range []string{late, listed} {
+		if _, held := entries[graphstore.KindAsk+":"+dropped]; held {
+			t.Errorf("the entries hold an entry for the ask %s, whose node holds a value that does not parse", dropped)
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestASpecAskWhoseRowDoesNotDecodeIsLeftOutOfTheOpenQuestions(t *testing.T) {
+	t.Parallel()
+	logs, logger := serverLog()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond, logger: logger})
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", ":::ask{#fine}\nWhich store?\n:::\n\n:::ask{#broken}\nWhich name?\n:::\n")
+	waitForOpenQuestions(t, handler, issue.Key, 2)
+	fine, broken := blockAskID(t, handler, issue.Key, "fine"), blockAskID(t, handler, issue.Key, "broken")
+	if tag, err := database.Pool.Exec(context.Background(), `update asks set author = '"alice"'::jsonb where id = $1::uuid`, broken); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("write an author that is no actor on the row of ask %s: %v", broken, err)
+	}
+
+	view := readIssueDecisions(t, handler, issue.Key)
+	ids := []string{}
+	for _, question := range view.OpenQuestions {
+		ids = append(ids, question.ID)
+	}
+	if !slices.Equal(ids, []string{fine}) {
+		t.Errorf("open_questions = %v, want the one ask whose row decodes, %s", ids, fine)
+	}
+	warned := logs.Lines("an ask whose stored value does not decode is left out of the issue's open questions")
+	if warned == "" {
+		t.Fatalf("the read that left out the ask %s logged no warning naming it", broken)
+	}
+	for line := range strings.Lines(warned) {
+		if !strings.Contains(line, "level=WARN") || !strings.Contains(line, "ask="+broken) || !strings.Contains(line, "issue="+issue.Key) ||
+			!strings.Contains(line, "decode its author") || strings.Contains(line, fine) {
+			t.Errorf("the read logged %q, want a WARN naming the ask %s of %s and its author, and not the ask %s", line, broken, issue.Key, fine)
+		}
+	}
+}
+
+func waitForOpenQuestions(t *testing.T, handler http.Handler, key string, want int) (issueDecisions, []string) {
+	t.Helper()
+	var view issueDecisions
+	questions := testwait.Until(t, fmt.Sprintf("the issue's decisions to hold %d open questions (the questions last read)", want), func() ([]string, bool) {
+		view = readIssueDecisions(t, handler, key)
+		questions := []string{}
+		for _, question := range view.OpenQuestions {
+			questions = append(questions, question.Question)
+		}
+		return questions, len(questions) == want
+	})
+	return view, questions
+}

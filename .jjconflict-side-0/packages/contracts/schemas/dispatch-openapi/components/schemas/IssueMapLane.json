@@ -1,0 +1,28 @@
+{
+  "properties": {
+    "cards": {
+      "items": {
+        "$ref": "#/components/schemas/IssueMapCard"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "head": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueMapHead"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "head",
+    "cards"
+  ],
+  "type": "object"
+}

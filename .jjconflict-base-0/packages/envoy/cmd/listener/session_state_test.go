@@ -1,0 +1,352 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+type stateClock struct {
+	mu     sync.Mutex
+	at     time.Time
+	offset time.Duration
+}
+
+func (c *stateClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.at.IsZero() {
+		return c.at
+	}
+	return time.Now().Add(c.offset)
+}
+
+func (c *stateClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.at.IsZero() {
+		c.at = c.at.Add(d)
+		return
+	}
+	c.offset += d
+}
+
+func (c *stateClock) hold() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.at.IsZero() {
+		c.at = time.Now().Add(c.offset)
+	}
+}
+
+func streamCreatedClock(t *testing.T, client *bus.Client) *stateClock {
+	t.Helper()
+	stream, err := client.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read JetStream's creation time for the stream: %v", err)
+	}
+	return &stateClock{at: stream.Created.Truncate(time.Millisecond)}
+}
+
+func stalledSessionsRig(t *testing.T) (*listenerDeps, *stateClock) {
+	t.Helper()
+	return stalledSessionsRigOn(t, testnats.URL(t))
+}
+
+func stalledSessionsRigOn(t *testing.T, uri string, options ...bus.ConnectOption) (*listenerDeps, *stateClock) {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)...)
+	if err != nil {
+		t.Fatalf("connect the bus: %v", err)
+	}
+	bustest.Fixture(client.Conn)
+	t.Cleanup(client.Close)
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(client.RequestWait()))
+	if err != nil {
+		t.Fatalf("open the interest registry: %v", err)
+	}
+	waitForRegistry(t, registry)
+	now := streamCreatedClock(t, client)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
+		session.WithSessionReplicas(1),
+		session.WithSessionTTL(time.Hour),
+		session.WithSessionClock(now.Now),
+		session.WithSessionLiveWindow(time.Minute),
+		session.WithSessionGoneHorizon(2*time.Minute),
+		session.WithSessionRequestWait(client.RequestWait()))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	waitForSessions(t, sessions)
+	return holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions}), now
+}
+
+func register(t *testing.T, d *listenerDeps, sessionID string, entry session.SessionEntry) int64 {
+	t.Helper()
+	if err := d.sessions.Put(sessionID, entry); err != nil {
+		t.Fatalf("register %s: %v", sessionID, err)
+	}
+	stored, state := d.sessions.Lookup(sessionID)
+	if state != session.Live {
+		t.Fatalf("%s just registered reads %s, want live", sessionID, state)
+	}
+	return stored.UpdatedAt
+}
+
+func TestAStalledSessionIsListedOnlyWhenTheCallerAsksForTheUnresponsiveOnes(t *testing.T) {
+	t.Parallel()
+	d, now := stalledSessionsRig(t)
+	stalledAt := register(t, d, "ses_stalled", session.SessionEntry{MachineID: "test-machine", Dir: "/test/stalled", SelfSubscribed: true})
+	now.advance(90 * time.Second)
+	register(t, d, "ses_live", session.SessionEntry{MachineID: "test-machine", Dir: "/test/live", SelfSubscribed: true})
+
+	listed := func(query string) []listenerwire.SessionInfo {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		sessionsHandler(d.registry, d.sessions, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions"+query, nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("GET /v1/sessions%s: status %d, body %s", query, recorder.Code, recorder.Body.String())
+		}
+		var rows []listenerwire.SessionInfo
+		if err := json.Unmarshal(recorder.Body.Bytes(), &rows); err != nil {
+			t.Fatalf("decode GET /v1/sessions%s: %v", query, err)
+		}
+		return rows
+	}
+
+	live := listed("")
+	if len(live) != 1 || live[0].SessionID != "ses_live" || live[0].State != session.Live {
+		t.Fatalf("the default listing = %+v, want only ses_live, live", live)
+	}
+	both := listed("?include=unresponsive")
+	if len(both) != 2 {
+		t.Fatalf("the listing with the unresponsive rows = %+v, want both sessions", both)
+	}
+	stalled := both[1]
+	if both[0].SessionID == "ses_stalled" {
+		stalled = both[0]
+	}
+	if stalled.SessionID != "ses_stalled" || stalled.State != session.Unresponsive || stalled.LastSeen != stalledAt {
+		t.Fatalf("the stalled row = %+v, want ses_stalled unresponsive, last seen %d", stalled, stalledAt)
+	}
+}
+
+func TestTheRegistryRouteAnswersAStalledSessionOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
+	d, now := stalledSessionsRig(t)
+	stalledAt := register(t, d, "ses_stalled", session.SessionEntry{MachineID: "test-machine", Dir: "/test/stalled", SelfSubscribed: true})
+	now.advance(90 * time.Second)
+
+	refused := httptest.NewRecorder()
+	sessionEntryHandler(d).ServeHTTP(refused, httptest.NewRequest(http.MethodGet, "/v1/registry/ses_stalled", nil))
+	if refused.Code != http.StatusNotFound {
+		t.Fatalf("GET /v1/registry/ses_stalled: status %d, body %s; want 404", refused.Code, refused.Body.String())
+	}
+	var refusal listenerwire.NoLiveSessionRefusal
+	if err := json.Unmarshal(refused.Body.Bytes(), &refusal); err != nil {
+		t.Fatalf("decode the refusal %s: %v", refused.Body.String(), err)
+	}
+	if refusal.Error != contracts.NoLiveSession+" ses_stalled" {
+		t.Fatalf("the refusal reads %q, want the kept prefix and nothing after it", refusal.Error)
+	}
+	if refusal.State != session.Unresponsive || refusal.LastSeen != stalledAt {
+		t.Fatalf("the refusal = %+v, want state unresponsive and last seen %d", refusal, stalledAt)
+	}
+
+	asked := httptest.NewRecorder()
+	sessionEntryHandler(d).ServeHTTP(asked, httptest.NewRequest(http.MethodGet, "/v1/registry/ses_stalled?include=unresponsive", nil))
+	if asked.Code != http.StatusOK {
+		t.Fatalf("GET /v1/registry/ses_stalled?include=unresponsive: status %d, body %s; want 200", asked.Code, asked.Body.String())
+	}
+	var info listenerwire.SessionInfo
+	if err := json.Unmarshal(asked.Body.Bytes(), &info); err != nil {
+		t.Fatalf("decode the answer %s: %v", asked.Body.String(), err)
+	}
+	if info.SessionID != "ses_stalled" || info.State != session.Unresponsive || info.LastSeen != stalledAt {
+		t.Fatalf("the answer = %+v, want ses_stalled unresponsive, last seen %d", info, stalledAt)
+	}
+}
+
+func TestLookupsAndAReaperPassLeaveAStalledHoldersRoleClaimExactlyAsItWas(t *testing.T) {
+	t.Parallel()
+	d, now := stalledSessionsRig(t)
+	const (
+		role   = "reviewer"
+		holder = "ses_stalled_holder"
+	)
+	stalledAt := register(t, d, holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
+	claimRoles(t, d.registry, holder, role)
+	claimed, err := d.registry.RoleClaim(context.Background(), role)
+	if err != nil {
+		t.Fatalf("read the seeded claim: %v", err)
+	}
+	now.advance(90 * time.Second)
+
+	for attempt := range 5 {
+		recorder := httptest.NewRecorder()
+		roleGetHandler(d, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/roles/"+role, nil))
+		if recorder.Code != http.StatusNotFound {
+			t.Fatalf("lookup %d: status %d, body %s; want 404", attempt, recorder.Code, recorder.Body.String())
+		}
+		var answer listenerwire.RoleRefusal
+		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+			t.Fatalf("decode lookup %d's answer %s: %v", attempt, recorder.Body.String(), err)
+		}
+		if answer.Reason != roles.Lapsed || answer.Holder != holder || answer.HolderState != session.Unresponsive {
+			t.Fatalf("lookup %d answered %+v, want holder_lapsed naming %s as unresponsive", attempt, answer, holder)
+		}
+		if answer.ClaimReleased == nil || *answer.ClaimReleased {
+			t.Fatalf("lookup %d answered claim_released %v, want false: a lookup releases nothing", attempt, answer.ClaimReleased)
+		}
+		if answer.LastSeen == nil || *answer.LastSeen != stalledAt {
+			t.Fatalf("lookup %d answered last_seen %v, want the holder's last registration %d", attempt, answer.LastSeen, stalledAt)
+		}
+	}
+
+	live, _ := d.sessions.Windows()
+	logger := logging.New("test")
+	reap := func() (store.RoleClaimSweep, error) {
+		return d.registry.ReapRoleClaims(context.Background(), func(sessionID string) bool {
+			return roleHolderMayBeLive(logger, clock.Real(), d.sessions, sessionID)
+		}, live, 0)
+	}
+	now.advance(30 * time.Second)
+	sweep, err := reap()
+	if err != nil || sweep.Reaped != 0 {
+		t.Fatalf("the role reaper released %+v, %v; want none while the holder is only unresponsive", sweep, err)
+	}
+	after, err := d.registry.RoleClaim(context.Background(), role)
+	if err != nil {
+		t.Fatalf("read the claim after the lookups and the pass: %v", err)
+	}
+	if after.HolderSessionID != holder || after.ClaimedAt != claimed.ClaimedAt {
+		t.Fatalf("the claim at the gone horizon = %+v, want %+v, untouched", after, claimed)
+	}
+	now.advance(time.Millisecond)
+	if sweep, err := reap(); err != nil || sweep.Reaped != 1 {
+		t.Fatalf("the pass 1 ms past the gone horizon released %+v, %v; want one claim freed", sweep, err)
+	}
+	if claim, err := d.registry.RoleClaim(context.Background(), role); err != nil || claim.HolderSessionID != "" {
+		t.Fatalf("the claim past the gone horizon = %+v, %v; want no holder", claim, err)
+	}
+}
+
+func TestASendIsStoredForAStalledSessionAndRefusedForAGoneOne(t *testing.T) {
+	t.Parallel()
+	d, now := stalledSessionsRig(t)
+	const sessionID = "ses_stalled_recipient"
+	registeredAt := register(t, d, sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
+	now.advance(90 * time.Second)
+
+	send := func() *httptest.ResponseRecorder {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		body := fmt.Sprintf(`{"target_session":%q,"source":"agent","source_session":"ses_sender","message":"are you there?"}`, sessionID)
+		sendHandler(d, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(body)))
+		return recorder
+	}
+
+	accepted := send()
+	if accepted.Code != http.StatusOK {
+		t.Fatalf("send to a stalled self-subscribed session: status %d, body %s; want 200", accepted.Code, accepted.Body.String())
+	}
+	var answer listenerwire.SendResponse
+	if err := json.Unmarshal(accepted.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode the send answer %s: %v", accepted.Body.String(), err)
+	}
+	if answer.RecipientState != session.Unresponsive || answer.LastSeen != registeredAt {
+		t.Fatalf("the send answer = %+v, want recipient_state unresponsive and last_seen %d", answer, registeredAt)
+	}
+
+	now.advance(2 * time.Minute)
+	refused := send()
+	if refused.Code != http.StatusNotFound {
+		t.Fatalf("send to a gone session: status %d, body %s; want 404", refused.Code, refused.Body.String())
+	}
+	var refusal listenerwire.NoLiveSessionRefusal
+	if err := json.Unmarshal(refused.Body.Bytes(), &refusal); err != nil {
+		t.Fatalf("decode the refusal %s: %v", refused.Body.String(), err)
+	}
+	if refusal.Error != contracts.NoLiveSession+" "+sessionID {
+		t.Fatalf("the refusal reads %q, want the kept prefix naming the session", refusal.Error)
+	}
+	if refusal.State != session.Gone || refusal.LastSeen != registeredAt {
+		t.Fatalf("the refusal = %+v, want state gone and the session's last registration %d", refusal, registeredAt)
+	}
+}
+
+func TestARefusalThatCannotNameTheLastRegistrationSaysSo(t *testing.T) {
+	t.Parallel()
+	d, _ := stalledSessionsRig(t)
+	const sessionID = "ses_reaped_before_the_restart"
+
+	recorder := httptest.NewRecorder()
+	body := fmt.Sprintf(`{"target_session":%q,"source":"agent","source_session":"ses_sender","message":"are you there?"}`, sessionID)
+	sendHandler(d, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(body)))
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("send to a session the listener holds nothing for: status %d, body %s; want 404", recorder.Code, recorder.Body.String())
+	}
+	var refusal listenerwire.NoLiveSessionRefusal
+	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
+		t.Fatalf("decode the refusal %s: %v", recorder.Body.String(), err)
+	}
+	if !strings.HasPrefix(refusal.Error, contracts.NoLiveSession+" "+sessionID) {
+		t.Fatalf("the refusal reads %q, want the kept prefix naming the session", refusal.Error)
+	}
+	if refusal.LastSeen != 0 {
+		t.Fatalf("the refusal names last_seen %d, so this listener can name the time; this test is about the refusal that cannot", refusal.LastSeen)
+	}
+	said := strings.ToLower(refusal.Error)
+	names := strings.Contains(said, "last seen") || strings.Contains(said, "last registration") || strings.Contains(said, "last registered")
+	unknown := strings.Contains(said, "unknown") || strings.Contains(said, "not know") || strings.Contains(said, "no record")
+	if !names || !unknown {
+		t.Fatalf("the refusal reads %q and says nothing about this listener not knowing when %s last registered", refusal.Error, sessionID)
+	}
+}
+
+func TestHealthzReportsTheSessionMaxAgeInUseAndFollowsAChangeWithinOnePass(t *testing.T) {
+	t.Parallel()
+	d, _ := stalledSessionsRig(t)
+	maxAge := func() string {
+		t.Helper()
+		value := sessionHealthFields(d.sessions).SessionMaxAge
+		if value == "" {
+			t.Fatalf("/healthz carries no session_max_age: %+v", sessionHealthFields(d.sessions))
+		}
+		return value
+	}
+	if got := maxAge(); got != time.Hour.String() {
+		t.Fatalf("session_max_age = %s, want the %s the bucket was opened with", got, time.Hour)
+	}
+
+	js, err := d.client.Conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	if _, err := bus.SetKeyValueMaxAge(t.Context(), d.client.Conn, js, bus.SessionBucket, 90*time.Minute); err != nil {
+		t.Fatalf("another process raising the bucket's maximum age: %v", err)
+	}
+	d.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{})
+	if got, want := maxAge(), (90 * time.Minute).String(); got != want {
+		t.Fatalf("session_max_age after one pass = %s, want the %s another process set", got, want)
+	}
+}

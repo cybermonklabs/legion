@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `envoy-infra:gcp:ClusteredNatsHub` refuses a `catchup.identity` that the role chain's builder
+  refuses, as `envoy-catchup` does at its start: one over 1,973 bytes, or one holding Unicode white
+  space, a control character or invalid UTF-8, beside the dots, wildcards and ASCII white space it
+  refused before. Such an identity rendered a Deployment whose pods exit at start.
+time: 2026-12-25T07:00:03Z
+custom:
+    Issue: INFRA-8632

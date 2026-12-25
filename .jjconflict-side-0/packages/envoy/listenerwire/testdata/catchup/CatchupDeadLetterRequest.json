@@ -1,0 +1,148 @@
+{
+  "description": "A permanent refusal's request: the refused copy's mailbox sequence, the stream identity that sequence counts in, the copy's stored time, the reason and an optional detail.",
+  "type": "CatchupDeadLetterRequest",
+  "valid": [
+    {
+      "name": "an agent-input refusal with its case",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1187,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"agent_input_refused\",\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "a refusal with no detail",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"host_refused\"}"
+    },
+    {
+      "name": "a detail of multi-byte text",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1187,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"host-refused\",\"detail\":\"Le message est illisible: \\\"x\\\"\"}"
+    },
+    {
+      "name": "a stored time on a whole second",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"2026-12-25T16:13:20Z\",\"reason\":\"host_refused\"}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"r\"} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"r\"}"
+    },
+    {
+      "name": "a request id of 31 characters",
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"r\"}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"r\"}"
+    },
+    {
+      "name": "a request id that is a number",
+      "value": "{\"request_id\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"r\"}"
+    },
+    {
+      "name": "a request id of null",
+      "value": "{\"request_id\":null,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"r\"}"
+    },
+    {
+      "name": "a request id with an escaped lone surrogate",
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"r\"}"
+    },
+    {
+      "name": "no mailbox stream identity",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1187,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"agent_input_refused\",\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "an empty mailbox stream identity",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"\",\"mailbox_seq\":1187,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"agent_input_refused\",\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "a mailbox stream identity that is a number",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":7,\"mailbox_seq\":1187,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"agent_input_refused\",\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "a mailbox stream identity past its bound",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\",\"mailbox_seq\":1187,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"agent_input_refused\",\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "mailbox_seq 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":0,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"agent_input_refused\",\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "a reason in upper case",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1187,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"Refused\",\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "a reason past its bound",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1187,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"reeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "a reason opened by a digit",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1187,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"1refused\",\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "an empty detail",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1187,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"agent_input_refused\",\"detail\":\"\"}"
+    },
+    {
+      "name": "a detail holding a line feed",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1187,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"agent_input_refused\",\"detail\":\"a\\nb\"}"
+    },
+    {
+      "name": "a detail past its bound",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1187,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"agent_input_refused\",\"detail\":\"ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"}"
+    },
+    {
+      "name": "no reason",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\"}"
+    },
+    {
+      "name": "an empty reason",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1187,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"\",\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "a reason holding a dot",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1187,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":\"rate.limited\",\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "a reason that is the JSON value true",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1187,\"stored_at\":\"2026-12-25T16:13:20.117206123Z\",\"reason\":true,\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "no stored time",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"reason\":\"host_refused\"}"
+    },
+    {
+      "name": "a stored time with a trailing zero",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"2026-12-25T16:13:20.110Z\",\"reason\":\"host_refused\"}"
+    },
+    {
+      "name": "a stored time with ten digits of fraction",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"2026-12-25T16:13:20.1172061234Z\",\"reason\":\"host_refused\"}"
+    },
+    {
+      "name": "a stored time with an offset",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"2026-12-25T17:13:20.117206123+01:00\",\"reason\":\"host_refused\"}"
+    },
+    {
+      "name": "Go's zero stored time",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":\"0001-01-01T00:00:00Z\",\"reason\":\"host_refused\"}"
+    },
+    {
+      "name": "a stored time that is a number",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_seq\":1,\"stored_at\":1766679200117206123,\"reason\":\"host_refused\"}"
+    }
+  ]
+}

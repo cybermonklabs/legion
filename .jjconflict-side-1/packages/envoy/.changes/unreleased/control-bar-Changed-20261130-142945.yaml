@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Dispatch uses one control bar for search, filters, view choices and actions. The bar stays on one line.
+  On phones, the Inbox puts its controls in Options and uses the same space for row selection.
+time: 2026-11-30T14:29:45Z
+custom:
+  Issue: control-bar

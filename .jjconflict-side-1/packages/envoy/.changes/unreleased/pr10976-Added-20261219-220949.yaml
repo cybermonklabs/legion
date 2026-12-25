@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Three public packages for tests outside Envoy's and the broker's internal trees: `cipherwire`
+  holds the broker's `RelayedDeadline`, the bound of the two routes Dispatch relays, and its
+  `CallerMargin`, how far below a caller's timeout such a bound ends; `webhooktest` forwards the
+  listener's GitHub webhook handler with the default body budget; and `envoyjsontest` reads the
+  envoy.json fixture set that `natstail` and Dispatch's config loader are both held to. The
+  first two are aliases or forwarders of the internal package, which stays the one definition.
+time: 2026-12-19T22:09:49Z
+custom:
+  Issue: pr10976

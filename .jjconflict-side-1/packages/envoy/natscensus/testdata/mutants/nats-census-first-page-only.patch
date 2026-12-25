@@ -1,0 +1,14 @@
+# nats-census-first-page-only: the census stops paging a server's CONNZ after its first page.
+# package: ./natscensus/
+# must fail: TestTheCensusPagesPastOnePage
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -312,7 +312,7 @@
+ 				listed = append(listed, c)
+ 			}
+ 		}
+-		if offset+p.count == p.total {
++		if offset+p.count == p.total || page == 0 {
+ 			return listed, nil
+ 		}
+ 		previous = p.connections

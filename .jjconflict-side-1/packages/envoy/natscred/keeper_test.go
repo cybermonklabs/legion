@@ -1,0 +1,140 @@
+package natscred_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
+)
+
+func statusListeners(t *testing.T, nc *nats.Conn) int {
+	t.Helper()
+	listeners := reflect.ValueOf(nc).Elem().FieldByName("statListeners")
+	require.True(t, listeners.IsValid(), "nats.Conn holds no statListeners: read nats.go's status listeners again")
+	count := 0
+	for iter := listeners.MapRange(); iter.Next(); {
+		count += iter.Value().Len()
+	}
+	return count
+}
+
+func keepUntilEnded(ctx context.Context, keeper natscred.Keeper, nc *nats.Conn) <-chan struct{} {
+	kept := make(chan struct{})
+	go func() {
+		defer close(kept)
+		keeper.Keep(ctx, nc)
+	}()
+	return kept
+}
+
+func requireEnded(t *testing.T, kept <-chan struct{}, why string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	select {
+	case <-kept:
+	case <-ctx.Done():
+		t.Fatalf("the keeper still runs two seconds after %s", why)
+	}
+}
+
+func TestAKeeperEndsWhenItsConnectionCloses(t *testing.T) {
+	_, url := testnats.Start(t)
+
+	t.Run("a service's keeper waiting for its renewal, closed with its ClosedCB cleared", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "token")
+		fake := clocktest.New(time.Now())
+		token := platformToken(daemonAccount, fake.Now().Add(time.Hour))
+		require.NoError(t, os.WriteFile(file, []byte(token), 0o600))
+		option, keeper := natscred.ServiceOn(natscred.ServiceFile(file, "NATS_SERVICE_TOKEN_FILE"), fake)
+		nc, err := connect(t, url, option)
+		require.NoError(t, err)
+		before := statusListeners(t, nc)
+		kept := keepUntilEnded(t.Context(), keeper, nc)
+		fake.AwaitArmedAt(t, "the keeper's wait for its token's renewal", renewalOf(t, token))
+		require.Equal(t, before+1, statusListeners(t, nc), "the keeper registered no status listener: this row cannot see one given back")
+		nc.SetClosedHandler(nil)
+		nc.Close()
+		requireEnded(t, kept, "its connection closed")
+		require.Equal(t, before, statusListeners(t, nc), "the keeper left its status listener on the connection")
+	})
+
+	t.Run("a session's keeper closed inside a renewal call", func(t *testing.T) {
+		nc, err := connect(t, url)
+		require.NoError(t, err)
+		presented := &cipherclient.Token{AccessToken: "presented-not-a-secret", Expiry: time.Now().Add(15 * time.Minute)}
+		inRenewal, release := make(chan struct{}), make(chan struct{})
+		testCtx := t.Context()
+		run := func(ctx context.Context, onToken func(context.Context, *cipherclient.Token) error) error {
+			close(inRenewal)
+			select {
+			case <-release:
+			case <-testCtx.Done():
+				return testCtx.Err()
+			}
+			if err := onToken(ctx, presented); err != nil {
+				return err
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		before := statusListeners(t, nc)
+		kept := keepUntilEnded(t.Context(), natscred.SessionKeeper(run, halfLeft, presented), nc)
+		testwait.Receive(t, "the session keeper to start renewing", inRenewal)
+		require.Equal(t, before+1, statusListeners(t, nc), "the keeper registered no status listener: this row cannot see one given back")
+		nc.Close()
+		close(release)
+		requireEnded(t, kept, "its connection closed during a renewal")
+		require.Equal(t, before, statusListeners(t, nc), "the keeper left its status listener on the connection")
+	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAKeeperThatEndsOnItsOwnGivesBackItsStatusListener(t *testing.T) {
+	_, url := testnats.Start(t)
+	presented := &cipherclient.Token{AccessToken: "presented-not-a-secret", Expiry: time.Now().Add(15 * time.Minute)}
+	for _, row := range []struct {
+		name string
+		end  func(cancel context.CancelFunc, release chan struct{})
+	}{
+		{"its context ended", func(cancel context.CancelFunc, _ chan struct{}) { cancel() }},
+		{"its renewal loop ended", func(_ context.CancelFunc, release chan struct{}) { close(release) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			nc, err := connect(t, url)
+			require.NoError(t, err)
+			inRenewal, release := make(chan struct{}), make(chan struct{})
+			run := func(ctx context.Context, _ func(context.Context, *cipherclient.Token) error) error {
+				close(inRenewal)
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-release:
+					return errors.New("the broker refused the session for good")
+				}
+			}
+			before := statusListeners(t, nc)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			kept := keepUntilEnded(ctx, natscred.SessionKeeper(run, halfLeft, presented), nc)
+			<-inRenewal
+			require.Equal(t, before+1, statusListeners(t, nc), "the keeper registered no status listener: this row cannot see one given back")
+			row.end(cancel, release)
+			requireEnded(t, kept, "it was ended")
+			require.True(t, nc.IsConnected(), "the connection closed: this row is the keeper ending on its own")
+			require.Equal(t, before, statusListeners(t, nc), "the keeper ended and left its status listener on the open connection")
+		})
+	}
+}

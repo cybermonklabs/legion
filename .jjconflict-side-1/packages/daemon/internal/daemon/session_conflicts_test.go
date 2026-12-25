@@ -1,0 +1,485 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+type conflictRow struct {
+	token                claim.Token
+	issue, session, file string
+	state                supervise.ClaimState
+}
+
+func seedConflicts(t *testing.T, dsn, project string, rows []conflictRow, holds string, args ...any) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := testpg.OpenStore(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	migrateTestStore(t, ctx, dsn, st)
+	for i, row := range rows {
+		c := earlierBootClaim(project, row.token, row.issue, row.session, row.state, i+1)
+		c.SessionFile = row.file
+		if row.state == supervise.StateQueued {
+			c.Generation = 0
+			c.Locator = nil
+		}
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatalf("record %s: %v", row.token, err)
+		}
+	}
+	if holds != "" {
+		if _, err := st.Pool().Exec(ctx, `insert into claim_sessions (project, kind, name, claim) values `+holds, args...); err != nil {
+			t.Fatalf("record the holds: %v", err)
+		}
+	}
+}
+
+func heldFor(t *testing.T, dsn, project string, kind supervise.HoldKind, name string) (claim.Token, bool) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := testpg.OpenStore(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var holder string
+	err = st.Pool().QueryRow(ctx, `select claim from claim_sessions where project = $1 and kind = $2 and name = $3`,
+		project, string(kind), name).Scan(&holder)
+	if err != nil {
+		return "", false
+	}
+	return claim.Token(holder), true
+}
+
+func projectTokens(t *testing.T, project string) func(issue string, role claim.Role) claim.Token {
+	return func(issue string, role claim.Role) claim.Token {
+		t.Helper()
+		tok, err := claim.NewToken(project, issue, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+}
+
+func TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	cfg.LaunchFailureLimit = 1
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := projectTokens(t, project)
+	first, second, busy := token("LEGION-901", claim.RoleImplementer), token("LEGION-902", claim.RoleImplementer), token("LEGION-903", claim.RoleImplementer)
+	queued, own := token("LEGION-904", claim.RoleArchitect), token("LEGION-901", claim.RoleTester)
+	const twice = "ses_twice'; update claim_sessions set claim = 'x' where project = 'no-such-project'; --"
+
+	seedConflicts(t, cfg.PostgresDSN, project, []conflictRow{
+		{first, "LEGION-901", twice, "/sessions/a/shared.jsonl", supervise.StateIdle},
+		{second, "LEGION-902", twice, "/sessions/b/shared.jsonl", supervise.StateIdle},
+		{busy, "LEGION-903", twice, "/sessions/3.jsonl", supervise.StateWorking},
+		{queued, "LEGION-904", twice, "/sessions/5.jsonl", supervise.StateQueued},
+		{own, "LEGION-901", "ses_own", "/sessions/4.jsonl", supervise.StateIdle},
+	},
+		`($1, 'session', $2, ''), ($1, 'file-name', 'shared.jsonl', ''), ($1, 'session', 'ses_own', $3)`,
+		project, twice, string(own))
+
+	rt := fake.NewRuntime()
+	logs := &syncBuffer{}
+	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
+
+	for _, tok := range []claim.Token{first, second} {
+		if got := d.claim(tok); got.State != string(supervise.StateSuspended) || got.SuspendedBy != string(supervise.SuspendedByOperator) {
+			t.Errorf("%s, whose session is held for no claim, is %s suspended by %q after the boot; want it suspended by the operator's suspend",
+				tok, got.State, got.SuspendedBy)
+		}
+	}
+	if got := d.claim(busy); got.State != string(supervise.StateWorking) || !got.SuspensionHeld {
+		t.Errorf("%s, in a turn with its session held for no claim, is %s holding a suspension %t after the boot; want the boot to have served with its suspension held for the turn",
+			busy, got.State, got.SuspensionHeld)
+	}
+	released := testwait.Until(t, string(queued)+" released from launch_uncertain by the boot's relaunch pass", func() (string, bool) {
+		state := d.claim(queued).State
+		return state, state != string(supervise.StateLaunchUncertain)
+	})
+	if released != string(supervise.StateQueued) {
+		t.Errorf("%s, queued with its session held for no claim, is %s after the boot; want it left queued, in no state a suspension reaches", queued, released)
+	}
+	if got := d.claim(own); got.State != string(supervise.StateIdle) {
+		t.Errorf("%s, which holds its own session, is %s after the boot, want it idle as it was", own, got.State)
+	}
+	for _, call := range rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim != own {
+			t.Errorf("the boot launched %s (%s), whose session is held for no claim", call.Spec.Claim, call.Method)
+		}
+	}
+	stops := map[claim.Token]int{}
+	for _, call := range rt.CallsOf("Suspend") {
+		stops[call.Locator.Claim]++
+	}
+	if stops[first] != 1 || stops[second] != 1 || stops[own] != 0 {
+		t.Errorf("the boot stopped the processes %v, want %s's and %s's once each, though they share two names, and not %s's", stops, first, second, own)
+	}
+	var reasons []string
+	for _, l := range loggedLines(t, logs.String(), "supervise: suspended") {
+		if reason, _ := l["reason"].(string); strings.HasPrefix(reason, "session name not its own: ") {
+			reasons = append(reasons, reason)
+		}
+	}
+	named := map[string]bool{"session name not its own: session " + twice: true, "session name not its own: file-name shared.jsonl": true}
+	if len(reasons) != 2 || !named[reasons[0]] || !named[reasons[1]] {
+		t.Errorf("the boot's suspensions gave the reasons %q, want one for each of %s and %s, naming a name they share", reasons, first, second)
+	}
+
+	lines := loggedLines(t, logs.String(), "recorded by claims that do not hold it")
+	if len(lines) != 2 {
+		t.Fatalf("the boot logged %d lines naming a name held for none, want 2: %v", len(lines), lines)
+	}
+	byName := map[string]map[string]any{}
+	for _, line := range lines {
+		name, _ := line["name"].(string)
+		byName[name] = line
+	}
+	line := byName[twice]
+	claims, _ := line["claims"].([]any)
+	settle := "update claim_sessions set claim = '<token>' where project = E'" + project +
+		"' and kind = E'session' and name = E'" + strings.ReplaceAll(twice, "'", "''") + "' and claim = ''" +
+		" and '<token>' in (E'" + string(first) + "', E'" + string(second) + "', E'" + string(busy) + "', E'" + string(queued) + "')"
+	if line["level"] != "ERROR" || line["kind"] != "session" || line["holder"] != "none" || len(claims) != 4 ||
+		claims[0] != string(first) || claims[1] != string(second) || claims[2] != string(busy) || claims[3] != string(queued) || line["settle"] != settle {
+		t.Errorf("the boot logged %v, want an error naming the session %q held for none, %s, %s, %s and %s, and the statement that settles it, %q",
+			line, twice, first, second, busy, queued, settle)
+	}
+	if line := byName["shared.jsonl"]; line["kind"] != "file-name" || len(line["claims"].([]any)) != 2 {
+		t.Errorf("the boot logged %v for the shared file name, want the file-name kind and %s and %s", line, first, second)
+	}
+
+	launches := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume"))
+	status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: "LEGION-904", Issue: "LEGION-904", Role: claim.RoleArchitect}, true)
+	if got := d.claim(queued); got.State != string(supervise.StateFailed) {
+		t.Errorf("%s, launched with its session held for no claim, is %s (the spawn answered %d %s); want it failed at its launch budget", queued, got.State, status, body)
+	}
+	if got := d.claim(queued).LastStartFailure; !strings.Contains(got, "is recorded for another claim of this daemon") {
+		t.Errorf("%s's last start failure is %q, want the hold's refusal", queued, got)
+	}
+	if got := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume")); got != launches {
+		t.Errorf("the queued claim's launch reached the runtime %d times, want none: it was refused before anything started", got-launches)
+	}
+
+	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	logged, _ := line["settle"].(string)
+	for _, run := range []struct {
+		token claim.Token
+		moved int64
+	}{{own, 0}, {first, 1}, {second, 0}} {
+		tag, err := st.Pool().Exec(context.Background(), strings.ReplaceAll(logged, "<token>", string(run.token)))
+		if err != nil || tag.RowsAffected() != run.moved {
+			t.Errorf("the settle statement run for %s moved %d rows (%v), want %d", run.token, tag.RowsAffected(), err, run.moved)
+		}
+	}
+	if holder, ok := heldFor(t, cfg.PostgresDSN, project, supervise.HoldSessionID, twice); !ok || holder != first {
+		t.Errorf("after both runs of the settle statement %q is held for %q, want %s, the claim the first run recorded", twice, holder, first)
+	}
+}
+
+func TestABootSuspendsAClaimRecordingANameNoRowCanHold(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := projectTokens(t, project)
+	longID, unclean, own := token("LEGION-921", claim.RoleImplementer), token("LEGION-922", claim.RoleImplementer), token("LEGION-923", claim.RoleImplementer)
+	long := strings.Repeat("s", claim.MaxSessionNameBytes+45)
+	const uncleanFile = "/sessions/2026-11-16T00-00-00-000Z_ses_922.jsonl/.."
+	seedConflicts(t, cfg.PostgresDSN, project, []conflictRow{
+		{longID, "LEGION-921", long, "/sessions/921.jsonl", supervise.StateIdle},
+		{unclean, "LEGION-922", "ses_922", uncleanFile, supervise.StateIdle},
+		{own, "LEGION-923", "ses_own", "/sessions/923.jsonl", supervise.StateIdle},
+	}, "")
+
+	rt := fake.NewRuntime()
+	logs := &syncBuffer{}
+	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
+
+	for _, tok := range []claim.Token{longID, unclean} {
+		if got := d.claim(tok); got.State != string(supervise.StateSuspended) || got.SuspendedBy != string(supervise.SuspendedByOperator) {
+			t.Errorf("%s, which records a name no row can hold, is %s suspended by %q after the boot; want it suspended by the operator's suspend",
+				tok, got.State, got.SuspendedBy)
+		}
+	}
+	if got := d.claim(own); got.State != string(supervise.StateIdle) {
+		t.Errorf("%s, which holds its own session, is %s after the boot, want it idle as it was", own, got.State)
+	}
+	lines := loggedLines(t, logs.String(), "a session name this daemon cannot hold")
+	named := map[string]bool{}
+	for _, line := range lines {
+		claims, _ := line["claims"].([]any)
+		if line["level"] != "ERROR" || line["holder"] != "none" || line["settle"] != nil || len(claims) != 1 {
+			t.Errorf("the boot logged %v, want an error naming one claim, held for none, with no statement to settle it", line)
+			continue
+		}
+		named[claims[0].(string)+" "+line["kind"].(string)] = true
+	}
+	if !named[string(longID)+" session"] || !named[string(unclean)+" file-name"] || len(named) != 2 {
+		t.Errorf("the boot named %v, want %s's session id and %s's session file", named, longID, unclean)
+	}
+}
+
+func TestABootThatCannotStopAClaimStillServes(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := projectTokens(t, project)
+	first, second := token("LEGION-931", claim.RoleImplementer), token("LEGION-932", claim.RoleImplementer)
+	const twice = "ses_twice_931"
+	seedConflicts(t, cfg.PostgresDSN, project, []conflictRow{
+		{first, "LEGION-931", twice, "/sessions/931.jsonl", supervise.StateIdle},
+		{second, "LEGION-932", twice, "/sessions/932.jsonl", supervise.StateIdle},
+	}, `($1, 'session', $2, '')`, project, twice)
+
+	rt := fake.NewRuntime()
+	rt.FailSuspend(errors.New("the pod's container cannot be reached"))
+	logs := &syncBuffer{}
+	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
+
+	failed := map[string]bool{}
+	for _, line := range loggedLines(t, logs.String(), "does not hold failed; it is left as it is") {
+		if line["level"] == "ERROR" {
+			failed[line["claim"].(string)] = true
+		}
+	}
+	for _, tok := range []claim.Token{first, second} {
+		if !failed[string(tok)] {
+			t.Errorf("the boot logged no Error naming %s, whose stop the runtime refused", tok)
+		}
+		if got := d.claim(tok); got.State != string(supervise.StateIdle) {
+			t.Errorf("%s, whose stop the runtime refused, is %s after the boot, want it left idle as it was", tok, got.State)
+		}
+	}
+	for _, call := range rt.Calls() {
+		if call.Method == "Spawn" || call.Method == "Resume" {
+			t.Errorf("the boot launched %s (%s), whose session is held for no claim", call.Spec.Claim, call.Method)
+		}
+	}
+}
+
+func TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := projectTokens(t, project)
+	registered, idle, waiter := token("LEGION-911", claim.RoleImplementer), token("LEGION-912", claim.RoleImplementer), token("LEGION-913", claim.RoleImplementer)
+	const shared = "ses_shared"
+	seedConflicts(t, cfg.PostgresDSN, project, []conflictRow{
+		{registered, "LEGION-911", shared, "/sessions/911.jsonl", supervise.StateRegistered},
+		{idle, "LEGION-912", shared, "/sessions/912.jsonl", supervise.StateIdle},
+		{waiter, "LEGION-913", "ses_waiter", "/sessions/2026-11-16T00-00-00-000Z_a-waiter.jsonl", supervise.StateIdle},
+	}, "")
+
+	ctx := context.Background()
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.Pool().Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, 'LEGION-911', 1, 'workflow')`, project); err != nil {
+		t.Fatalf("open the registered claim's tree: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `update claims set tree_epoch = 1 where token = $1`, string(registered)); err != nil {
+		t.Fatalf("bind the registered claim to its tree's epoch: %v", err)
+	}
+	row, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = row.Rollback(ctx) }()
+	if _, err := row.Exec(ctx, `insert into claim_sessions (project, kind, name, claim) values ($1, 'file-id', 'a-waiter', $2)`,
+		project, string(waiter)); err != nil {
+		t.Fatalf("hold the waiting claim's row uncommitted: %v", err)
+	}
+	var holderPID int
+	if err := row.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holderPID); err != nil {
+		t.Fatalf("read the holding transaction's backend: %v", err)
+	}
+
+	rt := fake.NewRuntime()
+	o := fakeRuntime(rt, &built{})
+	clock := &heldClock{}
+	o.clock = clock
+	deadline := cfg.WorkerBootTimeout * time.Duration(cfg.WorkerBootRegistrationDeadlineIntervals)
+	type waited struct {
+		blocked bool
+		probe   error
+		armed   int
+		fired   int
+	}
+	result := make(chan waited, 1)
+	go func() {
+		var w waited
+		for until := time.Now().Add(time.Minute); !w.blocked && time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
+			var waiting int
+			w.probe = st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity where $1 = any(pg_blocking_pids(pid))`, holderPID).Scan(&waiting)
+			w.blocked = w.probe == nil && waiting > 0
+		}
+		if w.blocked {
+			_, w.armed = clock.armed(deadline)
+			w.fired = clock.fire(deadline)
+			for until := time.Now().Add(3 * time.Second); w.fired > 0 && len(rt.CallsOf("Resume")) == 0 && time.Now().Before(until); {
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		_ = row.Rollback(ctx)
+		result <- w
+	}()
+	d := startDaemon(t, cfg, o)
+	w := testwait.Receive(t, "the probe of the held row", result)
+	if !w.blocked {
+		t.Fatalf("no statement of the boot waited on the held row within a minute (the last probe's error: %v), so the test could not see whether a restored timer runs before the backfill", w.probe)
+	}
+	whileWaiting := w.fired
+	t.Logf("deadlines armed while the backfill waited: %d, of which fired: %d; the runtime was asked Suspend %d, Resume %d and Spawn %d times; %s is %s",
+		w.armed, whileWaiting, len(rt.CallsOf("Suspend")), len(rt.CallsOf("Resume")), len(rt.CallsOf("Spawn")), registered, d.claim(registered).State)
+	if w.armed != 0 {
+		t.Errorf("%d registration deadlines were armed while the backfill waited on its first name, want none: no machine may exist before the recorded names are held", w.armed)
+	}
+	if _, total := clock.armed(deadline); total < 1 {
+		t.Errorf("restore armed no registration deadline for %s, so the control that fires it could not reach the order this test checks", registered)
+	}
+
+	if resumes := rt.CallsOf("Resume"); len(resumes) != 0 {
+		t.Errorf("the boot resumed %d processes (a deadline fired %d times while the backfill waited), want none: %s's session is %s, which %s records too",
+			len(resumes), whileWaiting, registered, shared, idle)
+	}
+	if holder, ok := heldFor(t, cfg.PostgresDSN, project, supervise.HoldSessionID, shared); !ok || holder != "" {
+		t.Errorf("%s is held for %q (a row holds it: %t) after the boot, want it held for no claim: two claims record it", shared, holder, ok)
+	}
+	for _, tok := range []claim.Token{registered, idle} {
+		if got := d.claim(tok); got.State != string(supervise.StateSuspended) || got.SuspendedBy != string(supervise.SuspendedByOperator) {
+			t.Errorf("%s, whose session %s two claims record, is %s suspended by %q after the boot; want it suspended by the operator's suspend",
+				tok, shared, got.State, got.SuspendedBy)
+		}
+	}
+}
+
+func TestABootHoldsWhatARolledBackDaemonRecorded(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := projectTokens(t, project)
+	window, holder, taker := token("LEGION-905", claim.RoleImplementer), token("LEGION-906", claim.RoleImplementer), token("LEGION-907", claim.RoleImplementer)
+	loser := token("LEGION-908", claim.RoleImplementer)
+
+	seedConflicts(t, cfg.PostgresDSN, project, []conflictRow{
+		{window, "LEGION-905", "ses_window", "/sessions/6.jsonl", supervise.StateIdle},
+		{holder, "LEGION-906", "ses_taken", "/sessions/7.jsonl", supervise.StateIdle},
+		{taker, "LEGION-907", "ses_taken", "/sessions/8.jsonl", supervise.StateIdle},
+		{loser, "LEGION-908", "ses_loser_fresh", "/sessions/9.jsonl", supervise.StateIdle},
+	}, `($1, 'session', 'ses_taken', $2), ($1, 'session', 'ses_lost', $2)`, project, string(holder))
+	abandonSession(t, cfg.PostgresDSN, loser, "ses_lost")
+
+	rt := fake.NewRuntime()
+	logs := &syncBuffer{}
+	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
+
+	if got, held := heldFor(t, cfg.PostgresDSN, project, supervise.HoldSessionID, "ses_window"); !held || got != window {
+		t.Errorf("ses_window is held for %q (a row %t) after the boot; want it held for %s, the one claim recording it", got, held, window)
+	}
+	if got, held := heldFor(t, cfg.PostgresDSN, project, supervise.HoldFileName, "8.jsonl"); !held || got != taker {
+		t.Errorf("taker's file is held for %q (a row %t) after the boot; want it held for %s", got, held, taker)
+	}
+	if got, _ := heldFor(t, cfg.PostgresDSN, project, supervise.HoldSessionID, "ses_taken"); got != holder {
+		t.Errorf("ses_taken is held for %q after the boot; want it still %s's", got, holder)
+	}
+	if got := d.claim(taker); got.State != string(supervise.StateSuspended) || got.SuspendedBy != string(supervise.SuspendedByOperator) {
+		t.Errorf("%s, which records %s's session, is %s suspended by %q after the boot; want it suspended by the operator's suspend", taker, holder, got.State, got.SuspendedBy)
+	}
+	for _, tok := range []claim.Token{window, holder, loser} {
+		if got := d.claim(tok); got.State != string(supervise.StateIdle) {
+			t.Errorf("%s is %s after the boot, want it idle as it was", tok, got.State)
+		}
+	}
+	lines := loggedLines(t, logs.String(), "recorded by claims that do not hold it")
+	if len(lines) != 1 || lines[0]["name"] != "ses_taken" || lines[0]["holder"] != string(holder) {
+		t.Errorf("the boot logged %v, want one error naming ses_taken, held by %s", lines, holder)
+	} else if settle, ok := lines[0]["settle"]; ok {
+		t.Errorf("the boot's line for ses_taken, held for %s, gives the statement %q; want none for a name held for another claim", holder, settle)
+	}
+	warned := loggedLines(t, logs.String(), "only an abandoned session records")
+	if len(warned) != 1 || warned[0]["level"] != "WARN" || warned[0]["name"] != "ses_lost" {
+		t.Errorf("the boot logged %v, want one warning naming ses_lost, which only %s's abandoned session records", warned, loser)
+	} else if abandoned, _ := warned[0]["abandoned"].([]any); len(abandoned) != 1 || abandoned[0] != string(loser) {
+		t.Errorf("the warning names %v, want %s", warned[0]["abandoned"], loser)
+	}
+	if held := loggedLines(t, logs.String(), "held session names claims recorded"); len(held) != 1 {
+		t.Errorf("the boot logged %d lines of the names it held, want 1", len(held))
+	}
+}
+
+func abandonSession(t *testing.T, dsn string, token claim.Token, session string) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := testpg.OpenStore(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.Pool().Exec(ctx, `update claims set abandoned_session = jsonb_build_object(
+		'session', $2::text, 'why', 'an operator gave the claim a new session', 'at', '2026-11-16T00:00:00Z')
+		where token = $1`, string(token), session); err != nil {
+		t.Fatalf("record %s's abandoned session: %v", token, err)
+	}
+}
+
+func earlierBootClaim(project string, token claim.Token, issue, session string, state supervise.ClaimState, n int) supervise.Claim {
+	slot, _ := token.Slot()
+	role := claim.Role(slot)
+	pane := strconv.Itoa(n)
+	return supervise.Claim{
+		Token: token, Project: project, Tree: issue, Issue: issue, Role: role, Generation: 1,
+		Session: session, SessionFile: "/sessions/" + strconv.Itoa(n) + ".jsonl",
+		Locator: &runtime.Locator{
+			Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "3100" + pane + ":90000" + pane,
+			Tmux: &runtime.TmuxLocator{Window: "@" + pane, Pane: "%" + pane},
+		},
+		State:          state,
+		BootTokenHash:  supervise.HashBootToken("boot-" + string(token)),
+		CapabilityHash: []byte{byte(n)},
+		PluginContract: api.DaemonAPIVersion(),
+	}
+}

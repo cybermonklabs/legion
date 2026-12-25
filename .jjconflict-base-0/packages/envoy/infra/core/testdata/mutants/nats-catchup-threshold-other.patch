@@ -1,0 +1,14 @@
+# nats-catchup-threshold-other: the render alone writes each export's response threshold at half the declared one, so catch-up's session export holds a threshold other than R; the declaration and its verifier keep R.
+# package: ./infra/core/
+# must fail: TestTheCatchupSessionExportAnswersThroughCLIENTS
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -102,7 +102,7 @@
+ 				export = append(export, Field{"response_type", responseTypes[e.Response.Type]})
+ 			}
+ 			if e.Response.Threshold != 0 {
+-				export = append(export, Field{"response_threshold", e.Response.Threshold.String()})
++				export = append(export, Field{"response_threshold", (e.Response.Threshold / 2).String()})
+ 			}
+ 			exports = append(exports, export)
+ 		}

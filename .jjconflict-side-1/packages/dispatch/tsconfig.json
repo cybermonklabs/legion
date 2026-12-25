@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.base.json",
+  "files": [],
+  "references": [
+    { "path": "web/tsconfig.app.json" },
+    { "path": "web/tsconfig.test.json" },
+    { "path": "web/tsconfig.scripts.json" },
+    { "path": "e2e/tsconfig.json" }
+  ]
+}

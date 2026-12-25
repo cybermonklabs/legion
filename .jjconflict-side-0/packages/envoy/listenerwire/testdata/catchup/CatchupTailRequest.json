@@ -1,0 +1,101 @@
+{
+  "description": "A tail check's request: the request id and, on a heartbeat, the progress report of the native catch-up codec, each predecessor the library handled copies of since its last report. A body ignores a field it does not know; the progress report is the native codec's, which refuses one.",
+  "type": "CatchupTailRequest",
+  "valid": [
+    {
+      "name": "a request for the registration set",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"registration_set\":true}"
+    },
+    {
+      "name": "an explicit ordinary tail request",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"registration_set\":false}"
+    },
+    {
+      "name": "the request id",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "a heartbeat's progress report of two predecessors",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"progress\":[{\"session\":\"ses_p1\",\"last_seq\":17},{\"session\":\"ses_p2\",\"last_seq\":42}]}"
+    },
+    {
+      "name": "a heartbeat's progress report of none",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"progress\":[]}"
+    },
+    {
+      "name": "a field the decoder does not know",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"later\":true}",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "a registration_set that is no boolean",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"registration_set\":1}"
+    },
+    {
+      "name": "a null registration_set",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"registration_set\":null}"
+    },
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{}"
+    },
+    {
+      "name": "a request id of 31 characters",
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\"}"
+    },
+    {
+      "name": "a request id that is a number",
+      "value": "{\"request_id\":1}"
+    },
+    {
+      "name": "a request id of null",
+      "value": "{\"request_id\":null}"
+    },
+    {
+      "name": "a request id with an escaped lone surrogate",
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "a progress report naming a predecessor twice",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"progress\":[{\"session\":\"ses_p1\",\"last_seq\":17},{\"session\":\"ses_p1\",\"last_seq\":18}]}"
+    },
+    {
+      "name": "a progress entry at sequence 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"progress\":[{\"session\":\"ses_p1\",\"last_seq\":0}]}"
+    },
+    {
+      "name": "a progress report that is an object",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"progress\":{\"session\":\"ses_p1\",\"last_seq\":17}}"
+    },
+    {
+      "name": "a progress report of null",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"progress\":null}"
+    },
+    {
+      "name": "a progress entry with a field it does not name",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"progress\":[{\"session\":\"ses_p1\",\"last_seq\":17,\"ctx\":\"x\"}]}"
+    }
+  ]
+}

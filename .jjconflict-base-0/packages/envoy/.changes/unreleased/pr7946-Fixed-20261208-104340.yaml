@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Reject malformed NATS server versions instead of accepting a numeric prefix.
+  Supported releases and valid prerelease and build forms are read as before.
+time: 2026-12-08T10:43:40Z
+custom:
+  Issue: pr7946

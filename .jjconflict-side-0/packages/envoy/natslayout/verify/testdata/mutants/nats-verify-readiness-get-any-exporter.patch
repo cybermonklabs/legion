@@ -1,0 +1,14 @@
+# nats-verify-readiness-get-any-exporter: fanout-crossing admits the readiness get into ROLE and, at the containment cut, CLIENTS from any exporter, not from the account that holds KV_envoy_fanout alone.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/readiness-get-from-another-exporter
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1169,7 +1169,7 @@
+ 			sameName := i.Alias == ""
+ 			switch {
+ 			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet && sameName && i.From == holder:
+-			case i.Subject == readinessGet && sameName && i.From == holder && (a.Name == natslayout.RoleAccount || (a.Name == natslayout.ClientsAccount && j.l.Step == natslayout.StepContainment)):
++			case i.Subject == readinessGet && sameName && (a.Name == natslayout.RoleAccount || (a.Name == natslayout.ClientsAccount && j.l.Step == natslayout.StepContainment)):
+ 			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):
+ 			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):
+ 			case j.firstHoldAPI(a.Name, i):

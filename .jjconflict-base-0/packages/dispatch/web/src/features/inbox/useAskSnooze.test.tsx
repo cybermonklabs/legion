@@ -1,0 +1,1144 @@
+import { expect, spyOn, test } from "bun:test";
+import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
+
+import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
+import { pickIn } from "../../__tests__/issue-picks";
+import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import {
+  keptBeforeReload,
+  keptWriteOf,
+  reloadWith,
+  signedInClient,
+} from "../../__tests__/reloaded-write";
+import { answerAskSnoozes, answerAskUnsnoozes } from "../../__tests__/send-answers";
+import {
+  ApiError,
+  api,
+  askSnoozeRequest,
+  askUnsnoozeRequest,
+  NetworkError,
+} from "../../api/client";
+import { asksWaitingCountQuery, inboxQuery, whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
+import type { AskSnooze, DispatchEvent, InboxRow } from "../../api/types";
+import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
+import { writesOf } from "../writes/write-store";
+import { SnoozeWrites } from "./ask-snooze-fixture";
+import { issueAsk } from "./inbox-fixture";
+import { SnoozeControl } from "./SnoozeControl";
+import { type AskSnoozeFailure, useAskSnooze, useAskSnoozeMany } from "./useAskSnooze";
+
+const UNTIL = "2026-11-20T09:00:00Z";
+
+function renderBesideInbox<T>(served: { rows: InboxRow[] }, use: () => T) {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served.rows);
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <SnoozeWrites>{children}</SnoozeWrites>
+    </QueryClientProvider>
+  );
+  const hook = renderHook(() => ({ inbox: useQuery(inboxQuery()).data, write: use() }), {
+    wrapper,
+  });
+  return { client, getInbox, hook };
+}
+
+function snoozedUntil(rows: readonly InboxRow[] | undefined): (string | null)[] | undefined {
+  return rows?.map((row) => row.snoozed_until);
+}
+
+test("a read of the Inbox asked while a snooze is out waits for its answer, and never brings the row back out of Snoozed", async () => {
+  const served = { rows: [issueAsk({ id: "ask-1" })] };
+  const snooze = Promise.withResolvers<AskSnooze>();
+  const snoozeAsk = answerAskSnoozes().mockReturnValue(snooze.promise);
+  const { client, getInbox, hook } = renderBesideInbox(served, () => useAskSnooze("ask-1"));
+  try {
+    await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null]));
+    act(() => hook.result.current.write.submit(UNTIL));
+    await waitFor(() =>
+      expect(snoozeAsk).toHaveBeenCalledWith("ask-1", { snoozed_until: UNTIL }, keyedAttempt)
+    );
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL]);
+
+    await act(async () => {
+      void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
+      await settle();
+    });
+    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL]);
+
+    served.rows = [issueAsk({ id: "ask-1", snoozed_until: UNTIL }), issueAsk({ id: "ask-2" })];
+    await act(async () => {
+      snooze.resolve({ snoozed_until: UNTIL });
+      await settle();
+    });
+    await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(1));
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+  } finally {
+    hook.unmount();
+    getInbox.mockRestore();
+  }
+});
+
+test("a read of the Inbox asked while a bulk snooze is out waits until the last of its asks is decided", async () => {
+  const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
+  const answers = new Map<string, ReturnType<typeof Promise.withResolvers<AskSnooze>>>();
+  answerAskSnoozes().mockImplementation((id) => {
+    const answer = Promise.withResolvers<AskSnooze>();
+    answers.set(id, answer);
+    return answer.promise;
+  });
+  const { client, getInbox, hook } = renderBesideInbox(served, useAskSnoozeMany);
+  try {
+    await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null]));
+    let submitted: Promise<{ failed: readonly AskSnoozeFailure[] }> | undefined;
+    act(() => {
+      submitted = hook.result.current.write.submit(["ask-1", "ask-2"], UNTIL);
+    });
+    await waitFor(() => expect([...answers.keys()]).toEqual(["ask-1", "ask-2"]));
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
+
+    await act(async () => {
+      void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
+      await settle();
+    });
+    expect(getInbox).toHaveBeenCalledTimes(1);
+
+    served.rows = [issueAsk({ id: "ask-1", snoozed_until: UNTIL }), issueAsk({ id: "ask-2" })];
+    await act(async () => {
+      answers.get("ask-1")?.resolve({ snoozed_until: UNTIL });
+      await settle();
+    });
+    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
+
+    served.rows = [...served.rows, issueAsk({ id: "ask-3" })];
+    await act(async () => {
+      answers
+        .get("ask-2")
+        ?.reject(new ApiError(400, { code: "SNOOZE_INPUT", error: "snoozed_until is too far" }));
+      await settle();
+    });
+    expect(await submitted).toEqual({
+      failed: [{ askId: "ask-2", reason: "snoozed_until is too far", stopped: false }],
+    });
+    await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(1));
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+  } finally {
+    hook.unmount();
+    getInbox.mockRestore();
+  }
+});
+
+function userStateEvent(login: string, changed: readonly string[]): DispatchEvent {
+  return {
+    actor: { id: login, kind: "user" },
+    created_at: "2026-11-19T09:00:00Z",
+    id: 1,
+    issue_key: null,
+    notify: false,
+    payload: { changed, login },
+    seq: 1,
+    type: "user_state.updated",
+  } as DispatchEvent;
+}
+
+test("a read of the Inbox held behind a snooze goes on the snooze's own event, and shows a question asked meanwhile before its answer", async () => {
+  const served = { rows: [issueAsk({ id: "ask-1" })] };
+  const snooze = Promise.withResolvers<AskSnooze>();
+  const snoozeAsk = answerAskSnoozes().mockReturnValue(snooze.promise);
+  const { client, getInbox, hook } = renderBesideInbox(served, () => useAskSnooze("ask-1"));
+  const readInboxAgain = () => {
+    void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
+  };
+  try {
+    await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null]));
+    act(() => hook.result.current.write.submit(UNTIL));
+    await waitFor(() =>
+      expect(snoozeAsk).toHaveBeenCalledWith("ask-1", { snoozed_until: UNTIL }, keyedAttempt)
+    );
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL]);
+
+    await act(async () => {
+      readInboxAgain();
+      await settle();
+    });
+    expect(getInbox).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("bob", ["snoozed"]), "alice");
+      hearLiveEvent(client, userStateEvent("alice", ["pinned"]), "alice");
+      readInboxAgain();
+      await settle();
+    });
+    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL]);
+
+    served.rows = [issueAsk({ id: "ask-1", snoozed_until: UNTIL }), issueAsk({ id: "ask-2" })];
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      readInboxAgain();
+      await settle();
+    });
+    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+    expect(hook.result.current.write.pending).toBe(true);
+
+    await act(async () => {
+      snooze.resolve({ snoozed_until: UNTIL });
+      await settle();
+    });
+    await waitFor(() => expect(hook.result.current.write.pending).toBe(false));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(hook.result.current.inbox).toEqual(served.rows);
+  } finally {
+    hook.unmount();
+    getInbox.mockRestore();
+  }
+});
+
+test("a read of the Inbox held behind a bulk snooze goes once as many snooze events as asks have come, and shows a question asked meanwhile before their answers", async () => {
+  const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
+  const answers = new Map<string, ReturnType<typeof Promise.withResolvers<AskSnooze>>>();
+  answerAskSnoozes().mockImplementation((id) => {
+    const answer = Promise.withResolvers<AskSnooze>();
+    answers.set(id, answer);
+    return answer.promise;
+  });
+  const { client, getInbox, hook } = renderBesideInbox(served, useAskSnoozeMany);
+  const readInboxAgain = () => {
+    void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
+  };
+  try {
+    await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null]));
+    let submitted: Promise<{ failed: readonly AskSnoozeFailure[] }> | undefined;
+    act(() => {
+      submitted = hook.result.current.write.submit(["ask-1", "ask-2"], UNTIL);
+    });
+    await waitFor(() => expect([...answers.keys()]).toEqual(["ask-1", "ask-2"]));
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
+
+    await act(async () => {
+      readInboxAgain();
+      await settle();
+    });
+    expect(getInbox).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      hearLiveEvent(client, userStateEvent("bob", ["snoozed"]), "alice");
+      hearLiveEvent(client, userStateEvent("alice", ["pinned"]), "alice");
+      readInboxAgain();
+      await settle();
+    });
+    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
+
+    served.rows = [
+      issueAsk({ id: "ask-1", snoozed_until: UNTIL }),
+      issueAsk({ id: "ask-2", snoozed_until: UNTIL }),
+      issueAsk({ id: "ask-3" }),
+    ];
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      readInboxAgain();
+      await settle();
+    });
+    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+    expect(hook.result.current.write.pending).toBe(true);
+
+    await act(async () => {
+      answers.get("ask-1")?.resolve({ snoozed_until: UNTIL });
+      answers.get("ask-2")?.resolve({ snoozed_until: UNTIL });
+      await settle();
+    });
+    expect(await submitted).toEqual({ failed: [] });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(hook.result.current.inbox).toEqual(served.rows);
+  } finally {
+    hook.unmount();
+    getInbox.mockRestore();
+  }
+});
+
+function heldSnoozeAnswers(): Map<string, (answer: AskSnooze) => void> {
+  const answers = new Map<string, (answer: AskSnooze) => void>();
+  answerAskSnoozes().mockImplementation((id) => {
+    const answer = Promise.withResolvers<AskSnooze>();
+    answers.set(id, answer.resolve);
+    return answer.promise;
+  });
+  return answers;
+}
+
+test("one snooze event ends the hold of one of two snoozes out, and a read of the Inbox waits for the other's", async () => {
+  const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
+  const answers = heldSnoozeAnswers();
+  const { client, getInbox, hook } = renderBesideInbox(served, () => ({
+    first: useAskSnooze("ask-1"),
+    second: useAskSnooze("ask-2"),
+  }));
+  const readInboxAgain = () => {
+    void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
+  };
+  try {
+    await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null]));
+    act(() => hook.result.current.write.first.submit(UNTIL));
+    act(() => hook.result.current.write.second.submit(UNTIL));
+    await waitFor(() => expect([...answers.keys()].sort()).toEqual(["ask-1", "ask-2"]));
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
+
+    served.rows = [issueAsk({ id: "ask-1", snoozed_until: UNTIL }), issueAsk({ id: "ask-2" })];
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      readInboxAgain();
+      await settle();
+    });
+    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
+
+    served.rows = [
+      issueAsk({ id: "ask-1", snoozed_until: UNTIL }),
+      issueAsk({ id: "ask-2", snoozed_until: UNTIL }),
+      issueAsk({ id: "ask-3" }),
+    ];
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      readInboxAgain();
+      await settle();
+    });
+    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+
+    await act(async () => {
+      answers.get("ask-1")?.({ snoozed_until: UNTIL });
+      answers.get("ask-2")?.({ snoozed_until: UNTIL });
+      await settle();
+    });
+    await waitFor(() => expect(hook.result.current.write.first.pending).toBe(false));
+    await waitFor(() => expect(hook.result.current.write.second.pending).toBe(false));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(hook.result.current.inbox).toEqual(served.rows);
+  } finally {
+    hook.unmount();
+    getInbox.mockRestore();
+  }
+});
+
+test("a snooze answered before the one pressed ahead of it takes the next snooze event, and a read of the Inbox waits for the older one's", async () => {
+  const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
+  const answers = heldSnoozeAnswers();
+  const { client, getInbox, hook } = renderBesideInbox(served, () => ({
+    first: useAskSnooze("ask-1"),
+    second: useAskSnooze("ask-2"),
+  }));
+  const readInboxAgain = () => {
+    void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
+  };
+  try {
+    await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null]));
+    act(() => hook.result.current.write.first.submit(UNTIL));
+    act(() => hook.result.current.write.second.submit(UNTIL));
+    await waitFor(() => expect([...answers.keys()].sort()).toEqual(["ask-1", "ask-2"]));
+
+    served.rows = [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2", snoozed_until: UNTIL })];
+    await act(async () => {
+      answers.get("ask-2")?.({ snoozed_until: UNTIL });
+      await settle();
+    });
+    await waitFor(() => expect(hook.result.current.write.second.pending).toBe(false));
+    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
+
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      readInboxAgain();
+      await settle();
+    });
+    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
+
+    served.rows = [
+      issueAsk({ id: "ask-1", snoozed_until: UNTIL }),
+      issueAsk({ id: "ask-2", snoozed_until: UNTIL }),
+      issueAsk({ id: "ask-3" }),
+    ];
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      readInboxAgain();
+      await settle();
+    });
+    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+
+    await act(async () => {
+      answers.get("ask-1")?.({ snoozed_until: UNTIL });
+      await settle();
+    });
+    await waitFor(() => expect(hook.result.current.write.first.pending).toBe(false));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(hook.result.current.inbox).toEqual(served.rows);
+  } finally {
+    hook.unmount();
+    getInbox.mockRestore();
+  }
+});
+
+test("a bulk snooze of two asks and a snooze pressed after it hold the Inbox until three snooze events have come", async () => {
+  const served = {
+    rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" }), issueAsk({ id: "ask-3" })],
+  };
+  const answers = heldSnoozeAnswers();
+  const { client, getInbox, hook } = renderBesideInbox(served, () => ({
+    many: useAskSnoozeMany(),
+    one: useAskSnooze("ask-3"),
+  }));
+  const readInboxAgain = () => {
+    void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
+  };
+  try {
+    await waitFor(() =>
+      expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null, null])
+    );
+    let submitted: Promise<{ failed: readonly AskSnoozeFailure[] }> | undefined;
+    act(() => {
+      submitted = hook.result.current.write.many.submit(["ask-1", "ask-2"], UNTIL);
+    });
+    await waitFor(() => expect([...answers.keys()].sort()).toEqual(["ask-1", "ask-2"]));
+    act(() => hook.result.current.write.one.submit(UNTIL));
+    await waitFor(() => expect([...answers.keys()].sort()).toEqual(["ask-1", "ask-2", "ask-3"]));
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL, UNTIL]);
+
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      readInboxAgain();
+      await settle();
+    });
+    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL, UNTIL]);
+
+    served.rows = [
+      issueAsk({ id: "ask-1", snoozed_until: UNTIL }),
+      issueAsk({ id: "ask-2", snoozed_until: UNTIL }),
+      issueAsk({ id: "ask-3", snoozed_until: UNTIL }),
+      issueAsk({ id: "ask-4" }),
+    ];
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      readInboxAgain();
+      await settle();
+    });
+    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+
+    await act(async () => {
+      for (const answer of answers.values()) answer({ snoozed_until: UNTIL });
+      await settle();
+    });
+    expect(await submitted).toEqual({ failed: [] });
+    await waitFor(() => expect(hook.result.current.write.one.pending).toBe(false));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(hook.result.current.inbox).toEqual(served.rows);
+  } finally {
+    hook.unmount();
+    getInbox.mockRestore();
+  }
+});
+
+async function snoozePastDeadlineThenAnother(eventAfterAnswer: number): Promise<void> {
+  const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
+  const answers = heldSnoozeAnswers();
+  const { client, getInbox, hook } = renderBesideInbox(served, () => ({
+    first: useAskSnooze("ask-1"),
+    second: useAskSnooze("ask-2"),
+  }));
+  const readInboxAgain = () => {
+    void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
+  };
+  try {
+    await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null]));
+    act(() => hook.result.current.write.first.submit(UNTIL));
+    await waitFor(() => expect([...answers.keys()]).toEqual(["ask-1"]));
+
+    await jump(SEND_DEADLINE_MS);
+    act(() => hook.result.current.write.second.submit(UNTIL));
+    await waitFor(() => expect([...answers.keys()]).toEqual(["ask-1", "ask-2"]));
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
+
+    served.rows = [issueAsk({ id: "ask-1", snoozed_until: UNTIL }), issueAsk({ id: "ask-2" })];
+    await act(async () => {
+      answers.get("ask-1")?.({ snoozed_until: UNTIL });
+      await settle();
+    });
+    await waitFor(() => expect(hook.result.current.write.first.pending).toBe(false));
+    expect(getInbox).toHaveBeenCalledTimes(1);
+
+    if (eventAfterAnswer > 0) await jump(eventAfterAnswer);
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      readInboxAgain();
+      await settle();
+    });
+    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
+
+    served.rows = [
+      issueAsk({ id: "ask-1", snoozed_until: UNTIL }),
+      issueAsk({ id: "ask-2", snoozed_until: UNTIL }),
+      issueAsk({ id: "ask-3" }),
+    ];
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      readInboxAgain();
+      await settle();
+    });
+    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+
+    await act(async () => {
+      answers.get("ask-2")?.({ snoozed_until: UNTIL });
+      await settle();
+    });
+    await waitFor(() => expect(hook.result.current.write.second.pending).toBe(false));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(hook.result.current.inbox).toEqual(served.rows);
+  } finally {
+    hook.unmount();
+    getInbox.mockRestore();
+  }
+}
+
+test("a snooze past its deadline takes its own event after its answer, and a read of the Inbox waits for the event of the snooze pressed after it", async () => {
+  await onFakeClock(() => snoozePastDeadlineThenAnother(0));
+});
+
+test("a snooze past its deadline takes its own event 5 s after its answer, and a read of the Inbox waits for the event of the snooze pressed after it", async () => {
+  await onFakeClock(() => snoozePastDeadlineThenAnother(5_000));
+});
+
+interface SnoozeVerdict {
+  readonly resolve: (answer: AskSnooze) => void;
+  readonly reject: (refusal: unknown) => void;
+}
+
+function heldSnoozeVerdicts(): Map<string, SnoozeVerdict> {
+  const verdicts = new Map<string, SnoozeVerdict>();
+  answerAskSnoozes().mockImplementation((id) => {
+    const verdict = Promise.withResolvers<AskSnooze>();
+    verdicts.set(id, verdict);
+    return verdict.promise;
+  });
+  return verdicts;
+}
+
+const refusal = () =>
+  new ApiError(400, { code: "SNOOZE_INPUT", error: "snoozed_until is too far" });
+
+test("a snooze Dispatch refuses waits for no event, and the next snooze event ends the hold of the snooze pressed after it", async () => {
+  const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
+  const verdicts = heldSnoozeVerdicts();
+  const { client, getInbox, hook } = renderBesideInbox(served, () => ({
+    first: useAskSnooze("ask-1"),
+    second: useAskSnooze("ask-2"),
+  }));
+  const readInboxAgain = () => {
+    void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
+  };
+  try {
+    await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null]));
+    act(() => hook.result.current.write.first.submit(UNTIL));
+    act(() => hook.result.current.write.second.submit(UNTIL));
+    await waitFor(() => expect([...verdicts.keys()].sort()).toEqual(["ask-1", "ask-2"]));
+
+    await act(async () => {
+      verdicts.get("ask-1")?.reject(refusal());
+      await settle();
+    });
+    await waitFor(() => expect(hook.result.current.write.first.failed).toBe(true));
+    expect(getInbox).toHaveBeenCalledTimes(1);
+
+    served.rows = [
+      issueAsk({ id: "ask-1" }),
+      issueAsk({ id: "ask-2", snoozed_until: UNTIL }),
+      issueAsk({ id: "ask-3" }),
+    ];
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      readInboxAgain();
+      await settle();
+    });
+    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+
+    await act(async () => {
+      verdicts.get("ask-2")?.resolve({ snoozed_until: UNTIL });
+      await settle();
+    });
+    await waitFor(() => expect(hook.result.current.write.second.pending).toBe(false));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(hook.result.current.inbox).toEqual(served.rows);
+  } finally {
+    hook.unmount();
+    getInbox.mockRestore();
+  }
+});
+
+test("a refused snooze puts back its own ask's moment alone, and keeps the moment of another ask Dispatch took while it was out", async () => {
+  const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
+  const verdicts = heldSnoozeVerdicts();
+  const { client, getInbox, hook } = renderBesideInbox(served, () => ({
+    first: useAskSnooze("ask-1"),
+    second: useAskSnooze("ask-2"),
+  }));
+  const reads = Promise.withResolvers<void>();
+  try {
+    await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null]));
+    getInbox.mockImplementation(async () => {
+      await reads.promise;
+      return served.rows;
+    });
+    act(() => hook.result.current.write.second.submit(UNTIL));
+    await waitFor(() => expect([...verdicts.keys()]).toEqual(["ask-2"]));
+    act(() => hook.result.current.write.first.submit(UNTIL));
+    await waitFor(() => expect([...verdicts.keys()].sort()).toEqual(["ask-1", "ask-2"]));
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
+
+    served.rows = [issueAsk({ id: "ask-1", snoozed_until: UNTIL }), issueAsk({ id: "ask-2" })];
+    await act(async () => {
+      verdicts.get("ask-1")?.resolve({ snoozed_until: UNTIL });
+      await settle();
+    });
+    await waitFor(() => expect(hook.result.current.write.first.pending).toBe(false));
+    await act(async () => {
+      verdicts.get("ask-2")?.reject(refusal());
+      await settle();
+    });
+    await waitFor(() => expect(hook.result.current.write.second.failed).toBe(true));
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, null]);
+
+    await act(async () => {
+      reads.resolve();
+      await settle();
+    });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, null]);
+  } finally {
+    reads.resolve();
+    hook.unmount();
+    getInbox.mockRestore();
+  }
+});
+
+async function snoozeRefusedAfterLostAnswer(
+  retry: (client: DispatchQueryClient) => Promise<void>
+): Promise<void> {
+  const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
+  const verdicts = heldSnoozeVerdicts();
+  const { client, getInbox, hook } = renderBesideInbox(served, () => ({
+    first: useAskSnooze("ask-1"),
+    second: useAskSnooze("ask-2"),
+  }));
+  const readInboxAgain = () => {
+    void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
+  };
+  try {
+    act(() => writesOf(client).signedIn("alice"));
+    await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null]));
+    act(() => hook.result.current.write.first.submit(UNTIL));
+    await waitFor(() => expect([...verdicts.keys()]).toEqual(["ask-1"]));
+    const firstAttempt = verdicts.get("ask-1");
+
+    served.rows = [issueAsk({ id: "ask-1", snoozed_until: UNTIL }), issueAsk({ id: "ask-2" })];
+    await act(async () => {
+      firstAttempt?.reject(
+        new NetworkError("/api/v1/asks/ask-1/snooze", new TypeError("Failed to fetch"))
+      );
+      await settle();
+    });
+    act(() => hook.result.current.write.second.submit(UNTIL));
+    await waitFor(() => expect(verdicts.has("ask-2")).toBe(true));
+
+    await retry(client);
+    await waitFor(() => expect(verdicts.get("ask-1")).not.toBe(firstAttempt));
+    await act(async () => {
+      verdicts.get("ask-1")?.reject(refusal());
+      await settle();
+    });
+    await waitFor(() => expect(hook.result.current.write.first.failed).toBe(true));
+    expect(getInbox).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      readInboxAgain();
+      await settle();
+    });
+    expect(getInbox).toHaveBeenCalledTimes(1);
+
+    served.rows = [
+      issueAsk({ id: "ask-1", snoozed_until: UNTIL }),
+      issueAsk({ id: "ask-2", snoozed_until: UNTIL }),
+      issueAsk({ id: "ask-3" }),
+    ];
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      readInboxAgain();
+      await settle();
+    });
+    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+
+    await act(async () => {
+      verdicts.get("ask-2")?.resolve({ snoozed_until: UNTIL });
+      await settle();
+    });
+    await waitFor(() => expect(hook.result.current.write.second.pending).toBe(false));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(hook.result.current.inbox).toEqual(served.rows);
+  } finally {
+    hook.unmount();
+    getInbox.mockRestore();
+  }
+}
+
+test("a snooze refused after an attempt it had no answer to takes its own event, and a read of the Inbox waits for the event of the snooze pressed after it", async () => {
+  await onFakeClock(() => snoozeRefusedAfterLostAnswer(() => jump(FIRST_BACKOFF_MS)));
+});
+
+test("a snooze refused after a lapse and a sign-in, its first attempt unanswered before the lapse, takes its own event, and a read of the Inbox waits for the event of the snooze pressed after it", async () => {
+  await onFakeClock(() =>
+    snoozeRefusedAfterLostAnswer(async (client) => {
+      act(() => writesOf(client).signedIn(undefined));
+      await settle();
+      act(() => writesOf(client).signedIn("alice"));
+      await settle();
+    })
+  );
+});
+
+test("a bulk snooze waits for no event of an ask Dispatch refused, and the next snooze event ends the hold of a snooze pressed after it", async () => {
+  const served = {
+    rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" }), issueAsk({ id: "ask-3" })],
+  };
+  const verdicts = heldSnoozeVerdicts();
+  const { client, getInbox, hook } = renderBesideInbox(served, () => ({
+    many: useAskSnoozeMany(),
+    one: useAskSnooze("ask-3"),
+  }));
+  const readInboxAgain = () => {
+    void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
+  };
+  try {
+    await waitFor(() =>
+      expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null, null])
+    );
+    let submitted: Promise<{ failed: readonly AskSnoozeFailure[] }> | undefined;
+    act(() => {
+      submitted = hook.result.current.write.many.submit(["ask-1", "ask-2"], UNTIL);
+    });
+    await waitFor(() => expect([...verdicts.keys()].sort()).toEqual(["ask-1", "ask-2"]));
+    act(() => hook.result.current.write.one.submit(UNTIL));
+    await waitFor(() => expect([...verdicts.keys()].sort()).toEqual(["ask-1", "ask-2", "ask-3"]));
+
+    await act(async () => {
+      verdicts.get("ask-1")?.reject(refusal());
+      verdicts.get("ask-2")?.resolve({ snoozed_until: UNTIL });
+      await settle();
+    });
+    expect(await submitted).toEqual({
+      failed: [{ askId: "ask-1", reason: "snoozed_until is too far", stopped: false }],
+    });
+    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, UNTIL, UNTIL]);
+
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      readInboxAgain();
+      await settle();
+    });
+    expect(getInbox).toHaveBeenCalledTimes(1);
+
+    served.rows = [
+      issueAsk({ id: "ask-1" }),
+      issueAsk({ id: "ask-2", snoozed_until: UNTIL }),
+      issueAsk({ id: "ask-3", snoozed_until: UNTIL }),
+      issueAsk({ id: "ask-4" }),
+    ];
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      readInboxAgain();
+      await settle();
+    });
+    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+
+    await act(async () => {
+      verdicts.get("ask-3")?.resolve({ snoozed_until: UNTIL });
+      await settle();
+    });
+    await waitFor(() => expect(hook.result.current.write.one.pending).toBe(false));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(hook.result.current.inbox).toEqual(served.rows);
+  } finally {
+    hook.unmount();
+    getInbox.mockRestore();
+  }
+});
+
+test("a settled snooze reads the reader's ask counts again, taken or refused, and a bulk one too", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
+  const taken = Promise.withResolvers<AskSnooze>();
+  const snoozeAsk = answerAskSnoozes()
+    .mockReturnValueOnce(taken.promise)
+    .mockRejectedValueOnce(refusal())
+    .mockResolvedValue({ snoozed_until: UNTIL });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <SnoozeWrites>{children}</SnoozeWrites>
+    </QueryClientProvider>
+  );
+  const hook = renderHook(
+    () => ({
+      count: useQuery(asksWaitingCountQuery()).data,
+      many: useAskSnoozeMany(),
+      one: useAskSnooze("ask-1"),
+    }),
+    { wrapper }
+  );
+  try {
+    await waitFor(() => expect(hook.result.current.count).toBe(1));
+    expect(getAsksWaitingCount).toHaveBeenCalledTimes(1);
+
+    act(() => hook.result.current.one.submit(UNTIL));
+    await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await settle();
+    });
+    expect(getAsksWaitingCount).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      taken.resolve({ snoozed_until: UNTIL });
+      await settle();
+    });
+    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalledTimes(2));
+
+    act(() => hook.result.current.one.submit(UNTIL));
+    await waitFor(() => expect(hook.result.current.one.failed).toBe(true));
+    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalledTimes(3));
+
+    await act(async () => {
+      await hook.result.current.many.submit(["ask-1", "ask-2"], UNTIL);
+    });
+    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalledTimes(4));
+  } finally {
+    hook.unmount();
+    getAsksWaitingCount.mockRestore();
+  }
+});
+
+const S3_SNOOZE =
+  "Dispatch has not confirmed the snooze: it may have been saved. A Retry sends the same change again, which is the same however often it is made.";
+const S4_SNOOZE =
+  "Not sent: this page was closed before the snooze went out. A Retry sends the same change again, which is the same however often it is made.";
+
+function snoozePage(client: QueryClient): ReactNode {
+  return (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+        <SnoozeWrites>
+          <SnoozeControl askId="ask-1" label="CORE-1" snoozedUntil={null} />
+        </SnoozeWrites>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+async function snoozeTillTomorrow(): Promise<void> {
+  await screen.findByLabelText("Snooze CORE-1");
+  await pickIn(userEvent.setup(), () => screen.getByLabelText("Snooze CORE-1"), "Tomorrow");
+}
+
+function statusWords(): (string | null)[] {
+  return screen.queryAllByRole("status").map((status) => status.textContent);
+}
+
+test("nothing went out: a snooze a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry saves it", async () => {
+  const snoozed = answerAskSnoozes();
+  const before = signedInClient();
+  const beforeWrites = writesOf(before);
+  beforeWrites.holdFor("alice");
+  const first = render(snoozePage(before));
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  let asked: unknown;
+  try {
+    await snoozeTillTomorrow();
+    await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
+    expect(snoozed).not.toHaveBeenCalled();
+    const row = beforeWrites.rows()[0];
+    key = row?.key ?? "";
+    asked = row === undefined ? undefined : beforeWrites.requestOf(row.id)?.body;
+    expect(asked).toEqual({ snoozed_until: expect.any(String) });
+    kept = keptWriteOf(key);
+    expect(kept.carried).toBeNull();
+    expect(kept.subject).toBe("snooze:ask-1");
+  } finally {
+    first.unmount();
+    beforeWrites.clear();
+  }
+
+  const { client, writes } = reloadWith(key, kept);
+  const second = render(snoozePage(client));
+  try {
+    const note = await screen.findByText(S4_SNOOZE);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(statusWords()).toEqual([""]);
+    const corner = screen.getByTestId("pending-writes");
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(
+      within(corner).getByText(
+        /^Not saved: Ask snoozed — this page was closed before it went out\./
+      )
+    ).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
+    const landed = Promise.withResolvers<AskSnooze>();
+    snoozed.mockImplementation(() => landed.promise);
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(1));
+    const [id, body, bounds] = snoozed.mock.calls[0] ?? [];
+    expect(id).toBe("ask-1");
+    expect(asked).toEqual(body);
+    expect(bounds).toEqual(keyedAttempt);
+    expect(bounds?.key).toBe(key);
+    await act(async () => landed.resolve({ snoozed_until: UNTIL }));
+    await waitFor(() => expect(screen.queryByText(S4_SNOOZE)).toBeNull());
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+  } finally {
+    second.unmount();
+    writes.clear();
+  }
+});
+
+test("unknown outcome: a snooze a reload interrupted after its request went out says Dispatch has not confirmed it beside one Pending changes row with no alert, and its Retry keeps its key", async () => {
+  const snoozed = answerAskSnoozes().mockImplementation(() => new Promise<never>(() => {}));
+  const before = signedInClient();
+  const first = render(snoozePage(before));
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await snoozeTillTomorrow();
+    await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(1));
+    key = snoozed.mock.calls[0]?.[2].key ?? "";
+    kept = keptWriteOf(key);
+    expect(kept.carried).toBe("PUT");
+    expect(kept.subject).toBe("snooze:ask-1");
+  } finally {
+    first.unmount();
+    writesOf(before).clear();
+  }
+
+  const { client, writes } = reloadWith(key, kept);
+  const second = render(snoozePage(client));
+  try {
+    const note = await screen.findByText(S3_SNOOZE);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(statusWords()).toEqual([""]);
+    const corner = screen.getByTestId("pending-writes");
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(
+      within(corner).getByText(/^Not confirmed: Ask snoozed — it may have been saved\./)
+    ).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
+    const landed = Promise.withResolvers<AskSnooze>();
+    snoozed.mockImplementation(() => landed.promise);
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(2));
+    expect(snoozed.mock.calls[1]?.[2].key).toBe(key);
+    await act(async () => landed.resolve({ snoozed_until: UNTIL }));
+    await waitFor(() => expect(screen.queryByText(S3_SNOOZE)).toBeNull());
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+  } finally {
+    second.unmount();
+    writes.clear();
+  }
+});
+
+test("a kept snooze's refused own Retry is the control's one alert, in Dispatch's words, and no alert of Pending changes", async () => {
+  const snoozed = answerAskSnoozes().mockImplementation(() => new Promise<never>(() => {}));
+  const before = signedInClient();
+  const first = render(snoozePage(before));
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await snoozeTillTomorrow();
+    await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(1));
+    key = snoozed.mock.calls[0]?.[2].key ?? "";
+    kept = keptWriteOf(key);
+  } finally {
+    first.unmount();
+    writesOf(before).clear();
+  }
+
+  const { client, writes } = reloadWith(key, kept);
+  const second = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+        <SnoozeWrites>
+          <div data-testid="snooze">
+            <SnoozeControl askId="ask-1" label="CORE-1" snoozedUntil={null} />
+          </div>
+        </SnoozeWrites>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const control = screen.getByTestId("snooze");
+    const note = await within(control).findByText(S3_SNOOZE);
+    expect(screen.queryByRole("alert")).toBeNull();
+    const refused = Promise.withResolvers<never>();
+    snoozed.mockImplementation(() => refused.promise);
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(2));
+    const words = "this ask cannot be snoozed";
+    await act(async () => {
+      refused.reject(new ApiError(422, { code: "SNOOZE_INVALID", error: words }));
+    });
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain(words);
+    expect(control).toContainElement(alert);
+    const corner = screen.getByTestId("pending-writes");
+    expect(corner).not.toContainElement(alert);
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(corner).getByText(`Not saved: Ask snoozed — ${words}`)).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
+  } finally {
+    second.unmount();
+    writes.clear();
+  }
+});
+
+const SNOOZE_SAVE = { label: "Ask snoozed", subject: "snooze:ask-1" } as const;
+
+function renderSnoozeOver(client: QueryClient) {
+  return renderHook(() => useAskSnooze("ask-1"), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>
+        <SnoozeWrites>{children}</SnoozeWrites>
+      </QueryClientProvider>
+    ),
+  });
+}
+
+test("a kept un-snooze a reload made again on its own is an un-snooze while it is out", async () => {
+  const unsnoozed = answerAskUnsnoozes().mockImplementation(() => new Promise<never>(() => {}));
+  const { key, kept } = await keptBeforeReload({
+    ...SNOOZE_SAVE,
+    request: askUnsnoozeRequest("ask-1"),
+  });
+  const resent = Promise.withResolvers<void>();
+  unsnoozed.mockImplementation(() => resent.promise);
+  window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
+  const client = signedInClient();
+  const writes = writesOf(client);
+  writes.resume("alice");
+  const hook = renderSnoozeOver(client);
+  try {
+    await waitFor(() => expect(unsnoozed).toHaveBeenCalledTimes(2));
+    expect(writes.rows()).toMatchObject([{ key, resumed: true }]);
+    expect(hook.result.current.pending).toBe(true);
+    expect(hook.result.current.pendingUntil).toBeNull();
+    await act(async () => resent.resolve());
+    await waitFor(() => expect(hook.result.current.pending).toBe(false));
+    expect(hook.result.current.pendingUntil).toBeUndefined();
+  } finally {
+    hook.unmount();
+    writes.clear();
+  }
+});
+
+test("a kept un-snooze Pending changes' Retry made again is an un-snooze while it is out", async () => {
+  const unsnoozed = answerAskUnsnoozes().mockImplementation(() => new Promise<never>(() => {}));
+  const { key, kept } = await keptBeforeReload({
+    ...SNOOZE_SAVE,
+    request: askUnsnoozeRequest("ask-1"),
+  });
+  const { client, writes } = reloadWith(key, kept);
+  const hook = renderSnoozeOver(client);
+  try {
+    await waitFor(() => expect(hook.result.current.kept).toBeDefined());
+    expect(hook.result.current.pending).toBe(false);
+    const id = writes.rows()[0]?.id ?? 0;
+    act(() => writes.retry(id));
+    await waitFor(() => expect(unsnoozed).toHaveBeenCalledTimes(2));
+    expect(hook.result.current.pending).toBe(true);
+    expect(hook.result.current.pendingUntil).toBeNull();
+  } finally {
+    hook.unmount();
+    writes.clear();
+  }
+});
+
+test("a kept snooze made again after a kept un-snooze is a snooze to its own moment while it is out", async () => {
+  const snoozed = answerAskSnoozes().mockImplementation(() => new Promise<never>(() => {}));
+  const unsnoozed = answerAskUnsnoozes().mockImplementation(() => new Promise<never>(() => {}));
+  const snooze = await keptBeforeReload({
+    ...SNOOZE_SAVE,
+    request: askSnoozeRequest("ask-1", UNTIL),
+  });
+  const unsnooze = await keptBeforeReload({
+    ...SNOOZE_SAVE,
+    request: askUnsnoozeRequest("ask-1"),
+  });
+  for (const [index, { key, kept }] of [snooze, unsnooze].entries()) {
+    window.sessionStorage.setItem(
+      `dispatch.write:${key}`,
+      JSON.stringify({
+        ...kept,
+        pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 2_000 + index * 1_000,
+      })
+    );
+  }
+  const client = signedInClient();
+  const writes = writesOf(client);
+  writes.resume("alice");
+  const hook = renderSnoozeOver(client);
+  try {
+    await waitFor(() => expect(hook.result.current.kept?.note).toContain("the un-snooze"));
+    const landed = Promise.withResolvers<void>();
+    unsnoozed.mockImplementation(() => landed.promise);
+    act(() => hook.result.current.kept?.retry());
+    await waitFor(() => expect(unsnoozed).toHaveBeenCalledTimes(2));
+    expect(hook.result.current.pendingUntil).toBeNull();
+    await act(async () => landed.resolve());
+    await waitFor(() => expect(hook.result.current.kept?.note).toContain("the snooze"));
+    expect(hook.result.current.pending).toBe(false);
+
+    const id = writes.rows().find((row) => row.key === snooze.key)?.id ?? 0;
+    act(() => writes.retry(id));
+    await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(2));
+    expect(hook.result.current.pending).toBe(true);
+    expect(hook.result.current.pendingUntil).toBe(UNTIL);
+  } finally {
+    hook.unmount();
+    writes.clear();
+  }
+});

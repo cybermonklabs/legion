@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch accepts a signed-in person's email as `asked_of` when an agent opens an ask, and
+  `unassigned: true` when it creates an issue. `GET /api/v1/people` lists names and emails for
+  authenticated present-time readers. Names are null until a sign-in supplies the name claim.
+time: 2026-12-04T10:06:14Z
+custom:
+  Issue: agent-recipients

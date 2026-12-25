@@ -1,0 +1,45 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "delete_count": {
+      "description": "The document's count of deletes (the delete_count its text read answers) the batch was made at; absent is 0. A batch made at another count is refused 409 and stores nothing.",
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "ops": {
+      "items": {
+        "$ref": "#/components/schemas/EditOp"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "precondition": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EditPrecondition"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "summary": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

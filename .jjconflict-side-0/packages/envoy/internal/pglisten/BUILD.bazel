@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "pglisten",
+    srcs = [
+        "hub.go",
+        "listener.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/pglisten",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "pglisten_test",
+    size = "small",
+    srcs = [
+        "hub_test.go",
+        "listener_test.go",
+    ],
+    embed = [":pglisten"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testpool",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

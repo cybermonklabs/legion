@@ -1,0 +1,583 @@
+// Package listenerwire holds the bodies of the Envoy listener's HTTP API that its Go clients send
+// and read: the requests of POST /v1/interests/subscribe, POST /v1/messages/send, POST
+// /v1/messages/publish, POST /v1/interests/unsubscribe, POST /v1/roles/set, the PUT routes of
+// /v1/legion/agents and PUT /v1/legion/projects/<legion_project>, the answers of those but POST
+// /v1/roles/set, whose answer no Go client reads, and of GET /v1/sessions, GET
+// /v1/registry/<session_id>, GET /v1/interests/, GET /v1/roles/<role>, the GET routes of
+// /v1/legion/agents and DELETE /v1/sessions/<session_id>, GET /healthz's answer, the hand-off the
+// listener publishes for a stopped Legion agent's daemon (LegionHandoff) and the subject it
+// publishes it on (LegionHandoffSubject), and the envelope and the states they carry. The
+// listener (cmd/listener) writes and reads these types, and so does each of its Go clients: the
+// broker's wake (internal/cipher/wake), Dispatch's client (internal/dispatch/envoy), the load-test
+// harness's listener client (loadtest/listenerclient), the refill rig
+// (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the Legion
+// daemon's publisher, controller probe and agent registry writer, which are another module and so
+// need this package public. LegionHandoff is not an HTTP body: the listener publishes it on the bus
+// for a prospective daemon hand-off reader; no daemon opens that reader yet. It also holds the
+// requests, answers and records of the catch-up service (catchup.go and catchup_generated.go),
+// which sessions, the Legion daemon, the operator, fan-out and the catch-up service read and write.
+//
+// It imports the standard library, httpoutage and listenerwire/native, each of which imports the
+// standard library alone (deps_test.go), so a client links nothing of the server by reading its
+// bodies, and clients_test.go holds each of the listener's clients to these types: one that
+// encodes or decodes a body of its own, even one field of one, fails it. The load-test harness's
+// main package also calls Dispatch, NATS and Cloud SQL, so the test reads its listener client
+// instead, and holds the main package to naming no listener route of its own.
+//
+// A request's fields are omitempty but where the listener reads an absent field differently from
+// an empty one: the listener only decodes a request, so each client sends the fields it sets. A
+// field whose absence the listener reads differently is a pointer, written whenever the client
+// sets it (MessageBody.Payload and Handoff, PublishRequest.Keep and DispatchPost,
+// SubscribeDelivery.Resume, SubscribeResume.Seq, RoleSetRequest.IfClaimRevision and
+// LegionProjectRequest.Answering), raw JSON that is nil when the client sets nothing
+// (RoleSetRequest.IfHolderSessionID, where an explicit null differs from an absent field), or
+// carries no omitempty, so an empty value arrives as the empty value it is
+// (SubscribeRequest.Topics and Capabilities). An answer's fields carry the tags the listener has
+// always written them with.
+// LegionAgentEntry is both: the daemon's registry writes send it and the registry's reads answer
+// it, so its fields the daemon leaves out are omitempty, and the listener writes each of them on
+// every answer it gives (recorded_at).
+package listenerwire
+
+import (
+	"encoding/json"
+	"net/http"
+	"strconv"
+
+	"github.com/sjawhar/envoy/httpoutage"
+)
+
+const MaxSessionQueryIDs = 200
+
+const FaultStatus = http.StatusInternalServerError
+
+func Outage(status int) bool {
+	return httpoutage.Is(status) && status != FaultStatus
+}
+
+type SessionState string
+
+type RoleState string
+
+type TmuxPlace struct {
+	Socket      string `json:"socket"`
+	ServerPID   string `json:"server_pid"`
+	SessionName string `json:"session_name"`
+	WindowID    string `json:"window_id"`
+	WindowIndex int    `json:"window_index"`
+	WindowName  string `json:"window_name"`
+	PaneID      string `json:"pane_id"`
+	PaneIndex   int    `json:"pane_index"`
+	Layout      string `json:"layout,omitempty"`
+	Zoomed      bool   `json:"zoomed"`
+}
+
+type APIError struct {
+	Code     string   `json:"code,omitempty"`
+	Error    string   `json:"error"`
+	Expected []string `json:"expected,omitempty"`
+}
+
+type SenderRateLimited struct {
+	Error             string `json:"error"`
+	Reason            string `json:"reason"`
+	RetryAfterSeconds int    `json:"retry_after_seconds"`
+	MessagesPerMinute int    `json:"messages_per_minute"`
+	Burst             int    `json:"burst"`
+}
+
+const PublishDeniedPrefix = "envoy: the message bus denied the publish under this listener's own permissions"
+
+const CodeMaybeStored = "maybe_stored"
+
+const CodeIdentityUnchecked = "identity_unchecked"
+
+const CodeHandoverUnrecorded = "handover_unrecorded"
+
+const CodeRoleClaimNotWritten = "role_claim_not_written"
+
+const CodeRoleNotKept = "role_not_kept"
+
+const CodeMalformedRecord = "malformed_record"
+
+const (
+	ReadsHeader   = "Envoy-Reads"
+	ReadsKeyTaken = "key-taken"
+)
+
+type EdgeRefusal struct {
+	Error    string   `json:"error"`
+	Reason   string   `json:"reason"`
+	Refused  []string `json:"refused,omitempty"`
+	Expected []string `json:"expected,omitempty"`
+}
+
+type MessageBody struct {
+	Source         string          `json:"source,omitempty"`
+	SourceSession  string          `json:"source_session,omitempty"`
+	Message        string          `json:"message,omitempty"`
+	Payload        *string         `json:"payload,omitempty"`
+	IdempotencyKey string          `json:"idempotency_key,omitempty"`
+	DedupeKey      string          `json:"dedupe_key,omitempty"`
+	InReplyTo      *string         `json:"in_reply_to,omitempty"`
+	Supersedes     *string         `json:"supersedes,omitempty"`
+	Urgency        *string         `json:"urgency,omitempty"`
+	ExpectsReply   json.RawMessage `json:"expects_reply,omitempty"`
+	ExpiresAt      *int64          `json:"expires_at,omitempty"`
+	Handoff        *bool           `json:"handoff,omitempty"`
+}
+
+type SendRequest struct {
+	MessageBody
+	TargetSession string      `json:"target_session,omitempty"`
+	ConnectedOnly bool        `json:"connected_only,omitempty"`
+	DirectSend    *DirectSend `json:"direct_send,omitempty"`
+	Role          string      `json:"role,omitempty"`
+	KeepFor       string      `json:"keep_for,omitempty"`
+}
+
+// DirectSend names the exact Dispatch attempt, independently of its mode's deduplication key.
+type DirectSend struct {
+	MessageID string `json:"message_id"`
+	Attempt   int    `json:"attempt"`
+}
+
+type PublishRequest struct {
+	MessageBody
+	Topic         string        `json:"topic,omitempty"`
+	Keep          *bool         `json:"keep,omitempty"`
+	ConnectedOnly bool          `json:"connected_only,omitempty"`
+	KeepFor       string        `json:"keep_for,omitempty"`
+	DispatchPost  *DispatchPost `json:"dispatch_post,omitempty"`
+}
+
+const (
+	DispatchPostComment = "comment"
+	DispatchPostMessage = "message"
+)
+
+type DispatchPost struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+type SendResponse struct {
+	Envelope
+	ExpectsReply   json.RawMessage `json:"expects_reply,omitempty"`
+	Recipient      string          `json:"recipient"`
+	RecipientState SessionState    `json:"recipient_state,omitempty"`
+	State          string          `json:"state"`
+	LastSeen       int64           `json:"last_seen,omitempty"`
+	Duplicate      bool            `json:"duplicate,omitempty"`
+}
+
+type KeptSendResponse struct {
+	Envelope
+	ExpectsReply json.RawMessage `json:"expects_reply,omitempty"`
+	Recipient    string          `json:"recipient"`
+	Holder       string          `json:"holder,omitempty"`
+	Kept         bool            `json:"kept"`
+	KeptUntil    int64           `json:"kept_until"`
+	Duplicate    bool            `json:"duplicate,omitempty"`
+}
+
+type NoLiveSessionRefusal struct {
+	Error    string       `json:"error"`
+	State    SessionState `json:"state"`
+	LastSeen int64        `json:"last_seen,omitempty"`
+	Handoff  bool         `json:"handoff,omitempty"`
+}
+
+type PublishResponse struct {
+	Envelope
+	ExpectsReply        json.RawMessage `json:"expects_reply,omitempty"`
+	Holder              string          `json:"holder,omitempty"`
+	HolderState         SessionState    `json:"holder_state,omitempty"`
+	Kept                bool            `json:"kept,omitempty"`
+	KeptReason          RoleState       `json:"kept_reason,omitempty"`
+	Recipient           string          `json:"recipient,omitempty"`
+	KeptUntil           int64           `json:"kept_until,omitempty"`
+	LastSeen            *int64          `json:"last_seen,omitempty"`
+	Recipients          *int            `json:"recipients,omitempty"`
+	RecipientsConnected *int            `json:"recipients_connected,omitempty"`
+	Duplicate           bool            `json:"duplicate,omitempty"`
+	Warnings            []string        `json:"warnings,omitempty"`
+}
+
+type SessionInfo struct {
+	SessionID        string       `json:"session_id"`
+	State            SessionState `json:"state"`
+	MachineID        string       `json:"machine_id"`
+	Host             string       `json:"host"`
+	MachineLabel     string       `json:"machine_label,omitempty"`
+	TmuxPlace        *TmuxPlace   `json:"tmux_place,omitempty"`
+	Dir              string       `json:"dir"`
+	Port             int          `json:"port"`
+	Title            string       `json:"title"`
+	Capabilities     []string     `json:"capabilities"`
+	SelfSubscribed   bool         `json:"self_subscribed"`
+	Topics           []string     `json:"topics"`
+	Roles            []string     `json:"roles"`
+	UpdatedAt        int64        `json:"updated_at"`
+	LastSeen         int64        `json:"last_seen"`
+	Plugin           string       `json:"plugin,omitempty"`
+	PluginVersion    string       `json:"plugin_version,omitempty"`
+	Delivery         string       `json:"delivery"`
+	ClientInstanceID string       `json:"client_instance_id,omitempty"`
+}
+
+type StoppedSessionInfo struct {
+	SessionID    string   `json:"session_id"`
+	State        string   `json:"state"`
+	LastSeen     int64    `json:"last_seen"`
+	Title        string   `json:"title"`
+	Capabilities []string `json:"capabilities"`
+	Topics       []string `json:"topics"`
+}
+
+const LiveMoveRegistrationView = "live-move-registration"
+
+type LiveMoveRegistration struct {
+	SessionID             string `json:"session_id"`
+	KeyThumbprint         string `json:"key_thumbprint,omitempty"`
+	ProofHash             string `json:"proof_hash,omitempty"`
+	RegistrationPrincipal string `json:"registration_principal,omitempty"`
+}
+
+const StoppedMoveOwnerView = "stopped-move-owner"
+
+type StoppedMoveOwner struct {
+	SessionID   string `json:"session_id"`
+	Person      string `json:"person,omitempty"`
+	NonPerson   bool   `json:"non_person,omitempty"`
+	Unsupported bool   `json:"unsupported,omitempty"`
+}
+
+type SessionRegistration struct {
+	SessionID        string       `json:"session_id"`
+	State            SessionState `json:"state"`
+	LastSeen         int64        `json:"last_seen"`
+	UpdatedAt        int64        `json:"updated_at"`
+	ClientInstanceID string       `json:"client_instance_id,omitempty"`
+}
+
+type DeleteSessionResponse struct {
+	Deleted *bool  `json:"deleted"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+type SessionSuccessors struct {
+	SessionID   string   `json:"session_id"`
+	Principal   string   `json:"principal"`
+	Successors  []string `json:"successors"`
+	ReadPending bool     `json:"read_pending,omitempty"`
+}
+
+type Interest struct {
+	SessionID string   `json:"session_id"`
+	MachineID string   `json:"machine_id"`
+	Dir       string   `json:"dir"`
+	Topics    []string `json:"topics"`
+	UpdatedAt int64    `json:"updated_at"`
+	Stopped   bool     `json:"stopped,omitempty"`
+}
+
+type InterestRow struct {
+	Interest
+	LastSeen int64 `json:"last_seen,omitempty"`
+}
+
+type SubscribeRequest struct {
+	SessionID         string             `json:"session_id,omitempty"`
+	Dir               string             `json:"dir,omitempty"`
+	RegistrationProof string             `json:"registration_proof,omitempty"`
+	Topics            []string           `json:"topics"`
+	Port              int                `json:"port,omitempty"`
+	Title             string             `json:"title,omitempty"`
+	Capabilities      []string           `json:"capabilities"`
+	SelfSubscribed    bool               `json:"self_subscribed,omitempty"`
+	Host              string             `json:"host,omitempty"`
+	MachineLabel      string             `json:"machine_label,omitempty"`
+	TmuxPlace         *TmuxPlace         `json:"tmux_place,omitempty"`
+	Plugin            string             `json:"plugin,omitempty"`
+	PluginVersion     string             `json:"plugin_version,omitempty"`
+	ClientInstanceID  string             `json:"client_instance_id,omitempty"`
+	Delivery          *SubscribeDelivery `json:"delivery,omitempty"`
+	HolderEpochs      map[string]uint64  `json:"holder_epochs,omitempty"`
+}
+
+type SubscribeDelivery struct {
+	Consumer bool             `json:"consumer,omitempty"`
+	Epoch    string           `json:"epoch,omitempty"`
+	Resume   *SubscribeResume `json:"resume,omitempty"`
+}
+
+type SubscribeResume struct {
+	StreamID string  `json:"stream_id,omitempty"`
+	Seq      *uint64 `json:"seq,omitempty"`
+}
+
+type SubscribeResponse struct {
+	Interest
+	Warnings                  []string            `json:"warnings,omitempty"`
+	Delivery                  *DeliveryAnswer     `json:"delivery,omitempty"`
+	RoleRefusals              []RoleEffectRefusal `json:"role_refusals,omitempty"`
+	SubagentDirect            bool                `json:"subagent_direct,omitempty"`
+	RegistrationProof         string              `json:"registration_proof,omitempty"`
+	RegistrationProofRevision *uint64             `json:"registration_proof_revision,string,omitempty"`
+	RegistrationProofBucket   string              `json:"registration_proof_bucket,omitempty"`
+}
+
+type RoleEffectRefusal struct {
+	Role   string `json:"role"`
+	Reason string `json:"reason"`
+}
+
+const RoleEffectSuperseded = "superseded"
+
+type DeliveryAnswer struct {
+	Mode          string `json:"mode"`
+	Subject       string `json:"subject,omitempty"`
+	StreamID      string `json:"stream_id,omitempty"`
+	Gap           *bool  `json:"gap,omitempty"`
+	ConsumerStart uint64 `json:"consumer_start,omitempty"`
+}
+
+type DeliveryRefusal struct {
+	Error  string `json:"error"`
+	Reason string `json:"reason"`
+}
+
+type UnsubscribeRequest struct {
+	SessionID        string            `json:"session_id,omitempty"`
+	Topics           []string          `json:"topics,omitempty"`
+	ClientInstanceID string            `json:"client_instance_id,omitempty"`
+	HolderEpochs     map[string]uint64 `json:"holder_epochs,omitempty"`
+}
+
+type UnsubscribeResponse struct {
+	Removed      []string            `json:"removed"`
+	RoleRefusals []RoleEffectRefusal `json:"role_refusals,omitempty"`
+}
+
+// RoleSetRequest is the body of POST /v1/roles/set and of its conditional route, POST
+// /v1/roles/set-if-holder: a session's claim of a role. The listener trims SessionID, Role,
+// PreviousSessionID and ClientInstanceID before it reads them, and refuses a claim that names no
+// session or no role (400). Its 200 answers the claimant's interest record with the claim's
+// warnings, which no Go client reads.
+type RoleSetRequest struct {
+	SessionID         string          `json:"session_id,omitempty"`
+	Role              string          `json:"role,omitempty"`
+	Soft              bool            `json:"soft,omitempty"`
+	PreviousSessionID string          `json:"previous_session_id,omitempty"`
+	IfClaimRevision   *uint64         `json:"if_claim_revision,omitempty"`
+	IfHolderSessionID json.RawMessage `json:"if_holder_session_id,omitempty"`
+	ClientInstanceID  string          `json:"client_instance_id,omitempty"`
+}
+
+type RoleHolder struct {
+	Capabilities     []string     `json:"capabilities"`
+	ClaimRevision    uint64       `json:"claim_revision"`
+	ClaimedAt        int64        `json:"claimed_at,omitempty"`
+	ClientInstanceID string       `json:"client_instance_id,omitempty"`
+	Dir              string       `json:"dir"`
+	HandedBack       bool         `json:"handed_back,omitempty"`
+	Holder           string       `json:"holder"`
+	HolderEpoch      uint64       `json:"holder_epoch,omitempty"`
+	HolderState      SessionState `json:"holder_state"`
+	Host             string       `json:"host"`
+	LastSeen         *int64       `json:"last_seen"`
+	MachineID        string       `json:"machine_id"`
+	Role             string       `json:"role"`
+	Title            string       `json:"title"`
+}
+
+type RoleRefusal struct {
+	Code             string       `json:"code,omitempty"`
+	Error            string       `json:"error"`
+	Reason           RoleState    `json:"reason"`
+	Holder           string       `json:"holder,omitempty"`
+	HolderEpoch      uint64       `json:"holder_epoch,omitempty"`
+	HolderState      SessionState `json:"holder_state,omitempty"`
+	ClientInstanceID string       `json:"client_instance_id,omitempty"`
+	HandedBack       bool         `json:"handed_back,omitempty"`
+	ClaimRevision    uint64       `json:"claim_revision"`
+	ClaimedAt        int64        `json:"claimed_at,omitempty"`
+	LastSeen         *int64       `json:"last_seen,omitempty"`
+	ClaimReleased    *bool        `json:"claim_released,omitempty"`
+	Answering        bool         `json:"answering,omitempty"`
+}
+
+type RoleSendFailure struct {
+	Error     string `json:"error"`
+	Reason    string `json:"reason"`
+	EventID   string `json:"event_id"`
+	DedupeKey string `json:"dedupe_key"`
+	Holder    string `json:"holder"`
+	Attempts  int    `json:"attempts"`
+}
+
+type CapabilityRefusal struct {
+	Error  string `json:"error"`
+	Reason string `json:"reason"`
+	Holder string `json:"holder"`
+}
+
+type LegionAgentEntry struct {
+	SessionID     string `json:"session_id"`
+	LegionProject string `json:"legion_project"`
+	Issue         string `json:"issue"`
+	Role          string `json:"role"`
+	RoleToken     string `json:"role_token"`
+	Title         string `json:"title"`
+	Harness       string `json:"harness"`
+	StartedAt     string `json:"started_at"`
+	RecordedAt    string `json:"recorded_at,omitempty"`
+}
+
+type LegionAgent struct {
+	LegionAgentEntry
+	ReplacedBy *string `json:"replaced_by"`
+	ReplacedAt *string `json:"replaced_at"`
+}
+
+type LegionAgentAnswer struct {
+	LegionAgent
+	Live      bool `json:"live"`
+	Answering bool `json:"answering"`
+}
+
+type LegionAgentList struct {
+	Entries []LegionAgentAnswer `json:"entries"`
+}
+
+type LegionRoleAgentList struct {
+	LegionAgentList
+	Answering bool `json:"answering"`
+}
+
+type LegionAgentBatch struct {
+	Entries []LegionAgentEntry `json:"entries"`
+}
+
+type LegionProjectRequest struct {
+	Answering *bool  `json:"answering,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+}
+
+type LegionProject struct {
+	Answering bool   `json:"answering"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+type LegionHandoff struct {
+	OriginalTopic string   `json:"original_topic"`
+	TargetSession string   `json:"target_session"`
+	RoleToken     string   `json:"role_token"`
+	Project       string   `json:"project"`
+	Envelope      Envelope `json:"envelope"`
+}
+
+func LegionHandoffSubject(project, session string) string {
+	return "notifications.legion." + project + ".agents." + session
+}
+
+const (
+	// HealthStarting: the pod does not serve yet.
+	HealthStarting = "starting"
+	// HealthNotReady (503): the pod has not bound its durable because its selection state refuses
+	// every call.
+	HealthNotReady = "not_ready"
+	// HealthHealthy (200): every dependency answers.
+	HealthHealthy = "healthy"
+	// HealthDegraded (200): the pod serves, and Error names what it reports.
+	HealthDegraded = "degraded"
+	// HealthUnhealthy (503): a fault the pod does not repair by serving, named in Error.
+	HealthUnhealthy = "unhealthy"
+	// HealthWaiting (503): the pod awaits one or more copied buckets, named in MissingBuckets.
+	HealthWaiting = "waiting"
+)
+
+type Health struct {
+	Bucket               string   `json:"bucket,omitempty"`
+	CICache              string   `json:"ci_cache,omitempty"`
+	ConsumerNames        string   `json:"consumer_names,omitempty"`
+	ConsumerNamesUnknown string   `json:"consumer_names_unknown,omitempty"`
+	Cutover              *string  `json:"cutover,omitempty"`
+	Error                string   `json:"error,omitempty"`
+	Google               *bool    `json:"google"`
+	Key                  string   `json:"key,omitempty"`
+	MissingBuckets       []string `json:"missing_buckets,omitempty"`
+	*DurableLag
+	OIDC            *bool              `json:"oidc"`
+	OwnerPhases     []FanoutOwnerPhase `json:"owner_phases,omitempty"`
+	Partitions      int                `json:"partitions,omitempty"`
+	Reason          string             `json:"reason,omitempty"`
+	RoleClaimRepair *RoleClaimRepair   `json:"role_claim_repair,omitempty"`
+	Service         string             `json:"service,omitempty"`
+	*SessionCache
+	Status string `json:"status"`
+}
+
+const (
+	// FanoutReadinessService is fan-out's logical identity, the Service of its readiness body.
+	FanoutReadinessService = "envoy-fanout"
+	// FanoutRouterSlot is the slot token of the read-once layout's router.
+	FanoutRouterSlot = "router"
+	// FanoutReadinessActive is the one owner phase in which a slot counts as owned (fan-out's
+	// FanoutPhase active).
+	FanoutReadinessActive = "active"
+	fanoutLongestPhase    = "acquiring"
+)
+
+// FanoutOwnerPhase is one slot of a readiness body's OwnerPhases: the slot's token, the partition
+// number as a decimal string from "0" to P-1 or FanoutRouterSlot, and its owner key's phase as
+// fan-out's FanoutPhase writes it.
+type FanoutOwnerPhase struct {
+	Slot  string `json:"slot"`
+	Phase string `json:"phase"`
+}
+
+// ReadinessHealthMaxBytes is the encoded size of the largest readiness body fan-out stores with
+// partitions partitions, and the router's slot where router is set: Status healthy, Service
+// FanoutReadinessService, Partitions, one OwnerPhases entry for each slot in fan-out's longest
+// phase, and Google and OIDC null. The body's encoded maximum is its value at
+// native.FanoutMaxPartitions with the router.
+func ReadinessHealthMaxBytes(partitions int, router bool) int {
+	const entry = len(`{"slot":"","phase":""}`) + len(fanoutLongestPhase)
+	size := len(`{"google":null,"oidc":null,"owner_phases":[],"partitions":,"service":"","status":""}`) +
+		len(strconv.Itoa(partitions)) + len(FanoutReadinessService) + len(HealthHealthy)
+	slots := partitions
+	if router {
+		slots++
+		size += entry + len(FanoutRouterSlot)
+	}
+	for p := range partitions {
+		size += entry + len(strconv.Itoa(p))
+	}
+	if slots > 1 {
+		size += slots - 1
+	}
+	return size
+}
+
+type DurableLag struct {
+	NumAckPending int    `json:"num_ack_pending"`
+	NumPending    uint64 `json:"num_pending"`
+}
+
+type SessionCache struct {
+	SessionCacheReady  bool   `json:"session_cache_ready"`
+	SessionCacheSize   int    `json:"session_cache_size"`
+	SessionGoneHorizon string `json:"session_gone_horizon"`
+	SessionMaxAge      string `json:"session_max_age"`
+	SessionWatchError  string `json:"session_watch_error"`
+}
+
+type RoleClaimRepair struct {
+	CompletedAt  *string  `json:"completed_at"`
+	AgeSeconds   *float64 `json:"age_seconds"`
+	BoundSeconds float64  `json:"bound_seconds"`
+	PutBack      int      `json:"put_back"`
+	TookOut      int      `json:"took_out"`
+}

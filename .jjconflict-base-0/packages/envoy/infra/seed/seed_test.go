@@ -1,0 +1,865 @@
+package seed_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/nats-io/nkeys"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/seed"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+const secretName = "example/envoy/nats-nkey-seed-example-host-a"
+
+const (
+	readmeSeed      = "SUAKYRHVIOREXV7EUZTBHUHL7NUMHPMAS7QMDU3GTIUWEI5LDNOXD43IZY"
+	readmePublicKey = "UD466L6EBCM3YY5HEGHJANNTN4LSKTSUXTH7RILHCKEQMQHTBNLHJJXT"
+)
+
+func quiet(string) error { return nil }
+
+type version struct {
+	id    string
+	value []byte
+}
+
+type fakeStore struct {
+	t                           *testing.T
+	exists                      bool
+	deleted                     bool
+	versions                    []version
+	current                     string
+	calls                       []string
+	puts                        [][]byte
+	unserved, unservedAtCurrent string
+
+	describeErr             error
+	versionsErr             error
+	versionsErrAfterPut     error
+	putErr                  error
+	putErrAfterWrite        error
+	currentErr              error
+	readBack                []byte
+	racing                  *version
+	lateWriter              *version
+	beforePut               func()
+	lagVersions, lagCurrent int
+	listsNone               bool
+}
+
+func newStore(t *testing.T) *fakeStore { return &fakeStore{t: t, exists: true} }
+
+func (f *fakeStore) Label() string { return "AWSCURRENT" }
+
+func (f *fakeStore) holding(values ...string) *fakeStore {
+	for i, v := range values {
+		f.versions = append(f.versions, version{id: fmt.Sprintf("v%d", i+1), value: []byte(v)})
+	}
+	if len(f.versions) > 0 {
+		f.current = f.versions[len(f.versions)-1].id
+	}
+	return f
+}
+
+func (f *fakeStore) named(name string) {
+	if name != secretName {
+		f.t.Errorf("the store was asked for %q, not %q", name, secretName)
+	}
+}
+
+func (f *fakeStore) Describe(_ context.Context, name string) (seed.Description, error) {
+	f.calls = append(f.calls, "describe")
+	f.named(name)
+	if f.describeErr != nil {
+		return seed.Description{}, f.describeErr
+	}
+	switch {
+	case !f.exists:
+		return seed.Description{}, nil
+	case f.deleted:
+		return seed.Description{Exists: true, ScheduledForDeletion: true, DeletionDate: "2026-09-30 00:00:00+00:00"}, nil
+	}
+	d := seed.Description{Exists: true}
+	if f.current != "" {
+		d.Default = &seed.Version{ID: f.current, State: f.unserved}
+	}
+	return d, nil
+}
+
+func (f *fakeStore) Versions(_ context.Context, name string) (int, error) {
+	f.calls = append(f.calls, "versions")
+	f.named(name)
+	if f.versionsErr != nil {
+		return 0, f.versionsErr
+	}
+	if len(f.puts) > 0 && f.versionsErrAfterPut != nil {
+		return 0, f.versionsErrAfterPut
+	}
+	if len(f.puts) == 0 && f.listsNone {
+		return 0, nil
+	}
+	if len(f.puts) > 0 && f.lagVersions > 0 {
+		f.lagVersions--
+		return len(f.versions) - len(f.puts), nil
+	}
+	return len(f.versions), nil
+}
+
+func (f *fakeStore) Put(_ context.Context, name string, value []byte) (string, error) {
+	f.calls = append(f.calls, "put")
+	f.named(name)
+	if f.beforePut != nil {
+		f.beforePut()
+	}
+	f.puts = append(f.puts, bytes.Clone(value))
+	if f.putErr != nil {
+		return "", f.putErr
+	}
+	if len(f.versions) > 0 {
+		return "", putRefusal{}
+	}
+	id := fmt.Sprintf("v%d", len(f.versions)+1)
+	f.versions = append(f.versions, version{id: id, value: bytes.Clone(value)})
+	f.current = id
+	if f.racing != nil {
+		f.versions = append(f.versions, *f.racing)
+	}
+	return id, f.putErrAfterWrite
+}
+
+func (f *fakeStore) Current(_ context.Context, name string) (string, []byte, error) {
+	f.calls = append(f.calls, "current")
+	f.named(name)
+	if f.currentErr != nil {
+		return "", nil, f.currentErr
+	}
+	if f.unservedAtCurrent != "" {
+		f.unserved, f.unservedAtCurrent = f.unservedAtCurrent, ""
+	}
+	if f.unserved != "" {
+		return "", nil, &seed.Unserved{
+			Version: seed.Version{ID: f.current, State: f.unserved},
+			Err:     errors.New("get-secret-value " + secretName + " failed: " + f.unserved),
+		}
+	}
+	if len(f.puts) > 0 && f.lagCurrent > 0 {
+		f.lagCurrent--
+		return "", nil, fmt.Errorf("get-secret-value %s failed: ResourceNotFoundException (%w)", name, seed.ErrNotServed)
+	}
+	if len(f.puts) > 0 && f.lateWriter != nil {
+		f.versions = append(f.versions, *f.lateWriter)
+		f.current, f.lateWriter = f.lateWriter.id, nil
+	}
+	served := f.current
+	for _, v := range f.versions {
+		if v.id == served {
+			if f.readBack != nil {
+				return v.id, bytes.Clone(f.readBack), nil
+			}
+			return v.id, bytes.Clone(v.value), nil
+		}
+	}
+	f.t.Errorf("Current was called on a store serving no version")
+	return "", nil, errors.New("fake: no version is served")
+}
+
+func (f *fakeStore) values() []string {
+	var all []string
+	for _, v := range f.versions {
+		all = append(all, string(v.value))
+	}
+	for _, p := range f.puts {
+		all = append(all, string(p))
+	}
+	if f.readBack != nil {
+		all = append(all, string(f.readBack))
+	}
+	return all
+}
+
+func TestTheFakeStoreKeepsTheStoreContract(t *testing.T) {
+	seed.RunStoreContract(t, func(t *testing.T) (seed.Store, string) { return newStore(t), secretName })
+}
+
+type opened struct {
+	calls           int
+	region, account string
+}
+
+func run(t *testing.T, store *fakeStore, args ...string) (code int, stdout, stderr string, o *opened) {
+	t.Helper()
+	o = &opened{}
+	stores := seed.Stores{"fake-store": {Help: "the fake store's own help", Open: func(_ context.Context, region, account string) (seed.Store, error) {
+		o.calls++
+		o.region, o.account = region, account
+		return store, nil
+	}}}
+	var out, errs bytes.Buffer
+	code = seed.Command(context.Background(), args, &out, &errs, stores)
+	return code, out.String(), errs.String(), o
+}
+
+func mode(name string, extra ...string) []string {
+	return append([]string{name, "--store", "fake-store", "--name", secretName}, extra...)
+}
+
+func requireNoValue(t *testing.T, store *fakeStore, texts ...string) {
+	t.Helper()
+	for _, value := range append(store.values(), readmeSeed) {
+		if value == "" {
+			continue
+		}
+		for _, text := range texts {
+			require.NotContains(t, text, value, "a seed reached an output or an error")
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestCheckPrintsOneOfTheReferenceLines(t *testing.T) {
+	rows := []struct {
+		name  string
+		store func(*fakeStore) *fakeStore
+		want  string
+	}{
+		{"absent", func(f *fakeStore) *fakeStore { f.exists = false; return f }, secretName + ": absent"},
+		{"scheduled for deletion", func(f *fakeStore) *fakeStore { f.deleted = true; return f.holding(readmeSeed) },
+			secretName + ": present, scheduled for deletion (2026-09-30 00:00:00+00:00)"},
+		{"empty", func(f *fakeStore) *fakeStore { return f }, secretName + ": present; AWSCURRENT: no"},
+		{"seeded", func(f *fakeStore) *fakeStore { return f.holding(readmeSeed) }, secretName + ": present; AWSCURRENT: yes (version v1)"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			store := row.store(newStore(t))
+			code, out, errs, _ := run(t, store, mode("check")...)
+			require.Equal(t, 0, code, errs)
+			require.Equal(t, row.want+"\n", out)
+			require.Empty(t, errs)
+			require.Empty(t, store.puts)
+			require.Equal(t, []string{"describe"}, store.calls, "check describes the secret and lists no versions")
+			requireNoValue(t, store, out, errs)
+
+			line, err := seed.Check(context.Background(), row.store(newStore(t)), secretName)
+			require.NoError(t, err)
+			require.Equal(t, row.want, line)
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestGenerateWritesOneSeedAndReadsBackTheVersionItWrote(t *testing.T) {
+	store := newStore(t)
+	code, out, errs, _ := run(t, store, mode("generate")...)
+	require.Equal(t, 0, code, errs)
+	require.Empty(t, errs)
+	require.Equal(t, []string{"describe", "versions", "put", "versions", "current"}, store.calls)
+	require.Len(t, store.puts, 1)
+	written := store.puts[0]
+	require.True(t, bytes.HasPrefix(written, []byte("SU")), "the stored value is a bare user seed")
+	kp, err := nkeys.FromSeed(written)
+	require.NoError(t, err)
+	public, err := kp.PublicKey()
+	require.NoError(t, err)
+	require.Equal(t, "public key: "+public+"\nversion id: v1\n", out)
+	requireNoValue(t, store, out, errs)
+
+	again := newStore(t)
+	code, _, errs, _ = run(t, again, mode("generate")...)
+	require.Equal(t, 0, code, errs)
+	require.NotEqual(t, written, again.puts[0])
+}
+
+func TestEveryRefusalExitsTwoAndWritesNothing(t *testing.T) {
+	_, otherPublic := testnats.User(t)
+	denied := errors.New("describe-secret " + secretName + " failed: AccessDeniedException")
+	rows := []struct {
+		name  string
+		args  []string
+		store func(*fakeStore) *fakeStore
+		want  string
+	}{
+		{"generate: absent", mode("generate"), func(f *fakeStore) *fakeStore { f.exists = false; return f }, "does not exist"},
+		{"generate: scheduled for deletion", mode("generate"), func(f *fakeStore) *fakeStore { f.deleted = true; return f },
+			"is scheduled for deletion (2026-09-30 00:00:00+00:00)"},
+		{"generate: a default version", mode("generate"), func(f *fakeStore) *fakeStore { return f.holding(readmeSeed) },
+			"already serves version v1 by default (AWSCURRENT)"},
+		{"generate: a served version the listing does not show", mode("generate"), func(f *fakeStore) *fakeStore {
+			f.listsNone = true
+			return f.holding(readmeSeed)
+		}, "already serves version v1 by default (AWSCURRENT)"},
+		{"generate: a default version the store does not serve", mode("generate"), func(f *fakeStore) *fakeStore {
+			f.unserved = "DISABLED"
+			return f.holding(readmeSeed, readmeSeed)
+		}, "already holds version v2, which AWSCURRENT names though it is DISABLED"},
+		{"generate: versions and no default", mode("generate"), func(f *fakeStore) *fakeStore {
+			f.holding(readmeSeed, readmeSeed).current = ""
+			return f
+		}, "already holds 2 version(s)"},
+		{"generate: describe fails", mode("generate"), func(f *fakeStore) *fakeStore { f.describeErr = denied; return f }, "AccessDeniedException"},
+		{"generate: listing versions fails", mode("generate"), func(f *fakeStore) *fakeStore {
+			f.versionsErr = errors.New("list-secret-version-ids " + secretName + " failed: ThrottlingException")
+			return f
+		}, "ThrottlingException"},
+		{"check: describe fails", mode("check"), func(f *fakeStore) *fakeStore { f.describeErr = denied; return f }, "AccessDeniedException"},
+		{"verify: absent", mode("verify", "--public-key", readmePublicKey), func(f *fakeStore) *fakeStore { f.exists = false; return f }, "does not exist"},
+		{"verify: scheduled for deletion", mode("verify", "--public-key", readmePublicKey),
+			func(f *fakeStore) *fakeStore { f.deleted = true; return f.holding(readmeSeed) }, "is scheduled for deletion"},
+		{"verify: no default version", mode("verify", "--public-key", readmePublicKey), func(f *fakeStore) *fakeStore { return f },
+			"has no AWSCURRENT version; nothing to verify"},
+		{"verify: describe fails", mode("verify", "--public-key", otherPublic), func(f *fakeStore) *fakeStore { f.describeErr = denied; return f.holding(readmeSeed) },
+			"AccessDeniedException"},
+		{"verify: reading fails", mode("verify", "--public-key", otherPublic), func(f *fakeStore) *fakeStore {
+			f.currentErr = errors.New("get-secret-value " + secretName + " failed: DecryptionFailure")
+			return f.holding(readmeSeed)
+		}, "DecryptionFailure"},
+		{"verify: a malformed public key", mode("verify", "--public-key", "U-not-a-key"), func(f *fakeStore) *fakeStore { return f.holding(readmeSeed) },
+			"--public-key is not an nkey user public key"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			store := row.store(newStore(t))
+			before := slices.Clone(store.versions)
+			code, out, errs, _ := run(t, store, row.args...)
+			require.Equal(t, 2, code, errs)
+			require.Empty(t, out)
+			require.True(t, strings.HasPrefix(errs, "refused: "), errs)
+			require.Contains(t, errs, secretName)
+			require.Contains(t, errs, row.want)
+			require.NotContains(t, store.calls, "put")
+			require.Equal(t, before, store.versions)
+			requireNoValue(t, store, out, errs)
+		})
+	}
+}
+
+func TestARefusedOpenExitsTwoBeforeAnyStoreCall(t *testing.T) {
+	store := newStore(t)
+	stores := seed.Stores{"fake-store": {Open: func(context.Context, string, string) (seed.Store, error) {
+		return nil, fmt.Errorf("%w: these credentials are for account 111111111111, but --expect-account is 000000000000", seed.ErrRefused)
+	}}}
+	var out, errs bytes.Buffer
+	code := seed.Command(context.Background(), mode("generate", "--expect-account", "000000000000"), &out, &errs, stores)
+	require.Equal(t, 2, code)
+	require.Empty(t, out.String())
+	require.Contains(t, errs.String(), "refused: "+secretName+": ")
+	require.Contains(t, errs.String(), "account 111111111111")
+	require.Empty(t, store.calls)
+}
+
+func TestTheOpenerGetsTheRegionAndTheExpectedAccount(t *testing.T) {
+	store := newStore(t)
+	code, _, errs, o := run(t, store, mode("check", "--region", "us-east-1", "--expect-account", "000000000000")...)
+	require.Equal(t, 0, code, errs)
+	require.Equal(t, opened{calls: 1, region: "us-east-1", account: "000000000000"}, *o)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestVerify(t *testing.T) {
+	_, otherPublic := testnats.User(t)
+	t.Run("the stored seed derives the key", func(t *testing.T) {
+		store := newStore(t).holding(readmeSeed)
+		code, out, errs, _ := run(t, store, mode("verify", "--public-key", readmePublicKey)...)
+		require.Equal(t, 0, code, errs)
+		require.Equal(t, secretName+" AWSCURRENT (version v1) derives "+readmePublicKey+": yes\n", out)
+		require.Empty(t, errs)
+		require.Equal(t, []string{"describe", "current"}, store.calls, "verify describes and reads, and lists no versions")
+		requireNoValue(t, store, out, errs)
+	})
+	t.Run("the stored seed derives another key", func(t *testing.T) {
+		store := newStore(t).holding(readmeSeed)
+		code, out, errs, _ := run(t, store, mode("verify", "--public-key", otherPublic)...)
+		require.Equal(t, 1, code)
+		require.Equal(t, secretName+" AWSCURRENT (version v1) derives "+otherPublic+": no\n", out)
+		require.Empty(t, errs)
+		require.Equal(t, []string{"describe", "current"}, store.calls, "verify describes and reads, and lists no versions")
+		requireNoValue(t, store, out, errs)
+
+		line, err := seed.Verify(context.Background(), newStore(t).holding(readmeSeed), secretName, otherPublic)
+		require.ErrorIs(t, err, seed.ErrMismatch)
+		require.NotErrorIs(t, err, seed.ErrRefused)
+		require.Equal(t, secretName+" AWSCURRENT (version v1) derives "+otherPublic+": no", line)
+	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestADefaultVersionTheStoreDoesNotServe(t *testing.T) {
+	for _, state := range []string{"DISABLED", "DESTROYED"} {
+		want := secretName + ": present; AWSCURRENT: version v2 is " + state
+		t.Run(state+"/check", func(t *testing.T) {
+			store := newStore(t).holding(readmeSeed, readmeSeed)
+			store.unserved = state
+			code, out, errs, _ := run(t, store, mode("check")...)
+			require.Equal(t, 0, code, errs)
+			require.Equal(t, want+"\n", out)
+			require.Equal(t, []string{"describe"}, store.calls)
+		})
+		for _, when := range []struct {
+			name  string
+			set   func(*fakeStore)
+			calls []string
+		}{
+			{"before verify", func(f *fakeStore) { f.unserved = state }, []string{"describe"}},
+			{"between describe and current", func(f *fakeStore) { f.unservedAtCurrent = state }, []string{"describe", "current"}},
+		} {
+			t.Run(state+"/verify/"+when.name, func(t *testing.T) {
+				unserved := func() *fakeStore {
+					f := newStore(t).holding(readmeSeed, readmeSeed)
+					when.set(f)
+					return f
+				}
+				store := unserved()
+				code, out, errs, _ := run(t, store, mode("verify", "--public-key", readmePublicKey)...)
+				require.Equal(t, 1, code, errs)
+				require.Equal(t, want+"\n", out)
+				require.Empty(t, errs)
+				require.Equal(t, when.calls, store.calls)
+				requireNoValue(t, store, out, errs)
+
+				line, err := seed.Verify(context.Background(), unserved(), secretName, readmePublicKey)
+				require.ErrorIs(t, err, seed.ErrMismatch)
+				require.NotErrorIs(t, err, seed.ErrRefused)
+				require.Equal(t, want, line)
+			})
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestVerifyRefusesAFailedRead(t *testing.T) {
+	store := newStore(t).holding(readmeSeed)
+	store.currentErr = errors.New("get-secret-value " + secretName + " failed: AccessDeniedException")
+	code, out, errs, _ := run(t, store, mode("verify", "--public-key", readmePublicKey)...)
+	require.Equal(t, 2, code, errs)
+	require.Empty(t, out)
+	require.Equal(t, []string{"describe", "current"}, store.calls)
+	require.Equal(t, "refused: get-secret-value "+secretName+" failed: AccessDeniedException\n", errs)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestVerifyReportsAStoredValueThatIsNoUserSeed(t *testing.T) {
+	const notASeed = secretName + " AWSCURRENT (version v1) is not an nkey user seed: "
+	rows := []struct{ name, value, want string }{
+		{"a user public key", readmePublicKey, notASeed + "the value decodes to 35 bytes, not the 36 of a seed"},
+		{"empty", "", notASeed + "the value decodes to 0 bytes, not the 36 of a seed"},
+		{"a trailing line break", readmeSeed + "\n", notASeed + "the value is not base32"},
+		{"a trailing carriage return and line break", readmeSeed + "\r\n", notASeed + "the value is not base32"},
+		{"lowercase", strings.ToLower(readmeSeed), notASeed + "the value is not base32"},
+		{"not base32", "SU!!!not-base32", notASeed + "the value is not base32"},
+		{"padding inside", readmeSeed[:8] + "=" + readmeSeed[9:], notASeed + "the value is not base32"},
+		{"a truncated seed", readmeSeed[:56], notASeed + "the value decodes to 35 bytes, not the 36 of a seed"},
+		{"one character changed", readmeSeed[:5] + "A" + readmeSeed[6:], notASeed + "the value's checksum does not match"},
+		{"another prefix byte", "AAAKYRHVIOREXV7EUZTBHUHL7NUMHPMAS7QMDU3GTIUWEI5LDNOXD43I5I",
+			notASeed + "the value is not a seed (wrong prefix byte)"},
+		{"a seed of no known type", "SBAKYRHVIOREXV7EUZTBHUHL7NUMHPMAS7QMDU3GTIUWEI5LDNOXD442ME",
+			notASeed + "the value is a seed, but not a user's"},
+		{"an account seed", "SAAKYRHVIOREXV7EUZTBHUHL7NUMHPMAS7QMDU3GTIUWEI5LDNOXD443AI",
+			notASeed + "the value is a seed, but not a user's"},
+		{"another spelling", strings.TrimSuffix(readmeSeed, "Y") + "Z", notASeed + "the value is not the canonical encoding of its seed"},
+		{"padded", readmeSeed + "======", notASeed + "the value is not the canonical encoding of its seed"},
+	}
+	require.True(t, strings.HasSuffix(readmeSeed, "Y"), "the spelling row changes a final Y")
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			store := newStore(t).holding(row.value)
+			code, out, errs, _ := run(t, store, mode("verify", "--public-key", readmePublicKey)...)
+			require.Equal(t, 1, code, errs)
+			require.Equal(t, row.want+"\n", out)
+			require.Empty(t, errs)
+			requireNoValue(t, store, out, errs)
+
+			line, err := seed.Verify(context.Background(), newStore(t).holding(row.value), secretName, readmePublicKey)
+			require.ErrorIs(t, err, seed.ErrMismatch)
+			require.Equal(t, row.want, line)
+		})
+	}
+}
+
+func TestGenerateReportsEveryFailureAfterItsWrite(t *testing.T) {
+	otherSeed, _ := testnats.User(t)
+	rows := []struct {
+		name    string
+		store   func(*fakeStore) *fakeStore
+		want    string
+		version string
+	}{
+		{"put fails", func(f *fakeStore) *fakeStore {
+			f.putErr = errors.New("put-secret-value " + secretName + " failed: RequestSendError")
+			return f
+		}, "whether a version was written is unknown, run check", "unknown"},
+		{"put writes a version that is not served", func(f *fakeStore) *fakeStore {
+			f.putErrAfterWrite = errors.New("version v1 was written but is not AWSCURRENT; run check")
+			return f
+		}, "version v1 was written but is not AWSCURRENT; run check", "v1"},
+		{"listing afterwards fails", func(f *fakeStore) *fakeStore {
+			f.versionsErrAfterPut = errors.New("list-secret-version-ids " + secretName + " failed: ThrottlingException")
+			return f
+		}, "version v1 was written, but listing versions afterwards failed: list-secret-version-ids " + secretName +
+			" failed: ThrottlingException", "v1"},
+		{"another writer raced it", func(f *fakeStore) *fakeStore {
+			f.racing = &version{id: "their-version", value: []byte(otherSeed)}
+			return f
+		}, secretName + " now holds 2 version(s), not only version v1: another writer raced this one. " +
+			"Run verify with the public key above before committing it", "v1"},
+		{"another writer's version is served by the read-back", func(f *fakeStore) *fakeStore {
+			f.lateWriter = &version{id: "their-version", value: []byte(otherSeed)}
+			return f
+		}, "version v1 was written, but " + secretName + " serves version their-version by default: another writer raced this one", "v1"},
+		{"reading back fails", func(f *fakeStore) *fakeStore {
+			f.currentErr = errors.New("get-secret-value " + secretName + " failed: DecryptionFailure")
+			return f
+		}, "version v1 was written, but reading it back failed: get-secret-value " + secretName + " failed: DecryptionFailure", "v1"},
+		{"it reads back as another seed", func(f *fakeStore) *fakeStore { f.readBack = []byte(readmeSeed); return f },
+			"version v1 was written, but it does not derive the public key above", "v1"},
+		{"it reads back as no seed", func(f *fakeStore) *fakeStore { f.readBack = []byte(readmeSeed[:5] + "A" + readmeSeed[6:]); return f },
+			"version v1 was written, but it reads back as no user seed: the value's checksum does not match", "v1"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			store := row.store(newStore(t))
+			code, out, errs, _ := run(t, store, mode("generate")...)
+			require.Equal(t, 1, code, errs)
+			require.True(t, strings.HasPrefix(errs, "error after writing: "), errs)
+			require.Contains(t, errs, row.want)
+			require.NotContains(t, errs, "refused")
+			public := publicKeyOfSeed(t, store.puts[0])
+			require.Equal(t, "public key: "+public+"\nversion id: "+row.version+"\n", out)
+			requireNoValue(t, store, out, errs)
+
+			direct := row.store(newStore(t))
+			got, version, err := seed.Generate(context.Background(), direct, secretName, quiet)
+			require.Error(t, err)
+			require.Equal(t, publicKeyOfSeed(t, direct.puts[0]), got, "Generate returns the key on every path after Put")
+			require.Equal(t, strings.TrimSuffix(row.version, "unknown"), version)
+		})
+	}
+}
+
+func publicKeyOfSeed(t *testing.T, seed []byte) string {
+	t.Helper()
+	kp, err := nkeys.FromSeed(seed)
+	require.NoError(t, err)
+	public, err := kp.PublicKey()
+	require.NoError(t, err)
+	return public
+}
+
+// If this test fails because it is brittle, delete it.
+func TestGenerateWaitsForTheStoreToShowItsWrite(t *testing.T) {
+	seed.SetReadBackWaits(t, 0, 0, 0)
+	rows := []struct {
+		name                    string
+		lagVersions, lagCurrent int
+		calls                   []string
+	}{
+		{"the listing lags", 2, 0, []string{"describe", "versions", "put", "versions", "versions", "versions", "current"}},
+		{"the read-back lags", 0, 2, []string{"describe", "versions", "put", "versions", "current", "versions", "current", "versions", "current"}},
+		{"both lag", 1, 1, []string{"describe", "versions", "put", "versions", "versions", "current", "versions", "current"}},
+		{"the last look sees it", 3, 0, []string{"describe", "versions", "put", "versions", "versions", "versions", "versions", "current"}},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			store := newStore(t)
+			store.lagVersions, store.lagCurrent = row.lagVersions, row.lagCurrent
+			code, out, errs, _ := run(t, store, mode("generate")...)
+			require.Equal(t, 0, code, errs)
+			require.Empty(t, errs)
+			require.Equal(t, "public key: "+publicKeyOfSeed(t, store.puts[0])+"\nversion id: v1\n", out)
+			require.Equal(t, row.calls, store.calls)
+		})
+	}
+	for _, lag := range []struct {
+		name              string
+		versions, current int
+	}{{"the listing", 4, 0}, {"the read-back", 0, 4}} {
+		t.Run(lag.name+" lags past the last pause", func(t *testing.T) {
+			store := newStore(t)
+			store.lagVersions, store.lagCurrent = lag.versions, lag.current
+			code, out, errs, _ := run(t, store, mode("generate")...)
+			require.Equal(t, 1, code, errs)
+			require.Equal(t, "public key: "+publicKeyOfSeed(t, store.puts[0])+"\nversion id: v1\n", out)
+			require.Equal(t, "error after writing: version v1 was written, but "+secretName+" did not show it within 0s: "+
+				"the store has not caught up. Run check, then verify with the public key above\n", errs)
+			afterPut := store.calls[slices.Index(store.calls, "put")+1:]
+			require.Equal(t, 4, countOf(afterPut, "versions"), "one look after the write and one after each of the three pauses: %v", afterPut)
+		})
+	}
+}
+
+func countOf(calls []string, call string) int {
+	n := 0
+	for _, c := range calls {
+		if c == call {
+			n++
+		}
+	}
+	return n
+}
+
+type putRefusal struct{}
+
+func (putRefusal) Error() string {
+	return "put-secret-value " + secretName + " failed: ResourceExistsException; another generate wrote this secret's first version"
+}
+func (putRefusal) Is(target error) bool { return target == seed.ErrRefused }
+
+// If this test fails because it is brittle, delete it.
+func TestGenerateRefusesWhenTheStoreRefusesItsWrite(t *testing.T) {
+	store := newStore(t)
+	store.putErr = putRefusal{}
+	code, out, errs, _ := run(t, store, mode("generate")...)
+	require.Equal(t, 2, code)
+	require.Equal(t, "public key: "+publicKeyOfSeed(t, store.puts[0])+"\n", out)
+	require.Equal(t, "refused: put-secret-value "+secretName+" failed: ResourceExistsException; another generate "+
+		"wrote this secret's first version; nothing was written, and the public key above is not stored\n", errs)
+	requireNoValue(t, store, out, errs)
+}
+
+func TestGeneratePrintsThePublicKeyBeforeItsWrite(t *testing.T) {
+	store := newStore(t)
+	var out, errs bytes.Buffer
+	printed := "(Put was not called)"
+	store.beforePut = func() { printed = out.String() }
+	code := seed.Command(context.Background(), mode("generate"), &out, &errs,
+		seed.Stores{"fake-store": {Open: func(context.Context, string, string) (seed.Store, error) { return store, nil }}})
+	require.Equal(t, 0, code, errs.String())
+	public := publicKeyOfSeed(t, store.puts[0])
+	require.Equal(t, "public key: "+public+"\n", printed)
+	require.Equal(t, "public key: "+public+"\nversion id: v1\n", out.String())
+}
+
+type failingWriter struct {
+	ok      int
+	err     error
+	written bytes.Buffer
+}
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	if w.ok == 0 {
+		return 0, w.err
+	}
+	w.ok--
+	return w.written.Write(p)
+}
+
+var errStdout = errors.New("write /dev/stdout: bad file descriptor")
+
+func commandWith(store *fakeStore, stdout io.Writer, args ...string) (code int, stderr string) {
+	var errs bytes.Buffer
+	code = seed.Command(context.Background(), args, stdout, &errs,
+		seed.Stores{"fake-store": {Open: func(context.Context, string, string) (seed.Store, error) { return store, nil }}})
+	return code, errs.String()
+}
+
+// If this test fails because it is brittle, delete it.
+func TestGenerateRefusesANullStdoutBeforeOpeningTheStore(t *testing.T) {
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = null.Close() })
+	store := newStore(t)
+	opened := 0
+	stores := seed.Stores{"fake-store": {Open: func(context.Context, string, string) (seed.Store, error) {
+		opened++
+		return store, nil
+	}}}
+	var errs bytes.Buffer
+	code := seed.Command(context.Background(), mode("generate"), null, &errs, stores)
+	require.Equal(t, 2, code)
+	require.Equal(t, "refused: "+secretName+": stdout is the null device, where the public key would be lost (a closed "+
+		"stdout is one too: Go opens it on /dev/null); send stdout somewhere you can read. Nothing was written\n", errs.String())
+	require.Zero(t, opened)
+
+	errs.Reset()
+	require.Equal(t, 0, seed.Command(context.Background(), mode("check"), null, &errs, stores), errs.String())
+	require.Equal(t, []string{"describe"}, store.calls)
+}
+
+func TestGenerateWritesNothingWhenItCannotPrintThePublicKey(t *testing.T) {
+	store := newStore(t)
+	code, errs := commandWith(store, &failingWriter{err: errStdout}, mode("generate")...)
+	require.Equal(t, 2, code)
+	require.Equal(t, "refused: "+secretName+": could not print the public key: "+errStdout.Error()+"; nothing was written\n", errs)
+	require.Empty(t, store.puts)
+	require.Equal(t, []string{"describe", "versions"}, store.calls, "Put is never called")
+}
+
+// If this test fails because it is brittle, delete it.
+func TestGenerateReportsAVersionIDItCannotPrintAsAFailureAfterItsWrite(t *testing.T) {
+	t.Run("after a write that succeeded", func(t *testing.T) {
+		store := newStore(t)
+		stdout := &failingWriter{ok: 1, err: errStdout}
+		code, errs := commandWith(store, stdout, mode("generate")...)
+		require.Equal(t, 1, code)
+		require.Equal(t, "error after writing: version v1 was written, but printing its version id failed: "+errStdout.Error()+"\n", errs)
+		require.Equal(t, "public key: "+publicKeyOfSeed(t, store.puts[0])+"\n", stdout.written.String())
+		require.Len(t, store.puts, 1)
+	})
+	t.Run("after a write that failed", func(t *testing.T) {
+		store := newStore(t)
+		store.currentErr = errors.New("get-secret-value " + secretName + " failed: DecryptionFailure")
+		stdout := &failingWriter{ok: 1, err: errStdout}
+		code, errs := commandWith(store, stdout, mode("generate")...)
+		require.Equal(t, 1, code)
+		require.Equal(t, "error after writing: version v1 was written, but reading it back failed: get-secret-value "+secretName+
+			" failed: DecryptionFailure; and printing the version id failed: "+errStdout.Error()+"\n", errs)
+		require.Equal(t, "public key: "+publicKeyOfSeed(t, store.puts[0])+"\n", stdout.written.String())
+	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestCheckAndVerifyExitTwoWhenTheirLineCannotBePrinted(t *testing.T) {
+	_, otherPublic := testnats.User(t)
+	rows := []struct {
+		name string
+		args []string
+	}{
+		{"check", mode("check")},
+		{"verify: yes", mode("verify", "--public-key", readmePublicKey)},
+		{"verify: no", mode("verify", "--public-key", otherPublic)},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			store := newStore(t).holding(readmeSeed)
+			code, errs := commandWith(store, &failingWriter{err: errStdout}, row.args...)
+			require.Equal(t, 2, code)
+			require.Equal(t, "refused: "+secretName+": could not print the result: "+errStdout.Error()+"\n", errs)
+			require.NotContains(t, store.calls, "put")
+		})
+	}
+}
+
+func TestNoSeedReachesAnOutputOrAnError(t *testing.T) {
+	_, otherPublic := testnats.User(t)
+	states := map[string]func(*fakeStore) *fakeStore{
+		"seeded":             func(f *fakeStore) *fakeStore { return f.holding(readmeSeed) },
+		"two versions":       func(f *fakeStore) *fakeStore { return f.holding(readmeSeed, readmeSeed) },
+		"deleted":            func(f *fakeStore) *fakeStore { f.deleted = true; return f.holding(readmeSeed) },
+		"empty":              func(f *fakeStore) *fakeStore { return f },
+		"malformed":          func(f *fakeStore) *fakeStore { return f.holding(readmeSeed[:5] + "A" + readmeSeed[6:]) },
+		"reads back canary":  func(f *fakeStore) *fakeStore { f.readBack = []byte(readmeSeed); return f },
+		"reads back garbled": func(f *fakeStore) *fakeStore { f.readBack = []byte(readmeSeed + "\n"); return f },
+		"default unserved":   func(f *fakeStore) *fakeStore { f.unserved = "DISABLED"; return f.holding(readmeSeed) },
+		"unserved at read":   func(f *fakeStore) *fakeStore { f.unservedAtCurrent = "DISABLED"; return f.holding(readmeSeed) },
+	}
+	invocations := [][]string{
+		mode("check"),
+		mode("generate"),
+		mode("verify", "--public-key", readmePublicKey),
+		mode("verify", "--public-key", otherPublic),
+		mode("verify", "--public-key", readmeSeed),
+	}
+	for name, state := range states {
+		for _, args := range invocations {
+			t.Run(name+"/"+strings.Join(args[:1], " "), func(t *testing.T) {
+				store := state(newStore(t))
+				code, out, errs, _ := run(t, store, args...)
+				require.Contains(t, []int{0, 1, 2}, code)
+				require.NotEmpty(t, out+errs, "every run reports something")
+				requireNoValue(t, store, out, errs)
+
+				ctx := context.Background()
+				direct := state(newStore(t))
+				var texts []string
+				answered := func(text string, err error) {
+					require.True(t, text != "" || err != nil, "every call answers a line or an error")
+					texts = append(texts, text, fmt.Sprint(err))
+				}
+				answered(seed.Check(ctx, direct, secretName))
+				public, ver, err := seed.Generate(ctx, direct, secretName, quiet)
+				answered(public+ver, err)
+				answered(seed.Verify(ctx, direct, secretName, readmePublicKey))
+				answered(seed.Verify(ctx, direct, secretName, readmeSeed))
+				requireNoValue(t, direct, texts...)
+			})
+		}
+	}
+}
+
+func TestUsageErrorsExitTwoWithTheUsageBeforeOpeningTheStore(t *testing.T) {
+	const notEchoed = "envoy-infra seed: a flag this command does not take, or a malformed one (not echoed: a seed may have been pasted there)\n"
+	seedIn := func(flags string) string {
+		return "envoy-infra seed: " + flags + ": an nkey seed, which is never an argument (not echoed)\n"
+	}
+	rows := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"no mode", nil, "a mode is required"},
+		{"an unknown mode", []string{readmeSeed, "--store", "fake-store", "--name", secretName}, "the mode is check, generate or verify"},
+		{"no store", []string{"check", "--name", secretName}, "--store is required"},
+		{"an unknown store", []string{"check", "--store", "elsewhere", "--name", secretName}, "--store is one of: fake-store"},
+		{"no name", []string{"check", "--store", "fake-store"}, "--name is required"},
+		{"verify without a public key", mode("verify"), "--public-key is required by verify"},
+		{"a public key for check", mode("check", "--public-key", readmePublicKey), "--public-key is accepted by verify only"},
+		{"a public key for generate", mode("generate", "--public-key", readmePublicKey), "--public-key is accepted by verify only"},
+		{"an empty --expect-account for check", mode("check", "--expect-account", ""), "--expect-account is given empty"},
+		{"an empty --expect-account for generate", mode("generate", "--expect-account="), "--expect-account is given empty"},
+		{"a seed flag", mode("generate", "--seed", readmeSeed), notEchoed},
+		{"a seed flag with =", mode("generate", "--seed="+readmeSeed), notEchoed},
+		{"a seed as a flag", mode("check", "-"+readmeSeed), notEchoed},
+		{"a seed after three dashes", mode("check", "---"+readmeSeed), notEchoed},
+		{"a flag missing its value", mode("verify", "--public-key"), "flag needs an argument: -public-key"},
+		{"an argument after the flags", mode("generate", readmeSeed), "unexpected arguments after the flags"},
+		{"a seed as --name", []string{"check", "--store", "fake-store", "--name", readmeSeed}, seedIn("--name")},
+		{"a seed as --name=", []string{"check", "--store", "fake-store", "--name=" + readmeSeed}, seedIn("--name")},
+		{"a seed as --region", mode("check", "--region", readmeSeed), seedIn("--region")},
+		{"a seed as --expect-account", mode("generate", "--expect-account", readmeSeed), seedIn("--expect-account")},
+		{"a seed as --public-key", mode("verify", "--public-key", readmeSeed), seedIn("--public-key")},
+		{"a seed as --store", []string{"check", "--store", readmeSeed, "--name", secretName}, seedIn("--store")},
+		{"a seed in two flags", []string{"check", "--store", "fake-store", "--name", readmeSeed, "--region", readmeSeed}, seedIn("--name, --region")},
+		{"a seed inside --name", []string{"check", "--store", "fake-store", "--name", "example/" + readmeSeed}, seedIn("--name")},
+		{"a seed inside --region", mode("check", "--region", "us-east-1/"+readmeSeed), seedIn("--region")},
+		{"a seed inside --expect-account, percent-encoded", mode("check", "--expect-account", "%"+fmt.Sprintf("%X", readmeSeed[0])+readmeSeed[1:]),
+			seedIn("--expect-account")},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			store := newStore(t)
+			code, out, errs, o := run(t, store, row.args...)
+			require.Equal(t, 2, code, errs)
+			require.Empty(t, out)
+			require.Contains(t, errs, row.want)
+			require.Contains(t, errs, "usage: envoy-infra seed {check|generate|verify}")
+			require.NotContains(t, errs, readmeSeed)
+			require.NotContains(t, errs, "seed=")
+			require.Zero(t, o.calls)
+			require.Empty(t, store.calls)
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestHelpExitsZero(t *testing.T) {
+	code, out, errs, o := run(t, newStore(t), "--help")
+	require.Equal(t, 0, code)
+	require.Empty(t, out)
+	require.Contains(t, errs, "usage: envoy-infra seed {check|generate|verify}")
+	require.Contains(t, errs, "Stores:\n  fake-store\n    \tthe fake store's own help\n")
+	require.NotContains(t, errs, seed.AWSSecretsManager)
+	require.NotContains(t, errs, seed.GCPSecretManager)
+	require.Zero(t, o.calls)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAStoreTypesNameRuleRefusesBeforeTheOpen(t *testing.T) {
+	opened := false
+	stores := seed.Stores{"fake-store": {
+		Open:      func(context.Context, string, string) (seed.Store, error) { opened = true; return newStore(t), nil },
+		CheckName: func(string) error { return errors.New("--name for --store fake-store is not of its form") },
+	}}
+	var out, errs bytes.Buffer
+	code := seed.Command(context.Background(), mode("check"), &out, &errs, stores)
+	require.Equal(t, 2, code)
+	require.Empty(t, out.String())
+	require.Equal(t, "refused: --name for --store fake-store is not of its form\n", errs.String())
+	require.False(t, opened)
+}

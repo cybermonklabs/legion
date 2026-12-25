@@ -1,0 +1,26 @@
+-- pgmigrate:non-transactional
+-- 20261207023303_graph_nodes_hidden.up.sql — the index the set of hidden nodes of a search at a
+-- past time reads.
+--
+-- Each meaning arm of a search at a past time tests the item of each window it walks against a
+-- set: the nodes of the item's kind that the acting person may not see, read once for the search as
+-- an uncorrelated hashed subplan (api's searchAsOfHiddenNode, which searchAsOfVisibleItem and the
+-- document arm's searchAsOfVisibleDocument read). refs.VisibleKind refuses a node
+-- only where its visibility is 'author' and the reader is not its author, so every node the set
+-- can hold is a node whose visibility is not 'project'. No index held visibility, so the set read
+-- every graph_nodes row of its kind, one for each issue, document, comment, ask or message, on each
+-- search. Through this index it reads the rows of its kind that are not 'project' alone.
+--
+-- It is partial on `visibility <> 'project'`, which the set's query states word for word, so the
+-- planner takes it for the set's read. The predicate names 'project' and not 'author', so that a
+-- hidden value a later release writes falls inside it rather than outside it in silence. No route
+-- writes a node of any visibility but 'project' today (refs/visibility.go), so the index holds
+-- few rows, and a write of a 'project' node adds no entry to it. A write that changes a node's
+-- visibility can no longer update its row in place (a HOT update), since the predicate reads that
+-- column.
+--
+-- It is a performance index: no constraint and no later migration depends on it. A failed
+-- concurrent build leaves an INVALID index of this name, which the runner drops with DROP INDEX
+-- CONCURRENTLY and builds again on the next attempt.
+create index concurrently if not exists graph_nodes_hidden
+    on graph_nodes (kind, id) where visibility <> 'project';

@@ -1,0 +1,46 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+exports_files([
+    "bun.lock",
+    "package.json",
+])
+
+go_library(
+    name = "tsbridge",
+    srcs = [
+        "tree.go",
+        "tsbridge.go",
+    ],
+    embedsrcs = [
+        "bridge.ts",
+        "bun.lock",
+        "package.json",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/moves/internal/tsbridge",
+    visibility = ["//tools/moves:__subpackages__"],
+    deps = [
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/refuse",
+    ],
+)
+
+go_test(
+    name = "tsbridge_test",
+    size = "small",  # keep
+    srcs = [
+        "export_test.go",
+        "resolve_test.go",
+        "tsbridge_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":tsbridge"],
+    tools = [
+        "bun",
+        "carry_typescript",
+        "carry_typescript_downloads",
+    ],  # keep
+    deps = [
+        "//tools/moves/internal/refuse",
+        "//tools/moves/internal/testrepo",
+    ],
+)

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A native session mailbox message can carry `Envoy-Mailbox-Predecessor`, a sequence and its stored
+  Unix-millisecond time, with strict shared parsers and vectors (`formatMailboxPredecessor`,
+  `parseMailboxPredecessor`), and a content-free term marker is a declared session marker kind. The
+  copy-header and the derived mailbox and frame budgets include the predecessor line's 63 bytes at
+  most, and the derived context-header maximum, `SESSION_CONTEXTS_MAX_IDS`, is 869 identities.
+time: 2026-12-20T13:38:00Z
+custom:
+    Issue: INFRA-8632

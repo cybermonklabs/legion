@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The two-process merge-group cancellation test waits for each event's outcome log before
+  checking the captured output. A committed decision can precede its log line without making
+  the test miss that outcome. The exact delivery counts and log-field assertions are unchanged.
+time: 2026-12-13T17:45:00Z
+custom:
+    Issue: INFRA-4116

@@ -1,0 +1,215 @@
+import { awaitsDecision, signInScopes } from "@legion/contracts/dispatch-api-constants";
+import { useQueryClient } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
+
+import { api, apiErrorMessage } from "../../api/client";
+import { invalidateWaitingForPaused } from "../../api/query-client";
+import { useListReadBound } from "../../api/read-bound";
+import type { CredentialPendingRow } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
+import { LabelPill } from "../../components/Pill";
+import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { textMutedOnCanvas } from "../../theme/classes";
+import {
+  dangerText,
+  focusVisibleRing,
+  linkHoverText,
+  linkText,
+  secondaryButtonCompact,
+} from "../../theme/shell-classes";
+import { useAgentStates } from "../refs/agent-registry";
+import { Timestamp } from "../refs/Timestamp";
+import { signInScopesText } from "../settings/dispatch-scope-choices";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { CredentialSessionLines } from "./CredentialSessionLines";
+import { brokerPage } from "./logic/brokerPage";
+import { useMachineCodePage } from "./logic/capabilities";
+import { type CredentialRequests, credentialPendingQuery } from "./pending";
+
+const rowLineClass = "flex flex-wrap items-center gap-2 text-sm";
+const rowLinkClass = `${rowLineClass} rounded-lg outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
+
+function requestKindLabel(row: CredentialPendingRow): string {
+  if (signInScopes(row) !== null) return "Dispatch sign-in";
+  return row.kind === "launcher_credential" ? "Machine login" : "Secret request";
+}
+
+function requestIdentifiers(row: CredentialPendingRow): string {
+  return (row.identifiers ?? []).join(", ");
+}
+
+function RequestSummary({ row }: { row: CredentialPendingRow }): ReactNode {
+  const asked = signInScopes(row);
+  return (
+    <>
+      <LabelPill>{requestKindLabel(row)}</LabelPill>
+      <span>{requestIdentifiers(row)}</span>
+      {asked === null ? null : <span>asks for {signInScopesText(asked)}</span>}
+      <Timestamp at={row.requested_at} className={textMutedOnCanvas} />
+    </>
+  );
+}
+
+function RequestReasonLine({ reason }: { reason: string }): ReactNode {
+  return (
+    <span className={`${textMutedOnCanvas} whitespace-pre-wrap [overflow-wrap:anywhere]`}>
+      {}
+      {reason === "" ? "It gives no reason." : reason}
+    </span>
+  );
+}
+
+function PendingRowLine({ row }: { row: CredentialPendingRow }): ReactNode {
+  const machineCodePage = useMachineCodePage();
+  const summary = <RequestSummary row={row} />;
+  if (row.kind === "launcher_credential") {
+    if (!machineCodePage) {
+      return <span className="flex flex-wrap items-center gap-2 text-sm">{summary}</span>;
+    }
+    return (
+      <Link className={rowLinkClass} to="/credentials/machine">
+        {summary}
+      </Link>
+    );
+  }
+  const page = brokerPage(row.approve_url);
+  if (page === null) {
+    return <div className={rowLineClass}>{summary}</div>;
+  }
+  return (
+    <a className={rowLinkClass} href={page}>
+      {summary}
+    </a>
+  );
+}
+
+const CREDENTIAL_REQUESTS_NOT_LOADED = "Couldn't load credential requests.";
+
+function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
+  const queryClient = useQueryClient();
+  const submitGuard = useSubmitGuard();
+  const [unsettledOf, holdThrough] = useListReadBound(credentialPendingQuery().queryKey);
+  const unsettled = unsettledOf(row.record_id);
+  const request =
+    `expired ${requestKindLabel(row).toLowerCase()} ${requestIdentifiers(row)}`.trimEnd();
+  const label = `Dismiss ${request}`;
+  const dismiss = useKeyedWrite({
+    inline: true,
+    label: (press: { readonly label: string; readonly recordId: string }) => press.label,
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: credentialPendingQuery().queryKey });
+    },
+    onSettled: () => submitGuard.release(),
+    onMutate: pressOfWrite,
+    onSuccess: (_result, { recordId }, press: WritePress) =>
+      holdThrough(
+        recordId,
+        invalidateWaitingForPaused(queryClient, credentialPendingQuery().queryKey),
+        press
+      ),
+    method: "POST",
+    write: ({ recordId }, bounds) => api.dismissCredentialRequest(recordId, bounds),
+  });
+
+  return (
+    <>
+      <div className={rowLineClass}>
+        <RequestSummary row={row} />
+        <LabelPill selected>Expired</LabelPill>
+        <button
+          aria-label={dismiss.isPending ? `Dismissing ${request}…` : label}
+          className={secondaryButtonCompact}
+          {...heldPress(dismiss.isPending, () =>
+            submitGuard.guard(() => dismiss.mutate({ label, recordId: row.record_id }))
+          )}
+          type="button"
+        >
+          {dismiss.isPending ? "Dismissing…" : "Dismiss"}
+        </button>
+      </div>
+      <p className={`mt-0.5 text-xs ${textMutedOnCanvas}`}>
+        {row.expires_at === undefined ? (
+          "Its deadline passed"
+        ) : (
+          <>
+            Its deadline passed <Timestamp at={row.expires_at} />
+          </>
+        )}
+      </p>
+      {}
+      {dismiss.isError ? (
+        <p className={`mt-0.5 text-xs ${dangerText}`}>
+          {dismiss.error instanceof SendStoppedError
+            ? stoppedWriteNote("the dismissal of this request", "made", {
+                anew: "Pressing Dismiss again sends a new dismissal.",
+              })
+            : apiErrorMessage(dismiss.error, "Could not dismiss this request.")}
+        </p>
+      ) : null}
+      {}
+      {!dismiss.isError && unsettled !== undefined ? (
+        <p className={dangerText}>
+          {CREDENTIAL_REQUESTS_NOT_LOADED} {unsettled}.
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+export function CredentialRequestsSection({
+  credentials: { requests, status },
+  elementTiming,
+}: {
+  credentials: CredentialRequests;
+  elementTiming?: string | undefined;
+}): ReactNode {
+  const { agents, isError, isPending, refilling } = useAgentStates({
+    sessions: requests.flatMap((row) => [row.session?.enrollment, row.session?.request]),
+  });
+  if (status === "failed") {
+    return <p className={dangerText}>{CREDENTIAL_REQUESTS_NOT_LOADED}</p>;
+  }
+  if (requests.length === 0) {
+    return null;
+  }
+
+  return (
+    <section aria-labelledby="credential-requests-heading" className="mb-6">
+      <h2
+        className={`text-base font-semibold ${textMutedOnCanvas}`}
+        id="credential-requests-heading"
+        key={elementTiming}
+        {...{ elementtiming: elementTiming }}
+      >
+        Credential requests
+      </h2>
+      <ul className="mt-2 space-y-2">
+        {requests.map((row) => {
+          const isSignIn = signInScopes(row) !== null;
+          return (
+            <li key={row.record_id}>
+              {awaitsDecision(row) ? <PendingRowLine row={row} /> : <ExpiredRowLines row={row} />}
+              <div className="mt-0.5 flex flex-col gap-0.5 text-xs">
+                {!isSignIn && (
+                  <CredentialSessionLines
+                    agents={agents}
+                    isError={isError}
+                    isPending={isPending}
+                    refilling={refilling}
+                    session={row.session}
+                  />
+                )}
+                {(row.kind === "agent_secret" || isSignIn) && (
+                  <RequestReasonLine reason={row.reason} />
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}

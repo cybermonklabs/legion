@@ -1,0 +1,526 @@
+package core
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natslayout"
+)
+
+type User struct {
+	Name       string `json:"name"`
+	NKey       string `json:"nkey"`
+	Publish    *Rules `json:"publish"`
+	Subscribe  *Rules `json:"subscribe"`
+	HasSeed    bool   `json:"hasSeed"`
+	ClickHouse bool   `json:"clickHouse"`
+	Label      string `json:"-"`
+	// Kind is how a hub component built the user's grant, "" for a user no component built; a
+	// ClickHouse user's is KindClickHouse, whoever built it (User.granted). It is never rendered:
+	// the held render, the layout steps' refusal and the snapshot comparison read it.
+	Kind UserKind `json:"-"`
+}
+
+// UserKind is how a hub builds a static user's grant: the schema input that selects one of its
+// builders, or a user the component adds itself. Each builder kind's value is that input's name.
+type UserKind string
+
+// The kinds of a hub's users: the six schema inputs of gcp:NatsHub's users, a host's set
+// (machineId), a listener's own user (listenerMachineId, the webhook listener's set with
+// githubWebhook), Dispatch's (dispatchMachineId), a daemon's (daemon), the event store's reader's
+// (clickHouse) and an explicit set (permissions); then the users a component adds itself, its own
+// listener's and the session user.
+const (
+	KindHost         UserKind = "machineId"
+	KindListenerHost UserKind = "listenerMachineId"
+	KindDispatch     UserKind = "dispatchMachineId"
+	KindDaemon       UserKind = "daemon"
+	KindClickHouse   UserKind = "clickHouse"
+	KindPermissions  UserKind = "permissions"
+	KindListener     UserKind = "listener"
+	KindSession      UserKind = "sessionUser"
+)
+
+// UserKindOfInput is the kind the schema input named input selects, and whether input is one of
+// the six that select a user's kind.
+func UserKindOfInput(input string) (UserKind, bool) {
+	switch kind := UserKind(input); kind {
+	case KindHost, KindListenerHost, KindDispatch, KindDaemon, KindClickHouse, KindPermissions:
+		return kind, true
+	}
+	return "", false
+}
+
+// KindGrant is the grant a hub builds for a user of kind on machine machineID, githubWebhook taking
+// the webhook listener's set for a listener's own user: the one map from a builder kind to its
+// grant. It is false for KindPermissions, whose grant is the user's own rules, and for a kind no
+// builder holds.
+func KindGrant(kind UserKind, machineID string, githubWebhook bool) (Permissions, bool) {
+	switch kind {
+	case KindHost:
+		return HostPermissions(machineID), true
+	case KindListenerHost:
+		if githubWebhook {
+			return WebhookListenerHostPermissions(machineID), true
+		}
+		return ListenerHostPermissions(machineID), true
+	case KindDispatch:
+		return DispatchPermissions(machineID), true
+	case KindDaemon:
+		return DaemonPermissions(), true
+	case KindClickHouse:
+		return ClickHousePermissions(), true
+	case KindListener:
+		return ListenerPermissions(machineID), true
+	case KindSession:
+		return SessionPermissions(), true
+	}
+	return Permissions{}, false
+}
+
+func (u User) label(i int) string {
+	if u.Label != "" {
+		return u.Label
+	}
+	return fmt.Sprintf("users[%d]", i)
+}
+
+type Rules struct {
+	Allow []string `json:"allow"`
+	Deny  []string `json:"deny"`
+}
+
+type Authorization struct {
+	Users              []User       `json:"users"`
+	NoAuthUser         string       `json:"noAuthUser"`
+	StaticUsersTCPOnly bool         `json:"-"`
+	Callout            *AuthCallout `json:"callout"`
+	PrivateProjects    bool         `json:"privateProjects"`
+	// Layout is the account layout step the render declares (natslayout.Step), StepNone for the
+	// single-account text. No aws:Authorization input and no start script sets it.
+	Layout natslayout.Step `json:"-"`
+	// EdgeMachines are the edge listeners' machine ids whose inbox prefixes the step's delivery
+	// exports name, refused without Layout.
+	EdgeMachines []string `json:"-"`
+	// Held renders the held render, which gives each static writer with no stop path its held
+	// grant for a hold's length (User.heldGrant) and writes HeldRenderMarker, so its pod template
+	// carries HeldRenderAnnotation. No aws:Authorization input and no start script sets it.
+	Held bool `json:"-"`
+	// StaticPublishDeny are publish denies the render adds to every user's rules that lacks them,
+	// after the held render gives its grants, so a held grant keeps them too (WithPublishDeny).
+	// No aws:Authorization input and no start script sets it.
+	StaticPublishDeny []string `json:"-"`
+}
+
+var userName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`)
+
+func (a Authorization) Validate() error {
+	_, err := a.validated()
+	return err
+}
+
+func (a Authorization) validated() (Authorization, error) {
+	if field := a.seedField(); field != "" {
+		return Authorization{}, SeedRefusal(field)
+	}
+	if len(a.Users) == 0 {
+		return Authorization{}, errors.New("users: an authorization needs at least one user")
+	}
+	users := make([]User, len(a.Users))
+	keyed := 0
+	for i, u := range a.Users {
+		granted, err := u.granted(u.label(i))
+		if err != nil {
+			return Authorization{}, err
+		}
+		if err = granted.validate(); err != nil {
+			return Authorization{}, fmt.Errorf("%s %q: %w", u.label(i), u.Name, err)
+		}
+		if u.NKey != "" {
+			keyed++
+		}
+		users[i] = granted
+	}
+	if keyed == 0 {
+		return Authorization{}, errors.New("users: every user is pending (no nkey), which renders a block naming no users, and nats-server reads that as no authentication at all")
+	}
+	a.Users = users
+	for i, u := range a.Users {
+		for j := range i {
+			if a.Users[j].Name == u.Name {
+				return Authorization{}, fmt.Errorf("%s %q: name repeats %s", u.label(i), u.Name, a.Users[j].label(j))
+			}
+			if u.NKey != "" && a.Users[j].NKey == u.NKey {
+				return Authorization{}, fmt.Errorf("%s %q: nkey repeats %s %q", u.label(i), u.Name, a.Users[j].label(j), a.Users[j].Name)
+			}
+		}
+	}
+	for i, subject := range a.StaticPublishDeny {
+		if !isSubjectPattern(subject) {
+			return Authorization{}, InputErrorf("staticPublishDeny", "staticPublishDeny[%d] %q is no subject pattern; a publish deny is a plain subject", i, subject)
+		}
+	}
+	if err := a.validateFallback(); err != nil {
+		return Authorization{}, err
+	}
+	if err := a.validateCallout(); err != nil {
+		return Authorization{}, err
+	}
+	return a, nil
+}
+
+func (a Authorization) validateFallback() error {
+	if a.NoAuthUser == "" {
+		return nil
+	}
+	switch u, ok := a.user(a.NoAuthUser); {
+	case !ok:
+		return fmt.Errorf("noAuthUser %q names no user", a.NoAuthUser)
+	case u.NKey == "":
+		return fmt.Errorf("noAuthUser %q names a pending user (no nkey); a client presenting no credential becomes a user the server knows", a.NoAuthUser)
+	case u.HasSeed:
+		return fmt.Errorf("noAuthUser %q names a user with a seed (hasSeed); it is the identity of a client presenting no credential, which no seed authenticates", a.NoAuthUser)
+	}
+	return nil
+}
+
+func (a Authorization) user(name string) (User, bool) {
+	for _, u := range a.Users {
+		if u.Name == name {
+			return u, true
+		}
+	}
+	return User{}, false
+}
+
+func (a Authorization) seedField() string {
+	for i, u := range a.Users {
+		if bus.HoldsSeed(u.Name) {
+			return u.label(i) + ": name"
+		}
+	}
+	for i, u := range a.Users {
+		for _, d := range []struct {
+			field string
+			rules *Rules
+		}{{"publish", u.Publish}, {"subscribe", u.Subscribe}} {
+			if d.rules == nil {
+				continue
+			}
+			for _, list := range []struct {
+				field   string
+				entries []string
+			}{{d.field + ".allow", d.rules.Allow}, {d.field + ".deny", d.rules.Deny}} {
+				if j := slices.IndexFunc(list.entries, bus.HoldsSeed); j >= 0 {
+					return fmt.Sprintf("%s %q: %s[%d]", u.label(i), u.Name, list.field, j)
+				}
+			}
+		}
+	}
+	if bus.HoldsSeed(a.NoAuthUser) {
+		return "noAuthUser"
+	}
+	if a.Callout != nil {
+		return a.Callout.seedField()
+	}
+	return ""
+}
+
+func (u User) granted(label string) (User, error) {
+	if !u.ClickHouse {
+		return u, nil
+	}
+	if u.NKey == "" {
+		return User{}, InputErrorf(label+".nkey", "%s %q: nkey is required beside clickHouse: a pending user (no nkey) is never rendered, so the grant would stand for nothing", label, u.Name)
+	}
+	for _, d := range []struct {
+		field string
+		rules *Rules
+	}{{"publish", u.Publish}, {"subscribe", u.Subscribe}} {
+		if d.rules != nil {
+			return User{}, InputErrorf(label+"."+d.field, "%s %q: %s is set beside clickHouse, whose rules are ClickHousePermissions; a clickHouse user takes neither publish nor subscribe", label, u.Name, d.field)
+		}
+	}
+	grant := ClickHousePermissions()
+	u.Publish, u.Subscribe, u.Kind = &grant.Publish, &grant.Subscribe, KindClickHouse
+	return u, nil
+}
+
+func (u User) validate() error {
+	if !userName.MatchString(u.Name) {
+		return fmt.Errorf("name must match %s", userName)
+	}
+	directions := []struct {
+		field string
+		rules *Rules
+	}{{"publish", u.Publish}, {"subscribe", u.Subscribe}}
+	if u.NKey == "" {
+		if !u.HasSeed {
+			return errors.New("hasSeed is required for a pending user (no nkey): it is never rendered, so without a seed it stands for nothing")
+		}
+		for _, d := range directions {
+			if d.rules != nil {
+				return fmt.Errorf("%s is set on a pending user (no nkey), which is never rendered", d.field)
+			}
+		}
+		return nil
+	}
+	if !IsUserPublicKey(u.NKey) {
+		return errors.New("nkey is not a user public key (U and 55 base32 characters with a valid checksum); give the public key, never a seed")
+	}
+	for _, d := range directions {
+		if d.rules == nil {
+			return fmt.Errorf("%s is required for a user with an nkey", d.field)
+		}
+	}
+	for _, d := range directions {
+		if err := d.rules.validate(d.field); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Rules) validate(direction string) error {
+	if len(r.Allow) == 0 {
+		return fmt.Errorf(`%s.allow must name at least one entry; write [">"] to mean everything`, direction)
+	}
+	for _, list := range []struct {
+		field   string
+		entries []string
+	}{{direction + ".allow", r.Allow}, {direction + ".deny", r.Deny}} {
+		for i, entry := range list.entries {
+			subject, queue, queued := strings.Cut(entry, " ")
+			if !isSubjectPattern(subject) || (queued && !isSubjectPattern(queue)) {
+				return fmt.Errorf(`%s[%d] %q is neither a subject pattern nor "<subject> <queue>"`, list.field, i, entry)
+			}
+			if queued && direction != "subscribe" {
+				return fmt.Errorf(`%s[%d] %q names a queue group, which scopes only subscriptions; a %s rule is a plain subject`, list.field, i, entry, direction)
+			}
+			if queued && list.field == "subscribe.deny" {
+				return fmt.Errorf(`%s[%d] %q names a queue group; nats-server before 2.15 does not enforce a queue-scoped subscribe deny as written: write a plain subject, or narrow subscribe.allow`, list.field, i, entry)
+			}
+		}
+	}
+	return nil
+}
+
+func isSubjectPattern(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	tokens := strings.Split(s, ".")
+	for i, token := range tokens {
+		if token == "" || strings.IndexFunc(token, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+			return false
+		}
+		if strings.ContainsAny(token, "*>") && token != "*" && token != ">" {
+			return false
+		}
+		if token == ">" && i != len(tokens)-1 {
+			return false
+		}
+	}
+	return true
+}
+
+// ErrTopologyRows marks a refusal of the render that no input causes: a fault of the declaration's
+// inputs that topology's own rows give (natslayout.TopologyInputs), which only the code writes. A
+// caller that names the input of each refusal finds it with errors.Is, and names none for it.
+var ErrTopologyRows = errors.New("topology's own rows give the layout's declaration an input it refuses")
+
+func (a Authorization) Render(header []string) (string, error) {
+	return a.renderFrom(header, natslayout.TopologyInputs)
+}
+
+// renderFrom is Render with the declaration's inputs for the edge machines from inputs, which
+// Render takes from natslayout.TopologyInputs, so any fault of inputs is one of topology's own
+// rows, which ErrTopologyRows wraps.
+func (a Authorization) renderFrom(header []string, inputs func(edgeMachines []string) (natslayout.Inputs, error)) (string, error) {
+	granted, err := a.validated()
+	if err != nil {
+		return "", err
+	}
+	granted, err = granted.withHeldGrants()
+	if err != nil {
+		return "", err
+	}
+	granted = granted.withStaticPublishDeny()
+	if err := checkHeader(header); err != nil {
+		return "", err
+	}
+	if granted.Layout == natslayout.StepNone {
+		if len(granted.EdgeMachines) > 0 {
+			return "", InputErrorf("accountLayoutEdgeMachines", "accountLayoutEdgeMachines names edge machines with no accountLayout: only a layout step's exports name them")
+		}
+		return granted.render(header), nil
+	}
+	var refused *natslayout.EdgeMachineError
+	if errors.As(natslayout.CheckEdgeMachines(granted.EdgeMachines), &refused) {
+		input := fmt.Sprintf("accountLayoutEdgeMachines[%d]", refused.Index)
+		return "", InputErrorf(input, "%s: %w", input, refused)
+	}
+	in, err := inputs(granted.EdgeMachines)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrTopologyRows, err)
+	}
+	text, err := renderStep(granted, in)
+	if err != nil {
+		return "", err
+	}
+	return granted.headerText(header) + text, nil
+}
+
+func (a Authorization) withStaticPublishDeny() Authorization {
+	if len(a.StaticPublishDeny) == 0 {
+		return a
+	}
+	users := slices.Clone(a.Users)
+	for i := range users {
+		users[i].Publish = WithPublishDeny(users[i].Publish, a.StaticPublishDeny)
+	}
+	a.Users = users
+	return a
+}
+
+// WithPublishDeny is a copy of publish with each subject of deny that its deny list lacks added
+// after it, in deny's order; publish itself is left as it was. The hub judges a user's rules for
+// the protected subjects with the render's StaticPublishDeny added this way.
+func WithPublishDeny(publish *Rules, deny []string) *Rules {
+	rules := Rules{}
+	if publish != nil {
+		rules = Rules{Allow: publish.Allow, Deny: slices.Clone(publish.Deny)}
+	}
+	for _, subject := range deny {
+		if !slices.Contains(rules.Deny, subject) {
+			rules.Deny = append(rules.Deny, subject)
+		}
+	}
+	return &rules
+}
+
+func checkHeader(header []string) error {
+	for i, line := range header {
+		if bus.HoldsSeed(line) {
+			return SeedRefusal(fmt.Sprintf("header[%d]", i))
+		}
+		if strings.ContainsAny(line, "\r\n") {
+			return fmt.Errorf("header[%d] holds a line break; each header line is one comment line", i)
+		}
+	}
+	return nil
+}
+
+func (a Authorization) render(header []string) string {
+	var b strings.Builder
+	b.WriteString(a.headerText(header))
+	b.WriteString("authorization {\n  users: [\n")
+	a.writeUsers(&b, "    ")
+	block, tail := a.calloutParts()
+	b.WriteString("  ]\n" + block + "}\n")
+	a.writeFallback(&b)
+	b.WriteString(tail)
+	return b.String()
+}
+
+// headerText is header's lines, each as "# <line>", then with Held HeldRenderMarker's line.
+func (a Authorization) headerText(header []string) string {
+	var b strings.Builder
+	for _, line := range header {
+		b.WriteString("# " + line + "\n")
+	}
+	if a.Held {
+		b.WriteString(HeldRenderMarker + "\n")
+	}
+	return b.String()
+}
+
+// writeUsers writes each keyed user of a, at indent: a comment naming it, then one JSON object.
+func (a Authorization) writeUsers(b *strings.Builder, indent string) {
+	for _, u := range a.Users {
+		if u.NKey == "" {
+			continue
+		}
+		user := Object{
+			{"nkey", u.NKey},
+			{"permissions", Object{{"publish", u.Publish.object()}, {"subscribe", u.Subscribe.object()}}},
+		}
+		if a.StaticUsersTCPOnly {
+			user = append(user, Field{"allowed_connection_types", []string{"STANDARD"}})
+		}
+		b.WriteString(indent + "# " + u.Name + "\n")
+		b.WriteString(indent + PyJSON(user, PyJSONOptions{SortKeys: true}) + "\n")
+	}
+}
+
+// writeFallback writes the top-level no_auth_user naming the fallback user's key, after a comment
+// naming the user, or nothing with no fallback user.
+func (a Authorization) writeFallback(b *strings.Builder) {
+	if a.NoAuthUser == "" {
+		return
+	}
+	fallback, _ := a.user(a.NoAuthUser)
+	b.WriteString("# " + a.NoAuthUser + ": a client presenting no credential becomes this user\n")
+	b.WriteString("no_auth_user: " + PyJSON(fallback.NKey, PyJSONOptions{EnsureASCII: true}) + "\n")
+}
+
+func (r *Rules) object() Object {
+	object := Object{{"allow", r.Allow}}
+	if len(r.Deny) > 0 {
+		object = append(object, Field{"deny", r.Deny})
+	}
+	return object
+}
+
+func (a Authorization) StartScript(configHeader, serverArgs []string, configPath string) (string, error) {
+	granted, err := a.validated()
+	if err != nil {
+		return "", InputErrorf("authorization", "authorization: %w", err)
+	}
+	if configPath == "" {
+		return "", InputErrorf("configPath", "configPath is required with authorization: the start script writes the configuration there")
+	}
+	if bus.HoldsSeed(configPath) {
+		return "", InputErrorf("configPath", "%w", SeedRefusal("configPath"))
+	}
+	for i, arg := range serverArgs {
+		if bus.HoldsSeed(arg) {
+			return "", InputErrorf("serverArgs", "%w", SeedRefusal(fmt.Sprintf("serverArgs[%d]", i)))
+		}
+		name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+		if why, ok := authorizationFlags[name]; ok && strings.HasPrefix(arg, "-") {
+			return "", InputErrorf("serverArgs", "serverArgs[%d] sets nats-server's -%s, which %s", i, name, why)
+		}
+	}
+	if err := checkHeader(configHeader); err != nil {
+		return "", InputErrorf("configHeader", "configHeader: %w", err)
+	}
+	config := granted.render(configHeader)
+	if a.PrivateProjects {
+		config += privateMonitorLines
+	}
+	command := append([]string{"nats-server", "--config", configPath}, serverArgs...)
+	return "set -eu; printf '%s' " + ShellQuote(config) + " > " + ShellQuote(configPath) + "; exec " + ShellJoin(command), nil
+}
+
+const PrivateMonitorHost = "127.0.0.1"
+
+const privateMonitorLines = "# private projects: monitoring answers on loopback alone, so no peer of the task reads /connz, /subsz or /jsz\n" +
+	"http: \"" + PrivateMonitorHost + ":0\"\n"
+
+var authorizationFlags = map[string]string{
+	"c":              "loads another configuration file in place of the rendered one",
+	"config":         "loads another configuration file in place of the rendered one",
+	"auth":           "adds a token beside the rendered nkey users",
+	"user":           "adds a user beside the rendered nkey users",
+	"pass":           "sets a password beside the rendered nkey users",
+	"cluster":        "opens or solicits a route that no client permission binds",
+	"cluster_listen": "opens or solicits a route that no client permission binds",
+	"routes":         "opens or solicits a route that no client permission binds",
+}

@@ -1,0 +1,181 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useState } from "react";
+import { useNavigate } from "react-router-dom";
+
+import { api, apiErrorMessage } from "../../api/client";
+import type { Artifact } from "../../api/types";
+import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
+import { PLUS_GLYPH } from "../../components/bar-look";
+import { RefusableButton } from "../../components/RefusableButton";
+import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { refreshOwnerArtifacts } from "./ArtifactUpload";
+import { TitleForm } from "./TitleForm";
+
+export const NEW_DOCUMENT_LABEL = "New document";
+
+export const CLOSED_ISSUE_DOCUMENT_REFUSAL = "This issue is closed. Reopen it to add a document.";
+
+function stoppedCreate(title: string): string {
+  return stoppedWriteNote(`the document “${title}”`, "made", {
+    anew: "Press Create again: if it was, Dispatch says that title is taken and the list shows the document.",
+  });
+}
+
+export type DocumentOwner = { issue: string } | { project: string };
+
+function documentPath(owner: DocumentOwner, slug: string): string {
+  return "issue" in owner
+    ? buildIssuePath({ key: owner.issue, kind: "artifact", slug })
+    : buildProjectPath({ kind: "document", project: owner.project, slug });
+}
+
+function documentHolding(documents: readonly Artifact[], title: string): Artifact | undefined {
+  return (
+    documents.find((document) => document.slug === title) ??
+    documents.find((document) => document.name === title)
+  );
+}
+
+interface DocumentCreate {
+  readonly close: () => void;
+  readonly form: (idle: ReactNode, opener?: () => HTMLElement | null) => ReactNode;
+  readonly open: boolean;
+  readonly start: () => void;
+}
+
+function useDocumentCreate({
+  documents,
+  owner,
+  refusal,
+  refusalShownBy,
+}: {
+  readonly documents: readonly Artifact[];
+  readonly owner: DocumentOwner;
+  readonly refusal: string | null;
+  readonly refusalShownBy: string | undefined;
+}): DocumentCreate {
+  const [creating, setCreating] = useState(false);
+  const [takenBy, setTakenBy] = useState<Artifact | undefined>();
+  const queryClient = useQueryClient();
+  const submitGuard = useSubmitGuard();
+  const navigate = useNavigate();
+  const create = useKeyedWrite({
+    inline: true,
+    label: (name: string) => `New document ${name}`,
+    method: "POST",
+    write: (name: string, bounds) => api.uploadArtifact(owner, { name }, bounds),
+    onSettled: () => submitGuard.release(),
+    onSuccess: (made) => {
+      setCreating(false);
+      void refreshOwnerArtifacts(queryClient, owner);
+      if (made === null) return;
+      navigate(documentPath(owner, made.artifact.slug));
+    },
+  });
+  const submit = (name: string) => {
+    if (name === "" || refusal !== null) {
+      return;
+    }
+    const held = documentHolding(documents, name);
+    if (held !== undefined) {
+      setTakenBy(held);
+      return;
+    }
+    setTakenBy(undefined);
+    submitGuard.guard(() => create.mutate(name));
+  };
+  const problem =
+    takenBy !== undefined
+      ? `${takenBy.kind === "doc" ? "A document" : "An artifact"} on ${"issue" in owner ? "this issue" : "this project"} already holds that title: ${takenBy.name}.`
+      : create.isError
+        ? create.error instanceof SendStoppedError
+          ? stoppedCreate(create.variables ?? "")
+          : apiErrorMessage(create.error, "Could not create the document.")
+        : undefined;
+
+  const close = () => {
+    if (create.isPending) return;
+    setCreating(false);
+    setTakenBy(undefined);
+  };
+
+  return {
+    close,
+    form: (idle, opener) => (
+      <TitleForm
+        busyLabel="Creating…"
+        formLabel={NEW_DOCUMENT_LABEL}
+        idle={idle}
+        onCancel={close}
+        onTitleChange={takenBy === undefined ? undefined : () => setTakenBy(undefined)}
+        onTitleSubmit={submit}
+        open={creating}
+        opener={opener}
+        pending={create.isPending}
+        problem={problem}
+        refusal={refusal}
+        refusalShownBy={refusalShownBy}
+        submitLabel="Create"
+      >
+        {create.unanswered === undefined ? null : (
+          <div className="w-full">
+            <LandedWithoutAnswer what={`Document ${create.unanswered.variables}`} />
+          </div>
+        )}
+      </TitleForm>
+    ),
+    open: creating,
+    start: () => {
+      setCreating(true);
+      setTakenBy(undefined);
+      create.forgetUnanswered();
+    },
+  };
+}
+
+export function useNewDocument({
+  documents,
+  opener,
+  owner,
+  refusal,
+}: {
+  readonly documents: readonly Artifact[];
+  readonly opener: () => HTMLElement | null;
+  readonly owner: DocumentOwner;
+  readonly refusal: BarActionRefusal | undefined;
+}): { action: BarActionProps; form: ReactNode } {
+  const create = useDocumentCreate({
+    documents,
+    owner,
+    refusal: refusal?.words ?? null,
+    refusalShownBy: refusal?.id,
+  });
+  return {
+    action: {
+      icon: PLUS_GLYPH,
+      label: NEW_DOCUMENT_LABEL,
+      onPress: create.open ? create.close : create.start,
+      refusal,
+    },
+    form: create.form(null, opener),
+  };
+}
+
+export function CreateDocument({
+  documents,
+  owner,
+}: {
+  readonly documents: readonly Artifact[];
+  readonly owner: DocumentOwner;
+}): ReactNode {
+  const create = useDocumentCreate({ documents, owner, refusal: null, refusalShownBy: undefined });
+  return create.form(
+    <RefusableButton look="secondary-compact" onPress={create.start} refusal={null}>
+      {NEW_DOCUMENT_LABEL}
+    </RefusableButton>
+  );
+}

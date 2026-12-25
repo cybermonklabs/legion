@@ -1,0 +1,3 @@
+{
+  "note": "The fast tests run with bun test index/compaction.test.ts. The full tests, scripts/test-index.sh, were not run: their first run in this pod was killed for memory (test-runs/2026-11-20-full.txt)."
+}

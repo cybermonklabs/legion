@@ -1,0 +1,1084 @@
+package natsgrant
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
+)
+
+type Permissions struct {
+	Publish, Subscribe         []string
+	PublishDeny, SubscribeDeny []string
+}
+
+const (
+	jsAPI      = "$JS.API."
+	jsAck      = "$JS.ACK."
+	jsFlow     = "$JS.FC."
+	kvStream   = "KV_"
+	kvSubjects = "$KV."
+)
+
+const inboxes = nats.InboxPrefix + ">"
+
+const resumeLane = bus.SessionResumeSubjectPrefix + ">"
+
+func listenerGrant(machineID string) Permissions {
+	durable := bus.ListenerDurable(machineID)
+	publish := []string{
+		bus.NotificationTopicPrefix + ">",
+		jsAPI + "STREAM.INFO." + bus.Stream,
+		jsAPI + "STREAM.CREATE." + bus.Stream,
+		jsAPI + "STREAM.UPDATE." + bus.Stream,
+		jsAPI + "STREAM.MSG.GET." + bus.Stream,
+		jsAPI + "CONSUMER.INFO." + bus.Stream + "." + durable,
+		jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + durable,
+		jsAck + bus.Stream + "." + durable + ".>",
+		jsAPI + "INFO",
+		jsAPI + "STREAM.NAMES",
+	}
+	for _, bucket := range bus.ListenerBuckets() {
+		publish = append(publish, KVWrite(bucket)...)
+	}
+	publish = append(publish, ListenerState(machineID)...)
+	publish = append(publish, Refusals(machineID)...)
+	publish = append(publish, LastSeen()...)
+	publish = append(publish, jsAPI+"STREAM.PURGE."+kvStream+bus.InterestBucket, jsAPI+"STREAM.PURGE."+kvStream+bus.KnownSessionBucket)
+	return Permissions{
+		Publish: publish,
+		Subscribe: []string{
+			inboxes,
+			contracts.RoleTopicPrefix + "> " + bus.ListenerQueue(machineID),
+			contracts.RoleTopicPrefix + "> " + bus.RoleLaneQueue,
+		},
+		PublishDeny:   []string{dispatchLane, githubLane, ciLane, bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier},
+		SubscribeDeny: []string{ciLane},
+	}
+}
+
+func sessionConsumerCalls() []string {
+	return []string{
+		jsAPI + "CONSUMER.CREATE." + bus.Stream + ".*",
+		jsAPI + "CONSUMER.CREATE." + bus.Stream + ".*.>",
+		jsAPI + "CONSUMER.INFO." + bus.Stream + ".*",
+		jsAPI + "CONSUMER.DELETE." + bus.Stream + ".*",
+		jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + ".*",
+		jsAPI + "CONSUMER.PAUSE." + bus.Stream + ".*",
+		jsAPI + "CONSUMER.RESET." + bus.Stream + ".*",
+		jsAPI + "CONSUMER.LIST." + bus.Stream,
+		jsAck + bus.Stream + ".*.>",
+	}
+}
+
+func ConsumerRepairs() []string {
+	stream := kvStream + bus.ConsumerRepairsBucket
+	return []string{
+		jsAPI + "STREAM.INFO." + stream,
+		jsAPI + "STREAM.CREATE." + stream,
+		jsAPI + "STREAM.MSG.GET." + stream,
+		kvSubjects + bus.ConsumerRepairsBucket + ".>",
+	}
+}
+
+// Listener is the grant envoy-listener needs as machine machineID: the listener grant
+// (listenerGrant), then the merge-state bucket's purge, which retires a record's earlier
+// generations without leaving a tombstone in that unexpiring bucket (internal/mergestate), and which
+// no Host, Dispatch or session set holds, then the session consumers' calls (sessionConsumerCalls)
+// and the read of the stream's consumer names (migrationNames), with which a start that owns the
+// stream lists its consumers before it moves the role lanes off a stream an older listener made
+// with them. Only a listener's start owns the stream, and the listener beside envoy-dispatch
+// connects as Dispatch's user, so Dispatch holds that read too.
+// Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
+// consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
+// creates, and last the repair claims' calls (ConsumerRepairs). ListenerHost, WebhookListener and
+// WebhookListenerHost hold these calls too. Edge narrows the selection writes (edgeSelectionWrites),
+// holds no repair-bucket create and takes out the read of the names.
+// A hub that renders this set for its own listener gives that listener consumer delivery.
+// A listener connecting as a host or Dispatch user has none, and has no session of its own registered
+// at all: every registration it cannot give a consumer is refused by name and writes nothing.
+// It keeps the listener grant's deny of Dispatch's lane, GitHub's lane and the CI lane.
+// The listener that receives GitHub's webhook takes WebhookListener instead.
+//
+// No listener reads the Legion task bucket, and this grant holds no subject of it.
+func Listener(machineID string) Permissions {
+	grant := listenerGrant(machineID)
+	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
+	grant.Publish = append(grant.Publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream)
+	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
+	grant.Publish = append(grant.Publish, migrationNames)
+	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
+	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
+	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
+	return built(grant)
+}
+
+// migrationNames is added by Listener and Dispatch rather than by listenerGrant, which Host is built
+// on: a host's sessions share Host's user and list no consumer.
+const migrationNames = bus.StreamConsumerNamesSubject
+
+func ListenerHost(machineID string) Permissions {
+	grant := Listener(machineID)
+	grant.Subscribe = append(grant.Subscribe, bus.NotificationTopicPrefix+">")
+	return built(grant)
+}
+
+const edgeInboxPrefix = "_INBOX_envoy_edge_"
+
+func EdgeInboxPrefix(machineID string) string {
+	return edgeInboxPrefix + bus.ListenerSpelling(machineID)
+}
+
+func EdgeRelayReplyPrefix(machineID string) string {
+	return bus.RelayReplyPrefix + bus.ListenerSpelling(machineID)
+}
+
+// Edge is the grant of an edge listener's own NATS user as machine machineID, serving projects:
+// the listener that serves an outside person's sessions, which no session and no other listener
+// shares. It is Listener's set with these changes and no other. machineID must be an id
+// MachineIDToken and bus.CheckListenerMachineID take, as a BROKER_NATS_SERVICES entry's machine id
+// is read: a dotted id among them, which the grant's names spell as one token
+// (bus.ListenerSpelling). projects must be a non-empty list oauthwire.ValidProjects takes, as
+// ENVOY_EDGE_PROJECTS and an edge-listener entry of BROKER_NATS_SERVICES are read: project keys,
+// sorted, each once. Anything else is refused naming why before any subject is built. A key that
+// is no one subject token would widen the subjects it names to other projects'. A machine id
+// holding '%' could spell another machine's inbox prefix or receipt family (a%2Eb spells as a.b
+// does), and so could a space, which the spelling writes as a hyphen, although a shared listener's
+// ENVOY_MACHINE_ID may hold one. A wildcard or a control character is refused as a
+// BROKER_NATS_SERVICES entry refuses it. An empty list would render a grant of the whole consumer
+// and key-value reach serving no project.
+//
+// Publish, in place of every notification topic, this list and no other notification topic:
+//   - the agent subjects (contracts.AgentTopicPrefix): a send;
+//   - the role subjects of each project, in the form that names the project
+//     (contracts.RoleTopicPrefix + project): a role message;
+//   - the Legion report subject of each project (bus.LegionReportSubject): the receipt its relay
+//     sends a Legion daemon of that project once its session answered a frame done. So an edge
+//     machine can write a receipt or a dead letter for its own projects' daemon notices alone, as
+//     it can already message their roles; a shared listener writes every project's;
+//   - the relay subjects (bus.DeliverSubjectPrefix): a frame to a session whose consumer it holds;
+//   - every edge machine's relay receipts (bus.RelayReplyPrefix), which the listener serving a
+//     session's relay socket publishes a frame's receipt on, on the family of the machine that
+//     holds the session's consumer (EdgeRelayReplyPrefix): cmd/listener's relay socket
+//     (relay_socket.go) publishes the receipt its client sends there;
+//   - the resume lane (bus.SessionResumeSubjectPrefix): where a deleted session consumer stopped;
+//   - the exception lanes (bus.ExceptionTopicPrefix) of the agent subjects and of each project's
+//     role subjects. At this head only a role subject's exception goes there: a failed delivery's
+//     report, or an unheld role's refusal. No listener publishes an exception for an agent
+//     subject (cmd/listener's isControlTopic covers the role subjects alone);
+//   - the refused-message end lane (bus.RefusedMessageEndSubjectPrefix), with exactly one
+//     session token after the prefix.
+//
+// So a direct publish of the edge's reaches no Dispatch, GitHub, Slack, team or Legion event, no
+// other project's role lane and no role lane in the form that names no project, nothing on the
+// kept role lane (bus.KeptTopicPrefix, its copies and drain cursors, which only a listener that
+// takes the role lane writes), no exception of any other topic and no reply to another client's
+// request. A message on a role lane of its own project that names a role of another project is
+// the shared listeners' role lane to refuse. It holds no create or update of the stream or of any
+// bucket's stream, no direct get of any bucket, and no calls on the listener state, refusal
+// history, or last-seen buckets (ListenerState, Refusals, LastSeen), so it cannot change any
+// stream's configuration - its subjects, its limits, or a republish. Two answers the server
+// sends with no body on a reply subject a client names, each needing no other client, could reach
+// the stream API: a no_wait pull on a consumer with nothing to deliver is answered a "404 No
+// Messages" status, and a synchronous ack an empty reply (the consumer calls below), so either
+// aimed at $JS.API.STREAM.DELETE.<s> would delete stream <s> on a server that took the publish.
+// That reach is availability only - no message of any project crosses it - and was accepted for
+// day one until the hub that renders this set ran nats-server 2.15.3, which refuses every publish
+// whose reply is under $JS. That is met: the clustered hub, the only hub the deployment renders
+// this set on, runs 2.15.4, which refuses it too
+// (TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete), so no deployed edge has the reach. The two
+// routes that would change a stream's configuration are both held off:
+//   - A republish carries the stored value to its destination with that value as its body, so a
+//     destination under $JS.API. would be a request of the account's; nats-server 2.15.4
+//     suppresses a republish there (TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI).
+//   - The stream itself answers a direct get, through the account's own JetStream client, on
+//     whatever reply subject the request names, with the stored value as the body, so a direct get
+//     aimed at $JS.API. would have the API take that value as a request of the account's;
+//     nats-server 2.15.4 refuses the request at its publish
+//     (TestTheEdgeHoldsNoDirectGetWhoseAnswerReachesTheJetStreamAPI). So the edge reads each
+//     bucket with a stream message get (bus.WithStreamMessageReads), whose answer the JetStream API
+//     publishes as its own; in the same row that get, a stream info and a stored publish, each
+//     with its reply aimed at the API, are refused at their publish too.
+//
+// Its start reads the stream and refuses when it is missing, and finds each bucket it opens
+// (bus.EnsureKeyValue): the interest, role, session and spent-proof buckets end the start, naming
+// the create or raise the server refused, when the server lacks one or holds it at fewer copies
+// than the deployment's count; the Legion agent bucket's open logs one error and is retried in the
+// background, and so is the known-session bucket's, which raises no bucket it finds. Every other
+// listener of this build creates the spent-proof bucket at its start (cmd/listener's
+// ensureSpentProofBucket), so a full listener starts before an edge listener. It holds no call of
+// the listener state bucket (ListenerState) or of the last-seen bucket (LastSeen), so a listener
+// under this grant cannot open either bucket. The rest of Listener's publish list stays as it is:
+// the stream's info and stored-message get, its durable's calls, JetStream's account info and
+// stream names ($JS.API.STREAM.NAMES), the KV calls of every bucket of bus.ListenerBuckets but its
+// stream's create, its update and its direct get, the purges of the interest bucket and of the
+// known-session bucket (the edge's known-session store runs the chunk-marker pass too), the session
+// consumers' calls, the session consumers' selection bucket's leader read (KVRecordStore of
+// consumernames.SessionBucket), which the fixed naming mode's read of the cutover marker and the
+// fresh mode's selection records take, and which holds no direct get, and the repair claims' calls
+// but the repairs bucket's create (ConsumerRepairs), so an edge listener reads and writes the
+// claims in a bucket a full listener made. Its writes to the selection bucket are narrowed
+// (edgeSelectionWrites): a session's record, under a key of one token, and its own durable's record
+// alone, so it writes neither the sentinel (consumernames.SentinelKey) nor another listener's
+// durable record. A shared listener's sweep ends the bucket's replay mode, which rewrites the
+// sentinel; an edge listener's sweep does not (cmd/listener's sessionConsumerSweep).
+//
+// It holds no subject of the Legion task bucket, as Listener holds none.
+// Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,
+// so it retires no merge-state record.
+//
+// It holds no read of the stream's consumer names (migrationNames), which Listener adds after the
+// session consumers' calls: an edge listener owns no stream, so its start moves no role lane off
+// one and lists no consumer.
+//
+// Its publish deny is Listener's: Dispatch's lane, GitHub's lane and the CI lane (dispatchLane,
+// githubLane, ciLane). An edge listener publishes none of them, and only Dispatch's user and the
+// webhook listener's take a lane off. Its publish list names none of them, so the deny refuses
+// nothing that list admits today. It keeps each lane refused if the list grows.
+//
+// Subscribe: its own machine's inbox prefix (EdgeInboxPrefix) in place of every reply inbox, so
+// the server delivers it no other client's replies; every session's relay subject
+// (bus.DeliverSubject), which the listener serving a session's relay socket subscribes for that
+// session; and its own machine's relay receipts (EdgeRelayReplyPrefix), which its session relay
+// names its frames' receipts under (cmd/listener's startSessionRelays), so a receipt a relay socket
+// publishes for a frame reaches the machine that relayed it, whichever replica serves the socket.
+// Neither is a reply inbox, which no session's grant reaches at the edge: an edge session answers
+// its frames over its relay socket. It subscribes no role lane, so it
+// takes no share of any project's role messages: a shared listener resolves a role's holder and
+// forwards the message to the holder's agent subject, which the holder's session consumer
+// delivers. Its lists name no agent stream subject. nats-server 2.15.4 refuses it a subscription
+// to notifications.envoy.deliver.> under the allow entry notifications.envoy.deliver.*: it checks
+// a subscription against the allow list as a filter (client.go:3474-3480, Sublist.MatchFilter at
+// sublist.go:565-596), and that entry covers a filter of one token past the prefix, not ">"
+// (TestTheEdgeGrantsConsumerCallsReachPastItsPublishList).
+//
+// What the lists do not hold back. TestTheEdgeGrantsConsumerCallsReachPastItsPublishList,
+// TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI,
+// TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt and
+// TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete exercise these on nats-server 2.15.4.
+// The bucket-stream consumer is read from the server's rule, not run:
+//   - The session consumers' calls name the consumer by *, since each session's consumer is named
+//     for its session (bus.SessionConsumerName). A NATS wildcard matches a whole token and a
+//     consumer name is one token, so no permission can hold these calls to the edge's own
+//     consumers: the edge can create, update (a create with the update action), delete, read,
+//     pull, pause and reset any consumer of the stream, every other listener's durable,
+//     Dispatch's and every session's consumer among them, and so take another listener's push
+//     deliveries.
+//   - nats-server checks a push consumer's deliver subject against no permission: 2.15.4, which
+//     the clustered hub runs, checks only that it is not reserved, which refuses one under
+//     $JS.API. (consumer.go:840 at v2.15.4), and that the stream does not carry it, and it
+//     delivers only where a client subscribes. A delivery is sent under the message's own stream
+//     subject, not the deliver subject: each subscription that matches the deliver subject
+//     receives it, and it reads as a message of the stream's subject. So through a consumer it
+//     creates, the edge can hand any message it stored, or any message of the stream, to any
+//     subscriber of any subject the stream does not carry: every project's role lanes and their
+//     exception lanes, any reply inbox, and the agent stream subjects. A deliver subject the
+//     stream carries is refused as a cycle. A stream whose subjects take the deliver subject -
+//     another stream of the account, a key-value bucket's stream among them - stores the delivery
+//     under its stream subject, as a message of that stream and never as a key, and counts it
+//     toward that stream's limits. A consumer created with an idle heartbeat also sends its
+//     heartbeats, empty status messages with no stored subject, to the deliver subject, through
+//     the stream's own client, so a heartbeat aimed at a stream delete would be a request of the
+//     account's. Each of these push routes needs some other client to subscribe the deliver
+//     subject, since the edge subscribes none a stream takes and no $JS.API. subject, and no Envoy
+//     client subscribes one. A delivery or a heartbeat aimed under $JS.API. never reaches the API
+//     on the clustered hub, the only hub that renders this set, since 2.15.4 refuses the
+//     consumer's create (TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI,
+//     TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt).
+//   - The consumer calls the edge keeps also answer two requests directly, needing no subscriber:
+//     a no_wait pull on a consumer with nothing to deliver
+//     (CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*) is answered a "404 No Messages" status, and a
+//     synchronous ack ($JS.ACK.ENVOY_NOTIFICATIONS.*.>) an empty reply. The server sends each with
+//     no body on whatever reply subject the requester names, so one aimed at
+//     $JS.API.STREAM.DELETE.<s> would delete stream <s> with no other client on a server that took
+//     the publish. nats-server 2.15.4, which the clustered hub runs, refuses that publish,
+//     naming its reply (TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete).
+//   - Its KV calls include a consumer on each bucket's stream (CONSUMER.CREATE.KV_<bucket>.>),
+//     and that stream does not carry the notification subjects, so such a consumer can deliver a
+//     bucket's message onto the Dispatch, GitHub, Slack, Legion, team, kept, resume and takeover
+//     subjects wherever a client subscribes them: the cycle refusal holds only for the
+//     notification stream's own consumers.
+//   - Today's agent, relay and resume subjects name no project, so it can publish on any
+//     session's, and a consumer on any filter reads any stored message.
+//   - Its KV calls write every record of the eight buckets of bus.ListenerBuckets: interests,
+//     roles, sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs. Its selection
+//     bucket writes (edgeSelectionWrites) write every session's selection record, which names the
+//     consumer a session's messages come from in the fresh naming mode, and its repair claims'
+//     writes (ConsumerRepairs) write every session's claims: no reach past the consumer calls
+//     above, which already create, update and delete any session's consumer.
+func Edge(machineID string, projects []string) (Permissions, error) {
+	if !MachineIDToken(machineID) {
+		return Permissions{}, fmt.Errorf("natsgrant: the edge's machine id %q is empty or holds a wildcard, a space or a control character", machineID)
+	}
+	if err := bus.CheckListenerMachineID(machineID); err != nil {
+		return Permissions{}, fmt.Errorf("natsgrant: the edge's machine id %q %w", machineID, err)
+	}
+	if len(projects) == 0 {
+		return Permissions{}, errors.New("natsgrant: the edge serves no project")
+	}
+	if err := oauthwire.ValidProjects(projects); err != nil {
+		return Permissions{}, fmt.Errorf("natsgrant: the edge's projects %q are no list of project keys: %w", projects, err)
+	}
+	removed := []string{bus.NotificationTopicPrefix + ">"}
+	for _, bucket := range bus.ListenerBuckets() {
+		removed = append(removed, jsAPI+"DIRECT.GET."+kvStream+bucket+".>")
+	}
+	removed = append(removed, ListenerState(machineID)...)
+	removed = append(removed, Refusals(machineID)...)
+	removed = append(removed, LastSeen()...)
+	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
+	removed = append(removed, migrationNames)
+	publish := []string{contracts.AgentTopicPrefix + ">"}
+	for _, project := range projects {
+		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
+	}
+	for _, project := range projects {
+		publish = append(publish, bus.LegionReportSubject(project))
+	}
+	publish = append(publish,
+		bus.DeliverSubjectPrefix+"*",
+		bus.RelayReplyPrefix+">",
+		bus.SessionResumeSubjectPrefix+">",
+		bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">",
+		bus.RefusedMessageEndSubjectPrefix+"*",
+	)
+	for _, project := range projects {
+		publish = append(publish, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+project+".>")
+	}
+	listener := Listener(machineID)
+	for _, entry := range listener.Publish {
+		switch {
+		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject:
+		case entry == kvSubjects+consumernames.SessionBucket+".>":
+			publish = append(publish, edgeSelectionWrites(machineID)...)
+		default:
+			publish = append(publish, entry)
+		}
+	}
+	return built(Permissions{
+		Publish:     publish,
+		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>"},
+		PublishDeny: listener.PublishDeny,
+	}), nil
+}
+
+func edgeSelectionWrites(machineID string) []string {
+	return []string{
+		kvSubjects + consumernames.SessionBucket + ".*",
+		kvSubjects + consumernames.SessionBucket + "." + consumernames.DurableKey(bus.ListenerDurable(machineID)),
+	}
+}
+
+func KVWrite(bucket string) []string {
+	stream := kvStream + bucket
+	return []string{
+		jsAPI + "STREAM.INFO." + stream,
+		jsAPI + "STREAM.CREATE." + stream,
+		jsAPI + "STREAM.UPDATE." + stream,
+		jsAPI + "DIRECT.GET." + stream + ".>",
+		jsAPI + "STREAM.MSG.GET." + stream,
+		kvSubjects + bucket + ".>",
+		jsAPI + "CONSUMER.CREATE." + stream + ".>",
+		jsAPI + "CONSUMER.DELETE." + stream + ".>",
+		jsFlow + stream + ".>",
+	}
+}
+
+func KVRecordStore(bucket string) []string {
+	return []string{
+		jsAPI + "STREAM.MSG.GET." + kvStream + bucket,
+		kvSubjects + bucket + ".>",
+	}
+}
+
+func KVRead(bucket string) []string {
+	stream := kvStream + bucket
+	return []string{
+		jsAPI + "STREAM.INFO." + stream,
+		jsAPI + "STREAM.MSG.GET." + stream,
+	}
+}
+
+func ListenerState(machineID string) []string {
+	durable := bus.ListenerDurable(machineID)
+	return keyedBucketCalls(bus.ListenerStateBucket,
+		bus.ListenerLeaseKey(machineID),
+		bus.ListenerHandBackPrefix(durable)+"*",
+		bus.ListenerLedgerPrefix(durable)+"*.*",
+	)
+}
+
+func keyedBucketCalls(bucket string, keys ...string) []string {
+	stream := kvStream + bucket
+	calls := []string{
+		jsAPI + "STREAM.INFO." + stream,
+		jsAPI + "STREAM.CREATE." + stream,
+		jsAPI + "STREAM.UPDATE." + stream,
+	}
+	for _, key := range keys {
+		calls = append(calls, jsAPI+"DIRECT.GET."+stream+"."+kvSubjects+bucket+"."+key)
+	}
+	for _, key := range keys {
+		calls = append(calls, kvSubjects+bucket+"."+key)
+	}
+	return calls
+}
+
+func LastSeen() []string {
+	return keyedBucketCalls(bus.LastSeenBucket, bus.LastSeenPrefix+"*")
+}
+
+// Refusals grants the refusal bucket's stream info, create and update, and direct gets and writes
+// on refusal.<machine durable>.<message digest>.<session token> for this machine only. The
+// key scope does not restrict stream configuration or access to replies on shared inboxes.
+// Host strips stream create and update; Edge holds none of these calls.
+func Refusals(machineID string) []string {
+	return keyedBucketCalls(bus.RefusalsBucket, bus.RefusalPrefix(bus.ListenerDurable(machineID))+"*.*")
+}
+
+func PrivateProjectsRead() []string {
+	return privateProjectsCalls(false)
+}
+
+func PrivateProjectsWrite() []string {
+	return privateProjectsCalls(true)
+}
+
+func privateProjectsCalls(write bool) []string {
+	const stream = kvStream + bus.PrivateProjectsBucket
+	size := 5
+	if write {
+		size++
+	}
+	calls := make([]string, 0, size)
+	calls = append(calls,
+		jsAPI+"STREAM.INFO."+stream,
+		jsAPI+"STREAM.MSG.GET."+stream,
+		jsAPI+"CONSUMER.CREATE."+stream+".>",
+		jsAPI+"CONSUMER.DELETE."+stream+".>",
+		jsFlow+stream+".>",
+	)
+	if write {
+		calls = append(calls, "$KV."+bus.PrivateProjectsBucket+".>")
+	}
+	return calls
+}
+
+func DispatchDurables() []string {
+	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
+}
+
+// DispatchControlReads are Dispatch's two reads of the control store (topology.ControlStream), each
+// answered by the stream's leader: its info and its stored-message get, by subject or by sequence.
+// The control store sets no allow_direct, and a direct get there is no read of Dispatch's.
+func DispatchControlReads() []string {
+	return []string{jsAPI + "STREAM.INFO." + topology.ControlStream, jsAPI + "STREAM.MSG.GET." + topology.ControlStream}
+}
+
+func DispatchReservedDurables() []string {
+	return append(DispatchDurables(), bus.DispatchCIDurable, bus.DispatchCINotificationsDurable, bus.DispatchMergeBotRunnerDurable)
+}
+
+// Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener
+// beside it share: the listener grant (listenerGrant) of the listener's machine id, then what
+// Dispatch itself needs. It holds no session-consumer call (sessionConsumerCalls), so the listener
+// beside envoy-dispatch keeps its own durable alone and refuses every registration that asks for
+// consumer delivery 503 no_grant (bus.ErrConsumerNotGranted), writing nothing of the session it
+// names. No session connects as this user either, so it holds none of the session's grant: it is
+// a direct publish to a session's frames, or a subscription to its control subject, that is
+// refused. The user's reach is the whole server even so: its _INBOX.> subscription receives every
+// reply any client gets, other listeners' durable push deliveries included; the create on
+// delivery-events, with a filter in its subject or none, lets it create that durable on any
+// filter, so it can read any retained notification; and a consumer it creates can deliver any
+// payload onto a session's frames, since
+// NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
+// acknowledgements of each durable it takes over (DispatchDurables), the CI intake's calls, the
+// merge bot's runner durable's calls, the KV calls for its webhook-redelivery bucket, every
+// session's agent stream control subject, the document-room subjects, the read of the stream's
+// consumer names (migrationNames), with which the start of the listener beside envoy-dispatch, an
+// owning one, lists the consumers of a stream that still carries the role lanes (envoy-dispatch's
+// own start owns no stream; this user reads no consumer but Dispatch's durables and its listener's,
+// so that start is refused the read of the first other consumer it lists, and returns the
+// refusal), and the control store's two leader reads (DispatchControlReads), allows with no
+// deny beside them, so a hub takes them by a reload and no deny digest changes. Subscribe: every
+// session's agent stream frames and the document-room subjects.
+//
+// Dispatch's CI intake creates dispatch-ci itself with action create (bus.Client.CreateCIDurable).
+// The create of several filter subjects uses no filter token in its subject. The intake never
+// deletes the durable: under interest retention, deleting it removes its unread messages.
+// Stream info and stored-message reads are in listenerGrant.
+//
+// Its publish deny is the listener grant's with Dispatch's lane (dispatchLane), the CI lane
+// (ciLane) and GitHub's lane (githubLane) taken off, then the listener's resume lane (resumeLane).
+// So both stream barriers, which the listener grant names, and the resume lane are all it denies.
+// It allows Dispatch's lane, since envoy-dispatch's outbox publishes every event there as this
+// user. It allows the CI lane, which Dispatch never publishes, because the deployment repository's
+// pin mover moves the broker, whose auth service answers Dispatch with this grant, only to a
+// release whose Dispatch grant still contains the grant of every Dispatch build that may serve,
+// and the Dispatch release in production holds a grant with no deny of the CI lane: this grant
+// keeps the lane open until Dispatch's server pin passes this release. No session connects as this
+// user, so no session publishes on the CI lane through it. It holds no subscribe deny: its
+// subscribe reaches no subject of the CI lane, and the pin mover's rule above holds the broker at
+// a release before one whose Dispatch grant adds a subscribe deny, until Dispatch's server and
+// listener pins pass it, so add one only after they have.
+//
+// Dispatch publishes CI repair and replay messages on GitHub's lane. NATS applies a deny before
+// an allow, so the whole lane must come off the deny for those messages to reach the stream.
+//
+// It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
+// takeover lane (bus.TakeoverSubjectPrefix), and every wake subject (bus.IsLegionWakeSubject),
+// since this user publishes them. The outbox keeps a role route's copy on the kept lane
+// (internal/dispatch/outbox/role.go). The listener beside envoy-dispatch keeps a role message with
+// no holder there and moves the kept lane's drain cursors (cmd/listener/role_keep.go). Its sweep
+// also runs the passes of the takeover records, and a pass writes its record again on the takeover
+// lane (cmd/listener/role_takeover.go). It also reports role, agent and followed-topic wakes on
+// the shared wake subject (bus.LegionWakeTopic) and on each known project's
+// (contracts.LegionWakeSubject), and its listener_ready on the shared one alone
+// (cmd/listener/wake.go). It keeps every session's agent subject
+// too (contracts.LegacyAgentSubject): Dispatch queues a person's targeted message there for a
+// session no store of the listener's holds (internal/dispatch/api/message_queue_publish.go).
+//
+// Dispatch may publish and subscribe on the document-room subjects (bus.RoomSubjectPrefix).
+// Replies stay under that prefix, so Dispatch needs neither allow_responses nor publish
+// access to _INBOX.>. No other grant in this package reaches the room subjects. A user
+// whose permissions a deployment writes itself (the hub components' permissions input)
+// has the deployment's grant and is outside this rule.
+//
+// Then it publishes catch-up's removal of a session's follow and catch-up's read of a topic's
+// native followers for its own identity alone, the subjects listenerwire's endpoint builders give
+// for the machine id in the listener's spelling (listenerwire.CatchupDispatchUnfollowSubject and
+// listenerwire.CatchupDispatchFollowsSubject of bus.ListenerSpelling), so no other identity's
+// endpoints and no other grant of this package reaches them. A machine id the builders refuse gets
+// neither row.
+//
+// Last, it publishes the direct get of catch-up's served key that listenerwire builds
+// (listenerwire.CatchupServedDirectGetSubject), its one row that reaches envoy_context_records:
+// Dispatch reads whether catch-up has served, and no other key, call or write of that bucket.
+func Dispatch(machineID string) Permissions {
+	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane)
+	listener = publishing(listener, githubLane)
+	publish := listener.Publish
+	publish = append(publish, bus.DirectSendOriginSubject)
+	for _, durable := range DispatchDurables() {
+		publish = append(publish,
+			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
+			jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable+".>",
+		)
+		if durable == bus.DispatchDeliveryDurable {
+			publish = append(publish, jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable)
+		}
+		publish = append(publish,
+			jsAPI+"CONSUMER.DELETE."+bus.Stream+"."+durable,
+			jsAck+bus.Stream+"."+durable+".>",
+		)
+	}
+	publish = append(publish,
+		jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.DispatchCIDurable,
+		jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+bus.DispatchCIDurable,
+		jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+bus.DispatchCIDurable,
+		jsAck+bus.Stream+"."+bus.DispatchCIDurable+".>",
+	)
+	copyConsumer := topology.CICopiesStream + "." + bus.DispatchCIDurable
+	receiptConsumer := topology.CIReceiptsStream + "." + cievidence.ReceiptsDurable
+	notificationConsumer := bus.Stream + "." + bus.DispatchCINotificationsDurable
+	publish = append(publish,
+		jsAPI+"STREAM.INFO."+topology.CICopiesStream,
+		jsAPI+"CONSUMER.INFO."+copyConsumer,
+		jsAPI+"CONSUMER.MSG.NEXT."+copyConsumer,
+		jsAck+copyConsumer+".>",
+		jsAPI+"STREAM.INFO."+topology.CIReceiptsStream,
+		jsAPI+"CONSUMER.INFO."+receiptConsumer,
+		jsAPI+"CONSUMER.MSG.NEXT."+receiptConsumer,
+		jsAck+receiptConsumer+".>",
+		jsAPI+"CONSUMER.INFO."+notificationConsumer,
+		jsAPI+"CONSUMER.CREATE."+notificationConsumer,
+		jsAPI+"CONSUMER.MSG.NEXT."+notificationConsumer,
+		jsAck+notificationConsumer+".>",
+	)
+	durable := bus.DispatchMergeBotRunnerDurable
+	publish = append(publish,
+		jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
+		jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable+".>",
+		jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable,
+		jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+durable,
+		jsAck+bus.Stream+"."+durable+".>",
+	)
+	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
+	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
+	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
+	publish = append(publish, DispatchControlReads()...)
+	for _, endpoint := range []func(string) (string, error){listenerwire.CatchupDispatchUnfollowSubject, listenerwire.CatchupDispatchFollowsSubject} {
+		if subject, err := endpoint(bus.ListenerSpelling(machineID)); err == nil {
+			publish = append(publish, subject)
+		}
+	}
+	publish = append(publish, listenerwire.CatchupServedDirectGetSubject())
+	return built(Permissions{
+		Publish:     publish,
+		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
+		PublishDeny: append(listener.PublishDeny, resumeLane),
+	})
+}
+
+func session(sessionID, replies string) Permissions {
+	return built(Permissions{
+		Publish: []string{replies, contracts.AgentStreamFramesSubject(sessionID)},
+		Subscribe: []string{
+			bus.DeliverSubject(sessionID),
+			contracts.AgentStreamControlSubject(sessionID),
+		},
+	})
+}
+
+func SessionPattern() Permissions {
+	return session("*", inboxes)
+}
+
+func Session(sessionID string) (Permissions, error) {
+	if !SessionToken(sessionID) {
+		return Permissions{}, fmt.Errorf("session id %q is not one subject token", sessionID)
+	}
+	return session(sessionID, bus.SessionReplies(sessionID)), nil
+}
+
+func SessionToken(id string) bool {
+	return native.ValidSubjectToken(id)
+}
+
+func MachineIDToken(id string) bool {
+	return id != "" && !strings.ContainsFunc(id, func(r rune) bool {
+		return r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
+	})
+}
+
+func ServiceMachineID(id string) bool {
+	return MachineIDToken(id) && !strings.ContainsAny(id, "/=") && id != "-"
+}
+
+func Daemon() Permissions {
+	return built(Permissions{
+		Publish: []string{
+			jsAPI + "STREAM.INFO." + bus.Stream,
+			jsAPI + "STREAM.MSG.GET." + bus.Stream,
+			jsAPI + "CONSUMER.INFO." + bus.Stream + ".>",
+			jsAPI + "CONSUMER.CREATE." + bus.Stream + ".>",
+			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + ".>",
+			jsAck + bus.Stream + ".>",
+			githubRateLane,
+		},
+		Subscribe: []string{
+			bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">",
+			inboxes,
+		},
+	})
+}
+
+const githubRateLane = contracts.GithubRateTopicPrefix + ">"
+
+func Host(machineID string) Permissions {
+	listener, agent := listenerGrant(machineID), SessionPattern()
+	subscribe := union(listener.Subscribe, []string{bus.NotificationTopicPrefix + ">"})
+	outside := slices.DeleteFunc(agent.Subscribe, func(entry string) bool {
+		return strings.HasPrefix(entry, bus.NotificationTopicPrefix)
+	})
+	return built(Permissions{
+		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream),
+		Subscribe:     union(subscribe, outside),
+		PublishDeny:   union(listener.PublishDeny, agent.PublishDeny),
+		SubscribeDeny: listener.SubscribeDeny,
+	})
+}
+
+func configuresStream(entry string) bool {
+	return strings.HasPrefix(entry, jsAPI+"STREAM.CREATE.") || strings.HasPrefix(entry, jsAPI+"STREAM.UPDATE.")
+}
+
+func Measure() Permissions {
+	return built(Permissions{
+		Publish: []string{
+			jsAPI + "INFO",
+			jsAPI + "STREAM.NAMES",
+			jsAPI + "STREAM.LIST",
+			jsAPI + "STREAM.INFO.*",
+			jsAPI + "CONSUMER.NAMES.*",
+			jsAPI + "CONSUMER.LIST.*",
+			jsAPI + "CONSUMER.INFO.*.*",
+			jsAPI + "DIRECT.GET." + kvStream + bus.ListenerStateBucket + "." + kvSubjects + bus.ListenerStateBucket + ".lease.>",
+			jsAPI + "STREAM.MSG.GET." + kvStream + consumernames.SessionBucket,
+			legacyMeasureInbox + ".cutover.>",
+			MeasureInbox + ".cutover.>",
+		},
+		Subscribe: []string{legacyMeasureInbox + ".>", MeasureInbox + ".>"},
+	})
+}
+
+const JSReadInbox = "_INBOX_legion_jsread"
+
+func JSRead() Permissions {
+	return built(Permissions{
+		Publish: []string{
+			jsAPI + "INFO",
+			jsAPI + "STREAM.NAMES",
+			jsAPI + "STREAM.LIST",
+			jsAPI + "STREAM.INFO.*",
+			jsAPI + "CONSUMER.NAMES.*",
+			jsAPI + "CONSUMER.LIST.*",
+			jsAPI + "CONSUMER.INFO.*.*",
+		},
+		Subscribe: []string{JSReadInbox + ".>"},
+	})
+}
+
+const ProofFrontierInbox = "_INBOX_proof_frontier"
+
+func ProofFrontier(projects []string) (Permissions, error) {
+	if len(projects) == 0 {
+		return Permissions{}, errors.New("natsgrant: proof-frontier requires at least one project key")
+	}
+	if err := oauthwire.ValidProjects(projects); err != nil {
+		return Permissions{}, fmt.Errorf("natsgrant: the proof-frontier projects %q are no list of project keys: %w", projects, err)
+	}
+
+	const durablePrefix = bus.Stream + ".proof-frontier-dispatch-"
+	publish := make([]string, 0, 3*len(projects))
+	for _, project := range projects {
+		publish = append(publish,
+			jsAPI+"CONSUMER.INFO."+durablePrefix+project,
+			jsAPI+"CONSUMER.MSG.NEXT."+durablePrefix+project,
+			jsAck+durablePrefix+project+".>",
+		)
+	}
+	return built(Permissions{Publish: publish, Subscribe: []string{ProofFrontierInbox + ".>"}}), nil
+}
+
+const StepDownInbox = "_INBOX_envoy_stepdown"
+
+func StepDown() Permissions {
+	return built(Permissions{
+		Publish: []string{
+			jsAPI + "STREAM.LEADER.STEPDOWN." + bus.Stream,
+			jsAPI + "CONSUMER.LEADER.STEPDOWN." + bus.Stream + ".>",
+		},
+		Subscribe: []string{StepDownInbox + ".>"},
+	})
+}
+
+const OSSVFindInbox = "_INBOX_ossv_find"
+
+const OSSVFindConsumersInbox = "_INBOX_ossv_find_consumers"
+
+const OSSVFindDurable = "ossv-find-builder"
+
+func OSSVFind() Permissions {
+	return built(Permissions{
+		Publish: []string{
+			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + OSSVFindDurable,
+			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + "." + OSSVFindDurable,
+			jsAck + bus.Stream + "." + OSSVFindDurable + ".>",
+		},
+		Subscribe: []string{OSSVFindInbox + ".>"},
+	})
+}
+
+func OSSVFindConsumers() Permissions {
+	return built(Permissions{
+		Publish: []string{
+			jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + OSSVFindDurable,
+			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + OSSVFindDurable,
+		},
+		Subscribe: []string{OSSVFindConsumersInbox + ".>"},
+	})
+}
+
+const ClickHouseCIDurable = "clickhouse-ci"
+
+type clickHouseDurable struct{ stream, durable string }
+
+func clickHouseDurables() []clickHouseDurable {
+	return []clickHouseDurable{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, ClickHouseCIDurable}}
+}
+
+func ClickHouse() Permissions {
+	var publish []string
+	for _, d := range clickHouseDurables() {
+		durable := d.stream + "." + d.durable
+		publish = append(publish,
+			jsAPI+"CONSUMER.INFO."+durable,
+			jsAPI+"CONSUMER.MSG.NEXT."+durable,
+			jsAck+durable+".>",
+		)
+	}
+	return built(Permissions{Publish: publish, Subscribe: []string{inboxes}})
+}
+
+const ConsumerAgeInbox = ReplyRoot + "._consumer_age"
+
+func ConsumerAge() Permissions {
+	var publish []string
+	for _, d := range clickHouseDurables() {
+		publish = append(publish,
+			jsAPI+"CONSUMER.INFO."+d.stream+"."+d.durable,
+			jsAPI+"STREAM.MSG.GET."+d.stream,
+		)
+	}
+	return built(Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}})
+}
+
+const ConsumerDrillInbox = ReplyRoot + "._consumer_drill"
+
+func ConsumerDrill() Permissions {
+	const durable = bus.Stream + ".clickhouse-drill"
+	return built(Permissions{
+		Publish: []string{
+			jsAPI + "CONSUMER.CREATE." + durable,
+			jsAPI + "CONSUMER.INFO." + durable,
+			jsAPI + "CONSUMER.DELETE." + durable,
+			jsAPI + "STREAM.INFO." + bus.Stream,
+			jsAPI + "STREAM.MSG.GET." + bus.Stream,
+		},
+		Subscribe: []string{ConsumerDrillInbox + ".>"},
+	})
+}
+
+const CaptureReadInbox = ReplyRoot + "._capture_read"
+
+func CaptureRead() Permissions {
+	return built(Permissions{
+		Publish: []string{
+			jsAPI + "STREAM.INFO." + bus.Stream,
+			jsAPI + "STREAM.MSG.GET." + bus.Stream,
+			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + bus.ClickHouseDurable,
+		},
+		Subscribe: []string{CaptureReadInbox + ".>"},
+	})
+}
+
+const TopologyInbox = ReplyRoot + "._topology"
+
+func Topology() Permissions {
+	publish := []string{jsAPI + "INFO"}
+	for _, store := range topology.Declared() {
+		stream := store.Name()
+		publish = append(publish,
+			jsAPI+"STREAM.INFO."+stream,
+			jsAPI+"STREAM.CREATE."+stream,
+			jsAPI+"STREAM.UPDATE."+stream,
+		)
+		publish = append(publish, declaredConsumerCalls(store)...)
+	}
+	return built(Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}})
+}
+
+func declaredConsumerCalls(store topology.Store) []string {
+	var calls []string
+	for _, consumer := range store.Consumers {
+		durable := store.Name() + "." + consumer.Config.Durable
+		calls = append(calls,
+			jsAPI+"CONSUMER.INFO."+durable,
+			jsAPI+"CONSUMER.CREATE."+durable,
+			jsAPI+"CONSUMER.CREATE."+durable+".>",
+		)
+	}
+	return calls
+}
+
+const ReplyRoot = "_INBOX_envoy"
+
+// ListenerAccountReplyPattern is the listeners' reply prefix for the store account whose word is
+// word, _INBOX_envoy.listener.<listener id>.<word>.>. Of the listeners' prefixes, that account
+// exports only this one to the listeners' account, so a push consumer's deliveries reach a listener
+// only under that account's word. The account word is always the fourth token.
+func ListenerAccountReplyPattern(word string) string {
+	return ReplyRoot + ".listener.*." + word + ".>"
+}
+
+const MeasureInbox = ReplyRoot + "._measure"
+
+const legacyMeasureInbox = "_INBOX_envoy_measure"
+
+type OperatorPhase string
+
+const (
+	OperatorPhaseReleased OperatorPhase = "released"
+	OperatorPhasePrepare  OperatorPhase = "prepare"
+	OperatorPhaseHeld     OperatorPhase = "held"
+)
+
+const OperatorInbox = ReplyRoot + "._operator"
+
+const HoldBarrierStream = "ENVOY_HOLD_BARRIER"
+
+const measureStream = topology.MeasureStream
+
+func copiedBuckets() []string {
+	return []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket, bus.CIStateBucket}
+}
+
+func otherProtectedBuckets() []string {
+	return []string{kvStream + bus.LegionAgentBucket, kvStream + bus.DPoPProofBucket, kvStream + bus.WebhookRedeliveryBucket}
+}
+
+func otherDeclaredStreams() []string {
+	return append([]string{bus.Stream}, otherProtectedBuckets()...)
+}
+
+func operatorReleased() []string {
+	publish := []string{
+		jsAPI + "INFO",
+		jsAPI + "STREAM.INFO." + bus.Stream,
+		jsAPI + "STREAM.INFO." + topology.CICopiesStream,
+		jsAPI + "CONSUMER.INFO." + topology.CICopiesStream + "." + bus.DispatchCIDurable,
+		jsAPI + "STREAM.INFO." + kvStream + consumernames.SessionBucket,
+	}
+	for _, bucket := range copiedBuckets() {
+		publish = append(publish, jsAPI+"STREAM.INFO."+kvStream+bucket)
+	}
+	return append(publish,
+		jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket,
+		bus.StreamConsumerNamesSubject,
+		jsAPI+"CONSUMER.INFO."+bus.Stream+".*",
+		jsAPI+"STREAM.INFO."+measureStream,
+	)
+}
+
+func operatorPrepare() []string {
+	publish := append(operatorReleased(), jsAPI+"CONSUMER.CREATE."+bus.Stream+".*")
+	for _, stream := range otherProtectedBuckets() {
+		publish = append(publish, jsAPI+"STREAM.INFO."+stream)
+	}
+	return publish
+}
+
+func operatorHeld() []string {
+	publish := append(operatorPrepare(),
+		jsAPI+"STREAM.CREATE."+HoldBarrierStream,
+		jsAPI+"STREAM.DELETE."+HoldBarrierStream,
+		jsAPI+"STREAM.LIST",
+		jsAPI+"STREAM.NAMES",
+		jsAPI+"CONSUMER.LIST.*",
+		jsAPI+"CONSUMER.DELETE."+bus.Stream+".*",
+		jsAPI+"STREAM.CREATE."+measureStream,
+		kvSubjects+consumernames.SessionBucket+".>",
+		jsAPI+"STREAM.CREATE."+kvStream+consumernames.SessionBucket,
+		jsAPI+"STREAM.SNAPSHOT."+kvStream+consumernames.SessionBucket,
+		"$JS.SNAPSHOT.ACK."+kvStream+consumernames.SessionBucket+".>",
+		jsAPI+"STREAM.RESTORE."+kvStream+consumernames.SessionBucket,
+		"$JS.SNAPSHOT.RESTORE."+kvStream+consumernames.SessionBucket+".*",
+	)
+	for _, bucket := range copiedBuckets() {
+		stream := kvStream + bucket
+		publish = append(publish,
+			jsAPI+"STREAM.CREATE."+stream,
+			jsAPI+"STREAM.UPDATE."+stream,
+			jsAPI+"STREAM.DELETE."+stream,
+			jsAPI+"STREAM.SNAPSHOT."+stream,
+			"$JS.SNAPSHOT.ACK."+stream+".>",
+			jsAPI+"STREAM.RESTORE."+stream,
+			"$JS.SNAPSHOT.RESTORE."+stream+".*",
+			kvSubjects+bucket+".hold.barrier.*",
+		)
+	}
+	for _, stream := range otherDeclaredStreams() {
+		publish = append(publish, jsAPI+"STREAM.CREATE."+stream)
+	}
+	for _, stream := range otherDeclaredStreams() {
+		publish = append(publish, jsAPI+"STREAM.UPDATE."+stream)
+	}
+	publish = append(publish, jsAPI+"STREAM.DELETE.*", jsAPI+"CONSUMER.DELETE.*.*")
+	publish = append(publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream, jsAPI+"STREAM.PURGE."+topology.CICopiesStream)
+	for _, stream := range otherDeclaredStreams() {
+		publish = append(publish,
+			jsAPI+"STREAM.SNAPSHOT."+stream,
+			"$JS.SNAPSHOT.ACK."+stream+".>",
+			jsAPI+"STREAM.RESTORE."+stream,
+			"$JS.SNAPSHOT.RESTORE."+stream+".*",
+		)
+	}
+	return append(publish, operatorHeldRows()...)
+}
+
+func Operator(phase OperatorPhase) Permissions {
+	var publish []string
+	switch phase {
+	case OperatorPhasePrepare:
+		publish = operatorPrepare()
+	case OperatorPhaseHeld:
+		publish = operatorHeld()
+	default:
+		publish = operatorReleased()
+	}
+	return operatorGrant(phase, publish)
+}
+
+func operatorGrant(phase OperatorPhase, publish []string) Permissions {
+	grant := WithFlowControlDeny(Permissions{Publish: publish, Subscribe: []string{OperatorInbox + ".>"}})
+	if phase == OperatorPhaseHeld {
+		return withRoleLeaseKeyDeny(grant, RoleLeaseKeys())
+	}
+	return WithRoleLeaseKeyDeny(grant)
+}
+
+const holdProbeSubject = "_ENVOY_HOLD_PROBE.none"
+
+func HoldProbe() Permissions {
+	return built(Permissions{Publish: []string{holdProbeSubject}, Subscribe: []string{holdProbeSubject}})
+}
+
+const systemAccountPrefix = "$SYS"
+
+const userInfoSubject = "$SYS.REQ.USER.INFO"
+
+func NamesSystemSubject(p Permissions) (string, bool) {
+	for _, entry := range p.Publish {
+		if entry != userInfoSubject && reachesSystemSubject(entry) {
+			return entry, true
+		}
+	}
+	for _, entry := range p.Subscribe {
+		if reachesSystemSubject(entry) {
+			return entry, true
+		}
+	}
+	return "", false
+}
+
+func reachesSystemSubject(entry string) bool {
+	fields := strings.Fields(entry)
+	if len(fields) == 0 {
+		return false
+	}
+	first, _, _ := strings.Cut(fields[0], ".")
+	return first == systemAccountPrefix || first == "*" || first == ">"
+}
+
+func OpenDirection(p Permissions) (string, bool) {
+	blank := func(entry string) bool { return strings.TrimSpace(entry) == "" }
+	switch {
+	case len(p.Publish) == 0 || slices.ContainsFunc(p.Publish, blank):
+		return "publish", true
+	case len(p.Subscribe) == 0 || slices.ContainsFunc(p.Subscribe, blank):
+		return "subscribe", true
+	}
+	return "", false
+}
+
+func union(a, b []string) []string {
+	for _, entry := range b {
+		if !slices.Contains(a, entry) {
+			a = append(a, entry)
+		}
+	}
+	return a
+}

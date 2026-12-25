@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  The relay client tells the listener why the session's host refused each frame, and measures how
+  long the host could not take relayed frames. A host names why it refuses with
+  `ConsumerFrame.nak(refusal)` and `ConsumerDelivery.close(refusal)` (`switch`, `shutdown`,
+  `claim_release`, `startup_deferral` or `other`); a throw from its `deliver` is `busy`. Each
+  such `nak` is sent just after `refused:<class>` on each of the frame's reply subjects. A refusal
+  episode runs from the host's first refusal to the next frame the host places (it answers the
+  frame `done`, or its `deliver` returns without a throw), or to the relay's close; its times are
+  read on the host's monotonic clock (the new `monotonic` option). Its end writes one line to the
+  host's log, and sends
+  `refusal:<taken|closed>:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>` on the reply
+  subjects of the frame that ends it while the relay still awaits that frame. The client's
+  answers, their order and its give-up after a frame's third failure do not change. An owning
+  relay that predates these bodies ignores them; an edge's relay socket that predates them answers
+  `publish_not_granted`, which the socket client logs once and which leaves the socket open.
+time: 2026-12-16T21:56:40Z
+custom:
+    Issue: INFRA-9217

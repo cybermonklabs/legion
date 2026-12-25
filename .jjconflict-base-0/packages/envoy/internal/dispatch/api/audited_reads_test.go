@@ -1,0 +1,185 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+)
+
+type auditedRead struct {
+	name       string
+	query      string
+	relation   string
+	index      string
+	parameters []string
+	literals   []string
+}
+
+var auditedReads = []auditedRead{
+	{
+		name:       "an issue's asks, every state",
+		query:      listIssueAsksQueryAll,
+		relation:   "asks",
+		index:      "asks_issue_key",
+		parameters: []string{"text"},
+		literals:   []string{"'TEST-1'"},
+	},
+	{
+		name:       "an issue's root messages",
+		query:      listIssueRootMessagesQuery,
+		relation:   "messages",
+		index:      "messages_issue_roots",
+		parameters: []string{"text"},
+		literals:   []string{"'TEST-1'"},
+	},
+	{
+		name:       "a document's open asks",
+		query:      listArtifactAsksQueryOpen,
+		relation:   "asks",
+		index:      "asks_artifact_id",
+		parameters: []string{"uuid"},
+		literals:   []string{"'00000000-0000-4000-8000-00000000000a'"},
+	},
+	{
+		name:       "an issue's comment thread page",
+		query:      commentThreadPageQuery,
+		relation:   "comments",
+		index:      "comments_issue_created",
+		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "text", "text"},
+		literals:   []string{"'TEST-1'", "''", "null", "null", "20", "''", "'in'"},
+	},
+	{
+		name:       "an issue's message thread page",
+		query:      messageThreadPageQuery,
+		relation:   "messages",
+		index:      "messages_issue_roots",
+		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "text", "text"},
+		literals:   []string{"'TEST-1'", "''", "null", "null", "20", "'in'", "'legion-daemon:TEST'"},
+	},
+	{
+		name:       "an issue's ask thread page, every state",
+		query:      askThreadPageQueryAll,
+		relation:   "asks",
+		index:      "asks_issue_key",
+		parameters: []string{"text", "text", "timestamptz", "uuid", "integer"},
+		literals:   []string{"'TEST-1'", "''", "null", "null", "20"},
+	},
+	{
+		name:       "an issue's open ask thread page",
+		query:      askThreadPageQueryOpen,
+		relation:   "asks",
+		index:      "asks_issue_key",
+		parameters: []string{"text", "text", "timestamptz", "uuid", "integer"},
+		literals:   []string{"'TEST-1'", "''", "null", "null", "20"},
+	},
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheAuditedReadsSearchTheirIndex(t *testing.T) {
+	t.Parallel()
+	database := newAuditedReadFixture(t)
+	ctx := context.Background()
+	connection, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the plans: %v", err)
+	}
+	defer connection.Release()
+	firstKeys := explaintest.NewIndexKeys(database.Pool)
+	for number, read := range auditedReads {
+		t.Run(read.name, func(t *testing.T) {
+			plan := explaintest.GenericPlan(t, ctx, connection, fmt.Sprintf("audited_read_%d", number),
+				read.query, read.parameters, read.literals,
+				"set local enable_seqscan = off")
+			if explaintest.SeqScansRelation(t, plan, read.relation) {
+				t.Fatalf("%s scans %s sequentially; want %s:\n%s", read.name, read.relation, read.index, plan)
+			}
+			firstKeys.RequireIndexKeyed(t, plan, read.index, read.name, explaintest.CondRequired)
+		})
+	}
+}
+
+func createAuditedAsk(t *testing.T, handler http.Handler, target, question string, answered bool) {
+	t.Helper()
+	response := sessionRequest(t, handler, http.MethodPost, target, map[string]any{
+		"question": question,
+		"actor":    sessionActor(),
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create ask %q: status=%d body=%s", question, response.Code, response.Body.String())
+	}
+	if !answered {
+		return
+	}
+	ask := decodeBody[model.Ask](t, response)
+	if answer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
+		"text": "Yes.",
+	}, "alice"); answer.Code != http.StatusOK {
+		t.Fatalf("answer ask %q: status=%d body=%s", question, answer.Code, answer.Body.String())
+	}
+}
+
+func newAuditedReadFixture(t *testing.T) *store.Store {
+	t.Helper()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Audited reads", "A spec")
+	document := createProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n")
+	createAuditedAsk(t, handler, "/api/v1/issues/"+issue.Key+"/asks", "Open issue question", false)
+	createAuditedAsk(t, handler, "/api/v1/issues/"+issue.Key+"/asks", "Answered issue question", true)
+	createAuditedAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", "Open document question", false)
+	createAuditedAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", "Second open document question", false)
+	createAuditedAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", "Answered document question", true)
+	root := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Ship the build tonight"}, "alice")
+	createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Sounds good", "in_reply_to": root.ID}, "bob")
+	createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A second thread"}, "alice")
+	createThreadComment(t, handler, issue.Key, map[string]any{"body": "A comment thread"}, "alice")
+
+	ctx := context.Background()
+	for _, bulk := range []struct {
+		what      string
+		statement string
+	}{
+		{"the other issues", `
+			insert into issues (key, project_key, number, title, created_by, rank)
+			select 'TEST-' || n, 'TEST', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', 'U' || n
+			from generate_series(2, 40) n
+			where $1 <> ''
+		`},
+		{"their root messages", `
+			insert into messages (issue_key, author, body)
+			select 'TEST-' || (n % 39 + 2), '{"kind":"user","id":"alice"}', 'Root message ' || n
+			from generate_series(1, 400) n
+			where $1 <> ''
+		`},
+		{"their replies", `
+			insert into messages (issue_key, author, body, in_reply_to)
+			select m.issue_key, '{"kind":"user","id":"bob"}', 'Reply to ' || m.body, m.id
+			from messages m where m.in_reply_to is null and m.issue_key <> $1
+		`},
+		{"their comments", `
+			insert into comments (issue_key, author, body)
+			select 'TEST-' || (n % 39 + 2), '{"kind":"user","id":"alice"}', 'Comment ' || n
+			from generate_series(1, 400) n
+			where $1 <> ''
+		`},
+		{"their asks", `
+			insert into asks (issue_key, author, question)
+			select 'TEST-' || (n % 39 + 2), '{"kind":"user","id":"alice"}', 'Question ' || n
+			from generate_series(1, 400) n
+			where $1 <> ''
+		`},
+	} {
+		if _, err := database.Pool.Exec(ctx, bulk.statement, issue.Key); err != nil {
+			t.Fatalf("seed %s: %v", bulk.what, err)
+		}
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze"); err != nil {
+		t.Fatalf("analyze the seeded fixture: %v", err)
+	}
+	return database
+}

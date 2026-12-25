@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Catch-up registration results expose an activating registration's accepted digests with its
+  transfer. Session `texts` requests resolve covered topic digests in request order. Tail checks
+  can request the newest head change, current follows and session activation latch. Flagged
+  challenges report an activating descriptor or the matching latched transfer's topic digests
+  within a separate byte bound. Whole and multipart registrations fence new commits on
+  `expects_change`; a mismatch or stale acknowledgement answers native `registration_moved`,
+  while a retry found by its change id returns its original result.
+time: 2026-12-23T19:00:00Z
+custom:
+  Issue: INFRA-8632

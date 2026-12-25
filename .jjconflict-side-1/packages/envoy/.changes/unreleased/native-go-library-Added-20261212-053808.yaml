@@ -1,0 +1,217 @@
+kind: Added
+body: |-
+  Add Envoy's native Go session library on nats.go, in three public packages.
+  `natsdial` opens a session's NATS connection under one bound per dial across
+  DNS, every address and the handshake, fails at once on an early close,
+  redials only inside a pass budget, closes a connection that completes too
+  late, and names NATS and the server count, never a URL, in its error.
+  `publish` gives the daemon `Publisher.Stored` for its state lane and
+  agent-input family: a store under a publication id that ends in the outbox
+  row's nonce, answered stored or duplicate with the stream sequence, refused
+  for a subject neither builder made, a payload too large, a subject outside
+  the grant or one the stream does not capture, and an outage for a full
+  stream, a stream with no leader, a lost acknowledgement or a connection
+  lost while the publish waits for its acknowledgement. Its
+  `SessionSender` gives a native session's own sends the same answers.
+  A "no responders" answer whose read of the stream's configuration the
+  connection's grant refuses, as the daemon's grant refuses STREAM.INFO, ends
+  at the server's refusal as an outage (`unconfirmed`), never a refusal.
+  Publishers on one connection share subject-local ordering and preserve each
+  permission error's call through an immutable handler snapshot. The first
+  constructor owns the error-handler slot; external handlers are installed
+  before it, and all publishes to an actively managed subject go through the
+  package. A first call and a call after uncertainty establish a Flush/PONG
+  frontier within the caller's acknowledgement bound; a failed fence sends
+  nothing. Each publisher keeps its own clock and wait. A publisher sets no
+  closed handler: it leaves the shared registry when the connection closes,
+  whatever handler the connection's owner set or whether one runs. A session
+  ends its link at any reconnect of the connection, a forced one included,
+  and dials again on its own period, reading a new tail before any frame.
+  `nativeclient` holds the session's client state machine: it takes a live
+  frame only from a mailbox it may read and only once a tail answer requested
+  after its subscription names the frame's stream identity, takes catch-up
+  frames only in the pending attempt's chain, gives the host one copy at a time
+  and moves a position only after the host's durable record holds the copy,
+  writes a move that handles nothing, a passed marker, a read's end or a moved
+  watermark, with outcome `accounted`, reports gaps as gaps, dead-letters a
+  permanent refusal before its position moves, unless catch-up refuses the
+  dead letter with an answer no retry can change, and waits at a newer envelope
+  format without a receipt, position advance or dead letter, counting it and
+  telling `Host.WaitsForNewerReader` once per stored copy in a session.
+  Reconnects do not repeat that notice; a new session reports it again.
+  A dead letter that catch-up refuses as `copy_not_found` or `bad_request` is
+  asked for no more: the context goes on past the refused copy with no record,
+  counts the answer by its code (`CountDeadLetterRefused`) and logs the copy
+  once as an error on `SessionConfig.Logger`, by default `slog.Default()`.
+  It delivers a held role's copies in stored order with ordered role receipts,
+  and retires every context of a session that ends.
+  A refused role receipt acts by its reason: only `other_holder` and
+  `other_pair` end the hold; `not_owed` or a reason the library does not know
+  ends that receipt alone and passes a refused copy with no host call; and
+  `input_claimed` keeps the receipt pending, sends it again after
+  `Periods.Retry` and counts each answer (`CountInputClaimed`) with the copy's
+  age from its stored time, except in a scope change's old context, which
+  counts it as refused so it can hand the mailbox over.
+  Each context change, a registration, a follow, an unfollow or a retirement,
+  draws one change id of 128 bits from the session's random source and keeps
+  it for every retry, a lost answer, an `unavailable`, a reconnect, a recovery
+  or the session's end, each attempt under a request id of its own.
+  A registration, a follow or an unfollow whose canonical request fits
+  524,288 bytes is that one request; a larger one goes as part requests of
+  at most 524,288 bytes, which carry its topic texts and a registration's
+  staged authority parts, and then its manifest. A lost part or commit answer
+  sends that request again, and a `text_missing` or `authority_missing`
+  refusal stores every text and part again and commits again, all under the
+  same change id. Each answer is bare and names the change; a NATS Services
+  error 400 of `bad_request`, `private_subject` or `restricted_lane` ends the
+  change.
+  `Session.Follow` and `Session.Unfollow` change a held context's follows one
+  at a time in call order, each context apart from the others, and return
+  once catch-up commits the change; the follows the session holds, which its
+  view shows and every later registration sends, take a change only at its
+  commit. A follow, an unfollow, or a running session's retirement of a scope
+  change's old context refused `retired` or `unknown` checks the tail first:
+  a challenge reports one `context_retired` or `context_unknown` gap before
+  registering the context again with the follows it holds and sending the
+  change again. A registered tail sends the change again with no gap.
+  The session's end ends every pending change with `ErrEnding` and takes a
+  retirement's refusal as final.
+  A challenge over the creation record that catch-up stored for a context's
+  own acknowledged registration, after the host answered `new` to
+  `Host.ContextIsNew` for that context in the same run, gets no second
+  question and no gap report: the library registers again under a new change
+  id that acknowledges that challenge.
+  `Session.UnfollowInEachContext` drops one topic from the follows of every
+  context the session holds, the call a host makes when it handles
+  `subscription.removed`; a context a scope change stops takes no change.
+  A recovery report may run during the `Handle` whose unfollow needs it,
+  only when that `Handle` calls `UnfollowInEachContext` with the `ctx` it was
+  given or one derived from it; with any other context the recovery waits for
+  the `Handle`. No other `Handle` or `ReportGap` of the context overlaps.
+  A registration takes catch-up's commit answer:
+  its `registration_seq` and `registration_stream`, which every native position
+  write then carries, so a registration under another `registration_stream`
+  at the same `registration_seq` takes no watermark of the earlier one.
+  A registration marker activates only when both its source sequence and the
+  shared digest of its source stream match that committed registration pair.
+  Each catch-up attempt reports a retention gap from its accepted copy frame
+  before showing that copy, or from the answer when no such copy was returned.
+  A later attempt reports its gap again without moving a receipt or watermark.
+  Once an activated context reads only its own mailbox, an answer whose tail
+  is below a sibling's copy that its merged read passed keeps `accounted_seq`
+  and moves `accounted_at` alone, at most once an hour, so quiet contexts
+  report no false retention loss. An inherited read moves neither field.
+  A context with no position registers before reading. A position holds
+  `activated` from the write that passes the context's activation marker, so a
+  session that restarts takes live messages after that marker has expired; a
+  start takes the field only under the mailbox stream and the registration pair
+  that its first tail answer names, and reads its merged view again under
+  another. An activated context that meets a further marker of its own
+  registration pair checks the tail and reads its merged view again from the
+  start, once for each such marker, since the pair can have moved and come back.
+  A first-write conflict that finds a record under another mailbox identity
+  checks that record's pair with a new tail request before reading; a late
+  answer to an earlier request cannot confirm it.
+  A tail answer that offers predecessor mail starts an inherited read, also
+  after activation; its frames are taken only as catch-up frames of that
+  request for the predecessors its answer covers. Each completed contiguous
+  prefix is reported in the next tail check or inherited read: a copy is
+  handled, durably dead-lettered, or excluded by an explicit `bad_request` or
+  `copy_not_found` answer. Exclusion creates no handled/refused record or role
+  receipt. Catch-up validates and writes the progress key, and neither
+  `read_seq` nor `mailbox_seq` takes a predecessor's sequence.
+  A predecessor's retention gap item is reported as a `retention`
+  gap of that predecessor's mailbox at the item's sequence, and its progress
+  passes the item only after the host answers. A page larger than the live
+  buffer is taken as handled prefixes. A truncated prefix that moves no
+  progress retries after `Periods.Retry`, letting the context's own read run
+  between attempts; the two reads never overlap.
+  Pending host work, lost answers and nonterminal refusals remain barriers;
+  only an explicit terminal answer lets predecessor progress pass an
+  excluded copy, including that copy alone.
+  A lost progress request leaves the completed prefix reportable, even if the
+  predecessor returns the same excluded copy again.
+  After a mailbox restore, a context activates at the first marker of its
+  registration in force stored above the tail answer's `restored_through`, and
+  above the `mailbox_seq` it held when its view last started again, and never
+  at a rebuild completion: fan-out's rebuild stores that marker before each
+  rebuild completion. Markers the restore kept cannot activate it.
+  Before activation, passing a marker or excluded copy with no host work moves
+  only `read_seq`; a genuinely host-handled own copy or frame gap, or an own
+  copy with a durable refusal, can still move `mailbox_seq`. A durable refusal
+  keeps the source pair and does not activate. The activation marker moves both
+  cursors in the same write.
+  A successful tail answer preserves `restored_through`, zero included; an
+  absent boundary activates at the registration marker in force, and an
+  unavailable answer establishes no identity. Gap reports retain their kind
+  and range and name the Dispatch issue state the host can reload, classified
+  from applied follows, never pending changes; role gaps name no reloadable
+  state. The list is a hint, not recovered mail.
+  `nativeclient.Start` runs that machine as a `Session` on a real connection:
+  it dials through `natsdial` with the context's reply prefix as its inbox,
+  confirms the context's position, read by its exact-key direct get, at the
+  stream's leader, subscribes only the context's live subject, the session's
+  agent-stream control subject and its reply prefix, takes a reply only on a
+  request's own token as the answer that request expects, writes each position
+  by a compare-and-set on the revision it holds, writes its presence, dials
+  again after a lost connection on its own period, and ends or suspends the
+  session, every period on a clock its caller can hold. It holds a role from
+  its granted claim's canonical answer (`SessionConfig.Roles` and
+  `Session.HoldRole`) only for this session at its presence's client
+  instance, keeps the handled position and expiry floor apart, and reads each
+  role mailbox through the ordered role read on the context's connection,
+  giving the host none of a page's items until its answer has placed the
+  page's gap evidence among them in stored order.
+  `presence.WriteOn` is `presence.Write` with the clock on which a write whose
+  context carries no deadline arms nats.go's JetStream default timeout.
+  The ordered role read goes in pages on the role service's subject, each request carrying `RoleBuffer`'s frame bound and a byte bound within the role mailbox's live buffer less a reserve for live frames: the next page asks from where the mailbox's stored order is passed, a live frame that finds the reserve full is discarded and read past without restarting the read, a page that would ask from where the last one started waits `Periods.Retry`, and `NewMachine` refuses a buffer smaller than its page bounds plus its reserve or a byte bound below the largest role service frame.
+  Each hold of a role mailbox at a pair at which the context did not hold it,
+  at a session's start or through `Session.HoldRole`, reads the mailbox from
+  the claim's handled position to its tail; a hold at the held pair sends no
+  read. A reconnect and a new mailbox identity owe such a read too, and one that
+  a change of identity ends stays owed, also where the earlier identity comes
+  back. The tail is a page that brings no frame and ends where it was asked from,
+  so a page of gap evidence alone does not end the read. A page that lost a
+  frame, by the `frames` that its answer counts, gives the host nothing and is
+  asked for again.
+  A scope change's new context takes a hold of a
+  mailbox that the old context still holds at once: the old context still
+  sends the receipts it owes, hands the mailbox over once no copy of it is with
+  the host and no receipt is pending, and retires only then, and only then
+  does the new one read the mailbox and send its receipts. The session's end
+  still retires both at once. The end and a suspension start no other work,
+  end every pending change and registration, and close the connection only
+  once every host call already made has returned and every position write
+  already permitted is durable; a suspension retires no context.
+  `Session.Send` stores a session's own send under a publication id of 128
+  random bits that every retry keeps (`Session.NewPublicationID`), so a lost
+  acknowledgement's retry is answered duplicate and the stream keeps one copy.
+  Each call of an agent's send takes one charge of the sender's budget through
+  the catch-up service before it publishes, a call again under the same
+  publication id included, and nothing gives a charge back, whatever the stream
+  answers; a send of another source takes none. It publishes nothing when the
+  charge goes unanswered or is answered unavailable, returns the sender's empty
+  budget as a retryable `nativeclient.Unavailable` that names the reason
+  `sender_rate_limited` and the wait, after which the same publication id goes
+  again, and returns any other refusal as the service answered it
+  (`nativeclient.ChargeRefused`). It refuses with no charge an envelope that
+  does not validate (reason `envelope`), one with a blank `payload_summary` and
+  so no text to read among them, a subject that holds white space (`subject`),
+  and a message that is past the source admission limit with its headers
+  (`too_large`). A connection lost after the publish went out answers no
+  acknowledgement, since the stream may hold the message. A one-line message, whose
+  `payload_summary` is its whole text and which carries no `payload`, is sent.
+  Each connection a session opens, its first, each one after a lost connection
+  and a new context's on a change of scope, presents the host's name, a space
+  and the binary's build `legion@<commit>`, or the host's name alone in a
+  binary that names no build.
+  Every Go program that reaches `nativeclient` is built with
+  `-X github.com/sjawhar/envoy/internal/buildversion.commit=<commit>`, a Bazel
+  `go_binary` through `x_defs` `{STABLE_LEGION_COMMIT}`, and CI fails one that
+  is not.
+  The delivery-promise model checks complete restore-profile families through
+  the model runner's explicit concurrent mode, with one shared checker-worker
+  pool, isolated model results and the original family deadlines.
+time: 2026-12-12T05:38:08Z
+custom:
+    Issue: native-go-library

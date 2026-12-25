@@ -1,0 +1,98 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "publish",
+    srcs = [
+        "coordinator.go",
+        "id.go",
+        "publish.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/publish",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/connend",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# A leaderless lane can spend most of the binary's timeout on NATS lost-quorum and re-election
+# timers, so it cannot share that timeout with a shard's other tests.
+_LEADERLESS = {
+    "publish_leaderless_agent_input_test": "TestAnAgentInputRowToAStreamWithNoLeaderIsAnOutageThatTheSameRowOutlives",
+    "publish_leaderless_state_test": "TestAStateRowToAStreamWithNoLeaderIsAnOutageThatTheSameRowOutlives",
+}
+
+_SHARDS = 8
+
+# keep
+go_test(
+    name = "publish_sharded_test",
+    size = "small",
+    srcs = [
+        "coordinator_live_test.go",
+        "correlation_live_test.go",
+        "frontier_live_test.go",
+        "leaderless_live_test.go",
+        "snapshot_live_test.go",
+        "stored_live_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(_LEADERLESS.values()),
+    ],
+    deadline = 60,
+    embed = [":publish"],
+    # NATS elections must finish before testwait gives up, a quarter of the binary's timeout
+    # before its deadline; cpu:4 keeps other targets from starving those elections.
+    shards = _SHARDS,
+    shared_inner = True,
+    tagged = "natslive",
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "publish_sharded_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for name, test in _LEADERLESS.items()
+]
+
+# keep
+test_suite(
+    name = "publish_test",
+    tests = [":publish_sharded_test"] + [":publish_sharded_test_shard_%d" % n for n in range(
+        2,
+        _SHARDS + 1,
+    )] + [":" + name for name in _LEADERLESS],
+)

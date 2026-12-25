@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `bus.SessionConsumers.recordResumeFloorAt` assigns a fresh `Nats-Msg-Id` shared across closed-connection resends so retries cannot store duplicate resume records.
+time: 2026-12-08T23:35:38Z
+custom:
+    Issue: pr8242

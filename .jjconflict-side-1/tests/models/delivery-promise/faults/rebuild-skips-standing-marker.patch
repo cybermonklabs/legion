@@ -1,0 +1,12 @@
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -403,7 +403,7 @@
+   // A pair that lies above the boundary gets its marker only at its own place.
+   def completion(t: int, c: str, pair: int): List[Item] =
+     val done = newItem(c, "rebuild_complete", 0, Set(), t, now)
+-    if (pair == NO_PAIR or pair >= fanout.rebuildTo) [done] else [newItem(c, "register", pair, Set(), t, now), done]
++    if (pair == NO_PAIR or pair >= fanout.rebuildTo or items.indices().exists(a => items[a].ctx == c and items[a].kind == "register" and items[a].src == pair)) [done] else [newItem(c, "register", pair, Set(), t, now), done]
+ 
+   action rebuildStep(t: int): bool =
+     val p = proc(t)

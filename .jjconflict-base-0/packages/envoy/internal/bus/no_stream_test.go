@@ -1,0 +1,835 @@
+package bus
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const noStreamRowWait = 30 * time.Second
+
+type scriptedWrite struct {
+	script []error
+	sends  int
+	gone   bool
+	reads  int
+}
+
+func (s *scriptedWrite) send() (int, error) {
+	s.sends++
+	if s.sends <= len(s.script) {
+		return s.sends, s.script[s.sends-1]
+	}
+	return s.sends, nil
+}
+
+func (s *scriptedWrite) streamGone(context.Context) bool {
+	s.reads++
+	return s.gone
+}
+
+func TestAWriteNoStreamTookIsSentAgainUntilAStreamTakesIt(t *testing.T) {
+	t.Parallel()
+	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse, nats.ErrNoStreamResponse}}
+	value, err := sentAgainWhileNoStream(rowWait(t), write.send, write.streamGone)
+	if err != nil || value != 3 || write.sends != 3 || write.reads != 2 {
+		t.Fatalf("a write answered no stream twice = %d, %v after %d sends and %d reads; want the third send taken, the stream read after each no-stream answer", value, err, write.sends, write.reads)
+	}
+}
+
+func TestAWriteAnsweredOtherwiseIsSentOnce(t *testing.T) {
+	t.Parallel()
+	write := &scriptedWrite{script: []error{nats.ErrTimeout}}
+	if _, err := sentAgainWhileNoStream(rowWait(t), write.send, write.streamGone); !errors.Is(err, nats.ErrTimeout) || write.sends != 1 || write.reads != 0 {
+		t.Fatalf("a write that timed out = %v after %d sends and %d reads, want the timeout after one send and no read", err, write.sends, write.reads)
+	}
+}
+
+func TestAWriteToAStreamFoundGoneIsSentOnce(t *testing.T) {
+	t.Parallel()
+	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse, nats.ErrNoStreamResponse}, gone: true}
+	if _, err := sentAgainWhileNoStream(rowWait(t), write.send, write.streamGone); !errors.Is(err, nats.ErrNoStreamResponse) || write.sends != 1 {
+		t.Fatalf("a write to a stream found gone = %v after %d sends, want nats.ErrNoStreamResponse after one send", err, write.sends)
+	}
+}
+
+func TestAWriteNoStreamTakesReturnsThatAnswerWhenItsContextEnds(t *testing.T) {
+	t.Parallel()
+	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := sentAgainWhileNoStream(ended, write.send, write.streamGone); !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, context.Canceled) || write.sends != 1 {
+		t.Fatalf("a write no stream took under an ended context = %v after %d sends, want nats.ErrNoStreamResponse after one send", err, write.sends)
+	}
+}
+
+type pastDeadline struct{ context.Context }
+
+func (pastDeadline) Deadline() (time.Time, bool) { return time.Now().Add(-time.Millisecond), true }
+
+func TestAWriteNoStreamTookIsNotSentAgainPastItsDeadline(t *testing.T) {
+	t.Parallel()
+	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
+	ctx := pastDeadline{context.Background()}
+	if ctx.Err() != nil {
+		t.Fatalf("the past-deadline context has ended (%v), so this row holds nothing", ctx.Err())
+	}
+	if _, err := sentAgainWhileNoStream(ctx, write.send, write.streamGone); !errors.Is(err, nats.ErrNoStreamResponse) || write.sends != 1 {
+		t.Fatalf("a write no stream took past its deadline = %v after %d sends, want nats.ErrNoStreamResponse after one send", err, write.sends)
+	}
+}
+
+type nearDeadline struct {
+	context.Context
+	far   int32
+	reads atomic.Int32
+}
+
+func (c *nearDeadline) Deadline() (time.Time, bool) {
+	if c.reads.Add(1) <= c.far {
+		return time.Now().Add(time.Hour), true
+	}
+	return time.Now().Add(99 * time.Millisecond), true
+}
+
+func TestAWriteNoStreamTookIsNotSentAgainWithinTheMarginOfItsDeadline(t *testing.T) {
+	t.Parallel()
+	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
+	ctx := &nearDeadline{Context: context.Background()}
+	if _, err := sentAgainWhileNoStream(ctx, write.send, write.streamGone); !errors.Is(err, nats.ErrNoStreamResponse) || write.sends != 1 {
+		t.Fatalf("a write no stream took 99 ms before its deadline = %v after %d sends, want nats.ErrNoStreamResponse after one send", err, write.sends)
+	}
+}
+
+func TestAWriteNoStreamTookIsNotSentAgainWhenThePauseBringsItsDeadlineNear(t *testing.T) {
+	t.Parallel()
+	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
+	ctx := &nearDeadline{Context: context.Background(), far: 1}
+	if _, err := sentAgainWhileNoStream(ctx, write.send, write.streamGone); !errors.Is(err, nats.ErrNoStreamResponse) || write.sends != 1 {
+		t.Fatalf("a write no stream took whose pause brought its deadline within 99 ms = %v after %d sends, want nats.ErrNoStreamResponse after one send", err, write.sends)
+	}
+	if reads := ctx.reads.Load(); reads < 2 {
+		t.Fatalf("the loop read its deadline %d times, want before and after the pause", reads)
+	}
+}
+
+func TestThePauseBetweenSendsGrowsUpToTwoSeconds(t *testing.T) {
+	t.Parallel()
+	top := func(n int64) int64 { return n - 1 }
+	var got []time.Duration
+	for sent := 1; sent <= 6; sent++ {
+		got = append(got, noStreamPause(sent, top).Round(time.Millisecond))
+	}
+	want := []time.Duration{50 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 2 * time.Second}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the pauses at their top = %v, want %v", got, want)
+	}
+}
+
+type countedLegacy struct {
+	nats.KeyValue
+	put   func(n int32, key string, value []byte) (uint64, error)
+	sends atomic.Int32
+	conn  *nats.Conn
+}
+
+func (l *countedLegacy) Put(key string, value []byte) (uint64, error) {
+	n := l.sends.Add(1)
+	if l.put != nil {
+		return l.put(n, key, value)
+	}
+	return l.KeyValue.Put(key, value)
+}
+
+func (l *countedLegacy) Update(key string, value []byte, last uint64) (uint64, error) {
+	l.sends.Add(1)
+	return l.KeyValue.Update(key, value, last)
+}
+
+func countedBucket(t *testing.T, bucket string) (KeyValue, *countedLegacy, nats.JetStreamContext, *nats.KeyValueConfig) {
+	t.Helper()
+	conn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	config := &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}
+	legacy, err := js.CreateKeyValue(config)
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+	streams, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatalf("open the jetstream context: %v", err)
+	}
+	watch, err := streams.KeyValue(rowWait(t), bucket)
+	if err != nil {
+		t.Fatalf("open the jetstream handle: %v", err)
+	}
+	counted := &countedLegacy{KeyValue: legacy, conn: conn}
+	kv := NewKeyValue(counted, watch, streams)
+	kv.noStreamWait = noStreamRowWait
+	return kv, counted, js, config
+}
+
+func TestAPutNoStreamTookIsSentAgainOnceTheStreamIsThere(t *testing.T) {
+	t.Parallel()
+	kv, legacy, js, config := countedBucket(t, "envoy_no_stream_put_test")
+	if err := js.DeleteStream("KV_" + config.Bucket); err != nil {
+		t.Fatalf("delete the bucket's stream: %v", err)
+	}
+	var once sync.Once
+	var recreated error
+	legacy.put = func(_ int32, key string, value []byte) (uint64, error) {
+		revision, err := legacy.KeyValue.Put(key, value)
+		if errors.Is(err, nats.ErrNoStreamResponse) {
+			once.Do(func() { _, recreated = js.CreateKeyValue(config) })
+		}
+		return revision, err
+	}
+	if _, err := kv.Put("key", []byte("value")); err != nil {
+		t.Fatalf("a put no stream took, the stream then made again: %v (sends %d, recreate %v)", err, legacy.sends.Load(), recreated)
+	}
+	if recreated != nil || legacy.sends.Load() < 2 {
+		t.Fatalf("the stream was made again with %v after %d sends; want it made and the put sent again", recreated, legacy.sends.Load())
+	}
+	entry, err := kv.Get("key")
+	if err != nil || string(entry.Value()) != "value" {
+		t.Fatalf("read the key back = %v, %v; want value", entry, err)
+	}
+}
+
+func TestAPutToABucketWhoseStreamIsGoneIsSentOnce(t *testing.T) {
+	t.Parallel()
+	kv, legacy, js, config := countedBucket(t, "envoy_no_stream_gone_test")
+	if err := js.DeleteStream("KV_" + config.Bucket); err != nil {
+		t.Fatalf("delete the bucket's stream: %v", err)
+	}
+	if _, err := kv.Put("key", []byte("value")); !errors.Is(err, nats.ErrNoStreamResponse) || legacy.sends.Load() != 1 {
+		t.Fatalf("a put to a bucket whose stream is gone = %v after %d sends, want nats.ErrNoStreamResponse after one send", err, legacy.sends.Load())
+	}
+}
+
+func keyUnserved(t *testing.T, js nats.JetStreamContext, config *nats.KeyValueConfig) func() error {
+	t.Helper()
+	stream := "KV_" + config.Bucket
+	info, err := js.StreamInfo(stream, nats.Context(rowWait(t)))
+	if err != nil {
+		t.Fatalf("read the bucket's stream: %v", err)
+	}
+	served := info.Config
+	unserved := served
+	unserved.Subjects = []string{"$KV." + config.Bucket + ".unserved.>"}
+	if _, err := js.UpdateStream(&unserved, nats.Context(rowWait(t))); err != nil {
+		t.Fatalf("move the bucket's stream off its keys: %v", err)
+	}
+	return func() error {
+		_, err := js.UpdateStream(&served, nats.Context(rowWait(t)))
+		return err
+	}
+}
+
+func awaitMessagesSent(t *testing.T, conn *nats.Conn, before, n uint64, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (uint64, bool) {
+		sent := conn.Stats().OutMsgs - before
+		return sent, sent >= n
+	})
+}
+
+func TestABoundPutNoStreamTookIsSentAgainAndStored(t *testing.T) {
+	t.Parallel()
+	kv, legacy, js, config := countedBucket(t, "envoy_no_stream_bound_put_test")
+	serve := keyUnserved(t, js, config)
+	before := legacy.conn.Stats().OutMsgs
+	put := make(chan error, 1)
+	go func() {
+		_, err := kv.PutWithin(rowWait(t), "key", []byte("value"))
+		put <- err
+	}()
+	awaitMessagesSent(t, legacy.conn, before, 4, "the put's first send and the read of the stream after it")
+	if err := serve(); err != nil {
+		t.Fatalf("move the bucket's stream back onto its keys: %v", err)
+	}
+	if err := testwait.Receive(t, "the bound put's answer", put); err != nil {
+		t.Fatalf("a bound put no stream took, the stream then moved back = %v", err)
+	}
+	if legacy.sends.Load() != 0 {
+		t.Fatalf("the bound put went through the legacy handle %d times, want none", legacy.sends.Load())
+	}
+	entry, err := kv.Get("key")
+	if err != nil || string(entry.Value()) != "value" {
+		t.Fatalf("read the key back = %v, %v; want value", entry, err)
+	}
+}
+
+type streamReadFunc struct {
+	jetstream.JetStream
+	stream func(context.Context, string) (jetstream.Stream, error)
+}
+
+func (s streamReadFunc) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	return s.stream(ctx, name)
+}
+
+func TestABoundedOnWriteWhoseCallerEndsAfterNoStreamIsNotSentAgainAndLandsNothingLater(t *testing.T) {
+	t.Parallel()
+	kv, legacy, js, config := countedBucket(t, "envoy_bounded_no_stream_caller")
+	serve := keyUnserved(t, js, config)
+	caller, giveUp := context.WithCancel(rowWait(t))
+	defer giveUp()
+	read := make(chan struct{})
+	releaseRead := make(chan struct{})
+	releaseAnswer := make(chan struct{})
+	var unblockRead, unblockAnswer sync.Once
+	openRead := func() { unblockRead.Do(func() { close(releaseRead) }) }
+	openAnswer := func() { unblockAnswer.Do(func() { close(releaseAnswer) }) }
+	defer openRead()
+	defer openAnswer()
+	streams := kv.streams
+	var first sync.Once
+	kv.streams = streamReadFunc{JetStream: streams, stream: func(ctx context.Context, name string) (jetstream.Stream, error) {
+		info, err := streams.Stream(ctx, name)
+		first.Do(func() {
+			close(read)
+			<-releaseRead
+		})
+		return info, err
+	}}
+	type answer struct {
+		answered bool
+		err      error
+	}
+	answers := make(chan answer, 1)
+	exited := make(chan struct{})
+	go func() {
+		_, answered, err := BoundedOn(caller, kv, func() (uint64, error) {
+			defer close(exited)
+			revision, err := kv.PutWithin(caller, "key", []byte("abandoned"))
+			<-releaseAnswer
+			return revision, err
+		})
+		answers <- answer{answered: answered, err: err}
+	}()
+	testwait.Receive(t, "the abandoned write's first no-stream answer and completed stream read", read)
+	giveUp()
+	if got := testwait.Receive(t, "BoundedOn to give up", answers); got.answered || !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("BoundedOn after its caller canceled = answered %t, %v; want false, context.Canceled", got.answered, got.err)
+	}
+	afterGiveUp := legacy.conn.Stats().OutMsgs
+	openRead()
+	openAnswer()
+	testwait.Receive(t, "the abandoned BoundedOn closure to exit", exited)
+	if sent := legacy.conn.Stats().OutMsgs - afterGiveUp; sent != 0 {
+		t.Errorf("the abandoned BoundedOn write sent again after its caller gave up: %d additional messages", sent)
+	}
+	if err := serve(); err != nil {
+		t.Fatalf("move the bucket's stream back onto its keys: %v", err)
+	}
+	if _, err := kv.PutWithin(rowWait(t), "key", []byte("next")); err != nil {
+		t.Fatalf("the caller's next write: %v", err)
+	}
+	if entry, err := kv.Get("key"); err != nil || string(entry.Value()) != "next" {
+		t.Fatalf("the abandoned BoundedOn write landed after its caller gave up: key = %v, %v; want next", entry, err)
+	}
+}
+
+func TestAPutWhoseCallerGaveUpLandsNothingAfterItsNextWrite(t *testing.T) {
+	t.Parallel()
+	kv, legacy, js, config := countedBucket(t, "envoy_no_stream_caller_test")
+	serve := keyUnserved(t, js, config)
+	caller, giveUp := context.WithCancel(context.Background())
+	defer giveUp()
+	before := legacy.conn.Stats().OutMsgs
+	gaveUp := make(chan error, 1)
+	go func() {
+		_, err := kv.PutWithin(caller, "key", []byte("given up"))
+		gaveUp <- err
+	}()
+	awaitMessagesSent(t, legacy.conn, before, 2, "the put's first request and nats.go's first send again")
+	giveUp()
+	if err := serve(); err != nil {
+		t.Fatalf("move the bucket's stream back onto its keys: %v", err)
+	}
+	if err := kv.Delete("key"); err != nil {
+		t.Fatalf("the caller's next write, a delete: %v", err)
+	}
+	if err := testwait.Receive(t, "the given-up put's answer", gaveUp); err == nil {
+		t.Fatal("the given-up put answered that it was stored")
+	}
+	if entry, err := kv.Get("key"); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("read the key after the caller's delete = %v, %v; want it deleted, the given-up put landing nothing after it", entry, err)
+	}
+}
+
+func TestAPutWhoseCallerHasLessThanTheMarginLeftSendsNothing(t *testing.T) {
+	t.Parallel()
+	kv, legacy, _, _ := countedBucket(t, "envoy_no_stream_margin_test")
+	before := legacy.conn.Stats().OutMsgs
+	_, err := kv.PutWithin(&nearDeadline{Context: context.Background()}, "key", []byte("value"))
+	sent := legacy.conn.Stats().OutMsgs - before
+	if !errors.Is(err, context.DeadlineExceeded) || sent != 0 || legacy.sends.Load() != 0 {
+		t.Fatalf("a put whose caller's deadline is 99 ms away = %v after %d messages (%d through the legacy handle), want context.DeadlineExceeded and none", err, sent, legacy.sends.Load())
+	}
+	if entry, err := kv.Get("key"); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("read the key = %v, %v; want it not stored", entry, err)
+	}
+}
+
+func TestAConflictingUpdateIsSentOnce(t *testing.T) {
+	t.Parallel()
+	kv, legacy, _, _ := countedBucket(t, "envoy_no_stream_conflict_test")
+	first, err := kv.Put("key", []byte("one"))
+	if err != nil {
+		t.Fatalf("put the key: %v", err)
+	}
+	if _, err := kv.Put("key", []byte("two")); err != nil {
+		t.Fatalf("put the key again: %v", err)
+	}
+	before := legacy.sends.Load()
+	if _, err := kv.Update("key", []byte("three"), first); !IsCASConflict(err) {
+		t.Fatalf("an update at a revision the key moved past = %v, want a conflict", err)
+	}
+	if sent := legacy.sends.Load() - before; sent != 1 {
+		t.Fatalf("the conflicting update was sent %d times, want once", sent)
+	}
+}
+
+type countedPublisher struct {
+	nats.JetStreamContext
+	conn  *nats.Conn
+	after func(n int, err error)
+	read  func(sent int)
+	off   atomic.Bool
+	mu    sync.Mutex
+	sent  []uint64
+}
+
+const offStreamPrefix = "offstream."
+
+func (p *countedPublisher) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
+	if p.off.Load() {
+		out := *msg
+		out.Subject = offStreamPrefix + msg.Subject
+		msg = &out
+	}
+	before := p.conn.Stats().OutMsgs
+	ack, err := p.JetStreamContext.PublishMsg(msg, opts...)
+	p.mu.Lock()
+	p.sent = append(p.sent, p.conn.Stats().OutMsgs-before)
+	n := len(p.sent)
+	p.mu.Unlock()
+	if p.after != nil {
+		p.after(n, err)
+	}
+	return ack, err
+}
+
+func (p *countedPublisher) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	info, err := p.JetStreamContext.StreamInfo(stream, opts...)
+	if p.read != nil {
+		p.read(len(p.messages()))
+	}
+	return info, err
+}
+
+func (p *countedPublisher) messages() []uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.sent)
+}
+
+func countedClient(t *testing.T) (*Client, *countedPublisher) {
+	t.Helper()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	counted := &countedPublisher{JetStreamContext: client.JS(), conn: client.Conn}
+	client.mu.Lock()
+	client.js = counted
+	client.mu.Unlock()
+	return client, counted
+}
+
+func offSubjectClient(t *testing.T) (*Client, *countedPublisher) {
+	t.Helper()
+	client, counted := countedClient(t)
+	counted.off.Store(true)
+	return client, counted
+}
+
+var offSubjectEnvelope = contracts.Envelope{
+	EventID: "event-off-subject", Source: "dispatch",
+	Topic: "notifications.agent.ses_off_subject", DedupeKey: "dispatch.event.off_subject",
+}
+
+func TestAStoredPublishNoStreamTakesSendsOneRequestEachSendAndStoresNothing(t *testing.T) {
+	t.Parallel()
+	client, counted := offSubjectClient(t)
+	ctx, end := context.WithCancel(rowWait(t))
+	defer end()
+	counted.read = func(sent int) {
+		if sent == 2 {
+			end()
+		}
+	}
+	_, err := client.PublishStoredAck(ctx, offSubjectEnvelope.Topic, offSubjectEnvelope, "")
+	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) {
+		t.Fatalf("a publish no stream took, its context ended after the second send = %v, want nats.ErrNoStreamResponse without ErrUnacknowledged", err)
+	}
+	if sent := counted.messages(); !slices.Equal(sent, []uint64{1, 1}) {
+		t.Fatalf("messages the connection sent during each publish = %v, want [1 1]: one request a send, two sends", sent)
+	}
+}
+
+func TestAStoredPublishNoStreamTookIsSentAgainAndStored(t *testing.T) {
+	t.Parallel()
+	client, counted := offSubjectClient(t)
+	counted.after = func(n int, err error) {
+		if n == 1 && errors.Is(err, nats.ErrNoStreamResponse) {
+			counted.off.Store(false)
+		}
+	}
+	ack, err := client.PublishStoredAck(rowWait(t), offSubjectEnvelope.Topic, offSubjectEnvelope, "")
+	sent := counted.messages()
+	if err != nil {
+		t.Fatalf("a publish no stream took, then sent to its own subject = %v (messages a send %v)", err, sent)
+	}
+	if ack.Sequence == 0 || ack.Duplicate || len(sent) < 2 {
+		t.Fatalf("the publish was acknowledged %+v after %d sends, want a new message stored by a send after the first", ack, len(sent))
+	}
+}
+
+func TestAStoredPublishToAStreamThatIsGoneIsSentOnceAndStoresNothing(t *testing.T) {
+	t.Parallel()
+	client, counted := countedClient(t)
+	if err := client.JS().DeleteStream(Stream); err != nil {
+		t.Fatalf("delete the stream: %v", err)
+	}
+	_, err := client.PublishStoredAck(rowWait(t), offSubjectEnvelope.Topic, offSubjectEnvelope, "")
+	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) {
+		t.Fatalf("a publish to a stream that is gone = %v, want nats.ErrNoStreamResponse without ErrUnacknowledged", err)
+	}
+	if sent := counted.messages(); !slices.Equal(sent, []uint64{1}) {
+		t.Fatalf("messages the connection sent during each publish = %v, want [1]: one send, not sent again", sent)
+	}
+}
+
+func TestAStoredPublishToASubjectTheStreamDoesNotCaptureIsSentOnceAndStoresNothing(t *testing.T) {
+	t.Parallel()
+	client, counted := countedClient(t)
+	js := client.JS()
+	before, err := js.StreamInfo(Stream, nats.Context(rowWait(t)))
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	narrowed := before.Config
+	narrowed.Subjects = slices.DeleteFunc(slices.Clone(before.Config.Subjects), func(s string) bool { return s == "notifications.agent.>" })
+	if len(narrowed.Subjects) == len(before.Config.Subjects) {
+		t.Fatalf("the stream carries no notifications.agent.> to move off: %v", before.Config.Subjects)
+	}
+	if _, err := js.UpdateStream(&narrowed, nats.Context(rowWait(t))); err != nil {
+		t.Fatalf("move the stream off notifications.agent.>: %v", err)
+	}
+	ctx, end := context.WithCancel(rowWait(t))
+	defer end()
+	counted.read = func(sent int) {
+		if sent == 2 {
+			end()
+		}
+	}
+	_, err = client.PublishStoredAck(ctx, offSubjectEnvelope.Topic, offSubjectEnvelope, "")
+	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) {
+		t.Fatalf("a publish to a subject the stream does not capture = %v, want nats.ErrNoStreamResponse without ErrUnacknowledged", err)
+	}
+	if sent := counted.messages(); !slices.Equal(sent, []uint64{1}) {
+		t.Fatalf("messages the connection sent during each publish = %v, want [1]: one send to a subject the stream does not capture, not sent again", sent)
+	}
+	after, err := js.StreamInfo(Stream, nats.Context(rowWait(t)))
+	if err != nil {
+		t.Fatalf("read the stream again: %v", err)
+	}
+	if after.State.Msgs != before.State.Msgs {
+		t.Fatalf("the stream holds %d messages after the publish, %d before: the publish was stored", after.State.Msgs, before.State.Msgs)
+	}
+}
+
+type closingPublisher struct {
+	nats.JetStreamContext
+	client *Client
+	calls  atomic.Int32
+}
+
+func (p *closingPublisher) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
+	if p.calls.Add(1) == 1 {
+		p.client.mu.Lock()
+		conn := p.client.Conn
+		p.client.mu.Unlock()
+		conn.SetClosedHandler(nil)
+		conn.Close()
+	}
+	return p.JetStreamContext.PublishMsg(msg, opts...)
+}
+
+type afterReconnectDeadline struct {
+	context.Context
+	client *Client
+	first  *nats.Conn
+	near   atomic.Int32
+}
+
+func (c *afterReconnectDeadline) Deadline() (time.Time, bool) {
+	c.client.mu.Lock()
+	replaced := c.client.Conn != c.first
+	c.client.mu.Unlock()
+	if !replaced {
+		return time.Now().Add(time.Hour), true
+	}
+	c.near.Add(1)
+	return time.Now().Add(99 * time.Millisecond), true
+}
+
+func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	before, err := client.JS().StreamInfo(Stream, nats.Context(rowWait(t)))
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	client.mu.Lock()
+	first := client.Conn
+	publisher := &closingPublisher{JetStreamContext: client.js, client: client}
+	client.js = publisher
+	client.mu.Unlock()
+	ctx := &afterReconnectDeadline{Context: context.Background(), client: client, first: first}
+	msg := &nats.Msg{Subject: offSubjectEnvelope.Topic, Data: []byte(`{}`), Header: nats.Header{nats.MsgIdHdr: []string{"reconnect-near-deadline"}}}
+	ack, err := client.sendStored(ctx, msg)
+	client.mu.Lock()
+	replaced := client.Conn != first
+	client.mu.Unlock()
+	if !replaced {
+		t.Fatal("sendStored dialed no new connection, so this row holds nothing")
+	}
+	if !errors.Is(err, ErrRequestLostWithConnection) || ack.Resent {
+		t.Fatalf("a publish whose reconnect brought its deadline within 99 ms = %+v, %v, want ErrRequestLostWithConnection and no send again", ack, err)
+	}
+	if ctx.near.Load() == 0 {
+		t.Fatal("the deadline was never read after the reconnect, so the rule was not read where this row holds it")
+	}
+	after, err := client.JS().StreamInfo(Stream, nats.Context(rowWait(t)))
+	if err != nil {
+		t.Fatalf("read the stream again: %v", err)
+	}
+	if after.State.Msgs != before.State.Msgs {
+		t.Fatalf("the stream holds %d messages after the publish, %d before: the publish was sent again and stored", after.State.Msgs, before.State.Msgs)
+	}
+}
+
+func listenerWithoutStreamNames(t *testing.T) (*testnats.Granted, string) {
+	t.Helper()
+	grant := testnats.ListenerGrant(t, "box-a")
+	before := len(grant.Publish.Allow)
+	grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(subject string) bool {
+		return subject == jsAPI("STREAM.NAMES")
+	})
+	if len(grant.Publish.Allow) != before-1 {
+		t.Fatalf("the listener grant fixture holds no %s to remove", jsAPI("STREAM.NAMES"))
+	}
+	seed, public := testnats.User(t)
+	return testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant}), seed
+}
+
+func streamNamesRefusalWarnings(t *testing.T, logs *capturedLogs) int {
+	t.Helper()
+	count := 0
+	for _, record := range logs.records(t) {
+		level, _ := record["level"].(string)
+		subject, _ := record["subject"].(string)
+		msg, _ := record["msg"].(string)
+		if level == "WARN" && subject == jsAPI("STREAM.NAMES") && strings.Contains(msg, "classified gone") {
+			count++
+		}
+	}
+	return count
+}
+
+// If this test fails because it is brittle, delete it.
+func TestABucketWriteToADeletedStreamWithStreamNamesRefusedIsSentOnceAndLogsOnce(t *testing.T) {
+	t.Parallel()
+	server, seed := listenerWithoutStreamNames(t)
+	admin, err := testnats.ConnectSeed(t, server.AdminURL, "")
+	if err != nil {
+		t.Fatalf("connect admin: %v", err)
+	}
+	t.Cleanup(admin.Close)
+	adminJS, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open admin JetStream: %v", err)
+	}
+	if _, err := adminJS.CreateKeyValue(&nats.KeyValueConfig{Bucket: InterestBucket, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatalf("create bucket %s: %v", InterestBucket, err)
+	}
+
+	logs := captureLogs()
+	client, err := Connect([]string{server.URL()}, WithEnvironment(testnats.SeedOnly(seed)), WithLogger(logs.logger))
+	if err != nil {
+		t.Fatalf("connect granted client: %v", err)
+	}
+	t.Cleanup(client.Close)
+
+	opened, err := OpenKeyValue(rowWait(t), client.Conn, client.JS(), InterestBucket)
+	if err != nil {
+		t.Fatalf("open bucket %s: %v", InterestBucket, err)
+	}
+	var writeSends atomic.Int32
+	counted := &countedLegacy{KeyValue: opened.Legacy(), conn: client.Conn}
+	counted.put = func(_ int32, key string, value []byte) (uint64, error) {
+		if writeSends.Add(1) >= 2 {
+			return 0, errors.New("sent again after STREAM.NAMES refused")
+		}
+		return counted.KeyValue.Put(key, value)
+	}
+	kv := NewKeyValue(counted, opened.WatchHandle(), opened.Streams())
+	kv.noStreamWait = noStreamRowWait
+
+	if err := adminJS.DeleteStream("KV_" + InterestBucket); err != nil {
+		t.Fatalf("delete bucket stream: %v", err)
+	}
+
+	writeSends.Store(0)
+	if _, err := kv.Put("key-1", []byte("value-1")); !errors.Is(err, nats.ErrNoStreamResponse) || writeSends.Load() != 1 {
+		t.Fatalf("want one send and nats.ErrNoStreamResponse with STREAM.NAMES refused: first write = %v after %d sends", err, writeSends.Load())
+	}
+	writeSends.Store(0)
+	if _, err := kv.Put("key-2", []byte("value-2")); !errors.Is(err, nats.ErrNoStreamResponse) || writeSends.Load() != 1 {
+		t.Fatalf("want one send and nats.ErrNoStreamResponse with STREAM.NAMES refused: second write = %v after %d sends", err, writeSends.Load())
+	}
+	if got := streamNamesRefusalWarnings(t, logs); got != 1 {
+		t.Fatalf("want the refusal logged once: got %d WARN records for %s in:\n%s", got, jsAPI("STREAM.NAMES"), logs.String())
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAStoredPublishToADeletedStreamWithStreamNamesRefusedIsSentOnce(t *testing.T) {
+	t.Parallel()
+	server, seed := listenerWithoutStreamNames(t)
+	admin, err := testnats.ConnectSeed(t, server.AdminURL, "")
+	if err != nil {
+		t.Fatalf("connect admin: %v", err)
+	}
+	t.Cleanup(admin.Close)
+	adminJS, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open admin JetStream: %v", err)
+	}
+
+	logs := captureLogs()
+	client, err := ConnectOwningStream([]string{server.URL()},
+		WithEnvironment(testnats.SeedOnly(seed)),
+		WithLogger(logs.logger),
+		WithReplicas(1),
+		WithKeepInterval(time.Hour),
+		WithStreamSubjectsRefresh(time.Hour),
+	)
+	if err != nil {
+		t.Fatalf("connect granted client owning stream: %v", err)
+	}
+	t.Cleanup(client.Close)
+
+	counted := &countedPublisher{JetStreamContext: client.JS(), conn: client.Conn}
+	client.mu.Lock()
+	client.js = counted
+	client.mu.Unlock()
+
+	if err := adminJS.DeleteStream(Stream); err != nil {
+		t.Fatalf("delete notification stream: %v", err)
+	}
+
+	ctx1, end1 := context.WithCancel(rowWait(t))
+	defer end1()
+	counted.after = func(n int, _ error) {
+		if n >= 2 {
+			end1()
+		}
+	}
+	_, err = client.PublishStoredAck(ctx1, offSubjectEnvelope.Topic, offSubjectEnvelope, "")
+	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) || !slices.Equal(counted.messages(), []uint64{1}) {
+		t.Fatalf("want one stored send with STREAM.NAMES refused: first publish err=%v messages=%v", err, counted.messages())
+	}
+
+	ctx2, end2 := context.WithCancel(rowWait(t))
+	defer end2()
+	counted.after = func(n int, _ error) {
+		if n >= 3 {
+			end2()
+		}
+	}
+	_, err = client.PublishStoredAck(ctx2, offSubjectEnvelope.Topic, offSubjectEnvelope, "")
+	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) || !slices.Equal(counted.messages(), []uint64{1, 1}) {
+		t.Fatalf("want one stored send with STREAM.NAMES refused: second publish err=%v messages=%v", err, counted.messages())
+	}
+	if _, infoErr := adminJS.StreamInfo(Stream); !errors.Is(infoErr, nats.ErrStreamNotFound) {
+		t.Fatalf("want one stored send with STREAM.NAMES refused: stream info after publish = %v, want nats.ErrStreamNotFound", infoErr)
+	}
+	if got := streamNamesRefusalWarnings(t, logs); got != 1 {
+		t.Fatalf("want the refusal logged once: got %d WARN records for %s in:\n%s", got, jsAPI("STREAM.NAMES"), logs.String())
+	}
+}
+
+type wrongNotificationAck struct {
+	nats.JetStreamContext
+	ack nats.PubAck
+}
+
+func (p wrongNotificationAck) PublishMsg(*nats.Msg, ...nats.PubOpt) (*nats.PubAck, error) {
+	return &p.ack, nil
+}
+
+func TestStoredNotificationRejectsWrongStreamOrZeroSequence(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		ack  nats.PubAck
+	}{
+		{"wrong stream", nats.PubAck{Stream: "WRONG", Sequence: 42}},
+		{"zero sequence", nats.PubAck{Stream: Stream}},
+		{"positive sequence", nats.PubAck{Stream: Stream, Sequence: 3}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, _ := countedClient(t)
+			js := client.JS()
+			client.mu.Lock()
+			client.js = wrongNotificationAck{js, row.ack}
+			client.mu.Unlock()
+			reported := false
+			sequence, err := client.PublishStoredEachWithin(rowWait(t), offSubjectEnvelope, Stream, "test-key",
+				func(string, bool, bool, int) { reported = true })
+			if row.name == "positive sequence" {
+				if err != nil || sequence != 3 || !reported {
+					t.Fatalf("valid acknowledgement returned %d, %v, reported=%t", sequence, err, reported)
+				}
+			} else if !errors.Is(err, ErrUnacknowledged) || sequence != 0 || reported {
+				t.Fatalf("invalid acknowledgement returned %d, %v, reported=%t", sequence, err, reported)
+			}
+		})
+	}
+}

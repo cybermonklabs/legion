@@ -1,0 +1,72 @@
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+
+# Each trace module's single-threaded Quint run takes most of its test's time, so each module's
+# replay test runs in a part of its own and nativeclient_test skips them all.
+_MODULE_TESTS = {
+    "nativeclient_context_retired_trace_test": "TestTheClientMachineFollowsTheDeliveryPromiseModelContextRetiredTrace",
+    "nativeclient_delivered_trace_test": "TestTheClientMachineFollowsTheDeliveryPromiseModelDeliveredTrace",
+    "nativeclient_forced_restart_trace_test": "TestTheClientMachineFollowsTheDeliveryPromiseModelForcedRestartTrace",
+    "nativeclient_notifications_again_trace_test": "TestTheClientMachineFollowsTheDeliveryPromiseModelNotificationsAgainTrace",
+    "nativeclient_notifications_relanded_trace_test": "TestTheClientMachineFollowsTheDeliveryPromiseModelNotificationsRelandedTrace",
+    "nativeclient_repository_withheld_trace_test": "TestTheClientMachineFollowsTheDeliveryPromiseModelRepositoryWithheldTrace",
+    "nativeclient_restart_trace_test": "TestTheClientMachineFollowsTheDeliveryPromiseModelRestartTrace",
+    "nativeclient_retention_trace_test": "TestTheClientMachineFollowsTheDeliveryPromiseModelRetentionTrace",
+    "nativeclient_store_loss_trace_test": "TestTheClientMachineFollowsTheDeliveryPromiseModelStoreLossTrace",
+}
+
+# The replay runs the declared Quint, as modelreplay/deliverypromise's deliverypromise_test does:
+# with-tools.sh puts the pinned Quint first on PATH and sets QUINT_HOME to its pinned evaluator.
+# block-network: Quint fetches an evaluator it cannot find, and that read must fail here.
+go_test(
+    name = "nativeclient_test",
+    size = "small",
+    srcs = [
+        "compare_test.go",
+        "driver_test.go",
+        "frames_test.go",
+        "identity_test.go",
+        "model_test.go",
+        "probe_test.go",
+        "replay_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(sorted(_MODULE_TESTS.values())),
+    ],  # keep
+    data = [
+        "//:bazel_pins",  # keep
+        "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
+    ],
+    tags = ["block-network"],  # keep
+    tools = ["quint"],  # keep
+    visibility = ["//packages/envoy/modelreplay/deliverypromise:__pkg__"],  # keep
+    deps = [
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/modelreplay",
+        "//packages/envoy/nativeclient",
+    ],
+)
+
+# Catalog validation checks that this directory exists without reading the replay source.
+# keep
+filegroup(
+    name = "manifest_directory",
+    testonly = True,
+    srcs = ["BUILD.bazel"],
+    visibility = ["//tests/models:__pkg__"],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "nativeclient_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        tools = ["quint"],
+    )
+    for name, test in sorted(_MODULE_TESTS.items())
+]

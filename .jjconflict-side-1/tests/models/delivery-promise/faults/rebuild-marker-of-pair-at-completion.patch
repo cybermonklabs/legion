@@ -1,0 +1,20 @@
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -403,14 +403,14 @@
+   // A pair that lies above the boundary gets its marker only at its own place.
+   def completion(t: int, c: str, pair: int): List[Item] =
+     val done = newItem(c, "rebuild_complete", 0, Set(), t, now)
+-    if (pair == NO_PAIR or pair >= fanout.rebuildTo) [done] else [newItem(c, "register", pair, Set(), t, now), done]
++    if (pair == NO_PAIR) [done] else [newItem(c, "register", pair, Set(), t, now), done]
+ 
+   action rebuildStep(t: int): bool =
+     val p = proc(t)
+     val at = fanout.rebuildAt
+     val ws = if (at < fanout.rebuildTo) writesFor(t, at).select(w => not(heldInWindow(w)))
+       else COPY_ORDER.foldl([], (acc, c) =>
+-        if (registeredIn(p.applied, c, fanout.rebuildTo)) acc.concat(completion(t, c, boundaryPair(p.applied, c, fanout.rebuildTo))) else acc)
++        if (registeredIn(p.applied, c, fanout.rebuildTo)) acc.concat(completion(t, c, boundaryPair(everything, c, stream.length() + 1))) else acc)
+     val out = appendItems(ws)
+     all {
+       rebuildEnabled(t),

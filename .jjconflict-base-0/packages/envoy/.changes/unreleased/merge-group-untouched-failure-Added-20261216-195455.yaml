@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `merge-bot-check` has two commands that ci.yaml runs on a merge group and on the merge bot's
+  staging run. `failed-targets` writes a failed test leg's failed-target file, the format
+  `mergebot.FindCause` reads: each failed target, its status and every repository file it reads,
+  with the packages and global files of the checkout, and `complete: false` with a reason where it
+  cannot show them all. `untouched` reads ci-ok's own run as the bot reads a red group
+  (`mergebotgithub.RunFailuresOf`, now exported and shared with `Reads.FailedTargets`) and passes
+  only when the group's change reaches no failed target of a complete run, so ci-ok passes a merge
+  group whose failed tests it did not cause while those test legs stay failed. The bot's staging
+  run gets the same ci-ok verdict, and the bot still splits a staging group whose run concluded
+  failure. `merge-bot-check` now also reads a failed-target artifact only when its zip holds that
+  one file, as the bot does.
+time: 2026-12-16T19:54:55Z
+custom:
+    Issue: merge-group-untouched-failure

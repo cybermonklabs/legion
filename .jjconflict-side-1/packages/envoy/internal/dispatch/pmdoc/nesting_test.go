@@ -1,0 +1,576 @@
+package pmdoc
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/reearth/ygo/crdt"
+	"github.com/yuin/goldmark/ast"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
+	"github.com/sjawhar/envoy/internal/stacktest"
+)
+
+const (
+	expectedMaxNesting         = 100
+	expectedMaxInlineNesting   = 100
+	expectedMaxTreeDepth       = 1_000
+	expectedMaxNodeAttrNesting = 100
+	expectedMaxMarkAttrNesting = 99
+
+	expectedMaxTypedNesting = 32
+)
+
+func TestParseRefusesMarkdownNestedPastTheBound(t *testing.T) {
+	t.Parallel()
+	parsers := blockMarkdownReaders()
+	onOneLine := func(open string) func(int) string {
+		return func(levels int) string { return strings.Repeat(open, levels) + "a" }
+	}
+	onePerLine := func(level func(int) string) func(int) string {
+		return func(levels int) string {
+			lines := make([]string, 0, levels)
+			for depth := 1; depth <= levels; depth++ {
+				lines = append(lines, level(depth))
+			}
+			return strings.Join(lines, "\n")
+		}
+	}
+	firstLine := func(int) int { return 1 }
+	lastLine := func(levels int) int { return levels }
+	for _, test := range []struct {
+		name     string
+		markdown func(levels int) string
+		blocks   int
+		line     func(levels int) int
+	}{
+		{name: "quotes", markdown: onOneLine("> "), blocks: 1, line: firstLine},
+		{name: "bare quotes", markdown: onOneLine(">"), blocks: 1, line: firstLine},
+		{name: "lists", markdown: onOneLine("- "), blocks: 2, line: firstLine},
+		{name: "callouts inside quotes", markdown: func(levels int) string {
+			quotes := strings.Repeat("> ", levels-expectedMaxTypedNesting)
+			return quotes + strings.ReplaceAll(nestedCallouts(expectedMaxTypedNesting), "\n", "\n"+quotes)
+		}, blocks: 1, line: func(int) int { return expectedMaxTypedNesting }},
+		{name: "quotes one per line", markdown: onePerLine(func(depth int) string {
+			return strings.Repeat("> ", depth) + "a"
+		}), blocks: 1, line: lastLine},
+		{name: "lists one per line", markdown: onePerLine(func(depth int) string {
+			return strings.Repeat("  ", depth-1) + "- a"
+		}), blocks: 2, line: lastLine},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			levels := expectedMaxNesting / test.blocks
+			deepest, over := test.markdown(levels), test.markdown(levels+1)
+			refusal := fmt.Sprintf("line %d opens a block inside %d blocks", test.line(levels+1), expectedMaxNesting)
+			for _, reader := range parsers {
+				t.Run(reader.name, func(t *testing.T) {
+					if _, err := reader.parse(deepest); err != nil {
+						t.Fatalf("%d nested blocks: %v, want them read", expectedMaxNesting, err)
+					}
+					_, err := reader.parse(over)
+					if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+						t.Fatalf("%d nested blocks: %v, want ErrSchema saying %q", expectedMaxNesting+test.blocks, err, refusal)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestParseReadsWhatOpensNoBlockPastTheBound(t *testing.T) {
+	t.Parallel()
+	deepest := strings.Repeat("> ", expectedMaxNesting)
+	for _, test := range []struct {
+		markdown string
+		blocks   int
+	}{
+		{markdown: deepest + "a\n- b", blocks: 2},
+		{markdown: deepest + "a\n\n- b", blocks: 2},
+		{markdown: deepest + "a\n# b", blocks: 2},
+		{markdown: deepest + "-x", blocks: 1},
+		{markdown: deepest + "1x", blocks: 1},
+		{markdown: deepest + "[link](https://example.com)", blocks: 1},
+		{markdown: deepest + ":smile:", blocks: 1},
+		{markdown: deepest + "a\n" + deepest + "-x", blocks: 1},
+	} {
+		for _, reader := range blockMarkdownReaders() {
+			doc, err := reader.parse(test.markdown)
+			if err != nil {
+				t.Fatalf("%s of %q after %d nested quotes: %v, want it read", reader.name, test.markdown[len(deepest):], expectedMaxNesting, err)
+			}
+			if len(doc.Children) != test.blocks {
+				t.Fatalf("%s of %q after %d nested quotes read as %d blocks at the document's level, want %d", reader.name, test.markdown[len(deepest):], expectedMaxNesting, len(doc.Children), test.blocks)
+			}
+		}
+	}
+}
+
+func TestParseRefusesAListWithNoRoomForItsItem(t *testing.T) {
+	t.Parallel()
+	quotes := func(depth int) string { return strings.Repeat("> ", depth) }
+	for _, test := range []struct {
+		name     string
+		markdown func(depth int) string
+	}{
+		{name: "next item", markdown: func(depth int) string { return quotes(depth) + "- a\n" + quotes(depth) + "- b\n" }},
+		{name: "continued item", markdown: func(depth int) string { return quotes(depth) + "- a\n" + quotes(depth) + "  b\n" }},
+		{name: "ordered list", markdown: func(depth int) string { return quotes(depth) + "1. a\n" + quotes(depth) + "2. b\n" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, reader := range blockMarkdownReaders() {
+				t.Run(reader.name, func(t *testing.T) {
+					if _, err := reader.parse(test.markdown(expectedMaxNesting - 2)); err != nil {
+						t.Fatalf("a list and its item inside %d quotes: %v, want them read", expectedMaxNesting-2, err)
+					}
+					_, err := reader.parse(test.markdown(expectedMaxNesting - 1))
+					refusal := fmt.Sprintf("line 1 opens a block inside %d blocks", expectedMaxNesting)
+					if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+						t.Fatalf("a list and its item inside %d quotes: %v, want ErrSchema saying %q", expectedMaxNesting-1, err, refusal)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestParseRefusesAnUnsupportedDirectiveInTheDeepestQuoteForWhatItIs(t *testing.T) {
+	t.Parallel()
+	deepest := strings.Repeat("> ", expectedMaxNesting)
+	for _, test := range []struct{ directive, reason string }{
+		{directive: ":::bogus", reason: malformedDirectiveReason},
+		{directive: "::leaf", reason: "leaf directives (::name) are not supported"},
+		{directive: ":text{a}", reason: "text directives (:name{...}) are not supported"},
+	} {
+		for _, reader := range blockMarkdownReaders() {
+			_, err := reader.parse(deepest + test.directive)
+			if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), test.reason) {
+				t.Errorf("%s of %q in the %dth quote: %v, want ErrSchema saying %q", reader.name, test.directive, expectedMaxNesting, err, test.reason)
+			}
+		}
+	}
+}
+
+func TestInlineReadBackRefusesDefinitionsNestedPastTheBound(t *testing.T) {
+	t.Parallel()
+	definitions := func(depth int) string { return "a\n\n" + strings.Repeat("[^a]: ", depth) + "x" }
+	if _, _, err := parseInlineWithDefinitions(definitions(expectedMaxNesting), []string{"a"}, inlineMarkdown); err != nil {
+		t.Fatalf("a run before %d nested definitions: %v, want it read", expectedMaxNesting, err)
+	}
+	_, _, err := parseInlineWithDefinitions(definitions(expectedMaxNesting+1), []string{"a"}, inlineMarkdown)
+	refusal := fmt.Sprintf("line 3 opens a block inside %d blocks", expectedMaxNesting)
+	if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+		t.Fatalf("a run before %d nested definitions: %v, want ErrSchema saying %q", expectedMaxNesting+1, err, refusal)
+	}
+}
+
+type callerReader struct {
+	name  string
+	parse func(string) (*Node, error)
+}
+
+func blockMarkdownReaders() []callerReader {
+	return []callerReader{
+		{name: "document", parse: Parse},
+		{name: "upload", parse: func(markdown string) (*Node, error) { return ParseForWrite(markdown, nil) }},
+		{name: "fragment", parse: func(markdown string) (*Node, error) {
+			return ParseFragment(markdown, true, NewWriteBudget())
+		}},
+	}
+}
+
+func TestParseRefusesInlineMarksNestedPastTheBound(t *testing.T) {
+	t.Parallel()
+	nested := func(marks int) string { return strings.Repeat("**", marks) + "x" + strings.Repeat("**", marks) }
+	imageInLink := func(marks int) string { return "[![" + nested(marks) + "](u)](v)" }
+	for _, reader := range inlineMarkReaders() {
+		t.Run(reader.name, func(t *testing.T) {
+			for _, markdown := range []string{nested(expectedMaxInlineNesting), imageInLink(expectedMaxInlineNesting - 2)} {
+				if _, err := reader.parse(markdown); err != nil {
+					t.Fatalf("%.40q…, nested %d marks deep: %v, want it read", markdown, expectedMaxInlineNesting, err)
+				}
+			}
+			for _, test := range []struct {
+				markdown string
+				line     int
+			}{
+				{markdown: nested(expectedMaxInlineNesting + 1), line: 1},
+				{markdown: imageInLink(expectedMaxInlineNesting - 1), line: 1},
+				{markdown: imageInLink(expectedMaxInlineNesting), line: 1},
+				{markdown: "a\n\n" + imageInLink(10_000), line: 3},
+				{markdown: imageInLink(10_000) + "\n\n" + nested(expectedMaxInlineNesting+1), line: 1},
+				{markdown: nested(expectedMaxInlineNesting+1) + "\n\n" + imageInLink(10_000), line: 1},
+				{markdown: nested(expectedMaxInlineNesting+1) + "\n\n[^a]: " + imageInLink(10_000), line: 1},
+				{markdown: imageInLink(10_000) + "\n\n[^a]: " + imageInLink(10_000), line: 1},
+			} {
+				_, err := reader.parse(test.markdown)
+				if want := fmt.Sprintf("line %d starts text nested inside more than 100 inline marks", test.line); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), want) {
+					t.Errorf("%.40q…: %v, want ErrSchema saying %q", test.markdown, err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestInlineMarksNestNoDeeperThanTheBoundUnderASmallStack(t *testing.T) {
+	t.Parallel()
+	stacktest.Under(t, 16<<20, func(t *testing.T) {
+		run := strings.Repeat("*", 2_000_000)
+		for _, shape := range []struct{ name, markdown string }{
+			{name: "paragraph", markdown: run + "x" + run},
+			{name: "table cell", markdown: "| a |\n| --- |\n| `x\\| " + run + "x" + run + " |\n"},
+			{name: "image in a link", markdown: "[![" + run + "x" + run + "](u)](v)"},
+		} {
+			for _, reader := range inlineMarkReaders() {
+				t.Run(shape.name+"/"+reader.name, func(t *testing.T) {
+					if _, err := reader.parse(shape.markdown); !errors.Is(err, ErrSchema) {
+						t.Fatalf("a million nested inline marks: %v, want ErrSchema", err)
+					}
+				})
+			}
+		}
+	})
+}
+
+func TestOrdinaryNestedInlineMarksReadAndRenderUnchanged(t *testing.T) {
+	t.Parallel()
+	for _, markdown := range []string{
+		"**strong *and emphasis*, ~~struck~~ and `code`**\n",
+		"[**a *b***](https://example.com)\n",
+		"> **strong *and emphasis* and ~~struck~~**\n",
+	} {
+		doc, err := Parse(markdown)
+		if err != nil {
+			t.Fatalf("read %q: %v", markdown, err)
+		}
+		written, err := Render(doc)
+		if err != nil {
+			t.Fatalf("write %q: %v", markdown, err)
+		}
+		if written != markdown {
+			t.Fatalf("%q wrote back as %q", markdown, written)
+		}
+	}
+}
+
+func TestARunOfBracketsTheirClosersTurnBackIntoTextIsOneText(t *testing.T) {
+	t.Parallel()
+	source := []byte(strings.Repeat("[", 15_000) + strings.Repeat("]", 15_000))
+	pc, _ := blockReader.readContext(false, NewWriteBudget(), 0)
+	root := readSource(blockReader.md.Parser(), source, pc)
+	paragraph := root.FirstChild()
+	if paragraph == nil || paragraph.Kind() != ast.KindParagraph || paragraph.NextSibling() != nil {
+		t.Fatalf("the run read as %v, want one paragraph", root.FirstChild())
+	}
+	run, isText := paragraph.FirstChild().(*ast.Text)
+	last, lastIsText := paragraph.LastChild().(*ast.Text)
+	if count := paragraph.ChildCount(); count != 2 || !isText || !lastIsText ||
+		run.Segment.Start != 0 || run.Segment.Stop != last.Segment.Start || last.Segment.Stop != len(source) {
+		t.Fatalf("the run's paragraph holds %d inline nodes, want a text of every character but the last `]` and the line's last text", count)
+	}
+}
+
+func inlineMarkReaders() []callerReader {
+	return append(blockMarkdownReaders(), callerReader{name: "inline", parse: func(markdown string) (*Node, error) {
+		_, err := ParseInline(markdown, NewWriteBudget())
+		return nil, err
+	}})
+}
+
+func nestedCallouts(depth int) string {
+	var markdown strings.Builder
+	for level := depth; level >= 1; level-- {
+		markdown.WriteString(strings.Repeat(":", level+2) + `callout{kind="note" title="T"}` + "\n")
+	}
+	markdown.WriteString("a\n")
+	for level := 1; level <= depth; level++ {
+		markdown.WriteString(strings.Repeat(":", level+2) + "\n")
+	}
+	return markdown.String()
+}
+
+func TestParseRefusesAMebibyteOfQuotesInBoundedTime(t *testing.T) {
+	t.Parallel()
+	started := time.Now()
+	_, err := Parse(strings.Repeat(">", 1<<20))
+	if !errors.Is(err, ErrSchema) {
+		t.Fatalf("1 MiB of `>`: %v, want ErrSchema", err)
+	}
+	if elapsed := time.Since(started); elapsed > 10*time.Second {
+		t.Fatalf("refusing 1 MiB of `>` took %s, want under 10 s", elapsed)
+	}
+}
+
+func TestNestedEmphasisAndStrongAreReadAtTheBoundAndRefusedOnePastIt(t *testing.T) {
+	t.Parallel()
+	for _, reader := range inlineMarkReaders() {
+		t.Run(reader.name, func(t *testing.T) {
+			for _, marker := range []string{"*", "**"} {
+				if _, err := reader.parse(nestedEmphasis(marker, expectedMaxInlineNesting)); err != nil {
+					t.Errorf("%q nested %d deep: %v, want it read", marker, expectedMaxInlineNesting, err)
+				}
+				if _, err := reader.parse(nestedEmphasis(marker, expectedMaxInlineNesting+1)); !refusedForInlineNesting(err) {
+					t.Errorf("%q nested %d deep: %v, want ErrSchema saying %q", marker, expectedMaxInlineNesting+1, err, inlineNestingRefusal)
+				}
+			}
+		})
+	}
+}
+
+func nestedEmphasis(marker string, depth int) string {
+	return strings.Repeat(marker+"a ", depth) + "b" + strings.Repeat(" c"+marker, depth)
+}
+
+var inlineNestingRefusal = fmt.Sprintf("line 1 starts text nested inside more than %d inline marks", expectedMaxInlineNesting)
+
+func refusedForInlineNesting(err error) bool {
+	return errors.Is(err, ErrSchema) && strings.Contains(err.Error(), inlineNestingRefusal)
+}
+
+func TestTreesDeeperThanTheBoundAreOutsideTheSchema(t *testing.T) {
+	t.Parallel()
+	chain := func(textLevel int) *Node {
+		text := &Node{Type: "text", Text: "a", Marks: []Mark{{
+			Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1")}, carried: carriedAttrs{"nested": crafted.NestedValue(expectedMaxMarkAttrNesting)}},
+		}}}
+		node := &Node{Type: "paragraph", Children: []*Node{text}}
+		for range textLevel - 2 {
+			node = &Node{Type: "blockquote", Children: []*Node{node}}
+		}
+		return &Node{Type: "doc", Children: []*Node{node}}
+	}
+
+	deepest := chain(expectedMaxTreeDepth)
+	if err := deepest.Validate(); err != nil {
+		t.Fatalf("a tree %d deep: %v, want it valid", expectedMaxTreeDepth, err)
+	}
+	if _, err := Render(deepest); err != nil {
+		t.Fatalf("render a tree %d deep: %v", expectedMaxTreeDepth, err)
+	}
+	token, err := deepest.TokenJSON()
+	if err != nil || !json.Valid(token) {
+		t.Fatalf("token of a tree %d deep: valid JSON %t, %v; want JSON encoding/json reads", expectedMaxTreeDepth, json.Valid(token), err)
+	}
+	over := chain(expectedMaxTreeDepth + 1)
+	if err := over.Validate(); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), fmt.Sprint(expectedMaxTreeDepth)) {
+		t.Fatalf("a tree %d deep: %v, want ErrSchema naming the bound", expectedMaxTreeDepth+1, err)
+	}
+
+	for _, test := range []struct {
+		name      string
+		textLevel int
+		want      error
+	}{
+		{name: "at the bound", textLevel: expectedMaxTreeDepth},
+		{name: "over the bound", textLevel: expectedMaxTreeDepth + 1, want: ErrSchema},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ydoc := crdt.New()
+			fragment := ydoc.GetXmlFragment("prosemirror")
+			ydoc.Transact(func(txn *crdt.Transaction) {
+				crafted.WriteDeepChain(txn, fragment, test.textLevel, "a")
+			})
+			_, err := Read(fragment)
+			if test.want == nil && err != nil {
+				t.Fatalf("read back a chain %d deep: %v, want it valid", test.textLevel, err)
+			}
+			if test.want != nil && !errors.Is(err, test.want) {
+				t.Fatalf("read back a chain %d deep: %v, want %v", test.textLevel, err, test.want)
+			}
+		})
+	}
+}
+
+func TestReadRefusesAMillionLevelCRDTTreeWithoutOverflow(t *testing.T) {
+	t.Parallel()
+	ydoc := crdt.New()
+	fragment := ydoc.GetXmlFragment("prosemirror")
+	ydoc.Transact(func(txn *crdt.Transaction) {
+		crafted.WriteDeepChain(txn, fragment, 1_000_000, "a")
+	})
+
+	_, err := Read(fragment)
+	if past := fmt.Sprintf("a node %d levels deep", expectedMaxTreeDepth+1); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), past) {
+		t.Fatalf("read a million-level CRDT tree: %v, want ErrSchema at level %d", err, expectedMaxTreeDepth+1)
+	}
+}
+
+func TestLiveTreeWalksStopAtTheDepthBoundUnderASmallStack(t *testing.T) {
+	t.Parallel()
+	stacktest.Under(t, 16<<20, func(t *testing.T) {
+		for _, test := range []struct {
+			name      string
+			textLevel int
+			refused   bool
+		}{
+			{name: "at the bound", textLevel: expectedMaxTreeDepth},
+			{name: "its text one past the bound", textLevel: expectedMaxTreeDepth + 1, refused: true},
+			{name: "far past the bound", textLevel: 300_000, refused: true},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				ydoc := crdt.New()
+				fragment := ydoc.GetXmlFragment("prosemirror")
+				ydoc.Transact(func(txn *crdt.Transaction) {
+					crafted.WriteDeepChain(txn, fragment, test.textLevel, "a")
+				})
+				text := Range{From: test.textLevel - 1, To: test.textLevel}
+				comment := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1")}}}
+				var marked, unmarked error
+				ydoc.Transact(func(txn *crdt.Transaction) {
+					marked = MarkRange(txn, fragment, text, comment)
+					unmarked = Unmark(txn, fragment, comment.Type, "c1")
+				})
+				_, authored := AuthoredTextRuns(fragment, ydoc.ClientID(), 0, nil)
+				_, read := Read(fragment)
+				_, unshared := ReadUnshared(fragment)
+				past := fmt.Sprintf("a node %d levels deep", expectedMaxTreeDepth+1)
+				for _, walk := range []struct {
+					name string
+					err  error
+				}{{"Read", read}, {"ReadUnshared", unshared}, {"MarkRange", marked}, {"Unmark", unmarked}, {"AuthoredTextRuns", authored}} {
+					if test.refused && (!errors.Is(walk.err, ErrSchema) || !strings.Contains(walk.err.Error(), past)) {
+						t.Errorf("%s of a chain %d deep: %v, want ErrSchema saying %q", walk.name, test.textLevel, walk.err, past)
+					}
+					if !test.refused && walk.err != nil {
+						t.Errorf("%s of a chain %d deep: %v, want it walked", walk.name, test.textLevel, walk.err)
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestAttributesNestedPastTheBoundAreOutsideTheSchema(t *testing.T) {
+	t.Parallel()
+	check := func(t *testing.T, what string, nesting, bound int, err error) {
+		t.Helper()
+		if nesting <= bound && err != nil {
+			t.Fatalf("%s nesting %d: %v, want it valid", what, nesting, err)
+		}
+		if nesting > bound && (!errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), fmt.Sprintf("more than %d arrays", bound))) {
+			t.Fatalf("%s nesting %d: %v, want ErrSchema naming the bound", what, nesting, err)
+		}
+	}
+	for _, nesting := range []int{expectedMaxNodeAttrNesting, expectedMaxNodeAttrNesting + 1} {
+		t.Run(fmt.Sprintf("a node attribute nesting %d", nesting), func(t *testing.T) {
+			node := &Node{Type: "doc", Children: []*Node{{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(1.0)}, carried: carriedAttrs{"nested": crafted.NestedValue(nesting)}}, Children: []*Node{{Type: "text", Text: "a"}}}}}
+			check(t, "a node attribute", nesting, expectedMaxNodeAttrNesting, node.Validate())
+		})
+	}
+	for _, nesting := range []int{expectedMaxMarkAttrNesting, expectedMaxMarkAttrNesting + 1} {
+		t.Run(fmt.Sprintf("a mark attribute nesting %d", nesting), func(t *testing.T) {
+			check(t, "a mark attribute", nesting, expectedMaxMarkAttrNesting, linkedText(crafted.NestedValue(nesting)).Validate())
+			_, err := Read(liveLinkedText(t, crafted.NestedValue(nesting)).GetXmlFragment("prosemirror"))
+			check(t, "a live mark attribute", nesting, expectedMaxMarkAttrNesting, err)
+		})
+	}
+}
+
+func linkedText(nested any) *Node {
+	return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{
+		Type: "text", Text: "a", Marks: []Mark{{Type: "link", Attrs: linkAttrs(nested)}},
+	}}}}}
+}
+
+func linkAttrs(nested any) MarkAttrs {
+	return MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com")}, carried: carriedAttrs{"nested": nested}}
+}
+
+func liveLinkedText(t *testing.T, nested any) *crdt.Doc {
+	t.Helper()
+	writer := crdt.New()
+	fragment := writer.GetXmlFragment("prosemirror")
+	writer.Transact(func(txn *crdt.Transaction) {
+		paragraph := crdt.NewYXmlElement("paragraph")
+		fragment.InsertElement(txn, 0, paragraph)
+		text := crdt.NewYXmlText()
+		paragraph.InsertText(txn, 0, text)
+		text.Insert(txn, 0, "a", nil)
+	})
+	received := crdt.New()
+	if err := crdt.ApplyUpdateV1(received, crdt.EncodeStateAsUpdateV1(writer, nil), nil); err != nil {
+		t.Fatalf("apply the client's text: %v", err)
+	}
+	link, err := crafted.NestedLinkUpdate(writer, nested)
+	if err != nil {
+		t.Fatalf("write the client's link: %v", err)
+	}
+	if err := crdt.ApplyUpdateV1(received, link, nil); err != nil {
+		t.Fatalf("apply the client's link: %v", err)
+	}
+	return received
+}
+
+func TestEveryWriterKeepsAttributeValuesWithinYgosDepth(t *testing.T) {
+	t.Parallel()
+	heading := func(text *Node, attrs Attrs) *Node {
+		return &Node{Type: "doc", Children: []*Node{{Type: "heading", Attrs: attrs, Children: []*Node{text}}}}
+	}
+	plainText := func() *Node { return &Node{Type: "text", Text: "a"} }
+	linked := func(nesting int) *Node {
+		return &Node{Type: "text", Text: "a", Marks: []Mark{{Type: "link", Attrs: linkAttrs(crafted.NestedValue(nesting))}}}
+	}
+	level := func(nested any) Attrs {
+		return Attrs{Core: HeadingAttrs{Level: Some(1.0)}, carried: carriedAttrs{"nested": nested}}
+	}
+	for _, test := range []struct {
+		name  string
+		bound int
+		write func(t *testing.T, txn *crdt.Transaction, fragment *crdt.YXmlFragment, nesting int) error
+	}{
+		{"Update inserting marked text", expectedMaxMarkAttrNesting, func(t *testing.T, txn *crdt.Transaction, fragment *crdt.YXmlFragment, nesting int) error {
+			return Update(txn, fragment, heading(linked(nesting), level(nil)))
+		}},
+		{"Update marking text it keeps", expectedMaxMarkAttrNesting, func(t *testing.T, txn *crdt.Transaction, fragment *crdt.YXmlFragment, nesting int) error {
+			if err := Update(txn, fragment, heading(plainText(), level(nil))); err != nil {
+				t.Fatalf("write the unmarked text: %v", err)
+			}
+			return Update(txn, fragment, heading(linked(nesting), level(nil)))
+		}},
+		{"Update writing a node attribute", expectedMaxNodeAttrNesting, func(t *testing.T, txn *crdt.Transaction, fragment *crdt.YXmlFragment, nesting int) error {
+			return Update(txn, fragment, heading(plainText(), level(crafted.NestedValue(nesting))))
+		}},
+		{"Update changing a node attribute", expectedMaxNodeAttrNesting, func(t *testing.T, txn *crdt.Transaction, fragment *crdt.YXmlFragment, nesting int) error {
+			if err := Update(txn, fragment, heading(plainText(), level(nil))); err != nil {
+				t.Fatalf("write the heading: %v", err)
+			}
+			return Update(txn, fragment, heading(plainText(), level(crafted.NestedValue(nesting))))
+		}},
+		{"MarkRange", expectedMaxMarkAttrNesting, func(t *testing.T, txn *crdt.Transaction, fragment *crdt.YXmlFragment, nesting int) error {
+			if err := Update(txn, fragment, heading(plainText(), level(nil))); err != nil {
+				t.Fatalf("write the text: %v", err)
+			}
+			return MarkRange(txn, fragment, Range{From: 1, To: 2}, Mark{Type: "link", Attrs: linkAttrs(crafted.NestedValue(nesting))})
+		}},
+	} {
+		for _, nesting := range []int{test.bound, test.bound + 1} {
+			t.Run(fmt.Sprintf("%s nesting %d", test.name, nesting), func(t *testing.T) {
+				doc := crdt.New()
+				fragment := doc.GetXmlFragment("prosemirror")
+				var err error
+				doc.Transact(func(txn *crdt.Transaction) { err = test.write(t, txn, fragment, nesting) })
+				if nesting > test.bound {
+					if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), fmt.Sprintf("more than %d arrays", test.bound)) {
+						t.Fatalf("write nesting %d: %v, want ErrSchema naming the bound", nesting, err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("write nesting %d: %v, want it written", nesting, err)
+				}
+				received := crdt.New()
+				if err := crdt.ApplyUpdateV1(received, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
+					t.Fatalf("a peer applies the write: %v", err)
+				}
+				for name, document := range map[string]*crdt.Doc{"the writer": doc, "a peer": received} {
+					if _, err := Read(document.GetXmlFragment("prosemirror")); err != nil {
+						t.Fatalf("%s reads the write back: %v", name, err)
+					}
+				}
+			})
+		}
+	}
+}

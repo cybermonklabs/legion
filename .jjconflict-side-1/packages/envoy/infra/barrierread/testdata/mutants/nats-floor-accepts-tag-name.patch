@@ -1,0 +1,15 @@
+# nats-floor-accepts-tag-name: the floor rule takes a release tag's name, envoy-infra-v9.9.9 among them, for a full commit, as the floor and as an image's revision, while it still refuses a branch name and a short commit.
+# package: ./infra/barrierread/
+# must fail: TestTheFloorRule/tag-as-floor
+# must fail: TestTheFloorRule/tag-as-revision
+--- a/packages/envoy/infra/barrierread/floor.go
++++ b/packages/envoy/infra/barrierread/floor.go
+@@ -11,7 +11,7 @@
+ // fullCommit is a full commit id as GitHub names one: 40 lower-case hex digits. GitHub's compare
+ // resolves any ref, so a branch or tag name, `main` among them, would compare as wherever it points
+ // now, not as a commit an image was built from.
+-var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
++var fullCommit = regexp.MustCompile(`^([0-9a-f]{40}|[a-z][a-z-]*-v[0-9]+\.[0-9]+\.[0-9]+)$`)
+ 
+ // digestPinned is an image id that names its image by digest, as the kubelet reports the image a
+ // container runs, in printable ASCII, since a refusal prints it.

@@ -1,0 +1,22 @@
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -526,6 +526,9 @@
+       } else if (startsAgain(c, q)) all {
+         clients' = clients.set(c, startAgain(k, c)),
+         fate' = f,
++      } else if (itemAt(q).kind == "copy" and itemAt(q).src <= k.srcSeq) all {
++        clients' = clients.set(c, handle(k, c, q)),
++        fate' = f,
+       } else all {
+         clients' = clients.set(c, handle(k, c, q)),
+         fate' = outcome(f, c, q),
+@@ -609,7 +612,7 @@
+       startNEnabled,
+       clients' = clients
+         .set("O", { ...client("O"), st: "stopped", reading: false, whole: false, live: [] })
+-        .set("N", { ...n, st: "up", reading: true, whole: true, accAt: at, gapFlag: now > at, reg: pair }),
++        .set("N", { ...n, st: "up", reading: true, whole: true, accAt: at, gapFlag: now > at, srcSeq: client("O").srcSeq, reg: pair }),
+       env' = env, stream' = stream, mailbox' = mailbox, fanout' = fanout, fate' = fate,
+     }
+ 

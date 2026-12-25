@@ -1,0 +1,273 @@
+package gcp
+
+import (
+	"testing"
+	"time"
+
+	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/sjawhar/envoy/infra/core"
+)
+
+type CloudConfig = cloudConfig
+
+var (
+	ShellCommand                     = shellCommand
+	ShellCommandUntilTheTestDeadline = shellCommandUntilTheTestDeadline
+	ScriptContext                    = scriptContext
+	UntilTheTestDeadline             = untilTheTestDeadline
+)
+
+func ResolveNatsHub(args *NatsHubArgs) error {
+	_, err := newSettings(args)
+	return err
+}
+
+func CloudConfigOf(args *NatsHubArgs) (CloudConfig, string, error) {
+	s, err := newSettings(args)
+	if err != nil {
+		return CloudConfig{}, "", err
+	}
+	return s.vm.document(), s.userData, nil
+}
+
+func NatsHubAuthConf(args *NatsHubArgs) (string, error) {
+	s, err := newSettings(args)
+	if err != nil {
+		return "", err
+	}
+	return s.vm.natsConf, nil
+}
+
+// HubAuthorization is the authorization both hubs build from users, a seeded listener of
+// listenerMachineID whose seed's public key is listenerNKey, and session, with no callout, for the
+// tests of each user's kind and of how the refusal names the hub's own users.
+func HubAuthorization(users []NATSUserArgs, listenerMachineID, listenerNKey string, session *SessionUserArgs) (core.Authorization, error) {
+	return authorization(users, &listenerUser{path: "listener", machineID: listenerMachineID, nkey: listenerNKey}, session, nil, false, nil)
+}
+
+// RefuseProtectedSubjects is both hubs' refusal of a user of auth whose publish rules admit a
+// protected subject, with the seeded listener declared at listenerPath, for the test of how it
+// names the hub's own listener's user and the session user.
+func RefuseProtectedSubjects(auth core.Authorization, listenerPath string) error {
+	return refuseProtectedSubjects(auth, &listenerUser{path: listenerPath})
+}
+
+// AuthorizationRefusal is both hubs' naming of a refusal of their authorization's render.
+var AuthorizationRefusal = authorizationRefusal
+
+type ClusteredNatsHubSettings struct {
+	Name, Namespace, ServiceName, ServiceURL string
+	NatsImage, ReloaderImage, ExporterImage  string
+	NatsReplicas, StreamMaxBytes             int
+	DiskSizeGb, MaxFileStoreGb               int
+	NatsCPU, NatsMemory                      string
+	StorageClassName, PriorityClassName      string
+	ClientNamespaces                         []string
+	MonitorNamespaces                        []string
+	MetricsNamespaces                        []string
+	AuthConf                                 string
+	// PodAnnotations are the pod-template annotations the hub's authorization calls for.
+	PodAnnotations                              map[string]string
+	PodSelector                                 map[string]string
+	Tailnet                                     *ClusteredHubTailnetSettings
+	Listener                                    *ClusteredHubListenerSettings
+	RouteSecretName, RouteSecretKey, RouteStage string
+}
+
+type ClusteredHubTailnetSettings struct {
+	ServiceName, TailnetDNSName     string
+	Tags                            []string
+	Replicas                        int
+	TailscaleImage                  string
+	TailnetNatsURL, TailnetEnvoyURL string
+}
+
+type ClusteredHubListenerSettings struct {
+	Image, MachineID              string
+	SeedSecretName, SeedSecretKey string
+	ClientNamespaces              []string
+	CPU, Memory                   string
+	Env                           []string
+}
+
+func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettings, error) {
+	s, err := newClusteredHubSettings(args)
+	if err != nil {
+		return ClusteredNatsHubSettings{}, err
+	}
+	settings := ClusteredNatsHubSettings{
+		Name: s.name, Namespace: s.namespace, ServiceName: s.serviceName, ServiceURL: s.serviceURL,
+		NatsImage: s.images.nats, ReloaderImage: s.images.reloader, ExporterImage: s.images.exporter,
+		NatsReplicas: s.natsReplicas, StreamMaxBytes: s.streamMaxBytes,
+		DiskSizeGb: s.size.diskSizeGb, MaxFileStoreGb: s.size.maxFileStoreGb,
+		NatsCPU: s.size.natsCPU, NatsMemory: s.size.natsMemory,
+		StorageClassName: s.storageClassName, PriorityClassName: s.priorityClassName,
+		ClientNamespaces: s.clientNamespaces, MonitorNamespaces: s.monitorNamespaces, MetricsNamespaces: s.metricsNamespaces,
+		AuthConf:       s.authConf,
+		PodAnnotations: s.podAnnotations,
+		PodSelector:    clusteredHubSelector(s.name),
+	}
+	if t := s.tailnet; t != nil {
+		settings.Tailnet = &ClusteredHubTailnetSettings{
+			ServiceName: t.serviceName, TailnetDNSName: t.tailnetDNSName, Tags: t.tags, Replicas: t.replicas,
+			TailscaleImage: t.tailscaleImage, TailnetNatsURL: t.natsURL, TailnetEnvoyURL: t.envoyURL,
+		}
+	}
+	if l := s.listener; l != nil {
+		settings.Listener = &ClusteredHubListenerSettings{
+			Image: l.image, MachineID: l.machineID, SeedSecretName: l.seedSecretName, SeedSecretKey: l.seedSecretKey,
+			ClientNamespaces: l.clientNamespaces, CPU: l.cpu, Memory: l.memory, Env: l.env,
+		}
+	}
+	if r := s.route; r != nil {
+		settings.RouteSecretName, settings.RouteSecretKey, settings.RouteStage = r.secretName, r.secretKey, r.stage.String()
+	}
+	return settings, nil
+}
+
+var ClusteredHubRouteStages = clusteredHubRouteStageNames[:]
+
+func ClusteredHubListenerNamed(args *ClusteredNatsHubArgs, path string) (env []string, issuer, audience string, accounts []string, err error) {
+	s, err := newClusteredHubSettings(args)
+	if err != nil {
+		return nil, "", "", nil, err
+	}
+	l, _, err := clusteredHubListenerArgs(args)
+	if err != nil {
+		return nil, "", "", nil, err
+	}
+	listener, _, err := newClusteredHubListenerSettings(args, l, path, s)
+	if err != nil {
+		return nil, "", "", nil, err
+	}
+	if c := listener.credential; c != nil {
+		return listener.env, c.issuer, c.audience, c.accounts, nil
+	}
+	return listener.env, "", "", nil, nil
+}
+
+var RefuseClusteredHubSecret = refuseClusteredHubSecret
+
+var ProtectClusteredHubStatefulSet = protectClusteredHubStatefulSet
+
+// ClusteredHubMargin is the terms of gcp:ClusteredNatsHub's render that catch-up's margin rests on.
+type ClusteredHubMargin struct {
+	LivenessPeriodSeconds, LivenessTimeoutSeconds, LivenessFailureThreshold int
+	TerminationGracePeriodSeconds                                           int
+	WriteDeadline                                                           time.Duration
+	Debug, Trace                                                            bool
+}
+
+// RenderClusteredHubMargin makes every gcp:ClusteredNatsHub the test resolves or constructs until
+// it ends render the hub's own terms as edit changes them. The terms are the package's, so the
+// test must not be parallel.
+func RenderClusteredHubMargin(t *testing.T, edit func(*ClusteredHubMargin)) {
+	t.Helper()
+	saved := clusteredHubMarginSettings
+	m := ClusteredHubMargin{
+		saved.livenessPeriodSeconds, saved.livenessTimeoutSeconds, saved.livenessFailureThreshold,
+		saved.terminationGracePeriodSeconds, saved.writeDeadline, saved.debug, saved.trace,
+	}
+	edit(&m)
+	clusteredHubMarginSettings = clusteredHubMargin{
+		m.LivenessPeriodSeconds, m.LivenessTimeoutSeconds, m.LivenessFailureThreshold,
+		m.TerminationGracePeriodSeconds, m.WriteDeadline, m.Debug, m.Trace,
+	}
+	t.Cleanup(func() { clusteredHubMarginSettings = saved })
+}
+
+// RegisterClusteredHubChart registers the hub's chart through newClusteredHubChart, the seam
+// newClusteredHubKubernetes registers it through, from the values args resolve to once edit has
+// changed them, for the test of the chart's JetStream domain check.
+func RegisterClusteredHubChart(ctx *pulumi.Context, args *ClusteredNatsHubArgs, edit func(values pulumi.Map)) error {
+	s, err := newClusteredHubSettings(args)
+	if err != nil {
+		return err
+	}
+	values := clusteredHubChartValues(s)
+	edit(values)
+	return newClusteredHubChart(ctx, s, values)
+}
+
+const (
+	TailnetShutdownSeconds              = tailnetShutdownSeconds
+	ClusteredHubListenerShutdownSeconds = clusteredHubListenerShutdownSeconds
+	ClusteredHubListenerGraceSeconds    = clusteredHubListenerGraceSeconds
+)
+
+// DispatchConnectionsPerPod is the most connections one app pod opens (dispatchConnectionsPerPod),
+// for the connection budget's tests outside the package, which count every pod at it.
+const DispatchConnectionsPerPod = dispatchConnectionsPerPod
+
+type DispatchSettings struct {
+	DatabaseVersion        string
+	DatabaseName           string
+	DatabaseUser           string
+	ExistingNetwork        string
+	AgentSecretsURL        string
+	AppClientID            string
+	AppID                  string
+	AppKeySecretName       string
+	AppKeySecretKey        string
+	AppCPU                 string
+	AppMemory              string
+	AppEphemeral           string
+	ProxyEphemeral         string
+	PprofPort              int
+	ServerURL              string
+	SignInDomain           string
+	SignInWorkspaceDomains []string
+	ConnectionBudget       int
+	ConnectionProcesses    int
+
+	GitHubLinkClientSecretName string
+	GitHubLinkClientSecretKey  string
+}
+
+func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
+	s, err := newDispatchSettings(args)
+	if err != nil {
+		return DispatchSettings{}, err
+	}
+	settings := DispatchSettings{
+		DatabaseVersion:        s.databaseVersion,
+		DatabaseName:           s.databaseName,
+		DatabaseUser:           s.databaseUser,
+		ExistingNetwork:        s.existingNetwork,
+		AgentSecretsURL:        s.agentSecretsURL,
+		AppClientID:            s.appClientID,
+		AppID:                  s.appID,
+		AppKeySecretName:       s.appKeySecretName,
+		AppKeySecretKey:        s.appKeySecretKey,
+		AppCPU:                 s.appResources.appCPU,
+		AppMemory:              s.appResources.appMemory,
+		AppEphemeral:           s.appResources.appEphemeralStorage,
+		ProxyEphemeral:         s.appResources.proxyEphemeralStorage,
+		PprofPort:              s.pprofPort,
+		ServerURL:              s.serverURL(),
+		SignInDomain:           s.signIn.domain,
+		SignInWorkspaceDomains: s.signInWorkspaceDomains,
+		ConnectionBudget:       s.connectionBudget.budget,
+		ConnectionProcesses:    s.connectionBudget.processes,
+
+		GitHubLinkClientSecretName: s.githubLinkClientSecretName,
+		GitHubLinkClientSecretKey:  s.githubLinkClientSecretKey,
+	}
+	return settings, nil
+}
+
+func DispatchKubeconfig(endpoint, ca, name string) string {
+	return renderKubeconfig(endpoint, ca, name)
+}
+
+func DispatchListenerEnvError(hostname, url string) error {
+	_, err := dispatchListenerEnv(dispatchSettings{hostname: hostname, namespace: defaultDispatchNamespace}, corev1.EnvVarArgs{}, hostname+"-listener", url)
+	return err
+}
+
+func ResolveEventStore(args *EventStoreArgs) error {
+	_, err := newEventStoreSettings(args)
+	return err
+}

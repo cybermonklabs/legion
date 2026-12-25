@@ -1,0 +1,223 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive,natslive_stamped
+
+# The commit nativeclient_stamped_natslive_test's link stamps into buildversion: a whole commit, as
+# an image build stamps one, that no checkout needs to hold.
+_STAMPED_COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+go_library(
+    name = "nativeclient",
+    srcs = [
+        "doc.go",
+        "machine.go",
+        "machine_changes.go",
+        "machine_frames.go",
+        "machine_handling.go",
+        "machine_inherited.go",
+        "machine_io.go",
+        "machine_reads.go",
+        "machine_refusals.go",
+        "machine_roles.go",
+        "machine_session.go",
+        "session.go",
+        "session_changes.go",
+        "session_control.go",
+        "session_link.go",
+        "session_requests.go",
+        "session_roles.go",
+        "session_send.go",
+        "session_topics.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/nativeclient",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/buildversion",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/connend",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsdial",
+        "//packages/envoy/positions",
+        "//packages/envoy/presence",
+        "//packages/envoy/publish",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_go//micro",
+    ],
+)
+
+go_test(
+    name = "nativeclient_test",
+    size = "small",
+    srcs = [
+        "checker_liveness_test.go",
+        "export_test.go",
+        "library_codecs_live_test.go",
+        "library_codecs_test.go",
+        "machine_acceptance_test.go",
+        "machine_activation_restore_test.go",
+        "machine_catchup_test.go",
+        "machine_cell6_test.go",
+        "machine_cell7_test.go",
+        "machine_cell9_cuts_test.go",
+        "machine_cells_test.go",
+        "machine_challenges_test.go",
+        "machine_changes_test.go",
+        "machine_delivery_test.go",
+        "machine_found_record_controls_test.go",
+        "machine_histories_test.go",
+        "machine_inherited_test.go",
+        "machine_invariants_test.go",
+        "machine_lanes_test.go",
+        "machine_lifecycle_test.go",
+        "machine_refusal_test.go",
+        "machine_rig_test.go",
+        "machine_role_pages_test.go",
+        "machine_role_rig_test.go",
+        "machine_roles_test.go",
+        "machine_session_test.go",
+        "session_cases_live_test.go",
+        "session_cell1_frontier_test.go",
+        "session_cell3_counts_test.go",
+        "session_cell7_lifetime_test.go",
+        "session_cell7_queue_test.go",
+        "session_cell7_retry_test.go",
+        "session_cell8b_test.go",
+        "session_cells_test.go",
+        "session_changes_standin_live_test.go",
+        "session_changes_test.go",
+        "session_connection_name_live_test.go",
+        "session_connection_name_rig_test.go",
+        "session_connection_name_stamped_test.go",
+        "session_context_changes_live_test.go",
+        "session_contracts_live_test.go",
+        "session_control_eviction_test.go",
+        "session_control_test.go",
+        "session_control_unfollow_refusal_live_test.go",
+        "session_drain_barrier_test.go",
+        "session_follow_live_test.go",
+        "session_follow_test.go",
+        "session_forged_source_live_test.go",
+        "session_gap_item_live_test.go",
+        "session_gap_markers_live_test.go",
+        "session_inherited_live_test.go",
+        "session_lifecycle_cells_live_test.go",
+        "session_lifecycle_test.go",
+        "session_link_reconnect_live_test.go",
+        "session_link_reconnect_test.go",
+        "session_live_test.go",
+        "session_mailbox_tail_live_test.go",
+        "session_merged_live_test.go",
+        "session_missing_head_live_test.go",
+        "session_missing_head_slot_live_test.go",
+        "session_pair_change_live_test.go",
+        "session_protocol_live_test.go",
+        "session_receipt_reasons_test.go",
+        "session_records_live_test.go",
+        "session_registration_standin_live_test.go",
+        "session_report_live_test.go",
+        "session_restore_activation_live_test.go",
+        "session_restore_live_test.go",
+        "session_returned_pair_live_test.go",
+        "session_rig_test.go",
+        "session_role_hold_read_live_test.go",
+        "session_role_pages_live_test.go",
+        "session_roles_live_test.go",
+        "session_send_live_test.go",
+        "session_send_standin_live_test.go",
+        "session_send_test.go",
+        "session_standin_script_live_test.go",
+        "session_teardown_test.go",
+        "session_term_markers_live_test.go",
+        "session_test.go",
+        "session_topics_test.go",
+        "session_withheld_live_test.go",
+    ],
+    data = [
+        "//packages/contracts:fixtures/envoy-native/budgets.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/context-records.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/envelope.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/inherited-read.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/position.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/publisher-source.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/receipts.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-catchup.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-lease-read.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-receipt-request.json",  # keep
+        "//packages/contracts:fixtures/role-claim.json",  # keep
+        "//packages/envoy/listenerwire:reads_nativeclient",  # keep
+        "//packages/envoy/natsdial:test_files",  # keep
+        "//packages/envoy/positions:test_files",  # keep
+        "//packages/envoy/presence:test_files",  # keep
+        "//packages/envoy/publish:test_files",  # keep
+    ],
+    embed = [":nativeclient"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/buildversion",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup",
+        "//packages/envoy/internal/catchup/catchuptest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsdial",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/positions",
+        "//packages/envoy/presence",
+        "//packages/envoy/publish",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# The tests of nativeclient_test's //go:build natslive files, in its build with that tag. Each starts
+# an in-process catch-up cluster, whose stores are under /dev/shm (StartCatchupCluster), and dials
+# it. A test's waits end a quarter of the binary's timeout before its deadline (testwait.Margin), so
+# every test of a shard must end within the other three quarters of its 60 s: on a CI leg's four
+# CPUs, running four tests at a time, each of twenty shards of about nine tests ends inside them,
+# and cpu:4 keeps the leg's other tests from taking those CPUs.
+# keep
+go_tagged_test(
+    name = "nativeclient_natslive_test",
+    of = "nativeclient_test",
+    deadline = 60,
+    shards = 20,
+    tag = "natslive",
+    tags = [
+        "cpu:4",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The tests of nativeclient_test's //go:build natslive_stamped files, in its build with that tag,
+# linked with _STAMPED_COMMIT stamped into buildversion's commit as an image build stamps one, which
+# NATIVECLIENT_TEST_STAMPED_COMMIT names to the test apart from the library. Each starts its NATS
+# server in the test process (internal/testnats), on localhost.
+# keep
+go_tagged_test(
+    name = "nativeclient_stamped_natslive_test",
+    of = "nativeclient_test",
+    deadline = 60,
+    env = {"NATIVECLIENT_TEST_STAMPED_COMMIT": _STAMPED_COMMIT},
+    tag = "natslive_stamped",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    x_defs = {"github.com/sjawhar/envoy/internal/buildversion.commit": _STAMPED_COMMIT},
+)
