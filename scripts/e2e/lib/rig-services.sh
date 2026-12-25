@@ -14,19 +14,35 @@ session_environment_names() {
 }
 
 start_docker_postgres() {
+  local address daemon=${DOCKER_HOST:-}
+  if [ -z "$daemon" ]; then
+    daemon=$(docker context inspect --format '{{.Endpoints.docker.Host}}') ||
+      fail "could not read the current Docker context's endpoint (docker context inspect), so the run cannot tell whether its Docker is on this machine"
+  fi
+  case ${daemon:-unix://} in
+    unix://*) ;;
+    *) fail "the Docker daemon is at $daemon, not a local socket: the run reaches its Postgres at the container's address on the Docker daemon's bridge network, which only a daemon on this machine routes here, so the run takes its daemon only through a local socket; use one (unset DOCKER_HOST, or a local docker context)" ;;
+  esac
   (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
   rig_postgres_creating=1
-  rig_postgres_id=$(docker run -d --name "$pg_container" --cpus 2 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
+  rig_postgres_id=$(docker run -d --name "$pg_container" --network bridge --cpus 2 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
     --env-file "$work/postgres.env" \
-    -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 -c pg_textsearch.compress_segments=off) ||
+    ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 -c pg_textsearch.compress_segments=off) ||
     fail "docker could not start $pg_container"
   [ -n "$rig_postgres_id" ] || fail "docker started $pg_container and answered no id"
   rig_postgres_creating=
-  port_pg=$(docker port "$rig_postgres_id" 5432/tcp | sed -n '1s/.*://p')
-  [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
   until_true "$rig_service_wait" "Postgres to accept TCP connections" docker exec "$rig_postgres_id" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
+  address=$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$rig_postgres_id") ||
+    fail "docker could not inspect $pg_container for its address on Docker's bridge network"
+  [ -n "$address" ] || fail "$pg_container has no address on Docker's bridge network"
+  address_answers "$address" 5432 ||
+    fail "$address:5432, $pg_container's address on Docker's bridge network, does not answer from this machine within 10 s: the run's clients reach Postgres there, so the run needs a Docker that shares this machine's network, a rootful Docker on this Linux machine"
   docker exec "$rig_postgres_id" createdb -U legion legion
-  pg_url="postgres://legion:$(cat "$work/postgres-password")@127.0.0.1:$port_pg"
+  pg_url="postgres://legion:$(cat "$work/postgres-password")@$address:5432"
+}
+
+address_answers() {
+  timeout 10 "$BASH" -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null
 }
 
 start_scratch_dispatch() {

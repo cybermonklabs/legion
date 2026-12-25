@@ -29,6 +29,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/testbridge"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -128,6 +129,7 @@ func newTestCA(t *testing.T) testCA {
 // are not empty and with initSQL run at its first start, and whose client runs clientImage.
 func newRigOn(t *testing.T, serverImage, clientImage, prepare, initSQL string) *rig {
 	t.Helper()
+	testbridge.RequireReaperOff(t)
 	ctx := context.Background()
 	net, err := network.New(ctx)
 	testcontainers.CleanupNetwork(t, net)
@@ -143,7 +145,9 @@ func newRigOn(t *testing.T, serverImage, clientImage, prepare, initSQL string) *
 		t.Helper()
 		req.Networks = []string{net.Name}
 		req.HostConfigModifier = limits
-		c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{ContainerRequest: req, Started: true})
+		request := testcontainers.GenericContainerRequest{ContainerRequest: req, Started: true}
+		require.NoError(t, testbridge.NoPublish().Customize(&request))
+		c, err := testcontainers.GenericContainer(ctx, request)
 		if removeVolumes {
 			testcontainers.CleanupContainer(t, c, testcontainers.RemoveVolumes(work, dump))
 		} else {

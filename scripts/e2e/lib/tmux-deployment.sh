@@ -18,11 +18,6 @@ drop_role_environment() {
 }
 
 start_postgres() {
-  if command -v docker >/dev/null; then
-    start_docker_postgres
-    rig_postgres="container $pg_container"
-    return 0
-  fi
   testpg_dir=$work/testpg
   port_pg=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') ||
     fail "python3 could not pick a loopback port for legion-testpg's cluster"
@@ -39,16 +34,6 @@ start_postgres() {
 start_nats() {
   local nats_version
   claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
-  if command -v docker >/dev/null; then
-    # shellcheck source-path=SCRIPTDIR source=nats-image.sh
-    . "$root/scripts/e2e/lib/nats-image.sh"
-    docker run -d --name "$nats_container" --cpus 1 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null
-    port_nats=$(docker port "$nats_container" 4222/tcp | sed -n '1s/.*://p')
-    [ -n "$port_nats" ] || fail "docker assigned NATS no host port"
-    until_true "$rig_service_wait" "NATS to be ready" sh -c "docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
-    rig_nats="container $nats_container ($nats_image)"
-    return 0
-  fi
   nats_version=$(GOWORK=off go -C "$root/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
     fail "go list could not read the nats-server version packages/envoy/go.mod pins"
   [ -n "$nats_version" ] || fail "go list read no nats-server version from packages/envoy/go.mod"
@@ -63,10 +48,6 @@ start_nats() {
 }
 
 stop_rig_services() {
-  if command -v docker >/dev/null; then
-    docker rm -f -v "$pg_container" "$nats_container" >/dev/null 2>&1 || true
-    return 0
-  fi
   if [ -n "$testpg_dir" ]; then
     LEGION_TESTPG_DIR="$testpg_dir" legion-testpg stop >>"$evidence/logs/postgres.log" 2>&1 ||
       printf "legion-testpg could not stop the run's Postgres in %s; see %s\n" "$testpg_dir" "$evidence/logs/postgres.log" >&2

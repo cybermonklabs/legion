@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -19,9 +20,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/containerhelper/containerlog"
 	"github.com/sjawhar/envoy/internal/eventstoreimage/helper"
+	"github.com/sjawhar/envoy/internal/testbridge"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testpg"
-	"github.com/sjawhar/envoy/internal/testport"
 )
 
 const Image = "docker.io/clickhouse/clickhouse-server:26.8.34.13@sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779"
@@ -43,7 +43,12 @@ const (
 
 const keeperConfigPath = "/etc/clickhouse-keeper/keeper.xml"
 
-const readerPort = "4195/tcp"
+const (
+	natsPort             = "4222"
+	clickHouseHTTPPort   = "8123"
+	clickHouseNativePort = "9000"
+	readerPort           = "4195"
+)
 
 const (
 	clickHouseNanoCPUs = 2_000_000_000
@@ -56,7 +61,7 @@ const (
 	readerMemory       = 256 << 20
 )
 
-const startDeadline = 3 * time.Minute
+const startDeadline = 60 * time.Second
 
 const stopGrace = 90 * time.Second
 
@@ -81,14 +86,12 @@ func start(ctx context.Context, args helper.StartArgs, log *os.File) (helper.Sta
 		return startStore(ctx, args)
 	case helper.KindReader:
 		return startReader(ctx, args, log)
-	case helper.KindPostgres:
-		return startPostgres(ctx, args)
 	}
-	return helper.StartReply{}, nil, fmt.Errorf("a start runs a %s, a %s or a %s, not %q", helper.KindStore, helper.KindReader, helper.KindPostgres, args.Kind)
+	return helper.StartReply{}, nil, fmt.Errorf("a start runs a %s or a %s, not %q", helper.KindStore, helper.KindReader, args.Kind)
 }
 
 func act(ctx context.Context, args helper.StartArgs) (helper.StartReply, error) {
-	ctr, err := actedOn(args)
+	ctr, bridge, err := actedOn(args)
 	if err != nil {
 		return helper.StartReply{}, err
 	}
@@ -99,10 +102,10 @@ func act(ctx context.Context, args helper.StartArgs) (helper.StartReply, error) 
 	case helper.ActionKill:
 		return helper.StartReply{}, kill(ctx, ctr)
 	case helper.ActionStart:
-		if _, err := startRetrying("the "+args.What(), func() (struct{}, error) { return struct{}{}, ctr.Start(ctx) }); err != nil {
+		if err := ctr.Start(ctx); err != nil {
 			return helper.StartReply{}, err
 		}
-		server, err := serverAddresses(ctx, args.Server, ctr)
+		server, err := serverAddresses(ctx, args.Server, ctr, bridge)
 		if err != nil {
 			return helper.StartReply{}, err
 		}
@@ -111,31 +114,31 @@ func act(ctx context.Context, args helper.StartArgs) (helper.StartReply, error) 
 	return helper.StartReply{}, fmt.Errorf("an action is %s, %s or %s, not %q", helper.ActionStop, helper.ActionKill, helper.ActionStart, args.Action)
 }
 
-func actedOn(args helper.StartArgs) (*testcontainers.DockerContainer, error) {
+func actedOn(args helper.StartArgs) (*testcontainers.DockerContainer, *testcontainers.DockerNetwork, error) {
 	stores.Lock()
 	defer stores.Unlock()
 	switch args.Kind {
 	case helper.KindStore:
 		store, ok := stores.byID[args.Store]
 		if !ok {
-			return nil, fmt.Errorf("no store %s of this process runs, so it has no server to %s", args.Store, args.Action)
+			return nil, nil, fmt.Errorf("no store %s of this process runs, so it has no server to %s", args.Store, args.Action)
 		}
 		ctr, ok := store.servers[args.Server]
 		if !ok {
-			return nil, fmt.Errorf("the store %s has no server %q", args.Store, args.Server)
+			return nil, nil, fmt.Errorf("the store %s has no server %q", args.Store, args.Server)
 		}
-		return ctr, nil
+		return ctr, store.network, nil
 	case helper.KindReader:
 		if args.Action != helper.ActionKill {
-			return nil, fmt.Errorf("a reader takes a %s alone, not a %s: one killed is started anew", helper.ActionKill, args.Action)
+			return nil, nil, fmt.Errorf("a reader takes a %s alone, not a %s: one killed is started anew", helper.ActionKill, args.Action)
 		}
 		ctr, ok := stores.readers[args.Store]
 		if !ok {
-			return nil, fmt.Errorf("no reader %s of this process runs, so it has none to kill", args.Store)
+			return nil, nil, fmt.Errorf("no reader %s of this process runs, so it has none to kill", args.Store)
 		}
-		return ctr, nil
+		return ctr, nil, nil
 	}
-	return nil, fmt.Errorf("an action is done to a %s's server or to a %s, not to a %q", helper.KindStore, helper.KindReader, args.Kind)
+	return nil, nil, fmt.Errorf("an action is done to a %s's server or to a %s, not to a %q", helper.KindStore, helper.KindReader, args.Kind)
 }
 
 func kill(ctx context.Context, ctr *testcontainers.DockerContainer) error {
@@ -162,29 +165,6 @@ func limited(nanoCPUs, memory int64) func(*container.HostConfig) {
 		host.NanoCPUs = nanoCPUs
 		host.Memory = memory
 	}
-}
-
-func startRetrying[S any](what string, start func() (S, error)) (S, error) {
-	var started S
-	attempt := 0
-	err := testport.RetryAddressInUse(func() error {
-		attempt++
-		var err error
-		started, err = start()
-		if testport.AddressInUse(err) {
-			fmt.Fprintf(os.Stderr, "eventstoreimage: start %s, attempt %d: Docker refused a host port it picked as in use: %v\n", what, attempt, err)
-		}
-		return err
-	})
-	return started, err
-}
-
-func removedOnFailure[C testcontainers.Container](ctr C, err error) (C, error) {
-	if err != nil {
-		var none C
-		return none, errors.Join(err, testcontainers.TerminateContainer(ctr))
-	}
-	return ctr, nil
 }
 
 func startStore(ctx context.Context, args helper.StartArgs) (helper.StartReply, func() error, error) {
@@ -214,36 +194,37 @@ func startStore(ctx context.Context, args helper.StartArgs) (helper.StartReply, 
 	fail := func(err error) (helper.StartReply, func() error, error) {
 		return helper.StartReply{}, nil, errors.Join(err, remove())
 	}
-	natsContainer, err := startRetrying("the store's NATS", func() (*tcnats.NATSContainer, error) {
-		return removedOnFailure(tcnats.Run(ctx, cmp.Or(args.NATSImage, testnats.HubImage), network.WithNetwork([]string{natsAlias}, bridge),
-			tcnats.WithConfigFile(strings.NewReader(args.NATSConfig)),
-			testcontainers.WithHostConfigModifier(limited(natsNanoCPUs, natsMemory))))
-	})
+	natsContainer, err := tcnats.Run(ctx, cmp.Or(args.NATSImage, testnats.HubImage), network.WithNetwork([]string{natsAlias}, bridge),
+		tcnats.WithConfigFile(strings.NewReader(args.NATSConfig)),
+		testcontainers.WithHostConfigModifier(limited(natsNanoCPUs, natsMemory)),
+		testbridge.NoPublish(),
+		testcontainers.WithWaitStrategy(wait.ForLog("Server is ready")))
 	started = append(started, natsContainer)
 	if err != nil {
 		return fail(fmt.Errorf("start the store's NATS: %w", err))
 	}
+	natsAddress, err := testbridge.Address(ctx, natsContainer, bridge.Name)
+	if err != nil {
+		return fail(fmt.Errorf("read the store's NATS address: %w", err))
+	}
 	reply := helper.StartReply{
 		ID:                bridge.ID,
-		NetworkNATSURL:    "nats://" + net.JoinHostPort(natsAlias, "4222"),
-		NetworkClickHouse: net.JoinHostPort(clickHouseAlias, "9000"),
-	}
-	if reply.NATSURL, err = natsContainer.ConnectionString(ctx); err != nil {
-		return fail(fmt.Errorf("read the store's NATS address: %w", err))
+		NATSURL:           "nats://" + net.JoinHostPort(natsAddress, natsPort),
+		NetworkNATSURL:    "nats://" + net.JoinHostPort(natsAlias, natsPort),
+		NetworkClickHouse: net.JoinHostPort(clickHouseAlias, clickHouseNativePort),
 	}
 	names := []string{clickHouseAlias}
 	if replicated {
 		names = replicaNames
-		keeper, err := startRetrying("the store's Keeper", func() (*testcontainers.DockerContainer, error) {
-			return removedOnFailure(testcontainers.Run(ctx, cmp.Or(args.ClickHouseImage, Image),
-				network.WithNetwork([]string{keeperAlias}, bridge),
-				testcontainers.WithFiles(testcontainers.ContainerFile{Reader: strings.NewReader(args.KeeperConfig), ContainerFilePath: keeperConfigPath, FileMode: 0o644}),
-				testcontainers.WithEntrypoint("/usr/bin/clickhouse"),
-				testcontainers.WithCmd("keeper", "--config-file="+keeperConfigPath),
-				testcontainers.WithHostConfigModifier(limited(keeperNanoCPUs, keeperMemory)),
-				testcontainers.WithWaitStrategy(wait.ForExec([]string{"bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9181 && printf ruok >&3 && grep -q imok <&3"}).WithStartupTimeout(startDeadline)),
-			))
-		})
+		keeper, err := testcontainers.Run(ctx, cmp.Or(args.ClickHouseImage, Image),
+			network.WithNetwork([]string{keeperAlias}, bridge),
+			testcontainers.WithFiles(testcontainers.ContainerFile{Reader: strings.NewReader(args.KeeperConfig), ContainerFilePath: keeperConfigPath, FileMode: 0o644}),
+			testcontainers.WithEntrypoint("/usr/bin/clickhouse"),
+			testcontainers.WithCmd("keeper", "--config-file="+keeperConfigPath),
+			testcontainers.WithHostConfigModifier(limited(keeperNanoCPUs, keeperMemory)),
+			testbridge.NoPublish(),
+			testcontainers.WithWaitStrategy(wait.ForExec([]string{"bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9181 && printf ruok >&3 && grep -q imok <&3"}).WithStartupTimeout(startDeadline)),
+		)
 		started = append(started, keeper)
 		if err != nil {
 			return fail(fmt.Errorf("start the store's Keeper: %w", err))
@@ -256,7 +237,7 @@ func startStore(ctx context.Context, args helper.StartArgs) (helper.StartReply, 
 		if err != nil {
 			return fail(fmt.Errorf("start the store's ClickHouse %s: %w", name, err))
 		}
-		addresses, err := serverAddresses(ctx, name, server)
+		addresses, err := serverAddresses(ctx, name, server, bridge)
 		if err != nil {
 			return fail(err)
 		}
@@ -271,42 +252,67 @@ func startStore(ctx context.Context, args helper.StartArgs) (helper.StartReply, 
 }
 
 func startServer(ctx context.Context, args helper.StartArgs, bridge *testcontainers.DockerNetwork, name string, replicated bool) (*testcontainers.DockerContainer, error) {
-	return startRetrying("the store's ClickHouse "+name, func() (*testcontainers.DockerContainer, error) {
-		aliases := []string{name}
-		env := map[string]string{"CLICKHOUSE_SKIP_USER_SETUP": "1"}
-		files := []testcontainers.ContainerFile{
-			{Reader: strings.NewReader(args.ServerConfig), ContainerFilePath: "/etc/clickhouse-server/config.d/legion.xml", FileMode: 0o644},
-			{Reader: strings.NewReader(args.UsersConfig), ContainerFilePath: "/etc/clickhouse-server/users.d/legion.xml", FileMode: 0o644},
-		}
-		options := []testcontainers.ContainerCustomizer{}
-		if replicated {
-			aliases = append(aliases, clickHouseAlias)
-			env[replicaEnv] = name
-			files = append(files, testcontainers.ContainerFile{Reader: strings.NewReader(args.ReplicaConfig), ContainerFilePath: replicaConfigPath, FileMode: 0o644})
-			options = append(options, testcontainers.WithConfigModifier(func(config *container.Config) { config.Hostname = name }))
-		}
-		options = append(options,
-			network.WithNetwork(aliases, bridge),
-			testcontainers.WithEnv(env),
-			testcontainers.WithFiles(files...),
-			testcontainers.WithExposedPorts("8123/tcp", "9000/tcp"),
-			testcontainers.WithHostConfigModifier(limited(clickHouseNanoCPUs, cmp.Or(args.ClickHouseMemory, clickHouseMemory))),
-			testcontainers.WithWaitStrategy(wait.ForHTTP("/ping").WithPort("8123/tcp").WithStartupTimeout(startDeadline)),
-		)
-		return removedOnFailure(testcontainers.Run(ctx, cmp.Or(args.ClickHouseImage, Image), options...))
-	})
+	aliases := []string{name}
+	env := map[string]string{"CLICKHOUSE_SKIP_USER_SETUP": "1"}
+	files := []testcontainers.ContainerFile{
+		{Reader: strings.NewReader(args.ServerConfig), ContainerFilePath: "/etc/clickhouse-server/config.d/legion.xml", FileMode: 0o644},
+		{Reader: strings.NewReader(args.UsersConfig), ContainerFilePath: "/etc/clickhouse-server/users.d/legion.xml", FileMode: 0o644},
+	}
+	options := []testcontainers.ContainerCustomizer{}
+	if replicated {
+		aliases = append(aliases, clickHouseAlias)
+		env[replicaEnv] = name
+		files = append(files, testcontainers.ContainerFile{Reader: strings.NewReader(args.ReplicaConfig), ContainerFilePath: replicaConfigPath, FileMode: 0o644})
+		options = append(options, testcontainers.WithConfigModifier(func(config *container.Config) { config.Hostname = name }))
+	}
+	options = append(options,
+		network.WithNetwork(aliases, bridge),
+		testcontainers.WithEnv(env),
+		testcontainers.WithFiles(files...),
+		testcontainers.WithHostConfigModifier(limited(clickHouseNanoCPUs, cmp.Or(args.ClickHouseMemory, clickHouseMemory))),
+		testbridge.NoPublish(),
+	)
+	return testcontainers.Run(ctx, cmp.Or(args.ClickHouseImage, Image), options...)
 }
 
-func serverAddresses(ctx context.Context, name string, server *testcontainers.DockerContainer) (helper.Server, error) {
-	addresses := helper.Server{Name: name}
-	var err error
-	if addresses.URL, err = server.PortEndpoint(ctx, "8123/tcp", "http"); err != nil {
+func serverAddresses(ctx context.Context, name string, server *testcontainers.DockerContainer, bridge *testcontainers.DockerNetwork) (helper.Server, error) {
+	address, err := testbridge.Address(ctx, server, bridge.Name)
+	if err != nil {
 		return helper.Server{}, fmt.Errorf("read the address of the store's ClickHouse %s: %w", name, err)
 	}
-	if addresses.Native, err = server.PortEndpoint(ctx, "9000/tcp", ""); err != nil {
-		return helper.Server{}, fmt.Errorf("read the native address of the store's ClickHouse %s: %w", name, err)
+	addresses := helper.Server{
+		Name:   name,
+		URL:    "http://" + net.JoinHostPort(address, clickHouseHTTPPort),
+		Native: net.JoinHostPort(address, clickHouseNativePort),
+	}
+	if err := awaitPing(ctx, addresses.URL+"/ping"); err != nil {
+		return helper.Server{}, fmt.Errorf("start the store's ClickHouse %s: %w", name, err)
 	}
 	return addresses, nil
+}
+
+func awaitPing(ctx context.Context, url string) error {
+	ctx, cancel := context.WithTimeout(ctx, startDeadline)
+	defer cancel()
+	for {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return err
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err == nil {
+			_ = response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				return nil
+			}
+			err = fmt.Errorf("answered %s", response.Status)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s answered no 200 within %s: %w", url, startDeadline, err)
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
 }
 
 func removeNetwork(bridge *testcontainers.DockerNetwork) error {
@@ -331,6 +337,7 @@ func startReader(ctx context.Context, args helper.StartArgs, log *os.File) (help
 		testcontainers.WithLogConsumers(containerlog.To(log)),
 		testcontainers.WithEnv(args.Env),
 	}
+	var bridge *testcontainers.DockerNetwork
 	if args.Store != "" {
 		stores.Lock()
 		store, ok := stores.byID[args.Store]
@@ -338,23 +345,24 @@ func startReader(ctx context.Context, args helper.StartArgs, log *os.File) (help
 		if !ok {
 			return helper.StartReply{}, nil, fmt.Errorf("no store %s of this process runs, so its reader has no network to join", args.Store)
 		}
-		options = append(options, network.WithNetwork([]string{"reader"}, store.network), testcontainers.WithExposedPorts(readerPort))
+		bridge = store.network
+		options = append(options, network.WithNetwork([]string{"reader"}, bridge))
 	} else {
 		host = func(hostConfig *container.HostConfig) {
 			limited(readerNanoCPUs, readerMemory)(hostConfig)
 			hostConfig.NetworkMode = "host"
 		}
 	}
-	options = append(options, testcontainers.WithHostConfigModifier(host))
+	options = append(options, testcontainers.WithHostConfigModifier(host), testbridge.NoPublish())
 	image := cmp.Or(args.ReaderImage, ReaderImage)
-	reader, err := startRetrying("the reader's container from "+image, func() (*testcontainers.DockerContainer, error) {
-		return removedOnFailure(testcontainers.Run(ctx, image, options...))
-	})
+	reader, err := testcontainers.Run(ctx, image, options...)
 	reply := helper.StartReply{}
 	if err == nil {
 		reply.ID = reader.GetContainerID()
-		if args.Store != "" {
-			reply.Address, err = reader.PortEndpoint(ctx, readerPort, "")
+		if bridge != nil {
+			var address string
+			address, err = testbridge.Address(ctx, reader, bridge.Name)
+			reply.Address = net.JoinHostPort(address, readerPort)
 		}
 	}
 	if err != nil {
@@ -369,26 +377,4 @@ func startReader(ctx context.Context, args helper.StartArgs, log *os.File) (help
 		stores.Unlock()
 		return testcontainers.TerminateContainer(reader)
 	}, nil
-}
-
-var postgresCommand = []string{
-	"postgres",
-	"-c", "max_connections=1255",
-	"-c", "max_prepared_transactions=10",
-	"-c", "shared_preload_libraries=pg_textsearch",
-	"-c", "pg_textsearch.compress_segments=off",
-}
-
-func startPostgres(ctx context.Context, args helper.StartArgs) (helper.StartReply, func() error, error) {
-	image, err := testpg.ImageFor(args.PostgresImage)
-	if err != nil {
-		return helper.StartReply{}, nil, err
-	}
-	server, err := startRetrying("Postgres from "+image, func() (testpg.Server, error) {
-		return testpg.StartContainer(ctx, image, postgresCommand...)
-	})
-	if err != nil {
-		return helper.StartReply{}, nil, err
-	}
-	return helper.StartReply{ID: server.ID, PostgresURL: server.URL}, server.Remove, nil
 }

@@ -18,10 +18,13 @@ import (
 func serverOf(release string) (string, error) {
 	name := "TESTNATS_SERVER_" + strings.ReplaceAll(release, ".", "_")
 	binary := os.Getenv(name)
-	if binary == "" || filepath.IsAbs(binary) {
-		return binary, nil
+	if binary == "" {
+		return "", fmt.Errorf("%s names no nats-server %s: set it to the absolute path of that release's nats-server, as a target's nats_servers tool does (bazel/tools/defs.bzl)", name, release)
 	}
-	return "", fmt.Errorf("%s must name an absolute path to nats-server, got %q", name, binary)
+	if !filepath.IsAbs(binary) {
+		return "", fmt.Errorf("%s must name an absolute path to nats-server, got %q", name, binary)
+	}
+	return binary, nil
 }
 
 const processReadyTimeout = time.Minute

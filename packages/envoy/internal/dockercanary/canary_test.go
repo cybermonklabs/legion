@@ -15,7 +15,10 @@ import (
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/sjawhar/envoy/internal/testbridge"
 )
 
 const (
@@ -35,41 +38,60 @@ func image(t *testing.T, variable string) string {
 	if reference == "" {
 		t.Fatalf("%s names no image: the target declares it (bazel/sh/defs.bzl, images)", variable)
 	}
+	testbridge.RequireReaperOff(t)
 	return reference
 }
 
 func start(t *testing.T) (testcontainers.Container, string) {
 	t.Helper()
+	return serve(t, image(t, declaredEnv), testbridge.DefaultBridge)
+}
+
+func serve(t *testing.T, reference, on string, options ...testcontainers.ContainerCustomizer) (testcontainers.Container, string) {
+	t.Helper()
 	ctx := t.Context()
-	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		Started: true,
-		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        image(t, declaredEnv),
-			Cmd:          []string{"sh", "-c", `trap 'exit 0' TERM; httpd -f -p 80 -h /etc & wait`},
-			ExposedPorts: []string{"80/tcp"},
-			WaitingFor:   wait.ForListeningPort("80/tcp").WithStartupTimeout(time.Minute),
-		},
-	})
+	started, err := testcontainers.Run(ctx, reference, append(options,
+		testcontainers.WithCmd("sh", "-c", `trap 'exit 0' TERM; httpd -f -p 80 -h /etc & wait`),
+		testcontainers.WithExposedPorts("80/tcp"),
+		testbridge.NoPublish(),
+		testcontainers.WithWaitStrategyAndDeadline(time.Minute, wait.ForExec([]string{"wget", "-q", "-O", "/dev/null", "http://127.0.0.1/hostname"})),
+	)...)
+	t.Cleanup(func() { _ = testcontainers.TerminateContainer(started) })
 	if err != nil {
 		t.Fatalf("start the declared image: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(context.WithoutCancel(ctx)) })
-	endpoint, err := container.PortEndpoint(ctx, "80/tcp", "http")
+	address, err := testbridge.Address(ctx, started, on)
 	if err != nil {
-		t.Fatalf("read the published port: %v", err)
+		t.Fatalf("read the container's address on the Docker network %s: %v", on, err)
 	}
-	return container, endpoint
+	return started, "http://" + net.JoinHostPort(address, "80")
 }
 
-func TestTheDeclaredImageStartsAndItsPublishedPortAnswers(t *testing.T) {
-	_, endpoint := start(t)
+func requireNoPublish(t *testing.T, started testcontainers.Container) {
+	t.Helper()
+	info, err := started.Inspect(t.Context())
+	if err != nil {
+		t.Fatalf("inspect the declared image's container: %v", err)
+	}
+	if len(info.HostConfig.PortBindings) != 0 {
+		t.Errorf("the container asked Docker to publish %v: a container a test starts publishes no port (testbridge.NoPublish)", info.HostConfig.PortBindings)
+	}
+	for port, bindings := range info.NetworkSettings.Ports {
+		if len(bindings) != 0 {
+			t.Errorf("Docker published the container's %s on %v: a container a test starts publishes no port (testbridge.NoPublish)", port, bindings)
+		}
+	}
+}
+
+func requireAnswers(t *testing.T, endpoint string) {
+	t.Helper()
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, endpoint+"/hostname", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		t.Fatalf("read %s, the port Docker published: %v", endpoint, err)
+		t.Fatalf("read %s, the container's address on its network: %v", endpoint, err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if _, err := io.ReadAll(response.Body); err != nil {
@@ -80,14 +102,29 @@ func TestTheDeclaredImageStartsAndItsPublishedPortAnswers(t *testing.T) {
 	}
 }
 
+func TestTheDeclaredImageStartsAndAnswersAtItsBridgeAddress(t *testing.T) {
+	started, endpoint := start(t)
+	requireNoPublish(t, started)
+	requireAnswers(t, endpoint)
+}
+
+func TestTheDeclaredImageAnswersAtItsAddressOnANetworkOfTheTestsOwn(t *testing.T) {
+	reference := image(t, declaredEnv)
+	bridge, err := network.New(t.Context())
+	if err != nil {
+		t.Fatalf("make a Docker network of the test's own: %v", err)
+	}
+	t.Cleanup(func() { _ = bridge.Remove(context.Background()) })
+	started, endpoint := serve(t, reference, bridge.Name, network.WithNetwork([]string{"server"}, bridge))
+	requireNoPublish(t, started)
+	requireAnswers(t, endpoint)
+}
+
 func TestAnImageNoTargetDeclaredCannotStart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	reference := image(t, undeclaredEnv)
-	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		Started:          true,
-		ContainerRequest: testcontainers.ContainerRequest{Image: reference},
-	})
+	container, err := testcontainers.Run(ctx, reference, testbridge.NoPublish())
 	if err == nil {
 		_ = container.Terminate(context.WithoutCancel(ctx))
 		t.Fatalf("started %s, which no target declared: this Docker pulls, so an image outside the test's inputs decides its result", reference)
@@ -250,19 +287,15 @@ func listen(t *testing.T) string {
 
 func sleeper(t *testing.T, modify func(*container.HostConfig)) testcontainers.Container {
 	t.Helper()
-	ctx := t.Context()
-	started, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		Started: true,
-		ContainerRequest: testcontainers.ContainerRequest{
-			Image:              image(t, declaredEnv),
-			Cmd:                []string{"sh", "-c", `trap 'exit 0' TERM; sleep 600 & wait`},
-			HostConfigModifier: modify,
-		},
-	})
+	started, err := testcontainers.Run(t.Context(), image(t, declaredEnv),
+		testcontainers.WithCmd("sh", "-c", `trap 'exit 0' TERM; sleep 600 & wait`),
+		testcontainers.WithHostConfigModifier(modify),
+		testbridge.NoPublish(),
+	)
+	t.Cleanup(func() { _ = testcontainers.TerminateContainer(started) })
 	if err != nil {
 		t.Fatalf("start the declared image: %v", err)
 	}
-	t.Cleanup(func() { _ = started.Terminate(context.WithoutCancel(ctx)) })
 	return started
 }
 

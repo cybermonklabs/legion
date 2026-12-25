@@ -59,11 +59,7 @@ issue_worker_live() {
 }
 claim_token() { printf 'legion-%s-%s-%s' "${project,,}" "${1,,}" "$2"; }
 db_value() {
-  if command -v docker >/dev/null; then
-    docker exec "$pg_container" psql -U legion -d legion -tAc "$1"
-  else
-    psql -X -w -tAq "$pg_url/legion?sslmode=disable" -c "$1"
-  fi
+  psql -X -w -tAq "$pg_url/legion?sslmode=disable" -c "$1"
 }
 
 

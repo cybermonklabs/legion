@@ -48,8 +48,6 @@ profile_agent="$omp_home/.omp/profiles/$profile/agent"
 repo="sjawhar/legion-smoke"
 deployment_tag="legion-e2ewp"
 deployment_label="the workflow production proof (scripts/e2e/workflow-production.sh), $operation"
-pg_container="legion-e2ewp-pg-$$"
-nats_container="legion-e2ewp-nats-$$"
 proof_name="workflow production $operation"
 [ "$operation" = controls ] || proof_name+=" rehearsal"
 release_variable=WORKFLOW_PRODUCTION_RELEASE_TREE
@@ -354,12 +352,7 @@ project_issues() {
     jq -e 'select((.issues | type) == "array" and .total == (.issues | length)) | .issues'
 }
 scratch_psql() {
-  local -a args=(-X -w -Atq -v ON_ERROR_STOP=1 -v "issue=$issue_adopted")
-  if command -v docker >/dev/null; then
-    docker exec -i "$pg_container" psql "${args[@]}" -U legion -d "$1"
-  else
-    psql "${args[@]}" "$pg_url/$1?sslmode=disable"
-  fi
+  psql -X -w -Atq -v ON_ERROR_STOP=1 -v "issue=$issue_adopted" "$pg_url/$1?sslmode=disable"
 }
 
 subset_receipts() {
@@ -715,9 +708,8 @@ controls_mode() {
       fail "$checked_host"
     dsn=$LEGION_TEST_PG_DSN
   else
-    command -v docker >/dev/null || command -v legion-testpg >/dev/null ||
-      fail "the controls need an isolated LEGION_TEST_PG_DSN, Docker or legion-testpg"
-    (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/postgres-password")
+    command -v legion-testpg >/dev/null ||
+      fail "the controls need an isolated LEGION_TEST_PG_DSN, or legion-testpg on PATH to make one: with LEGION_TEST_PG_DSN unset, their Postgres is a private cluster of legion-testpg's, which a Legion pod has on PATH. Elsewhere, put packages/daemon/docker/legion-testpg on PATH and set PGBIN to a PostgreSQL 18 bin directory with pgvector and pg_textsearch, such as the directory of the Bazel-fetched //bazel/postgres:bin_postgres"
     start_postgres
     dsn="$pg_url/postgres?sslmode=disable"
   fi

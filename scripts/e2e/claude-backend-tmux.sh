@@ -161,8 +161,6 @@ repo="sjawhar/legion-smoke"
 deployment_tag="legion-e2ecc"
 deployment_label="the Claude Code test deployment (scripts/e2e/claude-backend-tmux.sh)"
 claude_model=claude-sonnet-5
-pg_container="legion-e2ecc-pg-$$"
-nats_container="legion-e2ecc-nats-$$"
 pg_url=
 testpg_dir=
 nats_pid=
@@ -668,11 +666,9 @@ refuse_leftovers legion-e2ecc
 for tool in go jq curl python3 tmux bun mise gh jj; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 
 
-if ! command -v docker >/dev/null; then
-  command -v legion-testpg >/dev/null ||
-    fail "neither docker nor legion-testpg is on PATH: the rig's Postgres and NATS are docker containers, or, with no docker, a cluster of legion-testpg's and the nats-server packages/envoy pins, built for the run"
-  command -v psql >/dev/null || fail "psql is required with no docker: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"
-fi
+command -v legion-testpg >/dev/null ||
+  fail "legion-testpg is not on PATH: the rig's Postgres is a private cluster of legion-testpg's, which a Legion pod has on PATH. Elsewhere, put packages/daemon/docker/legion-testpg on PATH and set PGBIN to a PostgreSQL 18 bin directory with pgvector and pg_textsearch, such as the directory of the Bazel-fetched //bazel/postgres:bin_postgres"
+command -v psql >/dev/null || fail "psql is required: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"
 command -v claude >/dev/null || command -v npm >/dev/null ||
   fail "neither claude nor npm is on PATH: with no claude the run installs the Claude Code $claude_code_pin pins with npm ci"
 command -v agent-secrets >/dev/null || fail "agent-secrets, the secrets broker's client every role's token_command runs, is required"
@@ -757,9 +753,8 @@ begin rig
   head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/dispatch-token" &&
   printf 'Authorization: Bearer %s\n' "$(cat "$work/dispatch-token")" >"$work/dispatch-auth-header" &&
   printf 'X-Dispatch-User: %s\n' "$proof_human_user" >"$work/dispatch-human-header" &&
-  head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/operator-token" &&
-  head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/postgres-password")
-chmod 0600 "$work"/*token "$work"/*-header "$work/postgres-password"
+  head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/operator-token")
+chmod 0600 "$work"/*token "$work"/*-header
 (cd "$root/packages/daemon" && go build -o "$work/legion" ./cmd/legion && go build -o "$work/legiond" ./cmd/legiond)
 (cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -tags testhooks -o "$work/envoy-dispatch" ./cmd/dispatch &&
   go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)

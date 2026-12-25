@@ -12,22 +12,18 @@ one it never opened — a child process's, or a raw `nats.Connect` — it record
 `InProcessURL` and `InProcessJetStream` take a server of a second pool, of servers embedded in the test process, with the same reset and leak check.
 A test holds one pooled server of either pool: a second take, by the test or one of its subtests, fails at once.
 `StartNkeyAuthorizedInProcess` and `StartNkeyAuthorizedUsersInProcess` start a test-owned embedded server, with each NKey user's permissions, and `StartAnnouncing` one whose clients read another version as its own, for a test whose subject is only the version a server reports.
-`testnats.Main` shuts down the in-process servers and ends the image helper, which removes the containers tests left, when the binary ends; the service's servers stop when svcinit stops them, after the tests.
+`testnats.Main` shuts down the in-process servers and ends the image helper, which stops the servers tests left, when the binary ends; the service's servers stop when svcinit stops them, after the tests.
 
 `URL`'s pool is the servers `LEGION_TEST_NATS_URLS` and `LEGION_TEST_NATS_MONITOR_URLS` name, comma-separated in the same order: nats-server 2.15.4 with JetStream, which the target's service starts before the tests and stops after (`bazel/go/services.bzl`).
 A target whose tests take the pool one at a time names `nats_jetstream`, one server; one whose tests hold servers at once names `nats_jetstream_pool`, eight, and each test still holds one server alone.
 A `go test` outside Bazel names one running server in `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` instead; with no variable set, `URL` fails the test, naming the services.
 A test whose subject is a published release itself takes `StartContainer(t, release, users...)`: 2.15.4 (`testnats.Release`, the clustered hub's) or 2.10.29.
-Those containers run through the Testcontainers NATS module in one helper process per test binary, `//packages/envoy/internal/testnats/cmd/natsimage`, which the target holds in its `data` and names in `LEGION_TEST_NATS_IMAGE_HELPER`; it owns their start, its wait, their ports, their logs and their removal, and takes each release's image from `LEGION_TEST_NATS_IMAGE_<release>` when a target sets it.
-The helper keeps Testcontainers initialization out of the daemon binaries that spawn copies of themselves.
-Both `testnats_container_test` and `daemon_nats_grant_servers_test` are `requires-docker` targets.
-They load `//bazel/images:ci_nats_2_15_4_alpine` and give the helper its loaded tag in `LEGION_TEST_NATS_IMAGE_2_15_4`.
-They stay sandboxed and cacheable but use the runner's network namespace so they can reach Docker and the containers it starts.
-Where `TESTNATS_SERVER_<release>` (dots as underscores) names a release's nats-server binary by absolute path, the helper runs that binary as a process instead, with the same JetStream, trace, monitoring endpoint and configuration, and needs no Docker.
-`//packages/envoy/internal/testnats/cmd/natsimage:natsimage_test` exercises process mode with the 2.15.4 release tarball's nats-server, the bytes the `nats:2.15.4` and `nats:2.15.4-alpine` images carry.
-The build Job of `scripts/e2e/daemon-go-job.sh`, which has no Docker, runs the daemon's grant tests in process mode.
-The helper reads both listener URLs from the server's structured ports file.
-That Job sets `LEGION_TEST_NATS_IMAGE_HELPER` to `natsimage` relative to `RUNFILES_DIR`.
+That release's nats-server runs as a process of one helper per test binary, `//packages/envoy/internal/testnats/cmd/natsimage`, which the target holds in its `data` and names in `LEGION_TEST_NATS_IMAGE_HELPER`; it owns each server's start, its wait, its ports, its log and its stop.
+The helper runs the nats-server binary that `TESTNATS_SERVER_<release>` (dots as underscores) names by absolute path, with JetStream, its debug and protocol trace, a monitoring endpoint and the test's configuration, on loopback ports the server chooses, and reads both listener URLs from the server's ports file.
+Where that variable is unset or empty, the helper refuses the start, naming the variable, and starts nothing.
+`daemon_nats_grant_servers_test` names the `nats_servers` tool, which sets `TESTNATS_SERVER_2_10_29` and `TESTNATS_SERVER_2_15_4` to the nats-server binaries Bazel declares (`bazel/tools/defs.bzl`), so the target needs no Docker.
+A `go test` outside Bazel builds the helper (`go -C packages/envoy build -o <path> ./internal/testnats/cmd/natsimage`), names that absolute path in `LEGION_TEST_NATS_IMAGE_HELPER`, and sets `TESTNATS_SERVER_<release>` to that release's nats-server.
+The build Job of `scripts/e2e/daemon-go-job.sh`, which has no Docker, runs the daemon's grant tests on a helper of its own that serves the same protocol with the nats-server it builds, and names it in `LEGION_TEST_NATS_IMAGE_HELPER` relative to `RUNFILES_DIR` (`scripts/e2e/docs/daemon-go-job.md`).
 
 A test that needs a NATS server with no JetStream, such as a Bun suite that reads `LEGION_TEST_NATS_URL`, names the `nats` service (`services = ["nats"]`): nats-server 2.15.4.
 The `nats` service gives the test `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`; `nats_jetstream` and `nats_jetstream_pool` give `LEGION_TEST_NATS_URLS` and `LEGION_TEST_NATS_MONITOR_URLS`.

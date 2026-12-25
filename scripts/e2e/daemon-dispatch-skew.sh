@@ -154,6 +154,16 @@ if [ "$job" = true ]; then
   case $status in 1) exit 1 ;; 2) exit 2 ;; *) exit 3 ;; esac
 fi
 
+docker_daemon=${DOCKER_HOST:-}
+if [ -z "$docker_daemon" ]; then
+  docker_daemon=$(docker context inspect --format '{{.Endpoints.docker.Host}}') ||
+    die "could not read the current Docker context's endpoint (docker context inspect), so the run cannot tell whether its Docker is on this machine"
+fi
+case ${docker_daemon:-unix://} in
+  unix://*) ;;
+  *) die "the Docker daemon is at $docker_daemon, not a local socket: a local run's tests reach its Postgres at the container's address on the Docker daemon's bridge network, which only a daemon on this machine routes here, so the run takes its daemon only through a local socket; use one (unset DOCKER_HOST, or a local docker context), or run in a build Job with --job" ;;
+esac
+
 add_worktree "$daemon_tree" "$daemon_commit"
 add_worktree "$dispatch_tree" "$dispatch_commit"
 
@@ -178,7 +188,7 @@ echo "omp      $omp ($("$omp" --version 2>&1))"
 
 image=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 pg="${DAEMON_DISPATCH_SKEW_PG_PREFIX:-daemon-dispatch-skew}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-docker run --detach --name "$pg" --shm-size=1g -e POSTGRES_PASSWORD=ci -p 127.0.0.1::5432 "$image" \
+docker run --detach --name "$pg" --network bridge --shm-size=1g -e POSTGRES_PASSWORD=ci "$image" \
   postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 \
   -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off >/dev/null || die "could not start $pg"
 ready=false
@@ -187,12 +197,13 @@ for _ in $(seq 300); do
   sleep 1
 done
 [ "$ready" = true ] || { docker logs "$pg" >&2 || true; die "$pg did not accept connections within 300 s"; }
-address=$(docker port "$pg" 5432/tcp | grep -m1 '^127\.0\.0\.1:') || die "$pg publishes no loopback port"
-dsn="postgres://postgres:ci@$address/postgres?sslmode=disable"
-connections=$(PGPASSWORD=ci psql "postgres://postgres@$address/postgres?sslmode=disable" -XAtq -c 'show max_connections') ||
-  die "could not read $pg's settings"
+address=$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$pg") || die "could not inspect $pg"
+[ -n "$address" ] || die "$pg has no address on Docker's bridge network"
+dsn="postgres://postgres:ci@$address:5432/postgres?sslmode=disable"
+connections=$(PGPASSWORD=ci PGCONNECT_TIMEOUT=10 psql "postgres://postgres@$address:5432/postgres?sslmode=disable" -XAtq -c 'show max_connections') ||
+  die "$address:5432, $pg's address on Docker's bridge network, could not be reached from this process (above): the tests reach Postgres there, so the run needs a Docker that shares this machine's network, a rootful Docker on this Linux machine; run in a build Job with --job otherwise"
 [ "$connections" = 1039 ] || die "$pg allows $connections connections, want 1039"
-echo "postgres $pg on $address, max_connections $connections"
+echo "postgres $pg on $address:5432, max_connections $connections"
 
 log_dir=${out:-$work}
 report_py=$(cat <<'PY'

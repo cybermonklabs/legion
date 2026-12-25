@@ -27521,7 +27521,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dockercanary:dockercanary_test	go	["TestAContainerReachesNothingOutside"]	300	-
 //packages/envoy/internal/dockercanary:dockercanary_test	go	["TestAHostNetworkContainerReachesNothingOutside"]	300	-
 //packages/envoy/internal/dockercanary:dockercanary_test	go	["TestAnImageNoTargetDeclaredCannotStart"]	300	-
-//packages/envoy/internal/dockercanary:dockercanary_test	go	["TestTheDeclaredImageStartsAndItsPublishedPortAnswers"]	300	-
+//packages/envoy/internal/dockercanary:dockercanary_test	go	["TestTheDeclaredImageStartsAndAnswersAtItsBridgeAddress"]	300	["//packages/envoy/internal/dockercanary:dockercanary_test","go",["TestTheDeclaredImageStartsAndItsPublishedPortAnswers"]]
 //packages/envoy/internal/dockercanary:dockercanary_test	go	["TestTheTestReachesNothingButItsContainers"]	300	-
 //packages/envoy/internal/id:id_test	go	["TestNewIsThirtyTwoLowercaseHexCharacters"]	300	-
 //packages/envoy/internal/id:id_test	go	["TestTwoCallsOfNewDiffer"]	300	-
