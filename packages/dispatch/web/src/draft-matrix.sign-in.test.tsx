@@ -208,6 +208,33 @@ function keptBeforeTheLoad(store: "away" | "unsent", name: string, text: string)
   );
 }
 
+test("New comment restores a root comment drafted in Conversation before upgrading", async () => {
+  const user = userEvent.setup();
+  const restoreReads = answerIssueReads();
+  const body = "A comment drafted before the Threads cutover";
+  keptBeforeTheLoad(
+    "away",
+    composerNameOf(["conversation-composer", issue.key]),
+    JSON.stringify([
+      {
+        draft: { body, replacement: "" },
+        kind: "comment",
+        owner: { issueKey: issue.key, kind: "issue" },
+        replyTo: null,
+      },
+    ])
+  );
+  const app = renderApp({ at: rootThreads, whoAmI: async () => named("alice") });
+  try {
+    const form = await openComment(user);
+    const field = within(form).getByRole("textbox", { name: "Comment" });
+    expect(field).toHaveValue(body);
+  } finally {
+    app.teardown();
+    restoreReads();
+  }
+});
+
 async function drawnField(
   field: () => HTMLTextAreaElement
 ): Promise<{ failed: string[] } | { text: string }> {
