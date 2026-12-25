@@ -87,7 +87,41 @@ archive() {
   local file="$work/releases/$1/$2/$3/$4/jj-v$2-$3-unknown-linux-musl.tar.gz"
   if [ ! -f "$file" ]; then
     mkdir -p "${file%/*}"
-    printf 'the %s archive of jj %s for %s, built by %s\n' "$4" "$2" "$3" "$1" > "$file"
+    python3 - "$file" "$4" "jj $2 for $3, built by $1" <<'PY'
+import gzip
+import io
+import sys
+import tarfile
+
+path, shape, binary = sys.argv[1:]
+data = binary.encode() + b"\n"
+
+
+def add(tar, name, content=None, kind=tarfile.REGTYPE, link=""):
+    entry = tarfile.TarInfo(name)
+    entry.type, entry.mode, entry.linkname = kind, 0o755, link
+    entry.size = 0 if content is None else len(content)
+    tar.addfile(entry, None if content is None else io.BytesIO(content))
+
+
+with open(path, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as packed:
+    with tarfile.open(fileobj=packed, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        if shape == "symlink":
+            add(tar, "./jj-real", data)
+            add(tar, "./jj", kind=tarfile.SYMTYPE, link="jj-real")
+        elif shape == "hardlink":
+            add(tar, "./jj-real", data)
+            add(tar, "./jj", kind=tarfile.LNKTYPE, link="./jj-real")
+        elif shape == "duplicate":
+            add(tar, "./jj", b"another binary\n")
+            add(tar, "./jj", data)
+        elif shape == "no-member":
+            add(tar, "./jj-real", data)
+        else:
+            add(tar, "./jj", data)
+            if shape != "released":
+                add(tar, "./NOTICE", f"the {shape} archive\n".encode())
+PY
   fi
   printf '%s\n' "$file"
 }
@@ -348,8 +382,43 @@ echo "case: a change to only a jj row's second source is a moved pin, and is ver
 edit='s|^    second_source: ghcr-mirror$|    second_source: github-release\n    second_url: https://github.com/cli/cli/releases/download/v2.98.0/fallback.tar.gz\n    second_member: ./jj|' \
   run_case fallback genuine cli/cli 2.98.0 released "${cli_from[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
 check "exits 0" "$(is "$status" 0)"
-check "and verifies each archive" "$(is "$(grep -c -- "--cert-identity $cli_identity " <<<"$gh_calls")" 2)"
+check "and verifies the archive its primary serves, by name and sha256" \
+  "$(contains "$out" "^jj-pin-attestation: jj: the attestation of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) in .github/ci-tools-attestations/sha256-$x86.jsonl verifies for cli/cli, made by $cli_identity on refs/heads/trunk$")"
+check "and holds the row's binary to that archive's member" \
+  "$(contains "$out" "^jj-pin-attestation: jj: the member ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) is the row's binary, sha256 $(binary_of cli/cli 2.98.0 x86_64)$")"
 check "and does not say the pin did not change" "$(is "$(contains "$out" 'did not change')" false)"
+
+member_refused() {
+  check "$1: exits 1" "$(is "$status" 1)"
+  check "and the archive's attestation verified first" \
+    "$(contains "$out" "^jj-pin-attestation: jj: the attestation of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 [0-9a-f]\{64\}) in .* verifies for cli/cli, made by $cli_identity on refs/heads/trunk$")"
+  check "and names what it refuses" "$(contains "$out" "^::error::jj-pin-attestation: jj: $2$")"
+}
+
+echo "case: a changed pin whose digest names another binary than its attested archive's member is refused by name, after the archive verifies"
+moved_digest=$(printf 'another jj\n' | sha256sum | cut -d' ' -f1)
+x86_binary=$(binary_of cli/cli 2.98.0 x86_64)
+edit="s|^    digest: .*\$|    digest: $moved_digest|" run_case member-digest genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+member_refused "the digest moved, the primary, its digest and its bundle kept" \
+  "the member ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, has sha256 $x86_binary, and the row's digest is $moved_digest, so the jj CI runs would be no member of an attested archive"
+edit="s|^    digest: .*\$|    digest: $moved_digest|; s|^    second_source: ghcr-mirror\$|    second_source: github-release\n    second_url: https://github.com/cli/cli/releases/download/v2.98.0/other.tar.gz\n    second_member: ./jj|" \
+  run_case member-fallback genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+member_refused "the digest moved, with a fallback that would serve that binary" \
+  "the member ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, has sha256 $x86_binary, and the row's digest is $moved_digest, so the jj CI runs would be no member of an attested archive"
+
+echo "case: a verified archive with no regular ./jj, or with two, is refused by name, after the archive verifies"
+run_case member-missing genuine "${old[@]}" cli/cli 2.98.0 no-member "${cli_from[@]}"
+member_refused "no ./jj" \
+  "jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, holds 0 entries named ./jj, and the row's binary is exactly one regular file of that name"
+run_case member-symlink genuine "${old[@]}" cli/cli 2.98.0 symlink "${cli_from[@]}"
+member_refused "./jj a symbolic link" \
+  "the entry ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, is a symbolic link, not a regular file"
+run_case member-hardlink genuine "${old[@]}" cli/cli 2.98.0 hardlink "${cli_from[@]}"
+member_refused "./jj a hard link" \
+  "the entry ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, is a hard link, not a regular file"
+run_case member-duplicate genuine "${old[@]}" cli/cli 2.98.0 duplicate "${cli_from[@]}"
+member_refused "./jj written twice" \
+  "jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, holds 2 entries named ./jj, and the row's binary is exactly one regular file of that name"
 
 echo "case: a pull request that moves the jj pin and the manifest's entry for a tool the check runs refuses before any read, and a merged range that moves both is verified"
 tools=(gh=2.98.0 gh-aarch64=2.98.0 jq=1.7.1 jq-aarch64=1.7.1 pyyaml=6.0.2)

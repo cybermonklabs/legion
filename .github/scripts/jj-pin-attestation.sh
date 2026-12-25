@@ -145,13 +145,15 @@ if [ "${#moved[@]}" -gt 0 ]; then
   echo "jj-pin-attestation: this merged range moves the jj pin (${changed[*]}) and the manifest's entries for the tools this check runs (${moved[*]}), which only a pull request is refused for, so its archives are verified with the tools it moved"
 fi
 
-declare -A repos=() versions=() workflows=() refs=()
+declare -A repos=() versions=() workflows=() refs=() members=() digests=()
 missing=0
 for row in "${changed[@]}"; do
   repos[$row]=$(github_repo "$row")
   versions[$row]=$(ci_tools_field "$row" version)
   workflows[$row]=$(field_of "$row" signer_workflow)
   refs[$row]=$(field_of "$row" source_ref)
+  members[$row]=$(field_of "$row" primary_member)
+  digests[$row]=$(ci_tools_digest "$row")
   if [[ ! ${workflows[$row]} =~ ^\.github/workflows/[A-Za-z0-9._-]+$ ]]; then
     echo "::error::jj-pin-attestation: $row: the row's signer_workflow is '${workflows[$row]}', and a changed pin's row names the path of the workflow that attests its releases, .github/workflows/<file>, so no archive and no attestation is read" >&2
     missing=1
@@ -167,6 +169,46 @@ if [ ! -s "$root" ]; then
   echo "::error::jj-pin-attestation: the change base holds no trusted root at $trusted_root, which gh verifies the committed attestations against with no network read: commit it in a change of its own, written by: gh attestation trusted-root > $trusted_root" >&2
   exit 1
 fi
+
+member_check() {
+  local row=$1 archive=$2 asset=$3 sha256=$4
+  python3 -I - "$row" "$archive" "$asset" "$sha256" "${members[$row]}" "${digests[$row]}" <<'PY'
+import hashlib
+import posixpath
+import sys
+import tarfile
+
+row, archive, asset, archive_sha256, member, digest = sys.argv[1:]
+
+
+def refuse(why):
+    sys.stderr.write(f"::error::jj-pin-attestation: {row}: {why}\n")
+    raise SystemExit(1)
+
+
+if not asset.endswith((".tar.gz", ".tgz")):
+    refuse(f"{asset}, the archive the attestation verifies, is no .tar.gz, the one archive this check takes {member} out of")
+name = posixpath.normpath(member)
+found = hashlib.sha256()
+try:
+    with tarfile.open(archive, "r:gz") as tar:
+        entries = [entry for entry in tar.getmembers() if posixpath.normpath(entry.name) == name]
+        if len(entries) != 1:
+            refuse(f"{asset}, the archive the attestation verifies, holds {len(entries)} entries named {member}, and the row's binary is exactly one regular file of that name")
+        entry = entries[-1]
+        if not entry.isreg():
+            kind = "a symbolic link" if entry.issym() else "a hard link" if entry.islnk() else "a directory" if entry.isdir() else "a special file"
+            refuse(f"the entry {member} of {asset}, the archive the attestation verifies, is {kind}, not a regular file")
+        with tar.extractfile(entry) as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                found.update(chunk)
+except (OSError, EOFError, tarfile.TarError) as error:
+    refuse(f"this run cannot read {asset}, the archive the attestation verifies, as a .tar.gz ({error})")
+if found.hexdigest() != digest:
+    refuse(f"the member {member} of {asset}, the archive the attestation verifies, has sha256 {found.hexdigest()}, and the row's digest is {digest}, so the jj CI runs would be no member of an attested archive")
+print(f"jj-pin-attestation: {row}: the member {member} of {asset} (sha256 {archive_sha256}) is the row's binary, sha256 {digest}")
+PY
+}
 
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
@@ -193,6 +235,7 @@ for row in "${changed[@]}"; do
   answer=$(gh attestation verify "$archive" --bundle "$bundle" --custom-trusted-root "$root" --repo "$repo" --cert-identity "$identity" --source-ref "$ref" --deny-self-hosted-runners 2>&1) || verify_status=$?
   if [ "$verify_status" -eq 0 ]; then
     echo "jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) in $bundle verifies for $repo, made by $identity on $ref"
+    member_check "$row" "$archive" "$asset" "$sha256" || failed=1
     continue
   fi
   failed=1
