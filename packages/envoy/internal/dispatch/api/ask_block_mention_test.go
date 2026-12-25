@@ -15,10 +15,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -76,27 +74,15 @@ func awaitAskQuestion(t *testing.T, handler http.Handler, askID, question string
 // document its own index where its text writes a `#id` (docs' reindexScope), and no document and
 // no item owed a block index. That is the pass the server runs on its own tick: a test that marked
 // them owed (refs.RebuildAll), or whose settlement opened an ask block, waits for that drain
-// rather than for a clock. The drain runs the woken loop
-// (docs.Service.RunBlockIndexReconciliationOnWake), which reads and records no period, and wakes
-// it at each poll that finds something owed, so no pass waits out
-// docs.BlockIndexReconcileInterval behind a period an earlier pass served.
+// rather than for a clock. It calls the pass itself (docs.Service.ReconcileBlockIndex), which takes
+// no lease, so no period that another pass of the lease served makes it wait.
 func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Service) {
 	t.Helper()
-	leases := storetest.Leases(t, database.Pool)
-	ctx, stop := context.WithCancel(context.Background())
-	wake := make(chan struct{}, 1)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		service.RunBlockIndexReconciliationOnWake(ctx, leases, wake)
-	}()
-	defer func() {
-		stop()
-		<-done
-	}()
+	ctx := context.Background()
+	var cursors docs.BlockIndexCursors
 	testwait.UntilPolling(t, 20*time.Millisecond, "the block index to owe nothing (scopes, documents and items owed)", func() (string, bool) {
 		var scopes, documents, items int
-		if err := database.Pool.QueryRow(context.Background(), `
+		if err := database.Pool.QueryRow(ctx, `
 			select (select count(*) from refs_grammar_owed where kind = 'scope'),
 			       (select count(*) from document_block_versions where version is null),
 			       (select count(*) from ask_block_state where owed_at is not null)
@@ -107,38 +93,14 @@ func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Servic
 		}
 		drained := scopes == 0 && documents == 0 && items == 0
 		if !drained {
-			select {
-			case wake <- struct{}{}:
-			default:
+			tick, err := service.ReconcileBlockIndex(ctx, cursors, nil)
+			if err != nil {
+				t.Fatalf("one pass of the block-index reconciliation: %v", err)
 			}
+			cursors = tick.Cursor
 		}
 		return fmt.Sprintf("%d scopes, %d documents and %d items owed", scopes, documents, items), drained
 	})
-}
-
-// A drain runs its pass at once in a period a pass of the block index's lease has served already,
-// as the drain before it serves one when its pass ends before it stops the loop: a drain that read
-// that period would wait out docs.BlockIndexReconcileInterval with its document owed. The served
-// period is the current one and the next, so the wait it would make is whole whenever it starts.
-func TestADrainRunsTheBlockIndexAtOnceInAPeriodAnotherPassServed(t *testing.T) {
-	t.Parallel()
-	handler, database, documentService := blockAskHandlerWithDocuments(t)
-	ctx := context.Background()
-	issue := createInteractionIssue(t, handler, "TEST", "A spec the drain indexes again", "Context for the drain.\n")
-	drainBlockIndexes(t, database, documentService)
-	if !duty.Exclusive(ctx, nil, storetest.Leases(t, database.Pool), docs.BlockIndexLease,
-		time.Now().Add(docs.BlockIndexReconcileInterval), docs.BlockIndexReconcileInterval, func(context.Context) {}) {
-		t.Fatal("no pass of the block index's lease ran to serve the period")
-	}
-	if _, err := database.Pool.Exec(ctx, `update document_block_versions set version = null where artifact_id = $1::uuid`, issue.PrimaryArtifactID); err != nil {
-		t.Fatalf("owe the spec a block index: %v", err)
-	}
-	began := time.Now()
-	drainBlockIndexes(t, database, documentService)
-	if waited := time.Since(began); waited >= docs.BlockIndexReconcileInterval {
-		t.Fatalf("the drain indexed the owed spec after %s, at least the block index's interval of %s: it waited out the served period",
-			waited.Round(time.Millisecond), docs.BlockIndexReconcileInterval)
-	}
 }
 
 // documentRefsTo is how many rows of refs the document writes to the issue key: the document's
