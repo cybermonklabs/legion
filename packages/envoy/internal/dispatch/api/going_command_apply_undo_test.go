@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/going/agent"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -497,4 +498,166 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		requireAgentCode(t, err, agentwire.CodeRowSkipped)
 		w.unchanged(t, before)
 	})
+}
+
+func TestWorkerAppliesApprovedRowsAndUndo(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	parent := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
+	child := w.newChild(t, "Dock timetable", parent)
+	path, client := w.propose(t, "Create dock work and move the timetable under it",
+		agentwire.PlanChange{Tool: "dispatch_issue", Arguments: commandJSON(t, map[string]string{
+			"project": commandWitnessProject, "parent": parent, "title": "Dock work",
+		})},
+		agentwire.PlanChange{Tool: "dispatch_issue_update", Needs: []int{0}, Arguments: commandJSON(t, map[string]string{
+			"issue": child, "parent": "$0",
+		})})
+	plan := w.readPlan(t, path)
+	requireCommandStatus(t, "approve both dependent rows", w.review(t, path, plan,
+		commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true}), http.StatusOK)
+	defer s7StartWorker(t, client, agent.Config{})()
+	if state := s7Wait(t, w.db, plan.Run); state != agentwire.StateDone {
+		t.Fatalf("approved run ended %q, want done", state)
+	}
+	applied := w.readPlan(t, path)
+	if applied.State != "done" || applied.Rows[0].State != "done" || applied.Rows[1].State != "done" {
+		t.Fatalf("approved rows did not both land: %+v", applied)
+	}
+	landings, err := goingplan.Landings(t.Context(), w.db.Pool, plan.Run)
+	if err != nil || len(landings) != 2 {
+		t.Fatalf("want two recorded writes, got %+v, %v", landings, err)
+	}
+	for i, landing := range landings {
+		if landing.Row != i || landing.Step != 3+i || landing.Call != 1 || landing.Effect == nil {
+			t.Fatalf("row %d was not recorded at the next step after review: %+v", i, landing)
+		}
+	}
+	dock := landings[0].Effect.Item
+	find := func(key string) commandIssue {
+		t.Helper()
+		issues := w.issues(t)
+		i := slices.IndexFunc(issues, func(issue commandIssue) bool { return issue.key == key })
+		if i < 0 {
+			t.Fatalf("issue %s is missing from %+v", key, issues)
+		}
+		return issues[i]
+	}
+	if got := find(dock); got.title != "Dock work" || got.parent != parent {
+		t.Fatalf("unexpected created issue: %+v", got)
+	}
+	if got := find(child); got.parent != dock {
+		t.Fatalf("the dependent move did not use the new issue: %+v", got)
+	}
+	res := reverseCommand(w.alice, path)
+	requireCommandStatus(t, "Undo the worker's writes", res, http.StatusOK)
+	if got := find(child); got.parent != parent {
+		t.Fatalf("Undo did not restore the original parent: %+v", got)
+	}
+	if got := find(dock); got.status != "done" {
+		t.Fatalf("Undo did not close the issue the run created: %+v", got)
+	}
+}
+
+func TestWorkerParksApprovedRowsWhenTargetChanges(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	first := createTestIssue(t, w.alice, commandWitnessProject, "Original tide chart")
+	second := w.newChild(t, "Original timetable", first)
+	path, client := w.propose(t, "Publish the tide chart and the timetable",
+		e4Rename(t, first, "Published tide chart"), e4Rename(t, second, "Published timetable"))
+	plan := w.readPlan(t, path)
+	res := w.review(t, path, plan, commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true})
+	requireCommandStatus(t, "approve both rows", res, http.StatusOK)
+	approved := decodeBody[goingplan.Plan](t, res)
+	if approved.State != "approved" {
+		t.Fatalf("the review did not approve the rows: %s", res.Body)
+	}
+	const later = "Bob's tide chart"
+	res = dispatchRequest(t, w.bob, http.MethodPatch, "/api/v2/issues/"+first, map[string]string{"title": later}, "")
+	requireCommandStatus(t, "edit the target after approval", res, http.StatusOK)
+	before := w.issues(t)
+
+	defer s7StartWorker(t, client, agent.Config{})()
+	run := j1AwaitPlanOrEnd(t, w, plan.Run, commandWitnessAlice)
+	if run.State != agentwire.StateWaiting {
+		t.Fatalf("changed target left the run %q, want waiting", run.State)
+	}
+	fresh := w.readPlan(t, path)
+	if fresh.State != "waiting" || fresh.Version == approved.Version || fresh.Rows[0].State != "waiting" {
+		t.Fatalf("the server did not refresh the changed row for review: %+v", fresh)
+	}
+	var observed struct{ Title string }
+	if err := json.Unmarshal(fresh.Rows[0].Before, &observed); err != nil || observed.Title != later {
+		t.Fatalf("the refreshed row did not show the new title: %s, %v", fresh.Rows[0].Before, err)
+	}
+	var released bool
+	if err := w.db.Pool.QueryRow(t.Context(), `select lease_token is null from going_runs where id = $1`, plan.Run).
+		Scan(&released); err != nil || !released {
+		t.Fatalf("the waiting run still has a lease: released=%t, err=%v", released, err)
+	}
+	w.unchanged(t, before)
+
+	requireCommandStatus(t, "approve the refreshed plan", w.review(t, path, fresh,
+		commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true}), http.StatusOK)
+	if state := s7Wait(t, w.db, plan.Run); state != agentwire.StateDone {
+		t.Fatalf("reapproved run ended %q, want done", state)
+	}
+	e4IssueTitle(t, w.alice, first, "", "Published tide chart")
+	e4IssueTitle(t, w.alice, second, "", "Published timetable")
+}
+
+func TestWorkerContinuesAfterDependentRowIsSkipped(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	parent := createTestIssue(t, w.alice, commandWitnessProject, "Summer ferry service")
+	child := w.newChild(t, "Original timetable", parent)
+	other := w.newChild(t, "Original tide chart", parent)
+	add := map[string]string{
+		"project": commandWitnessProject, "parent": parent, "title": "Test the navigation beacon",
+	}
+	path, client := w.propose(t, "Create a beacon test, prepare the timetable, and publish the tide chart",
+		agentwire.PlanChange{Tool: "dispatch_issue", Arguments: commandJSON(t, add)},
+		e4Rename(t, child, "Prepared timetable", 0), e4Rename(t, other, "Published tide chart"))
+	plan := w.readPlan(t, path)
+	requireCommandStatus(t, "approve the create and both renames", w.review(t, path, plan,
+		commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true}, commandTick{Row: 2, Tick: true}), http.StatusOK)
+	res := dispatchRequest(t, w.bob, http.MethodPost, "/api/v2/issues", add, "")
+	requireCommandStatus(t, "create a duplicate after approval", res, http.StatusCreated)
+
+	defer s7StartWorker(t, client, agent.Config{})()
+	if state := s7Wait(t, w.db, plan.Run); state != agentwire.StateDone {
+		t.Fatalf("run stopped before the independent row: %q", state)
+	}
+	applied := w.readPlan(t, path)
+	if applied.Rows[0].State != "failed" || applied.Rows[1].State != "skipped" || applied.Rows[2].State != "done" {
+		t.Fatalf("want a failed create, skipped dependent row and completed independent row: %+v", applied)
+	}
+	e4IssueTitle(t, w.alice, child, "", "Original timetable")
+	e4IssueTitle(t, w.alice, other, "", "Published tide chart")
+}
+
+func TestWorkerEndsAppliedPlanAfterLeaseExpires(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Draft timetable")
+	path, client := w.propose(t, "Publish the timetable", e4Rename(t, issue, "Published timetable"))
+	plan := w.readPlan(t, path)
+	requireCommandStatus(t, "approve the rename", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	run, step := claimCommandRows(t, client, plan.Run, []int{0})
+	row := run.Rows[0]
+	res, err := client.Call(t.Context(), agentwire.CallRequest{
+		Run: run.ID, LeaseToken: run.LeaseToken, Kind: agentwire.KindRoute,
+		Tool: row.Tool, Arguments: row.Arguments, Row: &row.PlanRow, Step: step, Call: 1,
+	})
+	if err != nil || res.Status != http.StatusOK {
+		t.Fatalf("apply the row before losing the lease: HTTP %d, %s, %v", res.Status, res.Body, err)
+	}
+	before := w.issues(t)
+	s7Exec(t, w.db, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, plan.Run)
+
+	defer s7StartWorker(t, client, agent.Config{})()
+	if state := s7Wait(t, w.db, plan.Run); state != agentwire.StateDone {
+		t.Fatalf("the replacement worker ended the applied plan %q, want done", state)
+	}
+	w.unchanged(t, before)
 }
