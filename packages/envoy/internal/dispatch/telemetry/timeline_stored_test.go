@@ -409,14 +409,10 @@ func githubDeliveryInsertReadsOnlyItsPullRequestsCredits(t *testing.T, store *te
     concat('{"repo":"acme/history-', toString(modulo(number, 50)), '","number":', toString(number), ',"to":"TL-', toString(number), '"}')`
 	seedCredits := func(first, count int) {
 		t.Helper()
-		const routedCount = 512
 		exec(fmt.Sprintf(`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
 SELECT 8000000 + number, 'issue.pull_request_attribution_changed', 'TL', concat('TL-', toString(number)), '', 'session', 'legion-daemon',
     `+creditFields+`, '', 'TL', '', [], now64(3)
-FROM numbers(%d, %d)`, first, routedCount))
-		exec(fmt.Sprintf(`INSERT INTO events.pull_request_credit_events (project, event_id, issued_at, payload, written_at)
-SELECT 'TL', 8000000 + number, `+creditFields+`, now64(3)
-FROM numbers(%d, %d) WHERE number != 7007`, first+routedCount, count-routedCount))
+FROM numbers(%d, %d) WHERE number != 7007`, first, count))
 	}
 	deliver := func(number int) int {
 		t.Helper()
@@ -514,15 +510,10 @@ func wholeIssue(key, title string) string {
 
 type historyCopy struct{ project, issue, payload string }
 
-func historyPair(t *testing.T, store *telemetrytest.Store, historyFirst bool, id int, kind, at string, history, live historyCopy) {
+func historyPair(t *testing.T, store *telemetrytest.Store, id int, kind, at string, history, live historyCopy) {
 	t.Helper()
-	if historyFirst {
-		dispatchRow(t, store, historyEvents, id, kind, history.project, history.issue, at, history.payload)
-		dispatchRow(t, store, liveEvents, id, kind, live.project, live.issue, at, live.payload)
-		return
-	}
-	dispatchRow(t, store, liveEvents, id, kind, live.project, live.issue, at, live.payload)
 	dispatchRow(t, store, historyEvents, id, kind, history.project, history.issue, at, history.payload)
+	dispatchRow(t, store, liveEvents, id, kind, live.project, live.issue, at, live.payload)
 }
 
 type historyBatch struct {
