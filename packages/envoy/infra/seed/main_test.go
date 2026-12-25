@@ -7,10 +7,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
 	"math/big"
 	"net"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -52,5 +54,26 @@ func runTrustingTheFake(m *testing.M) int {
 	gcpCert = tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 	gcpRoots = x509.NewCertPool()
 	gcpRoots.AddCert(cert)
+
+	dir, err := os.MkdirTemp("", "envoy-infra-seed-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+	}()
+	roots := filepath.Join(dir, "roots.pem")
+	if err := os.WriteFile(roots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	// The system root pool is cached, so set the file before any test dials.
+	if err := os.Setenv("SSL_CERT_FILE", roots); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	return testwait.Run(m)
 }

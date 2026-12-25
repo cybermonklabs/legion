@@ -43,9 +43,8 @@ var gcpConfigEnv = []string{
 }
 
 type gcpConfigSource struct {
-	lookupEnv          func(string) (string, bool)
-	clientOptions      []option.ClientOption
-	defaultCredentials option.ClientOption
+	lookupEnv     func(string) (string, bool)
+	clientOptions []option.ClientOption
 }
 
 func OpenGCP(ctx context.Context, region, account string) (Store, error) {
@@ -88,8 +87,6 @@ func gcpClientOptions(source gcpConfigSource) ([]option.ClientOption, error) {
 			return nil, refuse("GOOGLE_OAUTH_ACCESS_TOKEN is set but empty; unset it to use Application Default Credentials")
 		}
 		opts = append(opts, option.WithTokenSource(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token})))
-	} else if source.defaultCredentials != nil {
-		opts = append(opts, source.defaultCredentials)
 	}
 	if raw, ok := source.lookupEnv("SECRET_MANAGER_ENDPOINT"); ok {
 		endpoint, err := gcpEndpoint(raw)

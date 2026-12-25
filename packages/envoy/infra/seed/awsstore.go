@@ -40,30 +40,15 @@ const firstVersionToken = "037f74cb-0e19-4a2d-b95f-6fba44b44b4d"
 
 var awsAccountID = regexp.MustCompile(`^[0-9]{12}$`)
 
-type awsConfigSource struct {
-	env                               []string
-	defaultConfig, defaultCredentials string
-	load                              func(context.Context, string) (aws.Config, error)
-	loadProfile                       func(context.Context) (config.SharedConfig, error)
-}
-
 func OpenAWS(ctx context.Context, region, account string) (Store, error) {
-	return openAWS(ctx, region, account, awsConfigSource{
-		env:                os.Environ(),
-		defaultConfig:      config.DefaultSharedConfigFilename(),
-		defaultCredentials: config.DefaultSharedCredentialsFilename(),
-		load: func(ctx context.Context, region string) (aws.Config, error) {
-			return loadAWSConfig(ctx, region)
-		},
-		loadProfile: loadDefaultAWSProfile,
-	})
+	return openAWS(ctx, region, account, checkedAWSConfig)
 }
 
-func openAWS(ctx context.Context, region, account string, source awsConfigSource) (Store, error) {
+func openAWS(ctx context.Context, region, account string, load func(context.Context, string) (aws.Config, error)) (Store, error) {
 	if account != "" && !awsAccountID.MatchString(account) {
 		return nil, refuse("--expect-account is a 12-digit AWS account id")
 	}
-	cfg, err := checkedAWSConfig(ctx, region, source)
+	cfg, err := load(ctx, region)
 	if err != nil {
 		return nil, err
 	}
@@ -96,24 +81,24 @@ func openAWS(ctx context.Context, region, account string, source awsConfigSource
 	return &awsStore{client: client, region: cfg.Region, account: account}, nil
 }
 
-func checkedAWSConfig(ctx context.Context, region string, source awsConfigSource) (aws.Config, error) {
+func checkedAWSConfig(ctx context.Context, region string) (aws.Config, error) {
 	if bus.HoldsSeed(region) {
 		return aws.Config{}, awsConfigSeed("--region")
 	}
-	if name := awsEnvironmentSeed(source.env); name != "" {
+	if name := awsEnvironmentSeed(); name != "" {
 		return aws.Config{}, awsConfigSeed(name)
 	}
 	for _, file := range []struct{ source, path string }{
-		{"the shared config file's default path", source.defaultConfig},
-		{"the shared credentials file's default path", source.defaultCredentials},
+		{"the shared config file's default path", config.DefaultSharedConfigFilename()},
+		{"the shared credentials file's default path", config.DefaultSharedCredentialsFilename()},
 	} {
 		if bus.HoldsSeed(file.path) {
 			return aws.Config{}, awsConfigSeed(file.source)
 		}
 	}
-	cfg, err := source.load(ctx, region)
+	cfg, err := loadAWSConfig(ctx, region)
 	if err != nil {
-		if shared, loadErr := source.loadProfile(ctx); loadErr == nil {
+		if shared, loadErr := loadDefaultAWSProfile(ctx); loadErr == nil {
 			if where := sharedConfigSeed(shared); where != "" {
 				return aws.Config{}, awsConfigSeed(where)
 			}
@@ -133,9 +118,9 @@ func checkedAWSConfig(ctx context.Context, region string, source awsConfigSource
 	return cfg, nil
 }
 
-func awsEnvironmentSeed(env []string) string {
+func awsEnvironmentSeed() string {
 	var first string
-	for _, entry := range env {
+	for _, entry := range os.Environ() {
 		name, value, _ := strings.Cut(entry, "=")
 		if (strings.HasPrefix(name, "AWS_") || name == "_X_AMZN_TRACE_ID") &&
 			(first == "" || name < first) && bus.HoldsSeed(value) {
@@ -164,23 +149,17 @@ func loadDefaultAWSProfile(ctx context.Context) (config.SharedConfig, error) {
 	if err != nil {
 		return config.SharedConfig{}, err
 	}
-	var configFiles, credentialsFiles []string
-	if env.SharedConfigFile != "" {
-		configFiles = []string{env.SharedConfigFile}
-	}
-	if env.SharedCredentialsFile != "" {
-		credentialsFiles = []string{env.SharedCredentialsFile}
-	}
-	return loadAWSProfile(ctx, env.SharedConfigProfile, configFiles, credentialsFiles)
-}
-
-func loadAWSProfile(ctx context.Context, profile string, configFiles, credentialsFiles []string) (config.SharedConfig, error) {
+	profile := env.SharedConfigProfile
 	if profile == "" {
 		profile = config.DefaultSharedConfigProfile
 	}
 	return config.LoadSharedConfigProfile(ctx, profile, func(o *config.LoadSharedConfigOptions) {
-		o.ConfigFiles = configFiles
-		o.CredentialsFiles = credentialsFiles
+		if env.SharedConfigFile != "" {
+			o.ConfigFiles = []string{env.SharedConfigFile}
+		}
+		if env.SharedCredentialsFile != "" {
+			o.CredentialsFiles = []string{env.SharedCredentialsFile}
+		}
 		o.Logger = logging.Nop{}
 	})
 }
@@ -343,10 +322,14 @@ func endpointSeed(ctx context.Context, secrets secretsmanager.Options, identity 
 	return ""
 }
 
-func loadAWSConfig(ctx context.Context, region string, extra ...func(*config.LoadOptions) error) (aws.Config, error) {
-	options := make([]func(*config.LoadOptions) error, 0, len(extra)+3)
-	options = append(options, extra...)
-	options = append(options, config.WithLogger(logging.Nop{}), config.WithClientLogMode(0), config.WithRegion(region))
+func loadAWSConfig(ctx context.Context, region string) (aws.Config, error) {
+	options := []func(*config.LoadOptions) error{
+		config.WithLogger(logging.Nop{}),
+		config.WithClientLogMode(0),
+	}
+	if region != "" {
+		options = append(options, config.WithRegion(region))
+	}
 	return config.LoadDefaultConfig(ctx, options...)
 }
 

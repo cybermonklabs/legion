@@ -12,7 +12,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -32,8 +31,9 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestGCPCheck(t *testing.T) {
@@ -488,9 +488,18 @@ func TestGCPRefusesANameThatIsNoGlobalSecret(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // The no-credentials case calls t.Setenv for the SDK's default credential lookup.
 func TestGCPRefusesAMalformedNameBeforeOpeningTheStore(t *testing.T) {
-	t.Parallel()
 	pasted, _ := testnats.User(t)
+	checkRefusal := func(t *testing.T, f *fakeGCP, store StoreType, flags ...string) {
+		t.Helper()
+		code, out, errs := runGCPWithStore(t, f, store, pasted, append([]string{"check"}, flags...)...)
+		require.Equal(t, 2, code, errs)
+		require.Empty(t, out)
+		require.NotContains(t, errs, pasted)
+		require.True(t, strings.HasPrefix(errs, "envoy-infra seed: --name: an nkey seed, which is never an argument (not echoed)\n"), errs)
+		require.Empty(t, f.recorded())
+	}
 	for _, row := range []struct {
 		name  string
 		flags []string
@@ -500,7 +509,6 @@ func TestGCPRefusesAMalformedNameBeforeOpeningTheStore(t *testing.T) {
 		{"--expect-account", []string{"--expect-account", "000000000000"}, nil},
 		{"an empty access token", nil, map[string]string{"GOOGLE_OAUTH_ACCESS_TOKEN": ""}},
 		{"a malformed endpoint", nil, map[string]string{"SECRET_MANAGER_ENDPOINT": "http://127.0.0.1:1"}},
-		{"no credentials", nil, map[string]string{"GOOGLE_APPLICATION_CREDENTIALS": filepath.Join(t.TempDir(), "absent.json")}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -509,17 +517,18 @@ func TestGCPRefusesAMalformedNameBeforeOpeningTheStore(t *testing.T) {
 			for key, value := range row.env {
 				f.env[key] = value
 			}
-			if _, ok := row.env["GOOGLE_APPLICATION_CREDENTIALS"]; ok {
-				delete(f.env, "GOOGLE_OAUTH_ACCESS_TOKEN")
-			}
-			code, out, errs := runGCPAs(t, f, pasted, append([]string{"check"}, row.flags...)...)
-			require.Equal(t, 2, code, errs)
-			require.Empty(t, out)
-			require.NotContains(t, errs, pasted)
-			require.True(t, strings.HasPrefix(errs, "envoy-infra seed: --name: an nkey seed, which is never an argument (not echoed)\n"), errs)
-			require.Empty(t, f.recorded())
+			store := GCP
+			store.Open = f.open
+			checkRefusal(t, f, store, row.flags...)
 		})
 	}
+	t.Run("no credentials", func(t *testing.T) {
+		f := newFakeGCP(t)
+		serveGCPFromEnv(t, f)
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "absent.json"))
+		unsetOAuthToken(t)
+		checkRefusal(t, f, f.storeFromEnv())
+	})
 }
 
 func TestGCPRefusesASeedInItsConfiguration(t *testing.T) {
@@ -630,37 +639,51 @@ func serviceAccount(t *testing.T) (file string, signedByIt func(token string) er
 	}
 }
 
+func unsetOAuthToken(t *testing.T) {
+	t.Helper()
+	want, wanted := os.LookupEnv("GOOGLE_OAUTH_ACCESS_TOKEN")
+	t.Cleanup(func() {
+		value, set := os.LookupEnv("GOOGLE_OAUTH_ACCESS_TOKEN")
+		switch {
+		case wanted && !set:
+			t.Errorf("GOOGLE_OAUTH_ACCESS_TOKEN is unset once this test ended; the test began with it set, to a value of %d bytes", len(want))
+		case !wanted && set:
+			t.Errorf("GOOGLE_OAUTH_ACCESS_TOKEN is set, to a value of %d bytes, once this test ended; the test began without it at all", len(value))
+		case value != want:
+			t.Errorf("GOOGLE_OAUTH_ACCESS_TOKEN holds a different value from the one this test began with: %d bytes now against %d at the start", len(value), len(want))
+		}
+	})
+	fixtureenv.Unset(t, "GOOGLE_OAUTH_ACCESS_TOKEN")
+}
+
+//nolint:paralleltest // The credential cases call t.Setenv for the SDK's default credential lookup.
 func TestGCPCredentials(t *testing.T) {
-	t.Parallel()
 	t.Run("application default credentials", func(t *testing.T) {
-		t.Parallel()
 		f := newFakeGCP(t)
 		file, signedByIt := serviceAccount(t)
 		f.bearer = signedByIt
-		serveGCP(t, f)
-		f.env["GOOGLE_APPLICATION_CREDENTIALS"] = file
-		delete(f.env, "GOOGLE_OAUTH_ACCESS_TOKEN")
-		code, out, errs := runGCP(t, f, "check")
+		serveGCPFromEnv(t, f)
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", file)
+		unsetOAuthToken(t)
+		code, out, errs := runGCPWithStore(t, f, f.storeFromEnv(), gcpSecret, "check")
 		require.Equal(t, 0, code, errs)
 		require.Equal(t, gcpSecret+": present; latest: no\n", out)
 		require.Equal(t, []string{"GetSecret", "GetSecretVersion"}, f.recorded())
 	})
 	t.Run("GOOGLE_OAUTH_ACCESS_TOKEN over application default credentials", func(t *testing.T) {
-		t.Parallel()
 		f := newFakeGCP(t)
 		file, _ := serviceAccount(t)
-		serveGCP(t, f)
-		f.env["GOOGLE_APPLICATION_CREDENTIALS"] = file
-		code, out, errs := runGCP(t, f, "check")
+		serveGCPFromEnv(t, f)
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", file)
+		code, out, errs := runGCPWithStore(t, f, f.storeFromEnv(), gcpSecret, "check")
 		require.Equal(t, 0, code, errs)
 		require.Equal(t, gcpSecret+": present; latest: no\n", out)
 	})
 	t.Run("an empty GOOGLE_OAUTH_ACCESS_TOKEN", func(t *testing.T) {
-		t.Parallel()
 		f := newFakeGCP(t)
-		serveGCP(t, f)
-		f.env["GOOGLE_OAUTH_ACCESS_TOKEN"] = ""
-		code, out, errs := runGCP(t, f, "check")
+		serveGCPFromEnv(t, f)
+		t.Setenv("GOOGLE_OAUTH_ACCESS_TOKEN", "")
+		code, out, errs := runGCPWithStore(t, f, f.storeFromEnv(), gcpSecret, "check")
 		require.Equal(t, 2, code)
 		require.Empty(t, out)
 		require.Equal(t, "refused: "+gcpSecret+": GOOGLE_OAUTH_ACCESS_TOKEN is set but empty; unset it to use Application Default Credentials\n", errs)
@@ -697,42 +720,59 @@ func TestGCPEndpoint(t *testing.T) {
 	require.Empty(t, f.recorded())
 }
 
+func captureStderr(t *testing.T, run func()) string {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	require.NoError(t, err)
+	saved := os.Stderr
+	os.Stderr = file
+	func() {
+		defer func() {
+			os.Stderr = saved
+			require.NoError(t, file.Close())
+		}()
+		run()
+	}()
+	written, err := os.ReadFile(file.Name())
+	require.NoError(t, err)
+	return string(written)
+}
+
+//nolint:paralleltest // The SDK reads the debug variable and writes to the process's stderr.
 func TestGCPClientLogsNothing(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	f := newFakeGCP(t)
-	addr := serveGCP(t, f)
-	debugLogger := func(out io.Writer) option.ClientOption {
-		return option.WithLogger(slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	}
+	addr := serveGCPFromEnv(t, f)
+	t.Setenv("GOOGLE_SDK_GO_LOGGING_LEVEL", "debug")
+	require.True(t, internaloption.GetLogger(nil).Enabled(ctx, slog.LevelDebug), "control: at debug the library logs every call")
 
 	f.setMode("check")
-	var controlLogs logtest.Buffer
-	controlOpts := append(slices.Clone(f.dialOpts), debugLogger(&controlLogs), option.WithEndpoint(addr),
-		option.WithTokenSource(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: gcpToken})))
-	client, err := secretmanager.NewClient(ctx, controlOpts...)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		if err := client.Close(); err != nil {
-			t.Errorf("close the control's client: %v", err)
-		}
+	control := captureStderr(t, func() {
+		client, err := secretmanager.NewClient(ctx, option.WithEndpoint(addr),
+			option.WithTokenSource(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: gcpToken})))
+		require.NoError(t, err)
+		defer func() {
+			if err := client.Close(); err != nil {
+				t.Errorf("close the control's client: %v", err)
+			}
+		}()
+		_, err = client.GetSecret(ctx, &secretmanagerpb.GetSecretRequest{Name: gcpSecret})
+		require.NoError(t, err)
 	})
-	_, err = client.GetSecret(ctx, &secretmanagerpb.GetSecretRequest{Name: gcpSecret})
-	require.NoError(t, err)
-	require.Contains(t, controlLogs.String(), gcpSecret, "control: without the store's logger the SDK prints its request")
+	require.Contains(t, control, gcpSecret, "control: without the store's logger the library prints its request")
 
-	var logs logtest.Buffer
-	f.dialOpts = append(f.dialOpts, debugLogger(&logs))
-	opts, err := gcpClientOptions(f.configSource())
+	opts, err := gcpClientOptions(gcpConfigSource{lookupEnv: os.LookupEnv})
 	require.NoError(t, err)
 	logger := internaloption.GetLogger(opts)
 	for _, level := range []slog.Level{slog.LevelDebug, slog.LevelInfo, slog.LevelWarn, slog.LevelError} {
 		require.False(t, logger.Enabled(ctx, level), "the store's client logs at %s", level)
 	}
 
-	code, _, errs := runGCP(t, f, "generate")
-	require.Equal(t, 0, code, errs)
-	require.Empty(t, logs.String(), "the store's SDK logged a request")
+	written := captureStderr(t, func() {
+		code, _, errs := runGCPWithStore(t, f, f.storeFromEnv(), gcpSecret, "generate")
+		require.Equal(t, 0, code, errs)
+	})
+	require.Empty(t, written, "the client library wrote to stderr")
 }
 
 func TestGCPNoSeedReachesAnOutput(t *testing.T) {

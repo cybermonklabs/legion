@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -22,20 +21,22 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
-	"github.com/aws/aws-sdk-go-v2/credentials/endpointcreds"
-	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
-	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
-	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/aws/smithy-go/logging"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/fixtureenv"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	awsSecret  = "example/envoy/nats-nkey-seed-example-host-a"
-	awsAccount = "000000000000"
-	awsRegion  = "us-east-1"
-	awsRoleARN = "arn:aws:iam::" + awsAccount + ":role/example"
+	awsSecret     = "example/envoy/nats-nkey-seed-example-host-a"
+	awsAccount    = "000000000000"
+	awsRegion     = "us-east-1"
+	awsRoleARN    = "arn:aws:iam::" + awsAccount + ":role/example"
+	awsAccessKey  = "AKIDEXAMPLE"
+	awsSigningKey = "example-signing-key"
 )
 
 type awsVersion struct {
@@ -54,9 +55,8 @@ type fakeAWS struct {
 	deletedAt float64
 	versions  []awsVersion
 
-	env        map[string]string
-	baseConfig string
-	client     *awshttp.BuildableClient
+	endpoint         string
+	retryMaxAttempts int
 
 	calls      []string
 	tokens     []string
@@ -114,7 +114,7 @@ func (f *fakeAWS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method != http.MethodPost || r.URL.Path != "/":
 		f.reject(w, r.Method+" "+r.URL.Path)
-	case !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/"):
+	case !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential="+awsAccessKey+"/"):
 		f.reject(w, "a request not signed with the test's credentials")
 	case r.Header.Get("X-Amz-Target") != "":
 		target, ok := strings.CutPrefix(r.Header.Get("X-Amz-Target"), "secretsmanager.")
@@ -395,10 +395,18 @@ func (f *fakeAWS) sawPath(path string) bool {
 
 func serve(t *testing.T, f *fakeAWS) *httptest.Server {
 	t.Helper()
-	server := httptest.NewServer(f)
+	listener, err := testport.ListenLoopback()
+	require.NoError(t, err)
+	server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: f}}
+	server.Start()
 	t.Cleanup(server.Close)
-	host := server.Listener.Addr().String()
-	f.client = awshttp.NewBuildableClient().WithDialerOptions(func(dialer *net.Dialer) {
+	f.endpoint = server.URL
+	return server
+}
+
+func (f *fakeAWS) httpClient() aws.HTTPClient {
+	host := strings.TrimPrefix(f.endpoint, "http://")
+	return awshttp.NewBuildableClient().WithDialerOptions(func(dialer *net.Dialer) {
 		dialer.ControlContext = func(_ context.Context, _, address string, _ syscall.RawConn) error {
 			if address != host {
 				return errors.New("AWS fixture refused a request outside its test server")
@@ -408,164 +416,18 @@ func serve(t *testing.T, f *fakeAWS) *httptest.Server {
 	}).WithTransportOptions(func(transport *http.Transport) {
 		transport.Proxy = nil
 	})
-	dir := t.TempDir()
-	f.baseConfig = filepath.Join(dir, "default-config")
-	require.NoError(t, os.WriteFile(f.baseConfig, []byte("[default]\noutput = json\n"), 0o600))
-	f.env = map[string]string{
-		"HOME":                  dir,
-		"AWS_ENDPOINT_URL":      server.URL,
-		"AWS_ACCESS_KEY_ID":     "AKIDEXAMPLE",
-		"AWS_SECRET_ACCESS_KEY": "example-signing-key",
-	}
-	return server
-}
-
-func (f *fakeAWS) defaultFile(name string) string {
-	return filepath.Join(f.env["HOME"], ".aws", name)
-}
-
-func (f *fakeAWS) profile() (string, []string, []string) {
-	profile := firstSet(f.env["AWS_PROFILE"], f.env["AWS_DEFAULT_PROFILE"], "default")
-	credentialsFile := firstSet(f.env["AWS_SHARED_CREDENTIALS_FILE"], f.defaultFile("credentials"))
-	if file := f.env["AWS_CONFIG_FILE"]; file != "" {
-		return profile, []string{file}, []string{credentialsFile}
-	}
-	return profile, []string{f.baseConfig, f.defaultFile("config")}, []string{credentialsFile}
-}
-
-func (f *fakeAWS) loadProfile(ctx context.Context) (config.SharedConfig, error) {
-	profile, configFiles, credentialsFiles := f.profile()
-	return loadAWSProfile(ctx, profile, configFiles, credentialsFiles)
-}
-
-type fixtureAssumeRole struct {
-	stscreds.AssumeRoleAPIClient
-	endpoint string
-}
-
-func (client fixtureAssumeRole) AssumeRole(ctx context.Context, input *sts.AssumeRoleInput, opts ...func(*sts.Options)) (*sts.AssumeRoleOutput, error) {
-	return client.AssumeRoleAPIClient.AssumeRole(ctx, input, append(opts, func(o *sts.Options) {
-		o.BaseEndpoint = aws.String(client.endpoint)
-	})...)
-}
-
-func (f *fakeAWS) load(ctx context.Context, region string) (aws.Config, error) {
-	env := f.env
-	var shared config.SharedConfig
-	endpointFor := func(name, service string) string {
-		if endpoint := env[name]; endpoint != "" {
-			return endpoint
-		}
-		endpoint, _, _ := shared.GetServiceBaseEndpoint(ctx, service)
-		return endpoint
-	}
-	profile, configFiles, credentialsFiles := f.profile()
-	region = firstSet(region, env["AWS_REGION"], env["AWS_DEFAULT_REGION"])
-	options := []func(*config.LoadOptions) error{
-		config.WithSharedConfigProfile(profile),
-		config.WithSharedConfigFiles(configFiles),
-		config.WithSharedCredentialsFiles(credentialsFiles),
-		config.WithHTTPClient(f.client),
-		config.WithBaseEndpoint(env["AWS_ENDPOINT_URL"]),
-		config.WithAppID(env["AWS_SDK_UA_APP_ID"]),
-		config.WithEC2IMDSEndpoint(firstSet(env["AWS_EC2_METADATA_SERVICE_ENDPOINT"], env["AWS_ENDPOINT_URL"])),
-		config.WithWebIdentityRoleCredentialOptions(func(o *stscreds.WebIdentityRoleOptions) {
-			if endpoint := firstSet(endpointFor("AWS_ENDPOINT_URL_STS", "STS"), env["AWS_ENDPOINT_URL"]); endpoint != "" {
-				o.Client = sts.New(sts.Options{BaseEndpoint: aws.String(endpoint), Region: region, HTTPClient: f.client})
-			}
-		}),
-		config.WithAssumeRoleCredentialOptions(func(o *stscreds.AssumeRoleOptions) {
-			if o.Client == nil {
-				return
-			}
-			if endpoint := firstSet(endpointFor("AWS_ENDPOINT_URL_STS", "STS"), env["AWS_ENDPOINT_URL"]); endpoint != "" {
-				o.Client = fixtureAssumeRole{AssumeRoleAPIClient: o.Client, endpoint: endpoint}
-			}
-		}),
-		config.WithServiceOptions(func(_ string, opts any) {
-			switch o := opts.(type) {
-			case *secretsmanager.Options:
-				if endpoint := endpointFor("AWS_ENDPOINT_URL_SECRETS_MANAGER", "Secrets Manager"); endpoint != "" {
-					o.BaseEndpoint = aws.String(endpoint)
-				}
-			case *sts.Options:
-				if endpoint := endpointFor("AWS_ENDPOINT_URL_STS", "STS"); endpoint != "" {
-					o.BaseEndpoint = aws.String(endpoint)
-				}
-			}
-		}),
-	}
-	if attempts := env["AWS_MAX_ATTEMPTS"]; attempts != "" {
-		maxAttempts, err := strconv.Atoi(attempts)
-		if err != nil {
-			return aws.Config{}, err
-		}
-		options = append(options, config.WithRetryMaxAttempts(maxAttempts))
-	}
-	if path := env["AWS_CA_BUNDLE"]; path != "" {
-		bundle, err := os.Open(path)
-		if err != nil {
-			return aws.Config{}, err
-		}
-		defer bundle.Close()
-		options = append(options, config.WithCustomCABundle(bundle))
-	}
-	if key, ok := env["AWS_ACCESS_KEY_ID"]; ok {
-		options = append(options, config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(
-			key, env["AWS_SECRET_ACCESS_KEY"], env["AWS_SESSION_TOKEN"])))
-	} else if endpoint := env["AWS_CONTAINER_CREDENTIALS_FULL_URI"]; endpoint != "" {
-		provider := endpointcreds.New(endpoint, func(o *endpointcreds.Options) {
-			o.HTTPClient = f.client
-			o.AuthorizationToken = env["AWS_CONTAINER_AUTHORIZATION_TOKEN"]
-		})
-		options = append(options, config.WithCredentialsProvider(provider))
-	}
-	cfg, err := loadAWSConfig(ctx, region, options...)
-	if err != nil {
-		return aws.Config{}, err
-	}
-	cfg.ConfigSources = slices.DeleteFunc(cfg.ConfigSources, func(source any) bool {
-		switch local := source.(type) {
-		case config.EnvConfig:
-			return true
-		case config.SharedConfig:
-			shared = local
-		}
-		return false
-	})
-	cfg.BaseEndpoint = nil
-	if endpoint := firstSet(env["AWS_ENDPOINT_URL"], shared.BaseEndpoint); endpoint != "" {
-		cfg.BaseEndpoint = aws.String(endpoint)
-	}
-	if region == "" {
-		cfg.Region = shared.Region
-	}
-	if path := env["AWS_WEB_IDENTITY_TOKEN_FILE"]; path != "" {
-		cfg.Credentials = aws.NewCredentialsCache(stscreds.NewWebIdentityRoleProvider(
-			sts.NewFromConfig(cfg), env["AWS_ROLE_ARN"], stscreds.IdentityTokenFile(path), func(o *stscreds.WebIdentityRoleOptions) {
-				o.RoleSessionName = env["AWS_ROLE_SESSION_NAME"]
-			}))
-	}
-	return cfg, nil
-}
-
-func firstSet(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 func (f *fakeAWS) open(ctx context.Context, region, account string) (Store, error) {
-	env := make([]string, 0, len(f.env))
-	for key, value := range f.env {
-		env = append(env, key+"="+value)
-	}
-	return openAWS(ctx, region, account, awsConfigSource{
-		env: env, defaultConfig: f.defaultFile("config"), defaultCredentials: f.defaultFile("credentials"),
-		load: f.load, loadProfile: f.loadProfile,
+	return openAWS(ctx, region, account, func(_ context.Context, region string) (aws.Config, error) {
+		return aws.Config{
+			Region:           region,
+			BaseEndpoint:     aws.String(f.endpoint),
+			HTTPClient:       f.httpClient(),
+			Credentials:      credentials.NewStaticCredentialsProvider(awsAccessKey, awsSigningKey, ""),
+			RetryMaxAttempts: f.retryMaxAttempts,
+			Logger:           logging.Nop{},
+		}, nil
 	})
 }
 
@@ -575,14 +437,39 @@ func (f *fakeAWS) storeType() StoreType {
 	return store
 }
 
+func setAWSEnv(t *testing.T, endpoint string) string {
+	t.Helper()
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "AWS_") || name == "_X_AMZN_TRACE_ID" {
+			fixtureenv.Unset(t, name)
+		}
+	}
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "config"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "credentials"))
+	t.Setenv("AWS_ENDPOINT_URL", endpoint)
+	t.Setenv("AWS_ACCESS_KEY_ID", awsAccessKey)
+	t.Setenv("AWS_SECRET_ACCESS_KEY", awsSigningKey)
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", endpoint)
+	return dir
+}
+
 func runAWS(t *testing.T, f *fakeAWS, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	return runAWSWithStore(t, f, f.storeType(), args...)
+}
+
+func runAWSWithStore(t *testing.T, f *fakeAWS, store StoreType, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errs bytes.Buffer
 	f.mu.Lock()
 	f.generating = len(args) > 0 && args[0] == "generate"
 	f.mu.Unlock()
-	code = Command(context.Background(), append(args, "--store", AWSSecretsManager, "--name", awsSecret, "--region", awsRegion),
-		&out, &errs, Stores{AWSSecretsManager: f.storeType()})
+	code = Command(testwait.Context(t), append(args, "--store", AWSSecretsManager, "--name", awsSecret, "--region", awsRegion),
+		&out, &errs, Stores{AWSSecretsManager: store})
 	stdout, stderr = out.String(), errs.String()
 	for _, value := range f.values() {
 		require.NotContains(t, stdout+stderr, value, "a seed reached an output")
