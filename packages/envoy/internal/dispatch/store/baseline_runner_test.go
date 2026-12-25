@@ -498,7 +498,7 @@ func openStoreAt(t *testing.T, url string) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the store's pool to come back, so the pool closes", store.Pool.Close)
 	})
-	return store
+	return withTestDeadline(t, store)
 }
 
 // A baseline's statements and its records commit together or not at all. The first row fails one of

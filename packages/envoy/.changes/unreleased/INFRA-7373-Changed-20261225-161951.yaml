@@ -19,6 +19,8 @@ body: |-
   the Pulumi component's `dispatchConnectionsPerPod` is 137.
   The seed copies document versions newest first, preserving their text and schema versions while
   avoiding repeated updates of the latest document-search row.
+  Paired-seed and heavy Inbox tests retain their phase output in separate files, including when the
+  test process times out.
 time: 2026-12-25T16:19:51Z
 custom:
     Issue: INFRA-7373

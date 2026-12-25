@@ -436,6 +436,7 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 	if err != nil {
 		t.Fatalf("open %s: %v", name, err)
 	}
+	storetest.WithTestDeadline(t, database)
 	t.Cleanup(database.Pool.Close)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate %s: %v", name, err)

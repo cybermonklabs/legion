@@ -84,6 +84,15 @@ func sameIssueSessions(got, want map[issueSessionKey]time.Time) (bool, string) {
 	return true, ""
 }
 
+func backendPID(t *testing.T, ctx context.Context, tx pgx.Tx) uint32 {
+	t.Helper()
+	var pid int32
+	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read pg_backend_pid: %v", err)
+	}
+	return uint32(pid)
+}
+
 func seedProjectAndIssues(t *testing.T, ctx context.Context, db *store.Store, project string, issues ...string) {
 	t.Helper()
 	if _, err := db.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, project); err != nil {
@@ -188,6 +197,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 				t.Fatalf("begin tx2: %v", err)
 			}
 			defer tx2.Rollback(context.Background())
+			tx2PID := backendPID(t, ctx, tx2)
 			if _, err := tx2.Exec(ctx, `set constraints events_issue_sessions_inserted immediate`); err != nil {
 				t.Fatalf("tx2 set constraints immediate: %v", err)
 			}
@@ -212,7 +222,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			})
 			defer wg.Wait()
 
-			storetest.WaitForLockWaiters(t, tx1, 1)
+			storetest.WaitForEachQueuedBehind(t, tx1, tx2PID)
 
 			if err := tx1.Commit(ctx); err != nil {
 				t.Fatalf("commit tx1: %v", err)
@@ -297,6 +307,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 				t.Fatalf("begin tx2: %v", err)
 			}
 			defer tx2.Rollback(context.Background())
+			tx2PID := backendPID(t, ctx, tx2)
 
 			if _, err := tx1.Exec(ctx, `set constraints events_issue_sessions_inserted, events_issue_sessions_updated immediate`); err != nil {
 				t.Fatalf("tx1 set constraints immediate: %v", err)
@@ -320,7 +331,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			}
 			defer wg.Wait()
 
-			storetest.WaitForLockWaiters(t, tx1, 1)
+			storetest.WaitForEachQueuedBehind(t, tx1, tx2PID)
 
 			if err := tx1.Commit(ctx); err != nil {
 				t.Fatalf("commit tx1: %v", err)
@@ -373,6 +384,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			t.Fatalf("begin tx2: %v", err)
 		}
 		defer tx2.Rollback(context.Background())
+		tx2PID := backendPID(t, ctx, tx2)
 		if _, err := tx2.Exec(ctx, `set constraints events_issue_sessions_deleted immediate`); err != nil {
 			t.Fatalf("tx2 set constraints immediate: %v", err)
 		}
@@ -385,7 +397,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		})
 		defer wg.Wait()
 
-		storetest.WaitForLockWaiters(t, tx1, 1)
+		storetest.WaitForEachQueuedBehind(t, tx1, tx2PID)
 
 		if err := tx1.Commit(ctx); err != nil {
 			t.Fatalf("commit tx1: %v", err)
@@ -436,6 +448,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 				t.Fatalf("begin tx2: %v", err)
 			}
 			defer tx2.Rollback(context.Background())
+			tx2PID := backendPID(t, ctx, tx2)
 
 			if _, err := tx1.Exec(ctx, `set constraints events_issue_sessions_updated, events_issue_sessions_deleted immediate`); err != nil {
 				t.Fatalf("tx1 set constraints immediate: %v", err)
@@ -468,7 +481,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			}
 			defer wg.Wait()
 
-			storetest.WaitForLockWaiters(t, tx1, 1)
+			storetest.WaitForEachQueuedBehind(t, tx1, tx2PID)
 
 			if err := tx1.Commit(ctx); err != nil {
 				t.Fatalf("commit tx1: %v", err)
@@ -521,6 +534,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 				t.Fatalf("begin tx2: %v", err)
 			}
 			defer tx2.Rollback(context.Background())
+			tx2PID := backendPID(t, ctx, tx2)
 
 			if _, err := tx1.Exec(ctx, `set constraints events_issue_sessions_updated, events_issue_sessions_deleted immediate`); err != nil {
 				t.Fatalf("tx1 set constraints immediate: %v", err)
@@ -553,7 +567,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			}
 			defer wg.Wait()
 
-			storetest.WaitForLockWaiters(t, tx1, 1)
+			storetest.WaitForEachQueuedBehind(t, tx1, tx2PID)
 
 			if err := tx1.Commit(ctx); err != nil {
 				t.Fatalf("commit tx1: %v", err)
@@ -638,6 +652,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			t.Fatalf("begin tx1: %v", err)
 		}
 		defer tx1.Rollback(context.Background())
+		tx1PID := backendPID(t, ctx, tx1)
 		if _, err := tx1.Exec(ctx, `set constraints events_issue_sessions_updated immediate`); err != nil {
 			t.Fatalf("tx1 set constraints immediate: %v", err)
 		}
@@ -650,7 +665,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		})
 		defer wg.Wait()
 
-		storetest.WaitForLockWaiters(t, gate, 1)
+		storetest.WaitForEachQueuedBehind(t, gate, tx1PID)
 
 		insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 2, "ses_1", t1130)
 
@@ -738,6 +753,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			t.Fatalf("begin tx2: %v", err)
 		}
 		defer tx2.Rollback(context.Background())
+		tx2PID := backendPID(t, ctx, tx2)
 		if _, err := tx2.Exec(ctx, `set constraints events_issue_sessions_deleted immediate`); err != nil {
 			t.Fatalf("tx2 set constraints immediate: %v", err)
 		}
@@ -750,7 +766,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		})
 		defer wg.Wait()
 
-		storetest.WaitForLockWaiters(t, gate, 1)
+		storetest.WaitForEachQueuedBehind(t, gate, tx2PID)
 
 		tx1, err := db.Pool.Begin(ctx)
 		if err != nil {
@@ -859,6 +875,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			t.Fatalf("begin tx2: %v", err)
 		}
 		defer tx2.Rollback(context.Background())
+		tx2PID := backendPID(t, ctx, tx2)
 		if _, err := tx2.Exec(ctx, `set constraints events_issue_sessions_updated immediate`); err != nil {
 			t.Fatalf("tx2 set constraints immediate: %v", err)
 		}
@@ -871,7 +888,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		})
 		defer wg.Wait()
 
-		storetest.WaitForLockWaiters(t, gate, 1)
+		storetest.WaitForEachQueuedBehind(t, gate, tx2PID)
 
 		tx1, err := db.Pool.Begin(ctx)
 		if err != nil {

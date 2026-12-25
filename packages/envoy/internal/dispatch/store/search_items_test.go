@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 const (
@@ -474,21 +473,15 @@ func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 			if err := holder.QueryRow(ctx, `select pg_backend_pid() from search_items_bm25_terms_fill for update`).Scan(&holderPID); err != nil {
 				t.Fatalf("hold the cursor's row: %v", err)
 			}
+			batching, batchPID := singleConnection(t, store)
 			ran := make(chan batch, 1)
 			go func() {
-				result, err := store.fillBM25CountsBatch(ctx, BM25CountsFillBatch)
+				result, err := batching.fillBM25CountsBatch(ctx, BM25CountsFillBatch)
 				ran <- batch{result.held, err}
 			}()
-			testwait.Until(t, "the fill batch to wait on the cursor's row", func() (bool, bool) {
-				var waiting bool
-				if err := store.Pool.QueryRow(ctx, `
-					select exists (select 1 from pg_stat_activity
-					                where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid)))`,
-					holderPID).Scan(&waiting); err != nil {
-					t.Fatalf("read whether the fill batch waits on the cursor's row: %v", err)
-				}
-				return waiting, waiting
-			})
+			if early, answered := awaitBlockedBy(t, store, uint32(holderPID), batchPID, ran); answered {
+				t.Fatalf("the fill batch answered (held %s, %v) before it waited on the cursor's row", early.held, early.err)
+			}
 			fake.Advance(row.advance)
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatalf("let the cursor's row go: %v", err)
