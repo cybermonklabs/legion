@@ -1,12 +1,13 @@
 import type { Database } from "bun:sqlite";
 import { iso } from "../../selection";
+import { readPreparedSenderSessions } from "./prepared-senders";
 import type { EventSummary } from "./read";
+import { currentSummaryDays } from "./summary-days";
 import {
   emptyUsage,
   partitionCommands,
   readCompactionUsage,
   readLaunchUsage,
-  readSenderSessions,
 } from "./summary-details";
 import { containsGroup } from "./summary-group-sql";
 import { quarterHourMs } from "./window";
@@ -46,6 +47,7 @@ const partialLabel = {
 /** Reads one additive scope without changing either of the requested quarter bounds. */
 export function readSummaryCells(
   db: Database,
+  generation: string,
   scope: CellScope,
   { from, to }: CellWindow
 ): EventSummary {
@@ -104,10 +106,12 @@ export function readSummaryCells(
     ORDER BY count DESC, bucket_at, name LIMIT 1
   `)
     .get(...bindings);
-  const senders = rows
-    .filter(({ kind, count }) => kind === "message" && count > 0)
-    .map(({ name, count }) => ({ name, count }))
-    .slice(0, 12);
+  const senderRows = rows.filter(({ kind, count }) => kind === "message" && count > 0);
+  const senders = senderRows.slice(0, 12).map(({ name, count }) => ({ name, count }));
+  const peakSender =
+    peak && !senders.some(({ name }) => name === peak.sender)
+      ? senderRows.find(({ name }) => name === peak.sender)
+      : undefined;
   const messagePeak = peak && {
     from: iso(peak.at),
     to: iso(peak.at + quarterHourMs),
@@ -115,13 +119,36 @@ export function readSummaryCells(
     count: peak.count,
     recipients: peak.recipients,
   };
-  const factBindings = { scopeKind: scope[0], scopeId: scope[1], from, to };
+  const days =
+    totals.subagents > 0 || totals.compactions > 0
+      ? currentSummaryDays(db, generation, { from, to })
+      : null;
+  const factBindings = {
+    scopeKind: scope[0],
+    scopeId: scope[1],
+    from,
+    to,
+    ...(days && { dayFrom: days.from, dayTo: days.to }),
+  };
+  const daySources = days
+    ? `, selection_edges(lo, hi) AS (
+      SELECT $from, $dayFrom WHERE $from < $dayFrom
+      UNION ALL SELECT $dayTo, $to WHERE $dayTo < $to
+    ), summary_days AS MATERIALIZED (
+      SELECT * FROM agent_work_summary_days WHERE scope_kind = $scopeKind AND scope_id = $scopeId
+      AND day_at >= $dayFrom AND day_at < $dayTo
+    )`
+    : "";
   const prefix = `WITH periods AS NOT MATERIALIZED (
     SELECT host, session_id, from_at, to_at FROM agent_work_summary_periods
     WHERE scope_kind = $scopeKind AND scope_id = $scopeId
-  )`;
+  )${daySources}`;
   const period = "CROSS JOIN periods p ON p.host = e.host AND p.session_id = e.session_id";
-  const bucket = "e.bucket_at >= $from AND e.bucket_at < $to";
+  const facts = (table: string, at: string, membership: string) =>
+    days
+      ? `FROM selection_edges w CROSS JOIN ${table} e
+        ON ${at} >= w.lo AND ${at} < w.hi ${period} AND ${membership} WHERE 1`
+      : `FROM ${table} e ${period} AND ${membership} WHERE ${at} >= $from AND ${at} < $to`;
   const subagentUsage =
     totals.subagents === 0
       ? emptyUsage
@@ -129,9 +156,18 @@ export function readSummaryCells(
           db,
           prefix,
           factBindings,
-          `FROM agent_work_launches e ${period}
-            AND p.from_at <= e.started_at AND p.to_at > e.started_at
-          WHERE e.started_at >= $from AND e.started_at < $to`
+          facts(
+            "agent_work_launches",
+            "e.started_at",
+            "p.from_at <= e.started_at AND p.to_at > e.started_at"
+          ),
+          days
+            ? {
+                sessions: "SELECT host, session_id, launches FROM summary_days WHERE launches > 0",
+                roles: `SELECT r.key, r.value FROM summary_days d
+                  CROSS JOIN json_each(d.launch_roles) r WHERE d.launches > 0`,
+              }
+            : undefined
         ).usage;
   const compactionUsage =
     totals.compactions === 0
@@ -140,15 +176,15 @@ export function readSummaryCells(
           db,
           prefix,
           factBindings,
-          `FROM agent_work_activity e ${period} AND ${containsGroup}
-          WHERE e.kind = 'compaction' AND ${bucket}`
+          `${facts("agent_work_activity", "e.bucket_at", containsGroup)} AND e.kind = 'compaction'`,
+          days
+            ? "SELECT host, session_id, compactions FROM summary_days WHERE compactions > 0"
+            : undefined
         );
-  const senderSessions = readSenderSessions(
+  const senderSessions = readPreparedSenderSessions(
     db,
-    prefix,
-    factBindings,
-    `FROM agent_work_deliveries e ${period} AND ${containsGroup} WHERE ${bucket}`,
-    { senders, peak: messagePeak }
+    bindings,
+    peakSender ? [...senders, { name: peakSender.name, count: peakSender.count }] : senders
   );
   return {
     totals,

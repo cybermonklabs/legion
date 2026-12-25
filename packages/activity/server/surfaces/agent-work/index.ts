@@ -13,6 +13,7 @@ import type { StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { detailSchema, evidenceSchema, sections, summarySchema } from "./contract";
+import { senderIndexMigration } from "./prepared-senders";
 import { AgentWorkRead, type EventFilter, eventPosition, type Focus, presentEvent } from "./read";
 import {
   type AgentWorkEvidence,
@@ -21,6 +22,7 @@ import {
   readAgentWorkEvidence,
 } from "./source";
 import { refresh as refreshSource, migrations as sourceMigrations } from "./storage";
+import { summaryDaysMigration } from "./summary-days";
 import {
   publishSummaries,
   readPreparedSummary,
@@ -34,6 +36,8 @@ export const migrations = [
   summaryMigration,
   summaryCellsMigration,
   summaryIssueProjectsMigration,
+  senderIndexMigration,
+  summaryDaysMigration,
 ].sort((a, b) => a.id.localeCompare(b.id));
 
 /** Publishes prepared summaries in the same transaction as their evidence. */

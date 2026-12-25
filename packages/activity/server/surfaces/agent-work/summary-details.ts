@@ -50,8 +50,13 @@ export function readLaunchUsage(
   db: Database,
   prefix: string,
   bindings: Bindings,
-  facts: string
+  facts: string,
+  days?: { sessions: string; roles: string }
 ): { total: number; usage: LaunchUsage } {
+  const sessions = days
+    ? `(SELECT host, session_id, count FROM launches UNION ALL ${days.sessions})`
+    : "launches";
+  const roles = days ? `(SELECT name, count FROM launches UNION ALL ${days.roles})` : "launches";
   const result = db
     .query<UsageRow, Bindings>(`${prefix}, launch_facts AS (
     SELECT e.host, e.session_id, e.child_session, e.name ${facts}
@@ -63,9 +68,9 @@ export function readLaunchUsage(
         WHERE a.launch_roles_id = g.id)
     GROUP BY f.host, f.session_id, 3
   ), session_counts AS (
-    SELECT sum(count) AS count FROM launches GROUP BY host, session_id
+    SELECT sum(count) AS count FROM ${sessions} GROUP BY host, session_id
   ), leaders AS (
-    SELECT name, sum(count) AS count FROM launches GROUP BY name ORDER BY count DESC, name LIMIT 5
+    SELECT name, sum(count) AS count FROM ${roles} GROUP BY name ORDER BY count DESC, name LIMIT 5
   ) SELECT stats.*, (SELECT json_group_array(json_object('name', name, 'count', count)) FROM leaders) AS top
   FROM (${sessionDistribution}) stats`)
     .get(bindings);
@@ -79,11 +84,17 @@ export function readCompactionUsage(
   db: Database,
   prefix: string,
   bindings: Bindings,
-  facts: string
+  facts: string,
+  days?: string
 ): CompactionUsage {
+  const counts = `SELECT e.host, e.session_id, sum(e.count) AS count ${facts} GROUP BY e.host, e.session_id`;
+  const sessions = days
+    ? `SELECT host, session_id, sum(count) AS count FROM (${counts} UNION ALL ${days})
+      GROUP BY host, session_id`
+    : counts;
   const result = db
     .query<UsageRow, Bindings>(`${prefix}, session_counts AS MATERIALIZED (
-    SELECT e.host, e.session_id, sum(e.count) AS count ${facts} GROUP BY e.host, e.session_id
+    ${sessions}
   ), leaders AS (
     SELECT * FROM session_counts ORDER BY count DESC, host, session_id LIMIT 5
   ) SELECT stats.sessions, stats.median, stats.max, stats.total,

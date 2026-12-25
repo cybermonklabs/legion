@@ -2,6 +2,12 @@ import type { Database } from "bun:sqlite";
 import type { Migration } from "../../model";
 import { belongingPeriods } from "../../model/session-spans";
 import {
+  beginSummaryDayWrite,
+  finishSummaryDayWrite,
+  markSummaryDayFacts,
+  markSummaryDayPeriods,
+} from "./summary-days";
+import {
   containsGroup as contained,
   possiblePair,
   unresolvedPair,
@@ -110,9 +116,14 @@ function stagePeriods(db: Database, delta: boolean) {
 
 function markPeriodChanges(db: Database, { from, to }: Window) {
   const key = "scope_kind, scope_id, host, session_id";
+  db.exec(`CREATE TEMP TABLE IF NOT EXISTS agent_work_summary_period_changes (
+    scope_kind TEXT NOT NULL, scope_id TEXT NOT NULL, host TEXT NOT NULL, session_id TEXT NOT NULL,
+    lo INTEGER NOT NULL, hi INTEGER NOT NULL
+  ) STRICT;
+  DELETE FROM temp.agent_work_summary_period_changes;`);
   db.run(
-    `INSERT OR IGNORE INTO temp.agent_work_summary_jobs
-    WITH RECURSIVE old AS MATERIALIZED (
+    `INSERT INTO temp.agent_work_summary_period_changes
+    WITH old AS MATERIALIZED (
       SELECT p.* FROM temp.agent_work_summary_sessions s
         CROSS JOIN agent_work_summary_periods p USING (host, session_id)
     ), edges AS (
@@ -123,17 +134,19 @@ function markPeriodChanges(db: Database, { from, to }: Window) {
     ), points AS (
       SELECT ${key}, at, sum(delta) AS delta FROM edges GROUP BY ${key}, at
     ), bands AS (
-      SELECT scope_kind, scope_id, max(?1, at) AS lo, min(?2, lead(at) OVER session_scope) AS hi,
+      SELECT ${key}, max(?1, at) AS lo, min(?2, lead(at) OVER session_scope) AS hi,
         sum(delta) OVER session_scope AS difference FROM points
       WINDOW session_scope AS (PARTITION BY ${key} ORDER BY at)
-    ), buckets AS (
-      SELECT scope_kind, scope_id, lo - ((lo % ${quarter} + ${quarter}) % ${quarter}) AS bucket_at, hi
-        FROM bands WHERE difference <> 0 AND lo < hi
-      UNION ALL SELECT scope_kind, scope_id, bucket_at + ${quarter}, hi
-        FROM buckets WHERE bucket_at + ${quarter} < hi
-    ) SELECT scope_kind, scope_id, bucket_at FROM buckets`,
+    ) SELECT ${key}, lo, hi FROM bands WHERE difference <> 0 AND lo < hi`,
     [from, to]
   );
+  db.run(`INSERT OR IGNORE INTO temp.agent_work_summary_jobs
+    WITH RECURSIVE buckets AS (
+      SELECT scope_kind, scope_id, lo - ((lo % ${quarter} + ${quarter}) % ${quarter}) AS bucket_at, hi
+        FROM temp.agent_work_summary_period_changes
+      UNION ALL SELECT scope_kind, scope_id, bucket_at + ${quarter}, hi
+        FROM buckets WHERE bucket_at + ${quarter} < hi
+    ) SELECT scope_kind, scope_id, bucket_at FROM buckets`);
 }
 
 function markFactChanges(db: Database, { from, to }: Window) {
@@ -225,6 +238,7 @@ export function writeSummaryCells(
       .query<{ n: number }, []>(`SELECT count(*) AS n FROM sqlite_temp_schema
       WHERE name IN ('agent_work_refresh_sessions', 'agent_work_refresh_quarters')`)
       .get()?.n === 2;
+  const days = beginSummaryDayWrite(db, generation, delta ? state.generation_id : null, window);
 
   if (delta) {
     stageChangedSessions(db);
@@ -232,8 +246,10 @@ export function writeSummaryCells(
     if (changedPeriods) {
       stagePeriods(db, true);
       markPeriodChanges(db, window);
+      if (days?.retained) markSummaryDayPeriods(db, days.retained);
     }
     markFactChanges(db, window);
+    if (days?.retained) markSummaryDayFacts(db, days.retained);
     if (changedPeriods) {
       db.run(`DELETE FROM agent_work_summary_periods WHERE (host, session_id)
         IN (SELECT host, session_id FROM temp.agent_work_summary_sessions)`);
@@ -279,4 +295,5 @@ export function writeSummaryCells(
   db.run("UPDATE agent_work_generation SET cells_id = ?1 WHERE id = ?1 AND buckets_id = ?1", [
     generation,
   ]);
+  if (days) finishSummaryDayWrite(db, generation, days);
 }

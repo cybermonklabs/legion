@@ -4,6 +4,7 @@ import type { Bindings, SelectionRead } from "../../selection";
 import { type EventSummary, type Focus, publishedAgentWorkWindow } from "./read";
 import { type CellScope, hasCurrentSummaryCells, readSummaryCells } from "./summary-cell-read";
 import { writeSummaryCells } from "./summary-cells";
+import { beginSummaryDayWrite, finishSummaryDayWrite } from "./summary-days";
 import { ceilQuarterHour, floorQuarterHour } from "./window";
 
 export { summaryCellsMigration, summaryIssueProjectsMigration } from "./summary-cells";
@@ -59,6 +60,25 @@ export function rebuildSummaryCells(db: Database, generation: string, from: numb
   publishCells(db, generation, from, to, true);
 }
 
+/** Rebuilds day rows from a committed generation's existing facts and periods. */
+export function rebuildSummaryDays(db: Database, generation: string): boolean {
+  return db
+    .transaction(() => {
+      const complete = publishedAgentWorkWindow(db, generation);
+      if (!complete || !hasCurrentSummaryCells(db, generation)) return false;
+      const current = db
+        .query(`SELECT 1 FROM generation g
+      JOIN agent_work_summary_cell_state s ON s.generation_id = g.id WHERE g.id = ?`)
+        .get(generation);
+      if (!current) return false;
+      const days = beginSummaryDayWrite(db, generation, null, complete);
+      if (!days) return false;
+      finishSummaryDayWrite(db, generation, days);
+      return true;
+    })
+    .immediate();
+}
+
 /** Reads cells when one additive scope matches the snapped selection. */
 export function readPreparedSummary(
   db: Database,
@@ -82,5 +102,5 @@ export function readPreparedSummary(
     if (issues.length !== 1 || !issue) return;
     target = ["issue", issue.issue_key];
   }
-  return readSummaryCells(db, target, read);
+  return readSummaryCells(db, generation, target, read);
 }

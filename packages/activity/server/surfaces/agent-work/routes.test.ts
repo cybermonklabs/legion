@@ -1,3 +1,4 @@
+import type { SQLQueryBindings } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { createHandler } from "../../http";
 import { type Model, migrate, openModel } from "../../model";
@@ -656,6 +657,57 @@ test("labels a relay only when it names a resolved session actor", async () => {
     await checkRelay("Recorded relay title");
     db.run("UPDATE agent_work_deliveries SET peer_host = NULL WHERE name = ?", [sender]);
     await checkRelay(null);
+  });
+});
+
+test("prepared sender titles seek displayed names and require every counted delivery", async () => {
+  await fixture(async (get, { db }, generation) => {
+    const insert = db.query(`INSERT INTO agent_work_deliveries
+      (host, session_id, bucket_at, name, channel, count, peer_session, peer_host, first_at, last_at)
+      VALUES (?, 'shared', ?, ?, ?, ?, 'sender', ?, ?, ?)`);
+    for (let i = 0; i < 10; i++) {
+      insert.run(host, q(1), `Regular ${i}`, "envoy-agent", 8, remote, q(1), q(1));
+      insert.run(host, q(3), `Regular ${i}`, "envoy-agent", 8, remote, q(3), q(3));
+    }
+    insert.run(host, q(1), "Mixed unresolved", "envoy-agent", 8, remote, q(1), q(1));
+    insert.run(host, q(2), "Mixed unresolved", "envoy-agent", 7, null, q(2), q(2));
+    insert.run(host, q(1), "Mixed service", "envoy-agent", 8, remote, q(1), q(1));
+    insert.run(host, q(2), "Mixed service", "dispatch-relay", 7, remote, q(2), q(2));
+    insert.run(host, q(1), "Rare burst", "envoy-agent", 1, remote, q(1), q(1));
+    insert.run(host, q(2), "Rare burst", "envoy-agent", 12, remote, q(2), q(2));
+    db.transaction(() => publishSummaries(db, generation, from, to))();
+
+    const plans: string[][] = [];
+    const originalQuery = db.query.bind(db);
+    db.query = ((sql: string) => {
+      const statement = originalQuery(sql);
+      if (!sql.includes("agent_work_deliveries e")) return statement;
+      return {
+        all(...parameters: SQLQueryBindings[]) {
+          const explained = originalQuery<{ detail: string }, SQLQueryBindings[]>(
+            `EXPLAIN QUERY PLAN ${sql}`
+          ).all(...parameters);
+          plans.push(explained.map(({ detail }) => detail));
+          return statement.all(...parameters);
+        },
+      };
+    }) as typeof db.query;
+
+    const result = await summary(get, { hours: "24" });
+    expect(result.senders).toHaveLength(12);
+    expect(result.senders).toContainEqual({ name: "Regular 0", count: 16, title: "sender" });
+    expect(result.senders).toContainEqual({ name: "Mixed unresolved", count: 15, title: null });
+    expect(result.senders).toContainEqual({ name: "Mixed service", count: 15, title: null });
+    expect(result.senders.some(({ name }) => name === "Rare burst")).toBe(false);
+    expect(result.peak).toMatchObject({ sender: "Rare burst", senderTitle: "sender", count: 12 });
+    expect(plans).toHaveLength(1);
+    expect(plans.flat()).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /SEARCH e USING (?:COVERING )?INDEX \S+ \(name=\? AND bucket_at>\? AND bucket_at<\?\)/
+        ),
+      ])
+    );
   });
 });
 
