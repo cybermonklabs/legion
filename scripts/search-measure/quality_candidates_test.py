@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from dispatch_read import ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import SetArtifacts
-from quality_judge_test import KEY_ENV, STAND_IN
+from quality_judge_test import STAND_IN
 from quality_set import ClassRule, SetRefused, classify, read_set
 from quality_set_test import CLASS_RULE, ISSUE, agent, data, header, held_out, person
 
@@ -182,8 +182,7 @@ class CandidatesTest(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.url = f"http://127.0.0.1:{server.server_port}"
-        env = {key: value for key, value in os.environ.items() if key != KEY_ENV}
-        self.env = {**env, "DISPATCH_URL": self.url, "DISPATCH_TOKEN_FILE": "",
+        self.env = {**os.environ, "DISPATCH_URL": self.url, "DISPATCH_TOKEN_FILE": "",
                     "DISPATCH_TOKEN": "stand-in-dispatch", "DISPATCH_BIN": str(executable),
                     "ARTIFACTS": str(self.directory), "TMPDIR": str(self.directory),
                     "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
