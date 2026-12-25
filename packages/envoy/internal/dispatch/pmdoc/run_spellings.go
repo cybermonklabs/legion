@@ -387,11 +387,11 @@ func (a *marksAhead) reach(from int, mark *keyedMark, spelled spelledAs) int {
 		return 0
 	}
 	texts := a.count(spelled)
-	if id := mark.identity(); texts.exact && id.exact {
+	if id := mark.identity(); texts.exact && id.exact && len(a.nodes) < 0 {
 		return texts.runs[from][id.key]
 	}
 	reached := 0
-	for from+reached < len(a.nodes) && containsSameMark(texts.marks[from+reached], mark.Mark) {
+	for from+reached < len(a.nodes) && containsSameMark(spelledMarks(a.nodes[from+reached], a.escapePipes, spelled), mark.Mark) {
 		reached++
 	}
 	return reached
