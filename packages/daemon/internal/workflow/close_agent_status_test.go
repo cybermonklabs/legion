@@ -196,7 +196,7 @@ func TestAPersonsTodoResumesAParkedVerifyingRoot(t *testing.T) {
 			rig.stands(waitRoot, phase.Verifying, status)
 
 			rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 3, Type: "issue.updated", Status: "todo", Title: waitRoot,
-				Rank: "V", StatusChanged: true})
+				Rank: "V", PersonActor: "a-person", StatusChanged: true})
 
 			rig.stands(waitRoot, phase.Verifying, PhaseStatus(phase.Verifying))
 			if got := rig.reassertions(waitRoot, PhaseStatus(phase.Verifying)); got != 1 {
