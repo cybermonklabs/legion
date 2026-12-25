@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const claimsReleaseStoppedVersion = 20261224080640
+const claimsReleaseStoppedVersion = 20261225235306
 
 func TestTheUpgradeMarksAClaimAProjectReleaseStoppedAndTheWayBackSuspendsItAgain(t *testing.T) {
 	t.Parallel()
@@ -33,7 +33,7 @@ func TestTheUpgradeMarksAClaimAProjectReleaseStoppedAndTheWayBackSuspendsItAgain
 		t.Fatalf("after the upgrade the claims are %q, want %q", got, want)
 	}
 	if got, want := rowsAsText(t, st, `select token from claims where over order by token`), []string{"stopped-over"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("after the upgrade the over claims are %q, want %q: the claim of the done issue is the case of the way back of 20261224080638", got, want)
+		t.Fatalf("after the upgrade the over claims are %q, want %q: the claim of the done issue is the case of the way back of 20261225235304", got, want)
 	}
 	const carrier = `select coalesce(to_regclass('claims_release_stopped_from_suspension')::text, 'none')`
 	if got := rowsAsText(t, st, carrier); !reflect.DeepEqual(got, []string{"none"}) {

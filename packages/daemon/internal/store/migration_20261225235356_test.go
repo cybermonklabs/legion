@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const unownedReleaseRemovedVersion = 20261224115059
+const unownedReleaseRemovedVersion = 20261225235356
 
 func TestTheUpgradeDropsEveryQueuedReleaseRowAndTheReleaseTables(t *testing.T) {
 	t.Parallel()

@@ -1,4 +1,4 @@
--- 20261224080638_claims_over.up.sql — no claim is stored retired or launch_uncertain, and a
+-- 20261225235304_claims_over.up.sql — no claim is stored retired or launch_uncertain, and a
 -- claim the desired state can no longer want is marked over.
 --
 -- The claim words of INFRA-3570 (amendment v10 R42: the daemon knows of each session only that it
@@ -86,7 +86,7 @@
 -- create index if not exists claims_issue_lifecycle on claims (retired, issue collate "C", project)
 --     where strpos(issue, '-') > 0;
 -- analyze claims;
--- delete from schema_version where version = 20261224080638;
+-- delete from schema_version where version = 20261225235304;
 -- commit;
 create table claims_queued_from_retired (token text primary key);
 insert into claims_queued_from_retired (token) select token from claims where state = 'retired';

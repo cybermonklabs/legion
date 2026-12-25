@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const controllerProviderNoticesDroppedVersion = 20261224114335
+const controllerProviderNoticesDroppedVersion = 20261225235355
 
 func TestTheUpgradeDropsEachQueuedControllerProviderNotice(t *testing.T) {
 	t.Parallel()

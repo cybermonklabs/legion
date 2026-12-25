@@ -1,4 +1,4 @@
--- 20261224080636_pause_stops_of_the_controller.up.sql — an operator's pause records its stop of
+-- 20261225235302_pause_stops_of_the_controller.up.sql — an operator's pause records its stop of
 -- the controller.
 --
 -- A person stops the project's controller by pausing its project (design row 32 of
@@ -16,7 +16,7 @@
 -- delete from project_pause_stops where issue = '';
 -- alter table project_pause_stops drop constraint project_pause_stops_issue_check;
 -- alter table project_pause_stops add constraint project_pause_stops_issue_check check (issue ~ '^[A-Z][A-Z0-9]*-[0-9]+$');
--- delete from schema_version where version = 20261224080636;
+-- delete from schema_version where version = 20261225235302;
 -- commit;
 alter table project_pause_stops drop constraint project_pause_stops_issue_check;
 alter table project_pause_stops add constraint project_pause_stops_issue_check

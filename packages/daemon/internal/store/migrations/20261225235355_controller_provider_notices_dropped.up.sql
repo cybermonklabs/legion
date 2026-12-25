@@ -1,4 +1,4 @@
--- 20261224114335_controller_provider_notices_dropped.up.sql — no queued provider-errors notice to the controller.
+-- 20261225235355_controller_provider_notices_dropped.up.sql — no queued provider-errors notice to the controller.
 --
 -- The release before told the project's controller of each run of provider errors as well as the
 -- issue's architect: in one transaction it queued a `notice` row of kind `provider-errors` for the
@@ -14,6 +14,6 @@
 -- both releases and stay as they are.
 --
 -- begin;
--- delete from schema_version where version = 20261224114335;
+-- delete from schema_version where version = 20261225235355;
 -- commit;
 delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'provider-errors';

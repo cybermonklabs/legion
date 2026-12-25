@@ -1,4 +1,4 @@
--- 20261224080637_stop_rule_marks_removed.up.sql — the operator's stop rule and its two marks go.
+-- 20261225235303_stop_rule_marks_removed.up.sql — the operator's stop rule and its two marks go.
 --
 -- 20261109191929_outbox_write_mark gave every outbox write and every claim's retirement a number
 -- from one sequence, so that the repair of a start that can no longer act could tell a start the
@@ -18,7 +18,7 @@
 -- create sequence outbox_write_mark_seq;
 -- alter table outbox add column write_mark bigint not null default nextval('outbox_write_mark_seq');
 -- alter table claims add column retired_at_write_mark bigint not null default 0;
--- delete from schema_version where version = 20261224080637;
+-- delete from schema_version where version = 20261225235303;
 -- commit;
 alter table claims drop column retired_at_write_mark;
 alter table outbox drop column write_mark;

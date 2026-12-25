@@ -1,4 +1,4 @@
--- 20261224115059_unowned_release_removed.up.sql — no release of a pod no claim owns.
+-- 20261225235356_unowned_release_removed.up.sql — no release of a pod no claim owns.
 --
 -- The daemon no longer releases the pod of an issue whose every claim is queued or failed, and
 -- no longer tears a pod down between the looks of a production check. Nothing marks a release,
@@ -84,7 +84,7 @@
 --     'linger_close', 'workspace_remove', 'gate_seed', 'pending_basis_seed', 'reparent_seed',
 --     'task_attestation_read', 'check_wake', 'check_look', 'check_bound', 'retro_bound',
 --     'wait_due', 'core_point');
--- delete from schema_version where version = 20261224115059;
+-- delete from schema_version where version = 20261225235356;
 -- commit;
 delete from outbox where kind = 'issue_release';
 delete from outbox where kind = 'issue_bundle'

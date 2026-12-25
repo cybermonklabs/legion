@@ -1,4 +1,4 @@
--- 20261224080631_idle_release_removed.up.sql — no idle release of a pod a claim holds, no backstop.
+-- 20261225235258_idle_release_removed.up.sql — no idle release of a pod a claim holds, no backstop.
 --
 -- The daemon no longer releases an issue pod that a claim holds for idle time, arms no backstop,
 -- pairs no wake with a release, and holds no pod for a project pause. This drops the tables only
@@ -37,7 +37,7 @@
 -- runs as the ordinary read. A queued teardown loses the scope and the confirmation of the read
 -- its check made (readScope, readConfirmed), which this release neither writes nor decodes. A
 -- claim a project release stopped (`project_release`, 20261221094715_project_release) keeps that
--- source, which 20261224080635_claim_suspension_removed records before it drops the column.
+-- source, which 20261225235301_claim_suspension_removed records before it drops the column.
 --
 -- The release before reads and writes every table and column this drops, and the ways back of the
 -- migrations under this one read some of them (20261208231848_step_run_waits rewrites pod_resumes'
@@ -150,7 +150,7 @@
 --     end loop;
 --   end if;
 -- end $restore_tree_fence$;
--- delete from schema_version where version = 20261224080631;
+-- delete from schema_version where version = 20261225235258;
 -- commit;
 delete from outbox o using issue_releases m
   where o.issue = m.issue and o.id between m.first_row and m.last_row
