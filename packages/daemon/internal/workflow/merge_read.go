@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -697,6 +698,9 @@ func (e *Engine) tellMergeUnread(ctx context.Context, tx pgx.Tx, pending record.
 		return err
 	}
 	issue := pending.Read.Issue
+	if err := e.askMergeUnread(ctx, tx, pending, history); err != nil {
+		return err
+	}
 	cause := MergeUnreadCause(pending.Read.Progress)
 	reason := fmt.Sprintf("Legion cannot tell whether the work of %s merged, so its request starts nothing. ", issue) +
 		fmt.Sprintf("The read waits on this: %s. ", cause) + unconfirmedSentence(history) +
@@ -708,6 +712,34 @@ func (e *Engine) tellMergeUnread(ctx context.Context, tx pgx.Tx, pending record.
 	e.logOnCommit(ctx, "workflow: the controller is told of a request whose merge Legion cannot tell", "issue", issue,
 		"generation", pending.Read.Generation)
 	return e.store.MarkMergeUnreadTold(ctx, tx, pending.ID, e.now())
+}
+
+func (e *Engine) askMergeUnread(ctx context.Context, tx pgx.Tx, pending record.PendingMergeRead, history record.MergeHistoryRow) error {
+	issue := pending.Read.Issue
+	root, err := treeRootOf(ctx, tx, e.store, issue)
+	if err != nil || root == nil {
+		return err
+	}
+	episode := fmt.Sprintf("merge-unread:%d", pending.ID)
+	// Reparenting can change the recipient issue without creating a new read.
+	fresh, err := e.store.MarkProcessed(ctx, tx, "merge-read-person-ask", episode)
+	if err != nil || !fresh {
+		return err
+	}
+	why := "The search did not find a pull request that confirmed the merge."
+	if progress := pending.Read.Progress; progress.State == record.MergeReadStateStopped {
+		why = fmt.Sprintf("The %s stage failed three times. Last error: %s.", askExcerpt(progress.Stage, 24), askExcerpt(progress.Cause, 95))
+	}
+	details := askExcerpt(unconfirmedSentence(history), 105)
+	if details != "" {
+		details = "\n" + strings.TrimSpace(details)
+	}
+	question := fmt.Sprintf("The request for new work on %s is still waiting: %s.\n%s%s\n"+
+		"If the work merged, link the merged pull request on %s. If it did not merge, set %s to backlog, then to todo. Can you do the step that applies?",
+		issue, askExcerpt(pending.Read.Request, 105), why, details, issue, issue)
+	return record.EnqueuePersonAsk(ctx, e.store, tx, root.Key, record.PersonAsk{
+		Question: question, Urgency: "med", Episode: episode,
+	}, e.now())
 }
 
 // unconfirmedSentence is what merge-unread says of the merge history knows without its base or its

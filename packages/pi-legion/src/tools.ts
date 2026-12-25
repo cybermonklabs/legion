@@ -803,11 +803,16 @@ function requiredString(
   return value;
 }
 
-function escalationDestination(value: unknown, operation: string) {
+function escalationDestination(value: unknown, operation: string, issue: string, tree: string) {
   const destination = LegionEscalateRequest.shape.to;
   const parsed = destination.safeParse(value);
   if (!parsed.success) {
     throw new Error(`${operation} requires to: ${destination.options.join(", ")}`);
+  }
+  if (parsed.data === "parent" && issue === tree) {
+    throw new Error(
+      `${operation}: This root has no parent architect. Use to: person.`
+    );
   }
   return parsed.data;
 }
@@ -1091,7 +1096,8 @@ export function createLegionTool(deps: {
         "Use escalate (to, reason) for an escalation on your own issue without changing its phase. " +
         "Give the requested action and evidence in reason. " +
         "For both operations, use to=parent for a remedy the parent issue's architect owns. " +
-        "For a decision only a person can make, open a Dispatch ask yourself. " +
+        "Use to=person for a decision that only a person can make. The daemon opens a Dispatch ask on the issue. " +
+        "A root issue cannot select parent because it has no parent architect in its Legion tree. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each `plan_task` block is a task. " +
         "Its `steps` lists the roles in execution order: built-in step roles, deployment roles or roles its `plan_role` blocks define. " +
@@ -1789,7 +1795,7 @@ export function createLegionTool(deps: {
             }
             const destination =
               decision === "escalate"
-                ? { to: escalationDestination(parameters.to, operation) }
+                ? { to: escalationDestination(parameters.to, operation, issue, active.tree) }
                 : {};
             const grantId = await mintClaimGrant(client, active);
             await client.phaseRetry({
@@ -1804,7 +1810,7 @@ export function createLegionTool(deps: {
           }
           case "escalate": {
             const reason = requiredString(parameters, operation, "reason");
-            const to = escalationDestination(parameters.to, operation);
+            const to = escalationDestination(parameters.to, operation, active.issue, active.tree);
             // The daemon deduplicates attempts by architect and request ID.
             const requestId = crypto.randomUUID();
             await retryWhileDaemonRestarts(

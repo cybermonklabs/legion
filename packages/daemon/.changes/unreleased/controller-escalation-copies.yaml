@@ -1,6 +1,7 @@
 kind: Changed
 body: |-
-  The controller no longer receives copies of escalations and asks. An existing failed-claim hold copy finishes without a send. An older escalation without a recorded destination goes to the immediate parent's architect once, or ends with a log if there is no eligible parent. Only an architect, not the daemon, opens a Dispatch ask. Notices for a late failed check or an unread merge still reach the controller.
-time: 2026-12-24T05:09:43Z
+  Upgrading Legion discards pending copies of escalated holds addressed to the controller.
+  The architect's notice stays queued.
+time: 2026-12-25T07:26:11Z
 custom:
   Issue: INFRA-9487

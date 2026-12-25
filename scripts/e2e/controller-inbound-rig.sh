@@ -12,14 +12,14 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 control=''
 scenario=keep-person-contact
 usage() {
-  echo 'usage: bash scripts/e2e/controller-inbound-rig.sh [s7|s9|cutover | --control root-death|pause|resume]' >&2
+  echo 'usage: bash scripts/e2e/controller-inbound-rig.sh [s7|cutover | --control root-death|pause|resume]' >&2
   exit 2
 }
 case $# in
   0) ;;
   1)
     case "$1" in
-      s7|s9|cutover) scenario=$1 ;;
+      s7|cutover) scenario=$1 ;;
       *) usage ;;
     esac
     ;;

@@ -10,9 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/escalation"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -395,69 +392,10 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
-	if notice.Kind == record.ParentEscalationNotice {
-		return notice.Claim, nil
+	if notice.Kind == record.ParentEscalationNotice && !record.HasEscalationParent(tree, issue) {
+		return "", fmt.Errorf("parent escalation from %s has no parent in its tree %s", issue.Key, issue.Tree)
 	}
 	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)
-}
-
-func (r *outbox) deliverParentEscalation(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
-	parent := escalation.ResolveParent(ctx, r.dispatch, r.dispatchProject, row.Issue)
-	if parent.Err != nil {
-		return fmt.Errorf("read the parent architect of %s: %w", row.Issue, parent.Err)
-	}
-	if parent.Claim == "" || payload.Claim != "" && parent.Claim != payload.Claim {
-		return r.reportChangedEscalationParent(ctx, row, payload.Claim, parent)
-	}
-	waits, turn, err := r.wakeForDelivery(ctx, parent.Claim, "a parent escalation from "+row.Issue, row.HeldByPause)
-	if err != nil {
-		return err
-	}
-	if !turn.IsZero() {
-		return r.parkedWait(turn, fmt.Sprintf("parent escalation from %s waits for %s's launch", row.Issue, parent.Claim))
-	}
-	if waits || parent.Session == "" {
-		return fmt.Errorf("%w: parent escalation from %s waits for %s", errNoticeWaits, row.Issue, parent.Claim)
-	}
-	notice, _ := payload.Published(row.ID)
-	key := payload.PublishKey(row)
-	if err := store.KeepPublishedNoticeKey(ctx, r.pool, key); err != nil {
-		return err
-	}
-	err = r.publish(ctx, notify.RoleTopicPrefix+string(parent.Claim), noticeSummary(payload.Kind, row.Issue), notice, key)
-	if errors.Is(err, notify.ErrNoHolder) || errors.Is(err, notify.ErrHolderUnresponsive) {
-		return fmt.Errorf("%w: parent escalation from %s waits for %s: %w", errNoticeWaits, row.Issue, parent.Claim, err)
-	}
-	return err
-}
-
-func (r *outbox) reportChangedEscalationParent(ctx context.Context, row record.OutboxRow, oldParent claim.Token, current intake.EscalationCustody) error {
-	why := "Dispatch no longer shows an eligible immediate parent"
-	if key, ok := current.Claim.IssueKey(); ok {
-		why = "Dispatch now names " + key + " as the immediate parent"
-	}
-	if oldParent == "" {
-		r.log.Info("outbox: an old parent escalation finished undelivered", "issue", row.Issue, "row", row.ID, "reason", why)
-		return nil
-	}
-	source, err := claim.NewToken(r.project, row.Issue, claim.RoleArchitect)
-	if err != nil {
-		return err
-	}
-	oldKey, _ := oldParent.IssueKey()
-	report, err := record.NewOutboxRow(row.Issue, record.RoleMessage{Role: string(source), Body: fmt.Sprintf(
-		"Delivery of your escalation from %s to the architect of %s is no longer possible: %s. Read the issue in Dispatch before escalating again.",
-		row.Issue, oldKey, why)}, r.now())
-	if err != nil {
-		return err
-	}
-	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := r.records.MarkProcessed(ctx, tx, "parent-escalation-undelivered", record.OutboxPublishKey(row.ID, row.CreatedAt))
-		if err != nil || !fresh {
-			return err
-		}
-		return r.records.Enqueue(ctx, tx, report)
-	})
 }
 
 // holdsRole is whether held's claim keeps its role through the decision in flight: the record's

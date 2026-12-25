@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/escalation"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -1814,13 +1813,8 @@ func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.architectOwns(w, r, grant, recorded, "retry_or_escalate") {
 		return
 	}
-	var parent intake.EscalationCustody
-	if to == intake.EscalationParent {
-		parent = escalation.ResolveParent(r.Context(), s.dispatch, s.dispatchProject, grant.Issue)
-	}
 	s.applyFact(w, r, requestFactID("phase/retry"),
-		intake.RetryOrEscalate{Issue: req.Issue, Decision: req.Decision, To: to, Parent: parent, Reason: req.Reason,
-			By: grant.Claim, Generation: recorded.Generation, Task: req.Task}, PhaseRetryResponse{})
+		intake.RetryOrEscalate{Issue: req.Issue, Decision: req.Decision, To: to, Reason: req.Reason, By: grant.Claim, Generation: recorded.Generation, Task: req.Task}, PhaseRetryResponse{})
 }
 
 // signOff is the owning architect's sign-off of an issue in accepting. A sign-off that accepts the

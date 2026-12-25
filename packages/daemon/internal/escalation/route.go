@@ -2,13 +2,13 @@ package escalation
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
-	"net/http"
 	"time"
+	"unicode/utf16"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -26,7 +26,6 @@ type Request struct {
 	Task      string
 	Hold      *record.Hold
 	Failure   string
-	Parent    intake.EscalationCustody
 }
 
 // Route commits the target action under the same receipt as its caller's other writes.
@@ -43,8 +42,8 @@ func Route(ctx context.Context, tx pgx.Tx, records record.Store, a Request, now 
 		}
 	}
 	architectIssue := a.architectIssue()
-	if refusal := ParentRefusal(a.To, a.Parent); refusal != nil {
-		return false, refusal, nil
+	if refusal, err := a.parentRefusal(ctx, tx, records, architectIssue); err != nil || refusal != nil {
+		return false, refusal, err
 	}
 	if a.RequestID == "" && a.Hold != nil && a.Hold.Reason == record.HoldEscalated {
 		return false, &intake.Refusal{Status: 409, Code: "HOLD_ALREADY_ESCALATED",
@@ -52,19 +51,43 @@ func Route(ctx context.Context, tx pgx.Tx, records record.Store, a Request, now 
 	}
 
 	at, text := a.evidence(architectIssue)
-	if key != "" {
-		if fresh, err := records.MarkProcessed(ctx, tx, escalationSource, key); err != nil || !fresh {
-			return false, nil, err
+	question := ""
+	if a.To == intake.EscalationPerson {
+		question = text + "\n\nWhat should Legion do?"
+		// Dispatch counts an ask's wording in UTF-16 code units, not bytes or Markdown blocks.
+		const askWordingUnits = 32000
+		units := 0
+		for _, r := range question {
+			units += utf16.RuneLen(r)
+			if units > askWordingUnits {
+				return false, &intake.Refusal{Status: 400, Code: "INVALID_ESCALATION_REASON",
+					Message: "reason is too long for a Dispatch ask. Use a shorter reason."}, nil
+			}
 		}
 	}
-	evidence := record.Notice{Kind: record.ParentEscalationNotice, Role: claim.RoleArchitect, Claim: a.Parent.Claim,
-		Phase: at, Summary: a.Task, Reason: text}
-	row, err := record.NewOutboxRow(architectIssue, evidence, now)
-	if err != nil {
+	if key == "" {
+		// A retry can reuse the same step run. The persisted hold reason is the receipt.
+		// Allocate a delivery key only when that receipt will be written.
+		key = "hold:" + a.Issue.Key + ":" + rand.Text()
+	} else if fresh, err := records.MarkProcessed(ctx, tx, escalationSource, key); err != nil || !fresh {
 		return false, nil, err
 	}
-	err = records.Enqueue(ctx, tx, row)
-	return err == nil, nil, err
+	evidence := record.Notice{Kind: record.ArchitectEscalationNotice, Role: claim.RoleArchitect,
+		Phase: at, Summary: a.Task, Reason: text}
+	switch a.To {
+	case intake.EscalationParent:
+		evidence.Kind = record.ParentEscalationNotice
+		row, err := record.NewOutboxRow(architectIssue, evidence, now)
+		if err != nil {
+			return false, nil, err
+		}
+		err = records.Enqueue(ctx, tx, row)
+		return err == nil, nil, err
+	case intake.EscalationPerson:
+		err := record.EnqueuePersonAsk(ctx, records, tx, a.Issue.Key, record.PersonAsk{Question: question, Episode: key}, now)
+		return err == nil, nil, err
+	}
+	return false, nil, nil
 }
 
 func (a Request) architectIssue() string {
@@ -74,73 +97,45 @@ func (a Request) architectIssue() string {
 	return a.Issue.Key
 }
 
-func ParentRefusal(to intake.EscalationTarget, p intake.EscalationCustody) *intake.Refusal {
-	if !to.Valid() {
-		return intake.InvalidEscalationTarget()
-	}
-	if p.Claim != "" {
-		return nil
-	}
-	if p.Err != nil {
-		return &intake.Refusal{Status: http.StatusBadGateway, Code: "DISPATCH_UNAVAILABLE",
-			Message: fmt.Sprintf("could not read the parent architect from Dispatch: %v. Retry the escalation.", p.Err)}
-	}
-	if p.NoParent {
-		return &intake.Refusal{Status: http.StatusBadRequest, Code: "NO_PARENT",
-			Message: "to cannot be parent: Dispatch records no immediate parent. For a decision only a person can make, open a Dispatch ask."}
-	}
-	return &intake.Refusal{Status: http.StatusBadRequest, Code: "INVALID_ESCALATION_TARGET",
-		Message: "to cannot be parent: Dispatch records no eligible immediate parent. For a decision only a person can make, open a Dispatch ask."}
+// ParentRefusal checks whether an escalation could reach a parent even when no hold is left.
+func (a Request) ParentRefusal(ctx context.Context, tx pgx.Tx, records record.Store) (*intake.Refusal, error) {
+	return a.parentRefusal(ctx, tx, records, a.architectIssue())
 }
 
-type custodyReader interface {
-	CustodyIssue(context.Context, string) (dispatch.Issue, error)
-	CustodyHolders(context.Context, string) ([]dispatch.RoleHolder, error)
-}
-
-func ResolveParent(ctx context.Context, board dispatch.Client, project, issue string) intake.EscalationCustody {
-	custody, ok := board.(custodyReader)
-	if !ok {
-		return intake.EscalationCustody{Err: fmt.Errorf("no Dispatch custody reader")}
+func (a Request) parentRefusal(ctx context.Context, tx pgx.Tx, records record.Store, key string) (*intake.Refusal, error) {
+	if a.To != intake.EscalationParent {
+		return nil, nil
 	}
-	child, err := custody.CustodyIssue(ctx, issue)
-	if err != nil {
-		return intake.EscalationCustody{Err: err}
-	}
-	if child.Project != project {
-		return intake.EscalationCustody{}
-	}
-	if child.Parent == nil {
-		return intake.EscalationCustody{NoParent: true}
-	}
-	if *child.Parent == issue || !claim.IsIssueKey(*child.Parent) || !claim.KeyOfProject(project, *child.Parent) {
-		return intake.EscalationCustody{}
-	}
-	parent, err := custody.CustodyIssue(ctx, *child.Parent)
-	if err != nil {
-		return intake.EscalationCustody{Err: err}
-	}
-	if parent.Project != project || record.OutOfWorkflow(parent.Status) {
-		return intake.EscalationCustody{}
-	}
-	holders, err := custody.CustodyHolders(ctx, parent.Key)
-	if err != nil {
-		return intake.EscalationCustody{Err: err}
-	}
-	normalized, err := claim.ProjectToken(project)
-	if err != nil {
-		return intake.EscalationCustody{Err: err}
-	}
-	owner, err := claim.NewToken(normalized, parent.Key, claim.RoleArchitect)
-	if err != nil {
-		return intake.EscalationCustody{Err: err}
-	}
-	for _, holder := range holders {
-		if holder.Role == string(claim.RoleArchitect) && holder.Claim == string(owner) && holder.Session != "" {
-			return intake.EscalationCustody{Claim: owner, Session: holder.Session}
+	why := key + " is the Legion tree root"
+	if !claim.IsTreeRoot(key, a.Issue.Tree) {
+		members, err := records.TreeIssues(ctx, tx, a.Issue.Tree)
+		if err != nil {
+			return nil, err
 		}
+		tree := record.TreeByKey(members)
+		if architect, ok := tree[key]; ok && record.HasEscalationParent(tree, architect) {
+			return nil, nil
+		}
+		why = key + " has no recorded parent in its Legion tree"
 	}
-	return intake.EscalationCustody{Claim: owner}
+	return &intake.Refusal{Status: 400, Code: "INVALID_ESCALATION_TARGET",
+		Message: "to cannot be parent: " + why + ". Use person."}, nil
+}
+
+// QueueControllerCopy keeps the old payload readable on rollback. Its receipt lets
+// retirement distinguish a copy from an escalation that has no target action.
+func QueueControllerCopy(ctx context.Context, tx pgx.Tx, records record.Store, issue string, to intake.EscalationTarget, notice record.ControllerNotice, now time.Time) error {
+	row, err := record.NewOutboxRow(issue, notice, now)
+	if err != nil {
+		return err
+	}
+	row.CreatedAt = now.Truncate(time.Microsecond)
+	id, err := records.EnqueueID(ctx, tx, row)
+	if err != nil {
+		return err
+	}
+	_, err = records.MarkProcessed(ctx, tx, record.RoutedEscalationReceiptPrefix+string(to), record.OutboxPublishKey(id, row.CreatedAt))
+	return err
 }
 
 func (a Request) evidence(architectIssue string) (phase.Phase, string) {

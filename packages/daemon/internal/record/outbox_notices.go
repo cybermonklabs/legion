@@ -201,14 +201,6 @@ func (n Notice) validateObligation(issue string) error {
 		}
 		return nil
 	}
-	if n.Kind == ParentEscalationNotice && n.Claim != "" {
-		project, projectOK := n.Claim.Project()
-		parent, agent, valid := n.Claim.Cut()
-		if !projectOK || !valid || !claim.KeyOfProject(project, issue) || strings.EqualFold(parent, issue) || agent != claim.Agent(claim.RoleArchitect) {
-			return fmt.Errorf("a parent escalation requires a different architect's claim in the same project")
-		}
-		return nil
-	}
 	if n.Kind != CoreObligationOwnerNotice {
 		if n.Claim != "" {
 			return fmt.Errorf("a %s notice names a claim; only an event-given-up or core obligation owner notice does", n.Kind)

@@ -51,7 +51,7 @@ func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, fact 
 	}
 	now := e.now()
 	routed, refusal, err := escalation.Route(ctx, tx, e.store, escalation.Request{Issue: &s.issue, By: fact.By, To: fact.To,
-		Reason: fact.Reason, Task: heldSummary(s), Hold: hold, Failure: failure, Parent: fact.Parent}, now)
+		Reason: fact.Reason, Task: heldSummary(s), Hold: hold, Failure: failure}, now)
 	if err != nil || refusal != nil || !routed {
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
@@ -70,6 +70,10 @@ func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, fact 
 	}
 	e.logOnCommit(ctx, phaseHeldLine, "issue", s.issue.Key, "tree", s.issue.Tree, "from", held.Phase,
 		"role", held.Role, "reason", held.Reason)
+	// The legacy copies keep the reason their consumers use to recognize an escalated hold.
 	notice := record.Notice{Kind: "held", Phase: from, Reason: string(record.HoldEscalated), Escalation: fact.Reason, Summary: heldSummary(s)}
-	return intake.Result{}, e.notice(ctx, tx, s.issue.Key, notice)
+	if err := e.notice(ctx, tx, s.issue.Key, notice); err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, escalation.QueueControllerCopy(ctx, tx, e.store, s.issue.Key, fact.To, record.ControllerNotice(notice), now)
 }

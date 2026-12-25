@@ -318,7 +318,10 @@ func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 	}
 }
 
-func TestAnOldParkedDecisionCopyFinishesWithoutAControllerNotice(t *testing.T) {
+// The parked-decision notice goes where every controller notice goes: the outbox's next run
+// publishes it on the controller's role topic, once the registered controller session holds the
+// role live, as "parked-decision on <issue>".
+func TestAParkedDecisionIsPublishedOnTheControllersRoleTopic(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -338,14 +341,10 @@ func TestAnOldParkedDecisionCopyFinishesWithoutAControllerNotice(t *testing.T) {
 		}
 	}
 	_, delivered := publisher.snapshot()
-	if len(delivered) != 0 {
-		t.Fatalf("retired parked-decision copy published %+v; want no delivery", delivered)
-	}
-	if got := keptDecisions(t, pool, records, "LEGION-1"); len(got) != 1 || got[0].Decision != record.DecisionDesignApproved {
-		t.Fatalf("kept decisions = %+v; want the person's approval to remain on the issue", got)
-	}
-	if got := parkedDecisions(t, pool); len(got) != 0 {
-		t.Fatalf("outbox retained parked-decision copies %+v; want none", got)
+	want := record.Notice{Kind: record.ParkedDecisionNotice, Decision: record.DecisionDesignApproved, Root: "LEGION-1", Ref: "dispatch://LEGION-1/spec", Actor: "user:alice", Version: 3}
+	if len(delivered) != 1 || delivered[0].topic != controllerRoleTopic || delivered[0].message != "parked-decision on LEGION-1" ||
+		!reflect.DeepEqual(delivered[0].payload, want) {
+		t.Fatalf("delivered %+v, want one %#v on %s as parked-decision on LEGION-1", delivered, want, controllerRoleTopic)
 	}
 }
 

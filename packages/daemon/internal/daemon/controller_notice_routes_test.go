@@ -157,6 +157,10 @@ func TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass(t *testing.
 		class         string
 	}{
 		{"controller-wake.json", "LEGION-1", record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: "the tree has not moved"}, "wake"},
+		{"controller-escalation.json", "LEGION-2", record.ControllerNotice{Kind: "held", Phase: phase.Implementing,
+			Reason: string(record.HoldEscalated), Escalation: "the plan needs a person's decision on the storage choice"}, "escalation"},
+		{"controller-architect-escalation.json", "LEGION-3", record.ControllerNotice{Kind: record.ArchitectEscalationNotice,
+			Role: claim.RoleArchitect, Reason: "stop the implementer of LEGION-4: it rewrites the schema the spec keeps"}, "escalation"},
 	} {
 		t.Run(tc.golden, func(t *testing.T) {
 			t.Parallel()
@@ -313,7 +317,12 @@ func TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo(t *testing.T
 	}
 }
 
-func TestARebuiltProjectsControllerIsToldItsKeptNotice(t *testing.T) {
+// A rebuilt project's controller is still told what reaches it: a daemon wake and an escalation,
+// an architect's included, are published on its role topic, marked and recorded for its
+// read-back, with no topic on the alert route as with one, and no alert line is written. The
+// control is the alert of the same project (TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo),
+// which is published nowhere.
+func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		issue  string
@@ -321,8 +330,10 @@ func TestARebuiltProjectsControllerIsToldItsKeptNotice(t *testing.T) {
 		class  record.NoticeClass
 	}{
 		{"LEGION-1", record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: "the tree has not moved"}, record.ClassWake},
-		{"LEGION-2", record.ControllerNotice{Kind: record.ClosedCheckFailedNotice, Reason: "check-build failed after closing"}, record.ClassWake},
-		{"LEGION-3", record.ControllerNotice{Kind: record.MergeUnreadNotice, Reason: "the merge could not be read"}, record.ClassWake},
+		{"LEGION-2", record.ControllerNotice{Kind: "held", Phase: phase.Implementing, Reason: string(record.HoldEscalated),
+			Escalation: "the plan needs a person's decision on the storage choice"}, record.ClassEscalation},
+		{"LEGION-3", record.ControllerNotice{Kind: record.ArchitectEscalationNotice, Role: claim.RoleArchitect,
+			Reason: "stop the implementer of LEGION-4: it rewrites the schema the spec keeps"}, record.ClassEscalation},
 	} {
 		for _, withTopic := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, alert topic %t", tc.notice.Kind, withTopic), func(t *testing.T) {

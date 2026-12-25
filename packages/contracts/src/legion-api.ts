@@ -3846,7 +3846,7 @@ export const LegionPhaseBackwardRequest = z.strictObject({
   task: nonEmptyString.optional(),
 });
 
-const escalationDestination = z.enum(["parent"]);
+const escalationDestination = z.enum(["parent", "person"]);
 
 /** `api.PhaseRetryRequest`, the architect's decision on a held issue
  * (`POST /legion/v1/phase/retry`). `escalate` requires `to` (`escalation-to`).
@@ -3872,6 +3872,12 @@ export const LegionPhaseRetryRequest = z
     error: "Retry does not accept to.",
   });
 
+/** `api.EscalateRequest` (`POST /legion/v1/escalations`). `to` selects the parent architect
+ * (`parent`) or a Dispatch ask on the issue (`person`).
+ * An issue at the root of its Legion tree cannot select `parent`. `reason` gives the evidence
+ * and the requested action. The architect uses the same UUID `requestId` across retries so
+ * the daemon acts once. The daemon requires an architect's grant (`ARCHITECT_REQUIRED`) and
+ * refuses a non-UUID `requestId` (`INVALID_REQUEST_ID`). It answers with an empty object. */
 export const LegionEscalateRequest = z.strictObject({
   grantId: nonEmptyString,
   requestId: z.uuid(),

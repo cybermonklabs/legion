@@ -2814,7 +2814,7 @@ test("every request the plugin sends parses and names its required fields", () =
         grantId: "grant-208",
         requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
         reason: "the deployment grant was refused",
-        to: "parent",
+        to: "person",
       },
     ],
     [
@@ -2933,7 +2933,7 @@ test("an escalation rejects empty required fields and a request id that is no UU
     grantId: "grant-208",
     requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
     reason: "the deployment grant was refused",
-    to: "parent",
+    to: "person",
   };
   for (const field of ["grantId", "requestId", "reason", "to"] as const) {
     expect(LegionEscalateRequest.safeParse({ ...request, [field]: "" }).success).toBeFalse();
@@ -2944,7 +2944,7 @@ test("an escalation rejects empty required fields and a request id that is no UU
   expect(LegionEscalateRequest.safeParse({ ...request, issue: "LEGION-208" }).success).toBeFalse();
 });
 
-test("escalation wire requests accept only the parent destination", () => {
+test("escalation wire requests preserve each destination and refuse a missing or invalid to", () => {
   const direct = {
     grantId: "grant-208",
     requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
@@ -2955,19 +2955,12 @@ test("escalation wire requests accept only the parent destination", () => {
     [LegionEscalateRequest, direct],
     [LegionPhaseRetryRequest, held],
   ] as const) {
-    const request = { ...body, to: "parent" as const };
-    expect(schema.parse(request)).toEqual(request);
+    for (const to of ["parent", "person"] as const) {
+      const request = { ...body, to };
+      expect(schema.parse(request)).toEqual(request);
+    }
     expect(schema.safeParse(body).success).toBeFalse();
-    for (const to of [
-      "person",
-      "implementing",
-      "controller",
-      "operator",
-      " Parent ",
-      "",
-      null,
-      1,
-    ]) {
+    for (const to of ["implementing", "controller", "operator", " Parent ", "", null, 1]) {
       expect(schema.safeParse({ ...body, to }).success).toBeFalse();
     }
   }

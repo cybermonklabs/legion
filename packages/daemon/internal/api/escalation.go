@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/escalation"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -25,7 +26,7 @@ type EscalateRequest struct {
 func (s *server) escalate(w http.ResponseWriter, r *http.Request) {
 	var req EscalateRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
-		field{"grantId", req.GrantID}, field{"requestId", req.RequestID}, field{"reason", req.Reason}) {
+		field{"grantId", req.GrantID}, field{"requestId", req.RequestID}, field{"reason", req.Reason}, field{"to", string(req.To)}) {
 		return
 	}
 	if !validUUID(req.RequestID) {
@@ -44,7 +45,6 @@ func (s *server) escalate(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read issue tree membership")
 		return
 	}
-	parent := escalation.ResolveParent(r.Context(), s.dispatch, s.dispatchProject, grant.Issue)
 	var recorded *record.Issue
 	var owned bool
 	var refusal *intake.Refusal
@@ -57,10 +57,14 @@ func (s *server) escalate(w http.ResponseWriter, r *http.Request) {
 		if owned, readErr = record.ArchitectOfTree(ctx, s.records, tx, grant.Claim, *recorded); readErr != nil || !owned {
 			return readErr
 		}
-		_, no, err := escalation.Route(ctx, tx, s.records, escalation.Request{Issue: recorded, By: grant.Claim,
-			To: req.To, Reason: req.Reason, RequestID: strings.ToLower(req.RequestID), Hold: recorded.Hold, Parent: parent}, now)
+		fresh, no, err := escalation.Route(ctx, tx, s.records, escalation.Request{Issue: recorded, By: grant.Claim,
+			To: req.To, Reason: req.Reason, RequestID: strings.ToLower(req.RequestID), Hold: recorded.Hold}, now)
 		refusal = no
-		return err
+		if err != nil || !fresh {
+			return err
+		}
+		return escalation.QueueControllerCopy(ctx, tx, s.records, grant.Issue, req.To,
+			record.ControllerNotice{Kind: record.ArchitectEscalationNotice, Role: claim.RoleArchitect, Reason: req.Reason}, now)
 	})
 	if readErr != nil {
 		s.notOwned(w, r, recorded, owned, readErr)

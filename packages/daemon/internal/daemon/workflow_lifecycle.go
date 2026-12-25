@@ -71,14 +71,13 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		ControllerReports: true,
 		AckWait:           cfg.WorkerRPCTimeout,
 		NakDelay:          time.Second, Logger: w.log, Clock: daemonIntakeClock{now: w.clockNow}, KeptSweepTicks: w.keptSweepTicks,
-		ReviewPermission:                  w.reviewerCanWrite,
-		PrepareRepository:                 w.prepareRepository,
-		PrepareControllerNoticeDeadLetter: w.prepareControllerNoticeDeadLetter,
-		EnqueueGivenUpNotice:              w.records.Enqueue,
-		DispatchGivenUp:                   w.wakeIssueReconcile,
-		DispatchGap:                       w.wakeIssueRelist,
-		RankWatch:                         w.admission.RankWatch,
-		Names:                             cfg.ConsumerNames,
+		ReviewPermission:     w.reviewerCanWrite,
+		PrepareRepository:    w.prepareRepository,
+		EnqueueGivenUpNotice: w.records.Enqueue,
+		DispatchGivenUp:      w.wakeIssueReconcile,
+		DispatchGap:          w.wakeIssueRelist,
+		RankWatch:            w.admission.RankWatch,
+		Names:                cfg.ConsumerNames,
 		Connect: func(_ context.Context, name string) (*nats.Conn, error) {
 			// A generation's connection name ends in the daemon's build token, as the daemon's own
 			// does (natsauth.ConnectionName); its watchdog names it by intake's name.

@@ -8,16 +8,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -27,41 +28,90 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func TestAnArchitectEscalationReachesTheParentCustodyAndNoController(t *testing.T) {
+// An architect's escalation (api's escalate, POST /legion/v1/escalations) is queued as a controller
+// notice of the architect's own issue, and the outbox publishes it to the project's controller on
+// the controller's role topic: an escalation, with the architect's role and its words. The call
+// sent again under its request id, as the legion tool's retry across a daemon restart sends it,
+// queues nothing more, before the publish and after it, and a call under another id is an
+// escalation of its own. Another role's grant is refused, and queues nothing.
+//
+// The control is the daemon before this route: the catch-all answers the architect's call 404,
+// and nothing reaches the controller.
+func TestAnArchitectsEscalationReachesTheControllerOnce(t *testing.T) {
 	t.Parallel()
-	r := newEscalationRig(t)
+	ctx := context.Background()
+	runner, listener := routedOutbox(t, &bytes.Buffer{}, time.Now)
 	root := retroRunningTree()
-	r.architect(root)
-	child := root
-	child.Key, child.Parent, child.Rank = "LEGION-209", &root.Key, "V"
-	grant := r.architect(child)
-	worker := noticeGrant(t, t.Context(), r.runner.supervisor, r.grants, child, claim.RoleImplementer)
-	if failure := escalationRefusal(t, r.direct(worker, escalationRequestID, "parent", http.StatusForbidden), ""); failure.Code != "ARCHITECT_REQUIRED" {
-		t.Fatalf("worker escalation = %+v; want ARCHITECT_REQUIRED", failure)
+	putOutboxIssue(t, runner.pool, runner.records, root)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	grants := credential.New(nil)
+	handler := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
+		Pool: runner.pool, Record: runner.records, Grants: grants, Log: quietLogger()}).Handler
+
+	grantOf := func(role claim.Role) string { return noticeGrant(t, ctx, sup, grants, root, role) }
+	const reason = "stop the implementer of LEGION-208: it rewrites the schema the spec keeps"
+	escalate := func(grant, requestID string) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{"grantId": grant, "requestId": requestID, "reason": reason, "to": "person"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodPost, "/legion/v1/escalations", bytes.NewReader(body)))
+		return recorder
 	}
-	for _, id := range []string{strings.ToUpper(escalationRequestID), escalationRequestID} {
-		r.direct(grant, id, "parent", http.StatusOK)
+	queued := func() int { return outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindControllerNotice) }
+	drain := func() { drainControllerNotices(t, runner) }
+	const first, second = "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e", "7d1e2f3a-5b6c-4d7e-8f90-a1b2c3d4e5f6"
+
+	refused := escalate(grantOf(claim.RoleImplementer), first)
+	var failure api.Failure
+	if err := json.Unmarshal(refused.Body.Bytes(), &failure); err != nil || refused.Code != http.StatusForbidden ||
+		failure.Code != "ARCHITECT_REQUIRED" {
+		t.Fatalf("the implementer's escalation = %d %s, want 403 ARCHITECT_REQUIRED", refused.Code, refused.Body)
 	}
-	rows := r.rows(record.OutboxKindNotice)
-	if len(rows) != 1 {
-		t.Fatalf("parent escalation rows = %+v; want one for the repeated request", rows)
+	if rows := queued(); rows != 0 {
+		t.Fatalf("%d controller notices queued after the implementer's escalation, want none", rows)
 	}
-	r.assertNoControllerCopy()
-	if err := r.runner.runRow(t.Context(), rows[0]); err != nil {
-		t.Fatal(err)
+
+	architect := grantOf(claim.RoleArchitect)
+	for attempt := range 2 {
+		if answered := escalate(architect, first); answered.Code != http.StatusOK {
+			t.Fatalf("attempt %d of the architect's escalation = %d %s, want 200", attempt+1, answered.Code, answered.Body)
+		}
 	}
-	_, delivered := r.publisher.snapshot()
-	if len(delivered) != 1 || delivered[0].topic != architectTopic(t, root.Key) {
-		t.Fatalf("delivered %+v; want the child's escalation once to the parent", delivered)
+	if rows := queued(); rows != 1 {
+		t.Fatalf("%d controller notices queued after two attempts of one escalation, want one", rows)
 	}
-	if notice, ok := delivered[0].payload.(record.Notice); !ok || !strings.Contains(notice.Reason, escalationWords) {
-		t.Fatalf("published %+v; want the architect's words", delivered[0].payload)
+	drain()
+	published := listener.publishes()
+	if len(published) != 1 || published[0].Payload == nil {
+		t.Fatalf("published %+v, want the escalation once, with a payload", published)
 	}
-	r.direct(grant, escalationRequestID, "parent", http.StatusOK)
-	if rows := r.rows(record.OutboxKindNotice); len(rows) != 0 {
-		t.Fatalf("retry after delivery left %+v; want no second notice", rows)
+	if want := notify.RoleTopicPrefix + string(claim.ControllerToken("legion")); published[0].Topic != want {
+		t.Fatalf("the escalation was published to %s, want the controller's role topic %s", published[0].Topic, want)
 	}
-	r.assertNoControllerCopy()
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(*published[0].Payload), &payload); err != nil {
+		t.Fatalf("decode the published payload %q: %v", *published[0].Payload, err)
+	}
+	if payload["kind"] != string(record.ArchitectEscalationNotice) || payload["role"] != string(claim.RoleArchitect) ||
+		payload["reason"] != reason || payload["class"] != string(record.ClassEscalation) || payload["origin"] != "daemon" {
+		t.Fatalf("published the payload %s, want the architect's escalation with its words, as an escalation of the daemon's", *published[0].Payload)
+	}
+
+	if answered := escalate(architect, first); answered.Code != http.StatusOK {
+		t.Fatalf("the escalation sent again after its publish = %d %s, want 200", answered.Code, answered.Body)
+	}
+	if rows := queued(); rows != 0 {
+		t.Fatalf("%d controller notices queued by the escalation sent again after its publish, want none", rows)
+	}
+	if answered := escalate(architect, second); answered.Code != http.StatusOK {
+		t.Fatalf("a second escalation = %d %s, want 200", answered.Code, answered.Body)
+	}
+	if rows := queued(); rows != 1 {
+		t.Fatalf("%d controller notices queued by a second escalation, want one", rows)
+	}
 }
 
 const escalationRequestID = "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e"
@@ -82,27 +132,13 @@ func newEscalationRig(t *testing.T) *escalationRig {
 	pool, records := isolatedOutboxPool(t), record.NewStore()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	publisher := &holderPublisher{}
-	board := fixtureEscalationBoard(t, func(key string) (record.Issue, int) {
-		var row record.Issue
-		err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-			shown, err := records.Issue(ctx, tx, key)
-			if shown != nil {
-				row = *shown
-			}
-			return err
-		})
-		if err != nil || row.Key == "" {
-			return record.Issue{}, http.StatusServiceUnavailable
-		}
-		return row, http.StatusOK
-	})
 	runner := &outbox{pool: pool, records: records, supervisor: sup, notices: publisher, log: quietLogger(),
-		project: "legion", dispatchProject: "LEGION", dispatch: board, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+		project: "legion", dispatchProject: "LEGION", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	steps := config.DesignGateRootIssues.Steps()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: steps}, quietLogger(), workflowtest.Core)
 	grants := credential.New(nil)
 	handler := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
-		Pool: pool, Record: records, Grants: grants, Steps: steps, Handlers: []intake.Handler{engine}, Dispatch: board, Log: quietLogger()}).Handler
+		Pool: pool, Record: records, Grants: grants, Steps: steps, Handlers: []intake.Handler{engine}, Log: quietLogger()}).Handler
 	return &escalationRig{t: t, runner: runner, publisher: publisher, engine: engine, grants: grants, handler: handler}
 }
 
@@ -153,10 +189,22 @@ func (r *escalationRig) rows(kind record.OutboxKind) []record.OutboxRow {
 	return rows
 }
 
-func (r *escalationRig) assertNoControllerCopy() {
+func (r *escalationRig) assertControllerCopy(to string) {
 	r.t.Helper()
-	if rows := r.rows(record.OutboxKindControllerNotice); len(rows) != 0 {
-		r.t.Fatalf("controller notices = %+v; want no escalation copy", rows)
+	rows := r.rows(record.OutboxKindControllerNotice)
+	if len(rows) != 1 {
+		r.t.Fatalf("controller notices = %+v; want one legacy copy", rows)
+	}
+	var marked bool
+	err := r.runner.pool.QueryRow(r.t.Context(), `select exists (
+		select 1 from processed_events where source = $1 and event_id = $2
+	)`, "routed-escalation:"+to, record.OutboxPublishKey(rows[0].ID, rows[0].CreatedAt)).Scan(&marked)
+	if err != nil || !marked {
+		r.t.Fatalf("controller copy %d: receipt for to=%s = %t, %v; want a receipt", rows[0].ID, to, marked, err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(rows[0].Payload, &fields); err != nil || fields["to"] != nil {
+		r.t.Fatalf("controller copy payload = %s, %v; want no new to field", rows[0].Payload, err)
 	}
 }
 
@@ -263,8 +311,8 @@ func TestAHoldEscalatedToTheParentReachesTheParentArchitect(t *testing.T) {
 	if toParent != 1 || toChild != 1 {
 		t.Fatalf("deliveries to parent = %d, to child = %d; want one each", toParent, toChild)
 	}
-	r.assertNoControllerCopy()
-	escalationRefusal(t, r.retry(parentGrant, child.Key, "escalate", "person", http.StatusBadRequest), "to must be parent")
+	r.assertControllerCopy("parent")
+	escalationRefusal(t, r.retry(parentGrant, child.Key, "escalate", "person", http.StatusConflict), child.Key+" is already escalated.")
 	if asks := r.rows(record.OutboxKindPersonAsk); len(asks) != 0 {
 		t.Fatalf("a refused second escalation queued asks: %+v", asks)
 	}
@@ -273,17 +321,81 @@ func TestAHoldEscalatedToTheParentReachesTheParentArchitect(t *testing.T) {
 	}
 }
 
-func TestAnEscalationToAPersonIsRefusedWithoutAnAsk(t *testing.T) {
+func TestAnEscalationToAPersonOpensOneAsk(t *testing.T) {
 	t.Parallel()
 	r := newEscalationRig(t)
 	root := retroRunningTree()
-	root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Implementing}
 	grant := r.architect(root)
-	escalationRefusal(t, r.direct(grant, escalationRequestID, "person", http.StatusBadRequest), "to must be parent")
-	escalationRefusal(t, r.retry(grant, root.Key, "escalate", "person", http.StatusBadRequest), "to must be parent")
-	r.assertHold(root.Key, phase.Held, "")
-	if got := outboxRows(t, r.runner.pool); got != 0 {
-		t.Fatalf("refused escalations left %d rows; want no notice or ask", got)
+	r.direct(grant, strings.ToUpper(escalationRequestID), "person", http.StatusOK)
+	r.direct(grant, escalationRequestID, "person", http.StatusOK)
+	rows := r.rows(record.OutboxKindPersonAsk)
+	if len(rows) != 1 || rows[0].Issue != root.Key {
+		t.Fatalf("person asks = %+v; want one on %s", rows, root.Key)
+	}
+	payload, err := record.DecodeOutboxPayload(rows[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := payload.(record.PersonAsk)
+	for _, words := range []string{root.Key, escalationWords, escalationRequestID} {
+		if !strings.Contains(ask.Question, words) {
+			t.Fatalf("ask %q does not contain %q", ask.Question, words)
+		}
+	}
+	// Changing the destination on a duplicate must not issue a second action.
+	r.direct(grant, escalationRequestID, "parent", http.StatusOK)
+	if asks, notices := len(r.rows(record.OutboxKindPersonAsk)), len(r.rows(record.OutboxKindNotice)); asks != 1 || notices != 0 {
+		t.Fatalf("duplicate left %d asks and %d architect notices; want the original ask alone", asks, notices)
+	}
+	r.assertControllerCopy("person")
+	r.assertHold(root.Key, phase.Implementing, "")
+	var opened atomic.Int32
+	dispatchAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var body struct {
+			Question string `json:"question"`
+			AskedOf  string `json:"asked_of"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Errorf("decode Dispatch ask: %v", err)
+		}
+		if req.Method != http.MethodPost || req.URL.Path != "/api/v2/issues/"+root.Key+"/asks" || body.Question != ask.Question || body.AskedOf != "" {
+			t.Errorf("Dispatch ask is %s %s %+v; want the persisted question on the issue for its default recipient", req.Method, req.URL.Path, body)
+		}
+		key := req.Header.Get(dispatch.IdempotencyKeyHeader)
+		if key == "" {
+			t.Error("Dispatch ask has no idempotency key")
+		}
+		w.Header().Set(dispatch.IdempotencyKeyHeader, key)
+		w.Header().Set("Content-Type", "application/json")
+		opened.Add(1)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"3e58cbd3-d03a-4a7e-a02f-a368968e7878"}`))
+	}))
+	t.Cleanup(dispatchAPI.Close)
+	r.runner.dispatch = dispatch.New(dispatchAPI.URL, dispatch.BearerTransport("fixture-token", nil))
+	if err := r.runner.runRow(t.Context(), rows[0]); err != nil {
+		t.Fatal(err)
+	}
+	r.direct(grant, escalationRequestID, "person", http.StatusOK)
+	if left := outboxRowsOfKindAnywhere(t, r.runner.pool, record.OutboxKindPersonAsk); left != 0 || opened.Load() != 1 {
+		t.Fatalf("asks left = %d, opened = %d; want the one delivery removed with no new row", left, opened.Load())
+	}
+}
+
+func TestAnEscalationTooLongForAPersonAskDoesNotQueue(t *testing.T) {
+	t.Parallel()
+	r := newEscalationRig(t)
+	root := retroRunningTree()
+	grant := r.architect(root)
+	resp := r.post("/legion/v1/escalations", map[string]string{"grantId": grant, "requestId": escalationRequestID,
+		"to": "person", "reason": strings.Repeat("x", 32001)}, http.StatusBadRequest)
+	escalationRefusal(t, resp, "reason is too long")
+	if rows := outboxRows(t, r.runner.pool); rows != 0 {
+		t.Fatalf("refused reason queued %d rows; want none", rows)
+	}
+	r.direct(grant, escalationRequestID, "person", http.StatusOK)
+	if rows := r.rows(record.OutboxKindPersonAsk); len(rows) != 1 {
+		t.Fatalf("corrected escalation left %+v; want one person ask", rows)
 	}
 }
 
@@ -304,7 +416,7 @@ func TestAnOperatorTargetIsRefused(t *testing.T) {
 			} else {
 				resp = r.direct(grant, escalationRequestID, "operator", http.StatusBadRequest)
 			}
-			if failure := escalationRefusal(t, resp, "to must be parent"); failure.Code != "INVALID_ESCALATION_TARGET" {
+			if failure := escalationRefusal(t, resp, "to must be parent or person"); failure.Code != "INVALID_ESCALATION_TARGET" {
 				t.Fatalf("refusal code = %q; want INVALID_ESCALATION_TARGET", failure.Code)
 			}
 			if rows := outboxRows(t, r.runner.pool); rows != 0 {
@@ -316,15 +428,22 @@ func TestAnOperatorTargetIsRefused(t *testing.T) {
 
 func TestARootArchitectCannotEscalateToAParent(t *testing.T) {
 	t.Parallel()
-	for _, boundary := range []string{"root", "parentless child", "self parent", "missing parent"} {
+	for _, boundary := range []string{"root", "parentless child", "parent in another tree", "self parent", "missing parent"} {
 		t.Run(boundary, func(t *testing.T) {
 			r := newEscalationRig(t)
 			root := retroRunningTree()
+			other := root
+			other.Key, other.Tree = "LEGION-250", "LEGION-250"
+			putOutboxIssue(t, r.runner.pool, r.runner.records, other)
 			issue := root
-			if boundary != "root" {
+			if boundary == "root" {
+				issue.Parent = &other.Key
+			} else {
 				putOutboxIssue(t, r.runner.pool, r.runner.records, root)
 				issue.Key, issue.Rank = "LEGION-209", "V"
 				switch boundary {
+				case "parent in another tree":
+					issue.Parent = &other.Key
 				case "self parent":
 					issue.Parent = &issue.Key
 				case "missing parent":
@@ -335,22 +454,23 @@ func TestARootArchitectCannotEscalateToAParent(t *testing.T) {
 			issue.Phase = phase.Held
 			issue.Hold = &record.Hold{From: phase.Implementing}
 			grant := r.architect(issue)
-			wantStatus := http.StatusBadRequest
-			if boundary == "missing parent" {
-				wantStatus = http.StatusBadGateway
-			}
 			for _, resp := range []*httptest.ResponseRecorder{
-				r.direct(grant, escalationRequestID, "parent", wantStatus),
-				r.retry(grant, issue.Key, "escalate", "parent", wantStatus),
+				r.direct(grant, escalationRequestID, "parent", http.StatusBadRequest),
+				r.retry(grant, issue.Key, "escalate", "parent", http.StatusBadRequest),
 			} {
-				var failure api.Failure
-				if err := json.Unmarshal(resp.Body.Bytes(), &failure); err != nil || failure.Code == "" {
-					t.Fatalf("read the custody refusal %s: %v", resp.Body, err)
+				failure := escalationRefusal(t, resp, "to cannot be parent:")
+				if !strings.HasSuffix(failure.Error, "Use person.") {
+					t.Fatalf("refusal omits the alternatives: %s", resp.Body)
 				}
 			}
 			r.assertHold(issue.Key, phase.Held, "")
 			if rows := outboxRows(t, r.runner.pool); rows != 0 {
 				t.Fatalf("refused parent queued %d rows; want none", rows)
+			}
+			// The refused request must not spend its request ID.
+			r.direct(grant, escalationRequestID, "person", http.StatusOK)
+			if rows := r.rows(record.OutboxKindPersonAsk); len(rows) != 1 {
+				t.Fatalf("asks after correcting to = %+v; want one", rows)
 			}
 		})
 	}
@@ -379,8 +499,12 @@ func TestAQueuedParentEscalationDoesNotReturnToItsArchitectAfterTreeChanges(t *t
 	if _, delivered := r.publisher.snapshot(); len(delivered) != 0 {
 		t.Fatalf("a parent escalation under a now-root issue published %+v; want no delivery", delivered)
 	}
-	if rows := r.rows(record.OutboxKindRoleMessage); len(rows) != 1 || rows[0].Issue != child.Key {
-		t.Fatalf("queued reports = %+v; want a terminal report for the source architect", rows)
+	var lastError string
+	if err := r.runner.pool.QueryRow(t.Context(), "select last_error from outbox where id = $1", rows[0].ID).Scan(&lastError); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(lastError, "has no parent in its tree") {
+		t.Fatalf("parent escalation retained for %q; want its parent lookup failure", lastError)
 	}
 }
 
@@ -409,8 +533,40 @@ func TestAPhaseRetryEscalationCarriesItsTarget(t *testing.T) {
 	if rows := outboxRows(t, r.runner.pool); rows != 0 {
 		t.Fatalf("invalid target queued %d rows; want none", rows)
 	}
+	r.retry(grant, root.Key, "escalate", "person", http.StatusOK)
+	escalationRefusal(t, r.retry(grant, root.Key, "escalate", "person", http.StatusConflict), root.Key+" is already escalated.")
+	rows := r.rows(record.OutboxKindPersonAsk)
+	if len(rows) != 1 || rows[0].Issue != root.Key {
+		t.Fatalf("first hold: asks %+v; want one ask on %s", rows, root.Key)
+	}
+	payload, err := record.DecodeOutboxPayload(rows[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	question := payload.(record.PersonAsk).Question
+	for _, words := range []string{root.Key, "task ", "implementing", escalationFailure, escalationWords} {
+		if !strings.Contains(question, words) {
+			t.Fatalf("ask %q does not contain %q", question, words)
+		}
+	}
 	r.retry(grant, root.Key, "retry", "", http.StatusOK)
 	r.assertHold(root.Key, phase.Implementing, "")
+	r.apply("implementer-failed-again", intake.ClaimFailed{Issue: root.Key, Role: claim.RoleImplementer})
+	r.retry(grant, root.Key, "escalate", "person", http.StatusOK)
+	rows = r.rows(record.OutboxKindPersonAsk)
+	if len(rows) != 2 || bytes.Equal(rows[0].Payload, rows[1].Payload) {
+		t.Fatalf("asks after a later hold in the same phase = %+v; want a new ask", rows)
+	}
+	var first, second record.PersonAsk
+	if err := json.Unmarshal(rows[0].Payload, &first); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rows[1].Payload, &second); err != nil {
+		t.Fatal(err)
+	}
+	if first.Episode == second.Episode {
+		t.Fatalf("later hold reused episode %q", first.Episode)
+	}
 }
 
 // noticeGrant brings up role's claim on root and mints the grant its notice route redeems.

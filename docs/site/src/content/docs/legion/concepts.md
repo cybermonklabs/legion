@@ -1384,12 +1384,13 @@ that. When a budget runs out (`launch_failure_limit`, `prompt_failure_limit` and
 `prompt_retire_limit` in the configuration) the daemon stops relaunching that agent and **holds**
 the issue. The issue's architect decides a held phase with `retry_or_escalate`.
 Use `decision: "retry"` without `to` to restart the worker in the held phase.
-Use `decision: "escalate"` with `to: "parent"` to leave the task held and notify the parent issue's architect.
-The `escalate` operation also takes `to: "parent"` and acts on the architect's own issue without changing its phase.
+Use `decision: "escalate"` with `to` to leave the task held and send the escalation.
+The `escalate` operation also requires `to` and acts on the architect's own issue without changing its phase.
 
-For a decision only a person can make, the architect opens a Dispatch ask instead.
+- `parent` notifies the parent issue's architect about a remedy that architect owns.
+- `person` opens a Dispatch ask on the issue for a decision that only a person can make.
 
-The daemon refuses an escalation when Dispatch shows no eligible immediate parent.
+A root issue cannot select `parent`. It has no parent architect in its Legion tree.
 
 The controller still receives a notice when a root's architect runs out of retries. If the
 architect remains unreachable at acceptance after a failed restart, the daemon opens one

@@ -56,7 +56,17 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 	aboutItsArchitect := role == claim.RoleArchitect &&
 		(kind == "worker-died" || kind == "worker-stalled" || kind == ProviderErrorsNotice || kind == ClaimWriteRefusedNotice)
-	return aboutItsArchitect || kind == "child-closed" || kind == "child-status" || kind == PRMergedIntoBaseNotice
+	return aboutItsArchitect || kind == "child-closed" || kind == "child-status" || kind == PRMergedIntoBaseNotice || kind == ParentEscalationNotice
+}
+
+// HasEscalationParent distinguishes a parent in this tree from the ordinary owner walk's fallback.
+func HasEscalationParent(tree map[string]Issue, issue Issue) bool {
+	if issue.Parent == nil || *issue.Parent == issue.Key || claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return false
+	}
+	parent, ok := tree[*issue.Parent]
+	_, rooted := tree[issue.Tree]
+	return ok && rooted && parent.Tree == issue.Tree && parent.Project == issue.Project
 }
 
 // OwningIssue is the key of the issue whose architect owns issue: the nearest issue at or above

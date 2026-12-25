@@ -115,7 +115,7 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
 - **A `defect-reported` notice needs no answer.** The issue's next change carries it. Ask no role to move work back for it.
 - **A retro finding sent to the root architect is not a `defect-reported` notice.** Put an unmet requirement to the person as one decision. A requirement that another open child of the same parent carries stays pending and goes to no one. The retro moves no work back and holds neither the merge nor the close.
 - **Notices that need an act.** On `pull-request-missing`, send its recovery steps to the implementer. Its request to open a pull request does not apply to a next change that corrected only a record outside the repository after a retained merge: arrange independent recorded results, not an empty pull request.
-- **Escalations.** Use `escalate` with `to: "parent"` when the immediate parent's architect owns the remedy. Give the evidence and the action you need. For a held task, use the same destination with `retry_or_escalate`, `decision: "escalate"`. Omit `to` with `decision: "retry"`. Open a Dispatch ask yourself for a decision only a person can make.
+- **Escalations.** Use `escalate` with the evidence and the action you need. Use `to: "parent"` when the parent architect owns the remedy. Do not select `parent` for a root in its Legion tree. Use `to: "person"` to open a Dispatch ask for a decision only a person can make. For a held task, give `to` to `retry_or_escalate` with `decision: "escalate"`. Omit `to` with `decision: "retry"`.
 - **Another tree on the same code.** Agree on stacking and merge order with its architect, in a comment on its issue.
 
 | Skill | Use it when | Where Legion differs |

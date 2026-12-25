@@ -230,9 +230,8 @@ type ConsumerSpec struct {
 	// nak delay (nakDelay) rather than applied without it. It is handed the fact of the event
 	// Dispatch stores (ReadDispatchEvent), after the read-back. No preparer (a test) applies the
 	// fact as decoded.
-	PrepareRepository                 func(ctx context.Context, issue DispatchIssue) (DispatchIssue, error)
-	PrepareControllerNoticeDeadLetter func(context.Context, ControllerNoticeDeadLetter) (ControllerNoticeDeadLetter, error)
-	ReadDispatchEvent                 func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
+	PrepareRepository func(ctx context.Context, issue DispatchIssue) (DispatchIssue, error)
+	ReadDispatchEvent func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
 	// ReadDispatchProjectEvent reads a project update by its subject's project and raw envelope id.
 	// It reads GET /api/v1/events/log?after=id-1&limit=1. An exact id and owner is a hit.
 	// A higher first id is a confirmed gap. An empty page is retryable, not a confirmed miss.
@@ -1095,25 +1094,11 @@ func (c *Consumers) replayControllerReports(ctx context.Context, handlers []Hand
 		if report.Fact == nil {
 			continue
 		}
-		prepared, err := prepareControllerReport(ctx, c.spec, report.Fact)
-		if err != nil {
-			return fmt.Errorf("prepare retained controller report %s: %w", report.EventID, err)
-		}
-		if _, err := ApplyFact(ctx, c.pool, report.Source, report.EventID, prepared, handlers...); err != nil {
+		if _, err := ApplyFact(ctx, c.pool, report.Source, report.EventID, report.Fact, handlers...); err != nil {
 			return fmt.Errorf("apply retained controller report %s: %w", report.EventID, err)
 		}
 	}
 	return nil
-}
-
-func prepareControllerReport(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
-	letter, ok := fact.(ControllerNoticeDeadLetter)
-	if !ok || spec.PrepareControllerNoticeDeadLetter == nil {
-		return fact, nil
-	}
-	read, cancel := context.WithTimeout(ctx, spec.AckWait)
-	defer cancel()
-	return spec.PrepareControllerNoticeDeadLetter(read, letter)
 }
 
 // Run consumes the three durable consumers until ctx ends, and returns the error of the one that
@@ -1675,10 +1660,6 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 			return nakOutcome("read the reviewer's repository permission", "nak the reviewer's permission read", err)
 		}
 		decoded.Fact = fact
-	}
-	decoded.Fact, err = prepareControllerReport(work, spec, decoded.Fact)
-	if err != nil {
-		return nakOutcome("prepare the controller delivery report", "nak the report preparation", err)
 	}
 
 	result, err := ApplyFact(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)

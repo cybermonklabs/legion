@@ -1146,11 +1146,7 @@ type ReconcileTick struct {
 
 func (ReconcileTick) namedIssue() (string, bool) { return "", false }
 
-type ControllerNoticeDeadLetter struct {
-	Key              string
-	EscalationIssue  string
-	EscalationParent claim.Token
-}
+type ControllerNoticeDeadLetter struct{ Key string }
 
 func (ControllerNoticeDeadLetter) namedIssue() (string, bool) { return "", false }
 
@@ -2142,21 +2138,15 @@ type EscalationTarget string
 
 const (
 	EscalationParent EscalationTarget = "parent"
+	EscalationPerson EscalationTarget = "person"
 )
 
 func (t EscalationTarget) Valid() bool {
-	return t == EscalationParent
+	return t == EscalationParent || t == EscalationPerson
 }
 
 func InvalidEscalationTarget() *Refusal {
-	return &Refusal{Status: 400, Code: "INVALID_ESCALATION_TARGET", Message: "to must be parent. For a decision only a person can make, open a Dispatch ask."}
-}
-
-type EscalationCustody struct {
-	Claim    claim.Token
-	Session  string
-	NoParent bool
-	Err      error
+	return &Refusal{Status: 400, Code: "INVALID_ESCALATION_TARGET", Message: "to must be parent or person"}
 }
 
 // RetryOrEscalate is an API-originated response to a held phase. Reason is why the architect
@@ -2181,7 +2171,6 @@ type RetryOrEscalate struct {
 	Issue      string
 	Decision   RetryOrEscalateDecision
 	To         EscalationTarget
-	Parent     EscalationCustody
 	Reason     string
 	By         claim.Token
 	Generation uint64

@@ -229,8 +229,9 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 	}
 	if !standsHeld(s) {
 		if fact.Decision == intake.EscalateDecision {
-			refusal := escalation.ParentRefusal(fact.To, fact.Parent)
-			return intake.Result{Refusal: refusal, Unspent: refusal != nil}, nil
+			a := escalation.Request{Issue: issue, By: fact.By, To: fact.To}
+			refusal, err := a.ParentRefusal(ctx, tx, e.store)
+			return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 		}
 		return intake.Result{}, nil
 	}

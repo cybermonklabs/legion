@@ -895,10 +895,10 @@ func heldParentReaders() []heldParentReader {
 			for _, decision := range []intake.RetryOrEscalateDecision{intake.RetryDecision, intake.EscalateDecision} {
 				var to intake.EscalationTarget
 				if decision == intake.EscalateDecision {
-					to = intake.EscalationParent
+					to = intake.EscalationPerson
 				}
 				answers = append(answers, fmt.Sprintf("%s: %s", decision, h.r.written(t, key, h.r.applying(intake.RetryOrEscalate{Issue: key,
-					Decision: decision, To: to, Parent: fixtureParentCustody, Reason: "the runner is back", By: by, Generation: generation}))))
+					Decision: decision, To: to, Reason: "the runner is back", By: by, Generation: generation}))))
 			}
 			return answers
 		}},

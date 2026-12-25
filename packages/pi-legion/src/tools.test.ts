@@ -661,8 +661,10 @@ test("the legion tool sends each escalation destination without changing retry o
   const cases = [
     { op: "retry_or_escalate", issue, decision: "retry" },
     { op: "request_backward_move", issue, to: "implementing", reason },
-    { op: "escalate", reason, to: "parent" },
-    { op: "retry_or_escalate", issue, decision: "escalate", to: "parent", task: "b", reason },
+    ...["parent", "person"].flatMap((to) => [
+      { op: "escalate", reason, to },
+      { op: "retry_or_escalate", issue, decision: "escalate", to, task: "b", reason },
+    ]),
   ];
   for (const { op, ...args } of cases) {
     expect((tool.parameters as z.ZodType).safeParse({ op, ...args }).success).toBeTrue();
@@ -701,7 +703,7 @@ test("the legion tool refuses a missing, wrong, or unnecessary escalation destin
   for (const args of [
     direct,
     held,
-    ...["person", "implementing", "controller", "operator", "", 1, null].flatMap((to) => [
+    ...["implementing", "controller", "operator", "", 1, null].flatMap((to) => [
       { ...direct, to },
       { ...held, to },
     ]),
@@ -711,6 +713,14 @@ test("the legion tool refuses a missing, wrong, or unnecessary escalation destin
     await expect(tool.execute("", args, undefined, undefined, context())).resolves.toMatchObject({
       isError: true,
       content: [{ type: "text", text: expect.stringMatching(/\bto\b/) }],
+    });
+  }
+  for (const args of [direct, held]) {
+    await expect(
+      tool.execute("", { ...args, to: "parent" }, undefined, undefined, context())
+    ).resolves.toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining("Use to: person.") }],
     });
   }
   expect(posted).toEqual([]);
@@ -757,11 +767,11 @@ test("retry_or_escalate takes a reason", async () => {
   // The reason is the daemon's own where the call names none: the request carries no key at all,
   // so nothing below reads an empty one as a reason given.
   await expect(
-    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate", to: "parent" })
+    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate", to: "person" })
   ).resolves.toMatchObject({ details: {} });
   expect(calls.at(-1)).toEqual([
     "phaseRetry",
-    { grantId: "grant-208", issue: "LEGION-208", decision: "escalate", to: "parent" },
+    { grantId: "grant-208", issue: "LEGION-208", decision: "escalate", to: "person" },
   ]);
 
   // An empty reason is no reason: refused before the grant is minted, as every other empty
@@ -838,13 +848,7 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
   for (const [parameters, text] of [
     [{ op: "sign_off", issue: "LEGION-208", task: " " }, "sign_off requires task"],
     [
-      {
-        op: "retry_or_escalate",
-        issue: "LEGION-208",
-        decision: "escalate",
-        to: "parent",
-        task: "",
-      },
+      { op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate", to: "person", task: "" },
       "retry_or_escalate requires task",
     ],
   ] as const) {
