@@ -94,9 +94,10 @@ type asset struct {
 
 // Publish stores the build at distDir: every file below its assets and source-maps directories
 // under its key (`assets/<relative path>` or `source-maps/<relative path>`), the build's row, and
-// the build's link to each file. Its transaction holds lockName shared, so publishes run together
-// and a prune waits for them. A build already stored with all its files only has its retention
-// time renewed, and no file of it is read or sent. A file another build stored first is linked,
+// the build's link to each file. The transaction holds lockName shared, so a prune waits for it.
+// The protocol-zero build insert takes the graph arrival gate exclusively through commit, so only
+// one publish at a time can write assets. A build already stored with all its files only has its
+// retention time renewed, and no file of it is read or sent. A file another build stored first is linked,
 // not written; one stored with other bytes than this build's is a content-hash collision, logged
 // at ERROR naming its path, and the stored bytes are kept. Two files named for an asset rather
 // than their own bytes are exceptions when that asset is stored with this build's bytes

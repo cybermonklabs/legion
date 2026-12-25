@@ -1,0 +1,7 @@
+{
+  "basis": "create table design_gate_changes … references issues (key), then two create index … on design_gate_changes: issues, which the foreign key names, and the table this file creates, whose indexes it builds, are the touches, each taken by the first lock.",
+  "mode": "transactional",
+  "allowed": ["design_gate_changes", "issues"],
+  "required": ["design_gate_changes", "issues"],
+  "first": ["design_gate_changes", "issues"]
+}
