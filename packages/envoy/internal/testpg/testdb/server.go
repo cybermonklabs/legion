@@ -49,7 +49,6 @@ func TrimmedServer() (raw string, set bool, err error) {
 	return read(true)
 }
 
-// read is Server, and with trim TrimmedServer.
 func read(trim bool) (raw string, set bool, err error) {
 	variable := ServerVariable()
 	raw = os.Getenv(variable)

@@ -72,8 +72,6 @@ func useBaselineHistory(history, scratch string) error {
 	return os.Setenv("GOPROXY", proxy.String())
 }
 
-// testServer is the server the target's postgres service starts (bazel/go/services.bzl), read
-// through testdb like every test's (internal/textcheck's TestEveryTestServerReadGoesThroughTestdb).
 func testServer(t *testing.T) string {
 	t.Helper()
 	return testdb.SkipWithoutServer(t)
@@ -93,7 +91,6 @@ func testDatabase(t *testing.T, server string) scratchDatabase {
 	return database
 }
 
-// copyDatabase is a file copy of from, which no session may hold, dropped when the test ends.
 func copyDatabase(t *testing.T, server string, from scratchDatabase) scratchDatabase {
 	t.Helper()
 	ctx := context.Background()
@@ -160,7 +157,6 @@ func (c crafted) fs() fstest.MapFS {
 	return files
 }
 
-// The fixture's recording rule is independent of this head's policy for shipped migrations.
 func (c crafted) load(t *testing.T) []pgmigrate.Migration {
 	t.Helper()
 	set, err := pgmigrate.Load(c.fs(), "migrations")
@@ -308,9 +304,6 @@ func hasFinding(findings []finding, check string, words ...string) bool {
 	return false
 }
 
-// updatesBeforeThePostData is text, a baseline, with its UPDATE statements moved to where the cut
-// wrote them before it held them after the indexes: right before the post-data section, the last
-// dump the baseline holds, so every index is built after them.
 func updatesBeforeThePostData(t *testing.T, text string) string {
 	t.Helper()
 	var updates, rest strings.Builder
@@ -330,8 +323,6 @@ func updatesBeforeThePostData(t *testing.T, text string) string {
 	return kept[:at] + updates.String() + kept[at:]
 }
 
-// indexesWithCheckXmin is the name of each index of the database databaseURL names that has
-// pg_index.indcheckxmin, in name order.
 func indexesWithCheckXmin(t *testing.T, databaseURL string) []string {
 	t.Helper()
 	names, err := indexesHoldingXmin(context.Background(), databaseURL)

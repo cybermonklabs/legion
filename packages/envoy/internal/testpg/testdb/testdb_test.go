@@ -13,8 +13,6 @@ const plantedPart = "plantedfirstpart"
 
 const unparsableDSN = "postgres://u:" + plantedPart + "#rest@db.example:5432/postgres"
 
-// fatalRecorder is a testing.TB whose Fatal, Fatalf, Skip and Skipf record their words and end the
-// goroutine, as the real ones do, so a row can read what a helper did to its test.
 type fatalRecorder struct {
 	testing.TB
 	messages []string

@@ -16,29 +16,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// testdbImport is the package that reads the test server's variables (testdb.Server): the variable
-// that names the Postgres server, and the one that names another variable in its place.
 const testdbImport = "github.com/sjawhar/envoy/internal/testpg/testdb"
 
-// testdbTree is testdb's own tree, whose files are the reader itself.
 const testdbTree = "internal/testpg/testdb/"
 
-// serverVariables are the test server's variables, by their testdb constants.
 var serverVariables = map[string]string{
 	"DatabaseURLEnv":     testdb.DatabaseURLEnv,
 	"DatabaseURLFromEnv": testdb.DatabaseURLFromEnv,
 }
 
-// serverReads walks every Go file under root, test files included, testdata and node_modules
-// passed over, and returns each place outside testdb's tree that reads a test server variable for
-// itself, as "<path>:<line> <what>": a variable's name written as a literal, where testdb's
-// constant would do; a constant passed to an environment reader (environmentReaders); or a
-// constant in a list of strings, the form of a test that reads each variable of a list in a loop.
-// The list rule does not read the loop: a list that only clears the variables for a child is
-// found too, so such a clear names each variable on its own. A read takes
-// DISPATCH_TEST_DATABASE_URL as the server, so a test of a binary whose server
-// DISPATCH_TEST_DATABASE_URL_FROM names (api_pg_stat_test, which sets no other) skips or fails
-// where testdb.Server answers the server. A file that names neither variable is not parsed.
 func serverReads(root string) (reads []string, read int, err error) {
 	fileSet := token.NewFileSet()
 	err = filepath.WalkDir(root, func(at string, entry fs.DirEntry, err error) error {
@@ -72,7 +58,6 @@ func serverReads(root string) (reads []string, read int, err error) {
 	return reads, read, err
 }
 
-// fileServerReads is serverReads' finding in one parsed file.
 func fileServerReads(file *ast.File, fileSet *token.FileSet) (reads []string) {
 	at := func(node ast.Node, what string) {
 		position := fileSet.Position(node.Pos())
@@ -85,7 +70,6 @@ func fileServerReads(file *ast.File, fileSet *token.FileSet) (reads []string) {
 			readers[name] = names
 		}
 	}
-	// constant is the testdb constant node names, or "".
 	constant := func(node ast.Expr) string {
 		selector, ok := node.(*ast.SelectorExpr)
 		if !ok {
@@ -151,8 +135,6 @@ func TestEveryTestServerReadGoesThroughTestdb(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The module's files that name the variables, testdb's own left out, are each a reader's
-	// caller: a walk that parsed none of them saw nothing.
 	if read == 0 {
 		t.Fatal("the walk parsed no Go file that names a test server variable: it saw nothing")
 	}
@@ -162,8 +144,6 @@ func TestEveryTestServerReadGoesThroughTestdb(t *testing.T) {
 	}
 }
 
-// namesAServerVariable is whether source holds a test server variable's name, or its testdb
-// constant's: the files serverReads parses.
 func namesAServerVariable(source []byte) bool {
 	for constant, variable := range serverVariables {
 		if bytes.Contains(source, []byte(constant)) || bytes.Contains(source, []byte(variable)) {
