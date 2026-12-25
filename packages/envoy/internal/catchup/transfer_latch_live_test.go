@@ -146,17 +146,30 @@ func dropActivationLatchWith(t *testing.T, hooks catchup.Hooks) droppedLatch {
 	return d
 }
 
+func (d droppedLatch) restoredChallenge(t *testing.T, place uint64) listenerwire.CatchupTailChallenge {
+	t.Helper()
+	got := flaggedChallenge(t, d.hostA, native.ContextChallengeUnknown)
+	if got.SessionTransfer != d.transferID || !at(got.SessionPlace, place) || got.Restored == nil || !*got.Restored {
+		raw, _ := json.Marshal(got)
+		t.Errorf("host A's flagged challenge after the restore is %s, want session_transfer %s at session_place %d and restored", raw, d.transferID, place)
+	}
+	return got
+}
+
 // The R2 schedule with V2c's repair: host A's context activates the moved session's transfer T1,
 // the transfer key turns activated and host B's context registers ordinary beside it. A restore
 // then drops the session's activation latch from its slot record and marks A's context lost. A's
-// next registration commits, and its batch writes the latch back from the activated key, T1 at the
-// move's place, counted once in envoy_catchup_transfer_latch_written_back_total and logged as an
-// error naming the session and T1; B's flagged tail check then names T1 in session_transfer. B's
+// flagged tail check answers the restored challenge, which names T1 and its place from the activated
+// key, and writes no latch back. A's registration that acknowledges it commits, and its batch writes
+// the latch back from the key, T1 at the move's place, counted once in
+// envoy_catchup_transfer_latch_written_back_total and logged as an error naming the session and T1;
+// the flagged tail checks of B's context and of A's then name T1 and its place from the latch. B's
 // own registration, which found the latch standing, wrote nothing back.
 func TestARegistrationAfterARestoreWritesBackTheActivationLatch(t *testing.T) {
 	d := dropActivationLatch(t)
-	again, _ := d.hostA.admit(d.hostA.registerRequest(betaTopic))
-	admitted(t, "host A's registration after the restore", again)
+	challenge := d.restoredChallenge(t, d.latch.Place)
+	latchIs(t, d.r, "host A's restored challenge", rigSession, nil)
+	admitted(t, "host A's registration after the restore", d.hostA.registerWith(acknowledging(d.hostA.registerRequest(betaTopic), challenge.Challenge)))
 	latchIs(t, d.r, "host A's registration after the restore", rigSession, d.latch)
 	if n := counter(t, d.a.service, catchup.TransferLatchWrittenBackSeries); n != 1 {
 		t.Errorf("host A's registration after the restore counted %d write-backs, want one", n)
@@ -164,9 +177,11 @@ func TestARegistrationAfterARestoreWritesBackTheActivationLatch(t *testing.T) {
 	if n := d.logs.errorsNaming(rigSession); n != 1 {
 		t.Errorf("the replica logged %d errors naming the session, want the write-back's one\n%s", n, d.logs)
 	}
-	tail := registeredTail(t, "host B's flagged tail check after the write-back", requestTail(t, d.hostB, listenerwire.CatchupTailRequest{RequestID: newRequestID(), RegistrationSet: new(true)}))
-	if tail.Registration.SessionTransfer != d.transferID {
-		t.Errorf("host B's flagged tail check after the write-back answered session_transfer %q, want %s", tail.Registration.SessionTransfer, d.transferID)
+	for _, c := range []*contextClient{d.hostB, d.hostA} {
+		tail := registeredTail(t, "a flagged tail check after the write-back", requestTail(t, c, listenerwire.CatchupTailRequest{RequestID: newRequestID(), RegistrationSet: new(true)}))
+		if tail.Registration.SessionTransfer != d.latch.Transfer || !at(tail.Registration.SessionPlace, d.latch.Place) {
+			t.Errorf("the flagged tail check of %s after the write-back answered session_transfer %q at session_place %s, want the latch %+v", c.ctx, tail.Registration.SessionTransfer, jsonText(t, tail.Registration.SessionPlace), d.latch)
+		}
 	}
 }
 
@@ -273,11 +288,12 @@ func TestALatchWriteBackRefusedBusyIsNotCountedWhenItsReadAgainFails(t *testing.
 // A's context lost, the test writes T1's key activated with its transition at place 8, while the
 // chain holds T1's move at 7. Host A's registration of its context, with no acknowledges, answers
 // transfer_pending, since the transfer gate refuses it before classifying, and records a missing-key
-// sighting. A's flagged tail check of the context, which reads no chain, answers its challenge. A's
-// registration that acknowledges that challenge answers transfer_pending too, and records nothing,
-// the session's sighting being held. Neither writes a latch, neither moves the missing-key counter
-// or its gauge nor logs an error, and no write-back is counted; the confirming read raises the
-// counter and the gauge by one, with one error log that names both places.
+// sighting. A's flagged tail check of the context, which reads no chain, answers its restored
+// challenge, T1 at the key's place 8. A's registration that acknowledges that challenge answers
+// transfer_pending too, and records nothing, the session's sighting being held. Neither writes a
+// latch, neither moves the missing-key counter or its gauge nor logs an error, and no write-back is
+// counted; the confirming read raises the counter and the gauge by one, with one error log that
+// names both places.
 func TestLatchWriteBackSecondRunAKeyAtAnotherPlaceRefusesTheRestoredContextsRegistrations(t *testing.T) {
 	d := dropActivationLatch(t)
 	key := d.g.key(native.TransferActivated, d.transferID, "")
@@ -290,12 +306,7 @@ func TestLatchWriteBackSecondRunAKeyAtAnotherPlaceRefusesTheRestoredContextsRegi
 		raw, _ := json.Marshal(refused)
 		t.Fatalf("host A's registration with no acknowledges under a key at place 8 was answered %s, want transfer_pending", raw)
 	}
-	tail := requestTail(t, d.hostA, listenerwire.CatchupTailRequest{RequestID: newRequestID(), RegistrationSet: new(true)})
-	if tail.Challenge == nil {
-		raw, _ := json.Marshal(tail)
-		t.Fatalf("host A's flagged tail check of its restored context was answered %s, want its challenge", raw)
-	}
-	acknowledged := d.hostA.registerWith(acknowledging(request, tail.Challenge.Challenge))
+	acknowledged := d.hostA.registerWith(acknowledging(request, d.restoredChallenge(t, 8).Challenge))
 	if acknowledged.Refusal == nil || acknowledged.Refusal.Refused != string(listenerwire.CatchupRefusalTransferPending) {
 		raw, _ := json.Marshal(acknowledged)
 		t.Errorf("host A's registration acknowledging the challenge under a key at place 8 was answered %s, want transfer_pending", raw)
@@ -355,8 +366,9 @@ func TestLatchWriteBackFourthRunARegisteredContextBesideTheLatchIsOrdinaryUnderA
 // registration, its sighting's confirming read counts the holding-latch case, a rise of one in the
 // missing-key counter and in envoy_catchup_transfer_key_latch_place_total with one error that names
 // both places, and the gauge stays 0. A flagged tail check of a context C2 of the session that never
-// registered answers a challenge whose session_transfer names T1, from the latch, with no activating
-// transfer, and whose transfer_topics are the latched key's committed topic digests.
+// registered answers a challenge whose session_transfer and session_place name T1 at 7, from the
+// latch, with no activating transfer and no restored, and whose transfer_topics are the latched
+// key's committed topic digests.
 func TestLatchWriteBackFifthRunAKeyAboveTheChainsPlaceCountsAndAnUnregisteredContextsChallengeNamesTheLatch(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	g, reads := startSightings(t, r, 0)
@@ -389,9 +401,9 @@ func TestLatchWriteBackFifthRunAKeyAboveTheChainsPlaceCountsAndAnUnregisteredCon
 		t.Fatalf("the flagged tail check of C2, which never registered, was answered %s, want its challenge", raw)
 	}
 	topics := slices.Sorted(slices.Values(key.Commit.Topics))
-	if tail.Challenge.SessionTransfer != transferID || tail.Challenge.Transfer != nil || !slices.Equal(tail.Challenge.TransferTopics, topics) {
+	if tail.Challenge.SessionTransfer != transferID || !at(tail.Challenge.SessionPlace, latch.Place) || tail.Challenge.Restored != nil || tail.Challenge.Transfer != nil || !slices.Equal(tail.Challenge.TransferTopics, topics) {
 		raw, _ := json.Marshal(tail.Challenge)
-		t.Errorf("C2's flagged challenge is %s, want session_transfer %s from the latch, no transfer, and the key's topics %v", raw, transferID, topics)
+		t.Errorf("C2's flagged challenge is %s, want session_transfer %s at session_place %d from the latch, no restored, no transfer, and the key's topics %v", raw, transferID, latch.Place, topics)
 	}
 }
 

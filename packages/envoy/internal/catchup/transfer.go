@@ -328,6 +328,11 @@ func (s *Service) transferKey(ctx context.Context, conn *bus.Client, sid string)
 	if err != nil {
 		return native.Transfer{}, false, err
 	}
+	if hook := s.hooks.transferKeyReadFails; hook != nil {
+		if err := hook(ctx, sid); err != nil {
+			return native.Transfer{}, false, fmt.Errorf("read the transfer key of session %s: %w", sid, err)
+		}
+	}
 	msg, held, err := s.keyValue(ctx, conn, transfersStream, subject)
 	if err != nil || !held {
 		return native.Transfer{}, false, err

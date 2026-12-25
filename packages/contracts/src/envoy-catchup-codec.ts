@@ -1177,6 +1177,15 @@ function onlyWhen(
   if (required && !(key in out)) fail(what, `missing field ${key}`);
 }
 
+function placesRule(what: string, out: Fields): void {
+  if (form(out, "transfer", "place", "accepted") === "partial") {
+    fail(what, "transfer, place and accepted come together");
+  }
+  if (form(out, "session_transfer", "session_place") === "partial") {
+    fail(what, "session_transfer and session_place come together");
+  }
+}
+
 /** Refuses a mailbox subject that is not a session mailbox: the recipient's own, or a
  *  predecessor's whose copy an inherited read sent the recipient. */
 function sessionMailbox(what: string, subject: string): void {
@@ -1300,16 +1309,11 @@ const RULES: Record<string, (what: string, out: Fields, fields: Fields) => void>
     if ("registration_set" in out && out.registration_set !== true) {
       fail(what, "registration_set is not true");
     }
-    if (form(out, "transfer", "accepted") === "partial") {
-      fail(what, "transfer and accepted come together");
-    }
-    if (("transfer" in out || "accepted" in out) && out.registration_set !== true) {
-      fail(what, "an activation set requires registration_set:true");
-    }
-    if ("session_transfer" in out && out.registration_set !== true) {
-      fail(what, "session_transfer requires registration_set:true");
-    }
+    placesRule(what, out);
     const flagged = out.registration_set === true;
+    for (const key of ["transfer", "place", "accepted", "session_transfer", "session_place"]) {
+      onlyWhen(what, out, key, flagged, false);
+    }
     onlyWhen(what, out, "newest_change", flagged, flagged);
     const transferred = "transfer" in out || "session_transfer" in out;
     onlyWhen(what, out, "follows", transferred, transferred);
@@ -1320,17 +1324,25 @@ const RULES: Record<string, (what: string, out: Fields, fields: Fields) => void>
       flagged && !("transfer" in out) && "session_transfer" in out,
       false
     );
+    onlyWhen(what, fields, "restored", false, false);
   },
   CatchupTailChallenge(what, out, fields) {
     if ("registration_set" in out && out.registration_set !== true) {
       fail(what, "registration_set is not true");
     }
-    if (form(out, "transfer", "accepted") === "partial") {
-      fail(what, "transfer and accepted come together");
-    }
-    for (const key of ["session_transfer", "transfer", "accepted", "transfer_topics"]) {
+    placesRule(what, out);
+    for (const key of [
+      "session_transfer",
+      "session_place",
+      "transfer",
+      "place",
+      "accepted",
+      "transfer_topics",
+      "restored",
+    ]) {
       onlyWhen(what, out, key, out.registration_set === true, false);
     }
+    if ("restored" in out && out.restored !== true) fail(what, "restored is not true");
     if ("transfer_topics" in out && "transfer" in out) {
       fail(what, "transfer_topics and transfer cannot come together");
     }
@@ -1351,9 +1363,7 @@ const RULES: Record<string, (what: string, out: Fields, fields: Fields) => void>
       fail(what, "the commit answer's seq is not its registration_seq");
     }
     firstWatermarkRule(what, out);
-    if (form(out, "transfer", "accepted") === "partial") {
-      fail(what, "transfer and accepted come together");
-    }
+    placesRule(what, out);
   },
   CatchupContextRecord(what, out) {
     const { kind } = out as Named<"kind">;
@@ -1415,6 +1425,9 @@ const RULES: Record<string, (what: string, out: Fields, fields: Fields) => void>
   CatchupHeadRegistration(what, out) {
     const { seq, stream } = out as Named<"seq" | "stream">;
     if ((seq === null) !== (stream === null)) fail(what, "seq and stream are null together");
+    if (form(out, "transfer", "place") === "partial") {
+      fail(what, "transfer and place come together");
+    }
   },
   CatchupContextCreation(what, out) {
     if ((out as Named<"create">).create !== true) fail(what, "create is not true");
