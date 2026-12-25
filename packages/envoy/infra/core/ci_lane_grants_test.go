@@ -54,14 +54,14 @@ func TestRenderedCILaneGrants(t *testing.T) {
 	ctx := testnats.Context(t)
 	admin, js, _ := connectGrantedWith(t, uri, adminSeed, testnats.MaxWait(t))
 	t.Run("only Dispatch and the webhook listener host publish on the CI lane", func(t *testing.T) {
-		makeCIEventsStream(t, ctx, js)
+		makeCIEventsStream(t, js)
 		t.Cleanup(func() {
 			require.NoError(t, js.DeleteStream(topology.CIEventsStream, natsgo.Context(ctx)))
 		})
 		checkCILanePublishes(t, uri, js, users)
 	})
 	t.Run("the host cannot republish onto the CI lane", func(t *testing.T) {
-		makeCIEventsStream(t, ctx, js)
+		makeCIEventsStream(t, js)
 		checkCILaneRepublish(t, uri, admin, js, host.seed, listener.seed)
 	})
 }
@@ -117,13 +117,13 @@ func checkCILanePublishes(t *testing.T, uri string, js natsgo.JetStreamContext, 
 	requireSubscribeRefused(t, refusals["example-host-a"], contracts.CITopicPrefix+">")
 }
 
-func makeCIEventsStream(t *testing.T, ctx context.Context, js natsgo.JetStreamContext) {
+func makeCIEventsStream(t *testing.T, js natsgo.JetStreamContext) {
 	t.Helper()
 	for _, store := range topology.Declared() {
 		if store.Name() == topology.CIEventsStream {
 			stream := store.Config()
 			stream.Replicas, stream.MaxBytes = 1, 1<<20
-			_, err := js.AddStream(&stream, natsgo.Context(ctx))
+			_, err := js.AddStream(&stream, natsgo.Context(testnats.Context(t)))
 			require.NoError(t, err, "make %s", topology.CIEventsStream)
 			return
 		}
