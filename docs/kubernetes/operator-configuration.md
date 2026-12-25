@@ -137,8 +137,7 @@ each issue's pod (every role of it alike) and the image probe's.
   The daemon publishes as its own Google identity, through Application Default Credentials: in the cluster, the Workload Identity principal of the daemon pod's ServiceAccount, which needs `roles/pubsub.publisher` on the topic.
   The daemon never tells the controller an alert or a watched workflow's run.
   With the variable unset, it logs each alert as undelivered (`legion alert has no recipient: no alert topic is set`), so set the variable before upgrading.
-  Upgrade the daemon before the worker plugin so the daemon can accept root architect stall reports.
-  If you roll back, roll back the worker plugin before the daemon.
+  The daemon takes no root architect stall report, and the release's migration `20261225084603_retire_architect_escalation_and_stall_copies` deletes each queued `architect-escalation` and `stall-stopped` notice without sending it.
   A rollback past the release that records each launch's role profile deletes the queued `architect-escalation` and `stall-stopped` notices, which the release before refuses ([its way back](../rollbacks/20261205230000_launch_profile.md#rolling-back-the-release-that-records-each-launchs-role-profile)).
 
 - **The Legion machine-user sign-in.**
