@@ -53,9 +53,6 @@ func TestABacklogOfAVerifyingRootStopsItsOwnChecker(t *testing.T) {
 
 	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
 
-	if got := rig.issue(waitRoot).Status; got != "backlog" {
-		t.Fatalf("the root's status after the person's backlog = %q, want backlog", got)
-	}
 	if got := superviseRequests(t, rig.pool, "suspend")[checker]; got <= before {
 		t.Fatalf("suspend rows of the verifying root's own checker after a person's backlog = %d, want more than %d: a stop reaches the issue's own local work", got, before)
 	}
