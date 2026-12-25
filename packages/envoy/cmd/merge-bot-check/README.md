@@ -744,8 +744,9 @@ Each gap carries the JSON path it was found at and, where it concerns one key, t
 
 A list read keeps its rows as the API gave them (`listPages`), so `--record` writes what the read
 saw and the strict decode happens where the verdict is made. An enveloped GitHub list must carry
-`total_count`, it must equal the rows enumerated, `incomplete_results` must be false, a total at
-GitHub's 1000-result limit is a gap, and a next-page link must stay on the API's origin.
+`total_count` equal to the number of rows read. The list is incomplete if any page reports
+`incomplete_results: true` or the total reaches GitHub's 1000-result limit. Each next-page link
+must stay on the API's origin.
 
 `read_table_test.go` generates the reader table from the fixtures under `testdata/strict`: it
 deletes each required key, nulls each value outside a pointer, adds a key to each closed shape,

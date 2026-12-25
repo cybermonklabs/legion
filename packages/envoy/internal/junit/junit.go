@@ -81,18 +81,17 @@ func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
 	var c Case
 	var failed, skipped bool
 	for _, attr := range start.Attr {
-		if attr.Name.Space != "" {
-			continue
-		}
-		switch attr.Name.Local {
-		case "name":
+		// A suppression marker applies even when a writer qualifies the attribute.
+		// Other status or result values cannot cancel it.
+		switch {
+		case attr.Name == (xml.Name{Local: "name"}):
 			c.Name = attr.Value
-		case "classname":
+		case attr.Name == (xml.Name{Local: "classname"}):
 			c.Class = attr.Value
-		case "status":
-			skipped = skipped || attr.Value == "notrun"
-		case "result":
-			skipped = skipped || attr.Value == "suppressed"
+		case attr.Name.Local == "status" && attr.Value == "notrun":
+			skipped = true
+		case attr.Name.Local == "result" && (attr.Value == "suppressed" || attr.Value == "skipped"):
+			skipped = true
 		}
 	}
 	if c.Name == "" {

@@ -759,6 +759,61 @@ func TestReadJUnitMatchesProducerCaseStatus(t *testing.T) {
 	}
 }
 
+func TestReadJUnitSuppressionAttributeSpellings(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, attrs, child, status string
+	}{
+		{"normal result", `status="run" result="completed"`, "", "PASSED"},
+		{"qualified normal result", `x:status="run" x:result="completed"`, "", "PASSED"},
+		{"unrelated attribute", `status="run" x:note="suppressed"`, "", "PASSED"},
+		{"skipped child", `status="run" result="completed"`, "<skipped/>", "SKIPPED"},
+		{"status only", `status="notrun"`, "", "SKIPPED"},
+		{"result only", `result="suppressed"`, "", "SKIPPED"},
+		{"skipped result only", `result="skipped"`, "", "SKIPPED"},
+		{"both markers", `status="notrun" result="suppressed"`, "", "SKIPPED"},
+		{"qualified status only", `x:status="notrun"`, "", "SKIPPED"},
+		{"qualified result only", `x:result="suppressed"`, "", "SKIPPED"},
+		{"qualified skipped result only", `x:result="skipped"`, "", "SKIPPED"},
+		{"both qualified", `x:status="notrun" y:result="suppressed"`, "", "SKIPPED"},
+		{"unqualified suppression then qualified run", `status="notrun" x:status="run"`, "", "SKIPPED"},
+		{"qualified run then unqualified suppression", `x:status="run" status="notrun"`, "", "SKIPPED"},
+		{"qualified suppression then unqualified run", `x:status="notrun" status="run"`, "", "SKIPPED"},
+		{"unqualified run then qualified suppression", `status="run" x:status="notrun"`, "", "SKIPPED"},
+		{"unqualified suppression then qualified completion", `result="suppressed" x:result="completed"`, "", "SKIPPED"},
+		{"qualified completion then unqualified suppression", `x:result="completed" result="suppressed"`, "", "SKIPPED"},
+		{"qualified suppression then unqualified completion", `x:result="suppressed" result="completed"`, "", "SKIPPED"},
+		{"unqualified completion then qualified suppression", `result="completed" x:result="suppressed"`, "", "SKIPPED"},
+		{"different namespaces cannot hide suppression", `x:status="run" y:status="notrun"`, "", "SKIPPED"},
+		{"entity spelling", `x:result="supp&#114;essed"`, "", "SKIPPED"},
+		{"failure takes precedence", `x:status="notrun" result="suppressed"`, "<skipped/><failure/>", "FAILED"},
+		{"error takes precedence", `status="notrun" x:result="suppressed"`, "<error/><skipped/>", "FAILED"},
+		{"repeated status", `status="notrun" status="run"`, "", ""},
+		{"repeated status reversed", `status="run" status="notrun"`, "", ""},
+		{"repeated result", `result="suppressed" result="completed"`, "", ""},
+		{"repeated result reversed", `result="completed" result="suppressed"`, "", ""},
+		{"repeated namespace name", `x:status="notrun" z:status="run"`, "", ""},
+		{"repeated qualified result", `x:result="completed" x:result="suppressed"`, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			xml := `<testsuite xmlns:x="urn:fixture" xmlns:y="urn:other" xmlns:z="urn:fixture">` +
+				`<testcase name="case" classname="suite" ` + tc.attrs + `>` + tc.child + `</testcase></testsuite>`
+			cases, err := readJUnit([]byte(xml))
+			if tc.status == "" {
+				if len(cases) != 0 || err == nil || !strings.Contains(err.Error(), "repeats attribute") {
+					t.Fatalf("read %+v, %v; repeated attributes must leave the position unreadable", cases, err)
+				}
+				return
+			}
+			want := junitCase{Name: "case", Class: "suite", Status: tc.status, Failed: tc.status == "FAILED"}
+			if err != nil || len(cases) != 1 || cases[0] != want {
+				t.Fatalf("read %+v, %v; want %+v", cases, err, want)
+			}
+		})
+	}
+}
+
 func TestReadListPagesRejectsAmbiguousEnvelope(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
