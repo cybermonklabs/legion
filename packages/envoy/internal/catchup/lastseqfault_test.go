@@ -344,7 +344,8 @@ func predecessorProgressCase(t *testing.T) lastseqfault.Case {
 					if err := a.serving(ctx); err != nil {
 						return err
 					}
-					if err := a.s.raiseSentThrough(ctx, a.conn, faultSession, faultContextA, faultPredecessor, faultMailboxes, 4); err != nil {
+					sends := &predecessorSends{through: 4, sent: []uint64{1, 2, 3, 4}}
+					if err := a.s.raiseSentThrough(ctx, a.conn, faultSession, faultContextA, faultPredecessor, faultMailboxes, sends); err != nil {
 						return err
 					}
 					_, err := a.s.changeProgress(ctx, a.conn, faultSession, faultContextA, faultPredecessor, faultMailboxes, func(value listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool) {
@@ -365,7 +366,8 @@ func predecessorProgressCase(t *testing.T) lastseqfault.Case {
 					if err := b.serving(ctx); err != nil {
 						return err
 					}
-					return b.s.raiseSentThrough(ctx, b.conn, faultSession, faultContextA, faultPredecessor, faultMailboxes, 10)
+					sends := &predecessorSends{through: 10, sent: []uint64{5, 6, 7, 8, 9, 10}}
+					return b.s.raiseSentThrough(ctx, b.conn, faultSession, faultContextA, faultPredecessor, faultMailboxes, sends)
 				},
 				Owns: holds(0, 10),
 			}
@@ -436,7 +438,7 @@ func (r *faultReplica) register(ctx context.Context, sid, cid, change string) er
 		return err
 	}
 	value := registrationHead(h, change, faultMailboxes, []string{}, 1, capture{identity: faultMailboxes, at: r.s.now()}, nil)
-	_, err = r.s.commitWithSlot(ctx, r.conn, h, value, withSlot(slots, cid, change), slotRevision)
+	_, err = r.s.commitWithSlot(ctx, r.conn, h, value, withSlot(slots, cid, change), slotRevision, nil)
 	return err
 }
 
