@@ -102,7 +102,10 @@ export interface Model extends ReadModel {
     sources: Sources,
     range: TimeRange,
     signal: AbortSignal,
-    steps?: readonly RefreshStep[],
+    /** The surfaces' refresh steps, or the function that builds them from the writer's settings:
+     * the refresh calls it after it validates the cut, so a bad setting fails the refresh and is
+     * recorded as one. */
+    steps?: readonly RefreshStep[] | (() => readonly RefreshStep[]),
     /** Called with each stage's name as the refresh starts it, in `refreshOperations` order. */
     onOperation?: (operation: string) => void
   ): Promise<Generation>;
@@ -576,6 +579,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         if (previous && observedAt < previous.observedAt)
           throw new Error("The observation cut cannot move backwards.");
         const cut: ObservedCut = { from, to, observedAt, previous: previous?.observedAt ?? null };
+        // Not a stage of its own: it names a failure, such as a setting a surface refuses, without
+        // the setting's text.
+        operation = "reading the surface settings";
+        const surfaceSteps = typeof steps === "function" ? steps() : steps;
         operation = stage("preparing the read model");
         for (const table of names) db.query(`DELETE FROM stage_${table}`).run();
         db.query("DELETE FROM changed_sessions").run();
@@ -1058,7 +1065,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             return undefined;
           });
         operation = stage("preparing surface data");
-        for (const step of steps) apply.push(await step.prepare(cut, signal));
+        for (const step of surfaceSteps) apply.push(await step.prepare(cut, signal));
         signal.throwIfAborted();
         operation = stage("publishing the generation");
         const started = performance.now();

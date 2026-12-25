@@ -1,0 +1,53 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
+import { z } from "zod";
+import { errorSchema } from "../shared/contract";
+import { start } from "./index";
+import { serviceEntry, serviceSettings } from "./service.fixture";
+
+// The real service, with the real surface registry, on an empty read model, with a setting that
+// makes a surface's refresh setup throw before the refresh reads anything.
+const caller = { "Tailscale-User-Login": "operator@example.com" };
+const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
+let service: { url: URL; stop(): Promise<void> } | undefined;
+
+// Hooks run in the order they are added: the service stops before its directory goes.
+afterAll(async () => {
+  await service?.stop();
+  await store.stop(true);
+});
+const directory = temporaryDirectory("activity-first-generation-setup");
+beforeAll(async () => {
+  const settings = {
+    ...(await serviceSettings(directory, store.url)),
+    ACTIVITY_CHANGE_EFFECT_REPOSITORIES: "not a repository name",
+  };
+  const started = await start(settings, await serviceEntry());
+  service = { url: started.server.url, stop: started.stop };
+  await started.ready;
+});
+
+async function get(path: string) {
+  if (!service) throw new Error("The service did not start.");
+  const response = await fetch(new URL(path, service.url), { headers: caller });
+  return { status: response.status, body: (await response.json()) as unknown };
+}
+
+test("a refresh whose setup fails shows as failed, with a fixed reason and the next try", async () => {
+  const words =
+    /^Activity could not prepare its first data set\. Activity refresh failed while reading the surface settings\. The next try starts at \d\d:\d\d UTC\.$/;
+  const failed = z.object({ state: z.literal("unavailable"), detail: z.string().regex(words) });
+  const health = await until("health to say the refresh failed", async () => {
+    const answer = await get("/healthz");
+    const body = failed.safeParse(answer.body);
+    return body.success && { status: answer.status, detail: body.data.detail };
+  });
+  expect(health.status).toBe(503);
+  const read = await get("/api/timeline/summary?hours=24");
+  expect(read.status).toBe(503);
+  expect(errorSchema.parse(read.body).error).toEqual({
+    code: "model_unavailable",
+    message: health.detail,
+  });
+});
