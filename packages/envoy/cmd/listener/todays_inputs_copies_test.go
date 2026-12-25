@@ -78,16 +78,32 @@ func todaysReached(t *testing.T, in *todaysInput, subscriber string, reached fun
 	return true
 }
 
-func todaysFrame(t *testing.T, in *todaysInput, standIn *sessionStandIn, subscriber string) (relayedFrame, bool) {
+func todaysEnd(t *testing.T) time.Time {
+	return time.Now().Add(todaysBound(t))
+}
+
+func todaysReceived[T any](t *testing.T, in *todaysInput, ch <-chan T, subscriber string, end time.Time) (T, bool) {
 	t.Helper()
 	began := time.Now()
-	frame, ok := testwait.Within(standIn.frames, todaysBound(t))
+	value, ok := testwait.Within(ch, time.Until(end))
 	if !ok {
 		in.add("no copy reached %s within the bound", subscriber)
-		return relayedFrame{}, false
+		return value, false
 	}
 	t.Logf("a copy reached %s after %s", subscriber, time.Since(began))
-	return frame, true
+	return value, true
+}
+
+func todaysFrame(t *testing.T, in *todaysInput, standIn *sessionStandIn, subscriber string, end time.Time) (relayedFrame, bool) {
+	t.Helper()
+	return todaysReceived(t, in, standIn.frames, subscriber, end)
+}
+
+func todaysPass(t *testing.T, cfg listenerDeliveryHandlerConfig, stored bus.StoredTakeoverRecord) (takeoverPassResult, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(testwait.Context(t), todaysBound(t))
+	defer cancel()
+	return runTakeoverPass(ctx, cfg, stored)
 }
 
 func (rig todaysCopyRig) nextSeq(t *testing.T) uint64 {
@@ -165,15 +181,15 @@ func runTodaysCopyRow(t *testing.T, row string, kinds []string, sizes []todaysSi
 	tr.check(t)
 }
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsTakeoverPass(t *testing.T) {
-	t.Parallel()
 	runTodaysCopyRow(t, "6", todaysKinds, todaysSizes, nil, func(t *testing.T, in *todaysInput, kind string, size todaysSize) {
 		todaysTakenRoleCopy(t, in, kind, size, false)
 	})
 }
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsHandover(t *testing.T) {
-	t.Parallel()
 	const project = "a hand-over with the replaced session's floor known, of a three-token message and then a direct and a role-marked message on a project agent subject"
 	const private = "a direct copy on a private project's agent subject, to a successor whose token lacks the project"
 	kinds := append([]string{}, todaysKinds...)
@@ -253,7 +269,7 @@ func todaysPasses(t *testing.T, in *todaysInput, rig todaysCopyRig, cfg listener
 	}
 	stored := records[0]
 	for pass := 1; pass <= 2; pass++ {
-		result, err := runTakeoverPass(ctx, cfg, stored)
+		result, err := todaysPass(t, cfg, stored)
 		in.add("pass %d: %s, next %s, finished %t", pass, todaysErr(in, err), todaysAt(result.record.Record.Next, input, after), result.record.Record.Finished)
 		stored = result.record
 	}
@@ -277,7 +293,7 @@ func todaysHandedDirectCopy(t *testing.T, in *todaysInput, kind string, size tod
 	if size.name != "a small copy" {
 		input = sized(t, input, size.target(todaysCap), func(item contracts.Envelope) int {
 			if !size.path {
-				return todaysBytes(todaysHeader(kind, ""), todaysMarshal(t, item))
+				return todaysBytes(natsgo.Header{}, todaysMarshal(t, item))
 			}
 			handed := item
 			handed.Topic = contracts.LegacyAgentSubject(todaysHolder)
@@ -285,10 +301,10 @@ func todaysHandedDirectCopy(t *testing.T, in *todaysInput, kind string, size tod
 			return todaysBytes(natsgo.Header{natsgo.MsgIdHdr: {handedOverMsgID(todaysHolder, item.EventID)}}, todaysMarshal(t, handed))
 		})
 	}
-	if stored := rig.store(t, agent, input, "", todaysKeep(kind)); stored != seq {
+	if stored := rig.store(t, agent, input, "", bus.Keep{}); stored != seq {
 		t.Fatalf("the input landed at %d, want %d", stored, seq)
 	}
-	after := rig.store(t, agent, in.copyOf(kind, agent, "the next copy"), "", todaysKeep(kind))
+	after := rig.store(t, agent, in.copyOf(kind, agent, "the next copy"), "", bus.Keep{})
 	record := bus.TakeoverRecord{Role: role, Previous: todaysPrevious, ClaimedAt: cfg.now().UnixMilli(), FloorMissed: true}
 	if err := rig.harness.client.WriteHandoverRecord(ctx, bus.HandoverSubject(role, todaysPrevious, todaysHolder), record); err != nil {
 		t.Fatalf("write the handover record: %v", err)
@@ -355,17 +371,19 @@ func todaysPrivateHandover(t *testing.T, in *todaysInput, role string) {
 	}
 	stored := records[0]
 	for range 2 {
-		result, err := runTakeoverPass(testwait.Context(t), cfg, stored)
+		result, err := todaysPass(t, cfg, stored)
 		if err != nil {
-			t.Fatalf("run the handover pass: %v", err)
+			in.add("the handover pass: %s", todaysErr(in, err))
+			return
 		}
 		stored = result.record
 	}
 	awaitKeptHandoversIdle(t, &cfg, role)
 	marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(todaysHolder))
 	in.label(marker.EventID, "the marker")
+	end := todaysEnd(t)
 	for {
-		frame, ok := todaysFrame(t, in, standIn, todaysHolder)
+		frame, ok := todaysFrame(t, in, standIn, todaysHolder, end)
 		if !ok {
 			return
 		}
@@ -376,8 +394,8 @@ func todaysPrivateHandover(t *testing.T, in *todaysInput, role string) {
 	}
 }
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsLiveHolderForward(t *testing.T) {
-	t.Parallel()
 	runTodaysCopyRow(t, "8", todaysKinds, todaysSizes, nil, func(t *testing.T, in *todaysInput, kind string, size todaysSize) {
 		const role = "corpus-forward"
 		rig := newTodaysCopyRig(t)
@@ -434,8 +452,8 @@ func (rig todaysCopyRig) publishOnLane(t *testing.T, handler natsgo.MsgHandler, 
 	}
 }
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsRoleLaneKeep(t *testing.T) {
-	t.Parallel()
 	runTodaysCopyRow(t, "9", todaysKinds, todaysSizes, nil, func(t *testing.T, in *todaysInput, kind string, size todaysSize) {
 		const role = "corpus-keep"
 		rig := newTodaysCopyRig(t)
@@ -463,8 +481,8 @@ func TestTodaysInputsRoleLaneKeep(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsKeptDrain(t *testing.T) {
-	t.Parallel()
 	runTodaysCopyRow(t, "14", todaysKinds, todaysSizes, nil, func(t *testing.T, in *todaysInput, kind string, size todaysSize) {
 		const role = "corpus-drain"
 		rig := newTodaysCopyRig(t)
@@ -529,8 +547,8 @@ func todaysWalks(t *testing.T, in *todaysInput, rig todaysCopyRig, role string) 
 
 var errTodaysHeld = errors.New("the forward ahead was held and not stored")
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsStaleForwardRefresh(t *testing.T) {
-	t.Parallel()
 	runTodaysCopyRow(t, "10", todaysKinds, todaysSizes, nil, func(t *testing.T, in *todaysInput, kind string, size todaysSize) {
 		const role, former = "corpus-refresh", "ses_corpus_former"
 		rig := newTodaysCopyRig(t)
@@ -552,22 +570,26 @@ func TestTodaysInputsStaleForwardRefresh(t *testing.T) {
 		cfg := rig.harness.config
 		cfg.now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
 		held, release := make(chan struct{}, 1), make(chan struct{})
+		bound := todaysBound(t)
 		forward := cfg.forwardRole
 		cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 			if item.EventID == ahead.EventID {
 				held <- struct{}{}
-				<-release
+				testwait.Within(release, bound)
 				return nil, errTodaysHeld
 			}
 			return forward(ctx, subject, item, msgID, timeout, keep)
 		}
 		cfg = wireTestRoleForwarder(t, cfg)
 		rig.publishOnLane(t, coreNATSDeliveryHandler(cfg), topic, ahead, input)
-		testwait.Receive(t, "the forward ahead of the input to be held", held)
-		testwait.Until(t, "the input to wait behind the forward ahead", func() (int, bool) {
-			outstanding := cfg.roleForwards.outstanding()
-			return outstanding, outstanding == 2
-		})
+		if _, ok := todaysReceived(t, in, held, "the role forwarder", todaysEnd(t)); !ok {
+			close(release)
+			return
+		}
+		if !todaysReached(t, in, "the role's forward queue", func() bool { return cfg.roleForwards.outstanding() == 2 }) {
+			close(release)
+			return
+		}
 		claimRoleWith(t, rig.harness, todaysHolder, role, todaysLive)
 		offset.Store(int64(time.Hour))
 		close(release)
@@ -577,8 +599,8 @@ func TestTodaysInputsStaleForwardRefresh(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsLateFrameWithdrawal(t *testing.T) {
-	t.Parallel()
 	const route = "a publish whose forward was stored late and withdrawn"
 	runTodaysCopyRow(t, "13", todaysKinds, todaysSizes, []string{route}, func(t *testing.T, in *todaysInput, kind string, size todaysSize) {
 		if kind == route {
@@ -589,8 +611,8 @@ func TestTodaysInputsLateFrameWithdrawal(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsForwardPastLateFrame(t *testing.T) {
-	t.Parallel()
 	runTodaysCopyRow(t, "15", todaysKinds, todaysSizes, nil, func(t *testing.T, in *todaysInput, kind string, size todaysSize) {
 		todaysLateFrame(t, in, kind, size, true)
 	})

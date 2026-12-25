@@ -84,8 +84,8 @@ func (in *todaysInput) frame(what string, frame relayedFrame, body bool) {
 	in.add("%s: %s %s", what, strings.Join(fields, " "), in.noticeOrBody(frame.msg.Data, body))
 }
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsRelayFrames(t *testing.T) {
-	t.Parallel()
 	own := contracts.LegacyAgentSubject(privIntruder)
 	hidden := "PRIV-2"
 	runTodaysInputs(t, "1", []todaysCase{
@@ -110,9 +110,20 @@ func TestTodaysInputsRelayFrames(t *testing.T) {
 		{"a message too large to relay", func(t *testing.T, in *todaysInput) {
 			rig, _ := newTooLargeRig(t, "ses_corpus_too_large")
 			in.label(rig.banded.EventID, "the input")
-			in.frame("frame", rig.standIn.receive(t, 1)[0], false)
+			frame, ok := todaysFrame(t, in, rig.standIn, rig.sessionID, todaysEnd(t))
+			if !ok {
+				return
+			}
+			in.frame("frame", frame, false)
 			marker, seq := rig.storeEvent(t, rig.agent)
-			rig.standIn.noneBefore(t, marker)
+			next, ok := todaysFrame(t, in, rig.standIn, rig.sessionID, todaysEnd(t))
+			if !ok {
+				return
+			}
+			if next.item.EventID != marker.EventID {
+				in.frame("a frame before the marker", next, false)
+				return
+			}
 			awaitAcked(t, rig.consumers, rig.sessionID, seq)
 		}},
 	})
@@ -134,8 +145,9 @@ func todaysPrivateFrames(t *testing.T, in *todaysInput, subject string, data []b
 	if err != nil {
 		t.Fatalf("store the marker: %v", err)
 	}
+	end := todaysEnd(t)
 	for {
-		frame, ok := todaysFrame(t, in, standIn, privIntruder)
+		frame, ok := todaysFrame(t, in, standIn, privIntruder, end)
 		if !ok {
 			return
 		}
@@ -148,22 +160,35 @@ func todaysPrivateFrames(t *testing.T, in *todaysInput, subject string, data []b
 	in.counters(t, rig.met, []string{"envoy_"})
 }
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsPauseProbe(t *testing.T) {
-	t.Parallel()
 	runTodaysInputs(t, "2", []todaysCase{
 		{"a frame its host left unanswered, probed after another replica noted a repository gap", func(t *testing.T, in *todaysInput) {
-			rig := pausedEdgeRelay(t, "ses_corpus_paused")
+			const session = "ses_corpus_paused"
+			rig := pausedEdgeRelay(t, session)
 			in.label(rig.frame.item.EventID, "the paused frame")
 			in.frame("frame", rig.frame, false)
 			rig.noteMark(t, "mark-of-another-replica")
-			resend := rig.probe(t, 2)
+			rig.fake.Set(rig.backoff)
+			resend, ok := todaysFrame(t, in, rig.standIn, session, todaysEnd(t))
+			if !ok {
+				return
+			}
+			if resend.seq != rig.frame.seq || resend.msg.Reply != rig.frame.msg.Reply {
+				in.frame("a frame in place of the probe's resend", resend, false)
+				return
+			}
 			in.frame("the probe's resend", resend, false)
+			sent := outcomeCounts{outcomeSeries(outcomeSent): 2}
+			if !todaysReached(t, in, "the sent series", func() bool { return sent.mismatches(t, rig.met) == "" }) {
+				return
+			}
 			in.counters(t, rig.met, []string{"envoy_"})
 		}},
 	})
 }
 
-func newTodaysRedelivery(t *testing.T, session string, proxied bool) (*relayRig, *sessionStandIn, *testnats.Proxy) {
+func newTodaysRedelivery(t *testing.T, in *todaysInput, session string, proxied bool) (*relayRig, *sessionStandIn, *testnats.Proxy, bool) {
 	t.Helper()
 	url := testnats.URL(t)
 	delivery := url
@@ -180,16 +205,24 @@ func newTodaysRedelivery(t *testing.T, session string, proxied bool) (*relayRig,
 	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
 	(&outcomeRig{relayRig: rig}).awaitStarted(t, session)
 	first, firstSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
-	requireFrames(t, standIn.receive(t, 1), first)
+	frame, ok := todaysFrame(t, in, standIn, session, todaysEnd(t))
+	if !ok {
+		return rig, standIn, proxy, false
+	}
+	if frame.item.EventID != first.EventID {
+		in.frame("a frame in place of the first message", frame, false)
+		return rig, standIn, proxy, false
+	}
 	awaitAcked(t, rig.consumers, session, firstSeq)
-	return rig, standIn, proxy
+	return rig, standIn, proxy, true
 }
 
 func todaysRedelivered(t *testing.T, in *todaysInput, standIn *sessionStandIn, session string, seq uint64, body bool) (relayedFrame, bool) {
 	t.Helper()
 	var first relayedFrame
+	end := todaysEnd(t)
 	for {
-		frame, ok := todaysFrame(t, in, standIn, session)
+		frame, ok := todaysFrame(t, in, standIn, session, end)
 		if !ok {
 			return relayedFrame{}, false
 		}
@@ -217,7 +250,10 @@ func todaysRedelivered(t *testing.T, in *todaysInput, standIn *sessionStandIn, s
 
 func todaysSilentRedelivery(t *testing.T, in *todaysInput, session string, store func(rig *relayRig, own string) uint64, body bool) {
 	t.Helper()
-	rig, standIn, _ := newTodaysRedelivery(t, session, false)
+	rig, standIn, _, ok := newTodaysRedelivery(t, in, session, false)
+	if !ok {
+		return
+	}
 	standIn.silent.Store(true)
 	seq := store(rig, contracts.LegacyAgentSubject(session))
 	redelivered, ok := todaysRedelivered(t, in, standIn, session, seq, body)
@@ -230,8 +266,8 @@ func todaysSilentRedelivery(t *testing.T, in *todaysInput, session string, store
 	awaitAcked(t, rig.consumers, session, seq)
 }
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsServerRedelivery(t *testing.T) {
-	t.Parallel()
 	storeData := func(t *testing.T, rig *relayRig, subject string, data []byte) uint64 {
 		t.Helper()
 		ack, err := rig.harness.client.JS().Publish(subject, data)
@@ -248,12 +284,17 @@ func TestTodaysInputsServerRedelivery(t *testing.T) {
 		}},
 		{"an ordinary frame whose acknowledgement the connection held", func(t *testing.T, in *todaysInput) {
 			const session = "ses_corpus_ack_held"
-			rig, standIn, proxy := newTodaysRedelivery(t, session, true)
+			rig, standIn, proxy, ok := newTodaysRedelivery(t, in, session, true)
+			if !ok {
+				return
+			}
 			held := proxy.Withhold("", "+ACK")
 			t.Cleanup(held.Release)
 			own := contracts.LegacyAgentSubject(session)
 			seq := storeData(t, rig, own, todaysMarshal(t, in.envelopeOn(own, "the input")))
-			testwait.Receive(t, "the relay's acknowledgement of the first delivery to stand behind the proxy", held.Held())
+			if _, ok := todaysReceived(t, in, held.Held(), "the proxy", todaysEnd(t)); !ok {
+				return
+			}
 			if _, ok := todaysRedelivered(t, in, standIn, session, seq, true); !ok {
 				return
 			}
@@ -332,8 +373,8 @@ func (s *todaysSocket) store(t *testing.T, subject string, data []byte) {
 
 func (s *todaysSocket) outcome(t *testing.T, in *todaysInput, body bool) {
 	t.Helper()
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for time.Now().Before(deadline) {
+	began, end := time.Now(), todaysEnd(t)
+	for time.Now().Before(end) {
 		select {
 		case frame := <-s.client.frames:
 			if frame.Op != "msg" {
@@ -347,6 +388,7 @@ func (s *todaysSocket) outcome(t *testing.T, in *todaysInput, body bool) {
 			s.answered[frame.Reply] = true
 			s.client.pub(frame.Reply, bus.RelayReplyReceived)
 			s.client.pub(frame.Reply, bus.RelayReplyDone)
+			t.Logf("a copy reached %s after %s", s.session, time.Since(began))
 			return
 		default:
 		}
@@ -356,13 +398,14 @@ func (s *todaysSocket) outcome(t *testing.T, in *todaysInput, body bool) {
 		}
 		s.answered[msg.Subject] = true
 		in.add("the socket answered %s", msg.Data)
+		t.Logf("an answer of %s came after %s", s.session, time.Since(began))
 		return
 	}
-	t.Fatalf("the socket neither forwarded the input nor answered it within %s", listenerWaitBound(t))
+	in.add("no copy reached %s within the bound", s.session)
 }
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsRelaySocketFrames(t *testing.T) {
-	t.Parallel()
 	const session = "ses_corpus_socket"
 	own := contracts.LegacyAgentSubject(session)
 	hidden := relaySocketOtherProject + "-2"
@@ -395,8 +438,8 @@ func TestTodaysInputsRelaySocketFrames(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsRelaySocketNotices(t *testing.T) {
-	t.Parallel()
 	const session = "ses_corpus_socket_notice"
 	own := contracts.LegacyAgentSubject(session)
 	runTodaysInputs(t, "4", []todaysCase{

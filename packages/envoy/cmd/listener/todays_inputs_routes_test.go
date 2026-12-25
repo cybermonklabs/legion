@@ -141,9 +141,15 @@ func todaysAdmissionOverhead(t *testing.T, fields map[string]any, topic string) 
 	return todaysBytes(natsgo.Header{natsgo.MsgIdHdr: {bus.StoredMsgID(item)}}, todaysMarshal(t, item)) - todaysCalibration
 }
 
-func todaysAdmissionFrameOverhead(t *testing.T, fields map[string]any, topic string) int {
+func todaysAdmissionFrameOverhead(t *testing.T, in *todaysInput, fields map[string]any, topic string) int {
 	t.Helper()
-	return len(todaysMarshal(t, todaysModel(fields, topic))) + bus.RelayFrameHeaderBytes(topic) - todaysCalibration
+	return len(todaysMarshal(t, todaysModel(fields, topic))) + todaysRelayFrameHeaderBytes(in, topic) - todaysCalibration
+}
+
+func todaysRelayFrameHeaderBytes(in *todaysInput, subject string) int {
+	n := bus.RelayFrameHeaderBytes(subject)
+	in.add("relay frame header bytes %s: %d", subject, n)
+	return n
 }
 
 func (route todaysRoute) calibrate(t *testing.T, fields map[string]any, dispatch bool) bool {
@@ -188,8 +194,8 @@ func todaysKeptLane(role string, kept bool) string {
 	return bus.KeptRoleSubject(role)
 }
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsPublishRoute(t *testing.T) {
-	t.Parallel()
 	var kinds []string
 	for _, arm := range []string{"a live holder", "no holder"} {
 		for _, kind := range []string{"session", "daemon", "dispatch", "dispatch kept for a time", "unanswered"} {
@@ -212,7 +218,7 @@ func TestTodaysInputsPublishRoute(t *testing.T) {
 		switch {
 		case !size.path:
 		case live || !stored:
-			overhead = todaysAdmissionFrameOverhead(t, calibration, topic)
+			overhead = todaysAdmissionFrameOverhead(t, in, calibration, topic)
 		default:
 			overhead = todaysStoredBytes(route.last(t, todaysKeptLane(role, kind == "dispatch kept for a time"))) - todaysCalibration
 		}
@@ -226,8 +232,8 @@ func TestTodaysInputsPublishRoute(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsSendRouteRoleKeep(t *testing.T) {
-	t.Parallel()
 	var kinds []string
 	for _, arm := range []string{"a live holder", "no holder"} {
 		for _, kind := range []string{"dispatch", "dispatch kept for a time"} {
@@ -267,8 +273,8 @@ func TestTodaysInputsSendRouteRoleKeep(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsSendRouteDirect(t *testing.T) {
-	t.Parallel()
 	runTodaysCopyRow(t, "12b", []string{"session", "dispatch"}, todaysSizes, nil, func(t *testing.T, in *todaysInput, kind string, size todaysSize) {
 		const target = "ses_corpus_target"
 		subject := contracts.LegacyAgentSubject(target)
@@ -289,7 +295,7 @@ func TestTodaysInputsSendRouteDirect(t *testing.T) {
 		calibrated := route.last(t, subject)
 		overhead := todaysStoredBytes(calibrated) - todaysCalibration
 		if size.path {
-			overhead = len(calibrated.Data) + bus.RelayFrameHeaderBytes(subject) - todaysCalibration
+			overhead = len(calibrated.Data) + todaysRelayFrameHeaderBytes(in, subject) - todaysCalibration
 		}
 		input := fieldsOf("the input")
 		input["message"] = todaysText(size, overhead)
