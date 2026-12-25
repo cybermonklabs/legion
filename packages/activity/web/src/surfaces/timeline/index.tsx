@@ -5,6 +5,7 @@ import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import {
+  type ComponentProps,
   lazy,
   memo,
   Suspense,
@@ -52,7 +53,24 @@ import {
   workCoverageLabel,
 } from "./present";
 
-const Minimap = lazy(() => import("./minimap"));
+/** The chart's code, a separate chunk of about 500 KB. */
+export const minimapChunk = { load: () => import("./minimap") };
+type MinimapModule = typeof import("./minimap");
+
+/** What the page shows where the chart would be, when its code does not load. */
+function ChartUnavailable(_: ComponentProps<MinimapModule["default"]>) {
+  return (
+    <p className="minimap-plot chart-unavailable" role="note">
+      The activity chart could not load. Reload the page to try again.
+    </p>
+  );
+}
+
+/** The chart's code, or a note when it does not load: a failed chunk must not clear the page. */
+export function loadChart(): Promise<Pick<MinimapModule, "default">> {
+  return minimapChunk.load().catch(() => ({ default: ChartUnavailable }));
+}
+const Minimap = lazy(loadChart);
 const timelinePath = "/api/timeline";
 const rowHeight = 44;
 
@@ -635,6 +653,11 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
     {},
     (page) => page.experiments ?? page.issues
   );
+  // The chart's chunk loads while the data is on its way, not after it: on a cold page the two
+  // would otherwise follow one another.
+  useEffect(() => {
+    void minimapChunk.load().catch(() => undefined);
+  }, []);
   // The first page has the totals and the density; later pages have only rows.
   const head = query.data?.pages[0];
   const first = head && "totals" in head ? head : undefined;

@@ -19,7 +19,13 @@ import type {
   SurfaceDependencies,
   SurfaceProcess,
 } from "../../surface-modules";
-import { linksInWindow, readingLinks, shown } from "./evidence";
+import {
+  experimentMembers,
+  linksInWindow,
+  readingLinks,
+  requireExperimentCoverage,
+  shown,
+} from "./evidence";
 import { type JobUpdate, type RunMessage, runJob, updateSchema } from "./job";
 import { checkQuestion, parseQuestion } from "./question";
 
@@ -78,6 +84,12 @@ function sameScope(left: Scope, right: Scope): boolean {
       right.kind === "roots" &&
       left.roots.length === right.roots.length &&
       left.roots.every((root) => right.roots.includes(root))
+    );
+  if (left.kind === "experiments")
+    return (
+      right.kind === "experiments" &&
+      left.ids.length === right.ids.length &&
+      left.ids.every((id) => right.ids.includes(id))
     );
   return JSON.stringify(left) === JSON.stringify(right);
 }
@@ -280,6 +292,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
     defineRoute({
       path: "/api/ask",
       method: "POST",
+      experiments: true,
       requestSchema: askInputSchema,
       failures: { 429: "Too many active questions for this caller or for the service" },
       schema: askJobSchema,
@@ -306,7 +319,12 @@ export function mainRoutes(deps: MainRouteDependencies) {
             followable: previous.followable,
           };
         }
-        checkQuestion(parseQuestion(input.question, new Set(), Date.now()), selection);
+        checkQuestion(
+          parseQuestion(input.question, new Set(), Date.now(), undefined, undefined, {
+            experimentIds: selection.scope.kind === "experiments" ? selection.scope.ids : undefined,
+          }),
+          selection
+        );
         admit(caller);
         const job: Job = {
           id: crypto.randomUUID(),
@@ -357,6 +375,7 @@ export function routes(deps: SurfaceDependencies) {
   return [
     defineRoute({
       path: "/api/ask/transcript",
+      experiments: true,
       parameters: [
         { name: "host", required: true, description: "The session's host." },
         { name: "session", required: true, description: "The session ID." },
@@ -366,7 +385,7 @@ export function routes(deps: SurfaceDependencies) {
       readsStore: true,
       failures: { 502: "The transcript store read failed" },
       summary:
-        "Read the first transcript entries of a session linked to the selected issues, on the current snapshot.",
+        "Read the first transcript entries of a session in the selected issues or experiments, on the current snapshot.",
       handle: async ({ selection, signal, url }): Promise<AskTranscript> => {
         const host = z.string().min(1).max(256).safeParse(url.searchParams.get("host"));
         const session = z.string().min(1).max(256).safeParse(url.searchParams.get("session"));
@@ -381,28 +400,44 @@ export function routes(deps: SurfaceDependencies) {
             "session"
           );
         const linked = withSelection(deps.model, selection, (read) =>
-          readingLinks(() => ({
-            read,
-            issue: deps.model.db
-              .query<{ issue_key: string }, Record<string, string | number | null>>(
-                `WITH ${read.scoped} SELECT m.issue_key
-               FROM ${linksInWindow(deps.model.db, read.receipt.generation, "scoped")} m
+          readingLinks(() => {
+            requireExperimentCoverage(read);
+            const { scope, generation } = read.receipt;
+            const experiment =
+              scope.kind === "experiments" ? experimentMembers(deps.model.db, read, scope) : null;
+            const membership = experiment
+              ? { ...experiment, column: "experiment_id" }
+              : {
+                  cte: `WITH ${read.scoped}`,
+                  params: read.bindings,
+                  table: linksInWindow(deps.model.db, generation, "scoped"),
+                  column: "issue_key",
+                };
+            const key = deps.model.db
+              .query<{ key: string }, Record<string, string | number | null>>(
+                `${membership.cte} SELECT m.${membership.column} AS key FROM ${membership.table} m
                WHERE m.host = $host AND m.session_id = $session
-               ORDER BY m.issue_key LIMIT 1`
+               ORDER BY m.${membership.column} LIMIT 1`
               )
-              .get({ ...read.bindings, host: host.data, session: session.data })?.issue_key,
-            coverage: readHostCoverage(deps.model.db, read, {
-              sql: "SELECT $host AS host, $session AS session_id",
-              bindings: { host: host.data, session: session.data },
-            }).filter(({ source }) => source === "transcripts"),
-          }))
+              .get({ ...membership.params, host: host.data, session: session.data })?.key;
+            if (!key)
+              throw new HttpError(
+                404,
+                "not_found",
+                experiment
+                  ? "This session does not belong to the selected experiments during the window."
+                  : "This session is not linked to the selected issues."
+              );
+            return {
+              read,
+              subject: experiment ? { issue: null, experiment: key } : { issue: key },
+              coverage: readHostCoverage(deps.model.db, read, {
+                sql: "SELECT $host AS host, $session AS session_id",
+                bindings: { host: host.data, session: session.data },
+              }).filter(({ source }) => source === "transcripts"),
+            };
+          })
         );
-        if (!linked.issue)
-          throw new HttpError(
-            404,
-            "not_found",
-            "This session is not linked to the selected issues."
-          );
         const { read } = linked;
         const queryId = `activity-ask-transcript-${crypto.randomUUID()}`;
         const entries = await createSources({}, (sql, params, decode, querySignal, seconds) =>
@@ -431,7 +466,7 @@ export function routes(deps: SurfaceDependencies) {
           });
         return {
           receipt: { ...read.receipt, coverage: [...read.receipt.coverage, ...linked.coverage] },
-          issue: linked.issue,
+          ...linked.subject,
           host: host.data,
           session: session.data,
           entries: entries

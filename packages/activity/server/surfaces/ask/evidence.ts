@@ -2,12 +2,28 @@ import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import type { AskResult } from "../../../shared/ask";
 import { issueKeySchema, type Receipt, selectionParams } from "../../../shared/contract";
+import { type TimeParts, type WorkStateDuration, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
-import { belongingPeriods, StaleSessionSpansError } from "../../model/session-spans";
-import { iso, type SelectionRead } from "../../selection";
+import { belongingPeriods, StaleSessionSpansError, sessionSpans } from "../../model/session-spans";
+import {
+  readWork,
+  transcriptCoverage,
+  verifiedWorkCoverage,
+  type Work,
+  workHourRows,
+  workIncomplete,
+} from "../../model/work-sums";
+import { experimentScopeSql, iso, type SelectionRead } from "../../selection";
 import type { Params, StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
-import type { ExploreRows, ExploreTable, ReadResult, ReadStatement, Value } from "./read";
+import type {
+  ComputedRows,
+  ExploreRows,
+  ExploreTable,
+  ReadResult,
+  ReadStatement,
+  Value,
+} from "./read";
 
 /** The belonging periods of the links of the issues in the CTE `issues` that overlap the window,
  * one row per period, as `from_at` and `to_at`. The span stored with a link is a copy that the
@@ -49,6 +65,78 @@ export function readingLinks<T>(read: () => T): T {
     if (cause instanceof StaleSessionSpansError) throw linksUnknown();
     throw cause;
   }
+}
+
+export type ExperimentScope = Extract<Receipt["scope"], { kind: "experiments" }>;
+
+export function requireExperimentCoverage(read: SelectionRead) {
+  if (
+    read.receipt.scope.kind === "experiments" &&
+    !read.receipt.coverage.some(({ source }) => source === "experiment membership")
+  )
+    throw new HttpError(
+      503,
+      "source_unavailable",
+      "No experiment refresh has finished. The result is unknown."
+    );
+}
+
+export function experimentMembers(db: Database, read: SelectionRead, scope: ExperimentScope) {
+  const { members, bindings } = experimentScopeSql(
+    db,
+    read.receipt.generation,
+    scope,
+    read.from,
+    read.to
+  );
+  return { cte: `WITH ${members}`, params: bindings, table: "scoped_experiment_members" };
+}
+
+export function experimentCount(
+  db: Database,
+  read: SelectionRead,
+  scope: ExperimentScope
+): ReadStatement {
+  const { cte, params, table } = experimentMembers(db, read, scope);
+  return {
+    name: "count",
+    sql: `${cte}
+SELECT count(*) AS count, CASE WHEN count(*) > 0 THEN 1 ELSE EXISTS (
+  SELECT 1 FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))
+) END AS known, (
+  SELECT json_group_array(requested.value ORDER BY requested.key) FROM json_each($experiments) requested
+  WHERE NOT EXISTS (
+    SELECT 1 FROM experiment_memberships WHERE experiment_id = requested.value
+  )
+) AS missing
+FROM (SELECT DISTINCT host, session_id FROM ${table})`,
+    params,
+    limit: 1,
+  };
+}
+
+export function experimentSession(
+  db: Database,
+  read: SelectionRead,
+  scope: ExperimentScope,
+  sessions: readonly string[],
+  sessionHost: string | null
+): ReadStatement {
+  const { cte, params, table } = experimentMembers(db, read, scope);
+  return {
+    name: "sessions",
+    sql: `${cte}
+SELECT m.experiment_id AS experimentId, m.host, m.session_id AS sessionId, m.title
+FROM ${table} m
+WHERE lower(m.session_id) IN (SELECT value FROM json_each($sessions))
+  AND ($sessionHost IS NULL OR m.host = $sessionHost)
+ORDER BY EXISTS (
+  SELECT 1 FROM activity a WHERE a.host = m.host AND a.session_id = m.session_id
+    AND a.at >= $from AND a.at < $to
+) DESC, m.from_at DESC, m.experiment_id, m.host, m.session_id`,
+    params: { ...params, sessions: JSON.stringify(sessions), sessionHost },
+    limit: 1,
+  };
 }
 
 export type Query = AskResult["queries"][number];
@@ -198,6 +286,33 @@ function query(source: string, statement: ReadStatement, result: Result, rows: o
 export function countOf(result: Result | undefined): number {
   const row = countRow.parse(result?.rows[0]);
   return row.count;
+}
+
+export function experimentCountEvidence(
+  statement: ReadStatement,
+  scope: ExperimentScope,
+  result: Result
+): Evidence {
+  const count = countOf(result);
+  const ids = scope.ids.join(", ");
+  return {
+    query: query("Activity snapshot: selected experiment sessions", statement, result, result.rows),
+    text:
+      count > 0
+        ? `${plural(count, "session", "sessions")} in the selected experiments during the window.`
+        : result.rows[0]?.known === 1
+          ? "The selected experiments have no sessions in the window."
+          : scope.ids.length === 1
+            ? `No experiment with the ID ${ids} is recorded in this snapshot.`
+            : `No experiments with these IDs are recorded in this snapshot: ${ids}.`,
+  };
+}
+
+export function missingExperimentNote(result: Result | undefined): string {
+  const row = result?.rows[0];
+  if (row?.known !== 1 || typeof row.missing !== "string") return "";
+  const ids = z.array(z.string()).parse(JSON.parse(row.missing));
+  return ids.length ? ` No experiment membership rows are recorded for ${ids.join(", ")}.` : "";
 }
 
 export function keysOf(result: Result | undefined): string[] {
@@ -466,12 +581,17 @@ export async function pullsEvidence(
 
 export async function transcriptEvidence(
   ctx: StoreContext,
-  session: SessionRow | undefined,
+  session:
+    | SessionRow
+    | (Pick<SessionRow, "host" | "sessionId" | "title"> & { experimentId: string })
+    | undefined,
   coverage: (host: string) => Coverage[]
 ): Promise<Evidence | undefined> {
   if (!session) return;
   const { read, sources, signal } = ctx;
-  const { issueKey, host, sessionId, title } = session;
+  const { host, sessionId, title } = session;
+  const issueKey = "issueKey" in session ? session.issueKey : null;
+  const group = "experimentId" in session ? session.experimentId : session.issueKey;
   const first = ctx.traces.length;
   const entries = await sources
     .transcript(host, sessionId, read.from, read.to, null, shown + 1, signal, read.observedAt)
@@ -487,7 +607,7 @@ export async function transcriptEvidence(
   const trace = traced(ctx, first);
   const page = entries.slice(0, shown);
   const search = selectionParams({
-    scope: { kind: "roots", roots: [issueKey] },
+    scope: issueKey === null ? read.receipt.scope : { kind: "roots", roots: [issueKey] },
     window: read.receipt.window,
   });
   search.set("host", host);
@@ -504,7 +624,7 @@ export async function transcriptEvidence(
     },
     coverage: coverage(host),
     text: page.length
-      ? `Transcript for ${name} on ${host} (linked to ${issueKey}):\n${page
+      ? `Transcript for ${name} on ${host} (${issueKey === null ? `experiment ${group}` : `linked to ${group}`}):\n${page
           .slice(0, 2)
           .map(({ at, kind, text }) => `${iso(at)} (${kind}): ${text.slice(0, 350)}`)
           .join("\n")}${entries.length > shown ? "\nMore entries match." : ""}`
@@ -513,7 +633,7 @@ export async function transcriptEvidence(
       ? [
           {
             kind: "transcript",
-            label: `${issueKey} · ${name} · ${host}`,
+            label: `${group} · ${name} · ${host}`,
             href: `/api/ask/transcript?${search}`,
           },
         ]
@@ -561,6 +681,53 @@ export function exploreTables(
   read: SelectionRead,
   focus: readonly string[]
 ): SelectionTables {
+  const { scope } = read.receipt;
+  if (scope.kind === "experiments") {
+    try {
+      const { cte, params, table } = experimentMembers(db, read, scope);
+      return {
+        unavailable: [],
+        tables: [
+          {
+            name: "experiment_sessions",
+            sql: `${cte}\nSELECT m.experiment_id, m.host, m.session_id, m.title, m.role,
+  ${isoTime("m.from_at")} AS started_at, ${isoTime("m.to_at")} AS ended_at, m.evidence
+FROM ${table} m`,
+            params,
+          },
+          {
+            name: "session_activity",
+            sql: `${cte}
+SELECT DISTINCT a.host, a.session_id, ${isoTime("a.at")} AS at, a.count AS events
+FROM activity a JOIN ${table} m USING (host, session_id)
+WHERE a.at >= $from AND a.at < $to AND a.at >= m.from_at AND a.at < m.to_at`,
+            params,
+          },
+        ],
+      };
+    } catch (cause) {
+      if (!(cause instanceof StaleSessionSpansError)) throw cause;
+      return {
+        tables: [],
+        unavailable: [
+          {
+            name: "experiment_sessions",
+            columns: [
+              "experiment_id",
+              "host",
+              "session_id",
+              "title",
+              "role",
+              "started_at",
+              "ended_at",
+              "evidence",
+            ],
+          },
+          { name: "session_activity", columns: ["host", "session_id", "at", "events"] },
+        ],
+      };
+    }
+  }
   const { cte, params } = selected(read, focus);
   const generation = read.receipt.generation;
   const unavailable: SelectionTables["unavailable"] = [];
@@ -627,11 +794,170 @@ export function pullTable(rows: readonly PullRow[]): ExploreRows {
   };
 }
 
+export const sessionTimeTableName = "session_time";
+export const issueSessionTimeTableName = "issue_session_time";
+export type TimeCoverage = { sessions: number; unmeasured: number };
+export type TimeTable = ComputedRows & ExploreTable;
+
+const timeParts = [
+  ["work_ms", "work"],
+  ["waiting_ms", "waiting"],
+  ["stalled_ms", "stalled"],
+  ["interrupted_ms", "interrupted"],
+  ["outside_classifier_ms", "outsideClassifier"],
+  ["residual_gap_ms", "residualGap"],
+  ["unknown_ms", "unknown"],
+] as const satisfies readonly (readonly [string, keyof TimeParts])[];
+const sessionTimeColumns = ["host", "session_id", ...timeParts.map(([column]) => column)];
+const issueSessionTimeColumns = ["issue_key", ...sessionTimeColumns];
+
+function workByRow(rows: readonly Work[]): Map<string, WorkStateDuration[]> {
+  const states = new Map<string, WorkStateDuration[]>();
+  for (const row of rows) {
+    const entries = states.get(row.rowKey) ?? [];
+    entries.push(row);
+    states.set(row.rowKey, entries);
+  }
+  return states;
+}
+
+/** The selection's sessions, each once, and the parts of each measured one over the union of its
+ * belonging periods in the selection. A session is measured when it is certified through the
+ * window and its parts hold no unknown time. `measured` is keyed by `JSON.stringify([host,
+ * session_id])`. */
+function selectionTime(db: Database, read: SelectionRead, focus: readonly string[]) {
+  const { scope, generation } = read.receipt;
+  const experiment = scope.kind === "experiments" ? experimentMembers(db, read, scope) : undefined;
+  const { cte, params } = experiment ?? selected(read, focus);
+  const members = experiment?.table ?? periodsInWindow(db, generation, "selected");
+  const spans = sessionSpans(db, generation);
+  const population = `${cte}, population AS (
+    SELECT json_array(host, session_id) AS rowKey, host, session_id, from_at, to_at FROM ${members}
+  )`;
+  const coverage = `${population}, ${transcriptCoverage}, ${verifiedWorkCoverage}
+    SELECT DISTINCT p.rowKey, p.host, p.session_id,
+      CASE WHEN NOT (${workIncomplete}) AND h.transcript_through IS NOT NULL THEN 1 ELSE 0 END AS certified
+    FROM population p LEFT JOIN verified_work_coverage w USING (host, session_id)
+    LEFT JOIN ${spans} s USING (host, session_id)
+    LEFT JOIN transcript_coverage h USING (host)`;
+  return {
+    cte,
+    members,
+    params,
+    sql: `${coverage};\n${population}${workHourRows}`,
+    measure(db: Database) {
+      const states = workByRow(readWork(db, population, params));
+      const sessions = db
+        .query<
+          { rowKey: string; host: string; session_id: string; certified: number },
+          typeof params
+        >(coverage)
+        .all(params);
+      const measured = new Map<string, readonly Value[]>();
+      for (const { rowKey, host, session_id, certified } of sessions) {
+        const parts = workTimeParts(states.get(rowKey) ?? []);
+        if (certified === 1 && parts !== null && parts.unknown === 0)
+          measured.set(JSON.stringify([host, session_id]), [
+            host,
+            session_id,
+            ...timeParts.map(([, key]) => parts[key]),
+          ]);
+      }
+      return { sessions: sessions.length, measured };
+    },
+  };
+}
+
+/** `session_time`: each session once, with its time over the whole selection. Issue selections
+ * also get `issue_session_time`: each linked session's time inside one issue's own belonging
+ * periods, one row per issue and session. Its population is the Timeline's issue and session rows'
+ * (`belongingPeriods` of the issue's memberships, keyed per issue and session), read with the same
+ * `readWork` and `workTimeParts`, so each row equals the Timeline's figure for that session in
+ * that issue. Both tables hold only the sessions that `session_time` measures, so the first
+ * sentence counts the same sessions whichever table the SQL reads. */
+export function timeTables(
+  db: Database,
+  read: SelectionRead,
+  focus: readonly string[],
+  reportCoverage: (coverage: TimeCoverage) => void
+): { time: TimeTable[]; unavailable: SelectionTables["unavailable"] } {
+  try {
+    return { time: measuredTimeTables(db, read, focus, reportCoverage), unavailable: [] };
+  } catch (cause) {
+    if (!(cause instanceof StaleSessionSpansError)) throw cause;
+    const unavailable: SelectionTables["unavailable"] = [
+      { name: sessionTimeTableName, columns: sessionTimeColumns },
+    ];
+    if (read.receipt.scope.kind !== "experiments")
+      unavailable.push({ name: issueSessionTimeTableName, columns: issueSessionTimeColumns });
+    return { time: [], unavailable };
+  }
+}
+
+function measuredTimeTables(
+  db: Database,
+  read: SelectionRead,
+  focus: readonly string[],
+  reportCoverage: (coverage: TimeCoverage) => void
+): TimeTable[] {
+  const time = selectionTime(db, read, focus);
+  const sessionTime: TimeTable = {
+    name: sessionTimeTableName,
+    columns: sessionTimeColumns,
+    sql: time.sql,
+    params: time.params,
+    requiresSessionSpans: true,
+    read(db) {
+      const { sessions, measured } = time.measure(db);
+      reportCoverage({ sessions, unmeasured: sessions - measured.size });
+      return [...measured.values()];
+    },
+  };
+  if (read.receipt.scope.kind === "experiments") return [sessionTime];
+  const population = `${time.cte}, population AS (
+    SELECT json_array(issue_key, host, session_id) AS rowKey, host, session_id, from_at, to_at
+    FROM ${time.members}
+  )`;
+  const issueTime: TimeTable = {
+    name: issueSessionTimeTableName,
+    columns: issueSessionTimeColumns,
+    sql: `${time.sql};\n${population}${workHourRows}`,
+    params: time.params,
+    requiresSessionSpans: true,
+    read(db) {
+      const { sessions, measured } = time.measure(db);
+      reportCoverage({ sessions, unmeasured: sessions - measured.size });
+      const rows: Value[][] = [];
+      for (const [rowKey, entries] of workByRow(readWork(db, population, time.params))) {
+        const [issueKey, host, sessionId] = JSON.parse(rowKey) as [string, string, string];
+        const parts = workTimeParts(entries);
+        // A measured session has no unknown time in any of its periods, so none in this issue's.
+        if (parts !== null && measured.has(JSON.stringify([host, sessionId])))
+          rows.push([issueKey, host, sessionId, ...timeParts.map(([, key]) => parts[key])]);
+      }
+      return rows;
+    },
+  };
+  return [sessionTime, issueTime];
+}
+
+const sessionTimeSchema = `- ${sessionTimeTableName}(${sessionTimeColumns.join(", ")}): classified time per part in milliseconds, one row per session over the whole selection`;
+const measuredOnly =
+  "Only measured sessions have a row; sessions that are not measured yet are left out, and the answer says how many.";
+const activityTimeSchema =
+  "- session_activity(host, session_id, at, events): moments of recorded activity and their event counts inside the belonging periods and window. Use session_time for classified durations and the session relation's recorded endpoints for elapsed spans.";
+
 export const exploreSchema = `Tables (SQLite). Every table holds only rows for the selected issues and window: the server applied the scope and window before your query runs. Times are UTC ISO-8601 text.
 - issues(issue_key, project, title, status): the selected issues.
 - issue_parents(ancestor, issue_key): ancestor links between selected issues.
 - session_links(issue_key, host, session_id, title, role, started_at, ended_at, evidence): links between issues and agent sessions in which the session belongs to the issue during the window; started_at and ended_at bound that period: for a link with several claim periods, from the first claim's start to the last claim's end. One row per link. host and session_id together identify a session. A link does not measure time spent on the issue. evidence says why the link exists.
-- session_activity(host, session_id, at, events): transcript events per minute for linked sessions inside the window.
+${activityTimeSchema}
 - issue_events(issue_key, id, at, kind, label, href, host, session_id): recorded events in the window. Dispatch events have ids that start with "dispatch-" (kinds such as comment.created, artifact.created, ask.opened, ask.answered); pull request markers start with "pull-"; stage changes start with "stage-"; compactions start with "compaction-".
 - pull_request_events(issue_key, repo, number, kind, at): pull request opened, merged and closed events in the window, read live from the store.
-Work time is not in these tables.`;
+${sessionTimeSchema}; never join it to an issue. ${measuredOnly}
+- ${issueSessionTimeTableName}(issue_key, ${sessionTimeColumns.join(", ")}): each linked session's classified time per part in milliseconds inside that issue's own belonging periods, one row per issue and session. Use it for time per issue. To use a role or title from session_links, join on issue_key, host and session_id together. ${measuredOnly} A session linked to two issues appears once per issue, so its rows must not be added up across issues for a selection total; use ${sessionTimeTableName} for that.`;
+
+export const experimentExploreSchema = `Tables (SQLite). Times are UTC ISO-8601 text.
+- experiment_sessions(experiment_id, host, session_id, title, role, started_at, ended_at, evidence): one row per selected experiment membership whose observed session span overlaps the window. Host and session_id together identify a session. Started_at and ended_at bound the observed span. Evidence says why the session belongs.
+${activityTimeSchema}
+${sessionTimeSchema}. ${measuredOnly}`;

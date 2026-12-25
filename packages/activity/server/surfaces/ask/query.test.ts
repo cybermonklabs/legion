@@ -17,6 +17,11 @@ import { parseQuestion } from "./question";
 import { ReaderError, type ReadRequest, readModel } from "./read";
 import { recordedDispatchEvent, recordedTreeKeys } from "./recorded-fixture";
 
+function exploratory(sql: string, text: string) {
+  let calls = 0;
+  return async () => (++calls === 1 ? { reports: "other", sql } : { text });
+}
+
 const window = { from: "2025-01-01T21:00:22.014Z", to: "2025-01-02T21:00:22.014Z" };
 const from = Date.parse(window.from);
 const to = Date.parse(window.to);
@@ -116,10 +121,7 @@ test("a session whose stored link ended before the window still counts while its
   model.db.run("UPDATE session_spans SET to_at = ? WHERE host = 'host-c'", [to]);
   const result = await ask(deps, "Which sessions are linked?", {
     mode: "exploratory",
-    complete: async (system) =>
-      system.startsWith("Write one SQLite")
-        ? { sql: "SELECT session_id FROM session_links ORDER BY session_id" }
-        : { text: "Fixture." },
+    complete: exploratory("SELECT session_id FROM session_links ORDER BY session_id", "Fixture."),
   });
   expect(result.queries.at(-1)?.rows).toContainEqual({ session_id: "long-session" });
 });
@@ -132,10 +134,7 @@ test("a session read over stale session spans fails as unknown instead of answer
   await expect(
     ask(deps, "Which sessions are linked?", {
       mode: "exploratory",
-      complete: async (system) =>
-        system.startsWith("Write one SQLite")
-          ? { sql: "SELECT count(*) AS n FROM session_links" }
-          : { text: "Fixture." },
+      complete: exploratory("SELECT count(*) AS n FROM session_links", "Fixture."),
     })
   ).rejects.toMatchObject({ code: "source_unavailable" });
   const count = await ask(deps, "How many issues are there?");
@@ -148,29 +147,27 @@ const linksUnknown = {
   message: "Session links need the next refresh before Ask can read them. The result is unknown.",
 };
 
-// Fails if a read that needs session links over stale spans answers instead of failing as unknown,
-// or if a read that needs none fails: the verified investigation and SQL over either session
-// table fail with the same answer, while SQL over the issues still answers.
-test("over stale session spans, only reads of session links fail, each with the same answer", async () => {
+// Fails if a read over stale spans returns a session result or blocks a read of issue rows alone.
+test("over stale session spans, only session-dependent reads fail, each with the same answer", async () => {
   const { model, deps } = fixture(() => (async function* () {})());
   publish(model, "recorded-ask", "older-generation");
   await expect(ask(deps, "What happened on DEMO-16?")).rejects.toMatchObject(linksUnknown);
-  for (const table of ["session_links", "session_activity"])
+  for (const table of ["session_links", "session_activity", "session_time", "issue_session_time"]) {
+    let calls = 0;
     await expect(
       ask(deps, "Which sessions are linked?", {
         mode: "exploratory",
-        complete: async (system) =>
-          system.startsWith("Write one SQLite")
-            ? { sql: `SELECT count(*) AS n FROM ${table}` }
-            : { text: "Fixture." },
+        complete: async () => {
+          calls++;
+          return { reports: "other", sql: `SELECT count(*) AS n FROM ${table}` };
+        },
       })
     ).rejects.toMatchObject(linksUnknown);
+    expect(calls).toBe(1);
+  }
   const issues = await ask(deps, "How many selected issues are there?", {
     mode: "exploratory",
-    complete: async (system) =>
-      system.startsWith("Write one SQLite")
-        ? { sql: "SELECT count(*) AS n FROM issues" }
-        : { text: "Fixture." },
+    complete: exploratory("SELECT count(*) AS n FROM issues", "Fixture."),
   });
   expect(issues.kind).toBe("exploratory");
   expect(issues.queries.at(-1)?.rows).toEqual([{ n: 45 }]);
@@ -280,10 +277,7 @@ test("an exploratory answer over session rows reports transcript coverage for ea
   const { deps } = fixture();
   const result = await ask(deps, "How much activity did the linked sessions have?", {
     mode: "exploratory",
-    complete: async (system) =>
-      system.startsWith("Write one SQLite")
-        ? { sql: "SELECT sum(events) AS n FROM session_activity" }
-        : { text: "3 events." },
+    complete: exploratory("SELECT sum(events) AS n FROM session_activity", "3 events."),
   });
   const hosts = result.receipt.coverage
     .filter(({ source }) => source === "transcripts")
@@ -298,11 +292,11 @@ test("a count the model chose runs as exploratory SQL over the bound selection",
   const { deps } = fixture();
   const planned: string[] = [];
   const result = await ask(deps, "What is the size of this tree?", {
-    complete: async (system, input) => {
+    complete: async (_, input) => {
       planned.push(input);
-      if (system.startsWith("Choose one Activity read")) return { read: "count" };
-      return system.startsWith("Write one SQLite")
-        ? { sql: "SELECT count(*) AS n FROM issues" }
+      if (planned.length === 1) return { read: "count" };
+      return planned.length === 2
+        ? { reports: "other", sql: "SELECT count(*) AS n FROM issues" }
         : { text: "45 issues." };
     },
   });
@@ -324,17 +318,16 @@ test("a question with a condition beyond a bare shape never gets a verified type
     ["Show me the transcript of the longest session.", "transcript"],
     ["Show me the evidence for the blocked issues.", "evidence"],
   ] as const) {
-    const systems: string[] = [];
+    let calls = 0;
     const result = await ask(deps, question, {
-      complete: async (system) => {
-        systems.push(system.slice(0, 20));
-        if (system.startsWith("Choose one Activity read")) return { read };
-        return system.startsWith("Write one SQLite")
-          ? { sql: "SELECT count(*) AS n FROM issues" }
+      complete: async () => {
+        if (++calls === 1) return { read };
+        return calls === 2
+          ? { reports: "other", sql: "SELECT count(*) AS n FROM issues" }
           : { text: "Fixture." };
       },
     });
-    expect(systems[0]).toBe("Choose one Activity ");
+    expect(calls).toBe(3);
     expect(result.kind).toBe("exploratory");
   }
 });
@@ -344,10 +337,7 @@ test("an exploratory answer over issue events reports transcript coverage for th
   const { deps } = fixture();
   const result = await ask(deps, "Which events happened?", {
     mode: "exploratory",
-    complete: async (system) =>
-      system.startsWith("Write one SQLite")
-        ? { sql: "SELECT count(*) AS n FROM issue_events" }
-        : { text: "Events." },
+    complete: exploratory("SELECT count(*) AS n FROM issue_events", "Events."),
   });
   expect(
     result.receipt.coverage.filter(({ source }) => source === "transcripts").length
@@ -386,10 +376,10 @@ test("exploration reads and lists only the tables SQLite opens", async () => {
   });
   const result = await ask(deps, "Which issue has the most session links?", {
     mode: "exploratory",
-    complete: async (system) =>
-      system.startsWith("Write one SQLite")
-        ? { sql: "SELECT 'pull_request_events' AS label, count(*) AS n FROM issues" }
-        : { text: "45 issues." },
+    complete: exploratory(
+      "SELECT 'pull_request_events' AS label, count(*) AS n FROM issues",
+      "45 issues."
+    ),
   });
   expect(storeReads).toBe(0);
   expect(result.queries.map(({ source }) => source)).toEqual([
@@ -412,10 +402,7 @@ test("a publish before the exploratory read is read again once, and the answer c
   const result = await ask(deps, "Which issue has the most session links?", {
     mode: "exploratory",
     reader,
-    complete: async (system) =>
-      system.startsWith("Write one SQLite")
-        ? { sql: "SELECT count(*) AS n FROM issues" }
-        : { text: "45 issues." },
+    complete: exploratory("SELECT count(*) AS n FROM issues", "45 issues."),
   });
   expect(explores).toBe(2);
   expect(result.kind).toBe("exploratory");
@@ -427,10 +414,7 @@ test("exploratory mode writes SQL even for a question with a fixed plan", async 
   const { deps } = fixture();
   const result = await ask(deps, "How many issues are in scope?", {
     mode: "exploratory",
-    complete: async (system) =>
-      system.startsWith("Write one SQLite")
-        ? { sql: "SELECT count(*) AS n FROM issues" }
-        : { text: "45 issues." },
+    complete: exploratory("SELECT count(*) AS n FROM issues", "45 issues."),
   });
   expect(result.kind).toBe("exploratory");
   expect(result.queries.at(-1)?.rows).toEqual([{ n: 45 }]);
@@ -566,15 +550,17 @@ test("a transcript or session question with a condition goes to the planner", as
     [`What did session ${session} do after its first pull request?`, undefined],
   ];
   for (const [question, prior] of cases) {
-    const systems: string[] = [];
-    await ask(deps, question, {
-      prior,
-      complete: async (system) => {
-        systems.push(system.slice(0, 20));
-        return { read: "unsupported" };
-      },
-    }).catch(() => undefined);
-    expect(systems[0]).toBe("Choose one Activity ");
+    let calls = 0;
+    await expect(
+      ask(deps, question, {
+        prior,
+        complete: async () => {
+          calls++;
+          return { read: "unsupported" };
+        },
+      })
+    ).rejects.toMatchObject({ code: "unsupported_question" });
+    expect(calls).toBe(1);
   }
 });
 
@@ -615,15 +601,17 @@ test("an evidence or transcript follow-up of an answer that cannot be followed g
     ],
   ];
   for (const [question, prior] of cases) {
-    const systems: string[] = [];
-    await ask(deps, question, {
-      prior,
-      complete: async (system) => {
-        systems.push(system.slice(0, 20));
-        return { read: "unsupported" };
-      },
-    }).catch(() => undefined);
-    expect(systems[0]).toBe("Choose one Activity ");
+    let calls = 0;
+    await expect(
+      ask(deps, question, {
+        prior,
+        complete: async () => {
+          calls++;
+          return { read: "unsupported" };
+        },
+      })
+    ).rejects.toMatchObject({ code: "unsupported_question" });
+    expect(calls).toBe(1);
   }
 });
 
@@ -645,10 +633,7 @@ test("exploration over stale session spans reports host coverage as unknown", as
   publish(model, "recorded-ask", "older-generation");
   const result = await ask(deps, "Which events happened?", {
     mode: "exploratory",
-    complete: async (system) =>
-      system.startsWith("Write one SQLite")
-        ? { sql: "SELECT count(*) AS n FROM issue_events" }
-        : { text: "Events." },
+    complete: exploratory("SELECT count(*) AS n FROM issue_events", "Events."),
   });
   expect(result.receipt.coverage).toContainEqual({
     source: "transcripts",
@@ -831,10 +816,14 @@ test("a follow-up after a new snapshot reaches a Dispatch event and a transcript
     new Request(`http://localhost${href}`, { headers: { [callerHeader]: "reader@example.test" } })
   );
   expect(delivered.status).toBe(200);
-  expect(await delivered.json()).toMatchObject({
+  const transcript = await delivered.json();
+  expect(transcript).toMatchObject({
     issue: "DEMO-16",
     entries: [{ id: "native-entry-1", text: "Fixture transcript entry." }],
   });
+  // A browser tab opened before a deploy reads issue transcripts with a strict schema that has no
+  // `experiment` key, so an issue transcript must keep that shape.
+  expect(transcript).not.toHaveProperty("experiment");
   expect(
     askJobSchema.safeParse({
       id: "07859af4-4b77-4007-9390-d7017aaabe11",
@@ -853,10 +842,11 @@ test("model SQL reads only the selection's rows and is labelled exploratory", as
   const prompts: string[] = [];
   const result = await ask(deps, "Which issue has the most session links?", {
     mode: "exploratory",
-    complete: async (system, input) => {
+    complete: async (_, input) => {
       prompts.push(input);
-      return system.startsWith("Write one SQLite")
+      return prompts.length === 1
         ? {
+            reports: "other",
             sql: "SELECT (SELECT count(*) FROM issues) AS issues, (SELECT count(*) FROM pull_request_events) AS pulls",
           }
         : { text: "The selection holds 45 issues and one pull request event." };
@@ -880,8 +870,8 @@ test("model SQL cannot reach the read model, and a refused statement gets one re
       complete: async (_system, input) => {
         written.push(input);
         return written.length === 1
-          ? { sql: "ATTACH DATABASE 'model.sqlite' AS model" }
-          : { sql: "SELECT count(*) AS n FROM generation" };
+          ? { reports: "other", sql: "ATTACH DATABASE 'model.sqlite' AS model" }
+          : { reports: "other", sql: "SELECT count(*) AS n FROM generation" };
       },
     })
   ).rejects.toMatchObject({ code: "invalid_sql" });

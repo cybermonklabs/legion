@@ -7,7 +7,7 @@ import type { Target } from "./inspector";
 
 const { fireEvent, render, within } = await registerDom("http://activity.test/");
 // The inspector imports React DOM, which must load after the DOM registration above.
-const { Inspector } = await import("./inspector");
+const { Inspector, transcriptPages } = await import("./inspector");
 
 const selection: Selection = {
   scope: { kind: "project", project: "DEMO" },
@@ -58,8 +58,14 @@ const session: SessionRow = {
 };
 
 function renderInspector(target: Target, ask: (selection: Selection, question?: string) => void) {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  if (target.kind === "session")
+    client.setQueryData(transcriptPages(target, selection, receipt).queryKey, {
+      pages: [{ receipt, entries: { rows: [], next: null } }],
+      pageParams: [undefined],
+    });
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <Inspector
         target={target}
         selection={selection}
@@ -108,29 +114,43 @@ test("Ask about this session opens Ask on the issue tree with a question about t
   ]);
 });
 
-// Fails if an experiment session offers Ask, which accepts only issue trees.
-test("an experiment session has no Ask button", () => {
-  const page = renderInspector(
-    {
-      kind: "session",
-      role,
-      session,
-      group: {
-        kind: "experiment",
-        key: "exp-1",
-        row: {
-          id: "exp-1",
-          sessions: 1,
-          buckets: [0, 1],
-          timeByState: null,
-          timeByPart: null,
-          partialWorkSessions: 0,
-          activityThrough: null,
-          marks: [],
-        },
-      },
-    },
-    () => undefined
-  );
-  expect(page.queryByRole("button", { name: /^Ask about/ })).toBeNull();
+const experiment = {
+  kind: "experiment",
+  key: "exp-alpha",
+  row: {
+    id: "exp-alpha",
+    sessions: 1,
+    buckets: [0, 1],
+    timeByState: null,
+    timeByPart: null,
+    partialWorkSessions: 0,
+    activityThrough: null,
+    marks: [],
+  },
+} as const satisfies Target["group"];
+
+// Fails if an experiment row lacks Ask or opens the drawer on a different population or window.
+test("Ask about this experiment opens the drawer for that experiment in the requested window", () => {
+  const ask = mock((_selection: Selection, _question?: string) => undefined);
+  const page = renderInspector({ kind: "group", group: experiment }, ask);
+  fireEvent.click(page.getByRole("button", { name: "Ask about this experiment" }));
+  expect(ask.mock.calls).toEqual([
+    [
+      { scope: { kind: "experiments", ids: ["exp-alpha"] }, window: selection.window },
+      "How many sessions are there?",
+    ],
+  ]);
+});
+
+// Fails if a session Ask leaves the experiment selection or drops the session's host.
+test("Ask about this session opens the experiment selection with a host-qualified question", () => {
+  const ask = mock((_selection: Selection, _question?: string) => undefined);
+  const page = renderInspector({ kind: "session", role, session, group: experiment }, ask);
+  fireEvent.click(page.getByRole("button", { name: "Ask about this session" }));
+  expect(ask.mock.calls).toEqual([
+    [
+      { scope: { kind: "experiments", ids: ["exp-alpha"] }, window: selection.window },
+      "What did session session-1 on host-a do?",
+    ],
+  ]);
 });

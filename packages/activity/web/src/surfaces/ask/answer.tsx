@@ -28,7 +28,7 @@ export function AskSelection({
   selection,
   focus = null,
 }: {
-  selection: Selection;
+  selection: Selection & { label?: string };
   focus?: AskFocus | null;
 }) {
   const { scope, window } = selection;
@@ -42,7 +42,7 @@ export function AskSelection({
             : scope.kind === "project"
               ? `${scope.project} project`
               : scope.kind === "experiments"
-                ? scope.ids.join(" + ")
+                ? (selection.label ?? `Experiments: ${scope.ids.join(" + ")}`)
                 : "All projects"}
         </dd>
       </div>
