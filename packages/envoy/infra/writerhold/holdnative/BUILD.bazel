@@ -27,6 +27,7 @@ go_library(
 
 go_test(
     name = "holdnative_test",
+    size = "small",  # keep
     srcs = [
         "keys_linux_test.go",
         "process_linux_test.go",

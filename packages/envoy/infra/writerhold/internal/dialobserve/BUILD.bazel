@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "dialobserve_test",
+    size = "small",  # keep
     srcs = [
         "observe_test.go",
         "reconnect_test.go",

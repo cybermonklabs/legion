@@ -1,5 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 load("//bazel/sh:defs.bzl", "step_test")  # keep
+load(":writerhold_cases.bzl", "NAMED", "writerhold_test_parts")  # keep
 
 # gazelle:build_tags odatrace
 
@@ -77,7 +78,7 @@ go_library(
 
 go_test(
     name = "writerhold_test",
-    timeout = "long",  # keep
+    size = "small",  # keep
     srcs = [
         "abort_gone_test.go",
         "abort_nojournal_test.go",
@@ -160,21 +161,29 @@ go_test(
         "streams_test.go",
         "streamscmd_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(NAMED),
+    ],  # keep
     data = glob(["testdata/**"]),
+    deadline = 60,  # keep
     embed = [":writerhold"],
     race = "on",  # keep
     services = ["postgres"],
-    # rules_go's testsInShard assigns each top-level test to exactly one shard.
-    shard_count = 4,  # keep
+    shared_inner = True,  # keep
     # external: Bazel reuses no cached result, so each run CI selects proves the hold at its head.
     tags = [
         "external",
         "no-sandbox",
         "requires-network",
     ],  # keep
-    # The writer hold's forced-order binaries build these tests on the hooked servers
-    # (go_srcs of //packages/envoy:writer_hold_proof_go_srcs).
-    visibility = ["//packages/envoy:__pkg__"],  # keep
+    # The writer hold's forced-order binaries build these tests on the hooked servers (go_srcs of
+    # //packages/envoy:writer_hold_proof_go_srcs), and the 2.15.3 race run reads their sources
+    # through a go_srcs of race2153.
+    visibility = [
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/infra/writerhold/race2153:__pkg__",
+    ],  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/streams",
@@ -228,6 +237,9 @@ go_test(
         "@org_golang_google_api//option",
     ],
 )
+
+# keep
+writerhold_test_parts()
 
 # The same whole-package race tests as writerhold_test and buckets_test, linked to 2.15.3.
 # The linked Bazel targets use 2.15.4. This host-Go run uses a temporary module file only.

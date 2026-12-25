@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load(":test_parts.bzl", "PART_TESTS", "streams_test_parts")  # keep
 
 # gazelle:build_tags odatrace
 
@@ -31,6 +32,7 @@ go_library(
 
 go_test(
     name = "streams_test",
+    size = "small",  # keep
     srcs = [
         "census_pages_test.go",
         "census_test.go",
@@ -40,8 +42,14 @@ go_test(
         "stop_test.go",
         "streams_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(PART_TESTS),
+    ],  # keep
+    deadline = 60,  # keep
     embed = [":streams"],
     race = "on",  # keep
+    shared_inner = True,  # keep
     # The writer hold's forced-order binaries build these tests on the hooked servers
     # (go_srcs of //packages/envoy:writer_hold_proof_go_srcs).
     visibility = ["//packages/envoy:__pkg__"],  # keep
@@ -64,3 +72,5 @@ go_test(
         "@com_github_stretchr_testify//require",
     ],
 )
+
+streams_test_parts()

@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load(":test_parts.bzl", "PART_TESTS", "buckets_test_parts")  # keep
 
 go_library(
     name = "buckets",
@@ -24,7 +25,6 @@ go_library(
 go_test(
     name = "buckets_test",
     size = "small",  # keep
-    timeout = "eternal",  # keep
     srcs = [
         "buckets_test.go",
         "create_test.go",
@@ -38,16 +38,14 @@ go_test(
         "startrefused_test.go",
         "usage_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(PART_TESTS),
+    ],  # keep
     deadline = 60,  # keep
     embed = [":buckets"],
-    services = ["postgres"],
     shards = 3,  # keep
-    # external: Bazel reuses no cached result, so each run CI selects proves the hold at its head.
-    tags = [
-        "external",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    visibility = ["//packages/envoy/infra/writerhold/race2153:__pkg__"],  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
@@ -73,3 +71,5 @@ go_test(
         "@com_github_nats_io_nats_server_v2//server",
     ],
 )
+
+buckets_test_parts()
