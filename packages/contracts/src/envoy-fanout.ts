@@ -187,6 +187,15 @@ export const FANOUT_WAKE_MAX_BYTES = 3990;
 export const FANOUT_CHECKPOINT_CODEC_VERSION = 3;
 
 /**
+ * The standing-mark series each fan-out replica exports from its standing-mark reader: the count of
+ * standing marks, and now less the oldest marked_at, 0 with none. Each carries no label beyond the
+ * scrape's and reads the same on every replica, and a scrape whose reader fails exports neither.
+ */
+export const FANOUT_STANDING_MARKS_SERIES = "envoy_fanout_standing_marks";
+export const FANOUT_STANDING_MARK_OLDEST_AGE_SERIES =
+  "envoy_fanout_standing_mark_oldest_age_seconds";
+
+/**
  * The largest encoded authority state, one project's state on one partition. The state is one KV
  * value of `envoy_fanout`, under NATS's 1 MiB max payload less the room a compare-and-set write's
  * headers take (1 KiB), the derivation of ENVOY_TRANSFER_VALUE_MAX_BYTES; its keys are bounded by
