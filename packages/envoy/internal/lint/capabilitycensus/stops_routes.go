@@ -292,7 +292,7 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 				"versions.DeleteVersionsOf":        "3003f11fa9f8d0c7",
 				"api.server.createIssueFrom":       "502ce87f07e6cfcf",
 				"docs.CreateDocument":              "2c6aa82d5283a955",
-				"api.server.storeArtifact":         "6b895d0606871d0e",
+				"api.server.storeArtifact":         "ffda4d7e17489f95",
 			},
 			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}, "artifact_versions": artifactVersionDeleters},
 			Inserters: map[string][]string{"artifacts": {"api.server.createIssueFrom", "docs.QueueNewArtifact", "main.seedRun.writeDocument",

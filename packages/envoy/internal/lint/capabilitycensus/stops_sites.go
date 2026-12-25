@@ -616,7 +616,7 @@ var builtStops = map[string]map[string]string{
 		"version's authors and the actors its copy carries, and the projects every one of them sees, with no FROM at its top, so it answers one " +
 		"row; the read before it, of the carried version's authors in artifact_versions where the ledger has not queued that version " +
 		"(docs.QueuedVersionAuthors), answers pgx.ErrNoRows as no authors (errors.Is), never as an error"},
-	"docs.rewriteApprovalAsk": {"452ec0a571b1df72": "its select has no FROM: clock_timestamp() and refs.IssueSpec's scalar subselect, so it answers one row"},
+	"docs.rewriteApprovalAsk": {"8ffb328f0fb0283b": "its select has no FROM: clock_timestamp() and refs.IssueSpec's scalar subselect, so it answers one row"},
 	"events.ThreadLogins":     {"8eddf5fdcba7d22a": "its select list is coalesce(array_agg(…), '{}') with no GROUP BY, an aggregate, which answers one row"},
 	"refs.IssueAncestors":     {"8263502b9f7c66dd": "its select has no FROM, only IssueAncestorsTerm's scalar subselect of the ancestors, so it answers one row"},
 	"api.sameProjectAncestors": {"8f1694bac7b961ab": "its select has no FROM, only sameProjectAncestorsTerm's scalar subselect, " +

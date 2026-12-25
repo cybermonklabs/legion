@@ -134,7 +134,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"store.cutTx.QueryRow":                                    "bacaab4f6bd3414e",
 			"store.endRead":                                           "a823d22409a189b5",
 			"store.errRow.Scan":                                       "eda900af872c4971",
-			"store.logRefusal":                                        "84a0191e3d038ec3",
+			"store.logRefusal":                                        "63014fd5d7b5f651",
 			"store.timedSpan.Value":                                   "9c7e424291c4068e",
 			"store.trackedRows.Close":                                 "dcd74a106ecb6a5c",
 			"store.trackedRows.Next":                                  "899beb94ee5ce237",
@@ -225,7 +225,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"store.cutTx.QueryRow":                               "bacaab4f6bd3414e",
 			"store.endRead":                                      "a823d22409a189b5",
 			"store.errRow.Scan":                                  "eda900af872c4971",
-			"store.logRefusal":                                   "84a0191e3d038ec3",
+			"store.logRefusal":                                   "63014fd5d7b5f651",
 			"store.timedSpan.Value":                              "9c7e424291c4068e",
 			"store.trackedRows.Close":                            "dcd74a106ecb6a5c",
 			"store.trackedRows.Next":                             "899beb94ee5ce237",
@@ -363,7 +363,7 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "pmdoc.parseMarkdownSource", Form: "pmdoc.markdownReader.parse", Ordinal: 1}:                                           {Reason: "a nesting error is returned with its line moved to the source's; any other error is returned (if err != nil); err is reused by convert's call after it", Code: "5b8cdff34c92c402"},
 	{Function: "pmdoc.parseMarkdownSource", Form: "pmdoc.convert", Ordinal: 1}:                                                        {Reason: "its error is returned (if err != nil); err is the named result the deferred literal sets where the parse panics", Code: "5b8cdff34c92c402"},
 	{Function: "pmdoc.newLineMachine", Form: "ast.Walk", Ordinal: 1}:                                                                  {Reason: "every return of the function the walk is given answers a nil error, so ast.Walk answers none", Code: "903381b6daf1ff2c"},
-	{Function: "refs.OwedBlockNode", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                               {Reason: "a document whose block index is not owed answers owed false, with nothing else; any other error is wrapped with %w and returned", Code: "6a23714939ee7cf2"},
+	{Function: "refs.OwedBlockNode", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                               {Reason: "a document whose block index is not owed answers owed false, with nothing else; any other error is wrapped with %w and returned", Code: "43f0dc4b4a8795b7"},
 	{Function: "refs.blockPrefixCandidates", Form: "store.Queryer.Query", Ordinal: 1}:                                                 {Reason: "the pinned-version branch queries only blocks visible to who in a document reads includes; either branch's query error is tested after both, wrapped with %w and returned", Code: "93d9f5ce9387a017"},
 	{Function: "refs.blockPrefixCandidates", Form: "store.Queryer.Query", Ordinal: 2}:                                                 {Reason: "the current-version branch queries only blocks visible to who in a document reads includes; either branch's query error is tested after both, wrapped with %w and returned", Code: "93d9f5ce9387a017"},
 	{Function: "refs.Reader.Issues", Form: "refs.resolveIssueTargets", Ordinal: 1}:                                                    {Reason: "a read that fails is logged and the text indexed as it is written (Reader.failed); a query that fails inside the write's own transaction aborts it, so the write fails at its next statement (the Reader's doc)", Code: "be1e7cd046d4e870"},
@@ -400,7 +400,7 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "api.server.resolveCheckRows", Form: "api.approvedCheckResolution", Ordinal: 1}: {Reason: "the judge calls resolveCheckRows itself, the function the " +
 		"write's resolveCheck calls, on the same issue, caller project and check name; it drops an unreadable approved snapshot (unreadableCheckVersion) only " +
 		"of a match no reference names (artifactFilter empty) whose check the live index does not hold (version 0), as the write does, since such a snapshot " +
-		"is no evidence of a second match, and returns every other error of the read as it is", Code: "66b5bd1cf4893dd6"},
+		"is no evidence of a second match, and returns every other error of the read as it is", Code: "ded5a0e274c732c8"},
 	{Function: "api.blockTextContent", Form: "err != nil || len(tree.Children) != 1 || !pmdoc.IsTypedBlock(tree.Children[0].Type)", Ordinal: 1}: {Reason: "blockTextContent " +
 		"has no error result: where ParseRendering refuses the text, or the text is not one typed block, it answers the whole text as it is, so the " +
 		"refusal never leaves it, for the write and the judge alike", Code: "3d56d8eeeee38cad"},
