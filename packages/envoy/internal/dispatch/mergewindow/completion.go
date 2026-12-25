@@ -553,7 +553,7 @@ func (w *window) reusableHeads(x completionIndex, raw map[string]headJudgement, 
 	return func(head string, members []int) (headJudgement, bool) {
 		j, ok := reuse[head]
 		if ok && slices.Equal(j.members, members) {
-			j.judged = slices.Clone(j.judged)
+			j.judged, j.shared = slices.Clone(j.judged), slices.Clone(j.shared)
 			return j, true
 		}
 		return headJudgement{}, false
@@ -684,7 +684,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 	if w.s.QueueCap != 0 {
 		raw = make(map[string]headJudgement, len(judged))
 		for _, h := range judged {
-			h.judged = slices.Clone(h.judged)
+			h.judged, h.shared = slices.Clone(h.judged), slices.Clone(h.shared)
 			raw[h.head] = h
 		}
 	}
@@ -715,7 +715,10 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 		if h.queued >= 0 || h.kept {
 			continue
 		}
-		trackQueueWait := passIncomplete && slices.ContainsFunc(h.judged, func(j judgement) bool { return j.kind == WaitsForCap })
+		trackQueueWait := false
+		for m := range h.members {
+			trackQueueWait = trackQueueWait || passIncomplete && h.at(m).kind == WaitsForCap
+		}
 		inputs, relevant := w.relevantFacts(x, h.members, a, trackQueueWait)
 		if len(inputs) == 0 {
 			continue

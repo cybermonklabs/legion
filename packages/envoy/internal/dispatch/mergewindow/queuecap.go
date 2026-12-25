@@ -88,8 +88,8 @@ type capCandidate struct {
 
 func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 	c := capCandidate{head: k}
-	for m, j := range h.judged {
-		switch j.kind {
+	for m := range h.judged {
+		switch h.at(m).kind {
 		case Held, NotJudged:
 			return capCandidate{}, false
 		case Free:
@@ -158,14 +158,16 @@ func (w *window) recorded(n int) bool {
 }
 
 // headKind is the verdict head h's check gives, as its title names it: Free where a subject at it
-// is queued or none is held or not judged, else Held where one is held, else NotJudged.
+// is queued or none is held or not judged, else Held where one is held, else NotJudged. It reads
+// the verdict of the head's top subjects (headJudgement.at), so a member that keeps its own
+// unread run changes no other member's place.
 func headKind(h headJudgement) VerdictKind {
 	if h.queued >= 0 {
 		return Free
 	}
 	kind := Free
-	for _, j := range h.judged {
-		switch j.kind {
+	for m := range h.judged {
+		switch h.at(m).kind {
 		case Held:
 			return Held
 		case NotJudged:
@@ -175,7 +177,28 @@ func headKind(h headJudgement) VerdictKind {
 	return kind
 }
 
+// admit is the admission list of heads, without the entries of a member that keeps its own
+// verdict because a fact of its own run is not read (combineHead): the cap gives it a place as it
+// gives one to every member of its head, so no other member's entry moves, and no list offers it
+// to the merge bot, whose own run is not established.
 func (w *window) admit(heads []headJudgement) []Admission {
+	admissions := w.admitHeads(heads)
+	return slices.DeleteFunc(admissions, func(a Admission) bool {
+		for _, h := range heads {
+			if h.head != a.Head || h.ownRun == nil {
+				continue
+			}
+			for m, i := range h.members {
+				if w.prs[i].Number == a.Number {
+					return h.ownRun[m]
+				}
+			}
+		}
+		return false
+	})
+}
+
+func (w *window) admitHeads(heads []headJudgement) []Admission {
 	var admissions []Admission
 	var candidates []capCandidate
 	// freed is the places settled for the layers above them: each pull request the cap frees, each
@@ -191,7 +214,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 				switch {
 				case w.keptAsRecorded(i):
 					freed[i] = true
-				case w.onItsWayIn(i) || h.judged[m].kind == Free:
+				case w.onItsWayIn(i) || h.at(m).kind == Free:
 					taken = append(taken, w.prs[i].Number)
 					freed[i] = true
 				}
@@ -204,11 +227,11 @@ func (w *window) admit(heads []headJudgement) []Admission {
 		}
 		moving := -1
 		for m, i := range h.members {
-			if h.judged[m].kind == Queued || !w.onItsWayIn(i) {
+			if h.at(m).kind == Queued || !w.onItsWayIn(i) {
 				continue
 			}
 			taken = append(taken, w.prs[i].Number)
-			if h.judged[m].kind == Free {
+			if h.at(m).kind == Free {
 				freed[i] = true
 				moving = i
 				admissions = append(admissions, w.admission(i, h.head, kind, "it may already be in the merge queue: a move of it waits for a read of the queue, so it keeps its verdict"+fails))
@@ -227,14 +250,14 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			continue
 		}
 		for m, i := range h.members {
-			if h.judged[m].kind == Queued || w.onItsWayIn(i) || h.queued < 0 && h.judged[m].kind != Free {
+			if h.at(m).kind == Queued || w.onItsWayIn(i) || h.queued < 0 && h.at(m).kind != Free {
 				continue
 			}
 			taken = append(taken, w.prs[i].Number)
 			freed[i] = true
 			admitKind := kind
 			if h.queued >= 0 && w.s.Bot != nil {
-				admitKind = h.judged[m].kind
+				admitKind = h.at(m).kind
 			}
 			admissions = append(admissions, w.admission(i, h.head, admitKind,
 				fmt.Sprintf("it shares its head with #%d, %s, whose check the queue cap cannot hold%s", w.prs[keeper].Number, reason, fails)))
@@ -389,11 +412,12 @@ func (w *window) admission(i int, head string, kind VerdictKind, reason string) 
 }
 
 // judgeFree gives every subject at head h that every other rule frees the judgement j: the head's
-// one check is the verdict of each of them.
+// one check is the verdict of each of them. A member that keeps its own verdict because a fact of
+// its own run is not read keeps it (headJudgement.give).
 func (w *window) judgeFree(h headJudgement, j judgement) {
 	for m := range h.judged {
-		if h.judged[m].kind == Free {
-			h.judged[m] = j
+		if h.at(m).kind == Free {
+			h.give(m, j)
 		}
 	}
 }

@@ -1,0 +1,649 @@
+package mergewindow_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// The shared-head combinations: every combination of the window's inputs at one head, hU, that
+// two pull requests share. hU is the upper layer of stack 5 (#6 below, #1 at hU) and either the
+// upper layer of stack 8 (#7 below, #4 at hU) or #4 alone on main (sharedHeadCase.sibSingle).
+// #1 and #6 are at rank 20; #4 and #7 at rank 40, below #1, or 20, tied with it. #9, at rank 5,
+// conflicts with nothing; every layer asks about it, so its answer carries a member's conflict
+// with main. Peer #3 can conflict with #6's change (so with #1's landing), peer #10 with #7's
+// change, or with #4's own where #4 is alone. #11 is a queue entry with no recorded head. #20
+// takes one place of a queue cap of three (room) or of one (full).
+
+type sharedLanding int
+
+const (
+	landClean sharedLanding = iota // the member's landing does not conflict with main
+	landUpper                      // the shared commit's change on the member's lower layer conflicts with main
+	landLower                      // the member's lower layer's change conflicts with main
+)
+
+var sharedLandingNames = []string{"clean", "upper-conflicts", "lower-conflicts"}
+
+type sharedHolder int
+
+const (
+	holdNone   sharedHolder = iota // the member's peer conflicts with nothing
+	holdAbove                      // the peer, read above the member, conflicts with its lower layer
+	holdBelow                      // the peer, read below the member, conflicts with its lower layer
+	holdUnread                     // the peer, whose rank is owed, conflicts with its lower layer
+)
+
+var sharedHolderNames = []string{"none", "decided-above", "decided-below", "unread-peer"}
+
+type sharedOwn int
+
+const (
+	ownNone      sharedOwn = iota
+	ownRank                // its own delivery rank owed
+	ownReadiness           // its own checks not read
+	ownStale               // its stack not up to date at the shared commit
+	ownStrict              // its queue place not read, under strict head checks
+)
+
+var sharedOwnNames = []string{"none", "rank", "readiness", "stale-stack", "strict-queue"}
+
+type sharedNoHead int
+
+const (
+	noHeadNone sharedNoHead = iota
+	noHeadQueued
+	noHeadQueueUnread
+)
+
+var sharedNoHeadNames = []string{"none", "queued-no-head", "queue-unread-no-head"}
+
+type sharedCap int
+
+const (
+	capNone sharedCap = iota // no queue cap
+	capRoom                  // a cap of three, one place taken by #20
+	capFull                  // a cap of one, taken by #20
+)
+
+var sharedCapNames = []string{"no-cap", "cap-room", "cap-full"}
+
+type sharedMember struct {
+	landing sharedLanding
+	holder  sharedHolder
+	own     sharedOwn
+}
+
+func (m sharedMember) String() string {
+	return sharedLandingNames[m.landing] + "/" + sharedHolderNames[m.holder] + "/" + sharedOwnNames[m.own]
+}
+
+// ownRunUnread is whether m's own run holds a fact that is not read and that keeps m's own
+// verdict at the shared head: its stack not up to date, or its queue place unread under strict
+// head checks.
+func (m sharedMember) ownRunUnread() bool { return m.own == ownStale || m.own == ownStrict }
+
+// sharedHeadCase is one combination. sibSingle makes #4 a pull request directly on main at hU,
+// with no stack and no #7, in place of the upper layer of stack 8.
+type sharedHeadCase struct {
+	tie       bool
+	queueCap  sharedCap
+	noHead    sharedNoHead
+	sibSingle bool
+	top, sib  sharedMember
+}
+
+func (c sharedHeadCase) String() string {
+	order := "sib-below"
+	if c.tie {
+		order = "tied"
+	}
+	shape := "sib=stacked"
+	if c.sibSingle {
+		shape = "sib=single"
+	}
+	return strings.Join([]string{order, sharedCapNames[c.queueCap], "nohead=" + sharedNoHeadNames[c.noHead], shape, "#1=" + c.top.String(), "#4=" + c.sib.String()}, " ")
+}
+
+// sharedRole is one member's numbers: itself at hU, its lower layer (0 for none), its peer, its
+// stack, and the places of its own rank and of its peer's ranks.
+type sharedRole struct {
+	number, lower, peer, stack int
+	place, above, below, none  int
+	member                     sharedMember
+}
+
+func (c sharedHeadCase) roles() [2]sharedRole {
+	sibPlace := 40
+	if c.tie {
+		sibPlace = 20
+	}
+	roles := [2]sharedRole{
+		{number: 1, lower: 6, peer: 3, stack: 5, place: 20, above: 10, below: 60, none: 70, member: c.top},
+		{number: 4, lower: 7, peer: 10, stack: 8, place: sibPlace, above: 12, below: 62, none: 72, member: c.sib},
+	}
+	if c.sibSingle {
+		roles[1].lower, roles[1].stack = 0, 0
+	}
+	return roles
+}
+
+func rankOwed(n int) mergewindow.DeliveryRank {
+	return mergewindow.DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", n), LinkUnread: true}
+}
+
+// sharedRealized is which of a member's inputs the window's questions carried: its conflict with
+// main, its stack not up to date, and its peer's conflict.
+type sharedRealized struct {
+	base, stale, edge bool
+}
+
+// build is c's snapshot and the conflict worker's answers. With apart, each member whose own run
+// holds a fact not read (sharedMember.ownRunUnread) is at a head of its own, h<n>, with every
+// fact it has at hU, so the head it shares with no other pull request keeps the rule of a shared
+// head from it.
+func (c sharedHeadCase) build(apart bool) (mergewindow.Snapshot, mergewindow.Answers, [2]sharedRealized) {
+	roles := c.roles()
+	heads := [2]string{"hU", "hU"}
+	var prs []mergewindow.PullRequest
+	var edges []edge
+	strict := false
+	for k, r := range roles {
+		if apart && r.member.ownRunUnread() {
+			heads[k] = headOf(r.number)
+		}
+		upper := pull(r.number, issueAt("ACME", r.place), atHead(heads[k]))
+		if r.lower != 0 {
+			prs = append(prs, pull(r.lower, issueAt("ACME", r.place), layerOf(r.stack, "main")))
+			layerOf(r.stack, fmt.Sprintf("b%d", r.lower))(&upper)
+		}
+		switch r.member.own {
+		case ownRank:
+			upper.Rank = rankOwed(r.number)
+		case ownReadiness:
+			upper.Unread = []string{mergewindow.UnreadChecks}
+		case ownStrict:
+			strict = true
+			upper.Unread = []string{mergewindow.UnreadQueue}
+		}
+		prs = append(prs, upper)
+		var peerRank mergewindow.DeliveryRank
+		switch r.member.holder {
+		case holdNone:
+			peerRank = issueAt("ACME", r.none)
+		case holdAbove:
+			peerRank = issueAt("ACME", r.above)
+		case holdBelow:
+			peerRank = issueAt("ACME", r.below)
+		case holdUnread:
+			peerRank = rankOwed(r.peer)
+		}
+		prs = append(prs, pull(r.peer, peerRank))
+		if r.member.holder != holdNone && r.lower != 0 {
+			edges = append(edges, edge{headOf(r.lower), headOf(r.peer)})
+		}
+	}
+	prs = append(prs, pull(9, issueAt("ACME", 5)))
+	switch c.noHead {
+	case noHeadQueued:
+		prs = append(prs, pull(11, issueAt("ACME", 45), queued, func(p *mergewindow.PullRequest) {
+			p.Head, p.FactsHead, p.ChecksHead = "", "", ""
+		}))
+	case noHeadQueueUnread:
+		prs = append(prs, pull(11, issueAt("ACME", 45), func(p *mergewindow.PullRequest) {
+			p.Approvals = nil
+			p.Unread = []string{mergewindow.UnreadQueue}
+			p.Head, p.FactsHead, p.ChecksHead = "", "", ""
+		}))
+	}
+	s := window(prs...)
+	if c.queueCap != capNone {
+		s.PullRequests = append(s.PullRequests, queuedPulls(20)...)
+		s.RequiredChecks = append(s.RequiredChecks, checknames.MergeWindowCheck)
+		s.QueueCap, s.Queue = 1, inQueue(20)
+		if c.queueCap == capRoom {
+			s.QueueCap = 3
+		}
+		if c.noHead == noHeadQueued {
+			s.Queue = append(s.Queue, mergewindow.QueueEntry{Number: 11, Position: 2})
+		}
+	}
+	if strict {
+		s.BotHeadChecks = true
+		for k := range s.PullRequests {
+			p := &s.PullRequests[k]
+			if !slices.Contains(p.Unread, mergewindow.UnreadQueue) {
+				p.SuccessfulChecks = []string{"ci-ok"}
+			}
+		}
+	}
+	a := answer(s, edges...)
+	var realized [2]sharedRealized
+	for key, given := range a {
+		for k, r := range roles {
+			below, lower := "", ""
+			if r.lower != 0 {
+				below, lower = headOf(r.lower), headOf(r.lower)
+			}
+			atUpper := key.Below == below && key.Head == heads[k]
+			if r.member.holder != holdNone && key.Protected == headOf(r.peer) {
+				switch {
+				case r.lower != 0 && key.Head == lower:
+					realized[k].edge = true
+				case r.lower == 0 && atUpper:
+					// One layer at its head: the whole key names its edge, since the top's upper
+					// layer asks about the same head and protected commit.
+					given.Verdict, given.Files = conflicts.VerdictConflict, []string{"s.txt"}
+					realized[k].edge = true
+				}
+			}
+			if r.member.own == ownStale && r.lower != 0 && atUpper {
+				given.Verdict, given.Files, given.Error = conflicts.VerdictError, []string{}, conflicts.StackNotUpToDatePrefix+" below is not an ancestor of head"
+				realized[k].stale = true
+			}
+			if key.Protected != headOf(9) {
+				continue
+			}
+			if r.member.landing == landUpper && atUpper || r.member.landing == landLower && r.lower != 0 && key.Below == "" && key.Head == lower {
+				given.Verdict, given.Files = conflicts.VerdictChangeConflictsBase, []string{"m.txt"}
+				realized[k].base = true
+			}
+		}
+		a[key] = given
+	}
+	return s, a, realized
+}
+
+// sharedHeadCases is every combination under queueCap, both rank orders of #1 and #4 included.
+func sharedHeadCases(queueCap sharedCap) []sharedHeadCase {
+	var members []sharedMember
+	for landing := landClean; landing <= landLower; landing++ {
+		for holder := holdNone; holder <= holdUnread; holder++ {
+			for own := ownNone; own <= ownStrict; own++ {
+				if landing == landUpper && own == ownStale {
+					// The worker answers no question of a stale landing, so that landing cannot
+					// also be found to conflict with main; a stale member's conflict is its lower layer's.
+					continue
+				}
+				members = append(members, sharedMember{landing, holder, own})
+			}
+		}
+	}
+	var cases []sharedHeadCase
+	for _, tie := range []bool{false, true} {
+		for noHead := noHeadNone; noHead <= noHeadQueueUnread; noHead++ {
+			for _, top := range members {
+				for _, sib := range members {
+					cases = append(cases, sharedHeadCase{tie: tie, queueCap: queueCap, noHead: noHead, top: top, sib: sib})
+					if sib.landing != landLower && sib.own != ownStale {
+						// A pull request of one layer has no lower layer and no stack to be stale.
+						cases = append(cases, sharedHeadCase{tie: tie, queueCap: queueCap, noHead: noHead, sibSingle: true, top: top, sib: sib})
+					}
+				}
+			}
+		}
+	}
+	return cases
+}
+
+var sharedKindNames = map[mergewindow.VerdictKind]string{
+	mergewindow.Free: "Free", mergewindow.Queued: "Queued", mergewindow.ConflictsWithBase: "ConflictsWithBase",
+	mergewindow.MergeGroup: "MergeGroup", mergewindow.Held: "Held", mergewindow.NotJudged: "NotJudged",
+	mergewindow.GivesWay: "GivesWay", mergewindow.WaitsForCap: "WaitsForCap", mergewindow.WaitsForLayer: "WaitsForLayer",
+}
+
+func sharedVerdictText(v mergewindow.PullRequestVerdict) string {
+	text := sharedKindNames[v.Kind]
+	for _, h := range v.Holders {
+		text += fmt.Sprintf(" held by #%d at #%d", h.Number, h.Layer)
+	}
+	if len(v.Unread) > 0 {
+		text += " {" + strings.Join(v.Unread, "; ") + "}"
+	}
+	return text
+}
+
+// besideMembers is every verdict and conclusion of e at a head neither #1 nor #4 is at (hU, or
+// h1 and h4 where build put them apart), and every admission at one, as lines.
+func besideMembers(e mergewindow.Evaluation) []string {
+	members := []string{"hU", headOf(1), headOf(4)}
+	var lines []string
+	for _, h := range e.Heads {
+		if slices.Contains(members, h.Head) {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("%s: %s", h.Head, h.Conclusion))
+		for _, p := range h.PullRequests {
+			lines = append(lines, fmt.Sprintf("%s: #%d %s", h.Head, p.Number, sharedVerdictText(p)))
+		}
+	}
+	for _, a := range e.Admissions {
+		if !slices.Contains(members, a.Head) {
+			lines = append(lines, fmt.Sprintf("%s: admits #%d %s", a.Head, a.Number, sharedKindNames[a.Kind]))
+		}
+	}
+	slices.Sort(lines)
+	return lines
+}
+
+// sharedHeadFailures is what c's evaluation breaks of the rule: a member whose own run holds a
+// fact not read (sharedMember.ownRunUnread) keeps its own verdict at hU, Not judged or held by a
+// holder of its own run, whatever its top's verdict, and is absent from the admission list; the
+// check at hU then fails. Without a queue cap, every other head gets what it gets with that
+// member at a head of its own, where it shares its head with no one (build with apart): its facts
+// not read still reach the heads its run reaches, as a lower layer it may lend its rank to. Under
+// a cap, a head that fails takes no place, so the heads beside it may differ.
+func sharedHeadFailures(c sharedHeadCase) []sharedHeadFailure {
+	s, a, realized := c.build(false)
+	var failures []sharedHeadFailure
+	fail := func(class, format string, args ...any) {
+		failures = append(failures, sharedHeadFailure{class, c.String() + ": " + fmt.Sprintf(format, args...)})
+	}
+	kept := false
+	for k, r := range c.roles() {
+		m := r.member
+		if m.landing != landClean && !realized[k].base || m.own == ownStale && !realized[k].stale ||
+			(m.holder == holdAbove || m.holder == holdUnread) && !realized[k].edge {
+			fail("blind fixture", "the window never asked about #%d's inputs: realized %+v", r.number, realized[k])
+		}
+		kept = kept || m.ownRunUnread()
+	}
+	if !kept {
+		// Every rule below is a rule of a member that keeps its own unread run; the combinations
+		// with none are the fixture's own control, which the realization above makes.
+		return failures
+	}
+	e := mergewindow.Evaluate(s, a)
+	conclusions := map[string]string{}
+	verdicts := map[int]mergewindow.PullRequestVerdict{}
+	for _, h := range e.Heads {
+		conclusions[h.Head] = h.Conclusion
+		if h.Head == "hU" {
+			for _, p := range h.PullRequests {
+				verdicts[p.Number] = p
+			}
+		}
+	}
+	for _, r := range c.roles() {
+		m := r.member
+		if !m.ownRunUnread() {
+			continue
+		}
+		kept = true
+		v, ok := verdicts[r.number]
+		own := func(h mergewindow.Holder) bool { return h.Layer == r.number || h.Layer == r.lower }
+		queue := fmt.Sprintf("the queue of #%d", r.number)
+		switch {
+		case !ok:
+			fail("no verdict", "#%d has no verdict at hU", r.number)
+		case m.own == ownStrict && (v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, queue)):
+			fail("strict member's verdict", "#%d, its queue place unread under strict head checks, is %s; want Not judged on %s", r.number, sharedVerdictText(v), queue)
+		case m.own == ownStale && !(v.Kind == mergewindow.NotJudged || v.Kind == mergewindow.Held && len(v.Holders) > 0 && !slices.ContainsFunc(v.Holders, func(h mergewindow.Holder) bool { return !own(h) })):
+			fail("stale member's verdict", "#%d, its stack not up to date, is %s; want Not judged, or held by a holder of its own run", r.number, sharedVerdictText(v))
+		}
+		if i := slices.IndexFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == r.number }); i >= 0 {
+			fail("member admitted "+sharedKindNames[e.Admissions[i].Kind], "#%d is admitted %s: %s", r.number, sharedKindNames[e.Admissions[i].Kind], e.Admissions[i].Reason)
+		}
+	}
+	if kept && conclusions["hU"] != "failure" {
+		fail("shared check passes", "the check at hU is %s; want failure", conclusions["hU"])
+	}
+	if kept && c.queueCap == capNone {
+		rs, ra, _ := c.build(true)
+		got, want := besideMembers(e), besideMembers(mergewindow.Evaluate(rs, ra))
+		if !slices.Equal(got, want) {
+			fail("beside the members' heads", "beside the members' heads:\n  %s\nwith each such member at a head of its own:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+		}
+	}
+	return failures
+}
+
+// sharedHeadFailure is one break of the shared-head rule: its class and what broke it, in which
+// combination.
+type sharedHeadFailure struct{ class, detail string }
+
+// requireSharedHeadRule checks every combination under queueCap (sharedHeadFailures), and names
+// each class of failure with its count and its first combination.
+func requireSharedHeadRule(t *testing.T, queueCap sharedCap) {
+	t.Helper()
+	cases := sharedHeadCases(queueCap)
+	failures := make([][]sharedHeadFailure, len(cases))
+	var wg sync.WaitGroup
+	next := make(chan int)
+	for range runtime.GOMAXPROCS(0) {
+		wg.Go(func() {
+			for k := range next {
+				failures[k] = sharedHeadFailures(cases[k])
+			}
+		})
+	}
+	for k := range cases {
+		next <- k
+	}
+	close(next)
+	wg.Wait()
+	failing, counts, first := 0, map[string]int{}, map[string]string{}
+	var classes []string
+	for _, f := range failures {
+		if len(f) > 0 {
+			failing++
+		}
+		for _, one := range f {
+			if counts[one.class] == 0 {
+				classes = append(classes, one.class)
+				first[one.class] = one.detail
+			}
+			counts[one.class]++
+		}
+	}
+	if failing == 0 {
+		return
+	}
+	var report strings.Builder
+	for _, class := range classes {
+		fmt.Fprintf(&report, "\n%s: %d, the first:\n  %s", class, counts[class], first[class])
+	}
+	t.Errorf("%d of %d combinations break the shared-head rule:%s", failing, len(cases), report.String())
+}
+
+// TestASharedHeadKeepsAMembersOwnUnreadRunWithNoQueueCap: at a head two pull requests share, a
+// member whose stack is not up to date, or whose queue place is unread under strict head checks,
+// keeps its own verdict whatever its top's, and the shared check fails, in every combination of
+// the window's inputs with no queue cap (sharedHeadFailures).
+func TestASharedHeadKeepsAMembersOwnUnreadRunWithNoQueueCap(t *testing.T) {
+	t.Parallel()
+	requireSharedHeadRule(t, capNone)
+}
+
+// TestASharedHeadKeepsAMembersOwnUnreadRunWithRoomUnderTheQueueCap is
+// TestASharedHeadKeepsAMembersOwnUnreadRunWithNoQueueCap under a queue cap of three, one place
+// taken.
+func TestASharedHeadKeepsAMembersOwnUnreadRunWithRoomUnderTheQueueCap(t *testing.T) {
+	t.Parallel()
+	requireSharedHeadRule(t, capRoom)
+}
+
+// TestASharedHeadKeepsAMembersOwnUnreadRunWithTheQueueCapFull is
+// TestASharedHeadKeepsAMembersOwnUnreadRunWithNoQueueCap under a queue cap of one, taken.
+func TestASharedHeadKeepsAMembersOwnUnreadRunWithTheQueueCapFull(t *testing.T) {
+	t.Parallel()
+	requireSharedHeadRule(t, capFull)
+}
+
+// TestAMembersOwnUnreadRunLeavesEveryOtherMembersAdmission: the keep of a member's own unread run
+// takes nothing from another member at that head. In both combinations the shared check already
+// fails for that member's own facts, with no queue cap: the member itself has no admission, and
+// the other member, whose own run is read, keeps the entry the cap gives it, Free where its own
+// verdict passes and Not judged where the same unread facts reach it.
+func TestAMembersOwnUnreadRunLeavesEveryOtherMembersAdmission(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		sib       sharedMember
+		kind      mergewindow.VerdictKind
+		top, both string
+	}{
+		{sharedMember{landing: landUpper, own: ownStrict}, mergewindow.Free, "Free", ""},
+		{sharedMember{holder: holdUnread, own: ownStrict}, mergewindow.NotJudged, "NotJudged", "the queue of #4"},
+	} {
+		c := sharedHeadCase{top: sharedMember{}, sib: row.sib}
+		t.Run(c.String(), func(t *testing.T) {
+			s, a, _ := c.build(false)
+			e := mergewindow.Evaluate(s, a)
+			head, top := verdictOf(t, e.Heads, 1)
+			if head.Conclusion != "failure" {
+				t.Fatalf("the check at hU is %s; want failure on #4's queue place", head.Conclusion)
+			}
+			if top.Kind != row.kind || row.both != "" && !slices.Contains(top.Unread, row.both) {
+				t.Fatalf("#1 = %s; want %s", sharedVerdictText(top), row.top)
+			}
+			k := slices.IndexFunc(e.Admissions, func(adm mergewindow.Admission) bool { return adm.Number == 1 })
+			if k < 0 || e.Admissions[k].Kind != row.kind {
+				t.Fatalf("admissions %+v: #1, its own run read, wants one %s entry", e.Admissions, row.top)
+			}
+			if slices.ContainsFunc(e.Admissions, func(adm mergewindow.Admission) bool { return adm.Number == 4 }) {
+				t.Fatalf("admissions %+v hold #4, whose queue place at hU is unread", e.Admissions)
+			}
+		})
+	}
+}
+
+// TestAQueueStayLeavesOutAMemberWhoseOwnRunIsUnread: while a pull request at a head is confirmed
+// in the merge queue, that head's check stays successful, and a member whose own stack is not up
+// to date keeps its own verdict there and is in no admission list: the stay is the queued pull
+// request's, and nothing offers the other member to the merge bot.
+func TestAQueueStayLeavesOutAMemberWhoseOwnRunIsUnread(t *testing.T) {
+	t.Parallel()
+	for _, bot := range []*mergewindow.BotFacts{nil, {Takes: map[int]mergewindow.BotTake{2: {Take: true}, 5: {Take: true}}}} {
+		s := window(
+			pull(1, issueAt("ACME", 20), layerOf(5, "main")),
+			pull(2, issueAt("ACME", 20), layerOf(5, "b1"), atHead("hU"), queued),
+			pull(4, issueAt("ACME", 40), layerOf(8, "main")),
+			pull(5, issueAt("ACME", 40), layerOf(8, "b4"), atHead("hU")),
+			pull(9, issueAt("ACME", 5)),
+		)
+		s.Bot = bot
+		a := answer(s)
+		a[mergewindow.ConflictKey{Base: s.BaseSHA, Below: headOf(4), Head: "hU", Protected: headOf(9)}] = staleAnswer()
+		e := mergewindow.Evaluate(s, a)
+		head, v := verdictOf(t, e.Heads, 5)
+		if head.Conclusion != "success" || v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, "the stack of #5, not up to date") {
+			t.Fatalf("bot facts %v: the check at hU is %s and #5 is %s; want a successful check for #2's stay and #5 Not judged on its stack", bot != nil, head.Conclusion, sharedVerdictText(v))
+		}
+		if slices.ContainsFunc(e.Admissions, func(adm mergewindow.Admission) bool { return adm.Number == 5 }) {
+			t.Fatalf("bot facts %v: admissions %+v hold #5, whose stack is not up to date", bot != nil, e.Admissions)
+		}
+	}
+}
+
+// staleAnswer is the conflict worker's answer that it could not judge a landing because the
+// layer's own stack is not up to date.
+func staleAnswer() conflicts.Answer {
+	return conflicts.Answer{Verdict: conflicts.VerdictError, Files: []string{},
+		Error: conflicts.StackNotUpToDatePrefix + " below is not an ancestor of head", Method: conflicts.MethodVersion}
+}
+
+// TestAStaleLandingIsReadWhateverQuestionCarriesIt: the worker's answer that a member's landing is
+// not up to date is a fact of that member's own run, so the member keeps its own verdict at the
+// head it shares on an answer the window holds for that landing, whatever question carried it.
+// Here no pull request of this pass asks about it: #3, the peer the earlier question protected,
+// is settled not ready by a read fact, so it holds nothing and the window asks nothing of it.
+func TestAStaleLandingIsReadWhateverQuestionCarriesIt(t *testing.T) {
+	t.Parallel()
+	s := window(
+		pull(1, issueAt("ACME", 20), layerOf(5, "main")),
+		pull(2, issueAt("ACME", 20), layerOf(5, "b1"), atHead("hU")),
+		pull(3, issueAt("ACME", 10), changesRequested),
+		pull(4, issueAt("ACME", 40), atHead("hU")),
+	)
+	landing := mergewindow.ConflictKey{Base: s.BaseSHA, Below: headOf(1), Head: "hU", Protected: headOf(3)}
+	if slices.ContainsFunc(mergewindow.QuestionsOf(s, 2), func(q conflicts.Question) bool {
+		return q.Below == landing.Below && q.Head == landing.Head
+	}) {
+		t.Fatalf("this pass asks about #2's landing on %s, so the answer it holds is not the only reading of it: %+v", headOf(1), mergewindow.QuestionsOf(s, 2))
+	}
+	a := answer(s)
+	a[landing] = staleAnswer()
+	e := mergewindow.Evaluate(s, a)
+	head, v := verdictOf(t, e.Heads, 2)
+	if v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, "the stack of #2, not up to date") || head.Conclusion != "failure" {
+		t.Fatalf("#2 = %s at a %s check; want Not judged on its stack and a failing check", sharedVerdictText(v), head.Conclusion)
+	}
+	if slices.ContainsFunc(e.Admissions, func(adm mergewindow.Admission) bool { return adm.Number == 2 }) {
+		t.Fatalf("admissions %+v hold #2, whose stack is not up to date", e.Admissions)
+	}
+}
+
+// TestAStaleMemberAtASharedHeadWhoseTopPassesIsNotJudged: with the real conflict worker, a pull
+// request whose stack is not up to date keeps its own verdict at a head whose top passes, so the
+// shared check fails and neither pull request at that head is admitted Free. Peer #3, above every
+// other pull request and conflicting with none, is what each layer asks about.
+func TestAStaleMemberAtASharedHeadWhoseTopPassesIsNotJudged(t *testing.T) {
+	t.Parallel()
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	root := h.Origin.SHA("main")
+	first := h.Commit(root, "first stack adds f", map[string]string{"f.txt": "first\n"})
+	shared := h.Commit(first, "upper adds upper", map[string]string{"upper.txt": "upper\n"})
+	second := h.Commit(root, "second stack adds s", map[string]string{"s.txt": "second\n"})
+	peer := h.Commit(root, "peer adds peer", map[string]string{"peer.txt": "peer\n"})
+	for _, row := range []struct {
+		number, stack            int
+		head, branch, onto, rank string
+	}{
+		{1, 5, first, "b1", "main", "0020"},
+		{2, 5, shared, "b2", "b1", "0030"},
+		{3, 0, peer, "b3", "main", "0010"},
+		{4, 8, second, "b4", "main", "0040"},
+		{5, 8, shared, "b5", "b4", "0050"},
+	} {
+		issue := fmt.Sprintf("ACME-%d", row.number)
+		h.Issue(issue, "ACME", 2, row.rank)
+		h.Open(row.number, issue, row.head, row.branch, row.onto)
+		if row.stack != 0 {
+			h.Stack(row.number, row.stack, "main")
+		}
+		h.Approve(row.number, row.head)
+		h.Settle(row.number, row.head)
+	}
+	var s mergewindow.Snapshot
+	var e mergewindow.Evaluation
+	h.Evaluator.OnEvaluation = func(_ context.Context, _ string, snapshot mergewindow.Snapshot, got mergewindow.Evaluation) {
+		s, e = snapshot, got
+	}
+	h.Pass()
+	if !slices.ContainsFunc(mergewindow.QuestionsOf(s, 5), func(q conflicts.Question) bool { return q.Below == second && q.Head == shared }) {
+		t.Fatalf("#5's verdict reads no question of its landing on %s, which is not an ancestor of its head: %+v", second, mergewindow.QuestionsOf(s, 5))
+	}
+	requireKind(t, e.Heads, 2, mergewindow.Free, "")
+	head, v := verdictOf(t, e.Heads, 5)
+	if v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, "the stack of #5, not up to date") || head.Conclusion != "failure" {
+		t.Fatalf("#5 = %s at a %s check; want Not judged on its stack and a failing check", sharedVerdictText(v), head.Conclusion)
+	}
+	if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 5 }) {
+		t.Fatalf("admissions %+v hold #5, whose stack is not up to date", e.Admissions)
+	}
+	if !slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
+		return a.Number == 2 && a.Kind == mergewindow.Free
+	}) {
+		t.Fatalf("admissions %+v drop #2, whose own run is read and passes at the head it shares with #5", e.Admissions)
+	}
+	var writes []mergewindowtest.PostedCheckRun
+	for _, p := range h.Posted() {
+		if p.Head == shared {
+			writes = append(writes, p)
+		}
+	}
+	if len(writes) != 1 || writes[0].Method != http.MethodPost || writes[0].Conclusion != "failure" {
+		t.Fatalf("the shared head's writes: %+v; want one failing create", writes)
+	}
+}
