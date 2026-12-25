@@ -701,8 +701,10 @@ The release that drops it deploys in this order:
      A deletion that only began proves nothing. A completed deletion covers every attempt on that instance.
    - In the Compute Engine audit log, find the final entry (`operation.last=true`) for deletion of the entire managed instance group (`instanceGroupManagers.delete`).
      It must report no error. Also prove that the virtual machine that ran the pod still belonged to the group at deletion.
-     Check the complete audit history from the pod's start through the deletion. No `instanceGroupManagers.abandonInstances` request may name that instance.
-     Abandoning an instance removes it from the group without deleting it.
+     Check the complete audit history from the group's creation through its deletion.
+     Neither `instanceGroupManagers.abandonInstances` nor `regionInstanceGroupManagers.abandonInstances` may name that instance in that interval.
+     Abandoning an instance leaves it running. The operation reports `DONE` when removal is only scheduled, so a request before the pod started can remove it later.
+     A membership read at deletion can replace the abandonment check if it shows the instance present with no pending removal.
      The operation deletes every virtual machine in the group, so it covers every attempt of every container in every pod on those nodes.
      A request to delete named instances or resize the group does not count. Those operations can report `DONE` when work is only scheduled.
      A Google Kubernetes Engine node pool deletion request does not count either. The `DeleteNodePool` entry records the request, while the group deletion has a separate completion entry.
