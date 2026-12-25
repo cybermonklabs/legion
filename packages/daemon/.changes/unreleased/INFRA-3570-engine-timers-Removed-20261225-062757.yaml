@@ -15,8 +15,11 @@ body: |-
   first-turn wait no longer adds a margin to the claim's first-turn bound. The keys
   `worker_stall_backstop_hours`, `controller_turn_bound_minutes`, `worker_silence_minutes`,
   `worker_background_hours` and `stalled_tree_notice_hours` still load, configure nothing and
-  log one line naming the key. The release's migration deletes the queued notices of the
-  removed kinds and takes the removed lists off queued ticks.
+  log one line naming the key. A production check's look no longer ends two hours after it
+  starts: it ends at its agent's report, a failure of the agent's claim, a held start or the
+  check's close, so a checking agent in a turn finishes that turn, on the last look too. The
+  release's migration deletes the queued notices of the removed kinds and the queued
+  `check_look` rows, and takes the removed lists off queued ticks.
 time: 2026-12-25T06:27:57Z
 custom:
   Issue: INFRA-3570

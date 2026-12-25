@@ -345,7 +345,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindMergeQueueRemoval: {{"a merge-queue removal", record.MergeQueueRemoval{}, true}},
 		record.OutboxKindConflictConfirm:   {{"a conflicting head's second read", record.ConflictConfirm{}, true}},
 		record.OutboxKindCheckWake:         {{"a check's wake", record.CheckWakeDue{}, true}},
-		record.OutboxKindCheckLook:         {{"a check's look", record.CheckLook{}, true}},
 		record.OutboxKindCheckBound:        {{"a check's bound", record.CheckBound{}, true}},
 		record.OutboxKindWaitDue:           {{"the time of a worker's declared wait", record.WaitDue{}, true}},
 		record.OutboxKindIssueBundle:       {{"a left pod close's workspace check", record.IssueWorkspaceCheck{}, true}},

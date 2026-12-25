@@ -137,13 +137,6 @@ type CheckWakeDue struct {
 
 func (CheckWakeDue) OutboxKind() OutboxKind { return OutboxKindCheckWake }
 
-type CheckLook struct {
-	Look     int       `json:"look"`
-	OpenedAt time.Time `json:"openedAt,omitzero"`
-}
-
-func (CheckLook) OutboxKind() OutboxKind { return OutboxKindCheckLook }
-
 type CheckBound struct {
 	OpenedAt time.Time `json:"openedAt,omitzero"`
 }

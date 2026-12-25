@@ -44,10 +44,13 @@ func (r *waitRig) parkedWithAWake() record.ProductionCheck {
 	return check
 }
 
-func (r *waitRig) startsNoLookWhileParked(what, rearm string, happen func()) {
+func (r *waitRig) startsNoLookWhileParked(what string, happen func(), rearms ...string) {
 	r.t.Helper()
 	before := r.check(waitChild)
-	starts, rows := len(superviseRowsOf(r.t, r.pool, waitChild, "start")), r.rows(waitChild, rearm)
+	starts, rows := len(superviseRowsOf(r.t, r.pool, waitChild, "start")), map[string]int{}
+	for _, kind := range rearms {
+		rows[kind] = r.rows(waitChild, kind)
+	}
 	happen()
 	if got := len(superviseRowsOf(r.t, r.pool, waitChild, "start")); got != starts {
 		r.t.Fatalf("start rows of %s after %s while the controller parked it = %d, want %d: a parked issue starts no checker",
@@ -57,8 +60,10 @@ func (r *waitRig) startsNoLookWhileParked(what, rearm string, happen func()) {
 	if after.Looks != before.Looks || after.LookOpen != before.LookOpen || after.Open() != before.Open() {
 		r.t.Fatalf("the check of %s after %s while parked = %+v, want it as it was: %+v", waitChild, what, after, before)
 	}
-	if got := r.rows(waitChild, rearm); got != rows {
-		r.t.Fatalf("%s rows of %s after %s while parked = %d, want %d: the start it dropped arms nothing", rearm, waitChild, what, got, rows)
+	for kind, want := range rows {
+		if got := r.rows(waitChild, kind); got != want {
+			r.t.Fatalf("%s rows of %s after %s while parked = %d, want %d: the start it dropped arms nothing", kind, waitChild, what, got, want)
+		}
 	}
 }
 
@@ -69,9 +74,9 @@ func TestAControllersParkOfAVerifyingIssueStartsNoChecker(t *testing.T) {
 		rig := parkedCheckRig(t)
 		check := rig.parkedWithAWake()
 		rig.now = *check.WakeAt
-		rig.startsNoLookWhileParked("its check wake", "check_wake", func() {
+		rig.startsNoLookWhileParked("its check wake", func() {
 			rig.fact(intake.CheckWakeDue{Issue: waitChild, Look: 1, OpenedAt: check.OpenedAt, WakeAt: *check.WakeAt, Reason: parkedPending})
-		})
+		}, "check_wake")
 	})
 
 	t.Run("the check's bound that comes due", func(t *testing.T) {
@@ -79,9 +84,9 @@ func TestAControllersParkOfAVerifyingIssueStartsNoChecker(t *testing.T) {
 		rig := parkedCheckRig(t)
 		check := rig.parkedWithAWake()
 		rig.now = check.BoundAt.Add(time.Second)
-		rig.startsNoLookWhileParked("its check's bound", "check_bound", func() {
+		rig.startsNoLookWhileParked("its check's bound", func() {
 			rig.fact(intake.CheckBound{Issue: waitChild, OpenedAt: check.OpenedAt})
-		})
+		}, "check_bound")
 	})
 
 	t.Run("a result after the check closed as not run", func(t *testing.T) {
@@ -94,7 +99,7 @@ func TestAControllersParkOfAVerifyingIssueStartsNoChecker(t *testing.T) {
 		}
 		rig.controllerMoves("backlog", 2)
 		rig.stands(waitChild, phase.Verifying, "backlog")
-		rig.startsNoLookWhileParked("a result of c-after", "check_look", func() {
+		rig.startsNoLookWhileParked("a result of c-after", func() {
 			rig.fact(intake.DispatchResultChanged{Key: waitChild, Seq: 50, ResultID: "result-late", Check: "c-after", Verdict: "pass"})
 		})
 	})

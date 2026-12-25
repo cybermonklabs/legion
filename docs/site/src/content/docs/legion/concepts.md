@@ -1356,19 +1356,23 @@ A time at or after the check's own bound starts no look of its own, because the 
 Nothing else starts a look of an open check: no deploy run, no Dispatch `issue.deployed`, no Dispatch build and
 no daemon boot, and the daemon reads no deployment's production workflows at all.
 A boot can reissue the current look if its only saved task cannot reach the role that reports it.
-A look is bounded at two hours, and a look nobody reported — its two hours or a hold the
-operator or the controller put on the agent — starts the next look two hours later. An agent
-whose claim fails, in a look or after it ended, backs the check off: the next look comes two
-hours later after the first such look, and twice as long after each failed look in a row after it
-(four hours, eight, and so on, never past the check's bound), until a look the agent reports sets
-it back to two hours. That look tries the agent once more, with one attempt left of the budget its
-failure spent, so an agent that cannot start is launched once a look rather than a whole budget's
-worth of times; a failure that spent no budget, a provider error's, starts a fresh run. The
-architect is told of each such failure, with its cause, how the agent's last pod ended and when the
-next look tries it. An operator's `legion claims retry`, or the controller's retry or fresh session,
-gives the agent its whole budget again. A look that began before a pause of the project ended
-counts its two hours from the resume, or from its agent's last ready after the resume where that is
-later, and counts nothing while that agent is still starting.
+No time ends a look:
+it ends when its agent reports it, when the agent's claim fails, when its start is held as above,
+or when the check closes,
+so an agent in a turn finishes that turn.
+A look whose start is held starts the next look two hours later.
+An agent whose claim fails, in a look or after it ended, backs the check off:
+the next look comes two hours later after the first such look,
+and twice as long after each failed look in a row after it
+(four hours, eight, and so on, never past the check's bound),
+until a look the agent reports sets it back to two hours.
+That look tries the agent once more, with one attempt left of the budget its failure spent,
+so an agent that cannot start is launched once a look rather than a whole budget's worth of times;
+a failure that spent no budget, a provider error's, starts a fresh run.
+The architect is told of each such failure, with its cause, how the agent's last pod ended
+and when the next look tries it.
+An operator's `legion claims retry`, or the controller's retry or fresh session,
+gives the agent its whole budget again.
 The whole check is bounded at `production_check_hours` (336, fourteen days, by default), counted
 from its open: the look at that bound, if it starts, is the last.
 On the last look, a requirement still unobserved is `pending`, which closes the check as not run,

@@ -465,13 +465,6 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			if !retryOpening.Equal(opened) {
 				t.Fatal("the claim retry changed the assessment's opening")
 			}
-			if _, err := r.st.Pool().Exec(t.Context(), `update outbox set next_at = now() where issue = $1 and kind = 'check_look'
-				and (payload->>'look')::int = 3`, r.key); err != nil {
-				t.Fatal(err)
-			}
-			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the current look's timeout", func() bool {
-				return !readProductionCheck(t, r.st.Pool(), r.records, r.key).LookOpen
-			})
 			checks.reportLook(tester, retryOpening, 3, retryID, "pending", &wake)
 			tester.endTurn()
 			readOnly("claim-failure retry report preservation")

@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestMigrationDropsTheEngineTimersNoticesAndTheTicksLists(t *testing.T) {
+func TestMigrationDropsTheEngineTimersNoticesTheLookBoundsAndTheTicksLists(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
 	ctx := context.Background()
@@ -23,6 +23,8 @@ func TestMigrationDropsTheEngineTimersNoticesAndTheTicksLists(t *testing.T) {
 		{"controller_notice", `{"kind":"tick","held":[]}`},
 		{"notice", `{"kind":"worker-died","role":"implementer"}`},
 		{"dispatch_message", `{"kind":"tree-stalled","body":"unrelated row"}`},
+		{"check_look", `{"look":2,"openedAt":"2026-12-24T00:00:00Z"}`},
+		{"check_bound", `{"openedAt":"2026-12-24T00:00:00Z"}`},
 	} {
 		if _, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ($1, 'LEGION-208', $2, 0, now(), '')`, row.kind, row.payload); err != nil {
@@ -32,7 +34,7 @@ func TestMigrationDropsTheEngineTimersNoticesAndTheTicksLists(t *testing.T) {
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	rows, err := store.Pool().Query(ctx, `select kind || ':' || (payload->>'kind') || ':' || (payload ? 'silent')::text || ':' ||
+	rows, err := store.Pool().Query(ctx, `select kind || ':' || coalesce(payload->>'kind', '') || ':' || (payload ? 'silent')::text || ':' ||
 		(payload ? 'stalledMerges')::text from outbox order by id`)
 	if err != nil {
 		t.Fatal(err)
@@ -54,6 +56,7 @@ func TestMigrationDropsTheEngineTimersNoticesAndTheTicksLists(t *testing.T) {
 		"controller_notice:tick:false:false",
 		"notice:worker-died:false:false",
 		"dispatch_message:tree-stalled:false:false",
+		"check_bound::false:false",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("outbox after migration = %v, want %v", got, want)

@@ -105,31 +105,27 @@ func TestACheckRoleFailureBetweenLooksIsRetriedAtTheNextLook(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
+		end    intake.Fact
 		streak int
 		wait   time.Duration
 	}{
-		{name: "the first failed look in a row", streak: 0, wait: CheckLookBound},
-		{name: "after a failed look", streak: 1, wait: 2 * CheckLookBound},
+		{name: "the first failed look in a row", streak: 0, wait: CheckLookBound,
+			end: intake.CheckReport{Issue: "LEGION-209", Look: 1, OpenedAt: checkOpened, Verdict: "pending", Summary: "the deploy has not carried the merge"}},
+		{name: "after a failed look", streak: 1, wait: 2 * CheckLookBound, end: failedClaim("LEGION-209", claim.RoleTester)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := childCheckRig(t)
-			at := checkOpened
-			for range tc.streak {
-				due, wake := failLook(t, rig, "LEGION-209", at)
-				startLookAt(t, rig, "LEGION-209", due, wake)
-				at = due
-			}
-			look := tc.streak + 1
-			bound := at.Add(CheckLookBound)
-			rig.clock.now = bound
-			rig.apply(fmt.Sprintf("look-bound-%d", look), intake.CheckLookEnded{Issue: "LEGION-209", Look: look, Cause: "look bound", OpenedAt: checkOpened})
+			const look = 1
+			ended := checkOpened.Add(30 * time.Minute)
+			rig.clock.now = ended
+			rig.apply("look-ended", tc.end)
 			stood, old := lastWake(t, rig, "LEGION-209")
-			if old.Look != look || !stood.Equal(bound.Add(CheckLookBound)) {
-				t.Fatalf("the wake look %d's bound named = %+v due %s, want a look bound out, at %s", look, old, stood, bound.Add(CheckLookBound))
+			if old.Look != look || !stood.Equal(ended.Add(CheckLookBound)) {
+				t.Fatalf("the wake look %d's end named = %+v due %s, want a look bound out, at %s", look, old, stood, ended.Add(CheckLookBound))
 			}
 			before := len(noticesOfKind(t, rig.pool, "LEGION-209", "worker-died"))
 
-			failedAt := bound.Add(10 * time.Minute)
+			failedAt := ended.Add(10 * time.Minute)
 			rig.clock.now = failedAt
 			rig.apply("tester-failed-between", failedClaim("LEGION-209", claim.RoleTester))
 			due := failedAt.Add(tc.wait)
@@ -157,9 +153,9 @@ func TestACheckRoleFailureBetweenLooksIsRetriedAtTheNextLook(t *testing.T) {
 			}
 
 			rig.clock.now = stood
-			rig.apply(fmt.Sprintf("wake-%d-of-the-look-bound", look), intake.CheckWakeOf("LEGION-209", old))
+			rig.apply(fmt.Sprintf("wake-%d-of-the-look-end", look), intake.CheckWakeOf("LEGION-209", old))
 			if check := productionCheck(t, rig.pool, "LEGION-209"); check.LookOpen || check.Looks != look {
-				t.Fatalf("the check at the wake look %d's bound named = %+v, want no look started: the failure between looks named the next look later", look, check)
+				t.Fatalf("the check at the wake look %d's end named = %+v, want no look started: the failure between looks named the next look later", look, check)
 			}
 			startLookAt(t, rig, "LEGION-209", due, wake)
 			starts := superviseRowsOf(t, rig.pool, "LEGION-209", "start")
@@ -177,18 +173,18 @@ func TestACheckRoleFailureBetweenLooksIsRetriedAtTheNextLook(t *testing.T) {
 func TestAFailureBetweenLooksRetiresTheWakeAnEarlierReleaseQueued(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
-	bound := checkOpened.Add(CheckLookBound)
-	rig.clock.now = bound
-	rig.apply("look-bound-1", intake.CheckLookEnded{Issue: "LEGION-209", Look: 1, Cause: "look bound", OpenedAt: checkOpened})
+	reported := checkOpened.Add(30 * time.Minute)
+	rig.clock.now = reported
+	rig.apply("pending-1", intake.CheckReport{Issue: "LEGION-209", Look: 1, OpenedAt: checkOpened, Verdict: "pending", Summary: "the deploy has not carried the merge"})
 	if _, err := rig.pool.Exec(t.Context(), `update outbox set payload = payload - 'wakeAt' where kind = 'check_wake' and issue = 'LEGION-209'`); err != nil {
-		t.Fatalf("make the look bound's wake row one an earlier release queued: %v", err)
+		t.Fatalf("make the pending's wake row one an earlier release queued: %v", err)
 	}
 	stood, legacy := lastWake(t, rig, "LEGION-209")
-	if !legacy.WakeAt.IsZero() || !stood.Equal(bound.Add(CheckLookBound)) {
-		t.Fatalf("the earlier release's wake row = %+v due %s, want no wakeAt, due a look bound after the bound", legacy, stood)
+	if !legacy.WakeAt.IsZero() || !stood.Equal(reported.Add(CheckLookBound)) {
+		t.Fatalf("the earlier release's wake row = %+v due %s, want no wakeAt, due a look bound after the report", legacy, stood)
 	}
 
-	failedAt := bound.Add(10 * time.Minute)
+	failedAt := reported.Add(10 * time.Minute)
 	rig.clock.now = failedAt
 	rig.apply("tester-failed-between", failedClaim("LEGION-209", claim.RoleTester))
 	due := failedAt.Add(CheckLookBound)

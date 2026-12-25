@@ -426,10 +426,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.RecheckHold && (value.OpenedAt.IsZero() || !value.WakeAt.IsZero()) {
 			return fmt.Errorf("a check hold recheck must name its opening and no ordinary wake")
 		}
-	case CheckLook:
-		if value.Look <= 0 {
-			return fmt.Errorf("check look bound requires the look it bounds")
-		}
 	case RetroBound:
 		if value.Generation == 0 {
 			return fmt.Errorf("retro bound requires the run it bounds")

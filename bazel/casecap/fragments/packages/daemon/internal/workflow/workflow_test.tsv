@@ -1024,7 +1024,7 @@
 ["TestCapturedApprovedReviewFlowsThroughConsumeToAccepting"]	300
 ["TestCapturedArtifactVersionAndApprovalFlowThroughConsume"]	300
 ["TestChangedStepListTakesHoldAtTheNextBoot"]	300
-["TestCheckLookEndedEndsASilentLook"]	300
+["TestAHeldStartEndsTheLookItHolds"]	300
 ["TestClearGenerationClearsTheEntryTaskAndLeavesTheEntry"]	300
 ["TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed"]	300
 ["TestClearGenerationClearsTheWaitTheArchitectsEntryKept"]	300

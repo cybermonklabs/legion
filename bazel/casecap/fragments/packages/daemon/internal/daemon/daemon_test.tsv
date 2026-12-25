@@ -75,8 +75,6 @@
 ["TestAChainEndsBeforeItsFirstAncestorOfAnotherProject"]	120
 ["TestAChangeSetIsReadOnceAndReusedByTwoMembers"]	120
 ["TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession"]	120
-["TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady"]	120
-["TestACheckLookRowOfNoCheckOrAReplacedOneAppliesNothing"]	120
 ["TestACheckStartOfAnIssueWaitingInVerifyingRunsItsLook"]	120
 ["TestACheckStartWhoseLookIDIsNotTheStoredOneFinishesWithoutActing"]	120
 ["TestACheckThatNamesNoBranchIsReadAtItsOwnPullRequestAtClose"]	120
@@ -1321,7 +1319,6 @@
 ["TestTheLoadProbeHoldsTheEnvoyPluginToAManifestOfItsName"]	120
 ["TestTheLoadProbeQuotesNoWordOfTheLaunchPrefix"]	120
 ["TestTheLoadProbeRefusesAPluginAtAnotherEnvoyInterface"]	120
-["TestTheLookBoundRowOfEachOfTwoChecksEndsThatChecksLook"]	120
 ["TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision"]	120
 ["TestTheMergeQueueReadAppliesNoSynchronize"]	120
 ["TestTheMergeStateFollowsGitHubAfterASecondReadEndsOnUnknown"]	120

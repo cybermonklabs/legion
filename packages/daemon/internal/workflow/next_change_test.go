@@ -1993,9 +1993,8 @@ func TestAnOldProductionReportCannotFinishTheNewAssessment(t *testing.T) {
 		t.Fatalf("the change's check = %+v, want generation %d's own look 1 open", fresh, changeGeneration)
 	}
 
-	rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: 1, Cause: "look bound", OpenedAt: earlier.OpenedAt})
+	rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: earlier.OpenedAt, Verdict: "pending", Summary: "the earlier look's report"})
 	rig.fact(intake.CheckWakeDue{Issue: waitRoot, Look: 1, OpenedAt: earlier.OpenedAt, Reason: "the earlier look's wake"})
-	rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: 1, Cause: "look bound"})
 
 	if got := rig.check(waitRoot); !reflect.DeepEqual(got, fresh) {
 		t.Fatalf("the change's check after the earlier check's facts = %+v, want it as it stood, %+v", got, fresh)
@@ -2726,7 +2725,7 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 	}{
 		{name: "a superseded look", want: phase.Planning, told: true,
 			pending: func(_ *testing.T, rig *waitRig, _ record.ProductionCheck, oldLook supervise.CheckLook) *supervise.Delivery {
-				rig.fact(intake.CheckLookEnded{Issue: waitRoot, OpenedAt: oldLook.OpenedAt, Look: 1, Cause: "look bound"})
+				rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: oldLook.OpenedAt, Verdict: "pending", Summary: "the retained merge is still unobserved"})
 				wake := *rig.check(waitRoot).WakeAt
 				rig.now = wake
 				rig.fact(intake.CheckWakeDue{Issue: waitRoot, OpenedAt: oldLook.OpenedAt, Look: 1, WakeAt: wake})
@@ -2734,7 +2733,7 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 			}},
 		{name: "a superseded look while its claim works a testing step", want: phase.Testing, told: true,
 			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, oldLook supervise.CheckLook) *supervise.Delivery {
-				rig.fact(intake.CheckLookEnded{Issue: waitRoot, OpenedAt: oldLook.OpenedAt, Look: 1, Cause: "look bound"})
+				rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: oldLook.OpenedAt, Verdict: "pending", Summary: "the retained merge is still unobserved"})
 				wake := *rig.check(waitRoot).WakeAt
 				rig.now = wake
 				rig.fact(intake.CheckWakeDue{Issue: waitRoot, OpenedAt: oldLook.OpenedAt, Look: 1, WakeAt: wake})

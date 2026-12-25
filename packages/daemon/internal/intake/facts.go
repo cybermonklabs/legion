@@ -1543,11 +1543,10 @@ func CheckWakeOf(issue string, wake record.CheckWakeDue) CheckWakeDue {
 }
 
 type CheckLookEnded struct {
-	Issue     string
-	Look      int
-	Cause     string
-	OpenedAt  time.Time
-	StartHeld bool `json:",omitempty"`
+	Issue    string
+	Look     int
+	Cause    string
+	OpenedAt time.Time
 }
 
 func (f CheckLookEnded) namedIssue() (string, bool) { return f.Issue, true }

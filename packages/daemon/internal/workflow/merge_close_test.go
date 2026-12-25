@@ -73,9 +73,7 @@ func TestAnOffProjectsMergedChildCloseRetiresEveryClaimAndReleasesItsPod(t *test
 	if check := productionCheck(t, pool, "LEGION-209"); check != nil {
 		t.Fatalf("the production check = %+v, want none where the project checks nothing in production", check)
 	}
-	for _, kind := range []string{"check_look", "check_bound"} {
-		assertOutboxCount(t, pool, kind, 0)
-	}
+	assertOutboxCount(t, pool, "check_bound", 0)
 	if got := superviseRequests(t, pool, "start"); len(got) != 0 {
 		t.Fatalf("start rows = %v, want none: no look was queued", got)
 	}
@@ -112,9 +110,7 @@ func TestAnOffProjectsMergedRootCloseLingersWithEveryClaimSuspended(t *testing.T
 	if check := productionCheck(t, pool, "LEGION-208"); check != nil {
 		t.Fatalf("the root's production check = %+v, want none where the project checks nothing in production", check)
 	}
-	for _, kind := range []string{"check_look", "check_bound"} {
-		assertOutboxCount(t, pool, kind, 0)
-	}
+	assertOutboxCount(t, pool, "check_bound", 0)
 	if got := superviseRequests(t, pool, "start"); len(got) != 0 {
 		t.Fatalf("start rows = %v, want none: no look was queued", got)
 	}
@@ -181,9 +177,7 @@ func TestAChildClosedAsDoneWithNoPullRequestOpensNoCheck(t *testing.T) {
 	if check := productionCheck(t, pool, "LEGION-209"); check != nil {
 		t.Fatalf("production check = %+v, want none for a child with no pull request", check)
 	}
-	for _, kind := range []string{"check_look", "check_bound"} {
-		assertOutboxCount(t, pool, kind, 0)
-	}
+	assertOutboxCount(t, pool, "check_bound", 0)
 	if got := superviseRequests(t, pool, "start"); len(got) != 0 {
 		t.Fatalf("start rows = %v, want none", got)
 	}

@@ -956,8 +956,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.readTaskAttestations(ctx, row, value)
 	case record.CheckWakeDue:
 		return r.checkWake(ctx, row, value)
-	case record.CheckLook:
-		return r.checkLook(ctx, row, value)
 	case record.CheckBound:
 		return r.checkBound(ctx, row, value)
 	case record.WaitDue:
@@ -4227,7 +4225,7 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 		notice, holdCheck, err := r.podlessWaitNotice(ctx, issue.Key, role, pod, made, mayHoldCheck)
 		if err == nil && notice.Kind != "" {
 			if holdCheck {
-				return true, r.endUnreportedCheckLook(ctx, row, *check, notice.Reason, true)
+				return true, r.endUnreportedCheckLook(ctx, row, *check, notice.Reason)
 			}
 			if !told {
 				err = r.enqueueNotice(ctx, issue.Key, notice.Kind, notice)
@@ -4503,86 +4501,15 @@ func (r *outbox) checkLookStartError(ctx context.Context, row record.OutboxRow, 
 		return err
 	}
 	cause := fmt.Sprintf("Legion cannot start %s because the issue's tree has no open lifecycle.", check.Role)
-	return r.endUnreportedCheckLook(ctx, row, *check, cause, true)
+	return r.endUnreportedCheckLook(ctx, row, *check, cause)
 }
 
-func (r *outbox) endUnreportedCheckLook(ctx context.Context, row record.OutboxRow, check record.ProductionCheck, cause string, startHeld bool) error {
+func (r *outbox) endUnreportedCheckLook(ctx context.Context, row record.OutboxRow, check record.ProductionCheck, cause string) error {
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-look-hold:%s:%s:%d", row.Issue, check.ID(), check.Looks),
-		intake.CheckLookEnded{Issue: row.Issue, Look: check.Looks, Cause: cause, OpenedAt: check.OpenedAt, StartHeld: startHeld}, r.handlers...); err != nil {
+		intake.CheckLookEnded{Issue: row.Issue, Look: check.Looks, Cause: cause, OpenedAt: check.OpenedAt}, r.handlers...); err != nil {
 		return fmt.Errorf("end look %d of %s's production check (%s): %w", check.Looks, row.Issue, cause, err)
 	}
 	return nil
-}
-
-func (r *outbox) checkLook(ctx context.Context, row record.OutboxRow, payload record.CheckLook) error {
-	check, err := r.productionCheck(ctx, row.Issue, payload.OpenedAt)
-	if err != nil {
-		return err
-	}
-	var why string
-	switch {
-	case check == nil:
-		why = "the row names no recorded production check"
-	case !check.Open():
-		why = fmt.Sprintf("the check closed as %s", check.Outcome)
-	}
-	if why != "" {
-		r.log.Info("outbox check look bound finished without acting", "row", row.ID, "issue", row.Issue, "look", payload.Look, "why", why)
-		return nil
-	}
-	if err := r.lookBoundAfterPause(ctx, row, payload.Look, *check); err != nil {
-		return err
-	}
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-look:%s:%s:%d", row.Issue, check.ID(), payload.Look),
-		intake.CheckLookEnded{Issue: row.Issue, Look: payload.Look, Cause: "look bound", OpenedAt: check.OpenedAt}, r.handlers...); err != nil {
-		return fmt.Errorf("end look %d of %s's production check at its bound: %w", payload.Look, row.Issue, err)
-	}
-	return nil
-}
-
-func (r *outbox) lookBoundAfterPause(ctx context.Context, row record.OutboxRow, look int, check record.ProductionCheck) error {
-	if !check.LookOpen || check.Looks != look || check.LookWakeAt == nil {
-		return nil
-	}
-	var latest store.Pause
-	var held *record.RoleClaim
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var found bool
-		var err error
-		latest, found, err = store.OpenOrLastPauseTx(ctx, tx, r.dispatchProject)
-		if err != nil || !found || !latest.Ended() || !check.LookWakeAt.Before(latest.EndedAt) {
-			latest = store.Pause{}
-			return err
-		}
-		token, err := record.CheckWorker(ctx, r.records, tx, row.Issue, r.dispatchProject, check)
-		if err != nil || token == "" {
-			return err
-		}
-		claims, err := r.records.RoleClaims(ctx, tx, []claim.Token{token})
-		held = claims[token]
-		return err
-	}); err != nil {
-		return fmt.Errorf("read the latest pause of %s and the role of %s's production check: %w", r.dispatchProject, row.Issue, err)
-	}
-	if latest.ID == 0 {
-		return nil
-	}
-	from, now := latest.EndedAt, r.now().UTC()
-	if held != nil {
-		if held.LastReady.After(from) {
-			from = held.LastReady
-		}
-		comingUp := !supervise.SaidReady(held.State) && !supervise.IsGone(held.State)
-		if comingUp && now.After(from) {
-			from = now
-		}
-	}
-	due := from.Add(workflow.CheckLookBound)
-	if !now.Before(due) {
-		return nil
-	}
-	return wait.Until(due, fmt.Sprintf("look %d of %s's production check began before pause %d ended at %s, so its bound is counted from %s, when its %s could take a turn again",
-		look, row.Issue, latest.ID, latest.EndedAt.UTC().Format(time.RFC3339), from.UTC().Format(time.RFC3339), check.Role))
 }
 
 func (r *outbox) checkWake(ctx context.Context, row record.OutboxRow, payload record.CheckWakeDue) error {
@@ -4671,18 +4598,6 @@ func (r *outbox) checkBound(ctx context.Context, row record.OutboxRow, payload r
 		return fmt.Errorf("apply the bound of %s's production check: %w", row.Issue, err)
 	}
 	return nil
-}
-
-func (r *outbox) productionCheck(ctx context.Context, issue string, openedAt time.Time) (*record.ProductionCheck, error) {
-	var check *record.ProductionCheck
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		check, err = r.records.ProductionCheckAt(ctx, tx, issue, openedAt)
-		return err
-	}); err != nil {
-		return nil, fmt.Errorf("read the production check of %s: %w", issue, err)
-	}
-	return check, nil
 }
 
 func (r *outbox) startEntry(ctx context.Context, issue record.Issue, role claim.Role, token claim.Token) (int64, record.Run, error) {

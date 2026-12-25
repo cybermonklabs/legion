@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type checkerWaitClock struct {
@@ -304,7 +303,6 @@ func checkerWaitOpen(t *testing.T, r *idleWakeRig, issue idleRigIssue, number in
 		Task: fmt.Sprintf("Production check of %s. Look 1.\nLook id: %s\n", issue.key, check.LookID)}
 	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue.key, row, r.clock.Now()))
 	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue.key, record.CheckBound{OpenedAt: check.OpenedAt}, check.BoundAt))
-	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue.key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, check.OpenedAt.Add(workflow.CheckLookBound)))
 	checkerWaitLook(t, r, check, 1, false, baseline)
 	return check
 }
@@ -423,7 +421,7 @@ func checkerWaitEffectsDue(t *testing.T, r *idleWakeRig, issue string) {
 	}
 	if _, err := r.pool.Exec(t.Context(), `update outbox set next_at = now()
 		where issue = $1 and attempts = 0 and lease_token = '' and next_at > now() and next_at <= $2
-		and kind not in ('check_wake', 'check_look', 'check_bound', 'linger_close')`, issue, clock.Now()); err != nil {
+		and kind not in ('check_wake', 'check_bound', 'linger_close')`, issue, clock.Now()); err != nil {
 		t.Fatalf("bring the immediate effects of %s due on the outbox's wall clock: %v", issue, err)
 	}
 }
