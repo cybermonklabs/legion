@@ -306,9 +306,9 @@ const (
 	RoleDeadLetterSubjects = NotificationTopicPrefix + "envoy.deadletter.r.*.*"
 )
 
-// CatchupSessionSubjects are catch-up's subjects of every session, envoy.catchup.v1.<session
-// id>.session.>, which no client but a session's own native user publishes on, and that one only
-// for its own session.
+// CatchupSessionSubjects are catch-up's subjects of every session, envoy.catchup.v1.<verb>.session.>,
+// which no client but a session's own native user publishes on, and that one only for its own
+// session.
 const CatchupSessionSubjects = native.CatchupPrefix + "*.session.>"
 
 // CatchupCensusSubject is catch-up's census subject, which stays in the account it is published
