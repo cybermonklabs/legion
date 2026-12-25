@@ -345,6 +345,7 @@ func cutScenarioName(crossing bool) string {
 }
 
 func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[string]map[string]map[string]int) {
+	readerStart := time.Now()
 	mark := cutCaseProfile(t, "reader")
 	database := storetest.OpenFilled(t, cutScenarioFilled(t, crossing))
 	mark("fixture-and-clone")
@@ -414,7 +415,7 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 	label := cutScenarioName(crossing) + " " + c.label()
 	holdScoped := func(t *testing.T) {
 		mark := cutCaseProfile(t, "scoped-proof")
-		arms, pages := cutSearchHolds(t, database, cut, scoped, label)
+		arms, pages := cutSearchHolds(t, database, cut, scoped, label, readerStart)
 		mark("routed-results-and-ordered-rows")
 		switch {
 		case controls && crossing:
@@ -459,7 +460,7 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 			t.Parallel()
 			mark := cutCaseProfile(t, "other-proof")
 			caseLabel := label + " " + other.name
-			arms, _ := cutSearchHolds(t, database, cut, other, caseLabel)
+			arms, _ := cutSearchHolds(t, database, cut, other, caseLabel, readerStart)
 			mark("routed-results-and-ordered-rows")
 			statusFiltered := other.query.Get("status") != ""
 			if controls && slices.ContainsFunc(filtered, func(search cutSearch) bool { return search.name == other.name }) {
@@ -678,8 +679,9 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	return search
 }
 
-func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cutSearch, label string) (map[string]cutWalkArm, []cutRoutedPage) {
+func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cutSearch, label string, readerStart time.Time) (map[string]cutWalkArm, []cutRoutedPage) {
 	t.Helper()
+	start := time.Since(readerStart)
 	head, main := cutSideReadOf(t, database, cutUnpaged(t, search.live)), cutSideReadOf(t, database, cutEveryRow(search.main))
 	arms := cutWalksHold(t, database, search.raw, search.main, head.sides, main.sides, label)
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
@@ -689,7 +691,7 @@ func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cu
 	for at, stage := range cutStageReads {
 		cutStageHolds(t, label+" "+stage.name, head.stages[at], main.stages[at])
 	}
-	pages := cutRoutedPages(t, database, search.routes, cut, search.live, main.rows, search.query, label)
+	pages, profile := cutRoutedPages(t, database, search.routes, cut, search.live, main.rows, search.query, label)
 	for _, page := range pages {
 		cutStageHolds(t, label+" "+page.stage, cutResponseRows(t, page.head), cutResponseRows(t, page.main))
 		cutStageHolds(t, label+" "+page.stage+" "+contracts.DispatchAsOfAbsentHeader,
@@ -701,6 +703,9 @@ func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cu
 			label, len(whole.Results), whole.Reachable, len(mainWhole.Results), mainWhole.Reachable)
 	}
 	cutStageHolds(t, label+" full reachable sequence", cutResponseRows(t, whole), cutResponseRows(t, mainWhole))
+	t.Logf("CUT_PAGE_PROFILE case=%q start_us=%d end_us=%d pages=%d request_us=%d visible_us=%d absent_us=%d",
+		t.Name(), start.Microseconds(), time.Since(readerStart).Microseconds(), len(pages),
+		profile.request.Microseconds(), profile.visible.Microseconds(), profile.absent.Microseconds())
 	return arms, pages
 }
 
@@ -1213,10 +1218,15 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 	cutRoutedStatement(t, routed, search.live, 0, label+" control routed page at offset 0")
 }
 
-func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut asof.Cut, live explaintest.Statement, mainRows displaymodel.SearchResponse, query url.Values, label string) []cutRoutedPage {
+type cutPageProfile struct {
+	request, visible, absent time.Duration
+}
+
+func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut asof.Cut, live explaintest.Statement, mainRows displaymodel.SearchResponse, query url.Values, label string) ([]cutRoutedPage, cutPageProfile) {
 	t.Helper()
 	capture := &cutCapture{handler: routes.handler}
 	var pages []cutRoutedPage
+	var profile cutPageProfile
 	for offset := 0; ; offset += searchDefaultLimit {
 		paged := maps.Clone(query)
 		if offset > 0 {
@@ -1225,26 +1235,32 @@ func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut a
 		page := cutRoutedPage{stage: fmt.Sprintf("routed page at offset %d", offset)}
 		capture.last = nil
 		routes.scans.reset()
+		started := time.Now()
 		routed := searchStatementSent(t, routes.statements, capture, withAsOf(t, "/api/v1/search/results?"+paged.Encode(), cut), cut.String(), "meaning statements",
 			func(sql string) bool { return strings.Contains(sql, "meaning_message_candidates") },
 			cutRoutedPageCheck(offset))
+		profile.request += time.Since(started)
 		if capture.last == nil {
 			t.Fatalf("%s %s: the routed answer was not recorded", label, page.stage)
 		}
 		cutRoutedStatement(t, routed, live, offset, label+" "+page.stage)
 		answered := decodeBody[displaymodel.SearchResponse](t, capture.last)
+		started = time.Now()
 		cutHitsVisible(t, database, answered.Results, routed.Args[searchMeaningSeenParam-1], label+" "+page.stage)
+		profile.visible += time.Since(started)
 		page.head = routes.scans.one(t, label+" "+page.stage)
 		page.main = cutPageOf(mainRows, offset)
 		page.absent = capture.last.Header().Get(contracts.DispatchAsOfAbsentHeader)
+		started = time.Now()
 		page.expectedAbsent = cutExpectedAbsent(t, routes.served, cut, page.main)
+		profile.absent += time.Since(started)
 		if !slices.Equal(cutIdentities(answered), cutIdentities(page.head)) || answered.Total != page.head.Total || answered.Reachable != page.head.Reachable {
 			t.Errorf("%s %s: the rows the routed statement answered give %q, total %d, reachable %d, not the routed answer's %q, total %d, reachable %d",
 				label, page.stage, cutIdentities(page.head), page.head.Total, page.head.Reachable, cutIdentities(answered), answered.Total, answered.Reachable)
 		}
 		pages = append(pages, page)
 		if offset+searchDefaultLimit >= max(page.head.Reachable, page.main.Reachable) {
-			return pages
+			return pages, profile
 		}
 	}
 }
