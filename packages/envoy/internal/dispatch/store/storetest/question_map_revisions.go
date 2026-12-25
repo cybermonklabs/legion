@@ -33,8 +33,8 @@ var questionMapRevisionsFirstText []byte
 
 // OpenAtQuestionMapRevisionsPending returns a store carrying every embedded migration except
 // 20261203165018, the nine migrations above it that create its triggers, 20261203165019 to
-// 20261203165027, and readRoleColumnsVersion, which grants the columns of the tables 20261203165018
-// makes, as a database where those versions are pending holds them. Each call clones a template
+// 20261203165027, and versions at or after readRoleColumnsVersion. Later column grants must run
+// after that version replaces the former grants. Each call clones a template
 // made once (OpenFrom), with autovacuum off for embeddings and search_items as in Open
 // (migrateWith). A later Migrate applies the pending versions as the next release's boot does. It
 // skips t when DISPATCH_TEST_DATABASE_URL is unset.
@@ -78,7 +78,7 @@ func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 	for _, entry := range entries {
 		name := entry.Name()
 		version, _, _ := strings.Cut(name, "_")
-		if !firstText && (version >= questionMapRevisionsVersion && version <= questionMapRevisionTriggersLast || version == readRoleColumnsVersion) {
+		if !firstText && (version >= questionMapRevisionsVersion && version <= questionMapRevisionTriggersLast || version >= readRoleColumnsVersion) {
 			leftOut[version] = true
 			continue
 		}

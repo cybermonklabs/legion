@@ -43,9 +43,9 @@ const sendRequestKeysCarryPrefix = "20261206082611_message_send_request_keys_car
 // text of 20261204090404 left it: messages has send_request_key, and there is no
 // message_send_request_keys. A test writes the rows that release wrote, then calls Migrate, as the
 // next release's boot does. Each call clones a template made once (OpenFrom), which the runner
-// migrates over every embedded migration but the one file of 20261206082611 (its .up.sql), with
-// the text of 20261204090404 in place of this tree's (sendRequestKeyColumnText), and on which it
-// then runs each of templateSteps, as on Open's (migrateWith). It skips t when
+// migrates through the version before readRoleColumnsVersion, leaving out the carry file of
+// 20261206082611 and replacing 20261204090404 with sendRequestKeyColumnText. Later grants must
+// follow readRoleColumnsVersion's replacement of the former grants. It skips t when
 // DISPATCH_TEST_DATABASE_URL is unset.
 func OpenAtSendRequestKeyColumn(t testing.TB) *store.Store {
 	t.Helper()
@@ -68,11 +68,12 @@ func sendRequestKeyColumnSet() (fs.FS, error) {
 	replaced, leftOut, readRoleLeftOut := false, 0, false
 	for _, entry := range entries {
 		name := entry.Name()
+		version, _, _ := strings.Cut(name, "_")
 		switch {
 		case strings.HasPrefix(name, sendRequestKeysCarryPrefix):
 			leftOut++
-		case strings.HasPrefix(name, readRoleColumnsVersion+"_"):
-			readRoleLeftOut = true
+		case version >= readRoleColumnsVersion:
+			readRoleLeftOut = readRoleLeftOut || version == readRoleColumnsVersion
 		case name == sendRequestKeyColumnFile:
 			set["migrations/"+name] = &fstest.MapFile{Data: []byte(sendRequestKeyColumnText)}
 			replaced = true

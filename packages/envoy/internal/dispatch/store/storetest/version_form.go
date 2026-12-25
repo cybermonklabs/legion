@@ -46,8 +46,8 @@ func beforeVersionFormSet() (fs.FS, error) {
 			leftOut[version] = true
 			continue
 		}
-		if digits == readRoleColumnsVersion {
-			readRoleLeftOut = true
+		if digits >= readRoleColumnsVersion {
+			readRoleLeftOut = readRoleLeftOut || digits == readRoleColumnsVersion
 			continue
 		}
 		data, err := fs.ReadFile(embedded, "migrations/"+name)
