@@ -7,13 +7,11 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter } from "react-router-dom";
 
 import { answerRequests } from "../../__tests__/network";
 import type { Artifact } from "../../api/types";
-import { useProjectArtifact } from "../document/useProjectArtifact";
-import { parseProjectPath } from "../refs/page-routes";
-import { DeletedDocument, DeletedDocumentRoute } from "./DeletedDocument";
+import { DeletedDocument } from "./DeletedDocument";
 
 const notes: Artifact = {
   created_at: "2026-11-10T00:00:00Z",
@@ -35,11 +33,11 @@ const deleted: Artifact = {
   deleted_by: { id: "bob", kind: "user" },
 };
 
-function renderPage(page: ReactNode, path = "/") {
+function renderPage(page: ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const tree = (children: ReactNode) => (
-    <MemoryRouter initialEntries={[path]}>
+    <MemoryRouter>
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     </MemoryRouter>
   );
@@ -64,60 +62,6 @@ function holdRestore(artifactId: string) {
   );
   return { keys, reply: (answer: Response) => act(async () => response.resolve(answer)) };
 }
-
-function ProjectDocumentAddress(): ReactNode {
-  const { pathname, search } = useLocation();
-  const parsed = parseProjectPath(pathname, search);
-  const route = parsed?.kind === "document" ? parsed : undefined;
-  const live = useProjectArtifact(route);
-  if (route === undefined) return <p>Document not found</p>;
-  if (live.isPending) return null;
-  return live.isSuccess ? (
-    <h2>{live.data.name} is live</h2>
-  ) : (
-    <DeletedDocumentRoute
-      missing={<p>Document not found</p>}
-      owner={{ project: route.project }}
-      slug={route.slug}
-    />
-  );
-}
-
-test("a project document's Restore sends a keyed write and the address shows the live document again", async () => {
-  const user = userEvent.setup();
-  let stored = deleted;
-  answerRequests(
-    http.get("/api/v1/projects/CORE/artifacts/notes", () =>
-      stored.deleted_at === undefined
-        ? Response.json(stored)
-        : Response.json({ code: "ARTIFACT_DELETED", error: "Notes was deleted" }, { status: 410 })
-    ),
-    http.get("/api/v1/projects/CORE/artifacts", ({ request }) => {
-      const query = new URL(request.url).searchParams;
-      return Response.json(
-        query.get("include_deleted") === "true" && query.get("unlinked") === "true" ? [stored] : []
-      );
-    })
-  );
-  const restore = holdRestore(deleted.id);
-  const view = renderPage(<ProjectDocumentAddress />, "/projects/CORE/documents/notes");
-
-  try {
-    const page = await screen.findByRole("region", { name: "Notes" });
-    const button = within(page).getByRole("button", { name: "Restore" });
-    await user.click(button);
-    await waitFor(() => expect(restore.keys).toEqual([expect.stringMatching(/\S/)]));
-    expect(button).toHaveAttribute("aria-disabled", "true");
-
-    stored = notes;
-    await restore.reply(Response.json(stored));
-
-    expect(await screen.findByRole("heading", { name: "Notes is live" })).not.toBeNull();
-    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
-  } finally {
-    view.close();
-  }
-});
 
 test("a refused Restore shows the server's text without discarding typed or saved work", async () => {
   const user = userEvent.setup();

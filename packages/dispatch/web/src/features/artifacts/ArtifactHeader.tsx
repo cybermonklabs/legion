@@ -28,12 +28,11 @@ import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import {
-  CLOSED_ISSUE_DELETE_REFUSAL,
   CLOSED_ISSUE_RENAME_REFUSAL,
   CorrectTitle,
+  canDeleteDocument,
   correctionIsOffered,
   RemoveDocument,
-  removalIsOffered,
 } from "./DocumentWayBack";
 import { FileView } from "./FileView";
 import { formatArtifactBytes } from "./file-words";
@@ -227,17 +226,17 @@ export function ArtifactHeader({
                     refusal={isClosed ? CLOSED_ISSUE_RENAME_REFUSAL : null}
                   />
                 )}
-                {!removalIsOffered(artifact, documentDelete) ? null : (
+                {!canDeleteDocument(artifact) ? null : (
                   <RemoveDocument
                     artifact={artifact}
                     documentDelete={documentDelete}
+                    isClosed={isClosed}
                     key={artifact.id}
                     onRemoved={(removed) => {
                       if (drawn.current === removed.id) {
                         navigate(buildReferencePath(documentRoute(removed)), { replace: false });
                       }
                     }}
-                    refusal={isClosed && !documentDelete ? CLOSED_ISSUE_DELETE_REFUSAL : null}
                   />
                 )}
                 {version === undefined ? null : nameVersion}
