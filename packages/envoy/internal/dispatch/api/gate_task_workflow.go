@@ -148,11 +148,16 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, task, repo stri
 			       p.base_ref, p.head_sha
 			from workflow_run_reports r
 			join workflow_task_attempts a on a.issue_key = r.issue_key and a.id = r.run_id
-			join workflow_task_slots s on s.issue_key = a.issue_key and s.task_key = a.task_key and s.attempt = a.id
+			join workflow_task_slots s on s.issue_key = a.issue_key and s.task_key = a.task_key
+			  and coalesce(s.attempt, s.result_attempt) = a.id
 			join pull_request_heads p on p.issue_key = a.issue_key and lower(p.repo) = lower($3) and p.number = $4
 			join merge_window_repositories b on b.repo = lower(p.repo) and b.default_branch = p.base_ref
 			where r.issue_key = $1 and r.id = any($2::text[]::uuid[]) and r.state in ('accepted', 'applied') and r.task_decision = 'pass'
-			  and s.closed_at is null and not s.cancelled and p.attribution_complete and p.head_sha = $6
+			  and not s.cancelled and p.attribution_complete and p.head_sha = $6
+			  and (s.closed_at is null or not exists (
+			      select from workflow_task_failure_rounds round
+			      where round.issue_key = s.issue_key and round.merged_into is null and a.id = any(round.failed)
+			  ))
 			  and (p.state = 'merged' or p.state = 'open' and b.base_sha = $5)
 		), recorded as (
 			insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha)

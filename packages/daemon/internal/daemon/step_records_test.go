@@ -218,15 +218,15 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	}
 	starts = r.rollBackAboveTheStepKey(starts)
 	expectedStarts := stepStartRows(t, starts)
-	outbox := r.storeRows(stepRecordsOutboxRows)
+	queuedRows := r.storeRows(stepRecordsOutboxRows)
 	r.rollBackStepKey()
 	r.rollBackStepRecords()
 	var rolledBackAt time.Time
 	if err := r.st.Pool().QueryRow(context.Background(), `select taken_at from step_starts_rollback where issue = $1`, r.key).Scan(&rolledBackAt); err != nil {
 		t.Fatalf("read the moment the way back kept for %s: %v", r.key, err)
 	}
-	if after := r.storeRows(stepRecordsOutboxRows); !slices.Equal(after, outbox) {
-		t.Fatalf("the way back changed the outbox:\nbefore %q\nafter  %q", outbox, after)
+	if after := r.storeRows(stepRecordsOutboxRows); !slices.Equal(after, queuedRows) {
+		t.Fatalf("the way back changed the outbox:\nbefore %q\nafter  %q", queuedRows, after)
 	}
 	afterStarts := stepStartRows(t, r.storeRows(stepRecordsStartRows))
 	for i, row := range afterStarts {
