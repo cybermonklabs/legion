@@ -50,9 +50,9 @@ type firstDeployRow struct {
 	remover  *natsgo.Conn
 }
 
-func newFirstDeployRow(t *testing.T, state catchuptest.DispatchState, fanoutBucket bool) *firstDeployRow {
+func newFirstDeployRow(t *testing.T, state catchuptest.DispatchState, fanoutBucket bool, flags ...string) *firstDeployRow {
 	t.Helper()
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-catchup", Dir: "../../cmd/catchup"})
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-catchup", Dir: "../../cmd/catchup", Flags: flags})
 	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 		Image: testnats.HubImage, ResponseThreshold: responseThreshold,
 		SessionIDs: []string{rigSession}, DispatchIdentities: []string{dispatchIdentity},
@@ -93,11 +93,11 @@ func newFirstDeployRow(t *testing.T, state catchuptest.DispatchState, fanoutBuck
 	}
 }
 
-func (d *firstDeployRow) start(noAddress bool) {
+func (d *firstDeployRow) start(noAddress bool, extra ...string) {
 	d.t.Helper()
-	environ := catchuptest.Environ(d.t, d.r.cluster,
-		catchup.NATSURLsSetting+"="+d.proxy.URL(),
-		catchup.DispatchHealthURLSetting+"="+d.dispatch.server.URL+"/healthz")
+	environ := catchuptest.Environ(d.t, d.r.cluster, append([]string{
+		catchup.NATSURLsSetting + "=" + d.proxy.URL(),
+		catchup.DispatchHealthURLSetting + "=" + d.dispatch.server.URL + "/healthz"}, extra...)...)
 	if noAddress {
 		environ = slices.DeleteFunc(environ, func(setting string) bool {
 			return strings.HasPrefix(setting, catchup.DispatchHealthURLSetting+"=")
@@ -285,253 +285,333 @@ func (d *firstDeployRow) both(over uint64) *jetstream.RawStreamMsg {
 	return before
 }
 
-func firstDeployProgramRows(t *testing.T) {
-	for _, name := range []string{"row01_step_on_and_owned", "row01_first_store_refused", "row01_ack_lost_after_commit", "row01_store_dropped_before_commit", "row01_max_partitions_read_once"} {
-		t.Run(name, func(t *testing.T) {
-			state := catchuptest.DispatchStepOnState
-			if name == "row01_first_store_refused" {
-				state = catchuptest.DispatchStepOffState
-			}
-			d := newFirstDeployRow(t, state, true)
-			if name == "row01_max_partitions_read_once" {
-				catchuptest.PutFanoutReadiness(t, d.r.cluster, readinessOf(256, append(partitionSlots(256), listenerwire.FanoutRouterSlot)...))
-			} else {
-				catchuptest.PutFanoutReadiness(t, d.r.cluster, catchuptest.FanoutReadiness())
-			}
-			var held *testnats.Withheld
-			var lift func()
-			next := d.r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq + 1
-			switch name {
-			case "row01_first_store_refused":
-				d.start(false)
-				d.waitFact(catchup.FactDispatchStep, 1)
-				d.noMarker()
-				lift = limitRecords(t, d.r)
-			case "row01_ack_lost_after_commit":
-				held = d.proxy.WithholdPublishAck(catchuptest.ContextRecordsStream, next)
-			default:
-				held = d.proxy.Withhold(servedKeySubject, "")
-			}
-			if lift != nil {
-				d.dispatch.answer(catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOnState))
-			} else {
-				d.start(false)
-			}
-			if lift != nil {
-				testwait.Until(t, "three refused served stores", func() (string, bool) {
-					d.running()
-					output := d.program.Output.String()
-					return output, strings.Count(output, "catch-up's store of its served marker failed") >= 3
-				})
-				d.neither()
-				d.noMarker()
-				lift()
-			} else {
-				testwait.Receive(t, "the first served store or its committed acknowledgement", held.Held())
-				var reread *testnats.Withheld
-				if name == "row01_ack_lost_after_commit" || name == "row01_store_dropped_before_commit" {
-					reread = d.proxy.Withhold(testnats.StreamInfo(catchuptest.ContextRecordsStream), servedKeySubject)
-				}
-				d.neither()
-				switch name {
-				case "row01_ack_lost_after_commit", "row01_store_dropped_before_commit":
-					held.Drop()
-					testwait.Receive(t, "the guard's served-key reread after the lost store outcome", reread.Held())
-					d.neither()
-					if name == "row01_ack_lost_after_commit" {
-						requireMarker(t, "the committed store whose acknowledgement was lost", servedRecord(t, d.r), 0)
-						reread.Release()
-					} else {
-						d.noMarker()
-						later := d.proxy.Withhold(servedKeySubject, "")
-						reread.Release()
-						testwait.Receive(t, "the later served store after the dropped first store", later.Held())
-						d.neither()
-						d.noMarker()
-						later.Release()
-					}
-				default:
-					d.noMarker()
-					held.Release()
-				}
-			}
-			stored := d.both(0)
-			if name == "row01_ack_lost_after_commit" && stored.Sequence != next {
-				t.Fatalf("lost acknowledgement rewrote served at %d, want the first store at %d", stored.Sequence, next)
-			}
-		})
+func TestFirstDeployRow01StepOnAndOwned(t *testing.T) { firstDeployRow01(t, "row01_step_on_and_owned") }
+
+func TestFirstDeployRow01FirstStoreRefused(t *testing.T) {
+	firstDeployRow01(t, "row01_first_store_refused")
+}
+
+func TestFirstDeployRow01AckLostAfterCommit(t *testing.T) {
+	firstDeployRow01(t, "row01_ack_lost_after_commit")
+}
+
+func TestFirstDeployRow01StoreDroppedBeforeCommit(t *testing.T) {
+	firstDeployRow01(t, "row01_store_dropped_before_commit")
+}
+
+func TestFirstDeployRow01MaxPartitionsReadOnce(t *testing.T) {
+	firstDeployRow01(t, "row01_max_partitions_read_once")
+}
+
+func firstDeployRow01(t *testing.T, name string) {
+	state := catchuptest.DispatchStepOnState
+	if name == "row01_first_store_refused" {
+		state = catchuptest.DispatchStepOffState
 	}
-	for _, row := range []struct {
-		name  string
-		state catchuptest.DispatchState
-	}{
-		{"row02_step_off", catchuptest.DispatchStepOffState},
-		{"row03_turn_on_pending", catchuptest.DispatchTurnOnPendingState},
-		{"row04_healthz_silent", catchuptest.DispatchStepOnState},
-		{"row07_no_step_report", catchuptest.DispatchNoNativeRemovalState},
-		{"row09_no_address", catchuptest.DispatchStepOnState},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			d := newFirstDeployRow(t, row.state, true)
-			catchuptest.PutFanoutReadiness(t, d.r.cluster, catchuptest.FanoutReadiness())
-			if row.name == "row04_healthz_silent" {
-				d.dispatch.silence()
-			}
-			d.start(row.name == "row09_no_address")
-			d.waiting(catchup.FactDispatchStep)
-		})
+	d := newFirstDeployRow(t, state, true)
+	if name == "row01_max_partitions_read_once" {
+		catchuptest.PutFanoutReadiness(t, d.r.cluster, readinessOf(256, append(partitionSlots(256), listenerwire.FanoutRouterSlot)...))
+	} else {
+		catchuptest.PutFanoutReadiness(t, d.r.cluster, catchuptest.FanoutReadiness())
 	}
-	for _, name := range []string{"row05_entry_missing", "row05_entry_older", "row05_entry_not_found", "row05_read_refused"} {
-		t.Run(name, func(t *testing.T) {
-			if name == "row05_entry_older" {
-				t.Parallel()
-			}
-			d := newFirstDeployRow(t, catchuptest.DispatchStepOnState, name != "row05_entry_not_found")
-			if name == "row05_entry_older" || name == "row05_read_refused" {
-				catchuptest.PutFanoutReadiness(t, d.r.cluster, catchuptest.FanoutReadiness())
-			}
-			if name == "row05_entry_older" {
-				// Only the server's stored timestamp can age the entry against an unmodified binary.
-				timer := time.NewTimer(901 * time.Second)
-				defer timer.Stop()
-				select {
-				case <-timer.C:
-				case <-t.Context().Done():
-					t.Fatal("the real 901-second stale-entry wait was interrupted")
-				}
-				entry, err := catchup.LastBySubject(testwait.Context(t), d.r.js, "KV_"+fanoutready.Bucket, readinessSubject)
-				if err != nil || time.Since(entry.Time) <= fanoutready.Freshness {
-					t.Fatalf("server-stamped readiness entry is not older than %s: %+v (%v)", fanoutready.Freshness, entry, err)
-				}
-			}
-			if name == "row05_read_refused" {
-				grant := testnats.CatchupStorageGrant()
-				grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(subject string) bool {
-					return subject == "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"
-				})
-				d.r.cluster.Callout().SetStoreGrant(grant)
-			}
-			d.start(false)
-			d.waiting(catchup.FactFanoutOwnership)
-		})
-	}
-	t.Run("row06_both_late", func(t *testing.T) {
-		d := newFirstDeployRow(t, catchuptest.DispatchTurnOnPendingState, true)
+	var held *testnats.Withheld
+	var lift func()
+	next := d.r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq + 1
+	switch name {
+	case "row01_first_store_refused":
 		d.start(false)
-		d.waiting(catchup.FactDispatchStep)
-		d.waitFact(catchup.FactFanoutOwnership, 2)
-		pid := d.program.Cmd.Process.Pid
-		checks := strings.Count(d.program.Output.String(), `"fact":"`+catchup.FactFanoutOwnership+`"`)
+		d.waitFact(catchup.FactDispatchStep, 1)
+		d.noMarker()
+		lift = limitRecords(t, d.r)
+	case "row01_ack_lost_after_commit":
+		held = d.proxy.WithholdPublishAck(catchuptest.ContextRecordsStream, next)
+	default:
+		held = d.proxy.Withhold(servedKeySubject, "")
+	}
+	if lift != nil {
 		d.dispatch.answer(catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOnState))
-		d.waitFact(catchup.FactFanoutOwnership, checks+2)
+	} else {
+		d.start(false)
+	}
+	if lift != nil {
+		testwait.Until(t, "three refused served stores", func() (string, bool) {
+			d.running()
+			output := d.program.Output.String()
+			return output, strings.Count(output, "catch-up's store of its served marker failed") >= 3
+		})
 		d.neither()
 		d.noMarker()
-		d.gauge(1)
-		catchuptest.PutFanoutReadiness(t, d.r.cluster, catchuptest.FanoutReadiness())
-		d.both(0)
-		if d.program.Cmd.Process.Pid != pid || strings.Count(d.program.Output.String(), `"msg":"catch-up started"`) != 1 {
-			t.Fatal("both late facts were not served by the original process")
+		lift()
+	} else {
+		testwait.Receive(t, "the first served store or its committed acknowledgement", held.Held())
+		var reread *testnats.Withheld
+		if name == "row01_ack_lost_after_commit" || name == "row01_store_dropped_before_commit" {
+			reread = d.proxy.Withhold(testnats.StreamInfo(catchuptest.ContextRecordsStream), servedKeySubject)
 		}
-	})
+		d.neither()
+		switch name {
+		case "row01_ack_lost_after_commit", "row01_store_dropped_before_commit":
+			held.Drop()
+			testwait.Receive(t, "the guard's served-key reread after the lost store outcome", reread.Held())
+			d.neither()
+			if name == "row01_ack_lost_after_commit" {
+				requireMarker(t, "the committed store whose acknowledgement was lost", servedRecord(t, d.r), 0)
+				reread.Release()
+			} else {
+				d.noMarker()
+				later := d.proxy.Withhold(servedKeySubject, "")
+				reread.Release()
+				testwait.Receive(t, "the later served store after the dropped first store", later.Held())
+				d.neither()
+				d.noMarker()
+				later.Release()
+			}
+		default:
+			d.noMarker()
+			held.Release()
+		}
+	}
+	stored := d.both(0)
+	if name == "row01_ack_lost_after_commit" && stored.Sequence != next {
+		t.Fatalf("lost acknowledgement rewrote served at %d, want the first store at %d", stored.Sequence, next)
+	}
+}
+
+func TestFirstDeployRow02StepOff(t *testing.T) {
+	firstDeployWaitsOnDispatch(t, "row02_step_off", catchuptest.DispatchStepOffState)
+}
+
+func TestFirstDeployRow03TurnOnPending(t *testing.T) {
+	firstDeployWaitsOnDispatch(t, "row03_turn_on_pending", catchuptest.DispatchTurnOnPendingState)
+}
+
+func TestFirstDeployRow04HealthzSilent(t *testing.T) {
+	firstDeployWaitsOnDispatch(t, "row04_healthz_silent", catchuptest.DispatchStepOnState)
+}
+
+func TestFirstDeployRow07NoStepReport(t *testing.T) {
+	firstDeployWaitsOnDispatch(t, "row07_no_step_report", catchuptest.DispatchNoNativeRemovalState)
+}
+
+func TestFirstDeployRow09NoAddress(t *testing.T) {
+	firstDeployWaitsOnDispatch(t, "row09_no_address", catchuptest.DispatchStepOnState)
+}
+
+func firstDeployWaitsOnDispatch(t *testing.T, name string, state catchuptest.DispatchState) {
+	d := newFirstDeployRow(t, state, true)
+	catchuptest.PutFanoutReadiness(t, d.r.cluster, catchuptest.FanoutReadiness())
+	if name == "row04_healthz_silent" {
+		d.dispatch.silence()
+	}
+	d.start(name == "row09_no_address")
+	d.waiting(catchup.FactDispatchStep)
+}
+
+func TestFirstDeployRow05EntryMissing(t *testing.T) { firstDeployRow05(t, "row05_entry_missing") }
+
+func TestFirstDeployRow05EntryOlder(t *testing.T) { firstDeployRow05(t, "row05_entry_older") }
+
+func TestFirstDeployRow05EntryNotFound(t *testing.T) { firstDeployRow05(t, "row05_entry_not_found") }
+
+func TestFirstDeployRow05ReadRefused(t *testing.T) { firstDeployRow05(t, "row05_read_refused") }
+
+const testClockOffsetEnv = "ENVOY_CATCHUP_TEST_CLOCK_OFFSET"
+
+func firstDeployRow05(t *testing.T, name string) {
+	var flags, extra []string
+	if name == "row05_entry_older" {
+		flags = []string{"-tags", "natslive"}
+	}
+	d := newFirstDeployRow(t, catchuptest.DispatchStepOnState, name != "row05_entry_not_found", flags...)
+	if name == "row05_entry_older" || name == "row05_read_refused" {
+		catchuptest.PutFanoutReadiness(t, d.r.cluster, catchuptest.FanoutReadiness())
+	}
+	if name == "row05_entry_older" {
+		offset := fanoutready.Freshness + time.Second
+		entry, err := catchup.LastBySubject(testwait.Context(t), d.r.js, "KV_"+fanoutready.Bucket, readinessSubject)
+		if err != nil || time.Now().Add(offset).Sub(entry.Time) <= fanoutready.Freshness {
+			t.Fatalf("server-stamped readiness entry is not older than %s on a clock %s ahead: %+v (%v)", fanoutready.Freshness, offset, entry, err)
+		}
+		extra = append(extra, testClockOffsetEnv+"="+offset.String())
+	}
+	if name == "row05_read_refused" {
+		grant := testnats.CatchupStorageGrant()
+		grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(subject string) bool {
+			return subject == "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"
+		})
+		d.r.cluster.Callout().SetStoreGrant(grant)
+	}
+	d.start(false, extra...)
+	d.waiting(catchup.FactFanoutOwnership)
+}
+
+func TestFirstDeployRow06BothLate(t *testing.T) {
+	d := newFirstDeployRow(t, catchuptest.DispatchTurnOnPendingState, true)
+	d.start(false)
+	d.waiting(catchup.FactDispatchStep)
+	d.waitFact(catchup.FactFanoutOwnership, 2)
+	pid := d.program.Cmd.Process.Pid
+	checks := strings.Count(d.program.Output.String(), `"fact":"`+catchup.FactFanoutOwnership+`"`)
+	d.dispatch.answer(catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOnState))
+	d.waitFact(catchup.FactFanoutOwnership, checks+2)
+	d.neither()
+	d.noMarker()
+	d.gauge(1)
+	catchuptest.PutFanoutReadiness(t, d.r.cluster, catchuptest.FanoutReadiness())
+	d.both(0)
+	if d.program.Cmd.Process.Pid != pid || strings.Count(d.program.Output.String(), `"msg":"catch-up started"`) != 1 {
+		t.Fatal("both late facts were not served by the original process")
+	}
+}
+
+func TestFirstDeployRow08UndecodableBody(t *testing.T) {
+	d := newFirstDeployRow(t, catchuptest.DispatchStepOnState, true)
+	putReadiness(t, d.r, []byte("not json"))
+	d.start(false)
+	d.waiting(catchup.FactFanoutOwnership)
+}
+
+func TestFirstDeployRow08AnotherService(t *testing.T) {
 	other := catchuptest.FanoutReadiness()
 	other.Service = "envoy-listener"
+	firstDeployWaitsOnEntry(t, other)
+}
+
+func TestFirstDeployRow08PartitionAcquiring(t *testing.T) {
+	firstDeployWaitsOnEntry(t, readinessWith("acquiring"))
+}
+
+func TestFirstDeployRow08PartitionMissing(t *testing.T) {
+	firstDeployWaitsOnEntry(t, readinessOf(4, "0", "1", "3"))
+}
+
+func TestFirstDeployRow08NoList(t *testing.T) { firstDeployWaitsOnEntry(t, readinessOf(4)) }
+
+func TestFirstDeployRow08NoPartitions(t *testing.T) {
+	firstDeployWaitsOnEntry(t, readinessOf(0, "0", "1", "2", "3"))
+}
+
+func TestFirstDeployRow08RouterAcquiring(t *testing.T) {
 	router := readinessOf(4, "0", "1", "2", "3", listenerwire.FanoutRouterSlot)
 	router.OwnerPhases[4].Phase = "acquiring"
-	for _, row := range []struct {
-		name string
-		body listenerwire.Health
-	}{
-		{"row08_undecodable_body", listenerwire.Health{}},
-		{"row08_another_service", other},
-		{"row08_partition_acquiring", readinessWith("acquiring")},
-		{"row08_partition_missing", readinessOf(4, "0", "1", "3")},
-		{"row08_no_list", readinessOf(4)},
-		{"row08_no_partitions", readinessOf(0, "0", "1", "2", "3")},
-		{"row08_router_acquiring", router},
-		{"row08_partition_damaged", readinessWith("damaged")},
-		{"row08_partition_retiring", readinessWith("retiring")},
-		{"row08_duplicate_leaves_one_out", readinessOf(4, "0", "1", "1", "3")},
-		{"row08_second_active_entry", readinessOf(4, "0", "1", "2", "3", "1")},
-		{"row08_slot_p", readinessOf(4, "0", "1", "2", "3", "4")},
-		{"row08_partitions_257", readinessOf(257, partitionSlots(257)...)},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			d := newFirstDeployRow(t, catchuptest.DispatchStepOnState, true)
-			if row.name == "row08_undecodable_body" {
-				putReadiness(t, d.r, []byte("not json"))
-			} else {
-				catchuptest.PutFanoutReadiness(t, d.r.cluster, row.body)
-			}
-			d.start(false)
-			d.waiting(catchup.FactFanoutOwnership)
-		})
+	firstDeployWaitsOnEntry(t, router)
+}
+
+func TestFirstDeployRow08PartitionDamaged(t *testing.T) {
+	firstDeployWaitsOnEntry(t, readinessWith("damaged"))
+}
+
+func TestFirstDeployRow08PartitionRetiring(t *testing.T) {
+	firstDeployWaitsOnEntry(t, readinessWith("retiring"))
+}
+
+func TestFirstDeployRow08DuplicateLeavesOneOut(t *testing.T) {
+	firstDeployWaitsOnEntry(t, readinessOf(4, "0", "1", "1", "3"))
+}
+
+func TestFirstDeployRow08SecondActiveEntry(t *testing.T) {
+	firstDeployWaitsOnEntry(t, readinessOf(4, "0", "1", "2", "3", "1"))
+}
+
+func TestFirstDeployRow08SlotP(t *testing.T) {
+	firstDeployWaitsOnEntry(t, readinessOf(4, "0", "1", "2", "3", "4"))
+}
+
+func TestFirstDeployRow08Partitions257(t *testing.T) {
+	firstDeployWaitsOnEntry(t, readinessOf(257, partitionSlots(257)...))
+}
+
+func firstDeployWaitsOnEntry(t *testing.T, body listenerwire.Health) {
+	d := newFirstDeployRow(t, catchuptest.DispatchStepOnState, true)
+	catchuptest.PutFanoutReadiness(t, d.r.cluster, body)
+	d.start(false)
+	d.waiting(catchup.FactFanoutOwnership)
+}
+
+func TestFirstDeployRow10ServedAlreadyStored(t *testing.T) {
+	firstDeployServes(t, "row10_served_already_stored")
+}
+
+func TestFirstDeployRow11StepOffThenSigterm(t *testing.T) {
+	firstDeployServes(t, "row11_step_off_then_sigterm")
+}
+
+func TestFirstDeployRow12DeleteMarker(t *testing.T) { firstDeployServes(t, "row12_delete_marker") }
+
+func TestFirstDeployRow12PurgeMarker(t *testing.T) { firstDeployServes(t, "row12_purge_marker") }
+
+func TestFirstDeployRow13JetStreamAPIAnswer(t *testing.T) {
+	firstDeployServes(t, "row13_jetstream_api_answer")
+}
+
+func TestFirstDeployRow13DirectGetCopy(t *testing.T) { firstDeployServes(t, "row13_direct_get_copy") }
+
+func TestFirstDeployRow13DirectGetCopyNoHdr(t *testing.T) {
+	firstDeployServes(t, "row13_direct_get_copy_no_hdr")
+}
+
+func firstDeployServes(t *testing.T, name string) {
+	d := newFirstDeployRow(t, catchuptest.DispatchStepOnState, true)
+	catchuptest.PutFanoutReadiness(t, d.r.cluster, catchuptest.FanoutReadiness())
+	kv := operatorKV(t, d.r)
+	var over uint64
+	switch name {
+	case "row10_served_already_stored":
+		if _, err := kv.Create(listenerwire.CatchupServedKey, marker(t)); err != nil {
+			t.Fatalf("store another replica's served marker: %v", err)
+		}
+	case "row12_delete_marker", "row12_purge_marker":
+		if _, err := kv.Put(listenerwire.CatchupServedKey, []byte("erase me")); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if name == "row12_delete_marker" {
+			err = kv.Delete(listenerwire.CatchupServedKey)
+		} else {
+			err = kv.Purge(listenerwire.CatchupServedKey)
+		}
+		if err != nil {
+			t.Fatalf("plant served deletion marker: %v", err)
+		}
+		over = servedRecord(t, d.r).Sequence
+	case "row13_jetstream_api_answer":
+		over = testnats.ServerWritesKey(t, d.r.operator, native.ContextRecordsBucket, listenerwire.CatchupServedKey, testnats.StreamInfo(catchuptest.ContextRecordsStream), nil)
+	case "row13_direct_get_copy", "row13_direct_get_copy_no_hdr":
+		const source = "served-form"
+		if _, err := kv.Put(source, marker(t)); err != nil {
+			t.Fatal(err)
+		}
+		body := `{"last_by_subj":"` + testnats.KVSubject(native.ContextRecordsBucket, source) + `"}`
+		if name == "row13_direct_get_copy_no_hdr" {
+			body = `{"last_by_subj":"` + testnats.KVSubject(native.ContextRecordsBucket, source) + `","no_hdr":true}`
+		}
+		over = testnats.ServerWritesKey(t, d.r.operator, native.ContextRecordsBucket, listenerwire.CatchupServedKey, "$JS.API.DIRECT.GET."+catchuptest.ContextRecordsStream, []byte(body))
 	}
-	for _, name := range []string{"row10_served_already_stored", "row11_step_off_then_sigterm", "row12_delete_marker", "row12_purge_marker", "row13_jetstream_api_answer", "row13_direct_get_copy", "row13_direct_get_copy_no_hdr"} {
-		t.Run(name, func(t *testing.T) {
-			d := newFirstDeployRow(t, catchuptest.DispatchStepOnState, true)
-			catchuptest.PutFanoutReadiness(t, d.r.cluster, catchuptest.FanoutReadiness())
-			kv := operatorKV(t, d.r)
-			var over uint64
-			switch name {
-			case "row10_served_already_stored":
-				if _, err := kv.Create(listenerwire.CatchupServedKey, marker(t)); err != nil {
-					t.Fatalf("store another replica's served marker: %v", err)
-				}
-			case "row12_delete_marker", "row12_purge_marker":
-				if _, err := kv.Put(listenerwire.CatchupServedKey, []byte("erase me")); err != nil {
-					t.Fatal(err)
-				}
-				var err error
-				if name == "row12_delete_marker" {
-					err = kv.Delete(listenerwire.CatchupServedKey)
-				} else {
-					err = kv.Purge(listenerwire.CatchupServedKey)
-				}
-				if err != nil {
-					t.Fatalf("plant served deletion marker: %v", err)
-				}
-				over = servedRecord(t, d.r).Sequence
-			case "row13_jetstream_api_answer":
-				over = testnats.ServerWritesKey(t, d.r.operator, native.ContextRecordsBucket, listenerwire.CatchupServedKey, testnats.StreamInfo(catchuptest.ContextRecordsStream), nil)
-			case "row13_direct_get_copy", "row13_direct_get_copy_no_hdr":
-				const source = "served-form"
-				if _, err := kv.Put(source, marker(t)); err != nil {
-					t.Fatal(err)
-				}
-				body := `{"last_by_subj":"` + testnats.KVSubject(native.ContextRecordsBucket, source) + `"}`
-				if name == "row13_direct_get_copy_no_hdr" {
-					body = `{"last_by_subj":"` + testnats.KVSubject(native.ContextRecordsBucket, source) + `","no_hdr":true}`
-				}
-				over = testnats.ServerWritesKey(t, d.r.operator, native.ContextRecordsBucket, listenerwire.CatchupServedKey, "$JS.API.DIRECT.GET."+catchuptest.ContextRecordsStream, []byte(body))
+	before := servedRecord(t, d.r)
+	d.start(false)
+	stored := d.both(over)
+	if name == "row10_served_already_stored" && (before.Sequence != stored.Sequence || string(before.Data) != string(stored.Data)) {
+		t.Fatalf("the standing marker changed from %+v to %+v", before, stored)
+	}
+	if name == "row11_step_off_then_sigterm" {
+		d.dispatch.answer(catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOffState))
+		until := time.Now().Add(2 * catchup.StartCheckEvery)
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for time.Now().Before(until) {
+			d.running()
+			if current := servedRecord(t, d.r); current == nil || current.Sequence != stored.Sequence || string(current.Data) != string(stored.Data) {
+				t.Fatalf("step off changed the served marker: %+v, want %+v", current, stored)
 			}
-			before := servedRecord(t, d.r)
-			d.start(false)
-			stored := d.both(over)
-			if name == "row10_served_already_stored" && (before.Sequence != stored.Sequence || string(before.Data) != string(stored.Data)) {
-				t.Fatalf("the standing marker changed from %+v to %+v", before, stored)
-			}
-			if name == "row11_step_off_then_sigterm" {
-				d.dispatch.answer(catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOffState))
-				until := time.Now().Add(2 * catchup.StartCheckEvery)
-				ticker := time.NewTicker(100 * time.Millisecond)
-				defer ticker.Stop()
-				for time.Now().Before(until) {
-					d.running()
-					if current := servedRecord(t, d.r); current == nil || current.Sequence != stored.Sequence || string(current.Data) != string(stored.Data) {
-						t.Fatalf("step off changed the served marker: %+v, want %+v", current, stored)
-					}
-					<-ticker.C
-				}
-				d.program.Terminate(t)
-				d.program.WaitExit(t, "SIGTERM")
-				if code := d.program.Cmd.ProcessState.ExitCode(); code != 0 {
-					t.Fatalf("SIGTERM exit %d:\n%s", code, d.program.Output.String())
-				}
-				if current := servedRecord(t, d.r); current == nil || current.Sequence != stored.Sequence || string(current.Data) != string(stored.Data) {
-					t.Fatalf("SIGTERM changed the served marker: %+v, want %+v", current, stored)
-				}
-			}
-		})
+			<-ticker.C
+		}
+		d.program.Terminate(t)
+		d.program.WaitExit(t, "SIGTERM")
+		if code := d.program.Cmd.ProcessState.ExitCode(); code != 0 {
+			t.Fatalf("SIGTERM exit %d:\n%s", code, d.program.Output.String())
+		}
+		if current := servedRecord(t, d.r); current == nil || current.Sequence != stored.Sequence || string(current.Data) != string(stored.Data) {
+			t.Fatalf("SIGTERM changed the served marker: %+v, want %+v", current, stored)
+		}
 	}
 }

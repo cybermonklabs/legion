@@ -34,16 +34,32 @@ func holdKey(t *testing.T, c *contextClient) string {
 
 func putContextHold(t *testing.T, r *rig, c *contextClient, value listenerwire.CatchupContextHold, revision uint64) uint64 {
 	t.Helper()
+	return putContextHoldFor(t, r, c, value, revision, catchup.ContextHoldTTL)
+}
+
+func putContextHoldFor(t *testing.T, r *rig, c *contextClient, value listenerwire.CatchupContextHold, revision uint64, ttl time.Duration) uint64 {
+	t.Helper()
 	subject, err := native.ContextHoldKeySubject(c.sid, c.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	seq, err := (&bus.Client{Conn: r.operator}).PublishIfLastSubjectSequence(testnats.Context(t), catchuptest.ContextRecordsStream, bus.SubjectWrite{Subject: subject, Data: encode(t, value), Header: map[string][]string{"Nats-TTL": {"30s"}}}, "", revision)
+	seq, err := (&bus.Client{Conn: r.operator}).PublishIfLastSubjectSequence(testnats.Context(t), catchuptest.ContextRecordsStream, bus.SubjectWrite{Subject: subject, Data: encode(t, value), Header: map[string][]string{"Nats-TTL": {ttl.String()}}}, "", revision)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return seq
 }
+
+type holdTimes struct {
+	ttl, renewal, attempt, readAgain, bound time.Duration
+}
+
+func (h holdTimes) configure(c *catchup.Config) {
+	catchup.SetHoldTimes(c, h.ttl, h.renewal)
+	catchup.SetCollectionAttemptTimes(c, h.attempt, h.readAgain, h.bound)
+}
+
+var heldTimes = holdTimes{ttl: 6 * time.Second, renewal: 4 * time.Second, attempt: 8 * time.Second, readAgain: 14 * time.Second, bound: 22 * time.Second}
 
 func awaitContextHeld(t *testing.T, r *rig, c *contextClient) bus.SubjectMessage {
 	t.Helper()
@@ -53,10 +69,10 @@ func awaitContextHeld(t *testing.T, r *rig, c *contextClient) bus.SubjectMessage
 	})
 }
 
-func holdRefusal(t *testing.T, refusal *native.ContextRefusal) {
+func holdRefusal(t *testing.T, refusal *native.ContextRefusal, retry time.Duration) {
 	t.Helper()
-	if refusal == nil || refusal.Refused != native.ContextRefusalUnavailable || refusal.RetryAfterMs != 10000 {
-		t.Fatalf("held change answered %+v, want unavailable with retry_after_ms 10000", refusal)
+	if want := uint64(retry.Milliseconds()); refusal == nil || refusal.Refused != native.ContextRefusalUnavailable || refusal.RetryAfterMs != want {
+		t.Fatalf("held change answered %+v, want unavailable with retry_after_ms %d", refusal, want)
 	}
 }
 
@@ -111,7 +127,7 @@ func TestARefusedCollectionRecordTakesTheHoldAndLandsWithinTheAttempt(t *testing
 	}
 	before := len(a.pinnedSubjects(t))
 	_, refusal := c.followAs(newChangeID(), betaTopic)
-	holdRefusal(t, refusal)
+	holdRefusal(t, refusal, catchup.ContextHoldRenewEvery)
 	for _, subject := range a.pinnedSubjects(t)[before:] {
 		if strings.HasPrefix(subject, "$KV."+native.ContextRecordsBucket+".") {
 			t.Errorf("held follow wrote %s", subject)
@@ -201,16 +217,11 @@ func TestARefusedRenewalEndsTheHeldAttempt(t *testing.T) {
 }
 
 func TestAHeldAttemptEndsAtTa(t *testing.T) {
-	t.Run("full_bucket", heldFullBucket)
-	t.Run("conditional_refusal", heldAttemptDeadline)
-}
-
-func heldAttemptDeadline(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
 	var armed atomic.Bool
 	var last atomic.Int64
-	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{CollectionRecordWriting: func(context.Context, string) error {
+	a := r.start("a", 0, replicaConfig{now: clock.now, configure: heldTimes.configure, hooks: catchup.Hooks{CollectionRecordWriting: func(context.Context, string) error {
 		if armed.Load() {
 			last.Store(time.Now().UnixNano())
 			return bus.ErrSubjectInFlight
@@ -230,14 +241,14 @@ func heldAttemptDeadline(t *testing.T) {
 	if err := testwait.Receive(t, "T_a to end the held attempt", done); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("held attempt ended with %v, want its deadline", err)
 	}
-	if elapsed := time.Since(began); elapsed < 120*time.Second || elapsed > 125*time.Second {
-		t.Errorf("held attempt lasted %s, want 120s plus its final delete", elapsed)
+	if elapsed := time.Since(began); elapsed < heldTimes.attempt || elapsed > heldTimes.attempt+5*time.Second {
+		t.Errorf("held attempt lasted %s, want %s plus its final delete", elapsed, heldTimes.attempt)
 	}
-	if time.Unix(0, last.Load()).Sub(began) > 121*time.Second {
+	if time.Unix(0, last.Load()).Sub(began) > heldTimes.attempt+time.Second {
 		t.Error("collection sent a try past T_a")
 	}
 	holdsCounted(t, a.service, "timed_out")
-	collectionDeleted(t, r, holdKey(t, c), "30s")
+	collectionDeleted(t, r, holdKey(t, c), heldTimes.ttl.String())
 	armed.Store(false)
 	collectionPass(t, passCollector(a))
 }
@@ -588,10 +599,10 @@ func TestAPlannedPinnedEndDuringAHeldAttemptCountsCancelled(t *testing.T) {
 	}})
 	c := unfollowedContext(r, clock)
 	pass := collectionAttempt(t, passCollector(a), c.ctx)
-	// The replacement of the closed pinned client presents a token whose end comes 45 seconds after
+	// The replacement of the closed pinned client presents a token whose end comes 10 seconds after
 	// its write, time for the held attempt to start on that connection first.
 	original := catchup.PinnedClientForTest(a.service)
-	expiry := time.Now().Add(time.Minute + 45*time.Second)
+	expiry := time.Now().Add(time.Minute + 10*time.Second)
 	r.cluster.WriteToken(t, testnats.CatchupToken(t, expiry), expiry)
 	original.Close()
 	replacement := testwait.Until(t, "the pinned connection that presents the short token", func() (*bus.Client, bool) {

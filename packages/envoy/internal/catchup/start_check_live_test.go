@@ -90,7 +90,7 @@ func (o refusedOwnership) Owned(ctx context.Context) (bool, string) {
 
 // startConfig is what a replica of the start check's rows reads: Dispatch's /healthz at dispatch,
 // with its address unset where dispatch is nil; fan-out's ownership through ownership, the
-// program's reader (fanoutready.Read on its storage connection) where nil; and its clock.
+// program's reader (one fanoutready.Reader on its storage connection) where nil; and its clock.
 type startConfig struct {
 	dispatch  *startDispatch
 	ownership catchup.PartitionOwnership
@@ -300,176 +300,267 @@ func readinessWith(phase string) listenerwire.Health {
 	return body
 }
 
-func TestCatchUpServesOnlyOnceDispatchReportsTheStepOn(t *testing.T) {
-	r := newStartRig(t)
-	for _, row := range []struct {
-		name  string
-		state catchuptest.DispatchState
-	}{
-		{"step_off", catchuptest.DispatchStepOffState},
-		{"turn_on_pending", catchuptest.DispatchTurnOnPendingState},
-		{"no_step_report", catchuptest.DispatchNoNativeRemovalState},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			r := r.on(t)
-			catchuptest.FanoutOwned(t, r.cluster)
-			c := r.startChecked(t, startConfig{dispatch: newStartDispatch(t, catchuptest.DispatchHealthz(t, row.state))})
-			c.requireServesNothing(t, r, catchup.FactDispatchStep)
-		})
-	}
-	t.Run("healthz_silent", func(t *testing.T) {
-		r := r.on(t)
-		catchuptest.FanoutOwned(t, r.cluster)
-		dispatch := newStartDispatch(t, nil)
-		dispatch.silence()
-		c := r.startChecked(t, startConfig{dispatch: dispatch})
-		c.requireServesNothing(t, r, catchup.FactDispatchStep)
-	})
-	t.Run("address_unset", func(t *testing.T) {
-		r := r.on(t)
-		catchuptest.FanoutOwned(t, r.cluster)
-		c := r.startChecked(t, startConfig{})
-		c.requireServesNothing(t, r, catchup.FactDispatchStep)
-	})
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart1Of10(t *testing.T) {
+	startCheckPart(t, 1)
+}
 
-	stepOn := func(t *testing.T) *startDispatch {
-		return newStartDispatch(t, catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOnState))
-	}
-	t.Run("entry_missing", func(t *testing.T) {
-		r := r.on(t)
-		removeReadiness(t, r)
-		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
-		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
-	})
-	t.Run("entry_older", func(t *testing.T) {
-		r := r.on(t)
-		catchuptest.FanoutOwned(t, r.cluster)
-		clock := &startClock{}
-		clock.ahead.Store(int64(fanoutready.Freshness + time.Second))
-		c := r.startChecked(t, startConfig{dispatch: stepOn(t), clock: clock})
-		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
-	})
-	t.Run("entry_not_found", func(t *testing.T) {
-		r := r.on(t)
-		if err := r.js.DeleteStream(testnats.Context(t), "KV_"+fanoutready.Bucket); err != nil {
-			t.Fatalf("delete fan-out's bucket: %v", err)
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart2Of10(t *testing.T) {
+	startCheckPart(t, 2)
+}
+
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart3Of10(t *testing.T) {
+	startCheckPart(t, 3)
+}
+
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart4Of10(t *testing.T) {
+	startCheckPart(t, 4)
+}
+
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart5Of10(t *testing.T) {
+	startCheckPart(t, 5)
+}
+
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart6Of10(t *testing.T) {
+	startCheckPart(t, 6)
+}
+
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart7Of10(t *testing.T) {
+	startCheckPart(t, 7)
+}
+
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart8Of10(t *testing.T) {
+	startCheckPart(t, 8)
+}
+
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart9Of10(t *testing.T) {
+	startCheckPart(t, 9)
+}
+
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart10Of10(t *testing.T) {
+	startCheckPart(t, 10)
+}
+
+const startCheckParts = 10
+
+func startCheckPart(t *testing.T, part int) {
+	r := newStartRig(t)
+	for i, row := range startCheckRows() {
+		if i%startCheckParts == part-1 {
+			t.Run(row.name, func(t *testing.T) { row.run(t, r.on(t)) })
 		}
-		r.cluster.AwaitMetaApplied(t)
-		t.Cleanup(func() { catchuptest.Create(t, r.cluster, testnats.CatchupFanoutStore()) })
-		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
-		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
-	})
-	t.Run("entry_read_refused", func(t *testing.T) {
-		r := r.on(t)
+	}
+}
+
+type startCheckRow struct {
+	name string
+	run  func(t *testing.T, r *rig)
+}
+
+func stepOn(t *testing.T) *startDispatch {
+	return newStartDispatch(t, catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOnState))
+}
+
+func waitsOnDispatch(state catchuptest.DispatchState) func(*testing.T, *rig) {
+	return func(t *testing.T, r *rig) {
 		catchuptest.FanoutOwned(t, r.cluster)
-		denied := &bus.Client{Conn: r.cluster.Connect(t, 1, r.cluster.Dispatch(t, "readiness-refused"))}
-		c := r.startChecked(t, startConfig{dispatch: stepOn(t), ownership: refusedOwnership{reader: denied}})
-		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
-	})
-	t.Run("entry_undecodable", func(t *testing.T) {
-		r := r.on(t)
-		putReadiness(t, r, []byte("fan-out owns its partitions"))
+		c := r.startChecked(t, startConfig{dispatch: newStartDispatch(t, catchuptest.DispatchHealthz(t, state))})
+		c.requireServesNothing(t, r, catchup.FactDispatchStep)
+	}
+}
+
+func waitsOnEntry(body listenerwire.Health) func(*testing.T, *rig) {
+	return func(t *testing.T, r *rig) {
+		catchuptest.PutFanoutReadiness(t, r.cluster, body)
 		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
 		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
-	})
+	}
+}
+
+func servesAtOnce(body listenerwire.Health) func(*testing.T, *rig) {
+	return func(t *testing.T, r *rig) {
+		catchuptest.PutFanoutReadiness(t, r.cluster, body)
+		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+		c.requireServesAtOnce(t, r)
+	}
+}
+
+func startCheckRows() []startCheckRow {
 	otherService := catchuptest.FanoutReadiness()
 	otherService.Service = "envoy-listener"
 	routerAcquiring := readinessOf(4, append(partitionSlots(4), listenerwire.FanoutRouterSlot)...)
 	routerAcquiring.OwnerPhases[4].Phase = "acquiring"
-	for _, row := range []struct {
-		name string
-		body listenerwire.Health
-	}{
-		{"entry_other_service", otherService},
-		{"entry_acquiring", readinessWith("acquiring")},
-		{"entry_partition_missing", readinessOf(4, "0", "1", "3")},
-		{"entry_no_list", readinessOf(4)},
-		{"entry_no_partitions", readinessOf(0, partitionSlots(4)...)},
-		{"entry_router_acquiring", routerAcquiring},
-		{"entry_damaged", readinessWith("damaged")},
-		{"entry_retiring", readinessWith("retiring")},
-		{"entry_duplicate_leaves_one_out", readinessOf(4, "0", "1", "1", "3")},
-		{"entry_second_active_entry", readinessOf(4, "0", "1", "2", "3", "1")},
-		{"entry_slot_p", readinessOf(4, "0", "1", "2", "3", "4")},
-		{"entry_partitions_257", readinessOf(257, partitionSlots(257)...)},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			r := r.on(t)
-			catchuptest.PutFanoutReadiness(t, r.cluster, row.body)
+	return []startCheckRow{
+		{"step_off", waitsOnDispatch(catchuptest.DispatchStepOffState)},
+		{"turn_on_pending", waitsOnDispatch(catchuptest.DispatchTurnOnPendingState)},
+		{"no_step_report", waitsOnDispatch(catchuptest.DispatchNoNativeRemovalState)},
+		{"entry_older", func(t *testing.T, r *rig) {
+			catchuptest.FanoutOwned(t, r.cluster)
+			clock := &startClock{}
+			clock.ahead.Store(int64(fanoutready.Freshness + time.Second))
+			c := r.startChecked(t, startConfig{dispatch: stepOn(t), clock: clock})
+			c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
+		}},
+		{"address_unset", func(t *testing.T, r *rig) {
+			catchuptest.FanoutOwned(t, r.cluster)
+			c := r.startChecked(t, startConfig{})
+			c.requireServesNothing(t, r, catchup.FactDispatchStep)
+		}},
+		{"entry_missing", func(t *testing.T, r *rig) {
+			removeReadiness(t, r)
 			c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
 			c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
-		})
-	}
-
-	// The serving rows run last, so no earlier row's replica serves beside them.
-	t.Run("row06_both_late_in_process", func(t *testing.T) {
-		r := r.on(t)
-		removeReadiness(t, r)
-		dispatch := newStartDispatch(t, catchuptest.DispatchHealthz(t, catchuptest.DispatchTurnOnPendingState))
-		c := r.startChecked(t, startConfig{dispatch: dispatch})
-		testwait.Until(t, "a start check to name Dispatch's step and fan-out's ownership", func() (string, bool) {
-			return c.logs.String(), c.facts(catchup.FactDispatchStep) >= 1 && c.facts(catchup.FactFanoutOwnership) >= 1
-		})
-		if got := scrape(t, c.service).values[catchup.StartWaitingSeries]; got != 1 {
-			t.Errorf("while the replica waits at its start, %s is %d, want 1", catchup.StartWaitingSeries, got)
-		}
-
-		dispatch.answer(catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOnState))
-		catchuptest.FanoutOwned(t, r.cluster)
-		due := time.Now().Add(3 * catchup.StartCheckEvery)
-		served := testwait.Until(t, "the replica to serve, or a reading past "+due.Format(time.RFC3339Nano), func() (bool, bool) {
-			readAt := time.Now()
-			serving := len(catchupSubscriptions(t, r.cluster, 0)) > 0
-			return serving, serving || readAt.After(due)
-		})
-		if !served {
-			t.Fatalf("the replica serves nothing %s after Dispatch reported the step on and fan-out's entry showed its partitions owned, logging:\n%s", 3*catchup.StartCheckEvery, c.logs.String())
-		}
-		c.requireServing(t, r)
-	})
-	t.Run("step_on_and_owned", func(t *testing.T) {
-		r := r.on(t)
-		catchuptest.PutFanoutReadiness(t, r.cluster, readinessOf(4, partitionSlots(4)...))
-		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
-		c.requireServesAtOnce(t, r)
-	})
-	t.Run("max_partitions_read_once", func(t *testing.T) {
-		r := r.on(t)
-		catchuptest.PutFanoutReadiness(t, r.cluster, readinessOf(256, append(partitionSlots(256), listenerwire.FanoutRouterSlot)...))
-		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
-		c.requireServesAtOnce(t, r)
-	})
-	t.Run("keeps_serving_when_dispatch_and_fanout_go_silent", func(t *testing.T) {
-		r := r.on(t)
-		catchuptest.FanoutOwned(t, r.cluster)
-		dispatch := stepOn(t)
-		clock := &startClock{}
-		c := r.startChecked(t, startConfig{dispatch: dispatch, clock: clock})
-		c.requireServing(t, r)
-
-		dispatch.silence()
-		clock.ahead.Store(int64(fanoutready.Freshness + time.Minute))
-		store := catchup.StoreClientForTest(c.service)
-		dropped := store.Connection()
-		store.Sever()
-		testwait.Until(t, "the storage client to connect again", func() (bool, bool) {
-			again := store.Connected() && store.Connection() != dropped
-			return again, again
-		})
-		held := time.Now().Add(3 * catchup.StartCheckEvery)
-		ticker := time.NewTicker(200 * time.Millisecond)
-		defer ticker.Stop()
-		for time.Now().Before(held) {
-			if subs := catchupSubscriptions(t, r.cluster, 0); len(subs) == 0 {
-				t.Fatalf("after its storage connection dropped and connected again, the replica holds no endpoint subscription on member %s, logging:\n%s", r.cluster.Name(0), c.logs.String())
+		}},
+		{"healthz_silent", func(t *testing.T, r *rig) {
+			catchuptest.FanoutOwned(t, r.cluster)
+			dispatch := newStartDispatch(t, nil)
+			dispatch.silence()
+			c := r.startChecked(t, startConfig{dispatch: dispatch})
+			c.requireServesNothing(t, r, catchup.FactDispatchStep)
+		}},
+		{"entry_not_found", func(t *testing.T, r *rig) {
+			if err := r.js.DeleteStream(testnats.Context(t), "KV_"+fanoutready.Bucket); err != nil {
+				t.Fatalf("delete fan-out's bucket: %v", err)
 			}
-			<-ticker.C
-		}
-		c.requireServing(t, r)
+			r.cluster.AwaitMetaApplied(t)
+			t.Cleanup(func() { catchuptest.Create(t, r.cluster, testnats.CatchupFanoutStore()) })
+			c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+			c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
+		}},
+		{"entry_read_refused", func(t *testing.T, r *rig) {
+			catchuptest.FanoutOwned(t, r.cluster)
+			denied := &bus.Client{Conn: r.cluster.Connect(t, 1, r.cluster.Dispatch(t, "readiness-refused"))}
+			c := r.startChecked(t, startConfig{dispatch: stepOn(t), ownership: refusedOwnership{reader: denied}})
+			c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
+		}},
+		{"entry_undecodable", func(t *testing.T, r *rig) {
+			putReadiness(t, r, []byte("fan-out owns its partitions"))
+			c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+			c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
+		}},
+		{"entry_other_service", waitsOnEntry(otherService)},
+		{"entry_acquiring", waitsOnEntry(readinessWith("acquiring"))},
+		{"entry_partition_missing", waitsOnEntry(readinessOf(4, "0", "1", "3"))},
+		{"entry_no_list", waitsOnEntry(readinessOf(4))},
+		{"entry_no_partitions", waitsOnEntry(readinessOf(0, partitionSlots(4)...))},
+		{"entry_router_acquiring", waitsOnEntry(routerAcquiring)},
+		{"entry_damaged", waitsOnEntry(readinessWith("damaged"))},
+		{"entry_retiring", waitsOnEntry(readinessWith("retiring"))},
+		{"entry_duplicate_leaves_one_out", waitsOnEntry(readinessOf(4, "0", "1", "1", "3"))},
+		{"row06_both_late_in_process", func(t *testing.T, r *rig) {
+			removeReadiness(t, r)
+			dispatch := newStartDispatch(t, catchuptest.DispatchHealthz(t, catchuptest.DispatchTurnOnPendingState))
+			c := r.startChecked(t, startConfig{dispatch: dispatch})
+			testwait.Until(t, "a start check to name Dispatch's step and fan-out's ownership", func() (string, bool) {
+				return c.logs.String(), c.facts(catchup.FactDispatchStep) >= 1 && c.facts(catchup.FactFanoutOwnership) >= 1
+			})
+			if got := scrape(t, c.service).values[catchup.StartWaitingSeries]; got != 1 {
+				t.Errorf("while the replica waits at its start, %s is %d, want 1", catchup.StartWaitingSeries, got)
+			}
+
+			dispatch.answer(catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOnState))
+			catchuptest.FanoutOwned(t, r.cluster)
+			due := time.Now().Add(3 * catchup.StartCheckEvery)
+			served := testwait.Until(t, "the replica to serve, or a reading past "+due.Format(time.RFC3339Nano), func() (bool, bool) {
+				readAt := time.Now()
+				serving := len(catchupSubscriptions(t, r.cluster, 0)) > 0
+				return serving, serving || readAt.After(due)
+			})
+			if !served {
+				t.Fatalf("the replica serves nothing %s after Dispatch reported the step on and fan-out's entry showed its partitions owned, logging:\n%s", 3*catchup.StartCheckEvery, c.logs.String())
+			}
+			c.requireServing(t, r)
+		}},
+		{"entry_second_active_entry", waitsOnEntry(readinessOf(4, "0", "1", "2", "3", "1"))},
+		{"entry_slot_p", waitsOnEntry(readinessOf(4, "0", "1", "2", "3", "4"))},
+		{"entry_partitions_257", waitsOnEntry(readinessOf(257, partitionSlots(257)...))},
+		{"entry_older_than_an_earlier_read", func(t *testing.T, r *rig) {
+			admin, err := r.operator.JetStream()
+			if err != nil {
+				t.Fatalf("open the operator's JetStream: %v", err)
+			}
+			config := testnats.CatchupFanoutStore().Config()
+			config.AllowDirect = false
+			if _, err := admin.UpdateStream(&config, natsgo.Context(testnats.Context(t))); err != nil {
+				t.Fatalf("leave direct answers to the lagging replica: %v", err)
+			}
+			r.cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, config.Name)
+			t.Cleanup(func() {
+				config.AllowDirect = true
+				if _, err := admin.UpdateStream(&config, natsgo.Context(testnats.Context(t))); err != nil {
+					t.Errorf("restore direct gets: %v", err)
+				}
+				r.cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, config.Name)
+			})
+			newer, err := json.Marshal(otherService)
+			if err != nil {
+				t.Fatalf("encode the newer entry: %v", err)
+			}
+			older, err := json.Marshal(readinessOf(4, partitionSlots(4)...))
+			if err != nil {
+				t.Fatalf("encode the older entry: %v", err)
+			}
+			direct := "$JS.API.DIRECT.GET." + config.Name + "." + readinessSubject
+			var answers atomic.Int64
+			lagging := r.cluster.Connect(t, 2, r.cluster.Operator)
+			sub, err := lagging.Subscribe(direct, func(msg *natsgo.Msg) {
+				reply := natsgo.NewMsg(msg.Reply)
+				reply.Header.Set(natsgo.JSStream, config.Name)
+				reply.Header.Set(natsgo.JSSubject, readinessSubject)
+				reply.Header.Set(natsgo.JSTimeStamp, time.Now().UTC().Format(time.RFC3339Nano))
+				reply.Header.Set(natsgo.JSSequence, "3")
+				reply.Data = newer
+				if answers.Add(1) > 1 {
+					reply.Header.Set(natsgo.JSSequence, "2")
+					reply.Data = older
+				}
+				_ = msg.RespondMsg(reply)
+			})
+			if err != nil {
+				t.Fatalf("subscribe the lagging replica: %v", err)
+			}
+			t.Cleanup(func() { _ = sub.Unsubscribe() })
+			if err := lagging.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the lagging replica's subscription: %v", err)
+			}
+			r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, direct)
+			c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+			c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
+			if n := answers.Load(); n < 2 {
+				t.Errorf("the lagging replica answered %d direct gets, want one for each of the two start checks at least", n)
+			}
+		}},
+		{"step_on_and_owned", servesAtOnce(readinessOf(4, partitionSlots(4)...))},
+		{"max_partitions_read_once", servesAtOnce(readinessOf(256, append(partitionSlots(256), listenerwire.FanoutRouterSlot)...))},
+	}
+}
+
+func TestCatchUpKeepsServingWhenDispatchAndFanoutGoSilent(t *testing.T) {
+	r := newStartRig(t)
+	catchuptest.FanoutOwned(t, r.cluster)
+	dispatch := stepOn(t)
+	clock := &startClock{}
+	c := r.startChecked(t, startConfig{dispatch: dispatch, clock: clock})
+	c.requireServing(t, r)
+
+	dispatch.silence()
+	clock.ahead.Store(int64(fanoutready.Freshness + time.Minute))
+	store := catchup.StoreClientForTest(c.service)
+	dropped := store.Connection()
+	store.Sever()
+	testwait.Until(t, "the storage client to connect again", func() (bool, bool) {
+		again := store.Connected() && store.Connection() != dropped
+		return again, again
 	})
-	// Each program row starts its container hub inside its own subtest, so a run filtered to one of
-	// the in-process cases above needs no Docker.
-	firstDeployProgramRows(t)
+	held := time.Now().Add(3 * catchup.StartCheckEvery)
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for time.Now().Before(held) {
+		if subs := catchupSubscriptions(t, r.cluster, 0); len(subs) == 0 {
+			t.Fatalf("after its storage connection dropped and connected again, the replica holds no endpoint subscription on member %s, logging:\n%s", r.cluster.Name(0), c.logs.String())
+		}
+		<-ticker.C
+	}
+	c.requireServing(t, r)
 }
 
 // requireServesAtOnce fails the test unless a replica whose start check reads both facts holding

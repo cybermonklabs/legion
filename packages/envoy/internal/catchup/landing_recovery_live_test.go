@@ -396,9 +396,11 @@ func TestAnExpiredUnconfirmedRegistrationUsesTheProvedFirstSequence(t *testing.T
 // fence over the head is acknowledged, sent again where it met a source that held no record and
 // answered unavailable, and neither writes a confirmation.
 func TestAnOwnerConfirmationWinsAConcurrentCatchupConfirmation(t *testing.T) {
+	const ownerSession, replicasSession = "ses_owner_confirmation", "ses_two_replicas"
+	shared := newRig(t, rigConfig{sessions: []string{ownerSession, replicasSession}})
 	t.Run("the partition owner's confirmation", func(t *testing.T) {
-		r := newRig(t, rigConfig{})
-		c := r.contextOf(1, rigSession, 0)
+		r := shared.on(t)
+		c := r.contextOf(1, ownerSession, 0)
 		request, revision, cut := committedBeforeReplicaLoss(t, r, c)
 		expireUnconfirmed(t, r, cut)
 		value := *r.writer.Head(c.sid, c.ctx).Value
@@ -411,8 +413,8 @@ func TestAnOwnerConfirmationWinsAConcurrentCatchupConfirmation(t *testing.T) {
 		committedNothing(t, r, c, what, owner.Revision, before)
 	})
 	t.Run("two catch-up replicas", func(t *testing.T) {
-		r := newRig(t, rigConfig{})
-		c := r.contextOf(1, rigSession, 0)
+		r := shared.on(t)
+		c := r.contextOf(1, replicasSession, 0)
 		request, revision, cut := committedBeforeReplicaLoss(t, r, c)
 		first := expireUnconfirmed(t, r, cut)
 		a := r.start("a", 0, recoveryReplicaConfig())
@@ -720,20 +722,18 @@ func restoreHeadHistory(t *testing.T, r *rig, lossMark bool) *contextClient {
 // the last.
 func earlierSyncs(t *testing.T, r *rig) {
 	t.Helper()
-	revision := uint64(0)
-	msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, native.ContextSyncKeySubject)
-	switch {
-	case err == nil:
-		revision = msg.Sequence
-	case !errors.Is(err, bus.ErrNoMessage):
-		t.Fatal(err)
-	}
+	revision := syncPut(t, r)
 	for range 8 {
 		revision = r.writer.WriteKey(native.ContextSyncKey, encode(t, listenerwire.CatchupContextSync{Nonce: newChangeID()}), revision)
 	}
-	testwait.Until(t, "the source to store the last sync record", func() (uint64, bool) {
+	awaitSourcedSync(t, r)
+}
+
+func awaitSourcedSync(t *testing.T, r *rig) {
+	t.Helper()
+	testwait.Until(t, "the source to store the newest sync record", func() (uint64, bool) {
 		sourced := sourcedSync(t, r)
-		return sourced, sourced == revision
+		return sourced, sourced == syncPut(t, r)
 	})
 }
 
@@ -828,6 +828,7 @@ func TestPreRestoreHistoryCannotLandANewRegistrationOrCollection(t *testing.T) {
 				resumeHeadSource(t, r, 2)
 				request := c.registerRequest()
 				request = acknowledging(request, challenged(t, "the registration over the restored loss mark", c.registerWith(request)).Challenge)
+				awaitSourcedSync(t, r)
 				pauseCommit.Store(true)
 				reply := c.registerWith(request)
 				if reply.Result != nil || reply.Refusal == nil || reply.Refusal.Refused != native.ContextRefusalUnavailable || reply.Refusal.RetryAfterMs != 1000 {

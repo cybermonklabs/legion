@@ -101,18 +101,21 @@ func (d dispatchHealthStep) StepOn(ctx context.Context) (bool, string) {
 	return true, ""
 }
 
-// fanoutOwnership is the program's PartitionOwnership: fanoutready.Read on the replica's storage
-// connection, on the replica's clock. A read the connection failed reads as not owned, with its
-// error.
-type fanoutOwnership struct{ s *Service }
+// fanoutOwnership is the program's PartitionOwnership: one fanoutready.Reader on the replica's
+// storage connection, on the replica's clock, across every start check. A read the connection
+// failed reads as not owned, with its error.
+type fanoutOwnership struct {
+	s      *Service
+	reader fanoutready.Reader
+}
 
-func (o fanoutOwnership) Owned(ctx context.Context) (bool, string) {
+func (o *fanoutOwnership) Owned(ctx context.Context) (bool, string) {
 	o.s.mu.Lock()
 	store := o.s.store
 	o.s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, requestWait)
 	defer cancel()
-	ownership, err := fanoutready.Read(ctx, store, o.s.now())
+	ownership, err := o.reader.Read(ctx, store, o.s.now())
 	if err != nil {
 		return false, fmt.Sprintf("the read of fan-out's readiness entry failed: %v", err)
 	}

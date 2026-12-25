@@ -36,3 +36,84 @@ func SetSlotClock(cfg *Config, clock interface {
 func SetPinnedURLsForTest(cfg *Config, urls []string) {
 	cfg.hooks.pinnedURLs = slices.Clone(urls)
 }
+
+// SetCollectionAges runs cfg's collection at ages, each zero field at R7's value, Every also as the
+// time between the starts of the replica's own passes, so a natslive program outside this package
+// collects keys at ages its rig reaches. SetHooks sets every point anew, so call it after SetHooks.
+func SetCollectionAges(cfg *Config, ages CollectionAges) {
+	cfg.hooks.collectionAges = ages
+}
+
+// SetHoldTimes runs cfg's context holds with ttl as the Nats-TTL of each hold put and delete
+// marker, R7's 30 seconds, and renewal as the period of the holder's renewals and the retry
+// interval of a request a hold refuses, R7's 10 seconds; each zero keeps R7's value. The server
+// keeps a TTL in whole seconds, at least one. SetHooks sets every point anew, so call it after
+// SetHooks.
+func SetHoldTimes(cfg *Config, ttl, renewal time.Duration) {
+	cfg.hooks.holdTTL, cfg.hooks.holdRenewal = ttl, renewal
+}
+
+// SetCollectionAttemptTimes runs cfg's collection with attempt as T_a, R7's 120 seconds, which
+// bounds the attempt of a collection record and a held attempt; readAgain as the time after which
+// a pass reads again the hold of a context it set aside, R7's 150 seconds; and bound as the time
+// within which each held attempt and second read of one context ends, R7's 270 seconds; each zero
+// keeps R7's value. SetHooks sets every point anew, so call it after SetHooks.
+func SetCollectionAttemptTimes(cfg *Config, attempt, readAgain, bound time.Duration) {
+	cfg.hooks.attemptLimit, cfg.hooks.readAgain, cfg.hooks.contextLimit = attempt, readAgain, bound
+}
+
+// SetStoredReadWaitBound runs cfg's stored and daemon reads with bound as the service's bound on
+// a read's wait, the 30 seconds of native.StoredReadMaxWaitMs, zero for that, and New then holds
+// Settings.RequestTime to at least bound plus landing_wait, so a test runs request_time below
+// 30 seconds plus landing_wait, which ReadSettings refuses. SetHooks sets every point anew, so
+// call it after SetHooks.
+func SetStoredReadWaitBound(cfg *Config, bound time.Duration) {
+	cfg.hooks.readWaitBound = bound
+}
+
+// SetDrainPastRequestTime makes New hold cfg's Settings.DrainLimit to at least request_time plus
+// past, in place of R3's 5 seconds, zero for that, so a test runs a drain limit less than
+// 5 seconds past its request_time, which ReadSettings refuses. SetHooks sets every point anew, so
+// call it after SetHooks.
+func SetDrainPastRequestTime(cfg *Config, past time.Duration) {
+	cfg.hooks.drainPast = past
+}
+
+// SetAnswerMinute runs cfg's queued requests with minute as the time after a run's reads end
+// within which its replica publishes the run's answer or gives it up, R1's one minute, zero for
+// that. The start rule on R keeps the minute. SetHooks sets every point anew, so call it after
+// SetHooks.
+func SetAnswerMinute(cfg *Config, minute time.Duration) {
+	cfg.hooks.answerMinute = minute
+}
+
+// SetStoredReadReadsBound runs cfg's stored and daemon reads with bound as the time after a
+// read's wait ends within which its reads of the store end, R3's 30 seconds, zero for that.
+// SetHooks sets every point anew, so call it after SetHooks.
+func SetStoredReadReadsBound(cfg *Config, bound time.Duration) {
+	cfg.hooks.readsBound = bound
+}
+
+// SetSlotPingWait runs cfg's rate slots with wait as the time within which a replica counts the
+// instances that answer its ping of the service, R3's 1 second, zero for that, so a test whose run
+// pings many times waits less real time at each ping. SetHooks sets every point anew, so call it
+// after SetHooks.
+func SetSlotPingWait(cfg *Config, wait time.Duration) {
+	cfg.hooks.slotPingWait = wait
+}
+
+// SetConfirmReadSlack runs cfg's confirmation writer with readEvery as the longest time between its
+// reads of the newest record, 10 seconds, and retry as the wait before its next try while a record
+// is to be stored, 1 second; each zero keeps its value. The bounds of case (u) run L + M plus their
+// sum and plus retry. SetHooks sets every point anew, so call it after SetHooks.
+func SetConfirmReadSlack(cfg *Config, readEvery, retry time.Duration) {
+	cfg.hooks.confirmReadEvery, cfg.hooks.confirmRetry = readEvery, retry
+}
+
+// SetPeerSampleEvery runs cfg's reads of ENVOY_NOTIFICATIONS' peer activity, which set
+// envoy_catchup_notifications_peer_inactive_seconds, every every in place of 30 seconds, zero for
+// that, so a test sees the gauge follow a stopped peer within seconds. SetHooks sets every point
+// anew, so call it after SetHooks.
+func SetPeerSampleEvery(cfg *Config, every time.Duration) {
+	cfg.hooks.peerSampleEvery = every
+}

@@ -387,6 +387,120 @@ func TestAClientKeepsAtMostTwoBatchesOpen(t *testing.T) {
 	}
 }
 
+func batchPair(n int) []BatchMessage {
+	return []BatchMessage{{Subject: fmt.Sprintf("batch.%d.a", n), Data: []byte("a")}, {Subject: fmt.Sprintf("batch.%d.b", n), Data: []byte("b")}}
+}
+
+func stopAfterFirst(t *testing.T, client *Client, stream string, n int) {
+	t.Helper()
+	ctx, stop := context.WithCancel(testwait.Context(t))
+	defer stop()
+	client.batchStaged = func(_ string, seq int) {
+		if seq == 1 {
+			stop()
+		}
+	}
+	defer func() { client.batchStaged = nil }()
+	if seqs, err := client.PublishBatch(ctx, stream, batchPair(n)); !errors.Is(err, ErrBatchUnsent) {
+		t.Fatalf("batch %d stopped after its first message answered %v, %v; want ErrBatchUnsent", n, seqs, err)
+	}
+}
+
+type placeWatch struct {
+	queued atomic.Bool
+	staged atomic.Int64
+}
+
+func watchPlaces(client *Client) *placeWatch {
+	w := &placeWatch{}
+	client.batchQueued = func() { w.queued.Store(true) }
+	client.batchStaged = func(_ string, seq int) {
+		if seq == 1 {
+			w.staged.CompareAndSwap(0, time.Now().UnixNano())
+		}
+	}
+	return w
+}
+
+func (w *placeWatch) heldOpen(t *testing.T, what string, stopped time.Time) {
+	t.Helper()
+	if !w.queued.Load() {
+		t.Errorf("%s took a place with no wait, want it to wait for one", what)
+	}
+	if after := time.Unix(0, w.staged.Load()).Sub(stopped); after < openBatchTimeout {
+		t.Errorf("%s sent its first message %s after the stops, want %s or more, once the stream dropped the stopped batches", what, after, openBatchTimeout)
+	}
+}
+
+// A batch stopped after the stream took its first message keeps its place among the client's two
+// open batches until openBatchTimeout has passed after it returns, since the stream holds it open
+// that long: with two stopped so, a third waits for a place, sends nothing until 10 seconds after
+// the stops, and then commits. A batch the stream answered frees its place at once: after two
+// batches that commit and two whose expectation the stream refuses, a fifth takes a place with no
+// wait.
+func TestABatchStoppedBeforeItsCommitKeepsItsPlaceUntilTheStreamDropsIt(t *testing.T) {
+	t.Parallel()
+	const stream = "BATCH_PLACE"
+	client, _ := batchStream(t, stream, "batch.>")
+	ctx := testwait.Context(t)
+	for n := range 2 {
+		if _, err := client.PublishBatch(ctx, stream, batchPair(n)); err != nil {
+			t.Fatalf("batch %d: %v", n, err)
+		}
+	}
+	for n := 2; n < 4; n++ {
+		refused := batchPair(n)
+		refused[0].ExpectedSubjectSeq = 1
+		if seqs, err := client.PublishBatch(ctx, stream, refused); !errors.Is(err, ErrBatchConflict) {
+			t.Fatalf("batch %d expecting its empty first subject at 1 = %v, %v; want ErrBatchConflict", n, seqs, err)
+		}
+	}
+	answered := watchPlaces(client)
+	if _, err := client.PublishBatch(ctx, stream, batchPair(4)); err != nil {
+		t.Fatalf("the batch after four the stream answered: %v", err)
+	}
+	if answered.queued.Load() {
+		t.Errorf("the batch after two committed and two refused batches waited for a place, want each answered batch's place freed at once")
+	}
+
+	stopped := time.Now()
+	for n := 5; n < 7; n++ {
+		stopAfterFirst(t, client, stream, n)
+	}
+	held := watchPlaces(client)
+	if _, err := client.PublishBatch(ctx, stream, batchPair(7)); err != nil {
+		t.Fatalf("the batch after two stopped batches: %v", err)
+	}
+	held.heldOpen(t, "the batch after two stopped batches", stopped)
+	if last := streamLast(t, client, stream); last != 8 {
+		t.Errorf("the batches stored up to %d, want the eight messages of the four that committed", last)
+	}
+}
+
+// A client that shares another's open batches (ShareOpenBatches) takes its places from the
+// other's, as a replica's next pinned client does from the one before: with two batches of the
+// other stopped after the stream took their first message, the sharing client's batch waits for a
+// place, sends nothing until 10 seconds after the stops, and then commits.
+func TestAClientSharingOpenBatchesWaitsForThePlacesTheOneBeforeLeftOpen(t *testing.T) {
+	t.Parallel()
+	const stream = "BATCH_SHARED"
+	before, _ := batchStream(t, stream, "batch.>")
+	stopped := time.Now()
+	for n := range 2 {
+		stopAfterFirst(t, before, stream, n)
+	}
+	next := serverClient(t, testnats.URL(t))
+	next.ShareOpenBatches(before)
+	held := watchPlaces(next)
+	if _, err := next.PublishBatch(testwait.Context(t), stream, batchPair(2)); err != nil {
+		t.Fatalf("the sharing client's batch: %v", err)
+	}
+	held.heldOpen(t, "the sharing client's batch", stopped)
+	if last := streamLast(t, next, stream); last != 2 {
+		t.Errorf("the batches stored up to %d, want the two messages of the sharing client's", last)
+	}
+}
+
 // A bucket's stream at its byte limit refuses a two-message batch at its commit with
 // ErrBucketFull beside ErrStreamRefused: nats-server v2.15.4 answers the commit 10077, "maximum
 // bytes exceeded", and stores neither message, so the stream's last sequence does not move.

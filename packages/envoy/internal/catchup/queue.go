@@ -1,6 +1,7 @@
 package catchup
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -336,15 +337,17 @@ func (s *Service) handBack(queued listenerwire.CatchupQueuedRequest) bus.Outcome
 	return bus.Retry(0)
 }
 
-// publishAnswer publishes answer on the stored reply subject of queued within answerMinute of
-// readsEnded, after flushing the sending connections that carried its frames. The flush proves each
-// frame reached its sending connection's own server before the answer is sent, not that a frame
-// reaches the session's server first. A failed send is tried again until the minute ends; once a
-// send is taken, one flush confirms it, and a failed flush is logged, never sent again. At the
-// minute's end, or at ctx's end, the answer is given up and nothing more is published for the
-// request, since an answer that late can reach the library after it counted the attempt lost.
+// publishAnswer publishes answer on the stored reply subject of queued within answerMinute, or a
+// test's own minute (SetAnswerMinute), of readsEnded, after flushing the sending connections that
+// carried its frames. The flush proves each frame reached its sending connection's own server
+// before the answer is sent, not that a frame reaches the session's server first. A failed send is
+// tried again until the minute ends; once a send is taken, one flush confirms it, and a failed
+// flush is logged, never sent again. At the minute's end, or at ctx's end, the answer is given up
+// and nothing more is published for the request, since an answer that late can reach the library
+// after it counted the attempt lost.
 func (s *Service) publishAnswer(ctx context.Context, queued listenerwire.CatchupQueuedRequest, body []byte, readsEnded time.Time) bool {
-	within, cancel := context.WithDeadline(ctx, readsEnded.Add(answerMinute))
+	minute := cmp.Or(s.hooks.answerMinute, answerMinute)
+	within, cancel := context.WithDeadline(ctx, readsEnded.Add(minute))
 	defer cancel()
 	s.hooks.answerDue(within, queued)
 	if within.Err() == nil {
@@ -356,7 +359,7 @@ func (s *Service) publishAnswer(ctx context.Context, queued listenerwire.Catchup
 		if within.Err() != nil {
 			if ctx.Err() == nil {
 				s.answersGivenUp.Inc()
-				s.logger.Warn("catch-up gave up a request's answer at the end of the minute after its reads", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued), "bound", answerMinute)
+				s.logger.Warn("catch-up gave up a request's answer at the end of the minute after its reads", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued), "bound", minute)
 			}
 			return false
 		}

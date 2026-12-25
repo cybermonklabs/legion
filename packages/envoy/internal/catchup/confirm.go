@@ -69,14 +69,17 @@ func (r confirmationRead) record(identity string, ended time.Time, life, margin 
 
 // confirmationState is the writer's state under one identity of ENVOY_CONTROL: the copies it read
 // that are younger than the wait and above e, e itself (eligible), the newest record it read or
-// stored, when its last try started, and whether e rose since then.
+// stored, when its last try started, whether e rose since then, and a test's confirmReadEvery and
+// confirmRetry where it sets them.
 type confirmationState struct {
-	identity string
-	reads    []confirmationRead
-	eligible confirmationRead
-	newest   listenerwire.CatchupVisibilityConfirmation
-	lastTry  time.Time
-	rose     bool
+	identity  string
+	reads     []confirmationRead
+	eligible  confirmationRead
+	newest    listenerwire.CatchupVisibilityConfirmation
+	lastTry   time.Time
+	rose      bool
+	readEvery time.Duration
+	retry     time.Duration
 }
 
 // observe keeps read unless e is at or above it, or a read of the same copy is kept: the first read
@@ -124,9 +127,9 @@ func (s *confirmationState) next(now time.Time, wait time.Duration) time.Time {
 	if s.lastTry.IsZero() || s.rose {
 		return now
 	}
-	interval := confirmReadEvery
+	interval := cmp.Or(s.readEvery, confirmReadEvery)
 	if s.needsStore() {
-		interval = confirmRetry
+		interval = cmp.Or(s.retry, confirmRetry)
 	}
 	due := s.lastTry.Add(interval)
 	for _, read := range s.reads {
@@ -260,6 +263,7 @@ func (s *Service) confirmationLoop(ctx context.Context) {
 		}
 		now := time.Now()
 		w.mu.Lock()
+		w.state.readEvery, w.state.retry = s.hooks.confirmReadEvery, s.hooks.confirmRetry
 		w.state.advance(now, life+margin)
 		due := w.state.next(now, life+margin)
 		if !due.After(now) {

@@ -58,9 +58,10 @@ func writeKeyOn(r *rig, subject string, value []byte, last uint64) (uint64, erro
 	return ack.Sequence, nil
 }
 
-// leadReadWait bounds each read and each step-down ask of leadOn, as testnats's readWait bounds
-// those of testnats.Cluster.MoveStreamLeader.
-const leadReadWait = 10 * time.Second
+// leadReadWait bounds each read and each step-down ask of leadOn. One sent across a leader change
+// draws no answer, so the bound is what each such call costs leadOn before its next read; a
+// leader's answer comes far within it.
+const leadReadWait = 2 * time.Second
 
 // leadOn makes member the leader of stream, through the operator, who may ask a stream's leader to
 // step down, and returns once the stream reports member as its leader with every copy current. As

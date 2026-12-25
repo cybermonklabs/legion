@@ -28,11 +28,13 @@ type drainRefund struct {
 }
 
 // heldChange is a change chargedChange sent: its id, the refund its charge is owed once it ends
-// with its text unstored, and the channel its answer comes on.
+// with its text unstored, the channel its answer comes on, and when its text's store reached the
+// row's proxy.
 type heldChange struct {
 	id     string
 	refund drainRefund
 	answer <-chan changeAnswer
+	stored time.Time
 }
 
 // changeAnswer is the answer a change's request came back with, or why none came, and when.
@@ -96,6 +98,14 @@ func (row *drainRow) chargedChange() heldChange {
 		t.Fatal(err)
 	}
 	answers := make(chan changeAnswer, 1)
+	held := make(chan time.Time, 1)
+	go func() {
+		select {
+		case <-store.Held():
+			held <- time.Now()
+		case <-t.Context().Done():
+		}
+	}()
 	go func() {
 		msg, err := client.RequestWithContext(testnats.Context(t), subject, body)
 		if err != nil {
@@ -106,9 +116,10 @@ func (row *drainRow) chargedChange() heldChange {
 	}()
 	// The answer is read only while the store is not held, so a row still takes the answer of a
 	// change whose store the proxy holds.
+	var stored time.Time
 	early := testwait.Until(t, "the charged part's withheld store, or the change's answer before it", func() (*changeAnswer, bool) {
 		select {
-		case <-store.Held():
+		case stored = <-held:
 			return nil, true
 		default:
 		}
@@ -131,7 +142,7 @@ func (row *drainRow) chargedChange() heldChange {
 	if err != nil || value.Balance != 20157440-charge {
 		t.Fatalf("part's charged budget = %s, %v", charged.Data, err)
 	}
-	return heldChange{id: change, refund: drainRefund{ctx: cid, budget: budget, charged: charged.Sequence, charge: charge}, answer: answers}
+	return heldChange{id: change, refund: drainRefund{ctx: cid, budget: budget, charged: charged.Sequence, charge: charge}, answer: answers, stored: stored}
 }
 
 // pendingRefund is the refund of a charged change (chargedChange) that a write of its head ends

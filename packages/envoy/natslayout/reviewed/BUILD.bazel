@@ -20,6 +20,7 @@ go_library(
 
 go_test(
     name = "reviewed_test",
+    size = "small",
     srcs = ["reviewed_test.go"],
     data = glob(["testdata/**"]),
     embed = [":reviewed"],

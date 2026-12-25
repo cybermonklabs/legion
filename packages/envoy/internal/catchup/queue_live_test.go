@@ -1034,9 +1034,13 @@ func slotPing(subject string) bool {
 	return subject == "$SRV.PING."+catchup.ServiceName || strings.HasPrefix(subject, testnats.CatchupReplyPrefix+".")
 }
 
-// A run whose answer the test holds for more than one minute after its reads end gives the answer
-// up: the service publishes nothing for the request after the minute, and acknowledges it.
-func TestAnAnswerHeldPastOneMinuteIsGivenUp(t *testing.T) {
+const shortAnswerMinute = topology.CatchupRequestsAckWait + time.Second
+
+// A run whose answer the test holds for more than its answer minute after its reads end gives the
+// answer up: the service publishes nothing for the request after the minute, and acknowledges it.
+// The minute is the test's own (SetAnswerMinute), longer than the durable's AckWait as R1's one
+// minute is, so the run's in-progress acknowledgements still keep the request from a second run.
+func TestAnAnswerHeldPastTheAnswerMinuteIsGivenUp(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigConfig{})
 	id := newRequestID()
@@ -1046,14 +1050,14 @@ func TestAnAnswerHeldPastOneMinuteIsGivenUp(t *testing.T) {
 	// The hold outlasts the answer's own minute, whose end the hook's context carries, and ends
 	// with the test, before the service's stop.
 	ended := make(chan struct{})
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{Answering: func(_ context.Context, request listenerwire.CatchupQueuedRequest) {
+	a := r.start("a", 0, replicaConfig{configure: func(c *catchup.Config) { catchup.SetAnswerMinute(c, shortAnswerMinute) }, hooks: catchup.Hooks{Answering: func(_ context.Context, request listenerwire.CatchupQueuedRequest) {
 		if request.Request.RequestID != id {
 			return
 		}
 		mu.Lock()
 		reply = request.ReplySubject
 		mu.Unlock()
-		hold := time.NewTimer(time.Minute + 2*time.Second)
+		hold := time.NewTimer(shortAnswerMinute + 2*time.Second)
 		defer hold.Stop()
 		select {
 		case <-hold.C:
@@ -1340,10 +1344,10 @@ func TestABusyReplicaPullsNoRequestUntilAReaderEnds(t *testing.T) {
 	}
 }
 
-// A queue in which each of a client's requests waits more than 30 seconds, behind 32 busy readers,
-// while the client waits for each answer: each request runs once a reader frees, and the client's
-// durable cursor advances through every request.
-func TestAQueuedClientAdvancesThroughEveryRequestWaitingOver30Seconds(t *testing.T) {
+// A queue in which each of a client's requests waits longer than the durable's 10-second AckWait,
+// behind 32 busy readers, while the client waits for each answer: each request runs once a reader
+// frees, and the client's durable cursor advances through every request.
+func TestAQueuedClientAdvancesThroughEveryRequestWaitingLongerThanAckWait(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigConfig{})
 	runs := newHeldRuns(func(request listenerwire.CatchupQueuedRequest) bool {
@@ -1378,12 +1382,12 @@ func TestAQueuedClientAdvancesThroughEveryRequestWaitingOver30Seconds(t *testing
 		})
 		// The next filler waits behind the request, to take the reader the request frees.
 		fillers = append(fillers, filler())
-		testwait.Span(t, 31*time.Second, "the request must wait in the queue more than 30s: its wait is the claim")
+		testwait.Span(t, topology.CatchupRequestsAckWait+time.Second, "the request must wait in the queue longer than the durable's AckWait: its wait is the claim")
 		runs.releaseRun(fillers[round])
 		answer, _ := c.answerOf(id)
-		result := resultOf(t, "a request that waited more than 30s", id, answer)
-		if waited := time.Since(sent); waited <= 30*time.Second {
-			t.Errorf("round %d's request was answered %s after it was sent, want after more than 30s", round, waited)
+		result := resultOf(t, "a request that waited longer than AckWait", id, answer)
+		if waited := time.Since(sent); waited <= topology.CatchupRequestsAckWait {
+			t.Errorf("round %d's request was answered %s after it was sent, want after more than the durable's AckWait %s", round, waited, topology.CatchupRequestsAckWait)
 		}
 		if result.LastFrameSeq != copied {
 			t.Fatalf("round %d's answer names the last frame %d, want the copy %d", round, result.LastFrameSeq, copied)

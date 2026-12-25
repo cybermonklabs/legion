@@ -74,7 +74,7 @@ func (tr *budgetTrace) read(what string, wrote bool) listenerwire.CatchupBudgetR
 	}
 	open := 0
 	for _, e := range record.Entries {
-		if e.OpenMadeMicros != nil {
+		if e.OpenMadeMicros != nil || e.ReusedMadeMicros != nil {
 			open++
 		}
 	}
@@ -234,14 +234,16 @@ func (r *budgetRig) writeRecord(sid string, record listenerwire.CatchupBudgetRec
 	return sequence
 }
 
-// The largest record the bound admits stores through the budget's own write: at a burst of 2,000
+// The largest record the bound admits stores through the budget's own writes: at a burst of 2,000
 // at 60,000 messages a minute, refill time 2 s and TTL 4 s, the test writer stores a record of the
 // most entries a record holds, 7,000, each of the widest encoding, a 64-character digest, a
 // 32-character instance and a 16-digit time, one of them open and the rest charged, beside a
-// balance of 1,999, with which the open entry fills the burst. A catch-up replica's settle of the
-// open entry as stored reads that record and writes it back with the entry charged: the stored
-// record is exactly that, every entry kept, in at most 966,050 bytes, with the TTL of two refill
-// times, conditional on the test writer's write and with no Nats-Msg-Id.
+// balance of 1,999, with which the open entry fills the burst. A catch-up replica's duplicate
+// reservation of the open entry's publication answers its instance and writes the record back with
+// that entry marked reused and its made time kept, and the settle of that instance as refused
+// answers no refund and writes it back with the entry charged. Each stored record is exactly that,
+// every entry kept, in at most 966,050 bytes, with the TTL of two refill times, conditional on the
+// write before it and with no Nats-Msg-Id.
 func TestTheLargestRecordStoresThroughTheBudgetsWrite(t *testing.T) {
 	r := newBudgetRig(t, 60000, 2000)
 	r.start(0)
@@ -254,23 +256,33 @@ func TestTheLargestRecordStoresThroughTheBudgetsWrite(t *testing.T) {
 		record.Entries[i] = listenerwire.CatchupBudgetEntry{KeyDigest: fmt.Sprintf("%064x", i), Instance: id.New(), ChargedMadeMicros: &made}
 	}
 	written := r.writeRecord(senderA, record, 0, 4*time.Second)
-	if s.settle(publication, instance, listenerwire.CatchupSettleStored) {
-		t.Fatal("the settle as stored answered a refund")
+	storedAs := func(what string, last uint64, want listenerwire.CatchupBudgetRecord) uint64 {
+		t.Helper()
+		msg, stored, ttl := r.written(senderA)
+		if condition := msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader); msg.Sequence <= last || condition != strconv.FormatUint(last, 10) {
+			t.Fatalf("the budget's write of %s is at %d conditional on %q, want a write after %d conditional on it", what, msg.Sequence, condition, last)
+		}
+		if !bytes.Equal(msg.Data, encode(t, want)) {
+			t.Errorf("the budget stored a record of %d bytes other than the largest record with %s", len(msg.Data), what)
+		}
+		if len(msg.Data) > 966050 || ttl != 4*time.Second || msg.Header.Get(jetstream.MsgIDHeader) != "" {
+			t.Errorf("the largest record with %s stored in %d bytes with the TTL %v and the Nats-Msg-Id %q, want at most 966,050 bytes, 4s and none", what, len(msg.Data), ttl, msg.Header.Get(jetstream.MsgIDHeader))
+		}
+		t.Logf("the budget stored %d entries in %d bytes with %s", len(stored.Entries), len(msg.Data), what)
+		return msg.Sequence
+	}
+	if again := s.counted(publication); again != instance {
+		t.Fatalf("the duplicate reservation answered the instance %s, want the open entry's %s", again, instance)
 	}
 	want := record
 	want.Entries = slices.Clone(record.Entries)
+	want.Entries[0] = listenerwire.CatchupBudgetEntry{KeyDigest: record.Entries[0].KeyDigest, Instance: instance, ReusedMadeMicros: &made}
+	written = storedAs("its open entry marked reused", written, want)
+	if s.settle(publication, instance, listenerwire.CatchupSettleRefused) {
+		t.Fatal("the settle of the reused entry as refused answered a refund")
+	}
 	want.Entries[0] = listenerwire.CatchupBudgetEntry{KeyDigest: record.Entries[0].KeyDigest, Instance: instance, ChargedMadeMicros: &made}
-	msg, stored, ttl := r.written(senderA)
-	if condition := msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader); msg.Sequence <= written || condition != strconv.FormatUint(written, 10) {
-		t.Fatalf("the budget's write is at %d conditional on %q, want a write after %d conditional on it", msg.Sequence, condition, written)
-	}
-	if !bytes.Equal(msg.Data, encode(t, want)) {
-		t.Errorf("the budget stored a record of %d bytes other than the largest record with its open entry charged", len(msg.Data))
-	}
-	if len(msg.Data) > 966050 || ttl != 4*time.Second || msg.Header.Get(jetstream.MsgIDHeader) != "" {
-		t.Errorf("the largest record stored in %d bytes with the TTL %v and the Nats-Msg-Id %q, want at most 966,050 bytes, 4s and none", len(msg.Data), ttl, msg.Header.Get(jetstream.MsgIDHeader))
-	}
-	t.Logf("the budget stored %d entries in %d bytes", len(stored.Entries), len(msg.Data))
+	storedAs("its reused entry charged", written, want)
 }
 
 // A settle that comes after its reservation's record expired and the publication was reserved
@@ -436,10 +448,12 @@ func TestAStoppedSendersRecordStaysTwoRefillTimes(t *testing.T) {
 // first lands at 1, its acknowledgement coming after catch-up stopped waiting for it, and the
 // resend is refused; the read after that refusal finds the entry the first attempt stored and
 // reuses it as it reuses any entry it finds, only once a write conditional on 1 commits with the
-// entry still in it, so the record ends at 2. In the other only the first is held, so the resend
-// lands at 1 and is the record, and the first, released after the answer, is refused. The
-// operator's subscriptions see each attempt and the stream's answer to the second, which no caller
-// waits for, so the test reads the record once that refusal has come.
+// entry still in it, so the record ends at 2, and leaves that entry, its own, open and not marked
+// reused. In the other only the first is held, so the resend lands at 1 and is the record, and the
+// first, released after the answer, is refused. The operator's subscriptions see each attempt and
+// the stream's answer to the second, which no caller waits for, so the test reads the record once
+// that refusal has come. In each row the reservation's settle as refused then gives the message
+// back.
 func TestALostBudgetWriteAcknowledgementStoresOneWrite(t *testing.T) {
 	for _, row := range []struct {
 		name        string
@@ -561,7 +575,13 @@ func TestALostBudgetWriteAcknowledgementStoresOneWrite(t *testing.T) {
 			want := []listenerwire.CatchupBudgetEntry{{KeyDigest: keyOf(t, senderA, request.PublicationID), Instance: answer.Result.Instance}}
 			condition := msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader)
 			if msg.Sequence != row.at || condition != row.condition || record.Balance != 1 || len(record.Entries) != 1 || record.Entries[0].KeyDigest != want[0].KeyDigest || record.Entries[0].Instance != want[0].Instance || record.Entries[0].OpenMadeMicros == nil {
-				t.Errorf("the record is at %d, written conditional on %q, with the balance %d and the entries %+v, want it at %d, conditional on %s, with the balance 1 and the answered reservation open", msg.Sequence, condition, record.Balance, record.Entries, row.at, row.condition)
+				t.Errorf("the record is at %d, written conditional on %q, with the balance %d and the entries %+v, want it at %d, conditional on %s, with the balance 1 and the answered reservation open and not marked reused", msg.Sequence, condition, record.Balance, record.Entries, row.at, row.condition)
+			}
+			if !s.settle(request.PublicationID, answer.Result.Instance, listenerwire.CatchupSettleRefused) {
+				t.Errorf("the settle as refused of the reservation whose own entry it found answered no refund")
+			}
+			if balance, entries := r.balance(senderA); balance != 2 || len(entries) != 0 {
+				t.Errorf("after the settle as refused the record holds the balance %d and the entries %+v, want 2 and none", balance, entries)
 			}
 		})
 	}

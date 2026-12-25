@@ -444,10 +444,13 @@ func catchupOutcome(refusal *listenerwire.CatchupRefusal) guardOutcome {
 	return out
 }
 
-// eachGuardRow runs test once for each row, as a subtest named by the row's name or else its kind,
-// each on a fresh rig and seam.
-func eachGuardRow(t *testing.T, test func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase)) {
+// eachGuardRow runs test once for each row whose caller is caller, as a subtest named by the row's
+// name or else its kind, each on a fresh rig and seam.
+func eachGuardRow(t *testing.T, caller bool, test func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase)) {
 	for _, row := range guardRows {
+		if row.caller != caller {
+			continue
+		}
 		t.Run(cmp.Or(row.name, row.kind), func(t *testing.T) {
 			seam := &guardSeam{}
 			r, a, clock := guardRig(t, seam)
@@ -640,6 +643,14 @@ func resentByItsSender(t *testing.T, seam *guardSeam, c guardCase, script []guar
 	}
 }
 
+func TestEveryExpectEmptyWriteOfARequestStoresNothingOnAnUnreadableSubject(t *testing.T) {
+	storesNothingOnAnUnreadableSubject(t, true)
+}
+
+func TestEveryExpectEmptyWriteOfAPassOrANoticeStoresNothingOnAnUnreadableSubject(t *testing.T) {
+	storesNothingOnAnUnreadableSubject(t, false)
+}
+
 // Each expect-empty write of catch-up reads its subject at the stream's leader before it writes. On
 // a subject the leader lists at both listings and whose last message it finds at neither of its
 // two reads, a record it cannot read, the write stores nothing, and the replica counts the subject
@@ -649,8 +660,8 @@ func resentByItsSender(t *testing.T, seam *guardSeam, c guardCase, script []guar
 // generation key's subject is unreadable, the pass still takes each step its order puts after that
 // read, so a due context it meets after it is collected. The notice, whose record is durable, is
 // sent again by its own sender through the guard, and lands once the leader reads the subject.
-func TestEveryExpectEmptyWriteStoresNothingOnAnUnreadableSubject(t *testing.T) {
-	eachGuardRow(t, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
+func storesNothingOnAnUnreadableSubject(t *testing.T, caller bool) {
+	eachGuardRow(t, caller, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
 		counted, _ := unreadableSeries(t, a.service, row.stream)
 		before := streamLast(t, r, row.stream)
 		script := []guardStep{listedAnswer(c.subject), noMessageAnswer, listedAnswer(c.subject), noMessageAnswer}
@@ -686,10 +697,18 @@ func TestEveryExpectEmptyWriteStoresNothingOnAnUnreadableSubject(t *testing.T) {
 	})
 }
 
+func TestEveryExpectEmptyWriteOfARequestWritesAtZeroOnAnUnlistedSubject(t *testing.T) {
+	writesAtZeroOnAnUnlistedSubject(t, true)
+}
+
+func TestEveryExpectEmptyWriteOfAPassOrANoticeWritesAtZeroOnAnUnlistedSubject(t *testing.T) {
+	writesAtZeroOnAnUnlistedSubject(t, false)
+}
+
 // On a subject the leader does not list, each expect-empty write writes once, expecting the
 // subject's last sequence to be 0, and counts nothing.
-func TestEveryExpectEmptyWriteWritesAtZeroOnAnUnlistedSubject(t *testing.T) {
-	eachGuardRow(t, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
+func writesAtZeroOnAnUnlistedSubject(t *testing.T, caller bool) {
+	eachGuardRow(t, caller, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
 		before := streamLast(t, r, row.stream)
 		if outcome := c.act(t); outcome.refused != "" {
 			t.Fatalf("the caller of kind %s was answered %+v, want its write done", row.kind, outcome)
@@ -702,10 +721,18 @@ func TestEveryExpectEmptyWriteWritesAtZeroOnAnUnlistedSubject(t *testing.T) {
 	})
 }
 
+func TestEveryExpectEmptyWriteOfARequestWritesAtTheMarkersRevision(t *testing.T) {
+	writesAtTheMarkersRevision(t, true)
+}
+
+func TestEveryExpectEmptyWriteOfAPassOrANoticeWritesAtTheMarkersRevision(t *testing.T) {
+	writesAtTheMarkersRevision(t, false)
+}
+
 // On a subject whose last message is a delete marker, each expect-empty write writes once,
 // expecting the subject's last sequence to be the marker's.
-func TestEveryExpectEmptyWriteWritesAtTheMarkersRevision(t *testing.T) {
-	eachGuardRow(t, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
+func writesAtTheMarkersRevision(t *testing.T, caller bool) {
+	eachGuardRow(t, caller, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
 		marker := markSubject(t, r, row.stream, c.subject)
 		if outcome := c.act(t); outcome.refused != "" {
 			t.Fatalf("the caller of kind %s was answered %+v, want its write done", row.kind, outcome)
@@ -715,11 +742,19 @@ func TestEveryExpectEmptyWriteWritesAtTheMarkersRevision(t *testing.T) {
 	})
 }
 
+func TestEveryExpectEmptyWriteOfARequestWritesAtZeroWhenTheLastMessageLeftBetweenReads(t *testing.T) {
+	writesAtZeroWhenTheLastMessageLeftBetweenReads(t, true)
+}
+
+func TestEveryExpectEmptyWriteOfAPassOrANoticeWritesAtZeroWhenTheLastMessageLeftBetweenReads(t *testing.T) {
+	writesAtZeroWhenTheLastMessageLeftBetweenReads(t, false)
+}
+
 // A subject whose last message leaves between the guard's first listing and its read of the
 // message, as one that ages out does, leaves the leader's index: the guard's second listing finds
 // it no more, and the write writes at 0, counting nothing.
-func TestEveryExpectEmptyWriteWritesAtZeroWhenTheLastMessageLeftBetweenReads(t *testing.T) {
-	eachGuardRow(t, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
+func writesAtZeroWhenTheLastMessageLeftBetweenReads(t *testing.T, caller bool) {
+	eachGuardRow(t, caller, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
 		before := streamLast(t, r, row.stream)
 		seam.arm(c.subject, listedAnswer(c.subject), noMessageAnswer, notListedAnswer)
 		if outcome := c.act(t); outcome.refused != "" {
@@ -733,14 +768,22 @@ func TestEveryExpectEmptyWriteWritesAtZeroWhenTheLastMessageLeftBetweenReads(t *
 	})
 }
 
+func TestEveryExpectEmptyWriteOfARequestAnswersExistsWhenACreateRacesTheFourthRead(t *testing.T) {
+	answersExistsWhenACreateRacesTheFourthRead(t, true)
+}
+
+func TestEveryExpectEmptyWriteOfAPassOrANoticeAnswersExistsWhenACreateRacesTheFourthRead(t *testing.T) {
+	answersExistsWhenACreateRacesTheFourthRead(t, false)
+}
+
 // Another writer's create that lands after the guard's third read is found by its fourth: the
 // write writes nothing over it and counts nothing, and its caller takes the key as stored. Each
 // kind that answers a caller goes on from the value it found. The pass takes the generation key as
 // stored and stores nothing more for it, and its fallback sync waits for the sync it found and puts
 // none of its own, so the due head written before that sync is collected in the pass. The notice
 // is sent again conditional on the value's sequence, and lands once.
-func TestEveryExpectEmptyWriteAnswersExistsWhenACreateRacesTheFourthRead(t *testing.T) {
-	eachGuardRow(t, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
+func answersExistsWhenACreateRacesTheFourthRead(t *testing.T, caller bool) {
+	eachGuardRow(t, caller, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
 		var raced uint64
 		var raceErr error
 		race := guardStep{before: func() { raced, raceErr = createOn(r, row.stream, c.subject, c.racer) }}
@@ -804,12 +847,20 @@ func TestAFallbackSyncWhoseCreateTheGuardLeavesUnknownIsSentOnceMore(t *testing.
 	}
 }
 
+func TestNoExpectEmptyWriteOfARequestMakesMoreThanFourLeaderRequestsOrADirectGet(t *testing.T) {
+	makesNoMoreThanFourLeaderRequestsOrADirectGet(t, true)
+}
+
+func TestNoExpectEmptyWriteOfAPassOrANoticeMakesMoreThanFourLeaderRequestsOrADirectGet(t *testing.T) {
+	makesNoMoreThanFourLeaderRequestsOrADirectGet(t, false)
+}
+
 // A guard sends at most four requests, each answered by the stream's leader, before its write, and
 // none before it: no direct get, which any copy answers. A write over a marker whose first read of
 // the message finds nothing sends all four, and the subject holds only the marker when the guard
 // first reads it.
-func TestNoExpectEmptyWriteMakesMoreThanFourLeaderRequestsOrADirectGet(t *testing.T) {
-	eachGuardRow(t, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
+func makesNoMoreThanFourLeaderRequestsOrADirectGet(t *testing.T, caller bool) {
+	eachGuardRow(t, caller, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
 		marker := markSubject(t, r, row.stream, c.subject)
 		var early string
 		seam.mu.Lock()

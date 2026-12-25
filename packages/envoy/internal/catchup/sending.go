@@ -3,7 +3,6 @@ package catchup
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -19,8 +18,6 @@ import (
 )
 
 const LeaseEventsSeries = "envoy_catchup_lease_events_total"
-
-const sendingUserInfo = "$SYS.REQ.USER.INFO"
 
 type sendingLease struct {
 	mu          sync.Mutex
@@ -156,7 +153,7 @@ func (s *Service) dialSending(ctx context.Context) (*sendingConn, error) {
 		c.close()
 		return nil, context.Canceled
 	}
-	gate := s.hubGate(natsversion.ServiceCatchUp, client.Connection)
+	gate := s.hubGate(natsversion.ServiceCatchUp, client)
 	if err := gate.Serving(ctx); err != nil {
 		c.close()
 		return nil, err
@@ -200,46 +197,16 @@ func sendingLead(life time.Duration) time.Duration {
 func (c *sendingConn) readExpiry(ctx context.Context, life time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, min(requestWait, life))
 	defer cancel()
-	conn := c.client.Connection()
-	inbox := c.s.replyPrefix + "." + c.connection
-	before := conn.LastError()
-	sub, err := conn.SubscribeSync(inbox)
+	reply := c.s.replyPrefix + "." + c.connection
+	sent, remaining, err := c.client.UserExpiry(ctx, reply)
+	if errors.Is(err, bus.ErrReplyRefused) {
+		c.s.logger.Error("catch-up's sending connection cannot use its reply prefix", "identity", c.s.settings.Identity, "reply_prefix", reply, "error", err)
+	}
 	if err != nil {
 		return err
 	}
-	defer func() { _ = sub.Unsubscribe() }()
-	if err := c.client.Flush(ctx); err != nil {
-		return err
-	}
-	if after := conn.LastError(); after != nil && after != before {
-		c.s.logger.Error("catch-up's sending connection cannot use its reply prefix", "identity", c.s.settings.Identity, "reply_prefix", inbox, "error", after)
-		return after
-	}
-	sent := time.Now()
-	if err := conn.PublishRequest(sendingUserInfo, inbox, nil); err != nil {
-		return err
-	}
-	msg, err := sub.NextMsgWithContext(ctx)
-	if err != nil {
-		return err
-	}
-	var info struct {
-		Data struct {
-			Expires time.Duration `json:"expires"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(msg.Data, &info); err != nil {
-		return err
-	}
-	remaining := info.Data.Expires
 	if remaining <= 0 || remaining > life {
 		return fmt.Errorf("the sending user's expiry is %s, want above zero and at most %s", remaining, life)
-	}
-	if err := sub.Unsubscribe(); err != nil {
-		return err
-	}
-	if err := c.client.Flush(ctx); err != nil {
-		return err
 	}
 	end := sent.Add(remaining - sendingLead(remaining))
 	c.endMu.Lock()

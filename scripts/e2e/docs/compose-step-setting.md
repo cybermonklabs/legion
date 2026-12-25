@@ -12,14 +12,8 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   bash scripts/e2e/compose-step-setting.sh     # → "compose step setting e2e: PASS in <n>s", exit 0
 ```
 
-On a GitHub-hosted runner, at a pushed branch (the [hosted runner guide](github-hosted-runner.md#proof-scripts)):
-
-```sh
-gh workflow run e2e.yaml --ref <branch> -f script=compose-step-setting -f "request_id=$(uuidgen)"
-```
-
 It runs on a Linux x86-64 host with `docker` and its `compose` plugin, `go`, `git`, `jq`, `curl`, `python3` (for [`lib/held-port.py`](lib/held-port.md#libheld-portpy)) and `bash` 5.1 or newer, and with `sudo` and `apt` when PostgreSQL 18 is not installed.
-Its row in `.github/e2e-scripts.json` is `dispatch_only`: the list read holds a checkout's launchers to the table written for that checkout, so a launcher that a later change adds fails it until a row names it, and the proof is run at the head it judges.
+The list read holds a checkout's launchers to the table written for that checkout, so a launcher that a later change adds fails it until a row names it, and the proof is run at the head it judges.
 
 Each item below names an input and its default, then what it means.
 
@@ -43,7 +37,7 @@ The run's checks, in order:
 
 3. `acceptance-rig` starts PostgreSQL in a container with `start_docker_postgres`, builds `envoy-dispatch` with `-tags testhooks` as `single-node-acceptance.sh` does, and calls `start_scratch_dispatch` with `DISPATCH_NATS_DISABLED=1`, since no NATS and no Envoy listener run here; it starts no agent.
 
-4. `loadtest-stack` installs PostgreSQL 18 from PGDG when it is missing, with the pgvector and pg_textsearch 1.5.1 packages that `bazel/postgres/extensions.bzl` pins, checked against their sums, and PGDG's key checked against the sum `.github/docker/browser.Dockerfile` pins.
+4. `loadtest-stack` installs PostgreSQL 18 from PGDG when it is missing, with the pgvector and pg_textsearch 1.5.1 packages that `bazel/postgres/extensions.bzl` pins, checked against their sums, and PGDG's key checked against the sum `packages/daemon/docker/worker.Dockerfile` pins.
    It then runs `stack.sh setup` and `stack.sh start`, makes an empty `dispatch_seed` database in the stack's PostgreSQL, migrates it with the stack's own `envoy-dispatch migrate`, and runs `stack.sh reset`, which installs the commit trigger on a copy of that template and starts Dispatch from it, as each load-test step does.
    The migrated empty template stands in for `stack.sh seed`, whose writes take tens of minutes and have no bearing on the server's start.
 

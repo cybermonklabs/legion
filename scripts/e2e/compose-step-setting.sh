@@ -187,10 +187,10 @@ install_postgres_18() {
     return
   fi
   [ "$(uname -m)" = x86_64 ] || fail "the extension packages this run installs are amd64's, and this machine is $(uname -m)"
-  key_sha=$(sed -n 's/^ARG PGDG_KEY_SHA256=//p' "$root/.github/docker/browser.Dockerfile")
+  key_sha=$(sed -n 's/^ARG PGDG_KEY_SHA256=//p' "$root/packages/daemon/docker/worker.Dockerfile")
   curl --retry 1 --retry-all-errors -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "$work/pgdg.asc"
   printf '%s  %s\n' "$key_sha" "$work/pgdg.asc" | sha256sum --check --strict --quiet ||
-    fail "PGDG's signing key is not the one .github/docker/browser.Dockerfile pins"
+    fail "PGDG's signing key is not the one packages/daemon/docker/worker.Dockerfile pins"
   sudo install -d /usr/share/postgresql-common/pgdg /etc/postgresql-common
   sudo install -m 0644 "$work/pgdg.asc" /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
   echo 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.conf >/dev/null

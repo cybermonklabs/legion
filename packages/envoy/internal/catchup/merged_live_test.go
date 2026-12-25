@@ -720,10 +720,8 @@ func newCVisible(t *testing.T) *cVisible {
 //
 // Each further subtest runs on a rig of its own. The newest copy names an identity of ENVOY_CONTROL
 // that is not current, after ENVOY_CONTROL takes another, and C is hidden (stale_control_identity);
-// the same for ENVOY_NOTIFICATIONS, restored in place under another identity
-// (stale_notifications_identity); a pass record stored alone in ENVOY_NOTIFICATIONS that names C
-// public, with no copy in ENVOY_CONTROL, hides C (no_copy); and a newest copy that names no
-// visibility for C hides it, though the copy before it names C public (older_copy_not_taken).
+// and the same for ENVOY_NOTIFICATIONS, restored in place under another identity
+// (stale_notifications_identity).
 func TestOriginVisibilityIsFreshAgainstTheNewestStoredMessage(t *testing.T) {
 	t.Run("covered stored time", func(t *testing.T) {
 		v := newVisibilityCase(t)
@@ -790,7 +788,13 @@ func TestOriginVisibilityIsFreshAgainstTheNewestStoredMessage(t *testing.T) {
 			t.Errorf("with the newest copy naming an identity of %s that is not current, N's merged view handled %v, want the copy of A %d alone, not the copy of C %d", bus.Stream, got, cv.listed, cv.fresh)
 		}
 	})
+}
 
+// A project's visibility comes from the newest copy in ENVOY_CONTROL alone, each case on a rig of
+// its own: a pass record stored alone in ENVOY_NOTIFICATIONS that names C public, with no copy in
+// ENVOY_CONTROL, hides C (no_copy); and a newest copy that names no visibility for C hides it,
+// though the copy before it names C public (older_copy_not_taken).
+func TestOriginVisibilityComesFromTheNewestCopyAlone(t *testing.T) {
 	t.Run("no copy", func(t *testing.T) {
 		v := newVisibilityCase(t)
 		listed := v.direct(visibilityListed)

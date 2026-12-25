@@ -147,6 +147,14 @@ func (s *Service) readProfile(ctx context.Context, sid string) (profileGate, err
 	return profileGate{moved: true, transferID: transferID, place: reading.NewestMove.Place}, nil
 }
 
+// TransferLatchWrittenBackSeries counts the activation latches that a committing registration of a
+// moved session wrote back from its activated transfer key, where the slot record it read before
+// its batch held no latch or one below the move's place in the chain, also where the commit's answer
+// is lost: each a latch that envoy_context_records restored without envoy_transfers, or
+// envoy_transfers restored to before the key's end after the collector deleted the slot record,
+// left missing. It alerts at its first count.
+const TransferLatchWrittenBackSeries = "envoy_catchup_transfer_latch_written_back_total"
+
 // activation is what a registration that activates a transfer takes from it: the head's
 // activation member, the transfer id, start and floor_unknown of the open transfer key, which the
 // registration's record and answer carry; the subjects of the transfer's topic keys, which the
@@ -172,59 +180,82 @@ func latchHolds(latch *listenerwire.CatchupSlotLatch, place uint64) bool {
 // and answers the activation the registration makes, nil for an ordinary registration, or the
 // refusal. A key that is missing, or that holds another transfer id, is refused transfer_pending
 // and raises the alert: the counter envoy_catchup_transfer_key_missing_total and an error log naming
-// the session. Under prepared, committed and aborted the registration is refused transfer_pending;
-// under activated it is ordinary, whatever records of the session have expired; under open whose
-// source_stream is not the digest of ENVOY_NOTIFICATIONS' identity now (native.TransferDigest) it is
-// refused transfer_pending; under open with that digest it is ordinary where the slot record's
-// latch holds the move's place back (latchHolds), and otherwise the activation, whose latch names
-// the transfer at that place: the start and floor_unknown are the key's, and the followed subjects
+// the session. Under prepared, committed and aborted the registration is refused transfer_pending.
+// Under activated it is ordinary, whatever records of the session have expired, where the slot
+// record's latch holds the newest move's place in the chain (latchHolds), whatever the key's own
+// transition place; otherwise a key at that place has the registration write the latch back, and a
+// key at another place is refused transfer_pending and raises the same alert. Under open whose
+// source_stream is not the digest of
+// ENVOY_NOTIFICATIONS' identity now (native.TransferDigest) it is refused transfer_pending; under
+// open with that digest it is ordinary where the slot record's latch holds the move's place back
+// (latchHolds), a key whose place is not that place is refused transfer_pending with the same
+// alert, and otherwise it is the activation, whose latch names the transfer at that place: the
+// start and floor_unknown are the key's, and the followed subjects
 // those of the transfer's topic keys (transferTopics), refused too_many_topics past
 // listenerwire.CatchupTopicsMax. An activation reads the transfer key, the listing of its topic keys
 // and each topic key in answers that name one last sequence of envoy_transfers, read before and
 // after them, and reads them all again where a write landed among them.
 func (s *Service) admitTransfer(ctx context.Context, conn *bus.Client, sid string, gate profileGate, slots listenerwire.CatchupSlotRecord) (*activation, error) {
+	activated, _, err := s.transferGate(ctx, conn, sid, gate, slots)
+	return activated, err
+}
+
+func (s *Service) transferGate(ctx context.Context, conn *bus.Client, sid string, gate profileGate, slots listenerwire.CatchupSlotRecord) (*activation, *listenerwire.CatchupSlotLatch, error) {
 	for {
 		before, err := conn.StreamStatus(ctx, transfersStream, "")
 		if err != nil {
-			return nil, fmt.Errorf("read the state of %s: %w", transfersStream, err)
+			return nil, nil, fmt.Errorf("read the state of %s: %w", transfersStream, err)
 		}
 		key, held, err := s.transferKey(ctx, conn, sid)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !held || gate.transferID == "" || key.TransferID != gate.transferID || key.SessionID != sid {
 			s.transferKeyMissing.Inc()
 			s.logger.Error("catch-up holds a moved session's registration: its transfer key is missing or names another transfer than its newest move from legacy to native",
 				"session", sid, "transfer_id", gate.transferID, "key_held", held, "key_transfer_id", key.TransferID)
-			return nil, transferPendingRefusal()
+			return nil, nil, transferPendingRefusal()
+		}
+		if key.State != native.TransferActivated && key.State != native.TransferOpen {
+			return nil, nil, transferPendingRefusal()
+		}
+		var keyPlace uint64
+		if key.Commit != nil {
+			keyPlace = key.Commit.Transition.Place
 		}
 		if key.State == native.TransferActivated {
-			return nil, nil
-		}
-		if key.State != native.TransferOpen {
-			return nil, transferPendingRefusal()
+			if latchHolds(slots.Latch, gate.place) {
+				return nil, nil, nil
+			}
+			if keyPlace != gate.place {
+				return nil, nil, s.keyPlaceMismatch(sid, key.TransferID, keyPlace, gate.place)
+			}
+			return nil, &listenerwire.CatchupSlotLatch{Transfer: key.TransferID, Place: keyPlace}, nil
 		}
 		identity, err := s.notificationsIdentity(ctx, conn)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		source, err := native.TransferDigest(identity)
 		if err != nil {
-			return nil, fmt.Errorf("the digest of %s's identity: %w", bus.Stream, err)
+			return nil, nil, fmt.Errorf("the digest of %s's identity: %w", bus.Stream, err)
 		}
 		if key.SourceStream != source {
-			return nil, transferPendingRefusal()
+			return nil, nil, transferPendingRefusal()
 		}
 		if latchHolds(slots.Latch, gate.place) {
-			return nil, nil
+			return nil, nil, nil
+		}
+		if key.Commit == nil || keyPlace != gate.place {
+			return nil, nil, s.keyPlaceMismatch(sid, key.TransferID, keyPlace, gate.place)
 		}
 		followed, listing, err := s.transferTopics(ctx, conn, sid, key.TransferID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		after, err := conn.StreamStatus(ctx, transfersStream, "")
 		if err != nil {
-			return nil, fmt.Errorf("read the state of %s again: %w", transfersStream, err)
+			return nil, nil, fmt.Errorf("read the state of %s again: %w", transfersStream, err)
 		}
 		if listing.ID != before.ID || listing.LastSequence != before.LastSequence || after.ID != before.ID || after.LastSequence != before.LastSequence {
 			s.logger.Info("catch-up reads a session's transfer again: envoy_transfers took a write among its reads",
@@ -232,14 +263,21 @@ func (s *Service) admitTransfer(ctx context.Context, conn *bus.Client, sid strin
 			continue
 		}
 		if len(followed) > listenerwire.CatchupTopicsMax {
-			return nil, contextRule(native.ContextRefusalTooManyTopics)
+			return nil, nil, contextRule(native.ContextRefusalTooManyTopics)
 		}
 		return &activation{
 			transfer: listenerwire.CatchupHeadTransfer{ID: key.TransferID, Start: key.Commit.Start, FloorUnknown: key.Commit.FloorUnknown()},
 			followed: followed,
-			latch:    listenerwire.CatchupSlotLatch{Transfer: key.TransferID, Place: gate.place},
-		}, nil
+			latch:    listenerwire.CatchupSlotLatch{Transfer: key.TransferID, Place: keyPlace},
+		}, nil, nil
 	}
+}
+
+func (s *Service) keyPlaceMismatch(sid, transferID string, keyPlace, chainPlace uint64) error {
+	s.transferKeyMissing.Inc()
+	s.logger.Error("catch-up holds a moved session's registration: its transfer key's transition stands at another place than its newest move from legacy to native in the chain",
+		"session", sid, "transfer_id", transferID, "key_place", keyPlace, "chain_place", chainPlace)
+	return transferPendingRefusal()
 }
 
 // transferKey is session sid's transfer key (native.TransferKeySubject) as the leader of the

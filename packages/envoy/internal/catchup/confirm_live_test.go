@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -294,12 +293,12 @@ func TestNoConfirmationWhileTheHubCheckRefuses(t *testing.T) {
 	log := &confirmationLog{}
 	var refuse atomic.Bool
 	refuse.Store(true)
-	gate := func(service natsversion.Service, connections ...func() *natsgo.Conn) *bus.HubGate {
+	gate := func(service natsversion.Service, clients ...*bus.Client) *bus.HubGate {
 		rule := natsversion.HubRule{}
 		if refuse.Load() {
 			rule = natsversion.HubRule{General: true, Patched: []natsversion.HubBuild{{Version: "0.0.0", GitCommit: "refused"}}}
 		}
-		return bus.NewHubGateForTest(t, service, rule, connections...)
+		return bus.NewHubGateForTest(t, service, rule, clients...)
 	}
 	var ends recorder[string]
 	h := log.hooks(catchup.Hooks{PinnedEnded: func(cause string) { ends.add(cause) }})
@@ -325,71 +324,70 @@ func TestNoConfirmationWhileTheHubCheckRefuses(t *testing.T) {
 }
 
 // With a test's age of each read, a store names the newest copy read at least L + M before that
-// ENVOY_CONTROL still holds, and a store whose newest such read is younger stores nothing; on a
-// ENVOY_CONTROL whose MaxAge is scaled down, while copies that change no line keep coming, the
-// record goes on naming a copy that the stream holds.
-func TestTheStoreNamesACopyReadLPlusMBeforeAndStillHeld(t *testing.T) {
-	t.Run("newest_read_l_plus_m_before", func(t *testing.T) {
-		r := newRig(t, rigConfig{})
-		log := &confirmationLog{}
-		h := log.hooks(catchup.Hooks{WriterTurn: func(ctx context.Context) { <-ctx.Done() }})
-		a := r.launch("a", 0, replicaConfig{step: confirmationStepOff{}, hooks: h})
-		identity := r.writer.ControlIdentity()
+// ENVOY_CONTROL still holds, and a store whose newest such read is younger stores nothing.
+func TestTheStoreNamesTheNewestCopyReadLPlusMBefore(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	log := &confirmationLog{}
+	h := log.hooks(catchup.Hooks{WriterTurn: func(ctx context.Context) { <-ctx.Done() }})
+	a := r.launch("a", 0, replicaConfig{step: confirmationStepOff{}, hooks: h})
+	identity := r.writer.ControlIdentity()
+	r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, native.ProjectVisibilityPrivate, 20)}})
+	first := r.writer.LastCopy()
+	log.read(t, identity, first)
+	if err := catchup.ConfirmationTryForTest(testnats.Context(t), a.service); err != nil {
+		t.Fatal(err)
+	}
+	if record, _, stands := newestConfirmation(t, r); stands {
+		t.Fatalf("a try whose newest read is younger than L + M stored %+v", record)
+	}
+	catchup.AgeConfirmationReadsForTest(a.service, confirmationWait)
+	r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, native.ProjectVisibilityPrivate, 21)}})
+	second := r.writer.LastCopy()
+	log.read(t, identity, second)
+	if err := catchup.ConfirmationTryForTest(testnats.Context(t), a.service); err != nil {
+		t.Fatal(err)
+	}
+	if record, _, _ := newestConfirmation(t, r); record.Confirmed != first {
+		t.Fatalf("the record names %d, want %d, the newest copy read L + M before; %d was read since", record.Confirmed, first, second)
+	}
+	catchup.AgeConfirmationReadsForTest(a.service, confirmationWait)
+	if err := catchup.ConfirmationTryForTest(testnats.Context(t), a.service); err != nil {
+		t.Fatal(err)
+	}
+	if record, _, _ := newestConfirmation(t, r); record.Confirmed != second {
+		t.Fatalf("the record names %d, want %d once its read is L + M old", record.Confirmed, second)
+	}
+}
+
+// On a ENVOY_CONTROL whose MaxAge is scaled down, while copies that change no line keep coming,
+// the record goes on naming a copy that the stream holds.
+func TestTheStoreNamesACopyStillHeldPastTheMaxAge(t *testing.T) {
+	const maxAge = 8 * time.Second
+	r := newRig(t, rigConfig{store: func(store *topology.Store) {
+		if store.Name() == native.ControlStream {
+			store.Stream.MaxAge, store.Stream.Duplicates = maxAge, time.Second
+		}
+	}})
+	log := &confirmationLog{}
+	r.launch("a", 0, replicaConfig{step: confirmationStepOff{}, hooks: log.hooks(catchup.Hooks{})})
+	identity := r.writer.ControlIdentity()
+	var first uint64
+	for i := range 2 * int(maxAge/time.Second) {
 		r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, native.ProjectVisibilityPrivate, 20)}})
-		first := r.writer.LastCopy()
-		log.read(t, identity, first)
-		if err := catchup.ConfirmationTryForTest(testnats.Context(t), a.service); err != nil {
-			t.Fatal(err)
+		if i == 0 {
+			first = r.writer.LastCopy()
 		}
-		if record, _, stands := newestConfirmation(t, r); stands {
-			t.Fatalf("a try whose newest read is younger than L + M stored %+v", record)
-		}
-		catchup.AgeConfirmationReadsForTest(a.service, confirmationWait)
-		r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, native.ProjectVisibilityPrivate, 21)}})
-		second := r.writer.LastCopy()
-		log.read(t, identity, second)
-		if err := catchup.ConfirmationTryForTest(testnats.Context(t), a.service); err != nil {
-			t.Fatal(err)
-		}
-		if record, _, _ := newestConfirmation(t, r); record.Confirmed != first {
-			t.Fatalf("the record names %d, want %d, the newest copy read L + M before; %d was read since", record.Confirmed, first, second)
-		}
-		catchup.AgeConfirmationReadsForTest(a.service, confirmationWait)
-		if err := catchup.ConfirmationTryForTest(testnats.Context(t), a.service); err != nil {
-			t.Fatal(err)
-		}
-		if record, _, _ := newestConfirmation(t, r); record.Confirmed != second {
-			t.Fatalf("the record names %d, want %d once its read is L + M old", record.Confirmed, second)
-		}
-	})
-	t.Run("max_age", func(t *testing.T) {
-		const maxAge = 8 * time.Second
-		r := newRig(t, rigConfig{store: func(store *topology.Store) {
-			if store.Name() == native.ControlStream {
-				store.Stream.MaxAge, store.Stream.Duplicates = maxAge, time.Second
-			}
-		}})
-		log := &confirmationLog{}
-		r.launch("a", 0, replicaConfig{step: confirmationStepOff{}, hooks: log.hooks(catchup.Hooks{})})
-		identity := r.writer.ControlIdentity()
-		var first uint64
-		for i := range 2 * int(maxAge/time.Second) {
-			r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, native.ProjectVisibilityPrivate, 20)}})
-			if i == 0 {
-				first = r.writer.LastCopy()
-			}
-			log.read(t, identity, r.writer.LastCopy())
-			testwait.Span(t, time.Second, "the copies that change no line come one second apart, as fan-out's passes would")
-		}
-		if _, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), native.ControlStream, first); !errors.Is(err, bus.ErrNoMessage) {
-			t.Fatalf("the first copy has not aged out past the scaled MaxAge: %v", err)
-		}
-		record, _, stands := newestConfirmation(t, r)
-		if !stands {
-			t.Fatal("no record stands while copies keep coming")
-		}
-		requireHeldCopy(t, r, record)
-	})
+		log.read(t, identity, r.writer.LastCopy())
+		testwait.Span(t, time.Second, "the copies that change no line come one second apart, as fan-out's passes would")
+	}
+	if _, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), native.ControlStream, first); !errors.Is(err, bus.ErrNoMessage) {
+		t.Fatalf("the first copy has not aged out past the scaled MaxAge: %v", err)
+	}
+	record, _, stands := newestConfirmation(t, r)
+	if !stands {
+		t.Fatal("no record stands while copies keep coming")
+	}
+	requireHeldCopy(t, r, record)
 }
 
 // A replica that stores the record after a lower-revision copy names no copy below r's.
@@ -548,217 +546,245 @@ func confirmationNotificationsFull(t *testing.T) {
 // validation record is left alone; no record is stored; the later replica's own-mailbox read waits
 // under cause control_empty, in its gauge and its log line. A last copy brings a new witness and
 // serving back with no restart.
-func TestTheControlStoresAgeOutStopsServingAndConfirming(t *testing.T) {
-	const maxAge = 20 * time.Second
-	for _, validation := range []bool{false, true} {
-		t.Run(map[bool]string{false: "empty", true: "lone_validation"}[validation], func(t *testing.T) {
-			r := newRig(t, rigConfig{store: func(store *topology.Store) {
-				if store.Name() == native.ControlStream {
-					store.Stream.MaxAge, store.Stream.Duplicates = maxAge, time.Second
-				}
-			}})
-			r.cluster.Callout().SetSendingLife(confirmationLife)
-			log := &confirmationLog{}
-			var parkWriter atomic.Bool
-			writerParked, releaseWriter := make(chan struct{}, 1), make(chan struct{})
-			hooks := log.hooks(catchup.Hooks{WriterTurn: func(ctx context.Context) {
-				if parkWriter.Load() {
-					select {
-					case writerParked <- struct{}{}:
-					default:
-					}
-					select {
-					case <-releaseWriter:
-					case <-ctx.Done():
-					}
-				}
-			}})
-			a := r.start("a", 0, replicaConfig{hooks: hooks})
-			parkWriter.Store(true)
-			testwait.Receive(t, "the writer to park before the age-out fixture copy", writerParked)
-			n := r.client(1, r.publicContext(rigSession, closingListed))
-			r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: n.ctx, OriginSubject: contracts.AgentSubject(closingQ, rigSession), Data: []byte("Q's copy")})
-			r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingQ, native.ProjectVisibilityPublic, 20)}})
-			last := r.writer.LastCopy()
-			read := log.read(t, r.writer.ControlIdentity(), last)
-			free := limitStream(t, r, bus.Stream)
-			var validationSeq uint64
-			if validation {
-				held, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), native.ControlStream, last)
-				if err != nil {
-					t.Fatal(err)
-				}
-				testwait.Span(t, max(0, time.Until(held.Time.Add(maxAge-time.Second))), "the validation record goes in a second before the copy it names ages out, so it stands alone for nearly MaxAge")
-				validationSeq = r.writer.ValidationRecord(native.ControlPassSubject, last)
+func controlStoresAgeOut(t *testing.T, validation bool, maxAge time.Duration) {
+	r := newRig(t, rigConfig{store: func(store *topology.Store) {
+		if store.Name() == native.ControlStream {
+			store.Stream.MaxAge, store.Stream.Duplicates = maxAge, time.Second
+		}
+	}})
+	r.cluster.Callout().SetSendingLife(confirmationLife)
+	log := &confirmationLog{}
+	var parkWriter atomic.Bool
+	writerParked, releaseWriter := make(chan struct{}, 1), make(chan struct{})
+	hooks := log.hooks(catchup.Hooks{WriterTurn: func(ctx context.Context) {
+		if parkWriter.Load() {
+			select {
+			case writerParked <- struct{}{}:
+			default:
 			}
-			testwait.Until(t, "ENVOY_CONTROL's MaxAge to remove the last copy", func() (error, bool) {
-				_, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), native.ControlStream, last)
-				return err, errors.Is(err, bus.ErrNoMessage)
-			})
-			parkWriter.Store(false)
-			close(releaseWriter)
-			testwait.Until(t, "the running replica to serve nothing within L of the copy's age-out", func() (bool, bool) {
-				serving := catchup.ServingForTest(a.service)
-				return serving, !serving
-			})
-			if since := time.Since(read.at); since > maxAge+confirmationLife+time.Second {
-				t.Errorf("the running replica stopped %s after its read, later than the age-out plus L", since)
+			select {
+			case <-releaseWriter:
+			case <-ctx.Done():
 			}
-			logs := &logLines{}
-			b := r.launch("b", 1, replicaConfig{hooks: log.hooks(catchup.Hooks{}), logger: slog.New(slog.NewJSONHandler(logs, nil))})
-			if validation {
-				const lone = "catch-up read a validation record that names a message its stream no longer holds"
-				standing := func(what string) {
-					if _, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), native.ControlStream, validationSeq); err != nil {
-						t.Fatalf("the lone validation record no longer stands %s (%v), so the run shows nothing of it", what, err)
-					}
-				}
-				testwait.Until(t, "the later replica to read the lone validation record", func() (bool, bool) {
-					standing("before the later replica read it")
-					found := strings.Contains(logs.String(), lone)
-					return found, found
-				})
-				testwait.Span(t, confirmationLife, "a replica that never gets a witness shows it only by never serving")
-				if catchup.ServingForTest(b.service) || catchup.SendingClientForTest(b.service) != nil {
-					t.Fatal("a replica started after the age-out took the lone validation record as a found copy and got a sending connection")
-				}
-				standing("through the later replica's L")
-			} else {
-				testwait.Until(t, "the later replica to serve under an unknown visibility", func() (bool, bool) {
-					serving := catchup.ServingForTest(b.service)
-					return serving, serving
-				})
-				id := newRequestID()
-				n.send(own(id, 0))
-				answer, at := n.answerOf(id)
-				if frames := n.framesOf(id, at); len(frames) != 0 {
-					t.Errorf("the later replica sent %d frames of Q, whose visibility only an aged-out copy named", len(frames))
-				}
-				refusedUnavailable(t, "the own-mailbox read with no copy", id, answer)
-				if _, present := waitGauge(t, b, "own", "control_empty"); !present {
-					t.Error("the later replica's wait gauge shows no own-mailbox wait under cause control_empty")
-				}
-				if !strings.Contains(logs.String(), `"cause":"control_empty"`) {
-					t.Error("the later replica's wait logged no cause control_empty")
-				}
-			}
-			for _, event := range log.stores.all() {
-				t.Errorf("a record was published with the newest copy aged out: %+v", event)
-			}
-			free()
-			r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingQ, native.ProjectVisibilityPublic, 21)}})
-			testwait.Until(t, "a new witness and serving on both replicas after a new copy", func() (bool, bool) {
-				serving := catchup.ServingForTest(a.service) && catchup.ServingForTest(b.service)
-				return serving, serving
-			})
-		})
+		}
+	}})
+	a := r.start("a", 0, replicaConfig{hooks: hooks})
+	parkWriter.Store(true)
+	testwait.Receive(t, "the writer to park before the age-out fixture copy", writerParked)
+	n := r.client(1, r.publicContext(rigSession, closingListed))
+	r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: n.ctx, OriginSubject: contracts.AgentSubject(closingQ, rigSession), Data: []byte("Q's copy")})
+	r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingQ, native.ProjectVisibilityPublic, 20)}})
+	last := r.writer.LastCopy()
+	read := log.read(t, r.writer.ControlIdentity(), last)
+	free := limitStream(t, r, bus.Stream)
+	var validationSeq uint64
+	if validation {
+		held, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), native.ControlStream, last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testwait.Span(t, max(0, time.Until(held.Time.Add(maxAge-time.Second))), "the validation record goes in a second before the copy it names ages out, so it stands alone for nearly MaxAge")
+		validationSeq = r.writer.ValidationRecord(native.ControlPassSubject, last)
 	}
+	testwait.Until(t, "ENVOY_CONTROL's MaxAge to remove the last copy", func() (error, bool) {
+		_, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), native.ControlStream, last)
+		return err, errors.Is(err, bus.ErrNoMessage)
+	})
+	parkWriter.Store(false)
+	close(releaseWriter)
+	testwait.Until(t, "the running replica to serve nothing within L of the copy's age-out", func() (bool, bool) {
+		serving := catchup.ServingForTest(a.service)
+		return serving, !serving
+	})
+	if since := time.Since(read.at); since > maxAge+confirmationLife+time.Second {
+		t.Errorf("the running replica stopped %s after its read, later than the age-out plus L", since)
+	}
+	logs := &logLines{}
+	b := r.launch("b", 1, replicaConfig{hooks: log.hooks(catchup.Hooks{}), logger: slog.New(slog.NewJSONHandler(logs, nil))})
+	if validation {
+		const lone = "catch-up read a validation record that names a message its stream no longer holds"
+		standing := func(what string) {
+			if _, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), native.ControlStream, validationSeq); err != nil {
+				t.Fatalf("the lone validation record no longer stands %s (%v), so the run shows nothing of it", what, err)
+			}
+		}
+		testwait.Until(t, "the later replica to read the lone validation record", func() (bool, bool) {
+			standing("before the later replica read it")
+			found := strings.Contains(logs.String(), lone)
+			return found, found
+		})
+		testwait.Span(t, confirmationLife, "a replica that never gets a witness shows it only by never serving")
+		if catchup.ServingForTest(b.service) || catchup.SendingClientForTest(b.service) != nil {
+			t.Fatal("a replica started after the age-out took the lone validation record as a found copy and got a sending connection")
+		}
+		standing("through the later replica's L")
+	} else {
+		testwait.Until(t, "the later replica to serve under an unknown visibility", func() (bool, bool) {
+			serving := catchup.ServingForTest(b.service)
+			return serving, serving
+		})
+		id := newRequestID()
+		n.send(own(id, 0))
+		answer, at := n.answerOf(id)
+		if frames := n.framesOf(id, at); len(frames) != 0 {
+			t.Errorf("the later replica sent %d frames of Q, whose visibility only an aged-out copy named", len(frames))
+		}
+		refusedUnavailable(t, "the own-mailbox read with no copy", id, answer)
+		if _, present := waitGauge(t, b, "own", "control_empty"); !present {
+			t.Error("the later replica's wait gauge shows no own-mailbox wait under cause control_empty")
+		}
+		if !strings.Contains(logs.String(), `"cause":"control_empty"`) {
+			t.Error("the later replica's wait logged no cause control_empty")
+		}
+	}
+	for _, event := range log.stores.all() {
+		t.Errorf("a record was published with the newest copy aged out: %+v", event)
+	}
+	free()
+	r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingQ, native.ProjectVisibilityPublic, 21)}})
+	testwait.Until(t, "a new witness and serving on both replicas after a new copy", func() (bool, bool) {
+		serving := catchup.ServingForTest(a.service) && catchup.ServingForTest(b.service)
+		return serving, serving
+	})
+}
+
+// Case (s)'s first run, in which the newest copy's age-out leaves the pass subject empty.
+func TestTheControlStoresAgeOutToAnEmptySubjectStopsServingAndConfirming(t *testing.T) {
+	controlStoresAgeOut(t, false, 8*time.Second)
+}
+
+// Case (s)'s second run, in which the newest copy's age-out leaves a lone validation record, which
+// stands through the later replica's start and its L.
+func TestTheControlStoresAgeOutToALoneValidationRecordStopsServingAndConfirming(t *testing.T) {
+	controlStoresAgeOut(t, true, 12*time.Second)
 }
 
 // A bad record must itself stop the held send, rather than lease retirement: each row starts its
 // request just after a fresh L=3s sending connection becomes usable and requires that exact
 // connection to remain usable through the bad-record read and until release.
-func TestAnUnknownOrUndecodableConfirmationStopsTheReplica(t *testing.T) {
+func badConfirmationStopsTheReplica(t *testing.T, record string, path closingPath) {
 	const life = confirmationLife
+	c := newConfirmationSendCase(t, path, life)
+	ingress := recordConfirmationIngress(t, c.r)
+	log := &confirmationLog{}
+	held := newHeldSend()
+	var parked atomic.Bool
+	atWriter := make(chan struct{}, 1)
+	hooks := log.hooks(catchup.Hooks{HandoverHeld: held.hook, WriterTurn: func(ctx context.Context) {
+		if parked.Load() {
+			select {
+			case atWriter <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+		}
+	}})
+	c.serve(hooks, catchup.ReadBoundSetting+"=60s")
+	parked.Store(true)
+	testwait.Receive(t, "the writer to park before the single explicit bad-record read", atWriter)
+	c.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, native.ProjectVisibilityPublic, 11)}})
+	public := c.r.writer.LastCopy()
+	log.read(t, c.r.writer.ControlIdentity(), public)
+	requireApplied(t, c.a, c.r.writer.ControlIdentity(), public)
+	catchup.AgeConfirmationReadsForTest(c.a.service, confirmationWait)
+	previous := catchup.SendingClientForTest(c.a.service)
+	sender := testwait.Until(t, "a fresh witnessed L=3s sender before the causal held-send test", func() (*bus.Client, bool) {
+		current := catchup.SendingClientForTest(c.a.service)
+		return current, current != nil && current != previous && catchup.ConfirmationSenderUsableForTest(c.a.service, current)
+	})
+	readCtx, endRead := context.WithCancel(testnats.Context(t))
+	defer endRead()
+	held.armed.Store(true)
+	sent := c.sendRead(readCtx)
+	checked := testwait.Receive(t, "a content send checked before the bad record to wait", held.entered)
+	requireCheckedPublicContent(t, c, checked)
+	if current := catchup.SendingClientForTest(c.a.service); current != sender {
+		t.Fatal("the request selected a different lease before reaching its held-send seam")
+	}
+	stores := len(log.stores.all())
+	badAt := time.Now()
+	if _, err := c.r.js.Publish(testnats.Context(t), native.CatchupVisibilitySubject, []byte(record)); err != nil {
+		t.Fatal(err)
+	}
+	if err := catchup.ConfirmationTryForTest(testnats.Context(t), c.a.service); err != nil {
+		t.Fatal(err)
+	}
+	witness := lastSequenceOn(t, c.r, native.CatchupWitnessSubject)
+	dials := len(c.r.cluster.Callout().Requests())
+	if !catchup.ConfirmationSenderUsableForTest(c.a.service, sender) {
+		t.Fatal("the causal fixture lost or retired its fresh L=3s lease before release; the bad-record gate was not isolated")
+	}
+	close(held.release)
+	recorder := httptest.NewRecorder()
+	c.a.service.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Errorf("/readyz answers %d after the bad record, want 503", recorder.Code)
+	}
+	requireNoAnswer(t, c.r, "after the bad record")
+	testwait.Span(t, life+time.Second, "no dial, witness or record follows the bad record, which only their absence past L shows")
+	for _, dial := range c.r.cluster.Callout().Requests()[dials:] {
+		if strings.HasPrefix(dial.Name, catchup.ServiceName+"-send") {
+			t.Errorf("the replica dialed a sending connection after the bad record: %+v", dial)
+		}
+	}
+	if after := lastSequenceOn(t, c.r, native.CatchupWitnessSubject); after != witness {
+		t.Errorf("the replica stored a witness after the bad record: %d, was %d", after, witness)
+	}
+	for _, event := range log.stores.all()[stores:] {
+		t.Errorf("the replica published a record: %+v", event)
+	}
+	if catchup.ServingForTest(c.a.service) || counter(t, c.a.service, catchup.SlotsHeldSeries) != 0 {
+		t.Error("the replica serves or holds a slot after the bad record")
+	}
+	if n := counter(t, c.a.service, catchup.RecordFormRefusedSeries); n != 1 {
+		t.Errorf("%s counts %d, want 1", catchup.RecordFormRefusedSeries, n)
+	}
+	// After the bad record the replica sends nothing, an answer to N's read included: once
+	// its stop under the drain limit has ended every handler it can send nothing more, and
+	// N's read ends there.
+	settings, err := catchup.ReadSettings(catchuptest.Environ(t, c.r.cluster, catchup.ReadBoundSetting+"=60s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopCtx, cancelStop := context.WithTimeout(testnats.Context(t), settings.DrainLimit)
+	defer cancelStop()
+	if err := c.a.service.Stop(stopCtx); err != nil {
+		t.Errorf("the stop of the replica after the bad record: %v", err)
+	}
+	endRead()
+	sent.requireUnanswered(t, c, "the read whose held send the bad record stopped")
+	requireNoContentIngress(t, c, ingress, badAt)
+}
+
+func badConfirmationsPart(t *testing.T, part, parts int) {
+	i := 0
 	for _, bad := range []struct{ name, record string }{
 		{"form_4", `{"form":4,"stream_id":"control","confirmed":1}`},
 		{"wrong_type", `{"form":3,"stream_id":7}`},
 	} {
 		for _, path := range closingPaths {
-			t.Run(bad.name+"/"+path.name, func(t *testing.T) {
-				c := newConfirmationSendCase(t, path, life)
-				ingress := recordConfirmationIngress(t, c.r)
-				log := &confirmationLog{}
-				held := newHeldSend()
-				var parked atomic.Bool
-				atWriter := make(chan struct{}, 1)
-				hooks := log.hooks(catchup.Hooks{HandoverHeld: held.hook, WriterTurn: func(ctx context.Context) {
-					if parked.Load() {
-						select {
-						case atWriter <- struct{}{}:
-						default:
-						}
-						<-ctx.Done()
-					}
-				}})
-				c.serve(hooks, catchup.ReadBoundSetting+"=60s")
-				parked.Store(true)
-				testwait.Receive(t, "the writer to park before the single explicit bad-record read", atWriter)
-				c.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, native.ProjectVisibilityPublic, 11)}})
-				public := c.r.writer.LastCopy()
-				read := log.read(t, c.r.writer.ControlIdentity(), public)
-				requireApplied(t, c.a, c.r.writer.ControlIdentity(), public)
-				testwait.Span(t, max(0, time.Until(read.at.Add(confirmationWait))), "the parked writer has an unconfirmed public copy old enough that its next store falls due")
-				previous := catchup.SendingClientForTest(c.a.service)
-				sender := testwait.Until(t, "a fresh witnessed L=3s sender before the causal held-send test", func() (*bus.Client, bool) {
-					current := catchup.SendingClientForTest(c.a.service)
-					return current, current != nil && current != previous && catchup.ConfirmationSenderUsableForTest(c.a.service, current)
-				})
-				readCtx, endRead := context.WithCancel(testnats.Context(t))
-				defer endRead()
-				held.armed.Store(true)
-				sent := c.sendRead(readCtx)
-				checked := testwait.Receive(t, "a content send checked before the bad record to wait", held.entered)
-				requireCheckedPublicContent(t, c, checked)
-				if current := catchup.SendingClientForTest(c.a.service); current != sender {
-					t.Fatal("the request selected a different lease before reaching its held-send seam")
-				}
-				stores := len(log.stores.all())
-				badAt := time.Now()
-				if _, err := c.r.js.Publish(testnats.Context(t), native.CatchupVisibilitySubject, []byte(bad.record)); err != nil {
-					t.Fatal(err)
-				}
-				if err := catchup.ConfirmationTryForTest(testnats.Context(t), c.a.service); err != nil {
-					t.Fatal(err)
-				}
-				witness := lastSequenceOn(t, c.r, native.CatchupWitnessSubject)
-				dials := len(c.r.cluster.Callout().Requests())
-				if !catchup.ConfirmationSenderUsableForTest(c.a.service, sender) {
-					t.Fatal("the causal fixture lost or retired its fresh L=3s lease before release; the bad-record gate was not isolated")
-				}
-				close(held.release)
-				recorder := httptest.NewRecorder()
-				c.a.service.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-				if recorder.Code != http.StatusServiceUnavailable {
-					t.Errorf("/readyz answers %d after the bad record, want 503", recorder.Code)
-				}
-				requireNoAnswer(t, c.r, "after the bad record")
-				testwait.Span(t, life+time.Second, "no dial, witness or record follows the bad record, which only their absence past L shows")
-				for _, dial := range c.r.cluster.Callout().Requests()[dials:] {
-					if strings.HasPrefix(dial.Name, catchup.ServiceName+"-send") {
-						t.Errorf("the replica dialed a sending connection after the bad record: %+v", dial)
-					}
-				}
-				if after := lastSequenceOn(t, c.r, native.CatchupWitnessSubject); after != witness {
-					t.Errorf("the replica stored a witness after the bad record: %d, was %d", after, witness)
-				}
-				for _, event := range log.stores.all()[stores:] {
-					t.Errorf("the replica published a record: %+v", event)
-				}
-				if catchup.ServingForTest(c.a.service) || counter(t, c.a.service, catchup.SlotsHeldSeries) != 0 {
-					t.Error("the replica serves or holds a slot after the bad record")
-				}
-				if n := counter(t, c.a.service, catchup.RecordFormRefusedSeries); n != 1 {
-					t.Errorf("%s counts %d, want 1", catchup.RecordFormRefusedSeries, n)
-				}
-				// After the bad record the replica sends nothing, an answer to N's read included: once
-				// its stop under the drain limit has ended every handler it can send nothing more, and
-				// N's read ends there.
-				settings, err := catchup.ReadSettings(catchuptest.Environ(t, c.r.cluster, catchup.ReadBoundSetting+"=60s"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				stopCtx, cancelStop := context.WithTimeout(testnats.Context(t), settings.DrainLimit)
-				defer cancelStop()
-				if err := c.a.service.Stop(stopCtx); err != nil {
-					t.Errorf("the stop of the replica after the bad record: %v", err)
-				}
-				endRead()
-				sent.requireUnanswered(t, c, "the read whose held send the bad record stopped")
-				requireNoContentIngress(t, c, ingress, badAt)
-			})
+			if i%parts == part-1 {
+				t.Run(bad.name+"/"+path.name, func(t *testing.T) { badConfirmationStopsTheReplica(t, bad.record, path) })
+			}
+			i++
 		}
 	}
+}
+
+func TestAnUnknownOrUndecodableConfirmationStopsTheReplicaPart1Of4(t *testing.T) {
+	badConfirmationsPart(t, 1, 4)
+}
+
+func TestAnUnknownOrUndecodableConfirmationStopsTheReplicaPart2Of4(t *testing.T) {
+	badConfirmationsPart(t, 2, 4)
+}
+
+func TestAnUnknownOrUndecodableConfirmationStopsTheReplicaPart3Of4(t *testing.T) {
+	badConfirmationsPart(t, 3, 4)
+}
+
+func TestAnUnknownOrUndecodableConfirmationStopsTheReplicaPart4Of4(t *testing.T) {
+	badConfirmationsPart(t, 4, 4)
 }
 
 // sentRead is N's read of a closingPaths row, sent with no wait for its answer: id names a queued
@@ -836,11 +862,21 @@ func lastSequenceOn(t *testing.T, r *rig, subject string) uint64 {
 // the next try finds the replica's own record and stores nothing. publish_dropped: the publish
 // never reaches the server, and the next try stores the same confirmed again, which the proxy
 // holds as a second publish. later_record_stands: another record of a later copy lands first, and
-// the try stores nothing. after_writer_hold: the callout's hold ends every connection and answers no
-// connect while the test stores a newer copy; after it, the record names the newer copy, no sooner
-// than L + M after the replica's read of it, and nothing names the record prepared before.
+// the try stores nothing.
 func TestAnUnansweredConfirmationIsStoredAgainOnlyWhereTheNewestRecordIsBelowIt(t *testing.T) {
-	for _, row := range []string{"ack_lost", "publish_dropped", "later_record_stands", "after_writer_hold"} {
+	unansweredConfirmation(t, "ack_lost", "publish_dropped", "later_record_stands")
+}
+
+// Case (63)'s after_writer_hold run, with the store's acknowledgement held back: the callout's hold
+// ends every connection and answers no connect while the test stores a newer copy; after it, the
+// record names the newer copy, no sooner than L + M after the replica's read of it, and nothing
+// names the record prepared before.
+func TestAnUnansweredConfirmationAfterAWriterHoldNamesOnlyTheNewerCopy(t *testing.T) {
+	unansweredConfirmation(t, "after_writer_hold")
+}
+
+func unansweredConfirmation(t *testing.T, rows ...string) {
+	for _, row := range rows {
 		t.Run(row, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			log := &confirmationLog{}
@@ -941,10 +977,10 @@ func TestAnUnansweredConfirmationIsStoredAgainOnlyWhereTheNewestRecordIsBelowIt(
 	}
 }
 
-// TestConfirmationPausedReplicaHelper is the replica of the stopped run of
-// TestAHeldSendReachesNoServerAfterTheConfirmation, in a process of its own, so a SIGSTOP stops its
-// own close of the sending connection as well as its held send, and only the server's expiry can
-// end that connection. It runs only as that run's helper.
+// TestConfirmationPausedReplicaHelper is the replica of a stopped run of case (c)
+// (confirmationStoppedProcess), in a process of its own, so a SIGSTOP stops its own close of the
+// sending connection as well as its held send, and only the server's expiry can end that
+// connection. It runs only as that run's helper.
 func TestConfirmationPausedReplicaHelper(t *testing.T) {
 	if os.Getenv("ENVOY_CONFIRMATION_HELPER") != "1" {
 		return
@@ -1022,45 +1058,69 @@ func TestConfirmationPausedReplicaHelper(t *testing.T) {
 	}
 }
 
+func confirmationReplicaCloses(t *testing.T, path closingPath) {
+	c := newConfirmationSendCase(t, path, confirmationLife)
+	ingress := recordConfirmationIngress(t, c.r)
+	log := &confirmationLog{}
+	held := newHeldSend()
+	var closed recorder[leaseSocket]
+	c.serve(log.hooks(catchup.Hooks{HandoverHeld: held.hook, SocketClosed: func(connection string, at time.Time) { closed.add(leaseSocket{connection, at}) }}), catchup.ReadBoundSetting+"=60s")
+	result := make(chan closingResult, 1)
+	held.armed.Store(true)
+	go func() { result <- path.start(c, c.n) }()
+	checked := testwait.Receive(t, "N's content send under the public copy to wait", held.entered)
+	requireCheckedPublicContent(t, c, checked)
+	admitted := c.r.cluster.Callout().Requests()
+	other := &confirmationLog{}
+	c.r.launch("b", 1, replicaConfig{step: confirmationStepOff{}, hooks: other.hooks(catchup.Hooks{})})
+	c.pass(native.ProjectVisibilityPrivate, 20)
+	seq, identity := c.r.writer.LastCopy(), c.r.writer.ControlIdentity()
+	stored, read := confirmedBy(t, identity, seq, log, other)
+	requireWaitedFrom(t, read, stored)
+	close(held.release)
+	got := testwait.Receive(t, "the read whose held send was released after the record", result)
+	if sent := c.content(got); len(sent) != 0 {
+		t.Fatalf("copies of P checked under the public copy reached N after the record: %v", sent)
+	}
+	requireLocalSendingCloses(t, &closed, admitted)
+	requireStoredRecord(t, c.r, stored)
+	requireNoContentIngress(t, c, ingress, stored.published)
+}
+
 // Case (c), for each row of closingPaths: a send of N's under the public copy is held between its
 // check and its hand-over; the pass record of r is stored, copy first; a replica stores the record
 // after its wait; the hook releases the send. It reaches no server: in the first run the replica
 // closed its connection before exp, and in the stopped run the replica's process is stopped at the
 // held send and resumed after the record, and its server closed the connection at expiry.
-func TestAHeldSendReachesNoServerAfterTheConfirmation(t *testing.T) {
+func heldSendsPart(t *testing.T, part, parts int) {
+	i := 0
 	for _, path := range closingPaths {
-		t.Run(path.name+"/replica_closes", func(t *testing.T) {
-			c := newConfirmationSendCase(t, path, confirmationLife)
-			ingress := recordConfirmationIngress(t, c.r)
-			log := &confirmationLog{}
-			held := newHeldSend()
-			var closed recorder[leaseSocket]
-			c.serve(log.hooks(catchup.Hooks{HandoverHeld: held.hook, SocketClosed: func(connection string, at time.Time) { closed.add(leaseSocket{connection, at}) }}), catchup.ReadBoundSetting+"=60s")
-			result := make(chan closingResult, 1)
-			held.armed.Store(true)
-			go func() { result <- path.start(c, c.n) }()
-			checked := testwait.Receive(t, "N's content send under the public copy to wait", held.entered)
-			requireCheckedPublicContent(t, c, checked)
-			admitted := c.r.cluster.Callout().Requests()
-			other := &confirmationLog{}
-			c.r.launch("b", 1, replicaConfig{step: confirmationStepOff{}, hooks: other.hooks(catchup.Hooks{})})
-			c.pass(native.ProjectVisibilityPrivate, 20)
-			seq, identity := c.r.writer.LastCopy(), c.r.writer.ControlIdentity()
-			stored, read := confirmedBy(t, identity, seq, log, other)
-			requireWaitedFrom(t, read, stored)
-			close(held.release)
-			got := testwait.Receive(t, "the read whose held send was released after the record", result)
-			if sent := c.content(got); len(sent) != 0 {
-				t.Fatalf("copies of P checked under the public copy reached N after the record: %v", sent)
+		for _, run := range []struct {
+			name string
+			run  func(*testing.T, closingPath)
+		}{{"replica_closes", confirmationReplicaCloses}, {"process_stopped", confirmationStoppedProcess}} {
+			if i%parts == part-1 {
+				t.Run(path.name+"/"+run.name, func(t *testing.T) { run.run(t, path) })
 			}
-			requireLocalSendingCloses(t, &closed, admitted)
-			requireStoredRecord(t, c.r, stored)
-			requireNoContentIngress(t, c, ingress, stored.published)
-		})
-		t.Run(path.name+"/process_stopped", func(t *testing.T) {
-			confirmationStoppedProcess(t, path)
-		})
+			i++
+		}
 	}
+}
+
+func TestAHeldSendReachesNoServerAfterTheConfirmationPart1Of4(t *testing.T) {
+	heldSendsPart(t, 1, 4)
+}
+
+func TestAHeldSendReachesNoServerAfterTheConfirmationPart2Of4(t *testing.T) {
+	heldSendsPart(t, 2, 4)
+}
+
+func TestAHeldSendReachesNoServerAfterTheConfirmationPart3Of4(t *testing.T) {
+	heldSendsPart(t, 3, 4)
+}
+
+func TestAHeldSendReachesNoServerAfterTheConfirmationPart4Of4(t *testing.T) {
+	heldSendsPart(t, 4, 4)
 }
 
 // confirmationStoppedProcess is the stopped run of case (c) for path: the serving replica runs in

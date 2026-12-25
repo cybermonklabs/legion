@@ -43,8 +43,8 @@ var (
 	refusedBuild  = natsversion.HubBuild{Version: "2.15.7", GitCommit: "9a8b7c6"}
 )
 
-// hubBuilds are the builds TestCatchupServesExactlyWhereTheSharedHubCheckPasses runs against, by
-// the name its subtests give each.
+// hubBuilds are the builds the TestCatchupServesExactlyWhereTheSharedHubCheckPasses tests run
+// against, by the name their subtests give each.
 var hubBuilds = []struct {
 	name  string
 	build natsversion.HubBuild
@@ -250,19 +250,18 @@ func (h *hubReplica) startCheck(t *testing.T) map[string]any {
 	return checks[0]
 }
 
-// Catch-up serves exactly where the shared hub check passes for service catch-up: over every
-// combination of General set or unset, a hold that names catch-up and fan-out, names only the role
-// service, or none, and a minimum set or unset, against servers that announce the listed patched
-// build, an unlisted build of its version, the minimum, a later release and a refused version, the
-// replica serves where v45's table says, which the shared check itself answers, and in each case
-// its log names each connection's build and the verdict, and envoy_catchup_start_waiting is 0.
-func TestCatchupServesExactlyWhereTheSharedHubCheckPasses(t *testing.T) {
+func servesWhereTheSharedCheckPasses(t *testing.T, part, parts int) {
 	r := newRig(t, rigConfig{})
 	setOrUnset := map[bool]string{true: "set", false: "unset"}
+	row := 0
 	for _, general := range []bool{false, true} {
 		for _, hold := range []string{"catchup", "role", "none"} {
 			for _, minimum := range []bool{false, true} {
 				for _, build := range hubBuilds {
+					row++
+					if row%parts != part%parts {
+						continue
+					}
 					name := fmt.Sprintf("general_%s_hold_%s_min_%s_%s", setOrUnset[general], hold, setOrUnset[minimum], build.name)
 					t.Run(name, func(t *testing.T) {
 						rule := hubRule(general, hold, minimum)
@@ -287,6 +286,36 @@ func TestCatchupServesExactlyWhereTheSharedHubCheckPasses(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Catch-up serves exactly where the shared hub check passes for service catch-up: over every
+// combination of General set or unset, a hold that names catch-up and fan-out, names only the role
+// service, or none, and a minimum set or unset, against servers that announce the listed patched
+// build, an unlisted build of its version, the minimum, a later release and a refused version, the
+// replica serves where v45's table says, which the shared check itself answers, and in each case
+// its log names each connection's build and the verdict, and envoy_catchup_start_waiting is 0.
+// The table's rows are dealt by their index into four parts, each a test on a rig of its own; this
+// is the first.
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart1Of4(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 1, 4)
+}
+
+// The second of the four parts of the table of
+// TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart1Of4.
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart2Of4(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 2, 4)
+}
+
+// The third of the four parts of the table of
+// TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart1Of4.
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart3Of4(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 3, 4)
+}
+
+// The fourth of the four parts of the table of
+// TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart1Of4.
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart4Of4(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 4, 4)
 }
 
 // heldRule is a rule under which the hub check applies to catch-up: a hold that names catch-up and

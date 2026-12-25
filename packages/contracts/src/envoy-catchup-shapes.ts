@@ -60,7 +60,10 @@ import {
  *   field takes a new version;
  * - `budget_record`, a sender's budget record, whose own fields are bounded at
  *   CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES, which leaves no room for `protocol`: the record rule,
- *   with the version `v` (CATCHUP_BUDGET_RECORD_VERSION) first in place of `protocol`;
+ *   with the version `v` (CATCHUP_BUDGET_RECORD_VERSION) first in place of `protocol`. A field added
+ *   before the first budget record is stored in production stays in version 1, whose readers merge
+ *   before or with its writers, so no deployed reader meets it; after that first record, a record
+ *   that gains a field takes a new version;
  * - `slot_record`, a session's slot record, the value of its slot key `s.<sid>`: the record rule,
  *   with the version `v` (CATCHUP_SLOT_RECORD_VERSION) first in place of `protocol`;
  * - `confirmation_record`, catch-up's confirmation record: the record rule, with its form
@@ -203,6 +206,10 @@ export interface CatchupShape {
   readonly native?: CatchupNativePiece;
   /** A native form whose fields precede this body's additive fields. */
   readonly base?: "context_challenge";
+  /** For a `body` alone: its decoders refuse a field it does not know, as a record's do, in it and
+   *  in every object it holds, where the check that reads it requires that refusal (Dispatch's
+   *  followers read), so a decoder already deployed refuses a field a later build adds. */
+  readonly strict?: true;
   /** For a `record` alone: the protocol it carries, CATCHUP_RECORD_PROTOCOL where it names none.
    *  A record that gained a field carries the next. */
   readonly protocol?: number;
@@ -722,7 +729,7 @@ export const CATCHUP_SHAPES = {
   },
   CatchupFramesResult: {
     kind: "body",
-    doc: "What a read that sends frames answers after its last frame: the identity, tail and time it captured, its last frame's sequence (its start cursor when it sent none), its gap, and whether it ended at the read bound.",
+    doc: "What a read that sends frames answers after its last frame: the identity, tail and time it captured, its last frame's sequence (its start cursor when it sent none), its gap, and whether it ended before its tail, so the library asks again.",
     fields: [
       ...tailFields,
       {
@@ -741,7 +748,7 @@ export const CATCHUP_SHAPES = {
         name: "bound_ended",
         go: "BoundEnded",
         type: { of: "bool" },
-        doc: "Whether the read ended at the read bound D before its tail, so the library asks again.",
+        doc: "Whether the read ended before its tail, so the library asks again.",
       },
     ],
   },
@@ -1168,7 +1175,8 @@ export const CATCHUP_SHAPES = {
   },
   CatchupDispatchFollowsRequest: {
     kind: "body",
-    doc: "The request of Dispatch's read of a topic's native followers, envoy.catchup.v1.follows.dispatch.<identity>: the topic's forms as contracts.TopicForms gives them, one to CatchupDispatchFollowsFormsMax, and, after the first page, the cursor of the page before.",
+    strict: true,
+    doc: "The request of Dispatch's read of a topic's native followers, envoy.catchup.v1.follows.dispatch.<identity>: the forms of one topic as contracts.TopicForms gives them, the first and, where it names two, the first's other form, and, after the first page, the cursor of the page before.",
     fields: [
       requestId,
       {
@@ -1181,7 +1189,7 @@ export const CATCHUP_SHAPES = {
           maxItems: CATCHUP_DISPATCH_FOLLOWS_FORMS_MAX,
           unique: true,
         },
-        doc: "The forms of the topic whose followers the read lists, each once, one to CatchupDispatchFollowsFormsMax.",
+        doc: "The forms of the topic whose followers the read lists, each once, one to CatchupDispatchFollowsFormsMax: the first, and each other a form contracts.TopicForms gives the first.",
       },
       {
         name: "cursor",
@@ -1194,6 +1202,7 @@ export const CATCHUP_SHAPES = {
   },
   CatchupDispatchFollowsPage: {
     kind: "body",
+    strict: true,
     doc: "One page of Dispatch's followers read: each following session once, in sid order, as many as fit its answer's maximum and at least one where it names a cursor, and, until the last page, the cursor that names its last sid.",
     fields: [
       {
@@ -1220,6 +1229,7 @@ export const CATCHUP_SHAPES = {
   },
   CatchupDispatchFollower: {
     kind: "body",
+    strict: true,
     doc: "One session that follows the topic: its sid, whether it is removable, the topics through which it follows and the count of the rest.",
     fields: [
       {
@@ -1260,6 +1270,7 @@ export const CATCHUP_SHAPES = {
       shape: "CatchupDispatchFollowsPage",
     }),
     maxBytes: CATCHUP_DISPATCH_FOLLOWS_ANSWER_MAX_BYTES,
+    strict: true,
     doc: "The answer to Dispatch's followers read: the request id of the attempt it answers, then one page of followers or one refusal. Its encoding is at most CatchupDispatchFollowsAnswerMaxBytes.",
   },
   CatchupQueuedRequest: {
@@ -2200,7 +2211,7 @@ export const CATCHUP_SHAPES = {
   },
   CatchupBudgetEntry: {
     kind: "record_part",
-    doc: "One reservation that holds a charge of its sender's budget, open or charged, made within the last refill time: its key's digest, its instance and the time it was made, under o while it is open and under c once it is charged. Each time is microseconds since 1970 UTC on the balance's own clock.",
+    doc: "One reservation that holds a charge of its sender's budget, open or charged, made within the last refill time: its key's digest, its instance and the time it was made, under o while it is open, under r in place of o once a duplicate logical send has reused it while open, and under c once it is charged. Each time is microseconds since 1970 UTC on the balance's own clock.",
     fields: [
       {
         name: "k",
@@ -2219,7 +2230,14 @@ export const CATCHUP_SHAPES = {
         go: "OpenMadeMicros",
         type: seq(),
         optional: true,
-        doc: "While it is open, and only then: the time it was made. Its charge counts toward the burst until it is settled or one refill time after this time.",
+        doc: "While it is open and no duplicate logical send has reused it, and only then: the time it was made. Its charge counts toward the burst until it is settled or one refill time after this time.",
+      },
+      {
+        name: "r",
+        go: "ReusedMadeMicros",
+        type: seq(),
+        optional: true,
+        doc: "While it is open and a duplicate logical send has reused it, and only then: the time it was made, which the mark keeps. Its charge counts toward the burst as an open one's does, and a settle of it by any outcome keeps it charged and gives nothing back, since the earlier send may have stored the message.",
       },
       {
         name: "c",

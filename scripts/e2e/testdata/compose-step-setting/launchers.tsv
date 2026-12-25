@@ -1,8 +1,4 @@
-.github/scripts/check-operating-limits-linked.sh	none	lists the server's Go dependencies; starts no server
 .github/scripts/check-release-credentials.test.sh	none	tests a workflow fixture that runs go run ./cmd/dispatch-grant
-.github/scripts/dispatch-boundary.sh	none	runs the dispatch-modules lint; starts no server
-.github/scripts/dispatch-modules-mode.test.sh	none	checks comments that name ./cmd/dispatch-modules
-.github/workflows/dispatch-browser-nightly.yaml	via	packages/dispatch/e2e/run-server.sh
 .github/workflows/dispatch-grant-backfill.yaml	none	renders grant documents with go run ./cmd/dispatch-grant
 .github/workflows/release-envoy-listener.yaml	none	a release workflow that builds and publishes the image
 docs/site/generators/dispatch-api.ts	none	runs envoy-dispatch routes, which takes any value

@@ -80,15 +80,20 @@ func stageRegistration(c *contextClient, change string, parts [][]byte) {
 	}
 }
 
+func wideProjects() []string {
+	projects := make([]string, 45000)
+	for i := range projects {
+		projects[i] = fmt.Sprintf("P%09d", i)
+	}
+	return projects
+}
+
 // wideContext is a context of rigSession whose authority takes three parts: 45,000 ten-byte project
 // keys, the longest a key may be, in ascending order, encode past two authority parts and within
 // three.
 func wideContext(t *testing.T, r *rig) (*contextClient, [][]byte) {
 	t.Helper()
-	projects := make([]string, 45000)
-	for i := range projects {
-		projects[i] = fmt.Sprintf("P%09d", i)
-	}
+	projects := wideProjects()
 	c := r.contextClient(2, rigSession, native.ProjectScopePerson, projects...)
 	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, projects)
 	if err != nil || len(parts) != 3 {
