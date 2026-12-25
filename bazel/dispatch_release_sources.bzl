@@ -1,7 +1,7 @@
 """Fetch each pinned Dispatch release and its offline build inputs as a Bazel repository."""
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
-load(":dispatch_pins.bzl", "read_dispatch_pins")
+load(":dispatch_pins.bzl", "parse_pins", "read_dispatch_pins")
 
 _FETCH = """
 set -euo pipefail
@@ -202,49 +202,81 @@ module-proxy.sh writes it. The build still holds each zip and .mod to the releas
 def _read_lock(mctx):
     commits = {}
     files = []
-    path = Label(_LOCK)
-    for number, line in enumerate(mctx.read(path).splitlines()):
+    for number, line in enumerate(mctx.read(Label(_LOCK)).splitlines()):
         kind, _, rest = line.partition(" ")
+        if number == 0 and kind == "digest":
+            continue
         if kind == "commit" and _is_commit(rest):
             commits[rest] = True
         elif kind == "file":
             files.append(rest)
         else:
-            fail("%s:%d is %r, not a commit or file line" % (_LOCK, number + 1, line))
+            fail("%s:%d is %r, not a digest, commit or file line" % (_LOCK, number + 1, line))
     return commits, files
 
+def _check_lock(mctx, regenerate):
+    script = mctx.path(Label("//packages/envoy/scripts:dispatch-release-go-modules-lock.sh"))
+    mctx.watch(script)
+    result = mctx.execute(["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LC_ALL=C", "/bin/bash", script, "--check", mctx.path(Label(_LOCK))])
+    if result.return_code != 0:
+        fail("%s%s%s" % (result.stdout, result.stderr, regenerate))
+
+def release_sources(releases, pins, checked_in, locked):
+    """Each release's repository attributes, and the release commits the lock must cover.
+
+    The lock covers the checked-in commits, so a TWO_BUILDS_PREVIOUS override needs no new lock:
+    an override the lock does not cover downloads its own Go modules.
+
+    Args:
+      releases: the release tags, each with name, pin, commit and include_pi_shared.
+      pins: the pins the build uses, with TWO_BUILDS_PREVIOUS in place of the previous release.
+      checked_in: the pins as dispatch-build-pins.txt holds them.
+      locked: the commits the lock covers.
+
+    Returns:
+      A list of structs of name, commit, include_pi_shared and locked, and the sorted commits
+      the lock must cover.
+    """
+    sources = []
+    covered = {}
+    for release in releases:
+        if bool(release.pin) == bool(release.commit):
+            fail("%s: give a dispatch-build-pins.txt key or a full commit, not both" % release.name)
+        commit = pins[release.pin] if release.pin else release.commit
+        covered[checked_in[release.pin] if release.pin else release.commit] = True
+        sources.append(struct(
+            name = release.name,
+            commit = commit,
+            include_pi_shared = release.include_pi_shared,
+            locked = commit in locked,
+        ))
+    return sources, sorted(covered.keys())
+
 def _dispatch_release_sources_impl(mctx):
-    pins = read_dispatch_pins(mctx, Label("//packages/envoy/scripts:dispatch-build-pins.txt"))
-    override = mctx.getenv("TWO_BUILDS_PREVIOUS", "")
+    pins_file = Label("//packages/envoy/scripts:dispatch-build-pins.txt")
+    pins = read_dispatch_pins(mctx, pins_file)
+    checked_in = parse_pins(mctx.read(pins_file), str(pins_file))
     locked, files = _read_lock(mctx)
-    remote = "https://github.com/cybermonklabs/legion.git"
-    pinned = {}
-    for module in mctx.modules:
-        if not module.is_root:
-            continue
-        for release in module.tags.release:
-            if bool(release.pin) == bool(release.commit):
-                fail("%s: give a dispatch-build-pins.txt key or a full commit, not both" % release.name)
-            commit = pins[release.pin] if release.pin else release.commit
-            overridden = release.pin == "PREVIOUS_RELEASE_COMMIT" and override != ""
-            if not overridden:
-                pinned[commit] = True
-            _dispatch_release_source(
-                name = release.name,
-                commit = commit,
-                floor = pins["FLOOR_COMMIT"],
-                include_pi_shared = release.include_pi_shared,
-                locked = commit in locked,
-                remote = remote,
-            )
-    if sorted(pinned.keys()) != sorted(locked.keys()):
-        fail("%s covers the release commits %s, and the pins and MODULE.bazel name %s: run bash %s %s and commit the lock" % (
+    releases = [release for module in mctx.modules if module.is_root for release in module.tags.release]
+    sources, covered = release_sources(releases, pins, checked_in, locked)
+    regenerate = "Run bash %s %s and commit the lock." % (_LOCK_SCRIPT, " ".join(covered))
+    _check_lock(mctx, regenerate)
+    if covered != sorted(locked.keys()):
+        fail("%s covers the release commits %s, and the pins and MODULE.bazel name %s. %s" % (
             _LOCK,
             ", ".join(sorted(locked.keys())),
-            ", ".join(sorted(pinned.keys())),
-            _LOCK_SCRIPT,
-            " ".join(sorted(pinned.keys())),
+            ", ".join(covered),
+            regenerate,
         ))
+    for source in sources:
+        _dispatch_release_source(
+            name = source.name,
+            commit = source.commit,
+            floor = pins["FLOOR_COMMIT"],
+            include_pi_shared = source.include_pi_shared,
+            locked = source.locked,
+            remote = "https://github.com/cybermonklabs/legion.git",
+        )
     _dispatch_release_go_modules(name = "dispatch_release_go_modules", files = files)
     return mctx.extension_metadata(reproducible = True)
 

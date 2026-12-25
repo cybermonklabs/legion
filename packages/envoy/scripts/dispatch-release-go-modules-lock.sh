@@ -6,6 +6,23 @@ root=$(cd -- "$here/../../.." && pwd)
 lock=$root/packages/envoy/scripts/dispatch-release-go-modules.lock
 remote=${DISPATCH_RELEASE_REMOTE:-https://github.com/cybermonklabs/legion.git}
 
+# The lock's first line is the sha256 of every line after it. A row that a hand edit or a textual
+# merge of two regenerations drops would otherwise only leave its module out of the proxy tree.
+sum() { sha256sum | cut -d ' ' -f 1; }
+
+if [ "${1:-}" = --check ]; then
+  if [ "$#" -ne 2 ]; then
+    echo "usage: dispatch-release-go-modules-lock.sh --check <lock>: fails unless the lock's lines match its digest line" >&2
+    exit 2
+  fi
+  read -r kind want _ < "$2" || :
+  if [ "${kind:-}" != digest ] || [ "${want:-}" != "$(tail -n +2 -- "$2" | sum)" ]; then
+    echo "dispatch-release-go-modules-lock: $2 does not match its digest line: a line was added, dropped or changed after dispatch-release-go-modules-lock.sh wrote it" >&2
+    exit 1
+  fi
+  exit 0
+fi
+
 if [ "$#" -eq 0 ]; then
   echo "usage: dispatch-release-go-modules-lock.sh <release commit>...: writes $lock for those commits" >&2
   exit 2
@@ -47,6 +64,10 @@ env -i PATH=/usr/bin:/bin LC_ALL=C TMPDIR="$work/tmp" ${GOCACHE:+GOCACHE="$GOCAC
   printf 'commit %s\n' "$@" | LC_ALL=C sort -u
   (cd "$work/goproxy" && find . -type f \( -name '*.zip' -o -name '*.mod' \) -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) |
     awk '{ sub("^[.]/", "", $2); print "file " $1 " " $2 }'
+} > "$work/body"
+{
+  printf 'digest %s\n' "$(sum < "$work/body")"
+  cat -- "$work/body"
 } > "$work/lock"
 mv -f -- "$work/lock" "$lock"
 echo "dispatch-release-go-modules-lock: wrote $(grep -c '^file ' "$lock") files of $# commits to $lock" >&2

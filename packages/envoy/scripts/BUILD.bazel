@@ -704,6 +704,17 @@ filegroup(
 )
 
 harness_test(
+    name = "dispatch_release_go_modules_lock_test",
+    size = "small",
+    src = "dispatch-release-go-modules-lock.test.sh",
+    data = [
+        "dispatch-release-go-modules.lock",
+        "dispatch-release-go-modules-lock.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+)
+
+harness_test(
     name = "squawk_migrations_test",
     size = "small",
     src = "squawk-migrations.test.sh",
