@@ -33,6 +33,7 @@ Run `bun ./dist/server/activity-server.js` with the following environment:
 - `ACTIVITY_REFRESH_TO`: fixed UTC end time for a replay. Leave it unset for normal operation.
 - `ACTIVITY_READ_WORKERS`: number of surface reads that run at the same time. Each read runs in its own worker process. The default is 2; set at least 2 in a deployment, because with 1 a read waits behind a slow read until it ends or passes its deadline. The service starts one more worker, so a worker that it stops at a request deadline has a loaded replacement. Each worker loads the saved generation's activity timestamps, so memory increases with this number. A worker that stops before it loads the read model starts again after 1 s, and the wait doubles with each further such stop in a row, up to 30 s. The service logs each stop.
 - `ACTIVITY_LEGACY_EXPERIMENT_HOST` and `ACTIVITY_LEGACY_EXPERIMENT_ROOT`: optional host and absolute trials directory without a trailing slash. Set both or neither.
+- `ACTIVITY_DISCOVERY_DB`: path to the Discovery candidate database, in the same private directory and separate from `ACTIVITY_DB_PATH`. The Discovery job writes its scans there; the service reads the leads and records each confirm or dismiss decision there.
 
 Ask needs a model for questions that no server-owned read answers and for exploratory SQL.
 Set `ACTIVITY_MODEL_GATEWAY_URL` to the HTTPS gateway URL and `ACTIVITY_ASK_MODEL` to an available model.

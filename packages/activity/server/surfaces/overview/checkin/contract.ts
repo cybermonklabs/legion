@@ -1,0 +1,137 @@
+import { z } from "zod";
+import {
+  coverageSchema,
+  issueKeySchema,
+  pageSchema,
+  type Selection,
+  timestampSchema,
+} from "../../../../shared/contract";
+
+export const checkinSections = [
+  "finished",
+  "merged",
+  "openPulls",
+  "changes",
+  "summaries",
+  "decisions",
+] as const;
+export const checkinSectionSchema = z.enum(checkinSections);
+export type CheckinSection = z.infer<typeof checkinSectionSchema>;
+
+export const checkinCommentSchema = z.strictObject({
+  id: z.string().min(1),
+  issueKey: issueKeySchema,
+  at: timestampSchema,
+  href: z.string().min(1),
+  text: z.string(),
+  actor: z.string().nullable(),
+});
+export const checkinDecisionSchema = checkinCommentSchema.extend({
+  requests: z.array(z.string().min(1)).min(1),
+});
+export const pullHoldKinds = ["check", "review", "queue", "dependency"] as const;
+/**
+ * One record that holds an open pull request. A dependency hold is the link from the pull
+ * request's issue to its first open prerequisite, which has no outcome of its own.
+ */
+export const pullHoldSchema = z.strictObject({
+  kind: z.enum(pullHoldKinds),
+  label: z.string().min(1),
+  outcome: z.string().min(1).nullable(),
+  at: timestampSchema.nullable(),
+  receivedAt: timestampSchema,
+  href: z.string().min(1),
+});
+const pullFields = {
+  repository: z.string().min(1),
+  number: z.int().positive(),
+  title: z.string().nullable(),
+  issueKeys: z.array(issueKeySchema),
+  href: z.string().min(1),
+};
+export const checkinOpenPullSchema = z.strictObject({
+  ...pullFields,
+  draft: z.boolean(),
+  updatedAt: timestampSchema.nullable(),
+  hold: pullHoldSchema.nullable(),
+});
+export const checkinMergedSchema = z.strictObject({
+  ...pullFields,
+  creditAtMerge: issueKeySchema.nullable(),
+  mergedAt: timestampSchema,
+});
+export const checkinChangeSchema = z.strictObject({
+  id: z.string().min(1),
+  kind: z.string().min(1),
+  at: timestampSchema,
+  observedAt: timestampSchema,
+  issueKey: issueKeySchema,
+  href: z.string().min(1),
+  text: z.string(),
+  actor: z.string().nullable(),
+  commentId: z.string().nullable(),
+  previousStatus: z.string().nullable(),
+  status: z.string().nullable(),
+  deployment: z
+    .strictObject({
+      repository: z.string().nullable(),
+      revision: z.string().nullable(),
+      number: z.int().positive().nullable(),
+    })
+    .nullable(),
+});
+export const checkinSchema = z.strictObject({
+  checkpoint: z.strictObject({
+    kind: z.enum(["explicit", "comment", "window_start"]),
+    at: timestampSchema,
+    comment: z
+      .strictObject({ id: z.string().min(1), issueKey: issueKeySchema, href: z.string().min(1) })
+      .nullable(),
+  }),
+  asOf: timestampSchema,
+  observedAt: timestampSchema,
+  coverage: z.array(coverageSchema).min(1),
+  counts: z
+    .strictObject({
+      changes: z.int().nonnegative(),
+      comments: z.int().nonnegative(),
+      stateChanges: z.int().nonnegative(),
+      finished: z.int().nonnegative(),
+      deployed: z.int().nonnegative(),
+      summaries: z.int().nonnegative(),
+      decisions: z.int().nonnegative(),
+    })
+    .nullable(),
+  pullCounts: z
+    .strictObject({ open: z.int().nonnegative(), merged: z.int().nonnegative() })
+    .nullable(),
+  finished: pageSchema(checkinChangeSchema),
+  merged: pageSchema(checkinMergedSchema),
+  openPulls: pageSchema(checkinOpenPullSchema),
+  changes: pageSchema(checkinChangeSchema),
+  summaries: pageSchema(checkinCommentSchema),
+  decisions: pageSchema(checkinDecisionSchema),
+});
+export const checkinPageSchema = z.discriminatedUnion("section", [
+  z.strictObject({ section: z.literal("finished"), page: pageSchema(checkinChangeSchema) }),
+  z.strictObject({ section: z.literal("merged"), page: pageSchema(checkinMergedSchema) }),
+  z.strictObject({ section: z.literal("openPulls"), page: pageSchema(checkinOpenPullSchema) }),
+  z.strictObject({ section: z.literal("changes"), page: pageSchema(checkinChangeSchema) }),
+  z.strictObject({ section: z.literal("summaries"), page: pageSchema(checkinCommentSchema) }),
+  z.strictObject({ section: z.literal("decisions"), page: pageSchema(checkinDecisionSchema) }),
+]);
+export type Checkin = z.infer<typeof checkinSchema>;
+export type CheckinChange = z.infer<typeof checkinChangeSchema>;
+export type CheckinComment = z.infer<typeof checkinCommentSchema>;
+export type CheckinDecision = z.infer<typeof checkinDecisionSchema>;
+export type CheckinOpenPull = z.infer<typeof checkinOpenPullSchema>;
+export type CheckinMerged = z.infer<typeof checkinMergedSchema>;
+export type PullHold = z.infer<typeof pullHoldSchema>;
+/** A check-in read: its checkpoint, caller, observation time and window selector. */
+export interface CheckinInput {
+  since?: string;
+  caller: string;
+  observedAt?: number;
+  dispatchOrigin?: string;
+  window: Selection["window"];
+}

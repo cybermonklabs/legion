@@ -1,0 +1,729 @@
+import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { errorSchema, pageSize, type Selection } from "../../../../shared/contract";
+import { createHandler } from "../../../http";
+import { openModel } from "../../../model";
+import { withSelection } from "../../../selection";
+import type { StoreReader } from "../../../sources/store";
+import { workMigrations } from "../work";
+import { type Checkin, type CheckinInput, checkinPageSchema, checkinSchema } from "./contract";
+import {
+  checkinMigrations,
+  checkinRefresh,
+  checkinRoutes,
+  type PullHoldsReader,
+  readCheckin,
+} from "./index";
+import { dispatchLink } from "./links";
+import { checkinHistorySql, checkinWindowSql, windowKinds, windowSliceMs } from "./storage";
+
+const epoch = Date.parse("2026-12-23T00:00:00Z");
+const iso = (offset: number) => new Date(epoch + offset).toISOString();
+const bounds = { from: iso(0), to: iso(200) };
+const selection: Selection = {
+  scope: { kind: "roots", roots: ["VLX-5003", "VLX-5011"] },
+  window: bounds,
+};
+const caller = "reader@example.org";
+const origin = "https://dispatch.example.org";
+const cut = { from: epoch, to: epoch + 200, observedAt: epoch + 300 };
+const directory = temporaryDirectories("activity-checkin", {
+  root: memoryRoot({ need: 16 * 1024 * 1024 }),
+});
+type Payload = {
+  id?: string;
+  slug?: string;
+  body?: string;
+  question?: string;
+  title?: string;
+  name?: string;
+  state?: string;
+  status?: string;
+  repo?: string;
+  number?: number;
+  to?: string;
+  askId?: string;
+};
+
+const dispatch = (
+  id: string,
+  type: string,
+  n: number,
+  payload: Payload,
+  options: { issueKey?: string; observed?: number; actor?: string; actorKind?: string } = {}
+) => ({
+  id,
+  kind: type,
+  issueKey: options.issueKey ?? "VLX-5003",
+  at: epoch + n,
+  observedAt: epoch + (options.observed ?? n + 1),
+  actor: options.actor ?? "session-1",
+  actorKind: options.actorKind ?? "session",
+  object: payload.id ?? payload.slug ?? "",
+  text: payload.body ?? payload.question ?? payload.title ?? payload.name ?? "",
+  version: 0,
+  state: (type.startsWith("ask.") ? payload.state : payload.status) ?? "",
+  repo: payload.repo ?? "",
+  number: payload.number ?? 0,
+  credit: payload.to ?? "",
+  commit: "",
+  nativeAt: "",
+  askId: payload.askId ?? "",
+});
+
+type SourceRow = ReturnType<typeof dispatch>;
+
+function sourceReader(dispatchRows: SourceRow[], reads: string[] = []) {
+  const store: StoreReader = async function* (sql, params, decode) {
+    if (sql !== checkinHistorySql && sql !== checkinWindowSql)
+      throw new Error("Unrecognized check-in source query.");
+    const windowed = sql === checkinWindowSql;
+    reads.push(windowed ? `window ${params.sliceFrom}-${params.sliceTo}` : "history");
+    for (const row of dispatchRows) {
+      if ((windowKinds as readonly string[]).includes(row.kind) !== windowed) continue;
+      if (row.observedAt < Number(params.lower) || row.observedAt >= Number(params.observedAt))
+        continue;
+      if (windowed && (row.at < Number(params.sliceFrom) || row.at >= Number(params.sliceTo)))
+        continue;
+      yield decode(row);
+    }
+  };
+  return store;
+}
+
+const noPulls: PullHoldsReader = () => ({
+  open: { rows: [], next: null, total: 0, held: 0 },
+  merged: { rows: [], next: null, total: 0 },
+  coverage: [],
+});
+
+async function fixture(dispatchRows: SourceRow[], pulls: PullHoldsReader = noPulls) {
+  const model = openModel(":memory:", [...checkinMigrations, ...workMigrations]);
+  const { db } = model;
+  db.query(
+    "UPDATE generation SET id = 'first', start_at = ?, end_at = ?, observed_at = ?, published_at = ?"
+  ).run(cut.from, cut.to, cut.observedAt, cut.observedAt);
+  db.run(`INSERT INTO issues (issue_key, project, title, status) VALUES
+    ('VLX-5003', 'VLX', 'Root A', 'todo'), ('VLX-5011', 'VLX', 'Root B', 'todo'),
+    ('VLX-5500', 'VLX', 'Outside', 'todo')`);
+  const started = performance.now();
+  for (const step of checkinRefresh(sourceReader(dispatchRows))) {
+    const write = await step.prepare({ ...cut, previous: null }, AbortSignal.timeout(5000));
+    write(db, "first");
+  }
+  const refreshMs = performance.now() - started;
+  const handle = createHandler(checkinRoutes({ model, dispatchOrigin: origin, pulls }));
+  return {
+    db,
+    refreshMs,
+    close: () => model.close(),
+    read: (options: Partial<CheckinInput> = {}, chosen: Selection = selection) =>
+      withSelection(model, chosen, (read) =>
+        readCheckin(
+          db,
+          read,
+          { caller, window: chosen.window, dispatchOrigin: origin, ...options },
+          pulls
+        )
+      ),
+    get: (route: "" | "/page", params: URLSearchParams) =>
+      handle(
+        new Request(`http://localhost/api/overview/checkin${route}?${params}`, {
+          headers: { "Tailscale-User-Login": caller },
+        })
+      ),
+  };
+}
+
+async function failure(response: Response) {
+  return { status: response.status, code: errorSchema.parse(await response.json()).error.code };
+}
+
+const changeIds = (checkin: Pick<Checkin, "changes">) =>
+  checkin.changes.rows.map((row) => row.commentId ?? row.kind);
+
+test("one Dispatch link builder links an issue, and one of its objects only by a usable id, on the web origin or as a dispatch link", () => {
+  const comment = new URL(dispatchLink(origin, "VLX-5003", "comment", "a/b c"));
+  expect(comment.origin).toBe(origin);
+  expect(comment.pathname.split("/").map(decodeURIComponent)).toEqual([
+    "",
+    "issues",
+    "VLX-5003",
+    "comments",
+    "a/b c",
+  ]);
+  expect(new URL(dispatchLink(origin, "VLX-5003")).pathname).toBe("/issues/VLX-5003");
+  expect(dispatchLink(origin, "VLX-5003", "comment", "..")).toBe(dispatchLink(origin, "VLX-5003"));
+  const fallback = new URL(dispatchLink("javascript:alert(1)", "VLX-5003", "ask", "ask-1"));
+  expect(fallback.protocol).toBe("dispatch:");
+  expect(fallback.href).toBe(dispatchLink(undefined, "VLX-5003", "ask", "ask-1"));
+  expect(fallback.href).toContain("VLX-5003");
+  expect(fallback.href).toContain("ask-1");
+});
+
+test("check-in uses the scoped author's last surviving comment, separates bounded events, old summaries and requests, and leaves out questions still waiting in an inbox", async () => {
+  const full =
+    "Report with  two spaces.\n\nDecisions requested:\n1. **A:** Keep the rule?\n2. **B:** Choose the issuer?\n\nEnd unchanged.\n";
+  const f = await fixture([
+    dispatch("1", "comment.created", 8, { id: "old", body: "Status update: Previous summary" }),
+    dispatch(
+      "2",
+      "comment.created",
+      10,
+      { id: "checkpoint", body: "My checkpoint" },
+      { actor: caller, actorKind: "user" }
+    ),
+    dispatch(
+      "3",
+      "comment.created",
+      11,
+      { id: "deleted", body: "Not surviving" },
+      { actor: caller, actorKind: "user" }
+    ),
+    dispatch("4", "comment.deleted", 12, { id: "deleted" }),
+    dispatch("5", "comment.created", 23, { id: "report", body: full }),
+    dispatch("6", "comment.created", 24, { id: "plain", body: "A normal comment" }),
+    dispatch("7", "comment.edited", 25, { id: "checkpoint", body: "Edited later" }),
+    dispatch("8", "ask.opened", 5, { id: "old-ask", state: "open", question: "Still open" }),
+    dispatch("9", "ask.opened", 6, {
+      id: "settled",
+      state: "open",
+      question: "This formal ask is unrelated",
+    }),
+    dispatch("10", "ask.resolved", 20, { id: "settled", state: "resolved" }),
+    dispatch(
+      "11",
+      "comment.created",
+      26,
+      { id: "lagged", body: "Not observed" },
+      { observed: 250 }
+    ),
+    dispatch(
+      "12",
+      "comment.created",
+      27,
+      { id: "outside", body: "Outside the roots" },
+      { actor: caller, actorKind: "user", issueKey: "VLX-5500" }
+    ),
+    dispatch("13", "comment.created", 201, { id: "future", body: "After the event cutoff" }),
+    dispatch("14", "issue.created", 0, { title: "Root A", status: "todo" }),
+    dispatch("15", "issue.updated", 30, { status: "todo" }),
+    dispatch("16", "issue.updated", 31, { status: "done" }),
+    dispatch("17", "ask.opened", 21, { id: "waiting", state: "open", question: "Pick a date?" }),
+    dispatch("18", "ask.opened", 22, { id: "answered", state: "open", question: "Ship it?" }),
+    dispatch("19", "ask.answered", 28, { id: "answered", state: "answered" }),
+  ]);
+  try {
+    const section = f.read({ observedAt: epoch + 100 });
+    expect(section.checkpoint).toEqual({
+      kind: "comment",
+      at: iso(10),
+      comment: {
+        id: "checkpoint",
+        issueKey: "VLX-5003",
+        href: dispatchLink(origin, "VLX-5003", "comment", "checkpoint"),
+      },
+    });
+    expect(section.changes.rows.map((row) => row.id)).toEqual([
+      "dispatch:3",
+      "dispatch:4",
+      "dispatch:10",
+      "dispatch:18",
+      "dispatch:5",
+      "dispatch:6",
+      "dispatch:7",
+      "dispatch:19",
+      "dispatch:15",
+      "dispatch:16",
+    ]);
+    expect(section.changes.rows.find((row) => row.commentId === "report")?.text).toBe(full);
+    expect(section.changes.rows.at(-1)).toMatchObject({ previousStatus: "todo", status: "done" });
+    expect(section.finished.rows.map((row) => row.id)).toEqual(["dispatch:16"]);
+    expect(section.counts).toMatchObject({
+      changes: 10,
+      comments: 3,
+      stateChanges: 1,
+      finished: 1,
+      summaries: 1,
+      decisions: 1,
+    });
+    expect(section.summaries.rows.map((row) => row.id)).toEqual(["old"]);
+    expect(section.decisions.rows[0]).toMatchObject({
+      id: "report",
+      text: full,
+      requests: ["1. **A:** Keep the rule?", "2. **B:** Choose the issuer?"],
+    });
+    expect(
+      f
+        .read({ since: iso(23), observedAt: epoch + 250 })
+        .changes.rows.some((row) => row.commentId === "lagged")
+    ).toBe(false);
+    expect(
+      f
+        .read({ since: iso(23), observedAt: epoch + 251 })
+        .changes.rows.some((row) => row.commentId === "lagged")
+    ).toBe(true);
+    expect(f.read({ caller: "someone-else@example.org" }).checkpoint).toEqual({
+      kind: "window_start",
+      at: iso(0),
+      comment: null,
+    });
+    expect(
+      f.read({ since: iso(23) }, { ...selection, scope: { kind: "roots", roots: ["DEMO-999"] } })
+        .counts?.changes
+    ).toBe(0);
+  } finally {
+    f.close();
+  }
+});
+
+test("a comment in the thread of an ask that is open at the cut stays out of Changes, Decisions in comments and Earlier summaries", async () => {
+  const request = "Decisions requested:\n1. Keep the pool at four?";
+  const f = await fixture([
+    dispatch("1", "comment.created", 1, { id: "plain-summary", body: "Status update: plain" }),
+    dispatch("2", "ask.opened", 2, { id: "early", state: "open", question: "Which pool?" }),
+    dispatch("3", "comment.created", 3, {
+      id: "thread-summary",
+      body: "Status update: in the thread",
+      askId: "early",
+    }),
+    dispatch("4", "ask.opened", 12, { id: "late", state: "open", question: "How many?" }),
+    dispatch("5", "comment.created", 15, { id: "reply", body: "Four will do.", askId: "late" }),
+    dispatch("6", "comment.created", 16, { id: "thread-decision", body: request, askId: "late" }),
+    dispatch("7", "comment.edited", 17, { id: "reply", body: "Four.", askId: "late" }),
+    dispatch("8", "comment.created", 18, { id: "unthreaded", body: "Not in a thread" }),
+    dispatch("9", "ask.answered", 40, { id: "late", state: "answered" }),
+  ]);
+  try {
+    const lists = (checkin: Checkin) => ({
+      changes: changeIds(checkin),
+      decisions: checkin.decisions.rows.map((row) => row.id),
+      summaries: checkin.summaries.rows.map((row) => row.id),
+      counts: checkin.counts && {
+        changes: checkin.counts.changes,
+        decisions: checkin.counts.decisions,
+        summaries: checkin.counts.summaries,
+      },
+    });
+    const beforeAnswer = { ...selection, window: { from: iso(0), to: iso(30) } };
+    expect(lists(f.read({ since: iso(10) }, beforeAnswer))).toEqual({
+      changes: ["unthreaded"],
+      decisions: [],
+      summaries: ["plain-summary"],
+      counts: { changes: 1, decisions: 0, summaries: 1 },
+    });
+    expect(lists(f.read({ since: iso(10), observedAt: epoch + 40 }))).toEqual({
+      changes: ["unthreaded"],
+      decisions: [],
+      summaries: ["plain-summary"],
+      counts: { changes: 1, decisions: 0, summaries: 1 },
+    });
+    expect(lists(f.read({ since: iso(10) }))).toEqual({
+      changes: ["ask.opened", "reply", "thread-decision", "reply", "unthreaded", "ask.answered"],
+      decisions: ["thread-decision"],
+      summaries: ["plain-summary"],
+      counts: { changes: 6, decisions: 1, summaries: 1 },
+    });
+  } finally {
+    f.close();
+  }
+});
+
+test("an explicit checkpoint replaces the reader's last comment, and every list starts strictly after it", async () => {
+  const calls: Parameters<PullHoldsReader>[2][] = [];
+  const pulls: PullHoldsReader = (db, read, options) => {
+    calls.push(options);
+    return noPulls(db, read, options);
+  };
+  const f = await fixture(
+    [
+      dispatch(
+        "1",
+        "comment.created",
+        10,
+        { id: "mine", body: "My checkpoint" },
+        { actor: caller, actorKind: "user" }
+      ),
+      dispatch("2", "comment.created", 15, { id: "between", body: "After my comment" }),
+      dispatch("3", "comment.created", 20, { id: "at", body: "At the checkpoint" }),
+      dispatch("4", "comment.created", 25, { id: "after", body: "After the checkpoint" }),
+    ],
+    pulls
+  );
+  try {
+    const fallback = f.read();
+    expect(fallback.checkpoint).toMatchObject({ kind: "comment", at: iso(10) });
+    expect(changeIds(fallback)).toEqual(["between", "at", "after"]);
+    const explicit = f.read({ since: iso(20) });
+    expect(explicit.checkpoint).toEqual({ kind: "explicit", at: iso(20), comment: null });
+    expect(changeIds(explicit)).toEqual(["after"]);
+    expect(explicit.counts?.changes).toBe(1);
+    expect(calls.at(-1)?.since).toBe(epoch + 21);
+  } finally {
+    f.close();
+  }
+});
+
+test("a change page continues once, and a continuation repeats the first page's checks and refuses another generation, selection, section or observation time", async () => {
+  const total = pageSize + 7;
+  const f = await fixture(
+    Array.from({ length: total }, (_, i) =>
+      dispatch(String(i + 1), "comment.created", 20, { id: `comment-${i}`, body: `Comment ${i}` })
+    )
+  );
+  try {
+    const base = {
+      root: "VLX-5003",
+      related: "VLX-5011",
+      ...bounds,
+      since: iso(10),
+      observedAt: iso(250),
+    };
+    const firstPage = (changes: Record<string, string> = {}) =>
+      f.get("", new URLSearchParams({ ...base, ...changes }));
+    const response = await firstPage();
+    expect(response.status).toBe(200);
+    const first = checkinSchema.parse(await response.json());
+    expect(first.counts?.changes).toBe(total);
+    expect(first.changes.rows).toHaveLength(pageSize);
+    const cursor = first.changes.next ?? expect.unreachable();
+    const next = (changes: Record<string, string | null> = {}) => {
+      const params = new URLSearchParams({ ...base, section: "changes", cursor });
+      for (const [name, value] of Object.entries(changes))
+        if (value === null) params.delete(name);
+        else params.set(name, value);
+      return f.get("/page", params);
+    };
+    const continued = await next();
+    expect(continued.status).toBe(200);
+    const second = checkinPageSchema.parse(await continued.json());
+    if (second.section !== "changes") expect.unreachable();
+    expect(second.page.next).toBeNull();
+    expect(
+      new Set([...first.changes.rows, ...second.page.rows].map((row) => row.commentId)).size
+    ).toBe(total);
+    const invalidCursor = { status: 400, code: "invalid_cursor" };
+    expect(await failure(await next({ cursor: "not-a-cursor" }))).toEqual(invalidCursor);
+    expect(await failure(await next({ since: iso(11) }))).toEqual(invalidCursor);
+    expect(await failure(await next({ section: "decisions" }))).toEqual(invalidCursor);
+    expect(await failure(await next({ observedAt: iso(240) }))).toEqual(invalidCursor);
+    expect(await failure(await next({ observedAt: null }))).toEqual(invalidCursor);
+    expect(await failure(await next({ related: null }))).toEqual(invalidCursor);
+    expect(await failure(await next({ from: null, to: null, hours: "24" }))).toEqual(invalidCursor);
+    const notReady = { status: 409, code: "observation_not_ready" };
+    expect(await failure(await firstPage({ observedAt: iso(301) }))).toEqual(notReady);
+    expect(await failure(await next({ observedAt: iso(301) }))).toEqual(notReady);
+    const atEnd = { status: 400, code: "invalid_checkpoint" };
+    expect(await failure(await firstPage({ since: iso(200) }))).toEqual(atEnd);
+    expect(await failure(await next({ since: iso(200) }))).toEqual(atEnd);
+    f.db.run("UPDATE generation SET id = 'second'");
+    expect(await failure(await next())).toEqual({ status: 409, code: "stale_generation" });
+  } finally {
+    f.close();
+  }
+});
+
+test("an experiment selection reads a check-in with no issue records and keeps each agent host's read time", async () => {
+  const f = await fixture([
+    dispatch("1", "comment.created", 20, { id: "issue-comment", body: "On an issue" }),
+  ]);
+  try {
+    f.db
+      .query(
+        "INSERT INTO coverage (source, host, through, state, detail, complete_through) VALUES ('transcripts', 'farm-1', ?, 'complete', NULL, ?)"
+      )
+      .run(epoch + 150, epoch + 150);
+    const params = new URLSearchParams({ experiment: "case-one", ...bounds });
+    const response = await f.get("", params);
+    expect(response.status).toBe(200);
+    const checkin = checkinSchema.parse(await response.json());
+    expect(checkin.checkpoint.kind).toBe("window_start");
+    expect(checkin.counts).toEqual({
+      changes: 0,
+      comments: 0,
+      stateChanges: 0,
+      finished: 0,
+      deployed: 0,
+      summaries: 0,
+      decisions: 0,
+    });
+    expect(changeIds(checkin)).toEqual([]);
+    expect(checkin.coverage).toContainEqual(
+      expect.objectContaining({ source: "transcripts", host: "farm-1", through: iso(150) })
+    );
+    params.set("section", "changes");
+    params.set("cursor", "not-a-cursor");
+    expect(await failure(await f.get("/page", params))).toEqual({
+      status: 400,
+      code: "invalid_cursor",
+    });
+  } finally {
+    f.close();
+  }
+});
+
+test("each open pull request keeps its own hold record, else the link to its issue's first open prerequisite, else no recorded reason; a merge keeps the credit it had when it merged", async () => {
+  const calls: Parameters<PullHoldsReader>[2][] = [];
+  const pull = (number: number, issueKey: string) => ({
+    repo: "example/one",
+    number,
+    title: `Change ${number}`,
+    draft: false,
+    issueKeys: [issueKey],
+    updatedAt: iso(40),
+    url: `https://github.com/example/one/pull/${number}`,
+    hold: null,
+  });
+  const review = {
+    kind: "review" as const,
+    label: "Changes requested by reviewer-a",
+    outcome: "changes_requested",
+    at: iso(40),
+    receivedAt: iso(41),
+    url: "https://github.com/example/one/pull/1#pullrequestreview-9",
+  };
+  const pulls: PullHoldsReader = (_db, _read, options) => {
+    calls.push(options);
+    const open = [
+      { ...pull(1, "VLX-5011"), hold: review },
+      pull(2, "VLX-5011"),
+      pull(3, "VLX-5003"),
+      pull(5, "VLX-5012"),
+      pull(6, "VLX-5013"),
+      pull(7, "VLX-5014"),
+    ];
+    return {
+      open: { rows: open, next: null, total: open.length, held: 1 },
+      merged: {
+        rows: [
+          {
+            repo: "example/one",
+            number: 4,
+            title: "Change 4",
+            issueKeys: ["VLX-5011"],
+            mergedAt: iso(50),
+            url: "https://github.com/example/one/pull/4",
+          },
+        ],
+        next: null,
+        total: 1,
+      },
+      coverage: [],
+    };
+  };
+  const credit = (id: string, n: number, to: string, observed = n + 1) =>
+    dispatch(
+      id,
+      "issue.pull_request_attribution_changed",
+      n,
+      { repo: "example/one", number: 4, to },
+      { observed }
+    );
+  const f = await fixture(
+    [credit("1", 45, "VLX-5003"), credit("2", 48, "VLX-5500", 260), credit("3", 55, "VLX-5011")],
+    pulls
+  );
+  try {
+    const snapshot = f.db.query(`INSERT INTO overview_work_snapshot
+      (issue_key, at, event_id, observed_at, title, status, owner, state, created, ancestors, kind)
+      VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 1, '[]', NULL)`);
+    const edge = f.db.query(
+      "INSERT INTO overview_work_edge (issue_key, at, event_id, observed_at, blocker) VALUES (?, ?, ?, ?, ?)"
+    );
+    let event = 0;
+    const waiting = (
+      key: string,
+      at: number,
+      observed: number,
+      title: string,
+      blockers: string[]
+    ) => {
+      event += 1;
+      snapshot.run(key, epoch + at, event, epoch + observed, title, "todo", "open");
+      for (const blocker of blockers) edge.run(key, epoch + at, event, epoch + observed, blocker);
+    };
+    const blocker = (key: string, status: string, state: string) => {
+      event += 1;
+      snapshot.run(key, epoch + 1, event, epoch + 2, key, status, state);
+    };
+    blocker("VLX-5600", "todo", "open");
+    blocker("VLX-5601", "in_progress", "open");
+    blocker("VLX-5602", "done", "done");
+    blocker("VLX-5603", "todo", "open");
+    const fourBlockers = ["VLX-5600", "VLX-5601", "VLX-5602", "VLX-5603"];
+    waiting("VLX-5011", 5, 6, "Root B", fourBlockers);
+    waiting("VLX-5011", 7, 8, "Root B renamed", fourBlockers);
+    waiting("VLX-5003", 9, 10, "Root A", ["VLX-5600", "VLX-5601"]);
+    waiting("VLX-5013", 250, 251, "Linked after the cutoff", ["VLX-5600"]);
+    waiting("VLX-5014", 50, 260, "Received late", ["VLX-5600"]);
+
+    const holds = (checkin: Checkin) =>
+      new Map(checkin.openPulls.rows.map(({ number, hold }) => [number, hold]));
+    const atCut = checkinSchema.parse(f.read({ since: iso(30) }));
+    expect(calls).toEqual([{ observedAt: cut.observedAt, since: epoch + 31 }]);
+    expect(atCut.pullCounts).toEqual({ open: 6, merged: 1 });
+    const held = holds(atCut);
+    const { url, ...recorded } = review;
+    expect(held.get(1)).toEqual({ ...recorded, href: url });
+    const three = held.get(2);
+    expect(three).toMatchObject({
+      kind: "dependency",
+      outcome: null,
+      at: iso(5),
+      receivedAt: iso(6),
+      href: dispatchLink(origin, "VLX-5011"),
+    });
+    const two = held.get(3);
+    expect(two).toMatchObject({
+      kind: "dependency",
+      outcome: null,
+      at: iso(9),
+      receivedAt: iso(10),
+      href: dispatchLink(origin, "VLX-5003"),
+    });
+    const threeLabel = three?.label ?? expect.unreachable();
+    const twoLabel = two?.label ?? expect.unreachable();
+    expect(threeLabel.indexOf("VLX-5011")).toBeGreaterThanOrEqual(0);
+    expect(threeLabel.indexOf("VLX-5011")).toBeLessThan(threeLabel.indexOf("VLX-5600"));
+    expect(threeLabel).toMatch(/\b2 more\b/);
+    expect(twoLabel).toMatch(/\b1 more\b/);
+    expect(threeLabel.split(" ").at(-1)).toBe(`${twoLabel.split(" ").at(-1)}s`);
+    expect(held.get(5)).toBeNull();
+    expect(held.get(6)).toBeNull();
+    expect(held.get(7)).toMatchObject({ at: iso(50), receivedAt: iso(260) });
+    expect(atCut.merged.rows).toEqual([
+      {
+        repository: "example/one",
+        number: 4,
+        title: "Change 4",
+        issueKeys: ["VLX-5011"],
+        creditAtMerge: "VLX-5500",
+        mergedAt: iso(50),
+        href: "https://github.com/example/one/pull/4",
+      },
+    ]);
+
+    const earlier = checkinSchema.parse(f.read({ since: iso(30), observedAt: epoch + 250 }));
+    expect(calls.at(-1)).toEqual({ observedAt: epoch + 250, since: epoch + 31 });
+    expect(holds(earlier).get(7)).toBeNull();
+    expect(holds(earlier).get(2)).toMatchObject({ at: iso(5), receivedAt: iso(6) });
+    expect(earlier.merged.rows[0]?.creditAtMerge).toBe("VLX-5003");
+  } finally {
+    f.close();
+  }
+});
+
+test("the summary heading pattern reads a long run of Markdown marks in linear time and still finds status headings", async () => {
+  const f = await fixture([
+    dispatch("1", "comment.created", 1, { id: "update", body: "## Status update\nAll pass." }),
+    dispatch("2", "comment.created", 2, { id: "marks", body: `${"*".repeat(5_000)} no heading` }),
+    dispatch(
+      "3",
+      "comment.created",
+      3,
+      { id: "bold", body: "**Status:** ok" },
+      {
+        issueKey: "VLX-5011",
+      }
+    ),
+  ]);
+  try {
+    expect(f.read({ since: iso(10) }).summaries.rows.map((row) => row.id)).toEqual([
+      "bold",
+      "update",
+    ]);
+    expect(f.refreshMs).toBeLessThan(250);
+  } finally {
+    f.close();
+  }
+});
+
+test("a full refresh reads comments a day at a time from the retained window's start, a refresh after it reads new receipts in one read, issue history is read for all time, and comments that leave the window are pruned", async () => {
+  const day = 86_400_000;
+  const rows = [
+    dispatch("1", "issue.created", -5 * day, { title: "Root A", status: "todo" }),
+    dispatch("2", "ask.opened", -4 * day, { id: "old-ask", state: "open", question: "Still open" }),
+    dispatch("3", "comment.created", -1, { id: "before", body: "Before the retained window" }),
+    dispatch("4", "comment.created", 50, { id: "early", body: "Inside the first window" }),
+    dispatch("5", "comment.created", 150, { id: "late", body: "Inside both windows" }),
+    dispatch("6", "artifact.approved", 160, { name: "spec" }),
+    dispatch("7", "comment.created", 350, { id: "next", body: "After the first cut" }),
+  ];
+  const reads: string[] = [];
+  const model = openModel(":memory:", checkinMigrations);
+  const { db } = model;
+  try {
+    const [step] = checkinRefresh(sourceReader(rows, reads));
+    if (!step) throw new Error("The check-in refresh has no step.");
+    const stored = () =>
+      db
+        .query<{ id: string }, []>(
+          "SELECT coalesce(object_id, kind) AS id FROM checkin_dispatch ORDER BY at"
+        )
+        .all()
+        .map(({ id }) => id);
+    const slices = () =>
+      reads
+        .filter((read) => read.startsWith("window "))
+        .map((read) => read.slice("window ".length).split("-").map(Number) as [number, number]);
+    (
+      await step.prepare(
+        { from: epoch, to: epoch + 200, observedAt: epoch + 300, previous: null },
+        AbortSignal.timeout(2000)
+      )
+    )(db, "first");
+    expect(reads.filter((read) => read === "history")).toHaveLength(1);
+    const full = slices();
+    expect(full.length).toBeGreaterThan(1);
+    expect(full[0]?.[0]).toBe(epoch);
+    for (const [i, [start, end]] of full.entries()) {
+      expect(end - start).toBeLessThanOrEqual(windowSliceMs);
+      if (i > 0) expect(start).toBe(full[i - 1]?.[1] ?? Number.NaN);
+    }
+    expect(full.at(-1)?.[1] ?? 0).toBeGreaterThan(epoch + 300);
+    expect(stored()).toEqual(["issue.created", "old-ask", "early", "late", "artifact.approved"]);
+    expect(
+      db
+        .query<{ text: string }, []>(
+          "SELECT text FROM checkin_dispatch WHERE kind = 'artifact.approved'"
+        )
+        .get()
+    ).toEqual({ text: "spec" });
+    reads.length = 0;
+    (
+      await step.prepare(
+        { from: epoch + 100, to: epoch + 400, observedAt: epoch + 500, previous: epoch + 300 },
+        AbortSignal.timeout(2000)
+      )
+    )(db, "second");
+    expect(reads.filter((read) => read === "history")).toHaveLength(1);
+    const [incremental, ...more] = slices();
+    expect(more).toEqual([]);
+    expect(incremental?.[0]).toBe(epoch + 100);
+    expect(incremental?.[1] ?? 0).toBeGreaterThan(epoch + 500);
+    expect(stored()).toEqual(["issue.created", "old-ask", "late", "artifact.approved", "next"]);
+    expect(
+      db.query<{ retained_from: number }, []>("SELECT retained_from FROM checkin_publication").get()
+    ).toEqual({ retained_from: epoch + 100 });
+  } finally {
+    model.close();
+  }
+});
+
+test("a read model from before ask ids gains the ask id column and keeps its rows", () => {
+  const path = join(directory(), "activity.sqlite");
+  const before = openModel(path, checkinMigrations.slice(0, 1));
+  before.db.run(`INSERT INTO checkin_dispatch (seq, issue_key, kind, at, observed, actor_kind, text, summary)
+    VALUES (1, 'VLX-5003', 'comment.created', 1, 2, 'user', 'Kept', 0)`);
+  before.close();
+  const upgraded = openModel(path, checkinMigrations);
+  try {
+    expect(upgraded.db.query("SELECT text, ask_id AS askId FROM checkin_dispatch").all()).toEqual([
+      { text: "Kept", askId: null },
+    ]);
+  } finally {
+    upgraded.close();
+  }
+});
