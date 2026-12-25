@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -23,7 +24,7 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 		return false, nil
 	}
 	seq := ack.Sequence
-	readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
+	readCtx, cancelRead := clock.WithShownTimeout(s.d.delivery.clk(), context.WithoutCancel(ctx), roleForwardTimeout)
 	frame, stored, err := readStoredFrame(readCtx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(s.holder), forwarded, seq)
 	cancelRead()
 	if err != nil {
@@ -134,7 +135,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			errLateFrameUnsettled, seq, role)
 	}
 	faults := cfg.takeoverFaults.faults()
-	copyCtx, cancelCopy := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
+	copyCtx, cancelCopy := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleForwardTimeout)
 	defer cancelCopy()
 	var ack bus.StoredAck
 	var err error
@@ -149,7 +150,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	}
 	withdrawn := false
 	if ack.Duplicate {
-		readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
+		readCtx, cancelRead := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleForwardTimeout)
 		defer cancelRead()
 		if faults.lateMarkRead != nil {
 			err = faults.lateMarkRead(role, ack.Sequence)
