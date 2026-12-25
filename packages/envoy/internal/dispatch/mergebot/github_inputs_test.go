@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -154,7 +157,6 @@ func TestMergeBotReadyFromGitHubInputs(t *testing.T) {
 				t.Fatalf("passed staging did not start with a passing title check: %+v", run)
 			}
 			run.State, run.Conclusion = tc.state, tc.conclusion
-			// A definite GitHub refusal has a verdict but no fresh group admission.
 			r.readiness.Evaluation.Admissions = nil
 			r.step(t)
 			if len(g.merges()) != 0 || g.check(p.Head) == "success" || !strings.Contains(landingFailure(t, r), "pr-title") {
@@ -202,14 +204,13 @@ func TestLandingWaitsForGitHubInputsOnTheBaseItsFirstMergeMade(t *testing.T) {
 	if failure := landingFailure(t, r); failure != "" {
 		t.Fatalf("a stale read must wait, not reject the landing: %s", failure)
 	}
-	// An updated repository base is not evidence that #2's own observation was refreshed.
 	s := &r.readiness.Snapshot
 	s.BaseSHA = g.main
 	r.step(t)
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || g.check("head-2") == "success" {
 		t.Fatalf("the current repository base hid #2's stale observation: merges=%v calls=%v", got, g.calls)
 	}
-	s.BaseSHA = "base" // landSteps now reads both the repository and #2 at the new base.
+	s.BaseSHA = "base"
 	r.landSteps(t, g, 1)
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
 		t.Fatalf("a fresh read did not allow the next unit: merges=%v", got)
@@ -272,8 +273,6 @@ func TestMergeBotDoesNotPostSuccessFromAnExpiredEvaluation(t *testing.T) {
 
 func TestMergeBotWaitsWhenARecordedEventInvalidatesItsJudgement(t *testing.T) {
 	r, g := newLandingRigWithSize(t, 2)
-	// A status event for the same head invalidates the rollup before the window
-	// evaluates the event. Its previous completed fingerprint has not changed.
 	if _, err := r.p.Exec(t.Context(), `insert into pull_request_window_facts (repo,number,head_sha,github_readiness)
 		values ($1,1,'head-1',$2)
 		on conflict (repo,number) do update set github_readiness=excluded.github_readiness`,
@@ -406,8 +405,6 @@ func TestLandingWaitsWhenAClaimChangesAtSend(t *testing.T) {
 					}
 					return acceptedIssueResults(), nil
 				}
-				// A fork's body claim is used for the requested pull request, but
-				// does not place an open branch in the issue-wide revision.
 				if tag, err := r.p.Exec(t.Context(), `update merge_bot_pull_request_claims
 					set body_issue_key=$2, head_in_repo=false where repo=$1 and number=1`, stagingRepo, tc.old); err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("seed #1's initial claim: %d rows, %v", tag.RowsAffected(), err)
@@ -527,6 +524,126 @@ func TestLandingWaitsWhenIssueEvidenceIsRevokedAtSend(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// GitHub keeps the same verdict on a replacement run of a required check, but a write must stop
+// on any change of the evidence the evaluation read, until the window judges the new evidence.
+func TestLandingWaitsWhenGitHubEvidenceIsReplacedAtSend(t *testing.T) {
+	for _, after := range []bool{false, true} {
+		boundary := "before_success"
+		if after {
+			boundary = "after_success"
+		}
+		t.Run(boundary, func(t *testing.T) {
+			r, g := newLandingRigWithSize(t, 1)
+			pr := &r.readiness.Snapshot.PullRequests[0]
+			replaced := replaceRequiredRun(t, pr.GitHubReadiness, "pr-title")
+			assertLandingWaitsAtPublisher(t, r, g, after, func() {
+				tag, err := r.p.Exec(t.Context(), `update pull_request_window_facts set github_readiness=$2
+					where repo=$1 and number=1`, stagingRepo, replaced)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("replace #1's GitHub evidence: %d rows, %v", tag.RowsAffected(), err)
+				}
+			})
+			pr.GitHubReadiness = replaced
+			reread, rules := *replaced, *replaced.Rules
+			at := time.Now().UTC()
+			reread.ReadAt, rules.ReadAt, rules.PolicyAt = at, at, at
+			reread.Rules = &rules
+			if tag, err := r.p.Exec(t.Context(), `update pull_request_window_facts set github_readiness=$2
+				where repo=$1 and number=1`, stagingRepo, &reread); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("reread #1's GitHub evidence: %d rows, %v", tag.RowsAffected(), err)
+			}
+			mergebot.StagingEvaluationForTest(r.b, r.group.Repo, r.readiness.Snapshot, r.readiness.Evaluation)
+			mergebot.StagingStepForTest(t.Context(), r.b, r.group.Repo)
+			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+				t.Fatalf("the evaluated replacement did not permit landing: %v", g.calls)
+			}
+		})
+	}
+}
+
+func replaceRequiredRun(t *testing.T, o *mergewindow.GitHubReadiness, name string) *mergewindow.GitHubReadiness {
+	t.Helper()
+	encoded, err := json.Marshal(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replaced mergewindow.GitHubReadiness
+	if err := json.Unmarshal(encoded, &replaced); err != nil {
+		t.Fatal(err)
+	}
+	contexts := replaced.HeadChecks.Contexts
+	i := slices.IndexFunc(contexts, func(c mergewindow.GitHubCheckEvidence) bool { return c.Name == name })
+	if i < 0 || contexts[i].Conclusion != "SUCCESS" || !slices.Contains(replaced.Rules.Required, name) {
+		t.Fatalf("control: %s is not a passing required check of the observation: %+v", name, contexts)
+	}
+	contexts[i].Run += 100
+	return &replaced
+}
+
+// The gate reads an issue's before_merge checks from Dispatch's CI record at the head
+// (api.GateReader.ResultsAt). A failure recorded after that read appends no issue event and
+// waits for the window's next pass, and GitHub requires no such check, so only a fence of the
+// record itself stops the write.
+func TestLandingWaitsWhenTheIssuesCIResultFailsAtSend(t *testing.T) {
+	const check = "issue-before-merge"
+	for _, tc := range []struct {
+		name  string
+		after bool
+		other bool
+	}{
+		{name: "before_success"},
+		{name: "after_success", after: true},
+		{name: "other_head", other: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unstarted := newStagingRig(t)
+			head := strings.Repeat("a", 40)
+			unstarted.group.Members[0].Head = head
+			r, g := finishLandingRig(t, unstarted, 1)
+			linkGateToPullRequest(t, r, gateCase{"open", true, true, new(true)}, 1, 0)
+			record := cieventstest.New(t, r.p)
+			record.Head(cieventstest.Run{Repo: stagingRepo, SHA: head, Name: check, ID: 101, SuiteID: 11, Conclusion: "success"})
+			reads := 0
+			r.b.Results = func(ctx context.Context, _, requested, repo, _ string, _ int) (mergebot.IssueResults, error) {
+				reads++
+				read, err := cievents.Read(ctx, r.p, repo, requested)
+				if err != nil {
+					return mergebot.IssueResults{}, err
+				}
+				newest := int64(0)
+				conclusion := ""
+				for _, run := range read.Runs {
+					if run.Name == check && run.ID > newest {
+						newest, conclusion = run.ID, string(run.Conclusion)
+					}
+				}
+				if conclusion != "success" {
+					return acceptedIssueResults(check), nil
+				}
+				return acceptedIssueResults(), nil
+			}
+			failed := cieventstest.Run{Repo: stagingRepo, SHA: head, Name: check, ID: 102, SuiteID: 12, Conclusion: "failure"}
+			if tc.other {
+				failed.SHA = strings.Repeat("b", 40)
+				r.b.Writes = &gateChangePublisher{landingGitHub: g, change: func() { record.Head(failed) }}
+				r.step(t)
+				if got := g.merges(); !slices.Equal(got, []string{"merge #1 " + head}) {
+					t.Fatalf("a failure at another head stopped the landing: %v", g.calls)
+				}
+				return
+			}
+			assertLandingWaitsAtPublisher(t, r, g, tc.after, func() { record.Head(failed) })
+			if reads == 0 {
+				t.Fatal("control: the landing never read the issue's results")
+			}
+			r.step(t)
+			if failure := landingFailure(t, r); len(g.merges()) != 0 || !strings.Contains(failure, string(mergebot.LeftOutIssueResultsNotPassed)) {
+				t.Fatalf("the next read did not refuse the failed result: failure=%q calls=%v", failure, g.calls)
+			}
+		})
 	}
 }
 

@@ -313,7 +313,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		return false, "", nil
 	}
 	bases := mergewindow.BaseHeads(seen.snapshot)
-	guard, err := l.captureLandingGuard(ctx, &seen, rest, prs, bases)
+	guard, err := l.captureLandingGuard(ctx, &seen, rest, prs)
 	if errors.Is(err, errLandingWaits) {
 		return false, "", nil
 	}
@@ -357,8 +357,6 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		}
 		mainAt = head
 	}
-	// The tested tree can still match after a base move, but the observations
-	// must be refreshed at that base before a post or a settled refusal.
 	if head != seen.snapshot.BaseSHA {
 		return false, "", nil
 	}
@@ -754,10 +752,6 @@ func (l *landing) fail(ctx context.Context, reason string) error {
 	return l.rollback(ctx, found.waiting, reason)
 }
 
-// failFor records the not_ready departure of member, which stopped the landing, then fails the
-// landing for reason. head is the head the caller read for member, from GitHub or from the
-// evaluation; the departure tells the claim the latest evaluation knows at that head when it is
-// member's staged head, else the claim recorded at staging (departureIssue).
 func (l *landing) failFor(ctx context.Context, member Member, head, reason string) error {
 	_, run := stagingPushPosition(l.s.Pushes)
 	left := stagingLeft(l.s, member, LeftNotReady, run, reason)

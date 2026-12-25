@@ -37,15 +37,18 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	return nil
 }
 
-// captureLandingGuard reads revisions before the direct gates. Recheck them at each
-// send: the window lease does not stop GitHub or Dispatch intake from changing them.
-func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest []Member, prs map[int]mergewindow.PullRequest, bases map[string]string) (func(context.Context) error, error) {
+func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest []Member, prs map[int]mergewindow.PullRequest) (func(context.Context) error, error) {
 	repo := l.s.Repo
 	numbers := make([]int, len(rest))
-	var issues []string
+	var issues, heads []string
 	for i, member := range rest {
 		numbers[i] = member.Number
-		if rank := prs[member.Number].Rank; rank.HasIssue && !slices.Contains(issues, rank.IssueKey) {
+		rank := prs[member.Number].Rank
+		if !rank.HasIssue {
+			continue
+		}
+		heads = append(heads, member.Head)
+		if !slices.Contains(issues, rank.IssueKey) {
 			issues = append(issues, rank.IssueKey)
 		}
 	}
@@ -56,7 +59,11 @@ func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest
 	if len(revisions) != len(issues) {
 		return nil, errLandingWaits
 	}
-	observed := func(ctx context.Context, sending bool) error {
+	records, err := l.store.CIRecordRevisions(ctx, repo, heads)
+	if err != nil {
+		return nil, err
+	}
+	observed := func(ctx context.Context) error {
 		current, err := l.store.LandingObservations(ctx, repo, numbers)
 		if err != nil {
 			return err
@@ -65,18 +72,14 @@ func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest
 			pr := prs[member.Number]
 			facts, found := current[member.Number]
 			if !found || facts.GitHub == nil || !pr.Rank.Known || pr.ClaimIssueMissing || facts.IssueKey != landingIssueKey(pr.Rank) ||
-				facts.HeadRef != pr.StoredHeadRef || facts.GitHub.Head != pr.Head || facts.GitHub.BaseRef != pr.BaseRef {
-				return errLandingWaits
-			}
-			pr.GitHubReadiness = facts.GitHub
-			if sending && !mergewindow.GitHubAdmission(pr, bases[pr.BaseRef], CheckProducer(), mergewindow.RequireHeadCIOK).Ready {
+				facts.HeadRef != pr.StoredHeadRef || facts.GitHub.Head != pr.Head || facts.GitHub.BaseRef != pr.BaseRef ||
+				!mergewindow.SameGitHubEvidence(facts.GitHub, pr.GitHubReadiness) {
 				return errLandingWaits
 			}
 		}
 		return ctx.Err()
 	}
-	// Do not record a settled refusal against an issue no longer claimed by this head.
-	if err := observed(ctx, false); err != nil {
+	if err := observed(ctx); err != nil {
 		return nil, err
 	}
 	return func(ctx context.Context) error {
@@ -99,7 +102,16 @@ func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest
 				return errLandingWaits
 			}
 		}
-		return observed(ctx, true)
+		if len(heads) != 0 {
+			got, err := l.store.CIRecordRevisions(ctx, repo, heads)
+			if err != nil {
+				return err
+			}
+			if !maps.Equal(got, records) {
+				return errLandingWaits
+			}
+		}
+		return observed(ctx)
 	}, nil
 }
 

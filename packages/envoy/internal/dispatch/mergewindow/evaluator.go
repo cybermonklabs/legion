@@ -676,13 +676,7 @@ func fingerprintOf(build string, s Snapshot) string {
 		s.PullRequests[k].Rank.Priority = nil
 		s.PullRequests[k].Labels = nil
 		if observation := s.PullRequests[k].GitHubReadiness; observation != nil {
-			observed := *observation
-			observed.ReadAt = time.Time{}
-			if observed.Rules != nil {
-				rules := *observed.Rules
-				rules.ReadAt, rules.PolicyAt = time.Time{}, time.Time{}
-				observed.Rules = &rules
-			}
+			observed := observation.withoutReadTimes()
 			s.PullRequests[k].GitHubReadiness = &observed
 		}
 	}

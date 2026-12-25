@@ -14,7 +14,6 @@ import (
 var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
 
 type LandWrites interface {
-	// beforeSend, when present, authorizes the post after the writer has its grant and budget.
 	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error)
 	PrepareMerge(ctx context.Context, repo string, workflows bool) (context.Context, error)
 	SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error)
@@ -116,11 +115,9 @@ type LandingObservation struct {
 }
 
 type LandStore interface {
-	// LandingObservations reads current GitHub evidence and issue claims together.
-	// A missing row means either the observation or the claim is unread.
 	LandingObservations(ctx context.Context, repo string, numbers []int) (map[int]LandingObservation, error)
-	// IssueRevisions reads the current revisions of the gate inputs for these issues.
 	IssueRevisions(ctx context.Context, repo string, issues []string) (map[string]string, error)
+	CIRecordRevisions(ctx context.Context, repo string, heads []string) (map[string]string, error)
 	Merges(ctx context.Context, repo string, staging uuid.UUID) ([]MergeAction, error)
 	UnsettledMerges(ctx context.Context, repo string) ([]MergeAction, error)
 	JournalHeads(ctx context.Context, repo string) ([]MergeLayer, error)

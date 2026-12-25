@@ -2,7 +2,11 @@ package mergebotstore
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -45,4 +49,37 @@ func (s *Store) LandingObservations(ctx context.Context, repo string, numbers []
 		out[number] = o
 	}
 	return out, rows.Err()
+}
+
+// CIRecordRevisions is, by head, a digest of what the issue gate reads of Dispatch's CI record of
+// repo at that head (mergebot.LandStore): the record as the check selection reads it
+// (cievents.Head.Checks), less its stream position, which a commit status alone also moves, and
+// the version of repo's CI checks map that names the checks of its runs.
+func (s *Store) CIRecordRevisions(ctx context.Context, repo string, heads []string) (map[string]string, error) {
+	revisions := make(map[string]string, len(heads))
+	if len(heads) == 0 {
+		return revisions, nil
+	}
+	var checksMap string
+	if err := s.pool.QueryRow(ctx, `select coalesce((select coalesce(map_id::text,'retired') from ci_check_map_heads where repo=lower($1)),'')`, repo).Scan(&checksMap); err != nil {
+		return nil, err
+	}
+	for _, head := range heads {
+		record, err := cievents.Read(ctx, s.pool, repo, head)
+		if err != nil {
+			return nil, err
+		}
+		read := record.Checks()
+		read.Generation, read.StreamEpoch = 0, 0
+		encoded, err := json.Marshal(struct {
+			Map    string
+			Record cievents.Head
+		}{checksMap, read})
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(encoded)
+		revisions[head] = hex.EncodeToString(sum[:])
+	}
+	return revisions, nil
 }
