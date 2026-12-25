@@ -27,17 +27,19 @@ import (
 // the latch it read, only where that newest move is the one the sighting recorded, and the key holds
 // what the sighting recorded, still mismatches, and the latch still stands, or still does not, as it
 // did. It clears the sighting where the key no longer mismatches or the newest move is another, and
-// records another mismatch against the same move as a new first sighting in its place. A key whose
-// newest write is a delete or purge marker, or whose subject the leader's index does not list, is
-// absent; a listed subject whose last message the leader cannot read is a failed read, tried again
-// 25 seconds later. An uncounted sighting that is no counted sighting's replacement, with no
-// confirming read that answered within 10 minutes, is dropped, also where a read begun within them
-// answers after them. One loop of each replica makes its confirming reads, one at a time. An `open`
-// key at another place than the move's, under no latch at or above the move's place, mismatches only
-// where it would activate, that is, where it names the source stream of ENVOY_NOTIFICATIONS'
-// identity now; the replica reads that identity at most once a confirming window, and every such
-// confirming read of that window takes it. The counter is exported at 0 from the process's start,
-// for the history; no rule reads it.
+// records another mismatch against the same move as a new first sighting in its place. A registration
+// that finds a mismatch while the read is under way may have read the key after it, so where the read
+// clears the sighting, that mismatch is the session's new first sighting, from the time the
+// registration found it. A key whose newest write is a delete or purge marker, or whose subject the
+// leader's index does not list, is absent; a listed subject whose last message the leader cannot read
+// is a failed read, tried again 25 seconds later. An uncounted sighting that is no counted sighting's
+// replacement, with no confirming read that answered within 10 minutes, is dropped, also where a read
+// begun within them answers after them. One loop of each replica makes its confirming reads, one at a
+// time. An `open` key at another place than the move's, under no latch at or above the move's place,
+// mismatches only where it would activate, that is, where it names the source stream of
+// ENVOY_NOTIFICATIONS' identity now; the replica reads that identity at most once a confirming window,
+// and every such confirming read of that window takes it. The counter is exported at 0 from the
+// process's start, for the history; no rule reads it.
 const TransferKeyMissingSeries = "envoy_catchup_transfer_key_missing_total"
 
 // TransferKeyMissingHeldSeries is a replica's gauge of the sum of the sessions' shares, exported at 0
@@ -81,6 +83,8 @@ type keySighting struct {
 	counted  bool
 	replaces bool
 	share    int64
+	reading  bool
+	during   *keySighting
 }
 
 type keySeen struct {
@@ -147,6 +151,9 @@ func (s *Service) sightKey(sid string, gate profileGate, seen keySeen, mismatch 
 		if !mismatch || gate != held.move || seen != held.seen {
 			s.keys.readBy(held, now.Add(s.keyWindow))
 		}
+		if mismatch && held.reading && held.during == nil {
+			held.during = &keySighting{move: gate, seen: seen, at: now, due: now.Add(s.keyWindow)}
+		}
 		s.keys.mu.Unlock()
 		return
 	}
@@ -194,13 +201,14 @@ func (s *Service) followKeySightings(ctx context.Context) {
 				return
 			}
 		case dropped:
-			s.reportKeySighting(sid, sg, keyDropped, keyReading{})
+			s.reportKeySighting(sid, sg, keyDropped, keyReading{}, nil)
 		default:
 			read := s.readKeySighting(ctx, sid, sg)
 			if ctx.Err() != nil {
 				return
 			}
-			s.reportKeySighting(sid, sg, s.settleKeySighting(sid, sg, read, time.Now()), read)
+			outcome, successor := s.settleKeySighting(sid, sg, read, time.Now())
+			s.reportKeySighting(sid, sg, outcome, read, successor)
 		}
 	}
 }
@@ -233,7 +241,7 @@ func (s *Service) takeKeySighting(now time.Time) (string, *keySighting, bool, ti
 		delete(s.keys.held, sid)
 		return sid, sg, true, time.Time{}
 	}
-	sg.due = time.Time{}
+	sg.due, sg.reading = time.Time{}, true
 	return sid, sg, false, time.Time{}
 }
 
@@ -253,7 +261,7 @@ func (s *Service) awaitKeySightings(ctx context.Context, next time.Time) bool {
 	return true
 }
 
-func (s *Service) reportKeySighting(sid string, sg *keySighting, outcome keyOutcome, read keyReading) {
+func (s *Service) reportKeySighting(sid string, sg *keySighting, outcome keyOutcome, read keyReading, successor *keySighting) {
 	switch outcome {
 	case keyDropped:
 		s.logger.Warn("catch-up dropped a missing-key sighting that no confirming read answered within the drop window", "session", sid, "transfer_id", sg.move.transferID, "place", sg.move.place)
@@ -261,8 +269,6 @@ func (s *Service) reportKeySighting(sid string, sg *keySighting, outcome keyOutc
 		s.logger.Warn("catch-up's confirming read of a missing-key sighting failed; it reads again", "session", sid, "transfer_id", sg.move.transferID, "error", read.err)
 	case keyCleared:
 		s.logger.Info("catch-up cleared a missing-key sighting: its confirming read found no mismatch or another newest move", "session", sid, "transfer_id", sg.move.transferID, "place", sg.move.place)
-	case keyReplaced:
-		s.logSighting(sid, sg.move, read.seen)
 	case keyCounted:
 		latchTransfer, latchPlace := "", uint64(0)
 		if read.latch != nil {
@@ -272,6 +278,9 @@ func (s *Service) reportKeySighting(sid string, sg *keySighting, outcome keyOutc
 			"session", sid, "transfer_id", sg.move.transferID, "place", sg.move.place,
 			"key_held", read.seen.held, "key_transfer_id", read.seen.transferID, "key_session", read.seen.sessionID, "key_state", string(read.seen.state), "key_place", read.seen.place,
 			"latch_held", read.latch != nil, "latch_transfer_id", latchTransfer, "latch_place", latchPlace, "holding_latch", read.holding)
+	}
+	if successor != nil {
+		s.logSighting(sid, successor.move, successor.seen)
 	}
 	s.hooks.keySightingSettled(sid, outcome)
 }
@@ -345,9 +354,11 @@ func (s *Service) sightingSource(ctx context.Context, conn *bus.Client) (string,
 	return identity, nil
 }
 
-func (s *Service) settleKeySighting(sid string, sg *keySighting, read keyReading, now time.Time) keyOutcome {
+func (s *Service) settleKeySighting(sid string, sg *keySighting, read keyReading, now time.Time) (keyOutcome, *keySighting) {
 	s.keys.mu.Lock()
 	defer s.keys.mu.Unlock()
+	during := sg.during
+	sg.reading, sg.during = false, nil
 	readAfter := func(wait time.Duration) time.Time {
 		if at := now.Add(wait); sg.due.IsZero() || at.Before(sg.due) {
 			return at
@@ -357,19 +368,24 @@ func (s *Service) settleKeySighting(sid string, sg *keySighting, read keyReading
 	switch {
 	case sg.droppable() && !now.Before(sg.at.Add(s.keyDrop)):
 		delete(s.keys.held, sid)
-		return keyDropped
+		return keyDropped, nil
 	case read.err != nil:
 		sg.due = readAfter(s.keyWindow)
-		return keyReadFailed
+		return keyReadFailed, nil
 	case !read.sameMove || !read.mismatch:
-		delete(s.keys.held, sid)
-		return keyCleared
+		if during == nil {
+			delete(s.keys.held, sid)
+		} else {
+			s.keys.held[sid] = during
+		}
+		return keyCleared, during
 	case read.seen != sg.seen:
-		s.keys.held[sid] = &keySighting{move: sg.move, seen: read.seen, at: now, due: now.Add(s.keyWindow), replaces: !sg.droppable(), share: sg.share}
-		return keyReplaced
+		replacement := &keySighting{move: sg.move, seen: read.seen, at: now, due: now.Add(s.keyWindow), replaces: !sg.droppable(), share: sg.share}
+		s.keys.held[sid] = replacement
+		return keyReplaced, replacement
 	case sg.counted:
 		sg.due = readAfter(s.keyDrop)
-		return keyKept
+		return keyKept, nil
 	}
 	sg.counted, sg.share, sg.due = true, 1, readAfter(s.keyDrop)
 	s.transferKeyMissing.Inc()
@@ -377,5 +393,5 @@ func (s *Service) settleKeySighting(sid string, sg *keySighting, read keyReading
 		sg.share = 0
 		s.transferKeyLatchPlace.Inc()
 	}
-	return keyCounted
+	return keyCounted, nil
 }

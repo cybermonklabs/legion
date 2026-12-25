@@ -266,17 +266,28 @@ func (v passView) decide(project, notificationsIdentity string, newest time.Time
 // appliedPasses holds a replica's applied position, which its follower (followPasses) and its
 // requests' own reads (learnPass) move, and its newest read of the copies. checked numbers the
 // reads of the copies in the order of their first identity read (readPassCopies), and readChecked
-// is the number of the read that read holds. A read of an earlier identity of ENVOY_CONTROL draws
-// its number before its closing identity read, which comes before the restore that a later read's
-// first identity read follows, so it draws a lower number than every read of the later identity
-// and never takes such a read's place, also where that read found no copy. Under one identity the
-// stream only grows, so read keeps the highest copy that any read of that identity found, whatever
-// order the reads close in: no read that found an older copy lowers it.
+// is the highest number of a read that closed under read's identity. A read of an earlier identity
+// of ENVOY_CONTROL draws its number before its closing identity read, which comes before the restore
+// that a later read's first identity read follows, so it draws a lower number than every read of the
+// later identity and never takes such a read's place, also where that read found no copy. Under one
+// identity the stream only grows, so read keeps the highest copy that any read of that identity
+// found, whatever order the reads close in: no read that found an older copy lowers it. Its last
+// copy can still age out, so empty is whether the read numbered readChecked found no copy: no copy
+// then decides until a read of a higher number finds one, and no read of a lower number, whatever
+// it found, changes empty.
 type appliedPasses struct {
 	mu                   sync.Mutex
 	state                passState
 	checked, readChecked uint64
 	read                 controlRead
+	empty                bool
+}
+
+func (p *appliedPasses) newestRead() controlRead {
+	if p.empty {
+		return controlRead{identity: p.read.identity}
+	}
+	return p.read
 }
 
 // applied is the replica's applied copy now, with what its newest read of the copies found.
@@ -284,7 +295,7 @@ func (s *Service) applied() passView {
 	s.passes.mu.Lock()
 	defer s.passes.mu.Unlock()
 	view := s.passes.state.view()
-	view.read = s.passes.read
+	view.read = s.passes.newestRead()
 	return view
 }
 
@@ -491,9 +502,10 @@ func (s *Service) passChain(ctx context.Context, conn *bus.Client, read passStre
 // its identity while the position no longer holds from, the identity it held when the read found
 // it, applies nothing and answers errPassIdentityChanged: another read moved the position to another
 // identity meanwhile, and this read, which began before that move, would take it back. Any other
-// read raises the replica's newest read of the copies (controlRead) to chain's newest copy where it
-// read the same identity, and else becomes that read, its identity and chain's newest copy, none for
-// an empty chain, where its number is above the number of the read the replica holds (appliedPasses).
+// read raises the highest copy that the replica's reads found (controlRead) to chain's newest copy
+// where it read the same identity. Where its number is above the number of the newest read the
+// replica holds (appliedPasses), it becomes that newest read: under another identity with chain's
+// newest copy in place of the highest, and with an empty chain as a read that found no copy.
 // Each start of the position is logged and counted by its cause, each line of a lower revision than
 // its project's highest is logged, and each copy applied is told to the passApplied hook.
 func (s *Service) applyPasses(ctx context.Context, conn *bus.Client, read walkStream, from string, chain []chainLink[listenerwire.CatchupPassRecord], arrivals map[uint64]time.Time) ([]uint64, error) {
@@ -530,19 +542,17 @@ func (s *Service) applyPasses(ctx context.Context, conn *bus.Client, read walkSt
 		state = next
 		s.confirmCopyRead(read.identity, chain[i], read.identity, arrivals[chain[i].Seq])
 	}
-	switch {
-	case read.identity == s.passes.read.identity:
-		if len(chain) > 0 {
-			s.passes.read.tip = max(s.passes.read.tip, chain[0].Seq)
-		}
-		s.passes.readChecked = max(s.passes.readChecked, read.checked)
-	case read.checked > s.passes.readChecked:
-		s.passes.readChecked, s.passes.read = read.checked, controlRead{identity: read.identity}
-		if len(chain) > 0 {
-			s.passes.read.tip = chain[0].Seq
-		}
+	newer := read.checked > s.passes.readChecked
+	if newer && read.identity != s.passes.read.identity {
+		s.passes.read = controlRead{identity: read.identity}
 	}
-	found := s.passes.read
+	if len(chain) > 0 && read.identity == s.passes.read.identity {
+		s.passes.read.tip = max(s.passes.read.tip, chain[0].Seq)
+	}
+	if newer {
+		s.passes.readChecked, s.passes.empty = read.checked, len(chain) == 0
+	}
+	found := s.passes.newestRead()
 	s.passes.state = state
 	s.passes.mu.Unlock()
 	var applied []uint64

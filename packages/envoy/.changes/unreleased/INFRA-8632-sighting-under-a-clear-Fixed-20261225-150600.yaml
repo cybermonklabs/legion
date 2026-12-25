@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Catch-up keeps a transfer key mismatch that a registration finds while a confirming read of the
+  session is under way. Where that read answers from before the mismatch and clears the session's
+  sighting, the mismatch is now recorded as a new sighting, with its own confirming read 25 seconds
+  after the registration. Before, the clear also dropped that read, so a session that did not
+  register again raised neither `envoy_catchup_transfer_key_missing_total` nor its alert.
+time: 2026-12-25T15:06:00Z
+custom:
+    Issue: INFRA-8632

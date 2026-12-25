@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -695,6 +696,135 @@ func TestAReadOfAnEarlierIdentityClosingAfterAnEmptyRestoreTakesNothingBack(t *t
 	if id, tip := catchup.AppliedForTest(a.service).NewestRead(); id != next || tip != 0 {
 		t.Errorf("after read F of %s closed, the replica's newest read found %d of %s, want none of %s", first, tip, id, next)
 	}
+}
+
+// heldCheck holds, through the PassChecked hook, one read of the copies after its closing identity
+// read, whatever it found.
+type heldCheck struct{ next atomic.Pointer[heldRead] }
+
+type heldRead struct{ held, release chan struct{} }
+
+func (h *heldCheck) checked(ctx context.Context, _ string) {
+	read := h.next.Swap(nil)
+	if read == nil {
+		return
+	}
+	close(read.held)
+	select {
+	case <-read.release:
+	case <-ctx.Done():
+	}
+}
+
+// read begins a read of the copies on a and waits until it is held; the function it returns lets the
+// read close, and fails t unless it found the copy at seq, 0 for none.
+func (h *heldCheck) read(t *testing.T, a *replica, seq uint64) (closes func()) {
+	t.Helper()
+	read := &heldRead{held: make(chan struct{}), release: make(chan struct{})}
+	h.next.Store(read)
+	type answer struct {
+		seq uint64
+		err error
+	}
+	answers, ctx := make(chan answer, 1), testwait.Context(t)
+	go func() {
+		_, found, err := catchup.NewestPassForTest(ctx, a.service)
+		answers <- answer{found, err}
+	}()
+	testwait.Receive(t, "the read of the copies to wait after its closing identity read", read.held)
+	return func() {
+		t.Helper()
+		close(read.release)
+		if got := testwait.Receive(t, "the held read's answer", answers); got.err != nil || got.seq != seq {
+			t.Fatalf("the held read found the copy %d (%v), want %d", got.seq, got.err, seq)
+		}
+	}
+}
+
+// requireNewestRead fails t unless a's applied copy is the copy at applied and its newest read of the
+// copies found the copy at tip, 0 for none.
+func requireNewestRead(t *testing.T, a *replica, when string, applied, tip uint64) {
+	t.Helper()
+	got := catchup.AppliedForTest(a.service)
+	if _, found := got.NewestRead(); got.Seq != applied || found != tip {
+		t.Fatalf("%s, the replica applies the copy %d and its newest read found the copy %d, want %d applied and %d found", when, got.Seq, found, applied, tip)
+	}
+}
+
+// A read of the copies that found none, since the last had aged out, is ordered with the others by
+// its own number. Such a read that closes after a later read that found a new copy changes nothing,
+// so the new copy decides. A later such read leaves the applied copy deciding nothing, also once an
+// older read that found that copy closes after it, until a read after it finds a copy.
+func TestAReadThatFoundNoCopyIsOrderedByItsNumber(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	check := &heldCheck{}
+	config := (&passesApplied{}).config("a", &logLines{})
+	parked := parkFollower(t, &config.hooks)
+	config.hooks.PassChecked = check.checked
+	a := r.start("a", 0, config)
+	parked()
+	public := chainPass(listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic)
+	first := leadingCopy(r, public)
+	requireNewestPass(t, a, first, first)
+
+	ageOutControl(t, r, first)
+	closes := check.read(t, a, 0)
+	second := leadingCopy(r, public)
+	requireNewestPass(t, a, second, second)
+	closes()
+	requireNewestRead(t, a, "after an older read that found no copy closed", second, second)
+
+	closes = check.read(t, a, second)
+	ageOutControl(t, r, second)
+	requireNewestPass(t, a, 0, 0)
+	requireNewestRead(t, a, "after a read that found no copy", second, 0)
+	closes()
+	requireNewestRead(t, a, "after an older read that found the aged-out copy closed", second, 0)
+
+	third := leadingCopy(r, public)
+	requireNewestPass(t, a, third, third)
+	requireNewestRead(t, a, "after a later read that found a new copy", third, third)
+}
+
+// A read of the copies that found none takes back no newer copy that an earlier read found: the
+// replica holds C, since a get misses the copy between it and the applied copy A, then a read is
+// answered "no message" and the read after it, by a leader that is behind, A. The newest read keeps
+// C, so A, below it, decides nothing.
+func TestAReadThatFoundNoCopyKeepsTheNewerCopyAnEarlierReadFound(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	config := (&passesApplied{}).config("a", &logLines{})
+	parked := parkFollower(t, &config.hooks)
+	a := r.start("a", 0, config)
+	parked()
+	applied := leadingCopy(r, chainPass(listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic))
+	requireNewestPass(t, a, applied, applied)
+	between := leadingCopy(r, chainPass(listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate))
+	newer := leadingCopy(r, chainPass(listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate))
+	behind, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), native.ControlStream, applied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var newest atomic.Pointer[func() (bus.SubjectMessage, error)]
+	t.Cleanup(catchup.AnswerStoreReadsForTest(a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		switch read {
+		case bus.StreamRead{Stream: native.ControlStream, Seq: between}:
+			return bus.SubjectMessage{}, noMessage
+		case bus.StreamRead{Stream: native.ControlStream, Subject: native.ControlPassSubject}:
+			if answer := newest.Load(); answer != nil {
+				return (*answer)()
+			}
+		}
+		return leader()
+	}))
+	requireNewestPass(t, a, newer, newer)
+	none := func() (bus.SubjectMessage, error) { return bus.SubjectMessage{}, noMessage }
+	newest.Store(&none)
+	requireNewestPass(t, a, 0, 0)
+	requireNewestRead(t, a, "after a read answered no message", applied, 0)
+	stale := func() (bus.SubjectMessage, error) { return behind, nil }
+	newest.Store(&stale)
+	requireNewestPass(t, a, applied, applied)
+	requireNewestRead(t, a, "after a read answered by a leader that is behind", applied, newer)
 }
 
 // followerReads counts the reads that the replica's follower of the copies begins
