@@ -25,6 +25,8 @@ The keys are the same in each run.
 `run` passes the arguments after `--` to both readers.
 It gives each reader its own `--servers`, `--service-token-file` and `--listen`, and the names `--replica a` and `--replica b`.
 Each reader connects to a server of its own first, and can read on through the others.
+Before the measured requests, and after each server restart, the hub waits for its reply wildcards on every peer's system-account route.
+A restricted internal identity initializes those wildcards with `$SYS.REQ.USER.INFO`, which produces no JetStream audit event.
 
 1. It waits until both readers are ready.
 

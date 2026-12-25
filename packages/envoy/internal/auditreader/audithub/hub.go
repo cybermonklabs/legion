@@ -157,6 +157,7 @@ func (h *Hub) config(i int) string {
 	for _, port := range h.routes {
 		routes = append(routes, strconv.Quote("nats-route://"+net.JoinHostPort(h.host, strconv.Itoa(port))))
 	}
+	ready := testnats.StaticUser{NKey: StaticPublic(readyUser), Publish: []string{userInfoSubject}, Subscribe: []string{readyInbox + ".>"}}
 	return fmt.Sprintf(`server_name: %q
 jetstream { store_dir: %q }
 cluster {
@@ -166,11 +167,11 @@ cluster {
   routes: [ %s ]
 }
 %s`, Name(i), filepath.Join(h.settings.Dir, Name(i)), net.JoinHostPort(h.host, strconv.Itoa(h.routes[i])),
-		strings.Join(routes, ", "), testnats.CalloutAuthorization(h.keys, h.settings.Static...))
+		strings.Join(routes, ", "), testnats.CalloutAuthorization(h.keys, append(slices.Clone(h.settings.Static), ready)...))
 }
 
-// StartServers starts the servers of the indexes in which, together, and returns once each one
-// takes clients, has every pool and system route, and follows the hub's one JetStream leader.
+// StartServers starts the servers of the indexes in which, together, and waits for the clients,
+// route pools, reply interests and JetStream leader that the hub's requests need.
 func (h *Hub) StartServers(ctx context.Context, which ...int) error {
 	poolSize := natsserver.DEFAULT_ROUTE_POOL_SIZE
 	for _, i := range which {
@@ -196,7 +197,7 @@ func (h *Hub) StartServers(ctx context.Context, which ...int) error {
 		h.mu.Unlock()
 		go server.Start()
 	}
-	return h.until(ctx, "the hub's full route pools and system routes, clients, and one current JetStream leader", func() bool {
+	err := h.until(ctx, "the hub's full route pools and system routes, clients, and one current JetStream leader", func() bool {
 		leaders, running := 0, h.running()
 		for _, server := range running {
 			if !server.ReadyForConnections(poll) || !server.JetStreamIsCurrent() {
@@ -231,6 +232,79 @@ func (h *Hub) StartServers(ctx context.Context, which ...int) error {
 			}
 		}
 		return leaders == 1 && len(running) > Servers/2
+	})
+	if err != nil {
+		return err
+	}
+	return h.awaitReplyRoutes(ctx, which)
+}
+
+const (
+	readyUser       = "ready"
+	readyInbox      = "_INBOX_audithub_ready"
+	userInfoSubject = "$SYS.REQ.USER.INFO"
+)
+
+func (h *Hub) awaitReplyRoutes(ctx context.Context, which []int) error {
+	for _, i := range which {
+		conn, err := nats.Connect(h.url(i), AsStatic(readyUser), nats.NoReconnect(), nats.CustomInboxPrefix(readyInbox))
+		if err != nil {
+			return fmt.Errorf("connect to %s: %w", Name(i), err)
+		}
+		msg, err := conn.RequestWithContext(ctx, userInfoSubject, nil)
+		conn.Close()
+		if err != nil {
+			return fmt.Errorf("make the reply wildcard of %s: %w", Name(i), err)
+		}
+		var answer struct {
+			Server struct{ Name string }    `json:"server"`
+			Data   struct{ Account string } `json:"data"`
+			Error  *natsserver.ApiError     `json:"error"`
+		}
+		if err := json.Unmarshal(msg.Data, &answer); err != nil {
+			return fmt.Errorf("read the user information from %s: %w", Name(i), err)
+		}
+		if answer.Error != nil {
+			return fmt.Errorf("read the user information from %s: %v", Name(i), answer.Error)
+		}
+		if answer.Server.Name != Name(i) || answer.Data.Account != natsserver.DEFAULT_GLOBAL_ACCOUNT {
+			return fmt.Errorf("user information from %s names server %q and account %q", Name(i), answer.Server.Name, answer.Data.Account)
+		}
+	}
+	return h.until(ctx, "each server to know the others' reply wildcards", func() bool {
+		running := h.running()
+		for _, server := range running {
+			wildcard := replyWildcard(server)
+			if wildcard == "" {
+				return false
+			}
+			for _, other := range running {
+				if other != server && !routes(other, server.Name(), natsserver.DEFAULT_SYSTEM_ACCOUNT, wildcard) {
+					return false
+				}
+			}
+		}
+		return true
+	})
+}
+
+func replyWildcard(server *natsserver.Server) string {
+	subs, err := server.Subsz(&natsserver.SubszOptions{Subscriptions: true, Account: natsserver.DEFAULT_SYSTEM_ACCOUNT, Limit: 100_000})
+	if err != nil {
+		return ""
+	}
+	for _, sub := range subs.Subs {
+		if tokens := strings.Split(sub.Subject, "."); len(tokens) == 3 && tokens[0] == "_R_" && tokens[2] == ">" {
+			return sub.Subject
+		}
+	}
+	return ""
+}
+
+func routes(server *natsserver.Server, to, account, subject string) bool {
+	known, err := server.Routez(&natsserver.RoutezOptions{Subscriptions: true})
+	return err == nil && slices.ContainsFunc(known.Routes, func(route *natsserver.RouteInfo) bool {
+		return route.RemoteName == to && route.Account == account && slices.Contains(route.Subs, subject)
 	})
 }
 
@@ -471,17 +545,7 @@ func (h *Hub) AwaitAuditInterest(ctx context.Context, subscriber string) error {
 				present = true
 				continue
 			}
-			routes, err := server.Routez(&natsserver.RoutezOptions{SubscriptionsDetail: true})
-			if err != nil {
-				return false
-			}
-			routed := slices.ContainsFunc(routes.Routes, func(route *natsserver.RouteInfo) bool {
-				return route.RemoteName == subscriber && route.Account == "" &&
-					slices.ContainsFunc(route.SubsDetail, func(sub natsserver.SubDetail) bool {
-						return sub.Subject == natsgrant.AuditSubject
-					})
-			})
-			if !routed {
+			if !routes(server, subscriber, "", natsgrant.AuditSubject) {
 				return false
 			}
 		}
