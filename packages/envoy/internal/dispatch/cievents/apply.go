@@ -481,22 +481,32 @@ func poisonous(err error) bool {
 
 // lockConflict answers whether err holds a lock conflict (ApplyAlone). It reads every PostgreSQL
 // error of err's tree, not the first alone, since a handler that runs another statement after the
-// conflict ends its answer joins the 25P02 that statement answers in front of the conflict.
+// conflict ends its answer joins the 25P02 that statement answers in front of the conflict. A data
+// or an integrity error anywhere in the tree (SQLSTATE class 22 or 23) answers false whatever else
+// the tree holds: the write Postgres refused for it is refused again on every delivery, so the
+// message is poison even where a conflict ended a statement of the same apply.
 func lockConflict(ctx context.Context, err error) bool {
+	conflict := false
 	for _, pgErr := range pgErrorsOf(err) {
-		if store.ReadSQLState(pgErr).Is(pgerrcode.DeadlockDetected, pgerrcode.SerializationFailure, pgerrcode.LockNotAvailable) ||
+		state := store.ReadSQLState(pgErr)
+		if state.DataException() || state.IntegrityConstraintViolation() {
+			return false
+		}
+		if state.Is(pgerrcode.DeadlockDetected, pgerrcode.SerializationFailure, pgerrcode.LockNotAvailable) ||
 			store.ReadCancellation(ctx, pgErr) == store.TimedOut {
-			return true
+			conflict = true
 		}
 	}
-	return false
+	return conflict
 }
 
 // pgErrorsOf answers every PostgreSQL error err holds: its own, and those of each error it wraps or
-// joins, in the order they are reached. errors.As answers the first of them alone.
+// joins, in the order they are reached. errors.As answers the first of them alone. Each node is
+// read with errors.AsType, so an error that answers a PostgreSQL error through an As method of its
+// own is read like one that holds it.
 func pgErrorsOf(err error) []error {
 	var found []error
-	if pgErr, ok := err.(*pgconn.PgError); ok {
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr != nil {
 		found = append(found, pgErr)
 	}
 	switch wrapped := err.(type) {
