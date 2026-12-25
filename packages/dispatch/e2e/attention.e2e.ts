@@ -1,8 +1,15 @@
-/** @stack real the new card arrives over the live socket; a read-mark write moves under the
+/** @stack real the new reply arrives over the live socket; a read-mark write moves under the
  *  reader */
 import { createComment, createIssue, createMessage, createProject, putIssueState } from "./api";
 import { holdFirstRequest } from "./editor";
 import { focusLabel } from "./focus";
+import {
+  openedRecord,
+  recordEntry,
+  SELECTORS,
+  threadsPath,
+  threadsView,
+} from "./issue-page-threads";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -38,27 +45,43 @@ async function readingAnchor(page: Page, root: string, item: string): Promise<st
   return value ?? "";
 }
 
-test("a reader scrolled up keeps their Conversation viewport when a new card arrives", async ({
+async function seedRecord(title: string, bodies: readonly string[]) {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title });
+  const root = await createComment(issue.key, { body: `${title}.` }, session);
+  const replies = [];
+  for (const body of bodies) {
+    replies.push(await createComment(issue.key, { body, reply_to: root.id }, session));
+  }
+  return { issue, replies, root };
+}
+
+function numbered(count: number, words: string): string[] {
+  return Array.from({ length: count }, (_, index) => `${words} ${index}`);
+}
+
+test("a reader scrolled up in a Threads record keeps their place when a reply lands above them", async ({
   browser,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Attention test" });
-  for (let index = 0; index < 30; index += 1) {
-    await createMessage(issue.key, { body: `Existing message ${index}` }, session);
-  }
+  const { issue, replies, root } = await seedRecord(
+    "Attention test",
+    numbered(30, "Existing reply")
+  );
+  const first = replies[0];
+  if (first === undefined) throw new Error("the seed holds no reply");
 
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.goto(`/issues/${issue.key}/conversation`);
-    await expect(page.getByText("Existing message 29")).toBeVisible();
-    await page.evaluate(() => window.scrollTo(0, 500));
+    await page.goto(threadsPath(issue.key, root.id));
+    await expect(page.getByText("Existing reply 29")).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, 1000));
 
-    const id = await readingAnchor(page, '[aria-label="Conversation"]', "data-turn");
-    const anchor = page.locator(`[data-turn="${id}"]`);
+    const id = await readingAnchor(page, SELECTORS.record, "data-thread-entry");
+    const anchor = recordEntry(page, id);
     const before = (await anchor.boundingBox())?.y;
 
-    await createMessage(issue.key, { body: "Arrived while reading" }, session);
+    await createComment(issue.key, { body: "Arrived while reading", reply_to: first.id }, session);
 
     await expect(page.getByTestId("jump-to-latest")).toBeVisible();
     await expect(page.getByText("Arrived while reading")).toBeVisible();
@@ -68,26 +91,26 @@ test("a reader scrolled up keeps their Conversation viewport when a new card arr
   }
 });
 
-test("Jump to latest stays away while any part of a tall newest card is on the screen", async ({
+test("Jump to latest stays away while any part of a tall newest reply is on the screen", async ({
   browser,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "A tall newest card" });
-  for (let index = 0; index < 30; index += 1) {
-    await createMessage(issue.key, { body: `Older message ${index}` }, session);
-  }
-  const tall = Array.from({ length: 90 }, (_, line) => `Line ${line} of the tall card.`).join(
+  const tall = Array.from({ length: 90 }, (_, line) => `Line ${line} of the tall reply.`).join(
     "\n\n"
   );
-  await createMessage(issue.key, { body: tall }, session);
+  const { issue, root } = await seedRecord("A tall newest reply", [
+    ...numbered(30, "Older reply"),
+    tall,
+  ]);
 
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.goto(`/issues/${issue.key}/conversation`);
-    await expect(page.getByText("Line 89 of the tall card.")).toBeVisible();
+    await page.goto(threadsPath(issue.key, root.id));
+    await expect(page.getByText("Line 89 of the tall reply.")).toBeVisible();
     const pill = page.getByTestId("jump-to-latest");
-    const card = page.locator("[data-turn]").first();
+    const card = openedRecord(page)
+      .locator(SELECTORS.entry)
+      .filter({ hasText: "Line 89 of the tall reply." });
     const box = await card.evaluate((element) => {
       const rect = element.getBoundingClientRect();
       return { bottom: rect.bottom + window.scrollY, top: rect.top + window.scrollY };
@@ -95,8 +118,8 @@ test("Jump to latest stays away while any part of a tall newest card is on the s
     const height = await page.evaluate(() => window.innerHeight);
     expect(box.bottom - box.top).toBeGreaterThan(2 * height);
 
-    await page.evaluate((y) => window.scrollTo(0, y), box.bottom + 40);
-    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(box.bottom);
+    await page.evaluate((y) => window.scrollTo(0, y), box.top - height - 40);
+    expect(await page.evaluate(() => window.scrollY + window.innerHeight)).toBeLessThan(box.top);
     await expect(pill).toBeVisible();
     await page.evaluate((y) => window.scrollTo(0, y), (box.top + box.bottom - height) / 2);
     await expect(pill).toHaveCount(0);
@@ -105,23 +128,19 @@ test("Jump to latest stays away while any part of a tall newest card is on the s
   }
 });
 
-test("a reader at the Conversation top follows a new card", async ({ browser }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Attention test" });
-  for (let index = 0; index < 30; index += 1) {
-    await createMessage(issue.key, { body: `Existing message ${index}` }, session);
-  }
+test("a reader at the end of a Threads record follows a new reply", async ({ browser }) => {
+  const { issue, root } = await seedRecord("Attention test", numbered(30, "Existing reply"));
 
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.goto(`/issues/${issue.key}/conversation`);
-    await expect(page.getByText("Existing message 29")).toBeVisible();
-    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.goto(threadsPath(issue.key, root.id));
+    await expect(page.getByText("Existing reply 29")).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
 
-    await createMessage(issue.key, { body: "Arrived at the top" }, session);
+    await createComment(issue.key, { body: "Arrived at the end", reply_to: root.id }, session);
 
-    const arrived = page.getByText("Arrived at the top", { exact: true });
+    const arrived = page.getByText("Arrived at the end", { exact: true });
     await expect(arrived).toBeVisible();
     const box = await arrived.boundingBox();
     expect(box).not.toBeNull();
@@ -144,7 +163,8 @@ test("loading older Activity rows keeps the reader anchor", async ({ browser }) 
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.goto(`/issues/${issue.key}/conversation`);
+    await page.goto(threadsPath(issue.key));
+    await expect(threadsView(page)).toBeVisible();
     await expect(page.getByRole("button", { name: "Load older" })).toHaveCount(0);
 
     await page.goto(`/issues/${issue.key}/activity`);

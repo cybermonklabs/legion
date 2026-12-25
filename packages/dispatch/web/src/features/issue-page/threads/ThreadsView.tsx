@@ -152,6 +152,7 @@ export function ThreadsView({
             focus={addressedEntry ?? focusedEntry(state)}
             issue={issue}
             key={opened.id}
+            marks={lists.marks}
             record={opened}
             {...(addressActs === undefined ? {} : { addressActs })}
             thread={thread}

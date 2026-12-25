@@ -5,10 +5,17 @@ import { Link } from "react-router-dom";
 import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
+import { useFloatEdges } from "../../../hooks/useColumnEdges";
 import { useFocusHandOff } from "../../../hooks/useFocusHandOff";
+import { useFootInset } from "../../../hooks/useFootInset";
 import { useSending } from "../../../hooks/useSending";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
+import {
+  focusVisibleRing,
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+} from "../../../theme/shell-classes";
 import { newestAttempt } from "../../agents/exchange-delivery";
 import { deliveryMode } from "../../conversation/delivery";
 import { DashboardAskBody } from "../../dashboard/DashboardAskBody";
@@ -18,6 +25,7 @@ import { postDeletion } from "../../refs/post-marks";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { documentItemPath } from "../../refs/routes";
 import { takesText } from "../../shell/keymap";
+import { ViewportAnchor } from "../../shell/ViewportAnchor";
 import { quoteInto, useQuoteTargetRef } from "../../threads/quote-reply";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { authorText, pageChrome } from "../page-structure";
@@ -28,8 +36,10 @@ import { type MessageAddress, MessageBox } from "./MessageBox";
 import { RecordCommentActions } from "./RecordCommentActions";
 import { CommentRecordDelivery, MessageRecordDelivery } from "./RecordDelivery";
 import { depthStyle, ENTRY_CONTROL, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
+import { useRecordFollow } from "./record-follow";
 import { useRowNames } from "./ThreadList";
 import { KindWords } from "./ThreadRow";
+import { type MarkReads, unreadWrites } from "./thread-marks";
 import { nodeLink, type ThreadRecord } from "./thread-records";
 import { nameOf, threadRow } from "./thread-row";
 
@@ -90,6 +100,7 @@ export function OpenedRecord({
   defaultPage = false,
   focus,
   issue,
+  marks,
   record,
   thread,
 }: {
@@ -97,6 +108,7 @@ export function OpenedRecord({
   readonly focus?: string;
   readonly defaultPage?: boolean;
   readonly issue: IssueDetails;
+  readonly marks?: MarkReads;
   readonly record: ThreadRecord;
   readonly thread: readonly ThreadRecord[];
 }): ReactNode {
@@ -115,6 +127,13 @@ export function OpenedRecord({
     (latest, write) => (compareTimestamps(write.at, latest.at) > 0 ? write : latest),
     record.writes[0] ?? { at: record.lastActivity, author: record.root.author, id: record.root.id }
   );
+  const unread = marks === undefined ? undefined : unreadWrites(record, marks).ids;
+  const [listElement, setListElement] = useState<HTMLOListElement | null>(null);
+  const follow = useRecordFollow(defaultPage ? listElement : null, newest.id);
+  const jumpRef = useRef<HTMLButtonElement>(null);
+  const jumpShown = defaultPage && !follow.atEnd && !follow.newestOnScreen;
+  useFootInset(jumpRef, jumpShown, "top");
+  useFloatEdges(jumpRef, jumpShown);
   const { ref: markRef } = useMarkThreadRead({
     enabled: true,
     freshness: EVENT_FRESH,
@@ -263,6 +282,7 @@ export function OpenedRecord({
         onQuote={quoteEntry}
         onReply={() => setOpen({ id: post.id, kind: "reply" })}
         post={post}
+        unread={unread?.has(post.id) === true}
       />
     );
     return open?.kind === "reply" && open.id === post.id ? [drawn, replyBox(post, depth)] : [drawn];
@@ -287,6 +307,60 @@ export function OpenedRecord({
         />
       </div>
     );
+
+  const entryList = (
+    <ol className="min-w-0 space-y-3" ref={setListElement}>
+      {record.kind === "ask" ? (
+        <li
+          className="min-w-0 space-y-1"
+          aria-current={focus === record.root.id ? "true" : undefined}
+          data-depth={0}
+          data-thread-entry={record.root.id}
+          ref={focus === record.root.id ? focused : undefined}
+          tabIndex={focus === record.root.id ? -1 : undefined}
+        >
+          <DashboardAskBody
+            ask={record.root}
+            palette="page"
+            quote={{ answer: answerQuoteKey, record: recordQuoteRef }}
+          />
+          {askOpen ? null : (
+            <p className="flex gap-2 text-xs">
+              <button
+                className={ENTRY_CONTROL}
+                data-entry-reply={record.root.id}
+                onClick={() => setOpen({ id: record.root.id, kind: "reply" })}
+                type="button"
+                {...pageChrome}
+              >
+                {CONTROL_LABELS.reply}
+              </button>
+            </p>
+          )}
+          {newest.id === record.root.id ? <ReadMarkFoot markRef={markRef} /> : null}
+        </li>
+      ) : null}
+      {record.kind === "ask" && open?.kind === "reply" && open.id === record.root.id ? (
+        <li
+          className={`min-w-0 ${ENTRY_INDENT}`}
+          data-thread-box={record.root.id}
+          ref={replyBoxLeft}
+          style={depthStyle(1)}
+          {...authorText}
+        >
+          <CommentBox
+            closed={closed}
+            issueKey={issue.key}
+            onLeave={leaveReply}
+            parent={record.root}
+            parentKind="ask"
+            sendKey={["threads-reply", record.id, record.root.id]}
+          />
+        </li>
+      ) : null}
+      {entries}
+    </ol>
+  );
 
   return (
     <article
@@ -342,57 +416,30 @@ export function OpenedRecord({
           {THREADS_WORDS.open_in_document}
         </Link>
       )}
-      <ol className="min-w-0 space-y-3">
-        {record.kind === "ask" ? (
-          <li
-            className="min-w-0 space-y-1"
-            aria-current={focus === record.root.id ? "true" : undefined}
-            data-depth={0}
-            data-thread-entry={record.root.id}
-            ref={focus === record.root.id ? focused : undefined}
-            tabIndex={focus === record.root.id ? -1 : undefined}
-          >
-            <DashboardAskBody
-              ask={record.root}
-              palette="page"
-              quote={{ answer: answerQuoteKey, record: recordQuoteRef }}
-            />
-            {askOpen ? null : (
-              <p className="flex gap-2 text-xs">
-                <button
-                  className={ENTRY_CONTROL}
-                  data-entry-reply={record.root.id}
-                  onClick={() => setOpen({ id: record.root.id, kind: "reply" })}
-                  type="button"
-                  {...pageChrome}
-                >
-                  {CONTROL_LABELS.reply}
-                </button>
-              </p>
-            )}
-            {newest.id === record.root.id ? <ReadMarkFoot markRef={markRef} /> : null}
-          </li>
-        ) : null}
-        {record.kind === "ask" && open?.kind === "reply" && open.id === record.root.id ? (
-          <li
-            className={`min-w-0 ${ENTRY_INDENT}`}
-            data-thread-box={record.root.id}
-            ref={replyBoxLeft}
-            style={depthStyle(1)}
-            {...authorText}
-          >
-            <CommentBox
-              closed={closed}
-              issueKey={issue.key}
-              onLeave={leaveReply}
-              parent={record.root}
-              parentKind="ask"
-              sendKey={["threads-reply", record.id, record.root.id]}
-            />
-          </li>
-        ) : null}
-        {entries}
-      </ol>
+      {defaultPage ? (
+        <ViewportAnchor
+          className="min-w-0"
+          enabled={() => !follow.follows()}
+          item="data-thread-entry"
+          ownsScrollAnchoring="document"
+        >
+          {entryList}
+        </ViewportAnchor>
+      ) : (
+        entryList
+      )}
+      {jumpShown ? (
+        <button
+          className={`fixed right-[var(--column-end,1.5rem)] bottom-[max(1.5rem,calc(var(--foot-layer-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full bg-page-ink px-4 text-sm font-semibold whitespace-nowrap text-page-paper shadow-lg ${focusVisibleRing}`}
+          data-testid="jump-to-latest"
+          onClick={follow.jumpToLatest}
+          ref={jumpRef}
+          type="button"
+          {...pageChrome}
+        >
+          {THREADS_WORDS.jump_to_latest}
+        </button>
+      ) : null}
       {defaultPage && record.kind === "comment" && record.id === record.thread ? (
         <RecordCommentActions
           closed={closed}

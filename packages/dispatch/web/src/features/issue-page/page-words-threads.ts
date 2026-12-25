@@ -26,6 +26,8 @@ export const THREADS_WORDS = freeze({
   open_in_document: "Open in document",
   back_to_list: "Back to the list",
   close_record: "Close the thread and return to the list",
+  jump_to_latest: "Jump to latest",
+  unread: "New",
   kinds: {
     ask: "Question",
     comment: "Comment",

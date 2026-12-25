@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode, Ref } from "react";
 
 import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
+import { pageWaitingChip } from "../../../theme/classes";
 import {
   focusVisibleRing,
   pageInkText,
@@ -17,7 +18,7 @@ import type { DwellRef } from "../../shell/useDwell";
 import { QuotableText } from "../../threads/SelectedWordsBar";
 import { DeletedLine } from "../node-line";
 import { authorText, pageChrome } from "../page-structure";
-import { CONTROL_LABELS } from "../page-words";
+import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { RowText } from "../RowText";
 
 export const ENTRY_INDENT =
@@ -53,6 +54,7 @@ export function RecordEntry({
   onQuote,
   onReply,
   post,
+  unread = false,
 }: {
   readonly author: string;
   readonly defaultPage?: boolean;
@@ -66,6 +68,7 @@ export function RecordEntry({
   readonly onQuote?: (blocks: readonly string[]) => void;
   readonly onReply: () => void;
   readonly post: CommentWithTrees | MessageWithTrees;
+  readonly unread?: boolean;
 }): ReactNode {
   const deleted = postDeletion(post);
   return (
@@ -83,6 +86,15 @@ export function RecordEntry({
           {author}
         </span>
         <Timestamp at={post.created_at} />
+        {unread ? (
+          <span
+            className={`rounded-full border px-1.5 font-semibold ${pageWaitingChip}`}
+            data-thread-unread=""
+            {...pageChrome}
+          >
+            {THREADS_WORDS.unread}
+          </span>
+        ) : null}
         {defaultPage && post.issue_key !== null ? (
           <CopyRefButton route={{ id: post.id, key: post.issue_key, kind }} />
         ) : null}
