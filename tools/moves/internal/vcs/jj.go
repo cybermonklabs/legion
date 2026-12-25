@@ -422,7 +422,7 @@ func (j *jjCheckout) Next(o Outcome, m Merge) string {
 		if len(m.Companions) > 0 {
 			remove := make([]string, 0, len(m.Companions))
 			for _, c := range m.Companions {
-				remove = append(remove, ShellQuoted(filepath.Join(j.root, c.Path)))
+				remove = append(remove, ShellQuoted(filepath.Join(j.root, c.Real)), ShellQuoted(filepath.Join(j.root, c.Path)))
 			}
 			fmt.Fprintf(&next, "; each companion holds the original conflict of a patch (%s): there the side labelled %q is the patch postimage, not the target, so `--tool :theirs` takes the patch postimage, the base is the patch preimage, and your branch's side is your branch's input; %s, then remove only the companions (`rm -- %s`) and describe the merge (`jj -R %s describe -m <message>`)",
 				companionSummary(m.Companions), targetLabel(m), companionReconcile(m.Companions, " in @"), strings.Join(remove, " "), root)
