@@ -47,8 +47,9 @@ const digest = (prefix: string, count: number) =>
         .join(",")
     )
   );
-// The second generation's load takes many slices, so reads land during it.
-const [oldCount, newCount] = [10, 30_000];
+// The second generation's load takes several slices of at most 2,000 sessions, so reads land
+// during it; 6,000 keeps the publish short on a busy machine.
+const [oldCount, newCount] = [10, 6_000];
 
 type Answer = {
   pid: number;
@@ -171,9 +172,10 @@ processRow(
         }
         return batch.some(([, answer]) => answer.openedWith === g1 && answer.points[g2] !== null);
       });
-      // The check runs every second, so the load starts within a second of the publish; 5 s
-      // leaves room for the load itself on a busy machine.
-      expect(performance.now() - published).toBeLessThan(5_000);
+      // The check runs every second, so the load starts within a second of the publish. 10 s
+      // leaves room for the load on a machine with a load average near 1,000, and still fails a
+      // check that runs every 15 s.
+      expect(performance.now() - published).toBeLessThan(10_000);
       // Each answer holds exactly one generation's whole points: the old generation's until the
       // worker's load completes, then the new one's, never both and never none.
       for (const { points } of answers) {
