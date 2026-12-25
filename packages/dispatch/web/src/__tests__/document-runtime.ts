@@ -8,6 +8,7 @@ import type {
   ReferenceInsertion,
   RetryPlace,
 } from "@legion/proof-editor";
+import { createDisplaySchema, type Schema } from "@legion/proof-editor/display";
 import { Awareness, Y } from "@legion/proof-editor/testing";
 import type {
   ConnectionCallbacks,
@@ -29,6 +30,8 @@ import type {
 } from "../features/doc/editor";
 import { editorAttributes } from "../features/doc/editor-attributes";
 import type { DocumentRuntimeValue } from "../features/doc/runtime";
+
+const viewSchemas = new WeakMap<EditorOptions["blockSchema"], Promise<Schema>>();
 
 export interface FakeEditor {
   access: NonNullable<EditorOptions["access"]>;
@@ -134,6 +137,12 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     return connection;
   };
   const createEditor: CreateEditor = async (root, options) => {
+    let schema = viewSchemas.get(options.blockSchema);
+    if (schema === undefined) {
+      schema = createDisplaySchema({ blockSchema: options.blockSchema });
+      viewSchemas.set(options.blockSchema, schema);
+    }
+    const viewSchema = await schema;
     root.style.setProperty("display", "none");
     for (const [name, value] of Object.entries(editorAttributes)) {
       root.setAttribute(name, value);
@@ -272,6 +281,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
         },
         state: {
           doc: { descendants() {} },
+          schema: viewSchema,
           selection: {
             get empty() {
               return editor.selectionEmpty;
