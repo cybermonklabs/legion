@@ -478,18 +478,11 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	}
 	statuses, end, listErr := r.github.CommitStatusList(ctx, token, owner, name, h.sha, want, backfillStatusPages, func() { _ = ready() })
 	seen := map[string]bool{}
+	var newest []github.RepoStatus
 	for i := range statuses {
-		held := statuses[i].GetContext()
-		if seen[held] {
-			continue
-		}
-		seen[held] = true
-		body, err := statusAnswerBody(statuses[i])
-		if err != nil {
-			return fail("encode the status of "+held, err)
-		}
-		if err := publish(lanerepair.Object{Kind: contracts.GithubStatusKind, Repo: h.repo, HeadSHA: h.sha, Name: held}, body); err != nil {
-			return fail("publish the status of "+held, err)
+		if held := statuses[i].GetContext(); !seen[held] {
+			seen[held] = true
+			newest = append(newest, statuses[i])
 		}
 	}
 	everySeen := len(want) > 0
@@ -509,6 +502,16 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 			} else if err := r.holdCut(ctx, h); err != nil {
 				return fail(fmt.Sprintf("hold the head, its status list stopped at %d pages", backfillStatusPages), err)
 			}
+		}
+	}
+	for i := range newest {
+		held := newest[i].GetContext()
+		body, err := statusAnswerBody(newest[i])
+		if err != nil {
+			return fail("encode the status of "+held, err)
+		}
+		if err := publish(lanerepair.Object{Kind: contracts.GithubStatusKind, Repo: h.repo, HeadSHA: h.sha, Name: held}, body); err != nil {
+			return fail("publish the status of "+held, err)
 		}
 	}
 	if listErr != nil {
