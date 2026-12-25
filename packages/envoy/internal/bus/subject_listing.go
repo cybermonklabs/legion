@@ -37,7 +37,7 @@ var errBelowMinSeq = errors.New("the copy that answered has not stored through t
 type streamPair struct{ lastSeq, messages uint64 }
 
 func pairOf(page subjectsPage) streamPair {
-	return streamPair{lastSeq: page.State.LastSeq, messages: page.State.Msgs}
+	return streamPair{lastSeq: page.State.LastSeq}
 }
 
 // ListSubjects lists stream's subjects under filter (wildcards allowed) from the stream's leader,
@@ -79,6 +79,14 @@ func (c *Client) ListSubjects(ctx context.Context, stream, filter string) (Subje
 		})
 		if err != nil {
 			return SubjectListing{}, err
+		}
+		closing, err := read("", 0)
+		if err != nil {
+			return SubjectListing{}, err
+		}
+		if pairOf(closing) != pairOf(*first) || closing.id() != first.id() || !closing.Created.Equal(first.Created) {
+			return SubjectListing{}, fmt.Errorf("%w: the closing read names last sequence %d and %d messages, the pages %d and %d",
+				errListingMoved, closing.State.LastSeq, closing.State.Msgs, first.State.LastSeq, first.State.Msgs)
 		}
 		listing.LastSeq, listing.Messages = first.State.LastSeq, first.State.Msgs
 		return listing, nil
