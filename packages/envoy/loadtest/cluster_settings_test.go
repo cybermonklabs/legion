@@ -47,11 +47,13 @@ var copySettingExceptions = map[string]string{
 	"DISPATCH_SESSION_MOVE_CONSUMERS":       "production's stack sets no sessionMoveConsumers, so production renders none",
 	"DISPATCH_CONNECTION_BUDGET":            "production's stack sets no connectionBudget, so production renders none",
 	"DISPATCH_CONNECTION_PROCESSES":         "production's stack sets no connectionBudget, so production renders none",
-	"DISPATCH_DATABASE_GAUGE":               "production's stack sets no databaseGauge, so production renders none",
-	"DISPATCH_INDEX_UPKEEP_TABLES":          "production's stack sets no indexUpkeepTables, so production renders none",
-	"DISPATCH_MEANING_GRAPH_BUILD_MEMORY":   "production's stack sets no meaningGraphBuildMemory, so production renders none",
-	"DISPATCH_MEANING_GRAPH_BUILD_CPUS":     "production's stack sets no meaningGraphBuildCpus, so production renders none",
-	"DISPATCH_MEANING_GRAPH_BUILD_WORKERS":  "production's stack sets no meaningGraphBuildWorkers, so production renders none",
+	"DISPATCH_DATABASE_GAUGE": "production's stack sets no databaseGauge, so production renders none, and no manifest of the copy renders it: each shape run at the head's build " +
+		"sets it at run time, on every Dispatch Deployment before it serves where the build lists it, to the clone's own connection name, which cluster.sh shape composes " +
+		"from --database-gauge-project (campaign.go's productionSettings, cluster.sh's shape_gauge_env and production_env_place); the base's control sets none",
+	"DISPATCH_INDEX_UPKEEP_TABLES":          "production's stack sets no indexUpkeepTables, so production renders none" + setAtRunTime,
+	"DISPATCH_MEANING_GRAPH_BUILD_MEMORY":   "production's stack sets no meaningGraphBuildMemory, so production renders none" + setAtRunTime,
+	"DISPATCH_MEANING_GRAPH_BUILD_CPUS":     "production's stack sets no meaningGraphBuildCpus, so production renders none" + setAtRunTime,
+	"DISPATCH_MEANING_GRAPH_BUILD_WORKERS":  "production's stack sets no meaningGraphBuildWorkers, so production renders none" + setAtRunTime,
 	"DISPATCH_ANSWERER":                     retiredAnswererSetting,
 	"DISPATCH_AZURE_CHAT_API_VERSION":       retiredAnswererSetting,
 	"DISPATCH_AZURE_CHAT_DEPLOYMENT":        retiredAnswererSetting,
@@ -64,6 +66,10 @@ var copySettingExceptions = map[string]string{
 }
 
 const retiredAnswererSetting = "the server reads it no more than to warn that it is retired (cmd/dispatch's retiredSettings): the command bar's card calls its own model group, whose DISPATCH_COMMAND_BAR_MODEL_* settings the copy sets (copyCommandBarSettings)"
+
+const setAtRunTime = ", and no manifest of the copy renders it: each shape run at the head's build sets it at run time, on every Dispatch Deployment before it serves " +
+	"where the build lists it, to the value production's deployment of the head's build sets for the shape (campaign.go's productionSettings, " +
+	"cluster.sh's --production-env and production_env_place); the base's control sets none"
 
 func init() {
 	for _, name := range []string{"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"} {
@@ -666,8 +672,8 @@ const (
 	whyCommandBar = "production's stack names no command bar group; the copy's card calls loadgen stub-chat, at the value and for the reason copyCommandBarSettings gives"
 	whyNewer      = "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting, so production sets none and the server's default applies, in production and in the copy alike"
 	whyUnread     = "production sets none: infra/gcp's render has no input for it, agentInfra's program names it nowhere, and main's server, which production runs, does not read it"
-	whyUpkeep     = whyUnread + "; the server's default applies in the copy, where the index upkeep it tunes keeps no table and reads no gauge, since the copy renders neither DISPATCH_INDEX_UPKEEP_TABLES nor DISPATCH_DATABASE_GAUGE (copySettingExceptions)"
-	whyPrewarm    = whyUnread + "; the server's default applies in the copy but where a run sets it on every Dispatch Deployment before it serves, with --dispatch-env or a --prewarm step's settings (cluster.sh dispatch_env_set), never in the manifests it renders"
+	whyUpkeep     = whyUnread + "; campaign.go's productionSettings sets none of it either, so the server's default tunes the copy's index upkeep, which keeps tables and reads a gauge only in a run that sets DISPATCH_INDEX_UPKEEP_TABLES and DISPATCH_DATABASE_GAUGE at run time, as each shape run at the head's build does (copySettingExceptions)"
+	whyPrewarm    = whyUnread + "; no manifest of the copy renders it: each shape run at the head's build sets it at run time, on every Dispatch Deployment before it serves where the build lists it, to the value production's deployment of the head's build sets for the shape (campaign.go's productionSettings, cluster.sh's --production-env and production_env_place), a --prewarm step may set it again for its restart (cluster.sh dispatch_env_set), and a run that sets none takes the server's default"
 )
 
 var copyUnrenderedSettings = map[string]unrendered{
@@ -712,7 +718,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND":   {"", whyDefault},
 	"DISPATCH_MEANING_PREWARM_SCOPE":               {"", whyPrewarm},
 	"DISPATCH_MEANING_PREWARM_SESSIONS":            {"", whyPrewarm},
-	"DISPATCH_MEANING_VECTOR_ARMS":                 {"", whyUnread + "; the server's default, off, applies in the copy but where a run that measures the arms sets it on every Dispatch Deployment before it serves, with --dispatch-env DISPATCH_MEANING_VECTOR_ARMS=on (cluster.sh up, prepare and shape; dispatch_env_set), never in the manifests it renders"},
+	"DISPATCH_MEANING_VECTOR_ARMS":                 {"", whyUnread + "; campaign.go's productionSettings does not set it, so the server's default, off, applies in the copy but where a run that measures the arms sets it on every Dispatch Deployment before it serves, with --dispatch-env DISPATCH_MEANING_VECTOR_ARMS=on (cluster.sh up, tenfold, prepare and shape, and the campaign from a shape's table dispatch_env; dispatch_env_set), never in the manifests it renders"},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":        {"", whyDefault},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":         {"", whyDefault},
 	"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":             {"grok-4.7=1000000", "the quota production's stack gives the deployment it answers with (agentInfra's dispatch/Pulumi.prod.yaml:480, azureChatTokensPerMinute), which the copy's card names (copyCommandBarSettings), so the pacer is no kinder than production's"},
