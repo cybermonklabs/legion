@@ -48,6 +48,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
+import { openedRecord, recordBox, recordEntry, SELECTORS, threadsPath } from "./issue-page-threads";
 import { watchLiveSockets } from "./live-socket-watch";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
@@ -299,14 +300,14 @@ test("two options quote as two blocks, a described option's label and descriptio
   await expect
     .poll(async () => (await getAsk(audit.askId)).ask.answer?.text ?? "")
     .toContain("> Run \\_\\_tests\\_\\_ before the move.");
-  await page.goto(`/issues/${audit.issueKey}/conversation`);
-  const quote = page.locator(`[data-turn="ask:${audit.askId}"] blockquote`);
+  await page.goto(threadsPath(audit.issueKey, audit.askId));
+  const quote = recordEntry(page, audit.askId).locator("blockquote");
   await expect(quote).toContainText("Run __tests__ before the move.");
   await expect(quote.locator("strong")).toHaveCount(0);
 });
 
-// SLOW(>=2s): an issue page, a compact card quoted twice, then an answered ask changed and quoted.
-test("on an issue's page Quote reply opens a compact card's box, follows typed text, leaves Ask back as the typed line does, and quotes while an answer is changed", async ({
+// SLOW(>=2s): an issue page, an ask's Threads record quoted twice, then an answered ask changed and quoted.
+test("on an issue's page Quote reply opens the box of an ask's Threads record, follows typed text, leaves Ask back as the typed line does, and quotes while an answer is changed", async ({
   page,
 }) => {
   await page.setViewportSize(WIDE);
@@ -334,8 +335,8 @@ test("on an issue's page Quote reply opens a compact card's box, follows typed t
   );
   await answerAsk(shipped.id, { expected_edited_at: null, selected: ["Ship"] });
 
-  await page.goto(`/issues/${issue.key}/conversation`);
-  const card = page.locator(`[data-turn] [data-ask-card="${flip.id}"]`);
+  await page.goto(threadsPath(issue.key, flip.id));
+  const card = recordEntry(page, flip.id);
   await expect(card).toBeVisible();
   const question = card.locator("[data-ask-question]");
   const box = card.locator("[data-ask-answer]");
@@ -358,9 +359,10 @@ test("on an issue's page Quote reply opens a compact card's box, follows typed t
   await expect(answer).toHaveText("Ask back");
   await expect(answer).toBeEnabled();
 
-  const changed = page.locator(`[data-turn="ask:${shipped.id}"]`);
-  await changed.getByRole("button", { name: "Change answer" }).click();
-  const changedCard = changed.locator(`[data-ask-card="${shipped.id}"]`);
+  page.on("dialog", (dialog) => void dialog.accept());
+  await page.goto(threadsPath(issue.key, shipped.id));
+  const changedCard = recordEntry(page, shipped.id);
+  await changedCard.getByRole("button", { name: "Change answer" }).click();
   await releaseFocus(page);
   await selectWords(changedCard.locator("[data-ask-question]"), "mirror");
   expect(await barActions(page)).toEqual(["Quote replyq", "Defined"]);
@@ -377,18 +379,18 @@ test("on an issue's page d defines the words of an ask's question selected with 
   const { askId, issueKey } = await seedAsk(ORDER_QUESTION, ORDER_OPTIONS, "Move order");
   const meaning = "The service of record whose rows the mirror copies.";
   await setModelRules([defineRule("ledger", meaning, [])]);
-  await page.goto(`/issues/${issueKey}/conversation`);
-  const card = page.locator(`[data-turn] [data-ask-card="${askId}"]`);
+  await page.goto(threadsPath(issueKey, askId));
+  const card = recordEntry(page, askId);
   await expect(card).toBeVisible();
   await dragOver(page, card.locator("[data-ask-question]"), "ledger");
   expect(await barActions(page)).toEqual(["Quote replyq", "Defined"]);
-  await expect(card).toBeFocused();
+  await expect(card.locator("[data-ask-body]")).toBeFocused();
   await page.keyboard.press("d");
   await expect(page.locator("[data-define-popover]")).toContainText(meaning);
 });
 
-// SLOW(>=2s): the Conversation tab and the spec, each with a thread opened by a quote.
-test("a comment on the Conversation tab and one in a document's margin quote into their thread's reply box, and offer no Define", async ({
+// SLOW(>=2s): a comment's Threads record and the spec, each with a reply box a quote fills.
+test("a comment in its Threads record and one in a document's margin quote into their thread's reply box, and offer no Define", async ({
   page,
 }) => {
   await page.setViewportSize(WIDE);
@@ -414,19 +416,14 @@ test("a comment on the Conversation tab and one in a document's margin quote int
     asTester
   );
 
-  await page.goto(`/issues/${issue.key}/conversation`);
-  const turn = page.locator(`[data-turn="comment:${timeline.id}"]`);
-  await turn.getByRole("button", { name: "Expand thread" }).click();
-  const thread = turn.locator(`[data-margin-item="${timeline.id}"]`);
-  await expect(thread.getByRole("textbox", { name: "Reply" })).toBeVisible();
+  await page.goto(threadsPath(issue.key, timeline.id));
+  const reply = recordBox(page, "foot").getByRole("textbox", { name: "Reply" });
+  await expect(reply).toBeVisible();
   await releaseFocus(page);
-  await selectWords(thread.locator(".dispatch-markdown").first(), "9 went through on a retry.");
+  await selectWords(recordEntry(page, timeline.id), "9 went through on a retry.");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
-  await expectQuoted(
-    thread.getByRole("textbox", { name: "Reply" }),
-    "> 9 went through on a retry.\n\n"
-  );
+  await expectQuoted(reply, "> 9 went through on a retry.\n\n");
 
   page.on("dialog", (dialog) => void dialog.accept());
   await page.goto(`/issues/${issue.key}/spec`);
@@ -448,7 +445,7 @@ test("a comment on the Conversation tab and one in a document's margin quote int
   );
 });
 
-// SLOW(>=2s): two asks with replies in their threads, each quoted from the Conversation tab.
+// SLOW(>=2s): two asks with replies in their threads, each quoted from its Threads record.
 test("a reply under an answered ask quotes into its thread's reply box, and a reply in an open ask's thread into the ask's answer box with no Define", async ({
   page,
 }) => {
@@ -481,29 +478,31 @@ test("a reply under an answered ask quotes into its thread's reply box, and a re
     asTester
   );
 
-  await page.goto(`/issues/${issue.key}/conversation`);
-  const answeredTurn = page.locator(`[data-turn="ask:${answered}"]`);
-  const answeredThread = answeredTurn.locator("[data-ask-thread]");
+  await page.goto(threadsPath(issue.key, answered));
+  const answeredThread = openedRecord(page)
+    .locator(SELECTORS.entry)
+    .filter({ hasText: "for a lease past its renewal" });
   await expect(answeredThread).toContainText("for a lease past its renewal");
   await selectAcross(answeredThread, "skip", answeredThread, "renewal");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
-  await expectQuoted(answeredTurn.getByRole("textbox", { name: "Reply" }), LIST_QUOTE);
+  await expectQuoted(recordBox(page, "foot").getByRole("textbox", { name: "Reply" }), LIST_QUOTE);
 
-  const openTurn = page.locator(`[data-turn="ask:${open.id}"]`);
-  const openThread = openTurn.locator("[data-ask-thread]");
+  page.on("dialog", (dialog) => void dialog.accept());
+  await page.goto(threadsPath(issue.key, open.id));
+  const openThread = openedRecord(page).locator(SELECTORS.entry).filter({ hasText: "one lease" });
   await expect(openThread).toContainText("one lease");
   await releaseFocus(page);
   await selectAcross(openThread, "The tool holds", openThread, "per shard.");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
   await expectQuoted(
-    openTurn.locator("[data-ask-answer]"),
+    recordEntry(page, open.id).locator("[data-ask-answer]"),
     "> The tool holds **one lease** per shard.\n\n"
   );
 });
 
-// SLOW(>=2s): an answered ask with a reply, quoted from the Conversation tab.
+// SLOW(>=2s): an answered ask with a reply, quoted from its Threads record.
 test("a mouse drag over a reply under an answered ask and q quote it into the thread's reply box, which takes the focus", async ({
   page,
 }) => {
@@ -522,15 +521,16 @@ test("a mouse drag over a reply under an answered ask and q quote it into the th
     LIST_REPLY
   );
 
-  await page.goto(`/issues/${issue.key}/conversation`);
-  const answeredTurn = page.locator(`[data-turn="ask:${answered}"]`);
-  const answeredThread = answeredTurn.locator("[data-ask-thread]");
+  await page.goto(threadsPath(issue.key, answered));
+  const answeredThread = openedRecord(page)
+    .locator(SELECTORS.entry)
+    .filter({ hasText: "for a lease past its renewal" });
   await expect(answeredThread).toContainText("for a lease past its renewal");
   await dragOver(page, answeredThread, "skip", "renewal");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   const pressed = await describeFocus(page);
   await page.keyboard.press("q");
-  const box = answeredTurn.getByRole("textbox", { name: "Reply" });
+  const box = recordBox(page, "foot").getByRole("textbox", { name: "Reply" });
   await expect(box).toHaveValue(LIST_QUOTE);
   await expect(box, `the drag left the focus on ${pressed}`).toBeFocused();
   await expectQuoted(box, LIST_QUOTE);
@@ -992,8 +992,8 @@ test("a comment drawn under its block in a document quotes into its thread's rep
   );
 });
 
-// SLOW(>=2s): three pages - the Conversation tab, the Agents page and the Inbox - each quoted once.
-test("a message on the Conversation tab and on the Agents page sets the composer to reply to it with the quote, and one read in the Inbox quotes into its thread's reply box", async ({
+// SLOW(>=2s): three pages - a message's Threads record, the Agents page and the Inbox - each quoted once.
+test("a message in its Threads record and on the Agents page sets the box that replies to it with the quote, and one read in the Inbox quotes into its thread's reply box", async ({
   page,
 }) => {
   await page.setViewportSize(WIDE);
@@ -1021,22 +1021,19 @@ test("a message on the Conversation tab and on the Agents page sets the composer
     replies: ["Both hold: the mirror keeps **one lease per shard**."],
   });
 
-  await page.goto(`/issues/${issue.key}/conversation`);
-  const turn = page.locator(`[data-turn="message:${message.id}"]`);
-  const body = turn.locator(".dispatch-markdown").first();
+  await page.goto(threadsPath(issue.key, message.id));
+  const body = recordEntry(page, message.id);
   await expect(body).toContainText("The ledger follows on Thursday.");
   await selectAcross(body, "The ledger", body, ".");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
-  const docked = page
-    .getByRole("form", { name: "Comment composer" })
-    .filter({ has: page.getByRole("textbox", { exact: true, name: "Comment" }) });
+  await expect(openedRecord(page)).toHaveAttribute("data-thread-record", message.id);
   await expectQuoted(
-    docked.getByRole("textbox", { exact: true, name: "Comment" }),
+    recordBox(page, "foot").getByRole("textbox", { exact: true, name: "Reply" }),
     "> The ledger follows on **Thursday**.\n\n"
   );
-  await expect(docked).toContainText("Replying to");
 
+  page.on("dialog", (dialog) => void dialog.accept());
   await page.goto("/agents");
   const row = page.locator(`[data-agent-row="${THREAD_SESSION.session_id}"]`);
   await row.locator("[data-agent-toggle]").click();
@@ -1239,20 +1236,16 @@ test("over a decided suggestion's thread, a document's own text and a decision b
     asTester
   );
 
-  await page.goto(`/issues/${issue.key}/conversation`);
-  const openTurn = page.locator(`[data-turn="comment:${open.id}"]`);
-  await openTurn.getByRole("button", { name: "Expand thread" }).click();
-  const openThread = openTurn.locator(`[data-margin-item="${open.id}"]`);
-  await expect(openThread.getByRole("textbox", { name: "Reply" })).toBeVisible();
+  await page.goto(threadsPath(issue.key, open.id));
+  await expect(recordBox(page, "foot").getByRole("textbox", { name: "Reply" })).toBeVisible();
   await releaseFocus(page);
-  await selectWords(openThread.locator(".dispatch-markdown").first(), "the cat waits on it.");
+  await selectWords(recordEntry(page, open.id), "the cat waits on it.");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.evaluate(() => window.getSelection()?.removeAllRanges());
   await expect(bar(page)).toHaveCount(0);
 
-  const turn = page.locator(`[data-turn="comment:${suggestion.id}"]`);
-  await turn.getByRole("button", { name: "Expand thread" }).click();
-  const thread = turn.locator(`[data-margin-item="${suggestion.id}"]`);
+  await page.goto(threadsPath(issue.key, suggestion.id));
+  const thread = openedRecord(page);
   await expect(thread.getByText(/^Rejected by bob/)).toBeVisible();
   await releaseFocus(page);
   await selectWords(thread.getByRole("insertion"), "cat");

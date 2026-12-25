@@ -53,6 +53,7 @@ import { expectRootFont } from "./default-font";
 import { documentEditor, indexedBlockAsk, marginCard, setSheet } from "./editor";
 import { askCard, DONE, pressChangeAnswer } from "./inbox-pane";
 import { marginResizeHandle } from "./issue-page";
+import { recordEntry, threadsPath } from "./issue-page-threads";
 import { sql } from "./psql";
 import { asUser } from "./users";
 
@@ -236,29 +237,31 @@ test("an open ask's narrow header clears a long question, for a person and a tok
   }
 });
 
-test("the compact card's narrow header holds its layout, whoever's turn it is and while an answer changes @phone", async ({
+test("an ask's narrow header in its Threads record holds its layout, whoever's turn it is and while an answer changes @phone", async ({
   browser,
 }) => {
   const { answered, issue, theirs, yours } = await seedAsks();
   const { alice, page } = await alicePage(browser);
   try {
-    await page.goto(`/issues/${issue.key}/conversation`);
-    const changingHeader = await changing(page.locator(`[data-turn="ask:${answered.id}"]`));
+    for (const [state, ask] of [
+      ["waiting on you", yours],
+      ["an agent's turn", theirs],
+    ] as const) {
+      await page.goto(threadsPath(issue.key, ask.id));
+      await holdsNarrow([
+        {
+          drawn: CARD_HEADER,
+          header: recordEntry(page, ask.id).locator("[data-ask-header]").first(),
+          what: `the Threads record, ${state}`,
+        },
+      ]);
+    }
+    await page.goto(threadsPath(issue.key, answered.id));
     await holdsNarrow([
-      ...(
-        [
-          ["waiting on you", yours],
-          ["an agent's turn", theirs],
-        ] as const
-      ).map(([state, ask]) => ({
-        drawn: CARD_HEADER,
-        header: page.locator(`[data-turn="ask:${ask.id}"] [data-ask-header]`).first(),
-        what: `the compact card, ${state}`,
-      })),
       {
         drawn: CARD_HEADER,
-        header: changingHeader,
-        what: "the compact card, answered, while the answer changes",
+        header: await changing(recordEntry(page, answered.id)),
+        what: "the Threads record, answered, while the answer changes",
       },
     ]);
   } finally {
@@ -462,17 +465,17 @@ test("answered, resolved, retracted and declined records keep their narrow heade
   const { answered, declined, issue, resolved, retracted } = await seedAsks();
   const { alice, page } = await alicePage(browser);
   try {
-    await page.goto(`/issues/${issue.key}/conversation`);
     for (const [state, ask, notched, label] of [
       ["answered", answered, true, "Answered"],
       ["resolved", resolved, false, "Resolved"],
       ["retracted", retracted, false, "Retracted"],
       ["declined", declined, false, "Declined"],
     ] as const) {
-      const turn = page.locator(`[data-turn="ask:${ask.id}"]`);
-      await expect(turn.locator("[data-ask-state-label]")).toHaveText(label);
+      await page.goto(threadsPath(issue.key, ask.id));
+      const entry = recordEntry(page, ask.id);
+      await expect(entry.locator("[data-ask-state-label]")).toHaveText(label);
       await holdsAt(
-        turn.locator("[data-ask-header]").first(),
+        entry.locator("[data-ask-header]").first(),
         recordHeader({ anchored: true, notched }),
         NARROW_WIDTHS,
         `the ${state} record`
@@ -576,13 +579,13 @@ test("a failed copy's words stand on a line of their own under the header's firs
       "a closed issue's answered block"
     );
 
-    await page.goto(`/issues/${issue.key}/conversation`);
     for (const [state, ask, notched] of [
       ["answered", answered, true],
       ["resolved", resolved, false],
     ] as const) {
+      await page.goto(threadsPath(issue.key, ask.id));
       await holdsFailedCopy(
-        page.locator(`[data-turn="ask:${ask.id}"] [data-ask-header]`).first(),
+        recordEntry(page, ask.id).locator("[data-ask-header]").first(),
         recordHeader({ anchored: true, notched }),
         `the ${state} record`
       );
@@ -714,13 +717,13 @@ test("a press of the copy control changes no line of the header and moves no par
       "a closed issue's answered block"
     );
 
-    await page.goto(`/issues/${issue.key}/conversation`);
     for (const [state, ask, notched] of [
       ["answered", answered, true],
       ["resolved", resolved, false],
     ] as const) {
+      await page.goto(threadsPath(issue.key, ask.id));
       await holdsCopied(
-        page.locator(`[data-turn="ask:${ask.id}"] [data-ask-header]`).first(),
+        recordEntry(page, ask.id).locator("[data-ask-header]").first(),
         recordHeader({ anchored: true, notched }),
         `the ${state} record`
       );

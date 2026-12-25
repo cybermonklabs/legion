@@ -52,7 +52,13 @@ import { inboxAt } from "./inbox-pane-scroll";
 import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
-import { openedRecord, threadsPath } from "./issue-page-threads";
+import {
+  openedRecord,
+  recordEntry,
+  SELECTORS,
+  threadsList,
+  threadsPath,
+} from "./issue-page-threads";
 import { isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { standingValue } from "./settled";
@@ -89,16 +95,13 @@ function ask(scope: Page | Locator, id: string): Locator {
   return scope.getByTestId(`ask-${id}`);
 }
 
-function turn(page: Page, id: string): Locator {
-  return ask(page.locator(`[data-turn="ask:${id}"]`), id);
+async function openRecord(page: Page, key: string, id: string): Promise<Locator> {
+  await page.goto(threadsPath(key, id));
+  return recordEntry(page, id);
 }
 
 function spec(seed: AskTodaySeed): string {
   return `/issues/${seed.key}/spec`;
-}
-
-function conversation(seed: AskTodaySeed): string {
-  return `/issues/${seed.key}/conversation`;
 }
 
 function margin(page: Page): Locator {
@@ -124,6 +127,7 @@ async function narrow(page: Page): Promise<void> {
 interface Surface {
   readonly name: string;
   readonly id: (seed: AskTodaySeed) => string;
+  readonly identity?: string;
   readonly block?: boolean;
   readonly changing?: boolean;
   readonly multiple?: boolean;
@@ -193,12 +197,12 @@ const SURFACES: readonly Surface[] = [
   },
   {
     id: (seed) => seed.asks.byOption.id,
-    name: "Conversation tab",
+    identity: "data-thread-entry",
+    name: "Threads record",
     question: ASK_TODAY.optionQuestion,
     async open(page, seed) {
       await wide(page);
-      await page.goto(conversation(seed));
-      return turn(page, seed.asks.byOption.id);
+      return openRecord(page, seed.key, seed.asks.byOption.id);
     },
   },
   {
@@ -443,7 +447,7 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
       }
       const body = card.locator(BODY);
       await expect(body, surface.name).toHaveCount(1);
-      await expect(card).toHaveAttribute("data-ask-card", surface.id(data));
+      await expect(card).toHaveAttribute(surface.identity ?? "data-ask-card", surface.id(data));
       if (surface.block) {
         await expect(body).not.toContainText(surface.question);
         await expect(
@@ -582,11 +586,10 @@ const LINE_SURFACES: readonly LineSurface[] = [
     },
   },
   {
-    name: "today's Conversation",
+    name: "today's Threads record",
     async open(page, seed, long) {
       if (!isPhone(page)) await wide(page);
-      await page.goto(conversation(seed));
-      return { card: turn(page, long), question: LONG_QUESTION };
+      return { card: await openRecord(page, seed.key, long), question: LONG_QUESTION };
     },
   },
   {
@@ -886,24 +889,25 @@ test("a question-shaped answer offers Ask back instead, and a settled ask draws 
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   const data = await seed();
   await wide(page);
-  await page.goto(conversation(data));
-  const open = turn(page, data.records.questionShaped).locator(BODY);
+  const open = (await openRecord(page, data.key, data.records.questionShaped)).locator(BODY);
   await expect(open.locator(ANSWER)).toBeVisible();
   await expect(open.locator(`${OPTION}:checked`)).toHaveCount(0);
   await showQuestionChoice(open);
   await expect(open.getByRole("group", { name: "Your answer reads as a question" })).toBeVisible();
   await expect(button(open, "Ask back instead")).toBeVisible();
   await expect(button(open, "Answer with it anyway")).toBeVisible();
-  await expect(turn(page, data.records.declined).getByTestId("ask-resolution-badge")).toHaveText(
-    "Declined"
-  );
   await expect(
-    turn(page, data.records.changed).getByText("Show 1 earlier answer", { exact: true })
+    (await openRecord(page, data.key, data.records.declined)).getByTestId("ask-resolution-badge")
+  ).toHaveText("Declined");
+  await expect(
+    (await openRecord(page, data.key, data.records.changed)).getByText("Show 1 earlier answer", {
+      exact: true,
+    })
   ).toBeVisible();
 });
 
-// SLOW(>=2s): answer in Conversation, then open the document and Done on cold loads.
-test("an answer from today's Conversation is drawn the same in the block and Change answer opens the body", async ({
+// SLOW(>=2s): answer in the ask's Threads record, then open the document and Done on cold loads.
+test("an answer from the ask's Threads record is drawn the same in the block and Change answer opens the body", async ({
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
@@ -912,8 +916,7 @@ test("an answer from today's Conversation is drawn the same in the block and Cha
   const answer = "Begin with one small batch.";
   const label = ASK_TODAY.options[0].label;
   await wide(page);
-  await page.goto(conversation(data));
-  const open = turn(page, id);
+  const open = await openRecord(page, data.key, id);
   await expect(open.locator(ANSWER)).toBeVisible();
   await open.getByRole("radio", { name: /^Newest first/ }).check();
   await open.locator(ANSWER).fill(answer);
@@ -948,7 +951,7 @@ test("an answer from today's Conversation is drawn the same in the block and Cha
   ).toBe(true);
 });
 
-// SLOW(>=2s): Write a real answer, then load its record in Conversation before opening the form.
+// SLOW(>=2s): Write a real answer, then load its Threads record before opening the form.
 test("Change answer on a recorded answer puts the focus on the answer form", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Recorded answer" });
@@ -959,8 +962,7 @@ test("Change answer on a recorded answer puts the focus on the answer form", asy
   );
   await answerAsk(record.id, { expected_edited_at: null, selected: [], text: "After review." });
 
-  await page.goto(`/issues/${issue.key}/conversation`);
-  const card = turn(page, record.id);
+  const card = await openRecord(page, issue.key, record.id);
   await expect(card).toContainText(`Answered by ${READER}`);
   await expect(card).toContainText("After review.");
   const change = button(card, "Change answer");
@@ -1303,7 +1305,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
   const done = surface.startsWith("Done");
-  const conversationTab = surface === "Conversation tab";
+  const threadsRecord = surface === "Threads record";
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
   const decisionsTab = surface === "decisions";
@@ -1312,6 +1314,17 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     (sent.pathname === `${api}/references` &&
       sent.searchParams.get("to") === specBlockRef(data.key, "r2") &&
       !sent.searchParams.has("kind"));
+  const threadsRead = (sent: URL, path: string): boolean => {
+    if (path === picture || path === `${issue}/handoffs`) return true;
+    const query = sent.searchParams;
+    if (sent.pathname === `${issue}/asks`) {
+      return query.get("thread") === "1" && query.get("order") === "activity";
+    }
+    if (sent.pathname === `${issue}/comments` || sent.pathname === `${issue}/messages`) {
+      return query.get("person") === "in" && query.get("order") === "activity";
+    }
+    return sent.pathname === `${issue}/events` && query.get("order") === "desc";
+  };
   const allowed = (path: string): boolean => {
     const sent = new URL(path, "http://ask-body.test");
     if (shell.has(sent.pathname)) return true;
@@ -1365,14 +1378,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
         return true;
       }
     }
-    if (conversationTab && citedByPersonAnswer(sent, path)) return true;
-    return (
-      conversationTab &&
-      (path === `${issue}/asks?state=all&thread=1` ||
-        path === `${issue}/comments?limit=100&order=activity` ||
-        [`${issue}/messages`, `${issue}/handoffs`, picture].includes(path) ||
-        (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
-    );
+    if (threadsRecord && citedByPersonAnswer(sent, path)) return true;
+    return threadsRecord && threadsRead(sent, path);
   };
   expect(
     paths.filter((path) => !allowed(path)),
@@ -1573,21 +1580,22 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   }
   await measure("Inbox drawer");
 
-  await page.goto(conversation(data));
-  for (const [part, id] of all) await capture(`Conversation/${part}`, turn(page, id), true);
-  const shaped = turn(page, seeded.questionShaped);
+  for (const [part, id] of all) {
+    await capture(`Threads/${part}`, await openRecord(page, data.key, id), true);
+  }
+  const shaped = await openRecord(page, data.key, seeded.questionShaped);
   await showQuestionChoice(shaped);
   await button(shaped, "Ask back instead").waitFor({ state: "visible" });
-  await capture("Conversation/questionShaped/choice", shaped);
-  const decline = turn(page, seeded.byOption);
+  await capture("Threads/questionShaped/choice", shaped);
+  const decline = await openRecord(page, data.key, seeded.byOption);
   const declineButton = button(decline, "Decline to answer");
   const legacyDecline = (await declineButton.count()) > 0;
   if (legacyDecline) await declineButton.click();
   else await pressMenuItem(decline, "decline");
   const dialog = page.getByRole("dialog", { name: "Decline to answer" });
-  await capture("Conversation/byOption/decline", dialog);
+  await capture("Threads/byOption/decline", dialog);
   await button(dialog, "Cancel").click();
-  await measure("Conversation");
+  await measure("Threads");
 
   await page.goto(DONE);
   const answers = (await listMyAnswers()).rows ?? [];
@@ -1668,9 +1676,9 @@ function compareInventory(before: Inventory, after: Inventory): void {
         : words;
     const sharedAskBody =
       now.sharedAskBody ||
-      (part === "Conversation/byOption/decline" &&
-        after.records["Conversation/byOption"]?.sharedAskBody === true);
-    const card = part !== "Conversation/byOption/decline";
+      (part === "Threads/byOption/decline" &&
+        after.records["Threads/byOption"]?.sharedAskBody === true);
+    const card = part !== "Threads/byOption/decline";
     const dropped = (name: string) =>
       name === DISCLOSURE ||
       (card && (Object.hasOwn(R7_DROPPED, name) || /^Reaches \d/.test(name))) ||
@@ -1724,14 +1732,14 @@ test("the inventory preserves each surface's words and controls", async ({ page 
   else compareInventory(JSON.parse(await readFile(inventoryFile, "utf8")), inventory);
 });
 
-// SLOW(>=2s): seed the real records and open today's Conversation once.
-test("the first line's shape holds when the Conversation marks the issue read between its reads", async ({
+// SLOW(>=2s): seed the real records and open the ask's Threads record once.
+test("the first line's shape holds when Threads marks the issue's threads read between its reads", async ({
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   const data = await seed();
-  const surface = SURFACES.find((one) => one.name === "Conversation tab");
-  if (surface === undefined) throw new Error("SURFACES has no Conversation tab");
+  const surface = SURFACES.find((one) => one.name === "Threads record");
+  if (surface === undefined) throw new Error("SURFACES has no Threads record");
   await page.route("**/api/v1/me/issues/*/state", async (route) => {
     const { promise, resolve } = Promise.withResolvers<void>();
     setTimeout(resolve, 10_000);
@@ -1744,14 +1752,16 @@ test("the first line's shape holds when the Conversation marks the issue read be
       const root = this.documentElement;
       if (root.dataset.readMarkLands === "armed") {
         delete root.dataset.readMarkLands;
-        const list = this.querySelector<HTMLElement>('[aria-label="Conversation turns"]');
         const probe = this.querySelector<HTMLElement>("[data-read-mark-probe]");
+        const list = probe?.closest<HTMLElement>("ol") ?? null;
         const offset = () =>
           (probe?.getBoundingClientRect().top ?? 0) - (list?.getBoundingClientRect().top ?? 0);
         const before = offset();
         let hidden = 0;
-        for (const label of list?.querySelectorAll<HTMLElement>("*") ?? []) {
-          if (label.childElementCount > 0 || label.textContent?.trim() !== "New") continue;
+        for (const label of this.querySelectorAll<HTMLElement>(
+          "[data-thread-list] [data-thread-mark]"
+        )) {
+          if (label.textContent?.trim() === "") continue;
           const wrapper = label.parentElement;
           const target = wrapper !== null && wrapper.childElementCount === 1 ? wrapper : label;
           target.style.display = "none";
@@ -1772,11 +1782,8 @@ test("the first line's shape holds when the Conversation marks the issue read be
   const body = card.locator(BODY);
   await expect(body).toHaveCount(1);
   await expect(
-    page
-      .getByRole("list", { name: "Conversation turns" })
-      .getByText("New", { exact: true })
-      .first(),
-    "the seed's turns are unread when the Conversation opens"
+    threadsList(page).locator(SELECTORS.mark).first(),
+    "the seed's threads are unread when Threads opens"
   ).toBeVisible();
   await body.evaluate((element) => element.setAttribute("data-read-mark-probe", ""));
   await page.evaluate(() => {
@@ -1792,7 +1799,7 @@ test("the first line's shape holds when the Conversation marks the issue read be
     []
   );
   const lineHeight = first.bottom - first.top;
-  expect(trap.hidden, "the trap hid no New label").toBeGreaterThanOrEqual(1);
+  expect(trap.hidden, "the trap hid no unread mark").toBeGreaterThanOrEqual(1);
   expect(trap.moved, "the hidden labels moved the ask by less than its first line").toBeGreaterThan(
     lineHeight
   );
