@@ -130,6 +130,8 @@ The three share one module, which pins their dependency versions, and one image;
   Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
 
+- The notification stream's four end readers (`NextStoredMessage`, `FirstStoredMessageSince`, `LastStoredMessage` and `LastStoredSequence`) answer `nats.ErrMsgNotFound` or zero only when the leader lists no message the read requested, and a listed message they cannot read twice is `bus.ErrUnreadableSubject`, which callers in the listener, Dispatch's outbox and the session reaper treat as an unfinished read.
+
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
   A child subject confers no subscription to siblings or to a parent that did not register it.

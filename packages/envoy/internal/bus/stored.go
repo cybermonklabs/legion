@@ -6,13 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const storedMessageAPI = "$JS.API.STREAM.MSG.GET." + Stream
@@ -33,15 +36,13 @@ type StoredMessage struct {
 
 // NextStoredMessage reads the first message on subject at or after stream sequence seq. It answers
 // nats.ErrMsgNotFound only at the subject's end: where the stream's leader finds no message, the
-// read asks the leader for the subject's end (its count in a filtered stream info, then its newest
-// message) and, where the leader lists a message at or after seq, reads once more, answering
-// ErrUnreadableSubject where that read finds none either and the end, read again, still lists one.
-// An end it cannot read answers that error. Each request the read sends waits a second for the
-// leader's answer, each ask after twice as long as the one before, and is asked again while ctx
-// lasts, so a server that has lost its leader holds the read for one try, not for ctx's whole
-// deadline.
+// read asks the leader for the subject's end and, where the leader lists a message at or after
+// seq, reads once more, answering ErrUnreadableSubject where that read finds none either and the
+// end, read again, still lists one. An end it cannot read answers that error. Each request the
+// read sends is asked again while ctx lasts, so a server that has lost its leader holds the read
+// for one try, not for ctx's whole deadline.
 func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
-	return c.storedPastMiss(ctx, subject, func() (StoredMessage, error) {
+	return c.storedPastMiss(ctx, storedRead{subject: subject, read: "next", from: seq}, func() (StoredMessage, error) {
 		return c.storedMessage(ctx, struct {
 			Seq     uint64 `json:"seq"`
 			NextFor string `json:"next_by_subj"`
@@ -57,7 +58,7 @@ type lastStoredMessageRequest struct {
 // LastStoredMessage reads the newest message on subject, by NextStoredMessage's rule: it answers
 // nats.ErrMsgNotFound only where the stream's leader lists no message on subject.
 func (c *Client) LastStoredMessage(ctx context.Context, subject string) (StoredMessage, error) {
-	return c.storedPastMiss(ctx, subject, func() (StoredMessage, error) {
+	return c.storedPastMiss(ctx, storedRead{subject: subject, read: "end"}, func() (StoredMessage, error) {
 		return c.lastStoredMessageOnce(ctx, subject)
 	}, func(end storedEnd) bool { return end.seq != 0 })
 }
@@ -66,11 +67,10 @@ func (c *Client) lastStoredMessageOnce(ctx context.Context, subject string) (Sto
 	return c.storedMessage(ctx, lastStoredMessageRequest{LastFor: subject})
 }
 
-// LastStoredSequence is the stream sequence of the newest message on subject, and 0 only where the
-// stream's leader lists no message on subject. Where the leader lists subject and finds no newest
-// message, it reads both once more, and answers ErrUnreadableSubject where they are still so.
+// LastStoredSequence is the stream sequence of the newest message on subject, or 0 where the
+// stream's leader lists no message. A listed message that stays unreadable answers ErrUnreadableSubject.
 func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64, error) {
-	end, err := c.storedEnd(ctx, subject)
+	end, err := c.storedEnd(ctx, storedRead{subject: subject, read: "end"})
 	return end.seq, err
 }
 
@@ -79,31 +79,38 @@ type storedEnd struct {
 	time time.Time
 }
 
-func (c *Client) storedPastMiss(ctx context.Context, subject string, read func() (StoredMessage, error), listed func(storedEnd) bool) (StoredMessage, error) {
+type storedRead struct {
+	subject string
+	read    string
+	from    uint64
+	since   time.Time
+}
+
+func (c *Client) storedPastMiss(ctx context.Context, asked storedRead, read func() (StoredMessage, error), listed func(storedEnd) bool) (StoredMessage, error) {
 	stored, err := read()
 	for reread := false; errors.Is(err, nats.ErrMsgNotFound); reread = true {
-		end, endErr := c.storedEnd(ctx, subject)
+		end, endErr := c.storedEnd(ctx, asked)
 		switch {
 		case endErr != nil:
 			return StoredMessage{}, endErr
 		case !listed(end):
 			return StoredMessage{}, err
 		case reread:
-			return StoredMessage{}, c.unreadableSubject(subject)
+			return StoredMessage{}, c.unreadableSubject(asked, end.seq)
 		}
 		stored, err = read()
 	}
 	return stored, err
 }
 
-func (c *Client) storedEnd(ctx context.Context, subject string) (storedEnd, error) {
-	end, err := c.storedEndOnce(ctx, subject)
+func (c *Client) storedEnd(ctx context.Context, asked storedRead) (storedEnd, error) {
+	end, err := c.storedEndOnce(ctx, asked.subject)
 	if !errors.Is(err, nats.ErrMsgNotFound) {
 		return end, err
 	}
-	end, err = c.storedEndOnce(ctx, subject)
+	end, err = c.storedEndOnce(ctx, asked.subject)
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return storedEnd{}, c.unreadableSubject(subject)
+		return storedEnd{}, c.unreadableSubject(asked, 0)
 	}
 	return end, err
 }
@@ -122,14 +129,18 @@ func (c *Client) storedEndOnce(ctx context.Context, subject string) (storedEnd, 
 		return storedEnd{}, err
 	}
 	var info struct {
-		Total *int           `json:"total"`
-		Error *nats.APIError `json:"error"`
+		Total   *int                   `json:"total"`
+		Cluster *jetstream.ClusterInfo `json:"cluster"`
+		Error   *nats.APIError         `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &info); err != nil {
 		return storedEnd{}, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
 	}
 	if info.Error != nil {
 		return storedEnd{}, fmt.Errorf("bus: read filtered info of %s: %w", Stream, info.Error)
+	}
+	if err := answeredByLeader(info.Cluster); err != nil {
+		return storedEnd{}, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
 	}
 	if info.Total == nil || *info.Total < 0 {
 		return storedEnd{}, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
@@ -148,12 +159,100 @@ func (c *Client) storedEndOnce(ctx context.Context, subject string) (storedEnd, 
 	if last.Sequence == 0 {
 		return storedEnd{}, fmt.Errorf("bus: the stored-message answer from %s holds no valid sequence", Stream)
 	}
+	if last.Time.IsZero() {
+		return storedEnd{}, fmt.Errorf("bus: the stored-message answer from %s holds no valid timestamp", Stream)
+	}
 	return storedEnd{seq: last.Sequence, time: last.Time}, nil
 }
 
-func (c *Client) unreadableSubject(subject string) error {
-	c.unreadable.count()
-	return &UnreadableSubjectError{Stream: Stream, Subject: subject}
+const unreadableSubjectLine = "envoy nats the stream's leader lists a message on the subject but cannot read it"
+
+func (c *Client) unreadableSubject(asked storedRead, newest uint64) error {
+	writer := c.unreadable.count(asked.subject)
+	attrs := append([]slog.Attr{
+		slog.String("name", c.name),
+		slog.String("stream", Stream),
+		slog.String("subject", asked.subject),
+	}, storedSubjectOwner(asked.subject)...)
+	attrs = append(attrs, slog.String("read", asked.read))
+	if asked.read == "next" {
+		attrs = append(attrs, slog.Uint64("from_sequence", asked.from))
+	}
+	if newest != 0 {
+		attrs = append(attrs, slog.Uint64("newest_sequence", newest))
+	}
+	if !asked.since.IsZero() {
+		attrs = append(attrs, slog.Time("since", asked.since.UTC()))
+	}
+	if writer != "" {
+		attrs = append(attrs, slog.String("writer", writer))
+	}
+	c.log().LogAttrs(context.Background(), slog.LevelError, unreadableSubjectLine, attrs...)
+	return &UnreadableSubjectError{Stream: Stream, Subject: asked.subject}
+}
+
+func listenerUnreadableWriter(subject string) string {
+	if strings.HasPrefix(subject, KeptTopicPrefix) || strings.HasPrefix(subject, TakeoverSubjectPrefix) || strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
+		return listenerRoleUnreadableWriter
+	}
+	return listenerSessionUnreadableWriter
+}
+
+func storedSubjectOwner(subject string) []slog.Attr {
+	if role, _, ok := ParseKeptRoleSubject(subject); ok {
+		return []slog.Attr{slog.String("kind", "kept role lane"), slog.String("role", role)}
+	}
+	if role, ok := strings.CutPrefix(subject, KeptTopicPrefix+"cursor."); ok {
+		return []slog.Attr{slog.String("kind", "kept role cursor"), slog.String("role", role)}
+	}
+	if lane, ok := strings.CutPrefix(subject, KeptRoleForPrefix); ok {
+		if _, role, cursor := strings.Cut(lane, ".cursor."); cursor {
+			return []slog.Attr{slog.String("kind", "kept role cursor"), slog.String("role", role)}
+		}
+	}
+	if role, ok := strings.CutPrefix(subject, KeptExpiredSubjectPrefix); ok {
+		return []slog.Attr{slog.String("kind", "kept expiry notice"), slog.String("role", role)}
+	}
+	if role, previous, successor, ok := handoverOf(subject); ok {
+		return []slog.Attr{slog.String("kind", "handover record"), slog.String("role", role), slog.String("previous_session_id", previous), slog.String("session_id", successor)}
+	}
+	if record, ok := strings.CutPrefix(subject, TakeoverSubjectPrefix); ok {
+		owner := []slog.Attr{slog.String("kind", "takeover record")}
+		if rest, _, found := cutLast(record); found {
+			if role, previous, found := cutLast(rest); found {
+				owner = append(owner, slog.String("role", role), slog.String("previous_session_id", previous))
+			}
+		}
+		return owner
+	}
+	if session, ok := strings.CutPrefix(subject, SessionResumeSubjectPrefix); ok {
+		return []slog.Attr{slog.String("kind", "session resume record"), slog.String("session_id", session)}
+	}
+	if record, ok := strings.CutPrefix(subject, DirectSendReceiptPrefix); ok {
+		owner := []slog.Attr{slog.String("kind", "direct send record")}
+		if tokens := strings.Split(record, "."); len(tokens) > 1 {
+			owner = append(owner, slog.String("session_id", tokens[1]))
+		}
+		return owner
+	}
+	if legacy, ok := contracts.LegacyTwin(subject); ok {
+		subject = legacy
+	}
+	if session, ok := strings.CutPrefix(subject, contracts.AgentTopicPrefix); ok {
+		return []slog.Attr{slog.String("kind", "agent"), slog.String("session_id", session)}
+	}
+	if role, ok := strings.CutPrefix(subject, contracts.RoleTopicPrefix); ok {
+		return []slog.Attr{slog.String("kind", "role"), slog.String("role", role)}
+	}
+	return []slog.Attr{slog.String("kind", "subject")}
+}
+
+func cutLast(subject string) (before, after string, found bool) {
+	i := strings.LastIndexByte(subject, '.')
+	if i <= 0 || i == len(subject)-1 {
+		return "", "", false
+	}
+	return subject[:i], subject[i+1:], true
 }
 
 // StoredMessageExists reports whether the notification stream still holds the message at stream

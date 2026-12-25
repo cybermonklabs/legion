@@ -12,17 +12,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// ReadKind names the form of a stored-message read of the notification stream.
 type ReadKind string
 
 const (
-	// NextRead is a read of the first message on a subject at or after a sequence.
-	NextRead ReadKind = "next"
-	// SinceRead is a read of the first message on a subject stored at or after a time.
+	NextRead  ReadKind = "next"
 	SinceRead ReadKind = "since"
-	// LastRead is a read of the last message on a subject.
-	LastRead ReadKind = "last"
-	// SequenceRead is a read of the message at one sequence.
+	// LastRead also matches the newest-message read of every end check, so Fail(LastRead, s)
+	// fails every end read of s.
+	LastRead     ReadKind = "last"
 	SequenceRead ReadKind = "sequence"
 )
 
@@ -63,7 +60,6 @@ const (
 
 var afterEveryTime = time.Date(2200, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// StartUnreadableReads relays the NATS server at target; a client connects to its URL.
 func StartUnreadableReads(t testing.TB, target string) *UnreadableReads {
 	t.Helper()
 	u := &UnreadableReads{faults: map[unreadableRead]int{}}
@@ -73,29 +69,25 @@ func StartUnreadableReads(t testing.TB, target string) *UnreadableReads {
 
 func (u *UnreadableReads) URL() string { return u.relay.URL() }
 
-// Fail makes the next reads reads of kind on subject, the subject exactly as the client names it,
-// answer "no message found"; reads below 0 make every such read so until Heal.
+// Fail makes reads of kind on subject answer "no message found"; a negative count lasts until Heal.
 func (u *UnreadableReads) Fail(kind ReadKind, subject string, reads int) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.faults[unreadableRead{kind, subject}] = reads
 }
 
-// Heal passes every read on unchanged from now on.
 func (u *UnreadableReads) Heal() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	clear(u.faults)
 }
 
-// Before runs hook on each stored-message read before the relay sends it on.
 func (u *UnreadableReads) Before(hook func(StoredRead)) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.before = hook
 }
 
-// Reads is every stored-message read the relay has sent on, in order.
 func (u *UnreadableReads) Reads() []StoredRead {
 	u.mu.Lock()
 	defer u.mu.Unlock()

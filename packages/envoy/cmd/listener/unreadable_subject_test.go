@@ -2,14 +2,20 @@ package main
 
 import (
 	"errors"
+	"net/http"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -90,9 +96,6 @@ func (r *unreadableTakeover) requireNotFinishedOnTheMiss(t *testing.T, stored bu
 	}
 }
 
-// The takeover pass's read of the previous holder's next message (runTakeoverPass's walk) misses
-// while the stream's leader lists that message: the pass is not at the subject's end, so the
-// record does not become Finished and the message is not lost.
 func TestATakeoverPassDoesNotFinishOnAMessageItsLeaderListsButCannotRead(t *testing.T) {
 	t.Parallel()
 	r := newUnreadableTakeover(t, "unread-next")
@@ -101,9 +104,6 @@ func TestATakeoverPassDoesNotFinishOnAMessageItsLeaderListsButCannotRead(t *test
 	r.requireNotFinishedOnTheMiss(t, stored)
 }
 
-// The read of the previous holder's last message before a pass of a record whose life is over
-// (runTakeoverPass's LastStoredSequence) misses while the leader lists the subject: that is no
-// empty subject, so the record does not become Finished before any message is read.
 func TestATakeoverPassDoesNotFinishWhenItCannotReadTheEndOfThePreviousSubject(t *testing.T) {
 	t.Parallel()
 	r := newUnreadableTakeover(t, "unread-end")
@@ -112,9 +112,6 @@ func TestATakeoverPassDoesNotFinishWhenItCannotReadTheEndOfThePreviousSubject(t 
 	r.requireNotFinishedOnTheMiss(t, stored)
 }
 
-// A record whose read floor was missed starts at the previous holder's first message since its
-// base (takeoverStart's FirstStoredMessageSince); a miss of that read while the leader lists the
-// message is no empty subject, so the record does not become Finished.
 func TestAFloorMissedTakeoverRecordDoesNotFinishOnAFirstMessageItCannotRead(t *testing.T) {
 	t.Parallel()
 	r := newUnreadableTakeover(t, "unread-since")
@@ -123,9 +120,6 @@ func TestAFloorMissedTakeoverRecordDoesNotFinishOnAFirstMessageItCannotRead(t *t
 	r.requireNotFinishedOnTheMiss(t, stored)
 }
 
-// A held handover's check for unread mail (handoverUnread) whose read of the replaced session's
-// subject misses while the leader lists a message there does not answer "no unread mail": the
-// handover-pending alert is raised as for a check that did not finish.
 func TestAHeldHandoverRaisesItsAlertWhenItsMailCheckCannotReadTheReplacedSubject(t *testing.T) {
 	t.Parallel()
 	reads, harness := unreadableHarness(t)
@@ -212,8 +206,6 @@ func (d *unreadableDrain) requireForwardedOnceReadable(t *testing.T) {
 	}
 }
 
-// A drain's read of the next copy on a kept lane (walkKeptRole) misses while the leader lists the
-// copy: the lane is not drained.
 func TestAKeptRoleDrainDoesNotEndDrainedOnACopyItCannotRead(t *testing.T) {
 	t.Parallel()
 	d := newUnreadableDrain(t, "unread-copy")
@@ -221,9 +213,6 @@ func TestAKeptRoleDrainDoesNotEndDrainedOnACopyItCannotRead(t *testing.T) {
 	d.requireForwardedOnceReadable(t)
 }
 
-// A read of a kept lane's head (readKeptLaneHead) that misses while the leader lists the lane is
-// no empty lane: the head read answers the error, the sweep holds its walk at the lane's copy as
-// one whose head it could not read, and a drain waits and reads the lane again.
 func TestAKeptLaneWhoseHeadCannotBeReadIsNotSkipped(t *testing.T) {
 	t.Parallel()
 	d := newUnreadableDrain(t, "unread-head")
@@ -241,8 +230,6 @@ func TestAKeptLaneWhoseHeadCannotBeReadIsNotSkipped(t *testing.T) {
 	d.requireForwardedOnceReadable(t)
 }
 
-// The wake scan of a kept lane (keptLaneWakesItsRole) whose read misses while the leader lists a
-// copy that wakes the role answers an error, not "no copy wakes the role".
 func TestTheWakeScanOfAKeptLaneAnswersAnErrorForACopyItCannotRead(t *testing.T) {
 	t.Parallel()
 	reads, harness := unreadableHarness(t)
@@ -263,9 +250,6 @@ func TestTheWakeScanOfAKeptLaneAnswersAnErrorForACopyItCannotRead(t *testing.T) 
 	}
 }
 
-// The kept-role sweep's read of where the kept copies end (walkKeptCopies's LastStoredSequence)
-// misses while the leader lists copies: the sweep does not skip those copies, so its next walk
-// still starts at or before them, and walks them once the leader reads them again.
 func TestTheKeptRoleSweepDoesNotSkipCopiesWhoseEndItCannotRead(t *testing.T) {
 	t.Parallel()
 	reads, harness := unreadableHarness(t)
@@ -287,5 +271,364 @@ func TestTheKeptRoleSweepDoesNotSkipCopiesWhoseEndItCannotRead(t *testing.T) {
 	sweepAgain(t, harness.config, sweep)
 	if sweep.from != first.sequence {
 		t.Fatalf("once the leader reads the lanes again the sweep's walk rests at %d; want role %s's copy at %d, which no drain has passed:\n%s", sweep.from, skipped, first.sequence, harness.logs.String())
+	}
+}
+
+func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		mark bool
+		fail bool
+	}{
+		{name: "an unreadable takeover record", fail: true},
+		{name: "a readable takeover record"},
+		{name: "an unreadable walk mark", mark: true, fail: true},
+		{name: "a readable walk mark", mark: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			reads := bustest.StartUnreadableReads(t, url)
+			harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, reads.URL()))
+			direct := testnats.Connect(t, url)
+			t.Cleanup(direct.Close)
+			js, err := direct.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("open JetStream beside the fault: %v", err)
+			}
+			harness.config.known = openKnownSessionsOn(t, harness.client.Conn, time.Now)
+			countHandoversPending(&harness.config, harness.metrics)
+			ctx := testwait.Context(t)
+			const blockedRole, pendingRole = "a-unreadable-sweep", "b-pending-sweep"
+			const blockedPrevious, previous, successor = "ses_sweep_blocked", "ses_sweep_pending", "ses_sweep_successor"
+			now := time.Now()
+			blocked := bus.TakeoverSubject(blockedRole, blockedPrevious, id.New())
+			if err := harness.client.WriteTakeoverRecord(ctx, blocked, bus.TakeoverRecord{
+				Role: blockedRole, Previous: blockedPrevious, ClaimedAt: now.UnixMilli(),
+			}); err != nil {
+				t.Fatalf("store the independently unreadable record: %v", err)
+			}
+			blockedBefore, err := js.GetLastMsg(bus.Stream, blocked)
+			if err != nil {
+				t.Fatalf("read the original record beside the fault: %v", err)
+			}
+			agent := contracts.LegacyAgentSubject(previous)
+			item := listenerTestEnvelope(contracts.RoleTopicPrefix+pendingRole, "pending-sweep."+id.New())
+			if _, err := harness.client.JS().Publish(agent, marshalListenerEnvelope(t, item), natsgo.Context(ctx)); err != nil {
+				t.Fatalf("store the pending handover's unread mail: %v", err)
+			}
+			if err := harness.client.WriteHandoverRecord(ctx, bus.HandoverSubject(pendingRole, previous, successor),
+				bus.TakeoverRecord{Role: pendingRole, Previous: previous, ClaimedAt: now.UnixMilli()}); err != nil {
+				t.Fatalf("store the readable pending handover: %v", err)
+			}
+			pending, err := harness.client.TakeoverRecords(ctx, pendingRole)
+			if err != nil || len(pending) != 1 {
+				t.Fatalf("read the pending handover: %v, %v", pending, err)
+			}
+			if _, err := runTakeoverPasses(ctx, harness.config, pending); err != nil {
+				t.Fatalf("run the pending handover before the sweep fault: %v", err)
+			}
+			requirePending := func(want int) {
+				t.Helper()
+				var found []handoverPendingRecord
+				for _, line := range handoverPendingRecords(t, harness.logs.String()) {
+					if line.Role == pendingRole {
+						found = append(found, line)
+					}
+				}
+				if len(found) != want || handoversPendingOn(t, harness) != int64(want) {
+					t.Errorf("readable role %s has %d recurring ERROR events and counter %d; want %d of each:\n%s",
+						pendingRole, len(found), handoversPendingOn(t, harness), want, harness.logs.String())
+				}
+				for _, line := range found {
+					if line.Level != "ERROR" || line.Previous != previous || line.SessionID != successor || line.MailCheck != mailFound {
+						t.Errorf("the pending handover logged %+v; want ERROR naming its sessions and found mail", line)
+					}
+				}
+			}
+			requirePending(1)
+			sweep := newKeptRoleSweep()
+			kind, subject := bustest.LastRead, blocked
+			if row.mark {
+				kept, err := keepRoleMessage(harness.config, blockedRole,
+					listenerTestEnvelope(contracts.RoleTopicPrefix+blockedRole, "sweep-mark."+id.New()), bus.Keep{})
+				if err != nil {
+					t.Fatalf("store the walk mark's kept copy: %v", err)
+				}
+				stored, err := js.GetMsg(bus.Stream, kept.sequence)
+				if err != nil {
+					t.Fatalf("read the walk mark beside the fault: %v", err)
+				}
+				sweep.stream, err = harness.client.StreamID(ctx)
+				if err != nil {
+					t.Fatalf("read the walk mark's stream identity: %v", err)
+				}
+				sweep.from = stored.Sequence + 1
+				sweep.mark = walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(bus.StoredMessage{Time: stored.Time})}
+				kind, subject = bustest.NextRead, bus.KeptTopicPrefix+">"
+			}
+			from, mark, stream := sweep.from, sweep.mark, sweep.stream
+			if row.fail {
+				reads.Fail(kind, subject, -1)
+			}
+			for pass := 1; pass <= 2; pass++ {
+				before := len(reads.Reads())
+				sweepAgain(t, harness.config, sweep)
+				witnessed := false
+				for _, read := range reads.Reads()[before:] {
+					if read.Kind == kind && read.Subject == subject && read.Unread == row.fail && (!row.mark || read.Seq == mark.seq) {
+						witnessed = true
+					}
+				}
+				if pass == 1 || row.fail || !row.mark {
+					if !witnessed {
+						t.Errorf("sweep %d sent no matching read of its %s (%s), faulted %t", pass, kind, subject, row.fail)
+					}
+				}
+				requirePending(1 + pass)
+				if row.fail && row.mark && (sweep.from != from || sweep.mark != mark || sweep.stream != stream) {
+					t.Errorf("the unreadable walk mark moved: from %d, mark %+v, stream %q; want %d, %+v, %q",
+						sweep.from, sweep.mark, sweep.stream, from, mark, stream)
+				}
+				if row.fail && !row.mark {
+					after, err := js.GetLastMsg(bus.Stream, blocked)
+					if err != nil || after == nil || after.Sequence != blockedBefore.Sequence || string(after.Data) != string(blockedBefore.Data) {
+						t.Errorf("the unreadable record changed: %+v, %v; want sequence %d and body %s", after, err, blockedBefore.Sequence, blockedBefore.Data)
+					}
+				}
+				records, err := harness.client.TakeoverRecords(ctx, pendingRole)
+				if err != nil || len(records) != 1 || records[0].Record.Finished {
+					t.Errorf("the pending handover after sweep %d is %+v, %v; want its unfinished record", pass, records, err)
+				}
+			}
+			reads.Heal()
+			sweepAgain(t, harness.config, sweep)
+			requirePending(4)
+		})
+	}
+}
+
+func TestTheProductionRelaySocketCountsAndLogsAnUnreadableStoredNotice(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	bustest.ProvisionURL(t, url, 1)
+	publisher := setupPublishTestClientOn(t, url)
+	reads := bustest.StartUnreadableReads(t, url)
+	broker := ciphertokentest.NewStubBroker(t)
+	caller := ciphertokentest.NewCaller(t)
+	edge := startEdgeListenerProcess(t, cmdtest.Build(t, "envoy-listener"), reads.URL(),
+		"unreadable-socket-edge", edgeProject, broker.Server.URL, edgeAccountToken)
+	edge.waitHealthy(t)
+	const sessionID = "ses_production_unreadable_notice"
+	socketToken := "socket-" + id.New()
+	broker.Says(socketToken, relaySocketAnswer(sessionID, caller.JKT(), time.Hour, edgeProject))
+	origin := "127.0.0.1:" + strconv.Itoa(edge.port)
+	signed := caller.Signed(t, http.MethodGet, "http://"+origin+relaySocketPath(sessionID), socketToken)
+	header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "DPoP": {signed.Header.Get("DPoP")}}
+	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: 5 * time.Second}
+	conn, response, err := dialer.Dial("ws://"+origin+relaySocketPath(sessionID), header)
+	if err != nil {
+		t.Fatalf("open the production relay socket: %v (%s)", err, describeUpgrade(response))
+	}
+	client := startRelaySocketClient(t, conn)
+	client.subscribeOwn(sessionID)
+	agent := contracts.LegacyAgentSubject(sessionID)
+	streamID, err := publisher.StreamID(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the stream's identity: %v", err)
+	}
+	item := listenerTestEnvelope(agent, relayNoticeDedupePrefix+id.New())
+	item.Source = "envoy"
+	data := marshalListenerEnvelope(t, item)
+	stored, err := publisher.JS().Publish(agent, data, natsgo.Context(testwait.Context(t)))
+	if err != nil {
+		t.Fatalf("store the original notice-like message: %v", err)
+	}
+	requireMetrics := func(want int64) {
+		t.Helper()
+		status, body := callListener(t, edge.port, http.MethodGet, "/metrics", "")
+		if status != http.StatusOK {
+			t.Fatalf("the production /metrics answered %d: %s", status, body)
+		}
+		for name, kind := range map[string]string{
+			"envoy_unreadable_subject_total": "counter",
+			"envoy_unreadable_subjects":      "gauge",
+		} {
+			if !strings.Contains(body, "# TYPE "+name+" "+kind+"\n") {
+				t.Errorf("the production /metrics has no %s family %s:\n%s", kind, name, body)
+			}
+			series := name + `{stream="ENVOY_NOTIFICATIONS",writer="listener_session"}`
+			if value, declared := bodySeriesValue(body, series); !declared || value != float64(want) {
+				t.Errorf("the production /metrics serves %s = %g (declared %t); want %d:\n%s", series, value, declared, want, body)
+			}
+			roleSeries := name + `{stream="ENVOY_NOTIFICATIONS",writer="listener_role"}`
+			if value, declared := bodySeriesValue(body, roleSeries); !declared || value != 0 {
+				t.Errorf("the production /metrics serves %s = %g (declared %t); want 0:\n%s", roleSeries, value, declared, body)
+			}
+		}
+	}
+	errorLines := func() []string {
+		var found []string
+		for line := range strings.Lines(edge.Output.String()) {
+			if strings.Contains(line, "ERROR ") && strings.Contains(line, "name=envoy-relay-sockets") && strings.Contains(line, "subject="+agent) {
+				found = append(found, line)
+			}
+		}
+		return found
+	}
+	publishFrame := func(seq uint64) *natsgo.Subscription {
+		t.Helper()
+		reply := bus.SessionReplySubject(bus.RelayReplyPrefix+"stored-notice.test", sessionID)
+		answers, err := publisher.Conn.SubscribeSync(reply)
+		if err != nil {
+			t.Fatalf("subscribe the frame's receipt: %v", err)
+		}
+		t.Cleanup(func() { _ = answers.Unsubscribe() })
+		if err := publisher.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+			t.Fatalf("flush the frame's receipt subscription: %v", err)
+		}
+		frame := &natsgo.Msg{Subject: bus.DeliverSubject(sessionID), Reply: reply, Data: data,
+			Header: bus.RelayFrameHeader(agent, seq, streamID, 1, time.Now(), false, bus.RelayGapRetention)}
+		if err := publisher.Conn.PublishMsg(frame); err != nil {
+			t.Fatalf("publish the claimed notice frame: %v", err)
+		}
+		return answers
+	}
+	requireHeld := func(answers *natsgo.Subscription) {
+		t.Helper()
+		answer, err := answers.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("read the production socket's withheld answer: %v\n%s", err, edge.Output.String())
+		}
+		if string(answer.Data) != bus.RelayReplyNak || answer.Header.Get(relayHeaderAnswerReason) != withheldNoticeUnread {
+			t.Fatalf("the socket answered %q, headers %+v; want nak, notice_unread", answer.Data, answer.Header)
+		}
+	}
+	requireMetrics(0)
+	reads.Fail(bustest.NextRead, agent, -1)
+	before := len(reads.Reads())
+	requireHeld(publishFrame(stored.Sequence))
+	var faulted int
+	for _, read := range reads.Reads()[before:] {
+		if read.Kind == bustest.NextRead && read.Subject == agent && read.Seq == stored.Sequence && read.Unread {
+			faulted++
+		}
+	}
+	if faulted != 2 {
+		t.Errorf("the production socket sent %d faulted reads of sequence %d; want its first read and one reread", faulted, stored.Sequence)
+	}
+	requireMetrics(1)
+	lines := errorLines()
+	if len(lines) != 1 {
+		t.Errorf("the production default sink logged %d socket ERROR lines; want one:\n%s", len(lines), edge.Output.String())
+	} else {
+		for _, field := range []string{"stream=" + bus.Stream, "kind=agent", "session_id=" + sessionID,
+			"read=next", "from_sequence=" + strconv.FormatUint(stored.Sequence, 10), "writer=listener_session"} {
+			if !strings.Contains(lines[0], field) {
+				t.Errorf("the production socket ERROR lacks %s: %s", field, lines[0])
+			}
+		}
+	}
+	reads.Heal()
+	reads.Fail(bustest.NextRead, agent, 1)
+	publishFrame(stored.Sequence)
+	frame := client.next(listenerWaitBound(t))
+	if envelopeOf(t, frame).EventID != item.EventID {
+		t.Fatalf("the recovered read delivered %s; want %s", frame.raw, item.EventID)
+	}
+	reads.Heal()
+	requireMetrics(1)
+	if got := len(errorLines()); got != 1 {
+		t.Errorf("a recovered socket read moved its ERROR-line count to %d; want 1", got)
+	}
+	requireHeld(publishFrame(stored.Sequence + 100))
+	requireMetrics(1)
+	if got := len(errorLines()); got != 1 {
+		t.Errorf("a genuine subject end moved the socket ERROR-line count to %d; want 1", got)
+	}
+}
+
+func TestTheProductionMainClientSeparatesSessionAndRoleUnreadableReads(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	reads := bustest.StartUnreadableReads(t, url)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), reads.URL(), "unreadable-main-client")
+	listener.waitHealthy(t)
+	publisher := connectPublisher(t, url)
+	const holder = "ses_production_unreadable_holder"
+	status, body := callListener(t, listener.port, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(holder, "unreadable-main"))
+	if status != http.StatusOK {
+		t.Fatalf("register the role claimant: %d %s", status, body)
+	}
+	requireMetrics := func(sessionCount, roleCount int64) {
+		t.Helper()
+		status, body := callListener(t, listener.port, http.MethodGet, "/metrics", "")
+		if status != http.StatusOK {
+			t.Fatalf("the production /metrics answered %d: %s", status, body)
+		}
+		for _, name := range []string{"envoy_unreadable_subject_total", "envoy_unreadable_subjects"} {
+			for writer, want := range map[string]int64{"listener_session": sessionCount, "listener_role": roleCount} {
+				series := name + `{stream="ENVOY_NOTIFICATIONS",writer="` + writer + `"}`
+				if got, declared := bodySeriesValue(body, series); !declared || got != float64(want) {
+					t.Errorf("the production /metrics serves %s = %g (declared %t); want %d:\n%s", series, got, declared, want, body)
+				}
+			}
+		}
+	}
+	requireMetrics(0, 0)
+	for _, row := range []struct {
+		role, previous, writer string
+		agent                  bool
+	}{
+		{role: "production-unreadable-record", previous: "ses_production_record_previous", writer: "listener_role"},
+		{role: "production-unreadable-agent", previous: "ses_production_agent_previous", writer: "listener_session", agent: true},
+	} {
+		recordSubject := bus.TakeoverSubject(row.role, row.previous, id.New())
+		agent := contracts.LegacyAgentSubject(row.previous)
+		item := listenerTestEnvelope(contracts.RoleTopicPrefix+row.role, "production-unreadable."+id.New())
+		ack, err := publisher.JS().Publish(agent, marshalListenerEnvelope(t, item))
+		if err != nil {
+			t.Fatalf("store the previous holder's mail: %v", err)
+		}
+		record := bus.TakeoverRecord{Role: row.role, Previous: row.previous, Next: ack.Sequence,
+			ClaimedAt: time.Now().Add(-takeoverRecordLife - time.Hour).UnixMilli()}
+		if err := publisher.WriteTakeoverRecord(testwait.Context(t), recordSubject, record); err != nil {
+			t.Fatalf("write the takeover record: %v", err)
+		}
+		faultSubject := recordSubject
+		if row.agent {
+			faultSubject = agent
+		}
+		reads.Fail(bustest.LastRead, faultSubject, -1)
+		status, body := callListener(t, listener.port, http.MethodPost, "/v1/roles/set",
+			`{"session_id":"`+holder+`","role":"`+row.role+`"}`)
+		if status != http.StatusOK {
+			t.Fatalf("claim role %s: %d %s", row.role, status, body)
+		}
+		testwait.Until(t, "the production main client's unreadable ERROR for "+faultSubject, func() (string, bool) {
+			output := listener.Output.String()
+			for line := range strings.Lines(output) {
+				if strings.Contains(line, "ERROR ") && strings.Contains(line, "subject="+faultSubject) {
+					return output, true
+				}
+			}
+			return output, false
+		})
+		var logged []string
+		for line := range strings.Lines(listener.Output.String()) {
+			if strings.Contains(line, "ERROR ") && strings.Contains(line, "subject="+faultSubject) {
+				logged = append(logged, line)
+			}
+		}
+		if len(logged) != 1 || !strings.Contains(logged[0], "writer="+row.writer) || !strings.Contains(logged[0], "name=\"envoy-listener ") {
+			t.Errorf("the main client logged %q; want one ERROR on writer %s from the main connection", logged, row.writer)
+		}
+		if row.agent {
+			requireMetrics(1, 1)
+		} else {
+			requireMetrics(0, 1)
+		}
+		reads.Heal()
 	}
 }

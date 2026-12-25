@@ -160,6 +160,8 @@ func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeove
 	return ack.Sequence, nil
 }
 
+// TakeoverRecords returns readable records and ErrUnreadableSubject when another listed record
+// cannot be read, so an independent role's handover need not wait for that record to recover.
 func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTakeoverRecord, error) {
 	if err := c.connForRequest(ctx); err != nil {
 		return nil, err
@@ -186,6 +188,7 @@ func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTake
 		c.finishedTakeovers.keepListed(info.State.Subjects)
 	}
 	records := make([]StoredTakeoverRecord, 0, len(subjects))
+	var readErrors []error
 	for _, subject := range subjects {
 		held := info.State.Subjects[subject]
 		if stored, ok := c.finishedTakeovers.read(subject, held); ok && caches {
@@ -197,6 +200,10 @@ func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTake
 			continue
 		}
 		if err != nil {
+			if errors.Is(err, ErrUnreadableSubject) {
+				readErrors = append(readErrors, fmt.Errorf("bus: read the takeover record %s: %w", subject, err))
+				continue
+			}
 			return nil, fmt.Errorf("bus: read the takeover record %s: %w", subject, err)
 		}
 		var record TakeoverRecord
@@ -213,7 +220,7 @@ func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTake
 		}
 		records = append(records, read)
 	}
-	return records, nil
+	return records, errors.Join(readErrors...)
 }
 
 type finishedTakeovers struct {
@@ -288,7 +295,7 @@ func (c *Client) sessionReader() *SessionConsumers {
 // NextStoredMessage's rule: it answers nats.ErrMsgNotFound only where the newest message the
 // stream's leader lists on subject was stored before since, or it lists none.
 func (c *Client) FirstStoredMessageSince(ctx context.Context, subject string, since time.Time) (StoredMessage, error) {
-	return c.storedPastMiss(ctx, subject, func() (StoredMessage, error) {
+	return c.storedPastMiss(ctx, storedRead{subject: subject, read: "since", since: since}, func() (StoredMessage, error) {
 		return c.storedMessage(ctx, struct {
 			StartTime time.Time `json:"start_time"`
 			NextFor   string    `json:"next_by_subj"`

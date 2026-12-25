@@ -1,27 +1,14 @@
 kind: Fixed
 body: |-
-  A stored-message read of the notification stream no longer takes a storage block its leader
-  cannot open for the end of a subject. NATS answers "no message found" both at a subject's end and
-  when it cannot open the block that holds the message, so a takeover or handover pass could mark
-  its record finished with the replaced session's mail unread, a held handover's mail check could
-  answer "no unread mail" and leave the handover-pending alert silent, and a kept lane could read as
-  empty. Where `bus.Client.NextStoredMessage`, `FirstStoredMessageSince` or `LastStoredMessage`
-  finds no message, it now reads the subject's end from the leader (the subject's count in a
-  filtered stream info, then its newest message); where the leader lists a message the read asked
-  for, it reads once more, and where that read still finds nothing it answers
-  `bus.ErrUnreadableSubject`, never `nats.ErrMsgNotFound`. `LastStoredSequence` answers 0 only for a
-  subject the leader lists no message on: where it lists the subject and its newest message reads
-  "not found" twice, it answers `bus.ErrUnreadableSubject`. A message that leaves between the reads,
-  as one whose age ran out leaves, is the end. Each such miss counts on
-  `envoy_unreadable_subject_total{stream="ENVOY_NOTIFICATIONS",writer="listener"}`, which the listener
-  now serves from its start; Dispatch's reads answer the same error and are not counted. A held
-  handover whose mail check meets the error raises the handover-pending alert with `mail_check`
-  "did not finish". Dispatch's direct-send proof wait polls with single reads to its bound, as
-  before, and reads the end once, at its first read with 250 ms or less of its bound left; a later
-  read can only find a record that read found absent. Each request of these reads waits one second
-  for the leader's answer, each later try twice as long, and is asked again while the caller's
-  deadline lasts, so a server that has lost its leader holds a read for one try, not for the whole
-  deadline.
+  Stored notification reads no longer mistake an unreadable message for the end of a subject.
+  Takeovers, handovers and kept-lane walks retain unfinished work until the leader can answer.
+  An unreadable takeover record or sweep mark does not stop another readable handover's recurring
+  pending-mail alert. End checks reject replies that do not establish leader authority.
+  Each persistent miss logs one ERROR with its subject, owner and available read coordinates.
+  All listener clients export the miss counter and matching `envoy_unreadable_subjects` gauge,
+  including the relay-sockets connection, with separate session-read and role-read writer labels.
+  Recovered reads and genuine subject ends raise neither. Direct-send proof waits still see
+  records that arrive after their end check, within the caller's bound.
 time: 2026-12-25T13:00:00Z
 custom:
   Issue: INFRA-9352

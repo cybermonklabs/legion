@@ -195,11 +195,8 @@ func readDirectSendRecord[T any](ctx context.Context, read func(context.Context,
 
 // DirectSendReceivedAt is the typed read for Dispatch's stale path. Missing records may still
 // be in flight from the Send or the core reply. A present but mismatched record never qualifies.
-// Dispatch supplies the bound for both this wait and the JetStream calls it makes. The wait polls
-// each record with single reads. Its first read once 250 ms or less of that bound is left also
-// reads the subject's end (LastStoredMessage), so a record the stream's leader lists but cannot
-// read answers ErrUnreadableSubject there, never an absent record; where that read finds the
-// record absent, the single reads go on to the bound, and a later read can only find it.
+// Near the end of ctx's bound, a record the leader lists but cannot read answers
+// ErrUnreadableSubject, never an absent record.
 func (c *Client) DirectSendReceivedAt(ctx context.Context, session, message string, attempt int, requestKey, token string) (time.Time, string, error) {
 	key := DirectSendAttempt{session, message, attempt}.suffix()
 	if key == "" || !FirstHandlingKey(requestKey) || !FirstHandlingToken(token) {

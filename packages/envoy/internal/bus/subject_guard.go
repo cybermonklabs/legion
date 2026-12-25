@@ -16,7 +16,7 @@ import (
 
 var ErrSubjectExists = errors.New("the subject holds a value")
 
-var ErrUnreadableSubject = errors.New("the stream's leader lists the subject but cannot read its last message")
+var ErrUnreadableSubject = errors.New("the stream's leader lists a message on the subject that it does not return")
 
 type UnreadableSubjectError struct {
 	Stream, Subject string
@@ -28,12 +28,21 @@ func (e *UnreadableSubjectError) Error() string {
 
 func (e *UnreadableSubjectError) Is(target error) bool { return target == ErrUnreadableSubject }
 
+const (
+	listenerSessionUnreadableWriter = "listener_session"
+	listenerRoleUnreadableWriter    = "listener_role"
+)
+
 func RegisterUnreadableSubjects(registry *metrics.Registry) *metrics.Counter {
 	if registry == nil {
 		return nil
 	}
-	return registry.NewCounter("envoy_unreadable_subject_total",
-		"Subjects a stream's leader lists in its index but whose last message it cannot read, by stream and writer; each read wrote nothing")
+	counter := registry.NewCounter("envoy_unreadable_subject_total",
+		"Reads for which the stream's leader lists a message on the subject that it does not return, by stream and writer")
+	registry.NewGaugeSetFunc("envoy_unreadable_subjects",
+		"Each series of envoy_unreadable_subject_total at its count, read at each scrape",
+		counter.Samples)
+	return counter
 }
 
 type JetStreamAPI struct {
@@ -65,17 +74,28 @@ type unreadableSeries struct {
 	writer  string
 }
 
-func (s unreadableSeries) count() {
-	s.counter.Inc(unreadableLabels(Stream, s.writer)...)
+func (s unreadableSeries) count(subject string) string {
+	writer := s.writer
+	if writer == "listener" {
+		writer = listenerUnreadableWriter(subject)
+	}
+	if s.counter != nil {
+		s.counter.Inc(unreadableLabels(Stream, writer)...)
+	}
+	return writer
 }
 
-// WithUnreadableSubjects counts on counter, the envoy_unreadable_subject_total of
-// RegisterUnreadableSubjects, under the notification stream and writer, each stored-message read
-// of the client that answers ErrUnreadableSubject, and exports that series at 0 from the client's
-// start.
+// WithUnreadableSubjects counts each persistent stored-message miss on counter and its gauge.
+// Writer "listener" separates role and session subjects on every connection, using the bounded
+// writer labels listener_role and listener_session; other writers retain their given label.
 func WithUnreadableSubjects(counter *metrics.Counter, writer string) ConnectOption {
 	return clientOption(func(o *connectOpts) {
-		counter.Declare(unreadableLabels(Stream, writer)...)
+		if writer == "listener" {
+			counter.Declare(unreadableLabels(Stream, listenerSessionUnreadableWriter)...)
+			counter.Declare(unreadableLabels(Stream, listenerRoleUnreadableWriter)...)
+		} else {
+			counter.Declare(unreadableLabels(Stream, writer)...)
+		}
 		o.unreadable = unreadableSeries{counter: counter, writer: writer}
 	})
 }
