@@ -73,7 +73,12 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	artifactReads := func(statement explaintest.Statement, scan []string, label string) (float64, float64) {
 		t.Helper()
 		defer documentCutPhase(t, "count buffers for "+label)()
-		plan, _ := explainSearchSamples(t, database, statement, scan, "analyze, buffers, timing off", label, 1, 2)
+		options := "analyze, buffers, timing off"
+		compare := strings.Contains(label, " frozen main ")
+		if compare {
+			options += ", verbose"
+		}
+		plan, _ := explainSearchSamples(t, database, statement, scan, options, label, 1, 2)
 		tree := newSearchPlanTree(t, plan)
 		arms, found := tree.kindsArms()
 		if !found {
@@ -82,6 +87,7 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 		catalog := newPlanIndexCatalog(database)
 		var artifacts float64
 		var documentScans int
+		var attributed = make(map[int]bool)
 		for _, arm := range arms {
 			leg := explaintest.Subtree(tree.nodes, arm)
 			scans := 0
@@ -99,6 +105,7 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 				if node.Relation != "artifacts" {
 					continue
 				}
+				attributed[at] = true
 				own := node.SharedHitBlocks + node.SharedReadBlocks
 				for _, child := range tree.children[at] {
 					if !strings.HasPrefix(tree.nodes[child].SubplanName, "CTE ") {
@@ -110,6 +117,33 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 		}
 		if documentScans != 2 {
 			t.Fatalf("%s has %d document index-table scans under the keyword kind union, want current and historical:\n%s", label, documentScans, explaintest.Outline(t, plan))
+		}
+		if compare {
+			outside := 0
+			for at, node := range tree.nodes {
+				if node.Relation != "artifacts" {
+					continue
+				}
+				legacy := false
+				for parent := at; parent >= 0; parent = tree.nodes[parent].Parent {
+					output := tree.nodes[parent].Output
+					if len(output) >= 2 && output[0] == "'document'::text" && output[1] == "'keyword'::text" {
+						legacy = true
+						break
+					}
+				}
+				if legacy != attributed[at] {
+					t.Fatalf("%s attributes artifact node %d (%s): structural=%t legacy=%t",
+						label, at, node, attributed[at], legacy)
+				}
+				if !legacy && node.SharedHitBlocks+node.SharedReadBlocks > 0 {
+					outside++
+				}
+			}
+			if outside == 0 {
+				t.Fatalf("%s does not exercise exclusion of live artifact scans outside keyword document candidates", label)
+			}
+			t.Logf("%s: exact attribution matched on %d artifact scans and excluded %d that read blocks", label, len(attributed), outside)
 		}
 		t.Logf("DOCUMENT_PLAN_COUNTS %s artifacts=%.0f total=%.0f", label, artifacts, tree.nodes[0].SharedHitBlocks+tree.nodes[0].SharedReadBlocks)
 		if artifacts == 0 {
@@ -169,7 +203,12 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 					if !slices.Equal(got.rows, want.rows) {
 						t.Errorf("%s changed ordered rows, scores or totals from main's keyword answer", target)
 					}
-					artifacts, total := artifactReads(live, searchKeywordScan, target)
+					sampled := live
+					if project == "" && len(kind.names) == 1 && !explicit {
+						sampled = oldKeyword
+						t.Log("DOCUMENT_CUT_CONTROL measuring the old keyword statement against the stricter default bound")
+					}
+					artifacts, total := artifactReads(sampled, searchKeywordScan, target)
 					artifactBound, totalBound := mainArtifacts, mainTotal
 					if explicit {
 						artifactBound, totalBound = oldArtifacts, oldTotal
