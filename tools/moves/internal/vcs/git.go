@@ -291,7 +291,7 @@ func (g *gitCheckout) Next(o Outcome, m Merge) string {
 			for _, c := range m.Companions {
 				remove = append(remove, ShellQuoted(c.Path))
 			}
-			fmt.Fprintf(&next, "; each companion holds the original conflict of a patch (%s): there the first side and stage 3 hold the patch postimage, not %s, the middle and stage 1 the patch preimage, and the last side and stage 2 your branch's input; resolve any other listed paths and %s, `git -C %s add` each resolved path (`git -C %s rm` one you intend to delete), remove only the companions with `git -C %s rm -q -- %s`, then `git -C %s commit --no-edit%s`%s", companionSummary(m.Companions), m.Target, companionReconcile(m.Companions, ""), root, root, root, strings.Join(remove, " "), root, split, note)
+			fmt.Fprintf(&next, "; each companion holds the original conflict of a patch (%s): there the first side and stage 3 hold the patch postimage, not %s, the middle and stage 1 the patch preimage, and the last side and stage 2 your branch's input; resolve any other listed paths and %s, `git -C %s add` each resolved path (`git -C %s rm` one you intend to delete), remove only the companions with `git -C %s add -- %s`, then `git -C %s commit --no-edit%s`%s", companionSummary(m.Companions), m.Target, companionReconcile(m.Companions, ""), root, root, root, strings.Join(remove, " "), root, split, note)
 		}
 		fmt.Fprintf(&next, "; to drop the carry, `git -C %s merge --abort`", root)
 		return next.String()

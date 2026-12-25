@@ -422,9 +422,9 @@ func (j *jjCheckout) Next(o Outcome, m Merge) string {
 		if len(m.Companions) > 0 {
 			remove := make([]string, 0, len(m.Companions))
 			for _, c := range m.Companions {
-				remove = append(remove, ShellQuoted(filepath.Join(j.root, c.Path)))
+				remove = append(remove, ShellQuoted(filepath.Join(j.root, c.Path+".retained")))
 			}
-			fmt.Fprintf(&next, "; each companion holds the original conflict of a patch (%s): there the side labelled %q is the patch postimage, not the target, so `--tool :theirs` takes the patch postimage, the base is the patch preimage, and your branch's side is your branch's input; %s, then remove only the companions (`rm -- %s`) and describe the merge (`jj -R %s describe -m <message>`)",
+			fmt.Fprintf(&next, "; each companion holds the original conflict of a patch (%s): there the side labelled %q is the patch postimage, not the target, so `--tool :theirs` takes the patch postimage, the base is the patch preimage, and your branch's side is your branch's input; %s, then remove only the companions (`rm -f -- %s`) and describe the merge (`jj -R %s describe -m <message>`)",
 				companionSummary(m.Companions), targetLabel(m), companionReconcile(m.Companions, " in @"), strings.Join(remove, " "), root)
 		}
 		fmt.Fprintf(&next, "; `jj -R %s resolve --list` lists what is left, then `jj -R %s new%s`%s; nothing pushes until they are resolved. To drop the carry, `jj -R %s abandon --ignore-immutable @` and `jj -R %s new %s`", root, root, split, note, root, root, gitx.Short(m.Head))
