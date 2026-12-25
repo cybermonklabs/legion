@@ -378,6 +378,8 @@ go_test(
         "cpu:3",
         "resources:memory:1600",
     ],  # keep
+    # mergewindowtest's fixture and the conflicts worker run git.
+    tools = ["git"],  # keep
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
@@ -455,8 +457,8 @@ go_test_part(
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
     shared_inner = True,
     tags = [
-        "cpu:16",
-        "exclusive-if-local",
+        "cpu:2",
+        "resources:memory:384",
     ],
 )
 
