@@ -719,14 +719,13 @@ A failed read drops nothing: the delivery fails with `read the Dispatch event ba
 ## A parked tree did not come back after a decision
 
 A root in `backlog` or `icebox` runs again when a person sets it to `todo` with its `legion` label
-on, when a person asks the controller to start it, when a person approves its spec and it keeps its
-`legion` label and has no parent or a parent of another project (the daemon then sets it to `todo`
+on, or when a person approves its spec and it keeps its `legion` label and has no parent or a
+parent of another project (the daemon then sets it to `todo`
 itself; an approval Dispatch
 carries from an earlier one does not count, and neither does an approval the daemon applies after
-the root's status changed again, because it reached the daemon late or the operator replayed it),
-or, when the controller parked it for a hold of its own, once the controller judges that a
-person's decision gives its work a next step or its walk finds the hold's cause gone or its event
-happened. The controller marks such a park with a comment on the root that begins
+the root's status changed again, because it reached the daemon late or the operator replayed it).
+The controller moves no parked root, a hold of its own included: it tells the person, and marks
+such a park with a comment on the root that begins
 `Parked by Legion while it waits on:`. First find whether the daemon relayed the decision. Its
 JSON log names the issue and the root on each of these lines but one, which the list says:
 
