@@ -114,12 +114,16 @@ func methodSetHash(named *types.Named) string {
 	if types.IsInterface(named) {
 		return ""
 	}
-	mset := types.NewMethodSet(types.NewPointer(named))
-	parts := make([]string, 0, mset.Len())
-	qualifier := func(p *types.Package) string { return p.Path() }
-	for i := range mset.Len() {
-		fn := mset.At(i).Obj().(*types.Func)
-		parts = append(parts, MethodName(fn)+" "+types.TypeString(fn.Type(), qualifier))
+	var parts []string
+	for _, set := range []struct {
+		kind string
+		t    types.Type
+	}{{"value", named}, {"pointer", types.NewPointer(named)}} {
+		mset := types.NewMethodSet(set.t)
+		for i := range mset.Len() {
+			fn := mset.At(i).Obj().(*types.Func)
+			parts = append(parts, set.kind+" "+MethodName(fn)+" "+typeString(fn.Type()))
+		}
 	}
 	sort.Strings(parts)
 	return hashStrings(parts...)

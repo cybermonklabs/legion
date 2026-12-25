@@ -23,6 +23,7 @@ type record struct {
 type keysetRecord struct {
 	Format int       `json:"format"`
 	Tests  []TestKey `json:"tests"`
+	Groups []Group   `json:"groups,omitempty"`
 }
 
 func encode(v any) ([]byte, error) {

@@ -93,8 +93,12 @@ func (a *analysis) otherFiles() {
 		return
 	}
 	declared := map[string]bool{}
+	var layout []string
 	for _, d := range a.s.Decls {
 		declared[d.ID] = true
+		if d.Kind == "type" || d.Kind == "const" {
+			layout = append(layout, d.ID)
+		}
 	}
 	names := make([]string, 0, len(a.p.Others))
 	for name := range a.p.Others {
@@ -107,36 +111,59 @@ func (a *analysis) otherFiles() {
 		body := a.p.Others[name]
 		sum := sha256.Sum256(body)
 		parts = append(parts, name, hex.EncodeToString(sum[:]))
-		if strings.HasSuffix(name, ".s") {
-			for _, sym := range asmSymbols(string(body)) {
-				if id := a.id(sym); declared[id] {
-					refs[id] = true
-				}
+		if !strings.HasSuffix(name, ".s") {
+			continue
+		}
+		local, foreign := asmSymbols(string(body))
+		for _, sym := range local {
+			if id := a.id(sym); declared[id] {
+				refs[id] = true
+			}
+		}
+		for _, id := range foreign {
+			refs[id] = true
+		}
+		if strings.Contains(string(body), `#include "go_asm.h"`) {
+			for _, id := range layout {
+				refs[id] = true
 			}
 		}
 	}
 	a.s.Decls = append(a.s.Decls, Decl{ID: a.id("$files"), Kind: "files", Local: hashStrings(parts...), Refs: sorted(refs)})
 }
 
-func asmSymbols(src string) []string {
-	var out []string
+func asmSymbols(src string) (local, foreign []string) {
+	pathRune := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("_∕.-~", r)
+	}
 	for {
 		i := strings.Index(src, "·")
 		if i < 0 {
-			return out
+			return local, foreign
 		}
-		local := i == 0
-		if !local {
-			r, _ := utf8.DecodeLastRuneInString(src[:i])
-			local = !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '∕' || r == '.')
+		start := i
+		for start > 0 {
+			r, size := utf8.DecodeLastRuneInString(src[:start])
+			if !pathRune(r) {
+				break
+			}
+			start -= size
 		}
+		pkg := strings.ReplaceAll(src[start:i], "∕", "/")
 		src = src[i+len("·"):]
 		end := strings.IndexFunc(src, func(r rune) bool { return !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_') })
 		if end < 0 {
 			end = len(src)
 		}
-		if local && end > 0 {
-			out = append(out, src[:end])
+		if end == 0 {
+			continue
+		}
+		first, _, _ := strings.Cut(pkg, "/")
+		switch {
+		case pkg == "":
+			local = append(local, src[:end])
+		case strings.Contains(first, "."):
+			foreign = append(foreign, pkg+"."+src[:end])
 		}
 	}
 }
@@ -146,42 +173,33 @@ func (a *analysis) file(name string, f *ast.File) []string {
 	test := strings.HasSuffix(name, "_test.go")
 	var inits []string
 	nInit, nBlank := 0, 0
+	prev := f.Name.End()
 	for _, d := range f.Decls {
 		switch d := d.(type) {
 		case *ast.FuncDecl:
-			if id := a.funcDecl(name, d, test, &nInit, fileDirs, dirs); id != "" {
+			if id := a.funcDecl(name, d, test, &nInit, prev, fileDirs, dirs); id != "" {
 				inits = append(inits, id)
 			}
 		case *ast.GenDecl:
-			switch d.Tok {
-			case token.TYPE:
-				for _, spec := range d.Specs {
-					a.typeSpec(name, d, spec.(*ast.TypeSpec), fileDirs, dirs)
+			lo := prev
+			for _, spec := range d.Specs {
+				switch d.Tok {
+				case token.TYPE:
+					a.typeSpec(name, spec.(*ast.TypeSpec), lo, fileDirs, dirs)
+				case token.VAR:
+					a.varSpec(name, f, spec.(*ast.ValueSpec), lo, &nBlank, fileDirs, dirs)
+				case token.CONST:
+					a.constSpec(name, spec.(*ast.ValueSpec), lo, fileDirs, dirs)
 				}
-			case token.VAR:
-				for _, spec := range d.Specs {
-					a.varSpec(name, d, spec.(*ast.ValueSpec), &nBlank, fileDirs, dirs)
-				}
-			case token.CONST:
-				for _, spec := range d.Specs {
-					a.constSpec(name, d, spec.(*ast.ValueSpec), fileDirs, dirs)
-				}
+				lo = spec.End()
 			}
 		}
+		prev = d.End()
 	}
 	return inits
 }
 
-func docStart(pos token.Pos, docs ...*ast.CommentGroup) token.Pos {
-	for _, doc := range docs {
-		if doc != nil && doc.Pos() < pos {
-			pos = doc.Pos()
-		}
-	}
-	return pos
-}
-
-func (a *analysis) funcDecl(file string, d *ast.FuncDecl, test bool, nInit *int, fileDirs []string, dirs []*ast.Comment) string {
+func (a *analysis) funcDecl(file string, d *ast.FuncDecl, test bool, nInit *int, window token.Pos, fileDirs []string, dirs []*ast.Comment) string {
 	fn, _ := a.p.Info.Defs[d.Name].(*types.Func)
 	if fn == nil {
 		return ""
@@ -196,6 +214,9 @@ func (a *analysis) funcDecl(file string, d *ast.FuncDecl, test bool, nInit *int,
 			decl.Recv = ObjectID(named.Obj())
 		}
 		decl.Method = MethodName(fn)
+		elems := map[string]bool{}
+		namedIn(fn.Signature(), func(ref string) { elems[ref] = true })
+		decl.Elems = sorted(elems)
 	case isInit:
 		decl.Kind = "init"
 		decl.ID = a.id("init#" + file + "#" + strconv.Itoa(*nInit))
@@ -216,13 +237,13 @@ func (a *analysis) funcDecl(file string, d *ast.FuncDecl, test bool, nInit *int,
 	subs := map[ast.Node]*sink{}
 	addSubs(subs, subtests)
 	top := newSink()
-	w := newWalker(a.p.Info, top, subs)
+	w := newWalker(a.p.Info, top, subs, writtenVars(a.p.Info, d, false))
 	top.write("func")
 	w.node(d.Recv)
 	w.node(d.Name)
 	w.node(d.Type)
 	w.node(d.Body)
-	writeDirectives(top, fileDirs, dirs, docStart(d.Pos(), d.Doc), d.End())
+	writeDirectives(top, fileDirs, dirs, window, d.End())
 	(&convs{w: w}).funcDecl(d, fn)
 	if d.Body == nil && a.hasOthers {
 		top.refs[a.id("$files")] = true
@@ -283,6 +304,7 @@ func fill(d *Decl, s *sink) {
 	d.Refs = sorted(s.refs)
 	d.Dyn = sorted(s.dyn)
 	d.Iface = sorted(s.iface)
+	d.Writes = sorted(s.writes)
 }
 
 func isTestFunc(name string, fn *types.Func) bool {
@@ -313,7 +335,7 @@ func hasOnlyParam(fn *types.Func, typeName string) bool {
 	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "testing" && named.Obj().Name() == typeName
 }
 
-func (a *analysis) typeSpec(file string, d *ast.GenDecl, s *ast.TypeSpec, fileDirs []string, dirs []*ast.Comment) {
+func (a *analysis) typeSpec(file string, s *ast.TypeSpec, window token.Pos, fileDirs []string, dirs []*ast.Comment) {
 	obj, _ := a.p.Info.Defs[s.Name].(*types.TypeName)
 	if obj == nil {
 		return
@@ -323,14 +345,10 @@ func (a *analysis) typeSpec(file string, d *ast.GenDecl, s *ast.TypeSpec, fileDi
 		return
 	}
 	top := newSink()
-	w := newWalker(a.p.Info, top, nil)
+	w := newWalker(a.p.Info, top, nil, nil)
 	top.write("type")
 	w.node(s)
-	lo := docStart(s.Pos(), s.Doc)
-	if len(d.Specs) == 1 {
-		lo = docStart(d.Pos(), d.Doc, s.Doc)
-	}
-	writeDirectives(top, fileDirs, dirs, lo, s.End())
+	writeDirectives(top, fileDirs, dirs, window, s.End())
 	elems := map[string]bool{}
 	if named, ok := types.Unalias(obj.Type()).(*types.Named); ok && !obj.IsAlias() {
 		namedIn(named.Underlying(), func(ref string) { elems[ref] = true })
@@ -344,13 +362,11 @@ func (a *analysis) typeSpec(file string, d *ast.GenDecl, s *ast.TypeSpec, fileDi
 	a.s.Decls = append(a.s.Decls, decl)
 }
 
-func (a *analysis) varSpec(file string, d *ast.GenDecl, s *ast.ValueSpec, nBlank *int, fileDirs []string, dirs []*ast.Comment) {
-	lo := docStart(s.Pos(), s.Doc)
-	if len(d.Specs) == 1 {
-		lo = docStart(d.Pos(), d.Doc, s.Doc)
-	}
-	embeds := a.embedded(d, s)
+func (a *analysis) varSpec(file string, f *ast.File, s *ast.ValueSpec, window token.Pos, nBlank *int, fileDirs []string, dirs []*ast.Comment) {
+	lo := window
+	embeds := a.embedded(f, window, s.Pos())
 	perName := len(s.Values) == len(s.Names)
+	written := writtenVars(a.p.Info, s, true)
 	for i, name := range s.Names {
 		obj := a.p.Info.Defs[name]
 		decl := Decl{Kind: "var", File: file}
@@ -371,7 +387,7 @@ func (a *analysis) varSpec(file string, d *ast.GenDecl, s *ast.ValueSpec, nBlank
 			values = s.Values[i : i+1]
 		}
 		top := newSink()
-		w := newWalker(a.p.Info, top, nil)
+		w := newWalker(a.p.Info, top, nil, written)
 		top.write("var", strconv.Itoa(i))
 		for _, n := range s.Names {
 			w.node(n)
@@ -397,12 +413,8 @@ func (a *analysis) varSpec(file string, d *ast.GenDecl, s *ast.ValueSpec, nBlank
 	}
 }
 
-func (a *analysis) constSpec(file string, d *ast.GenDecl, s *ast.ValueSpec, fileDirs []string, dirs []*ast.Comment) {
-	lo := docStart(s.Pos(), s.Doc)
-	if len(d.Specs) == 1 {
-		lo = docStart(d.Pos(), d.Doc, s.Doc)
-	}
-	qualifier := func(p *types.Package) string { return p.Path() }
+func (a *analysis) constSpec(file string, s *ast.ValueSpec, window token.Pos, fileDirs []string, dirs []*ast.Comment) {
+	lo := window
 	for _, name := range s.Names {
 		obj, _ := a.p.Info.Defs[name].(*types.Const)
 		if obj == nil || name.Name == "_" {
@@ -413,7 +425,7 @@ func (a *analysis) constSpec(file string, d *ast.GenDecl, s *ast.ValueSpec, file
 			continue
 		}
 		top := newSink()
-		top.write("const", name.Name, types.TypeString(obj.Type(), qualifier), obj.Val().ExactString())
+		top.write("const", name.Name, typeString(obj.Type()), obj.Val().ExactString())
 		writeDirectives(top, fileDirs, dirs, lo, s.End())
 		namedIn(obj.Type(), func(ref string) { top.refs[ref] = true })
 		fill(&decl, top)
@@ -421,14 +433,14 @@ func (a *analysis) constSpec(file string, d *ast.GenDecl, s *ast.ValueSpec, file
 	}
 }
 
-func (a *analysis) embedded(d *ast.GenDecl, s *ast.ValueSpec) []string {
+func (a *analysis) embedded(f *ast.File, lo, hi token.Pos) []string {
 	var patterns []string
-	for _, group := range []*ast.CommentGroup{d.Doc, s.Doc} {
-		if group == nil {
+	for _, group := range f.Comments {
+		if group.End() <= lo || group.Pos() >= hi {
 			continue
 		}
 		for _, c := range group.List {
-			if rest, ok := strings.CutPrefix(c.Text, "//go:embed"); ok && (rest == "" || rest[0] == ' ' || rest[0] == '\t') {
+			if rest, ok := strings.CutPrefix(c.Text, "//go:embed"); ok && c.Pos() > lo && c.Pos() < hi && (rest == "" || rest[0] == ' ' || rest[0] == '\t') {
 				patterns = append(patterns, splitEmbed(rest)...)
 			}
 		}
@@ -554,42 +566,90 @@ func writeDirectives(s *sink, fileDirs []string, dirs []*ast.Comment, lo, hi tok
 	}
 }
 
-var pureBuiltins = map[string]bool{"len": true, "cap": true, "new": true, "make": true, "min": true, "max": true,
+var safeBuiltins = map[string]bool{"len": true, "cap": true, "new": true, "min": true, "max": true,
 	"complex": true, "real": true, "imag": true, "append": true}
 
 func impure(info *types.Info, values []ast.Expr) bool {
-	found := false
 	for _, v := range values {
-		ast.Inspect(v, func(n ast.Node) bool {
-			if found {
-				return false
-			}
-			switch n := n.(type) {
-			case *ast.FuncLit:
-				return false
-			case *ast.CallExpr:
-				if tv, ok := info.Types[n.Fun]; ok && tv.IsType() {
-					return true
-				}
-				if id, ok := ast.Unparen(n.Fun).(*ast.Ident); ok {
-					if b, ok := info.Uses[id].(*types.Builtin); ok && pureBuiltins[b.Name()] {
-						return true
-					}
-				}
-				if tv, ok := info.Types[n]; !ok || tv.Value == nil {
-					found = true
-				}
-			case *ast.TypeAssertExpr:
-				found = true
-			case *ast.UnaryExpr:
-				if n.Op == token.ARROW {
-					found = true
-				}
-			}
-			return !found
-		})
+		if !safe(info, v) {
+			return true
+		}
 	}
-	return found
+	return false
+}
+
+func safe(info *types.Info, e ast.Expr) bool {
+	if tv, ok := info.Types[e]; ok && (tv.Value != nil || tv.IsType()) {
+		return true
+	}
+	switch e := e.(type) {
+	case *ast.BasicLit, *ast.Ident, *ast.FuncLit:
+		return true
+	case *ast.ParenExpr:
+		return safe(info, e.X)
+	case *ast.SelectorExpr:
+		sel, ok := info.Selections[e]
+		return !ok || sel.Kind() == types.MethodExpr
+	case *ast.CompositeLit:
+		for _, elt := range e.Elts {
+			if !safe(info, elt) {
+				return false
+			}
+		}
+		return true
+	case *ast.KeyValueExpr:
+		return safe(info, e.Key) && safe(info, e.Value)
+	case *ast.UnaryExpr:
+		switch e.Op {
+		case token.AND, token.ADD, token.SUB, token.NOT, token.XOR:
+			return safe(info, e.X)
+		}
+	case *ast.BinaryExpr:
+		switch e.Op {
+		case token.QUO, token.REM, token.SHL, token.SHR:
+			if tv, ok := info.Types[e.Y]; !ok || tv.Value == nil {
+				return false
+			}
+		}
+		return safe(info, e.X) && safe(info, e.Y)
+	case *ast.CallExpr:
+		return safeCall(info, e)
+	}
+	return false
+}
+
+func safeCall(info *types.Info, call *ast.CallExpr) bool {
+	if fun := info.Types[call.Fun]; fun.IsType() {
+		switch t := fun.Type.Underlying().(type) {
+		case *types.Array:
+			return false
+		case *types.Pointer:
+			if _, ok := t.Elem().Underlying().(*types.Array); ok {
+				return false
+			}
+		}
+		return len(call.Args) == 1 && safe(info, call.Args[0])
+	}
+	id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	b, ok := info.Uses[id].(*types.Builtin)
+	if !ok {
+		return false
+	}
+	for i, arg := range call.Args {
+		switch {
+		case b.Name() == "make" && i == 0:
+		case b.Name() == "make":
+			if tv, ok := info.Types[arg]; !ok || tv.Value == nil {
+				return false
+			}
+		case !safeBuiltins[b.Name()] || !safe(info, arg):
+			return false
+		}
+	}
+	return b.Name() == "make" || safeBuiltins[b.Name()]
 }
 
 func sorted(set map[string]bool) []string {

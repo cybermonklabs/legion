@@ -9,9 +9,11 @@ go_library(
         "subtests.go",
         "summary.go",
         "types.go",
+        "writes.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/testkeys/internal/summary",
     visibility = ["//tools/testkeys:__subpackages__"],
+    deps = ["//tools/testkeys/internal/store"],
 )
 
 go_test(

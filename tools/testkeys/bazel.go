@@ -14,18 +14,26 @@ import (
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
 )
 
+var unmodelledAttrs = map[string]string{
+	"race": "auto", "msan": "auto", "pure": "auto", "static": "auto", "linkmode": "auto",
+	"gc_goopts": "", "gc_linkopts": "", "cgo": "false", "cdeps": "", "copts": "", "cppopts": "", "cxxopts": "", "clinkopts": "",
+}
+
 type bazelView struct {
 	files    map[string]map[string]bool
+	builds   map[string]string
 	testPath string
 	tags     []string
 	xdefs    []string
 }
 
 type queryAttribute struct {
-	Name            string   `json:"name"`
-	StringValue     string   `json:"stringValue"`
-	StringListValue []string `json:"stringListValue"`
-	StringDictValue []struct {
+	Name                string   `json:"name"`
+	ExplicitlySpecified bool     `json:"explicitlySpecified"`
+	StringValue         string   `json:"stringValue"`
+	BooleanValue        bool     `json:"booleanValue"`
+	StringListValue     []string `json:"stringListValue"`
+	StringDictValue     []struct {
 		Key   string `json:"key"`
 		Value string `json:"value"`
 	} `json:"stringDictValue"`
@@ -51,6 +59,34 @@ func (r *queryRule) srcs() []string {
 	for _, label := range r.attr("srcs").StringListValue {
 		_, name, _ := strings.Cut(label, ":")
 		out = append(out, path.Base(name))
+	}
+	return out
+}
+
+func (r *queryRule) unmodelled() string {
+	for _, a := range r.Attribute {
+		def, ok := unmodelledAttrs[a.Name]
+		if !ok || !a.ExplicitlySpecified {
+			continue
+		}
+		value := a.StringValue
+		switch {
+		case len(a.StringListValue) > 0:
+			value = strings.Join(a.StringListValue, " ")
+		case a.Name == "cgo":
+			value = fmt.Sprint(a.BooleanValue)
+		}
+		if value != def {
+			return fmt.Sprintf("Bazel builds %s with %s = %q, which testkeys does not model", strings.TrimPrefix(r.Name, "@@"), a.Name, value)
+		}
+	}
+	return ""
+}
+
+func (r *queryRule) xdefs() []string {
+	var out []string
+	for _, d := range r.attr("x_defs").StringDictValue {
+		out = append(out, "x_def "+d.Key+"="+d.Value)
 	}
 	return out
 }
@@ -82,24 +118,31 @@ func readBazelQuery(file, label string) (*bazelView, error) {
 	if err := sc.Err(); err != nil {
 		return nil, err
 	}
-	v := &bazelView{files: map[string]map[string]bool{}}
-	add := func(importpath string, files []string) {
-		if v.files[importpath] == nil {
-			v.files[importpath] = map[string]bool{}
+	v := &bazelView{files: map[string]map[string]bool{}, builds: map[string]string{}}
+	add := func(key string, r *queryRule, files []string) {
+		if v.files[key] == nil {
+			v.files[key] = map[string]bool{}
 		}
 		for _, f := range files {
-			v.files[importpath][f] = true
+			v.files[key][f] = true
+		}
+		if reason := r.unmodelled(); reason != "" && v.builds[key] == "" {
+			v.builds[key] = reason
 		}
 	}
 	for _, r := range byName {
 		if r.RuleClass == "go_library" {
-			add(r.attr("importpath").StringValue, r.srcs())
+			add(r.attr("importpath").StringValue, r, r.srcs())
+			v.xdefs = append(v.xdefs, r.xdefs()...)
 		}
 	}
 	pkg, _, _ := strings.Cut(label, ":")
 	for _, t := range tests {
 		if !strings.HasPrefix(strings.TrimPrefix(t.Name, "@@"), pkg+":") {
 			continue
+		}
+		if v.testPath != "" {
+			return nil, fmt.Errorf("%s holds more than one Go test binary in %s", file, label)
 		}
 		files := t.srcs()
 		testPath := t.attr("importpath").StringValue
@@ -109,21 +152,27 @@ func readBazelQuery(file, label string) (*bazelView, error) {
 				testPath = lib.attr("importpath").StringValue
 			}
 		}
-		if v.testPath != "" {
-			return nil, fmt.Errorf("%s holds more than one Go test binary in %s", file, label)
-		}
 		v.testPath = testPath
-		add(testPath+" [test]", files)
+		add(v.key(testPath, true), t, files)
 		v.tags = t.attr("gotags").StringListValue
-		for _, d := range t.attr("x_defs").StringDictValue {
-			v.xdefs = append(v.xdefs, "x_def "+d.Key+"="+d.Value)
-		}
-		sort.Strings(v.xdefs)
+		v.xdefs = append(v.xdefs, t.xdefs()...)
 	}
 	if v.testPath == "" {
 		return nil, fmt.Errorf("%s holds no Go test binary of %s", file, label)
 	}
+	sort.Strings(v.xdefs)
 	return v, nil
+}
+
+func (v *bazelView) key(path string, test bool) string {
+	if test && (path == v.testPath || path == v.testPath+"_test") {
+		return v.testPath + " [test]"
+	}
+	return path
+}
+
+func (v *bazelView) keyOf(p *golist.Package) string {
+	return v.key(p.Path, p.ID != p.Path && p.Path == v.testPath || p.Path == v.testPath+"_test")
 }
 
 func (v *bazelView) mismatches(bin *golist.Binary) map[string]string {
@@ -133,10 +182,7 @@ func (v *bazelView) mismatches(bin *golist.Binary) map[string]string {
 		if p.Std {
 			continue
 		}
-		key := p.Path
-		if p.Path == v.testPath+"_test" || p.Path == v.testPath && p.ID != p.Path {
-			key = v.testPath + " [test]"
-		}
+		key := v.keyOf(p)
 		for _, f := range append(slices.Clone(p.GoFiles), p.Others...) {
 			listed[key] = append(listed[key], filepath.Base(f))
 		}
@@ -167,6 +213,8 @@ func (v *bazelView) mismatches(bin *golist.Binary) map[string]string {
 			out[key] = fmt.Sprintf("Bazel does not compile %s of %s", strings.Join(missing, ", "), key)
 		case len(extra) > 0:
 			out[key] = fmt.Sprintf("Bazel compiles %s into %s, which the go command does not list", strings.Join(extra, ", "), key)
+		case v.builds[key] != "":
+			out[key] = v.builds[key]
 		}
 	}
 	return out
@@ -174,11 +222,7 @@ func (v *bazelView) mismatches(bin *golist.Binary) map[string]string {
 
 func (v *bazelView) mark(bin *golist.Binary, differ map[string]string) {
 	for _, p := range bin.Packages {
-		key := p.Path
-		if p.Path == v.testPath+"_test" || p.Path == v.testPath && p.ID != p.Path {
-			key = v.testPath + " [test]"
-		}
-		if reason := differ[key]; reason != "" && p.Unknown == "" {
+		if reason := differ[v.keyOf(p)]; reason != "" && p.Unknown == "" {
 			p.Unknown = reason
 		}
 	}

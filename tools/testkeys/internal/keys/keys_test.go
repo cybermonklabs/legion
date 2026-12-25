@@ -3,6 +3,7 @@ package keys
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
 )
-
-var shared = store.NewMemory()
 
 var fixture = map[string]string{
 	"go.mod": "module example.com/fixture\n\ngo 1.27\n",
@@ -87,11 +86,18 @@ func TestHello(t *testing.T) {
 type checkout struct {
 	t   *testing.T
 	dir string
+	pkg string
 }
 
-func newCheckout(t *testing.T) *checkout {
+func newCheckout(t *testing.T, files ...map[string]string) *checkout {
 	dir := t.TempDir()
-	for name, body := range fixture {
+	all := map[string]string{}
+	for _, set := range append([]map[string]string{fixture}, files...) {
+		for name, body := range set {
+			all[name] = body
+		}
+	}
+	for name, body := range all {
 		path := filepath.Join(dir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -107,7 +113,15 @@ func newCheckout(t *testing.T) *checkout {
 	} {
 		t.Setenv(name, value)
 	}
-	return &checkout{t: t, dir: dir}
+	return &checkout{t: t, dir: dir, pkg: "./app"}
+}
+
+func (c *checkout) write(name, body string) {
+	c.t.Helper()
+	path := filepath.Join(c.dir, filepath.FromSlash(name))
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		c.t.Fatal(err)
+	}
 }
 
 func (c *checkout) edit(name, old, replacement string) {
@@ -128,7 +142,7 @@ func (c *checkout) edit(name, old, replacement string) {
 func (c *checkout) run(e *Engine) *Result {
 	c.t.Helper()
 	ctx := context.Background()
-	bin, err := golist.Load(ctx, c.dir, "./app", nil)
+	bin, err := golist.Load(ctx, c.dir, c.pkg, nil)
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -168,7 +182,7 @@ func changes(before, after *Result, test string) []Change {
 
 func TestAKeyChangesOnlyWithWhatItsTestReaches(t *testing.T) {
 	c := newCheckout(t)
-	e := &Engine{Store: shared, Analyser: "test", NeedGraph: true}
+	e := &Engine{Store: store.NewMemory(), Analyser: "test", NeedGraph: true}
 	first := c.run(e)
 	names := slices.Sorted(func(yield func(string) bool) {
 		for name := range byName(first) {
@@ -199,8 +213,8 @@ func TestAKeyChangesOnlyWithWhatItsTestReaches(t *testing.T) {
 
 	c.edit("lib/lib.go", "return \"hello\"", "return \"hi\"")
 	greet := c.run(e)
-	if got, want := changedTests(quiet, greet), []string{"TestHello", "TestHello/english"}; !slices.Equal(got, want) {
-		t.Fatalf("an edit to the method Hello calls through an interface changed %v, want %v", got, want)
+	if got, want := changedTests(quiet, greet), []string{"TestHello", "TestHello/english", "TestHello/nothing"}; !slices.Equal(got, want) {
+		t.Fatalf("an edit to the method Hello calls through an interface changed %v, want %v: TestHello/nothing runs after TestHello/english", got, want)
 	}
 	if got := changes(quiet, greet, "TestHello/english"); !slices.Equal(got, []Change{{"changed", "example.com/fixture/lib.(English).Greet"}}) {
 		t.Fatalf("the change to TestHello/english is %v, want the changed English.Greet alone", got)
@@ -241,7 +255,7 @@ func TestAKeyChangesOnlyWithWhatItsTestReaches(t *testing.T) {
 
 func TestADeclarationKeyCoversWhatItReferences(t *testing.T) {
 	c := newCheckout(t)
-	e := &Engine{Store: shared, Analyser: "test", NeedGraph: true}
+	e := &Engine{Store: store.NewMemory(), Analyser: "test", NeedGraph: true}
 	before := c.run(e).Graph.DeclKeys()
 	const even, odd, add, sum = "example.com/fixture/lib.Even", "example.com/fixture/lib.Odd", "example.com/fixture/lib.Add", "example.com/fixture/app.Sum"
 	if before[even] == "" || before[even] != before[odd] {
@@ -266,5 +280,276 @@ func TestADeclarationKeyCoversWhatItReferences(t *testing.T) {
 	}
 	if edited[even] != after[even] {
 		t.Fatal("an edit to Add changed the key of Even, which does not reference it")
+	}
+}
+
+var constructs = map[string]string{
+	"more/more.go": `package more
+
+import (
+	_ "embed"
+	"reflect"
+	"text/template"
+	"io"
+)
+
+type Base struct{ N int }
+
+type Opts struct{ Base }
+
+func Half() any { return 1 / 2 }
+
+var table = []int{1, 2}
+
+//go:embed data.txt
+
+var Data string
+
+type Closer struct{}
+
+func (Closer) Close() error { return nil }
+
+func Methods() int { return reflect.TypeOf(Closer{}).NumMethod() }
+
+type Page struct{}
+
+func (Page) User() *User { return &User{} }
+
+type User struct{}
+
+func (*User) Name() string { return "n" }
+
+func Render() error {
+	return template.Must(template.New("").Parse("{{.User.Name}}")).Execute(io.Discard, Page{})
+}
+
+func Twice(n int) int { return 2 * n }
+
+func Three() int
+
+const Width = 8
+`,
+	"more/three.s":  "#include \"textflag.h\"\n\nTEXT ·Three(SB),NOSPLIT,$0-8\n\tMOVQ $3, ret+0(FP)\n\tRET\n",
+	"more/data.txt": "one\n",
+	"more/more_test.go": `package more
+
+import "testing"
+
+func TestEmbedded(t *testing.T) {
+	o := Opts{}
+	o.N = 127
+	o.N++
+	if o.N < 0 {
+		t.Fatal(o.N)
+	}
+}
+
+func TestHalf(t *testing.T) {
+	if Half() != 0 {
+		t.Fatal(Half())
+	}
+}
+
+func TestFlow(t *testing.T) {
+	id := 0
+	t.Run("create", func(t *testing.T) { id = Twice(1) })
+	t.Run("read", func(t *testing.T) {
+		if id != 2 {
+			t.Fatal(id)
+		}
+	})
+}
+
+func TestData(t *testing.T) {
+	if Data == "" {
+		t.Fatal("no data")
+	}
+}
+
+func TestMethods(t *testing.T) {
+	if Methods() != 1 {
+		t.Fatal(Methods())
+	}
+}
+
+func TestTemplate(t *testing.T) {
+	if err := Render(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestThree(t *testing.T) {
+	if Three() != 3 {
+		t.Fatal(Three())
+	}
+}
+`,
+}
+
+func TestEditsThatChangeWhatATestRunsChangeItsKey(t *testing.T) {
+	c := newCheckout(t, constructs)
+	c.pkg = "./more"
+	e := &Engine{Store: store.NewMemory(), Analyser: "test", NeedGraph: true}
+	all := []string{"TestData", "TestEmbedded", "TestFlow", "TestFlow/create", "TestFlow/read", "TestHalf", "TestMethods", "TestTemplate", "TestThree"}
+	prev := c.run(e)
+	if got := slices.Sorted(maps.Keys(byName(prev))); !slices.Equal(got, all) {
+		t.Fatalf("tests %v, want %v", got, all)
+	}
+	for _, step := range []struct {
+		name    string
+		edit    func()
+		changed []string
+	}{
+		{"a field type of an embedded struct", func() { c.edit("more/more.go", "type Base struct{ N int }", "type Base struct{ N int8 }") }, []string{"TestEmbedded"}},
+		{"a literal's kind", func() { c.edit("more/more.go", "return 1 / 2", "return 1.0 / 2") }, []string{"TestHalf"}},
+		{"an earlier sibling subtest", func() { c.edit("more/more_test.go", "id = Twice(1)", "id = Twice(3)") }, []string{"TestFlow", "TestFlow/create", "TestFlow/read"}},
+		{"a //go:noinline directive across a blank line", func() { c.edit("more/more.go", "func Twice(", "//go:noinline\n\nfunc Twice(") }, []string{"TestFlow", "TestFlow/create", "TestFlow/read"}},
+		{"an embedded file named across a blank line", func() { c.write("more/data.txt", "two\n") }, []string{"TestData"}},
+		{"a method's receiver from value to pointer", func() { c.edit("more/more.go", "func (Closer) Close()", "func (*Closer) Close()") }, []string{"TestMethods"}},
+		{"a method that reflection calls through a method's result", func() { c.edit("more/more.go", `return "n"`, `return "m"`) }, []string{"TestTemplate"}},
+		{"a package variable whose initializer can panic", func() {
+			c.edit("more/more.go", "var table = []int{1, 2}", "var table = []int{1, 2}\n\nvar third = table[1]")
+		}, all},
+		{"a //go:debug line in another test file", func() { c.write("more/debug_test.go", "//go:debug panicnil=1\npackage more\n") }, all},
+		{"the assembly a test calls", func() { c.edit("more/three.s", "MOVQ $3", "MOVQ $4") }, []string{"TestThree"}},
+		{"assembly that includes go_asm.h", func() {
+			c.edit("more/three.s", "#include \"textflag.h\"", "#include \"textflag.h\"\n#include \"go_asm.h\"")
+		}, []string{"TestThree"}},
+		{"a constant of the package whose assembly includes go_asm.h", func() { c.edit("more/more.go", "const Width = 8", "const Width = 16") }, []string{"TestThree"}},
+	} {
+		step.edit()
+		next := c.run(e)
+		if got := changedTests(prev, next); !slices.Equal(got, step.changed) {
+			t.Fatalf("an edit to %s changed the keys of %v, want %v", step.name, got, step.changed)
+		}
+		prev = next
+	}
+	fresh := *e
+	fresh.Fresh = true
+	if got := changedTests(prev, c.run(&fresh)); len(got) != 0 {
+		t.Fatalf("the keys from stored summaries differ from the keys from nothing for %v", got)
+	}
+}
+
+var sharedState = map[string]string{
+	"go.mod":     "module example.com/fixture\n\ngo 1.27\n\nrequire example.com/dep v0.0.0\n\nreplace example.com/dep => ./dep\n",
+	"dep/go.mod": "module example.com/dep\n\ngo 1.27\n",
+	"dep/dep.go": `package dep
+
+var Names = map[string]bool{}
+
+func Remember(n string) { remember(Names, n) }
+
+func remember(m map[string]bool, n string) { m[n] = true }
+
+func Known(n string) bool { return Names[n] }
+`,
+	"shared/shared.go": `package shared
+
+import (
+	"fmt"
+	"os"
+)
+
+var (
+	count int
+	limit = 10
+	cache = map[string]int{}
+)
+
+func Inc() int { count++; return count }
+
+func Count() int { return count }
+
+func Limit() string { return fmt.Sprint(limit) }
+
+func Put(k string) { cache[k] = 1 }
+
+func Has(k string) bool { _, ok := cache[k]; return ok }
+
+func Alone() string { return fmt.Sprint("alone") }
+
+func SetArgs() { os.Args = []string{"shared"} }
+
+func Args() int { return len(os.Args) }
+`,
+	"shared/shared_test.go": `package shared
+
+import "testing"
+
+func TestInc(t *testing.T) { Inc() }
+
+func TestCount(t *testing.T) { _ = Count() }
+
+func TestLimit(t *testing.T) { _ = Limit() }
+
+func TestPut(t *testing.T) { Put("a") }
+
+func TestHas(t *testing.T) { _ = Has("a") }
+
+func TestAlone(t *testing.T) { _ = Alone() }
+
+func TestSetArgs(t *testing.T) { SetArgs() }
+
+func TestArgs(t *testing.T) { _ = Args() }
+
+func TestEnv(t *testing.T) { t.Setenv("MODE", "test") }
+`,
+	"shared/dep_test.go": `package shared
+
+import (
+	"testing"
+
+	"example.com/dep"
+)
+
+func TestRemember(t *testing.T) { dep.Remember("a") }
+
+func TestKnown(t *testing.T) { _ = dep.Known("a") }
+`,
+}
+
+func TestTestsThatShareAWrittenVariableAreReportedAndKeepTheirKeys(t *testing.T) {
+	c := newCheckout(t, sharedState)
+	c.pkg = "./shared"
+	e := &Engine{Store: store.NewMemory(), Analyser: "test", NeedGraph: true}
+	first := c.run(e)
+	groups := map[string][]string{}
+	for _, g := range first.Groups {
+		var vars []string
+		for _, v := range g.Vars {
+			vars = append(vars, v.ID)
+		}
+		groups[strings.Join(g.Tests, " ")] = vars
+	}
+	want := map[string][]string{
+		"TestCount TestInc": {"example.com/fixture/shared.count"},
+		"TestHas TestPut":   {"example.com/fixture/shared.cache"},
+	}
+	if !maps.EqualFunc(groups, want, slices.Equal) {
+		t.Fatalf("groups %v, want %v: TestLimit reads a variable no test writes, fmt's pool and os.Args are the standard library's, and dep.Names is a dependency's", groups, want)
+	}
+	c.edit("shared/shared.go", "count++", "count += 2")
+	inc := c.run(e)
+	if got, want := changedTests(first, inc), []string{"TestInc"}; !slices.Equal(got, want) {
+		t.Fatalf("an edit to Inc changed the keys of %v, want %v: a group changes no key", got, want)
+	}
+}
+
+func TestTheLanguageVersionOfEachPackageIsASetting(t *testing.T) {
+	bin := &golist.Binary{Env: map[string]string{}, Packages: []*golist.Package{
+		{Path: "example.com/lib", GoVersion: "1.21"},
+		{Path: "example.com/app", GoVersion: "1.27"},
+		{Path: "fmt", Std: true},
+	}}
+	got := settingsOf(bin, nil)
+	for _, want := range []string{"language example.com/lib 1.21", "language example.com/app 1.27"} {
+		if !slices.Contains(got, want) {
+			t.Fatalf("settings %v lack %q", got, want)
+		}
+	}
+	bin.Packages[0].GoVersion = "1.22"
+	if slices.Equal(got, settingsOf(bin, nil)) {
+		t.Fatal("a dependency's language version left the settings as they were")
 	}
 }

@@ -16,6 +16,11 @@
 // by, since the analysis would not see what the binary runs. A <package> is a directory from the
 // repository's root, such as ./packages/envoy/internal/cistore. Summaries and keys are kept in the
 // store -store names: a directory, or the HTTP address of a bazel-remote cache.
+//
+// Every key also covers the files of the checkout that decide how Bazel builds and runs every Go
+// test binary and that no package's files show: the module graph with rules_go's version, the
+// patches to rules_go's test main and runner, the Bazel configuration, and the repository's Go test
+// macro and wrapper.
 package main
 
 import (
@@ -28,6 +33,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -52,7 +58,6 @@ type common struct {
 	store    string
 	tags     string
 	settings listFlag
-	root     string
 }
 
 func (c *common) register(fs *flag.FlagSet) {
@@ -113,7 +118,51 @@ func compute(ctx context.Context, e *keys.Engine, dir, pkg string, tags []string
 	if err != nil {
 		return nil, err
 	}
-	return e.Run(ctx, bin)
+	return runIn(ctx, e, dir, bin)
+}
+
+func runIn(ctx context.Context, e *keys.Engine, dir string, bin *golist.Binary) (*keys.Result, error) {
+	inputs, err := buildInputs(dir)
+	if err != nil {
+		return nil, err
+	}
+	in := *e
+	in.Settings = append(slices.Clone(e.Settings), inputs...)
+	return in.Run(ctx, bin)
+}
+
+var buildFiles = []string{"MODULE.bazel", "MODULE.bazel.lock", ".bazelrc", "bazel/go/defs.bzl", "bazel/go/test_pipeline.bzl", "bazel/go/wrapper.sh"}
+
+var buildFilePatterns = []string{"patches/rules_go-*.patch", "bazel/patches/rules_go-*.patch"}
+
+func buildInputs(dir string) ([]string, error) {
+	files := slices.Clone(buildFiles)
+	for _, pattern := range buildFilePatterns {
+		matches, err := filepath.Glob(filepath.Join(dir, pattern))
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range matches {
+			rel, err := filepath.Rel(dir, m)
+			if err != nil {
+				return nil, err
+			}
+			files = append(files, filepath.ToSlash(rel))
+		}
+	}
+	sort.Strings(files)
+	var out []string
+	for _, f := range files {
+		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f)))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, "input "+f+" "+store.Key(string(b)))
+	}
+	return out, nil
 }
 
 func printStats(w io.Writer, s keys.Stats) {
@@ -157,9 +206,16 @@ func keysCommand(ctx context.Context, root string, args []string, stdout, stderr
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(struct {
-			Tests []keys.TestKey `json:"tests"`
-			Stats keys.Stats     `json:"stats"`
-		}{res.Tests, res.Stats})
+			Tests  []keys.TestKey `json:"tests"`
+			Groups []keys.Group   `json:"groups"`
+			Stats  keys.Stats     `json:"stats"`
+		}{res.Tests, res.Groups, res.Stats})
+	}
+	for _, g := range res.Groups {
+		fmt.Fprintf(stdout, "group %s\n", strings.Join(g.Tests, " "))
+		for _, j := range g.Vars {
+			fmt.Fprintf(stdout, "group joined by %s (%d tests)\n", j.ID, j.Tests)
+		}
 	}
 	for _, t := range res.Tests {
 		if t.Key == "" {
@@ -180,6 +236,13 @@ func keysCommand(ctx context.Context, root string, args []string, stdout, stderr
 		}
 	}
 	printStats(stderr, res.Stats)
+	inGroups, largest := 0, 0
+	for _, g := range res.Groups {
+		inGroups += len(g.Tests)
+		largest = max(largest, len(g.Tests))
+	}
+	fmt.Fprintf(stderr, "testkeys: %d tests, %d with a key; %d groups of top-level tests that share a written variable, %d tests in them, the largest %d\n",
+		len(res.Tests), keyed(res.Tests), len(res.Groups), inGroups, largest)
 	return nil
 }
 
@@ -369,4 +432,14 @@ func compare(w io.Writer, stored, fresh *keys.Result) int {
 		differ++
 	}
 	return differ
+}
+
+func keyed(tests []keys.TestKey) int {
+	n := 0
+	for _, t := range tests {
+		if t.Key != "" {
+			n++
+		}
+	}
+	return n
 }

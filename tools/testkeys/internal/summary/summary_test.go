@@ -128,7 +128,7 @@ func TestTable(t *testing.T) {
 	}
 }
 
-func TestAnEditOutsideASubtestChangesItsParentsOwnCode(t *testing.T) {
+func TestAnEditInsideASubtestChangesThatSubtestAlone(t *testing.T) {
 	src := `package p
 
 import "testing"
@@ -261,4 +261,126 @@ func F() int { return 1 }
 func embedFS(t *testing.T) pkgs {
 	_, embed := check(t, pkgs{}, "embed", map[string]string{"embed.go": "package embed\n\ntype FS struct{}\n"}, nil)
 	return pkgs{"embed": embed}
+}
+
+func TestDeclarationsRecordThePackageVariablesTheyMayWrite(t *testing.T) {
+	src := `package p
+
+import "sync"
+
+type box struct{ n int }
+
+func (b *box) set(n int) { b.n = n }
+
+func (b box) get() int { return b.n }
+
+var (
+	count   int
+	limit   = 3
+	names   = map[string]int{}
+	list    []int
+	ptr     = &box{}
+	value   box
+	mu      sync.Mutex
+	ch      = make(chan int, 1)
+	shared  = map[string]int{}
+	escaped = []int{1}
+	hook    = func() { count = 0 }
+)
+
+func sink(any) {}
+
+func Assign()     { count = 1 }
+func Inc()        { count++ }
+func Address()    { sink(&value) }
+func PtrMethod()  { value.set(1) }
+func Lock()       { mu.Lock() }
+func MapStore()   { names["a"] = 1 }
+func Delete()     { delete(names, "a") }
+func Append()     { _ = append(list, 1) }
+func Send()       { ch <- 1 }
+func Receive()    { <-ch }
+func Escape()     { sink(shared) }
+func Alias() int  { m := escaped; return len(m) }
+func Through()    { ptr.n = 2 }
+func Reads() int  { return limit + count + len(names) + value.get() + cap(list) }
+func Compare() bool { return ptr == nil }
+`
+	s, _ := check(t, pkgs{"sync": syncPkg(t)}, "p", map[string]string{"p.go": src}, nil)
+	for fn, want := range map[string][]string{
+		"Assign": {"p.count"}, "Inc": {"p.count"}, "Address": {"p.value"}, "PtrMethod": {"p.value"},
+		"Lock": {"p.mu"}, "MapStore": {"p.names"}, "Delete": {"p.names"}, "Append": {"p.list"},
+		"Send": {"p.ch"}, "Receive": {"p.ch"}, "Through": {"p.ptr"},
+	} {
+		if got := decl(t, s, "p."+fn).Writes; !slices.Equal(got, want) {
+			t.Fatalf("%s writes %v, want %v", fn, got, want)
+		}
+	}
+	for _, fn := range []string{"Escape", "Alias", "Reads", "Compare"} {
+		if d := decl(t, s, "p."+fn); d.Writes != nil {
+			t.Fatalf("%s, which writes no variable itself, writes %v", fn, d.Writes)
+		}
+	}
+	if got := decl(t, s, "p.hook").Writes; !slices.Equal(got, []string{"p.count"}) {
+		t.Fatalf("the function literal in hook's initializer writes %v, want count", got)
+	}
+	if got := decl(t, s, "p.names").Writes; got != nil {
+		t.Fatalf("the initializer of names, which runs at init, writes %v", got)
+	}
+}
+
+func syncPkg(t *testing.T) *types.Package {
+	_, p := check(t, pkgs{}, "sync", map[string]string{"sync.go": "package sync\n\ntype Mutex struct{ state int32 }\n\nfunc (m *Mutex) Lock() {}\n"}, nil)
+	return p
+}
+
+func TestANewLocalInOneSubtestLeavesItsSiblingsAsTheyWere(t *testing.T) {
+	src := `package p
+
+import "testing"
+
+func TestX(t *testing.T) {
+	shared, other := 1, 3
+	t.Run("a", func(t *testing.T) { t.Fatal(shared, other) })
+	t.Run("b", func(t *testing.T) { n := shared; t.Fatal(n) })
+	after := 2
+	t.Fatal(after)
+}
+`
+	before, _ := check(t, withTesting(t), "p", map[string]string{"p_test.go": src}, nil)
+	after, _ := check(t, withTesting(t), "p", map[string]string{"p_test.go": strings.Replace(src, `t.Fatal(shared, other) })`, `x := shared; t.Fatal(x, other) })`, 1)}, nil)
+	for _, id := range []string{"p.TestX/b", "p.TestX" + OwnSuffix} {
+		if decl(t, before, id).Local != decl(t, after, id).Local {
+			t.Fatalf("a new local in subtest a changed %s", id)
+		}
+	}
+	swapped, _ := check(t, withTesting(t), "p", map[string]string{"p_test.go": strings.Replace(src, "n := shared", "n := other", 1)}, nil)
+	if decl(t, before, "p.TestX/b").Local == decl(t, swapped, "p.TestX/b").Local {
+		t.Fatal("subtest b reading another variable of its parent left its hash as it was")
+	}
+}
+
+func TestAssemblyReachesTheSymbolsItNames(t *testing.T) {
+	asm := "#include \"go_asm.h\"\n\nTEXT ·F(SB),$0\n\tCALL runtime·memmove(SB)\n\tCALL example.com∕dep·G(SB)\n\tRET\n"
+	src := "package p\n\nconst Size = 8\n\ntype T struct{ A int }\n\nfunc F()\n\nfunc H() {}\n"
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{},
+		Selections: map[*ast.SelectorExpr]*types.Selection{}, Instances: map[*ast.Ident]types.Instance{}}
+	pkg, err := (&types.Config{}).Check("p", fset, []*ast.File{f}, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Analyze(&Package{Path: "p", Name: "p", Fset: fset, Files: []*ast.File{f}, FileNames: []string{"p.go"}, Types: pkg, Info: info,
+		Others: map[string][]byte{"f_amd64.s": []byte(asm)}})
+	files := decl(t, s, "p.$files")
+	if want := []string{"example.com/dep.G", "p.F", "p.Size", "p.T"}; !slices.Equal(files.Refs, want) {
+		t.Fatalf("the assembly refers to %v, want %v: its own F, the other package's G, and the types and constants go_asm.h describes; runtime is the Go version's", files.Refs, want)
+	}
+	if !slices.Contains(decl(t, s, "p.F").Refs, "p.$files") {
+		t.Fatal("F, which has no body, does not reach the assembly")
+	}
 }

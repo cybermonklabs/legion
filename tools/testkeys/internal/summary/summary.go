@@ -32,20 +32,32 @@ type Summary struct {
 // Decl is one top-level declaration, or one part of a test function.
 //
 // Local hashes the declaration's syntax without comments or positions, with the compiler
-// directives that apply to it and the bytes of the files it embeds. Refs are the IDs of the
-// declarations it names: calls, values and types alike. Dyn are the method names it may call
-// through an interface or a type parameter; an unexported name is qualified by its package path,
-// as Go matches it. Iface are the IDs of the named types whose values it may put in an interface or
-// pass as a type argument.
+// directives that apply to it and the bytes of the files it embeds. A local variable is hashed by
+// the order in which the walk first meets it, so a rename leaves the hash as it was; a subtest
+// numbers its own locals and names the variables of the code around it, so an edit to one subtest
+// leaves its siblings' hashes as they were.
+//
+// Refs are the IDs of the declarations it names: calls, values and types alike. Dyn are the method
+// names it may call through an interface or a type parameter; an unexported name is qualified by
+// its package path, as Go matches it. Iface are the IDs of the named types whose values it may put
+// in an interface or pass as a type argument.
 //
 // A type declaration also has Elems, the named types its values hold (fields, elements,
 // signatures), and MethodSet, a hash of the names and signatures of its methods, which decide the
-// interfaces it satisfies. A method has Recv, its receiver's type declaration, and Method, the name
-// a dynamic call matches.
+// interfaces it satisfies. A method has Recv, its receiver's type declaration, Method, the name a
+// dynamic call matches, and Elems, the named types of its signature, which a call through
+// reflection reaches.
+//
+// Writes are the IDs of the package-level variables the declaration's code writes directly (see
+// writtenVars); for a variable, only the code of the function literals in its initializer counts.
+//
+// The declaration $files hashes the package's other source files, and refers to what its assembly
+// names: the package's own symbols, the symbols of other packages outside the standard library
+// (whose code the Go version, a setting of every key, decides), and, when it includes go_asm.h,
+// the package's types and constants.
 //
 // Always marks a declaration that runs in every binary that links the package. Provides names the
-// declarations whose body this one is, through //go:linkname. Unknown says why a test that reaches
-// the declaration cannot be keyed.
+// declarations whose body this one is, through //go:linkname.
 type Decl struct {
 	ID        string   `json:"id"`
 	Kind      string   `json:"kind"`
@@ -54,13 +66,13 @@ type Decl struct {
 	Refs      []string `json:"refs,omitempty"`
 	Dyn       []string `json:"dyn,omitempty"`
 	Iface     []string `json:"iface,omitempty"`
+	Writes    []string `json:"writes,omitempty"`
 	Elems     []string `json:"elems,omitempty"`
 	MethodSet string   `json:"method_set,omitempty"`
 	Recv      string   `json:"recv,omitempty"`
 	Method    string   `json:"method,omitempty"`
 	Always    bool     `json:"always,omitempty"`
 	Provides  []string `json:"provides,omitempty"`
-	Unknown   string   `json:"unknown,omitempty"`
 }
 
 // Test is a test function or a subtest with a constant name. A node with subtests has two

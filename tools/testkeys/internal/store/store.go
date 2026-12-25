@@ -8,9 +8,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net/http"
 	"os"
@@ -28,19 +30,21 @@ type Store interface {
 	Put(ctx context.Context, key string, value []byte) error
 }
 
-// Key hashes the parts that name a record. Each part is written with its length, so no two lists
-// of parts share a key.
+// Key hashes the parts that name a record, as WriteParts writes them.
 func Key(parts ...string) string {
 	h := sha256.New()
+	WriteParts(h, parts...)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// WriteParts writes each part to h after its length, so no two lists of parts write the same bytes.
+func WriteParts(h hash.Hash, parts ...string) {
 	var n [8]byte
 	for _, p := range parts {
-		for i := range n {
-			n[i] = byte(len(p) >> (8 * i))
-		}
+		binary.LittleEndian.PutUint64(n[:], uint64(len(p)))
 		h.Write(n[:])
 		_, _ = io.WriteString(h, p)
 	}
-	return hex.EncodeToString(h.Sum(nil))
 }
 
 // Open returns the store a flag names: "" for none, "http://host:port" for a bazel-remote cache,

@@ -2,49 +2,39 @@ package summary
 
 import (
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"go/ast"
 	"go/token"
 	"go/types"
 	"hash"
-	"io"
 	"reflect"
 	"strconv"
+
+	"github.com/sjawhar/legion/tools/testkeys/internal/store"
 )
 
 type sink struct {
-	h     hash.Hash
-	refs  map[string]bool
-	dyn   map[string]bool
-	iface map[string]bool
+	h      hash.Hash
+	refs   map[string]bool
+	dyn    map[string]bool
+	iface  map[string]bool
+	writes map[string]bool
 }
 
 func newSink() *sink {
-	return &sink{h: sha256.New(), refs: map[string]bool{}, dyn: map[string]bool{}, iface: map[string]bool{}}
+	return &sink{h: sha256.New(), refs: map[string]bool{}, dyn: map[string]bool{}, iface: map[string]bool{}, writes: map[string]bool{}}
 }
 
 func (s *sink) write(parts ...string) {
-	writeParts(s.h, parts)
+	store.WriteParts(s.h, parts...)
 }
 
 func (s *sink) sum() string {
 	return hex.EncodeToString(s.h.Sum(nil))[:32]
 }
 
-func writeParts(h hash.Hash, parts []string) {
-	var n [8]byte
-	for _, p := range parts {
-		binary.LittleEndian.PutUint64(n[:], uint64(len(p)))
-		h.Write(n[:])
-		_, _ = io.WriteString(h, p)
-	}
-}
-
 func hashStrings(parts ...string) string {
-	h := sha256.New()
-	writeParts(h, parts)
-	return hex.EncodeToString(h.Sum(nil))[:32]
+	return store.Key(parts...)[:32]
 }
 
 var (
@@ -55,14 +45,16 @@ var (
 )
 
 type walker struct {
-	info   *types.Info
-	locals map[types.Object]int
-	cur    *sink
-	subs   map[ast.Node]*sink
+	info    *types.Info
+	locals  map[types.Object]int
+	inner   ast.Node
+	cur     *sink
+	subs    map[ast.Node]*sink
+	written map[*ast.Ident]bool
 }
 
-func newWalker(info *types.Info, top *sink, subs map[ast.Node]*sink) *walker {
-	return &walker{info: info, locals: map[types.Object]int{}, cur: top, subs: subs}
+func newWalker(info *types.Info, top *sink, subs map[ast.Node]*sink, written map[*ast.Ident]bool) *walker {
+	return &walker{info: info, locals: map[types.Object]int{}, cur: top, subs: subs, written: written}
 }
 
 func (w *walker) node(n ast.Node) {
@@ -72,10 +64,10 @@ func (w *walker) node(n ast.Node) {
 	}
 	if s := w.subs[n]; s != nil {
 		w.cur.write("subtest")
-		saved := w.cur
-		w.cur = s
+		cur, locals, inner := w.cur, w.locals, w.inner
+		w.cur, w.locals, w.inner = s, map[types.Object]int{}, n
 		w.visit(n)
-		w.cur = saved
+		w.cur, w.locals, w.inner = cur, locals, inner
 		return
 	}
 	w.visit(n)
@@ -95,6 +87,7 @@ func (w *walker) visit(n ast.Node) {
 	case *ast.SelectorExpr:
 		if sel := w.info.Selections[n]; sel != nil {
 			w.refType(sel.Recv())
+			w.embeddedPath(sel)
 		}
 	case *ast.CompositeLit:
 		if tv, ok := w.info.Types[n]; ok {
@@ -159,12 +152,35 @@ func (w *walker) fields(v reflect.Value) {
 	}
 }
 
+func (w *walker) embeddedPath(sel *types.Selection) {
+	t := sel.Recv()
+	index := sel.Index()
+	for _, i := range index[:len(index)-1] {
+		if p, ok := types.Unalias(t).(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok || i >= st.NumFields() {
+			return
+		}
+		t = st.Field(i).Type()
+		w.refType(t)
+	}
+}
+
 func (w *walker) lit(l *ast.BasicLit) {
 	if tv, ok := w.info.Types[l]; ok && tv.Value != nil {
-		w.cur.write("lit", tv.Value.ExactString())
+		w.cur.write("lit", l.Kind.String(), tv.Value.ExactString(), typeString(tv.Type))
 		return
 	}
 	w.cur.write("raw", l.Kind.String(), l.Value)
+}
+
+func typeString(t types.Type) string {
+	if t == nil {
+		return ""
+	}
+	return types.TypeString(t, func(p *types.Package) string { return p.Path() })
 }
 
 func (w *walker) ident(id *ast.Ident) {
@@ -219,11 +235,22 @@ func (w *walker) ident(id *ast.Ident) {
 	}
 	if v, ok := obj.(*types.Var); ok && v.IsField() {
 		w.cur.write("F", id.Name)
+		if v.Embedded() {
+			w.cur.write("embedded", typeString(v.Type()))
+			w.refType(v.Type())
+		}
 		return
 	}
 	if ref := ObjectID(obj); ref != "" {
 		w.cur.write("G", ref)
 		w.cur.refs[ref] = true
+		if w.written[id] {
+			w.cur.writes[ref] = true
+		}
+		return
+	}
+	if w.inner != nil && (obj.Pos() < w.inner.Pos() || obj.Pos() >= w.inner.End()) {
+		w.cur.write("C", id.Name)
 		return
 	}
 	n, ok := w.locals[obj]

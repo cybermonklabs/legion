@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "engine.go",
         "explain.go",
+        "groups.go",
         "reach.go",
         "record.go",
     ],

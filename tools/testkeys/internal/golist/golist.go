@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"golang.org/x/mod/modfile"
 )
 
 // Package is one package of a test binary. ID is the go command's name for it, which names a
@@ -43,16 +45,18 @@ type Package struct {
 // Binary is the packages of one test binary, each after the packages it imports. Tests are the
 // packages that hold the test functions: the package under test compiled with its _test.go files,
 // and its external test package when it has one. Env holds the go command's settings the build
-// depends on, and Workspace the go, toolchain and godebug lines of the workspace file.
+// depends on, Workspace the go, toolchain and godebug lines of the workspace file, and GODEBUG the
+// binary's default GODEBUG, which the //go:debug lines of its main package and its module set.
 type Binary struct {
 	Packages  []*Package
 	Tests     []*Package
 	Env       map[string]string
 	Workspace []string
+	GODEBUG   string
 }
 
 // EnvNames are the go command settings that change what a test binary compiles to.
-var EnvNames = []string{"GOVERSION", "GOOS", "GOARCH", "GOEXPERIMENT", "GOAMD64", "GOARM64", "GOARM", "GO386", "GOWORK", "GOFLAGS", "GOROOT"}
+var EnvNames = []string{"GOVERSION", "GOOS", "GOARCH", "GOEXPERIMENT", "GOAMD64", "GOARM64", "GOARM", "GO386", "GOWORK", "GOFLAGS"}
 
 type listed struct {
 	ImportPath        string
@@ -78,6 +82,7 @@ type listed struct {
 	Imports           []string
 	ImportMap         map[string]string
 	Deps              []string
+	DefaultGODEBUG    string
 	Module            *struct {
 		Path      string
 		Version   string
@@ -88,11 +93,10 @@ type listed struct {
 			Version string
 		}
 	}
-	Error      *struct{ Err string }
-	DepsErrors []*struct{ Err string }
+	Error *struct{ Err string }
 }
 
-const fields = "ImportPath,Name,Dir,Standard,ForTest,GoFiles,IgnoredGoFiles,IgnoredOtherFiles,CgoFiles,SFiles,CFiles,CXXFiles,HFiles,MFiles,FFiles,SysoFiles,SwigFiles,SwigCXXFiles,EmbedFiles,TestEmbedFiles,Imports,ImportMap,Deps,Module,Error,DepsErrors"
+const fields = "ImportPath,Name,Dir,Standard,ForTest,GoFiles,IgnoredGoFiles,IgnoredOtherFiles,CgoFiles,SFiles,CFiles,CXXFiles,HFiles,MFiles,FFiles,SysoFiles,SwigFiles,SwigCXXFiles,EmbedFiles,TestEmbedFiles,Imports,ImportMap,Deps,DefaultGODEBUG,Module,Error"
 
 // Load lists the test binary of the one package pattern names, run from dir. The analysis reads
 // the files a build without cgo compiles; a package outside the standard library that a cgo build
@@ -128,7 +132,7 @@ func Load(ctx context.Context, dir, pattern string, tags []string) (*Binary, err
 		return nil, fmt.Errorf("%s has no test binary: name one package that has tests", pattern)
 	}
 	target := strings.TrimSuffix(main.ImportPath, ".test")
-	b := &Binary{Env: env}
+	b := &Binary{Env: env, GODEBUG: main.DefaultGODEBUG}
 	in := map[string]bool{}
 	for _, id := range main.Deps {
 		in[id] = true
@@ -187,9 +191,6 @@ func convert(p *listed) *Package {
 	sort.Strings(pkg.Embeds)
 	for _, imp := range p.Imports {
 		pkg.Imports[imp] = imp
-		if to, ok := p.ImportMap[imp]; ok {
-			pkg.Imports[imp] = to
-		}
 	}
 	for from, to := range p.ImportMap {
 		pkg.Imports[from] = to
@@ -265,21 +266,19 @@ func workspaceLines(gowork string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	work, err := modfile.ParseWork(gowork, raw, nil)
+	if err != nil {
+		return nil, err
+	}
 	var out []string
-	block := ""
-	for line := range strings.SplitSeq(string(raw), "\n") {
-		f := strings.Fields(line)
-		switch {
-		case len(f) == 0:
-		case block != "" && f[0] == ")":
-			block = ""
-		case block == "godebug":
-			out = append(out, "godebug "+strings.Join(f, " "))
-		case len(f) == 2 && f[1] == "(":
-			block = f[0]
-		case f[0] == "go" || f[0] == "toolchain" || f[0] == "godebug":
-			out = append(out, strings.Join(f, " "))
-		}
+	if work.Go != nil {
+		out = append(out, "go "+work.Go.Version)
+	}
+	if work.Toolchain != nil {
+		out = append(out, "toolchain "+work.Toolchain.Name)
+	}
+	for _, d := range work.Godebug {
+		out = append(out, "godebug "+d.Key+"="+d.Value)
 	}
 	return out, nil
 }

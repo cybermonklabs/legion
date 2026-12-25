@@ -6,6 +6,7 @@ import (
 	"hash"
 	"math/bits"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -44,6 +45,8 @@ type Graph struct {
 	dyn           [][]int32
 	iface         [][]int32
 	elems         [][]int32
+	writes        [][]int32
+	own           []bool
 	pushers       map[int32][]int32
 	names         map[string]int32
 	exported      []bool
@@ -61,13 +64,14 @@ type Graph struct {
 }
 
 // NewGraph resolves the summaries of a binary's packages. imports maps each package path to the
-// paths it imports; tests are the paths of the packages that hold the binary's tests.
-func NewGraph(sums []*summary.Summary, imports map[string][]string, settings []string, tests []string) (*Graph, error) {
+// paths it imports; tests are the paths of the packages that hold the binary's tests, and own the
+// paths of the packages of the repository's own modules.
+func NewGraph(sums []*summary.Summary, imports map[string][]string, settings, tests []string, own map[string]bool) (*Graph, error) {
 	g := &Graph{byID: map[string]int32{}, unresolved: map[int32]string{}, pushers: map[int32][]int32{}, names: map[string]int32{},
 		methodsByName: map[int32][]method{}, methodsOfType: map[int32][]method{}, triggers: map[int32]bool{}, settings: settings}
 	type entry struct {
-		decl *summary.Decl
-		std  bool
+		decl     *summary.Decl
+		std, own bool
 	}
 	var entries []entry
 	hasReflect := false
@@ -79,21 +83,22 @@ func NewGraph(sums []*summary.Summary, imports map[string][]string, settings []s
 			hasReflect = true
 		}
 		for i := range s.Decls {
-			entries = append(entries, entry{&s.Decls[i], s.Std})
+			entries = append(entries, entry{&s.Decls[i], s.Std, own[s.Path]})
 		}
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].decl.ID < entries[j].decl.ID })
 	n := len(entries)
 	g.decls = make([]*summary.Decl, n)
-	std := make([]bool, n)
+	std, owned := make([]bool, n), make([]bool, n)
 	for i, e := range entries {
 		if i > 0 && e.decl.ID == entries[i-1].decl.ID {
 			return nil, fmt.Errorf("two declarations have the ID %s", e.decl.ID)
 		}
-		g.decls[i], std[i] = e.decl, e.std
+		g.decls[i], std[i], owned[i] = e.decl, e.std, e.own
 		g.byID[e.decl.ID] = int32(i)
 	}
-	g.refs, g.dyn, g.iface, g.elems = make([][]int32, n), make([][]int32, n), make([][]int32, n), make([][]int32, n)
+	g.refs, g.dyn, g.iface, g.elems, g.writes = make([][]int32, n), make([][]int32, n), make([][]int32, n), make([][]int32, n), make([][]int32, n)
+	g.own = owned
 	g.declDigest, g.typeDigest = make([][sha256.Size]byte, n), make([][sha256.Size]byte, n)
 	g.unknown = make([]uint64, (n+63)/64)
 	for i, d := range g.decls {
@@ -109,7 +114,7 @@ func NewGraph(sums []*summary.Summary, imports map[string][]string, settings []s
 				}
 			}
 		}
-		if d.Unknown != "" || g.unresolved[at] != "" {
+		if g.unresolved[at] != "" {
 			set(g.unknown, at)
 		}
 		for _, name := range d.Dyn {
@@ -117,6 +122,7 @@ func NewGraph(sums []*summary.Summary, imports map[string][]string, settings []s
 		}
 		g.iface[i] = g.resolve(d.Iface)
 		g.elems[i] = g.resolve(d.Elems)
+		g.writes[i] = g.resolve(d.Writes)
 		for _, target := range d.Provides {
 			if j, ok := g.byID[target]; ok {
 				g.pushers[j] = append(g.pushers[j], at)
@@ -151,7 +157,7 @@ func NewGraph(sums []*summary.Summary, imports map[string][]string, settings []s
 				g.roots = append(g.roots, g.byID[s.TestMain])
 			}
 			for _, t := range s.Tests {
-				g.addTest(t, nil)
+				g.addTest(t, nil, nil)
 			}
 		}
 	}
@@ -189,19 +195,24 @@ func (g *Graph) resolve(ids []string) []int32 {
 	return out
 }
 
-func (g *Graph) addTest(t summary.Test, ancestors []string) {
+func (g *Graph) addTest(t summary.Test, ancestors, before []string) {
 	var roots []int32
 	for _, a := range ancestors {
 		if j, ok := g.byID[a+summary.OwnSuffix]; ok {
 			roots = append(roots, j)
 		}
 	}
-	if j, ok := g.byID[t.ID]; ok {
-		roots = append(roots, j)
+	for _, id := range append(slices.Clone(before), t.ID) {
+		if j, ok := g.byID[id]; ok {
+			roots = append(roots, j)
+		}
 	}
 	g.tests = append(g.tests, testNode{name: t.Name, roots: roots})
+	inner := append(slices.Clone(ancestors), t.ID)
+	earlier := slices.Clone(before)
 	for _, sub := range t.Subtests {
-		g.addTest(sub, append(append([]string(nil), ancestors...), t.ID))
+		g.addTest(sub, inner, earlier)
+		earlier = append(earlier, sub.ID)
 	}
 }
 
@@ -313,7 +324,7 @@ func (w *walk) run() {
 			each(w.types, func(t int32) {
 				for _, m := range g.methodsOfType[t] {
 					if g.exported[m.other] {
-						w.reach(m.decl)
+						w.keepReflected(m.decl)
 					}
 				}
 			})
@@ -338,11 +349,21 @@ func (w *walk) addType(t int32) {
 	}
 	w.reach(t)
 	for _, m := range w.g.methodsOfType[t] {
-		if isSet(w.dyn, m.other) || (w.reflect && w.g.exported[m.other]) {
+		switch {
+		case w.reflect && w.g.exported[m.other]:
+			w.keepReflected(m.decl)
+		case isSet(w.dyn, m.other):
 			w.reach(m.decl)
 		}
 	}
 	for _, e := range w.g.elems[t] {
+		w.addType(e)
+	}
+}
+
+func (w *walk) keepReflected(m int32) {
+	w.reach(m)
+	for _, e := range w.g.elems[m] {
 		w.addType(e)
 	}
 }
@@ -376,11 +397,7 @@ func (g *Graph) unknownOf(node testNode, w *walk) string {
 	}
 	for i, word := range w.reached {
 		if hit := word & g.unknown[i]; hit != 0 {
-			d := int32(i*64 + bits.TrailingZeros64(hit))
-			if u := g.unresolved[d]; u != "" {
-				return u
-			}
-			return g.decls[d].ID + ": " + g.decls[d].Unknown
+			return g.unresolved[int32(i*64+bits.TrailingZeros64(hit))]
 		}
 	}
 	return ""
@@ -448,35 +465,6 @@ type Parts struct {
 	Types    map[string]string
 	Reflect  bool
 	Unknown  string
-}
-
-// Key hashes p as Graph.Keys does, or returns "" for parts with Unknown set.
-func (p *Parts) Key() string {
-	if p.Unknown != "" {
-		return ""
-	}
-	h := keyHash(p.Settings, p.Init)
-	h.Write([]byte("decls"))
-	for _, id := range sortedKeys(p.Decls) {
-		d := digest(id, p.Decls[id])
-		h.Write(d[:])
-	}
-	h.Write([]byte("types"))
-	for _, id := range sortedKeys(p.Types) {
-		d := digest(id, p.Types[id])
-		h.Write(d[:])
-	}
-	fmt.Fprintf(h, "reflect %t", p.Reflect)
-	return fmt.Sprintf("%x", h.Sum(nil))
-}
-
-func sortedKeys(m map[string]string) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
 }
 
 // Parts returns the parts of the named test's key, or nil when the binary has no such test.

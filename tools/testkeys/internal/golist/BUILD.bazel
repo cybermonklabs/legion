@@ -5,4 +5,5 @@ go_library(
     srcs = ["golist.go"],
     importpath = "github.com/sjawhar/legion/tools/testkeys/internal/golist",
     visibility = ["//tools/testkeys:__subpackages__"],
+    deps = ["@org_golang_x_mod//modfile"],
 )

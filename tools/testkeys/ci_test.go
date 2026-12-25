@@ -107,23 +107,26 @@ func TestOnlyAFreshPassBecomesAStoredPass(t *testing.T) {
 		{Name: "TestRan/sub", Key: "k3"},
 		{Name: "TestFails", Key: "k4"},
 		{Name: "TestOpaque", Unknown: "github.com/x.F: go:linkname"},
+		{Name: "TestBesideAFailure", Key: "k5"},
 	}
 	first := shadow(t, st, tests,
-		shard{number: 1, cases: map[string]string{"TestRan": "passed", "TestRan/sub": "passed", "TestOpaque": "passed", "TestFails": "failed"}},
-		shard{number: 2, cached: true, cases: map[string]string{"TestCached": "passed"}})
+		shard{number: 1, cases: map[string]string{"TestRan": "passed", "TestRan/sub": "passed", "TestOpaque": "passed"}},
+		shard{number: 2, cached: true, cases: map[string]string{"TestCached": "passed"}},
+		shard{number: 3, cases: map[string]string{"TestBesideAFailure": "passed", "TestFails": "failed"}})
 	if first.written != 2 || len(first.covered) != 0 {
 		t.Fatalf("a first run wrote %d passes and found %v covered, want TestRan and TestRan/sub written and none covered", first.written, first.covered)
 	}
-	if first.shards != 2 || first.cached != 1 {
-		t.Fatalf("the run counted %d shard attempts, %d cached, want 2 and 1", first.shards, first.cached)
+	if first.shards != 3 || first.cached != 1 {
+		t.Fatalf("the run counted %d shard attempts, %d cached, want 3 and 1", first.shards, first.cached)
 	}
-	for _, name := range []string{"TestCached", "TestFails", "TestOpaque"} {
-		if _, ok, _ := st.Get(context.Background(), passKey(target, name, "k2")); ok {
-			t.Fatalf("a pass of %s was stored", name)
+	for _, test := range tests {
+		_, ok, _ := st.Get(context.Background(), passKey(target, test.Name, test.Key))
+		if want := test.Name == "TestRan" || test.Name == "TestRan/sub"; ok != want {
+			t.Fatalf("a pass of %s stored: %t, want %t", test.Name, ok, want)
 		}
 	}
 	text := first.markdown()
-	for _, want := range []string{"| Ran in this job | 4 |", "| Results Bazel copied from its cache, not runs | 1 |", "| Not reusable | 1 |", "go:linkname"} {
+	for _, want := range []string{"| Ran in this job | 5 |", "| Results Bazel copied from its cache, not runs | 1 |", "| Tests with no key (not reusable) | 1 |", "go:linkname"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the report lacks %q:\n%s", want, text)
 		}
@@ -223,5 +226,50 @@ func TestAPackageWhoseGoFilesDifferFromBazelsIsNotReusable(t *testing.T) {
 		if marked := p.Unknown != ""; marked != (want[p.Path] != "") {
 			t.Fatalf("%s is marked %q", p.ID, p.Unknown)
 		}
+	}
+}
+
+func TestTheReportCountsTestsThatShareAWrittenVariable(t *testing.T) {
+	res := &keys.Result{
+		Tests:  []keys.TestKey{{Name: "TestA", Key: "a"}, {Name: "TestB", Key: "b"}, {Name: "TestC", Key: "c"}},
+		Groups: []keys.Group{{Tests: []string{"TestA", "TestB"}, Vars: []keys.Join{{ID: "p.state", Tests: 2}}}},
+	}
+	bep, dir := writeRun(t, shard{number: 1, cases: map[string]string{"TestA": "passed", "TestC": "passed"}},
+		shard{number: 2, cached: true, cases: map[string]string{"TestB": "passed"}})
+	r := &report{target: target, keys: res}
+	if err := r.outcomes(bep, dir, target); err != nil {
+		t.Fatal(err)
+	}
+	r.compare(context.Background(), store.NewMemory(), target, "abc123")
+	if r.written != 2 {
+		t.Fatalf("wrote %d passes, want TestA and TestC: a group is a report and holds back no pass", r.written)
+	}
+	text := r.markdown()
+	for _, want := range []string{"| Groups of top-level tests that share a written variable (report only) | 1 |", "| Top-level tests in those groups | 2 |", "| Largest group | 2 |", "p.state: 2 tests reach it"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("the report lacks %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestOnlyACutLastLineOfTheBuildEventFileIsSkipped(t *testing.T) {
+	bep, _ := writeRun(t, shard{number: 1, cases: map[string]string{"TestRan": "passed"}})
+	raw, err := os.ReadFile(bep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := filepath.Join(t.TempDir(), "cut.json")
+	if err := os.WriteFile(cut, append(raw, []byte(`{"id":{"testRes`)...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if attempts, err := readBEP(cut, target); err != nil || len(attempts) != 1 {
+		t.Fatalf("a cut last line gave %d attempts and %v, want the one attempt before it", len(attempts), err)
+	}
+	broken := filepath.Join(t.TempDir(), "broken.json")
+	if err := os.WriteFile(broken, append([]byte("not json\n"), raw...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readBEP(broken, target); err == nil {
+		t.Fatal("a line that is not JSON before the last was read without an error")
 	}
 }

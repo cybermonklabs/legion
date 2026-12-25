@@ -8,8 +8,10 @@
 // whose values reach an interface, as Go's linker keeps methods. A type found in one package can
 // open a call in another, so the walk repeats until nothing new is reached. When the walk reaches
 // a function through which reflection calls a method chosen at run time, it keeps every exported
-// method of those types, as the linker does. A //go:linkname is an edge between the two
-// declarations it joins, and assembly reaches the functions of its package that it names.
+// method of those types and the types of their signatures, as the linker does. A //go:linkname is
+// an edge between the two declarations it joins, and assembly reaches the functions of its package
+// that it names. A subtest's key covers its parent's own code and the subtests before it, which run
+// first and can set what it reads.
 package keys
 
 import (
@@ -50,7 +52,6 @@ type Engine struct {
 	Settings  []string
 	Fresh     bool
 	NeedGraph bool
-	Jobs      int
 }
 
 // Stats counts the work of a run: the packages of the binary, the summaries it computed, the
@@ -75,11 +76,14 @@ type TestKey struct {
 	Reflect bool   `json:"reflect,omitempty"`
 }
 
-// Result is the keys of one binary's tests. Graph and Summaries are what made them, when the run
-// computed them rather than read them.
+// Result is the keys of one binary's tests and the groups of its top-level tests that share state.
+// Binary names the binary by the hash of its settings and of all its packages' inputs. Graph and
+// Summaries are what made the keys, when the run computed them rather than read them.
 type Result struct {
 	Tests     []TestKey
+	Groups    []Group
 	Stats     Stats
+	Binary    string
 	Graph     *Graph
 	Summaries []*summary.Summary
 }
@@ -106,6 +110,7 @@ type pkgState struct {
 	pkg        *golist.Package
 	deps       []*pkgState
 	parts      []string
+	fileHashes map[string]string
 	others     map[string][]byte
 	embeds     map[string]string
 	inputKey   string
@@ -113,6 +118,7 @@ type pkgState struct {
 	exportHash string
 	types      *types.Package
 	once       sync.Once
+	typesErr   error
 	err        error
 	done       chan struct{}
 }
@@ -138,9 +144,9 @@ func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 	settings := settingsOf(bin, e.Settings)
 	keysetKey := r.keysetKey(settings)
 	if !e.Fresh && !e.NeedGraph {
-		if tests, ok := r.storedKeys(ctx, keysetKey); ok {
+		if ks, ok := r.storedKeys(ctx, keysetKey); ok {
 			r.stats.KeysFromStore = true
-			return r.result(tests, nil, nil, start), nil
+			return r.result(keysetKey, ks, nil, nil, start), nil
 		}
 	}
 	r.prefetch(ctx)
@@ -156,24 +162,30 @@ func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 			imports[st.pkg.Path] = append(imports[st.pkg.Path], d.pkg.Path)
 		}
 	}
-	g, err := NewGraph(sums, imports, settings, testIDs(bin))
+	own := map[string]bool{}
+	for _, p := range bin.Packages {
+		if !p.Std && p.Module == "" {
+			own[p.Path] = true
+		}
+	}
+	g, err := NewGraph(sums, imports, settings, testIDs(bin), own)
 	if err != nil {
 		return nil, err
 	}
-	tests := g.Keys()
+	ks := &keysetRecord{Format: recordFormat, Tests: g.Keys(), Groups: g.Groups()}
 	if !e.Fresh {
-		if b, err := encode(&keysetRecord{Format: recordFormat, Tests: tests}); err == nil {
+		if b, err := encode(ks); err == nil {
 			r.put(ctx, keysetKey, b)
 		}
 	}
-	return r.result(tests, g, sums, start), nil
+	return r.result(keysetKey, ks, g, sums, start), nil
 }
 
-func (r *run) result(tests []TestKey, g *Graph, sums []*summary.Summary, start time.Time) *Result {
+func (r *run) result(binary string, ks *keysetRecord, g *Graph, sums []*summary.Summary, start time.Time) *Result {
 	r.stats.Packages = len(r.states)
 	r.stats.StoreErrors = int(r.errs.Load())
 	r.stats.Seconds = time.Since(start).Seconds()
-	return &Result{Tests: tests, Stats: r.stats, Graph: g, Summaries: sums}
+	return &Result{Tests: ks.Tests, Groups: ks.Groups, Stats: r.stats, Binary: binary, Graph: g, Summaries: sums}
 }
 
 func testIDs(bin *golist.Binary) []string {
@@ -187,7 +199,7 @@ func testIDs(bin *golist.Binary) []string {
 func settingsOf(bin *golist.Binary, extra []string) []string {
 	var out []string
 	for _, name := range golist.EnvNames {
-		if name == "GOROOT" || name == "GOWORK" {
+		if name == "GOWORK" {
 			continue
 		}
 		out = append(out, "env "+name+"="+bin.Env[name])
@@ -195,8 +207,11 @@ func settingsOf(bin *golist.Binary, extra []string) []string {
 	for _, line := range bin.Workspace {
 		out = append(out, "workspace "+line)
 	}
-	for _, p := range bin.Tests {
-		out = append(out, "language "+p.Path+" "+p.GoVersion)
+	out = append(out, "godebug "+bin.GODEBUG)
+	for _, p := range bin.Packages {
+		if p.GoVersion != "" {
+			out = append(out, "language "+p.Path+" "+p.GoVersion)
+		}
 	}
 	for _, s := range extra {
 		out = append(out, "setting "+s)
@@ -217,7 +232,7 @@ func settingsOf(bin *golist.Binary, extra []string) []string {
 func (r *run) inputs() error {
 	byID := map[string]*pkgState{}
 	for _, p := range r.bin.Packages {
-		st := &pkgState{pkg: p, done: make(chan struct{}), others: map[string][]byte{}, embeds: map[string]string{}}
+		st := &pkgState{pkg: p, done: make(chan struct{}), fileHashes: map[string]string{}, others: map[string][]byte{}, embeds: map[string]string{}}
 		seen := map[string]bool{}
 		paths := make([]string, 0, len(p.Imports))
 		for path := range p.Imports {
@@ -242,6 +257,7 @@ func (r *run) inputs() error {
 			if err != nil {
 				return err
 			}
+			st.fileHashes[f] = sum
 			parts = append(parts, filepath.Base(f), sum)
 		}
 		parts = append(parts, "embeds")
@@ -296,7 +312,7 @@ func (r *run) keysetKey(settings []string) string {
 	return store.Key(parts...)
 }
 
-func (r *run) storedKeys(ctx context.Context, key string) ([]TestKey, bool) {
+func (r *run) storedKeys(ctx context.Context, key string) (*keysetRecord, bool) {
 	b, ok := r.get(ctx, key)
 	if !ok {
 		return nil, false
@@ -305,7 +321,7 @@ func (r *run) storedKeys(ctx context.Context, key string) ([]TestKey, bool) {
 	if err := decode(b, &ks); err != nil || ks.Format != recordFormat {
 		return nil, false
 	}
-	return ks.Tests, true
+	return &ks, true
 }
 
 func (r *run) get(ctx context.Context, key string) ([]byte, bool) {
@@ -349,11 +365,7 @@ func (r *run) prefetch(ctx context.Context) {
 }
 
 func (r *run) summaries(ctx context.Context) {
-	jobs := r.e.Jobs
-	if jobs <= 0 {
-		jobs = runtime.GOMAXPROCS(0)
-	}
-	sem := make(chan struct{}, jobs)
+	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
 	var wg sync.WaitGroup
 	var analysed, stored atomic.Int64
 	for _, st := range r.states {
@@ -431,9 +443,11 @@ func (r *run) process(ctx context.Context, st *pkgState) (source, error) {
 			}
 		}
 	}
-	if err := r.analyse(st, byID); err != nil {
+	tpkg, rec, err := r.analyse(st, byID)
+	if err != nil {
 		return fromAnalysis, err
 	}
+	st.types, st.rec, st.exportHash = tpkg, rec, hashBytes(rec.Export)
 	if !r.e.Fresh {
 		if b, err := encode(st.rec); err == nil {
 			r.put(ctx, cutoffKey, b)
@@ -450,33 +464,51 @@ func (r *run) materialize(st *pkgState) error {
 		}
 		for _, d := range st.deps {
 			if err := r.materialize(d); err != nil {
-				st.err = err
+				st.typesErr = err
 				return
 			}
 		}
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if len(st.rec.Export) == 0 {
-			st.err = fmt.Errorf("the stored summary of %s holds no type information", st.pkg.Path)
+		if tpkg, err := r.readExport(st); err == nil {
+			st.types = tpkg
 			return
 		}
-		st.types, st.err = gcexportdata.Read(bytes.NewReader(st.rec.Export), r.fset, r.shared, st.pkg.Path)
+		byID := map[string]*pkgState{}
+		for _, d := range st.deps {
+			byID[d.pkg.ID] = d
+		}
+		st.types, _, st.typesErr = r.analyse(st, byID)
 	})
-	return st.err
+	return st.typesErr
 }
 
-func (r *run) analyse(st *pkgState, byID map[string]*pkgState) error {
+func (r *run) readExport(st *pkgState) (*types.Package, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(st.rec.Export) == 0 {
+		return nil, fmt.Errorf("the stored summary of %s holds no type information", st.pkg.Path)
+	}
+	return gcexportdata.Read(bytes.NewReader(st.rec.Export), r.fset, r.shared, st.pkg.Path)
+}
+
+func (r *run) analyse(st *pkgState, byID map[string]*pkgState) (*types.Package, *record, error) {
 	p := st.pkg
 	for _, d := range st.deps {
 		if err := r.materialize(d); err != nil {
-			return err
+			return nil, nil, err
 		}
 	}
 	var files []*ast.File
 	var names []string
 	var errs []error
 	for _, path := range p.GoFiles {
-		f, err := parser.ParseFile(r.fset, path, nil, parser.ParseComments|parser.SkipObjectResolution)
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		if hashBytes(src) != st.fileHashes[path] {
+			return nil, nil, fmt.Errorf("%s changed while testkeys read it", path)
+		}
+		f, err := parser.ParseFile(r.fset, path, src, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -524,10 +556,7 @@ func (r *run) analyse(st *pkgState, byID map[string]*pkgState) error {
 	r.mu.Lock()
 	r.shared[p.Path] = tpkg
 	r.mu.Unlock()
-	st.types = tpkg
-	st.rec = &record{Format: recordFormat, Summary: sum, Export: export}
-	st.exportHash = hashBytes(export)
-	return nil
+	return tpkg, &record{Format: recordFormat, Summary: sum, Export: export}, nil
 }
 
 func writeExport(pkg *types.Package) (b []byte, err error) {
