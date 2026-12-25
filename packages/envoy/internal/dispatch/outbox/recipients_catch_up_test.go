@@ -30,11 +30,9 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 	}).Scan(&published); err != nil {
 		t.Fatalf("publish event %d as an older outbox records it: %v", event.ID, err)
 	}
-	// The pass reads a publish only once the database's clock is past it by the pass's margin.
-	database.RecipientsCatchUpMargin = 10 * time.Millisecond
 	waitFor(t, "the database's clock to pass the publish by the catch-up's margin", func() bool {
 		var past bool
-		if err := database.Pool.QueryRow(ctx, `select clock_timestamp() > $1::timestamptz + interval '20 milliseconds'`, published).Scan(&past); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select clock_timestamp() > $1::timestamptz`, published.Add(store.RecipientsCatchUpMargin)).Scan(&past); err != nil {
 			t.Fatalf("read the database's clock: %v", err)
 		}
 		return past

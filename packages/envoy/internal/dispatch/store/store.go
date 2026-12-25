@@ -32,9 +32,6 @@ type Store struct {
 	TextVersionsReachMargin        time.Duration
 	IssueSessionsFillRows          int
 	CursorFillBatchSize            int
-	RecipientsCatchUpBatch         int
-	RecipientsCatchUpMargin        time.Duration
-	RecipientsCatchUpAfterBatch    func()
 	recipientsCatchUp              recipientsCatchUp
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error

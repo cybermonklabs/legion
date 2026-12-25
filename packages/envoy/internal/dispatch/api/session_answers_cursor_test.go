@@ -48,7 +48,6 @@ func (f *answersFixture) changesAfter(t *testing.T, session, cursor string) disp
 // in the database that can write events, and not at all while it cannot read such a start.
 func (f *answersFixture) catchUpAnswers(t *testing.T) {
 	t.Helper()
-	f.database.RecipientsCatchUpMargin = time.Microsecond
 	testwait.Until(t, "the answers catch-up pass to pass every published person's event", func() (struct{}, bool) {
 		if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
 			t.Fatalf("run the answers catch-up pass: %v", err)

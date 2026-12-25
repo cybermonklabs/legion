@@ -1,7 +1,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -24,8 +23,9 @@ import (
 // keys a session's addressee, and a btree entry holds at most 2,704 bytes on an 8 KiB page; the
 // API bounds no session id, so each writer of a row (the write at its commit, through
 // recipients.Statement, the outbox's lookup path and CatchUpRecipients) leaves a longer session out
-// rather than fail the statement it is part of. A role is recorded only while its subject is at
-// most model.MaxRoleSubjectBytes, which the index of published_destinations sets.
+// rather than fail the statement it is part of. A role of a person's event of the types
+// model.PersonWordsEventTypesSQL lists, which the index of published_destinations holds, is
+// recorded only while its subject is at most model.MaxRoleSubjectBytes, which that index sets.
 const MaxSessionAddresseeBytes = native.NativeSessionIDMaxBytes
 
 // CatchUp is what one pass of CatchUpRecipients came to: the published events its batches read,
@@ -37,13 +37,12 @@ type CatchUp struct {
 	Hidden        bool
 }
 
-const (
-	recipientsCatchUpBatch = 500
-	// recipientsCatchUpMargin is how far before the database's time a pass stops reading where
-	// the store names no margin (Store.RecipientsCatchUpMargin): as textVersionsReachMargin, it
-	// covers the moment between a transaction's start and its report of xact_start.
-	recipientsCatchUpMargin = time.Second
-)
+const recipientsCatchUpBatch = 500
+
+// RecipientsCatchUpMargin is how far before the database's time a catch-up pass stops reading: as
+// textVersionsReachMargin, it covers the moment between a transaction's start and its report of
+// xact_start.
+const RecipientsCatchUpMargin = time.Second
 
 type recipientsCatchUp struct {
 	mu      sync.Mutex
@@ -97,7 +96,7 @@ func (s *Store) CatchUpRecipients(ctx context.Context, personWordsTypesSQL strin
 	if err := s.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&t0); err != nil {
 		return pass, fmt.Errorf("catch up the recipients: read the database's time: %w", err)
 	}
-	tm := t0.Add(-cmp.Or(s.RecipientsCatchUpMargin, recipientsCatchUpMargin))
+	tm := t0.Add(-RecipientsCatchUpMargin)
 	var oldest *time.Time
 	if err := s.Pool.QueryRow(ctx, textVersionsOpenWritersQuery, "UPDATE").Scan(&oldest, &pass.Hidden); err != nil {
 		return pass, fmt.Errorf("catch up the recipients: read the open transactions: %w", err)
@@ -112,7 +111,7 @@ func (s *Store) CatchUpRecipients(ctx context.Context, personWordsTypesSQL strin
 	}
 
 	read := catchUpRead{
-		types: personWordsTypesSQL, size: cmp.Or(s.RecipientsCatchUpBatch, recipientsCatchUpBatch), tm: tm, bound: pass.Bound,
+		types: personWordsTypesSQL, size: recipientsCatchUpBatch, tm: tm, bound: pass.Bound,
 		hidden: pass.Hidden, readEnd: s.recipientsCatchUp.readEnd,
 	}
 	boot := read.readEnd == nil
@@ -241,9 +240,6 @@ func (s *Store) catchUpBatch(ctx context.Context, read *catchUpRead) (catchUpBat
 		}
 	}
 	batch.writeTook = time.Since(started)
-	if s.RecipientsCatchUpAfterBatch != nil {
-		s.RecipientsCatchUpAfterBatch()
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return batch, fmt.Errorf("catch up the recipients: commit a batch: %w", err)
 	}

@@ -11,7 +11,11 @@ const unlistedRecipientsBatch = 1000
 
 // newestEventBeforeSQL is the newest event created before $1, through events_created_at, at which
 // each statement of DeleteUnlistedRecipients stops, so a pass with nothing to delete reads no row
-// of the events created since.
+// of the events created since. An event created before $1 whose id came later, its transaction
+// having started before another's and inserted after it, keeps its rows and its mark until the
+// newest event created before a later pass's $1 has a higher id, which can wait for the next event
+// appended after that insert, and on an idle database has no bound; since each statement also
+// requires created_at before $1, the bound deletes nothing early.
 const newestEventBeforeSQL = `select id from events where created_at < $1 order by created_at desc, id desc limit 1`
 
 // DeleteUnlistedRecipients deletes, unlistedRecipientsBatch rows a statement, the event_recipients

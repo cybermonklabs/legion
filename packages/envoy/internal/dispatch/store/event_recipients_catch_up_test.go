@@ -1,7 +1,6 @@
 package store_test
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -9,7 +8,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -26,14 +24,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-type catchUpOptions struct {
-	Batch      int
-	Margin     time.Duration
-	AfterBatch func()
-}
-
-const catchUpMargin = 100 * time.Millisecond
-
 func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 	t.Parallel()
 
@@ -48,7 +38,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 			anIntentSubject(),
 			contracts.RoleTopicPrefix+"reviewer")
 		pastTheCatchUpMargin(t, database, published)
-		passOn(t, database, catchUpOptions{})
+		passOn(t, database)
 		requirePublishedRows(t, database, event.ID, "session-a", "session-b")
 	})
 
@@ -56,11 +46,11 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		t.Parallel()
 		database := catchUpDatabase(t)
 		event := aPersonsComment(t, database)
-		passOn(t, database, catchUpOptions{})
+		passOn(t, database)
 		requireNoRows(t, database, event.ID, "after a pass before its publish")
 		published := publishAsAnOlderOutbox(t, database, event.ID, contracts.LegacyAgentSubject("session-a"))
 		pastTheCatchUpMargin(t, database, published)
-		passOn(t, database, catchUpOptions{})
+		passOn(t, database)
 		requirePublishedRows(t, database, event.ID, "session-a")
 	})
 
@@ -69,12 +59,12 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		database := catchUpDatabase(t)
 		event := aPersonsComment(t, database)
 		recordSubjects(t, database, event.ID, contracts.LegacyAgentSubject("session-a"))
-		passOn(t, database, catchUpOptions{})
+		passOn(t, database)
 		recordSubjects(t, database, event.ID, contracts.LegacyAgentSubject("session-a"), contracts.LegacyAgentSubject("session-b"))
 		published := publishAsAnOlderOutbox(t, database, event.ID,
 			contracts.LegacyAgentSubject("session-a"), contracts.LegacyAgentSubject("session-b"))
 		pastTheCatchUpMargin(t, database, published)
-		passOn(t, database, catchUpOptions{})
+		passOn(t, database)
 		requirePublishedRows(t, database, event.ID, "session-a", "session-b")
 	})
 
@@ -87,7 +77,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		open, start := beginOpenTransaction(t, database)
 		publishIn(t, open, event.ID, contracts.LegacyAgentSubject("session-b"))
 		pastTheCatchUpMargin(t, database, start)
-		passOn(t, database, catchUpOptions{})
+		passOn(t, database)
 		requirePublishedRows(t, database, earlier.ID, "session-a")
 		requireNoRows(t, database, event.ID, "while its publish is open")
 		at, eventID := catchUpCursor(t, database)
@@ -97,7 +87,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		if err := open.Commit(t.Context()); err != nil {
 			t.Fatalf("commit the open publish: %v", err)
 		}
-		passOn(t, database, catchUpOptions{})
+		passOn(t, database)
 		requirePublishedRows(t, database, event.ID, "session-b")
 	})
 
@@ -107,7 +97,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		event := aPersonsComment(t, database)
 		recordSubjects(t, database, event.ID,
 			contracts.DispatchIssueSubject("TT", "T-1", event.Type), contracts.LegacyAgentSubject("session-a"))
-		passOn(t, database, catchUpOptions{})
+		passOn(t, database)
 		requirePublishedRows(t, database, event.ID, "session-a")
 	})
 
@@ -118,11 +108,11 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		published := publishAsAnOlderOutbox(t, database, event.ID,
 			contracts.DispatchIssueSubject("TT", "T-1", event.Type), anIntentSubject())
 		pastTheCatchUpMargin(t, database, published)
-		if first := passOn(t, database, catchUpOptions{}); first.Read != 1 || first.Written != 0 {
+		if first := passOn(t, database); first.Read != 1 || first.Written != 0 {
 			t.Fatalf("the first pass read %d events and wrote %d rows; want the one event read and no row", first.Read, first.Written)
 		}
 		requireNoRows(t, database, event.ID, "after a pass")
-		if second := passOn(t, database, catchUpOptions{}); second.Read != 0 {
+		if second := passOn(t, database); second.Read != 0 {
 			t.Fatalf("the next pass read %d events; want none, the cursor having passed the event", second.Read)
 		}
 	})
@@ -142,7 +132,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		results := make(chan passResult, 2)
 		for _, db := range []*store.Store{database, storetest.SecondProcess(t, database)} {
 			go func() {
-				pass, err := runPass(t.Context(), db, catchUpOptions{})
+				pass, err := runPass(t.Context(), db)
 				results <- passResult{pass, err}
 			}()
 		}
@@ -168,84 +158,79 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		held := aPersonsComment(t, database)
 		open, start := beginOpenTransaction(t, database)
 		publishIn(t, open, held.ID, contracts.LegacyAgentSubject("session-held"))
-		first := aPersonsComment(t, database)
-		publishAsAnOlderOutbox(t, database, first.ID, contracts.LegacyAgentSubject("session-a"))
-		second := aPersonsComment(t, database)
-		published := publishAsAnOlderOutbox(t, database, second.ID, contracts.LegacyAgentSubject("session-b"))
+		ids, published := publishedPersonsComments(t, database, store.RecipientsCatchUpBatchForTest+1, "session-a")
+		writing := holdPublishedRow(t, database, ids[0], "session-a")
 		pastTheCatchUpMargin(t, database, published)
 
-		observer := storetest.SecondProcess(t, database)
-		var batches int
-		var commitErr error
-		var afterFirst map[int64][]storetest.RecipientRow
-		pass := passOn(t, database, catchUpOptions{Batch: 1, AfterBatch: func() {
-			batches++
-			switch batches {
-			case 1:
-				commitErr = open.Commit(context.Background())
-			case 2:
-				afterFirst = storetest.ReadRecipientRows(t, observer, []int64{first.ID, second.ID})
-			}
-		}})
-		if commitErr != nil {
-			t.Fatalf("commit the open publish after the first batch: %v", commitErr)
+		done := make(chan passResult, 1)
+		go func() {
+			pass, err := runPass(t.Context(), database)
+			done <- passResult{pass, err}
+		}()
+		awaitALockWait(t, database, "transactionid", "the first batch's write to wait for the held row")
+		between, _ := beginOpenTransaction(t, database)
+		locked := make(chan error, 1)
+		go func() {
+			_, err := between.Exec(context.Background(), `select pg_advisory_xact_lock(hashtext('dispatch-recipients-catch-up'), 0)`)
+			locked <- err
+		}()
+		awaitALockWait(t, database, "advisory", "the pass's lock to be asked for behind the first batch")
+		if err := writing.Rollback(t.Context()); err != nil {
+			t.Fatalf("let the first batch's write go on: %v", err)
 		}
-		if len(afterFirst[first.ID]) == 0 || len(afterFirst[second.ID]) != 0 {
-			t.Fatalf("after the first batch event %d holds %+v and event %d holds %+v; want the first batch to have read event %d alone",
-				first.ID, afterFirst[first.ID], second.ID, afterFirst[second.ID], first.ID)
+		if err := testwait.Receive(t, "the pass's lock between the two batches", locked); err != nil {
+			t.Fatalf("take the pass's lock between the two batches: %v", err)
 		}
-		if pass.Read != 2 {
-			t.Fatalf("the pass read %d events; want the two committed before it", pass.Read)
+		awaitALockWait(t, database, "advisory", "the second batch to wait for the pass's lock")
+		last, after := ids[len(ids)-2], ids[len(ids)-1]
+		afterFirst := storetest.ReadRecipientRows(t, database, []int64{last, after})
+		if len(afterFirst[last]) == 0 || len(afterFirst[after]) != 0 {
+			t.Fatalf("after the first batch event %d holds %+v and event %d holds %+v; want the first batch to have read up to event %d and no further",
+				last, afterFirst[last], after, afterFirst[after], last)
 		}
-		requirePublishedRows(t, database, first.ID, "session-a")
-		requirePublishedRows(t, database, second.ID, "session-b")
+		if err := open.Commit(t.Context()); err != nil {
+			t.Fatalf("commit the open publish between the two batches: %v", err)
+		}
+		if err := between.Rollback(t.Context()); err != nil {
+			t.Fatalf("let the second batch take the pass's lock: %v", err)
+		}
+		result := testwait.Receive(t, "the pass", done)
+		if result.err != nil {
+			t.Fatalf("the pass: %v", result.err)
+		}
+		if result.pass.Read != int64(len(ids)) {
+			t.Fatalf("the pass read %d events; want the %d committed before it", result.pass.Read, len(ids))
+		}
+		requireEachPublishedRow(t, database, ids, "session-a")
 		requireNoRows(t, database, held.ID, "after the pass its publish committed in")
 		if at, eventID := catchUpCursor(t, database); at != nil && !at.Before(start) {
 			t.Fatalf("the cursor is at %s, event %d; want none, or one below the open publish's start %s", at, *eventID, start)
 		}
-		passOn(t, database, catchUpOptions{})
+		passOn(t, database)
 		requirePublishedRows(t, database, held.ID, "session-held")
 	})
 
 	t.Run("a second process's pass from no cursor reads from the cursor the first moved", func(t *testing.T) {
 		t.Parallel()
 		database := catchUpDatabase(t)
-		var ids []int64
-		var published time.Time
-		for range 3 {
-			event := aPersonsComment(t, database)
-			published = publishAsAnOlderOutbox(t, database, event.ID, contracts.LegacyAgentSubject("session-a"))
-			ids = append(ids, event.ID)
-		}
+		ids, published := publishedPersonsComments(t, database, store.RecipientsCatchUpBatchForTest+1, "session-a")
+		writing := holdPublishedRow(t, database, ids[0], "session-a")
 		pastTheCatchUpMargin(t, database, published)
-		held, release := make(chan struct{}), make(chan struct{})
-		releaseFirst := sync.OnceFunc(func() { close(release) })
-		t.Cleanup(releaseFirst)
-		holdFirstBatch := sync.OnceFunc(func() {
-			close(held)
-			<-release
-		})
 		firstDone, secondDone := make(chan passResult, 1), make(chan passResult, 1)
 		go func() {
-			pass, err := runPass(t.Context(), database, catchUpOptions{Batch: 1, AfterBatch: holdFirstBatch})
+			pass, err := runPass(t.Context(), database)
 			firstDone <- passResult{pass, err}
 		}()
-		testwait.Receive(t, "the first pass holding its first batch open", held)
+		awaitALockWait(t, database, "transactionid", "the first pass's first batch to wait for the held row")
 		other := storetest.SecondProcess(t, database)
 		go func() {
-			pass, err := runPass(t.Context(), other, catchUpOptions{})
+			pass, err := runPass(t.Context(), other)
 			secondDone <- passResult{pass, err}
 		}()
-		testwait.Until(t, "the second pass waiting for the first's batch", func() (struct{}, bool) {
-			var waiting bool
-			if err := database.Pool.QueryRow(t.Context(), `
-				select exists (select from pg_stat_activity where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+`)
-			`).Scan(&waiting); err != nil {
-				t.Fatalf("read whether a backend waits on an advisory lock: %v", err)
-			}
-			return struct{}{}, waiting
-		})
-		releaseFirst()
+		awaitALockWait(t, database, "advisory", "the second pass to wait for the first's batch")
+		if err := writing.Rollback(t.Context()); err != nil {
+			t.Fatalf("let the first batch's write go on: %v", err)
+		}
 		first := testwait.Receive(t, "the first pass", firstDone)
 		second := testwait.Receive(t, "the second pass", secondDone)
 		if first.err != nil || second.err != nil {
@@ -255,9 +240,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 			t.Fatalf("the first pass read %d events and the second %d; want the %d events read once, the second from the cursor the first's first batch moved",
 				first.pass.Read, second.pass.Read, len(ids))
 		}
-		for _, id := range ids {
-			requirePublishedRows(t, database, id, "session-a")
-		}
+		requireEachPublishedRow(t, database, ids, "session-a")
 	})
 
 	t.Run("a marked event an older outbox published keeps its rows and gains one for a session they do not name", func(t *testing.T) {
@@ -273,7 +256,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 			contracts.DispatchIssueSubject("TT", "T-1", event.Type),
 			contracts.LegacyAgentSubject("session-route"), contracts.LegacyAgentSubject("session-other"))
 		pastTheCatchUpMargin(t, database, published)
-		passOn(t, database, catchUpOptions{})
+		passOn(t, database)
 		var got []storetest.RecipientRow
 		for _, row := range storetest.ReadRecipientRows(t, database, []int64{event.ID})[event.ID] {
 			if row.Reason == "published" {
@@ -299,13 +282,13 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 			published = publishAsAnOlderOutbox(t, database, event.ID, contracts.LegacyAgentSubject("session-a"))
 		}
 		pastTheCatchUpMargin(t, database, published)
-		if first := passOn(t, database, catchUpOptions{}); first.Read != 2 {
+		if first := passOn(t, database); first.Read != 2 {
 			t.Fatalf("the first boot's pass read %d events; want both", first.Read)
 		}
 		if at, _ := catchUpCursor(t, database); at == nil {
 			t.Fatal("the first boot's pass left no cursor")
 		}
-		if later := passOn(t, storetest.SecondProcess(t, database), catchUpOptions{}); later.Read != 0 {
+		if later := passOn(t, storetest.SecondProcess(t, database)); later.Read != 0 {
 			t.Fatalf("a later boot's pass read %d events; want none, both below the cursor", later.Read)
 		}
 	})
@@ -356,7 +339,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 			t.Fatalf("the reader reads the writer's transaction start %s; want it hidden", shown)
 		}
 		pastTheCatchUpMargin(t, database, beforeAt)
-		boot := passOn(t, asReader, catchUpOptions{})
+		boot := passOn(t, asReader)
 		if !boot.Hidden || !boot.Bound.IsZero() {
 			t.Fatalf("the boot's pass reports the bound %s, a hidden start: %t; want no bound for the hidden start", boot.Bound, boot.Hidden)
 		}
@@ -365,14 +348,14 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 			t.Fatalf("the boot's pass left a cursor at %s; want none while it computes no bound", at)
 		}
 
-		if quiet := passOn(t, asReader, catchUpOptions{}); !quiet.Hidden || quiet.Read != 0 {
+		if quiet := passOn(t, asReader); !quiet.Hidden || quiet.Read != 0 {
 			t.Fatalf("the first later pass read %d events, a hidden start: %t; want none read above the boot's read, under the hidden start", quiet.Read, quiet.Hidden)
 		}
 
 		seen := aPersonsComment(t, database)
 		publishing, publishStart := beginOpenTransaction(t, asOlder)
 		publishIn(t, publishing, seen.ID, contracts.LegacyAgentSubject("session-seen"))
-		if across := passOn(t, asReader, catchUpOptions{}); !across.Hidden {
+		if across := passOn(t, asReader); !across.Hidden {
 			t.Fatal("the pass across the older process's open publish computed a bound; want the hidden start to stop it")
 		}
 		requireNoRows(t, database, seen.ID, "while its publish is open")
@@ -380,7 +363,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 			t.Fatalf("commit the older process's publish: %v", err)
 		}
 		pastTheCatchUpMargin(t, database, publishStart)
-		if after := passOn(t, asReader, catchUpOptions{}); after.Read != 1 {
+		if after := passOn(t, asReader); after.Read != 1 {
 			t.Fatalf("the pass after the older process's publish committed read %d events; want that one, above the read end its open start held back", after.Read)
 		}
 		requirePublishedRows(t, database, seen.ID, "session-seen")
@@ -389,13 +372,13 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		lateTx, lateStart := beginOpenTransaction(t, asWriter)
 		publishIn(t, lateTx, late.ID, contracts.LegacyAgentSubject("session-late"))
 		pastTheCatchUpMargin(t, database, lateStart)
-		if met := passOn(t, asReader, catchUpOptions{}); !met.Hidden {
+		if met := passOn(t, asReader); !met.Hidden {
 			t.Fatal("the pass over the hidden publish computed a bound; want the hidden starts to stop it")
 		}
 		if err := lateTx.Commit(ctx); err != nil {
 			t.Fatalf("commit the hidden publish: %v", err)
 		}
-		if missed := passOn(t, asReader, catchUpOptions{}); !missed.Hidden || missed.Read != 0 {
+		if missed := passOn(t, asReader); !missed.Hidden || missed.Read != 0 {
 			t.Fatalf("the pass after a hidden publish below the last read's end read %d events, a hidden start: %t; want none, under the hidden start",
 				missed.Read, missed.Hidden)
 		}
@@ -404,7 +387,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		if err := hidden.Rollback(ctx); err != nil {
 			t.Fatalf("end the hidden transaction: %v", err)
 		}
-		bounded := passOn(t, asReader, catchUpOptions{})
+		bounded := passOn(t, asReader)
 		if bounded.Hidden || bounded.Bound.IsZero() || bounded.Read != 3 {
 			t.Fatalf("the first pass past the hidden start read %d events, the bound %s, a hidden start: %t; want every one of the 3 published events read under a bound",
 				bounded.Read, bounded.Bound, bounded.Hidden)
@@ -413,7 +396,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		if at, _ := catchUpCursor(t, database); at == nil {
 			t.Fatal("the first pass that computed a bound left no cursor")
 		}
-		if resting := passOn(t, asReader, catchUpOptions{}); resting.Read != 0 {
+		if resting := passOn(t, asReader); resting.Read != 0 {
 			t.Fatalf("the pass after the cursor was set read %d events; want none below it", resting.Read)
 		}
 	})
@@ -423,7 +406,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		database := catchUpDatabase(t)
 		ctx := t.Context()
 		open, _ := beginOpenTransaction(t, database)
-		passOn(t, database, catchUpOptions{})
+		passOn(t, database)
 
 		acrossTheMove := aPersonsComment(t, database)
 		publishAsAnOlderOutbox(t, database, acrossTheMove.ID, contracts.LegacyAgentSubject("session-a"))
@@ -435,7 +418,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 			t.Fatalf("end the transaction open across the move: %v", err)
 		}
 
-		passOn(t, database, catchUpOptions{})
+		passOn(t, database)
 		goneLive := aPersonsComment(t, database)
 		publishAsAnOlderOutbox(t, database, goneLive.ID, contracts.LegacyAgentSubject("session-b"))
 		passUntil(t, database, "the rows of a publish of a process that went live after the move", func() bool {
@@ -474,13 +457,13 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 			published = publishAsAnOlderOutbox(t, database, event.ID, contracts.LegacyAgentSubject("session-a"))
 		}
 		pastTheCatchUpMargin(t, database, published)
-		if first := passOn(t, database, catchUpOptions{}); first.Read != 2 {
+		if first := passOn(t, database); first.Read != 2 {
 			t.Fatalf("the first pass read %d events; want both", first.Read)
 		}
 		if at, _ := catchUpCursor(t, database); at == nil {
 			t.Fatal("the first pass left no cursor")
 		}
-		if quiet := passOn(t, database, catchUpOptions{}); quiet.Read != 0 {
+		if quiet := passOn(t, database); quiet.Read != 0 {
 			t.Fatalf("a pass with nothing new read %d events; want none below the cursor", quiet.Read)
 		}
 	})
@@ -505,7 +488,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		last := aPersonsComment(t, database)
 		published := publishAsAnOlderOutbox(t, database, last.ID, contracts.LegacyAgentSubject("session-c"))
 		pastTheCatchUpMargin(t, database, published)
-		passOn(t, database, catchUpOptions{})
+		passOn(t, database)
 		requirePublishedRows(t, database, good.ID, "session-a")
 		requireNoRows(t, database, nullSubject.ID, "for a null subject")
 		requireNoRows(t, database, endless.ID, "for an event with no finite time")
@@ -524,7 +507,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		published := publishAsAnOlderOutbox(t, database, event.ID,
 			contracts.LegacyAgentSubject(pastBound), contracts.LegacyAgentSubject(atBound))
 		pastTheCatchUpMargin(t, database, published)
-		passOn(t, database, catchUpOptions{})
+		passOn(t, database)
 		requirePublishedRows(t, database, event.ID, atBound)
 	})
 }
@@ -534,25 +517,23 @@ type passResult struct {
 	err  error
 }
 
-func passOn(t *testing.T, db *store.Store, opts catchUpOptions) store.CatchUp {
+func passOn(t *testing.T, db *store.Store) store.CatchUp {
 	t.Helper()
-	pass, err := runPass(t.Context(), db, opts)
+	pass, err := runPass(t.Context(), db)
 	if err != nil {
 		t.Fatalf("a catch-up pass: %v", err)
 	}
 	return pass
 }
 
-func runPass(ctx context.Context, db *store.Store, opts catchUpOptions) (store.CatchUp, error) {
-	db.RecipientsCatchUpBatch, db.RecipientsCatchUpMargin = opts.Batch, cmp.Or(opts.Margin, catchUpMargin)
-	db.RecipientsCatchUpAfterBatch = opts.AfterBatch
+func runPass(ctx context.Context, db *store.Store) (store.CatchUp, error) {
 	return db.CatchUpRecipients(ctx, model.PersonWordsEventTypesSQL)
 }
 
 func passUntil(t *testing.T, db *store.Store, what string, holds func() bool) {
 	t.Helper()
 	testwait.Until(t, what, func() (struct{}, bool) {
-		passOn(t, db, catchUpOptions{})
+		passOn(t, db)
 		return struct{}{}, holds()
 	})
 }
@@ -607,6 +588,53 @@ func publishAsAnOlderOutbox(t *testing.T, database *store.Store, eventID int64, 
 	return published
 }
 
+func publishedPersonsComments(t *testing.T, database *store.Store, n int, session string) ([]int64, time.Time) {
+	t.Helper()
+	var ids []int64
+	var published time.Time
+	if err := database.Pool.QueryRow(t.Context(), `
+		with appended as (
+			insert into events (issue_key, seq, type, actor, payload, notify, published_at, published_destinations)
+			select i.key, i.last_seq + n, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', gen_random_uuid()::text), true,
+			       now(), array[$3::text]
+			  from issues i, generate_series(1, $2::int) n
+			 where i.key = $1
+			returning id, seq, published_at
+		), owner as (
+			update issues set last_seq = (select max(seq) from appended) where key = $1
+		)
+		select array_agg(id order by id), max(published_at) from appended
+	`, "T-1", n, contracts.LegacyAgentSubject(session)).Scan(&ids, &published); err != nil {
+		t.Fatalf("insert %d person's comments on T-1 published to %s: %v", n, session, err)
+	}
+	return ids, published
+}
+
+func holdPublishedRow(t *testing.T, database *store.Store, eventID int64, session string) pgx.Tx {
+	t.Helper()
+	tx, _ := beginOpenTransaction(t, database)
+	if _, err := tx.Exec(t.Context(), `
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select id, 'session', $2, 'published', 1, true, false, created_at from events where id = $1
+	`, eventID, session); err != nil {
+		t.Fatalf("hold event %d's row for %s in an open transaction: %v", eventID, session, err)
+	}
+	return tx
+}
+
+func awaitALockWait(t *testing.T, database *store.Store, locktype, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (struct{}, bool) {
+		var waiting bool
+		if err := database.Pool.QueryRow(t.Context(), `
+			select exists (select from pg_stat_activity where datname = current_database() and `+lockwaittest.WaitingOn(locktype)+`)
+		`).Scan(&waiting); err != nil {
+			t.Fatalf("read whether a backend waits on a %s lock: %v", locktype, err)
+		}
+		return struct{}{}, waiting
+	})
+}
+
 func publishIn(t *testing.T, tx pgx.Tx, eventID int64, subjects ...string) {
 	t.Helper()
 	if _, err := tx.Exec(t.Context(), `
@@ -641,7 +669,7 @@ func beginOpenTransaction(t *testing.T, database *store.Store) (pgx.Tx, time.Tim
 
 func pastTheCatchUpMargin(t *testing.T, database *store.Store, at time.Time) {
 	t.Helper()
-	past := at.Add(catchUpMargin * 11 / 10)
+	past := at.Add(store.RecipientsCatchUpMargin * 11 / 10)
 	testwait.Until(t, fmt.Sprintf("the database's clock to pass %s", past.Format(time.RFC3339Nano)), func() (time.Time, bool) {
 		var now time.Time
 		if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&now); err != nil {
@@ -676,6 +704,16 @@ func requirePublishedRows(t *testing.T, database *store.Store, eventID int64, se
 	}
 	if !slices.Equal(got, sessions) {
 		t.Fatalf("event %d's rows name %v; want %v", eventID, got, sessions)
+	}
+}
+
+func requireEachPublishedRow(t *testing.T, database *store.Store, ids []int64, session string) {
+	t.Helper()
+	rows := storetest.ReadRecipientRows(t, database, ids)
+	for _, id := range ids {
+		if got := rows[id]; len(got) != 1 || got[0].Kind != "session" || got[0].Addressee != session || got[0].Reason != "published" || got[0].AtCommit || !got[0].PersonWords {
+			t.Fatalf("event %d holds the rows %+v; want one session's published row of a person's words for %s, not written at the commit", id, got, session)
+		}
 	}
 }
 
