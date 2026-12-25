@@ -47,23 +47,29 @@ function liveHolderOf(
 export function useSendToAgentOffer({
   block,
   issue,
+  offered,
   send = sendToAgent,
   words,
 }: {
   readonly block: string | undefined;
   readonly issue: string | undefined;
+  readonly offered: boolean;
   readonly send?: SendToAgent;
   readonly words: string;
 }): Offer | undefined {
   const writes = useWrites();
-  const detail = useQuery({ ...issueQuery(issue), enabled: issue !== undefined && words !== "" });
-  const claim = detail.data?.claim;
-  const registry = useAgentRegistry({
-    sessions: claim?.actor.kind === "session" ? [claim.actor.id] : [],
+  const detail = useQuery({
+    ...issueQuery(issue),
+    enabled: offered && issue !== undefined && words !== "",
   });
+  const claim = detail.data?.claim;
+  const registry = useAgentRegistry(
+    { sessions: offered && claim?.actor.kind === "session" ? [claim.actor.id] : [] },
+    offered
+  );
   const text = useCachedAgentText();
   const [here, setState] = useWordsState<OfferState>(words);
-  const holder = liveHolderOf(detail.data, registry);
+  const holder = offered ? liveHolderOf(detail.data, registry) : undefined;
   if (issue === undefined || words === "" || (holder === undefined && here === undefined)) {
     return undefined;
   }
