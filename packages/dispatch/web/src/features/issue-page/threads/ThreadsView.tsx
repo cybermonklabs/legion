@@ -17,6 +17,7 @@ import { ANSWER_LINES, EMPTY_STATE_LINES, PRESET_NAMES, THREADS_WORDS } from "..
 import type { SlotProps } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { NewThread } from "./NewThread";
+import { HANDOFF_PARAM, HandoffLinks, ThreadHandoff } from "./ThreadHandoffs";
 import { ThreadList, useThreadLists } from "./ThreadList";
 import { OpenedRecord } from "./ThreadRecord";
 import { focusedEntry, recordChoice } from "./thread-address";
@@ -33,14 +34,28 @@ interface DrawnRecord {
 export function ThreadsView({
   addressActs,
   issue,
+  issueTab = false,
   route,
-}: SlotProps & { readonly addressActs?: RefObject<AbortController | undefined> }): ReactNode {
+}: SlotProps & {
+  readonly addressActs?: RefObject<AbortController | undefined>;
+  readonly issueTab?: boolean;
+}): ReactNode {
   const { hash, search, state } = useLocation();
   const navigate = useNavigate();
   const { record } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
+  const handoffId =
+    issueTab && record === undefined
+      ? (new URLSearchParams(search).get(HANDOFF_PARAM) ?? undefined)
+      : undefined;
   const wide = useMediaQuery(SIDE_BY_SIDE_QUERY);
   const lists = useThreadLists(issue);
   const [newThread, setNewThread] = useState(false);
+  const [handoffsOpen, setHandoffsOpen] = useState(false);
+  const [drawnHandoff, setDrawnHandoff] = useState(handoffId);
+  if (drawnHandoff !== handoffId) {
+    setDrawnHandoff(handoffId);
+    if (handoffId !== undefined) setNewThread(false);
+  }
   const [drawnRecord, setDrawnRecord] = useState(record);
   const [placing, setPlacing] = useState(record);
   if (drawnRecord !== record) {
@@ -83,7 +98,8 @@ export function ThreadsView({
     const under = recordChoice(opened, issue.project);
     if (!drawn && under !== lists.choice) lists.choose(under);
   }
-  const open = record !== undefined || newThread;
+  const hasAddress = record !== undefined || handoffId !== undefined;
+  const open = hasAddress || newThread;
   const human = useIsHuman({ freshness: EVENT_FRESH });
   const [marking, setMarking] = useState(false);
   if (opened !== undefined && !marking) setMarking(true);
@@ -100,7 +116,7 @@ export function ThreadsView({
       label: THREADS_WORDS.close_record,
       palette: false,
       run: () => navigate(listPath),
-      when: () => record !== undefined,
+      when: () => hasAddress,
     },
   ]);
 
@@ -111,7 +127,7 @@ export function ThreadsView({
           className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
           onClick={() => {
             setNewThread(false);
-            if (record !== undefined) navigate(listPath);
+            if (hasAddress) navigate(listPath);
           }}
           type="button"
           {...pageChrome}
@@ -119,7 +135,9 @@ export function ThreadsView({
           {THREADS_WORDS.back_to_list}
         </button>
       )}
-      {record !== undefined ? (
+      {handoffId !== undefined ? (
+        <ThreadHandoff addressActs={addressActs} handoffId={handoffId} issueKey={issue.key} />
+      ) : record !== undefined ? (
         opened !== undefined ? (
           <OpenedRecord
             focus={focusedEntry(state)}
@@ -167,9 +185,12 @@ export function ThreadsView({
             lists={lists}
             onNewThread={() => {
               setNewThread(true);
-              if (record !== undefined) navigate(listPath);
+              if (hasAddress) navigate(listPath);
             }}
           />
+          {issueTab ? (
+            <HandoffLinks issueKey={issue.key} onToggle={setHandoffsOpen} open={handoffsOpen} />
+          ) : null}
         </div>
       ) : null}
       {wide || open ? main : null}
