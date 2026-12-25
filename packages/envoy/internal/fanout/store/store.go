@@ -114,8 +114,8 @@
 // stream through an epoch's consumer and the head key it came from; a delete or purge marker is
 // none. The epoch a head belongs to is the one whose consumer its header names, and the owner
 // knows each epoch up to the one catch-up's rule gives it at its activation (ReadContextEpoch), 0
-// read as the first; a head of an epoch it does not know has it read the rule again, and holds its
-// source until the rule gives that epoch. A context's scope, read_only and projects come from
+// read as the first; an unknown epoch makes the adapter reread the rule and holds only the head's
+// session until the epoch is known. A context's scope, read_only and projects come from
 // its authority parts, which carry no approve-only flag, since the context id hashes none, so a
 // context's scope is never approve-only. The state the owner keeps of a context in envoy_fanout
 // (ContextStateValue) holds its topics by digest and its authority by the count of its parts,
