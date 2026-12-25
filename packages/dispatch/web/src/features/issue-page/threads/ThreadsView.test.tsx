@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { CommentThreadPage } from "@legion/contracts";
+import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -148,18 +148,21 @@ describe("load, failure, an older build and empty", () => {
     }
   });
 
-  test("a route that fails draws the page's failed-read line with Retry, which reads that route again", async () => {
+  test("a route that fails draws the page's failed-read line with Retry over the rows of the routes that answered, and Retry reads that route again", async () => {
     const window = stubWindow(DESKTOP_WIDTH);
     let lost = true;
     let messageReads = 0;
+    const retried = Promise.withResolvers<void>();
     answerThreads();
     answerRequests(
-      http.get("/api/v1/issues/:key/messages", ({ request }) => {
+      http.get("/api/v1/issues/:key/messages", async ({ request }) => {
         if (new URL(request.url).searchParams.get("person") === "none") {
           return Response.json(messagesNoneAuthorBody);
         }
         messageReads += 1;
-        return lost ? Response.error() : Response.json(messagesInBody);
+        if (lost) return Response.error();
+        await retried.promise;
+        return Response.json(messagesInBody);
       })
     );
     const client = signedInAsReader(
@@ -169,18 +172,57 @@ describe("load, failure, an older build and empty", () => {
     try {
       await screen.findByText(ANSWER_LINES.threads_unreadable);
       await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
-      expect(rows().length, "All drew rows with the messages' page failed").toBe(0);
+      const comments = commentsInBody as unknown as CommentThreadPage;
+      const asks = asksThreadBody as unknown as AskThreadPage;
+      const messages = messagesInBody as unknown as MessageThreadPage;
+      const answeredPosts = new Set([
+        ...(comments.threads ?? []).flatMap((row) => [
+          row.comment.id,
+          ...(row.replies ?? []).map((reply) => reply.id),
+        ]),
+        ...(asks.threads ?? []).flatMap((row) => [
+          row.id,
+          ...(row.thread?.replies ?? []).map((reply) => reply.id),
+        ]),
+      ]);
+      const messagePosts = new Set(
+        (messages.threads ?? []).flatMap((row) => [
+          row.message.id,
+          ...(row.replies ?? []).map((reply) => reply.id),
+        ])
+      );
+      const drawnIds = () => [...rows()].map((row) => row.getAttribute("data-thread-row") ?? "");
+      expect(drawnIds(), "All drew no page of the routes that answered").toHaveLength(20);
+      expect(
+        drawnIds().filter((id) => !answeredPosts.has(id) || messagePosts.has(id)),
+        "All drew a row that no answered route holds"
+      ).toEqual([]);
       expect(
         screen.queryByText(EMPTY_STATE_LINES.threads),
         "All drew its empty line with a read failed"
       ).toBeNull();
       const before = messageReads;
+      const surviving = drawnIds();
       lost = false;
       await userEvent.setup().click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
-      await waitFor(() => expect(rows().length, "Retry drew no row").toBe(20));
+      await waitFor(() =>
+        expect(messageReads, "Retry did not read the messages' page once more").toBe(before + 1)
+      );
+      expect(drawnIds(), "the rows of the routes that answered left while Retry was out").toEqual(
+        surviving
+      );
+      await act(async () => retried.resolve());
+      await waitFor(() =>
+        expect(
+          drawnIds().some((id) => messagePosts.has(id)),
+          "Retry did not draw the messages' rows among the rows"
+        ).toBe(true)
+      );
+      expect(drawnIds()).toHaveLength(20);
       expect(messageReads, "Retry did not read the messages' page once more").toBe(before + 1);
       expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
     } finally {
+      retried.resolve();
       drawn.done();
       window.restore();
     }

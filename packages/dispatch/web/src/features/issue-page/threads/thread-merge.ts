@@ -3,12 +3,22 @@ import type { AskThreadRow, CommentThreadRow, MessageThreadRow } from "@legion/c
 import { compareTimestamps } from "../../../lib/timestamps";
 import { isViewer } from "../../refs/actor";
 import { THREADS_PAGE } from "./thread-reads";
-import { type ThreadRecord, threadRecords } from "./thread-records";
+import { type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 
 export interface ThreadPage {
   readonly threads: readonly (AskThreadRow | CommentThreadRow | MessageThreadRow)[] | null;
   readonly before: string | null;
   readonly remaining: number;
+}
+
+const recordsOfSource = new WeakMap<ThreadSource, readonly ThreadRecord[]>();
+
+export function recordsOf(source: ThreadSource): readonly ThreadRecord[] {
+  const held = recordsOfSource.get(source);
+  if (held !== undefined) return held;
+  const records = threadRecords(source);
+  recordsOfSource.set(source, records);
+  return records;
 }
 
 export interface MergedRows {
@@ -36,7 +46,7 @@ export function mergeThreads({
   const rows: Row[] = [];
   for (const [route, pages] of routes.entries()) {
     for (const source of pages.flatMap((page) => page.threads ?? [])) {
-      for (const record of threadRecords(source)) {
+      for (const record of recordsOf(source)) {
         if (mine === undefined || record.writes.some((write) => isViewer(write.author, mine))) {
           rows.push({ at: source.last_activity_at, record, route });
         }
