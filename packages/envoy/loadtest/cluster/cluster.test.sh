@@ -637,6 +637,10 @@ case $url in
     ;;
   */manifests/*)
     ref=${url##*/manifests/}
+    if [ "$ref" = "${FAKE_UNPUBLISHED_COMMIT:-}" ]; then
+      printf 'HTTP/2 404 \r\n\r\n'
+      exit 0
+    fi
     if [[ $ref == sha256:* ]]; then
       printf 'HTTP/2 200 \r\ndocker-content-digest: %s\r\n\r\n' "$ref"
     else
@@ -1349,8 +1353,11 @@ ln -s -- ../jq-stand-in "$bin/jq"
 hash -r
 
 reset_fake
-run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+FAKE_UNPUBLISHED_COMMIT="$commit_ok" run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 ((RC == 0)) || fail "up exited $RC"
+candidate_digest=$(printf '%s' "https://ghcr.io/v2/cybermonklabs/legion/envoy/manifests/test-$commit_ok" | sha256sum | cut -c1-64)
+grep -qF -- "ghcr.io/cybermonklabs/legion/envoy@sha256:$candidate_digest" "$fake/applied.yaml" ||
+  fail "up did not use the branch candidate's digest when the production tag was absent"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
 [ "$(jq -r '.data."holder-pod"' "$fake/lock.json")" = test-worker-0 ] || fail "the lock does not name this pod"
