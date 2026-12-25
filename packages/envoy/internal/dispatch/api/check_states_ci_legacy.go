@@ -30,6 +30,9 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 	if !needed {
 		return nil, nil, nil
 	}
+	if reader == nil {
+		return nil, nil, fmt.Errorf("read the listener CI record of %s at %s: no reader", head.repo, head.sha)
+	}
 	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
 	owner, repo, err := refs.SplitGitHubRepo(head.repo)
 	var states []cistore.State
@@ -42,7 +45,7 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 			expiries[number] = expiry
 		}
 	}
-	if err == nil && reader != nil {
+	if err == nil {
 		seen := make(map[int]bool, len(head.pullRequests))
 		for _, pr := range head.pullRequests {
 			if seen[pr.number] {

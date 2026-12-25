@@ -417,8 +417,8 @@ takes its priority from it, since their priority stays P0. The event is quiet: i
 shown it. The stream keeps it, so a reader that follows each issue's priority, such as the Legion
 daemon, reads it there.
 
-Dispatch appends one `check.state_changed` on an issue each time the settled state of one of its
-`before_merge` checks at a head changes.
+Dispatch appends one `check.state_changed` whenever the settled state or supporting result
+references of a `before_merge` check at a head change.
 A failed read of continuous integration (CI) leaves that check's last published state in place.
 If a check has no published state, a failed read leaves it without one. Events for other checks
 can still list it in the set. When repositories share the same commit, a failed read in one
