@@ -404,6 +404,7 @@ go_test(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workerevent",
         "//packages/envoy/dispatchbody",
+        "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/lockwaittest",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
