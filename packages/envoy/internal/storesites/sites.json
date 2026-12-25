@@ -340,6 +340,25 @@
   "sites": [
     {
       "package": "github.com/sjawhar/envoy/cmd/dispatch",
+      "function": "waitForLaterAfterReadiness",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValue",
+      "store": "KV_envoy_storeaudit_later",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "open",
+          "when": "after-readiness",
+          "by": "start"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/dispatch",
       "function": "runCIBackfill",
       "call": "(*github.com/sjawhar/envoy/internal/bus.Client).CIStreamInfo",
       "store": "ENVOY_CI_COPIES",
@@ -6592,6 +6611,18 @@
     }
   ],
   "stores": [
+    {
+      "name": "KV_envoy_storeaudit_later",
+      "needed_by": [
+        {
+          "process": "dispatch",
+          "settings": {}
+        }
+      ],
+      "maker": {
+        "kind": "row"
+      }
+    },
     {
       "name": "ENVOY_CI_COPIES",
       "needed_by": [

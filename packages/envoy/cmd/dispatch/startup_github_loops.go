@@ -102,6 +102,9 @@ func (startup *startupState) startGitHubLoops() func() {
 			}
 		}
 	}
+	if natsClient != nil {
+		waitForLaterAfterReadiness(natsClient, slog.Default())
+	}
 	mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls, periods.mergeStateReader)
 	if err != nil {
 		slog.Error("dispatch: open the merge-state reader", "error", err)
