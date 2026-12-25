@@ -1,3 +1,5 @@
+diff --git a/toolchain/private/zig_sdk.bzl b/toolchain/private/zig_sdk.bzl
+index c7b8129..c3e40e9 100644
 --- a/toolchain/private/zig_sdk.bzl
 +++ b/toolchain/private/zig_sdk.bzl
 @@ -1,12 +1,12 @@
@@ -20,9 +22,11 @@
  }
  
  # Zig >=0.14.1 names its release tarballs zig-{arch}-{os}-{version} (arch
+diff --git a/toolchain/zig-wrapper.zig b/toolchain/zig-wrapper.zig
+index 172b518..848b370 100644
 --- a/toolchain/zig-wrapper.zig
 +++ b/toolchain/zig-wrapper.zig
-@@ -55,7 +55,9 @@
+@@ -55,7 +55,9 @@ const std = @import("std");
  const fs = std.fs;
  const mem = std.mem;
  const process = std.process;
@@ -33,7 +37,7 @@
  const ArrayListUnmanaged = std.ArrayListUnmanaged;
  const sep = fs.path.sep_str;
  
-@@ -84,7 +86,7 @@
+@@ -84,7 +86,7 @@ const Action = enum {
  
  const ExecParams = struct {
      args: ArrayListUnmanaged([]const u8),
@@ -42,7 +46,7 @@
  };
  
  const ParseResults = union(Action) {
-@@ -109,51 +111,54 @@
+@@ -109,51 +111,54 @@ const RunMode = union(enum) {
      cc: []const u8, // cc -target <...>
  };
  
@@ -120,7 +124,7 @@
      std.debug.print(
          "error execing {s}: {s}\n",
          .{ params.args.items[0], @errorName(err) },
-@@ -163,12 +168,14 @@
+@@ -163,12 +168,14 @@ fn execUnix(arena: mem.Allocator, params: ExecParams) u8 {
  
  // argv_it is an object that has such method:
  //     fn next(self: *Self) ?[]const u8
@@ -137,7 +141,7 @@
  ) error{OutOfMemory}!ParseResults {
      const arg0 = argv_it.next() orelse
          return parseFatal(arena, "error: argv[0] cannot be null", .{});
-@@ -187,12 +194,13 @@
+@@ -187,12 +194,13 @@ fn parseArgs(
  
      const root = blk: {
          var dir = cwd.openDir(
@@ -153,7 +157,7 @@
              break :blk "external" ++ sep ++ "zig_sdk";
          } else |_| {}
  
-@@ -214,9 +222,6 @@
+@@ -214,9 +222,6 @@ fn parseArgs(
          &[_][]const u8{ root, "zig" ++ EXE },
      );
  
@@ -163,7 +167,7 @@
      const cache_dir = blk: {
          if (CACHE_DIR.len > 0) break :blk @as([]const u8, CACHE_DIR);
          if (builtin.os.tag == .windows) {
-@@ -250,7 +255,7 @@
+@@ -250,7 +255,7 @@ fn parseArgs(
      }
  
      // args is the path to the zig binary and args to it.
@@ -172,7 +176,7 @@
      try args.appendSlice(arena, &[_][]const u8{zig_exe});
  
      switch (run_mode) {
-@@ -285,7 +290,7 @@
+@@ -285,7 +290,7 @@ fn parseArgs(
      // lld does not handle the colon-link syntax (-l :filename or -l:filename).
      // Resolve such flags to full paths by searching the -L directories.
      if (run_mode == RunMode.cc)
@@ -181,7 +185,7 @@
  
      // Add -target as the last parameter. The wrapper should overwrite
      // the target specified by other tools calling the wrapper.
-@@ -306,10 +311,11 @@
+@@ -306,10 +311,11 @@ fn parseArgs(
  // by ":filename", resolve it to a full path by searching the -L directories.
  fn resolveColonLibraries(
      arena: mem.Allocator,
@@ -195,7 +199,7 @@
      var j: usize = 0;
      while (j < args.items.len) : (j += 1) {
          const arg = args.items[j];
-@@ -332,7 +338,7 @@
+@@ -332,7 +338,7 @@ fn resolveColonLibraries(
          const filename = next[1..];
          for (lib_paths.items) |lib_path| {
              const full_path = try fs.path.join(arena, &[_][]const u8{ lib_path, filename });
@@ -204,7 +208,7 @@
              args.items[i] = full_path;
              _ = args.orderedRemove(i + 1);
              break;
-@@ -426,8 +432,9 @@
+@@ -426,8 +432,9 @@ fn compareExec(
  test "zig-wrapper:parseArgs" {
      // not using testing.allocator, because parseArgs is designed to be used
      // with an arena.
@@ -215,7 +219,7 @@
  
      const tests = [_]struct {
          args: []const [:0]const u8,
-@@ -526,10 +533,11 @@
+@@ -526,10 +533,11 @@ test "zig-wrapper:parseArgs" {
          defer tmp.cleanup();
  
          if (tt.precreate_dir) |dir|
@@ -229,7 +233,7 @@
  
          switch (tt.want_result) {
              .err => |want_msg| try testing.expectEqualStrings(
-@@ -544,8 +552,9 @@
+@@ -544,8 +552,9 @@ test "zig-wrapper:parseArgs" {
  }
  
  test "zig-wrapper:cache dir override" {
@@ -240,7 +244,7 @@
  
      var tmp = testing.tmpDir(.{});
      defer tmp.cleanup();
-@@ -554,7 +563,8 @@
+@@ -554,7 +563,8 @@ test "zig-wrapper:cache dir override" {
          "tools" ++ sep ++ "x86_64-linux-musl" ++ sep ++ "c++" ++ EXE,
          "main.c",
      } };
