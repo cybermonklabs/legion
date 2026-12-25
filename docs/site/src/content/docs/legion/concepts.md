@@ -445,6 +445,11 @@ It sees a blocker in another project close only at its periodic turn's re-read:
 the first turn comes about a minute after the daemon starts,
 then one every `controller_wake_interval_seconds`, an hour by default.
 
+A phase worker's declared wait releases the issue's slot only when every step that takes work has a standing wait.
+The issue keeps its slot while another task has work, including a step whose start is not yet claimed.
+If such work appears after the issue released its slot, the issue takes a slot again.
+That task's start does not wait for another task's declared wait to end.
+
 By default, a `blocked_by` link holds an issue until its blocker is `done`.
 Enable `blocker_merge_ends_wait` only after the project records the removal of its deploy-only start holds.
 With the setting on, the daemon can also end the wait when a controller read confirms the blocker's merges.

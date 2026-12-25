@@ -191,6 +191,9 @@ The daemon is one pipeline, and each stage has one home:
   Each delayed end checks the declaration's id, so it never ends a later declaration.
   The lifecycle outbox delivers the time wake under tmux and Kubernetes alike.
   State, issue records and the CLI show each standing wait.
+  A declared wait belongs to one run.
+  The issue releases its admission slot only when every step that takes work has a standing wait.
+  Otherwise, releasing the slot would hold starts for tasks that are not waiting.
 
 - The roles of a prepared task share its branch's working copy.
   The reviewer reads the head and base recorded at launch, not the working copy's moving head.

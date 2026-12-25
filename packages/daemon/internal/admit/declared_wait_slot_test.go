@@ -83,3 +83,103 @@ func TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot(t *testing.T)
 		t.Fatalf("%s after its wait ended = phase %s, release mark %v; want implementing with the mark gone", waiter, back.Phase, back.ReleasedForWaitAt)
 	}
 }
+
+func TestAnIssueGivesItsSlotBackForDeclaredWaitsOnlyWhileNoTaskHasWork(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-52"
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	seedStarted(t, pool, key, phase.Implementing, nil)
+	seedMirror(t, pool, key, "in_progress")
+	tokens := []claim.Token{agentToken(t, key, "impl-a"), agentToken(t, key, "impl-b")}
+	inTx(t, pool, func(tx pgx.Tx) {
+		records := record.NewStore()
+		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+			Source: record.PlanSourceOwner, GivenBy: agentToken(t, key, claim.Agent(claim.RoleArchitect)), GivenAt: fixedNow}
+		place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+		var tasks []record.PlanTask
+		var steps []record.PlanStep
+		for _, task := range []string{"a", "b"} {
+			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
+				State: record.TaskRunning, Place: place})
+			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 1, Role: "implementer",
+				Type: "implementation", Agent: claim.Agent("impl-" + task)})
+		}
+		if err := replaceSeededPlan(context.Background(), tx, records, key, version, tasks, steps, phase.Implementing); err != nil {
+			t.Fatal(err)
+		}
+		for i, task := range tasks {
+			startStepRun(t, tx, records, key, 1, task.Task, place, tokens[i], record.RunEntry{Entry: 1}, fixedNow)
+		}
+	})
+	sessions := make([]string, len(tokens))
+	for i, token := range tokens {
+		seedStoredClaim(t, pool, key, key, token, claim.RoleImplementer, "idle", "")
+		sessions[i] = pnSession(t, pool, token)
+		markGivenEntry(t, pool, token, 1)
+	}
+	tick(t, pool, admission, "before-the-waits")
+	assertRowHolders(t, pool, key)
+
+	declare := func(worker int, id string) {
+		var run record.Run
+		inTx(t, pool, func(tx pgx.Tx) {
+			var found bool
+			var err error
+			run, found, err = record.NewStore().RunOfClaim(context.Background(), tx, key, 1, tokens[worker])
+			if err != nil || !found || run.Mark != record.RunOpen {
+				t.Fatalf("the run %s works = %+v (found %t, %v), want its open implementing run", tokens[worker], run, found, err)
+			}
+		})
+		pwApplied(t, pool, admission, "api", "wait-declared:"+id, intake.WaitDeclared{Run: run.Ref, Claim: tokens[worker],
+			Session: sessions[worker], ID: id, WaitingOn: ciWait, At: fixedNow, WakeAt: fixedNow.Add(time.Hour), TakenEntry: run.Entry.Entry})
+	}
+
+	declare(0, "wait-a")
+	assertRowHolders(t, pool, key)
+	if held := issue(t, pool, key); held.ReleasedForWaitAt != nil {
+		t.Fatalf("%s gave its slot back at %s for task a's wait while task b has work", key, held.ReleasedForWaitAt)
+	}
+
+	declare(1, "wait-b")
+	assertRowHolders(t, pool)
+	if released := issue(t, pool, key); released.ReleasedForWaitAt == nil {
+		t.Fatalf("%s holds no row and carries no release mark while both its tasks wait", key)
+	}
+	for _, filler := range []string{"LEGION-53", "LEGION-54"} {
+		seedStarted(t, pool, filler, phase.Implementing, nil)
+		seedMirror(t, pool, filler, "in_progress")
+	}
+	tick(t, pool, admission, "other-issues-fill-the-cap")
+	assertRowHolders(t, pool, "LEGION-53", "LEGION-54")
+
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := context.Background(), record.NewStore()
+		run, found, err := records.RunOfClaim(ctx, tx, key, 1, tokens[1])
+		if err != nil || !found {
+			t.Fatalf("read task b's waiting run: found %t, %v", found, err)
+		}
+		if _, ended, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil || !ended {
+			t.Fatalf("end task b's waiting run: ended %t, %v", ended, err)
+		}
+		place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+		startStepRun(t, tx, records, key, 1, "b", place, tokens[1],
+			record.RunEntry{Entry: 2, Task: "Resume task b.", Given: "Resume task b."}, fixedNow)
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer,
+			Claim: tokens[1], StepTask: "b", StepPlace: 1, Entry: 2, EntryTask: "Resume task b."}); err != nil {
+			t.Fatalf("record task b's next entry: %v", err)
+		}
+	})
+	tick(t, pool, admission, "task-b-owes-its-next-entry")
+	assertRowHolders(t, pool, "LEGION-53", "LEGION-54", key)
+	want := []agentStart{{claim: tokens[1], planTask: "b", entry: 2}}
+	if got := agentStartsOf(t, pool, key, claim.RoleImplementer); !slices.Equal(got, want) {
+		t.Fatalf("the owed starts of %s = %+v, want %+v while task a still waits", key, got, want)
+	}
+	if got := startsOf(t, pool, key); len(got) != 1 || !got[0].claimable {
+		t.Fatalf("the starts of %s = %+v, want task b's next entry claimable while task a still waits", key, got)
+	}
+
+	pwApplied(t, pool, admission, "api", "wait-news:a", intake.WaitNews{Issue: key, Claim: tokens[0], Session: sessions[0], ID: "wait-a"})
+	assertRowHolders(t, pool, "LEGION-53", "LEGION-54", key)
+}

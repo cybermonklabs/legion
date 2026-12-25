@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  One task's declared wait no longer holds other tasks' starts.
+  Previously, one standing wait could release the issue's admission slot.
+  Every start requiring that slot then stayed queued until the issue had no standing waits.
+  The issue now releases its slot only when every step that takes work has a standing wait.
+  It takes a slot again when another task has work, even while a wait stands.
+  After an upgrade, the next admission pass restores such a slot and makes the held starts deliverable.
+time: 2026-12-25T21:05:00Z
+custom:
+  Issue: INFRA-9932
