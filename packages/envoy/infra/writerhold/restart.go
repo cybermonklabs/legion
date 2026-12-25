@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -167,6 +168,7 @@ func (r Restart) presentStreams(ctx context.Context, nc *nats.Conn) ([]string, e
 // restart. The end of ctx is UNKNOWN, naming the stream, when (after) and its last reading.
 func awaitStreamLed(ctx context.Context, nc *nats.Conn, after, name string, read time.Duration, absentOK bool) (bool, error) {
 	behind := "no read of it answered"
+	began, said := time.Now(), ""
 	for {
 		attempt, cancel := context.WithTimeout(ctx, read)
 		info, found, err := streams.StreamInfo(attempt, nc, name)
@@ -181,6 +183,17 @@ func awaitStreamLed(ctx context.Context, nc *nats.Conn, after, name string, read
 		default:
 			if behind = unled(info); behind == "" {
 				return true, nil
+			}
+		}
+		if waited := time.Since(began); waited > 3*time.Second && behind != said {
+			said = behind
+			fmt.Fprintf(os.Stderr, "STALL %s %s %s after %s: %s\n", time.Now().UTC().Format("15:04:05.000"), name, after, waited.Round(time.Millisecond), behind)
+			if info, _, err := streams.StreamInfo(ctx, nc, name); err == nil && info.Cluster != nil {
+				for _, peer := range info.Cluster.Replicas {
+					if peer != nil {
+						fmt.Fprintf(os.Stderr, "STALL   leader %s replica %s current %t offline %t lag %d active %s\n", info.Cluster.Leader, peer.Name, peer.Current, peer.Offline, peer.Lag, peer.Active)
+					}
+				}
 			}
 		}
 		select {
