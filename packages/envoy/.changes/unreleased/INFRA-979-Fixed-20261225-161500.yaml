@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  `events.stage_visits_public` no longer holds, for each visit, every later check result of the
+  issue. A read of one large project (INFRA, LINUX, OSSV) failed at the reader's 2 GB memory limit
+  (code 241), whichever columns it selected. The view and
+  `events.stage_visits`, which the refresh of `events.issue_timeline_rows` reads, now sort an
+  issue's results once for each step that reads them, so an issue of 300 visits and 3,000 results
+  reads in megabytes where it took 2.3 GiB. Migration
+  `20261225161500_stage_visits_check_steps_bounded`, which Dispatch applies at boot, makes both
+  views again with the same columns and rows; the stored rows do not change and need no fill.
+time: 2026-12-25T16:15:00Z
+custom:
+  Issue: INFRA-979

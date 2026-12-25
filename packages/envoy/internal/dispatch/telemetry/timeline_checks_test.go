@@ -193,7 +193,7 @@ func everyCheckRunHasItsStageRecord(t *testing.T, store *telemetrytest.Store) {
 		replacements []string
 	}{
 		{"reads no result", []string{"type = 'result.recorded') AS recorded", "type = 'result.recorded' AND 0) AS recorded"}},
-		{"joins no result to a visit", []string{"arrayMap(c -> arrayLastIndex(x -> x.started_at IS NOT NULL", "arrayMap(c -> 0 * arrayLastIndex(x -> x.started_at IS NOT NULL"}},
+		{"joins no result to a visit", []string{"arrayMap(c -> arrayLastIndex((started_at", "arrayMap(c -> 0 * arrayLastIndex((started_at"}},
 	} {
 		restore := changedView(t, store, "stage_visits", control.replacements...)
 		if got := visits(); got == wantVisits {
@@ -633,7 +633,7 @@ func visitLinksTheNextComparableCheck(t *testing.T, store *telemetrytest.Store) 
 		what         string
 		replacements []string
 	}{
-		{"takes any head as comparable", []string{"has(ks, (c.check_issue, c.check, c.commit))", "has(arrayMap(k -> (k.1, k.2), ks), (c.check_issue, c.check))"}},
+		{"takes any head as comparable", []string{"(c.check_issue, c.check, c.commit", "(c.check_issue, c.check, ''"}},
 		{"has no ambiguity", []string{"length(cs) > 1 AND cs[2].at = cs[1].at", "0"}},
 	} {
 		restore := changedView(t, store, "stage_visits", control.replacements...)
