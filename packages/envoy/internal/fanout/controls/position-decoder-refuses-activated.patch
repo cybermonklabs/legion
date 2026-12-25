@@ -1,0 +1,36 @@
+Control position-decoder-refuses-activated of the positions reader: the native position decoder as
+it stood before the activated member, which refuses a position that holds activated: true as one
+with an unknown member, so the reader passes over each such write and decides nothing from it.
+It must fail TestAnActivatedPositionIsReadAsTheSamePositionWithoutTheMember:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAnActivatedPositionIsReadAsTheSamePositionWithoutTheMember$' ./internal/fanout/store/
+
+--- a/packages/envoy/listenerwire/native/position.go
++++ b/packages/envoy/listenerwire/native/position.go
+@@ -176,7 +176,8 @@
+ 
+ func DecodeNativePosition(raw []byte) (NativePosition, error) {
+ 	r := readRecord("native position", raw, 0)
+-	r.keys([]string{"protocol", "mailbox_stream_id", "mailbox_subject", "mailbox_seq", "registration_seq", "registration_stream", "read_seq", "source_stream_id", "source_seq", "accounted_seq", "outcome", "repeats"}, "accounted_at", "activated")
++	// Control position-decoder-refuses-activated: activated is an unknown member.
++	r.keys([]string{"protocol", "mailbox_stream_id", "mailbox_subject", "mailbox_seq", "registration_seq", "registration_stream", "read_seq", "source_stream_id", "source_seq", "accounted_seq", "outcome", "repeats"}, "accounted_at")
+ 	r.protocol(PositionProtocol)
+ 	p := NativePosition{
+ 		MailboxStreamID:    r.streamIdentity("mailbox_stream_id"),
+@@ -208,17 +209,6 @@
+ 	if p.AccountedSeq > 0 && p.AccountedAt.IsZero() {
+ 		r.fail("accounted_seq is above 0 with no accounted_at")
+ 	}
+-	if r.has("activated") {
+-		if p.Activated = r.boolean("activated"); !p.Activated {
+-			r.fail("activated is not true")
+-		}
+-		if p.ReadSeq == 0 {
+-			r.fail("activated is true with a read_seq of 0")
+-		}
+-		if p.RegistrationSeq == 0 {
+-			r.fail("activated is true with a registration_seq of 0")
+-		}
+-	}
+ 	if err := r.failed(); err != nil {
+ 		return NativePosition{}, err
+ 	}
