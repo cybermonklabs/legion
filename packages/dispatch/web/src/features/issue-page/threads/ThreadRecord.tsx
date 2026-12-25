@@ -2,6 +2,7 @@ import { type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
+import { useDrawing } from "../drawing";
 import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
@@ -100,11 +101,15 @@ export function OpenedRecord({
   const [open, setOpen] = useState<OpenBox>();
   const article = useRef<HTMLElement>(null);
   const focused = useRef<HTMLLIElement>(null);
+  // The record places the focus on the message its address names once for each drawing of the
+  // page (`../drawing.ts`): the shell hides this record and draws it again where the reader comes
+  // back to it, and the browser drops the focus of the row it had while it was hidden.
+  const drawing = useDrawing();
   useEffect(() => {
     if (addressActs?.current?.signal.aborted === true) return;
     if (article.current !== null) placeInView(article.current, { block: "nearest" });
     focused.current?.focus();
-  }, [addressActs]);
+  }, [addressActs, drawing]);
   const closed = issue.closed_at !== null;
   const newest = record.writes.reduce(
     (latest, write) => (compareTimestamps(write.at, latest.at) > 0 ? write : latest),
