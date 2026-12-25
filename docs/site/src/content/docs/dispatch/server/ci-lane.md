@@ -210,9 +210,11 @@ So before the first serve in a deployment, and before any release that deletes t
    Record each stream's stored bytes, each server's storage and memory high-water marks, the publishes accepted and refused, and the expiry.
 
 2. An outage longer than 12 hours is repaired with one GitHub read for each object it missed.
-   While CI deliveries arrive, keep Dispatch's CI reader from reading for longer than 12 hours, so the hub expires copies that Dispatch never read, then let it read again.
-   It passes when the CI intake records the gap, each object whose copies expired reads whole again in the record, and Dispatch's GitHub requests, counted by object, show exactly one read of each missed object, and none of an object whose copy it had read or of stream messages that the outage did not touch.
-   Take the missed objects from GitHub's deliveries during the outage, not from a list the test supplies, and include an object the outage did not touch as the control.
+   While CI deliveries arrive, keep Dispatch's CI reader from reading for more than 12 hours and well under the 72 hours that `ENVOY_CI_RECEIPTS` keeps each delivery's receipt, so the hub expires copies that Dispatch never read while their receipts remain, then let it read again.
+   Dispatch finds a missed object from its receipt; past the receipts' 72 hours it reads nothing and reports the window incomplete.
+   Take the missed objects from GitHub's deliveries during the outage, not from a list the test supplies, and check that each one's copy expired while its receipt survived.
+   Count Dispatch's GitHub requests by object, for the caller `ci_repair` alone, so the legacy loops' reads stay out of the count.
+   It passes when the CI intake records the gap, each head that a missed object belongs to reads whole again in the record, each missed object is read exactly once, an object whose copy Dispatch had read before the outage is read not at all, and the count holds after a restart of Dispatch and its next repair pass.
 
 ## An outage nobody planned
 
