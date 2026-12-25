@@ -326,6 +326,11 @@ func (d *heldDurable) check(ctx context.Context) {
 	if d.subject == "" {
 		return
 	}
+	if d.fenced() {
+		d.stopDeliveringWithin(intakeHoldRenew)
+		d.subject = ""
+		return
+	}
 	info, err := d.lookupDurable(ctx)
 	switch {
 	case errors.Is(err, natsgo.ErrConsumerNotFound):

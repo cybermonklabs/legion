@@ -1892,10 +1892,17 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 			return nil, 0, nil, err
 		})
 		if err == nil && known {
-			_, err = recordLegacyWindowObservation(ctx, fencedWindowDB{r.pool}, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
+			tx, err := fencedWindowDB{r.pool}.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer rollbackOnItsOwnContext(ctx, tx)
+			if _, err := recordLegacyWindowObservation(ctx, tx, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
 				return clearChecksReasons(ctx, tx, repo, number, true)
-			})
-			return err
+			}); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
 		}
 		cause := "no CI record of the head"
 		if err != nil {
