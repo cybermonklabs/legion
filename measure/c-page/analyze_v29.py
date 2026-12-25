@@ -132,6 +132,10 @@ requests_only = {label: any(judges.get(job) == "requests" for _, _, job in rs) f
 def joins_all(label):
     return not first_only[label] and not requests_only[label]
 
+def timing_key(label, page, width, act):
+    control = re.match(r"[ci]_(ctl\d+)", label)
+    return page, width, act, control.group(1) if control else "original"
+
 # Main's timed runs of each act at each width, over every Job (the request gate's pool).
 def width_act(label):
     return label[0], re.sub(r"^[ci]_", "", label)
@@ -194,7 +198,7 @@ def v29_save(label):
     n = min(len(s1), len(s2))
     k1, k2 = s1[len(s1) - n:], s2[len(s2) - n:]
     out = {"page": head[0].get("page"), "width": head[0].get("width"), "act": head[0].get("act"),
-           "key": (head[0].get("page"), head[0].get("width"), head[0].get("act")),
+           "key": timing_key(label, head[0].get("page"), head[0].get("width"), head[0].get("act")),
            "job": next(j for s, _, j in rs if s == "head"),
            "turns": len(turns), "unpaired": abs(len(hp) - len(mp)), "misaligned": misaligned, "h": h, "m": m,
            "s1": s1, "s2": s2, "k1": k1, "k2": k2,
@@ -224,10 +228,10 @@ save_v29 = {label: v29_save(label) for label in runs}
 # v29: "after three such Jobs for one act and width, the act goes to INFRA-7172's architect with them, and no result of
 # that act is recorded until that architect rules." The count runs over the Jobs (logs) given to this run.
 counted = [s for label, s in save_v29.items() if s and joins_all(label)]
-new_jobs = collections.Counter((s["page"], s["width"], s["act"]) for s in counted if s["verdict"] == "new-job")
-noisy_jobs = collections.Counter((s["page"], s["width"], s["act"]) for s in counted if s["verdict"] == "noisy")
-for s in save_v29.values():
-    if s and s["verdict"] == "new-job" and new_jobs[(s["page"], s["width"], s["act"])] >= 3:
+new_jobs = collections.Counter(s["key"] for s in counted if s["verdict"] == "new-job")
+noisy_jobs = collections.Counter(s["key"] for s in counted if s["verdict"] == "noisy")
+for label, s in save_v29.items():
+    if s and joins_all(label) and s["verdict"] == "new-job" and new_jobs[s["key"]] >= 3:
         s["verdict"] = "architect"
 log_order = {path: i for i, path in enumerate(sys.argv[1:])}
 click_v29 = {}                                  # label -> today's click gate of one Job, for the pooled judgement
@@ -346,7 +350,7 @@ for label in sorted(runs):
         ah, am = (round(statistics.mean(fh), 2) if fh else None), (round(statistics.mean(fm), 2) if fm else None)
         fv24 = "pass" if ah is None or (am is not None and ah <= am + 15) else "fail"
         unnamed = {s: sum(1 for x in xs if (label, s, x.get("run")) not in first) for s, xs in (("head", head), ("main", main))}
-        key = (sv["page"], sv["width"], sv["act"])
+        key = sv["key"]
         lines.append(f"  save (v29: timed turns, head and main paired, where neither server's save is a first save on its connection):"
                      f" shared turns {len(h)} of {sv['turns']} (left out for a first save: head {sv['first_head']}, main {sv['first_main']}, both {sv['first_both']});"
                      f" head p90={p(h, 90)} = {rank(h)}; main p90={p(m, 90)} = {rank(m)};"
@@ -463,7 +467,7 @@ for label in sorted(runs):
                          f" | recorded: head p90={p(ch, 90):.1f} main p90={p(cm, 90):.1f}; above 200 ms head {sum(1 for x in ch if x > 200)} of {len(ch)}, main {sum(1 for x in cm + c1 + c2 if x > 200)} of {len(cm + c1 + c2)} verdict={cv}")
             verdicts[(label, "click")] = cv
             verdicts[(label, "click_median")] = statistics.median(ch)
-            click_v29[label] = {"key": (page, width, act), "job": next(j for s, _, j in rs if s == "head"),
+            click_v29[label] = {"key": timing_key(label, page, width, act), "job": next(j for s, _, j in rs if s == "head"),
                                 "c1": c1, "c2": c2, "cm": cm, "ch": ch, "spread": cs, "verdict": cv}
         else:
             lines.append(f"  click: incomplete (main spread-1={len(c1)} spread-2={len(c2)} paired={len(cm)} head paired={len(ch)})")
@@ -531,7 +535,7 @@ for key, js in sorted(three_noisy(save_v29).items(), key=lambda kv: str(kv[0])):
     rest = f"; later noisy Jobs not pooled: {', '.join(label for _, label, _ in later)}" if later else ""
     rule = ("pooled spread passes 15 ms: not judged by the pooled runs; the act goes to INFRA-7172's architect with the three Jobs"
             if v == "architect" else f"head p90 {p(H, 90)} {'<=' if v == 'pass' else '>'} {bound}")
-    pooled.append(f"pooled (v29) save: page={key[0]} width={key[1]} act={key[2]} | Jobs: {each}{rest} | shared turns {len(H)};"
+    pooled.append(f"pooled (v29) save: page={key[0]} width={key[1]} act={key[2]} family={key[3]} | Jobs: {each}{rest} | shared turns {len(H)};"
                   f" head p90={p(H, 90)} = {rank(H)}; main p90={p(M, 90)} = {rank(M)}; spread-1 p90={p(K1, 90)} = {rank(K1)},"
                   f" spread-2 p90={p(K2, 90)} = {rank(K2)}; pooled spread={spread}; bound={bound} verdict={v} ({rule})")
     for _, label, _ in used:
@@ -551,7 +555,7 @@ for key, js in sorted(three_noisy(click_v29).items(), key=lambda kv: str(kv[0]))
     rest = f"; later noisy Jobs not pooled: {', '.join(label for _, label, _ in later)}" if later else ""
     rule = ("pooled main against main passes 15 ms: not judged by the pooled runs; the act goes to INFRA-7172's architect with the three Jobs"
             if v == "architect" else f"head median {statistics.median(CH):.1f} {'<=' if v == 'pass' else '>'} {cb:.1f}")
-    pooled.append(f"pooled (v29) click: page={key[0]} width={key[1]} act={key[2]} | Jobs: {each}{rest} |"
+    pooled.append(f"pooled (v29) click: page={key[0]} width={key[1]} act={key[2]} family={key[3]} | Jobs: {each}{rest} |"
                   f" head median={statistics.median(CH):.1f} over {len(CH)}; main median={statistics.median(CM):.1f} over {len(CM)};"
                   f" spread-1 median={statistics.median(C1):.1f} over {len(C1)}, spread-2 median={statistics.median(C2):.1f} over {len(C2)};"
                   f" pooled main against main={cs:.1f}; bound={cb:.1f} verdict={v} ({rule})")
