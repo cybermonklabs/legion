@@ -3,173 +3,198 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lateEmbedderDelay is how long lateEmbedder takes to answer a query call: past
-// relatedMeaningAllowance, which is how long a write's check waited on its meaning half before
-// the write's search budget, and past searchEmbedTimeout.
-const lateEmbedderDelay = 5 * time.Second
-
-// lateEmbedder answers each query call only after lateEmbedderDelay, or ends it when its context
-// ends, and keeps each call's text and the moment it ended.
 type lateEmbedder struct {
 	fakeEmbedder
-	mu    sync.Mutex
-	calls []*lateEmbedCall
+	holding atomic.Bool
+	called  chan *lateEmbedCall
+	release chan struct{}
 }
 
 type lateEmbedCall struct {
-	text  string
+	ctx   context.Context
 	ended chan struct{}
 }
 
 func (e *lateEmbedder) Embed(ctx context.Context, texts []string, kind embed.InputType) ([][]float32, error) {
-	if kind != embed.InputQuery {
+	if kind != embed.InputQuery || !e.holding.Load() {
 		return e.fakeEmbedder.Embed(ctx, texts, kind)
 	}
-	call := &lateEmbedCall{text: texts[0], ended: make(chan struct{})}
-	e.mu.Lock()
-	e.calls = append(e.calls, call)
-	e.mu.Unlock()
+	call := &lateEmbedCall{ctx: ctx, ended: make(chan struct{})}
+	e.called <- call
 	defer close(call.ended)
-	select {
-	case <-time.After(lateEmbedderDelay):
-		return e.fakeEmbedder.Embed(ctx, texts, kind)
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	// Cancellation must not supply the answer whose absence the handler has to tolerate.
+	<-e.release
+	return nil, context.Canceled
+}
+
+type relatedWriteDeadlineTrace struct {
+	armed   atomic.Bool
+	keyword chan struct{}
+}
+
+type relatedWriteKeywordKey struct{}
+
+func (h *relatedWriteDeadlineTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if h.armed.Load() && (data.SQL == relatedKeywordStatement.plain || data.SQL == relatedKeywordStatement.excluding) {
+		return context.WithValue(ctx, relatedWriteKeywordKey{}, true)
+	}
+	return ctx
+}
+
+func (h *relatedWriteDeadlineTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if keyword, _ := ctx.Value(relatedWriteKeywordKey{}).(bool); keyword {
+		h.keyword <- struct{}{}
 	}
 }
 
-// callOf is the call that embedded text, failing the test where none did.
-func (e *lateEmbedder) callOf(t *testing.T, what, text string) *lateEmbedCall {
-	t.Helper()
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	index := slices.IndexFunc(e.calls, func(call *lateEmbedCall) bool { return call.text == text })
-	if index < 0 {
-		t.Fatalf("%s: the embedder was never asked for %q", what, text)
-	}
-	return e.calls[index]
-}
-
-// relatedCheckTiming is a write check's related_checks row: its reason and, in milliseconds from
-// the check's stages' start, when its keyword half answered and when it stopped waiting on its
-// meaning half, and its whole time from its own start.
-type relatedCheckTiming struct {
-	search, reason                string
-	keywordMS, meaningMS, totalMS int
-}
-
-func readRelatedCheckTiming(t *testing.T, database *store.Store, what, where string, arg any) relatedCheckTiming {
-	t.Helper()
-	var timing relatedCheckTiming
-	if err := database.Pool.QueryRow(context.Background(), `
-		select search, reason, keyword_ms, meaning_ms, total_ms from related_checks where `+where, arg,
-	).Scan(&timing.search, &timing.reason, &timing.keywordMS, &timing.meaningMS, &timing.totalMS); err != nil {
-		t.Fatalf("%s: read its related_checks row: %v", what, err)
-	}
-	return timing
-}
-
-// TestAWritesRelatedCheckAnswersByKeywordsAtItsDeadlineWhileTheEmbedderIsLate: with a model
-// provider that answers each call only after 5 s, an issue create, an ask create and an edit's new
-// ask block each answer with their related-item check's keyword result, saying it searched by
-// keywords only for meaning_timeout. Each check stops waiting on its meaning half at the write's
-// deadline, 200 ms of its two search steps, or once its keyword half answers where that is later
-// (meaning_ms); it answers within 250 ms of the later of the two (total_ms); it stops the
-// embedding call, which its write's handler does not wait for; and each write answers well inside
-// relatedMeaningAllowance, which is what a write's check waited on its meaning half before. The
-// issue create and the ask create embed the request's own text, and the create's access-log line
-// names how long its embedding call ran.
 func TestAWritesRelatedCheckAnswersByKeywordsAtItsDeadlineWhileTheEmbedderIsLate(t *testing.T) {
 	t.Parallel()
-	embedder := &lateEmbedder{}
-	logged, logger := serverLog()
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder, logger: logger})
-	createSuggestionProject(t, handler, "LATE")
-	target := createSearchIssue(t, handler, "LATE", "Zymurgy ledger reconciliation", "")
-	hostSpec := "# Spec\n\nPlanning notes.\n"
-	host := createAdviceIssue(t, handler, "LATE", "Quarterly planning", &hostSpec)
-	const note = "meaning search did not answer within the write's 200ms search budget"
+	for _, what := range []string{"the issue create", "the ask create", "the new ask block"} {
+		t.Run(what, func(t *testing.T) {
+			clk := clocktest.New(fakeClockEpoch)
+			embedder := &lateEmbedder{
+				called: make(chan *lateEmbedCall, queryEmbeddingCalls), release: make(chan struct{}),
+			}
+			defer close(embedder.release)
+			trace := &relatedWriteDeadlineTrace{keyword: make(chan struct{}, 1)}
+			handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder, clock: clk, tracer: trace})
+			createSuggestionProject(t, handler, "LATE")
+			target := createSearchIssue(t, handler, "LATE", "Zymurgy ledger reconciliation", "")
+			hostSpec := "# Spec\n\nPlanning notes.\n"
+			host := createAdviceIssue(t, handler, "LATE", "Quarterly planning", &hostSpec)
 
-	// requireKeywordAnswer checks one write's answer, its check's row and its embedding call.
-	requireKeywordAnswer := func(what string, took time.Duration, suggestions *displaymodel.Suggestions, timing relatedCheckTiming, embedded string) {
-		t.Helper()
-		if suggestions == nil || suggestions.Outcome != relatedFound || suggestions.Search != relatedKeywordsOnly ||
-			suggestions.SearchNote != note || !slices.Contains(relatedOwnerKeys(suggestions.Related), target) {
-			t.Fatalf("%s: suggestions = %+v, want %s found by keywords only with the note %q", what, suggestions, target, note)
-		}
-		if timing.search != relatedKeywordsOnly || timing.reason != relatedReasonMeaningTimeout {
-			t.Fatalf("%s: related_checks row = %+v, want keywords_only for %s", what, timing, relatedReasonMeaningTimeout)
-		}
-		later := max(int(relatedWriteSearchBudget.Milliseconds()), timing.keywordMS)
-		if timing.meaningMS > later+100 {
-			t.Errorf("%s: the check waited %d ms on its meaning half, want it to stop by the later of its deadline and its keyword half's answer (%d ms)",
-				what, timing.meaningMS, later)
-		}
-		if timing.totalMS > later+250 {
-			t.Errorf("%s: the check answered at %d ms, more than 250 ms after the later of its deadline and its keyword half's answer (%d ms)",
-				what, timing.totalMS, later)
-		}
-		if took >= relatedMeaningAllowance {
-			t.Errorf("%s: the write answered in %s, want well inside relatedMeaningAllowance (%s)", what, took, relatedMeaningAllowance)
-		}
-		testwait.Receive(t, what+": the check to stop its embedding call", embedder.callOf(t, what, embedded).ended)
-	}
+			const (
+				issueTitle    = "Zymurgy ledger totals drift"
+				issueSpec     = "The batch ledger totals drift between zymurgy runs."
+				question      = "Should zymurgy ledger totals round down?"
+				blockQuestion = "Which zymurgy ledger window closes the quarter?"
+				note          = "meaning search did not answer within the write's 200ms search budget"
+			)
+			var path string
+			var body map[string]any
+			switch what {
+			case "the issue create":
+				path = "/api/v1/issues"
+				body = map[string]any{"project": "LATE", "title": issueTitle, "spec": issueSpec, "force": true}
+			case "the ask create":
+				path = "/api/v1/issues/" + host.Key + "/asks"
+				body = map[string]any{"question": question}
+			case "the new ask block":
+				path = "/api/v1/artifacts/" + host.PrimaryArtifactID + "/edits"
+				body = insertAtEnd(":::ask{#window}\n" + blockQuestion + "\n:::")
+			}
+			request := newDispatchRequest(t, http.MethodPost, path, body, "alice")
+			embedder.holding.Store(true)
+			trace.armed.Store(true)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				answered <- response
+			}()
 
-	issueTitle, issueSpec := "Zymurgy ledger totals drift", "The batch ledger totals drift between zymurgy runs."
-	started := time.Now()
-	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "LATE", "title": issueTitle, "spec": issueSpec, "force": true,
-	}, "alice")
-	took := time.Since(started)
-	issue := requireCreatedIssue(t, created)
-	issueSuggestions := createdSuggestions(t, created)
-	requireKeywordAnswer("the issue create", took, &issueSuggestions,
-		readRelatedCheckTiming(t, database, "the issue create", `source_kind = 'issue' and source_issue_key = $1`, issue.Key),
-		issueTitle+"\n"+issueSpec)
-	line := ""
-	for _, entry := range accessLines(t, logged) {
-		if strings.Contains(entry, "route=/api/v1/issues ") && strings.Contains(entry, "status=201") {
-			line = entry
-		}
-	}
-	if !strings.Contains(line, " related_check_step=ran ") || !strings.Contains(line, " related_embed_ms=") {
-		t.Errorf("the issue create's access-log line %q names no embedding time beside its check's step", line)
-	}
+			calls := make([]*lateEmbedCall, queryEmbeddingCalls)
+			for index := range calls {
+				calls[index] = testwait.Receive(t, what+": a call of the embedding to start", embedder.called)
+			}
+			deadline := fakeClockEpoch.Add(200 * time.Millisecond)
+			clk.AwaitArmedAt(t, what+": the write's meaning deadline", deadline)
+			testwait.Receive(t, what+": the keyword statement to finish", trace.keyword)
+			clk.Set(deadline.Add(-time.Nanosecond))
+			for _, call := range calls {
+				if err := call.ctx.Err(); err != nil {
+					t.Fatalf("%s: the embedding was cancelled before the write's deadline: %v", what, err)
+				}
+			}
+			select {
+			case response := <-answered:
+				t.Fatalf("%s answered one tick before its deadline: status=%d body=%s", what, response.Code, response.Body.String())
+			default:
+			}
 
-	const question = "Should zymurgy ledger totals round down?"
-	started = time.Now()
-	asked := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+host.Key+"/asks",
-		map[string]any{"question": question}, "alice")
-	took = time.Since(started)
-	askSuggestions := crossAdvice(t, "the ask create", asked)
-	askID := decodeBody[struct {
-		ID string `json:"id"`
-	}](t, asked).ID
-	requireKeywordAnswer("the ask create", took, askSuggestions,
-		readRelatedCheckTiming(t, database, "the ask create", `source_kind = 'ask' and source_ask_id = $1::uuid`, askID),
-		question)
-
-	const blockQuestion = "Which zymurgy ledger window closes the quarter?"
-	started = time.Now()
-	edited := editDocument(t, handler, host.PrimaryArtifactID, insertAtEnd(":::ask{#window}\n"+blockQuestion+"\n:::"))
-	took = time.Since(started)
-	checks, present := decisionBlockChecksOf(t, edited)
-	if !present || len(checks) != 1 || checks[0].BlockID != "window" {
-		t.Fatalf("decision_block_checks = %+v (present %t), want the one check of the block window", checks, present)
+			clk.Set(deadline)
+			response := testwait.Receive(t, what+": the keyword answer at the write's deadline with the embedding still held", answered)
+			var suggestions *displaymodel.Suggestions
+			var where string
+			var source any
+			switch what {
+			case "the issue create":
+				issue := requireCreatedIssue(t, response)
+				found := createdSuggestions(t, response)
+				suggestions = &found
+				where, source = `source_kind = 'issue' and source_issue_key = $1`, issue.Key
+				var title string
+				if err := database.Pool.QueryRow(t.Context(), `select title from issues where key = $1`, issue.Key).Scan(&title); err != nil {
+					t.Fatalf("read the committed issue: %v", err)
+				}
+				if title != issueTitle {
+					t.Fatalf("committed issue title = %q, want %q", title, issueTitle)
+				}
+			case "the ask create":
+				if response.Code != http.StatusCreated {
+					t.Fatalf("create ask: status=%d body=%s", response.Code, response.Body.String())
+				}
+				suggestions = crossAdvice(t, what, response)
+				askID := decodeBody[struct {
+					ID string `json:"id"`
+				}](t, response).ID
+				where, source = `source_kind = 'ask' and source_ask_id = $1::uuid`, askID
+				var storedQuestion string
+				if err := database.Pool.QueryRow(t.Context(), `select question from asks where id = $1::uuid and issue_key = $2`, askID, host.Key).Scan(&storedQuestion); err != nil {
+					t.Fatalf("read the committed ask: %v", err)
+				}
+				if storedQuestion != question {
+					t.Fatalf("committed ask question = %q, want %q", storedQuestion, question)
+				}
+			case "the new ask block":
+				checks, present := decisionBlockChecksOf(t, response)
+				if !present || len(checks) != 1 || checks[0].BlockID != "window" || checks[0].Question != blockQuestion {
+					t.Fatalf("decision_block_checks = %+v (present %t), want the question of the block window", checks, present)
+				}
+				suggestions = checks[0].Suggestions
+				where, source = `source_kind = 'decision_block' and source_block_id = $1`, "window"
+				if markdown := newestVersionMarkdown(t, database, host.PrimaryArtifactID); !strings.Contains(markdown, blockQuestion) {
+					t.Fatalf("committed document = %q, want the new ask block's question %q", markdown, blockQuestion)
+				}
+			}
+			if suggestions == nil || suggestions.Outcome != relatedFound || suggestions.Search != relatedKeywordsOnly ||
+				suggestions.SearchNote != note || !slices.Contains(relatedOwnerKeys(suggestions.Related), target) {
+				t.Fatalf("%s: suggestions = %+v, want %s found by keywords only with the note %q", what, suggestions, target, note)
+			}
+			rows := readRelatedCheckRows(t, database, where, source)
+			if len(rows) != 1 {
+				t.Fatalf("%s: related_checks = %+v, want one row", what, rows)
+			}
+			row := rows[0]
+			if row.Outcome != relatedFound || deref(row.Search) != relatedKeywordsOnly || deref(row.Reason) != relatedReasonMeaningTimeout {
+				t.Fatalf("%s: related_checks row = %+v, want found by keywords_only for meaning_timeout", what, row)
+			}
+			if row.MeaningMS == nil || *row.MeaningMS != 200 || row.TotalMS != 200 {
+				t.Fatalf("%s: related_checks row = %+v, want its meaning wait and total time to end at 200 ms on the injected clock", what, row)
+			}
+			for _, call := range calls {
+				testwait.Receive(t, what+": the abandoned embedding call to be cancelled", call.ctx.Done())
+				select {
+				case <-call.ended:
+					t.Fatalf("%s: the embedder answered before the write and its keyword result were verified", what)
+				default:
+				}
+			}
+		})
 	}
-	requireKeywordAnswer("the new ask block", took, checks[0].Suggestions,
-		readRelatedCheckTiming(t, database, "the new ask block", `source_kind = 'decision_block' and source_block_id = $1`, "window"),
-		blockQuestion)
 }

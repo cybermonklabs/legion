@@ -440,17 +440,9 @@ func meaningFilteredSQL(arm *meaningVectorArmKind, kind meaningItemKind, window 
 	return built.(meaningItemStatement)
 }
 
-// passStatement is the count pass of a's kind (own: the dependent projects, R, and the count up to
-// which it answers a project's window ids). Its gate reads whether every pass index is valid,
-// ready and live on the statement's own snapshot, and every later CTE runs only under it. The
-// passing items are the kind's search_items rows of those projects that pass every filter set,
-// read through the index of the first of status (the issues of that status first, each read as a
-// row), author and written time, the other filters tested on each row, and kept where the item's
-// owner is live as the arm tests it; the read stops at R + 1 such rows. Under R, the windows are
-// each passing item's copies of the kind with a code, by meaning_vectors_owner_idx, kept where
-// they pass every test of the walk, so the count holds the windows a walk could hand up. It
-// answers its gate and one jsonb object: whether the read passed R, and each project's window
-// count with its ids where the count is at most the bound.
+// passStatement counts each dependent project's passing windows for a's kind (own: projects, R,
+// bound). The lateral probes keep OFFSET 0 so PostgreSQL cannot flatten project, issue or owner
+// lookups into scans joined afterward.
 func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStatement {
 	k := a.arm
 	first := a.seen + 4
@@ -497,24 +489,42 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
 	if filters&meaningFilterStatus != 0 {
 		body += name + `_issues as materialized (
   select i.project_key, i.key
-    from issues i, q
-   where ` + gate + ` and i.project_key = any(` + projects + `) and i.status = q.status_filter
+    from unnest(` + projects + `) as p(project_key)
+    cross join lateral (
+      select i.project_key, i.key
+        from issues i, q
+       where ` + gate + ` and i.project_key = p.project_key and i.project_key = any(` + projects + `) and i.status = q.status_filter
+      offset 0
+    ) i
    limit ` + rows + ` + 1
 ),
 ` + name + `_items as materialized (
   select s.project_key, s.id
     from ` + name + `_issues i
-    join search_items s on s.project_key = i.project_key and s.kind = '` + itemKind + `' and s.issue_key = i.key` + k.itemLive + `, q
-   where true` + author(false) + written(false) + `
+    cross join lateral (
+      select s.project_key, s.id
+        from search_items s` + k.itemLive + `, q
+       where s.project_key = i.project_key and s.kind = '` + itemKind + `' and s.issue_key = i.key` + author(false) + written(false) + `
+      offset 0
+    ) s
    limit ` + rows + ` + 1 - (select count(*) from ` + name + `_issues)
 ),
 `
 		counted = "select (select count(*) from " + name + "_issues) + (select count(*) from " + name + "_items) as n"
 	} else {
+		order := ""
+		if filters&meaningFilterAuthor == 0 {
+			order = "\n       order by s.written_at"
+		}
 		body += name + `_items as materialized (
   select s.project_key, s.id
-    from search_items s` + k.itemLive + `, q
-   where ` + gate + ` and s.project_key = any(` + projects + `) and s.kind = '` + itemKind + `'` + author(true) + written(filters&meaningFilterAuthor == 0) + `
+    from unnest(` + projects + `) as p(project_key)
+    cross join lateral (
+      select s.project_key, s.id
+        from search_items s` + k.itemLive + `, q
+       where ` + gate + ` and s.project_key = p.project_key and s.project_key = any(` + projects + `) and s.kind = '` + itemKind + `'` + author(true) + written(filters&meaningFilterAuthor == 0) + order + `
+      offset 0
+    ) s
    limit ` + rows + ` + 1
 ),
 `
@@ -525,8 +535,14 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
 ` + name + `_windows as materialized (
   select v.project_key, v.id
     from ` + name + `_items s
-    join meaning_vectors v on v.kind = '` + k.kind + `' and v.owner_id = s.id and v.project_key = any(` + projects + `)` + k.reads + meaningVectorSourceRead(k.kind, "$11", "") + `, q
-   where (select n from ` + name + `_counted) <= ` + rows + ` and v.` + k.graph.Column + ` is not null and v.model = $11
+    cross join lateral (
+      select v.project_key, v.id, v.owner_id
+        from meaning_vectors v
+       where v.kind = '` + k.kind + `' and v.owner_id = s.id and v.project_key = any(` + projects + `)
+         and v.` + k.graph.Column + ` is not null and v.model = $11
+      offset 0
+    ) v` + k.reads + meaningVectorSourceRead(k.kind, "$11", "") + `, q
+   where (select n from ` + name + `_counted) <= ` + rows + `
      and ` + k.live(credential) + `
      and ` + k.readable + k.filters(a.window) + `
 ),
@@ -544,11 +560,8 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
 	return meaningItemStatement{sql: text + meaningArmsUnreadSQL(unread) + answer, first: first, unread: unread}
 }
 
-// codeStatement is the exact read of a dependent slice's counted windows by their codes (own: the
-// project, the query's bits, the window ids, the walk's depth): each window by the partition's
-// primary key, the walk's depth of them nearest the query's bits by Hamming distance, in the walk's
-// row shape. It tests nothing again, since the pass tested every window on the same snapshot. It
-// orders by the distance plus 0, an expression no graph serves, so the read stays exact.
+// codeStatement reads a slice's counted windows by their ids (own: project, query bits, ids,
+// depth). It orders by distance plus 0, which no graph index serves, so the read stays exact.
 func (a meaningItemArm) codeStatement() meaningItemStatement {
 	k := a.arm
 	first := a.seen + 4

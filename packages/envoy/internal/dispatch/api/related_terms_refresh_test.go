@@ -662,25 +662,48 @@ func TestOnePassDrainsAQueueDeeperThanOneBatch(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "DEEP")
 	ctx := context.Background()
-	if _, err := fixture.database.Pool.Exec(ctx, `
-		insert into comments (issue_key, author, body)
-		select $1, '{"kind":"user","id":"alice"}', 'Sighting ' || n || ' of the gnomon at azimuth ' || n || '.'
-		  from generate_series(1, 150) n
-	`, fixture.issueKey); err != nil {
-		t.Fatalf("write the comments: %v", err)
+	for n := range 2000 {
+		fixture.addTermComment(t, fmt.Sprintf("Sighting %d of the gnomon at azimuth %d.", n+1, n+1))
+	}
+	if queued := queuedChanges(t, fixture.database); queued != 2000 {
+		t.Fatalf("search_term_queue holds %d changes before upkeep, want the 2000 committed comments", queued)
+	}
+	if !drainSearchItemsQueue(ctx, fixture.database) {
+		t.Fatal("the search items worker could not drain its queue")
+	}
+	var itemsQueued, indexed int
+	if err := fixture.database.Pool.QueryRow(ctx, `
+		select (select count(*) from search_items_queue),
+		       (select count(*) from search_items
+		         where project_key = $1 and kind = 'comment'
+		           and search @@ plainto_tsquery('english', 'gnomon azimuth sighting'))
+	`, fixture.project).Scan(&itemsQueued, &indexed); err != nil {
+		t.Fatalf("read the keyword index after upkeep: %v", err)
+	}
+	t.Logf("search_items_queue after upkeep = %d rows (limit 500)", itemsQueued)
+	if itemsQueued > 500 {
+		t.Fatalf("search_items_queue holds %d rows after upkeep, want at most 500", itemsQueued)
+	}
+	if indexed != 2000 {
+		t.Fatalf("the keyword index holds %d matching comments after upkeep, want all 2000", indexed)
 	}
 
 	applied := refreshTermStatsPass(t, fixture.database, fixture.project)
-	if applied.Mode != searchTermModeStep || applied.Changes != 150 {
-		t.Fatalf("the pass ran mode=%s changes=%d, want every one of the 150 queued comments", applied.Mode, applied.Changes)
+	if applied.Mode != searchTermModeStep || applied.Changes != 2000 {
+		t.Fatalf("the pass ran mode=%s changes=%d, want every one of the 2000 queued comments", applied.Mode, applied.Changes)
 	}
-	if queued := queuedChanges(t, fixture.database); queued != 0 {
+	queued := queuedChanges(t, fixture.database)
+	t.Logf("search_term_queue after one refresh pass = %d rows (limit 500)", queued)
+	if queued > 500 {
+		t.Fatalf("search_term_queue holds %d rows after one refresh pass, want at most 500", queued)
+	}
+	if queued != 0 {
 		t.Fatalf("%d changes are still queued after the pass", queued)
 	}
 	const text = "gnomon azimuth sighting astrolabe"
 	stepped := relatedTermDF(t, fixture.database, fixture.project, text, "")
-	if stepped["gnomon"] != 150 {
-		t.Fatalf("df of 'gnomon' after the pass = %d, want the 150 comments", stepped["gnomon"])
+	if stepped["gnomon"] != 2000 {
+		t.Fatalf("df of 'gnomon' after the pass = %d, want the 2000 comments", stepped["gnomon"])
 	}
 	if _, err := fixture.database.Pool.Exec(ctx,
 		`update search_term_totals set snapshot = null where project_key = $1`, fixture.project); err != nil {
@@ -722,7 +745,6 @@ from search_term_totals where project_key = $1`
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestSearchTermItemsAnswerWhatMainsStatementDoes(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "ITEMS")
