@@ -941,7 +941,7 @@ func startAllowance(phases []EffectivePhase, s sessionStarter) time.Duration {
 // a run's deadline reckons it: the slowest step of a stepped run on the harness's own cluster, at
 // workloadSessionConcurrency, where each start waits on a registration that the live sessions'
 // keep-alive registrations slow down.
-const listenerStartsPerSecond = 15
+const listenerStartsPerSecond = 3
 
 // listenerStarts is the listener's driver as a run's deadline reckons its starts. The schedule
 // numbers a step's sessions from 0, and a step carries each session the step before holds, so it
@@ -958,7 +958,7 @@ func (listenerStarts) stepStarts(previous *ResolvedProfile, p ResolvedProfile) i
 
 func (listenerStarts) startsPerSecond() float64 { return listenerStartsPerSecond }
 
-func (listenerStarts) clockWait() time.Duration { return 0 }
+func (listenerStarts) clockWait() time.Duration { return controlQuietBeforeClock + time.Minute }
 
 func (c *runCheck) programs(rf *RunFile) programIndex {
 	idx := programIndex{listeners: map[string]*RunProgram{}, programs: map[string]bool{}}

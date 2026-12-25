@@ -364,6 +364,13 @@ const defaultNodeLostAfter = 30 * time.Second
 
 const defaultReadyTimeout = 90 * time.Second
 
+// The C4 and C5 controls of finding 5: start new sessions at 4 a second, then wait 2 minutes
+// with no start before each step's clock.
+const (
+	controlStartInterval    = 250 * time.Millisecond
+	controlQuietBeforeClock = 2 * time.Minute
+)
+
 var errNodeSilent = errors.New("the node answered no read-cgroup")
 
 func newLoadWorkload(oc *ObserverContext, opts WorkloadRuntimeOptions) *loadWorkload {
@@ -3120,6 +3127,8 @@ type workloadSessions struct {
 	specs         map[string]SessionSpec
 	roles         map[string]string
 	registrations int
+	paceMu        sync.Mutex
+	nextStart     time.Time
 	step          stepSessions
 	stepName      string
 	stepPlanned   int
@@ -3189,6 +3198,16 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 	}
 	start := spec
 	start.RegistrationInterval = keepAliveInterval(spec.RegistrationInterval)
+	s.paceMu.Lock()
+	at := time.Now()
+	if s.nextStart.After(at) {
+		at = s.nextStart
+	}
+	s.nextStart = at.Add(controlStartInterval)
+	s.paceMu.Unlock()
+	if err := workloadSleep(ctx, time.Until(at)); err != nil {
+		return err
+	}
 	if err := retryTransientListener(ctx, func() error { return s.ListenerSessions.StartSession(ctx, start) }); err != nil {
 		return err
 	}
@@ -4224,6 +4243,16 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	if fault != nil {
 		options.BeforeClock = fault.arm
 		options.Acts = fault.acts(phase.Ramp)
+	}
+	arm := options.BeforeClock
+	options.BeforeClock = func(ctx context.Context) error {
+		if err := workloadSleep(ctx, controlQuietBeforeClock); err != nil {
+			return err
+		}
+		if arm != nil {
+			return arm(ctx)
+		}
+		return nil
 	}
 	firstClient := func() (*listenerclient.Client, error) {
 		for _, replica := range eventContext.liveReplicas() {
