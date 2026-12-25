@@ -8,6 +8,27 @@ import type {
 } from "./dispatch-api-v2.generated";
 
 export type * from "./dispatch-api-v2.generated";
+export {
+  IssueClosedDispositionSchema,
+  type IssueClosedDisposition,
+  PlanCancellationsSchema,
+  type PlanTaskCancellation,
+  PlanTaskCancellationSchema,
+  type PlanTaskFixesDefect,
+  PlanTaskFixesDefectSchema,
+  PullRequestFinalizedPayloadSchema,
+  type PullRequestFinalizedPayload,
+  VerifiedCloseRecordSchema,
+  type VerifiedCloseRecord,
+  type VerifiedCloseRefusalCode,
+  VerifiedCloseRefusalCodes,
+  VerifiedCloseRequestSchema,
+  type VerifiedCloseRequest,
+  VerifiedCloseStateSchema,
+  type VerifiedCloseState,
+  type TaskSlotCancelReason,
+  TaskSlotCancelReasonSchema,
+} from "./dispatch-verified-close";
 
 export type WorkflowRunReportInput = Omit<Submission, "session"> & { readonly session?: never };
 
@@ -48,7 +69,9 @@ export const WorkflowRunReportReceiptSchema = z.object({
   commit: z.string().optional(),
   return_to: z.number().int().positive().optional(),
   failed_tasks: z.array(z.string()).optional(),
-  pull_request: z.object({ repository: z.string(), number: z.number().int().positive() }).optional(),
+  pull_request: z
+    .object({ repository: z.string(), number: z.number().int().positive() })
+    .optional(),
   reason: z.string().optional(),
   handoff_id: z.uuid().optional(),
   handoff_version: z.number().int().positive().optional(),

@@ -432,7 +432,13 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 				return headWritten{}, markHeadNotStored(err)
 			}
 		}
-		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove); err != nil {
+		var finalized []model.Event
+		if broker != nil && head.State != "open" {
+			if finalized, err = finalizedEvents(ctx, tx, []string{head.Repo}, []int{head.Number}); err != nil {
+				return headWritten{}, markHeadNotStored(err)
+			}
+		}
+		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove, finalized); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
 	}
@@ -592,11 +598,14 @@ func attributionMoveEvents(repo string, number int, url string, from, to *string
 }
 
 func writeHeadAttributionAndLinkRead(
-	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, recordMove bool,
+	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, recordMove bool, finalized []model.Event,
 ) ([]model.Event, error) {
 	var changes []model.Event
 	if recordMove {
 		changes = attributionMoveEvents(head.Repo, head.Number, head.URL, left, head.IssueKey, head.AttributionSource, head.AttributionReason)
+	}
+	changes = append(changes, finalized...)
+	if len(changes) > 0 {
 		if err := broker.LockOwners(ctx, tx, changes...); err != nil {
 			return nil, fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
 		}
@@ -687,10 +696,6 @@ type headComparisons struct {
 	headColumn, stateColumn, merged string
 }
 
-// headLaidRules also answers facts, the rule of facts_at for a laying that names it: the read
-// time of the write that last carried the pull request's facts. It follows checked_at's rule branch
-// for branch, taking the write's checked_at exactly where checked_at takes it and keeping the stored
-// facts_at on every other branch, so a write the row keeps its own read time for proves nothing new.
 func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead string, compare headComparisons) (rules []string, guard, facts string) {
 	rowState, writeState := "stored."+compare.stateColumn, "excluded."+compare.stateColumn
 	headDiffers := "excluded." + compare.headColumn + " <> stored." + compare.headColumn

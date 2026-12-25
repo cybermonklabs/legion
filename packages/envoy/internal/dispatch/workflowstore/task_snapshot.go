@@ -23,6 +23,7 @@ type TaskSlot struct {
 	ReleaseID         string       `json:"release_id,omitempty"`
 	ClosedAt          *time.Time   `json:"closed_at,omitempty"`
 	Cancelled         bool         `json:"cancelled"`
+	CancelReason      *string      `json:"cancel_reason"`
 	Ready             bool         `json:"ready"`
 	LaunchReady       bool         `json:"launch_ready"`
 	Role              string       `json:"role"`
@@ -31,6 +32,7 @@ type TaskSlot struct {
 	Child             *TaskChild   `json:"child"`
 	Archive           *TaskArchive `json:"archive,omitempty"`
 	failedWhileClosed bool
+	fixesDefect       string
 }
 
 type TaskChild struct {
@@ -38,6 +40,8 @@ type TaskChild struct {
 	Status string `json:"status"`
 	Open   bool   `json:"open"`
 }
+
+func (slot TaskSlot) FixesDefect() string { return slot.fixesDefect }
 
 type TaskArchive struct {
 	Task       string `json:"task" required:"true"`
@@ -269,15 +273,16 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		w.bySlug[w.Plan.Tasks[i].ID] = i
 	}
 	if err := readTaskRows(ctx, q, issue, `
-		select s.task_id, s.task_key, s.readiness_revision, coalesce(s.attempt::text, ''), coalesce(s.release_id::text, ''), s.closed_at, s.cancelled, s.archive,
+		select s.task_id, s.task_key, s.readiness_revision, coalesce(s.attempt::text, ''), coalesce(s.release_id::text, ''),
+		       s.closed_at, s.cancelled, s.cancel_reason, coalesce(s.fixes_defect::text, ''), s.archive,
 		       case when s.closed_at is not null and not s.cancelled then exists (
 		           select 1 from workflow_task_failure_rounds r
 		           where r.issue_key = s.issue_key and r.merged_into is null and s.attempt = any(r.failed)
 		       ) else false end
 		from workflow_task_slots s where s.issue_key = $1 order by s.task_id, s.task_key`, func(row pgx.Rows) error {
 		var slot TaskSlot
-		if err := row.Scan(&slot.ID, &slot.Key, &slot.ReadinessRevision, &slot.Attempt, &slot.ReleaseID,
-			&slot.ClosedAt, &slot.Cancelled, &slot.Archive, &slot.failedWhileClosed); err != nil {
+		if err := row.Scan(&slot.ID, &slot.Key, &slot.ReadinessRevision, &slot.Attempt, &slot.ReleaseID, &slot.ClosedAt, &slot.Cancelled,
+			&slot.CancelReason, &slot.fixesDefect, &slot.Archive, &slot.failedWhileClosed); err != nil {
 			return err
 		}
 		w.byTaskKey[slot.Key] = len(w.Tasks)

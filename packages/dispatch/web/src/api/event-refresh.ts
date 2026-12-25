@@ -989,6 +989,7 @@ export const QUESTION_MAP_RULES: Record<
   "project.controller_changed": "none",
   "project.created": "none",
   "project.updated": "none",
+  "pull_request.finalized": "none",
   "references.published": "none",
   "result.recorded": "none",
   "result.retracted": "none",
@@ -1486,7 +1487,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ exact: true, queryKey: ["issue", key, "results"] });
     return targets;
   }
-  if (event.type === "issue.pull_request_attribution_changed" || event.type === "deploy.recorded") {
+  if (
+    event.type === "issue.pull_request_attribution_changed" ||
+    event.type === "pull_request.finalized" ||
+    event.type === "deploy.recorded"
+  ) {
     targets.push({ exact: true, queryKey: ["issue", key, "results"] });
     return targets;
   }

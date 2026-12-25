@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "expected_revision": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "request_id": {
+      "format": "uuid",
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "expected_revision"
+  ],
+  "type": "object"
+}

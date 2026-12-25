@@ -373,6 +373,10 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     }
     case "issue.pull_request_closed":
       return pullRequestCloseLine(event.payload, "Closed");
+    case "pull_request.finalized": {
+      const { repository, number, state, base } = event.payload;
+      return `Pull request ${repository}#${number} ${state === "merged" ? `merged into ${base}` : "closed without merging"}`;
+    }
     case "role.undelivered": {
       const kept = `Not delivered to role ${event.payload.role}: event ${event.payload.event_id} (${event.payload.event_type}) was kept ${event.payload.keeps} time${event.payload.keeps === 1 ? "" : "s"}`;
       return event.payload.reason === "expired"

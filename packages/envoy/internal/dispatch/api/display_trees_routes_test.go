@@ -993,7 +993,7 @@ func expectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 	case "architecture.synced", "artifact.approved", "artifact.changes_requested",
 		"artifact.created", "artifact.version", "handoff.recorded", "issue.closed",
 		"issue.created", "issue.pull_request_attribution_changed", "issue.role_holders_changed",
-		"issue.updated", "plan.recorded", "priority.updated", "project.created", "project.updated",
+		"issue.updated", "plan.recorded", "priority.updated", "project.created", "project.updated", "pull_request.finalized",
 		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",
 		"settings.spec_source.updated", "step.recorded", "user_agent_state.updated", "user_state.updated":
 	default:

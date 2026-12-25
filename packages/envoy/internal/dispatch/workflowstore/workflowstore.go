@@ -317,6 +317,7 @@ type PlanTask struct {
 	Merges      *bool           `json:"merges,omitempty"`
 	Repository  string          `json:"repository,omitempty"`
 	PullRequest int             `json:"pull_request,omitempty"`
+	FixesDefect string          `json:"fixes_defect,omitempty"`
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task and the place
