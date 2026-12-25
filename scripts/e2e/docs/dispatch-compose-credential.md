@@ -3,21 +3,15 @@
 The live proof that Dispatch started from `packages/envoy/deploy/compose/dispatch.compose.yml` presents its NATS identity token to a hub behind the NATS auth service, which admits it, and that with `DISPATCH_NATS_TOKEN_DIR` unset the auth service refuses its connection.
 It is the credential part of check `c-compose-credential`: part (1), the compose render, and its compose negative control.
 
-It needs Docker with Compose, which a Legion issue pod lacks, so it runs on a GitHub-hosted runner by dispatch, at the head of the branch it names ([On a GitHub-hosted runner](github-hosted-runner.md#proof-scripts)):
-
-```sh
-request_id=$(uuidgen)
-gh workflow run e2e.yaml --ref <branch> -f script=dispatch-compose-credential -f "request_id=$request_id"
-```
-
-On another Linux host with Docker, Go, bun (after `bun install`), psql, curl, jq and python3, run it from a checkout:
+It needs a Docker daemon with Compose that builds images and binds the host's own directories, which a Legion issue pod lacks and CI's isolated test Docker does not give, so it runs on a Linux VM ([Running end-to-end proofs](running-proofs.md#proof-scripts)).
+On that host, with Docker, Go, bun (after `bun install`), psql, curl, jq and python3, run it from a checkout of the head it proves:
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   bash scripts/e2e/dispatch-compose-credential.sh     # → "dispatch-compose-credential: 4 of 4 checks passed", exit 0
 ```
 
-The PostgreSQL server needs the extensions Dispatch migrates with, as CI's service has them.
+The PostgreSQL server needs the extensions Dispatch migrates with: `vector`, `pg_textsearch` and `btree_gin`.
 The run creates one database of its own on it for the compose Dispatch, and `dev-stack.sh` two more, and drops all three.
 `DISPATCH_COMPOSE_CREDENTIAL_EVIDENCE_DIR` names the directory it writes its evidence to; unset, it makes one and prints its path.
 
