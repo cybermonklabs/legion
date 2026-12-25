@@ -32,8 +32,8 @@ var patchSource = "package client\n\nimport \"example.com/patch/old/lib\"\n\nvar
 	strings.Repeat("// spacer\n", 6) + "// side-token: BASEONLY\n"
 
 type patchFixture struct {
-	dir, base, first, preimage, diff string
-	m                                manifest.Manifest
+	dir, base, first, preimage, diff, applied string
+	m                                         manifest.Manifest
 }
 
 func withoutPodEnv(env []string) []string {
@@ -134,8 +134,12 @@ func newPatchFixture(t testing.TB, intervening string) patchFixture {
 	m.Patches, m.PatchesBase = []string{"diffs/change.diff"}, patchesBase
 	testrepo.Commit(t, dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, m), patchRegistry + m.Patches[0]: diff}, nil, "full patch map")
 	patchCarry(t, 0, "apply", "-C", dir, patchID)
+	applied, err := testrepo.Command(dir, "git", "diff", "--cached", "--full-index", "--binary", "--no-ext-diff").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
 	first := testrepo.Commit(t, dir, nil, nil, "kind then patches")
-	return patchFixture{dir: dir, base: base, first: first, preimage: preimage, diff: diff, m: m}
+	return patchFixture{dir: dir, base: base, first: first, preimage: preimage, diff: diff, applied: string(applied), m: m}
 }
 
 var preparedPatchFixtures struct {
@@ -173,17 +177,25 @@ func preparedPatchFixture(t *testing.T, intervening string) patchFixture {
 
 func (f patchFixture) seeded(t *testing.T, seed func(t *testing.T, dir string)) patchFixture {
 	t.Helper()
-	dir := testrepo.Init(t, patchBaseFiles())
+	f = f.cloneMove(t)
+	dir := f.dir
+	testrepo.Git(t, dir, "checkout", "-q", "-B", "main", f.base)
 	seed(t, dir)
 	base := testrepo.Commit(t, dir, nil, nil, "base seeds")
-	testrepo.Git(t, dir, "checkout", "-q", "-b", "move")
+	testrepo.Git(t, dir, "checkout", "-q", "-B", "move")
 	testrepo.Commit(t, dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, patchMap())}, nil, "kind-only map for diff creation")
 	m := f.m
 	m.PatchesBase = base
 	testrepo.Commit(t, dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, m), patchRegistry + m.Patches[0]: f.diff}, nil, "full patch map")
-	patchCarry(t, 0, "apply", "-C", dir, patchID)
-	first := testrepo.Commit(t, dir, nil, nil, "kind then patches")
-	return patchFixture{dir: dir, base: base, first: first, preimage: f.preimage, diff: f.diff, m: m}
+	cmd := testrepo.Command(dir, "git", "apply", "--index", "--binary", "-")
+	cmd.Stdin = strings.NewReader(f.applied)
+	if _, err := testrepo.TryCommand(cmd); err != nil {
+		t.Fatal(err)
+	}
+	f.base = base
+	f.first = testrepo.Commit(t, dir, nil, nil, "kind then patches")
+	f.m = m
+	return f
 }
 
 func (f patchFixture) cloneMove(t *testing.T) patchFixture {
@@ -1322,7 +1334,6 @@ func (r patchRun) sides(t *testing.T, keys ...sideKey) map[sideKey]patchSide {
 		}
 		return got
 	}
-	resolving := false
 	for _, side := range []struct {
 		n    int
 		tool string
@@ -1336,22 +1347,13 @@ func (r patchRun) sides(t *testing.T, keys ...sideKey) map[sideKey]patchSide {
 		if len(filesets) == 0 {
 			continue
 		}
-		if resolving {
-			testrepo.JJ(t, r.dir, "abandon", "@")
-		} else {
-			testrepo.JJ(t, r.dir, "new", "@")
-			resolving = true
-		}
 		testrepo.JJ(t, r.dir, append([]string{"resolve", "--tool", side.tool}, filesets...)...)
 		for _, k := range keys {
 			if k.n == side.n {
 				got[k] = worktreeEntry(t, r.dir, k.path)
 			}
 		}
-	}
-	if resolving {
-		testrepo.JJ(t, r.dir, "abandon", "@")
-		testrepo.JJ(t, r.dir, "edit", "@-")
+		testrepo.JJ(t, r.dir, "undo")
 	}
 	return got
 }
