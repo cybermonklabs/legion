@@ -359,9 +359,9 @@ Each entry of `builds` is one program under test.
 | `events` | `[]` | Events of the catalogue, each `{event: <name>, at: <time from the phase's start>, <parameters>}`. An event the catalogues lack is refused. |
 | `fault` | none | One planted fault of the catalogue, `{fault: <name>, <parameters>}`, over the phase's first step. A fault with no maker is refused. The driver arms it once the step's sessions have started and its roles are bound, before the schedule's clock starts; keeps it in effect through the ramp, the measured window and the settle; and removes it only after the comparison cut of the transcripts. The fault's record holds those times in `boundaries`: `armed_at`, `measured_from` (the ramp's end), `workload_stopped_at` (the schedule's end), `settled_at`, `comparison_cut_at` and `removed_at`. The stored messages, the transcripts and the raw `/metrics` snapshots it compares are all of that one window. |
 
-A load run's deadline is the sum of the 30-minute build allowance, the settle bound, each phase's ramp and duration (or each step's ramp and step duration) and the time to start the sessions its steps start before their clocks, at 15 a second.
-A step starts only the sessions the step before did not run, across phases too.
-15 a second is the slowest step of a stepped run on the harness's own cluster: each start waits on a registration, and the live sessions' keep-alive registrations slow those down.
+A load run's deadline holds, beside its 30-minute build allowance (`DefaultLoadBuildAllowance`), its phases and its settle bound, the time its session driver takes before each step's clock (`startAllowance`): the sessions the driver starts or registers again for the step, at the driver's stated rate, rounded up to the second, and the longest the driver then waits before the clock.
+The listener's driver starts only the sessions a step adds to the step before, since the schedule numbers a step's sessions from 0 and the step carries the rest, across phases too, and it waits for nothing.
+Its rate is 15 sessions a second (`listenerStartsPerSecond`), the slowest step of run `start-rate-261225-055814-5f5e`: its two-times step started 2,169 sessions in 137 seconds beside the one-times step's 2,169, from `prepared_at` to `started_at`, since each start waits on a registration and the live sessions' keep-alive registrations slow those down.
 The render adds the 300-second deadline reserve.
 A step that ends before its clock writes no phase, since nothing of it was measured.
 
@@ -1013,15 +1013,24 @@ Each object is written once: it is created on the condition that no object of it
 | A5 | started | the pod is killed (memory, the deadline, a lost node) | no end object; once the Job's conditions read `Complete` or `Failed`, the judge reads the attempt as killed, which fails the check |
 | A6 | killed or failed | the Job retries the pod | a second attempt under a new pod UID; the judge reads the newest attempt and names each earlier one |
 | A7 | started | the deadline is 300 seconds away | the driver starts no further observer preparation, build, setup, command or phase, ends the one running, runs the same finalization inside that reserve and writes `results.json` with `status: cut_short`, which fails the check; a step the cut finds before its clock writes no phase, and a `cut_during_starts` failure names it with how many of its sessions had started and how many it carried |
+| A8 | started | a load run writes no event part for 10 minutes ("The progress watch") | the driver ends the run at once, runs the same finalization and writes `failed.json` with `status: failed` and the `workload` failure `no progress for 10m0s`; its driver exits non-zero, as at every failed attempt |
 
 `complete` says that the attempt ran and stored its evidence; the judge decides each clause.
 Every status but `complete` lists its reasons in `failures`, each with a `kind` and a `detail`.
 Every load record in `results.json` keeps all load sections.
 An unobserved cluster is `null`.
-The schema permits that only for `cut_short` or `incomplete` with `load_offered: false`.
+The schema permits that only for `cut_short`, `incomplete` or `failed` with `load_offered: false`.
 Preparation retains each server or stream it observed before a cut or failure.
 A collection is empty only when no work of its kind began.
 Records that completed or offered load retain the strict observed-cluster schema.
+
+### The progress watch
+
+A load run's progress watch (`watchProgress`) ends the run once it has written no event part for 10 minutes (`progressBound`): no process sample, no progress event and no other event ("Event parts").
+It ends the run at once, failed, with the reason `no progress for 10m0s` (row A8), so the Job runs the run's next attempt as for any failed attempt.
+Outside its schedule, whose sampler writes a process sample each 10 seconds, a step writes a progress event (kind `progress`, `StepProgress`) each 30 seconds in which it finished an operation (`reportProgress`), so a step that finishes one a minute writes one a minute at least.
+Each holds the step's phase and index, its stage (`preparing`, `settling` or `recording`), the sessions it starts or carries before its clock and how many it has (`sessions`, `sessions_started`), the sessions it stops before its clock and how many it has (`stops`, `sessions_stopped`), and how many operations it has finished (`operations`): each such start, carry and stop, and each poll of a wait.
+None of a step's reads that reports nothing lasts past 5 minutes, a planted fault's finalization (`faultFinalizeBound`, 90 seconds) the longest, so the watch ends no run that progresses.
 
 ### Finalization
 

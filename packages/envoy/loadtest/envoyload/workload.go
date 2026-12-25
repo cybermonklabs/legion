@@ -62,6 +62,8 @@ type WorkloadServer struct {
 // executor or its recorder. Options belong to a context, so parallel attempts do
 // not change one another's factories. Nil hooks use the external Job runtime.
 // ReloadAuth must wait for every server to finish reloading, not only acknowledge its signal.
+// ProgressBound is how long the run may write no event part before its progress watch ends it
+// failed (watchProgress); progressBound where 0.
 type WorkloadRuntimeOptions struct {
 	Servers           []WorkloadServer
 	Fetch             DigestFetcher
@@ -77,6 +79,7 @@ type WorkloadRuntimeOptions struct {
 	SampleInterval    time.Duration
 	ReadyTimeout      time.Duration
 	NodeLostAfter     time.Duration
+	ProgressBound     time.Duration
 	AuditReads        AuditReads
 	AuditClock        AuditClock
 	AuditConnect      func(AuditConnectionConfig, AuditSink) (AuditConn, error)
@@ -163,6 +166,11 @@ type loadWorkload struct {
 	stepSettle        DriverSettle
 	labels            *stepLabels
 	sessionIdentities sessionIdentityPool
+
+	// lastPart is when the last event part was written, in Unix nanoseconds, which the progress
+	// watch reads (watchProgress); progress is the current step's (reportProgress).
+	lastPart atomic.Int64
+	progress stepProgress
 
 	mu                 sync.Mutex
 	partMu             sync.Mutex
@@ -266,6 +274,7 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 		opts.ReadyTimeout = 90 * time.Second
 	}
 	opts.SampleInterval = cmp.Or(opts.SampleInterval, defaultSampleInterval)
+	opts.ProgressBound = cmp.Or(opts.ProgressBound, progressBound)
 	if opts.Command == nil {
 		opts.Command = func(_ context.Context, name string, args ...string) *exec.Cmd { return exec.Command(name, args...) }
 	}
@@ -403,6 +412,7 @@ func (w *loadWorkload) writePart(ctx context.Context, lines []json.RawMessage) (
 	ref, err := w.oc.Recorder.WriteEventPart(ctx, w.part, lines)
 	if err == nil {
 		w.part++
+		w.lastPart.Store(time.Now().UnixNano())
 	}
 	return ref, err
 }
@@ -2865,17 +2875,29 @@ func (w *loadWorkload) stopObservers(ctx context.Context) (err error) {
 // lies DeadlineReserve before the attempt's. It runs the hooks of the run's observers at each of
 // the driver's moments (DriverMoment), and records the workload cut once the hooks before the end
 // stop return, before run_end_stop; a run that ends before then records its cut when it ends. The
-// run is cut short where its work reached the deadline reserve while ctx lives.
+// run is cut short where its work reached the deadline reserve while ctx lives, and stalled, its
+// work ended, where it wrote no event part for its progress bound (watchProgress).
 func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadOutcome, runErr error) {
 	if rec != w.oc.Recorder {
 		return out, errors.New("load workload: a workload belongs to its original recorder")
 	}
 	out.ShutdownEvidence = w.shutdownEvidence
 	reserve := rec.DeadlineAt.Add(-DeadlineReserve)
-	workCtx, cancel := context.WithDeadline(ctx, reserve)
+	deadline, cancel := context.WithDeadline(ctx, reserve)
 	defer cancel()
+	workCtx, stall := context.WithCancelCause(deadline)
+	w.lastPart.Store(time.Now().UnixNano())
+	var watch sync.WaitGroup
+	watch.Go(func() { w.watchProgress(workCtx, w.opts.ProgressBound, stall) })
 	var cluster map[string]any
 	defer func() {
+		// A stall the watch found before this stop is the run's failure, and the step's error is
+		// only its cancellation.
+		stall(nil)
+		watch.Wait()
+		if stuck := (noProgress{}); errors.As(context.Cause(workCtx), &stuck) {
+			out.Stalled, runErr = true, stuck
+		}
 		ended := time.Now().UTC()
 		if out.WorkloadCutAt.IsZero() {
 			out.WorkloadCutAt = ended
@@ -3168,6 +3190,7 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 	s.specs[spec.ID] = spec
 	if s.preparing {
 		s.step.Started++
+		s.work.progress.started()
 	}
 	s.mu.Unlock()
 	s.work.tracker.RecordSessionStart(time.Now().UTC())
@@ -3210,6 +3233,9 @@ func (s *workloadSessions) carrySession(ctx context.Context, current, spec Sessi
 	s.mu.Lock()
 	s.specs[spec.ID] = spec
 	s.step.Carried++
+	if s.preparing {
+		s.work.progress.started()
+	}
 	s.mu.Unlock()
 	s.work.ledger.PutSession(SessionRecord{SessionID: spec.ID, Topics: spec.Topics, State: SessionLive, ValidRow: true})
 	return nil
@@ -3222,6 +3248,9 @@ func (s *workloadSessions) StopSession(ctx context.Context, id string) error {
 	s.mu.Lock()
 	spec := s.specs[id]
 	delete(s.specs, id)
+	if s.preparing {
+		s.work.progress.stopped()
+	}
 	s.mu.Unlock()
 	s.work.ledger.PutSession(SessionRecord{SessionID: id, Topics: spec.Topics, State: SessionStopped, Retained: true, ValidRow: true})
 	s.work.tracker.RecordSessionEnd(time.Now().UTC())
@@ -3262,6 +3291,7 @@ func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule 
 	}
 	s.step, s.preparing = stepSessions{Dropped: len(dropped)}, true
 	s.stepName, s.stepPlanned = step, len(schedule.Sessions)
+	s.work.progress.plan(0, len(dropped))
 	if len(dropped) > 0 {
 		at := time.Now().UTC()
 		s.step.DropsStartedAt = &at
@@ -3869,6 +3899,10 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	w.publishAcks, w.fetchTimes = w.publishAcks[:0], w.fetchTimes[:0]
 	scope := answerScope{phase: phase.Name, step: index}
 	ctx = context.WithValue(ctx, answerScopeKey{}, scope)
+	// The step reports its progress from here to the end of its record, its schedule apart, which
+	// its sampler reports (reportProgress).
+	w.progress.begin(phase.Name, index, len(schedule.Sessions))
+	defer w.reportProgress(ctx, w.opts.ProgressBound/progressReports)()
 	if w.labels != nil {
 		w.labels.begin(w.runningListeners())
 	}
@@ -4040,6 +4074,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		return workloadSleep(ctx, duration)
 	}
 	defer func() {
+		w.progress.to(stageRecording)
 		if ended.IsZero() {
 			ended = time.Now().UTC()
 		}
@@ -4176,6 +4211,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		sessions.mu.Lock()
 		sessions.preparing = false
 		sessions.mu.Unlock()
+		w.progress.to(stageSchedule)
 		close(scheduleStarted)
 		sampler.Go(runSampler)
 	}
@@ -4357,6 +4393,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}()
 	}
 	records, err = RunScheduleOnSessions(scheduleCtx, schedule, sessions, events, options)
+	w.progress.to(stageSettling)
 	ended = time.Now().UTC()
 	close(stopSampler)
 	sampler.Wait()
@@ -4453,6 +4490,7 @@ func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadS
 		if counts.Lost == 0 || !time.Now().Before(until) {
 			return nil
 		}
+		w.progress.polled()
 		if err := w.lastEvent.sleep(ctx, min(100*time.Millisecond, time.Until(until))); err != nil {
 			return err
 		}

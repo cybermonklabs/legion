@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path"
@@ -237,7 +238,8 @@ func TestARunFileNamesItsBuildsPhasesEventsAndFault(t *testing.T) {
 		if !slices.Equal(eff.Observers, []string{ObserverCore}) || eff.ObserversOverride != nil {
 			t.Errorf("observers %v, override %v; want [core] and none", eff.Observers, eff.ObserversOverride)
 		}
-		if want := DefaultLoadBuildAllowance + 2*time.Minute + 32*time.Minute + sessionStartTime(2169); eff.Duration != want {
+		starts := time.Duration(math.Ceil(2169.0/listenerStartsPerSecond)) * time.Second
+		if want := DefaultLoadBuildAllowance + 2*time.Minute + 32*time.Minute + starts; eff.Duration != want {
 			t.Errorf("duration %s, want %s", eff.Duration, want)
 		}
 		if len(eff.Builds) != 2 || eff.Builds[0].Digest != runTestDigest || !eff.Builds[0].BeforeCounters {
@@ -1592,10 +1594,13 @@ func TestARunValidatesItsSessionPluginOffer(t *testing.T) {
 	}
 }
 
-// TestARunsDeadlineAllowsForTheSessionsItsStepsStart gives a load run time for the sessions each
-// step starts before its clock: only the sessions the step before did not run, since a step
-// carries the sessions it shares with the step before, across phases too, and stops the rest.
-func TestARunsDeadlineAllowsForTheSessionsItsStepsStart(t *testing.T) {
+// A load run's deadline holds the session starts before each step's clock (startAllowance). On the
+// listener a step starts only the sessions it adds to the step before, across phases too, at
+// listenerStartsPerSecond: a stepped run of 1, 2 and 4 times starts 2,169, 2,169 and 4,338
+// sessions, a one-times phase after it starts none, and a ten-times phase after that starts
+// 19,521. A driver's wait before the clock counts once for each step. Its controls drop the
+// allowance from loadRun, or count each step's every session, and the test fails.
+func TestALoadRunsDeadlineHoldsEachStepsSessionStarts(t *testing.T) {
 	t.Parallel()
 	rf := runTestFile(t, runTestLoadRun)
 	rf.Phases = []RunPhase{
@@ -1607,11 +1612,26 @@ func TestARunsDeadlineAllowsForTheSessionsItsStepsStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The one-times profile has 2,169 live sessions. The steps start 2,169, 2,169 and 4,338;
-	// one-times starts none and stops 6,507; ten-times starts 19,521.
-	phases := 3*(time.Minute+5*time.Minute) + 5*time.Minute + 5*time.Minute
-	want := DefaultLoadBuildAllowance + 2*time.Minute + phases + sessionStartTime(2169+2169+4338+19521)
-	if eff.Duration != want {
-		t.Errorf("duration %s, want %s: the build allowance, the settle, the phases and the starts of 28,197 sessions", eff.Duration, want)
+	var allowance, phases time.Duration
+	for _, starts := range []float64{2169, 2169, 4338, 0, 19521} {
+		allowance += time.Duration(math.Ceil(starts/listenerStartsPerSecond)) * time.Second
+	}
+	for _, p := range eff.Phases {
+		phases += p.Length
+	}
+	if want := DefaultLoadBuildAllowance + eff.Settle + phases + allowance; eff.Duration != want {
+		t.Errorf("the run's duration is %s, want %s: its build allowance, settle bound, phases and %s of session starts", eff.Duration, want, allowance)
+	}
+	waiting := waitingStarter{listenerStarts{}, 10 * time.Minute}
+	if got, want := startAllowance(eff.Phases, waiting), allowance+5*waiting.wait; got != want {
+		t.Errorf("a driver that waits %s before each of five steps' clocks is allowed %s, want %s", waiting.wait, got, want)
 	}
 }
+
+// waitingStarter is a sessionStarter's starts with a wait of its own before each step's clock.
+type waitingStarter struct {
+	sessionStarter
+	wait time.Duration
+}
+
+func (s waitingStarter) clockWait() time.Duration { return s.wait }

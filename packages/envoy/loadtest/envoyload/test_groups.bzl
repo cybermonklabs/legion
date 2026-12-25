@@ -35,6 +35,7 @@ GROUPS = [
     ],
     [
         "TestAKeepAliveNamesTheSessionsCurrentTopics",
+        "TestALoadRunThatHangsEndsFailedWithNoProgress",
         "TestAStepThatDropsAHeldRoleIsRefused",
         "TestBaselineBuildIsResolvedBeforeSubmission",
         "TestDropAfterStorageIsPlantedOnTheNormalRunPath",

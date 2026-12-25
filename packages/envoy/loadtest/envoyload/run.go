@@ -878,7 +878,7 @@ func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 	c.join(err)
 	eff.Settle = settle
 	eff.Phases = c.phases(rf, idx)
-	eff.Duration = DefaultLoadBuildAllowance + settle + sessionStartTime(sessionStarts(eff.Phases))
+	eff.Duration = DefaultLoadBuildAllowance + settle + startAllowance(eff.Phases, listenerStarts{})
 	for _, p := range eff.Phases {
 		eff.Duration += p.Length
 	}
@@ -903,30 +903,54 @@ func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 	}
 }
 
-// sessionStartsPerS is the rate at which a load run's deadline lets a step start its sessions
-// before its clock: the slowest step of a stepped run on the harness's own cluster, where each
-// start waits on a registration that the live sessions' keep-alive registrations slow down.
-const sessionStartsPerS = 15
+// A sessionStarter is a session driver as a run's deadline reckons the starts it makes before
+// each step's clock (startAllowance): how many sessions it starts or registers again for a step
+// of profile p after a step of previous, nil before the run's first step; how many it starts a
+// second; and the longest it then waits before the step's clock.
+type sessionStarter interface {
+	stepStarts(previous *ResolvedProfile, p ResolvedProfile) int
+	startsPerSecond() float64
+	clockWait() time.Duration
+}
 
-// sessionStarts counts the sessions the run's steps start before their clocks: a step starts each
-// session the step before did not run, carries the ones it shares with it, across phases too, and
-// stops the rest.
-func sessionStarts(phases []EffectivePhase) int {
-	starts, running := 0, 0
-	for _, p := range phases {
-		for _, profile := range p.Profiles {
-			live := int(math.Round(profile.Axes.LiveSessions.Value))
-			starts += max(0, live-running)
-			running = live
+// startAllowance is the time a run's deadline holds for the session starts of phases' steps, in
+// run order, as s makes them: each step's starts at s's rate, rounded up to the second, and s's
+// wait before the step's clock.
+func startAllowance(phases []EffectivePhase, s sessionStarter) time.Duration {
+	var allowance time.Duration
+	var previous *ResolvedProfile
+	for _, phase := range phases {
+		for i := range phase.Profiles {
+			starts := float64(s.stepStarts(previous, phase.Profiles[i]))
+			allowance += time.Duration(math.Ceil(starts/s.startsPerSecond()))*time.Second + s.clockWait()
+			previous = &phase.Profiles[i]
 		}
 	}
-	return starts
+	return allowance
 }
 
-// sessionStartTime is the time a load run's deadline allows for starting starts sessions.
-func sessionStartTime(starts int) time.Duration {
-	return time.Duration(math.Ceil(float64(starts)/sessionStartsPerS)) * time.Second
+// listenerStartsPerSecond is the rate at which the listener's driver starts a step's sessions, as
+// a run's deadline reckons it: the slowest step of a stepped run on the harness's own cluster, at
+// workloadSessionConcurrency, where each start waits on a registration that the live sessions'
+// keep-alive registrations slow down.
+const listenerStartsPerSecond = 15
+
+// listenerStarts is the listener's driver as a run's deadline reckons its starts. The schedule
+// numbers a step's sessions from 0, and a step carries each session the step before holds, so it
+// starts only those it adds; it waits for nothing before its clock.
+type listenerStarts struct{}
+
+func (listenerStarts) stepStarts(previous *ResolvedProfile, p ResolvedProfile) int {
+	live := int(math.Round(p.Axes.LiveSessions.Value))
+	if previous == nil {
+		return live
+	}
+	return max(live-int(math.Round(previous.Axes.LiveSessions.Value)), 0)
 }
+
+func (listenerStarts) startsPerSecond() float64 { return listenerStartsPerSecond }
+
+func (listenerStarts) clockWait() time.Duration { return 0 }
 
 func (c *runCheck) programs(rf *RunFile) programIndex {
 	idx := programIndex{listeners: map[string]*RunProgram{}, programs: map[string]bool{}}

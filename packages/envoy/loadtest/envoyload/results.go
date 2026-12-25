@@ -412,12 +412,15 @@ type Finalizer struct {
 }
 
 // LoadOutcome hands the finalization its load record and shutdown evidence so a workload error
-// cannot bypass artifact collection.
+// cannot bypass artifact collection. Stalled is whether the run's progress watch ended it
+// (watchProgress): the attempt ends failed, and its driver exits non-zero, as for any failed
+// attempt (RunCommand).
 type LoadOutcome struct {
 	Sections         LoadSections
 	LoadOffered      bool
 	WorkloadCutAt    time.Time
 	CutShort         bool
+	Stalled          bool
 	Failures         []FailureRecord
 	ShutdownEvidence func(context.Context, []ProcessOutput, *ExecutionRecord, *LoadSections) []FailureRecord
 }
@@ -483,6 +486,7 @@ func runLoadExecutor(ctx context.Context, in ExecutorInput) (EndRecord, error) {
 		Bound:            in.Bound,
 		WorkloadCutAt:    out.WorkloadCutAt,
 		CutShort:         out.CutShort,
+		Failed:           out.Stalled,
 		Failures:         failures,
 		LoadOffered:      out.LoadOffered,
 		Load:             &out.Sections,

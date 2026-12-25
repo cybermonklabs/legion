@@ -100,14 +100,14 @@
       }
     },
     {
-      "$comment": "cluster is null only where the attempt observed no cluster: a load record that ended cut_short or incomplete and offered no load. A complete record, and one that offered load, name the cluster it observed.",
+      "$comment": "cluster is null only where the attempt observed no cluster: a load record that ended cut_short, incomplete or failed, as one its progress watch ended before its cluster answered, and offered no load. A complete record, and one that offered load, name the cluster it observed.",
       "if": {
         "properties": { "cluster": { "type": "null" } },
         "required": ["cluster"]
       },
       "then": {
         "properties": {
-          "status": { "enum": ["cut_short", "incomplete"] },
+          "status": { "enum": ["cut_short", "incomplete", "failed"] },
           "execution": { "properties": { "executor": { "const": "load" } } },
           "load_offered": { "const": false }
         }

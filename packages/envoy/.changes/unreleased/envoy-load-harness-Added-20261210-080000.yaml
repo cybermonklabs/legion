@@ -14,6 +14,8 @@ body: |-
   A load run's deadline allows for the sessions each step starts before its
   clock, and a deadline that cuts a step there names the step and how many of
   its sessions had started, with no phase record of it.
+  A load run that writes no event part for 10 minutes ends failed with no
+  progress named as its failure.
 time: 2026-12-10T08:00:00Z
 custom:
   Issue: envoy-load-harness

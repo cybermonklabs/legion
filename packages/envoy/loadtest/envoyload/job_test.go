@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -142,7 +143,12 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 		return yamlAt(t, job, path...)
 	}
 
-	wantPod := int((DefaultLoadBuildAllowance + (2+30+1+10+2)*time.Minute + sessionStartTime(2169) + DeadlineReserve).Seconds())
+	// The load run's deadline: the build allowance, each phase's ramp and duration, the settle
+	// bound, the start allowance of the first phase's 2,169 sessions at listenerStartsPerSecond,
+	// the second carrying them all, and the 300-second reserve that holds the 120-second
+	// finalization.
+	starts := time.Duration(math.Ceil(2169.0/listenerStartsPerSecond)) * time.Second
+	wantPod := int((DefaultLoadBuildAllowance + (2+30+1+10+2)*time.Minute + starts + DeadlineReserve).Seconds())
 	if at("apiVersion") != "batch/v1" || at("kind") != "Job" {
 		t.Errorf("apiVersion %v kind %v", at("apiVersion"), at("kind"))
 	}
