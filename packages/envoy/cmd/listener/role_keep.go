@@ -345,10 +345,9 @@ func (c *roleKeepLaneCursor) end(ctx context.Context, kept uint64) error {
 	return c.endWith(ctx, bus.KeptRoleCursor{Kept: kept, EndID: id.New()})
 }
 
-// endWith writes cursor, which carries an EndID, and settles a write whose answer was lost by
-// reading the cursor message after the one it expected.
+// endWith writes cursor, which carries an EndID, and settles a write whose answer was lost
+// (settleEnd).
 func (c *roleKeepLaneCursor) endWith(ctx context.Context, cursor bus.KeptRoleCursor) error {
-	kept := cursor.Kept
 	expected := c.seq
 	err := c.write(ctx, cursor)
 	if err == nil {
@@ -357,6 +356,13 @@ func (c *roleKeepLaneCursor) endWith(ctx context.Context, cursor bus.KeptRoleCur
 	if errors.Is(err, bus.ErrCursorMoved) {
 		return err
 	}
+	return c.settleEnd(ctx, cursor, expected, err)
+}
+
+// settleEnd settles the end write of cursor, sent after the cursor message at expected, whose
+// answer was lost with err, by reading the cursor message after the one it expected.
+func (c *roleKeepLaneCursor) settleEnd(ctx context.Context, cursor bus.KeptRoleCursor, expected uint64, err error) error {
+	kept := cursor.Kept
 	stored, readErr := c.cfg.client.NextStoredMessage(ctx, c.subject, expected+1)
 	if lostConnection(readErr) != nil {
 		return &unsettledConfirm{role: c.role, holder: c.holder, subject: c.subject, kept: kept, endID: cursor.EndID, after: expected, err: err, readErr: readErr}
