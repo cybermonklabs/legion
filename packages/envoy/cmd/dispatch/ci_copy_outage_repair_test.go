@@ -1240,14 +1240,20 @@ func outageLastReceipt(held []contracts.GitHubCIReceipt, delivery string) int {
 
 func (r *outageRig) awaitExpired(last uint64) {
 	r.t.Helper()
-	testwait.Until(r.t, fmt.Sprintf("copy %d to pass %s's MaxAge of %s", last, cievidence.CopiesStream, outageCopyAge), func() (string, bool) {
+	testwait.Until(r.t, fmt.Sprintf("copy %d to pass %s's MaxAge of %s on the stream and on the replica %s reads", last,
+		cievidence.CopiesStream, outageCopyAge, bus.DispatchCIDurable), func() (string, bool) {
 		info, err := r.js.StreamInfo(cievidence.CopiesStream)
 		if err != nil {
 			return err.Error(), false
 		}
-		return fmt.Sprintf("copies %d to %d retained", info.State.FirstSeq, info.State.LastSeq), info.State.FirstSeq > last
+		durable, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("copies %d to %d retained, %d undelivered at %s", info.State.FirstSeq, info.State.LastSeq,
+			durable.NumPending, bus.DispatchCIDurable), info.State.FirstSeq > last && durable.NumPending == 0
 	})
-	r.phase(fmt.Sprintf("the copies to %d left %s unread", last, cievidence.CopiesStream))
+	r.phase(fmt.Sprintf("the copies to %d left %s unread, and the replica %s reads", last, cievidence.CopiesStream, bus.DispatchCIDurable))
 }
 
 func (r *outageRig) requireDownOutage(lost []contracts.GitHubCIReceipt, applied, retained uint64, downAt time.Time) {
