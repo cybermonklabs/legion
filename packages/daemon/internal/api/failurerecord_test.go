@@ -285,8 +285,7 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 	})
 
 	t.Run("POST /legion/v1/issues/status", func(t *testing.T) {
-		statuses, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps()})
+		statuses, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories})
 		statuses.recordIssue(record.Issue{Key: failureStatusRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Tree: failureStatusRoot, Project: testProject, Title: failureStatusRoot, Phase: phase.Held,
 			Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",

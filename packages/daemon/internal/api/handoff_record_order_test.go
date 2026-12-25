@@ -20,7 +20,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -180,11 +179,10 @@ func TestAChangedCopyRacingItsFirstIsRefusedRetryChanged(t *testing.T) {
 	}))
 	t.Cleanup(proxy.Close)
 	records := record.NewStore()
-	cfg := workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}
+	cfg := workflow.Config{Project: testProject, Repositories: testRepositories}
 	engine := workflow.New(records, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	h.completions = workflowCompletions(h, records, engine)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Steps:      cfg.Steps,
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: []intake.Handler{engine}, Completions: h.completions, Dispatch: h.handoffs,
@@ -515,8 +513,7 @@ func newBoundReportFixture(t *testing.T) boundReportFixture {
 	board := &boundReportDispatch{}
 	locks := &issuelock.Locks{}
 	var complete ReportCompleter
-	h, _, _ := newWorkflowHarnessWith(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, func(opts *Options) {
+	h, _, _ := newWorkflowHarnessWith(t, workflow.Config{Project: testProject, Repositories: testRepositories}, func(opts *Options) {
 		board.Client = opts.Dispatch
 		opts.Dispatch = board
 		opts.IssueLocks = locks

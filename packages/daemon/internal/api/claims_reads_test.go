@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
@@ -122,7 +121,6 @@ func (l *claimsReadLog) ReadClaim(ctx context.Context, token claim.Token) (super
 
 func operatorOptions(h *harness) Options {
 	return Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
 		BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime,
 		Trees: h.store,

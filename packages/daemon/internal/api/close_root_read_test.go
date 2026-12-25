@@ -87,7 +87,7 @@ func (g *heldRootGitHub) paths() []string {
 
 func heldRootHarness(t *testing.T, github *heldRootGitHub, options ...func(*Options)) (*harness, *factRecorder, *statusRecorder, liveClaim) {
 	t.Helper()
-	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, func(o *Options) {
+	h, facts, statuses := newArchitectHarnessWith(t, nil, nil, func(o *Options) {
 		o.Tokens, o.GitHubAPI = handoffTokens{}, github.url
 		for _, adjust := range options {
 			adjust(o)

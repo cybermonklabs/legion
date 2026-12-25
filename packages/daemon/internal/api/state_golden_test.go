@@ -76,8 +76,6 @@ projects:
   WIDGETS:
     production_check: off
     default_steps: [implementer, reviewer]
-gates:
-  design: root-issues
 github_apps:
   implement:
     app_id: "1001"
@@ -524,7 +522,6 @@ func TestControllerSecretResponseGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "controller-secret.json", ControllerSecretResponse{
 		Secret:           "Q2FwYWJpbGl0eUZvclRoZUNvbnRyb2xsZXI",
-		DesignGateSteps:  []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
 		WatchedWorkflows: []WatchedWorkflow{},
 		RoleProfile:      "rebuilt",
 		RepositoryRole:   "# Controller\n\nAnswer each request in its thread.\n",
@@ -709,7 +706,6 @@ func TestTask310RouteGoldens(t *testing.T) {
 		State: string(supervise.StateSuspended), SuspendedBy: string(supervise.SuspendedByController),
 	})
 	golden(t, "agent-resume.json", AgentActionResponse{State: string(supervise.StateLaunching)})
-	golden(t, "gate-register.json", GateRegisterResponse{})
 	golden(t, "wave-release.json", WaveReleaseResponse{Released: []string{"LEGION-209"}})
 	golden(t, "phase-backward.json", PhaseBackwardResponse{})
 	golden(t, "signoff.json", SignOffResponse{})

@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -32,8 +31,8 @@ func stateServer(t *testing.T, state State, claims []supervise.Claim) http.Handl
 
 func stateOptions(state State, claims []supervise.Claim) Options {
 	return Options{
-		Steps: config.DesignGateRootIssues.Steps(), OperatorToken: testOperatorToken,
-		State: fakeSource{state: state, claims: claims}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
+		OperatorToken: testOperatorToken,
+		State:         fakeSource{state: state, claims: claims}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
 		CallerPod: fixturePodOf,
 	}
 }
@@ -510,30 +509,18 @@ func withoutAnswerKeys(t *testing.T, body []byte) []byte {
 	return encoded
 }
 
-func stripBasisKeys(issue map[string]any) {
-	delete(issue, "treeRuns")
-	steps, _ := issue["gatedSteps"].([]any)
-	for _, step := range steps {
-		switch step.(map[string]any)["status"] {
-		case string(GatedStepOpenOnBasis), string(GatedStepPendingOnBasis):
-			delete(issue, "gatedSteps")
-			return
-		}
-	}
-}
-
-func withoutBasisKeys(t *testing.T, body []byte) []byte {
+func withoutTreeRunsKey(t *testing.T, body []byte) []byte {
 	t.Helper()
 	var served map[string]any
 	if err := json.Unmarshal(body, &served); err != nil {
 		t.Fatalf("decode state %s: %v", body, err)
 	}
 	for _, issue := range served["issues"].(map[string]any) {
-		stripBasisKeys(issue.(map[string]any))
+		delete(issue.(map[string]any), "treeRuns")
 	}
 	encoded, err := json.Marshal(served)
 	if err != nil {
-		t.Fatalf("encode the state %s without its basis: %v", body, err)
+		t.Fatalf("encode the state %s without its treeRuns: %v", body, err)
 	}
 	return encoded
 }
@@ -739,7 +726,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 					want = withoutIntakeGiveUpsKey(t, want)
 				}
 				if !tc.basis {
-					want = withoutBasisKeys(t, want)
+					want = withoutTreeRunsKey(t, want)
 				}
 				want = servedAt(t, want, tc.contract)
 				if withoutLowestContract(t, body) != withoutLowestContract(t, want) {
@@ -833,7 +820,6 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 				delete(issue, "memoryDrawMode")
 				delete(issue, "memoryDrawnAt")
 				delete(issue, "tree")
-				delete(issue, "gatedSteps")
 				delete(issue, "waitingLine")
 				delete(issue, "assignments")
 				delete(issue, "why")

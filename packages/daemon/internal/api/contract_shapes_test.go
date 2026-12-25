@@ -194,10 +194,9 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 				DefaultBranch: "main",
 				Workers:       map[claim.Role]PhaseView{},
 				WaitingOn: &WaitingOnView{
-					Kind:        "gate",
-					GateVersion: 4,
-					ArtifactID:  "a1c93f7e-52d0-4c86-9b1f-0e7d3a5c8142",
-					Since:       &since,
+					Kind:  "ask",
+					Ask:   "a1c93f7e-52d0-4c86-9b1f-0e7d3a5c8142",
+					Since: &since,
 				},
 			},
 			"SHAPES-2": {
@@ -254,9 +253,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	mergeWords := []record.MergeState{record.MergeStateClean, record.MergeStateUnstable, record.MergeStateHasHooks,
 		record.MergeStateBlocked, record.MergeStateDirty, record.MergeStateBehind, record.MergeStateDraft,
 		record.MergeStateUnknown}
-	stepWords := []record.DesignStep{"decisions", record.DesignStepCriteria, record.DesignStepSpec}
-	statusWords := []GatedStepStatus{GatedStepUnregistered, GatedStepWaiting, GatedStepApproved, GatedStepChangesRequested,
-		GatedStepOpenOnBasis, GatedStepPendingOnBasis}
 	partWords := []record.LinePart{record.PartReturned, record.PartStarting}
 	kindWords := []record.LineKind{record.LineReturning, record.LineAnswered, record.LineQueuedRoot,
 		record.LineFirstPhase, record.LineWaitingOnIssue}
@@ -264,14 +260,14 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	groupWords := []string{config.MemoryVariantMemory, config.MemoryVariantNone}
 	modeWords := []config.ExperimentMode{config.ExperimentOff, config.ExperimentOn, config.ExperimentRandom}
 	heldWords := []record.HeldReason{record.HeldTreeClosed, record.HeldTreeParked, record.HeldLabelOff,
-		record.HeldAncestry, record.HeldRootAwaitingPerson, record.HeldAwaitingChildren, record.HeldDesignGate,
+		record.HeldAncestry, record.HeldRootAwaitingPerson, record.HeldAwaitingChildren, "design_gate",
 		record.HeldDispatchBlocker, record.HeldChildrenFirst, "accepted_ancestor", heldChildrenBeforeRetro,
 		record.HeldTaskStopped, record.HeldCloseWaits, record.HeldAtWork, record.HeldUnclassified}
 	holdWords := []record.HoldReason{record.HoldEscalated, record.HoldTaskStopped, record.HoldForChildren, record.HoldPlanSinks}
 	roleWords := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester,
 		claim.RoleReviewer, claim.RoleMerger}
 	stallWords := []record.ArchitectStallArm{record.ArchitectTookNothing, record.ArchitectClaimUnreachable,
-		record.ArchitectSlowBeforeGate}
+		"slow-before-gate"}
 	cacheWords := []string{"cloning", "failing", "ready", "refused", "starting"}
 	reasonWords := []record.IntakeGiveUpReason{record.GiveUpBound, record.GiveUpDidNotEnd, record.GiveUpRetention,
 		record.GiveUpUndecodable, record.GiveUpConsumerMovedPast, record.GiveUpGone}
@@ -306,10 +302,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		architect := claimView("ses_architect_"+key, updateWords[i%len(updateWords)], i, phaseWords[(i+1)%len(phaseWords)])
 		agent := claimView("ses_claim_"+key, updateWords[i%len(updateWords)], i, heldFrom)
 		agent.State = claimStates[i%len(claimStates)]
-		step := GatedStepView{Step: stepWords[i%len(stepWords)], Status: statusWords[i%len(statusWords)]}
-		if step.Status == GatedStepOpenOnBasis || step.Status == GatedStepPendingOnBasis {
-			step.Basis = &GatedStepBasis{Issue: "VALUES-100", ArtifactID: "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58", Version: 2}
-		}
 		issues[key] = Issue{
 			Key:           key,
 			Generation:    1,
@@ -336,7 +328,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 				StateReadAt: &at, HeadUpdatedAt: &at, CheckRuns: 2,
 				ToldHead: "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29", ToldState: string(mergeWords[i%len(mergeWords)]),
 			},
-			GatedSteps: []GatedStepView{step},
 			WaitingLine: &WaitingLineView{
 				Place: i + 1, Length: len(phaseWords),
 				Part: partWords[i%len(partWords)].String(), Kind: kindWords[i%len(kindWords)].String(),
@@ -499,8 +490,7 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		}}},
 		AnswerHandoffComplete: {roots: typesOf(HandoffCompleteResponse{}), bodies: []any{HandoffCompleteResponse{}}},
 		AnswerEmptyObject: {
-			roots: typesOf(EmptyResponse{}, IssueStatusResponse{}, GateRegisterResponse{},
-				PhaseBackwardResponse{}, SignOffResponse{}),
+			roots:  typesOf(EmptyResponse{}, IssueStatusResponse{}, PhaseBackwardResponse{}, SignOffResponse{}),
 			bodies: []any{EmptyResponse{}},
 		},
 		AnswerFreshSession: {roots: typesOf(FreshSessionResponse{}), bodies: []any{FreshSessionResponse{

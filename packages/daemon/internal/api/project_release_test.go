@@ -371,7 +371,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/issues/status":                            rolesOwn,
 		"POST /legion/v1/agents/stop":                              stops,
 		"POST /legion/v1/agents/suspend":                           stops,
-		"POST /legion/v1/gates/register":                           rolesOwn,
+		"POST /legion/v1/gates/register":                           "the removed route, which refuses every request",
 		"POST /legion/v1/plans/register":                           rolesOwn,
 		"POST /legion/v1/tasks/stop":                               rolesOwn,
 		"POST /legion/v1/waves/release":                            rolesOwn,

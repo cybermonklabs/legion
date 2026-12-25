@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -389,7 +388,7 @@ const owedReviewApp = "legion-review[bot]"
 func newOwedHarness(t *testing.T) (*harness, *workflow.Engine) {
 	t.Helper()
 	h, engine, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: owedReviewApp})
+		ReviewAppLogin: owedReviewApp})
 	return h, engine
 }
 
@@ -561,8 +560,7 @@ func TestClaimOwedNamesAnArchitectsStandingWait(t *testing.T) {
 func TestTheOwedRouteAtAStepOwesTheRunningStepsRoleItsWork(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
-	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()})
+	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories})
 	seedCheckerStep(t, h, key)
 	seedIssueAt(t, h, key, phase.Step)
 	seedEntry(t, h, key, "checker", 1)

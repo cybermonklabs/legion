@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
@@ -52,11 +51,10 @@ func (waitRepositories) ResolveRepository(resolved string) (workflow.Resolution,
 
 type projectedSource struct {
 	records record.Store
-	steps   []record.DesignStep
 }
 
 func (s projectedSource) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
-	state, err := projectWaitingState(ctx, tx, s.records, s.steps)
+	state, err := projectWaitingState(ctx, tx, s.records)
 	return state, nil, err
 }
 
@@ -65,7 +63,7 @@ func (s projectedSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *run
 }
 
 func (s projectedSource) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
-	observed, err := projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: s.records, Project: waitProject, Steps: s.steps, Now: waitNow})
+	observed, err := projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: s.records, Project: waitProject, Now: waitNow})
 	return observed, nil, err
 }
 
@@ -73,9 +71,9 @@ func (projectedSource) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Cl
 	return supervise.Claim{}, false, nil
 }
 
-func waitingStore(t *testing.T) (*store.Store, record.Store, []record.DesignStep) {
+func waitingStore(t *testing.T) (*store.Store, record.Store) {
 	t.Helper()
-	return testpg.CloneStore(t, "legion_api_test"), record.NewStore(), config.DesignGateRootIssues.Steps()
+	return testpg.CloneStore(t, "legion_api_test"), record.NewStore()
 }
 
 func seedWaitIssue(t *testing.T, st *store.Store, records record.Store, issue record.Issue, lifecycle bool) {
@@ -120,8 +118,8 @@ func seedWaitMirror(t *testing.T, st *store.Store, records record.Store, key, st
 	}
 }
 
-func projectWaitingState(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep) (api.State, error) {
-	return projection.Project(ctx, projection.Inputs{Tx: tx, Store: records, Project: waitProject, Steps: steps, Now: waitNow})
+func projectWaitingState(ctx context.Context, tx pgx.Tx, records record.Store) (api.State, error) {
+	return projection.Project(ctx, projection.Inputs{Tx: tx, Store: records, Project: waitProject, Now: waitNow})
 }
 
 type waitingIssue struct {
@@ -136,24 +134,24 @@ type waitingIssue struct {
 func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	t.Parallel()
 	const (
-		startedLink  = "LEGION-210"
-		startedChild = "LEGION-211"
-		queuedRoot   = "LEGION-212"
-		heldChild    = "LEGION-213"
-		parked       = "LEGION-214"
-		atWork       = "LEGION-215"
-		treeRoot     = "LEGION-220"
-		linkBlocker  = "LEGION-300"
-		openChild    = "LEGION-301"
-		rootBlocker  = "LEGION-302"
-		childBlocker = "LEGION-303"
+		startedLink    = "LEGION-210"
+		admittedParent = "LEGION-211"
+		queuedRoot     = "LEGION-212"
+		heldChild      = "LEGION-213"
+		parked         = "LEGION-214"
+		atWork         = "LEGION-215"
+		treeRoot       = "LEGION-220"
+		linkBlocker    = "LEGION-300"
+		openChild      = "LEGION-301"
+		rootBlocker    = "LEGION-302"
+		childBlocker   = "LEGION-303"
 	)
-	st, records, steps := waitingStore(t)
+	st, records := waitingStore(t)
 	ctx := context.Background()
 
 	for _, seed := range []waitingIssue{
 		{key: startedLink, stands: phase.Implementing, status: "in_progress", tree: startedLink, slotted: true},
-		{key: startedChild, stands: phase.Admitted, status: "in_progress", tree: startedChild, slotted: true},
+		{key: admittedParent, stands: phase.Admitted, status: "in_progress", tree: admittedParent, slotted: true},
 		{key: queuedRoot, stands: phase.Admitted, status: "todo", tree: queuedRoot},
 		{key: treeRoot, stands: phase.Implementing, status: "in_progress", tree: treeRoot, slotted: true},
 		{key: heldChild, stands: phase.Admitted, status: "in_progress", tree: treeRoot, parent: treeRoot},
@@ -169,19 +167,12 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 		}
 		seedWaitIssue(t, st, records, issue, seed.key == seed.tree && seed.slotted)
 	}
-	for index, key := range []string{startedLink, startedChild, treeRoot, parked, atWork} {
+	for index, key := range []string{startedLink, admittedParent, treeRoot, parked, atWork} {
 		seedWaitSlot(t, st, records, key, index)
 	}
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		approved := 1
-		return records.PutGate(ctx, tx, record.DesignGate{Issue: startedChild, ArtifactID: "artifact-211",
-			LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true})
-	}); err != nil {
-		t.Fatalf("seed the gate of %s: %v", startedChild, err)
-	}
 	seedWaitMirror(t, st, records, startedLink, "in_progress", "", linkBlocker)
-	seedWaitMirror(t, st, records, startedChild, "in_progress", "")
-	seedWaitMirror(t, st, records, openChild, "backlog", startedChild)
+	seedWaitMirror(t, st, records, admittedParent, "in_progress", "")
+	seedWaitMirror(t, st, records, openChild, "backlog", admittedParent)
 	seedWaitMirror(t, st, records, queuedRoot, "todo", "", rootBlocker)
 	seedWaitMirror(t, st, records, heldChild, "in_progress", treeRoot, childBlocker)
 	seedWaitMirror(t, st, records, treeRoot, "in_progress", "")
@@ -193,14 +184,14 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(records, workflow.Config{Project: waitProject, Repositories: waitRepositories{},
-		Steps: steps, Clock: func() time.Time { return waitNow }}, quiet, workflowtest.Core)
+		Clock: func() time.Time { return waitNow }}, quiet, workflowtest.Core)
 	admission := admit.New(records, engine, 8, waitProject, quiet)
 	if _, err := intake.ApplyFact(ctx, st.Pool(), "controller", "tick", intake.ControllerTick{}, engine, admission); err != nil {
 		t.Fatalf("run an admission pass: %v", err)
 	}
 
 	server := api.NewServer("127.0.0.1", 8437, api.Options{
-		Steps: steps, State: projectedSource{records: records, steps: steps}, Pool: st.Pool(), StateTransactions: st.Pool(),
+		State: projectedSource{records: records}, Pool: st.Pool(), StateTransactions: st.Pool(),
 		OperatorToken: waitOperator,
 	})
 	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
@@ -233,7 +224,6 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 		waits []string
 	}{
 		{key: startedLink, waits: []string{linkBlocker}},
-		{key: startedChild, waits: []string{openChild}},
 	} {
 		if !slices.Contains(admissionView.Waiting, waiting.key) {
 			t.Errorf("admission.waiting = %v, want %s in it: a started issue that waits stands in the line for the row it gave back",
@@ -254,6 +244,17 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 			t.Errorf("issues.%s.why = %+v, want the state %q: an issue that gave its slot back to wait stands in the line",
 				waiting.key, why, api.WhyWaiting)
 		}
+	}
+
+	if !slices.Contains(admissionView.Active, admittedParent) || slices.Contains(admissionView.Waiting, admittedParent) {
+		t.Errorf("admission.active = %v and admission.waiting = %v, want the admitted root %s active and out of the line: a root whose first phase has not started holds its row",
+			admissionView.Active, admissionView.Waiting, admittedParent)
+	}
+	if got := blockedBy(admissionView.Blocked, admittedParent); !slices.Equal(got, []string{openChild}) {
+		t.Errorf("admission.blocked names the admitted root %s waiting on %v, want %v", admittedParent, got, []string{openChild})
+	}
+	if why := state.Issues[admittedParent].Why; why == nil || why.State != api.WhyBlocked {
+		t.Errorf("issues.%s.why = %+v, want the state %q: its first phase waits for its open child", admittedParent, why, api.WhyBlocked)
 	}
 
 	if got := blockedBy(admissionView.Blocked, queuedRoot); !slices.Equal(got, []string{rootBlocker}) {
@@ -287,8 +288,8 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 			t.Errorf("admission.%s = %v, want the parked issue %s out of it: nothing of it waits for Legion", list.name, list.keys, parked)
 		}
 	}
-	if got, want := slices.Sorted(slices.Values(admissionView.Active)), []string{atWork}; !slices.Equal(got, want) {
-		t.Errorf("admission.active = %v, want %v: the issues at work on their own phases, and no issue that waits", got, want)
+	if got, want := slices.Sorted(slices.Values(admissionView.Active)), []string{admittedParent, atWork}; !slices.Equal(got, want) {
+		t.Errorf("admission.active = %v, want %v: the issues at work on their own phases or holding their rows for a first phase, and no issue that waits", got, want)
 	}
 	if got := state.Issues[treeRoot].Phase; got != phase.AwaitingChildren {
 		t.Errorf("issues.%s.phase = %s, want awaiting_children: its open child %s stops its phase", treeRoot, got, heldChild)

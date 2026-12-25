@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -35,7 +34,7 @@ type projectedState struct{}
 
 func (projectedState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
 	state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: treeRunsProject,
-		Steps: config.DesignGateRootIssues.Steps(), Now: treeRunsNow})
+		Now: treeRunsNow})
 	return state, nil, err
 }
 
@@ -45,7 +44,7 @@ func (p projectedState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runt
 
 func (projectedState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
 	observed, err := projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: record.NewStore(), Project: treeRunsProject,
-		Steps: config.DesignGateRootIssues.Steps(), Now: treeRunsNow})
+		Now: treeRunsNow})
 	return observed, nil, err
 }
 
@@ -106,7 +105,7 @@ func TestTreeRunsIsServedForEveryRootState(t *testing.T) {
 	}
 
 	handler := api.NewServer("127.0.0.1", 8437, api.Options{
-		Steps: config.DesignGateRootIssues.Steps(), State: projectedState{}, StateTransactions: st.Pool(),
+		State: projectedState{}, StateTransactions: st.Pool(),
 		OperatorToken: treeRunsOperator,
 	}).Handler
 	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)

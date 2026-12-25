@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -43,7 +42,6 @@ const controllerSession = "ses_controller"
 
 func serveGiveUps(h *harness, giveUps GiveUps) {
 	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Intake: giveUps,
 		Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
@@ -54,7 +52,7 @@ func workflowGiveUps(t *testing.T, h *harness) (giveUps *intake.GiveUps, calls *
 	t.Helper()
 	records := record.NewStore()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quiet, workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories}, quiet, workflowtest.Core)
 	calls = &giveUpCalls{}
 	prepare := func(_ context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
 		calls.prepared.Add(1)
@@ -588,7 +586,6 @@ func TestTheGiveUpRoutesRefuseADaemonWithNoIntakeAndADaemonThatIsStopping(t *tes
 	grants := credential.New(nil)
 	serve := func(giveUps GiveUps, stopping context.Context) {
 		h.handler = NewServer("127.0.0.1", 8437, Options{
-			Steps:      config.DesignGateRootIssues.Steps(),
 			Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 			OperatorToken: testOperatorToken, Controller: h.store, Grants: grants, Intake: giveUps, Stopping: stopping,
 			Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),

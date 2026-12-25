@@ -7,8 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/config"
 )
 
 const recordGoldenIssue = "LEGION-208"
@@ -122,7 +120,6 @@ func TestTheRecordRouteAnswersACallerNoPodClaims(t *testing.T) {
 func TestHealthNamesTheDaemonsProject(t *testing.T) {
 	t.Parallel()
 	server := NewServer("127.0.0.1", 8437, Options{
-		Steps: config.DesignGateRootIssues.Steps(),
 		State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
 		Project: testProject,
 	})

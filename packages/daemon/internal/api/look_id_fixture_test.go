@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -122,7 +121,6 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 	cfg := workflow.Config{
 		Project:              testDispatchProject,
 		Repositories:         testRepositories,
-		Steps:                config.DesignGateRootIssues.Steps(),
 		ProductionCheckRole:  claim.RoleTester,
 		ProductionCheckBound: 48 * time.Hour,
 		Clock:                func() time.Time { return opened },
@@ -132,7 +130,6 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		State:             src,
 		StateTransactions: h.store.Pool(),
-		Steps:             cfg.Steps,
 		Supervisor:        h.supervisor,
 		BootTokens:        h.tokens,
 		Project:           testProject,

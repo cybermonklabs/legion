@@ -219,10 +219,6 @@ func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
 			if _, err := records.OpenTreeLifecycle(ctx, tx, token, issue.key, treelifecycle.AuthorityWorkflow); err != nil {
 				return err
 			}
-			if err := records.PutGate(ctx, tx, record.DesignGate{Issue: issue.key, Step: record.DesignStepSpec, ArtifactID: "artifact-" + issue.key,
-				LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true}); err != nil {
-				return err
-			}
 			var links []record.PullRequestLink
 			for _, pr := range issue.pulls {
 				if err := records.PutPullRequest(ctx, tx, pr); err != nil {

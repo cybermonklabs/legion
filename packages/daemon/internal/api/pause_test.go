@@ -82,7 +82,6 @@ func (h *pauseHarness) serveWith(svc PauseService) {
 func (h *pauseHarness) pauseOptions(svc PauseService) Options {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Log: quiet,
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,

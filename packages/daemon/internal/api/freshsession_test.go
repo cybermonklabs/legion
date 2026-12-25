@@ -21,7 +21,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -283,8 +282,7 @@ func TestAFreshSessionStartsEveryClaimThatIsNotInATurn(t *testing.T) {
 func freshSessionWorkflow(t *testing.T) (*harness, record.Store) {
 	t.Helper()
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	return freshSessionHarness(t, engine), records
 }
 
@@ -320,7 +318,7 @@ func freshSessionLine(t *testing.T, h *harness, records record.Store) ([]record.
 		if err != nil {
 			return err
 		}
-		if facts, err = record.ReadLineFacts(h.ctx, tx, records, testDispatchProject, issues, config.DesignGateRootIssues.Steps()); err != nil {
+		if facts, err = record.ReadLineFacts(h.ctx, tx, records, testDispatchProject, issues); err != nil {
 			return err
 		}
 		_, facts, line, _, err = blockers.JudgeLine(h.ctx, tx, records, testDispatchProject, issues, slots, facts, nil, time.Now())
@@ -562,44 +560,6 @@ func TestAFreshSessionOfAWorkerHoldingOnlyARelaunchDeliveryRestartsItsPhase(t *t
 			}
 			if after := h.stored(token); after.Session != "" || after.State != supervise.StateLaunching {
 				t.Errorf("the claim is %s recording session %q, want it launching in a new session", after.State, after.Session)
-			}
-		})
-	}
-}
-
-func TestAFreshSessionOfAWorkerHoldingOnlyANewsTaskRestartsItsPhase(t *testing.T) {
-	t.Parallel()
-	for _, door := range freshSessionDoors() {
-		t.Run(door.name, func(t *testing.T) {
-			t.Parallel()
-			facts := &phaseRestarter{}
-			h := freshSessionHarness(t, facts)
-			token := readyImplementer(t, h)
-			slotOf(t, h, "LEGION-209")
-			m, _ := h.supervisor.Machine(token)
-			news := []byte(`{"items":[{"issue":"LEGION-209","audience":"holder","step":"spec","artifact":"artifact-spec","from":3,"to":5}]}`)
-			if err := m.Handle(h.ctx, supervise.RequestDeliver{Claim: token, ID: "outbox:91", Task: "The approved design changed.",
-				Phase: phase.Implementing, Generation: h.stored(token).Generation, News: news, NewsOnly: true}); err != nil {
-				t.Fatalf("queue the news task: %v", err)
-			}
-			if held := h.stored(token).Pending; held == nil || !held.NewsOnly {
-				t.Fatalf("the worker holds %+v, want the task of news alone", held)
-			}
-
-			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
-
-			if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
-				t.Fatalf("the fresh session = %d, want 200 or 202; body %s", recorder.Code, recorder.Body)
-			}
-			if note := freshSessionNote(t, recorder); note != "" {
-				t.Errorf("the answer says %q, want nothing: the phase was restarted", note)
-			}
-			applied := facts.recorded()
-			if len(applied) != 1 {
-				t.Fatalf("the fresh session applied %#v, want the phase's restart alone: a task of news alone is no task of the phase", applied)
-			}
-			if fact, ok := applied[0].(intake.RestartPhase); !ok || fact.Issue != "LEGION-209" || fact.Role != claim.RoleImplementer {
-				t.Errorf("the fresh session applied %#v, want RestartPhase{LEGION-209, implementer}", applied[0])
 			}
 		})
 	}

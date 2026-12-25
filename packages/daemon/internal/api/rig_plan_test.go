@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -157,11 +156,11 @@ func rigPlanCheck(t *testing.T, req rigPlanRequest) rigPlanAnswer {
 		withRoles = func(o *Options) { o.RepositoryRoles = rolesDirReader(req.RolesDir) }
 	}
 	h, _, _ := newWorkflowHarnessWith(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Deployment: plan.Deployment{Roles: plan.BuiltinRoles()}}, withRoles)
+		Deployment: plan.Deployment{Roles: plan.BuiltinRoles()}}, withRoles)
 	const root = "LEGION-208"
 	seedIssueAt(t, h, root, phase.Admitted)
 	h.handoffs.documents = map[string]string{req.ArtifactID: root}
-	h.handoffs.approvals = map[string]dispatch.Approval{req.ArtifactID: {State: "none", LatestVersion: req.LatestVersion}}
+	h.handoffs.approvals = map[string]dispatch.Approval{req.ArtifactID: {LatestVersion: req.LatestVersion}}
 	h.handoffs.plans = map[string]dispatch.DocumentVersion{}
 	h.handoffs.issues = map[string]dispatch.Issue{root: {Key: root, Status: "todo", LastSeq: 7}}
 	blocks := make([]dispatch.DocumentBlock, 0, len(req.Blocks))

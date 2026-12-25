@@ -371,33 +371,6 @@ func valueStripCases() map[string]valueStripCase {
 				Detail: "a cache ran out of room", Source: undeclaredValue,
 			}}},
 		},
-		droppedStepStatus: {
-			state: populatedState, low: pauseContract, high: entryNumber(gateBasisContract),
-			carries: func(t *testing.T, body []byte) bool {
-				for _, statuses := range stepStatusesServed(t, body) {
-					if slices.ContainsFunc(statuses, onBasisStatus) {
-						return true
-					}
-				}
-				return false
-			},
-			stays: func(t *testing.T, whole, mixed []byte) {
-				served := stepStatusesServed(t, mixed)
-				for key, statuses := range stepStatusesServed(t, whole) {
-					var want []string
-					if !slices.ContainsFunc(statuses, onBasisStatus) {
-						want = statuses
-					}
-					if !reflect.DeepEqual(served[key], want) {
-						t.Errorf("the {%d, %d} pod is served %s's gated steps as %v, want %v: an issue a step of which stands on a basis is served none, and every other issue its own",
-							pauseContract, entryNumber(gateBasisContract), key, served[key], want)
-					}
-				}
-			},
-			undeclaredIssue: Issue{Key: "LEGION-214", GatedSteps: []GatedStepView{
-				{Step: record.DesignStepSpec, Status: GatedStepStatus(undeclaredValue)},
-			}},
-		},
 		droppedPhase: {
 			state: stateCarryingEveryDeclaredValue, low: pauseContract, high: entryNumber(gateBasisContract),
 			carries: func(t *testing.T, body []byte) bool {
@@ -604,31 +577,6 @@ func giveUpReasonsServed(t *testing.T, body []byte) map[string]string {
 	return reasons
 }
 
-func onBasisStatus(status string) bool {
-	return status == string(GatedStepOpenOnBasis) || status == string(GatedStepPendingOnBasis)
-}
-
-func stepStatusesServed(t *testing.T, body []byte) map[string][]string {
-	t.Helper()
-	var state struct {
-		Issues map[string]struct {
-			GatedSteps []struct {
-				Status string `json:"status"`
-			} `json:"gatedSteps"`
-		} `json:"issues"`
-	}
-	if err := json.Unmarshal(body, &state); err != nil {
-		t.Fatalf("decode the state %s: %v", body, err)
-	}
-	served := map[string][]string{}
-	for key, issue := range state.Issues {
-		for _, step := range issue.GatedSteps {
-			served[key] = append(served[key], step.Status)
-		}
-	}
-	return served
-}
-
 func phaseWordsServed(t *testing.T, body []byte) map[string]string {
 	t.Helper()
 	type task struct {
@@ -829,7 +777,7 @@ func mixedPodClaims(low, high int) []supervise.Claim {
 
 var keysAddedAfterTheFloor = []string{
 	`"updateRound"`, `"updateHead"`, `"memoryGroup"`, `"memoryDrawMode"`, `"memoryDrawnAt"`,
-	`"trees"`, `"tree"`, `"wakesWaiting"`, `"gatedSteps"`, `"step"`, `"` + WaitingLineField + `"`,
+	`"trees"`, `"tree"`, `"wakesWaiting"`, `"step"`, `"` + WaitingLineField + `"`,
 	`"backwardMoves"`, `"claimsToRefresh"`,
 }
 

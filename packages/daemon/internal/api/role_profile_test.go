@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 )
 
@@ -34,7 +33,6 @@ func TestControllerSecretCarriesTheControllersRepositoryRoleFileUnderRebuilt(t *
 			h := newHarness(t)
 			reads := 0
 			h.handler = NewServer("127.0.0.1", 8437, Options{
-				Steps: config.DesignGateRootIssues.Steps(),
 				ControllerRepository: func(ctx context.Context) (ControllerRepository, error) {
 					reads++
 					return tc.read(ctx)
@@ -82,7 +80,6 @@ func TestTheLaunchedControllersRegistrationCarriesItsRepositorysSkills(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.handler = NewServer("127.0.0.1", 8437, Options{
-				Steps: config.DesignGateRootIssues.Steps(),
 				ControllerRepository: func(context.Context) (ControllerRepository, error) {
 					return ControllerRepository{Skills: goldenRepositorySkills}, nil
 				},

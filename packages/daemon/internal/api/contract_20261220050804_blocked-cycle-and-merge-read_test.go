@@ -23,7 +23,7 @@ func cycleAndMergeReadState() State {
 			Blocked: []BlockedIssue{cycleRow(), {Issue: "LEGION-313", BlockedBy: []string{"LEGION-900"}}},
 			Held: []HeldIssue{
 				{Issue: "LEGION-312", Reason: record.HeldRootMergeRead, HeldBy: []string{"LEGION-300"}},
-				{Issue: "LEGION-314", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-315"}},
+				{Issue: "LEGION-314", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-315"}},
 			},
 		},
 	}
@@ -107,8 +107,8 @@ func TestACycleAndAMergeReadWordAreServedBelowTheirContractAsTheyWere(t *testing
 			if got := held["LEGION-312"]; got.Reason != want.Reason || !slices.Equal(got.HeldBy, want.HeldBy) {
 				t.Errorf("LEGION-312's held row is served as %+v, want %+v", got, want)
 			}
-			if got := held["LEGION-314"]; got.Reason != record.HeldDesignGate || !slices.Equal(got.HeldBy, []string{"LEGION-315"}) {
-				t.Errorf("LEGION-314's held row is served as %+v, want design_gate held by LEGION-315 unchanged", got)
+			if got := held["LEGION-314"]; got.Reason != record.HeldDispatchBlocker || !slices.Equal(got.HeldBy, []string{"LEGION-315"}) {
+				t.Errorf("LEGION-314's held row is served as %+v, want dispatch_blocker held by LEGION-315 unchanged", got)
 			}
 		})
 	}

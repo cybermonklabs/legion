@@ -15,11 +15,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -33,7 +31,6 @@ func newControllerHarness(t *testing.T, launched bool) *harness {
 func (h *harness) serve(controllerLaunched bool) {
 	h.t.Helper()
 	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), ControllerLaunched: controllerLaunched,
 	}).Handler
@@ -111,7 +108,6 @@ func newControllerCredentialHarness(t *testing.T, tokens appauth.Source, launche
 		project = []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
 	}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), ControllerLaunched: launched,
 		Tokens: tokens, Served: servesOneOf(project...),
@@ -472,7 +468,6 @@ func TestControllerGitHubCredentialAnswersTheOwnersTheReviewAppIsInstalledOn(t *
 	h := newHarness(t)
 	project := []ghrepo.Repository{ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("globex/thing")}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil),
 		Tokens: installedTokens{installed: []string{"acme", "globex", "initech"}}, Served: servesOneOf(project...),
@@ -505,7 +500,6 @@ func TestControllerGitHubCredentialAnswersTheOwnersTheReviewAppIsInstalledOn(t *
 		t.Errorf("controller github credential with initech default = %+v, want its own read credential", unservedAnswer)
 	}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil),
 		Tokens:            installedTokens{refusingTokens: refusingTokens{owner: "acme"}, installed: []string{"acme", "cybermonklabs"}},
@@ -540,7 +534,6 @@ func TestControllerGitHubCredentialWithoutAnOwner(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Tokens: uninstalledTokens{},
 	}).Handler
@@ -576,60 +569,6 @@ func TestControllerGitHubCredentialWhenTheMintFails(t *testing.T) {
 	h := newControllerCredentialHarness(t, failingTokens{}, false)
 	secret := h.mintedSecret()
 	refused(t, h.controllerGitHubCredential(secret), http.StatusBadGateway, "GITHUB_TOKEN_FAILED")
-}
-
-func (h *harness) serveSteps(steps []record.DesignStep) {
-	h.t.Helper()
-	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
-		Controller: h.store, Grants: credential.New(nil), Steps: steps,
-	}).Handler
-}
-
-// If this test fails because it is brittle, delete it.
-func TestControllerSecretAnswersTheConfiguredSteps(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		steps []record.DesignStep
-		want  []any
-	}{
-		{"two steps, in the order the deployment gates them",
-			[]record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}, []any{"criteria", "spec"}},
-		{"root-issues", config.DesignGateRootIssues.Steps(), []any{"spec"}},
-		{"off", config.DesignGateOff.Steps(), []any{}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t)
-			h.serveSteps(tc.steps)
-			recorder := h.controllerSecret(testOperatorToken)
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("controller secret = %d, want 200; body %s", recorder.Code, recorder.Body)
-			}
-			raw := slices.Clone(recorder.Body.Bytes())
-			var answer ControllerSecretResponse
-			if err := json.Unmarshal(raw, &answer); err != nil {
-				t.Fatalf("decode the body: %v", err)
-			}
-			if answer.Secret == "" {
-				t.Error("the route answered an empty capability")
-			}
-			if !slices.Equal(answer.DesignGateSteps, tc.steps) {
-				t.Errorf("designGateSteps = %v, want %v", answer.DesignGateSteps, tc.steps)
-			}
-			var body map[string]any
-			if err := json.Unmarshal(raw, &body); err != nil {
-				t.Fatalf("decode the body as an object: %v", err)
-			}
-			steps, named := body["designGateSteps"].([]any)
-			if !named || !slices.Equal(steps, tc.want) {
-				t.Errorf("the body's designGateSteps = %v (named %t), want %v", body["designGateSteps"], named, tc.want)
-			}
-			if _, old := body["designGate"]; old {
-				t.Errorf("the body still carries the design gate policy word: %v", body["designGate"])
-			}
-		})
-	}
 }
 
 func (h *harness) controllerRegistration(launched bool, session string) []byte {

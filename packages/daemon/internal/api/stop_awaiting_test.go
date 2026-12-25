@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -30,8 +29,7 @@ func TestAStopOfATaskWhoseRootWaitsOnAPersonIsRefused(t *testing.T) {
 		{name: "with the owner's plan", task: task, gives: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps()})
+			h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories})
 			since := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 			h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 				Project: testProject, Title: root, Phase: phase.AwaitingPerson, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true,
@@ -39,7 +37,7 @@ func TestAStopOfATaskWhoseRootWaitsOnAPersonIsRefused(t *testing.T) {
 			architect := newLiveClaim(t, h, root, claim.RoleArchitect)
 			if tc.gives {
 				h.handoffs.documents = map[string]string{planDoc: root}
-				h.handoffs.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 1}}
+				h.handoffs.approvals = map[string]dispatch.Approval{planDoc: {LatestVersion: 1}}
 				h.handoffs.plans = map[string]dispatch.DocumentVersion{}
 				h.handoffs.givePlan(planDoc, 1, taskBlock(task, "implementer reviewer"))
 				if given := registerPlan(h, architect.grant(t), root, planDoc, 1); given.Code != http.StatusOK {
