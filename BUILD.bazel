@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_gazelle_test", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
+load("@rules_shell//shell:sh_test.bzl", "sh_test")  # keep
 
 # gazelle:go_naming_convention import
 # gazelle:map_kind go_binary go_binary //bazel/go:defs.bzl
@@ -83,6 +84,19 @@ harness_test(
     args = ["."],
     data = [":tree"],
     env = {"PRIVATE_NAME_PUBLIC_ONLY": "yes"},
+)
+
+# keep
+sh_test(
+    name = "row315_timing",
+    size = "large",
+    timeout = "eternal",
+    srcs = ["row315/timing.sh"],
+    data = [
+        ":tree",
+        "//:bazel_pins",
+    ],
+    tags = ["exclusive"],
 )
 
 # keep
