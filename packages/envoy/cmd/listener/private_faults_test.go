@@ -1415,7 +1415,7 @@ func TestARefusedNarrowerRegistrationWithholdsTheProjectOnEveryListener(t *testi
 			}
 			privateFrame, publicFrame := bus.SessionMessage{Subject: stored}, bus.SessionMessage{Subject: public}
 			cached(row.first)
-			if got := relay.privateWithholds(sessionID, privateFrame); got.action != framePass {
+			if got := relay.privateWithholds(relayScope(sessionID, privateFrame)); got.action != framePass {
 				t.Fatalf("UNKNOWN: before the refusal the other listener's relay answers %v (%q) for a PRIV frame, not a pass, so the row tests nothing", got.action, got.reason)
 			}
 			if hidden := !shown(); hidden != row.hidden {
@@ -1444,10 +1444,10 @@ func TestARefusedNarrowerRegistrationWithholdsTheProjectOnEveryListener(t *testi
 				t.Errorf("the refusal rewrote %s's entry from %+v to %+v, want its projects alone narrowed", sessionID, before, after)
 			}
 			cached(row.narrowed)
-			if got := relay.privateWithholds(sessionID, privateFrame); got.action != row.withheld {
+			if got := relay.privateWithholds(relayScope(sessionID, privateFrame)); got.action != row.withheld {
 				t.Errorf("after the refusal the other listener's relay answers %v (%q) for a PRIV frame, want %v", got.action, got.reason, row.withheld)
 			}
-			if got := relay.privateWithholds(sessionID, publicFrame); got.action != framePass {
+			if got := relay.privateWithholds(relayScope(sessionID, publicFrame)); got.action != framePass {
 				t.Errorf("after the refusal the other listener's relay answers %v (%q) for a public frame, want a pass", got.action, got.reason)
 			}
 			if row.hidden && shown() {
@@ -1494,7 +1494,7 @@ func TestARefusalOverAStoredRowLeavesTheRecordedProjects(t *testing.T) {
 	})
 	relay := &sessionRelays{sessions: other, delivery: &sessionDelivery{}, private: rig.private}
 	own := contracts.LegacyAgentSubject(sessionID)
-	if got := relay.privateWithholds(sessionID, bus.SessionMessage{Subject: own, Data: []byte(`{"topic":"` + stored + `"}`)}); got.action != framePass {
+	if got := relay.privateWithholds(relayScope(sessionID, bus.SessionMessage{Subject: own, Data: []byte(`{"topic":"` + stored + `"}`)})); got.action != framePass {
 		t.Errorf("after the refusal over the stored row the other listener's relay answers %v (%q) for a PRIV frame on the session's own agent subject, want a pass", got.action, got.reason)
 	}
 	if got := held(); got != 0 {
