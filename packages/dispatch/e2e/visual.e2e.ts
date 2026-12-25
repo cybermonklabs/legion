@@ -36,7 +36,7 @@ import {
   unlistedShotReads,
   unlistedShotViews,
 } from "./visual-guard";
-import { reviewSessions } from "./workspace";
+import { reviewSessionsSeenAt } from "./workspace";
 
 const SCHEMES = ["light", "dark"] as const;
 
@@ -56,7 +56,7 @@ const SKIP_REASON =
 
 test.beforeAll(async () => {
   if (seedPath === undefined) return;
-  await setLiveSessions(reviewSessions);
+  await setLiveSessions(reviewSessionsSeenAt(Date.parse(readVisualSeed(seedPath).seededAt)));
 });
 
 function readVisualSeed(path: string): VisualSeed {

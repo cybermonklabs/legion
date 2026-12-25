@@ -28,13 +28,6 @@ exports_files(
 )
 
 # keep
-filegroup(
-    name = "frontdoor_tailscale_image_inputs",
-    srcs = glob(["frontdoor-tailscale/**"]),
-    visibility = ["//:__pkg__"],
-)
-
-# keep
 exports_files(
     [
         "go.mod",

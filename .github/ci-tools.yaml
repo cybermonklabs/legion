@@ -1330,10 +1330,8 @@ tools:
     mirror_from: https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt_v3.14.1_linux_arm64
     mirror_member: ""
 
-  # PyYAML, the YAML parser the tree checks of .github/scripts import (check-ci-tools.sh,
-  # check-action-pins.sh and the rest, and ci_images.py and workflow_paths.py, which those import),
-  # as a declared input in place of the runner's own python3-yaml (bazel/tools/defs.bzl's pyyaml
-  # tool). It is pure Python, so one source distribution serves both CPUs: ci_tools_archive reads
+  # The workflow checks use PyYAML as a declared input (bazel/tools/defs.bzl's pyyaml tool).
+  # One source distribution serves both CPUs: ci_tools_archive reads
   # this row for the repository pyyaml and keeps the distribution's lib/ directory, the yaml
   # package without the optional libyaml binding, which no script here asks for. Its own pin. The
   # digest is the one PyPI records for this file.

@@ -67,6 +67,17 @@ func knownMatchedIDs(known *session.KnownSessions, topic string) []string {
 	return ids
 }
 
+func recordKnown(t *testing.T, known *session.KnownSessions, record session.KnownSession) {
+	t.Helper()
+	admission, err := known.AdmitRegistration(testwait.Context(t), record.SessionID, record.Principal, nil, nil)
+	if err != nil {
+		t.Fatalf("admit %s's registration as %q: %v", record.SessionID, record.Principal, err)
+	}
+	if err := known.RecordRegistrationWithin(testwait.Context(t), admission, record, nil); err != nil {
+		t.Fatalf("record %s's registration: %v", record.SessionID, err)
+	}
+}
+
 func TestARegistrationWritesTheKnownSessionRecordWithTheRegisteredTopics(t *testing.T) {
 	t.Parallel()
 	rig := setupKnownRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))

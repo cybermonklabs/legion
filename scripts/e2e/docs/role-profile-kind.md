@@ -12,8 +12,8 @@ It runs [`role-profile-tmux.sh`](./role-profile-tmux.md#role-profile-tmuxsh)'s d
 The five legs are `rebuilt`, `rebuilt-replace`, `rebuilt-overlay`, `rebuilt-no-role-files` and `rebuilt-legion-role-files`.
 Every role runs Oh My Pi, so ordinary-session controls and negative-control mutations are `role-profile-tmux.sh`'s.
 The driver's bound is 300 minutes (`-test.timeout`).
-The whole daemon boots its own Sandbox runtime factory, image probe included, and every role runs in a pod of the worker image `ghcr.io/cybermonklabs/legion-worker` publishes for the checkout's commit (`sha-<first 12 hex>`), read anonymously by digest; `LEGION_E2E_IMAGE` names another.
-If the checkout's tag is absent, dispatch `worker-image.yaml` on a ref at that commit before running the proof.
+The daemon boots its own Sandbox runtime factory and each role uses the checkout's worker image by digest.
+Use `LEGION_E2E_IMAGE` to specify a different digest or dispatch `worker-image-build.yaml` if the checkout's image is absent.
 The driver runs as a static binary in a container on the kind network, every service of its own bound on that container's address, which the pods reach, beside a Postgres container that holds the daemon's store and the pods' session database.
 The script builds a static listener and `fixturebuckets` in the driver's binary directory and passes that directory through `LEGION_E2E_PREBUILT_ENVOY`.
 The driver provisions its own NATS through the same server's loopback address and port before starting the listener.

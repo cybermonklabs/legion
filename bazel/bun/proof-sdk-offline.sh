@@ -81,9 +81,9 @@ fetch() {
   SEED_MANIFEST="$seed/package.json" bun -e '
     const deps = (await Bun.file("packages/pi-legion/package.json").json()).dependencies ?? {};
     const superpowers = deps.superpowers, compound = deps["compound-engineering"];
-    if (!String(superpowers).startsWith("github:obra/superpowers#")
-      || !String(compound).startsWith("github:EveryInc/compound-engineering-plugin#")) {
-      console.error("::error file=packages/pi-legion/package.json::superpowers and compound-engineering are not the github: dependencies this proof seeds");
+    if (!/^https:\/\/codeload\.github\.com\/obra\/superpowers\/legacy\.tar\.gz\/[0-9a-f]{40}$/.test(superpowers)
+      || !/^https:\/\/codeload\.github\.com\/EveryInc\/compound-engineering-plugin\/legacy\.tar\.gz\/[0-9a-f]{40}$/.test(compound)) {
+      console.error("::error file=packages/pi-legion/package.json::superpowers and compound-engineering must name the pinned codeload archives this proof seeds");
       process.exit(1);
     }
     await Bun.write(process.env.SEED_MANIFEST, JSON.stringify({
@@ -92,13 +92,13 @@ fetch() {
     }));'
   BUN_INSTALL_CACHE_DIR="$work/seed-cache" bun install --cwd "$seed" --ignore-scripts
   seeded=0
-  for dir in "$work/seed-cache"/@GH@*@@@1; do
+  for dir in "$work/seed-cache"/@T@sha512-*@@@1; do
     [ -d "$dir" ] || continue
     cp -R "$dir" "$cache/"
     seeded=$((seeded + 1))
   done
   if [ "$seeded" != 2 ]; then
-    echo "::error::the seed left $seeded GitHub package directories (@GH@*@@@1) in its cache, not the 2 it installs, so this script does not know where Bun keeps them"
+    echo "::error::the seed left $seeded SHA-512 tarball directories (@T@sha512-*@@@1) in its cache, not the 2 it installs, so this script does not know where Bun keeps them"
     ls -la "$work/seed-cache" >&2
     exit 1
   fi

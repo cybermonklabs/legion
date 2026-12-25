@@ -41,7 +41,6 @@ func TestTheDocumentsBlockIndexDecidesWhetherABlockHoldsTheAsk(t *testing.T) {
 		{"control without the trigger", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			tx := formsOwedFixture(t)
 			ctx := context.Background()
 			document, refKey := createReferenceArtifact(t, tx, "CORE-1", "CORE", "notes")

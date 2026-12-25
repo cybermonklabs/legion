@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -21,6 +22,25 @@ type scratchDispatchTemplate struct {
 	once         sync.Once
 	server, name string
 	err          error
+}
+
+func prepareDaemonTemplateAlongside[T any](t *testing.T, start func() T) T {
+	t.Helper()
+	// Dispatch and the daemon use separate databases, so their template work can overlap.
+	var migration sync.WaitGroup
+	var prepared bool
+	migration.Go(func() {
+		prepared = t.Run("prepare-daemon-database", func(t *testing.T) {
+			testpg.PreparedName(t)
+		})
+	})
+	defer migration.Wait()
+	rig := start()
+	migration.Wait()
+	if !prepared {
+		t.FailNow()
+	}
+	return rig
 }
 
 func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
