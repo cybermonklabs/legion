@@ -187,6 +187,7 @@ go_test(
         "reads_test.go",
         "recipients_test.go",
         "replay_test.go",
+        "request_trace_test.go",
         "results_test.go",
         "routes_test.go",
         "run_test.go",

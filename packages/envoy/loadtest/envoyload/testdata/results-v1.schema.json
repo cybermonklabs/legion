@@ -280,6 +280,19 @@
         "max_ms": { "$ref": "#/$defs/nullable_number" }
       }
     },
+    "copy_ack_summary": {
+      "$comment": "Copy writes' acknowledgement times (CopyAckSummary): how many publishes the replicas' proxies read, how many had no answer when the trace took them, and the answered ones' p50, p99, p99.9 and most by nearest rank, in milliseconds from the proxy's read of the publish to its read of the server's first answer, the PubAck. With no answered publish the four statistics are null, never 0.",
+      "type": "object",
+      "required": ["publishes", "unanswered", "p50_ms", "p99_ms", "p999_ms", "max_ms"],
+      "properties": {
+        "publishes": { "$ref": "#/$defs/count" },
+        "unanswered": { "$ref": "#/$defs/count" },
+        "p50_ms": { "$ref": "#/$defs/nullable_number" },
+        "p99_ms": { "$ref": "#/$defs/nullable_number" },
+        "p999_ms": { "$ref": "#/$defs/nullable_number" },
+        "max_ms": { "$ref": "#/$defs/nullable_number" }
+      }
+    },
     "answer_summary": {
       "$comment": "The answer times of one kind of request, and its answers by outcome: an HTTP status, or transport_error for a request that got no HTTP answer; and for a native publish its own transport's pub_ack, flushed or publish_error, never an HTTP status (request_answer).",
       "allOf": [{ "$ref": "#/$defs/latency_summary" }],
@@ -953,6 +966,20 @@
             "requests": { "$ref": "#/$defs/count" },
             "admission_requests": { "$ref": "#/$defs/count" },
             "room_refusals": { "$ref": "#/$defs/count" }
+          }
+        },
+        "proxy_added": {
+          "$comment": "A native run's measure of what a delay proxy set to no round trip, as each replica's are, adds to the copy acknowledgement times it records (ProxyAdded), taken once at the run's start, before fan-out starts: requests of bytes each sent alternately straight to the first server and through such a proxy in front of it, each answered at once by a responder there; each client's time to its answer straight and through the proxy, the proxy's own record of each proxied one, from its read of the request to its read of the answer, and that record less the straight time at p50 and p99 (added_p50_ms, added_p99_ms), the share of phases[].copy_acks a reader subtracts for the proxy.",
+          "type": "object",
+          "required": ["requests", "bytes", "straight", "through", "recorded", "added_p50_ms", "added_p99_ms"],
+          "properties": {
+            "requests": { "$ref": "#/$defs/count" },
+            "bytes": { "$ref": "#/$defs/count" },
+            "straight": { "$ref": "#/$defs/latency_summary" },
+            "through": { "$ref": "#/$defs/latency_summary" },
+            "recorded": { "$ref": "#/$defs/latency_summary" },
+            "added_p50_ms": { "$ref": "#/$defs/nullable_number" },
+            "added_p99_ms": { "$ref": "#/$defs/nullable_number" }
           }
         },
         "native_storage": {
@@ -1763,6 +1790,23 @@
                 "requests": { "$ref": "#/$defs/count" },
                 "per_s": { "type": "number", "minimum": 0 },
                 "by_family": { "$ref": "#/$defs/counts_by_name" }
+              }
+            }
+          ]
+        },
+        "copy_acks": {
+          "$comment": "A native step's copy writes' acknowledgements (PhaseCopyAcks): every publish fan-out sent on a session mailbox subject (notifications.envoy.mailbox.session.>), each copy and marker its copy writer stores, that a replica's proxy read from the step's ramp's end (from) to its end (to), timed from the proxy's read of it to its read of its PubAck (copy_ack_summary), in all and by replica, with the run's arm; cluster.proxy_added is the proxy's own share of each time. null on a run on the listener. Optional, so a record without it stays valid.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "allOf": [{ "$ref": "#/$defs/copy_ack_summary" }],
+              "type": "object",
+              "required": ["from", "to", "layout", "by_replica"],
+              "properties": {
+                "from": { "$ref": "#/$defs/time" },
+                "to": { "$ref": "#/$defs/time" },
+                "layout": { "enum": ["scan", "router"] },
+                "by_replica": { "type": "object", "additionalProperties": { "$ref": "#/$defs/copy_ack_summary" } }
               }
             }
           ]

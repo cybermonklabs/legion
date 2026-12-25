@@ -3743,8 +3743,13 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 		return out, err
 	}
 	// A run whose first phase starts warm starts fan-out only on that phase's restored stores
-	// (warmStart); every other native run starts it here, on the stores its setup made.
+	// (warmStart); every other native run starts it here, on the stores its setup made. Before
+	// either, with no load on the cluster, the driver measures what a replica's proxy adds to the
+	// copy acknowledgements it times (ProxyAdded).
 	if w.native != nil {
+		if err := w.measureProxyAdded(workCtx); err != nil {
+			return out, err
+		}
 		start := w.startNativeReplicas
 		if len(w.native.run.Warm) > 0 && w.native.run.Warm[0] {
 			start = w.startRequestTrace
@@ -5343,6 +5348,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		var copyLag *LatencySummary
 		var hot *HotRecipient
 		var apiRequests *PhaseAPIRequests
+		var copyAcks *PhaseCopyAcks
 		if w.native != nil {
 			sources := map[uint64]time.Time{}
 			for _, message := range stored {
@@ -5370,6 +5376,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			drainCancel()
 			requests := w.native.trace.closeTally(apiTally)
 			apiRequests = &requests
+			acks := w.native.trace.copyAcks(apiTally)
+			acks.Layout = w.native.run.Setup.Layout
+			copyAcks = &acks
 		}
 		if margin != nil {
 			finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), storedKindsReadBound)
@@ -5386,7 +5395,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"settled_at": settledAt, "comparison_cut_at": comparisonCut,
 			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates, "kv_writes_from": kvFrom,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered), "fanout_streams": fanoutStreamReads,
-			"stored_kinds": storedKinds, "copy_lag": copyLag, "hot_recipient": hot, "jetstream_api_requests": apiRequests, "events": eventNames, "fault": faultName, "session_stops": stops,
+			"stored_kinds": storedKinds, "copy_lag": copyLag, "hot_recipient": hot, "jetstream_api_requests": apiRequests, "copy_acks": copyAcks, "events": eventNames, "fault": faultName, "session_stops": stops,
 			"registration_transcripts": registrations, "recipient_transcripts": frames,
 		}
 		if warm != nil {

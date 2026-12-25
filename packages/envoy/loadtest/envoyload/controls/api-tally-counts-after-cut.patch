@@ -6,10 +6,12 @@ It must fail the API requests subtest of TestEachNativeStepRecordsItsCopyLagNATS
 diff --git a/packages/envoy/loadtest/envoyload/request_trace.go b/packages/envoy/loadtest/envoyload/request_trace.go
 --- a/packages/envoy/loadtest/envoyload/request_trace.go
 +++ b/packages/envoy/loadtest/envoyload/request_trace.go
-@@ -174,5 +174,5 @@
+@@ -267,7 +267,7 @@
+ 		family, api := jetStreamAPIFamily(r.Subject)
+ 		copyWrite := strings.HasPrefix(r.Subject, native.SessionMailboxPrefix)
  		for tally := range t.tallies {
--			if api && !r.ReadAt.Before(tally.from) && (tally.to.IsZero() || !r.ReadAt.After(tally.to)) {
-+			if api && !r.ReadAt.Before(tally.from) {
- 				tally.families[family]++
+-			if r.ReadAt.Before(tally.from) || (!tally.to.IsZero() && r.ReadAt.After(tally.to)) {
++			if r.ReadAt.Before(tally.from) {
+ 				continue
  			}
- 		}
+ 			if api {

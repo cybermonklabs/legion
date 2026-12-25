@@ -1,0 +1,18 @@
+Control copy-ack-untimed of the request trace: it times no copy write, so a step's copy_acks count no
+publish and hold no acknowledgement time.
+It must fail TestACopyWriteAnsweredAfterADelayIsTimedAtItInItsStep:
+  go -C packages/envoy test -count=1 -run '^TestACopyWriteAnsweredAfterADelayIsTimedAtItInItsStep$' ./loadtest/envoyload/
+
+diff --git a/packages/envoy/loadtest/envoyload/request_trace.go b/packages/envoy/loadtest/envoyload/request_trace.go
+--- a/packages/envoy/loadtest/envoyload/request_trace.go
++++ b/packages/envoy/loadtest/envoyload/request_trace.go
+@@ -265,7 +265,8 @@
+ 			}
+ 		}
+ 		family, api := jetStreamAPIFamily(r.Subject)
+-		copyWrite := strings.HasPrefix(r.Subject, native.SessionMailboxPrefix)
++		// Control copy-ack-untimed: no copy write is timed.
++		copyWrite := false && strings.HasPrefix(r.Subject, native.SessionMailboxPrefix)
+ 		for tally := range t.tallies {
+ 			if r.ReadAt.Before(tally.from) || (!tally.to.IsZero() && r.ReadAt.After(tally.to)) {
+ 				continue
