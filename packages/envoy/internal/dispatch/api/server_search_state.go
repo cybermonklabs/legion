@@ -19,6 +19,7 @@ type serverSearchState struct {
 	searchPipeline              string
 	searchRecordFailures        *metrics.Counter
 	searchDegraded              *metrics.Counter
+	hedgeFailing                atomic.Bool
 	beforeSearchAskStates       func(ctx context.Context) error
 	searchScanned               func(displaymodel.SearchResponse)
 	forceMeaningVectorWalk      bool
@@ -60,6 +61,7 @@ type serverSearchState struct {
 	searchFallbackBudget        time.Duration
 	slotWait                    time.Duration
 	searchBound                 time.Duration
+	embedBudget                 time.Duration
 	searchCutKeywordBudget      time.Duration
 	cutStatementBound           time.Duration
 	meaningStatementBound       time.Duration

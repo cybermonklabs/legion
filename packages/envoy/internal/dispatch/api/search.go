@@ -54,6 +54,7 @@ const (
 	searchAuthorMax        = 320
 	searchEmbedTimeout     = 3 * time.Second
 	searchEmbedWaitReserve = 1700 * time.Millisecond
+	searchEmbedBudget      = 900 * time.Millisecond
 	searchMeaningFloor     = 0.25
 	headlineOptions        = "MaxWords=24, MinWords=12, MaxFragments=1"
 	searchWindowCandidates = 10 * contracts.SearchKindDepth
@@ -1660,7 +1661,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			defer slots.release()
 			var embedding *queryEmbedding
 			if parameters.versions == nil {
-				embedding = s.startQueryEmbedding(ctx, parameters.text)
+				embedding = s.startQueryEmbedding(ctx, parameters)
 				defer embedding.finish()
 			} else if vector, err := s.embedQuery(ctx, parameters.text); err != nil {
 				slog.Warn(searchEmbeddingUnavailableLine, "error", err)
@@ -2396,17 +2397,21 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 
 const searchEmbeddingUnavailableLine = "dispatch search: query embedding unavailable, answering keyword-only"
 
+const hedgeCallFailedLine = "dispatch: a query embedding's call to the hedge deployment failed"
+
 func (s *server) embedQuery(ctx context.Context, q string) ([]float32, error) {
-	step := searchTraceOf(ctx).start(searchStepEmbed)
-	vector, reason, err := s.embedQueryBounded(ctx, q)
-	step.endEmbedding(reason)
+	trace := searchTraceOf(ctx)
+	step := trace.start(searchStepEmbed)
+	calls := trace.embedCalls()
+	vector, reason, err := s.embedQueryBounded(embed.WithCallLog(ctx, calls), q)
+	step.endEmbedding(reason, calls)
 	return vector, err
 }
 
 func (s *server) embedQueryBounded(ctx context.Context, q string) ([]float32, string, error) {
 	bounded, cancel := s.clock().WithTimeout(ctx, searchEmbedTimeout)
 	defer cancel()
-	vectors, err := s.deps.Embedder.Embed(bounded, []string{q}, embed.InputQuery)
+	vectors, err := embed.FirstOf(s.queryEmbedders()...).Embed(bounded, []string{q}, embed.InputQuery)
 	if err == nil && len(vectors) != 1 {
 		err = fmt.Errorf("embed: embedder returned %d vectors for 1 query text", len(vectors))
 	}
@@ -2417,11 +2422,41 @@ func (s *server) embedQueryBounded(ctx context.Context, q string) ([]float32, st
 	return vectors[0], reason, nil
 }
 
+func (s *server) queryEmbedders() []embed.Embedder {
+	if s.deps.HedgeEmbedder == nil {
+		return []embed.Embedder{s.deps.Embedder, s.deps.Embedder}
+	}
+	return []embed.Embedder{s.deps.Embedder, queryHedge{s}}
+}
+
+type queryHedge struct{ s *server }
+
+func (h queryHedge) Embed(ctx context.Context, texts []string, inputType embed.InputType) ([][]float32, error) {
+	hedge := h.s.deps.HedgeEmbedder
+	vectors, err := hedge.Embed(ctx, texts, inputType)
+	switch {
+	case err == nil:
+		h.s.hedgeFailing.Store(false)
+	// The primary's call answers such a query alone, so one WARN until the hedge answers again
+	// stands for every query embedding while its deployment is down.
+	case ctx.Err() == nil && h.s.hedgeFailing.CompareAndSwap(false, true):
+		h.s.log().Warn(hedgeCallFailedLine, "identity", hedge.Identity(), "error", err)
+	}
+	return vectors, err
+}
+
+func (h queryHedge) Identity() string     { return h.s.deps.HedgeEmbedder.Identity() }
+func (h queryHedge) Limits() embed.Limits { return h.s.deps.HedgeEmbedder.Limits() }
+
 type queryEmbedding struct {
 	trace    *searchTrace
 	step     int
+	calls    *embed.CallLog
 	cancel   context.CancelFunc
 	search   context.Context
+	clock    clock.Clock
+	started  time.Time
+	budget   time.Duration
 	done     chan struct{}
 	vector   []float32
 	reason   string
@@ -2431,18 +2466,30 @@ type queryEmbedding struct {
 	panicked any
 }
 
-func (s *server) startQueryEmbedding(ctx context.Context, q string) *queryEmbedding {
+func (s *server) startQueryEmbedding(ctx context.Context, parameters searchParameters) *queryEmbedding {
 	trace := searchTraceOf(ctx)
-	embedding := &queryEmbedding{trace: trace, step: trace.reserveEmbedding(), done: make(chan struct{}), search: ctx}
-	ctx, embedding.cancel = context.WithCancel(ctx)
+	embedding := &queryEmbedding{
+		trace: trace, step: trace.reserveEmbedding(), calls: trace.embedCalls(), done: make(chan struct{}), search: ctx,
+		clock: s.clock(), started: s.clock().Now(),
+	}
+	// An answer run waits within its own deadline: an embedding cut at the budget would give its
+	// model keyword hits in place of meaning hits.
+	if !parameters.waitForMeaning {
+		embedding.budget = s.queryEmbedBudget()
+	}
+	ctx, embedding.cancel = context.WithCancel(embed.WithCallLog(ctx, embedding.calls))
 	started := time.Now()
 	go func() {
 		defer close(embedding.done)
 		defer func() { embedding.panicked = recover() }()
-		embedding.vector, embedding.reason, embedding.err = s.embedQueryBounded(ctx, q)
+		embedding.vector, embedding.reason, embedding.err = s.embedQueryBounded(ctx, parameters.text)
 		embedding.us = time.Since(started).Microseconds()
 	}()
 	return embedding
+}
+
+func (s *server) queryEmbedBudget() time.Duration {
+	return cmp.Or(s.embedBudget, searchEmbedBudget)
 }
 
 func readyEmbedding(vector []float32) *queryEmbedding {
@@ -2459,18 +2506,35 @@ func (e *queryEmbedding) collect(deadline time.Time) (vector []float32, waited b
 	case <-e.done:
 	default:
 		waited = true
-		timer := time.NewTimer(time.Until(deadline))
+		bound := time.NewTimer(time.Until(deadline))
+		var budget clock.Timer
+		var budgetEnded <-chan time.Time
+		if e.budget > 0 {
+			budget = e.clock.NewTimerAt(e.started.Add(e.budget))
+			budgetEnded = budget.C()
+		}
+		var ran string
 		select {
 		case <-e.done:
-		case <-timer.C:
+		case <-bound.C:
+			ran = fmt.Sprintf("before %s of the search's bound was left", searchEmbedWaitReserve)
+		case <-budgetEnded:
+			ran = fmt.Sprintf("within the search's %s for it", e.budget)
+		}
+		bound.Stop()
+		if budget != nil {
+			budget.Stop()
+		}
+		select {
+		case <-e.done:
+		default:
 			e.cancel()
 			<-e.done
 			if e.err != nil && e.reason == searchFallbackEmbedCancelled && e.search.Err() == nil {
 				outcome, e.reason = searchOutcomeTimedOut, searchFallbackEmbedTimeout
-				e.err = fmt.Errorf("embedding did not answer before %s of the search's bound was left: %w", searchEmbedWaitReserve, e.err)
+				e.err = fmt.Errorf("embedding did not answer %s: %w", ran, e.err)
 			}
 		}
-		timer.Stop()
 	}
 	e.cancel()
 	e.trace.outsideStatement(wait.end(outcome))
@@ -2506,7 +2570,7 @@ func (e *queryEmbedding) record() {
 	if e.panicked != nil {
 		panic(e.panicked)
 	}
-	e.trace.fillEmbedding(e.step, e.us, e.reason)
+	e.trace.fillEmbedding(e.step, e.us, e.reason, e.calls)
 }
 
 func firstTerm(query string) string {

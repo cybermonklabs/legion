@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -143,14 +144,16 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	}
 }
 
-//nolint:paralleltest // the held searches give their slots back by themselves at searchEmbedTimeout, so the test must finish inside it.
 func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(t *testing.T) {
+	t.Parallel()
 	seeding := &fakeEmbedder{vectors: map[string][]float32{}}
 	seed, database, _ := newTestServer(t, testServerOptions{embedder: seeding})
 	corpus := seedKindSearchCorpus(t, seed, "BUSY", "Astrolabe survey")
 	held := newHeldSearchEmbedder()
 	held.pass, held.vectors["astrolabe"] = "astrolabe", queryVector()
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{embedder: held, store: database, slotWait: busySlotWait})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
+		embedder: held, store: database, slotWait: busySlotWait, clock: clocktest.Held(), embedBudget: pastTheRun,
+	})
 	testcleanup.Add(t, sync.OnceFunc(func() { close(held.release) }))
 	startHeldSearches(t, handler, held, make(chan *httptest.ResponseRecorder, 5))
 	for _, row := range []struct {
@@ -200,7 +203,7 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 // If this test fails because it is brittle, delete it.
 func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *testing.T) {
 	t.Parallel()
-	entered := make(chan struct{}, 1)
+	entered := make(chan struct{}, queryEmbeddingCalls)
 	embedder := &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){
 		"astrolabe": embeddingSignals(entered),
 	}}
@@ -218,8 +221,9 @@ func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *te
 		t.Errorf("%s holds no meaning slot while it waits on the embedder: its embedding calls are bounded by nothing", target)
 	}
 	answer := unindexedKindsAnswerOf(t, target, testwait.Receive(t, "the search's answer", answered))
-	if waited := time.Since(started); waited < searchEmbedTimeout {
-		t.Errorf("%s answered after %v, want no sooner than the embedding's bound, %v", target, waited, searchEmbedTimeout)
+	if waited := time.Since(started); waited < searchEmbedBudget || waited >= searchEmbedTimeout {
+		t.Errorf("%s answered after %v, want no sooner than its wait for the embedding, %v, and before the embedding's own bound, %v",
+			target, waited, searchEmbedBudget, searchEmbedTimeout)
 	}
 	if want := map[string][]string{"comment": {corpus.commentID}}; answer.degraded != contracts.SearchDegradedEmbedderUnavailable ||
 		!maps.EqualFunc(answer.hits, want, slices.Equal[[]string]) {
@@ -327,8 +331,9 @@ func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 	w.embedder.callsMu.Lock()
 	calls := w.embedder.calls - before
 	w.embedder.callsMu.Unlock()
-	if calls != 1 || mixed.Degraded != "" || mixed.hit("message", message) == nil {
-		t.Fatalf("the mixed-kind control made %d embedding calls, degraded %q, hits %+v; want one call and the message by meaning", calls, mixed.Degraded, mixed.Results)
+	if calls != queryEmbeddingCalls || mixed.Degraded != "" || mixed.hit("message", message) == nil {
+		t.Fatalf("the mixed-kind control made %d embedding calls, degraded %q, hits %+v; want one query embedding, %d calls, and the message by meaning",
+			calls, mixed.Degraded, mixed.Results, queryEmbeddingCalls)
 	}
 	for _, hit := range [][2]string{{"comment", comment}, {"document", document.ID}} {
 		if got := mixed.hit(hit[0], hit[1]); got == nil || got.BlockID != nil {
