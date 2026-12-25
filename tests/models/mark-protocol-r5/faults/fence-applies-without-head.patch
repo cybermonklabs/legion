@@ -1,7 +1,7 @@
 # fence-applies-without-head: a takeover that applies the mark where the leader listing finds no live head for a written-back create's session.
 --- a/tests/models/mark-protocol-r5/mark_copy.qnt
 +++ b/tests/models/mark-protocol-r5/mark_copy.qnt
-@@ -542,7 +542,7 @@
+@@ -550,7 +550,7 @@
          emit(A("fanDecideCopiesRecord", s, r.n), { ...w, fn: f, fo: { ...w.fo, okRev: f.okRev, pendv: w.fo.pendv.set(s, NOPEND) } },
            addPath(gh, if (r.n == pv.n) "deposedWriteCopied" else "laterNCopied"))
        } else {

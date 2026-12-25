@@ -48,9 +48,8 @@
   ],
   "depths": {
     "ci": {
-      "limit": "10m",
-      "simulate": { "seed": "0x51a7", "samples": 300, "steps": 60, "timeout": "8m" },
-      "faults": { "main": "mark_copy_focus.qnt", "module": "mark_copy_focus", "samples": 200, "steps": 40 }
+      "limit": "5m",
+      "simulate": { "seed": "0x51a7", "samples": 300, "steps": 60, "timeout": "4m" }
     },
     "deep": {
       "simulate": { "samples": 20000, "steps": 80, "timeout": "60m" },

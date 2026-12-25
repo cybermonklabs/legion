@@ -1,7 +1,7 @@
 # fanout-alone-tombstone-deletes: a reconcile that deletes the record beside a newer tombstone after a new identity of envoy_fanout alone, which copy rules v7 line 55 forbids, so a later mark's standing record goes.
 --- a/tests/models/mark-protocol-r5/mark_copy.qnt
 +++ b/tests/models/mark-protocol-r5/mark_copy.qnt
-@@ -729,7 +729,7 @@
+@@ -737,7 +737,7 @@
        if (c.ver > r.ver)
          // After a new identity of envoy_fanout alone the records are current: the copy is rewritten from the record,
          // a restored tombstone among them, and no record is deleted (copy rules v7, line 55).

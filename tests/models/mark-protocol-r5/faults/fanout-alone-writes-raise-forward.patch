@@ -1,7 +1,7 @@
 # fanout-alone-writes-raise-forward: a reconcile that, under a new identity of envoy_fanout alone, writes a raise newer than its record forward, after which the refused raise stands.
 --- a/tests/models/mark-protocol-r5/mark_copy.qnt
 +++ b/tests/models/mark-protocol-r5/mark_copy.qnt
-@@ -731,7 +731,7 @@
+@@ -739,7 +739,7 @@
          // a restored tombstone among them, and no record is deleted (copy rules v7, line 55).
          if (c.key == "tomb") (if (fc and not(mc) and not(plain)) "copy" else "delete")
          else if ((c.ended and not(r.ended)) or endAhead(r, c)) "forward"
