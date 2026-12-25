@@ -27,7 +27,29 @@ bun_script_test(
     ] + glob(["biome-design/*.grit"]),
     directory = "",
     env = {"DESIGN_LINT_BASE_STATE": "$(rlocationpath @design_lint_base//:base)"},
-    tools = ["node"],
+    tools = [
+        "git",
+        "node",
+    ],
+)
+
+bun_script_test(
+    name = "check_biome_design_test",
+    size = "small",
+    command = [
+        "bash",
+        "scripts/check-biome-design.test.sh",
+    ],
+    data = [
+        "check-biome-design.sh",
+        "check-biome-design.test.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    directory = "",
+    tools = [
+        "git",
+        "node",
+    ],
 )
 
 # keep
