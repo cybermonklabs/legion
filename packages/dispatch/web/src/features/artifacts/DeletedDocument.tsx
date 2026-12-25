@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { api } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
 import type { Artifact } from "../../api/types";
+import { exactTimeLabel } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
@@ -11,7 +12,6 @@ import { UnsavedInput } from "../doc/UnsavedInput";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { AgentName } from "../refs/AgentName";
 import { POST_MARK_WORDS, postDeletion } from "../refs/post-marks";
-import { exactTimeLabel } from "../refs/Timestamp";
 
 export type DeletedDocumentOwner = { readonly issue: string } | { readonly project: string };
 
