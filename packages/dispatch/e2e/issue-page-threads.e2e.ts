@@ -2580,7 +2580,12 @@ test("an opened record drawn again after the shell's fallback focuses the addres
         .poll(() => asked, { message: "the press on Dispatch asked for no Inbox code" })
         .toBeGreaterThan(0);
       await page.goBack();
-      await expect(page).toHaveURL(new RegExp(`${address}$`));
+      // The page replaces a message's address with its record's own (`threads/address-target.ts`),
+      // so Back lands on the record, not on the address the row followed.
+      await expect(openedRecord(page), "Back opened no record again").toHaveAttribute(
+        "data-thread-record",
+        seed.messages.agents
+      );
       await expect
         .poll(() => focusInside(recordEntry(page, message)), {
           message: "the record drawn again leaves the focus off the address's message",
