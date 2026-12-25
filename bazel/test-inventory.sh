@@ -107,6 +107,9 @@ from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
 from casecap.graph import check as check_test_cases  # noqa: E402
 from size_ratchet import check as check_test_sizes, check_deadlines  # noqa: E402
 
+sys.path.insert(0, "bazel/go")
+from go_name_lists import findings as name_list_findings  # noqa: E402
+
 scratch = Path(sys.argv[1])
 BUN_RUNNER = "//bazel/bun:runner.sh"
 # Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
@@ -240,7 +243,7 @@ else:
     problems.append("test case ratchet: Bun timeout ratchet UNKNOWN: no Bun test target passes --junit, so it read no Bun timeout")
 go_name_status = go_names.wait()
 print(f"test inventory: bazel/go/go_name_lists.py ended {time.monotonic() - names_started:.0f} s after it started")
-go_name_problems = (scratch / "go-name-problems").read_text().splitlines()
+go_name_problems = name_list_findings((scratch / "go-name-problems").read_text())
 sys.stderr.write((scratch / "go-name-errors").read_text())
 if go_name_status == 0 and not go_name_problems:
     print("the Go test name lists hold every rule of bazel/go/go_name_lists.py")

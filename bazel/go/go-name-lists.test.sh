@@ -305,6 +305,18 @@ PY
 check "the ordinary target is present but the shard inventory target is not" "$(is "$status:$out" '0:True False')"
 extra=
 
+echo "case: a problem that holds a Unicode line separator is one problem, not two"
+status=0
+out=$(cd "$root" && PYTHONPATH=bazel/go python3 - <<'INNER'
+from go_name_lists import findings
+
+printed = "//packages/x:y_test: its -test.run names Test\u2028Gone, which no _test.go file declares\n"
+print(len(findings(printed)), len(findings("one\ntwo\n")), len(findings("")))
+INNER
+) || status=$?
+check "a problem holding U+2028 is one problem, two lines are two, and nothing is none" \
+  "$(is "$status:$out" '0:1 2 0')"
+
 echo "case: the wrapped targets' lists pass, each wrapper read as its inner under its own label"
 defaults
 extra=

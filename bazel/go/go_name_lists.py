@@ -127,6 +127,14 @@ NOT_NEWLINE = re.compile(r"[^\n]")
 problems: list[str] = []
 
 
+def findings(printed: str) -> list:
+    """Each problem of a run of this program, from what it printed: its lines, cut at the line feed
+    alone, as the shell loop that read them cut them. A problem that holds another separator of
+    Unicode, a line separator (U+2028) or a paragraph separator (U+2029) among them, stays one
+    problem, which str.splitlines() would make two."""
+    return [problem for problem in printed.split("\n") if problem]
+
+
 def go_code_only(text: str) -> str:
     """`text` with every comment, string and rune literal (GO_NOT_CODE) blanked out and its
     newlines kept, in one substitution in the regular expression engine: over the 231 M characters
