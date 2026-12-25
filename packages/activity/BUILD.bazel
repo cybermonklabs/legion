@@ -16,13 +16,22 @@ _SERVICE_TESTS = [
     "server/warm.test.ts",
 ]
 
+# The first data set's warming state and the data age limit run as their own lane, to keep it and
+# the main lane each inside a small test's 60 seconds.
+_WARMING_TESTS = [
+    "server/first-generation.test.ts",
+    "server/freshness.test.ts",
+    "web/src/data-age.test.ts",
+    "web/src/warming.test.ts",
+]
+
 _TESTS = glob(
     [
         "**/*.test.ts",
         "**/*.test.tsx",
     ],
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS,
 )
 
 _SOURCES = [
@@ -84,6 +93,13 @@ bun_test(
     name = "bun_test_service",
     size = "small",
     srcs = _SERVICE_TESTS,
+    data = _TEST_DATA,
+)
+
+bun_test(
+    name = "bun_test_warming",
+    size = "small",
+    srcs = _WARMING_TESTS,
     data = _TEST_DATA,
 )
 
