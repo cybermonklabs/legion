@@ -54,7 +54,7 @@ ALTER TABLE events.issue_timeline_rows
         next_check Tuple(state String, id String, at Nullable(DateTime64(3, 'UTC'))),
         public_next_check Tuple(state String, id String, at Nullable(DateTime64(3, 'UTC')))));
 
--- Each stage visit of each issue, as 20261224013000_issue_lives_starting_state writes it, with two
+-- Each stage visit of each issue, as 20261224105000_timeline_claims_linear writes it, with two
 -- changes: each of checks' results carries its request_id, attempt_id and ran, as
 -- events.check_results holds them; and next_check and public_next_check link a comparable attempt
 -- by its attempt_id where it carries one, else by its result id, as before.
@@ -102,18 +102,57 @@ SELECT project, issue_key, issue_type, issue_done,
     r.ret_at AS return_at,
     if(return_row = '', '', next_stage) AS returned_to_stage,
     -- A visit's working time comes from the role's claim states where one of them overlaps it.
-    if(v.started_at IS NULL OR NOT arrayExists(c -> c.role = v.stage
-        AND c.started_at < ifNull(v.ended_at, as_of) AND ifNull(c.ended_at, as_of) > assumeNotNull(v.started_at), claims), 'none', 'claim') AS working_source,
+    if(v.started_at IS NULL OR NOT work.1, 'none', 'claim') AS working_source,
     -- The minutes of the visit each of the role's claim states held, by state.
-    arrayMap(states -> arraySum(arrayMap(c -> if(c.role = v.stage AND has(states, c.state)
-            AND c.started_at < ifNull(v.ended_at, as_of) AND ifNull(c.ended_at, as_of) > assumeNotNull(v.started_at),
-            dateDiff('millisecond', greatest(c.started_at, assumeNotNull(v.started_at)), least(ifNull(c.ended_at, as_of), ifNull(v.ended_at, as_of))), 0),
-        claims)) / 60000,
-        [['working'], ['registered', 'ready', 'idle'], ['queued', 'launch_uncertain', 'launching', 'shim_connected']]) AS claimed,
+    arrayMap(held -> held / 60000, work.2) AS claimed,
     v.wait_at AS wait_at, v.waits_for AS waits_for, v.handoff_ids AS handoff_ids, v.checks AS checks,
     nc AS next_check, pnc AS public_next_check
 FROM (
-    SELECT project, issue_key, issue_type, issue_done, claims, visits,
+    SELECT project, issue_key, issue_type, issue_done, visits,
+        arrayMap(s -> multiIf(s = 'working', 1, s IN ('registered', 'ready', 'idle'), 2,
+            s IN ('queued', 'launch_uncertain', 'launching', 'shim_connected'), 3, 0), arrayMap(c -> c.state, claims)) AS claim_groups,
+        arrayMap(c -> c.started_at <= ifNull(c.ended_at, as_of), claims) AS ordered_claims,
+        arrayMap(y -> y.started_at IS NOT NULL AND assumeNotNull(y.started_at) < ifNull(y.ended_at, as_of), visits) AS ordered_visits,
+        arraySort(e -> (e.1, e.2, e.3), arrayConcat(
+            arrayMap((c, g) -> (c.role, ifNull(c.ended_at, as_of), toUInt8(0), toUInt32(0), g),
+                arrayFilter((c, ok) -> ok, claims, ordered_claims), arrayFilter((g, ok) -> ok, claim_groups, ordered_claims)),
+            arrayMap((c, g) -> (c.role, c.started_at, toUInt8(3), toUInt32(0), g),
+                arrayFilter((c, ok) -> ok, claims, ordered_claims), arrayFilter((g, ok) -> ok, claim_groups, ordered_claims)),
+            arrayMap((y, j) -> (y.stage, assumeNotNull(y.started_at), toUInt8(1), toUInt32(j), toUInt8(0)),
+                arrayFilter((y, ok) -> ok, visits, ordered_visits), arrayFilter((j, ok) -> ok, arrayEnumerate(visits), ordered_visits)),
+            arrayMap((y, j) -> (y.stage, ifNull(y.ended_at, as_of), toUInt8(2), toUInt32(j), toUInt8(0)),
+                arrayFilter((y, ok) -> ok, visits, ordered_visits), arrayFilter((j, ok) -> ok, arrayEnumerate(visits), ordered_visits)))) AS work_sweep,
+        arrayMap(e -> toUnixTimestamp64Milli(e.2), work_sweep) AS work_ms,
+        arrayMap(g -> arrayMap((t, n, s) -> t * n + s, work_ms,
+                arrayCumSum(arrayMap(e -> if(e.5 = g, multiIf(e.3 = 3, 1, e.3 = 0, -1, 0), 0), work_sweep)),
+                arrayCumSum(arrayMap((e, t) -> if(e.5 = g, multiIf(e.3 = 3, -t, e.3 = 0, t, 0), 0), work_sweep, work_ms))),
+            [1, 2, 3]) AS work_held,
+        arrayFilter(x -> x.2 IN (1, 2), arrayMap((e, starts, ends, h1, h2, h3) -> (e.4, e.3, starts, ends, [h1, h2, h3]), work_sweep,
+            arrayCumSum(arrayMap(e -> toInt64(e.3 = 3), work_sweep)), arrayCumSum(arrayMap(e -> toInt64(e.3 = 0), work_sweep)),
+            work_held[1], work_held[2], work_held[3])) AS work_marks,
+        arrayFilter((c, ok) -> NOT ok, claims, ordered_claims) AS disordered_claims,
+        arraySort(x -> x.1, arrayConcat(
+            arrayMap((a, b, y) -> (a.1, b.3 - a.4 > 0 OR arrayExists(c -> c.role = y.stage
+                    AND c.started_at < ifNull(y.ended_at, as_of) AND ifNull(c.ended_at, as_of) > assumeNotNull(y.started_at), disordered_claims),
+                    arrayMap((late, early, states) -> late - early + arraySum(arrayMap(c -> if(c.role = y.stage AND has(states, c.state)
+                            AND c.started_at < ifNull(y.ended_at, as_of) AND ifNull(c.ended_at, as_of) > assumeNotNull(y.started_at),
+                            dateDiff('millisecond', greatest(c.started_at, assumeNotNull(y.started_at)), least(ifNull(c.ended_at, as_of), ifNull(y.ended_at, as_of))), 0),
+                        disordered_claims)),
+                        b.5, a.5, [['working'], ['registered', 'ready', 'idle'], ['queued', 'launch_uncertain', 'launching', 'shim_connected']])),
+                arraySort(x -> x.1, arrayFilter(x -> x.2 = 1, work_marks)), arraySort(x -> x.1, arrayFilter(x -> x.2 = 2, work_marks)),
+                arrayFilter((y, ok) -> ok, visits, ordered_visits)),
+            arrayMap((y, j) -> (toUInt32(j), y.started_at IS NOT NULL AND arrayExists(c -> c.role = y.stage
+                    AND c.started_at < ifNull(y.ended_at, as_of) AND ifNull(c.ended_at, as_of) > assumeNotNull(y.started_at), claims),
+                    arrayMap(states -> arraySum(arrayMap(c -> if(c.role = y.stage AND has(states, c.state)
+                            AND c.started_at < ifNull(y.ended_at, as_of) AND ifNull(c.ended_at, as_of) > assumeNotNull(y.started_at),
+                            dateDiff('millisecond', greatest(c.started_at, assumeNotNull(y.started_at)), least(ifNull(c.ended_at, as_of), ifNull(y.ended_at, as_of))), 0),
+                        claims)),
+                        [['working'], ['registered', 'ready', 'idle'], ['queued', 'launch_uncertain', 'launching', 'shim_connected']])),
+                arrayFilter((y, ok) -> NOT ok AND y.started_at IS NOT NULL, visits, ordered_visits),
+                arrayFilter((j, y, ok) -> NOT ok AND y.started_at IS NOT NULL, arrayEnumerate(visits), visits, ordered_visits)),
+            arrayMap(j -> (toUInt32(j), false, [toInt64(0), 0, 0]),
+                arrayFilter((j, y) -> y.started_at IS NULL, arrayEnumerate(visits), visits)))) AS visit_work_ordered,
+        arrayMap(x -> (x.2, x.3), visit_work_ordered) AS visit_work,
         -- Each visit's number among the issue's visits of its stage, in start order; a check run's
         -- among the check runs of its stage and check project, so that the public twin, which
         -- leaves out a check run of a private project's check, moves no other visit's number.
@@ -480,7 +519,7 @@ FROM (
         )
     )
 )
-ARRAY JOIN visits AS v, arrayEnumerate(visits) AS i, visit_returns AS r, next_stages AS next_stage, ranks AS rank,
+ARRAY JOIN visits AS v, arrayEnumerate(visits) AS i, visit_work AS work, visit_returns AS r, next_stages AS next_stage, ranks AS rank,
     next_ranks AS next_rank, next_checks AS nc, public_next_checks AS pnc
 );
 
