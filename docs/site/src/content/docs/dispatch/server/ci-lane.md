@@ -206,7 +206,7 @@ So before the first serve in a deployment, and before any release that deletes t
 1. Peak load fits the CI streams as they are deployed.
    On a hub built as production's is, with the same stream limits, prefill 12 hours of CI copies at the busiest hour's mix of kinds, `workflow_job` included, and 72 hours of the other streams' traffic.
    Then publish a 30-minute surge at ten times the busiest hour.
-   It passes when the hub refuses no publish, each stream keeps at least 10% of its byte limit free at the end of the surge, each copy expires 12 hours after it was stored, and no server's storage or memory reaches its limit.
+   It passes when the hub refuses no publish, each stream keeps at least 10% of its byte limit free at the end of the surge, each copy expires 12 hours after it was stored, no server's storage reaches its limit, and each server's nats-server resident memory stays at most 70% of its container's memory limit with its Go heap below its `GOMEMLIMIT`, the hub's memory bound for steady load.
    Record each stream's stored bytes, each server's storage and memory high-water marks, the publishes accepted and refused, and the expiry.
 
 2. An outage longer than 12 hours is repaired with one GitHub read for each object it missed.
