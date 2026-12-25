@@ -820,7 +820,7 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     ],
     [
       { op: "register_plan", issue: "LEGION-209", artifactId: "plan", version: 1, step: "spec" },
-      'register_plan does not accept field "step"; it takes issue, artifactId, version',
+      'register_plan does not accept field "step"; it takes issue, artifactId, version, cancellations',
     ],
     [
       { op: "stop_task", issue: "LEGION-209", task: "a", reason: "the plan changed" },
@@ -1803,6 +1803,20 @@ test("register_plan takes the document reference the Dispatch tools take and ans
   await expect(
     run({ issue: "LEGION-209", artifactId: plan, version: 3 }, "LEGION-209", real.daemon)
   ).resolves.toEqual({ content: [{ type: "text", text: JSON.stringify(taken) }], details: taken });
+
+  const cancellations = [{ task: "drop", reason: "Retire the duplicate check. Keep its report." }];
+  await expect(
+    run(
+      { issue: "LEGION-209", artifactId: plan, version: 3, cancellations },
+      "LEGION-209",
+      real.daemon
+    )
+  ).resolves.toMatchObject({ details: taken });
+  const httpRegistration = { ...registration, grantId: "grant-for-one-command" };
+  expect(real.posted.filter(([route]) => route === "/legion/v1/plans/register")).toEqual([
+    ["/legion/v1/plans/register", httpRegistration],
+    ["/legion/v1/plans/register", { ...httpRegistration, cancellations }],
+  ]);
 
   const before = calls.length;
   for (const [parameters, text] of [

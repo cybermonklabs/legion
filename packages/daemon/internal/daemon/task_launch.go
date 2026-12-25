@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -327,10 +328,37 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if binding.PullRequest != 0 && binding.Revision == "" {
 		return nil
 	}
-	if c.Locator != nil && c.ProcessEndedAt().IsZero() && (c.State == supervise.StateReady || c.State == supervise.StateIdle) {
+	var replaceSession string
+	var modelChecked bool
+	var launchSpec taskLaunchSpec
+	heldSession := launch.Session
+	for _, prior := range attempt.Launches {
+		if prior.Number == launch.Launch && !prior.Retired && prior.Session != "" {
+			if heldSession != "" && heldSession != prior.Session {
+				return nil
+			}
+			heldSession = prior.Session
+			break
+		}
+	}
+	readyProcess := c.Locator != nil && c.ProcessEndedAt().IsZero() && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
+	endedProcess := !c.ProcessEndedAt().IsZero() && c.State == supervise.StateSuspended && c.SuspendedBy == supervise.SuspendedByDaemon
+	if heldSession == "" && launch.ProcessGeneration == 0 && c.Session != "" && (readyProcess || endedProcess) {
+		var err error
+		launchSpec, err = w.selectedTaskLaunchSpec(ctx, snapshot, attempt, issue, report.Placement{Repository: binding.Repository})
+		if err != nil {
+			return err
+		}
+		modelChecked = true
+		replaceSession, err = taskSessionMismatch(ctx, sup.deps.Specs, c, role, launchSpec, m.LastAnswer().Model)
+		if err != nil {
+			return err
+		}
+	}
+	if readyProcess && replaceSession == "" {
 		binding.Session = c.Session
 	}
-	if launch.Session != "" && binding.Session != launch.Session {
+	if heldSession != "" && binding.Session != heldSession {
 		return nil
 	}
 	confirmed, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
@@ -368,22 +396,25 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			Task: renderTaskLaunchBrief(snapshot, attempt, launch, *confirmed.Placement), PlanTask: slot.Key,
 			TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof})
 	}
-	if launch.ProcessGeneration != 0 || c.Locator != nil && c.ProcessEndedAt().IsZero() {
+	if launch.ProcessGeneration != 0 || replaceSession == "" && c.Locator != nil && c.ProcessEndedAt().IsZero() {
 		return nil
 	}
-	var defaultBranch string
-	if issue != snapshot.Issue && w.defaultBranches != nil {
-		repo, err := outsideTaskRepository(snapshot, attempt.Definition)
+	if !modelChecked {
+		launchSpec, err = w.selectedTaskLaunchSpec(ctx, snapshot, attempt, issue, *confirmed.Placement)
 		if err != nil {
 			return err
 		}
-		read, err := w.defaultBranches.Fresh(ctx, repo)
-		if err != nil {
-			return err
-		}
-		defaultBranch = read.DefaultBranch
 	}
-	start := withTaskLaunch(ctx, taskLaunchSpec{DefaultBranch: defaultBranch, Definition: taskLaunchDefinition(snapshot, attempt), Placement: *confirmed.Placement, Snapshot: snapshot, Outside: issue != snapshot.Issue})
+	launchSpec.Placement = *confirmed.Placement
+	if replaceSession != "" {
+		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
+			return err
+		}
+		if err := m.EndIncompatibleTaskSession(ctx, c, role, replaceSession); err != nil {
+			return err
+		}
+	}
+	start := withTaskLaunch(ctx, launchSpec)
 	binding.Repository, binding.Revision, binding.PullRequest = confirmed.Placement.Repository, confirmed.Placement.Revision, confirmed.Placement.PullRequest
 	err = m.StartTaskProcess(start, func(ctx context.Context, generation uint64) error {
 		current, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
@@ -410,6 +441,70 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		go w.wakeTaskObservation(w.life, snapshot.Issue)
 	}
 	return err
+}
+
+func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, issue string, placement report.Placement) (taskLaunchSpec, error) {
+	launch := taskLaunchSpec{Definition: taskLaunchDefinition(snapshot, attempt), Placement: placement, Snapshot: snapshot, Outside: issue != snapshot.Issue}
+	if launch.Outside && w.defaultBranches != nil {
+		repo, err := outsideTaskRepository(snapshot, attempt.Definition)
+		if err != nil {
+			return taskLaunchSpec{}, err
+		}
+		read, err := w.defaultBranches.Fresh(ctx, repo)
+		if err != nil {
+			return taskLaunchSpec{}, err
+		}
+		launch.DefaultBranch = read.DefaultBranch
+	}
+	return launch, nil
+}
+
+func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker supervise.Claim, role claim.Role, launch taskLaunchSpec, answeredModel string) (string, error) {
+	requestedModel := launch.Definition.Model
+	var requestedBackend runtime.Backend
+	if resolver, ok := builder.(interface {
+		resolveTaskRole(context.Context, supervise.Claim, taskLaunchSpec, ghrepo.Repository, string) (claimRole, error)
+	}); ok {
+		var repo ghrepo.Repository
+		branch := launch.DefaultBranch
+		if source, ok := builder.(specs); ok && !claim.IsBuiltin(role) && launch.Definition.RolePrompt == nil &&
+			source.repository != nil && !launch.Outside {
+			read, err := source.repository(ctx, worker.Issue)
+			if err != nil {
+				return "", err
+			}
+			repo, branch = read.Repo, read.DefaultBranch
+		}
+		if launch.Placement.Repository != "" {
+			var err error
+			repo, err = ghrepo.Parse("task placement repository", launch.Placement.Repository)
+			if err != nil {
+				return "", err
+			}
+		}
+		worker.Role = role
+		resolved, err := resolver.resolveTaskRole(ctx, worker, launch, repo, branch)
+		if err != nil {
+			return "", err
+		}
+		requestedModel, requestedBackend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
+	}
+	if now := worker.SessionRun.Backend; requestedBackend != "" && now != "" && runtime.Of(now) != runtime.Of(requestedBackend) {
+		return fmt.Sprintf("the task uses backend %s and the previous session used %s", requestedBackend, now), nil
+	}
+	// An unspecified model leaves selection to the worker backend. A named model
+	// needs positive evidence from the current session or its resolved launch.
+	if requestedModel == "" || requestedModel == runtime.OhMyPiDefaultModel {
+		return "", nil
+	}
+	model := cmp.Or(answeredModel, worker.SessionRun.WorkerModel)
+	if model == requestedModel {
+		return "", nil
+	}
+	if model == "" || model == runtime.OhMyPiDefaultModel {
+		return fmt.Sprintf("the task requires model %s and the previous session has no matching model recorded", requestedModel), nil
+	}
+	return fmt.Sprintf("the task requires model %s and the previous session used %s", requestedModel, model), nil
 }
 
 func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, slot dispatch.WorkflowTaskSlot, saved store.SavedTaskLaunch, agent string) report.Binding {

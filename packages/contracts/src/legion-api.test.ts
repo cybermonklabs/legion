@@ -317,6 +317,7 @@ const schemas: Record<string, z.ZodType> = {
   "child-rerun.json": LegionEmptyResponse,
   "review-assign.json": LegionEmptyResponse,
   "plan-register.json": LegionPlanRegisterResponse,
+  "plan-register-cancellations-request.json": legionApi.LegionPlanRegisterRequest,
   "task-stop.json": LegionEmptyResponse,
   "project-pause.json": LegionProjectPauseResponse,
   "project-resume.json": LegionProjectResumeResponse,
@@ -1281,6 +1282,18 @@ test("a failed step's completion names the step its task returns to", () => {
     expect(LegionHandoffCompleteRequest.safeParse({ ...failed, verdict }).success).toBeFalse();
     const { returnTo: _, ...without } = { ...failed, verdict };
     expect(LegionHandoffCompleteRequest.safeParse(without).success).toBeTrue();
+  }
+});
+
+test("register_plan keeps exact cancellation names and reasons and permits legacy requests", () => {
+  const request = fixtureBody("plan-register-cancellations-request.json");
+  const { cancellations, ...legacy } = request;
+  expect(legionApi.LegionPlanRegisterRequest.parse(request).cancellations).toEqual(cancellations);
+  expect(legionApi.LegionPlanRegisterRequest.parse(legacy)).toEqual(legacy);
+  for (const invalid of [{ task: "drop" }, { reason: "duplicate" }, { task: "drop", reason: "" }]) {
+    expect(
+      legionApi.LegionPlanRegisterRequest.safeParse({ ...legacy, cancellations: [invalid] }).success
+    ).toBeFalse();
   }
 });
 

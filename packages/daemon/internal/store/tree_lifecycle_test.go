@@ -37,6 +37,80 @@ func openLingeringTree(t *testing.T, store *Store) {
 	seedLingeringRoot(t, store, 1)
 }
 
+func TestRootArchitectCustodyDoesNotWaitOnUnrelatedLegacyTreeLock(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	openLingeringTree(t, st)
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	holder, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if err := takeExclusiveForTest(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
+	root := supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue,
+		Issue: rootIssue, Role: claim.RoleArchitect, State: supervise.StateQueued}
+	bound, err := st.AdmitClaim(ctx, root)
+	if err != nil || bound.TreeEpoch != 1 {
+		t.Fatalf("bind the original architect while an unrelated legacy transaction holds the barrier: epoch %d, %v", bound.TreeEpoch, err)
+	}
+	if err := st.CheckLaunch(ctx, bound); err != nil {
+		t.Fatalf("check the original architect's launch while the unrelated transaction holds the barrier: %v", err)
+	}
+}
+
+func TestRootArchitectCustodyWaitsForItsLifecycleRow(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	openLingeringTree(t, st)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	holder, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	var pid int32
+	if err := holder.QueryRow(ctx, `
+		update tree_lifecycles set cleanup_started = true where project = 'legion' and tree = $1 returning pg_backend_pid()
+	`, rootIssue).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	root := supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue,
+		Issue: rootIssue, Role: claim.RoleArchitect, State: supervise.StateQueued}
+	bound := make(chan error, 1)
+	go func() {
+		_, err := st.AdmitClaim(ctx, root)
+		bound <- err
+	}()
+	locked := testwait.Holds(4*time.Second, testwait.Poll, func() bool {
+		var blocked bool
+		if err := st.Pool().QueryRow(ctx, `
+			select exists (select 1 from pg_locks where not granted and $1 = any(pg_blocking_pids(pid)))
+		`, pid).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		return blocked
+	})
+	if !locked {
+		t.Fatal("the architect did not wait on its own lifecycle row")
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-bound:
+		if !errors.Is(err, treelifecycle.ErrCleanupReserved) {
+			t.Fatalf("bind after lifecycle row committed: %v, want cleanup reserved", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("the architect did not finish after the lifecycle row committed: %v", ctx.Err())
+	}
+}
+
 type countingReleaser struct{ calls int }
 
 func (r *countingReleaser) CleanupTree(context.Context, string) error {

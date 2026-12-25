@@ -20,10 +20,11 @@ import (
 )
 
 type PlanRegisterRequest struct {
-	GrantID    string `json:"grantId"`
-	Issue      string `json:"issue"`
-	ArtifactID string `json:"artifactId"`
-	Version    int    `json:"version"`
+	GrantID       string                          `json:"grantId"`
+	Issue         string                          `json:"issue"`
+	ArtifactID    string                          `json:"artifactId"`
+	Version       int                             `json:"version"`
+	Cancellations []dispatch.PlanTaskCancellation `json:"cancellations,omitempty"`
 }
 
 type PlanRegisterResponse struct {
@@ -141,11 +142,15 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if given.TaskForm() {
-		s.registerTaskPlan(w, r, req.Issue, generation, grant, given, outside)
+		s.registerTaskPlan(w, r, req.Issue, generation, grant, given, outside, req.Cancellations)
 		return
 	}
 	if !localOwner {
 		writeOwnerRefusal()
+		return
+	}
+	if len(req.Cancellations) != 0 {
+		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Task cancellations require a task-form plan."}}))
 		return
 	}
 	s.readImportedPlan(w, r, req.Issue, given)

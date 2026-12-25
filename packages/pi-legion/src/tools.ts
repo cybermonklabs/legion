@@ -135,7 +135,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
 
 const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_gate: ["issue", "artifactId", "version", "step", "basis", "basisVersion", "reason"],
-  register_plan: ["issue", "artifactId", "version"],
+  register_plan: ["issue", "artifactId", "version", "cancellations"],
   take_task: ["issue", "task"],
   stop_task: ["issue", "task"],
   release_children: ["issues"],
@@ -488,6 +488,12 @@ function toolSchema(pi: PiApi): unknown {
       )
       .optional(),
     version: z.number().optional(),
+    cancellations: z
+      .array(z.object({ task: z.string(), reason: z.string() }))
+      .describe(
+        "The task names this plan version removes, each with the reason for its cancellation."
+      )
+      .optional(),
     step: z
       .enum(DESIGN_GATE_STEPS)
       .describe(
@@ -837,6 +843,7 @@ export function createLegionTool(deps: {
         "restart queues one notice. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each `plan_task` block is a task. " +
+        "When this version removes a task, give its task name and reason in cancellations to record that decision. " +
         "Its `steps` lists the roles in execution order: built-in step roles, roles its `plan_role` blocks define, or roles a file " +
         "`.legion/roles/<role>.md` of the issue's repository defines. " +
         "Each role appears once per task. A role block's id is its name, `type` its type, `model` its model and text its prompt. " +
@@ -1454,6 +1461,9 @@ export function createLegionTool(deps: {
             if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
               throw new Error("register_plan requires a positive integer version");
             }
+            const cancellations = LegionPlanRegisterRequest.shape.cancellations.parse(
+              parameters.cancellations
+            );
             const artifactId = await documentIdOf("register_plan", dispatch, issue, reference);
             const taken = await retryWhileDaemonRestarts(
               "register_plan",
@@ -1463,6 +1473,7 @@ export function createLegionTool(deps: {
                   issue,
                   artifactId,
                   version,
+                  ...(cancellations === undefined ? {} : { cancellations }),
                 }),
               restart
             );

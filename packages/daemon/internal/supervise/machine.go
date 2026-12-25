@@ -96,6 +96,7 @@ const (
 	SessionLossNotResumedByID         SessionLoss = "not-resumed-by-id"
 	SessionLossClaudeNoFile           SessionLoss = "claude-no-file"
 	SessionLossProfileChanged         SessionLoss = "profile-changed"
+	SessionLossTaskModelChanged       SessionLoss = "task-model-changed"
 	SessionLossResumeDirectoryUnknown SessionLoss = "resume-directory-unknown"
 
 	SessionLossBackendChanged    = SessionLoss(worksession.BackendChanged)
@@ -1189,6 +1190,44 @@ func (m *Machine) StopTaskProcess(ctx context.Context, generation uint64) error 
 	m.disarmAll()
 	m.markProcessEnded()
 	m.claim.State, m.claim.SuspendedBy = StateSuspended, SuspendedByDaemon
+	return m.persist(ctx)
+}
+
+// EndIncompatibleTaskSession leaves the old session's report identity intact.
+// The caller holds Dispatch's confirmation for a new launch without a session.
+func (m *Machine) EndIncompatibleTaskSession(ctx context.Context, expected Claim, role claim.Role, why string) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if err := m.withheld(); err != nil {
+		return err
+	}
+	c := m.claim
+	ended := !c.ProcessEndedAt().IsZero() && c.State == StateSuspended && c.SuspendedBy == SuspendedByDaemon
+	if c.Generation != expected.Generation || c.Session != expected.Session || c.Session == "" || c.Locator == nil ||
+		expected.Locator == nil || c.Locator.Incarnation != expected.Locator.Incarnation ||
+		c.Pending != nil || !ended && c.State != StateReady && c.State != StateIdle {
+		return errors.New("the task worker changed before its incompatible process could be replaced")
+	}
+	if err := m.mayForget(ctx, "replace an incompatible task session"); err != nil {
+		return err
+	}
+	if !ended {
+		if _, err := m.suspendAndProbeTaskProcess(ctx, *c.Locator); err != nil {
+			return err
+		}
+		m.disarmAll()
+		m.markProcessEnded()
+		m.claim.State, m.claim.SuspendedBy = StateSuspended, SuspendedByDaemon
+	}
+	m.forgetSession(why)
+	m.claim.Role = role
+	m.lostCause = SessionLossTaskModelChanged
+	if m.deps.SessionLost != nil {
+		m.awaitRecord(afterRecord{lost: &lostSession{claim: m.current(), cause: m.lostCause, detail: why}})
+	}
 	return m.persist(ctx)
 }
 
@@ -2846,11 +2885,11 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
 	}
+	m.claim.SessionRun.WorkerModel = spec.Model
+	if runtime.Of(spec.Backend) == runtime.BackendOmp {
+		m.claim.SessionRun.WorkerModel = spec.OhMyPiModel()
+	}
 	if m.deps.WorkerEvent != nil {
-		m.claim.SessionRun.WorkerModel = spec.Model
-		if runtime.Of(spec.Backend) == runtime.BackendOmp {
-			m.claim.SessionRun.WorkerModel = spec.OhMyPiModel()
-		}
 		m.claim.SessionRun.WorkerRelease = m.deps.WorkerRelease
 	}
 	spec.Claim, spec.Project, spec.Tree, spec.Issue, spec.Role = m.claim.Token, m.claim.Project, m.claim.Tree, m.claim.Issue, m.claim.Role

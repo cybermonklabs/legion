@@ -126,6 +126,7 @@ func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string
 	st := taskCustodyTestStore(t)
 	rig := newIssueRig(t)
 	rig.sup.store, rig.sup.deps.Store = st, st
+	rig.sup.deps.Specs = reuseModelSpecs{specs{models: []string{attempt.Definition.Model}}}
 	lifecycle, err := st.OpenTreeLifecycle(ctx, rig.project, snapshot.Issue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +152,8 @@ func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string
 	}
 	conn := fake.NewConn()
 	rig.conns.Register(worker, conn)
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: worker}); err != nil {
+	initial := withTaskLaunch(ctx, taskLaunchSpec{Definition: attempt.Definition})
+	if err := machine.Handle(initial, supervise.RequestSpawn{Claim: worker}); err != nil {
 		t.Fatal(err)
 	}
 	rig.sayReady(worker, machine)

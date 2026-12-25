@@ -97,7 +97,7 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 			return s.putClaim(ctx, tx, c)
 		})
 	} else {
-		err = TransactScoped(ctx, s.pool, "admit claim", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		bind := func(ctx context.Context, tx pgx.Tx) error {
 			if supervise.FailedOrRetired(c.State) {
 				var tree string
 				err := tx.QueryRow(ctx, `select tree from issues where key = $1 and lower(project) = $2`, c.Issue, c.Project).Scan(&tree)
@@ -120,7 +120,12 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 			}
 			c.TreeEpoch = epoch
 			return s.putClaim(ctx, tx, c)
-		})
+		}
+		if c.Role == claim.RoleArchitect && claim.IsTreeRoot(c.Issue, c.Tree) && !supervise.FailedOrRetired(c.State) {
+			err = Transact(ctx, s.pool, bind)
+		} else {
+			err = TransactScoped(ctx, s.pool, "admit claim", treelock.Exclusive(), bind)
+		}
 	}
 	if err != nil {
 		return supervise.Claim{}, fmt.Errorf("admit claim %s: %w", c.Token, err)
@@ -132,12 +137,16 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		return nil
 	}
-	return TransactScoped(ctx, s.pool, "check launch", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	check := func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.CheckWork(ctx, tx, c.Project, c.Tree, c.TreeEpoch); err != nil {
 			return fmt.Errorf("launch claim %s: %w", c.Token, err)
 		}
 		return nil
-	})
+	}
+	if c.Role == claim.RoleArchitect && claim.IsTreeRoot(c.Issue, c.Tree) {
+		return Transact(ctx, s.pool, check)
+	}
+	return TransactScoped(ctx, s.pool, "check launch", treelock.Exclusive(), check)
 }
 
 func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree string, rootGeneration uint64) (treelifecycle.Lifecycle, bool, error) {

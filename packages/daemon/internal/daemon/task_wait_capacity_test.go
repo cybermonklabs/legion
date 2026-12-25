@@ -172,10 +172,26 @@ func runTaskWaitCapacity(t *testing.T, retained bool) {
 	}
 	d := startDaemon(t, cfg, o)
 	setDispatchStatus(t, board.base, issue.Key, "todo")
-	initial, _ := settled(t, d, "grant the issue its one slot", func(state api.State) bool {
-		return slices.Equal(state.Admission.Active, []string{issue.Key})
+	var generation uint64
+	var standing string
+	testwait.Eventually(t, "the issue to receive its only admission slot", func() bool {
+		err := store.TransactWith(ctx, built.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `
+				select i.generation, i.phase from issues i join slots s on s.issue = i.key
+				where i.key = $1 and not exists (
+					select 1 from slots other join issues j on j.key = other.issue
+					where j.project = i.project and other.issue <> i.key
+				)`, issue.Key).Scan(&generation, &standing)
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return true
 	})
-	t.Logf("initial admission = %v, phase = %s", initial.Admission.Active, initial.Issues[issue.Key].Phase)
+	t.Logf("initial admission = [%s], phase = %s", issue.Key, standing)
 	type admissionSlot struct {
 		index    int
 		admitted time.Time
@@ -292,7 +308,7 @@ func runTaskWaitCapacity(t *testing.T, retained bool) {
 	deadline := time.Now().UTC().Truncate(time.Second).Add(30 * time.Second)
 	request.WakeAt = deadline.Format(time.RFC3339)
 	if retained {
-		declareRetainedWait(t, built.store.Pool(), apply, issue.Key, initial.Issues[issue.Key].Generation, request)
+		declareRetainedWait(t, built.store.Pool(), apply, issue.Key, generation, request)
 	} else {
 		status, body = d.request(http.MethodPost, "/legion/v1/claims/wait", request, false)
 		if status == http.StatusOK {
@@ -377,8 +393,17 @@ func runTaskWaitCapacity(t *testing.T, retained bool) {
 		t.Fatalf("ending B while C is working changed the slot from %+v to %+v (%v)", original, held, err)
 	}
 	finishWork(third)
-	settled(t, d, "release the issue's slot when its only remaining work is waiting", func(state api.State) bool {
-		return len(state.Admission.Active) == 0 && state.Issues[issue.Key].Status == "in_progress"
+	testwait.Eventually(t, "the in-progress issue to release its slot when only its wait remains", func() bool {
+		released, err := store.ReadOnly(ctx, built.store.Pool(), "read the waiting issue's admission", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			var released bool
+			err := tx.QueryRow(ctx, `select status = 'in_progress' and not exists (select 1 from slots where issue = $1)
+				from issues where key = $1`, issue.Key).Scan(&released)
+			return released, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return released
 	})
 	for _, id := range []string{"b", "c"} {
 		if slot := slotOf(id); slot.Ready || slot.LaunchReady {
@@ -432,6 +457,16 @@ func runTaskWaitCapacity(t *testing.T, retained bool) {
 		return slices.ContainsFunc(snapshot.TaskWaits(), func(wait report.TaskWait) bool {
 			return wait.ID == waitID && wait.EndedAt != nil && !wait.Current
 		})
+	})
+	testwait.Eventually(t, "the issue to regain its slot when the current task's wait ends", func() bool {
+		returned, err := readSlot()
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return returned.writer != original.writer
 	})
 	select {
 	case duplicate := <-sent:

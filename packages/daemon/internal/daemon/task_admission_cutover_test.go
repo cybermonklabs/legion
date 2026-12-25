@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func TestTaskAdmissionBootDoesNotResendLegacyWorkerEntry(t *testing.T) {
@@ -106,6 +107,106 @@ func TestTaskAdmissionGrantWakesCurrentIssueAfterCommit(t *testing.T) {
 	if taskAdmissionSlot(t.Context(), t, r, unlabelled) {
 		t.Fatalf("unlabelled issue %s received an admission slot", unlabelled)
 	}
+}
+
+func TestTaskAdmissionDoesNotWaitOnUnrelatedLegacyTreeLock(t *testing.T) {
+	t.Parallel()
+	t.Run("idle legacy gate", func(t *testing.T) { checkAdmissionPastLegacyGate(t, false) })
+	t.Run("retained listing waiting at the legacy gate", func(t *testing.T) { checkAdmissionPastLegacyGate(t, true) })
+}
+
+func checkAdmissionPastLegacyGate(t *testing.T, withRetainedListing bool) {
+	t.Helper()
+	r := newBusRig(t)
+	r.cfg.AdmissionCap = 1
+	issue, retained := r.key(1), r.key(2)
+	if withRetainedListing {
+		ended := r.rootAt(retained, phase.Done)
+		ended.Status, ended.DispatchStatus = record.DoneStatus, record.DoneStatus
+		r.seedRoot(ended)
+	}
+	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
+		key := issue
+		switch {
+		case cutoverSnapshot(req, issue):
+		case withRetainedListing && cutoverSnapshot(req, retained):
+			key = retained
+		default:
+			return false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{
+			Issue: key, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
+			Open: true, Status: "todo", Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
+		}); err != nil {
+			t.Errorf("write workflow snapshot for %s: %v", key, err)
+		}
+		return true
+	})
+	r.boot()
+	testwait.Eventually(t, "the daemon to prepare its repository", func() bool {
+		return len(r.lines("legion workflow prepared the repositories its records name", nil)) != 0
+	})
+	if taskAdmissionSlot(t.Context(), t, r, issue) {
+		t.Fatalf("%s already held a slot before becoming eligible", issue)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*taskCutoverObservation)
+	defer cancel()
+	holder, err := r.st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if err := treelock.HoldExclusiveForTests(ctx, holder, r.cfg.Project); err != nil {
+		t.Fatal(err)
+	}
+	var pid int32
+	if err := holder.QueryRow(ctx, "select pg_backend_pid()").Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	advisoryWaiters := func() int {
+		var waiting int
+		if err := r.st.Pool().QueryRow(ctx, `
+			select count(*) from pg_locks
+			where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid))
+		`, pid).Scan(&waiting); err != nil {
+			t.Fatalf("read lock waits on the unrelated legacy transaction: %v", err)
+		}
+		return waiting
+	}
+	if withRetainedListing {
+		r.board.show(retained, "todo")
+		r.board.sequence(retained, "Z1", 2)
+		changed := r.issueUpdated(retained, "todo", 2)
+		r.store(changed)
+		r.publish(changed)
+		if !testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool { return advisoryWaiters() > 0 }) {
+			t.Fatal("the retained listing never reached the unrelated legacy transaction")
+		}
+	}
+
+	r.board.show(issue, "todo")
+	r.board.sequence(issue, "A1", 2)
+	changed := r.issueUpdated(issue, "todo", 2)
+	r.store(changed)
+	r.publish(changed)
+	admittedAndStarted := func() bool {
+		return taskAdmissionSlot(ctx, t, r, issue) && slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
+			return call.Method == "Spawn" && call.Spec.Issue == issue && call.Spec.Role == claim.RoleArchitect
+		})
+	}
+	if testwait.Holds(taskCutoverObservation, testwait.Poll, admittedAndStarted) {
+		return
+	}
+	waiting := advisoryWaiters()
+	slotted := taskAdmissionSlot(ctx, t, r, issue)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	recovered := testwait.Holds(taskCutoverObservation, testwait.Poll, admittedAndStarted)
+	t.Fatalf("admission for %s while the legacy lock was held: slot=%v, %d advisory waiters, grant and architect start after release=%v",
+		issue, slotted, waiting, recovered)
 }
 
 func taskAdmissionSlot(ctx context.Context, t *testing.T, r *busRig, issue string) bool {
