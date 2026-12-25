@@ -54,4 +54,4 @@ Changes from the first round, each a choice where the record left one open:
 Round 5a modelled mechanism v13's booking design (the `limit.<sid>` charge, `taken.<sid>`, the lease's flag and anchor,
 the gate markers and M4.6), which INFRA-6725 v30 removed (INFRA-7055's architect,
 dispatch://INFRA-8633/comment/92ab55f5-f067-4b33-a618-10a2d87d0222). Its results, finding F1, the five exemptions and the
-round-4 runs are history and govern nothing; no REPORT-r5a is written. Its builds Job (legion-rt-78fcp) is not followed any more; whether it still runs on the manager was not checked.
+round-4 runs are history and govern nothing; no REPORT-r5a is written. Its builds Job was deleted on 2026-12-25 and is not followed any more.

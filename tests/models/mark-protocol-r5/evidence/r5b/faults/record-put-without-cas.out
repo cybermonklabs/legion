@@ -6,7 +6,7 @@
 
   1) deposedRecordRefusedTest:
        Error [QNT508]: Expect condition does not hold true
-        at /legion/scratch/tmp/mark-model.4DXacE/r5b/faults1/tree.RkYxdX/tests/models/mark-protocol-r5/mark_copy_test.qnt:585:34
+        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:585:34
         585:   run deposedRecordRefusedTest = deposedRecordRefusedTest_1
                                               ^^^^^^^^^^^^^^^^^^^^^^^^^^
         586:     .then(fanRecord).expect(versionRises)

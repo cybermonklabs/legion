@@ -6,7 +6,7 @@
 
   1) fencedApplyWithHeadTest:
        Error [QNT508]: Expect condition does not hold true
-        at /legion/scratch/tmp/mark-model.4DXacE/r5b/faults1/tree.TDO2tO/tests/models/mark-protocol-r5/mark_copy_test.qnt:596:38
+        at <scratch>/tree/tests/models/mark-protocol-r5/mark_copy_test.qnt:596:38
         596:   action fencedApplyWithHeadTest_1 = init
                                                   ^^^^
         597:     .expect(caseMOnlyWithoutHead)

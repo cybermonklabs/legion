@@ -1,6 +1,6 @@
 # Mark model, round 5b: state
 
-## Sources (in `/legion/scratch/tmp/mark-model.4DXacE/sources/`)
+## Sources (in `<scratch>/sources/`)
 
 - Contract v89 is not published (`dispatch doc-read --issue INFRA-7053 --artifact mark-contract-md --version 89`
   answers NOT_FOUND at 10:20 UTC 2026-12-25; the artifact's last version is 88). The model takes v88 with the changes
