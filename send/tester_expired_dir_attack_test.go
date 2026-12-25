@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -88,12 +89,13 @@ func TestTesterAttackADirGuessOnTheStoppedListsAnswers503WhileThePrivateListIsUn
 	}
 }
 
-// The architect's and the reviewer's item at #12513's 096ba577: while a new registration's record
-// write is held (the package's registration write fault blocks until released), an unsubscribe over
-// the session's record past the retention brings no record back: its last_seen stays where it was;
-// and once released, the held write lands. Control: the same unsubscribe over a record inside the
-// retention moves its last_seen. If the unsubscribe cannot answer while the write is held, the run
-// says so and checks only that the held write lands.
+// The architect's and the reviewer's item at #12513's 096ba577 and 691a4c3c: while a new
+// registration's record write is held (the package's registration write fault blocks until
+// released), an unsubscribe over the session's record past the retention brings no record back (its
+// last_seen stays), and once released the held write gets its refusal: the record never names the
+// topic the session unsubscribed. Control: the same over a record inside the retention, where the
+// unsubscribe moves last_seen. If the unsubscribe cannot answer while the write is held, the run says
+// so and checks only the record after the release.
 func TestTesterAttackAnUnsubscribeOverARecordPastTheRetentionBringsItNotBack(t *testing.T) {
 	t.Parallel()
 	const keep, drop = "notifications.team.tester-keep", "notifications.team.tester-drop"
@@ -167,16 +169,21 @@ func TestTesterAttackAnUnsubscribeOverARecordPastTheRetentionBringsItNotBack(t *
 				t.Logf("%s: the unsubscribe had not answered 3 s into the held write", name)
 			}
 			close(release)
-			if code := <-registered2; code != http.StatusOK {
-				t.Errorf("the registration whose write was held answered %d, want 200", code)
+			heldCode := <-registered2
+			t.Logf("%s: the registration whose write was held answered %d", name, heldCode)
+			if answeredWhileHeld && heldCode == http.StatusOK {
+				t.Errorf("the registration whose write was held behind an answered unsubscribe answered 200; want its refusal")
 			}
 			if !answeredWhileHeld {
 				t.Logf("%s: the unsubscribe answered %d after the release", name, <-unsubscribed)
 			}
 			after, found := testerStoredRecord(t, rig, target)
 			t.Logf("%s: after the release the record reads found %t title %q last_seen %d topics %v", name, found, after.Title, after.LastSeen, after.Topics)
-			if !found || after.Title != "tester new registration" {
-				t.Errorf("the held registration write did not land: found %t title %q", found, after.Title)
+			if found && slices.Contains(after.Topics, drop) {
+				t.Errorf("after the release the record names %s, which the session unsubscribed (answered 200) while the registration's write was held: %v", drop, after.Topics)
+			}
+			if expired && found && after.Title == before.Title && after.LastSeen != before.LastSeen {
+				t.Errorf("after the release the record past the retention moved its last_seen from %d to %d", before.LastSeen, after.LastSeen)
 			}
 		})
 	}
