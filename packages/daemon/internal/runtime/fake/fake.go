@@ -601,6 +601,9 @@ func (r *Runtime) Probe(_ context.Context, loc runtime.Locator) (runtime.Observa
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, Call{Method: "Probe", Locator: loc})
 	next := ProbeResult{Kind: runtime.Alive}
+	if r.stopped[stoppedOf(loc)] {
+		next = ProbeResult{Kind: runtime.Gone}
+	}
 	if own := r.probesOf[loc.Claim]; len(own) > 0 {
 		next, r.probesOf[loc.Claim] = own[0], own[1:]
 	} else if len(r.probes) > 0 {
