@@ -72,10 +72,11 @@ const (
 	MarkHeldChangeMarks  = "marks"
 	MarkHeldChangeFanout = "fanout"
 	MarkHeldChangeBoth   = "both"
+	MarkHeldChangeNone   = "none"
 )
 
 // markHeldChanges is every word of MARK_HELD_CHANGES, in its order.
-var markHeldChanges = []string{MarkHeldChangeMarks, MarkHeldChangeFanout, MarkHeldChangeBoth}
+var markHeldChanges = []string{MarkHeldChangeMarks, MarkHeldChangeFanout, MarkHeldChangeBoth, MarkHeldChangeNone}
 
 // The buckets of the mark and the keys in them: a prefix with a session, an owner or a partition
 // after it, or a literal key; an operator's end key is an owner's with EndOperatorSuffix. Generated

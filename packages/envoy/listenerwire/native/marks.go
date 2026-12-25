@@ -275,9 +275,9 @@ type MarkIdentities struct {
 	Fanout string
 }
 
-// MarkHeld is the value of markheld.<sid>: which store's identity changed (a MarkHeldChange word),
-// FanoutRecord where the change is envoy_fanout's (required alone, optional with both), and both
-// identities on each side.
+// MarkHeld is the value of markheld.<sid>: which store's identity changed (a MarkHeldChange word,
+// MarkHeldChangeNone where the session is held under unchanged identities), FanoutRecord where the
+// change is envoy_fanout's (required alone, optional with both), and both identities on each side.
 type MarkHeld struct {
 	Changed      string
 	FanoutRecord string
@@ -1151,7 +1151,7 @@ func DecodeMarkHeld(raw []byte) (MarkHeld, error) {
 	c.keys([]string{h.Changed})
 	b := c.sub(h.Changed)
 	switch h.Changed {
-	case MarkHeldChangeMarks:
+	case MarkHeldChangeMarks, MarkHeldChangeNone:
 		b.keys(nil)
 	case MarkHeldChangeFanout:
 		b.keys([]string{"fanout_record"})
@@ -1166,7 +1166,9 @@ func DecodeMarkHeld(raw []byte) (MarkHeld, error) {
 	h.After = r.markIdentities("after", true)
 	marks := h.Before.Marks != h.After.Marks
 	fanout := h.Before.Fanout != h.After.Fanout
-	if r.failed() == nil && (marks != (h.Changed != MarkHeldChangeFanout) || fanout != (h.Changed != MarkHeldChangeMarks)) {
+	changesMarks := h.Changed == MarkHeldChangeMarks || h.Changed == MarkHeldChangeBoth
+	changesFanout := h.Changed == MarkHeldChangeFanout || h.Changed == MarkHeldChangeBoth
+	if r.failed() == nil && (marks != changesMarks || fanout != changesFanout) {
 		r.fail("the identities disagree with the change")
 	}
 	if err := r.failed(); err != nil {
