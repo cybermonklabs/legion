@@ -124,6 +124,14 @@ func (r *refusedStartRig) run(t *testing.T, row record.OutboxRow) {
 	}
 }
 
+func (r *refusedStartRig) moveIssue(ctx context.Context, from, to string) error {
+	tag, err := r.pool.Exec(ctx, `update issues set status = $3 where key = $1 and status = $2`, r.issue.Key, from, to)
+	if err == nil && tag.RowsAffected() != 1 {
+		err = fmt.Errorf("move %s from status %s to %s: %d rows, want 1", r.issue.Key, from, to, tag.RowsAffected())
+	}
+	return err
+}
+
 func (r *refusedStartRig) startAgain(t *testing.T) {
 	t.Helper()
 	records := record.NewStore()
@@ -175,8 +183,13 @@ func TestAStartRefusedAtItsLaunchBoundarySettlesTheCoresOwe(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		boundary func(t *testing.T, r *refusedStartRig) func(ctx context.Context) error
+		restart  bool
 		refused  bool
 	}{
+		{name: "the issue leaves the workflow before the launch gate reads it", refused: true, restart: true,
+			boundary: func(t *testing.T, r *refusedStartRig) func(ctx context.Context) error {
+				return func(ctx context.Context) error { return r.moveIssue(ctx, r.issue.Status, "backlog") }
+			}},
 		{name: "an operator's stop cuts the launch short at its boundary", refused: true,
 			boundary: func(t *testing.T, r *refusedStartRig) func(ctx context.Context) error {
 				return func(starting context.Context) error {
@@ -232,6 +245,11 @@ func TestAStartRefusedAtItsLaunchBoundarySettlesTheCoresOwe(t *testing.T) {
 				t.Fatalf("the refused start asked the runtime for %d processes, want none", n)
 			}
 
+			if tc.restart {
+				if err := r.moveIssue(t.Context(), "backlog", r.issue.Status); err != nil {
+					t.Fatal(err)
+				}
+			}
 			r.startAgain(t)
 			again, owed, found := r.newerStart(t)
 			if !found {
