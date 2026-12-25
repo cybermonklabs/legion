@@ -51,4 +51,4 @@ the run still ends with that step's own status, and the stage is removed as on e
 Nothing is written inside the checkout, so `jj status` is as it was before the run, and two runs in one checkout need no lock.
 `packages/pi-legion/scripts/prepack.test.ts`'s row "packs from a copy" holds the checkout's manifest to its bytes and its change time across a pack.
 Its row "refuses a checkout missing the root's or the package's node_modules" holds the refusal to its exit status and its words, and to nothing staged.
-Its row "--daemon-contract 7 packs a pi-legion whose package.json and bundle both declare contract 7" reads both out of the tarball, and its rows "refuses --daemon-contract for …" hold `abc`, `0` and `pi-envoy` each to exit 2, a first line that names the option and no `<out dir>` made.
+The row "packs from a copy" also packs with `--daemon-contract 7` and reads that contract out of the tarball's `package.json` and its bundle, and its rows "refuses --daemon-contract for …" hold `abc`, `0` and `pi-envoy` each to exit 2, a first line that names the option and no `<out dir>` made.
