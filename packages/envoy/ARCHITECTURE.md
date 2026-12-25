@@ -67,6 +67,9 @@ The three share one module, which pins their dependency versions, and one image;
 - An issue-tree page reads block text, authored order and rendering context from one indexed document revision in its repeatable-read transaction.
   A deferred index is retryable; an address the graph cannot project is not pending work, so it cannot keep the whole issue read waiting for an index that will never place it.
   Current reference reads keep serving their retained indexed blocks during a rebuild, so their container reads do not require the issue-tree read's non-null revision marker.
+  Forward children, their counts and branch authorization share qualified placement through current graph edges and relational document or item ownership.
+  An owner identity alone grants no branch access: each reached owner must satisfy the reader's visibility, access and lifecycle rules.
+  Direct container branches and their descendants can be authorized through visible stored block ancestry even when the default typed-block projection omits them.
 
 - Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`); it refuses a `ci_check` naming `merge-bot` or `merge-window`, which prove no check (`INVALID_CI_CHECK`).
   A ci-ok run that started at or after 2026-12-19T02:00:00Z proves no check, since ci-ok is a roll-up of every job and a check names the job or target that proves it, and the ci-ok runs from before then still decide a check whatever later ci-ok runs its head holds (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`): the one selection of a check's runs holds the rule for the results read, the check states settler and the merge gate alike (`internal/dispatch/cichecks`).

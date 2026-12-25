@@ -11,6 +11,8 @@ body: |-
   All serialized trees and continuation cursors count inside each page's byte limit.
   Long document names no longer make the server return an unusable continuation.
   Current reference reads retain their container context while a rebuild is pending.
+  Document-owned reasoning branches resume their emitted cursors through the same visible-owner
+  rules as the forward tree walk, without exposing descendants of hidden or removed owners.
 time: 2026-12-25T14:00:00Z
 custom:
   Issue: INFRA-7366

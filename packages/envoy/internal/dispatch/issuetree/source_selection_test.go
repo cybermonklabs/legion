@@ -417,3 +417,222 @@ func TestStoreSourceReadsBlockTextAtIndexedVersion(t *testing.T) {
 		t.Fatalf("Page mixed text after the indexed revision into its block: %+v", page.Nodes)
 	}
 }
+
+func selectionOwnedNodes(t *testing.T, tx pgx.Tx, owner Position) (Position, Position) {
+	t.Helper()
+	selectionExec(t, tx, `insert into graph_nodes
+		(kind,id,supertag,visibility,state,attributes,made_at,made_by,source_event,project_key)
+		values ('lens','selection-lens','lens','project','live','{}','2026-12-01','{"kind":"user","id":"alice"}',0,'TREE'),
+			('risk','selection-risk','risk','project','live','{"heading":"Owned risk"}','2026-12-01','{"kind":"user","id":"alice"}',0,'TREE'),
+			('constraint','selection-control','constraint','project','live','{"standard":"Visible control"}','2026-12-01','{"kind":"user","id":"alice"}',0,'TREE')`)
+	selectionExec(t, tx, `insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event,asserted)
+		values ('lens','selection-lens','part_of',$1,$2,'2026-12-01','{"kind":"user","id":"alice"}',0,true),
+			('risk','selection-risk','part_of','lens','selection-lens','2026-12-01','{"kind":"user","id":"alice"}',0,true),
+			('constraint','selection-control','part_of','issue','TREE-1','2026-12-01','{"kind":"user","id":"alice"}',0,true)`,
+		owner.Kind, owner.ID)
+	return Position{Kind: "lens", ID: "selection-lens"}, Position{Kind: "risk", ID: "selection-risk"}
+}
+
+func selectionBranch(t *testing.T, source *StoreSource, at Position, visible bool) {
+	t.Helper()
+	got, err := source.ResolveBranch(t.Context(), at.ID)
+	if err != nil {
+		t.Fatalf("resolve %s %s: %v", at.Kind, at.ID, err)
+	}
+	want := Position{}
+	if visible {
+		want = at
+	}
+	if got != want {
+		t.Errorf("resolve %s %s = %+v, want %+v", at.Kind, at.ID, got, want)
+	}
+}
+
+func TestStoreSourceRelationalOwnerBranches(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"artifact", "block", "comment", "ask", "message"} {
+		t.Run(kind, func(t *testing.T) {
+			tx, source := selectionFixture(t)
+			owner := Position{Kind: kind}
+			root := Position{Kind: "issue", ID: "TREE-1"}
+			var document selectionDocument
+			switch kind {
+			case "artifact", "block":
+				document = selectionDoc(t, tx, "notes-md", "", false)
+				owner.ID = document.ref
+				if kind == "block" {
+					selectionIndex(t, tx, document, selectionBlock{"owner", "callout", "A visible owner.\n"})
+					owner.ID += "#owner"
+				}
+			case "comment":
+				owner.ID = "00000000-0000-4000-8000-000000000001"
+				selectionExec(t, tx, `insert into comments (id,issue_key,author,body)
+					values ($1,'TREE-1','{"kind":"user","id":"alice"}','Visible comment')`, owner.ID)
+			case "ask":
+				owner.ID = "00000000-0000-4000-8000-000000000002"
+				selectionExec(t, tx, `insert into asks (id,issue_key,author,question)
+					values ($1,'TREE-1','{"kind":"user","id":"alice"}','Visible question?')`, owner.ID)
+			case "message":
+				owner.ID = "00000000-0000-4000-8000-000000000003"
+				selectionExec(t, tx, `insert into messages (id,issue_key,author,body)
+					values ($1,'TREE-1','{"kind":"user","id":"alice"}','Visible message')`, owner.ID)
+			}
+			lens, risk := selectionOwnedNodes(t, tx, owner)
+			rootOwner := owner.ID
+			if kind == "block" {
+				rootOwner = document.ref
+				selectionChildren(t, source, Position{Kind: "artifact", ID: document.ref}, owner.ID)
+			}
+			selectionChildren(t, source, root, rootOwner, "selection-control")
+			selectionChildren(t, source, owner, lens.ID)
+			selectionChildren(t, source, lens, risk.ID)
+			selectionBranch(t, source, owner, true)
+			selectionBranch(t, source, lens, true)
+			selectionBranch(t, source, risk, true)
+			page := selectionPage(t, source)
+			for _, at := range []Position{owner, lens, risk} {
+				count := 0
+				for _, node := range page.Nodes {
+					if node.Kind == at.Kind && node.ID == at.ID {
+						count++
+						wantChildren := 1
+						if at == risk {
+							wantChildren = 0
+						}
+						if node.ChildCount != wantChildren {
+							t.Errorf("%s child count = %d, want %d", at.ID, node.ChildCount, wantChildren)
+						}
+					}
+				}
+				if count != 1 {
+					t.Errorf("full tree contains %s %s %d times, want once", at.Kind, at.ID, count)
+				}
+			}
+			if document.id != "" {
+				selectionExec(t, tx, `update graph_nodes set attributes=jsonb_build_object('artifact_id',$1::text)
+					where kind='lens' and id='selection-lens'`, document.id)
+				selectionChildren(t, source, lens, risk.ID)
+				selectionBranch(t, source, lens, true)
+				selectionBranch(t, source, risk, true)
+			}
+			selectionExec(t, tx, `insert into graph_nodes
+				(kind,id,supertag,visibility,state,attributes,made_at,made_by,source_event,project_key)
+				values ($1,$2,$1,'author','live','{}','2026-12-01','{"kind":"user","id":"bob"}',0,'TREE')
+				on conflict (kind,id) do update set visibility='author',made_by=excluded.made_by`, owner.Kind, owner.ID)
+			selectionChildren(t, source, owner)
+			selectionChildren(t, source, lens)
+			selectionBranch(t, source, lens, false)
+			selectionBranch(t, source, risk, false)
+			selectionBranch(t, source, Position{Kind: "constraint", ID: "selection-control"}, true)
+		})
+	}
+	t.Run("untyped-block-parent", func(t *testing.T) {
+		tx, source := selectionFixture(t)
+		doc := selectionDoc(t, tx, "notes-md", "", false)
+		const markdown = "Outer owner.\nInner owner.\n"
+		selectionIndexDocument(t, tx, doc, markdown, []model.ArtifactBlock{
+			{ID: "outer", Type: "blockquote", From: 0, To: len(markdown)},
+			{ID: "owner", Type: "callout", From: len("Outer owner.\n"), To: len(markdown)},
+		})
+		outer := Position{Kind: "block", ID: doc.ref + "#outer"}
+		owner := Position{Kind: "block", ID: doc.ref + "#owner"}
+		lens, risk := selectionOwnedNodes(t, tx, owner)
+		selectionChildren(t, source, outer, owner.ID)
+		selectionChildren(t, source, owner, lens.ID)
+		selectionChildren(t, source, lens, risk.ID)
+		for _, at := range []Position{outer, owner, lens, risk} {
+			selectionBranch(t, source, at, true)
+		}
+		selectionChildren(t, source, Position{Kind: "artifact", ID: doc.ref})
+		page := selectionPage(t, source)
+		if !slices.ContainsFunc(page.Nodes, func(node displaymodel.IssueTreeNode) bool {
+			return node.Kind == "constraint" && node.ID == "selection-control"
+		}) {
+			t.Errorf("visible control disappeared: %+v", page.Nodes)
+		}
+		for _, node := range page.Nodes {
+			if slices.Contains([]string{outer.ID, owner.ID, lens.ID, risk.ID}, node.ID) {
+				t.Errorf("default projection exposes a descendant of an untyped container: %+v", node)
+			}
+		}
+	})
+}
+
+func TestStoreSourceRelationalOwnerPrivacy(t *testing.T) {
+	t.Parallel()
+	for _, fixture := range []struct {
+		name, change string
+		block        bool
+		documentID   bool
+	}{
+		{name: "hidden-document", change: `update graph_nodes set visibility='author',made_by='{"kind":"user","id":"bob"}' where kind='artifact' and id=$1`},
+		{name: "inaccessible-document", documentID: true, change: `update artifacts set project_key='OTHER' where id=$1::uuid`},
+		{name: "different-issue", documentID: true, change: `update artifacts set issue_key='TREE-2' where id=$1::uuid`},
+		{name: "retired-document", documentID: true, change: `insert into artifact_retirements (artifact_id) values ($1::uuid)`},
+		{name: "deleted-document", documentID: true, change: `insert into artifact_deletions (artifact_id,deleted_at,deleted_by,delete_count) values ($1::uuid,'2026-12-02','{"kind":"user","id":"alice"}',1)`},
+		{name: "absent-document", documentID: true, change: `delete from artifacts where id=$1::uuid`},
+		{name: "hidden-block", block: true, change: `update graph_nodes set visibility='author',made_by='{"kind":"user","id":"bob"}' where kind='block' and id=$1||'#owner'`},
+		{name: "hidden-block-parent", block: true, change: `update graph_nodes set visibility='author',made_by='{"kind":"user","id":"bob"}' where kind='block' and id=$1||'#outer'`},
+		{name: "hidden-intermediate", change: `update graph_nodes set visibility='author',made_by='{"kind":"user","id":"bob"}' where kind='lens' and id='selection-lens'`},
+		{name: "gone-intermediate", change: `update graph_nodes set state='gone' where kind='lens' and id='selection-lens'`},
+		{name: "absent-intermediate", change: `delete from graph_nodes where kind='lens' and id='selection-lens'`},
+		{name: "inaccessible-intermediate", change: `update graph_nodes set project_key='OTHER' where kind='lens' and id='selection-lens'`},
+		{name: "retracted-placement", change: `insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event,asserted) values ('lens','selection-lens','part_of','artifact',$1,'2026-12-02','{"kind":"user","id":"alice"}',0,false)`},
+		{name: "stale-document-row", change: `update graph_nodes set attributes='{"artifact_id":"00000000-0000-4000-8000-000000000099"}' where kind='lens' and id='selection-lens'`},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			tx, _ := selectionFixture(t)
+			source := NewStoreSource(tx, "TREE-1", model.Actor{Kind: "user", ID: "alice"},
+				model.Viewer{Person: "alice", Open: true, Sees: []string{"TREE"}})
+			selectionExec(t, tx, `insert into projects (key,name,default_assignee) values ('OTHER','Other project','bob')`)
+			selectionExec(t, tx, `insert into issues (key,project_key,number,title,created_by,rank)
+				values ('TREE-2','TREE',2,'Other issue','{"kind":"user","id":"alice"}','b')`)
+			doc := selectionDoc(t, tx, "notes-md", "", false)
+			owner := Position{Kind: "artifact", ID: doc.ref}
+			if fixture.block {
+				const markdown = "Outer owner.\nInner owner.\n"
+				selectionIndexDocument(t, tx, doc, markdown, []model.ArtifactBlock{
+					{ID: "outer", Type: "callout", From: 0, To: len(markdown)},
+					{ID: "owner", Type: "callout", From: len("Outer owner.\n"), To: len(markdown)},
+				})
+				owner = Position{Kind: "block", ID: doc.ref + "#owner"}
+			}
+			selectionExec(t, tx, `insert into graph_nodes
+				(kind,id,supertag,visibility,state,attributes,made_at,made_by,source_event,project_key)
+				values ('artifact',$1,'artifact','project','live','{}','2026-12-01','{"kind":"user","id":"alice"}',0,'TREE')
+				on conflict (kind,id) do nothing`, doc.ref)
+			lens, risk := selectionOwnedNodes(t, tx, owner)
+			var args []any
+			if strings.Contains(fixture.change, "$1") {
+				id := doc.ref
+				if fixture.documentID {
+					id = doc.id
+				}
+				args = []any{id}
+			}
+			selectionExec(t, tx, fixture.change, args...)
+			selectionChildren(t, source, lens)
+			selectionChildren(t, source, owner)
+			if fixture.block {
+				selectionBranch(t, source, owner, false)
+				control := selectionDoc(t, tx, "control-md", "", false)
+				selectionIndex(t, tx, control, selectionBlock{"visible", "callout", "Visible block control.\n"})
+				selectionBranch(t, source, Position{Kind: "block", ID: control.ref + "#visible"}, true)
+			}
+			selectionBranch(t, source, lens, false)
+			selectionBranch(t, source, risk, false)
+			selectionBranch(t, source, Position{Kind: "constraint", ID: "selection-control"}, true)
+			page := selectionPage(t, source)
+			if !slices.ContainsFunc(page.Nodes, func(node displaymodel.IssueTreeNode) bool {
+				return node.Kind == "constraint" && node.ID == "selection-control"
+			}) {
+				t.Errorf("visible control disappeared: %+v", page.Nodes)
+			}
+			for _, node := range page.Nodes {
+				if node.ID == lens.ID || node.ID == risk.ID {
+					t.Errorf("issue-root tree exposes %s behind %s", node.ID, fixture.name)
+				}
+			}
+		})
+	}
+}

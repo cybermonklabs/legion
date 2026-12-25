@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 type branchPageTestNode struct {
@@ -486,6 +487,102 @@ func TestTreeReplyContinuationFromOlderCommentWindow(t *testing.T) {
 	}
 	if !slices.Equal(got, want[50:]) || tail.Cursor != nil {
 		t.Fatalf("the reply continuation changed membership or did not end: got %v, want %v", got, want[50:])
+	}
+}
+
+func TestTreeDocumentGrandchildrenResumeThroughTheEmittedCursor(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "TRGC")
+	issue := createAtCutIssue(t, handler, "TRGC", "Document grandchildren", nil)
+	document := createIssueDocument(t, handler, issue, "notes.md", "The ordinary document.\n")
+	documentRef := qmArtifactRefKey(t, database, document.ID)
+	invoked := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses", map[string]any{
+		"on": "dispatch://" + issue + "/artifact/" + document.Slug, "kind": "pre-mortem",
+	}, "alice")
+	requireTaken(t, "invoke the ordinary document's lens", invoked, http.StatusCreated)
+	lens := decodeBody[lensInvoked](t, invoked)
+	want := make(map[string]string)
+	for n := range 51 {
+		heading := fmt.Sprintf("Risk **%02d** prevents the release.", n)
+		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/risks", map[string]any{
+			"lens": lens.Address, "heading": heading,
+			"early_warning": "The *queue* grows.", "prevention": "Keep a **replica**.",
+		}, "alice")
+		requireTaken(t, "write a document lens risk", created, http.StatusCreated)
+		want[decodeBody[riskWritten](t, created).ID] = heading
+	}
+	path := "/api/v2/issues/" + issue + "/tree"
+	for _, trees := range []bool{false, true} {
+		t.Run(fmt.Sprintf("trees=%t", trees), func(t *testing.T) {
+			first := decodeBody[struct {
+				Nodes []issueTreeAttributeTestNode `json:"nodes"`
+			}](t, treesRequest(t, handler, path, trees))
+			seen := make(map[string]bool)
+			var continuation *string
+			inspect := func(node issueTreeAttributeTestNode) {
+				t.Helper()
+				if node.Kind != "risk" || node.Parent == nil || node.Parent.ID != lens.ID {
+					t.Fatalf("document lens returns a different child: %+v", node)
+				}
+				heading, held := want[node.ID]
+				if !held || seen[node.ID] {
+					t.Fatalf("document lens returns unknown or duplicate risk %s", node.ID)
+				}
+				seen[node.ID] = true
+				for field, text := range map[string]string{
+					"heading": heading, "early_warning": "The *queue* grows.", "prevention": "Keep a **replica**.",
+				} {
+					if node.Attributes[field] != text {
+						t.Errorf("risk %s %s=%q, want %q", node.ID, field, node.Attributes[field], text)
+					}
+					if trees {
+						requireTreeOf(t, "risk "+field, node.AttributeTrees[field], text, pmdoc.DisplayLatest)
+					}
+				}
+				if trees && len(node.AttributeTrees) != 3 {
+					t.Errorf("risk %s has %d attribute trees, want 3", node.ID, len(node.AttributeTrees))
+				}
+				if !trees && (node.TextTree != nil || len(node.AttributeTrees) != 0) {
+					t.Errorf("risk %s returns trees without the header", node.ID)
+				}
+			}
+			for _, node := range first.Nodes {
+				switch node.ID {
+				case issue:
+					if node.ChildCount != 1 {
+						t.Errorf("root counts %d children, want its ordinary document", node.ChildCount)
+					}
+				case documentRef:
+					if node.ChildCount != 1 {
+						t.Errorf("document counts %d children, want its lens", node.ChildCount)
+					}
+				case lens.ID:
+					if node.ChildCount != 51 || node.ChildrenCursor == nil {
+						t.Fatalf("lens counts %d risks with cursor %v, want 51 and a continuation", node.ChildCount, node.ChildrenCursor)
+					}
+					continuation = node.ChildrenCursor
+				default:
+					inspect(node)
+				}
+			}
+			if len(seen) != 50 || continuation == nil {
+				t.Fatalf("first page has %d risks with cursor %v, want 50 and a continuation", len(seen), continuation)
+			}
+			params := url.Values{"branch": {lens.ID}, "cursor": {*continuation}}
+			tail := decodeBody[struct {
+				Nodes     []issueTreeAttributeTestNode `json:"nodes"`
+				Cursor    *string                      `json:"cursor"`
+				Remaining *int                         `json:"remaining"`
+			}](t, treesRequest(t, handler, path+"?"+params.Encode(), trees))
+			if len(tail.Nodes) != 1 || tail.Cursor != nil || tail.Remaining != nil {
+				t.Fatalf("lens continuation returns %d nodes, cursor=%v remaining=%v, want its final risk", len(tail.Nodes), tail.Cursor, tail.Remaining)
+			}
+			inspect(tail.Nodes[0])
+			if len(seen) != len(want) {
+				t.Fatalf("document lens returns %d distinct risks, want all %d", len(seen), len(want))
+			}
+		})
 	}
 }
 

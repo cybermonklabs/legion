@@ -434,18 +434,48 @@ func TestIssueTreeContainerPlacementUsesTheIndexedDocumentRevision(t *testing.T)
 		insert into document_block_texts (artifact_id,block_id,version,text) values ($1::uuid,$2,2,$3)`,
 		issue.PrimaryArtifactID, holder, "````\n  "+whole+"\n````")
 	requireIndexedAt(t, database, issue.PrimaryArtifactID, 1)
+	documentRef := qmArtifactRefKey(t, database, issue.PrimaryArtifactID)
+	invoked := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
+		"on": "dispatch://" + documentRef + "#b-quoted", "kind": "pre-mortem",
+	}, "alice")
+	requireTaken(t, "invoke a lens under the quoted requirement", invoked, http.StatusCreated)
+	lens := decodeBody[lensInvoked](t, invoked)
+	var wantRisks []string
+	for n := range 51 {
+		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/risks", map[string]any{
+			"lens": lens.Address, "heading": fmt.Sprintf("Risk **%02d**.", n),
+			"early_warning": "The *queue* grows.", "prevention": "Keep a **replica**.",
+		}, "alice")
+		requireTaken(t, "write a risk below the quoted requirement's lens", created, http.StatusCreated)
+		wantRisks = append(wantRisks, decodeBody[riskWritten](t, created).ID)
+	}
 	path := "/api/v2/issues/" + issue.Key + "/tree?" + url.Values{
-		"branch": {qmArtifactRefKey(t, database, issue.PrimaryArtifactID) + "#" + holder},
+		"branch": {documentRef + "#" + holder},
 	}.Encode()
 	for _, trees := range []bool{false, true} {
 		response := treesRequest(t, handler, path, trees)
 		answer := decodeBody[displaymodel.IssueTreeRead](t, response)
 		seen := false
+		var gotRisks []string
+		var continuation *string
 		for _, node := range answer.Nodes {
+			if node.ID == lens.ID {
+				if node.ChildCount != 51 || node.ChildrenCursor == nil {
+					t.Fatalf("trees=%v: quoted requirement's lens has count=%d cursor=%v, want 51 risks and continuation",
+						trees, node.ChildCount, node.ChildrenCursor)
+				}
+				continuation = node.ChildrenCursor
+			}
+			if node.Kind == "risk" && node.Parent != nil && node.Parent.ID == lens.ID {
+				gotRisks = append(gotRisks, node.ID)
+			}
 			if node.BlockID != "quoted" {
 				continue
 			}
 			seen = true
+			if node.ChildCount != 1 {
+				t.Errorf("trees=%v: quoted requirement has %d children, want its lens", trees, node.ChildCount)
+			}
 			if node.Text != whole {
 				t.Errorf("trees=%v: quoted requirement text = %q, want indexed text %q", trees, node.Text, whole)
 			}
@@ -458,6 +488,30 @@ func TestIssueTreeContainerPlacementUsesTheIndexedDocumentRevision(t *testing.T)
 		}
 		if !seen {
 			t.Errorf("trees=%v: tree omits the quoted requirement", trees)
+		}
+		if !slices.Equal(gotRisks, wantRisks[:50]) || continuation == nil {
+			t.Fatalf("trees=%v: container branch risks=%v cursor=%v, want first 50 risks and continuation", trees, gotRisks, continuation)
+		}
+		tailPath := "/api/v2/issues/" + issue.Key + "/tree?" + url.Values{
+			"branch": {lens.ID}, "cursor": {*continuation},
+		}.Encode()
+		tail := decodeBody[displaymodel.IssueTreeRead](t, treesRequest(t, handler, tailPath, trees))
+		if len(tail.Nodes) != 1 || tail.Nodes[0].ID != wantRisks[50] || tail.Nodes[0].Kind != "risk" ||
+			tail.Nodes[0].Parent == nil || tail.Nodes[0].Parent.ID != lens.ID || tail.Cursor != nil || tail.Remaining != nil {
+			t.Fatalf("trees=%v: container descendant cursor returns %+v, want only the last risk", trees, tail)
+		}
+		if trees {
+			for field, words := range map[string]string{
+				"heading": "Risk **50**.", "early_warning": "The *queue* grows.", "prevention": "Keep a **replica**.",
+			} {
+				if got := tail.Nodes[0].Attributes[field]; got != words {
+					t.Errorf("continued container risk %s=%q, want %q", field, got, words)
+				}
+				requireTreeOf(t, "the continued container risk "+field,
+					json.RawMessage(tail.Nodes[0].AttributeTrees[field]), words, pmdoc.DisplayLatest)
+			}
+		} else if len(tail.Nodes[0].TextTree) != 0 || len(tail.Nodes[0].AttributeTrees) != 0 {
+			t.Errorf("container descendant returns trees without the header: %+v", tail.Nodes[0])
 		}
 	}
 }
