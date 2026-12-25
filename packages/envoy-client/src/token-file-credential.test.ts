@@ -14,12 +14,8 @@ import { unhostedDispatch } from "./dispatch-commands/host-session";
 import { readEnvoyConfig } from "./envoy-config";
 import { envoySettings } from "./envoy-settings";
 import { brokerRedialDelays, natsConnectionOptions } from "./nats-connection";
-import {
-  brokerNatsCredential,
-  keepNatsCredential,
-  sessionNatsCredential,
-  tradeFailureReason,
-} from "./nats-credential";
+import { brokerNatsCredential, keepNatsCredential, sessionNatsCredential } from "./nats-credential";
+import { tradeFailureReason } from "./trade-failure";
 import { createEnvoyClient } from "./transport";
 
 async function withTokenFile(

@@ -5,7 +5,7 @@ import { BrokerTokenClient } from "@legion/cipher-client/token-client";
 import { bearerCredential } from "../bearer";
 import { DispatchClient } from "../dispatch-http";
 import { messageFor } from "../errors";
-import { tradeFailureReason } from "../nats-credential";
+import { tradeFailureReason } from "../trade-failure";
 import { createEnvoyClient } from "../transport";
 
 const secret = (prefix: string) => `${prefix}${randomBytes(24).toString("base64url")}`;

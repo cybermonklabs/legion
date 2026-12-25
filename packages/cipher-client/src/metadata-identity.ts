@@ -1,6 +1,7 @@
 import { Agent, request } from "node:http";
 import type { LookupFunction } from "node:net";
-import { errorClass } from "@legion/contracts/log-text";
+import { errorClass, isCleanUrl } from "@legion/contracts/log-text";
+import { MACHINE_AUDIENCE_VAR } from "./machine-audience";
 import type { SubjectToken, TokenSource } from "./source";
 import { SUBJECT_TOKEN_TYPE_GOOGLE } from "./wire";
 
@@ -99,9 +100,12 @@ export function metadataIdentity(
       }
       return { token, tokenType: SUBJECT_TOKEN_TYPE_GOOGLE };
     },
-    describe: () =>
-      (env[METADATA_HOST_VAR] ?? "").trim() === ""
-        ? `this machine's Google identity token for ${audience}`
-        : `this machine's Google identity token for ${audience} (${METADATA_HOST_VAR} names the metadata server)`,
+    // An audience that is not a clean URL may be a secret pasted into the setting.
+    describe: () => {
+      const named = isCleanUrl(audience) ? audience : `the audience ${MACHINE_AUDIENCE_VAR} names`;
+      return (env[METADATA_HOST_VAR] ?? "").trim() === ""
+        ? `this machine's Google identity token for ${named}`
+        : `this machine's Google identity token for ${named} (${METADATA_HOST_VAR} names the metadata server)`;
+    },
   };
 }

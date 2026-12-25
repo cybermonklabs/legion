@@ -8,6 +8,7 @@ import { calculateJwkThumbprint, compactVerify, importJWK, type JWK } from "jose
 import { serveMetadataIdentity } from "../../test/metadata-server";
 import { boxes, CLIENT_ID, MACHINE_SESSION, signedIn, stubIssuer } from "../../test/sign-ins";
 import { type BrokerEnvironment, brokerTokenClient, PROJECTS_VAR } from "../environment";
+import { SettingError } from "../error-text";
 import {
   NoSignInClientError,
   PERSON_TRADE_VAR,
@@ -427,23 +428,17 @@ test("with PERSON_SIGNIN_TRADE=off, a store that refuses the person's trade refu
   expect(issuer.requests).toHaveLength(0);
 });
 
-// If this test fails because it is brittle, delete it.
-test("a PERSON_SIGNIN_TRADE that is neither off nor blank is refused naming the variable and its value, and nothing trades", async () => {
+test("a PERSON_SIGNIN_TRADE that is neither off nor blank is refused naming the variable and its cure, never its value, and nothing trades", async () => {
   const { broker, issuer } = await stubs();
   const env = await box(broker.url, issuer.url, [await signedIn(PERSON, { client_id: CLIENT_ID })]);
-  expect((await refusalOf({ ...env, [PERSON_TRADE_VAR]: "0" }))?.message).toBe(
-    `${PERSON_TRADE_VAR} is "0" and takes off or nothing: set it to off where this process's own credentials trade this machine and never a person signed in on it, and leave it unset where they trade the person signed in here`
-  );
-  for (const written of ["on", " OFF ", "false"]) {
+  const refusedAs = `${PERSON_TRADE_VAR} holds a value other than off: it takes off or nothing; set it to off where this process's own credentials trade this machine and never a person signed in on it, and leave it unset where they trade the person signed in here`;
+  for (const written of ["0", "on", " OFF ", "false"]) {
     const refusal = await refusalOf({ ...env, [PERSON_TRADE_VAR]: written });
-    expect(refusal?.message, written).toStartWith(
-      `${PERSON_TRADE_VAR} is "${written.trim()}" and takes off or nothing:`
-    );
+    expect(refusal, written).toBeInstanceOf(SettingError);
+    expect(refusal?.message, written).toBe(refusedAs);
   }
   const nobody = await box(broker.url, issuer.url, []);
-  expect((await refusalOf({ ...nobody, [PERSON_TRADE_VAR]: "on" }))?.message).toStartWith(
-    `${PERSON_TRADE_VAR} is "on"`
-  );
+  expect((await refusalOf({ ...nobody, [PERSON_TRADE_VAR]: "on" }))?.message).toBe(refusedAs);
   expect(broker.trades).toHaveLength(0);
   expect(issuer.requests).toHaveLength(0);
 });

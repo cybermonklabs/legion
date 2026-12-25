@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The channel server names the setting that stopped its broker token trade, where it said "the
+  trade for the session's token failed: Error (message withheld)": a person signed in on the
+  machine with no sign-in client configured, a `PERSON_SIGNIN_TRADE` other than off or an
+  `AGENT_SECRETS_PERSON` naming nobody signed in here (by the variable and its cure, never its
+  value), or a missing or malformed broker setting, role key or device login. `envoy-send`'s line
+  for a message sent without the credential names the failure the same way, so a value pasted
+  into a setting no longer reaches standard error, and a sign-in the issuer ended reads "the
+  issuer no longer honours the sign-in on this machine; run: agent-secrets login".
+time: 2026-12-18T04:09:54Z
+custom:
+  Issue: pr10332

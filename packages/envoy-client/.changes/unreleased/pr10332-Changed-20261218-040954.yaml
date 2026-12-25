@@ -1,0 +1,41 @@
+kind: Changed
+body: |-
+  `tradeFailureReason` moved from `@legion/envoy-client/nats-credential` to the new
+  `@legion/envoy-client/trade-failure`, which imports no NATS and no identity source, and it now
+  prints cipher-client's new `SettingError` whole, scrubbed of held secrets, where it printed
+  "Error (message withheld)". `SettingError` (`@legion/cipher-client/error-text`) is what the
+  client throws for a trade this machine's settings stop before anything is sent: a person signed
+  in with no sign-in client configured (`AGENT_SECRETS_SIGNIN_CLIENT_ID` and
+  `AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE`), half a sign-in client, a client secret file that
+  cannot be read, a sign-in issuer or a broker that is no URL, two people signed in and none
+  chosen, a project list that is too long or names a project twice, an identity kind there is
+  none of or one missing a variable it needs, the person trade turned off beside a device login, a
+  role key that is missing, does not parse or is not P-256, and a device login with nowhere to be
+  kept, not made yet, open to others or not whole; and a
+  `PERSON_SIGNIN_TRADE` other than off, or an `AGENT_SECRETS_PERSON` naming nobody signed in here,
+  which name the variable and its cure and no longer quote the value. Such a text, and a trade's
+  own words for the sign-in it trades (`describe`, the issuer's refusal to renew it, and
+  `SignInEndedError`, which keeps no `person` property any more), name a signed-in person only
+  where the sign-in's `person` is an email address (`personNamed`, `signInNamed`). A trade's own
+  words for a metadata or pool identity (`describe`, and the pool's errors for its IAM Credentials
+  call, whose URL now reads `/serviceAccounts/{AGENT_SECRETS_POOL_ACCOUNT}:generateIdToken`; the
+  token client prints both whole while it retries a trade) name `AGENT_SECRETS_MACHINE_AUDIENCE`
+  by its variable unless it is a clean URL, and `AGENT_SECRETS_POOL_AUDIENCE` and
+  `AGENT_SECRETS_POOL_ACCOUNT` always by their variables, where they quoted each as written; the
+  call itself is still made on the account as written. `importDpopKey` takes
+  the class its refusals are thrown as. The broker credential's trade, and its route for a
+  review's approval, throw cipher-client's own errors as before, and any other failure as a
+  `LoggableError` naming it as `tradeFailureReason` does, with no cause
+  (`presentableCredentialFailure`), so the NATS credential, the listener and Dispatch clients and
+  every command get no setting's value from it; a trade whose signal has ended already no longer
+  leaves the client's later failure unhandled, which the runtime printed whole. The listener
+  client's line for a request sent without its credential, the 401 error that names why (which
+  no longer keeps the credential's error as its cause), and the refusals of
+  `dispatch envoy-credential` and
+  `dispatch proxy` name the failure by `tradeFailureReason` too. A failure that quotes a setting's
+  value (`PERSON_SIGNIN_TRADE` and `AGENT_SECRETS_PERSON` before this change, a project key that is
+  no project key) or a path a setting names reached the log, a Dispatch call's error and those
+  commands' output in full; such a failure is now its class alone.
+time: 2026-12-18T04:09:54Z
+custom:
+  Issue: pr10332

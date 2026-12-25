@@ -22,6 +22,7 @@ import { type ConsumerDeliveryOptions, createConsumerDelivery } from "../consume
 import { DedupeIdentitySchema, renderInbound } from "../delivery";
 import { createDeliveryLedger, type FailureNotice } from "../delivery-ledger";
 import { subscriptionRemovedTopics } from "../dispatch-subscribe";
+import { LoggableError } from "../errors";
 import {
   type InboundOutageKind,
   inboundUnavailable,
@@ -3299,7 +3300,7 @@ describe("EnvoyClient", () => {
   test("a credential this machine could not mint leaves a listener that asks for none working", async () => {
     const unmintable: RequestCredential = {
       scheme: "DPoP",
-      headers: () => Promise.reject(new Error("the secrets broker did not answer")),
+      headers: () => Promise.reject(new LoggableError("the secrets broker did not answer")),
       secret: () => "",
     };
     const open = recordFetch([new Response(null, { status: 200 })]);
@@ -3336,7 +3337,7 @@ describe("EnvoyClient", () => {
     async (_, baseUrl, secret) => {
       const unmintable: RequestCredential = {
         scheme: "DPoP",
-        headers: () => Promise.reject(new Error("the secrets broker did not answer")),
+        headers: () => Promise.reject(new LoggableError("the secrets broker did not answer")),
         secret: () => "",
       };
       const refused = recordFetch([new Response("no such route", { status: 404 })]);

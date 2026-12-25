@@ -1,7 +1,7 @@
 import type { Stats } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { readErrorCode } from "./error-text";
+import { readErrorCode, SettingError } from "./error-text";
 
 export const SETTINGS_FILE_KEYS = [
   "AGENT_SECRETS_URL",
@@ -19,7 +19,7 @@ const RENEW_TEST_SECOND_VAR = "AGENT_SECRETS_RENEW_TEST_SECOND";
 
 export const SETTINGS_FILE_SHOWN = "~/.config/agent-secrets/config";
 
-export class SettingsFileError extends Error {
+export class SettingsFileError extends SettingError {
   constructor(message: string) {
     super(message);
     this.name = "SettingsFileError";
