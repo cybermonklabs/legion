@@ -55,7 +55,6 @@ function observeTwoLoadedThreads() {
   return { preload, scannedBy: () => readdirSync(scanned).map(Number) }
 }
 
-// toolCallError reads the message of a JSON-RPC error answer to a tool call.
 function toolCallError(answer: unknown): string {
   if (answer !== null && typeof answer === "object" && "error" in answer) {
     const { error } = answer
@@ -268,10 +267,9 @@ test.each([true, false])(
     const registeredSecond = () =>
       main.registrations.some(({ dir }) => dir === join(second.root, "beta"))
     const refusal = await second.callTool("envoy_whoami", B)
-    const said = toolCallError(refusal)
-    for (const pid of [main.app.pid, second.app.pid]) {
-      expect(said).toContain(`process ${pid}`)
-    }
+    const named = (toolCallError(refusal).match(/\d+/g) ?? []).map(Number)
+    expect(named).toContain(main.app.pid)
+    expect(named).toContain(second.app.pid)
     main.send(POD_SESSION, 1, "for the main process", "_INBOX.main")
     await until(
       main,
