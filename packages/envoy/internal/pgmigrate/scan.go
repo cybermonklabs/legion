@@ -9,7 +9,9 @@ import (
 	"time"
 )
 
-func nonTransactionalHeader(sql string) bool {
+// NonTransactionalHeader reports whether the first line is the exact
+// non-transactional marker, allowing one trailing carriage return.
+func NonTransactionalHeader(sql string) bool {
 	line, _, _ := strings.Cut(sql, "\n")
 	return strings.TrimSuffix(line, "\r") == nonTransactionalMarker
 }
