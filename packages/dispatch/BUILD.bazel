@@ -163,6 +163,7 @@ bun_test(
     ],
     overlay = API_GENERATED,
     script = "test:harness",
+    tools = ["node"],
 )
 
 bun_test(
