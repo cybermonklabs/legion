@@ -342,6 +342,9 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 					calls++
 					sessionID := fmt.Sprintf("%sunsubscribed_%d", prefix, calls)
 					l.register(t, sessionID, unrelayedMachine)
+					if _, err := l.deps.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: unrelayedMachine}, nil); err != nil {
+						t.Fatalf("store the emptied interest row of %s: %v", sessionID, err)
+					}
 					if err := l.deps.consumers.refollow(ctx, l.deps, sessionID); err != nil {
 						t.Errorf("%s answered %v; want nil, as under a refusal", name, err)
 					}
