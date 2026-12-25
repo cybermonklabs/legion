@@ -117,7 +117,10 @@ type ownWorktreeCodegraph struct {
 	Initialized bool   `json:"initialized"`
 	Action      string `json:"action"`
 	Exit        int    `json:"exit"`
-	Output      string `json:"output"`
+	// What the action printed on both streams, which the driver reads from the copy: an exit that
+	// is not 0 says nothing by itself.
+	Log    string `json:"log"`
+	Output string `json:"output"`
 }
 
 type ownWorktreeRun struct {
@@ -829,7 +832,14 @@ func (p *ownWorktreeRun) codegraph(id string) ownWorktreeCodegraph {
 		p.t.Fatalf("keep the CodeGraph status: %v", err)
 	}
 	q := ownWorktreeCodegraphReading(id, result.Output, status)
-	p.r.note("task %s's first CodeGraph query: index initialized %t, ran %q, exit %d, status %d bytes", id, q.Initialized, q.Action, q.Exit, len(q.Status))
+	if q.Action != "" {
+		name := "codegraph-" + q.Action + ".log"
+		q.Log = strings.TrimSpace(p.must(p.issuePodName, `if [ -f "$1" ]; then cat "$1"; fi`, path.Join(p.issueCopy, ownWorktreeMarks, name)))
+		if err := os.WriteFile(filepath.Join(p.evidence, name), []byte(q.Log), 0o644); err != nil {
+			p.t.Fatalf("keep what the CodeGraph %s printed: %v", q.Action, err)
+		}
+	}
+	p.r.note("task %s's first CodeGraph query: index initialized %t, ran %q, exit %d, status %d bytes, %d bytes printed", id, q.Initialized, q.Action, q.Exit, len(q.Status), len(q.Log))
 	return q
 }
 

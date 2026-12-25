@@ -201,6 +201,17 @@ def refused_failures(row):
     return set()
 
 
+def codegraph_note(row):
+    """Why the CodeGraph check failed, from what the query printed: an exit alone says nothing."""
+    query = row.get('codegraph')
+    if not isinstance(query, dict):
+        return ''
+    printed = query.get('log')
+    said = printed.strip() if isinstance(printed, str) else ''
+    return (f"the CodeGraph query ran {query.get('action')} and exited {query.get('exit')}: "
+            + (said if said else 'it printed nothing'))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('row', choices=('placed', 'refused'))
@@ -218,7 +229,10 @@ def main():
         print(f'UNKNOWN {arm}: {err}; the observations hold {", ".join(held) if held else "nothing"}')
         return 1
     if failures != set(args.reject):
-        print(f'FAIL {arm}: observed {sorted(failures)}, expected {sorted(args.reject)}')
+        line = f'FAIL {arm}: observed {sorted(failures)}, expected {sorted(args.reject)}'
+        if 'codegraph-sync' in failures ^ set(args.reject):
+            line += '; ' + codegraph_note(row)
+        print(line)
         return 1
     print(f'PASS {arm}: ' + (f'rejected {", ".join(sorted(failures))}' if failures else 'all observations hold'))
     return 0

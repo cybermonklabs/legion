@@ -75,19 +75,20 @@ def placed(runtime='tmux'):
 
 def synced():
     return {'task': 'r', 'status': '{"initialized": true, "index": {"state": "complete"}}', 'parsed': True,
-            'initialized': True, 'action': 'sync', 'exit': 0,
-            'output': 'CODEGRAPH\taction\tsync\nSynced 0 files\nCODEGRAPH\texit\t0\n'}
+            'initialized': True, 'action': 'sync', 'exit': 0, 'log': 'Synced 0 files',
+            'output': 'CODEGRAPH\taction\tsync\nCODEGRAPH\texit\t0\n'}
 
 
 def built():
     return {'task': 'r', 'status': '{"initialized": false}', 'parsed': True, 'initialized': False,
-            'action': 'init', 'exit': 0, 'output': 'CODEGRAPH\taction\tinit\nIndexed 12 files\nCODEGRAPH\texit\t0\n'}
+            'action': 'init', 'exit': 0, 'log': 'Indexed 12 files',
+            'output': 'CODEGRAPH\taction\tinit\nCODEGRAPH\texit\t0\n'}
 
 
 def unreadable():
     return {'task': 'r', 'status': '{"initialized":true,"index":{"state":"comp', 'parsed': False,
             'unreadable': 'unexpected end of JSON input', 'initialized': False, 'action': 'sync', 'exit': 0,
-            'output': 'CODEGRAPH\taction\tsync\nCODEGRAPH\texit\t0\n'}
+            'log': 'Synced 0 files', 'output': 'CODEGRAPH\taction\tsync\nCODEGRAPH\texit\t0\n'}
 
 
 class PlacedTest(unittest.TestCase):
@@ -224,7 +225,8 @@ class CommandLineTest(unittest.TestCase):
         row = placed('kubernetes')
         row['codegraph'] = built()
         answer = self.run_judge(row, 'placed')
-        self.assertEqual((answer.returncode, answer.stdout.strip()), (1, "FAIL arm: observed ['codegraph-sync'], expected []"))
+        self.assertEqual((answer.returncode, answer.stdout.strip()), (1, "FAIL arm: observed ['codegraph-sync'], expected []; "
+                         'the CodeGraph query ran init and exited 0: Indexed 12 files'))
         self.assertEqual(self.run_judge(placed('kubernetes'), 'placed').stdout.strip(), 'PASS arm: all observations hold')
 
     def test_a_stopped_arm_leaves_what_it_saw_and_the_judge_names_it(self):
@@ -258,6 +260,18 @@ class CommandLineTest(unittest.TestCase):
         answer = self.run_judge(row, 'placed', '--reject', 'b-placement', '--reject', 'resources')
         self.assertEqual(answer.returncode, 1)
         self.assertTrue(answer.stdout.startswith('UNKNOWN arm: missing or invalid copies'), answer.stdout)
+
+    def test_a_failed_sync_names_what_it_printed(self):
+        row = placed('kubernetes')
+        row['codegraph'] = {**synced(), 'exit': 1, 'log': 'Error: database is locked\n  at sync'}
+        answer = self.run_judge(row, 'placed')
+        self.assertEqual(answer.returncode, 1)
+        self.assertEqual(answer.stdout.strip(), "FAIL arm: observed ['codegraph-sync'], expected []; "
+                         'the CodeGraph query ran sync and exited 1: Error: database is locked\n  at sync')
+        row['codegraph'] = {**synced(), 'exit': 1, 'log': ''}
+        silent = self.run_judge(row, 'placed')
+        self.assertEqual(silent.returncode, 1)
+        self.assertTrue(silent.stdout.strip().endswith('ran sync and exited 1: it printed nothing'), silent.stdout)
 
 
 if __name__ == '__main__':
