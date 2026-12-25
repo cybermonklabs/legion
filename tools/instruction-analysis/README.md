@@ -161,12 +161,12 @@ The merger uses bounded label batches and streamed output. If a stream ends earl
 retries that batch once at half width. The discovery rounds still have 50 episodes.
 
 If the Jev worker cannot be used, run `diagnose --phase finish --classifier gateway-opus`
-with the same window and prepared output directory. This uses Claude Opus 5.5 through the
+with the same window and prepared output directory. This uses Claude Opus 5.6 through the
 gateway and still uses the configured independent audit reader. It needs neither a Jev
 credential nor Jev result files. The report identifies the substitute; its probabilities
 are model estimates, not Jev probabilities.
 
-For a separately processed Claude Opus 5.5 run, put its keyed probability vectors in
+For a separately processed Claude Opus 5.6 run, put its keyed probability vectors in
 `opus-results.jsonl` and finish with `--classifier staged-opus`. Each row uses the same
 request key as `jev-requests.jsonl` and names the model that answered.
 In a staged finish, `--comparison-results` reads the other classifier's probability vectors.

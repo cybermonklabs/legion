@@ -998,7 +998,7 @@ SKILL_SCENARIOS_FORWARD_WORLD=retro-defect SKILL_SCENARIOS_CASES=/path/to/downlo
   bash packages/pi-legion/scripts/skill-scenarios/rig.sh batch-scored forward-only <c> head
 ```
 
-Run the batch once with `SKILL_SCENARIOS_CASE_FAMILY=claude` on `claude-opus-5-5` and once with `gpt` on `gpt-6.2-sol`, each on the model route `rig.sh`'s header names, for `2c` runs.
+Run the batch once with `SKILL_SCENARIOS_CASE_FAMILY=claude` on `claude-opus-5-6` and once with `gpt` on `gpt-6.2-sol`, each on the model route `rig.sh`'s header names, for `2c` runs.
 The two halves can share one store key: the rig numbers a case's runs by its family's slots.
 Each half stays `UNKNOWN` until both families' runs are present.
 Each run fetches the two recorded commits from public GitHub without credentials.

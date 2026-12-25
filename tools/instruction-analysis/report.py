@@ -25,8 +25,8 @@ PHASES = ('full', 'prepare', 'jev', 'finish')
 CASE_LINK = re.compile(r'\[episode\]\(([^()\s]+)\)')
 CLASSIFIERS = {
     'jev': 'Jev',
-    'gateway-opus': 'Claude Opus 5.5 (gateway fallback; model-estimated probabilities)',
-    'staged-opus': 'Claude Opus 5.5 (staged model-estimated probabilities)',
+    'gateway-opus': 'Claude Opus 5.6 (gateway fallback; model-estimated probabilities)',
+    'staged-opus': 'Claude Opus 5.6 (staged model-estimated probabilities)',
 }
 NOT_A_KIND = {'no_failure', OUTSIDE_CODEBOOK}
 FROZEN_CLASSIFIER = 'frozen-opus'
@@ -315,7 +315,7 @@ def configure(parser):
                         help='Resume model discovery in the same private prepared output directory')
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--classifier', choices=tuple(CLASSIFIERS), default='jev',
-                        help='Use Jev, live gateway Opus 5.5, or staged Opus 5.5 results')
+                        help='Use Jev, live gateway Opus 5.6, or staged Opus 5.6 results')
     parser.add_argument('--comparison-results', type=Path,
                         help='Probability vectors from the other staged classifier; the reader decides disagreements')
     parser.add_argument('--page-labels', default=os.environ.get('ANALYSIS_PAGE_LABELS'))
