@@ -11,7 +11,10 @@ exports_files(
 )
 
 exports_files(
-    ["size_ratchet.py"],
+    [
+        "ratchet_moves.py",
+        "size_ratchet.py",
+    ],
     visibility = ["//bazel/casecap:__pkg__"],
 )
 
@@ -38,6 +41,7 @@ harness_test(
     data = [
         "bazel_patterns.py",
         "change-base.sh",
+        "ratchet_moves.py",
         "size_ratchet.py",
         "size_ratchet_test.py",
     ],
@@ -55,6 +59,7 @@ harness_test(
         "bazel_patterns.py",
         "deadline_timeouts.py",
         "deadline_timeouts_test.py",
+        "ratchet_moves.py",
         "size_ratchet.py",
         "//:.bazelrc",
         "//:.github/workflows/ci.yaml",
