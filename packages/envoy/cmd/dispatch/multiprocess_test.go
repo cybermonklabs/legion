@@ -4051,10 +4051,10 @@ func TestHealthzListsEveryPodsFlagAndCommit(t *testing.T) {
 	pair := newPair(t)
 	ctx := testwait.Context(t)
 	const (
-		heartbeat = 2 * time.Second
-		poll      = 50 * time.Millisecond
+		heartbeat  = 2 * time.Second
+		liveWindow = 3 * heartbeat // The registry counts three missed heartbeats as departure.
+		poll       = 50 * time.Millisecond
 	)
-	liveWindow := processes.LiveWindowForHeartbeat(heartbeat)
 	type pod struct {
 		Pod            string `json:"pod"`
 		Commit         string `json:"commit"`
@@ -4196,6 +4196,116 @@ func TestHealthzListsEveryPodsFlagAndCommit(t *testing.T) {
 		t.Fatal("B disappeared from fleet_pods while its heartbeat still counted as live")
 	}
 	t.Logf("A stopped listing B %v after SIGKILL exit (registry live window %v)", observed.Round(time.Millisecond), liveWindow)
+}
+
+type heldFleetPublication struct {
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (*heldFleetPublication) Connected() bool { return true }
+
+func (p *heldFleetPublication) PublishReportingDuplicateWithin(ctx context.Context, _ contracts.Envelope) (bool, error) {
+	p.once.Do(func() { close(p.entered) })
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	register := func(commit string) *processes.Registration {
+		t.Helper()
+		r, err := processes.Register(ctx, database.Pool, processes.Instance{
+			Commit: commit, SigningKeys: []string{"rollout-test-key"},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := r.Deregister(context.Background()); err != nil {
+				t.Error(err)
+			}
+		})
+		return r
+	}
+	a, b := register(fleetBuildC1), register(fleetBuildC2)
+	if _, err := database.Pool.Exec(ctx, `insert into server_build_announcements (commit, tuple_kinds) values ($1, '{}')`, fleetBuildC1); err != nil {
+		t.Fatal(err)
+	}
+	publisher := &heldFleetPublication{entered: make(chan struct{})}
+	announcer := startup.New(startup.Deps{
+		Pool: database.Pool, Publisher: publisher, Commit: fleetBuildC1,
+		PodReports: &startup.PodReportConfig{RegistrationID: func() string { return a.ID }},
+	})
+	runCtx, cancel := context.WithCancel(ctx)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		announcer.Run(runCtx)
+	}()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+	testwait.Receive(t, "the announcer to start publishing", publisher.entered)
+
+	type display struct {
+		Rows []struct {
+			Pod    string `json:"pod"`
+			Commit string `json:"commit"`
+		} `json:"fleet_pods"`
+		Age *int64 `json:"fleet_pods_age_ms"`
+	}
+	handler := healthzHandler(database, clock.Real(), clock.Deadline{}, natsHealth{}, nil, nil, fleetBuildC1, announcer, nil, issuers{}, nil, "")
+	read := func() display {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodGet, "/healthz", nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("GET /healthz answered %d: %s", recorder.Code, recorder.Body)
+		}
+		var response display
+		if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	check := func(response display, second *processes.Registration) {
+		t.Helper()
+		for _, want := range []struct {
+			id, commit string
+		}{{a.ID, fleetBuildC1}, {second.ID, fleetBuildC2}} {
+			if len(response.Rows) != 2 || !slices.ContainsFunc(response.Rows, func(row struct {
+				Pod    string `json:"pod"`
+				Commit string `json:"commit"`
+			}) bool {
+				return row.Pod == want.id && row.Commit == want.commit
+			}) {
+				t.Fatalf("GET /healthz listed %+v, want only registrations %s and %s", response.Rows, a.ID, second.ID)
+			}
+		}
+	}
+	check(read(), b)
+	started := time.Now()
+	// Delete the old registration without letting a notification refresh A's view.
+	if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	c := register(fleetBuildC2)
+	live, err := processes.Live(ctx, database.Pool)
+	if err != nil || len(live) != 2 || !slices.ContainsFunc(live, func(p processes.Process) bool { return p.ID == c.ID }) {
+		t.Fatalf("after replacement the registry holds %+v (%v), want A and C", live, err)
+	}
+	response := read()
+	if elapsed := time.Since(started); elapsed >= processes.HeartbeatInterval {
+		t.Fatalf("the replacement and next read took %s, need less than a heartbeat for this control", elapsed)
+	}
+	check(response, c)
+	if response.Age == nil || *response.Age < 0 || time.Duration(*response.Age)*time.Millisecond >= time.Since(started) {
+		t.Fatalf("the replacement response has roster age %v, want a nonnegative age from this read", response.Age)
+	}
 }
 
 func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...string) {
