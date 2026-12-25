@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import {
+  calls,
   ENDED_AT_BOUND_S,
   namesCallAndBound,
   rigFunctions,
@@ -95,6 +97,88 @@ test.skipIf(skipWithout("docker"))(
         probe: ["probe 137"],
         probeWithinBound: true,
       });
+    } finally {
+      listener.stop(true);
+    }
+  }
+);
+
+test("the backend probe ends when a Docker wrapper leaves a child holding stdout", () => {
+  const dir = scene("sleep 20\nexit 23");
+  const ran = run(
+    dir,
+    `${rigFunctions("docker_daemon")}
+${rigFunctions("choose_rig_backend")}
+export -f docker_daemon choose_rig_backend
+timeout --foreground 5 bash -c '
+rig_docker_wait=1
+choose_rig_backend
+printf "backend=%s\\n" "$rig_backend" >>"$LOG"
+'`
+  );
+  expect({ code: ran.code, calls: calls(ran.lines) }).toEqual({
+    code: 0,
+    calls: ["docker version", "backend=host"],
+  });
+});
+
+test.skipIf(skipWithout("docker"))(
+  "rig_docker closes the real Compose plugin's output when the daemon never replies",
+  async () => {
+    const dir = scene("");
+    const socket = path.join(dir, "silent.sock");
+    const log = path.join(dir, "calls.log");
+    writeFileSync(path.join(dir, "compose.yaml"), "services:\n  fixture:\n    image: busybox\n");
+    let request = "";
+    const listener = Bun.listen({
+      unix: socket,
+      socket: {
+        data(_socket, data) {
+          request += data.toString();
+        },
+      },
+    });
+    const client = path.dirname(hostTool("docker") as string);
+    try {
+      const process = Bun.spawn(
+        [
+          "timeout",
+          "--foreground",
+          "5",
+          "/bin/bash",
+          "-c",
+          `${rigFunctions("rig_docker")}
+rig_backend=docker rig_docker_wait=1
+# The shell cannot leave the substitution before every writer closes the pipe.
+notice=$(
+  rig_docker compose -f compose.yaml ps 2>&1
+  printf '%s %s\\n' "$?" "\${EPOCHREALTIME/./}" >>"$LOG"
+)
+printf '%s\\n' "\${EPOCHREALTIME/./}" >>"$LOG"
+printf '%s\\n' "$notice"
+`,
+        ],
+        {
+          cwd: dir,
+          env: {
+            PATH: `${client}:/usr/bin:/bin`,
+            DOCKER_HOST: `unix://${socket}`,
+            HOME: dir,
+            LOG: log,
+          },
+          stdout: "pipe",
+        }
+      );
+      const [code, output] = await Promise.all([
+        process.exited,
+        new Response(process.stdout).text(),
+      ]);
+      expect(request).toContain("HEAD /_ping");
+      const [status, returned, drained] = readFileSync(log, "utf8").trim().split(/\s+/);
+      expect(status).toBe("137");
+      expect(code).toBe(0);
+      expect(namesCallAndBound(output, "docker compose", "1")).toBe(true);
+      expect((Number(drained) - Number(returned)) / 1e6).toBeLessThan(1);
     } finally {
       listener.stop(true);
     }

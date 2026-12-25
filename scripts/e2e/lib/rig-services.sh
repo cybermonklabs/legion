@@ -8,7 +8,7 @@ rig_backend=
 # A docker client on PATH is not a daemon: the team session image ships the client to sessions that run none.
 docker_daemon() {
   local version
-  version=$(timeout --foreground -s KILL "$1" docker version --format '{{.Server.Version}}' 2>/dev/null) && [ -n "$version" ]
+  version=$(timeout -s KILL "$1" docker version --format '{{.Server.Version}}' 2>/dev/null) 2>/dev/null && [ -n "$version" ]
 }
 
 # The run decides once: a daemon that starts or stops answering later must not move its queries or
@@ -39,7 +39,8 @@ rig_docker() {
     return 2
   fi
   started=${EPOCHREALTIME/./}
-  timeout --foreground -s KILL "$seconds" docker "$@" || status=$?
+  # Killing the process group also kills timeout itself. Keep Docker's stderr, not Bash's signal report.
+  { timeout -s KILL "$seconds" docker "$@" 2>&4 4>&- || status=$?; } 4>&2 2>/dev/null
   if [ "$status" = 137 ]; then
     whole=${seconds%.*} fraction=${seconds#"${seconds%.*}"}
     fraction=${fraction#.}000000
