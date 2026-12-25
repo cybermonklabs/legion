@@ -365,7 +365,11 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 		t.Fatalf("linger suspended %v, want each tree claim once: %v", suspended, everyClaim)
 	}
 	assertOutboxCount(t, pool, "linger_close", 1)
-	assertOutboxCount(t, pool, "dispatch_status", 0)
+	var closes int
+	if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'dispatch_status' and payload->>'kind' = 'close'`).Scan(&closes); err != nil || closes != 2 {
+		t.Fatalf("close requests = %d, %v; want the child's and the root's, kept beside Dispatch's close", closes, err)
+	}
+	assertOutboxCount(t, pool, "dispatch_status", 2)
 	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "timer", "linger-current", intake.LingerExpired{Issue: "LEGION-208", Generation: 7}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact current linger expiry: %v", err)
 	}
@@ -380,7 +384,7 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'dispatch_status' and payload->>'kind' = 'hand-over'`).Scan(&handedOver); err != nil || handedOver != 0 {
 		t.Fatalf("hand-over writes = %d, %v; want none: the close waited until no child was running", handedOver, err)
 	}
-	assertOutboxCount(t, pool, "dispatch_status", 4)
+	assertOutboxCount(t, pool, "dispatch_status", 2)
 	var other int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where (kind = 'workspace_remove' or (kind = 'supervise' and payload->>'op' = 'tree_close'))
 		and payload->>'linger' is distinct from '7'`).Scan(&other); err != nil || other != 0 {

@@ -706,6 +706,7 @@ type Store interface {
 	DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error)
 
 	DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error
+	DropStatusWritesBesideClose(ctx context.Context, tx pgx.Tx, issue string) error
 
 	DropOutboxRow(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error)
 

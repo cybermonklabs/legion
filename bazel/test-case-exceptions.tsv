@@ -750,8 +750,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestABlockedRootThatLeftTheQueueAndCameBackIsStillChecked"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestABlockerAddedToAWaitingRootStopsItAndTakenOffLetsItThrough"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestABlockerAddedToAWaitingRootStopsItAndTakenOffLetsItThrough"]]
 //packages/daemon/internal/admit:admit_test	go	["TestABlockerThatIsNotDoneHoldsTheRoot"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestABlockerThatIsNotDoneHoldsTheRoot"]]
-//packages/daemon/internal/admit:admit_test	go	["TestABootListingOfASetBackBacklogLeavesTheTreeRunning"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestABootListingOfASetBackBacklogLeavesTheTreeRunning"]]
-//packages/daemon/internal/admit:admit_test	go	["TestABootListingWhoseNewestStatusChangeIsTheMarkedWriteMovesNothing"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestABootListingWhoseNewestStatusChangeIsTheMarkedWriteMovesNothing"]]
 //packages/daemon/internal/admit:admit_test	go	["TestABootOnAShorterListHoldsARootItsCatchUpHasNotReached"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestABootOnAShorterListHoldsARootItsCatchUpHasNotReached"]]
 //packages/daemon/internal/admit:admit_test	go	["TestABoundSetLiveReplacesTheConfiguredOneUntilItIsCleared"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay"]]
@@ -781,7 +779,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestAChildOfAnAncestryHeldRootWaitsWithIt"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestAChildPromotedByALaterPassTellsDispatchItIsInProgress"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestAChildPromotedByALaterPassTellsDispatchItIsInProgress"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAChildThatRanLabelledAsAnOrphanRootIsCheckedUnlessItCarriesItsRun"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestAChildThatRanLabelledAsAnOrphanRootIsCheckedUnlessItCarriesItsRun"]]
-//packages/daemon/internal/admit:admit_test	go	["TestAChildsOwnArchitectsStatusOnItsOwnIssueIsSetBack"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestAChildsOwnArchitectsStatusOnItsOwnIssueIsSetBack"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAChildsReadmissionPastItsTreesLingerQueuesTheClose"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestAClosedGateDoesNotReleaseASlotWhileATreeMemberIsMidPhase"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestAClosedGateDoesNotReleaseASlotWhileATreeMemberIsMidPhase"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAClosedRegisteredGateKeepsItsRootsRowWhileTheNextRootWaits"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestAClosedRegisteredGateKeepsItsRootsRowWhileTheNextRootWaits"]]
@@ -874,7 +871,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestALingeringRootsNextChangeStartsItsSuspendedArchitect"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestALingeringRootsNextChangeStartsItsSuspendedArchitect"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAListedChildHoldsItsParentAndAParkedOneDoesNot"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestAListedChildHoldsItsParentAndAParkedOneDoesNot"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAListedFactsPassPaysTheOwedCountItRead"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestAListedFactsPassPaysTheOwedCountItRead"]]
-//packages/daemon/internal/admit:admit_test	go	["TestAListedSummaryPastItsMatchedTodoRecordsTheObservationWithTheStatusKept"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestAListedSummaryPastItsMatchedTodoRecordsTheObservationWithTheStatusKept"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsReset"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsReset"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAMemberMovedIntoOrOutOfAP0ChainWithNoEditOfItsOwn"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestAMemberMovedIntoOrOutOfAP0ChainWithNoEditOfItsOwn"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAMemberOfARootAnEarlierReleasePromotedStopsOnItsOpenChildOnTheFirstPass"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestAMemberOfARootAnEarlierReleasePromotedStopsOnItsOpenChildOnTheFirstPass"]]
@@ -1023,7 +1019,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestASeededChangesRequestAnswersAWaitAndClosesAGateARaceOpened"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestASeededChangesRequestAnswersAWaitAndClosesAGateARaceOpened"]]
 //packages/daemon/internal/admit:admit_test	go	["TestASendBackFromRetroOrMergingKeepsItsSlot"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestASendBackFromRetroOrMergingKeepsItsSlot"]]
 //packages/daemon/internal/admit:admit_test	go	["TestASessionsCloseOfTheAwaitedAskMovesTheWait"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestASessionsCloseOfTheAwaitedAskMovesTheWait"]]
-//packages/daemon/internal/admit:admit_test	go	["TestASessionsStatusWriteOnARootWaitingOnAPersonIsSetBack"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestASessionsStatusWriteOnARootWaitingOnAPersonIsSetBack"]]
 //packages/daemon/internal/admit:admit_test	go	["TestASettingChangeOfAnotherProjectMakesTheDecisionStale"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestASettingChangeOfAnotherProjectMakesTheDecisionStale"]]
 //packages/daemon/internal/admit:admit_test	go	["TestASignalDeadlineFactRunsOnlyThePass"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestASignalDeadlineFactRunsOnlyThePass"]]
 //packages/daemon/internal/admit:admit_test	go	["TestASignalOverItsLimitTakesNoSlotBack"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestASignalOverItsLimitTakesNoSlotBack"]]
@@ -1040,7 +1035,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestAStartOwedBeforeAParkIsFinishedRatherThanCarriedAcrossIt"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestAStartedIssueThatGaveItsSlotBackForAWaitIsAWaitByDesign"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestAStartedIssueThatGaveItsSlotBackForAWaitIsAWaitByDesign"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAStartedRootSetBackToTodoHoldingItsRowIsNotPromotedAgain"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestAStartedRootSetBackToTodoHoldingItsRowIsNotPromotedAgain"]]
-//packages/daemon/internal/admit:admit_test	go	["TestAStatusThatMovesTheWorkflowOrTodoIsSetBackFromTheOwningArchitect"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestAStatusThatMovesTheWorkflowOrTodoIsSetBackFromTheOwningArchitect"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAStoredDecisionStaysCurrentUntilALaterRevision"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestAStoredDecisionStaysCurrentUntilALaterRevision"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAStrandedChildsChangeCarriesTheRequestItsDoorTook"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestAStrandedChildsChangeCarriesTheRequestItsDoorTook"]]
@@ -1075,7 +1069,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns"]	300	-
-//packages/daemon/internal/admit:admit_test	go	["TestAWorkersStatusOnAChildIsSetBack"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestAWorkersStatusOnAChildIsSetBack"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAWorkingTreeIsNeverReportedStalled"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestAWorkingTreeIsNeverReportedStalled"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAcceptingRetroAndMergingRunWithNoSlot"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestAcceptingRetroAndMergingRunWithNoSlot"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAdmissionDrawsEachTreesMemoryGroupUnderTheProjectsMode"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestAdmissionDrawsEachTreesMemoryGroupUnderTheProjectsMode"]]
@@ -1099,12 +1092,10 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestAnApprovedGateResumesItsRootAndStartsItsFirstPhaseOnItsOwnRow"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestAnApprovedGateResumesItsRootAndStartsItsFirstPhaseOnItsOwnRow"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAnArchitectWakeIsNotRaisedForARootThatCannotHearItsEntry"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestAnArchitectWakeIsNotRaisedForARootThatCannotHearItsEntry"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAnArchitectsHandBackKeepsItsRowAndWaitsOnThePerson"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestAnArchitectsHandBackKeepsItsRowAndWaitsOnThePerson"]]
-//packages/daemon/internal/admit:admit_test	go	["TestAnArchitectsStatusOnAnIssueItDoesNotOwnIsSetBack"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestAnArchitectsStatusOnAnIssueItDoesNotOwnIsSetBack"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAnArtifactEventChangesNoGateWhenTheDesignGateIsOff"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestAnArtifactEventChangesNoGateWhenTheDesignGateIsOff"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAnAwaitingRootAnOutsiderClaimedLeavesTheWorkflow"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestAnAwaitingRootAnOutsiderClaimedLeavesTheWorkflow"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAnEarlierLingerCannotCloseAReopenedTree"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestAnEarlierLingerCannotCloseAReopenedTree"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAnEarlierSettlementOfACarriedPullRequestsHeadChangesNothing"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestAnEarlierSettlementOfACarriedPullRequestsHeadChangesNothing"]]
-//packages/daemon/internal/admit:admit_test	go	["TestAnEditReachesTheSameOutcomeWhetherOrNotTheSetBackHasFinished"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestAnEditReachesTheSameOutcomeWhetherOrNotTheSetBackHasFinished"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAnEqualSequenceTodoEchoOfARunningMemberRefreshesItsPriorityAndKeepsItsStatus"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestAnEqualSequenceTodoEchoOfARunningMemberRefreshesItsPriorityAndKeepsItsStatus"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAnEqualSequenceTodoListingRefreshesAClosedRootWithoutReadmittingIt"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestAnEqualSequenceTodoListingRefreshesAClosedRootWithoutReadmittingIt"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike"]]
@@ -1148,7 +1139,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestApplyFactRecordsRankTitleAndParentChangesAtTheSameStatus"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestApplyFactReleasesSlotWhenEngineCompletesPhaseAndPromotesHead"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestApplyFactReleasesSlotWhenEngineCompletesPhaseAndPromotesHead"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAtTheBoundAP0IssueWaitsFirstInTheLineAndTheRefusalIsLogged"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestAtTheBoundAP0IssueWaitsFirstInTheLineAndTheRefusalIsLogged"]]
-//packages/daemon/internal/admit:admit_test	go	["TestBootListingsWithoutWriteIDsApplyStatusWithoutMatchingTheNextChangeWrite"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestBootListingsWithoutWriteIDsApplyStatusWithoutMatchingTheNextChangeWrite"]]
 //packages/daemon/internal/admit:admit_test	go	["TestBootReconcileAdoptsAQueuedRootUnderALiveTree"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestBootReconcileAdoptsAQueuedRootUnderALiveTree"]]
 //packages/daemon/internal/admit:admit_test	go	["TestCapturedDispatchTodoEventAdmitsAndProjectsActiveSlot"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestCapturedDispatchTodoEventAdmitsAndProjectsActiveSlot"]]
 //packages/daemon/internal/admit:admit_test	go	["TestControllerTickNamesABackgroundStalledWorkerByTheStartOfItsStretch"]	300	-
@@ -1310,8 +1300,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestTheKeptApprovalOfAReadmittedRootIsThePersonsAndNotTheBasis"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestTheKeptApprovalOfAReadmittedRootIsThePersonsAndNotTheBasis"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheLateHookOfAPassWhoseOutcomeWasUnknownLeavesANewerTodoWakeOwed"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestTheLateHookOfAPassWhoseOutcomeWasUnknownLeavesANewerTodoWakeOwed"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheLiveEventCompletesATimeOnlyToldRecord"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestTheLiveEventCompletesATimeOnlyToldRecord"]]
-//packages/daemon/internal/admit:admit_test	go	["TestTheMarkedEventAfterTheBootListingMatchedItMovesNothing"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestTheMarkedEventAfterTheBootListingMatchedItMovesNothing"]]
-//packages/daemon/internal/admit:admit_test	go	["TestTheMarkedEventOfANextChangesTodoAfterPromotionMovesNothing"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestTheMarkedEventOfANextChangesTodoAfterPromotionMovesNothing"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheMembersOfARootWhoseRequestWaitsForItsMergeReadNameThatRead"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0"]]
@@ -1321,7 +1309,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestTheOwningArchitectsBacklogIceboxOrTriageOnAChildSuspendsItsClaims"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestTheOwningArchitectsBacklogIceboxOrTriageOnAChildSuspendsItsClaims"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheOwningArchitectsBacklogThenDoneEndsAtDone"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestTheOwningArchitectsBacklogThenDoneEndsAtDone"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheOwningArchitectsDoneOnAChildTakesItOutOfTheWorkflow"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestTheOwningArchitectsDoneOnAChildTakesItOutOfTheWorkflow"]]
-//packages/daemon/internal/admit:admit_test	go	["TestTheOwningArchitectsDoneOnAChildWhosePullRequestMergedIsSetBack"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestTheOwningArchitectsDoneOnAChildWhosePullRequestMergedIsSetBack"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheOwningArchitectsMoveEndsTheWaitOfAMergedAncestor"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove"]]
@@ -1366,7 +1353,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunchesTheClaim"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunchesTheClaim"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheWaitingLineRanksOnlyLabeledRootsInDispatchOrder"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestTheWaitingLineRanksOnlyLabeledRootsInDispatchOrder"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTickNoticeCarriesTheSlotsLine"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestTickNoticeCarriesTheSlotsLine"]]
-//packages/daemon/internal/admit:admit_test	go	["TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrite"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestTwoClaimsOfOneRoleEachGetTheirProviderErrorsNotice"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestTwoClaimsOfOneRoleEachGetTheirProviderErrorsNotice"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTwoFactsOpenedFromOneCtxEachOweTheirOwn"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestTwoFactsOpenedFromOneCtxEachOweTheirOwn"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent"]]
@@ -1578,7 +1564,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestAClaimWhoseLaunchInstallsNoPluginIsServedOnItsOldContract"]	300	["//packages/daemon/internal/api:api_test_shard_7","go",["TestAClaimWhoseLaunchInstallsNoPluginIsServedOnItsOldContract"]]
 //packages/daemon/internal/api:api_test	go	["TestAClaimWithACauseAndNoSentenceCarriesNoRecord"]	300	["//packages/daemon/internal/api:api_test_shard_8","go",["TestAClaimWithACauseAndNoSentenceCarriesNoRecord"]]
 //packages/daemon/internal/api:api_test	go	["TestACloseOfARetiredRootStillAsksWhetherAWorkflowIssueBacksTheTree"]	300	["//packages/daemon/internal/api:api_test_shard_12","go",["TestACloseOfARetiredRootStillAsksWhetherAWorkflowIssueBacksTheTree"]]
-//packages/daemon/internal/api:api_test	go	["TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt"]	300	-
 //packages/daemon/internal/api:api_test	go	["TestAClosedWorkersRetiredClaimStillRefusesAndStopsNothing"]	300	["//packages/daemon/internal/api:api_test_shard_11","go",["TestAClosedWorkersRetiredClaimStillRefusesAndStopsNothing"]]
 //packages/daemon/internal/api:api_test	go	["TestAClosingCheckReportWithNoDispatchPositionRecordsNothing"]	300	-
 //packages/daemon/internal/api:api_test	go	["TestACompactionASuspensionHeldOverItEndedSaysTheClaimWasNotGivenBack"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestACompactionASuspensionHeldOverItEndedSaysTheClaimWasNotGivenBack"]]
@@ -1700,7 +1685,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead"]	300	["//packages/daemon/internal/api:api_test_shard_7","go",["TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead"]]
 //packages/daemon/internal/api:api_test	go	["TestAHeldStepTaskBacksOnlyTheRunningStepsRole"]	300	["//packages/daemon/internal/api:api_test_shard_2","go",["TestAHeldStepTaskBacksOnlyTheRunningStepsRole"]]
 //packages/daemon/internal/api:api_test	go	["TestAKeptSubmittedReviewDecidesOnceItsSidePullRequestIsRecorded"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestAKeptSubmittedReviewDecidesOnceItsSidePullRequestIsRecorded"]]
-//packages/daemon/internal/api:api_test	go	["TestAKeyCommittedWithNoStatusChangeKeepsTheSetBack"]	300	["//packages/daemon/internal/api:api_test_shard_9","go",["TestAKeyCommittedWithNoStatusChangeKeepsTheSetBack"]]
 //packages/daemon/internal/api:api_test	go	["TestAKeyedClaimCompletesTheStepOfItsOtherRoleAsThatRole"]	300	["//packages/daemon/internal/api:api_test_shard_11","go",["TestAKeyedClaimCompletesTheStepOfItsOtherRoleAsThatRole"]]
 //packages/daemon/internal/api:api_test	go	["TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType"]]
 //packages/daemon/internal/api:api_test	go	["TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry"]	300	-
@@ -1735,7 +1719,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestAMergersRetryAfterTheNextChangeStartedIsRefusedNamingBothGenerations"]	300	["//packages/daemon/internal/api:api_test_shard_7","go",["TestAMergersRetryAfterTheNextChangeStartedIsRefusedNamingBothGenerations"]]
 //packages/daemon/internal/api:api_test	go	["TestAMergersRetryOfACompletionAcceptedInMergingKeepsTheNoTaskRefusal"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestAMergersRetryOfACompletionAcceptedInMergingKeepsTheNoTaskRefusal"]]
 //packages/daemon/internal/api:api_test	go	["TestAMergersThirdSendAfterARecordedRetryOfAMergingCompletionKeepsTheNoTaskRefusal"]	300	["//packages/daemon/internal/api:api_test_shard_5","go",["TestAMergersThirdSendAfterARecordedRetryOfAMergingCompletionKeepsTheNoTaskRefusal"]]
-//packages/daemon/internal/api:api_test	go	["TestAMessageBetweenTheReadAndTheRepeatChangesNothingAKeySettles"]	300	["//packages/daemon/internal/api:api_test_shard_6","go",["TestAMessageBetweenTheReadAndTheRepeatChangesNothingAKeySettles"]]
 //packages/daemon/internal/api:api_test	go	["TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns"]	300	["//packages/daemon/internal/api:api_test_shard_6","go",["TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns"]]
 //packages/daemon/internal/api:api_test	go	["TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes"]	300	["//packages/daemon/internal/api:api_test_shard_11","go",["TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes"]]
 //packages/daemon/internal/api:api_test	go	["TestANamedCheckReportRefusesPhaseOnlyFields"]	300	["//packages/daemon/internal/api:api_test_shard_7","go",["TestANamedCheckReportRefusesPhaseOnlyFields"]]
@@ -1777,8 +1760,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestARefusedOwnStatusWriteLeavesNoAsker"]	300	-
 //packages/daemon/internal/api:api_test	go	["TestARefusedRouteLeavesAnInFlightWriteUnfenced"]	300	["//packages/daemon/internal/api:api_test_shard_8","go",["TestARefusedRouteLeavesAnInFlightWriteUnfenced"]]
 //packages/daemon/internal/api:api_test	go	["TestARefusedRouteRetriesAFailedFenceWithoutLosingTheHeldAsker"]	300	["//packages/daemon/internal/api:api_test_shard_9","go",["TestARefusedRouteRetriesAFailedFenceWithoutLosingTheHeldAsker"]]
-//packages/daemon/internal/api:api_test	go	["TestARefusedSignOffLeavesAPersonsLaterCloseInDispatch"]	300	["//packages/daemon/internal/api:api_test_shard_5","go",["TestARefusedSignOffLeavesAPersonsLaterCloseInDispatch"]]
-//packages/daemon/internal/api:api_test	go	["TestARefusedSignOffWritesBackOverAnEventThatKeptItsStatus"]	300	["//packages/daemon/internal/api:api_test_shard_6","go",["TestARefusedSignOffWritesBackOverAnEventThatKeptItsStatus"]]
 //packages/daemon/internal/api:api_test	go	["TestARefusedSpawnDoesNotRetireTheClaimAnotherSpawnLaunched"]	300	["//packages/daemon/internal/api:api_test_shard_6","go",["TestARefusedSpawnDoesNotRetireTheClaimAnotherSpawnLaunched"]]
 //packages/daemon/internal/api:api_test	go	["TestARefusedStartsClaimOwesNothing"]	300	["//packages/daemon/internal/api:api_test_shard_7","go",["TestARefusedStartsClaimOwesNothing"]]
 //packages/daemon/internal/api:api_test	go	["TestARefusedTurnsMessageWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored"]	300	["//packages/daemon/internal/api:api_test_shard_2","go",["TestARefusedTurnsMessageWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored"]]
@@ -1832,11 +1813,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestASessionTheDaemonLeavesBehindHasItsClaimReleasedOnEveryRoute"]	300	-
 //packages/daemon/internal/api:api_test	go	["TestASetStatusAtASequenceNotTheIssuesLastSeqIsRefusedIssueChanged"]	300	["//packages/daemon/internal/api:api_test_shard_10","go",["TestASetStatusAtASequenceNotTheIssuesLastSeqIsRefusedIssueChanged"]]
 //packages/daemon/internal/api:api_test	go	["TestASetStatusWithNoSequenceWritesNothing"]	300	["//packages/daemon/internal/api:api_test_shard_11","go",["TestASetStatusWithNoSequenceWritesNothing"]]
-//packages/daemon/internal/api:api_test	go	["TestASignOffBeforeAnotherStepWritesNothingAhead"]	300	["//packages/daemon/internal/api:api_test_shard_12","go",["TestASignOffBeforeAnotherStepWritesNothingAhead"]]
-//packages/daemon/internal/api:api_test	go	["TestASignOffRefusedAfterAnotherMoveWritesBackTheStatusItReplaced"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestASignOffRefusedAfterAnotherMoveWritesBackTheStatusItReplaced"]]
-//packages/daemon/internal/api:api_test	go	["TestASignOffRefusedInPlaceWritesBackTheStatusItReplaced"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestASignOffRefusedInPlaceWritesBackTheStatusItReplaced"]]
-//packages/daemon/internal/api:api_test	go	["TestASignOffThatLosesToAnotherLeavesTheAcceptanceInDispatch"]	300	["//packages/daemon/internal/api:api_test_shard_2","go",["TestASignOffThatLosesToAnotherLeavesTheAcceptanceInDispatch"]]
-//packages/daemon/internal/api:api_test	go	["TestASignOffWhoseCallerWentAwayAfterItsWriteFinishesTheAct"]	300	["//packages/daemon/internal/api:api_test_shard_7","go",["TestASignOffWhoseCallerWentAwayAfterItsWriteFinishesTheAct"]]
 //packages/daemon/internal/api:api_test	go	["TestAStaleCompletionDoesNotTakeTheNewRunsKey"]	300	["//packages/daemon/internal/api:api_test_shard_10","go",["TestAStaleCompletionDoesNotTakeTheNewRunsKey"]]
 //packages/daemon/internal/api:api_test	go	["TestAStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn"]	300	["//packages/daemon/internal/api:api_test_shard_9","go",["TestAStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn"]]
 //packages/daemon/internal/api:api_test	go	["TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases"]	300	["//packages/daemon/internal/api:api_test_shard_7","go",["TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases"]]
@@ -1893,19 +1869,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestAgentActionsRefuseAnAmbiguousRoleAndNameTheClaims"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestAgentActionsRefuseAnAmbiguousRoleAndNameTheClaims"]]
 //packages/daemon/internal/api:api_test	go	["TestAgentDoorReleasesItsClaimPin"]	300	["//packages/daemon/internal/api:api_test_shard_6","go",["TestAgentDoorReleasesItsClaimPin"]]
 //packages/daemon/internal/api:api_test	go	["TestAmbiguousAttestationFailureRecordsNothingAndCorrectedReportApplies"]	300	["//packages/daemon/internal/api:api_test_shard_12","go",["TestAmbiguousAttestationFailureRecordsNothingAndCorrectedReportApplies"]]
-//packages/daemon/internal/api:api_test	go	["TestAnAcceptanceDeletesItsSetBackWhereDispatchRefusedTheWrite"]	300	["//packages/daemon/internal/api:api_test_shard_10","go",["TestAnAcceptanceDeletesItsSetBackWhereDispatchRefusedTheWrite"]]
-//packages/daemon/internal/api:api_test	go	["TestAnAcceptanceIsWrittenInDispatchBeforeItsFact"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestAnAcceptanceIsWrittenInDispatchBeforeItsFact"]]
-//packages/daemon/internal/api:api_test	go	["TestAnAcceptanceKeyFitsDispatchsBound"]	300	["//packages/daemon/internal/api:api_test_shard_7","go",["TestAnAcceptanceKeyFitsDispatchsBound"]]
-//packages/daemon/internal/api:api_test	go	["TestAnAcceptanceQueuesItsSetBackBeforeItsWrite"]	300	["//packages/daemon/internal/api:api_test_shard_11","go",["TestAnAcceptanceQueuesItsSetBackBeforeItsWrite"]]
-//packages/daemon/internal/api:api_test	go	["TestAnAcceptanceRecordsItsRequestWithNoAsker"]	300	["//packages/daemon/internal/api:api_test_shard_7","go",["TestAnAcceptanceRecordsItsRequestWithNoAsker"]]
 //packages/daemon/internal/api:api_test	go	["TestAnAcceptanceTheRequestFenceRefusesWritesNothing"]	300	-
-//packages/daemon/internal/api:api_test	go	["TestAnAcceptanceWhoseAnswerWasLostIsSentAgainUnderItsKey"]	300	["//packages/daemon/internal/api:api_test_shard_5","go",["TestAnAcceptanceWhoseAnswerWasLostIsSentAgainUnderItsKey"]]
-//packages/daemon/internal/api:api_test	go	["TestAnAcceptanceWhoseFactDoesNotTakeWritesTheStatusBack"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestAnAcceptanceWhoseFactDoesNotTakeWritesTheStatusBack"]]
-//packages/daemon/internal/api:api_test	go	["TestAnAcceptanceWriteRefusedWithNoCodeAnswersDispatchFailed"]	300	["//packages/daemon/internal/api:api_test_shard_12","go",["TestAnAcceptanceWriteRefusedWithNoCodeAnswersDispatchFailed"]]
-//packages/daemon/internal/api:api_test	go	["TestAnAcceptanceWritesAtANewReadOverAnEventThatKeptTheStatus"]	300	["//packages/daemon/internal/api:api_test_shard_10","go",["TestAnAcceptanceWritesAtANewReadOverAnEventThatKeptTheStatus"]]
-//packages/daemon/internal/api:api_test	go	["TestAnAcceptanceWritesNothingOverAPersonsMoveSinceItsRead"]	300	["//packages/daemon/internal/api:api_test_shard_9","go",["TestAnAcceptanceWritesNothingOverAPersonsMoveSinceItsRead"]]
-//packages/daemon/internal/api:api_test	go	["TestAnAcceptanceWritesNothingOverAPersonsMoveTheDaemonHasNotTaken"]	300	["//packages/daemon/internal/api:api_test_shard_11","go",["TestAnAcceptanceWritesNothingOverAPersonsMoveTheDaemonHasNotTaken"]]
-//packages/daemon/internal/api:api_test	go	["TestAnArchitectClosesItsAdmittedRoot"]	300	["//packages/daemon/internal/api:api_test_shard_8","go",["TestAnArchitectClosesItsAdmittedRoot"]]
 //packages/daemon/internal/api:api_test	go	["TestAnArchitectOfTheTreeAssignsItsReviewerAPullRequest"]	300	["//packages/daemon/internal/api:api_test_shard_2","go",["TestAnArchitectOfTheTreeAssignsItsReviewerAPullRequest"]]
 //packages/daemon/internal/api:api_test	go	["TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt"]	300	["//packages/daemon/internal/api:api_test_shard_12","go",["TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt"]]
 //packages/daemon/internal/api:api_test	go	["TestAnArchitectsCloseIsRefusedForWhatItsPostHolds"]	300	["//packages/daemon/internal/api:api_test_shard_9","go",["TestAnArchitectsCloseIsRefusedForWhatItsPostHolds"]]
@@ -1945,7 +1909,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestAnOperatorsTaskLeavesTheRunTheClaimIsServing"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestAnOperatorsTaskLeavesTheRunTheClaimIsServing"]]
 //packages/daemon/internal/api:api_test	go	["TestAnOwnersGiveOverAnEarlierOwnersVersionIsStoredAndRuns"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestAnOwnersGiveOverAnEarlierOwnersVersionIsStoredAndRuns"]]
 //packages/daemon/internal/api:api_test	go	["TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore"]	300	["//packages/daemon/internal/api:api_test_shard_9","go",["TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore"]]
-//packages/daemon/internal/api:api_test	go	["TestAnUnechoedRefusalIsNoVerdictOnTheRequest"]	300	["//packages/daemon/internal/api:api_test_shard_8","go",["TestAnUnechoedRefusalIsNoVerdictOnTheRequest"]]
 //packages/daemon/internal/api:api_test	go	["TestAnUnknownReviewCreateWaitsBeforePostingAgain"]	300	["//packages/daemon/internal/api:api_test_shard_7","go",["TestAnUnknownReviewCreateWaitsBeforePostingAgain"]]
 //packages/daemon/internal/api:api_test	go	["TestAnUnknownTokenIsRefusedWithOrWithoutAController"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestAnUnknownTokenIsRefusedWithOrWithoutAController"]]
 //packages/daemon/internal/api:api_test	go	["TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus"]	300	["//packages/daemon/internal/api:api_test_shard_6","go",["TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus"]]
@@ -2005,7 +1968,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestClaimRoutesRefuseABodyTheyDoNotRead"]	300	["//packages/daemon/internal/api:api_test_shard_12","go",["TestClaimRoutesRefuseABodyTheyDoNotRead"]]
 //packages/daemon/internal/api:api_test	go	["TestClaimViewCarriesTheSendFailures"]	300	["//packages/daemon/internal/api:api_test_shard_6","go",["TestClaimViewCarriesTheSendFailures"]]
 //packages/daemon/internal/api:api_test	go	["TestClaimsListPodUpdateLine"]	300	["//packages/daemon/internal/api:api_test_shard_10","go",["TestClaimsListPodUpdateLine"]]
-//packages/daemon/internal/api:api_test	go	["TestCloseRootAnswersAChecksRefusalWith409"]	300	["//packages/daemon/internal/api:api_test_shard_2","go",["TestCloseRootAnswersAChecksRefusalWith409"]]
 //packages/daemon/internal/api:api_test	go	["TestCloseWaitsNarrowsToMergingAndAtWorkBelowItsContract"]	300	["//packages/daemon/internal/api:api_test_shard_5","go",["TestCloseWaitsNarrowsToMergingAndAtWorkBelowItsContract"]]
 //packages/daemon/internal/api:api_test	go	["TestControllerCredentialResponseGolden"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestControllerCredentialResponseGolden"]]
 //packages/daemon/internal/api:api_test	go	["TestControllerGitHubCredential"]	300	["//packages/daemon/internal/api:api_test_shard_8","go",["TestControllerGitHubCredential"]]
@@ -2307,8 +2269,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestTheClaimedRecordRefusesAnIncompleteSnapshot"]	300	-
 //packages/daemon/internal/api:api_test	go	["TestTheClaimedRecordUsesTheCompletionsTaskStanding"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestTheClaimedRecordUsesTheCompletionsTaskStanding"]]
 //packages/daemon/internal/api:api_test	go	["TestTheClaimsSecretReportsEveryTurnAndARunOfRefusalsFailsNoClaim"]	300	["//packages/daemon/internal/api:api_test_shard_11","go",["TestTheClaimsSecretReportsEveryTurnAndARunOfRefusalsFailsNoClaim"]]
-//packages/daemon/internal/api:api_test	go	["TestTheCloseOfAHeldRootCarriesWhatGitHubShowsOfItsBranches"]	300	-
-//packages/daemon/internal/api:api_test	go	["TestTheCloseOfAHeldRootIsRefusedWhereGitHubDoesNotAnswer"]	300	["//packages/daemon/internal/api:api_test_shard_2","go",["TestTheCloseOfAHeldRootIsRefusedWhereGitHubDoesNotAnswer"]]
 //packages/daemon/internal/api:api_test	go	["TestTheCloseWaitNamesEachPullRequestThatHoldsItFromTheEntryOn"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestTheCloseWaitNamesEachPullRequestThatHoldsItFromTheEntryOn"]]
 //packages/daemon/internal/api:api_test	go	["TestTheCompletionHookIsToldTheCompletingTask"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestTheCompletionHookIsToldTheCompletingTask"]]
 //packages/daemon/internal/api:api_test	go	["TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows"]	300	-
@@ -2404,7 +2364,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestTheRecordRouteAnswersACallerNoPodClaims"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestTheRecordRouteAnswersACallerNoPodClaims"]]
 //packages/daemon/internal/api:api_test	go	["TestTheRecordRouteRefusesAnIssueItHoldsNoRecordFor"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestTheRecordRouteRefusesAnIssueItHoldsNoRecordFor"]]
 //packages/daemon/internal/api:api_test	go	["TestTheRecordedSessionRegisteringAgainIsReissuedASecret"]	300	["//packages/daemon/internal/api:api_test_shard_9","go",["TestTheRecordedSessionRegisteringAgainIsReissuedASecret"]]
-//packages/daemon/internal/api:api_test	go	["TestTheRecordsRefusalOfAHeldRootComesBeforeTheReadOfItsBranches"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestTheRecordsRefusalOfAHeldRootComesBeforeTheReadOfItsBranches"]]
 //packages/daemon/internal/api:api_test	go	["TestTheRefusalOfAnOlderRetroNamesItsTaskAfterTheNextGenerationRuns"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestTheRefusalOfAnOlderRetroNamesItsTaskAfterTheNextGenerationRuns"]]
 //packages/daemon/internal/api:api_test	go	["TestTheRegisteredControllerMintsControllerGrants"]	300	-
 //packages/daemon/internal/api:api_test	go	["TestTheReleaseNamesRouteFreesOnlyWhatTheBrokerCarriesNothingOf"]	300	-
@@ -2418,7 +2377,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestTheRetrosAgentGivesTheRating"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestTheRetrosAgentGivesTheRating"]]
 //packages/daemon/internal/api:api_test	go	["TestTheRetrosOwnTurnRunningAtTheCloseReportsTheRetroTheCloseKept"]	300	["//packages/daemon/internal/api:api_test_shard_5","go",["TestTheRetrosOwnTurnRunningAtTheCloseReportsTheRetroTheCloseKept"]]
 //packages/daemon/internal/api:api_test	go	["TestTheRoleWorkingASignedOffRootCanMoveItBack"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestTheRoleWorkingASignedOffRootCanMoveItBack"]]
-//packages/daemon/internal/api:api_test	go	["TestTheRootRequiredRefusalNamesTheStatusWrite"]	300	-
 //packages/daemon/internal/api:api_test	go	["TestTheRoutesOwnWriteSaysWhoAsked"]	300	-
 //packages/daemon/internal/api:api_test	go	["TestTheRunAClaimServesSurvivesARestart"]	300	["//packages/daemon/internal/api:api_test_shard_12","go",["TestTheRunAClaimServesSurvivesARestart"]]
 //packages/daemon/internal/api:api_test	go	["TestTheSettingsCarryThePlanOfAVariant"]	300	["//packages/daemon/internal/api:api_test_shard_10","go",["TestTheSettingsCarryThePlanOfAVariant"]]
@@ -3176,7 +3134,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAMoveIntoTheOwnersStepEntersItThroughTheEnginesMove"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAMoveIntoTheOwnersStepOnTheReviewersOwnApprovalReportsTheReviewersRow"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAMoveIntoVerifyingNoTakeClaimsFailsTheApply"]	300	-
-//packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAMoveWritesTheStatusOfThePhaseItEnters"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAMovesNoticeFollowsItsStart"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestANoticeCarriesWhatTheCoreNames"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAPassAnOpenChildHoldsWritesTheIssueOnceIntoTheWait"]	300	-
@@ -3422,9 +3379,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestACloseReadOfAnIssueNothingReadsEndsWithoutACall"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_43","go",["TestACloseReadOfAnIssueNothingReadsEndsWithoutACall"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestACloseReadQueuedBeforeAProductionChangeCountsForIt"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_37","go",["TestACloseReadQueuedBeforeAProductionChangeCountsForIt"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestACloseReadThatFailsWhileAnotherAnswersRetriesSoon"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_45","go",["TestACloseReadThatFailsWhileAnotherAnswersRetriesSoon"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestACloseRetriesWhenDispatchCannotReadItsChecks"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_35","go",["TestACloseRetriesWhenDispatchCannotReadItsChecks"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestACloseRootsOwnDoneEventKeepsTheTreeThroughAdmission"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_44","go",["TestACloseRootsOwnDoneEventKeepsTheTreeThroughAdmission"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestACloseRowThatDispatchRefusesForItsChecksTellsTheArchitect"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_34","go",["TestACloseRowThatDispatchRefusesForItsChecksTellsTheArchitect"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestACloseWaitNoResultNoticeIsDroppedOnlyOutOfTheWorkflow"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_74","go",["TestACloseWaitNoResultNoticeIsDroppedOnlyOutOfTheWorkflow"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestACloseWaitStandingNoticeIsToldOnlyWhileItsIssueVerifies"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_73","go",["TestACloseWaitStandingNoticeIsToldOnlyWhileItsIssueVerifies"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestACloseWaitWriteThatRetryingCannotFixFinishesTheRow"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_53","go",["TestACloseWaitWriteThatRetryingCannotFixFinishesTheRow"]]
@@ -3667,7 +3621,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestALostMergeEventIsRecordedFromTheNextRead"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_5","go",["TestALostMergeEventIsRecordedFromTheNextRead"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestALostMessageReplyPostsOnce"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_91","go",["TestALostMessageReplyPostsOnce"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestALostRoundTripOfAClosedChildReachesTheListingsProof"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_84","go",["TestALostRoundTripOfAClosedChildReachesTheListingsProof"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestALostSessionBacklogIsSetBackAsItsEventIs"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_85","go",["TestALostSessionBacklogIsSetBackAsItsEventIs"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_83","go",["TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAMachineInADecisionAtTheTeardownsViewsKeepsThePod"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_51","go",["TestAMachineInADecisionAtTheTeardownsViewsKeepsThePod"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAMarkTheLaunchCouldNotWriteStaysDue"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_73","go",["TestAMarkTheLaunchCouldNotWriteStaysDue"]]
@@ -3882,10 +3835,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestARefreshPassSpendsNoCreditOnAClaimThatLeftTheLaneSinceItsSnapshot"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_77","go",["TestARefreshPassSpendsNoCreditOnAClaimThatLeftTheLaneSinceItsSnapshot"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARefreshPassTheStopHaltsGivesBackEveryCreditItCouldNotPost"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_75","go",["TestARefreshPassTheStopHaltsGivesBackEveryCreditItCouldNotPost"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARefusedClaimWriteIsToldOnce"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_20","go",["TestARefusedClaimWriteIsToldOnce"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestARefusedCloseRootReopensItsDispatchChild"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_31","go",["TestARefusedCloseRootReopensItsDispatchChild"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARefusedHandOverWaitsOnTheFactLockAndAnOrdinaryStatusRowDoesNot"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_79","go",["TestARefusedHandOverWaitsOnTheFactLockAndAnOrdinaryStatusRowDoesNot"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARefusedRouteFencesAFinishedWriteAtItsReadingAgainstScratchDispatch"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_37","go",["TestARefusedRouteFencesAFinishedWriteAtItsReadingAgainstScratchDispatch"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestARefusedRouteLeavesActiveDaemonWritersUnfencedAgainstScratchDispatch"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_29","go",["TestARefusedRouteLeavesActiveDaemonWritersUnfencedAgainstScratchDispatch"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARefusedStopOfAStuckClockIsRetriedAndLandsBeforeTheLetOutsStart"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_54","go",["TestARefusedStopOfAStuckClockIsRetriedAndLandsBeforeTheLetOutsStart"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinishedLaunch"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_27","go",["TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinishedLaunch"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARegistrationOnAnAncestorAnotherProjectsDaemonRecordsAcceptedIsRefused"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_66","go",["TestARegistrationOnAnAncestorAnotherProjectsDaemonRecordsAcceptedIsRefused"]]
@@ -3906,7 +3857,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHoldsTheRole"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_9","go",["TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHoldsTheRole"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARenamedAwayRowStillFindsItsMerge"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_86","go",["TestARenamedAwayRowStillFindsItsMerge"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARepairIsCountedOnlyWhenTheReconcileChangedTheRecord"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_87","go",["TestARepairIsCountedOnlyWhenTheReconcileChangedTheRecord"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestARepairTickDuringASignOffWritesNothingOverItsAcceptance"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_13","go",["TestARepairTickDuringASignOffWritesNothingOverItsAcceptance"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARepairedParentStartsNoGeneration"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_57","go",["TestARepairedParentStartsNoGeneration"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAReplacementPastItsBoundGivesUpForAPauseStopInFlight"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_43","go",["TestAReplacementPastItsBoundGivesUpForAPauseStopInFlight"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAReplacementReadsThePauseHoldsAgainAfterItsReadOfTheClaims"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_42","go",["TestAReplacementReadsThePauseHoldsAgainAfterItsReadOfTheClaims"]]
@@ -4035,12 +3985,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestASessionOfTheReleaseBeforeKeepsItsUncommittedEditAndGetsItsTaskAfterTheMove"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_49","go",["TestASessionOfTheReleaseBeforeKeepsItsUncommittedEditAndGetsItsTaskAfterTheMove"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestASessionStoreRoundReplacesAHeldPodAfterItsWorkspaceRead"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_107","go",["TestASessionStoreRoundReplacesAHeldPodAfterItsWorkspaceRead"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestASessionTheDaemonLeavesBehindHasItsClaimReleased"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_63","go",["TestASessionTheDaemonLeavesBehindHasItsClaimReleased"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestASetBackDroppedWhileItWaitsOnTheLockRunsNothing"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_42","go",["TestASetBackDroppedWhileItWaitsOnTheLockRunsNothing"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestASetBackFinishedUnderAPersonsMoveAwayQueuesNoSeed"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_35","go",["TestASetBackFinishedUnderAPersonsMoveAwayQueuesNoSeed"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_34","go",["TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestASetBackOverACloseTheRecordHoldsWritesNothing"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_41","go",["TestASetBackOverACloseTheRecordHoldsWritesNothing"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestASetBackSettlesItsRequestFromDispatchAlone"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_40","go",["TestASetBackSettlesItsRequestFromDispatchAlone"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestASetBackWithoutReadableEventsFinishesAndQueuesNoSeed"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_36","go",["TestASetBackWithoutReadableEventsFinishesAndQueuesNoSeed"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestASettlementOfANewerHeadMovesTheRecord"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_8","go",["TestASettlementOfANewerHeadMovesTheRecord"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestASlotWaitOutdatesAStandingDecline"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_50","go",["TestASlotWaitOutdatesAStandingDecline"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestASlowLogReadDoesNotStarveTheReconcile"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_86","go",["TestASlowLogReadDoesNotStarveTheReconcile"]]
@@ -4122,7 +4066,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_51","go",["TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_9","go",["TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_55","go",["TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_31","go",["TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_65","go",["TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp"]	120	-
 //packages/daemon/internal/daemon:daemon_test	go	["TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_73","go",["TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead"]]
@@ -4163,9 +4106,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestAdmissionRefillsFreedSlotsFromItsDecisionWhenDispatchStopsAnswering"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_8","go",["TestAdmissionRefillsFreedSlotsFromItsDecisionWhenDispatchStopsAnswering"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAdmissionStartsWaitingRootsWhileUnrelatedEditsOutpaceDispatchsAnswers"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_7","go",["TestAdmissionStartsWaitingRootsWhileUnrelatedEditsOutpaceDispatchsAnswers"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAgentModelRefusalReadsTheProbesAnswer"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_71","go",["TestAgentModelRefusalReadsTheProbesAnswer"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestAnAcceptanceFenceOrdersAnInFlightRouteAgainstScratchDispatch"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_28","go",["TestAnAcceptanceFenceOrdersAnInFlightRouteAgainstScratchDispatch"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTheUpgrade"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_48","go",["TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTheUpgrade"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestAnAcceptanceWritesNothingOverAPersonsMoveTheConsumerHasNotApplied"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_15","go",["TestAnAcceptanceWritesNothingOverAPersonsMoveTheConsumerHasNotApplied"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_9","go",["TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_94","go",["TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAnAdmissionWhosePreparationFailedIsPreparedAsDispatchNowShowsIt"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_102","go",["TestAnAdmissionWhosePreparationFailedIsPreparedAsDispatchNowShowsIt"]]
@@ -4387,7 +4328,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestIdleReleaseKeepsFallbackUnpushedWork"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_99","go",["TestIdleReleaseKeepsFallbackUnpushedWork"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestIdleReleaseReleasesASessionWithNothingRunning"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_3","go",["TestIdleReleaseReleasesASessionWithNothingRunning"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestKeptFactsOfAPullRequestNoPathRecordsAreDeletedAndCounted"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_105","go",["TestKeptFactsOfAPullRequestNoPathRecordsAreDeletedAndCounted"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_32","go",["TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestKubeClientCallsTheExecCommandOfItsUser"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_108","go",["TestKubeClientCallsTheExecCommandOfItsUser"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestLaunchesThatAskWhileTheGateRunsShareTheNextRun"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_12","go",["TestLaunchesThatAskWhileTheGateRunsShareTheNextRun"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestLeftPodCloseDeletesAfterCompatibleFallback"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_97","go",["TestLeftPodCloseDeletesAfterCompatibleFallback"]]
@@ -4622,7 +4562,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestRecordMatchesStateForCarriedAndEndedClaims"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_32","go",["TestRecordMatchesStateForCarriedAndEndedClaims"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestRecordingAnIssueOnANewRepositoryHearsItInTheSamePass"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_91","go",["TestRecordingAnIssueOnANewRepositoryHearsItInTheSamePass"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestRegisterPlanKeepsWaitingTaskWithWork"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_48","go",["TestRegisterPlanKeepsWaitingTaskWithWork"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestRegistrationIsRefusedOnceAnotherProjectsDaemonAcceptsTheAncestor"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_12","go",["TestRegistrationIsRefusedOnceAnotherProjectsDaemonAcceptsTheAncestor"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestReplayLaunchesSendsItsReadOfTheProjectsLaunches"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_32","go",["TestReplayLaunchesSendsItsReadOfTheProjectsLaunches"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestRepositoryCorrectionFollowsAChangeOfTheProjectsDefaultRepositoryForEveryIssueThatInheritsIt"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_30","go",["TestRepositoryCorrectionFollowsAChangeOfTheProjectsDefaultRepositoryForEveryIssueThatInheritsIt"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestRepositoryCorrectionFollowsAHandOverTheOutboxCompletes"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_101","go",["TestRepositoryCorrectionFollowsAHandOverTheOutboxCompletes"]]
@@ -4674,7 +4613,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestSandboxOptionsReadProjectRulesRetirementOptIn"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_107","go",["TestSandboxOptionsReadProjectRulesRetirementOptIn"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestSiblingTestersAtTheirOwnCommitsFinish"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_40","go",["TestSiblingTestersAtTheirOwnCommitsFinish"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestSiblingTestersOfDifferentNeedsFinish"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_41","go",["TestSiblingTestersOfDifferentNeedsFinish"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_14","go",["TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestSlotAndRoleWaitsAreDatedAndNamed"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_51","go",["TestSlotAndRoleWaitsAreDatedAndNamed"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_84","go",["TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestSpawnSpecPluginsCoversTheDaemonsControllerToo"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_83","go",["TestSpawnSpecPluginsCoversTheDaemonsControllerToo"]]
@@ -4761,7 +4699,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheControllerOpensARoundOverAnUnusedPostPausePod"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_53","go",["TestTheControllerOpensARoundOverAnUnusedPostPausePod"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_5","go",["TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheControllerReadsNothingOfGitHubBetweenPushes"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_32","go",["TestTheControllerReadsNothingOfGitHubBetweenPushes"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestTheControllerReadsTodoHistoryOnlyForANewerClosedMember"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_32","go",["TestTheControllerReadsTodoHistoryOnlyForANewerClosedMember"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheControllerSeesAnOverdueTaskMergeWithoutDeliveries"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_18","go",["TestTheControllerSeesAnOverdueTaskMergeWithoutDeliveries"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheControllerTickQueuesOneWakeWhileASlotIsFree"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_33","go",["TestTheControllerTickQueuesOneWakeWhileASlotIsFree"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_74","go",["TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout"]]
@@ -4923,7 +4860,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheSameWorkspaceWorkIsNewsToAnotherClaimOfTheSameRole"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_96","go",["TestTheSameWorkspaceWorkIsNewsToAnotherClaimOfTheSameRole"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_106","go",["TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheSecondSignOffAtTheSameHeadAfterAReturnReachesMerging"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_43","go",["TestTheSecondSignOffAtTheSameHeadAfterAReturnReachesMerging"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOvertakesItsRead"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_2","go",["TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOvertakesItsRead"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_37","go",["TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_44","go",["TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheStallBackstopCountsALaunchFailureChargedOnTheWayToARelaunch"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_108","go",["TestTheStallBackstopCountsALaunchFailureChargedOnTheWayToARelaunch"]]
@@ -4950,7 +4886,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheStateNamesTheWakeThePacingHoldsUntilItRuns"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_70","go",["TestTheStateNamesTheWakeThePacingHoldsUntilItRuns"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheStateReadsRetiredClaimsOfOpenAndLingeringTreesOnly"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_39","go",["TestTheStateReadsRetiredClaimsOfOpenAndLingeringTreesOnly"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheStateRouteEndsItsTransactionAtItsDeadline"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_30","go",["TestTheStateRouteEndsItsTransactionAtItsDeadline"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestTheStatusRepairKeepsQueuingARowTheOutboxWillNotWrite"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_35","go",["TestTheStatusRepairKeepsQueuingARowTheOutboxWillNotWrite"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_86","go",["TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheStuckWarningReadsTheStuckClockAndPassesOverAPausedProject"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_22","go",["TestTheStuckWarningReadsTheStuckClockAndPassesOverAPausedProject"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheSummaryAnswersTheAcceptanceOfATaskAheadOfAnother"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_83","go",["TestTheSummaryAnswersTheAcceptanceOfATaskAheadOfAnother"]]
@@ -5003,7 +4938,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestACommentReadsWithItsThread"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestAStatusWriteAnsweredAtItsFenceWithAnotherStatusIsKept"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestASummaryAsAnIssueKeepsItsLabelsAndCreationTime"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestAnAcceptanceWriteRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestAnAnswerIsPostedAsTheAgentsSession"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestAnAskReadsWithItsAuthorAndReplies"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestAnIssueReadWithADueDateDecodesAsWithoutIt"]	300	-
@@ -5068,8 +5002,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestReadsCarryTheClaimHolder"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestReleaseClaimDeletesTheClaimUnderTheDaemonSession"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestReviewsReadsEveryReviewOfADocumentNewestFirst"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestSetAcceptanceStatusAsksForTheOpenChildCheckAndReadsItsRefusal"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestSetAcceptanceStatusSendsItsKeyAndReadsItsEcho"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestTheBearerReachesNoOtherHostARedirectNames"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestTheClientNamesItself"]	300	-
@@ -5081,8 +5013,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestTheDaemonCallsDispatchWithItsOwnBrokerToken"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestTheDispatchClientsErrorHoldsNoTailOfThePassword"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestTheMarkedStatusWriteSendsItsUUIDKeyedOnItsReadSequence"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestTheRoutersAnswerToTheMarkedStatusWriteIsNoRoute"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestTransportFailureClassifiesEachRealServerShape"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestUnlandedDistinguishesUnkeyedRefusalsFromStored503"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestUnreachableClassifiesEachErrorShape"]	300	-
@@ -5420,7 +5350,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/intake:intake_test	go	["TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAnExistingConsumerKeepsItsPosition"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAnInFlightWriteBelongsOnlyToItsDaemonPool"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestAnIssueEventCarriesTheWriteIDOfTheWriteThatMadeIt"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAnIssueEventDecodesToOneFactInEitherFormOfItsName"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAnIssueFactAtOrBelowTheAppliedSequenceOfItsUnrecordedIssueIsOutdated"]	300	-
@@ -5501,8 +5430,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/intake:intake_test	go	["TestEveryRecorderNamesItsPullRequests"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestFailedRunsOfAWatchedWorkflowWithinFifteenMinutesAreOneAlert"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestFailedRunsOfTwoWatchedWorkflowsAreTwoAlerts"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestFirstStatusChangeIsTheFirstChangeOfTheDaemonOrOfAnotherActor"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestFirstStatusChangeRefusesAnEventItCannotDecode"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestFixedNamesAreTodaysNamesAndReadNoSelectionRecord"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestFixedNamesNeverOpenOverAMalformedSentinel"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead"]	300	-
@@ -5558,7 +5485,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/intake:intake_test	go	["TestTheKeptFactsBoundFollowsTheStreamsMaxAge"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestTheListingAndTheDetailCarryTheIssuesPriorityOntoTheFact"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestTheNakDelayDoublesFromNakDelayToItsCap"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestTheNewestStatusChangeNamesItsStatusAndItsActorsKind"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestTheNewestStatusChangeOfALogPage"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestThePlanRefusalsSayWhy"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestTheProductionScheduleGivesUpBeforeTheStreamDeletesTheMessage"]	300	-
@@ -7334,7 +7260,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestAStartTheReleaseBeforeWroteWithTheRelaunchMarkStillDecodes"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAStartWaitsForItsIssuesReleaseTeardown"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAStartWithNoClaimIsRefused"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestAStatusWriteAttemptIsKeptOnlyWhileItsRowsLeaseHolds"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAStatusWriteWaitsBehindItsIssuesOlderCloseWaitPublish"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAStepBeforeTheLastImplementationStepAttestsNothing"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAStepIsHeldByTheRunAtItsOwnPlace"]	300	-
@@ -7409,7 +7334,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestAnIssueStartsOutsideTheCapByItsOwnP0UnderARuleThatSaysSo"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnIssuesStepRoleIsGatedByItsRowsAndNotTheCopyOfItsPhase"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestAnOpenStatusWriteIsOneTheRecordHasNotPassedOrMatched"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnOutboxKeyNamesItsRowAndItsCreatedAt"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnOutboxRowOfTheReleaseBeforeReadsInTheIssuesRepository"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnOwedHolderKeepsTheRecordedWorkerAndEntryWithoutPlanRows"]	300	-
@@ -7754,7 +7678,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestTheStepRolePhaseSQLRunsEachRoleAsPlanRunsAs"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheStepRunRowNamesTheRolesOwnClaim"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheStepThatWaitedLongestForItsAgentIsNext"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestTheSweepDeletesOnlyIdentitiesWhoseRowIsGoneAndWhoseRecordPassedThem"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheTaskOfARetroIsReadAtItsOwnGeneration"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch"]	300	-
@@ -10432,7 +10355,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestACloseMakesTheWaitingRowDueAndQueuesNoSecond"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestACloseMakesTheWaitingRowDueAndQueuesNoSecond"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestACloseOfTheAwaitedQuestionAnswersTheWaitWithItsCloser"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestACloseOrReopenCarriesItsHead"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestACloseOrReopenCarriesItsHead"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestACloseRootsOwnDoneEventLeavesNothingAndItsFactDecides"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestACloseRootsOwnDoneEventLeavesNothingAndItsFactDecides"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAClosedAskKeepsItsTurnAndARestoredAskReopensOnIt"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestAClosedAskKeepsItsTurnAndARestoredAskReopensOnIt"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAClosedIssueReachesTheClaimOfARoleOfARemovedTask"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestAClosedTreeKeepsOnlyTheMembersThatLeftTheWorkflow"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestAClosedTreeKeepsOnlyTheMembersThatLeftTheWorkflow"]]
@@ -10464,7 +10386,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestAConflictOfATaskAheadOfAnotherIsToldToThatTasksStep"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestAConflictOfATaskAheadOfAnotherIsToldToThatTasksStep"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAConflictSecondReadIsNeverOneMadeBeforeTheFirst"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestAConflictSecondReadIsNeverOneMadeBeforeTheFirst"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestACopiedMatchedUUIDBelowTheRecordMeetsTheStaleHandOverFence"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestACopiedMatchedUUIDBelowTheRecordMeetsTheStaleHandOverFence"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestACopyAheadOfTheRecordKeepsAPersonsDoneOnTheSeedPath"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestACopyAheadOfTheRecordKeepsAPersonsDoneOnTheSeedPath"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestACoreMovePastATasksLastStepStartsTheTasksItMadeReady"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestACoreMovePastATasksLastStepStartsTheTasksItMadeReady"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestACorrectionLeavesARecordWithNoRepositoryToTheBackfill"]	300	-
@@ -10561,8 +10482,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestAHeldCompletionEndsWhenItsPullRequestMergesOrCloses"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestAHeldCompletionEndsWhenItsPullRequestMergesOrCloses"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAHeldIssueThatLeavesEndsItsHeldStep"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestAHeldIssueThatLeavesEndsItsHeldStep"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingClosesOnItsChecks"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingClosesOnItsChecks"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingWaitsForACheckWithNoPass"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingWaitsForACheckWithNoPass"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAHeldMoveCountsAsTodayAndFiresNoHook"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestAHeldMoveCountsAsTodayAndFiresNoHook"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAHeldProductionChangeWithPredecessorMergedRowStaysOpen"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestAHeldStartIsReleasedOnlyByTheCoresSettle"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestAHeldStartIsReleasedOnlyByTheCoresSettle"]]
@@ -10617,13 +10536,11 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestALateSynchronizeKeepsTheNewerBase"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestALateSynchronizeOnlyNamesTheMoveAWaitingArrivalTook"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestALaterChangesRequestARootNeverResumedForIsNotRecordedAsTold"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestALaterChangesRequestARootNeverResumedForIsNotRecordedAsTold"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestALaterEditThatStillShowsTodoIsAnEditAfterTheMarkedEvent"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestALaterEditThatStillShowsTodoIsAnEditAfterTheMarkedEvent"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestALaterPlansAssignedSlotsAreCheckedBeforeAnythingIsWritten"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestALaterPlansAssignedSlotsAreCheckedBeforeAnythingIsWritten"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestALaterRoundNamesTheCommitOfTheReviewersNewestDecidingReview"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestALaterRoundNamesTheCommitOfTheReviewersNewestDecidingReview"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestALaterRoundNamesTheHeadTheReviewsFooterNamesAndNotItsCommitID"]	300	-
-//packages/daemon/internal/workflow:workflow_test	go	["TestALaterSessionsStatusChangeRetiresTheEarlierSetBackAndKeepsItsOwn"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestALaterSessionsStatusChangeRetiresTheEarlierSetBackAndKeepsItsOwn"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestALaterVersionAddsChangesAndRemovesTasks"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestALaterVersionAddsChangesAndRemovesTasks"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestALaterVersionCannotRemoveATaskStoppedInMerging"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestALaterVersionChangesAWaitingOrStoppedTask"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestALaterVersionChangesAWaitingOrStoppedTask"]]
@@ -10634,7 +10551,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestALaterVersionMovingTheMergeFromATaskStoppedInMergingEndsItsRetro"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestALaterVersionMovingTheMergeFromATaskStoppedInMergingEndsItsRetro"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestALaterVersionRestartingATaskStoppedInMergingEndsItsRetro"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestALaterVersionRestartingATaskStoppedInMergingEndsItsRetro"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestALaterVersionThatWouldTakeAKeysNameNumbersTheOtherAgent"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestALaterVersionThatWouldTakeAKeysNameNumbersTheOtherAgent"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestALaterWriteThatCopiesAMatchedUUIDActsAsOnMain"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestALaterWriteThatCopiesAMatchedUUIDActsAsOnMain"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestALeaveDropsTheReadOfItsChecksThatNothingReads"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestALeaveDropsTheReadOfItsChecksThatNothingReads"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestALeaveKeepsEveryRowItsTableKeeps"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestALeaveKeepsEveryRowItsTableKeeps"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestALingerCloseEndsAMergeThatItDoesNotHandOver"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestALingerCloseEndsAMergeThatItDoesNotHandOver"]]
@@ -10672,8 +10588,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestALookThatEndsWithNoReportShowsItsNextLook"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestALookThatEndsWithNoReportShowsItsNextLook"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestALooksRetirementReachesTheClaimItsStartReached"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestALooksRetirementReachesTheClaimItsStartReached"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestAMarkedEventTheDaemonKeepsNoIdentityForTakesMainsPath"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestAMarkedEventTheDaemonKeepsNoIdentityForTakesMainsPath"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestAMarkedNextChangeWriteKeepsTheLinksItsFreshObservationShows"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestAMemberOfALingeringTreeClosesOnItsChecks"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestAMemberOfALingeringTreeClosesOnItsChecks"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAMembersMergeRunsOnThroughARootReadmittedAcrossARollback"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestAMembersMergeRunsOnThroughARootReadmittedAcrossARollback"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain"]]
@@ -10899,7 +10813,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestARecoveryRaisedSweepWaitsForTheHour"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestARecoveryRaisedSweepWaitsForTheHour"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestARecreatedRecordStillNamesARedStatus"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestARecreatedRecordStillNamesARedStatus"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestARedeliveredLateResultOpensNoSecondLook"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestARedeliveredLateResultOpensNoSecondLook"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestARedeliveredMarkedEventMovesNothing"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestARedeliveredMarkedEventMovesNothing"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestARedeliveredPlanGiveWritesNothingASecondTime"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestARedeliveredPlanGiveWritesNothingASecondTime"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestARedeliveredSettlementWhoseCheckNameHoldsNULAddsNoStepToTheHeadRun"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestARedeliveredSettlementWhoseCheckNameHoldsNULAddsNoStepToTheHeadRun"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAReenteredChildEndsItsOldRun"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestAReenteredChildEndsItsOldRun"]]
@@ -11079,7 +10992,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestASecondSettlementBeforeTheWokenRoleIsBackIsToldToIt"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestASecondSettlementBeforeTheWokenRoleIsBackIsToldToIt"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestASecondSweepInsideTheHourTellsNobody"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestASecondSweepInsideTheHourTellsNobody"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestASecondTransitionBeforeTheSlotKeepsTheIssuesPlaceInTheWaitingLine"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestASecondTransitionBeforeTheSlotKeepsTheIssuesPlaceInTheWaitingLine"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestASeedReadUnderASetBackIsLeftUnspentAndJudgedAgain"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_6","go",["TestASeedReadUnderASetBackIsLeftUnspentAndJudgedAgain"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestASelfReturnStartKeptForABusyAgentStartsWithItsReportOnceTheAgentIsFree"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_6","go",["TestASelfReturnStartKeptForABusyAgentStartsWithItsReportOnceTheAgentIsFree"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestASendWritesTheWorkingCopyLineUpToItsLineBreak"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestASendWritesTheWorkingCopyLineUpToItsLineBreak"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestASessionHandingTheLastQuestionToTheAgentAnswersTheWait"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestASessionHandingTheLastQuestionToTheAgentAnswersTheWait"]]
@@ -11138,7 +11050,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestAStartQueuedForNewsAloneIsNoStartOfItsPhase"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestAStartQueuedForNewsAloneIsNoStartOfItsPhase"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAStartReadsItsTasksPullRequestOnce"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestAStateEventReachesTheRecordThroughTheEngine"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestAStateEventReachesTheRecordThroughTheEngine"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestAStatusChangeAfterASetBackRetiresItSoAPersonsRetroEndsTheWaitAtItsEvent"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestAStatusChangeAfterASetBackRetiresItSoAPersonsRetroEndsTheWaitAtItsEvent"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAStatusThatTurnsGreenLeavesNoRedName"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestAStatusThatTurnsGreenLeavesNoRedName"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAStepIDIsStableAndDistinct"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestAStepIDIsStableAndDistinct"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAStepOfARoleOfAPlanEndsAtTheCommitItsCompletionReports"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestAStepOfARoleOfAPlanEndsAtTheCommitItsCompletionReports"]]
@@ -11175,7 +11086,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestASwitchedOffTrimmerIsToldWhateverTheCountsStandAt"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestASwitchedOffTrimmerIsToldWhateverTheCountsStandAt"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestASynchronizeBeforeItsPushLeavesNoVerdictToMoveAnApprovalOn"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_6","go",["TestASynchronizeBeforeItsPushLeavesNoVerdictToMoveAnApprovalOn"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestASynchronizesSenderPicksItsPushInTheWorkflow"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestASynchronizesSenderPicksItsPushInTheWorkflow"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestATakenCloseDropsTheSetBackItsRouteQueued"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestATakenCloseDropsTheSetBackItsRouteQueued"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestATakenOverWakeTaskIsTheTaskOfAWakeOfACancelledRelease"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestATakenOverWakeTaskIsTheTaskOfAWakeOfACancelledRelease"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestATaskInAnyOrderGoesBackToAStepBeforeIt"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestATaskInAnyOrderGoesBackToAStepBeforeIt"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestATaskIsReadAgainWhenTheInputsItNeedsChangeAfterItsRead"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestATaskIsReadAgainWhenTheInputsItNeedsChangeAfterItsRead"]]
@@ -11199,7 +11109,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestATodoOnARunningNextChangeOfATreeThatIsNotLiveIsLeftToAdmission"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestATodoOnARunningNextChangeOfATreeThatIsNotLiveIsLeftToAdmission"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestATodoOnAStoppedRootStartsItsTaskAtStepOne"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestATodoOnAStoppedRootStartsItsTaskAtStepOne"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestATodoSourceRechecksTheCurrentCommittedClose"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestATodoSourceRechecksTheCurrentCommittedClose"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestATransitionStartNamesItsStepsAgent"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestATransitionStartNamesItsStepsAgent"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestATransitionToTheNextStepOfABusyAgentWaits"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestATransitionWritesTheStatusOfThePhaseItEnters"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestATransitionWritesTheStatusOfThePhaseItEnters"]]
@@ -11272,7 +11181,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestAWorkerDiedsReasonCutsTheSentenceBetweenCharacters"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestAWorkerDiedsReasonCutsTheSentenceBetweenCharacters"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAWorkerDiedsReasonQuotesTheSentenceSoNothingInItReadsAsTheDaemons"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_6","go",["TestAWorkerDiedsReasonQuotesTheSentenceSoNothingInItReadsAsTheDaemons"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAWorkerFailingAtEveryStartStopsAtTheLaunchFailureLimit"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestAWorkerFailingAtEveryStartStopsAtTheLaunchFailureLimit"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestAWorkersDoneLeavesAHeldMergedChildHeld"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestAWorkersDoneLeavesAHeldMergedChildHeld"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAWorkersOwedTurnReadsItsTasksPhaseWhileAnotherTaskRuns"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestAWorkersOwedTurnReadsItsTasksPhaseWhileAnotherTaskRuns"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAWorkersReadyReadsTheIssuesPhasesRowsOnce"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestAWorkersReadyReadsTheIssuesPhasesRowsOnce"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAWorkersSecondStartOfAStepRaisesItsEntryOneAboveItsRuns"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestAWorkersSecondStartOfAStepRaisesItsEntryOneAboveItsRuns"]]
@@ -11310,23 +11218,10 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestAnApprovalWhoseHeadHasACheckRunningTellsNobodyUntilItConcludes"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestAnApprovalWhoseHeadHasACheckRunningTellsNobodyUntilItConcludes"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAnApprovedRestartedReviewerDoesNotCloseTheVerifying"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestAnApprovedRestartedReviewerDoesNotCloseTheVerifying"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAnApprovedVersionThatRemovesTheCarriedChecksEndsTheChange"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestAnApprovedVersionThatRemovesTheCarriedChecksEndsTheChange"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestAnArchitectClosesItsAdmittedRootBeforeItsFirstPhase"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestAnArchitectClosesItsAdmittedRootBeforeItsFirstPhase"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestAnArchitectClosesItsHeldRootWhoseWorkNeverRan"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestAnArchitectClosesItsHeldRootWhoseWorkNeverRan"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestAnArchitectClosesItsRootThatWaitsOnAPerson"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestAnArchitectClosesItsRootThatWaitsOnAPerson"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAnArchitectGetsNoBackstop"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestAnArchitectsDoneLeavesAHeldChildHeldOnANextChangeThatMergedNothingOfItsOwn"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestAnArchitectsDoneLeavesAHeldChildHeldOnANextChangeThatMergedNothingOfItsOwn"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskAwaitsItsAttestation"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskAwaitsItsAttestation"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsHeld"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsHeld"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsOpen"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsOpen"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAnArchitectsDoneOnAChildRunAgainAfterAMergeDropsIt"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestAnArchitectsDoneOnAChildRunAgainAfterAMergeDropsIt"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestAnArchitectsDoneOnAChildWhoseOwnMergeFromBeforeTheRunIsNotTheSnapshotsIsSetBack"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestAnArchitectsDoneOnAChildWhoseOwnMergeFromBeforeTheRunIsNotTheSnapshotsIsSetBack"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestAnArchitectsDoneOnAChildsNextChangeAfterARelinkedEarlierRunMergeIsSetBack"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestAnArchitectsDoneOnAChildsNextChangeAfterARelinkedEarlierRunMergeIsSetBack"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestAnArchitectsDoneOnAMergedChildIsSetBack"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestAnArchitectsDoneOnAMergedChildIsSetBack"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAnArchitectsDoneOnAnUnmergedChildDropsIt"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestAnArchitectsDoneOnAnUnmergedChildDropsIt"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestAnArchitectsDoneStandsAHeldMergedChildInVerifying"]	300	-
-//packages/daemon/internal/workflow:workflow_test	go	["TestAnArchitectsDoneStandsAHeldMergedChildInVerifyingBesideATaskThatStandsAsMerged"]	300	-
-//packages/daemon/internal/workflow:workflow_test	go	["TestAnArchitectsDoneStandsAHeldMergedChildOnItsNextChangeInVerifying"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestAnArchitectsDoneStandsAHeldMergedChildOnItsNextChangeInVerifying"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAnArchitectsRequestOnARunWithNoPlanRowsIsJudgedOnTheRecordItsFactReads"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestAnArchitectsRequestOnARunWithNoPlanRowsIsJudgedOnTheRecordItsFactReads"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAnAskOfUnknownKindIsMirroredWithNoKind"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestAnAskOfUnknownKindIsMirroredWithNoKind"]]
@@ -11337,7 +11232,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestAnEarlierOwnersPlanIsToldWithTheGroup"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestAnEarlierOwnersPlanIsToldWithTheGroup"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAnEarlierRunsCheckClosesAtTheMergeOfTheRunThatRanAgain"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_6","go",["TestAnEarlierRunsCheckClosesAtTheMergeOfTheRunThatRanAgain"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAnEchoTakesItsRoutesAskerAndMoveAsTheRoutesOwnFactDoes"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestAnEchoTakesItsRoutesAskerAndMoveAsTheRoutesOwnFactDoes"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestAnEditTheDaemonsChangeOrTheSetBacksOwnEventRetireNothing"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestAnEditTheDaemonsChangeOrTheSetBacksOwnEventRetireNothing"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAnEndFactKeepsTheLiveFinalMarkedByItsRead"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestAnEndFactKeepsTheLiveFinalMarkedByItsRead"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAnEndKeepsALateCountOnlyForMissingFinalTotals"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestAnEndKeepsALateCountOnlyForMissingFinalTotals"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAnEndWritesTheMomentItsStartWrote"]	300	-
@@ -11435,11 +11329,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestClearGenerationKeepsThePassAndResetsTheHandoff"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestClearGenerationKeepsThePassAndResetsTheHandoff"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestClearGenerationResetsAnOpenPullRequestsCheckSettlement"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestClearGenerationResetsAnOpenPullRequestsCheckSettlement"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestCloseNoticesNameTheClosedPullRequestsTaskPhase"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestCloseNoticesNameTheClosedPullRequestsTaskPhase"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestCloseRootIsRefusedOnceATreeHasStartedOrForAChild"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestCloseRootIsRefusedOnceATreeHasStartedOrForAChild"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestCloseRootIsRefusedWhileAnIssueBeneathIsInTheWorkflow"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestCloseRootIsRefusedWhileAnIssueBeneathIsInTheWorkflow"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestCloseRootReadsThisGenerationsMergeAndAChildInVerifying"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestCloseRootReadsThisGenerationsMergeAndAChildInVerifying"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestCloseRootRefusesAHeldRootWhoseWorkRanOrWentUnread"]	300	-
-//packages/daemon/internal/workflow:workflow_test	go	["TestCloseRootRefusesARootWhosePullRequestMerged"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestConfirmedConflictTellsTheCurrentRoleOncePerHead"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestConfirmedConflictTellsTheCurrentRoleOncePerHead"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestConflictDoesNotInterruptActiveRound"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestConflictDoesNotInterruptActiveRound"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestCountStepGivesEachRowsArithmetic"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestCountStepGivesEachRowsArithmetic"]]
@@ -11573,7 +11462,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestNewsToAPlannerEndsWithThePlannersAnswer"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestNewsToAPlannerEndsWithThePlannersAnswer"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestNewsToTheArchitectHoldingAnAcceptingIssueEndsWithItsAnswer"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestNewsToTheArchitectHoldingAnAcceptingIssueEndsWithItsAnswer"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks"]	300	-
-//packages/daemon/internal/workflow:workflow_test	go	["TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestNoCheckTaskNamesADeployWakeOrTellsItsReaderToWait"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestNoCheckTaskNamesADeployWakeOrTellsItsReaderToWait"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestNoCountGatesTheWork"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestNoCountGatesTheWork"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestNoGateAfterTheSignOff"]	300	-
@@ -11677,12 +11565,10 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheArchitectsCompletionInAcceptingIsRefused"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestTheArchitectsCompletionInAcceptingIsRefused"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheArchitectsSummaryNamesEveryMemberWithItsStateAndReason"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheBootCorrectsNoStatusOfATreeThatHoldsNoSlot"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestTheBootCorrectsNoStatusOfATreeThatHoldsNoSlot"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheBootGivesEveryOpenCheckItsGeneration"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheBootLeavesAClaimTheProjectReleaseStoppedOnAStoppedTasksStepToTheTasksRestart"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestTheBootLeavesAClaimTheProjectReleaseStoppedOnAStoppedTasksStepToTheTasksRestart"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheBootOpensTheRunOfEachIssueInAStepNoStartCounted"]	300	-
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheBootQueuesTheStatusWriteTheDaemonLost"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestTheBootQueuesTheStatusWriteTheDaemonLost"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheBootResumesEachTasksSuspendedClaimOfOneRole"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestTheBootResumesEachTasksSuspendedClaimOfOneRole"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheBootStartsAClaimTheProjectReleaseStoppedOnTheNewestOfTwoOpenChecks"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestTheBootStartsAClaimTheProjectReleaseStoppedOnTheNewestOfTwoOpenChecks"]]
@@ -11697,7 +11583,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheBootStartsTheRootArchitectOfAClosedTreeTheProjectReleaseStoppedWhileItTakesARetrosWake"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheBootWritesNoEntryOfAClose"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestTheBootWritesNoEntryOfAClose"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheBootWritesTheStatusOfAPhaseAnIssueAlreadyStoodIn"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestTheBootWritesTheStatusOfAPhaseAnIssueAlreadyStoodIn"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheBootsOwnerOfAPlanOfOneTaskIsItsStoredRunClaim"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestTheBootsOwnerOfAPlanOfOneTaskIsItsStoredRunClaim"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheBootsResumeRaisesNoEntry"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestTheBootsResumeRaisesNoEntry"]]
@@ -11724,7 +11609,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheChildrenNoticesEndEachCycleSentenceWithAFullStop"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestTheChildrenNoticesEndEachCycleSentenceWithAFullStop"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheChildsOwnArchitectsDoneLeavesAHeldMergedChildHeld"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestTheChildsOwnArchitectsDoneLeavesAHeldMergedChildHeld"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheClaimOnTheReviewersStepDecidesTheRoundByItsOwnClaim"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestTheClaimOnTheReviewersStepDecidesTheRoundByItsOwnClaim"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheCloseFromVerifyingKeepsTheOpenRetroBesideTheMerge"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestTheCloseFromVerifyingKeepsTheOpenRetroBesideTheMerge"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_6","go",["TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace"]]
@@ -11749,7 +11633,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheDesignApprovedResumeTellsARebuiltArchitectItOwnsTheWork"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestTheDesignApprovedResumeTellsARebuiltArchitectItOwnsTheWork"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheEchoOfANextChangesTodoReentersNothing"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheEchoOfAPhaseStatusUnderACloseKeepsTheCommittedDone"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestTheEchoOfAPhaseStatusUnderACloseKeepsTheCommittedDone"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheEchoOfTheDaemonsStatusWritesLeavesAHeldMergedChildItsDoneStoodInVerifyingThere"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_6","go",["TestTheEchoOfTheDaemonsStatusWritesLeavesAHeldMergedChildItsDoneStoodInVerifyingThere"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheEndNamesTheModelThatAnswered"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestTheEndNamesTheModelThatAnswered"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheEndNamesThePullRequestItsEndCommitWasReadFrom"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestTheEndNamesThePullRequestItsEndCommitWasReadFrom"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheEndOfAChildsRetroKeepsTheRootsPodWhileTheOlderOfItsTwoChecksIsOpen"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestTheEndOfAChildsRetroKeepsTheRootsPodWhileTheOlderOfItsTwoChecksIsOpen"]]
@@ -11808,11 +11691,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheLoadedRunningAgentsStandInByteOrder"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestTheLoadedRunningAgentsStandInByteOrder"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheLoaderGivesNoHeldStartOfEpisodeZero"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestTheLoaderGivesNoHeldStartOfEpisodeZero"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheLookAReadOpensAfterNotRunIsOpenedOnce"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestTheLookAReadOpensAfterNotRunIsOpenedOnce"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheMarkedEventAfterTheChangeEndedLeavesTheIssueVerifying"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestTheMarkedEventAfterTheChangeEndedLeavesTheIssueVerifying"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheMarkedEventAsksTheVerifyingParentToReadAsMainsEchoDoes"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_6","go",["TestTheMarkedEventAsksTheVerifyingParentToReadAsMainsEchoDoes"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheMarkedEventLeavesAWaitingHandOver"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestTheMarkedEventLeavesAWaitingHandOver"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheMarkedEventOfTheFirstOfTwoChangesMovesNothing"]	300	-
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheMarkedEventOnAHeldRootReleasesNoHold"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestTheMarkedEventOnAHeldRootReleasesNoHold"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheMergeGateAfterAReplanDropsTheLastAttester"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestTheMergeGateAfterAReplanDropsTheLastAttester"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheMergeGateReadsOnlyAttestationsNamedByTheReplan"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_6","go",["TestTheMergeGateReadsOnlyAttestationsNamedByTheReplan"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheMergeOfANewRunClosesEachCheckOfItsEarlierRun"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestTheMergeOfANewRunClosesEachCheckOfItsEarlierRun"]]
@@ -11825,7 +11703,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStopsTheTask"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStopsTheTask"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheMoveKeepsTheHeldStart"]	300	-
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheMoveWritesInProgressOverAnotherStatus"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestTheMoveWritesInProgressOverAnotherStatus"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheNewTextOfOneOfTwoTasksReachesAFreshAgentAfterALostSession"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheNewTextOfOneOfTwoTasksReachesItsMoveBack"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestTheNewTextOfOneOfTwoTasksReachesItsMoveBack"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheNewTextOfOneOfTwoTasksReachesTheResumeOfItsClaim"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestTheNewTextOfOneOfTwoTasksReachesTheResumeOfItsClaim"]]
@@ -11866,7 +11743,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheRecordKeepsWhetherItsPullRequestMergedOrClosed"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheRecordOfAReturnNamesThePlaceItReturnsTo"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestTheRecordOfAReturnNamesThePlaceItReturnsTo"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheRedeliveredMarkedEventAfterTheRecordMovedOnMovesNothing"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestTheRedeliveredMarkedEventAfterTheRecordMovedOnMovesNothing"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheRejoinBeforeAFirstJoinKeepsTheFirstStart"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestTheRejoinBeforeAFirstJoinKeepsTheFirstStart"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheReportOfARetroAfterACloseEndsItsRowAndRatesThePlan"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestTheReportOfARetroAfterACloseEndsItsRowAndRatesThePlan"]]
@@ -11913,13 +11789,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheStartOfARetroAfterACloseNamesNoPhaseAndItsRun"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestTheStartOfARetroAfterACloseNamesNoPhaseAndItsRun"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheStartOfATaskAheadOfAnotherNamesItsStepsAgent"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestTheStartOfATaskAheadOfAnotherNamesItsStepsAgent"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheStartTheBootOpensNamesTheVariantOfItsIssue"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_6","go",["TestTheStartTheBootOpensNamesTheVariantOfItsIssue"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheStatusRepairLeavesAnIssueWhoseAcceptanceIsUnderWay"]	300	-
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheStatusRepairQueuesTheStatusWriteTheDaemonLost"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_6","go",["TestTheStatusRepairQueuesTheStatusWriteTheDaemonLost"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheStatusRepairSkipsARecordedStatusOutOfTheWorkflow"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestTheStatusRepairSkipsARecordedStatusOutOfTheWorkflow"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheStatusRepairSkipsEveryIssueItsRulesExclude"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestTheStatusRepairSkipsEveryIssueItsRulesExclude"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheStatusRepairWritesTestingForVerifying"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestTheStatusRepairWritesTestingForVerifying"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheStatusRepairWritesThePhasesStatusAndNotTheRecords"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestTheStatusRepairWritesThePhasesStatusAndNotTheRecords"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_6","go",["TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheStepRunMigrationDrivesEachRunningStepOn"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestTheStepRunMigrationDrivesEachRunningStepOn"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole"]]
@@ -11933,7 +11802,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheSummaryOfVersionsOpenOnABasisHasAHeaderOfItsOwnNamingTheTree"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestTheSummaryOfVersionsOpenOnABasisHasAHeaderOfItsOwnNamingTheTree"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheSummarySaysAMembersNewsWaitsWhileItsHolderHoldsATaskItHasNotTaken"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_6","go",["TestTheSummarySaysAMembersNewsWaitsWhileItsHolderHoldsATaskItHasNotTaken"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheSummarySentAfterTheGateClosedAgainTellsAnOwedMemberNothingYet"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestTheSummarySentAfterTheGateClosedAgainTellsAnOwedMemberNothingYet"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheSweepRetiresOnlyIdentitiesTheRecordPassedWhoseRowIsGone"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestTheSweepRetiresOnlyIdentitiesTheRecordPassedWhoseRowIsGone"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheTableHasOneRowOfTheMergeIntoVerifying"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestTheTableHasOneRowOfTheMergeIntoVerifying"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheTableOfALineInAnyOrderGoesBackByTheLine"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestTheTableOfALineInAnyOrderGoesBackByTheLine"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheTaskOfAnAgentThatRunsNoStepIsTheTaskThePlanNamesItFor"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestTheTaskOfAnAgentThatRunsNoStepIsTheTaskThePlanNamesItFor"]]

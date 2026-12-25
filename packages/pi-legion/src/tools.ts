@@ -951,10 +951,12 @@ export function createLegionTool(deps: {
         "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own " +
         "project, once it has the legion label, and its own architect or a person moves it. " +
         "close_root asks Dispatch's verified close for the issue, a root or a child, and writes no status itself: " +
-        "Dispatch closes the issue only on its own basis (protected delivery, passing checks, no open child or defect), " +
+        "Dispatch closes the issue only on its own basis (no open child, no open attributed pull request, protected " +
+        "delivery, passing checks, no open defect and no open ask on the issue), " +
         "and the daemon takes the close from Dispatch's event. " +
         "When Dispatch refuses, you get a close-refused notice with Dispatch's code and reason (CLOSE_CHILD_OPEN, " +
-        "CLOSE_PULL_REQUEST_OPEN, CLOSE_DELIVERY_MISSING, CLOSE_CHECK_FAILED, CLOSE_CHECK_PENDING or CLOSE_DEFECT_OPEN): " +
+        "CLOSE_PULL_REQUEST_OPEN, CLOSE_DELIVERY_MISSING, CLOSE_CHECK_FAILED, CLOSE_CHECK_PENDING, CLOSE_DEFECT_OPEN or " +
+        "CLOSE_ASK_OPEN): " +
         "do what it names, then call close_root again. " +
         "A sign_off writes no status either: the daemon records the acceptance. " +
         "A release_children that names a child of another Dispatch project is refused whole and writes nothing " +

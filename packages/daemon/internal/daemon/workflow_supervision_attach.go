@@ -55,7 +55,7 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	runner.closeReadClock = w.clockNow
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
-	runner.requestClose = w.requestClose
+	runner.requestClose, runner.closeState = w.requestClose, w.closeState
 	if w.stateRun != "" {
 		runner.queueWorkerEvent = w.queueWorkerEvent
 	}

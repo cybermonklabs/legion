@@ -206,6 +206,14 @@ func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string
 	return nil
 }
 
+func (s *Postgres) DropStatusWritesBesideClose(ctx context.Context, tx pgx.Tx, issue string) error {
+	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2 and payload->>'kind' is distinct from $3",
+		string(OutboxKindDispatchStatus), issue, string(CloseStatusRow)); err != nil {
+		return fmt.Errorf("drop the queued status writes of %s beside its close request: %w", issue, err)
+	}
+	return nil
+}
+
 func (s *Postgres) DropOutboxRow(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error) {
 	tag, err := tx.Exec(ctx, "delete from outbox where id = $1 and kind = $2 and issue = $3", row.ID, string(row.Kind), row.Issue)
 	if err != nil {

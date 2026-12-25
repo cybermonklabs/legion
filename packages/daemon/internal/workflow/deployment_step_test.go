@@ -1097,6 +1097,7 @@ func TestATodoStartsNoRoleWhoseModelTheDeploymentLost(t *testing.T) {
 				t.Fatalf("%s before the todo stands in %s with hold %+v, want held for its stopped task", root.Key, held.Phase, held.Hold)
 			}
 			told := len(noticesOf(t, pool, root.Key, "task-stopped"))
+			writes, messages := len(statusWrites(t, pool, root.Key)), len(messageBodies(t, pool))
 
 			if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
 				t.Fatalf("the todo was refused: %+v", result.Refusal)
@@ -1121,8 +1122,11 @@ func TestATodoStartsNoRoleWhoseModelTheDeploymentLost(t *testing.T) {
 			if len(stopped) != told+1 || stopped[told].Role != "checker" || stopped[told].Reason != said {
 				t.Fatalf("the task-stopped notices = %+v, want one more after the todo, the checker's, with %q", stopped, said)
 			}
-			if writes := statusWrites(t, pool, root.Key); len(writes) == 0 || writes[len(writes)-1] != record.OrdinaryStatusWrite(held.Status, "todo", said) {
-				t.Fatalf("the status writes are %+v, want the last to write %q back over the todo with the stop's reason", writes, held.Status)
+			if got := statusWrites(t, pool, root.Key)[writes:]; len(got) != 0 {
+				t.Fatalf("the todo queued the status writes %+v, want none: Dispatch's todo stands", got)
+			}
+			if bodies := messageBodies(t, pool); len(bodies) != messages+1 || bodies[len(bodies)-1] != said {
+				t.Fatalf("the messages after the todo = %q, want one more, the stop's reason %q", bodies, said)
 			}
 		})
 	}

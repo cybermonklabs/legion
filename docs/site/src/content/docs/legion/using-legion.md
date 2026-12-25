@@ -141,7 +141,8 @@ later phases fill in their own lines:
   the whole change, the way those instructions say.
 
 Legion's reviewer posts its review as the review App. A review from anyone with write access to the
-repository, submitted on GitHub while the issue is in `needs_review`, counts the same way:
+repository, submitted on GitHub while the task's review round is open (on the default steps, while
+`legion state --json` shows the issue in the phase `reviewing`), counts the same way:
 **Request changes** sends the work back to the implementer with your comments, and an approval of
 the head can end the round once Legion's reviewer has completed its round at that head. Until then
 your approval waits: a review the reviewer submits after it decides the round instead, and the
@@ -173,7 +174,7 @@ only you can give is waited for. Legion turns auto-merge on nowhere, approves no
 your behalf and changes nobody's right to merge.
 
 The merge does not close the issue by itself.
-Once GitHub reports the pull request merged, the issue moves to `verifying`, with the status `testing`, and holds no slot.
+Once GitHub reports the pull request merged, the issue moves to the phase `verifying` and holds no slot; the daemon writes no Dispatch status for the move.
 While another pull request of the issue holds its close, it waits in `merging` instead.
 It closes when each check of its Verification document passes at a basis that counts for the recorded merge, each eligible merge's production check passes where your project runs one, no issue or open child beneath it is in the workflow, no defect waits and no next change is open.
 So a root with work still running beneath it waits there until the rest of its tree is done, and no child's finished work is cut off.
@@ -239,8 +240,6 @@ it. `backlog` or `icebox` is how you stop the work.
 | `icebox` | a person or the controller | Parked for the long term. Legion does not run it. |
 | `backlog` | a person, the controller, or the architect that owns a child | Should not run now: a person asked for that, for example while it waits on a decision or a deploy. A root also goes here when its work is done, folded into another issue or no longer needed. The architect that owns a child writes `backlog` on it only when a person asked for that, or as the first step of a restart (`backlog`, then `rerun_child`), and it closes a child whose work is done, folded or no longer needed with `done`. Legion does not run it. |
 | `todo` | a person, the controller, or the daemon for a person's handover | Ready. A labelled root is admitted when a slot is free and waits in line until then. A child in `todo` waits in the same line for a slot of its own, and shows `todo` only until its first phase: the move into its first step sets it to `in_progress`. |
-| `in_progress` | the daemon | Admitted: the architect is writing the spec or waiting for your approval, or the planner, the implementer or a role the issue's plan defines is working its step. Work sent back by a failed test, a review or the fail of such a role's step returns here. A head that conflicts with its base keeps the status it has: until every step of the task has run the implementer merges the base forward, and then the merger does when it merges, while the issue stays in its phase. |
-| `testing` | the daemon | The implementer opened the pull request and finished; the tester is checking the change. After the merge the issue shows `testing` again while it stands in `verifying`, until its checks pass: its document `close-wait.md` names what its close waits for. |
-| `needs_review` | the daemon | A step that reviews the change runs: Legion's reviewer, or the architect's acceptance, where the task's plan places it. Your GitHub review counts now. |
-| `retro` | the daemon | The task's last step passed: on the default steps, the architect accepted. The issue stays here through the merge and the retro beside it. |
-| `done` | the daemon when the checks pass, a person, or the architect that owns a child whose pull request has not merged | Finished: its last open pull request merged and the checks of the issue passed, with its production check where your project runs one ([Merge](#merge)), or a person closed it, or, for a child whose pull request has not merged, the architect that owns it closed it because its work is done, folded into another issue or no longer needed. The tree lingers, then closes. |
+| `in_progress` | the daemon, when it starts a `todo` issue | Admitted: the architect is writing the spec or waiting for your approval, or a step of the issue's task runs. The daemon writes no `testing`, `needs_review` or `retro` for a later phase or step, so the status stays `in_progress` through the run unless someone else changes it: the issue's **Steps** tab shows which step runs, and `legion state --json` shows the phase the daemon records for the issue (`planning`, `implementing`, `testing`, `reviewing`, `verifying` and the rest). A head that conflicts with its base moves no phase: until every step of the task has run the implementer merges the base forward, and then the merger does when it merges. |
+| `testing`, `needs_review`, `retro` | a person or a session, never the daemon | On a running issue the status stands, and the run goes on in the phase the issue stands in. |
+| `done` | Dispatch's verified close, a person, or the architect that owns a child | Finished: Dispatch's verified close closed it, which the daemon asks once its last open pull request merged and the checks of the issue passed, with its production check where your project runs one ([Merge](#merge)), or when its architect calls `close_root`; or a person closed it; or the architect that owns a child closed the child because its work is done, folded into another issue or no longer needed. The tree lingers, then closes. |

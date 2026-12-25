@@ -34,7 +34,6 @@
 ["TestAClaimWhoseLaunchInstallsNoPluginIsServedOnItsOldContract"]	300
 ["TestAClaimWithACauseAndNoSentenceCarriesNoRecord"]	300
 ["TestACloseOfARetiredRootStillAsksWhetherAWorkflowIssueBacksTheTree"]	300
-["TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt"]	300
 ["TestAClosedWorkersRetiredClaimStillRefusesAndStopsNothing"]	300
 ["TestAClosingCheckReportWithNoDispatchPositionRecordsNothing"]	300
 ["TestACompactionASuspensionHeldOverItEndedSaysTheClaimWasNotGivenBack"]	300
@@ -156,7 +155,6 @@
 ["TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead"]	300
 ["TestAHeldStepTaskBacksOnlyTheRunningStepsRole"]	300
 ["TestAKeptSubmittedReviewDecidesOnceItsSidePullRequestIsRecorded"]	300
-["TestAKeyCommittedWithNoStatusChangeKeepsTheSetBack"]	300
 ["TestAKeyedClaimCompletesTheStepOfItsOtherRoleAsThatRole"]	300
 ["TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType"]	300
 ["TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry"]	300
@@ -191,7 +189,6 @@
 ["TestAMergersRetryAfterTheNextChangeStartedIsRefusedNamingBothGenerations"]	300
 ["TestAMergersRetryOfACompletionAcceptedInMergingKeepsTheNoTaskRefusal"]	300
 ["TestAMergersThirdSendAfterARecordedRetryOfAMergingCompletionKeepsTheNoTaskRefusal"]	300
-["TestAMessageBetweenTheReadAndTheRepeatChangesNothingAKeySettles"]	300
 ["TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns"]	300
 ["TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes"]	300
 ["TestANamedCheckReportRefusesPhaseOnlyFields"]	300
@@ -233,8 +230,6 @@
 ["TestARefusedOwnStatusWriteLeavesNoAsker"]	300
 ["TestARefusedRouteLeavesAnInFlightWriteUnfenced"]	300
 ["TestARefusedRouteRetriesAFailedFenceWithoutLosingTheHeldAsker"]	300
-["TestARefusedSignOffLeavesAPersonsLaterCloseInDispatch"]	300
-["TestARefusedSignOffWritesBackOverAnEventThatKeptItsStatus"]	300
 ["TestARefusedSpawnDoesNotRetireTheClaimAnotherSpawnLaunched"]	300
 ["TestARefusedStartsClaimOwesNothing"]	300
 ["TestARefusedTurnsMessageWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored"]	300
@@ -288,11 +283,6 @@
 ["TestASessionTheDaemonLeavesBehindHasItsClaimReleasedOnEveryRoute"]	300
 ["TestASetStatusAtASequenceNotTheIssuesLastSeqIsRefusedIssueChanged"]	300
 ["TestASetStatusWithNoSequenceWritesNothing"]	300
-["TestASignOffBeforeAnotherStepWritesNothingAhead"]	300
-["TestASignOffRefusedAfterAnotherMoveWritesBackTheStatusItReplaced"]	300
-["TestASignOffRefusedInPlaceWritesBackTheStatusItReplaced"]	300
-["TestASignOffThatLosesToAnotherLeavesTheAcceptanceInDispatch"]	300
-["TestASignOffWhoseCallerWentAwayAfterItsWriteFinishesTheAct"]	300
 ["TestAStaleCompletionDoesNotTakeTheNewRunsKey"]	300
 ["TestAStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn"]	300
 ["TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases"]	300
@@ -349,19 +339,7 @@
 ["TestAgentActionsRefuseAnAmbiguousRoleAndNameTheClaims"]	300
 ["TestAgentDoorReleasesItsClaimPin"]	300
 ["TestAmbiguousAttestationFailureRecordsNothingAndCorrectedReportApplies"]	300
-["TestAnAcceptanceDeletesItsSetBackWhereDispatchRefusedTheWrite"]	300
-["TestAnAcceptanceIsWrittenInDispatchBeforeItsFact"]	300
-["TestAnAcceptanceKeyFitsDispatchsBound"]	300
-["TestAnAcceptanceQueuesItsSetBackBeforeItsWrite"]	300
-["TestAnAcceptanceRecordsItsRequestWithNoAsker"]	300
 ["TestAnAcceptanceTheRequestFenceRefusesWritesNothing"]	300
-["TestAnAcceptanceWhoseAnswerWasLostIsSentAgainUnderItsKey"]	300
-["TestAnAcceptanceWhoseFactDoesNotTakeWritesTheStatusBack"]	300
-["TestAnAcceptanceWriteRefusedWithNoCodeAnswersDispatchFailed"]	300
-["TestAnAcceptanceWritesAtANewReadOverAnEventThatKeptTheStatus"]	300
-["TestAnAcceptanceWritesNothingOverAPersonsMoveSinceItsRead"]	300
-["TestAnAcceptanceWritesNothingOverAPersonsMoveTheDaemonHasNotTaken"]	300
-["TestAnArchitectClosesItsAdmittedRoot"]	300
 ["TestAnArchitectOfTheTreeAssignsItsReviewerAPullRequest"]	300
 ["TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt"]	300
 ["TestAnArchitectsCloseIsRefusedForWhatItsPostHolds"]	300
@@ -401,7 +379,6 @@
 ["TestAnOperatorsTaskLeavesTheRunTheClaimIsServing"]	300
 ["TestAnOwnersGiveOverAnEarlierOwnersVersionIsStoredAndRuns"]	300
 ["TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore"]	300
-["TestAnUnechoedRefusalIsNoVerdictOnTheRequest"]	300
 ["TestAnUnknownReviewCreateWaitsBeforePostingAgain"]	300
 ["TestAnUnknownTokenIsRefusedWithOrWithoutAController"]	300
 ["TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus"]	300
@@ -461,7 +438,6 @@
 ["TestClaimRoutesRefuseABodyTheyDoNotRead"]	300
 ["TestClaimViewCarriesTheSendFailures"]	300
 ["TestClaimsListPodUpdateLine"]	300
-["TestCloseRootAnswersAChecksRefusalWith409"]	300
 ["TestCloseWaitsNarrowsToMergingAndAtWorkBelowItsContract"]	300
 ["TestControllerCredentialResponseGolden"]	300
 ["TestControllerGitHubCredential"]	300
@@ -763,8 +739,6 @@
 ["TestTheClaimedRecordRefusesAnIncompleteSnapshot"]	300
 ["TestTheClaimedRecordUsesTheCompletionsTaskStanding"]	300
 ["TestTheClaimsSecretReportsEveryTurnAndARunOfRefusalsFailsNoClaim"]	300
-["TestTheCloseOfAHeldRootCarriesWhatGitHubShowsOfItsBranches"]	300
-["TestTheCloseOfAHeldRootIsRefusedWhereGitHubDoesNotAnswer"]	300
 ["TestTheCloseWaitNamesEachPullRequestThatHoldsItFromTheEntryOn"]	300
 ["TestTheCompletionHookIsToldTheCompletingTask"]	300
 ["TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows"]	300
@@ -860,7 +834,6 @@
 ["TestTheRecordRouteAnswersACallerNoPodClaims"]	300
 ["TestTheRecordRouteRefusesAnIssueItHoldsNoRecordFor"]	300
 ["TestTheRecordedSessionRegisteringAgainIsReissuedASecret"]	300
-["TestTheRecordsRefusalOfAHeldRootComesBeforeTheReadOfItsBranches"]	300
 ["TestTheRefusalOfAnOlderRetroNamesItsTaskAfterTheNextGenerationRuns"]	300
 ["TestTheRegisteredControllerMintsControllerGrants"]	300
 ["TestTheReleaseNamesRouteFreesOnlyWhatTheBrokerCarriesNothingOf"]	300
@@ -874,7 +847,6 @@
 ["TestTheRetrosAgentGivesTheRating"]	300
 ["TestTheRetrosOwnTurnRunningAtTheCloseReportsTheRetroTheCloseKept"]	300
 ["TestTheRoleWorkingASignedOffRootCanMoveItBack"]	300
-["TestTheRootRequiredRefusalNamesTheStatusWrite"]	300
 ["TestTheRoutesOwnWriteSaysWhoAsked"]	300
 ["TestTheRunAClaimServesSurvivesARestart"]	300
 ["TestTheSettingsCarryThePlanOfAVariant"]	300

@@ -275,6 +275,7 @@ func stepRoles(steps []record.PlanStep) string {
 
 func (r *stepRecordsRig) waitLingerEnded(generation uint64) {
 	r.t.Helper()
+	r.closeAsAPerson(r.key)
 	event := fmt.Sprintf("linger:%s:%d", r.key, generation)
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the end of the linger of "+r.key, func() bool {
 		var applied int

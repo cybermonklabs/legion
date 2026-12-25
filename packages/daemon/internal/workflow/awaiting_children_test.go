@@ -303,17 +303,11 @@ func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T
 	const sentence = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 		"once it has the legion label, and its own architect or a person moves it."
 	open := []record.OpenChild{{Key: "OTHR-9", Status: "todo"}, {Key: cwChild, Status: "backlog"}}
-	held := acceptanceHold{code: signOffChildOpen, names: openChildNames(open)}
-	closeRoot, closeRefused := held.refusal(cwParent)
-	if !closeRefused || closeRoot.Refusal == nil {
-		t.Fatalf("the close over open children = %+v, want it refused", closeRoot)
-	}
 	for name, text := range map[string]string{
 		"children-first": ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: open}).Reason,
 		"awaiting_children": awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing", Open: open},
 			todaysWalk().childrenReturn(phase.Reviewing)).Reason,
 		"sign-off refusal": signOffOpenChildRefusal(t, cwParent, open),
-		"close refusal":    closeRoot.Refusal.Message,
 	} {
 		if got := strings.Count(text, sentence); got != 1 {
 			t.Errorf("the %s text says %q %d times, want once: %q", name, sentence, got, text)

@@ -192,3 +192,31 @@ func TestACloseRootKeepsTheTreeThroughAdmissionUntilDispatchClosesIt(t *testing.
 		}
 	}
 }
+
+func TestNoOutboxFinishWritesTheRecordsDispatchStatus(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	const key = "LEGION-208"
+	putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: key, Title: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "todo",
+		Rank: "U", HandedOver: true, LastDispatchSeq: 1})
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, key, record.OrdinaryStatusWrite("in_progress", "todo", ""), time.Now()))
+	client := &outboxDispatch{issue: dispatch.Issue{Key: key, Status: "todo", LastSeq: 1}}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger(), issueLocks: &issuelock.Locks{},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+
+	if err := runner.RunOnce(context.Background()); err != nil {
+		t.Fatalf("drain the outbox: %v", err)
+	}
+
+	if want := []string{"in_progress"}; !slices.Equal(client.statuses, want) {
+		t.Fatalf("Dispatch was written %v, want the start's %v", client.statuses, want)
+	}
+	if got := outboxRows(t, pool); got != 0 {
+		t.Fatalf("outbox rows after the write = %d, want the row finished", got)
+	}
+	if got := readIssue(t, pool, key); got == nil || got.Status != "in_progress" || got.DispatchStatus != "todo" || got.LastDispatchSeq != 1 {
+		t.Fatalf("the record = %+v, want status in_progress and the todo Dispatch last told the daemon at 1: the write's own event records it", got)
+	}
+}

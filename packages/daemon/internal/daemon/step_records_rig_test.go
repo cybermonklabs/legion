@@ -648,6 +648,41 @@ func (r *stepRecordsRig) merge() {
 	}
 	r.publishMergeOf(number, r.key, head, "main")
 	r.waitPhaseOf(r.key, phase.Verifying, phase.Done)
+	if r.d.state().Issues[r.key].Phase == phase.Done {
+		r.closeAsAPerson(r.key)
+	}
+}
+
+const (
+	closeRefusedLine  = "outbox close request refused by Dispatch; its architect is told"
+	closeAnsweredLine = "outbox close request answered: Dispatch closed the issue, and the daemon takes the close from its event"
+)
+
+func (r *stepRecordsRig) closeAsAPerson(issue string) {
+	t := r.t
+	t.Helper()
+	var shown struct {
+		Status string `json:"status"`
+	}
+	asked := false
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the daemon's request of Dispatch's verified close of "+issue, func() bool {
+		for _, msg := range []string{closeRefusedLine, closeAnsweredLine} {
+			for _, line := range loggedMessages(t, r.logs.String(), msg) {
+				if line["issue"] == issue {
+					asked = true
+				}
+			}
+		}
+		return asked || r.personRead("/api/v1/issues/"+issue, &shown) == nil && shown.Status == record.DoneStatus
+	})
+	if err := r.personRead("/api/v1/issues/"+issue, &shown); err != nil {
+		t.Fatalf("read %s from Dispatch: %v", issue, err)
+	}
+	if shown.Status != record.DoneStatus {
+		var moved createdIssue
+		r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": record.DoneStatus}, http.StatusOK, &moved)
+		r.relayIssueEvent(issue, record.DoneStatus, "issue.closed", moved)
+	}
 }
 
 func (r *stepRecordsRig) waitPhase(want phase.Phase) {

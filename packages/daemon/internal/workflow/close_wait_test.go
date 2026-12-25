@@ -262,7 +262,7 @@ func dispatchClosed(t *testing.T, pool *pgxpool.Pool, apply func(id string, fact
 		parent = *issue.Parent
 	}
 	seq := issue.LastDispatchSeq + 1
-	apply(fmt.Sprintf("dispatch-closed-%s-%d", key, seq), intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.closed", Status: record.DoneStatus,
+	apply(fmt.Sprintf("dispatch-closed-%s-%d-%d", key, issue.Generation, seq), intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.closed", Status: record.DoneStatus,
 		Title: issue.Title, Parent: parent, Rank: issue.Rank, ResolvedRepo: issue.Repo, HandedOver: issue.HandedOver, DaemonActor: true})
 }
 
@@ -326,9 +326,6 @@ func TestAMergeInMergingDoesNotCloseWhileACheckHasNoPass(t *testing.T) {
 	rig.enteredVerifying(waitRoot, waitRootNumber, waitRootMerge, headOne)
 	if got := slottedIssues(t, rig.pool); len(got) != 0 {
 		t.Fatalf("slots = %v, want none: verifying holds no slot", got)
-	}
-	if got := rig.statusWrites(waitRoot, "testing"); got != 1 || rig.firstID(waitRoot, "dispatch_status", "observedStatus", "retro") == 0 {
-		t.Fatalf("the testing write is not one written over retro")
 	}
 
 	rig.seedCheck(waitRoot, waitGeneration, waitRootMerge, record.CheckRecorded)
@@ -403,6 +400,9 @@ func closedOnChecks(t *testing.T, rig *waitRig, issue string) {
 	publish, done := lastID(t, rig, issue, "close_wait_publish"), rig.firstID(issue, "dispatch_status", "status", "done")
 	if publish == 0 || done == 0 || publish > done {
 		t.Fatalf("close-wait.md's last row %d and the close request %d, want the document's row first", publish, done)
+	}
+	if rig.issue(asked.Tree).Lingers() {
+		return
 	}
 	rig.dispatchCloses(issue)
 	rig.stands(issue, phase.Done, "done")

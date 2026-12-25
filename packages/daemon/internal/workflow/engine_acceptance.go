@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -28,58 +27,9 @@ const (
 	signOffChildOpen       = "SIGNOFF_CHILD_OPEN"
 )
 
-type acceptanceHold struct {
-	code  string
-	names string
-}
-
-const (
-	beneathHolding   = "these issues beneath it are still in the workflow"
-	openChildHolding = "these Dispatch children of it are open"
-)
-
-const ownTreeChildMover = "A child that runs as a tree of its own is moved by its own architect or a person."
-
 type architectAct string
 
-const (
-	actCloseRoot architectAct = "close_root"
-	actStopTask  architectAct = "stop_task"
-)
-
-type holdTexts struct {
-	close string
-}
-
-func (h acceptanceHold) refusal(key string) (intake.Result, bool) {
-	if h.code == "" {
-		return intake.Result{}, false
-	}
-	text := acceptanceHolds[h.code].close
-	if text == "" {
-		return refused(h.code, fmt.Sprintf("%s is held by %s, which names %s, so this %s changed nothing", key, h.code, h.names, actCloseRoot)), true
-	}
-	return refused(h.code, fmt.Sprintf(text, key, h.names)), true
-}
-
-func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (acceptanceHold, error) {
-	members, err := e.treeMembers(ctx, tx, issue)
-	if err != nil {
-		return acceptanceHold{}, err
-	}
-	return e.acceptanceHeldOver(ctx, tx, issue, members)
-}
-
-func (e *Engine) acceptanceHeldOver(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) (acceptanceHold, error) {
-	if open := record.WorkBeneath(issue, members); len(open) > 0 {
-		return acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(open, ", ")}, nil
-	}
-	children, err := e.childrenOpen(ctx, tx, issue, members)
-	if err != nil || len(children) == 0 {
-		return acceptanceHold{}, err
-	}
-	return acceptanceHold{code: signOffChildOpen, names: openChildNames(children)}, nil
-}
+const actStopTask architectAct = "stop_task"
 
 func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) ([]record.OpenChild, error) {
 	mirrored, err := e.store.DispatchChildren(ctx, tx, []string{issue.Key})

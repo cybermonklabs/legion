@@ -45,6 +45,7 @@ func TestAPullRequestLinkedInVerifyingHoldsTheClose(t *testing.T) {
 			name: "its link removed",
 			release: func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key string) {
 				mustSpend(t, "the removal of the link of "+linkedPR, apply("unlinked-6990", linkEvent(t, pool, key, "", 3)))
+				closeAskedThenClosed(t, pool, apply, key)
 				if got := storedIssue(t, pool, key); got.Phase != phase.Done || got.Status != "done" {
 					t.Fatalf("after the removal of the link of %s %s stands in %s at %s, want done: the read of its checks passed", linkedPR, key, got.Phase, got.Status)
 				}
@@ -62,6 +63,7 @@ func TestAPullRequestLinkedInVerifyingHoldsTheClose(t *testing.T) {
 				mustSpend(t, "the read of the checks after the merge of "+linkedPR, apply("close-read-after-6990", intake.CloseChecksRead{Issue: key,
 					Generation: storedIssue(t, pool, key).Generation, ReadAt: wait.Entered.Add(time.Second),
 					Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}))
+				closeAskedThenClosed(t, pool, apply, key)
 				if got := storedIssue(t, pool, key); got.Phase != phase.Done || got.Status != "done" {
 					t.Fatalf("after the merge of %s and the read of its checks %s stands in %s at %s, want done", linkedPR, key, got.Phase, got.Status)
 				}

@@ -2248,7 +2248,7 @@ These arrive as comments on the Dispatch issue:
   failed on itself, have the implementer fix code that is at fault, or leave it to GitHub, which
   holds the merge under the base branch's own required checks.
 - **A review round that no review decides.** Legion's reviewer must approve the head or request
-  changes; a plain comment leaves the issue in `needs_review`, and the architect asks the reviewer
+  changes; a plain comment leaves the round open, and the architect asks the reviewer
   for the decision. Only the review App or an account with write access to the repository decides a
   round, so an approval or request for changes from anyone else leaves it undecided too. A review
   from the review App decides a round only when it is the reviewer's own: the reviewer submits it
@@ -2266,7 +2266,7 @@ These arrive as comments on the Dispatch issue:
   architect's), is nobody's and decides nothing; the remedy is the reviewer's own review through
   `submit_review`. A person's review decides by its webhook on the `commit_id`
   that event carried. A person's
-  approval leaves the issue in `needs_review` until the reviewer completes its round, since an
+  approval waits until the reviewer completes its round, since an
   agent can approve on a person's account: a review the reviewer submits after it decides the
   round instead, and the reviewer's completion at the approved head with no review of its own ends
   the round on the person's approval. A completion at another head, or at none, leaves the round
@@ -2524,8 +2524,9 @@ moment of the move, which `legion state --json` also shows on the issue as `repo
 
 Dispatch alone commits an issue's status. A status that a session or a person writes on a running
 issue stands; one that takes the issue out of the workflow (`done`, `backlog`, `icebox` or `triage`)
-stops the tree. The daemon writes `in_progress` when it starts an issue and asks Dispatch's verified
-close when the issue's work is done; it writes no other status and sets none back.
+stops the tree. The daemon writes `in_progress` when it starts a `todo` issue and asks Dispatch's
+verified close when the issue's work is done; it writes no `testing`, `needs_review` or `retro` and
+sets no status back.
 
 When the daemon's own status writes to Dispatch are failing, `legion state` says so on its
 `pending Dispatch status writes` line:
@@ -3228,9 +3229,9 @@ tells nothing: that completion decides the issue.
   `applied` or below, and a view below it or with no sequence, would set the issue back to what
   Dispatch said before. So intake gave an event to every handler marked outdated. The copy of
   Dispatch's issues refused the older reading by its own sequence checks; the workflow still
-  retired the status set-backs the event supersedes and took its cue for the steps that wait on
-  the issue; admission still observed it for the rank (at most one more rank read) and applied
-  the preparation's fresh re-reads of queued roots' chains. Neither recorded a child or a root,
+  took its cue for the steps that wait on the issue; admission still observed it for the rank
+  (at most one more rank read) and applied the preparation's fresh re-reads of queued roots'
+  chains. Neither recorded a child or a root,
   queued a handover or woke anybody. A view reached no handler. The message was acknowledged or,
   on a replay, the give-up closed as applied. Two sources are common. The daemon's own status
   write of an unrecorded issue, such as the controller's `set_status` to backlog or icebox,

@@ -149,11 +149,16 @@ func TestAnAcceptanceTheRequestFenceRefusesWritesNothing(t *testing.T) {
 		t.Fatalf("put LEGION-208 on generation 1: %v", err)
 	}
 	var moved atomic.Bool
-	judge := judgedThen{AcceptanceJudge: engine, then: func(ctx context.Context, issue string) {
+	judge := judgedThen{AcceptanceJudge: engine, then: func(_ context.Context, issue string) {
 		if moved.Swap(true) {
 			return
 		}
-		if _, err := h.store.Pool().Exec(ctx, "update issues set generation = generation + 1 where key = $1", issue); err != nil {
+		done := make(chan error, 1)
+		go func() {
+			_, err := h.store.Pool().Exec(context.Background(), "update issues set generation = generation + 1 where key = $1", issue)
+			done <- err
+		}()
+		if err := testwait.Receive(t, "the move of "+issue+" to its next generation", done); err != nil {
 			t.Errorf("move %s to its next generation: %v", issue, err)
 		}
 	}}

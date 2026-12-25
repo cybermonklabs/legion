@@ -476,6 +476,11 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.putPlan(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/plans/"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/attestations/"):
 		b.putAttestation(key, req, w)
+	case (req.Method == http.MethodPut || req.Method == http.MethodDelete) && key != "" &&
+		strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") && strings.Contains(path, "/launches/"):
+		_, _ = io.WriteString(w, `{}`)
+	case req.Method == http.MethodGet && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") && strings.HasSuffix(path, "/report"):
+		answerRefusal(w, http.StatusNotFound, "RUN_REPORT_NOT_FOUND", "no report was submitted for this run")
 	default:
 		b.t.Errorf("Dispatch request = %s %s", req.Method, path)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)

@@ -1829,6 +1829,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		_, err := client.RequestClose(ctx, issueKey, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: issue.LastSeq})
 		return err
 	})
+	call("ReadCloseState", true, func() error { _, err := client.ReadCloseState(ctx, issueKey); return err })
 	return writes
 }
 

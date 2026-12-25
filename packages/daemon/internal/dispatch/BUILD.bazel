@@ -102,15 +102,6 @@ exports_files(
 )
 
 # keep
-exports_files(
-    [
-    ],
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
-    ],
-)
-
-# keep
 filegroup(
     name = "files_testdata_resolved_any",
     srcs = glob(["testdata/resolved/*"]),

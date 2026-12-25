@@ -94,21 +94,6 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	t.Run("a/the owning architect's done on a merged child", func(t *testing.T) {
-		t.Parallel()
-		rig := newWaitRig(t, "")
-		rig.seedRoot(phase.Implementing, "in_progress")
-		rig.seedChild(waitChild, phase.Merging, "retro")
-		seedArchitectClaim(t, rig.pool, waitRoot)
-		rig.mergeChild()
-		rig.read(waitChild, answerOf(waitChild, nil, noResult("c-child", waitChildMerge)))
-		rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
-			ActorSession: "session-architect"})
-		holdsItsWait(t, rig, waitChild)
-		rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
-		closedOnChecks(t, rig, waitChild)
-	})
-
 	t.Run("a/the close of a lingering tree's member", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
@@ -246,18 +231,19 @@ func seedLingeringWaitRoot(t *testing.T, rig *waitRig) {
 }
 
 var closeDoorSites = map[string]string{
-	"judgeClose: judgeCloseNoting":                              "a: common close judge",
-	"waitNamesDefects: judgeCloseNoting":                        "a: judge reached after a defect withdrawal",
-	"judgeCloseNoting: closeOnChecks":                           "a: judge found no outstanding terms",
-	"closeOnChecks: TriggerChecksPassed":                        "a: select and apply the verifying-to-done row",
-	"closeOnChecks: closeLingeringMember":                       "a: publish the checked close in a lingering tree",
-	"closeLingeringMember: TriggerChecksPassed":                 "a: select the verifying-to-done row for a lingering tree member",
-	"closeLingeringMember: endTasks(row.To, record.DoneStatus)": "a: end the member's tasks with that row's close",
-	"TableOf: TriggerChecksPassed":                              "a: the only row out of verifying",
-	"arrive: moveTask(to, state)":                               "a: apply a checked close or finish a step of a line with no merge",
-	"putScopeAt: OwnState = record.IssueStateNone":              "n: leave an open next change to its judge",
-	"putScopeAt: OwnState = record.IssueVerifying":              "n: the last non-merging task finished after another task merged",
-	"takeMerge: moveTask(row.To, record.TaskDone)":              "n: taken merge enters verifying in a lingering tree",
+	"judgeClose: judgeCloseNoting":                                                     "a: common close judge",
+	"waitNamesDefects: judgeCloseNoting":                                               "a: judge reached after a defect withdrawal",
+	"judgeCloseNoting: closeOnChecks":                                                  "a: judge found no outstanding terms",
+	"closeOnChecks: TriggerChecksPassed":                                               "a: select and apply the verifying-to-done row",
+	"closeOnChecks: moveTask(phase.Done, leaveState(waiting.walk, record.DoneStatus))": "a: end the tasks that wait for the verifying at the checked close",
+	"closeOnChecks: closeLingeringMember":                                              "a: publish the checked close in a lingering tree",
+	"closeLingeringMember: TriggerChecksPassed":                                        "a: select the verifying-to-done row for a lingering tree member",
+	"closeLingeringMember: endTasks(row.To, record.DoneStatus)":                        "a: end the member's tasks with that row's close",
+	"TableOf: TriggerChecksPassed":                                                     "a: the only row out of verifying",
+	"arrive: moveTask(to, state)":                                                      "a: apply a checked close or finish a step of a line with no merge",
+	"putScopeAt: OwnState = record.IssueStateNone":                                     "n: leave an open next change to its judge",
+	"putScopeAt: OwnState = record.IssueVerifying":                                     "n: the last non-merging task finished after another task merged",
+	"takeMerge: moveTask(row.To, record.TaskDone)":                                     "n: taken merge enters verifying in a lingering tree",
 
 	"moveTask: MoveTask(state)":                                 "stored task move from the engine",
 	"putStanding: PutStanding":                                  "persist the phase selected by the engine",
@@ -266,7 +252,7 @@ var closeDoorSites = map[string]string{
 	"workflowcore.Save: WriteIssue":                             "clear an owed merger completion without completing a task",
 	"workflowcore.saveTasks: MoveTask(recordState(task.State))": "persist the core's task move before Save derives the issue standing",
 
-	"dispatchIssue: leave(fact.Status)":                         "b: after the writer and wait checks",
+	"dispatchIssue: leave(fact.Status)":                         "b: after the writer and wait checks, for a status another wrote and for the close the daemon asked for",
 	"leaveSteps: endTaskWithLeave":                              "b: end a child's task",
 	"beginLinger: endTaskWithLeave":                             "b: end the root's task",
 	"leaveUnderOperator: endTaskWithLeave":                      "b: leave a root of the operator's tree",
@@ -336,14 +322,17 @@ func (e *Engine) plantedClose(ctx context.Context, tx pgx.Tx, s TaskScope) error
 			t.Fatalf("unclassified writes of the planted door = %q, want %q", unclassified, want)
 		}
 	})
-	t.Run("control: a second dispatch leave cannot reuse the existing classification", func(t *testing.T) {
+	t.Run("control: a third dispatch leave cannot reuse the existing classifications", func(t *testing.T) {
 		t.Parallel()
 		planted := doneSites(t, map[string]string{"engine_dispatch.go": `package workflow
 func (e *Engine) dispatchIssue() error {
 	if bypass {
 		return e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
 	}
-	e.closeWaitDoor(ctx, tx, *issue, fact)
+	if !ownClose {
+		return e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
+	}
+	e.sessionStatusWrite(ctx, tx, *issue, fact)
 	return e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
 }`})
 		unclassified, _ := classifySites(planted)
@@ -373,6 +362,7 @@ func classifySites(sites []string) (unclassified, stale []string) {
 	}
 	unused["closeOnChecks: TriggerChecksPassed"]++
 	unused["moveTask: OwnState = own"]++
+	unused["dispatchIssue: leave(fact.Status)"]++
 	for _, site := range sites {
 		if unused[site] == 0 {
 			unclassified = append(unclassified, site)

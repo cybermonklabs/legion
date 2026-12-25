@@ -282,9 +282,6 @@ func (r *rigDaemon) closeMergedForRetro() {
 func (r *rigDaemon) enterMomentChild(file rigWorldFile, person func(method, path string, body any, want int, into any)) {
 	r.t.Helper()
 	if file.Child != nil {
-		testwait.Eventually(r.t, "Dispatch shows the root's retro status", func() bool {
-			return r.dispatchIssue(r.key).Status == "retro"
-		})
 		first := stepPhase(r.t, file.Steps[0])
 		r.moveMomentIssue(file.Child.Issue, "todo", "in_progress", first)
 		r.childStarted = true

@@ -97,10 +97,15 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 				return intake.Result{}, err
 			}
 		}
-		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
+		ownClose := fact.Status == record.DoneStatus && fact.DaemonActor
+		drop := e.store.DropStatusWrites
+		if ownClose {
+			drop = e.store.DropStatusWritesBesideClose
+		}
+		if err := drop(ctx, tx, issue.Key); err != nil {
 			return intake.Result{}, err
 		}
-		if fact.Status == record.DoneStatus {
+		if fact.Status == record.DoneStatus && !ownClose {
 			switch {
 			case issue.Phase == phase.Verifying || record.OnNextChange(*issue):
 				if err := e.personClosedPast(ctx, tx, issue, fact.DispatchUser()); err != nil {
@@ -115,12 +120,21 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 				return intake.Result{}, nil
 			}
 		}
+		if !ownClose {
+			return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
+		}
 		left := *issue
-		if fact.Status == record.DoneStatus {
-			left.Status = fact.Status
-			if err := e.WriteIssue(ctx, tx, left); err != nil {
+		left.Status = fact.Status
+		if lingers, err := e.closedInLinger(ctx, tx, left); err != nil || lingers {
+			if err != nil {
 				return intake.Result{}, err
 			}
+			e.logOnCommit(ctx, "workflow: Dispatch closed a lingering tree's member that closed on its checks; it already ended there",
+				"issue", issue.Key, "tree", issue.Tree, "sequence", fact.Seq)
+			return intake.Result{}, e.keepStatus(ctx, tx, left, fact)
+		}
+		if err := e.WriteIssue(ctx, tx, left); err != nil {
+			return intake.Result{}, err
 		}
 		return intake.Result{}, e.leave(ctx, tx, left, fact.Status, movedBy(fact))
 	}
@@ -140,6 +154,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 
 func runsNextChange(issue record.Issue) bool {
 	return record.OnNextChange(issue) && record.InWorkflow(issue) && issue.Phase != phase.Held && issue.Phase != phase.Verifying
+}
+
+func (e *Engine) closedInLinger(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if issue.Phase != phase.Done || issue.ClosedOnChecksAt == nil {
+		return false, nil
+	}
+	return record.TreeLingers(ctx, e.store, tx, issue.Tree)
 }
 
 func (e *Engine) keepNextChange(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {

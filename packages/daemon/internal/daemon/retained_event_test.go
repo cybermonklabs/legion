@@ -134,11 +134,11 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 				resolved = &repo
 			}
 			ack, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-300.issue.updated",
-				client.events.shelve(t, retainedIssueEnvelope(t, root.Key, 102, 2, "backlog", map[string]string{"kind": "session", "id": "outside-session"}, resolved)))
+				client.events.shelve(t, retainedIssueEnvelope(t, root.Key, 102, 2, "needs_review", map[string]string{"kind": "session", "id": "outside-session"}, resolved)))
 			if err != nil {
 				t.Fatal(err)
 			}
-			reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{{Key: root.Key, Title: root.Title, Rank: "A", Status: "backlog", LastSeq: 2, HandedOver: true,
+			reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{{Key: root.Key, Title: root.Title, Rank: "A", Status: "needs_review", LastSeq: 2, HandedOver: true,
 				ResolvedRepo: "acme/widgets"}}, int64(ack.Sequence), intake.DispatchConsumerPosition{})
 			if !admission.Held() {
 				t.Fatal("the boot summary is not held behind the retained event")
@@ -169,9 +169,11 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if got.Status != root.Status || got.Phase != root.Phase || got.LingerUntil != nil || got.Repo != "acme/widgets" {
-				t.Fatalf("after the session's backlog: status %s, phase %s, linger %v, repo %s; want the root running on acme/widgets",
-					got.Status, got.Phase, got.LingerUntil, got.Repo)
+			if got.Status != root.Status || got.Phase != root.Phase || got.LingerUntil != nil || got.Repo != "acme/widgets" ||
+				got.DispatchStatus != "needs_review" || got.LastDispatchSeq != 2 {
+				t.Fatalf("after the session's needs_review: status %s, phase %s, linger %v, repo %s, Dispatch's %s at %d; "+
+					"want the root running on acme/widgets with the session's needs_review kept at 2",
+					got.Status, got.Phase, got.LingerUntil, got.Repo, got.DispatchStatus, got.LastDispatchSeq)
 			}
 			if reads := client.readCount(); reads != 0 {
 				t.Fatalf("Dispatch was read %d times for a recorded issue, want none", reads)

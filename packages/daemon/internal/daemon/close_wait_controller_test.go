@@ -150,10 +150,9 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			t.Fatalf("the daemon stored no GitHub merge time for %s", issue)
 		}
 		r.awaitCloseRead(issue, "the merge", mergedAt, noResultAtMerge(doneByChecksCheck, commit))
-		testwait.Eventually(t, "Dispatch to mark the merged issue testing", func() bool {
-			status, err := r.dispatchStatus(issue)
-			return err == nil && status == "testing"
-		})
+		if status, err := r.dispatchStatus(issue); err != nil || status != "in_progress" {
+			t.Fatalf("Dispatch's status of %s after its merge = %q (%v), want in_progress, the admission's write: the daemon writes no testing", issue, status, err)
+		}
 		return row.Merge.MergedAt
 	}
 	mAt := merge(m, doneByChecksPull, stepRecordsHead, doneByChecksMergeCommit)
@@ -333,10 +332,8 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, status := range statuses {
-			if status != "testing" {
-				t.Errorf("%s: the daemon queued the Dispatch status %q for %s while it waited, want testing", when, status, m)
-			}
+		if len(statuses) != 0 {
+			t.Errorf("%s: the daemon queued the Dispatch statuses %q for %s while it waited, want none", when, statuses, m)
 		}
 		r.notices.mu.Lock()
 		messages := slices.Clone(r.notices.accepted[messageMark:])
@@ -397,8 +394,8 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			t.Errorf("day %d: unowned release candidates = %v, %v; want %s included: %t", day, candidates, err, m, unowned)
 		}
 		r.awaitCloseRead(m, fmt.Sprintf("the day %d tick", day), at, noResultAtMerge(doneByChecksCheck, doneByChecksMergeCommit))
-		if status, err := r.dispatchStatus(m); err != nil || status != "testing" {
-			t.Errorf("day %d: Dispatch status of %s = %q, %v; want testing", day, m, status, err)
+		if status, err := r.dispatchStatus(m); err != nil || status != "in_progress" {
+			t.Errorf("day %d: Dispatch status of %s = %q, %v; want in_progress, the admission's write", day, m, status, err)
 		}
 		state := r.d.state()
 		if !slices.ContainsFunc(state.Admission.Held, func(held record.HeldIssue) bool {
@@ -449,10 +446,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			bringDue(n, "close_read", "close_wait_publish", "notice")
 			r.awaitIssue(n, "the pass after one day and ten minutes", inPhase(phase.Done))
 			bringDue(n, "close_wait_publish", "dispatch_status", "notice")
-			testwait.Eventually(t, "Dispatch to show the issue with the pass as done", func() bool {
-				status, err := r.dispatchStatus(n)
-				return err == nil && status == "done"
-			})
+			r.closeAsAPerson(n)
 			t.Logf("%s closed after Dispatch recorded its pass: %s", n, result)
 		}
 	}
