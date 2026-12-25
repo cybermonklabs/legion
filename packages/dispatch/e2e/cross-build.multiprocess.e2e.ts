@@ -3728,7 +3728,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
     expect(
       keptRun,
       `${builds.b}'s page kept something it typed after the delete, so what doc_updates holds of it judges something`
-    ).toBeGreaterThan(beforeDelete);
+    ).toBeGreaterThan(beforeDelete + 1_000_000);
     expect(
       storedRun,
       "doc_updates holds nothing that the page typed after the delete"
