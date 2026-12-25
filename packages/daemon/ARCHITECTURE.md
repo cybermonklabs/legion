@@ -29,7 +29,8 @@ The daemon is one pipeline, and each stage has one home:
 - `internal/issuelock` is taken before the project barrier every fact applies under (`internal/treelock`, through `store.TransactScoped`) and never while that barrier is held: an acceptance holds its issue's lock while its fact waits for the barrier.
 
 - One daemon serves a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
-  A second daemon on one state directory would take over the worker-stream socket, and `internal/issuelock` locks only within one process.
+  A second daemon on one state directory stops at `statelock.Acquire`, which takes that directory's lock file, and the worker-stream listener refuses a socket another listener still answers on.
+  Both matter because `internal/issuelock` locks only within one process.
   After the hold and the migrations, each boot takes its project's next leader epoch (`pg.Pool.TakeEpoch`), and each write's opening batch reads it under the gate's shared key: a write of an older epoch commits nothing, and its daemon exits with status 1, so a daemon that outlives its hold writes nothing after a newer boot.
   Only the migrations, the epoch take and the claim index build write without that gate.
 
