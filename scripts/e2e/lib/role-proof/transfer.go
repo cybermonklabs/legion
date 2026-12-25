@@ -684,10 +684,11 @@ func (g *generator) closure(mc *ssa.MakeClosure) []source {
 	return []source{{obj: g.bound(m, mc.Bindings[0].Type(), recv)}}
 }
 
+// bound is the method value of m on a receiver of type t, whose sources are recv. A receiver with
+// no source is a value made from none, such as &nats.Msg{}, not one the walk cannot see, which has
+// a source of its own, so the method value keeps its empty receiver and a call of it is judged by
+// that receiver, as a call of the method on the receiver itself is.
 func (g *generator) bound(m *types.Func, t types.Type, recv []source) *object {
-	if len(recv) == 0 {
-		return g.p.funcObj(m)
-	}
 	rn := g.p.newNode(t)
 	g.flowAll(recv, rn)
 	return g.p.obj(objKey{kind: objFunc, fn: m.Origin(), recv: rn})
