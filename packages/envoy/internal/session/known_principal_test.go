@@ -700,6 +700,67 @@ func TestKnownSessionsAnAdmissionKeepsAStoppedSessionsRecord(t *testing.T) {
 	}
 }
 
+func TestAClearOfAnExpiredRecordsPrincipalKeepsItsRegistrationKeyForTheNextAdmission(t *testing.T) {
+	t.Parallel()
+	const (
+		earlier, later = "ada@example.com", "grace@example.com"
+		key, hash      = "the-earlier-registrations-key", "the-earlier-registrations-proof-hash"
+	)
+	for _, row := range []struct {
+		name string
+		age  time.Duration
+	}{
+		{"a record past the retention", KnownSessionRetention + time.Hour},
+		{"control: a record inside the retention", time.Hour},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			clock := time.Now()
+			known := openKnown(t, func() time.Time { return clock })
+			ctx := testwait.Context(t)
+			const sessionID = "ses_cleared_key"
+			value, err := json.Marshal(KnownSession{SessionID: sessionID, Title: "the earlier registration's", Topics: []string{"notifications.team.earlier"},
+				LastSeen: clock.Add(-row.age).UnixMilli(), Principal: earlier, PrincipalRecorded: true, Scope: NewKnownScope(earlier, []string{"PUB"}),
+				KeyThumbprint: key, ProofHash: hash})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := known.watch().KV().Put(sessionID, value); err != nil {
+				t.Fatalf("write the earlier registration's record: %v", err)
+			}
+			admission, err := known.AdmitRegistration(ctx, sessionID, later, nil, nil)
+			if err != nil || !admission.ClearTried() {
+				t.Fatalf("admit the registration as %s: %v (clear tried %t); the row needs the earlier principal cleared", later, err, admission.ClearTried())
+			}
+			known.SetRegistrationWriteFault(func(context.Context, string) error { return errWriteRefused })
+			registered := KnownSession{SessionID: sessionID, Title: "the later registration's", Principal: later, KeyThumbprint: key, Scope: NewKnownScope(later, []string{"PUB"})}
+			if err := known.RecordRegistrationWithin(ctx, admission, registered, nil); err == nil {
+				t.Fatal("the later registration's record write landed; the row needs it to fail")
+			}
+			known.SetRegistrationWriteFault(nil)
+			next, err := known.AdmitRegistration(ctx, sessionID, later, nil, nil)
+			if err != nil {
+				t.Fatalf("admit the next registration: %v", err)
+			}
+			if gotKey, gotHash, issued := next.RegistrationKey("another-key", "", false); issued || gotKey != key || gotHash != hash {
+				t.Errorf("a registration presenting another key and no proof gets key %q, hash %q and a fresh proof %t; want the stored %q and %q and no proof", gotKey, gotHash, issued, key, hash)
+			}
+			entry, err := known.watch().KV().Get(sessionID)
+			if err != nil {
+				t.Fatalf("read the stored record: %v", err)
+			}
+			var stored KnownSession
+			if err := json.Unmarshal(entry.Value(), &stored); err != nil {
+				t.Fatalf("decode the stored record: %v", err)
+			}
+			if stored.KeyThumbprint != key || stored.ProofHash != hash || stored.LastSeen != clock.Add(-row.age).UnixMilli() {
+				t.Errorf("the cleared record stores key %q, hash %q and last_seen %d; want the earlier registration's %q, %q and %d: %s",
+					stored.KeyThumbprint, stored.ProofHash, stored.LastSeen, key, hash, clock.Add(-row.age).UnixMilli(), entry.Value())
+			}
+		})
+	}
+}
+
 func TestKnownSessionsARegistrationWritesNothingOverARecordWrittenSinceItsAdmission(t *testing.T) {
 	t.Parallel()
 	const (

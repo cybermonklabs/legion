@@ -200,7 +200,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 
 func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, stored bus.LeaderEntry, sent kvchunk.Sent) (uint64, error) {
 	kv, epoch := watcher.Handle()
-	held, err := s.readStored(ctx, knownHeld{kv: kv, epoch: epoch}, sessionID, stored)
+	held, err := readStored(ctx, knownHeld{kv: kv, epoch: epoch}, sessionID, stored)
 	switch {
 	case errors.Is(err, errKnownUndecodable):
 		return 0, fmt.Errorf("decode the record: %w", err)

@@ -1424,8 +1424,7 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 			writeBusUnavailable(w, err)
 			return
 		}
-		dirFilter := query.Get("dir")
-		titleFilter := query.Get("title")
+		filter := listFilter{dir: query.Get("dir"), title: query.Get("title")}
 		result := make([]listenerwire.SessionInfo, 0, len(entries))
 		scope, hold := edgeScopeOf(r, d.repositories), d.privateProjects.holdOf(r)
 		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBound(roleHolderReadTimeout))
@@ -1436,7 +1435,7 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 				writePrivateHoldError(w, err)
 				return
 			}
-			if hidden || !strings.Contains(entry.Dir, dirFilter) || !strings.Contains(entry.Title, titleFilter) {
+			if hidden || !filter.matches(entry.Dir, entry.Title) {
 				continue
 			}
 			shown, err := scope.showsConfirmed(ctx, sessions, entry.SessionID, entry.SessionEntry)
@@ -1460,7 +1459,7 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 			result = append(result, info)
 		}
 		if unresponsive && scope == nil {
-			if result, err = listedWithoutEntry(ctx, d, hold, held, withoutEntry(), entries, result, dirFilter, titleFilter); err != nil {
+			if result, err = listedWithoutEntry(ctx, d, hold, held, withoutEntry(), entries, result, filter); err != nil {
 				writeListedWithoutEntryError(w, err)
 				return
 			}

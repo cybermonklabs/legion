@@ -176,7 +176,13 @@ func probeEach(ctx context.Context, ids []string, probe func(ctx context.Context
 	return heard, errs
 }
 
-func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold, held map[string][]string, ids []string, entries []session.ListEntry, listed []listenerwire.SessionInfo, dir, title string) ([]listenerwire.SessionInfo, error) {
+type listFilter struct{ dir, title string }
+
+func (f listFilter) matches(dir, title string) bool {
+	return strings.Contains(dir, f.dir) && strings.Contains(title, f.title)
+}
+
+func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold, held map[string][]string, ids []string, entries []session.ListEntry, listed []listenerwire.SessionInfo, filter listFilter) ([]listenerwire.SessionInfo, error) {
 	type candidate struct {
 		entry  session.SessionEntry
 		record session.KnownSession
@@ -195,7 +201,7 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 		if err != nil {
 			return nil, err
 		}
-		if !recorded || dir != "" || !strings.Contains(record.Title, title) {
+		if !recorded || !filter.matches("", record.Title) {
 			continue
 		}
 		candidates[id] = candidate{entry: entry, record: record}

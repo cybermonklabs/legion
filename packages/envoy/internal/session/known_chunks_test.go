@@ -724,6 +724,62 @@ func TestAnInterestChangeLeavesARecordItCannotReadWholeNoRecord(t *testing.T) {
 	}
 }
 
+func TestAStoreThatCachedAChunkedRecordAnswersNoneOnceAChunkOfItIsDeleted(t *testing.T) {
+	t.Parallel()
+	const sessionID, after = "ses_known_cached_damaged", "ses_known_cached_after"
+	topics := kvchunktest.Topics("cached", 400)
+	for _, row := range []struct {
+		name    string
+		damaged bool
+	}{
+		{"a chunk of the cached record deleted", true},
+		{"control: the chunks of the record a rewrite replaced deleted", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			conn := kvchunktest.SmallPayloadNATS(t)
+			known := openKnownOn(t, conn, stillNow())
+			kv := rawKnown(t, conn)
+			if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: sessionID, Topics: topics}); err != nil {
+				t.Fatalf("record the record: %v", err)
+			}
+			requireKnownTopics(t, "the store that wrote the record", known, sessionID, topics)
+			chunks := kvchunktest.LiveChunkKeys(t, kv)
+			want := topics
+			if row.damaged {
+				if err := kv.Delete(chunks[len(chunks)/2]); err != nil {
+					t.Fatalf("delete a chunk: %v", err)
+				}
+			} else {
+				want = kvchunktest.Topics("rewritten", 400)
+				if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: sessionID, Topics: want}); err != nil {
+					t.Fatalf("rewrite the record: %v", err)
+				}
+				if live := kvchunktest.LiveChunkKeys(t, kv); slices.ContainsFunc(live, func(key string) bool { return slices.Contains(chunks, key) }) {
+					t.Fatalf("after the rewrite the bucket still holds chunks of the record it replaced: %v", live)
+				}
+			}
+			if _, err := kv.Put(after, []byte(fmt.Sprintf(`{"session_id":%q,"last_seen":%d}`, after, stillNow()().UnixMilli()))); err != nil {
+				t.Fatalf("write a record after the delete: %v", err)
+			}
+			testwait.Until(t, "the store to read the record written after the delete", func() (bool, bool) {
+				_, ok := known.Get(after)
+				return ok, ok
+			})
+			record, found := known.Get(sessionID)
+			counted := slices.Contains(matchedIDs(known, want[len(want)-1]), sessionID)
+			switch {
+			case row.damaged && (found || counted):
+				t.Errorf("the store that cached the record answers it (found %t, %d topics) and counts it for its topics (%t) after a chunk of it was deleted; want no record, as a store reading the bucket afresh finds",
+					found, len(record.Topics), counted)
+			case !row.damaged && (!found || !slices.Equal(record.Topics, want) || !counted):
+				t.Errorf("control: after the rewrite's delete of the chunks it replaced the store answers %d topics (found %t, counted %t); want the rewrite's %d",
+					len(record.Topics), found, counted, len(want))
+			}
+		})
+	}
+}
+
 func TestAKnownSessionWriteOverACopiedManifestLeavesTheOwnersChunks(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)

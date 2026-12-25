@@ -84,9 +84,8 @@ const handoverReadBound = roleHolderReadTimeout
 // registered as (recordedPrincipal): a session the bucket holds no record of (principalAbsent:
 // none registered within the retention), one whose record names no principal a registration of
 // this build recorded (principalUnrecorded, whatever wrote the record so: among those writes, a
-// listener of an earlier build's, a registration as another principal that cleared it and has
-// not written its own yet, and an interest change that created it after the session registered
-// through a listener whose bucket was not open), and a store that cannot answer
+// listener of an earlier build's, and a registration as another principal that cleared it and
+// whose own write failed or has not landed yet), and a store that cannot answer
 // (principalUnavailable: its bucket is not open, a listener with no known-session store at all
 // among them). The refused claim is answered 200 with a warning, and its client does not name
 // replaced again, so replaced's messages stay on its own subject. Every claim is refused its

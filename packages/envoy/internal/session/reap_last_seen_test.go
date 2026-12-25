@@ -253,33 +253,34 @@ func TestAHeartbeatGoesIntoAKnownRecordOnlyWhereTheRecordsScopeCoversItsRegistra
 	t.Parallel()
 	changed := []string{"notifications.team.scope", "notifications.team.changed"}
 	writers := []struct {
-		name          string
-		movesUnscoped bool
-		write         func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error
+		name  string
+		write func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error
 	}{
-		{"reap", true, func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
+		{"reap", func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
 			return known.recordLastHeartbeat(ctx, sessionID, registration, nil)
 		}},
-		{"interest_change", false, func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
+		{"interest_change", func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
 			return known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: changed}, registration, nil)
 		}},
-		{"clean_stop", true, func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
+		{"clean_stop", func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
 			return known.TouchWithin(ctx, sessionID, registration, nil)
 		}},
 	}
+	every := []string{"reap", "interest_change", "clean_stop"}
 	for _, row := range []struct {
 		name        string
 		recordScope []string
 		projects    []string
 		credential  bool
-		written     bool
+		written     []string
+		fenced      []string
 	}{
-		{"a record naming PUB under a registration naming PRIV", []string{"PUB"}, []string{"PRIV"}, true, false},
-		{"a record naming PUB under a registration of unknown scope", []string{"PUB"}, nil, false, false},
-		{"a record naming no project under a registration naming PRIV", []string{}, []string{"PRIV"}, true, false},
-		{"a record naming PUB under a registration naming PRIV and PUB (control)", []string{"PUB"}, []string{"PRIV", "PUB"}, true, true},
-		{"a record naming PUB under a registration naming no project (control)", []string{"PUB"}, nil, true, true},
-		{"a record of unknown scope under a registration naming PRIV (control)", nil, []string{"PRIV"}, true, true},
+		{"a record naming PUB under a registration naming PRIV", []string{"PUB"}, []string{"PRIV"}, true, nil, []string{"interest_change"}},
+		{"a record naming PUB under a registration of unknown scope", []string{"PUB"}, nil, false, nil, []string{"interest_change"}},
+		{"a record naming no project under a registration naming PRIV", []string{}, []string{"PRIV"}, true, nil, []string{"interest_change"}},
+		{"a record naming PUB under a registration naming PRIV and PUB (control)", []string{"PUB"}, []string{"PRIV", "PUB"}, true, every, nil},
+		{"a record naming PUB under a registration naming no project (control)", []string{"PUB"}, nil, true, every, nil},
+		{"a record of unknown scope under a registration naming PRIV (control)", nil, []string{"PRIV"}, true, []string{"reap", "clean_stop"}, []string{"interest_change"}},
 	} {
 		for _, writer := range writers {
 			t.Run(writer.name+"/"+row.name, func(t *testing.T) {
@@ -319,7 +320,7 @@ func TestAHeartbeatGoesIntoAKnownRecordOnlyWhereTheRecordsScopeCoversItsRegistra
 				if err != nil || !found {
 					t.Fatalf("read the record after the write: %+v, %t, %v", got, found, err)
 				}
-				written := row.written && (row.recordScope != nil || writer.movesUnscoped)
+				written := slices.Contains(row.written, writer.name)
 				want := record.LastSeen
 				if written {
 					want = registration.UpdatedAt
@@ -339,8 +340,14 @@ func TestAHeartbeatGoesIntoAKnownRecordOnlyWhereTheRecordsScopeCoversItsRegistra
 				if !slices.Equal(got.Topics, record.Topics) || got.Title != record.Title {
 					t.Errorf("the record reads title %q, topics %v; want its own %q, %v, nothing of the registration", got.Title, got.Topics, record.Title, record.Topics)
 				}
-				if head, err := rows.Get(record.SessionID); err != nil || head.Revision() != before {
-					t.Errorf("the record's revision after the write = %v, %v; want %d, no write", head, err, before)
+				head, err := rows.Get(record.SessionID)
+				switch {
+				case err != nil:
+					t.Fatalf("read the stored record: %v", err)
+				case slices.Contains(row.fenced, writer.name) && head.Revision() == before:
+					t.Errorf("the record's revision after the write = %d; want a write that moves only the revision", head.Revision())
+				case !slices.Contains(row.fenced, writer.name) && head.Revision() != before:
+					t.Errorf("the record's revision after the write = %d; want %d, no write", head.Revision(), before)
 				}
 			})
 		}

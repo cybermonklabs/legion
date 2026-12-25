@@ -123,7 +123,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 		})
 		return revision
 	}
-	requireKept := func(rewrite string, newer uint64) {
+	requireKept := func(rewrite string, newer uint64, lastSeen int64) {
 		t.Helper()
 		entry, err := kv.Get(sessionID)
 		if err != nil {
@@ -135,6 +135,9 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 		}
 		if entry.Revision() == newer {
 			t.Fatalf("the record is still the newer build's at revision %d: %s stored nothing: %s", newer, rewrite, entry.Value())
+		}
+		if got := string(stored["last_seen"]); got != fmt.Sprint(lastSeen) {
+			t.Fatalf("the record's last_seen is %s after %s, want %d: %s", got, rewrite, lastSeen, entry.Value())
 		}
 		got, ok := stored[field]
 		if !ok {
@@ -156,21 +159,22 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	requireKept("RecordRegistrationWithin", newer)
+	requireKept("RecordRegistrationWithin", newer, clock.Now().UnixMilli())
 
 	newer = storeNewer("written by a newer build again")
+	storedAt := clock.Now().UnixMilli()
 	clock.set(clock.Now().Add(time.Second))
 	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: sessionID}, registrationNaming(), nil); err != nil {
 		t.Fatalf("record: %v", err)
 	}
-	requireKept("RecordWithin", newer)
+	requireKept("RecordWithin", newer, storedAt)
 
 	newer = storeNewer("written by a newer build once more")
 	clock.set(clock.Now().Add(time.Second))
 	if err := known.TouchWithin(context.Background(), sessionID, registrationNaming(), nil); err != nil {
 		t.Fatalf("touch: %v", err)
 	}
-	requireKept("TouchWithin", newer)
+	requireKept("TouchWithin", newer, clock.Now().UnixMilli())
 }
 
 func observedKnown(t *testing.T, now func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *holdingCache) {
