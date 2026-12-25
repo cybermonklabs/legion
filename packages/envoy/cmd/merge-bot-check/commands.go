@@ -16,6 +16,9 @@ type options struct {
 	before                                                               string
 	beforeTaken                                                          string
 	rollbackStarted                                                      string
+	foreignJob, ownJob, ownJobToCancel                                   string
+	cluster, project, namespace, principal                               string
+	live                                                                 bool
 }
 
 var subcommands = []subcommand{
@@ -28,4 +31,6 @@ var subcommands = []subcommand{
 	failingFirst(privateNamesCommand()),
 	untouchedCommand(),
 	verdictTimeCommand(),
+	ownJobsCommand(),
+	buildTimeCommand(),
 }

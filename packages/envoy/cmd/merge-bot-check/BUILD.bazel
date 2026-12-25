@@ -4,6 +4,7 @@ go_library(
     name = "merge-bot-check_lib",
     srcs = [
         "bind.go",
+        "build_time.go",
         "cause.go",
         "cause_base.go",
         "commands.go",
@@ -24,6 +25,7 @@ go_library(
         "main.go",
         "main_history.go",
         "native_cache.go",
+        "own_jobs.go",
         "private_names.go",
         "read_audit.go",
         "read_dispatch.go",
@@ -71,6 +73,7 @@ go_test(
     name = "merge-bot-check_test",
     srcs = [
         "bind_test.go",
+        "build_time_test.go",
         "cause_test.go",
         "contract_test.go",
         "dispatch_test.go",
@@ -93,6 +96,7 @@ go_test(
         "live_test.go",
         "main_test.go",
         "native_invocation_test.go",
+        "own_jobs_test.go",
         "private_names_test.go",
         "read_table_test.go",
         "required_set_profile_test.go",

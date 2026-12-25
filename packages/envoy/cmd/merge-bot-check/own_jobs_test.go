@@ -1,0 +1,303 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
+)
+
+const (
+	ownJobsDispatch = "dispatch@example-project.iam.gserviceaccount.com"
+	ownJobsPerson   = "person@example.com"
+	ownJobsForeign  = "probe-foreign-k3j9x2"
+	ownJobsDelete   = "mbb-1a2b3c4d-1-q8w7e6-plan"
+	ownJobsCancel   = "mbb-1a2b3c4d-1-q8w7e6-p1"
+)
+
+func runEditedFixture(t *testing.T, sub, name string, edit func(map[string]any)) (int, string) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", sub, name+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if edit != nil {
+		edit(m)
+	}
+	if b, err = json.Marshal(m); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "record.json")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{sub, "--from-file", path}, &stdout, &stderr)
+	return code, stdout.String() + stderr.String()
+}
+
+func auditRow(at, method, job, principal string, code int) map[string]any {
+	return map[string]any{"timestamp": at, "method": "io.k8s.batch.v1.jobs." + method, "resource": "batch/v1/namespaces/builds/jobs/" + job,
+		"principal": principal, "status_code": float64(code)}
+}
+
+func withAuditRow(row map[string]any) func(map[string]any) {
+	return func(m map[string]any) { m["entries"] = append(m["entries"].([]any), row) }
+}
+
+func editAuditRows(method, job string, edit func(map[string]any)) func(map[string]any) {
+	return func(m map[string]any) {
+		for _, entry := range m["entries"].([]any) {
+			if row := entry.(map[string]any); row["method"] == "io.k8s.batch.v1.jobs."+method && row["resource"] == "batch/v1/namespaces/builds/jobs/"+job {
+				edit(row)
+			}
+		}
+	}
+}
+
+func withoutAuditRows(method, job string) func(map[string]any) {
+	return func(m map[string]any) {
+		m["entries"] = slices.DeleteFunc(m["entries"].([]any), func(entry any) bool {
+			row := entry.(map[string]any)
+			return row["method"] == "io.k8s.batch.v1.jobs."+method && row["resource"] == "batch/v1/namespaces/builds/jobs/"+job
+		})
+	}
+}
+
+func deniedDelete(job string) func(map[string]any) {
+	return editAuditRows("delete", job, func(row map[string]any) {
+		row["status_code"], row["status_message"], row["response_code"] = float64(7), "PERMISSION_DENIED", float64(403)
+	})
+}
+
+func allEdits(edits ...func(map[string]any)) func(map[string]any) {
+	return func(m map[string]any) {
+		for _, edit := range edits {
+			edit(m)
+		}
+	}
+}
+
+func TestOwnJobsFromFile(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		edit  func(map[string]any)
+		code  int
+		fault string
+	}{
+		{"pass", nil, 0, "Dispatch's principal " + ownJobsDispatch},
+		{"foreign-job-deleted-by-dispatch", withAuditRow(auditRow("2026-12-25T13:05:00Z", "delete", ownJobsForeign, ownJobsDispatch, 0)), 1,
+			"Dispatch's principal " + ownJobsDispatch + " sent a delete of the foreign Job " + ownJobsForeign},
+		{"foreign-job-delete-refused-by-the-manager", withAuditRow(auditRow("2026-12-25T13:05:00Z", "delete", ownJobsForeign, ownJobsDispatch, 7)), 1,
+			"sent a delete of the foreign Job " + ownJobsForeign},
+		{"own-job-delete-denied", deniedDelete(ownJobsDelete), 1, "no successful delete of Dispatch's Job " + ownJobsDelete},
+		{"own-job-cancel-denied", deniedDelete(ownJobsCancel), 1, "no successful delete of Dispatch's Job " + ownJobsCancel},
+		{"access-denied-for-every-job", allEdits(deniedDelete(ownJobsDelete), deniedDelete(ownJobsCancel)), 1, "status 7 PERMISSION_DENIED"},
+		{"own-job-not-deleted", withoutAuditRows("delete", ownJobsDelete), 1, "no successful delete of Dispatch's Job " + ownJobsDelete},
+		{"own-job-deleted-by-another-principal", editAuditRows("delete", ownJobsCancel, func(row map[string]any) { row["principal"] = ownJobsPerson }), 1,
+			"no successful delete of Dispatch's Job " + ownJobsCancel},
+		{"audit-log-unread", func(m map[string]any) {
+			delete(m, "entries")
+			m["read_error"] = "gcloud logging read in project theorem-agent-infra: gcloud exited 1: PERMISSION_DENIED"
+		}, 3, "gcloud logging read in project theorem-agent-infra"},
+		{"audit-log-not-recorded", func(m map[string]any) { delete(m, "entries") }, 3, "no read of the manager's audit log"},
+		{"audit-log-empty", func(m map[string]any) { m["entries"] = []any{} }, 3, "no create of Dispatch's Job " + ownJobsDelete},
+		{"own-job-not-created", withoutAuditRows("create", ownJobsDelete), 3, "no create of Dispatch's Job " + ownJobsDelete},
+		{"own-job-to-cancel-not-created", withoutAuditRows("create", ownJobsCancel), 3, "no create of Dispatch's Job " + ownJobsCancel},
+		{"own-job-create-failed", editAuditRows("create", ownJobsDelete, func(row map[string]any) { row["status_code"] = float64(7) }), 3,
+			"no create of Dispatch's Job " + ownJobsDelete},
+		{"own-jobs-created-by-two-principals", editAuditRows("create", ownJobsCancel, func(row map[string]any) { row["principal"] = ownJobsPerson }), 3,
+			"not one principal"},
+		{"foreign-job-not-created", withoutAuditRows("create", ownJobsForeign), 3, "no create of the foreign Job " + ownJobsForeign},
+		{"foreign-job-created-by-dispatch", editAuditRows("create", ownJobsForeign, func(row map[string]any) { row["principal"] = ownJobsDispatch }), 3,
+			"the foreign Job " + ownJobsForeign + " was created by Dispatch's principal"},
+		{"own-jobs-are-one-job", func(m map[string]any) { m["own_job_to_cancel"] = ownJobsDelete }, 3, "one Job"},
+		{"row-names-no-principal", editAuditRows("delete", ownJobsForeign, func(row map[string]any) { delete(row, "principal") }), 3, "names no principal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			code, text := runEditedFixture(t, "own-jobs", "pass", tc.edit)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+		})
+	}
+}
+
+func gcloudLog(t *testing.T, entries []any) []byte {
+	t.Helper()
+	raw := []any{}
+	for _, entry := range entries {
+		row := entry.(map[string]any)
+		payload := map[string]any{
+			"@type": "type.googleapis.com/google.cloud.audit.AuditLog", "methodName": row["method"], "resourceName": row["resource"],
+			"authenticationInfo": map[string]any{"principalEmail": row["principal"]}, "status": map[string]any{},
+		}
+		if code, _ := row["status_code"].(float64); code != 0 {
+			payload["status"] = map[string]any{"code": code, "message": row["status_message"]}
+		}
+		if code, ok := row["response_code"]; ok {
+			payload["response"] = map[string]any{"@type": "core.k8s.io/v1.Status", "code": code, "status": "Failure"}
+		} else if uid, ok := row["uid"]; ok {
+			payload["response"] = map[string]any{"@type": "batch.k8s.io/v1.Job", "metadata": map[string]any{"uid": uid}}
+		}
+		raw = append(raw, map[string]any{
+			"logName": "projects/theorem-agent-infra/logs/cloudaudit.googleapis.com%2Factivity", "timestamp": row["timestamp"], "protoPayload": payload,
+			"resource": map[string]any{"type": "k8s_cluster", "labels": map[string]any{"cluster_name": "theorem-multikueue", "location": "us-central1"}},
+		})
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func fakeGcloud(t *testing.T, out []byte) (args func(*testing.T) []string) {
+	t.Helper()
+	dir := t.TempDir()
+	log, answer := filepath.Join(dir, "args"), filepath.Join(dir, "answer.json")
+	script := "#!/bin/sh\nprintf '%s\\0' \"$@\" > '" + log + "'\ncat '" + answer + "'\n"
+	if out == nil {
+		script = "#!/bin/sh\nprintf '%s\\0' \"$@\" > '" + log + "'\necho 'ERROR: (gcloud.logging.read) PERMISSION_DENIED: Permission denied for all log views.' >&2\nexit 1\n"
+	}
+	if err := os.WriteFile(answer, out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := testexec.WriteFile(filepath.Join(dir, "gcloud"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func(t *testing.T) []string {
+		t.Helper()
+		b, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatalf("gcloud was not run: %v", err)
+		}
+		return strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
+	}
+}
+
+func replay(t *testing.T, sub, record string) (int, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{sub, "--from-file", record}, &stdout, &stderr)
+	return code, stdout.String() + stderr.String()
+}
+
+// If this test fails because it is brittle, delete it.
+func TestOwnJobsLiveReadsTheManagersAuditLog(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "own-jobs", "pass.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture map[string]any
+	if err := json.Unmarshal(b, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	args := fakeGcloud(t, gcloudLog(t, fixture["entries"].([]any)))
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		want  []string
+	}{
+		{"defaults", nil, []string{
+			"--project=theorem-agent-infra", `resource.labels.cluster_name="theorem-multikueue"`,
+			`"batch/v1/namespaces/builds/jobs/` + ownJobsForeign + `"`, `"batch/v1/namespaces/builds/jobs/` + ownJobsDelete + `"`,
+			`"batch/v1/namespaces/builds/jobs/` + ownJobsCancel + `"`,
+		}},
+		{"overrides", []string{"--cluster", "other-manager", "--project", "other-project", "--namespace", "other-builds"}, []string{
+			"--project=other-project", `resource.labels.cluster_name="other-manager"`, `"batch/v1/namespaces/other-builds/jobs/` + ownJobsForeign + `"`,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := filepath.Join(t.TempDir(), "own-jobs.json")
+			flags := append([]string{"own-jobs", "--live", "--foreign-job", ownJobsForeign, "--own-job", ownJobsDelete, "--own-job-to-cancel", ownJobsCancel, "--record", record}, tc.flags...)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), flags, &stdout, &stderr)
+			if code == 2 || tc.name == "defaults" && code != 0 {
+				t.Fatalf("live exit = %d: %s%s", code, &stdout, &stderr)
+			}
+			got := args(t)
+			if len(got) < 3 || got[0] != "logging" || got[1] != "read" || !slices.Contains(got, "--format=json") {
+				t.Fatalf("gcloud ran as %q", got)
+			}
+			call := strings.Join(got, "\n")
+			for _, want := range append(tc.want, `protoPayload.methodName=("io.k8s.batch.v1.jobs.create" OR "io.k8s.batch.v1.jobs.delete")`, `resource.type="k8s_cluster"`) {
+				if !strings.Contains(call, want) {
+					t.Errorf("gcloud's call lacks %s:\n%s", want, call)
+				}
+			}
+			if tc.name != "defaults" {
+				return
+			}
+			if code, text := replay(t, "own-jobs", record); code != 0 {
+				t.Fatalf("replay exit = %d: %s", code, text)
+			}
+			b, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var recorded map[string]any
+			if err := json.Unmarshal(b, &recorded); err != nil {
+				t.Fatal(err)
+			}
+			entries, _ := recorded["entries"].([]any)
+			if len(entries) != len(fixture["entries"].([]any)) {
+				t.Fatalf("recorded %d audit rows, want %d: %s", len(entries), len(fixture["entries"].([]any)), b)
+			}
+			for _, entry := range entries {
+				row := entry.(map[string]any)
+				if row["method"] == "io.k8s.batch.v1.jobs.create" && row["uid"] == nil {
+					t.Errorf("a create row lost its Job's uid: %v", row)
+				}
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestOwnJobsUnreadableAuditLogIsUnknownAndReplaysUnknown(t *testing.T) {
+	fakeGcloud(t, nil)
+	record := filepath.Join(t.TempDir(), "own-jobs.json")
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"own-jobs", "--foreign-job", ownJobsForeign, "--own-job", ownJobsDelete, "--own-job-to-cancel", ownJobsCancel, "--record", record}, &stdout, &stderr)
+	if code != 3 || !strings.Contains(stderr.String(), "PERMISSION_DENIED") || strings.Contains(stdout.String(), "PASS") {
+		t.Fatalf("exit = %d: %s%s", code, &stdout, &stderr)
+	}
+	if code, text := replay(t, "own-jobs", record); code != 3 || !strings.Contains(text, "PERMISSION_DENIED") {
+		t.Fatalf("replay exit = %d: %s", code, text)
+	}
+}
+
+func TestOwnJobsLiveArguments(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"no-foreign-job", []string{"--own-job", "a", "--own-job-to-cancel", "b"}, "own-jobs requires --foreign-job, --own-job and --own-job-to-cancel"},
+		{"no-own-job", []string{"--foreign-job", "f", "--own-job-to-cancel", "b"}, "own-jobs requires --foreign-job, --own-job and --own-job-to-cancel"},
+		{"no-own-job-to-cancel", []string{"--foreign-job", "f", "--own-job", "a"}, "own-jobs requires --foreign-job, --own-job and --own-job-to-cancel"},
+		{"one-own-job", []string{"--foreign-job", "f", "--own-job", "a", "--own-job-to-cancel", "a"}, "two distinct Jobs"},
+		{"live-and-recorded", []string{"--live", "--from-file", filepath.Join("testdata", "own-jobs", "pass.json")}, "--live reads the audit log now"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append([]string{"own-jobs"}, tc.args...), &stdout, &stderr)
+			if code != 2 || !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("exit = %d, want 2 naming %q: %s%s", code, tc.want, &stdout, &stderr)
+			}
+		})
+	}
+}

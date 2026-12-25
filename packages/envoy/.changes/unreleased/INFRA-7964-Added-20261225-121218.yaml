@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `merge-bot-check own-jobs` reads the build cluster manager's Cloud Audit Logs with
+  `gcloud logging read` and checks R18: no delete of another sender's Job by Dispatch's principal,
+  and a successful delete of each of two distinct Jobs that Dispatch made. `merge-bot-check
+  build-time` checks that build-service group runs take at most 10 minutes at the 90th percentile
+  over the week from the cutover, and reconciles the journal's launches with the refs under
+  `automation/merge-bot-build/` in GitHub's activity and with the plan Jobs the audit log shows
+  Dispatch creating. Both replay their recorded negative controls with `--from-file`.
+time: 2026-12-25T12:12:18Z
+custom:
+  Issue: INFRA-7964

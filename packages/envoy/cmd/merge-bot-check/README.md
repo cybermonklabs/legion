@@ -10,6 +10,8 @@ go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-nam
 go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
 go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --source-manifest sources.json --record verdict-time.json
 go run ./cmd/merge-bot-check staging --ref-prefix automation/merge-bot/ --since <RFC 3339> --until <RFC 3339>
+go run ./cmd/merge-bot-check own-jobs --live --foreign-job <Job> --own-job <Job> --own-job-to-cancel <Job> --record own-jobs.json
+go run ./cmd/merge-bot-check build-time --from <the cutover time, RFC 3339> --days 7 --record build-time.json
 ```
 
 These commands only read. The default repository is `cybermonklabs/legion`.
@@ -460,6 +462,53 @@ Both help forms accept `-h` and exit successfully without reading an API.
   another clock. The
   design-gate and workflow reads leave out projects the caller does not see, so run the check with
   a Dispatch token that sees every project: a narrower one reads a subset as the whole day.
+- `own-jobs` checks R18 on the build cluster's manager: Dispatch deletes a Job in the namespace, also
+  to cancel it, only where it created that Job. Run it after Dispatch's production deployment has
+  tried to delete and to cancel `--foreign-job`, a disposable Job that another sender made, and has
+  deleted `--own-job` and cancelled `--own-job-to-cancel`, two distinct disposable Jobs that it made.
+  It reads the manager's Cloud Audit Logs of the last 30 days with
+  `gcloud logging read --project <--project> --format=json --freshness=30d`: the creates and deletes
+  (`io.k8s.batch.v1.jobs.create` and `.delete`) of the three Jobs, by resource name
+  `batch/v1/namespaces/<--namespace>/jobs/<name>`, on the GKE cluster `--cluster`. The defaults are
+  `theorem-multikueue`, `theorem-agent-infra` and `builds`. The reader needs a Google identity that
+  may read those audit logs; Dispatch's runtime grant reads none. Each row keeps its time, method,
+  resource, `protoPayload.authenticationInfo.principalEmail`, `protoPayload.status` (the google.rpc
+  code, 0 for success), a Kubernetes Status answer's HTTP code, and the Job's uid from the answer.
+  Dispatch's principal is the one principal of the successful creates of the two Jobs of Dispatch's.
+  The check passes where no delete of the foreign Job by that principal is in the log, and each of
+  Dispatch's two Jobs has a successful delete by it. A delete of the foreign Job by Dispatch's
+  principal fails whatever the manager answered, since R18 sends no call. A Job of Dispatch's with no
+  successful delete by its principal fails, and the report names each delete it tried and its status,
+  as an access denial's `7 PERMISSION_DENIED (HTTP 403)`. An unread audit log, no successful create
+  of one of Dispatch's Jobs, creates of them by more than one principal, no create of the foreign Job
+  or a create of it by Dispatch's principal, or a row of the three Jobs with no principal gives
+  UNKNOWN. `--live` names the live read, which a run without `--from-file` makes; the two together
+  are a usage error. The check does not read Dispatch's own record of its refusals, which no route
+  serves.
+- `build-time` checks that a build-service group run takes at most 10 minutes at the 90th percentile
+  over `--days` days (7) from `--from`, the cutover's time (INFRA-6469's R8 measures a group run from
+  its push to its result). It reads the bot's stagings by start day from the day before `--from` to
+  the week's end (`GET /api/v2/merge-bot/staging`), each with its `tester` (`github` or `build`) and,
+  on each push of a build-service staging, `build`: the launch's `intended_at` and `pushed_at`, the
+  Jobs it sent and the result's `outcome` (`passed`, `failed` or `none`) and `recorded_at`. One
+  sample is one build-service staging whose first push came in the week: from its first launch's
+  `pushed_at` to the result of its last push, its runs again and retries included. A launch that
+  pushed and sent no Job is part of its sample. A launch that never pushed stays out of the samples,
+  and the report lists it. A staging that ended with no result is longer than every sample that
+  ended at a result. Each sample is judged as it stood at the week's end: one with no end then counts
+  as longer than 10 minutes once it had run 10 minutes; one that had run less is open. By nearest
+  rank, the week passes when enough samples ended at a result within 10 minutes, fails when it fails
+  even if every open sample ended within 10 minutes, and is UNKNOWN in between. A week with no sample
+  gives UNKNOWN. The check also reconciles the launches with two other sources. Each ref under
+  `automation/merge-bot-build/` that GitHub's repository activity (`GET /repos/{repo}/activity`,
+  read back to `--from`) shows created or pushed in the week must be the `ref` of a launch that
+  pushed; a deletion is no push. Each plan Job (a name ending `-plan`) that the manager's Cloud Audit
+  Logs show Dispatch creating in the week (`gcloud logging read`, the same flags as `own-jobs`) must be
+  among a launch's Jobs. Dispatch's principal is the one principal of the creates of the plan Jobs the
+  journal names; where plan Jobs were created and none of them, or two principals, are named, the
+  week is UNKNOWN. An unread source, a staging with no tester, a build-service push with no `build`,
+  or a passed or failed result with no `recorded_at` also gives UNKNOWN. The fields `tester`, `build`
+  and `recorded_at` come with the build-service tester of plan task `t-build-tester`.
 
 ## Measure how the bot lands a stack
 
