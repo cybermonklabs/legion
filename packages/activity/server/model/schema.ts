@@ -2,7 +2,8 @@ import type { Database } from "bun:sqlite";
 import { activityIndexMigrationSql } from "./activity-index";
 import { experimentMembershipColumns, experimentMembershipMigrationSql } from "./experiments";
 import { membershipClaimColumns, sessionSpansMigrationSql } from "./session-spans";
-import { workSumsMigrationSql } from "./work-sums";
+import { workComparisonMigrationSql } from "./work-comparison";
+import { workHistoryMigrationSql, workSumsMigrationSql } from "./work-sums";
 
 export interface Migration {
   id: string;
@@ -227,6 +228,11 @@ const surfacePreparations: Migration = {
   ) WITHOUT ROWID, STRICT;`,
 };
 
+const workHistory: Migration = {
+  id: "core.019",
+  sql: workHistoryMigrationSql + workComparisonMigrationSql,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -246,6 +252,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     stageMarksMissing,
     refreshTimes,
     surfacePreparations,
+    workHistory,
     ...migrations,
   ];
   const ids = new Set<string>();

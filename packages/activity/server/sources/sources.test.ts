@@ -575,6 +575,61 @@ test("refuses an interval revision without a certification decision", async () =
   );
 });
 
+test("T15 prior interval reads bind an exact revision for each host-qualified session", async () => {
+  const pairs = [
+    { host, sessionId, revision: "19000000000000000" },
+    { host: "other-host", sessionId, revision: "19000000000000001" },
+  ];
+  const read: StoreReader = async function* (sql, params, decode) {
+    if (sql === queries.intervalSizes) return;
+    expect(sql).toBe(queries.previousIntervals);
+    expect(params.hosts).toEqual([host, "other-host"]);
+    expect(params.sessions).toEqual([sessionId, sessionId]);
+    expect(params.revisions).toEqual(["19000000000000000", "19000000000000001"]);
+    yield decode({
+      ...pairs[1],
+      from: cut.from,
+      to: cut.to,
+      state: "model",
+      classifier: "fixture",
+      classifiedFrom: cut.from,
+      classifiedTo: cut.to,
+    });
+  };
+  const source = createSources({}, read);
+  const previousIntervals = source.previousIntervals;
+  if (!previousIntervals) throw new Error("The source cannot read a prior interval revision.");
+  const [match] = await collect(previousIntervals(cut, pairs, new AbortController().signal));
+  expect(match?.host).toBe("other-host");
+  expect(match?.intervals.map(({ revision }) => revision)).toEqual(["19000000000000001"]);
+});
+
+test("T15 replacement reads bind the prior observation and refuse reversed cuts", async () => {
+  const source = createSources({}, async function* (sql, params, decode) {
+    expect(sql).toBe(queries.workReplacements);
+    expect(params.previous).toBe(cut.from);
+    expect(params.observedAt).toBe(cut.to);
+    expect(params.hosts).toEqual([host, "other-host"]);
+    expect(params.sessions).toEqual([sessionId, sessionId]);
+    expect(params.completeThrough).toEqual([cut.to - 30, cut.to - 10]);
+    expect(params.since).toEqual([cut.from, cut.from + 1]);
+    yield decode({ host: "other-host", sessionId });
+  });
+  const workReplacements = source.workReplacements;
+  if (!workReplacements) throw new Error("The source cannot read work replacements.");
+  const candidates = [
+    { host, sessionId, completeThrough: cut.to - 30 },
+    { host: "other-host", sessionId, completeThrough: cut.to - 10, since: cut.from + 1 },
+  ];
+  const signal = new AbortController().signal;
+  expect(
+    await collect(workReplacements({ ...cut, previous: cut.from }, candidates, signal))
+  ).toEqual([{ host: "other-host", sessionId }]);
+  await expect(
+    collect(workReplacements({ ...cut, previous: cut.to + 1 }, candidates, signal))
+  ).rejects.toThrow("Use valid source checkpoints in observation order.");
+});
+
 test("interval groups carry the exact classifier revision and result bounds", async () => {
   await fixture(async (source) => {
     const rows = await collect(

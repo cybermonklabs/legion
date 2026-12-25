@@ -93,9 +93,20 @@ Use classified work time only where interval coverage supports it.
 Work includes model and tool time only. Both fields are `null` if no time is measured.
 The receipt lists the classifier versions for hosts in the selected population.
 `receipt.workRule` states in plain text when a session's work counts toward a row and a total.
-`partialWorkSessions` counts sessions whose own work in the window may be missing: a session with no certified time, or one whose certified time ends before the window does and whose last record is later than, or within an hour of, that time.
-The import's lag alone marks no session; `activityThrough` states it. A host whose newest record and import time are both more than 12 hours before the window's end is idle: it does not bound `activityThrough`, and its `transcripts` coverage line says since when it has no new records. When every host is idle, `activityThrough` is the window's end.
-A row's `marks` hold at most one event per bucket, the one the lane draws: a pull request event over an alert (a compaction, a failure or a request for changes); other events are left out. `/api/timeline/markers` lists every event.
+`partialWorkSessions` counts sessions whose own work in the window may be missing.
+It includes sessions with no certified time and sessions whose available earlier measurement does not cover their work in the selected window.
+A session may also be incomplete when its last record is within an hour of its certified frontier and the window extends past that frontier.
+The import's lag alone marks no session. `activityThrough` reports it.
+A host is idle when its newest record and import time are both more than 12 hours before the window's end.
+An idle host does not bound `activityThrough`. Its `transcripts` coverage line says when it received its last record.
+When every host is idle, `activityThrough` is the window's end.
+A row's `marks` hold at most one event per bucket, with a pull request event taking priority over an alert for a compaction, a failure or a request for changes.
+`/api/timeline/markers` lists every event.
+The receipt reports hours that still use an earlier measurement and how many sessions contribute those hours.
+On a session row, `workBeingMeasuredAgain` marks work that may change when the store measures the session again.
+A project receipt compares sessions in both refreshes on each closed UTC day.
+It warns when recorded working hours decrease by more than 0.1% or a session loses all its recorded work that day, even if gains from other sessions offset that loss.
+The warning gives the previous hours of affected sessions still waiting for a new measurement.
 A transcript's last recorded timestamp does not establish when the session stopped.
 A session row's `startedAt` and `endedAt` bound the session's recorded time in the generation, with `endedAt` exclusive; they are not when the session began or stopped outside the generation.
 `activityThrough` gives the earliest confirmed transcript import time for the row, or `null` if a participating host has no confirmed cutoff.
