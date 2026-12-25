@@ -1651,11 +1651,11 @@ func TestAnUnrecordedChildBlockerWithAnAppliedCreationDoesNotHoldTheAdmissionLin
 		wantSlots         []string
 	}{
 		{name: "unheld_parent", wantSlots: []string{next}},
-		{name: "pending_relationship_update", pendingUpdate: true, wantHeld: []string{root, child}},
-		{name: "held_parent", heldParent: true, wantHeld: []string{root, child, parent}},
+		{name: "pending_relationship_update", pendingUpdate: true, wantHeld: []string{root, child}, wantSlots: []string{next}},
+		{name: "held_parent", heldParent: true, wantHeld: []string{root, child, parent}, wantSlots: []string{next}},
 		{name: "live_parent", liveParent: true, wantChildRecorded: true, wantSlots: []string{next}},
-		{name: "live_parent_without_receipt", liveParent: true, withoutReceipt: true, wantHeld: []string{root, child}, wantSlots: []string{parent}},
-		{name: "live_parent_pending_relationship", liveParent: true, pendingUpdate: true, wantHeld: []string{root, child}, wantSlots: []string{parent}},
+		{name: "live_parent_without_receipt", liveParent: true, withoutReceipt: true, wantHeld: []string{root, child}, wantSlots: []string{next, parent}},
+		{name: "live_parent_pending_relationship", liveParent: true, pendingUpdate: true, wantHeld: []string{root, child}, wantSlots: []string{next, parent}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -1680,7 +1680,7 @@ func TestAnUnrecordedChildBlockerWithAnAppliedCreationDoesNotHoldTheAdmissionLin
 				childBlockers = []string{parent}
 				feed.board.block(child, childBlockers)
 				cap++
-				initialSlots = []string{parent}
+				initialSlots = []string{next, parent}
 			}
 
 			creation, creationID := feed.board.storeNext(map[string]any{
@@ -1773,8 +1773,8 @@ func TestAnUnrecordedChildBlockerWithAnAppliedCreationDoesNotHoldTheAdmissionLin
 				t.Fatalf("boot holds for %s/%s/%s/%s = %t/%t/%t/%t, want true/true/false/%t", root, child, next, parent,
 					admission.HoldsIssue(root), admission.HoldsIssue(child), admission.HoldsIssue(next), admission.HoldsIssue(parent), tc.heldParent)
 			}
-			if slots := slotHolders(t, pool); len(slots) != 0 {
-				t.Fatalf("slots while the leading root is held = %v, want none", slots)
+			if slots := slotHolders(t, pool); !slices.Equal(slots, []string{next}) {
+				t.Fatalf("slots while the leading root is held = %v, want only %s", slots, next)
 			}
 			var childRecorded, parentRecorded, givenUp bool
 			var childApplied int64
@@ -1807,7 +1807,7 @@ func TestAnUnrecordedChildBlockerWithAnAppliedCreationDoesNotHoldTheAdmissionLin
 				}
 				drainFixtureRank(t, pool, admission, feed.client, w.handlers...)
 				if slots := slotHolders(t, pool); !slices.Equal(slots, initialSlots) {
-					t.Fatalf("slots before the release check = %v, want only the live parent's existing slot", slots)
+					t.Fatalf("slots before the release check = %v, want %v", slots, initialSlots)
 				}
 			}
 			const checkedChildSeq = 3
