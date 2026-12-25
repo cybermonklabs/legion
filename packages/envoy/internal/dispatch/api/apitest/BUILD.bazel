@@ -1,17 +1,33 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "apitest",
     srcs = [
         "multipart.go",
+        "references_access_inventory.go",
+        "references_access_scalars.go",
+        "references_access_world.go",
         "role_file.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/files",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/text",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
+)
+
+go_test(
+    name = "apitest_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    srcs = ["references_access_scalars_test.go"],
+    embed = [":apitest"],
 )

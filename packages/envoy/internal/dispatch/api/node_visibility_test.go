@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
@@ -41,6 +42,16 @@ type privateNodeFixture struct {
 func privateNodeAuthor() model.Actor { return model.Actor{Kind: "user", ID: "alice"} }
 func privateNodeReader() model.Actor { return model.Actor{Kind: "user", ID: "bob"} }
 
+func recordedReader(t testing.TB, q store.Queryer, who model.Actor) model.Actor {
+	t.Helper()
+	viewer, err := access.RecordedViewer(context.Background(), q, who)
+	if err != nil {
+		t.Fatalf("resolve what %s %q sees: %v", who.Kind, who.ID, err)
+	}
+	who.Viewer = &viewer
+	return who
+}
+
 const privateBlockID = "private"
 
 const sharedCommentLength = len("01234567-89ab")
@@ -54,8 +65,8 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	held := seedPrivateNode(t, true)
 	absent := seedPrivateNode(t, false)
 
-	reader, author := privateNodeReader(), privateNodeAuthor()
 	pool := held.database.Pool
+	reader, author := recordedReader(t, pool, privateNodeReader()), recordedReader(t, pool, privateNodeAuthor())
 	asReader := func(_, target string) *httptest.ResponseRecorder {
 		t.Helper()
 		return dispatchRequest(t, held.handler, http.MethodGet, target, nil, "bob")

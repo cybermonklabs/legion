@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -1225,7 +1226,7 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 		return err
 	}
 	viewer, held := viewerFrom(ctx)
-	hides := held && !viewerSeesEveryRow(viewer)
+	hides := held && !access.SeesEveryRow(viewer)
 	owners := make(map[string]string, len(links))
 	var url, owner, project string
 	if _, err := pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {

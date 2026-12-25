@@ -82,7 +82,7 @@ func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) 
 
 func holdListed(lazy *lazyViewer, viewer model.Viewer, listed string) {
 	lazy.listed.Store(&listed)
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return
 	}
 	at, seen := slices.BinarySearch(viewer.Sees, listed)
@@ -100,12 +100,12 @@ func listedCredential(ctx context.Context, caller string) access.Credential {
 
 func viewerHidesRows(ctx context.Context) bool {
 	viewer, held := viewerFrom(ctx)
-	return held && !viewerSeesEveryRow(viewer)
+	return held && !access.SeesEveryRow(viewer)
 }
 
 func projectSeen(ctx context.Context) func(project string) bool {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held || access.SeesEveryRow(viewer) {
 		return func(string) bool { return true }
 	}
 	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
@@ -115,20 +115,13 @@ func nodeSeenBy(ctx context.Context, node model.GraphNode) bool {
 	return projectSeen(ctx)(node.Project)
 }
 
-func issueKeyHiddenSQL(keyExpr, viewerParam string) string {
-	return `(case when exists (select 1 from issues held_issue where held_issue.key = ` + keyExpr + `)
-		then not ` + access.IssueProjectClause(keyExpr, viewerParam) + `
-		else exists (select 1 from projects named
-			where named.key = substring(` + keyExpr + ` from '^(.*)-[^-]*$') and not ` + access.ProjectClause("named.key", viewerParam) + `) end)`
-}
-
 func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]string, error) {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) || len(keys) == 0 {
+	if !held || access.SeesEveryRow(viewer) || len(keys) == 0 {
 		return keys, nil
 	}
 	rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) with ordinality k(key, ordinality)
-		where not `+issueKeyHiddenSQL("k.key", "$2")+`
+		where not `+access.IssueKeyHiddenClause("k.key", "$2")+`
 		order by k.ordinality`, keys, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read which issues the caller sees: %w", err)
@@ -142,7 +135,7 @@ func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]strin
 
 func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held || access.SeesEveryRow(viewer) {
 		return true, nil
 	}
 	var sees bool
@@ -237,7 +230,7 @@ func hiddenIssueKeys(ctx context.Context, q store.Queryer, keys []string) (map[s
 
 func seenDescendants(ctx context.Context, q store.Queryer, root string, descendants []string) ([]string, error) {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) || len(descendants) == 0 {
+	if !held || access.SeesEveryRow(viewer) || len(descendants) == 0 {
 		return descendants, nil
 	}
 	rows, err := q.Query(ctx, `
@@ -264,7 +257,7 @@ func seenDescendants(ctx context.Context, q store.Queryer, root string, descenda
 
 func farEndUnseen(ctx context.Context, q store.Queryer, kind, address string) (bool, error) {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) || kind != refs.BlockNodeKind {
+	if !held || access.SeesEveryRow(viewer) || kind != refs.BlockNodeKind {
 		return false, nil
 	}
 	refKey, _, _ := strings.Cut(address, "#")
@@ -280,40 +273,20 @@ func farEndUnseen(ctx context.Context, q store.Queryer, kind, address string) (b
 	return !sees, nil
 }
 
-func seenReferences(ctx context.Context, q store.Queryer, read refs.References) (refs.References, error) {
+func seenReferences(ctx context.Context, read refs.References) refs.References {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
-		return read, nil
+	if !held || access.SeesEveryRow(viewer) {
+		return read
 	}
-	seen := referenceSeen(ctx)
-	link := func(link model.ReferenceLink) bool { return !seen(link.Node.Project) }
-	read.Links = slices.DeleteFunc(slices.Clone(read.Links), link)
-	read.LinkedFrom = slices.DeleteFunc(slices.Clone(read.LinkedFrom), link)
-	if len(read.Members) == 0 {
-		return read, nil
-	}
-	refKeys := make([]string, len(read.Members))
-	for index, member := range read.Members {
-		refKeys[index] = member.RefKey
-	}
-	rows, err := q.Query(ctx, `select a.ref_key from artifacts a where a.ref_key = any($1) and `+access.DocumentClause("a", "$2"),
-		refKeys, access.VisibilityArgument(viewer))
-	if err != nil {
-		return refs.References{}, fmt.Errorf("read which documents of the references the caller sees: %w", err)
-	}
-	visible, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return refs.References{}, fmt.Errorf("read which documents of the references the caller sees: %w", err)
-	}
-	read.Members = slices.DeleteFunc(slices.Clone(read.Members), func(member refs.Member) bool {
-		return !slices.Contains(visible, member.RefKey)
-	})
-	return read, nil
+	noProject := func(link model.ReferenceLink) bool { return link.Node.Project == "" }
+	read.Links = slices.DeleteFunc(slices.Clone(read.Links), noProject)
+	read.LinkedFrom = slices.DeleteFunc(slices.Clone(read.LinkedFrom), noProject)
+	return read
 }
 
 func referenceSeen(ctx context.Context) func(project string) bool {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held || access.SeesEveryRow(viewer) {
 		return func(string) bool { return true }
 	}
 	return func(project string) bool { return project != "" && slices.Contains(viewer.Sees, project) }
@@ -445,7 +418,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 					return
 				}
 			}
-			if !resolved || viewerSeesEveryRow(viewer) || route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")) ||
+			if !resolved || access.SeesEveryRow(viewer) || route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")) ||
 				route.AccessAccountsReach && s.isAccessAccount(r) {
 				next(w, r)
 				return
@@ -526,9 +499,7 @@ var (
 	sightCommentStatement  = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
 	sightMessageStatement  = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
 	sightSessionStatement  = `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2")
-	sightResultStatement   = `select ` + access.IssueProjectClause("c.issue_key", "$2") +
-		` and (c.check_issue_key is null or ` + access.IssueProjectClause("c.check_issue_key", "$2") + `)
-			from check_results c where c.id = $1`
+	sightResultStatement   = `select ` + access.ResultClause("c", "$2") + ` from check_results c where c.id = $1`
 )
 
 var sightStatements = map[projectPath]sightRow{

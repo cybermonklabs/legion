@@ -123,6 +123,15 @@ func (s *server) viewerAt(ctx context.Context, caller model.Actor) (model.Viewer
 	return s.requestViewer(withRequestViewer(ctx, caller))
 }
 
+func (s *server) graphReader(ctx context.Context, caller model.Actor) (model.Actor, error) {
+	viewer, err := s.viewerAt(ctx, caller)
+	if err != nil {
+		return model.Actor{}, err
+	}
+	caller.Viewer = &viewer
+	return caller, nil
+}
+
 func snapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, model.Viewer, error) {
 	lazy, ok := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !ok {

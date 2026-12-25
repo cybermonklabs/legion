@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  `GET /api/v1/references`, `GET /api/v2/references`, `GET /api/v1/issues/{key}/references` and
+  `GET /api/v2/issues/{key}/references` answer a node that the caller may not read, by its project,
+  its conversation, its item or its author, as an address that no node holds: none of its rows,
+  edges, excerpts, parents or issue keys, and no count or page place of it, reaches the caller, and
+  it no longer decides whether a readable block of a moved document is drawn. A document block's
+  link is held to the documents that wrote it, so a document the caller may not read that holds the
+  same block address, as one moved out of an issue and a later one at that issue and slug do,
+  neither shows its links nor hides a readable document's. Every other route that resolves nodes
+  through the reference graph's loaders withholds the same nodes.
+time: 2026-12-24T08:57:56Z
+custom:
+    Issue: pr13449

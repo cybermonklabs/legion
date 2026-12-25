@@ -50,7 +50,7 @@ func changedByRunInto(t *testing.T, database *store.Store, run string) []string 
 
 func changedByRunOutOf(t *testing.T, database *store.Store, kind, id string) []string {
 	t.Helper()
-	edges, err := refs.Edges(context.Background(), database.Pool, runDocumentAuthor, refs.Query{Direction: "out", Kind: kind, ID: id})
+	edges, err := refs.Edges(context.Background(), database.Pool, recordedReader(t, database.Pool, runDocumentAuthor), refs.Query{Direction: "out", Kind: kind, ID: id})
 	if err != nil {
 		t.Fatalf("read alice's ?from= of %s/%s: %v", kind, id, err)
 	}

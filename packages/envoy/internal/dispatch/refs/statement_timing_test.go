@@ -203,7 +203,7 @@ type timedEdgesRead struct {
 func (read timedEdgesRead) sides(t *testing.T, runner *benchtime.Runner) (benchtime.Statement, benchtime.Statement) {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: runner.Conn()}
-	if _, err := readEdgeRows(context.Background(), recorder, model.Actor{}, read.query); err != nil {
+	if _, err := readEdgeRows(context.Background(), recorder, model.ServerReader, read.query); err != nil {
 		t.Fatalf("%s: read the head's statement: %v", read.name, err)
 	}
 	if len(recorder.statements) != 1 {
@@ -258,7 +258,7 @@ func readClosure(t *testing.T, runner *benchtime.Runner, name, issue string) clo
 		t.Fatalf("%s: count the link rows into %s and its own content: %v", name, issue, err)
 	}
 	recorder := &statementRecorder{Queryer: runner.Conn()}
-	references, err := Closure(ctx, recorder, model.Actor{}, issue, text.Origins{})
+	references, err := Closure(ctx, recorder, model.ServerReader, issue, text.Origins{})
 	if err != nil {
 		t.Fatalf("%s: read %s's references: %v", name, issue, err)
 	}
@@ -298,7 +298,7 @@ type recordedGraphRead struct {
 func recordGraphRead(t *testing.T, runner *benchtime.Runner, name string, query Query) recordedGraphRead {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: runner.Conn()}
-	if _, err := Edges(context.Background(), recorder, model.Actor{}, query); err != nil {
+	if _, err := Edges(context.Background(), recorder, model.ServerReader, query); err != nil {
 		t.Fatalf("%s, refs.Edges' %s read of %s %s: %v", name, query.Direction, query.Kind, query.ID, err)
 	}
 	return recordedGraphRead{name: name, query: query, sent: recorder.statements}
@@ -321,16 +321,16 @@ var (
 func (loader timedLoader) statement(t *testing.T, runner *benchtime.Runner, ids []string) recordedStatement {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: runner.Conn()}
-	if err := loader.load(context.Background(), recorder, model.Actor{}, loader.kind, false, ids, map[[2]string]resolvedNode{}); err != nil {
+	if err := loader.load(context.Background(), recorder, model.ServerReader, loader.kind, false, ids, map[[2]string]resolvedNode{}); err != nil {
 		t.Fatalf("%s over %s: %v", loader.name, idCount(len(ids)), err)
 	}
 	if len(recorder.statements) != 1 {
 		t.Fatalf("%s sent %d statements; its pairs measure its one", loader.name, len(recorder.statements))
 	}
 	head := recorder.statements[0]
-	want := []any{ids, VisibilityArg(model.Actor{})}
+	want := []any{ids, VisibilityArg(model.ServerReader)}
 	if loader.kind == BlockNodeKind {
-		_, want = blockNodesAddressed(ids, model.Actor{})
+		_, want = blockNodesAddressed(ids, model.ServerReader)
 	}
 	if !reflect.DeepEqual(head.args, want) {
 		t.Fatalf("%s binds %d arguments, and not the ids it was passed and the acting credential alone", loader.name, len(head.args))

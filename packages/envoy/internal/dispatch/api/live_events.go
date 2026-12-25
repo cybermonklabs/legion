@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -224,7 +225,7 @@ func (d *socketEventDelivery) eventProjection() (model.Viewer, func() bool, erro
 			return model.Viewer{}, nil, err
 		}
 	}
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return viewer, nil, nil
 	}
 	return viewer, d.server.eventSeesUnknownReplySource(d.ctx, viewer), nil

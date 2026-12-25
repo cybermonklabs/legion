@@ -205,7 +205,7 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 		return rosterVisibility{}, err
 	}
 	result := rosterVisibility{seen: seen}
-	canOwn := viewer.Person != "" && viewer.Session == "" && !viewerSeesEveryRow(viewer) && len(seen) < len(ids)
+	canOwn := viewer.Person != "" && viewer.Session == "" && !access.SeesEveryRow(viewer) && len(seen) < len(ids)
 	if s.deps.PodView == nil || !canOwn && (!withPods || len(seen) == 0) {
 		return result, nil
 	}
@@ -226,7 +226,7 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 
 func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error) {
 	seen := make(map[string]bool, len(ids))
-	if viewerSeesEveryRow(viewer) || len(ids) == 0 {
+	if access.SeesEveryRow(viewer) || len(ids) == 0 {
 		for _, id := range ids {
 			seen[id] = true
 		}

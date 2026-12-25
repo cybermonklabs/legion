@@ -148,10 +148,10 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 	}
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, found, err := refs.Node(ctx, rig.database.Pool, alice, refs.ResultNodeKind, resultID, true); err != nil || found {
+	if _, found, err := refs.Node(ctx, rig.database.Pool, recordedReader(t, rig.database.Pool, alice), refs.ResultNodeKind, resultID, true); err != nil || found {
 		t.Fatalf("default refs.Node without WithResultNodes returned found=%t err=%v, want false", found, err)
 	}
-	if node, found, err := refs.Node(refs.WithResultNodes(ctx), rig.database.Pool, alice, refs.ResultNodeKind, resultID, true); err != nil || !found || node.Ref != result.on {
+	if node, found, err := refs.Node(refs.WithResultNodes(ctx), rig.database.Pool, recordedReader(t, rig.database.Pool, alice), refs.ResultNodeKind, resultID, true); err != nil || !found || node.Ref != result.on {
 		t.Fatalf("refs.Node with WithResultNodes returned %+v found=%t err=%v, want %s", node, found, err, result.on)
 	}
 	defaultRefs := referencesAt(t, rig.handler, "from", resultLens.Address, "alice")
@@ -362,7 +362,7 @@ func TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest(t *testing.T) {
 			}
 
 			spy := &lensReadQueryer{inner: rig.database.Pool}
-			whole, err := readLenses(context.Background(), spy, model.Actor{Kind: "user", ID: "alice"}, chain[0].Address, true)
+			whole, err := readLenses(context.Background(), spy, recordedReader(t, rig.database.Pool, model.Actor{Kind: "user", ID: "alice"}), chain[0].Address, true)
 			if err != nil {
 				t.Fatalf("readLenses whole chain: %v", err)
 			}
@@ -407,7 +407,7 @@ func TestTheWholeChainReadSendsAFixedNumberOfStatements(t *testing.T) {
 	batches := (len(chain) + lensReadBatch - 1) / lensReadBatch
 
 	spy := &lensReadQueryer{inner: rig.database.Pool}
-	whole, err := readLenses(context.Background(), spy, alice, chain[0].Address, true)
+	whole, err := readLenses(context.Background(), spy, recordedReader(t, rig.database.Pool, alice), chain[0].Address, true)
 	if err != nil {
 		t.Fatalf("read the whole chain: %v", err)
 	}
@@ -427,7 +427,7 @@ func TestTheWholeChainReadSendsAFixedNumberOfStatements(t *testing.T) {
 			t.Errorf("the whole-chain read of %d lenses sent %d %s, want %d", len(chain), got, family.name, family.want)
 		}
 	}
-	if bound := 3 + 5*batches; len(spy.statements) > bound {
+	if bound := 4 + 6*batches; len(spy.statements) > bound {
 		t.Errorf("the whole-chain read of %d lenses sent %d statements, want at most %d:\n%s",
 			len(chain), len(spy.statements), bound, strings.Join(spy.statements, "\n----\n"))
 	}

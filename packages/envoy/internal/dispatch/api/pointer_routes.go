@@ -104,7 +104,7 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.PointerInput, "from goes with a retarget alone: an "+input.Action+" names its far end in to")
 		return
 	}
-	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
+	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -60,6 +60,12 @@ var storeWriteCallSites = map[string]string{
 	// and who wrote it (queueCommentCreated, through QueueCaused and QueueAuthored).
 	"api/comment_create.go#queueCommentCreated": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/comment_create.go#queueCommentRow":     "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	// The comment a references access world writes on a conversation file, which no route
+	// writes (api/apitest's WriteConversationFileComment): one Write of the comment's node, its
+	// owned_by and who wrote it, in a transaction of a test's own database that holds no row
+	// before it, then the comments row that names the node, appending no event. Its order is the
+	// order TestEveryStoreWriteTakesOneLockOrder proves of Write.
+	"api/apitest/references_access_world.go#WriteConversationFileComment": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	// A delivery's reply and the relay's settle of a delivery attempt, which records the session
 	// the attempt reached, and the one record both replies share of what their answer makes of the
 	// attempt they answer: an attempt the answer flips to sent is one the listener took, and its

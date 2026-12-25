@@ -408,7 +408,7 @@ func seenConflictIssues(ctx context.Context, issues []parentStatusConflictIssue,
 
 func seenByViewer[T any](ctx context.Context, items []T, projectOf func(T) (string, bool)) []T {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held || access.SeesEveryRow(viewer) {
 		return items
 	}
 	return slices.DeleteFunc(slices.Clone(items), func(item T) bool {
@@ -422,7 +422,7 @@ func seesAnswerProject(ctx context.Context, caller, project string, private bool
 		return false
 	}
 	viewer, held := viewerFrom(ctx)
-	return !held || viewerSeesEveryRow(viewer) || slices.Contains(viewer.Sees, project)
+	return !held || access.SeesEveryRow(viewer) || slices.Contains(viewer.Sees, project)
 }
 
 func seenBy[T any](ctx context.Context, caller string, items []T, projectOf func(T) (string, bool)) []T {

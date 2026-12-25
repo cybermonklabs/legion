@@ -18,7 +18,7 @@ import (
 // mode until storetest.LockWaitPastTheDefault after the census's backend queued behind it. The
 // census must then return a report and no error.
 //
-//nolint:paralleltest // every statement around the wait runs under the 200 ms role default storetest.SetRoleDefault sets (storetest.LockWaitRoleDefault), a wall-clock bound parallel tests' load could push one past.
+//nolint:paralleltest // the census starts under the 200 ms role default storetest.SetRoleDefault sets (storetest.LockWaitRoleDefault), a wall-clock bound parallel tests' load could reach before the census lifts it.
 func TestTheStoreCensusRunsWithNoStatementTimeout(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -50,9 +50,11 @@ func TestTheStoreCensusRunsWithNoStatementTimeout(t *testing.T) {
 		default:
 		}
 		var pid uint32
-		err := database.Pool.QueryRow(ctx, `
-			select pid from pg_stat_activity where datname = current_database() and application_name = $1
-		`, applicationName).Scan(&pid)
+		err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `
+				select pid from pg_stat_activity where datname = current_database() and application_name = $1
+			`, applicationName).Scan(&pid)
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, false
 		}

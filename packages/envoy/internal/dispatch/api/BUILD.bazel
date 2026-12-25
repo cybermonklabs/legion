@@ -155,6 +155,7 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
 ACCESS_CASES = [
+    "TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead",
     "TestTheAccessCaseMarksIgnoreOnlySessionAnswerCursorTimestamps",
     "TestTheAccessCaseMarksTellOneSeededRowFromAnother",
     "TestTheAccessCasesReadAsTheLedgerSays",

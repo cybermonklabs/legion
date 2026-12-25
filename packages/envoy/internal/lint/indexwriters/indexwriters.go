@@ -126,7 +126,9 @@ var IndexPasses = map[string]string{
 	"graphstore/arms.go#claimArms":                             "the claims its caller states",
 	"graphstore/arms.go#tupleInsert":                           "the tuples its caller states",
 	"graphstore/graphseedtest/graphseedtest.go#SeedAuthorOnly": "the nodes its test hands it, and whether the store holds each",
+	"graphstore/graphseedtest/graphseedtest.go#SeedNodes":      "the nodes its test hands it, and whether the store holds each",
 	"graphstore/graphseedtest/graphseedtest.go#SeedSupertags":  "the type names its test hands it",
+	"graphstore/graphseedtest/graphseedtest.go#SeedTuples":     "the tuples its test hands it",
 	"graphstore/write.go#queueNodes":                           "the nodes its caller states and the rows of them it moves",
 	"graphstore/write.go#nodeMove, keptCauseNodeMove":          "the nodes queueNodes hands it, the rows of them it moves, and the row before the move of each node whose cause it keeps",
 	"graphstore/append.go#queueAppendStatement":                "the tuples its caller states and the node rows its own node write marked",
@@ -141,6 +143,8 @@ var IndexPasses = map[string]string{
 	"refs/block_nodes.go#queueRehomed":                         "the version's render, and the node each of the document's surviving block_refs rows names",
 	"refs/decision_nodes.go#Queue":                             "the version's render and the credential its write proved",
 	"refs/refs.go#queueStamp":                                  "the event that recorded the write",
+
+	"api/apitest/references_access_world.go#WriteConversationFileComment": "the comment its test hands it: the conversation file it is on, the session that wrote it and its body",
 }
 
 type write struct {

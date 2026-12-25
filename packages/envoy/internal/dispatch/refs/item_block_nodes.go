@@ -51,6 +51,11 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 		maker = "coalesce(b.made_by, t.author)"
 	}
 	storedJoin, storedColumns, seen := visibleStoredKind(kind.BlockKind(), "b.node_id", "$3")
+	args := []any{ids, includeRemoved, VisibilityArg(who)}
+	readable, err := heldAccess(&args, who, kind.BlockKind(), "b.node_id", "$3", false)
+	if err != nil {
+		return nil, err
+	}
 	part := "''"
 	if kind == ItemAsk {
 		part = "b.type"
@@ -65,7 +70,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 		left join artifacts a on a.id = t.artifact_id
 		`+storedJoin+`
 		where b.node_id = any($1) and ($2 or b.position is not null)
-		and `+seen, ids, includeRemoved, VisibilityArg(who))
+		and `+seen+` and `+itemBlockVisible(kind, "t", "$3")+readable, args...)
 	if err != nil {
 		return nil, fmt.Errorf("load %s block nodes: %w", string(kind), err)
 	}
@@ -117,6 +122,11 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 
 func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns, seen := visibleStoredKind("message_block", "b.node_id", "$2")
+	args := []any{ids, VisibilityArg(who)}
+	readable, err := heldAccess(&args, who, "message_block", "b.node_id", "$2", false)
+	if err != nil {
+		return err
+	}
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_at,
 		       m.id::text, m.issue_key, coalesce(i.project_key, ''), m.author, `+storedColumns+`,
@@ -126,7 +136,7 @@ func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor
 		left join issues i on i.key = m.issue_key
 		`+storedJoin+`
 		where b.node_id = any($1) and b.position is not null and m.issue_key is not null
-		and `+seen, ids, VisibilityArg(who))
+		and `+seen+` and `+itemBlockVisible(ItemMessage, "m", "$2")+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load message block nodes: %w", err)
 	}
@@ -306,6 +316,9 @@ func itemRemovedAtSQL(tables itemTables, item, block string) string {
 }
 
 func RemovedItemBlockNode(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, nodeID string, removedRevision int) (model.GraphNode, bool, error) {
+	if _, err := readerAccess(who); err != nil {
+		return model.GraphNode{}, false, err
+	}
 	blocks, err := itemBlockNodes(ctx, q, who, kind, []string{nodeID}, true)
 	if err != nil || len(blocks) == 0 {
 		return model.GraphNode{}, false, err

@@ -47,7 +47,7 @@ func edgeSummary(edge Edge) string {
 
 func edgeSummaries(t *testing.T, tx pgx.Tx, query Query) []string {
 	t.Helper()
-	edges, err := Edges(context.Background(), tx, model.Actor{}, query)
+	edges, err := Edges(context.Background(), tx, model.ServerReader, query)
 	if err != nil {
 		t.Fatalf("read %s edges of %s %s: %v", query.Direction, query.Kind, query.ID, err)
 	}
@@ -152,7 +152,7 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 		slices.Sort(kinds)
 		return kinds
 	}
-	current, err := resolveNodes(ctx, tx, model.Actor{}, false, ends)
+	current, err := resolveNodes(ctx, tx, model.ServerReader, false, ends)
 	if err != nil {
 		t.Fatalf("resolve the ends: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 		entry.load = nil
 		previous[kind] = entry
 	}
-	older, err := resolveNodesWith(ctx, tx, model.Actor{}, false, ends, previous)
+	older, err := resolveNodesWith(ctx, tx, model.ServerReader, false, ends, previous)
 	if err != nil {
 		t.Fatalf("resolve the ends as the previous release: %v", err)
 	}
@@ -195,7 +195,7 @@ func TestAPostsBlockNodesCarryThePostsMarks(t *testing.T) {
 	byAlice := func(actor *model.Actor) bool { return actor != nil && actor.Kind == "user" && actor.ID == "alice" }
 	node := func(step, kind, id string) model.GraphNode {
 		t.Helper()
-		found, ok, err := Node(ctx, tx, model.Actor{}, kind, id, false)
+		found, ok, err := Node(ctx, tx, model.ServerReader, kind, id, false)
 		if err != nil || !ok {
 			t.Fatalf("%s: the node %s %s = %v, %v; want it", step, kind, id, ok, err)
 		}
@@ -236,10 +236,10 @@ func TestAPostsBlockNodesCarryThePostsMarks(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("tombstone the comment: %v", err)
 	}
-	if _, current, err := Node(ctx, tx, model.Actor{}, "comment_block", commentBlock, false); err != nil || current {
+	if _, current, err := Node(ctx, tx, model.ServerReader, "comment_block", commentBlock, false); err != nil || current {
 		t.Fatalf("the deleted comment's block resolves = %v, %v; want no current node", current, err)
 	}
-	removed, held, err := RemovedItemBlockNode(ctx, tx, model.Actor{}, ItemComment, commentBlock, 2)
+	removed, held, err := RemovedItemBlockNode(ctx, tx, model.ServerReader, ItemComment, commentBlock, 2)
 	if err != nil || !held {
 		t.Fatalf("the deleted comment's removed block = %v, %v; want its node", held, err)
 	}
@@ -264,14 +264,14 @@ func TestAnItemBlocksLinkReachesItsItem(t *testing.T) {
 	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", "Intro.\n\nSee dispatch://CORE/artifact/handbook-md.")
 	insertIndexedItem(t, tx, ItemComment, "CORE-1", "Cites dispatch://CORE-1/comment/"+comment+"#b-b2.")
 
-	references, err := Closure(ctx, tx, model.Actor{}, "CORE-1", text.Origins{})
+	references, err := Closure(ctx, tx, model.ServerReader, "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read closure: %v", err)
 	}
 	if want := []Member{documentMember(t, tx, handbook, model.ReferenceVia{Kind: "comment", ID: comment})}; !reflect.DeepEqual(references.Members, want) {
 		t.Errorf("closure = %#v; want %#v", references.Members, want)
 	}
-	citers, err := ReferencedBy(ctx, tx, model.Actor{}, handbook, text.Origins{})
+	citers, err := ReferencedBy(ctx, tx, model.ServerReader, handbook, text.Origins{})
 	if err != nil {
 		t.Fatalf("read referenced-by: %v", err)
 	}
@@ -304,7 +304,7 @@ func TestAnAskOptionsLinkJoinsItsIssuesClosure(t *testing.T) {
 		t.Fatalf("the ask holds %d refs rows of its own; the link is meant to be its option's alone", own)
 	}
 
-	references, err := Closure(ctx, tx, model.Actor{}, "CORE-1", text.Origins{})
+	references, err := Closure(ctx, tx, model.ServerReader, "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read closure: %v", err)
 	}

@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -43,15 +44,22 @@ import (
 // init, where the kind is named (the three lines nodeKind states). Beside its rule, an artifact
 // differs in how the from side of an edge spells it, which VisibleEnd rewrites
 // (artifactStoreAddress).
+//
+// Beside its predicate, each entry that resolves names its kind's access rule (nodeKind.access):
+// whether the reader's viewer may read a node of the kind, by the project or the conversation the
+// node belongs to. A loader binds it only where the viewer does not see every row (readerAccess),
+// and init refuses a kind that resolves with no rule, so a new kind cannot reach a reader by
+// omission (registryRefusal).
 // TestEveryNodeKindAnswersAVisibilityPredicate holds the registry's keys to the node kinds the
 // store resolves, in both directions, and holds every read's own SQL to predicates this file
 // rendered.
 
 // nodeLoader loads the nodes of one kind whose ids are ids into nodes, for the person or
 // session who the read acts for: a loader binds its kind's visibility predicate into its own
-// SQL, so a node reserved for another author is one the read never answers. Artifact ids are
-// uuids on the from side of an edge and ref_keys on the to side; byRefKey says which the ids
-// are.
+// SQL, so a node reserved for another author is one the read never answers, and, where who's
+// viewer does not see every row, its kind's access rule (heldAccess), so a node the reader may not
+// read is one it never answers either. Artifact ids are uuids on the from side of an edge and
+// ref_keys on the to side; byRefKey says which the ids are.
 //
 // The block, ask, comment and message loaders join issues, artifacts and artifact_versions by
 // lateral probes by key that each stop at their first row, so however many ids a read passes, the
@@ -76,7 +84,8 @@ type nodeLoader func(ctx context.Context, q store.Queryer, who model.Actor, kind
 //     {load: loadIssueNodes} compiles, and its predicate is the zero value nobody chose
 //     rather than none at all, so the kind would run on a rule no one wrote. The process does
 //     not start instead, naming the kind. A compiler cannot tell that literal from a stated
-//     predicate; this can.
+//     predicate; this can. It refuses as well an entry that resolves with no access rule
+//     (registryRefusal).
 //   - TestEveryNodeKindAnswersAVisibilityPredicate holds the registry's keys to the node kinds
 //     the store itself resolves. A kind the store resolves that the registry never heard of is
 //     in no literal and in no call, so neither of the other two lines can see it.
@@ -86,6 +95,10 @@ type nodeKind struct {
 	load nodeLoader
 	// visibility is the kind's rule: which of its nodes a read answers (VisibleKind).
 	visibility nodeVisibility
+	// access is the kind's access rule: which of its nodes the reader's viewer may read, by the
+	// project or the conversation each belongs to (sourceAccessRule). A loader binds it only where
+	// the viewer does not see every row, where visibility binds on every read. withAccess sets it.
+	access sourceAccessRule
 	// authorOnly says every read of the kind binds its predicate, so the kind may hold a node
 	// reserved for its author: init hands every kind flagged so to the store, which refuses such
 	// a node of any other kind (graphstore.AdmitAuthorOnly). It is set by authoredKind and
@@ -130,6 +143,12 @@ func authoredKind(load nodeLoader) nodeKind {
 // Command-bar run interactions compare the person and scope instead.
 func credentialAuthoredKind(load nodeLoader) nodeKind {
 	return nodeKind{load: load, visibility: nodeVisibility{compares: comparesCredential}, authorOnly: true, stated: true}
+}
+
+// withAccess is the entry k with rule as its kind's access rule (nodeKind.access).
+func (k nodeKind) withAccess(rule sourceAccessRule) nodeKind {
+	k.access = rule
+	return k
 }
 
 // nodeRegistry is every node kind this build knows: how each one resolves, and the visibility
@@ -181,24 +200,25 @@ func init() {
 	nodeRegistry = map[string]nodeKind{
 		// The kinds the projection tables hold, whose nodes the graph addresses by the id
 		// their own loader reads.
-		"issue":         resolvedKind(loadIssueNodes),
-		"artifact":      resolvedKind(loadArtifactNodes),
-		"ask":           resolvedKind(loadAskNodes),
-		"comment":       resolvedKind(loadCommentNodes),
-		"message":       resolvedKind(loadMessageNodes),
-		"component":     resolvedKind(loadComponentNodes),
-		"block":         resolvedKind(loadBlockNodes),
-		"ask_block":     resolvedKind(loadAskBlockNodes),
-		"comment_block": resolvedKind(loadCommentBlockNodes),
-		"message_block": resolvedKind(loadMessageBlockNodes),
-		ResultNodeKind:  resolvedKind(loadResultNodes),
+		"issue":         resolvedKind(loadIssueNodes).withAccess(issueSourceReadable),
+		"artifact":      resolvedKind(loadArtifactNodes).withAccess(artifactSourceReadable),
+		"ask":           resolvedKind(loadAskNodes).withAccess(itemSourceReadable(ItemAsk)),
+		"comment":       resolvedKind(loadCommentNodes).withAccess(itemSourceReadable(ItemComment)),
+		"message":       resolvedKind(loadMessageNodes).withAccess(itemSourceReadable(ItemMessage)),
+		"component":     resolvedKind(loadComponentNodes).withAccess(componentSourceReadable),
+		"block":         resolvedKind(loadBlockNodes).withAccess(blockSourceReadable),
+		"ask_block":     resolvedKind(loadAskBlockNodes).withAccess(itemBlockSourceReadable(ItemAsk)),
+		"comment_block": resolvedKind(loadCommentBlockNodes).withAccess(itemBlockSourceReadable(ItemComment)),
+		"message_block": resolvedKind(loadMessageBlockNodes).withAccess(itemBlockSourceReadable(ItemMessage)),
+		ResultNodeKind:  resolvedKind(loadResultNodes).withAccess(resultSourceReadable),
 		// The kinds the node and tuple store holds itself (graphstore.KindPerson and its three
 		// siblings, loadStoreNodes). None of them carries a `dispatch://` address, so the
-		// artifact's address rewrite does not reach them.
-		graphstore.KindPerson:  resolvedKind(loadStoreNodes),
-		graphstore.KindSession: resolvedKind(loadStoreNodes),
-		graphstore.KindRole:    resolvedKind(loadStoreNodes),
-		graphstore.KindPage:    resolvedKind(loadStoreNodes),
+		// artifact's address rewrite does not reach them. A page's id names its role or its
+		// session (graphstore.RolePageID, SessionPageID), so it takes that one's rule.
+		graphstore.KindPerson:  resolvedKind(loadStoreNodes).withAccess(personSourceReadable),
+		graphstore.KindSession: resolvedKind(loadStoreNodes).withAccess(sessionSourceReadable),
+		graphstore.KindRole:    resolvedKind(loadStoreNodes).withAccess(roleSourceReadable),
+		graphstore.KindPage:    resolvedKind(loadStoreNodes).withAccess(pageSourceReadable),
 		// The kinds of cybermonklabs/legion#4193 the store holds alone, each registered in the commit
 		// that first writes a node of it (migration 20261123174710 writes the first two, the
 		// reasoning write of api the next three, and the going POST of api the last). A lens kind
@@ -210,13 +230,16 @@ func init() {
 		// kind (storedAsBlock). A lens, a finding and a risk are read by one loader, which takes the
 		// kind it reads (loadReasoningNodes). An interaction, one run of the command bar, is
 		// always reserved for its author, and its predicate compares the whole credential, as the
-		// going stream compares its reader with the run's author.
-		graphstore.KindLensKind:    resolvedKind(loadLensKindNodes),
-		graphstore.KindConstraint:  authoredKind(loadConstraintNodes),
-		graphstore.KindLens:        authoredKind(loadReasoningNodes),
-		graphstore.KindLensBlock:   authoredKind(loadReasoningNodes).storedAsBlock(),
-		graphstore.KindRisk:        authoredKind(loadReasoningNodes),
-		graphstore.KindInteraction: credentialAuthoredKind(loadInteractionNodes),
+		// going stream compares its reader with the run's author. Each of these but a lens kind is
+		// read by its own row's project or parties (storeSourceReadable); a lens kind belongs to no
+		// project, no conversation and no owner, so its rule is every reader's, named here so that
+		// init's refusal of a kind with no rule still holds (everyReader).
+		graphstore.KindLensKind:    resolvedKind(loadLensKindNodes).withAccess(everyReader),
+		graphstore.KindConstraint:  authoredKind(loadConstraintNodes).withAccess(storeSourceReadable(graphstore.KindConstraint)),
+		graphstore.KindLens:        authoredKind(loadReasoningNodes).withAccess(storeSourceReadable(graphstore.KindLens)),
+		graphstore.KindLensBlock:   authoredKind(loadReasoningNodes).storedAsBlock().withAccess(storeSourceReadable(graphstore.KindLensBlock)),
+		graphstore.KindRisk:        authoredKind(loadReasoningNodes).withAccess(storeSourceReadable(graphstore.KindRisk)),
+		graphstore.KindInteraction: credentialAuthoredKind(loadInteractionNodes).withAccess(storeSourceReadable(graphstore.KindInteraction)),
 		// The block schema's own nodes, which a type is (migration 20261109051232). Nothing
 		// writes one outside a migration, every one of them is project-visible and no read of
 		// the graph resolves one, so neither has a loader; but they are nodes of the store like
@@ -226,19 +249,33 @@ func init() {
 		"supertag":  unresolvedKind(),
 		"attribute": unresolvedKind(),
 	}
-	for _, kind := range slices.Sorted(maps.Keys(nodeRegistry)) {
-		if !nodeRegistry[kind].stated {
-			// Nothing of this build runs rather than one read of this kind answering under a
-			// rule nobody wrote: the entry was written as a literal instead of through one of
-			// the constructors, and took the zero predicate by default.
-			panic("refs: the node kind " + kind + " is registered with no visibility predicate: " +
-				"every entry of nodeRegistry is made by one of its constructors, each of which states one")
-		}
+	if err := registryRefusal(nodeRegistry); err != nil {
+		// Nothing of this build runs rather than one read of a kind answering under a rule
+		// nobody wrote.
+		panic(err.Error())
 	}
 	deriveRegistryLists()
 	// The store takes a node reserved for its author of the kinds flagged here and of no other,
 	// so this is the one place that decides which kinds those are (graphstore.AdmitAuthorOnly).
 	graphstore.AdmitAuthorOnly(authorOnlyKinds()...)
+}
+
+// registryRefusal is why init refuses registry, nil where it refuses nothing: an entry written as
+// a literal instead of through one of the constructors, which took the zero predicate by default
+// (nodeKind.stated), or an entry that resolves with no access rule, whose nodes would reach every
+// reader (nodeKind.access).
+func registryRefusal(registry map[string]nodeKind) error {
+	for _, kind := range slices.Sorted(maps.Keys(registry)) {
+		switch entry := registry[kind]; {
+		case !entry.stated:
+			return errors.New("refs: the node kind " + kind + " is registered with no visibility predicate: " +
+				"every entry of nodeRegistry is made by one of its constructors, each of which states one")
+		case entry.load != nil && entry.access == nil:
+			return errors.New("refs: the node kind " + kind + " resolves with no access rule: " +
+				"every entry of nodeRegistry that has a loader names its kind's rule (withAccess)")
+		}
+	}
+	return nil
 }
 
 // deriveRegistryLists sets what is read off nodeRegistry once it is built: the kinds it resolves
@@ -723,6 +760,34 @@ func unhiddenKind(kind, address, param string) string {
 // the row's author with the acting credential that its kind states.
 func visibleHeldRow(alias, authorIs string) string {
 	return `(` + alias + `.visibility <> '` + graphstore.VisibilityAuthor + `' or ` + authorIs + `)`
+}
+
+// documentBlockVisible is the author reservation of the document whose ref_key documentKey names,
+// read off the store's reserved rows (unhiddenKind), which a document's block is held to beside
+// its own predicate: the one spelling of that test, whichever read binds it.
+func documentBlockVisible(documentKey, seen string) string {
+	return unhiddenKind(graphstore.KindArtifact, documentKey, seen)
+}
+
+func itemBlockVisible(kind ItemKind, item, seen string) string {
+	return unhiddenKind(string(kind), item+`.id::text`, seen)
+}
+
+func itemBlockVisibleByID(kind ItemKind, blockIDExpr, seen string) string {
+	return `(` + unhiddenKind(kind.BlockKind(), blockIDExpr, seen) + ` and ` +
+		unhiddenKind(string(kind), `split_part(split_part(`+blockIDExpr+`, '#', 1), '/', 2)`, seen) + `)`
+}
+
+// noDocumentReservedFrom is documentBlockVisible of every document at once: true unless the store
+// holds a document reserved for an author who is not the reader at seen. It names no row of the
+// read, so Postgres runs it once for the statement, over graph_nodes_hidden, and a rule that puts
+// it before a per-row lookup of a block's document (blockSourceReadable) makes no such lookup
+// while it holds, as it does wherever the store reserves no document (graphstore.AdmitAuthorOnly
+// admits no artifact).
+func noDocumentReservedFrom(seen string) string {
+	const alias = "hidden_node"
+	return `not exists (select 1 from graph_nodes ` + alias + ` where ` + alias + `.kind = '` + StoredKindOf(graphstore.KindArtifact) + `' and ` +
+		MayBeRefusedRow(graphstore.KindArtifact, alias) + ` and not ` + VisibleKindRow(graphstore.KindArtifact, alias, seen) + `)`
 }
 
 // visibleWhere is the body every rendered predicate shares: the store's row for the node, if it

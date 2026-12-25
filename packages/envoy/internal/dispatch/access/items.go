@@ -6,6 +6,17 @@ func IssueProjectClause(keyExpr, viewerParam string) string {
 	return clause("IssueProjectClause", ProjectClause(issueProjectSQL(keyExpr), viewerParam))
 }
 
+// IssueKeyHiddenClause is true of an issue key the viewer may not read: a key an issue holds, by
+// that issue's project (IssueProjectClause), and a key no issue holds, by the project its prefix
+// names, so that a key of a project the viewer may not read is hidden whether or not an issue
+// holds it and a reader cannot tell a hidden issue from a missing one.
+func IssueKeyHiddenClause(keyExpr, viewerParam string) string {
+	return clause("IssueKeyHiddenClause", `(case when exists (select 1 from issues held_issue where held_issue.key = `+keyExpr+`)
+		then not `+IssueProjectClause(keyExpr, viewerParam)+`
+		else exists (select 1 from projects named
+			where named.key = substring(`+keyExpr+` from '^(.*)-[^-]*$') and not `+ProjectClause("named.key", viewerParam)+`) end)`)
+}
+
 func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
 	project := `coalesce(` + issueProjectSQL(issueExpr) + `,
 		(select item_document.project_key from artifacts item_document where item_document.id = ` + artifactExpr + `))`
@@ -37,6 +48,24 @@ func MessagePartiesSQL(idExpr string) string {
 func MessageClause(alias, viewerParam string) string {
 	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then `+IssueProjectClause(alias+`.issue_key`, viewerParam)+`
 		else `+PartyClause(MessagePartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
+}
+
+// ResultClause passes a check result, the check_results row resultExpr names, when the viewer sees
+// both issues it names: the issue it was recorded on and the issue that holds its check.
+func ResultClause(resultExpr, viewerParam string) string {
+	return clause("ResultClause", IssueProjectClause(resultExpr+`.issue_key`, viewerParam)+
+		` and (`+resultExpr+`.check_issue_key is null or `+IssueProjectClause(resultExpr+`.check_issue_key`, viewerParam)+`)`)
+}
+
+// StoreNodeClause passes a node the graph store holds alone, by its graph_nodes row's project and
+// parties: by the project where the row names one, else by its conversation's party rule where it
+// names parties, else to every reader. Null and empty parties alike name none (a scope write can
+// store either), so a node of neither, such as a command-bar run asked of every project, is every
+// reader's.
+func StoreNodeClause(projectExpr, partiesExpr, viewerParam string) string {
+	return clause("StoreNodeClause", `(case when (`+projectExpr+`) is not null then `+ProjectClause(projectExpr, viewerParam)+`
+		when coalesce(cardinality(`+partiesExpr+`), 0) > 0 then `+PartyClause(partiesExpr, viewerParam)+`
+		else true end)`)
 }
 
 func BroadcastClause(idExpr, viewerParam string) string {
