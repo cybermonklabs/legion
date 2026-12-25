@@ -62,6 +62,9 @@
     "report": {
       "$ref": "#/components/schemas/Receipt"
     },
+    "role_type": {
+      "type": "string"
+    },
     "started_at": {
       "format": "date-time",
       "type": "string"

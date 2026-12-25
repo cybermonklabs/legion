@@ -7,6 +7,12 @@
         "string"
       ]
     },
+    "attempts": {
+      "items": {
+        "$ref": "#/components/schemas/PlanAttemptSummary"
+      },
+      "type": "array"
+    },
     "generation": {
       "format": "int64",
       "type": "integer"
@@ -43,6 +49,9 @@
         "array",
         "null"
       ]
+    },
+    "text_edit_base_version": {
+      "type": "integer"
     },
     "version": {
       "type": [
