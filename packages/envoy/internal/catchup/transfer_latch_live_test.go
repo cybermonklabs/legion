@@ -72,6 +72,7 @@ func TestATransferKeyAtAnotherPlaceThanTheChainsActivatesNothing(t *testing.T) {
 			key := g.key(native.TransferActivated, transferID, "")
 			key.Commit.Transition.Place = place
 			g.put(key)
+			release := g.holdConfirmingReads()
 			began := time.Now()
 			c, answer := g.register(1, nil)
 			g.ordinary(c, answer)
@@ -83,7 +84,8 @@ func TestATransferKeyAtAnotherPlaceThanTheChainsActivatesNothing(t *testing.T) {
 				t.Errorf("the registration logged %d errors naming the session, want none\n%s", n, g.logs)
 			}
 			latchIs(t, r, "the registration under an activated key at another place", rigSession, latch)
-			g.counted(reads, began, [3]int64{1, 0, 1}, 0)
+			release()
+			g.counted(reads, began, [3]int64{1, 0, 1}, 0, catchup.KeySightingReadFailed)
 		})
 	}
 }
@@ -330,6 +332,7 @@ func TestLatchWriteBackFourthRunARegisteredContextBesideTheLatchIsOrdinaryUnderA
 	key := g.key(native.TransferActivated, transferID, "")
 	key.Commit.Transition.Place = 6
 	g.put(key)
+	release := g.holdConfirmingReads()
 	began := time.Now()
 	again, answer := g.register(0, nil)
 	g.ordinary(again, answer)
@@ -341,7 +344,8 @@ func TestLatchWriteBackFourthRunARegisteredContextBesideTheLatchIsOrdinaryUnderA
 		t.Errorf("host A's registration logged %d errors naming the session, want none\n%s", n, g.logs)
 	}
 	latchIs(t, r, "host A's registration under a key at another place", rigSession, latch)
-	g.counted(reads, began, [3]int64{1, 0, 1}, 0)
+	release()
+	g.counted(reads, began, [3]int64{1, 0, 1}, 0, catchup.KeySightingReadFailed)
 }
 
 // The latch write-back's fifth run, with no restore: the session's latch names T1 at T1's place in
@@ -367,6 +371,7 @@ func TestLatchWriteBackFifthRunAKeyAboveTheChainsPlaceCountsAndAnUnregisteredCon
 	key := g.key(native.TransferActivated, transferID, "")
 	key.Commit.Transition.Place = 8
 	g.put(key)
+	release := g.holdConfirmingReads()
 	began := time.Now()
 	again, answer := g.register(0, nil)
 	g.ordinary(again, answer)
@@ -375,7 +380,8 @@ func TestLatchWriteBackFifthRunAKeyAboveTheChainsPlaceCountsAndAnUnregisteredCon
 		t.Errorf("host A's registration logged %d errors naming the session, want none\n%s", n, g.logs)
 	}
 	latchIs(t, r, "host A's registration under a key above the chain's place", rigSession, latch)
-	g.counted(reads, began, [3]int64{1, 0, 1}, 0)
+	release()
+	g.counted(reads, began, [3]int64{1, 0, 1}, 0, catchup.KeySightingReadFailed)
 	c2 := r.contextOf(1, rigSession, 2)
 	tail := requestTail(t, c2, listenerwire.CatchupTailRequest{RequestID: newRequestID(), RegistrationSet: new(true)})
 	if tail.Challenge == nil {

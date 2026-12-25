@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  A catch-up replica's missing-key sighting now records the session that the transfer key names and
+  logs it as `key_session`, so a key naming another session is a refused case whose count holds the
+  session's share of `envoy_catchup_transfer_key_missing_held`, never the holding-latch case. A
+  registration that reads another newest move, or a key that differs from a held sighting, now gets
+  its confirming read 25 seconds later also while another confirming read of that sighting is under
+  way or after its own key read fails, and an uncounted sighting whose confirming read answers past
+  its 10-minute drop window is dropped, not counted. One loop per replica makes the confirming
+  reads, and an `open` key at its move's place or under a holding latch is confirmed without a read
+  of `ENVOY_NOTIFICATIONS`' stream information. Dispatch's removal of a follow now reads the
+  session's transfer key at the start of every attempt, on that attempt's pinned connection, so a
+  retry after a refused validation of the slot record also answers `unavailable` during a move back,
+  and a failed read of the session's history logs one warning.
+time: 2026-12-25T10:00:00Z
+custom:
+    Issue: INFRA-8632

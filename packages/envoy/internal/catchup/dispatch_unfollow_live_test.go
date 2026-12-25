@@ -865,10 +865,11 @@ func servedAnswer(t *testing.T, what string, answer listenerwire.CatchupDispatch
 // retry, committing nothing, where that profile is legacy, the move back's window between the
 // compensating transition and aborted. S, moved under T1, activates C0 under T1's open key and,
 // with T1's key then activated, registers C1, which follows beta, while native; once S's profile is
-// legacy, the removal of beta answers unavailable, C1 still follows beta and the bucket's stream
-// does not move, and once T1's key is aborted the removal sent again is served and answers one
-// context. A session R with no transfer key, whose every history read fails, has its removal
-// served: no profile is read where the key is not activated.
+// legacy, the removal of beta answers unavailable with one warning, which names no transfer_pending
+// refusal, C1 still follows beta and the bucket's stream does not move, and once T1's key is aborted
+// the removal sent again is served and answers one context. A session R with no transfer key, whose
+// every history read fails, has its removal served: no profile is read where the key is not
+// activated.
 func TestDispatchsRemovalAtAnActivatedKeyWaitsOutALegacyProfile(t *testing.T) {
 	const movedSession, unkeyedSession = "ses_fence_moved", "ses_fence_unkeyed"
 	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}, sessions: []string{movedSession, unkeyedSession}})
@@ -889,7 +890,11 @@ func TestDispatchsRemovalAtAnActivatedKeyWaitsOutALegacyProfile(t *testing.T) {
 		d := gateDispatch(g)
 		head, last := g.r.writer.Head(c1.sid, c1.ctx), d.bucketLast()
 		request := removal(movedSession, newChangeID(), betaTopic)
+		warned := len(logs.naming("WARN", movedSession))
 		fencedOff(t, d, "the removal at T1's activated key under a legacy profile", request, d.remove(request), c1, head, last, betaTopic)
+		if lines := logs.naming("WARN", movedSession)[warned:]; len(lines) != 1 || strings.Contains(fmt.Sprint(lines[0]["error"]), string(listenerwire.CatchupRefusalTransferPending)) {
+			t.Errorf("the removal at T1's activated key under a legacy profile logged %v, want one warning, naming no transfer_pending refusal", lines)
+		}
 		g.r.writer.Transfer(g.key(native.TransferAborted, transferID, ""))
 		retry := again(request)
 		what := "the removal sent again once T1's key is aborted"
@@ -912,9 +917,9 @@ func TestDispatchsRemovalAtAnActivatedKeyWaitsOutALegacyProfile(t *testing.T) {
 
 // (D14) D10 runs again at its session's activated transfer key: under a native profile the removal
 // of the project form is served and answers one context, and with the profile read failing it
-// answers unavailable and commits nothing. With its transfer key read failing through a seam of the
-// pinned connection's reads, D10's removal answers unavailable and commits nothing, having read the
-// key once and never taken the failed read as no key.
+// answers unavailable with one warning and commits nothing. With its transfer key read failing
+// through a seam of the pinned connection's reads, D10's removal answers unavailable and commits
+// nothing, having read the key once and never taken the failed read as no key.
 func TestDispatchsRemovalOfAMovedSessionReadsItsTransferKeyFirst(t *testing.T) {
 	sessions := []string{"ses_fence_native", "ses_fence_unread", "ses_fence_key_failed"}
 	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}, sessions: sessions})
@@ -942,7 +947,11 @@ func TestDispatchsRemovalOfAMovedSessionReadsItsTransferKeyFirst(t *testing.T) {
 		d := gateDispatch(g)
 		head, last := g.r.writer.Head(c.sid, c.ctx), d.bucketLast()
 		request := removal(g.sid, newChangeID(), issueProjectForm)
+		warned := len(logs.naming("WARN", g.sid))
 		fencedOff(t, d, "the removal at an activated key whose profile read fails", request, d.remove(request), c, head, last, issueOldForm)
+		if lines := logs.naming("WARN", g.sid)[warned:]; len(lines) != 1 {
+			t.Errorf("the removal whose profile read fails logged %d warnings naming the session, want one: %v", len(lines), lines)
+		}
 	})
 
 	t.Run("a failing transfer key read", func(t *testing.T) {
@@ -970,10 +979,82 @@ func TestDispatchsRemovalOfAMovedSessionReadsItsTransferKeyFirst(t *testing.T) {
 	})
 }
 
+// (D14) Each attempt of Dispatch's removal reads the session's transfer key first, on its own
+// pinned connection: S, moved under T1, activates C0 under T1's open key, and with T1's key
+// activated under a native profile the removal of the project form passes its first attempt's
+// fence. While that attempt validates S's slot record, S's profile turns legacy, as a move back's
+// compensating transition makes it, and a write of the slot record refuses the validation. The
+// attempt after it reads the key again, finds it activated under the legacy profile and answers
+// unavailable with its retry, not the success of the first attempt's fence.
+func TestDispatchsRemovalReadsTheTransferKeyAtEachAttempt(t *testing.T) {
+	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}})
+	slot := slotSubject(t, rigSession)
+	held, resume := make(chan struct{}), make(chan struct{})
+	var armed, resumedOnce atomic.Bool
+	resumed := func() {
+		if resumedOnce.CompareAndSwap(false, true) {
+			close(resume)
+		}
+	}
+	histories, logs := catchuptest.NewHistories(), &logLines{}
+	a := r.start("a", 0, replicaConfig{histories: histories, logger: slog.New(slog.NewJSONHandler(logs, nil)), hooks: catchup.Hooks{BucketWriting: func(ctx context.Context, subject string) {
+		if subject != slot || !armed.CompareAndSwap(true, false) {
+			return
+		}
+		close(held)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	}}})
+	t.Cleanup(resumed)
+	g := &gate{t: t, r: r, a: a, histories: histories, logs: logs, sid: rigSession, keyState: native.TransferOpen}
+	_, key := issueActivation(g)
+	key.State = native.TransferActivated
+	r.writer.Transfer(key)
+	subject, err := native.TransferKeySubject(rigSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keyReads atomic.Int64
+	answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read.Stream == "KV_"+native.TransfersBucket && read.Subject == subject {
+			keyReads.Add(1)
+		}
+		return leader()
+	})
+	d := gateDispatch(g)
+	request := removal(rigSession, newChangeID(), issueProjectForm)
+	armed.Store(true)
+	answer := d.sendAsync(encode(t, request))
+	testwait.Receive(t, "the first attempt's validation of S's slot record", held)
+	histories.Set(rigSession, movedBack(t, key.TransferID))
+	slots, revision := slotRecord(t, r, rigSession)
+	body, err := listenerwire.EncodeCatchup(slots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slotKey, err := native.ContextSlotKey(rigSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.writer.WriteKey(slotKey, body, revision)
+	resumed()
+	got := testwait.Receive(t, "the removal's answer once its validation was refused", answer)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	refusedRemoval(t, "the removal whose second attempt meets the move back", request.RequestID, got.answer, listenerwire.CatchupRefusalUnavailable)
+	if n := keyReads.Load(); n != 2 {
+		t.Errorf("the removal read the session's transfer key %d times, want once at each of its two attempts", n)
+	}
+}
+
 // (D14) Catch-up started on a cluster with no envoy_transfers stays starting, naming the bucket,
-// stores no served key and subscribes no endpoint; once the test creates the bucket it serves. Once
-// the test then deletes the bucket's stream, D10's removal answers unavailable and commits nothing:
-// a lost bucket is a failed key read, never no transfer.
+// through two more of its reads of the missing bucket, stores no served key and subscribes no
+// endpoint; once the test creates the bucket it serves. Once the test then deletes the bucket's
+// stream, D10's removal answers unavailable and commits nothing: a lost bucket is a failed key read,
+// never no transfer.
 func TestDispatchsRemovalWaitsForEnvoyTransfersAndFailsOnceItIsLost(t *testing.T) {
 	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}})
 	transfers := slices.IndexFunc(catchuptest.Stores(), func(store topology.Store) bool {
@@ -998,6 +1079,15 @@ func TestDispatchsRemovalWaitsForEnvoyTransfersAndFailsOnceItIsLost(t *testing.T
 	})
 	if health.Status != listenerwire.HealthStarting {
 		t.Fatalf("the replica started with no %s reports %+v, want it starting, naming the bucket", native.TransfersBucket, health)
+	}
+	testwait.Span(t, 2*catchup.RegistrationRetryWait+catchup.RegistrationRetryWait/2, "past two more reads of the missing "+native.TransfersBucket+" by the start, each of which fails; a start that gives up waiting reports no event the test could wait for")
+	if health := a.service.Health(); health.Status != listenerwire.HealthStarting || !strings.Contains(health.Error, "bucket "+native.TransfersBucket) {
+		t.Fatalf("after two more failed reads of %s the replica reports %+v, want it still starting, naming the bucket", native.TransfersBucket, health)
+	}
+	select {
+	case err := <-started:
+		t.Fatalf("the replica's Start returned %v while %s does not exist", err, native.TransfersBucket)
+	default:
 	}
 	if msg := servedRecord(t, r); msg != nil {
 		t.Errorf("while %s does not exist the served key holds the message at %d, want none", native.TransfersBucket, msg.Sequence)

@@ -536,6 +536,7 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 	if err != nil {
 		return listenerwire.CatchupRegisterResult{}, err
 	}
+	s.sightMove(sid, gate)
 	conn, err := s.pinned()
 	if err != nil {
 		return listenerwire.CatchupRegisterResult{}, err

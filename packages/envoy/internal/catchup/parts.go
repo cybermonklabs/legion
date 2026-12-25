@@ -454,6 +454,7 @@ func (s *Service) prepareRegistrationHead(ctx context.Context, sid, cid string) 
 	if err != nil {
 		return err
 	}
+	s.sightMove(sid, gate)
 	if gate.moved {
 		conn, err := s.pinned()
 		if err != nil {

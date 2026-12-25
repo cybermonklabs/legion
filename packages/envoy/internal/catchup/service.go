@@ -365,7 +365,7 @@ func New(cfg Config) (*Service, error) {
 		health:            listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
 		holdReplica:       nonce64(),
 		senders:           sendingLease{connections: make(map[*sendingConn]struct{}), changed: make(chan struct{})},
-		keys:              keySightings{held: map[string]*keySighting{}},
+		keys:              keySightings{held: map[string]*keySighting{}, wake: make(chan struct{}, 1)},
 		keyWindow:         cmp.Or(cfg.hooks.keyWindow, keyConfirmWindow),
 		keyDrop:           cmp.Or(cfg.hooks.keyDrop, keyDropWindow),
 	}
@@ -602,6 +602,7 @@ func (s *Service) start(ctx context.Context) error {
 	s.startOperationsSignals(ctx, store)
 	s.report(listenerwire.HealthHealthy, "")
 	s.startConfirmation(ctx)
+	s.startKeySightings(ctx)
 	s.startFollowingPasses(ctx)
 	s.startSending(ctx)
 	checked := s.startCheck(ctx)
