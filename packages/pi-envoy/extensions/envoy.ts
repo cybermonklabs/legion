@@ -66,6 +66,7 @@ import {
   type DedupeIdentity,
   DedupeIdentitySchema,
   type DeliveryClaim,
+  type DeliveryDedupe,
   type DeliveryReplyArgs,
   type DispatchDelivery,
   inboundTimestamp,
@@ -115,9 +116,10 @@ import {
   resultsEnd,
   writeSessionTitle,
 } from "@legion/envoy-client/dispatch-session-state";
-import { askNudgeSetting } from "@legion/envoy-client/envoy-config";
+import { askNudgeSetting, type SessionSwitchSetting } from "@legion/envoy-client/envoy-config";
 import {
   DEFAULT_TMUX_PLACE_CACHE_MS,
+  type EnabledEnvoySettings,
   MIN_PASS_DEADLINE_MS,
   REGISTRATION_SETTLE_MS,
   SHUTDOWN_SETTLE_MS,
@@ -130,6 +132,7 @@ import {
 } from "@legion/envoy-client/errors";
 import type { InboundSubscription } from "@legion/envoy-client/inbound-connection";
 import {
+  type InboundUnavailable,
   inboundRestoredNoticeText,
   inboundUnavailable,
   inboundUnavailableNoticeText,
@@ -150,6 +153,7 @@ import {
 } from "@legion/envoy-client/nats-connection";
 import { followNatsCredential, keepNatsCredential } from "@legion/envoy-client/nats-credential";
 import {
+  type RegistrationLane,
   type RegistrationSend,
   RegistrationSessionChangedError,
   type RegistrationVisit,
@@ -162,6 +166,7 @@ import {
   registerWithRelay,
 } from "@legion/envoy-client/relay-registration";
 import {
+  type SessionSettings,
   sessionConfigFile,
   sessionDispatchSettings,
   sessionSettings,
@@ -196,6 +201,7 @@ import {
 import {
   createEnvoyClient,
   EnvoyApiError,
+  type EnvoyClient,
   EnvoyUnreachedError,
   expandSubscriptionTopics,
   holderStateOf,
@@ -247,7 +253,11 @@ import {
   noteInjectedUserTurn,
   noteTypedUserTurn,
 } from "@legion/pi-shared/injected-user-turns";
-import { LOCAL_ENVOY_NOTICE, publishEnvoyPluginInterface } from "@legion/pi-shared/interface";
+import {
+  type EnvoyPluginInterface,
+  LOCAL_ENVOY_NOTICE,
+  publishEnvoyPluginInterface,
+} from "@legion/pi-shared/interface";
 import type {
   ContentBlock,
   ContextUsage,
@@ -333,9 +343,15 @@ import {
   createRegistrationState,
   type DialLimit,
   type RegistrationInput,
+  type RegistrationState,
   type TaskHandle,
 } from "../src/registration-state";
-import { createRoleTopicFollows, ROLE_TOPICS_VAR, readRoleTopics } from "../src/role-topics";
+import {
+  createRoleTopicFollows,
+  ROLE_TOPICS_VAR,
+  type RoleTopicFollows,
+  readRoleTopics,
+} from "../src/role-topics";
 import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
 import { ServerClock } from "../src/server-clock";
 import { bindServiceRequester } from "../src/service-requester";
@@ -823,16 +839,179 @@ type AgentStreamTurn = {
   };
 };
 
+interface EnvoyExtensionState {
+  shuttingDown: boolean;
+  connection: SessionInbound | undefined;
+  stopInboundKeeper: () => void;
+  sessionDirectory: string;
+  sessionID: string;
+  recordedSessionKey: string | undefined;
+  announced:
+    | { readonly from: string; readonly reason: SessionSwitchReason | undefined }
+    | undefined;
+  activeSessionContext: SessionContext | undefined;
+  askAwareness: AskAwarenessState;
+  awarenessGeneration: number;
+  settledDuringCheck: AskSettle | undefined;
+  askCheckAbort: AbortController | undefined;
+  legionManagedTranscript: boolean;
+  handledDispatchAttempts: Set<string>;
+  dispatchCommands: Map<string, CommandReceipt>;
+  stopDirectRosterWatch: (() => void) | undefined;
+  hasRelayedSubagentTopics: boolean;
+  shortRegistry: { sessionID: string; keys: Map<string, string> } | undefined;
+  relay: Relay | undefined;
+  listenerAdvertisedSubagentDirect: boolean;
+  unsubscribeRuntime: (() => void) | undefined;
+  agentStreamControl: InboundSubscription | undefined;
+  agentStreamControlSession: string;
+  agentStreamCommandsRefreshedOnWatchAt: number;
+  agentStreamViewerAttached: boolean;
+  agentStreamTurn: AgentStreamTurn | undefined;
+  lastHeard: string;
+  parentTopicRelay: SubagentTopicRelay | undefined;
+  subagentID: string;
+}
+
+function newEnvoyExtensionState(): EnvoyExtensionState {
+  return {
+    shuttingDown: false,
+    connection: undefined,
+    stopInboundKeeper: (): void => {},
+    sessionDirectory: "",
+    sessionID: "",
+    recordedSessionKey: undefined,
+    announced: undefined,
+    activeSessionContext: undefined,
+    askAwareness: {
+      session_id: "",
+      period: 0,
+      baseline_as_of: null,
+      check_due: false,
+      checks: 0,
+    },
+    awarenessGeneration: 0,
+    settledDuringCheck: undefined,
+    askCheckAbort: undefined,
+    legionManagedTranscript: false,
+    handledDispatchAttempts: new Set<string>(),
+    dispatchCommands: new Map<string, CommandReceipt>(),
+    stopDirectRosterWatch: undefined,
+    hasRelayedSubagentTopics: false,
+    shortRegistry: undefined,
+    relay: undefined,
+    listenerAdvertisedSubagentDirect: false,
+    unsubscribeRuntime: undefined,
+    agentStreamControl: undefined,
+    agentStreamControlSession: "",
+    agentStreamCommandsRefreshedOnWatchAt: -Infinity,
+    agentStreamViewerAttached: false,
+    agentStreamTurn: undefined,
+    lastHeard: "",
+    parentTopicRelay: undefined,
+    subagentID: "",
+  };
+}
+
+interface EnvoyExtensionSetup {
+  readonly pi: PiApi;
+  readonly logger: typeof scrubbedHostLogger;
+  readonly notify: (
+    context: Pick<SessionContext, "ui"> | undefined,
+    message: string,
+    level: "info" | "warning"
+  ) => void;
+  readonly publishedInterface: EnvoyPluginInterface | undefined;
+  readonly atStart: SessionSettings;
+  readonly envoy: SessionSettings["envoy"];
+  readonly dispatchConfigFor: (session: BrokerSessionName) => Promise<ActiveDispatchConfig>;
+  readonly inbound: boolean;
+  readonly startNotice: string;
+  readonly askNudge: SessionSwitchSetting;
+  readonly askNudgeEnabled: boolean;
+  readonly askNudgeState: string;
+  readonly askNudgeEnvironmentError: string | null;
+  readonly serverClock: ServerClock;
+  readonly active: { settings: EnabledEnvoySettings; client: EnvoyClient } | undefined;
+  readonly requireEnvoy: () => NonNullable<EnvoyExtensionSetup["active"]>;
+  readonly passDeadlineMs: () => number;
+  readonly delivered: DeliveryDedupe;
+  readonly registrationProof: ReturnType<typeof registrationProofStore>;
+  readonly recordOwner: object;
+  readonly continues: Map<string, string>;
+  readonly continuedBy: (id: string) => readonly string[];
+  readonly notifiedSessions: Set<string>;
+  readonly inbox: { event_id: string; at: string; from: string; summary: string }[];
+}
+
+interface EnvoyExtensionLater {
+  typedPictures: TypedPictures;
+  unwritten: UnwrittenFrames;
+  parentFollowSince: Map<string, number>;
+  clearSubagentTopics: () => void;
+  undoPendingFollows: () => void;
+  PASS_AFTER_DIAL_MS: number;
+  unanswered: Set<SessionInbound>;
+  transcriptSessionID: () => string | undefined;
+  ledger: DeliveryLedger | undefined;
+  relayOpen: (owner: Relay) => boolean;
+  closedRelayRefusal: () => CloseRefusal;
+  renewRelayEpoch: () => void;
+  agentStreamOf: (session: string) => AgentStreamPublisher;
+  matchStreamTurn: (session: string, message: unknown, daemonRpc: boolean) => string | undefined;
+  refreshAgentStreamBranch: (
+    session: string,
+    context: SessionContext,
+    known?: {
+      readonly branch: readonly unknown[];
+      readonly live: readonly unknown[];
+      readonly entries: readonly unknown[];
+    },
+    navigated?: boolean
+  ) => void;
+  bindStreamRuntimeContext: (context: SessionContext) => void;
+  refreshAgentStreamSettings: (session: string) => void;
+  publishAgentStreamTurn: (session: string, turnId?: string) => void;
+  settleAgentStreamTurn: () => void;
+  hostSessionID: () => string;
+  sessionOpen: (id: string) => boolean;
+  roleTopicFollows: RoleTopicFollows;
+  registrationState: RegistrationState;
+  deregisterSession: (id: string, settleMs?: number, endsAt?: number) => Promise<void>;
+  inboundOutage: InboundUnavailable;
+  registrations: RegistrationLane<SubscribeResult>;
+  registerSession: () => Promise<SubscribeResult>;
+  sharedInterestTurns: Map<string, Promise<void>>;
+  inTopicTurns: <T>(
+    topics: readonly string[],
+    subscribe: () => Promise<T>,
+    turns?: Map<string, Promise<void>>
+  ) => Promise<T>;
+  makeSubagentTopicRelay: (parentID: string) => SubagentTopicRelay;
+  releaseSubagentInterests: (parentID: string, topics: readonly string[]) => Promise<void>;
+  subagentWrites: Map<string, { written: () => void; close: () => void }>;
+  carriesSession: (reason: SessionSwitchReason | undefined) => boolean;
+  armAskAwarenessForPersonInput: (
+    context: SessionContext | undefined,
+    expectedSession?: string
+  ) => Promise<void>;
+  execute: (
+    operation: EnvoyToolOperation,
+    rawParameters: Record<string, unknown>,
+    context: SessionContext
+  ) => Promise<ToolResult>;
+}
+
 export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const pi = scrubbedHost(hostApi);
-  let shuttingDown = false;
-  const logger = gatedLogger(() => shuttingDown, scrubbedHostLogger);
+  const vars = newEnvoyExtensionState();
+  const logger = gatedLogger(() => vars.shuttingDown, scrubbedHostLogger);
   const notify = (
     context: Pick<SessionContext, "ui"> | undefined,
     message: string,
     level: "info" | "warning"
   ): void => {
-    if (!shuttingDown) context?.ui.notify(message, level);
+    if (!vars.shuttingDown) context?.ui.notify(message, level);
   };
   logger.debug("extension instance loaded", { extension: import.meta.url });
   const publishedInterface = publishEnvoyPluginInterface(import.meta.url);
@@ -883,9 +1062,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           noCredential: envoy.noCredential,
           withoutCredential: withoutCredentialOncePerSession(
             (line) => logger.warn(`envoy: ${line}`),
-            () => sessionID
+            () => vars.sessionID
           ),
-          stopping: () => shuttingDown,
+          stopping: () => vars.shuttingDown,
         }),
       }
     : undefined;
@@ -899,19 +1078,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
   const passDeadlineMs = (): number => active?.settings.passDeadlineMs ?? MIN_PASS_DEADLINE_MS;
   const delivered = createDeliveryDedupe();
-  let connection: SessionInbound | undefined;
-  let stopInboundKeeper = (): void => {};
-  let sessionDirectory = "";
-  let sessionID = "";
   const registrationProof = registrationProofStore();
-  let recordedSessionKey: string | undefined;
   const recordOwner = {};
-  let heartbeatRegistered = false;
-  let extraTick: (() => void) | undefined;
-  let announced:
-    | { readonly from: string; readonly reason: SessionSwitchReason | undefined }
-    | undefined;
-  let runUnderAnnouncement: typeof announced;
   const continues = new Map<string, string>();
   const continuedBy = (id: string): readonly string[] => {
     const lineage = [id];
@@ -922,7 +1090,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return lineage;
   };
   const notifiedSessions = new Set<string>();
-  let activeSessionContext: SessionContext | undefined;
   const inbox: {
     event_id: string;
     at: string;
@@ -930,33 +1097,147 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     summary: string;
   }[] = [];
 
-  let askAwareness: AskAwarenessState = {
-    session_id: "",
-    period: 0,
-    baseline_as_of: null,
-    check_due: false,
-    checks: 0,
+  const setup: EnvoyExtensionSetup = {
+    pi,
+    logger,
+    notify,
+    publishedInterface,
+    atStart,
+    envoy,
+    dispatchConfigFor,
+    inbound,
+    startNotice,
+    askNudge,
+    askNudgeEnabled,
+    askNudgeState,
+    askNudgeEnvironmentError,
+    serverClock,
+    active,
+    requireEnvoy,
+    passDeadlineMs,
+    delivered,
+    registrationProof,
+    recordOwner,
+    continues,
+    continuedBy,
+    notifiedSessions,
+    inbox,
   };
-  let awarenessGeneration = 0;
-  let armingPersonInput: { readonly session: string; readonly generation: number } | undefined;
-  let askCheckInFlight = false;
-  let settledDuringCheck: AskSettle | undefined;
+  const later = {} as EnvoyExtensionLater;
+  const askAwarenessPart = installAskAwareness(setup, vars);
+  const sessionRestorePart = installSessionRestore({ ...setup, ...askAwarenessPart }, vars, later);
+  const inboundDialPart = installInboundDial(setup, vars, later);
+  const dispatchReplyPart = installDispatchReply(setup, vars, later);
+  const cardsPart = installCards({ ...setup, ...dispatchReplyPart }, vars, later);
+  const personTurnsPart = installPersonTurns(
+    { ...setup, ...askAwarenessPart, ...inboundDialPart, ...dispatchReplyPart, ...cardsPart },
+    vars,
+    later
+  );
+  const controllerRequestsPart = installControllerRequests(
+    { ...setup, ...inboundDialPart, ...dispatchReplyPart, ...personTurnsPart },
+    vars,
+    later
+  );
+  const deliveryPart = installDelivery(
+    {
+      ...setup,
+      ...askAwarenessPart,
+      ...sessionRestorePart,
+      ...inboundDialPart,
+      ...dispatchReplyPart,
+      ...cardsPart,
+      ...personTurnsPart,
+      ...controllerRequestsPart,
+    },
+    vars,
+    later
+  );
+  const agentStreamPart = installAgentStream(
+    {
+      ...setup,
+      ...askAwarenessPart,
+      ...inboundDialPart,
+      ...cardsPart,
+      ...personTurnsPart,
+      ...deliveryPart,
+    },
+    vars,
+    later
+  );
+  const registrationPart = installRegistration(
+    {
+      ...setup,
+      ...sessionRestorePart,
+      ...inboundDialPart,
+      ...dispatchReplyPart,
+      ...cardsPart,
+      ...deliveryPart,
+      ...agentStreamPart,
+    },
+    vars,
+    later
+  );
+  const roleClaimBridgePart = installRoleClaimBridge(
+    { ...setup, ...sessionRestorePart, ...inboundDialPart, ...deliveryPart, ...registrationPart },
+    vars,
+    later
+  );
+  const sessionLifecyclePart = installSessionLifecycle(
+    {
+      ...setup,
+      ...askAwarenessPart,
+      ...sessionRestorePart,
+      ...cardsPart,
+      ...personTurnsPart,
+      ...deliveryPart,
+      ...agentStreamPart,
+      ...registrationPart,
+      ...roleClaimBridgePart,
+    },
+    vars,
+    later
+  );
+  installRunHooks(
+    {
+      ...setup,
+      ...askAwarenessPart,
+      ...sessionRestorePart,
+      ...cardsPart,
+      ...agentStreamPart,
+      ...registrationPart,
+      ...sessionLifecyclePart,
+    },
+    vars,
+    later
+  );
+  installEnvoyTools(
+    {
+      ...setup,
+      ...inboundDialPart,
+      ...deliveryPart,
+      ...registrationPart,
+      ...roleClaimBridgePart,
+      ...sessionLifecyclePart,
+    },
+    vars,
+    later
+  );
+}
+
+function installAskAwareness(scope: EnvoyExtensionSetup, vars: EnvoyExtensionState) {
+  const { pi, logger, notify } = scope;
   const takeSettledDuringCheck = (): AskSettle | undefined => {
-    const settle = settledDuringCheck;
-    settledDuringCheck = undefined;
+    const settle = vars.settledDuringCheck;
+    vars.settledDuringCheck = undefined;
     return settle;
   };
-  let askCheckAbort: AbortController | undefined;
   const abortSelfCheck = (reason: string): void => {
-    askCheckAbort?.abort(new Error(reason));
-    askCheckAbort = undefined;
+    vars.askCheckAbort?.abort(new Error(reason));
+    vars.askCheckAbort = undefined;
   };
-  let runSeq = 0;
-  let legionManagedTranscript = false;
   const legionManaged = (id: string): boolean =>
-    legionManagedTranscript || legionRoleClaimBridge().managedSessions.has(id);
-  let handledDispatchAttempts = new Set<string>();
-  let dispatchCommands = new Map<string, CommandReceipt>();
+    vars.legionManagedTranscript || legionRoleClaimBridge().managedSessions.has(id);
   const acceptingDispatchAttempts = new Map<
     string,
     Promise<AcceptedUserTurnDelivery | undefined>
@@ -1019,16 +1300,54 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         linkBase: dispatch.linkBase,
       };
     },
-    shuttingDown: () => shuttingDown,
+    shuttingDown: () => vars.shuttingDown,
     env: process.env,
     now: Date.now,
     logger,
   });
 
+  return {
+    takeSettledDuringCheck,
+    abortSelfCheck,
+    legionManaged,
+    acceptingDispatchAttempts,
+    movedSendReplies,
+    notedSessionIDs,
+    warnAskAvailability,
+    selfCheckTimeoutMs,
+    logSelfCheckFailure,
+    queryOpenAsks,
+  };
+}
+
+type AskAwarenessPart = ReturnType<typeof installAskAwareness>;
+
+function installSessionRestore(
+  scope: EnvoyExtensionSetup & AskAwarenessPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const { pi, logger, recordOwner, abortSelfCheck, notedSessionIDs } = scope;
+  const clearSubagentTopics: EnvoyExtensionLater["clearSubagentTopics"] = (...args) =>
+    later.clearSubagentTopics(...args);
+  const undoPendingFollows: EnvoyExtensionLater["undoPendingFollows"] = (...args) =>
+    later.undoPendingFollows(...args);
+  const refreshAgentStreamBranch: EnvoyExtensionLater["refreshAgentStreamBranch"] = (...args) =>
+    later.refreshAgentStreamBranch(...args);
+  const bindStreamRuntimeContext: EnvoyExtensionLater["bindStreamRuntimeContext"] = (...args) =>
+    later.bindStreamRuntimeContext(...args);
+  const publishAgentStreamTurn: EnvoyExtensionLater["publishAgentStreamTurn"] = (...args) =>
+    later.publishAgentStreamTurn(...args);
+  const settleAgentStreamTurn: EnvoyExtensionLater["settleAgentStreamTurn"] = (...args) =>
+    later.settleAgentStreamTurn(...args);
+  const deregisterSession: EnvoyExtensionLater["deregisterSession"] = (...args) =>
+    later.deregisterSession(...args);
+  const makeSubagentTopicRelay: EnvoyExtensionLater["makeSubagentTopicRelay"] = (...args) =>
+    later.makeSubagentTopicRelay(...args);
   const markLegionManagedSession = (targetSessionID: string): void => {
     legionRoleClaimBridge().managedSessions.add(targetSessionID);
-    if (legionManagedTranscript || shuttingDown) return;
-    legionManagedTranscript = true;
+    if (vars.legionManagedTranscript || vars.shuttingDown) return;
+    vars.legionManagedTranscript = true;
     pi.appendEntry(LEGION_MANAGED_ENTRY, { session_id: targetSessionID });
   };
 
@@ -1037,55 +1356,58 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const restoreLocalSessionState = (context: SessionContext, starting = false): void => {
-    const previousSessionID = sessionID;
-    sessionDirectory = context.cwd;
-    sessionID = context.sessionManager.getSessionId();
-    if (previousSessionID !== sessionID) {
+    const previousSessionID = vars.sessionID;
+    vars.sessionDirectory = context.cwd;
+    vars.sessionID = context.sessionManager.getSessionId();
+    if (previousSessionID !== vars.sessionID) {
       undoPendingFollows();
       clearSubagentTopics();
-      hasRelayedSubagentTopics = false;
-      parentFollowSince.clear();
+      vars.hasRelayedSubagentTopics = false;
+      later.parentFollowSince.clear();
     }
     const resetTurn =
-      starting || (previousSessionID !== sessionID && agentStreamTurn?.session !== sessionID);
+      starting ||
+      (previousSessionID !== vars.sessionID && vars.agentStreamTurn?.session !== vars.sessionID);
     if (resetTurn) settleAgentStreamTurn();
-    recordedSessionKey = recordEnvoySession({
-      previousKey: recordedSessionKey,
+    vars.recordedSessionKey = recordEnvoySession({
+      previousKey: vars.recordedSessionKey,
       sessionFile: context.sessionManager.getSessionFile(),
-      sessionID,
+      sessionID: vars.sessionID,
       hostRoster: hostAgentRoster,
       owner: recordOwner,
-      topicRelay: makeSubagentTopicRelay(sessionID),
+      topicRelay: makeSubagentTopicRelay(vars.sessionID),
     });
-    activeSessionContext = context;
-    if (resetTurn) publishAgentStreamTurn(sessionID);
+    vars.activeSessionContext = context;
+    if (resetTurn) publishAgentStreamTurn(vars.sessionID);
     const branch = context.sessionManager.getBranch?.() ?? [];
-    if (askAwareness.session_id !== sessionID) {
-      abortSelfCheck(`session changed from ${askAwareness.session_id || "none"} to ${sessionID}`);
-      askAwareness = {
-        session_id: sessionID,
+    if (vars.askAwareness.session_id !== vars.sessionID) {
+      abortSelfCheck(
+        `session changed from ${vars.askAwareness.session_id || "none"} to ${vars.sessionID}`
+      );
+      vars.askAwareness = {
+        session_id: vars.sessionID,
         period: 0,
         baseline_as_of: null,
         check_due: false,
         checks: 0,
       };
-      awarenessGeneration++;
+      vars.awarenessGeneration++;
     }
-    legionManagedTranscript = branch.some(isLegionManagedEntry);
+    vars.legionManagedTranscript = branch.some(isLegionManagedEntry);
     const entries = context.sessionManager.getEntries();
-    handledDispatchAttempts = handledAttempts(entries);
-    dispatchCommands = commandReceipts(entries, sessionID);
+    vars.handledDispatchAttempts = handledAttempts(entries);
+    vars.dispatchCommands = commandReceipts(entries, vars.sessionID);
     const live = liveContext(branch);
-    refreshAgentStreamBranch(sessionID, context, { branch, live, entries });
+    refreshAgentStreamBranch(vars.sessionID, context, { branch, live, entries });
     bindStreamRuntimeContext(context);
-    ledger?.restore(replaySnapshot(entries));
-    unwritten.requeueNotices(heldReplayNotices(entries));
-    markPicturesShown(shownPictures(sessionID), transcriptPictures(live));
-    if (previousSessionID !== sessionID) {
+    later.ledger?.restore(replaySnapshot(entries));
+    later.unwritten.requeueNotices(heldReplayNotices(entries));
+    markPicturesShown(shownPictures(vars.sessionID), transcriptPictures(live));
+    if (previousSessionID !== vars.sessionID) {
       forgetShownPictures(previousSessionID);
       if (notedSessionIDs.delete(previousSessionID)) forgetInjectedUserTurns(previousSessionID);
-      typedPictures.dropOtherSessions(sessionID);
-      unwritten.releaseOtherSessions(sessionID);
+      later.typedPictures.dropOtherSessions(vars.sessionID);
+      later.unwritten.releaseOtherSessions(vars.sessionID);
       if (previousSessionID !== "") {
         void deregisterSession(previousSessionID).catch((error: unknown) => {
           logger.warn("envoy: the session this process left could not be deregistered", {
@@ -1128,6 +1450,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return read.entries;
   };
 
+  return {
+    markLegionManagedSession,
+    markPicturesShown,
+    restoreLocalSessionState,
+    bindDispatchSession,
+    readNewDispatchResults,
+  };
+}
+
+type SessionRestorePart = ReturnType<typeof installSessionRestore>;
+
+function installInboundDial(
+  scope: EnvoyExtensionSetup,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const { pi, logger, notify, requireEnvoy, passDeadlineMs } = scope;
+  const renewRelayEpoch: EnvoyExtensionLater["renewRelayEpoch"] = (...args) =>
+    later.renewRelayEpoch(...args);
   pi.on("resources_discover", async () => ({ skillPaths: [envoySkillsDirectory()] }));
   registerEnvoyMessageRenderer(pi);
 
@@ -1144,15 +1485,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if ("relaySetting" in inbound) {
       const boundMs = startTradeBoundMs(passDeadlineMs());
       const leftMs =
-        limit === undefined ? boundMs : limit.deadlineAt - performance.now() - PASS_AFTER_DIAL_MS;
+        limit === undefined
+          ? boundMs
+          : limit.deadlineAt - performance.now() - later.PASS_AFTER_DIAL_MS;
       const socket = await connectListenerRelay(
         {
           url: requireEnvoy().settings.url,
-          session: () => sessionID,
+          session: () => vars.sessionID,
           credential: inbound.relayCredential,
-          outage: inboundOutage,
+          outage: later.inboundOutage,
           log: (line) => logger.warn(`envoy: ${line}`),
-          stopping: () => shuttingDown,
+          stopping: () => vars.shuttingDown,
         },
         AbortSignal.timeout(Math.max(0, Math.min(boundMs, leftMs)))
       );
@@ -1178,14 +1521,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       standIn?.connect ?? connect,
       natsConnectionOptions({
         servers: natsUrls,
-        name: clientConnectionName(`omp-${sessionID || "unknown"}`, connectionBuild()),
+        name: clientConnectionName(`omp-${vars.sessionID || "unknown"}`, connectionBuild()),
         credential: natsCredential,
       }),
-      { ...plan, budgetMs: natsDialBudget(left, PASS_AFTER_DIAL_MS, plan) },
+      { ...plan, budgetMs: natsDialBudget(left, later.PASS_AFTER_DIAL_MS, plan) },
       {
         ...standIn?.waits,
         firstBoundMs: left,
-        stopped: () => shuttingDown || limit?.stopped() === true,
+        stopped: () => vars.shuttingDown || limit?.stopped() === true,
         credential: natsCredential,
         onTokenDropped: (_error, attempt) =>
           logger.warn(`envoy: NATS dial ${attempt}: ${NATS_DIAL_TOKEN_DROPPED}`),
@@ -1206,7 +1549,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           ? () => undefined
           : keepNatsCredential(nats, broker, (text) => {
               logger.warn(`envoy: ${text}`);
-              notify(activeSessionContext, `envoy: ${text}`, "warning");
+              notify(vars.activeSessionContext, `envoy: ${text}`, "warning");
             }),
     });
   };
@@ -1214,28 +1557,28 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const ensureConnection = async (
     dial: () => Promise<SessionInbound> = dialInbound
   ): Promise<SessionInbound> => {
-    if (connection?.isClosed() === false) return connection;
+    if (vars.connection?.isClosed() === false) return vars.connection;
     const dialled = await dial();
-    if (shuttingDown || connection?.isClosed() === false) {
+    if (vars.shuttingDown || vars.connection?.isClosed() === false) {
       await dialled.close().catch(() => {});
-      if (!shuttingDown && connection?.isClosed() === false) return connection;
+      if (!vars.shuttingDown && vars.connection?.isClosed() === false) return vars.connection;
       throw new LoggableError(
         `the session shut down while its ${dialled.name} was being opened; the connection it opened was closed`
       );
     }
-    connection = dialled;
+    vars.connection = dialled;
     void watchReconnects(dialled);
-    stopInboundKeeper();
-    stopInboundKeeper = dialled.keep();
-    return connection;
+    vars.stopInboundKeeper();
+    vars.stopInboundKeeper = dialled.keep();
+    return vars.connection;
   };
 
   const watchReconnects = async (watched: SessionInbound): Promise<void> => {
     try {
       for await (const status of watched.status()) {
-        if (connection !== watched) return;
+        if (vars.connection !== watched) return;
         if (status.type !== Events.Reconnect) continue;
-        unanswered.delete(watched);
+        later.unanswered.delete(watched);
         renewRelayEpoch();
       }
     } catch (error) {
@@ -1263,6 +1606,26 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
+  return {
+    requireInbound,
+    dialInbound,
+    ensureConnection,
+    heldSessions,
+    holdSession,
+    releaseSession,
+    underWay,
+  };
+}
+
+type InboundDialPart = ReturnType<typeof installInboundDial>;
+
+function installDispatchReply(
+  scope: EnvoyExtensionSetup,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const { logger, dispatchConfigFor } = scope;
+  const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
   const postDispatchReply = async (
     delivery: DispatchDelivery,
     result: DeliveryReplyArgs,
@@ -1271,7 +1634,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (!sessionOpen(replySessionID)) {
       logger.warn("envoy: a reply is signed as the session its message reached, which is closed", {
         addressed: replySessionID,
-        open: sessionID,
+        open: vars.sessionID,
       });
     }
     try {
@@ -1294,6 +1657,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const typedPictures = new TypedPictures();
+  later.typedPictures = typedPictures;
+  return { postDispatchReply, typedPictures };
+}
+
+type DispatchReplyPart = ReturnType<typeof installDispatchReply>;
+
+function installCards(
+  scope: EnvoyExtensionSetup & DispatchReplyPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const { pi, logger, publishedInterface, serverClock, delivered, typedPictures } = scope;
+  const transcriptSessionID: EnvoyExtensionLater["transcriptSessionID"] = (...args) =>
+    later.transcriptSessionID(...args);
+  const matchStreamTurn: EnvoyExtensionLater["matchStreamTurn"] = (...args) =>
+    later.matchStreamTurn(...args);
+  const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
+    later.hostSessionID(...args);
+  const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
   pi.on("input", async (event, context) => {
     cardWake.noteIfIdle(context);
     if (event.source !== "extension") return undefined;
@@ -1351,7 +1733,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     const { details, ...options } = cardWake.deliveryFor(
       deliverAs === "aside",
-      activeSessionContext
+      vars.activeSessionContext
     );
     void pi.sendMessage(
       { customType: "envoy-message", content, display: true, details: { ...known, ...details } },
@@ -1360,12 +1742,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const hostSettled = (): boolean => {
-    const hostContext = activeSessionContext;
+    const hostContext = vars.activeSessionContext;
     return (
       hostContext?.isIdle?.() === true &&
       hostContext.hasPendingMessages?.() === false &&
-      !shuttingDown &&
-      hostSessionID() === sessionID
+      !vars.shuttingDown &&
+      hostSessionID() === vars.sessionID
     );
   };
 
@@ -1373,7 +1755,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     logger.warn("envoy: a card was not shown here; the session it names is closed", {
       addressed: card,
       eventID: identity?.event_id,
-      open: sessionID,
+      open: vars.sessionID,
     });
   };
 
@@ -1396,11 +1778,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const unwritten = new UnwrittenFrames({
-    sessionID: () => sessionID,
+    sessionID: () => vars.sessionID,
     hostIsOn: (card) => hostSessionID() === card,
     settled: hostSettled,
     recordDelivered: async (card, identity) => {
-      await ledger?.recordDeliveredFor(card, identity);
+      await later.ledger?.recordDeliveredFor(card, identity);
     },
     handCard,
     cardNotShown,
@@ -1410,7 +1792,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         { deliverAs: "steer", triggerTurn: false }
       );
     },
-    matchTurn: (message) => matchStreamTurn(sessionID, message, false),
+    matchTurn: (message) => matchStreamTurn(vars.sessionID, message, false),
     turnWithdrawn: (turnSessionID, messageID) => {
       dropInjectedUserTurn(turnSessionID, messageID);
       typedPictures.withdraw(messageID);
@@ -1427,7 +1809,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
     },
     recordNotice: (id, content) => {
-      if (hostSessionID() !== sessionID) throw new Error("the host is on another session");
+      if (hostSessionID() !== vars.sessionID) throw new Error("the host is on another session");
       pi.appendEntry(REPLAY_NOTICE_ENTRY, { id, content });
     },
     noticeHanded: (id) => {
@@ -1439,8 +1821,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
     },
   });
+  later.unwritten = unwritten;
   const sendNotice = (content: string): void => {
-    if (!shuttingDown) unwritten.sendNotice(content);
+    if (!vars.shuttingDown) unwritten.sendNotice(content);
   };
 
   const showReplayCard = (
@@ -1463,6 +1846,52 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return outcome === "closed" ? "failed" : outcome;
   };
 
+  return { cardWake, cardAges, cardNotShown, recordTake, unwritten, sendNotice, showReplayCard };
+}
+
+type CardsPart = ReturnType<typeof installCards>;
+
+type PendingCommand = Extract<CommandReceipt, { state: "pending" }>;
+
+interface PendingCommandHandoff {
+  readonly receipt: PendingCommand;
+  readonly delivery: DispatchDelivery;
+  readonly kind: "shell" | "slash";
+  answer?: Promise<boolean>;
+}
+
+type MovedBtwReceipt = "pending" | "answered";
+
+function installPersonTurns(
+  scope: EnvoyExtensionSetup & AskAwarenessPart & InboundDialPart & DispatchReplyPart & CardsPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    logger,
+    movedSendReplies,
+    notedSessionIDs,
+    holdSession,
+    releaseSession,
+    underWay,
+    postDispatchReply,
+    typedPictures,
+    recordTake,
+    unwritten,
+  } = scope;
+  const transcriptSessionID: EnvoyExtensionLater["transcriptSessionID"] = (...args) =>
+    later.transcriptSessionID(...args);
+  const relayOpen: EnvoyExtensionLater["relayOpen"] = (...args) => later.relayOpen(...args);
+  const closedRelayRefusal: EnvoyExtensionLater["closedRelayRefusal"] = (...args) =>
+    later.closedRelayRefusal(...args);
+  const agentStreamOf: EnvoyExtensionLater["agentStreamOf"] = (...args) =>
+    later.agentStreamOf(...args);
+  const refreshAgentStreamSettings: EnvoyExtensionLater["refreshAgentStreamSettings"] = (...args) =>
+    later.refreshAgentStreamSettings(...args);
+  const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
+    later.hostSessionID(...args);
+  const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
   const btwEvents = new Set<string>();
   const noteBtw = (eventID: string | undefined): void => {
     if (eventID === undefined) return;
@@ -1505,15 +1934,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  type PendingCommand = Extract<CommandReceipt, { state: "pending" }>;
   type CommandReportAddress = CommandAddress &
     Pick<Exclude<CommandReceipt, PendingCommand>, "command_outcome">;
-  interface PendingCommandHandoff {
-    readonly receipt: PendingCommand;
-    readonly delivery: DispatchDelivery;
-    readonly kind: "shell" | "slash";
-    answer?: Promise<boolean>;
-  }
 
   const answeringCommands = new Map<string, Promise<true>>();
   const commandAnswerKey = (address: CommandAddress): string =>
@@ -1629,7 +2051,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       startReturnedCommandReply(command, "refuse");
       return;
     }
-    if (shuttingDown) return;
+    if (vars.shuttingDown) return;
     const scoped = commandAnswerKey(command.receipt);
     const remaining = pendingShellTimeLeft(command.receipt);
     if (remaining <= 0) {
@@ -1659,7 +2081,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     while (relayOpen(owner)) {
       const answering = answeringCommands.get(scoped);
       if (answering !== undefined) return answering;
-      const current = dispatchCommands.get(key);
+      const current = vars.dispatchCommands.get(key);
       if (current?.state === "answered") return true;
       if (current?.state !== "pending") return false;
       if (!owner.pendingCommands.has(key)) return false;
@@ -1687,7 +2109,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const line = receipt.body;
       let refusal: string | undefined;
       let outcome: "not_sent" | "refused" = "not_sent";
-      if (shuttingDown) {
+      if (vars.shuttingDown) {
         refusal = shellCommandShutdownReport(line);
       } else if (!relayOpen(owner)) {
         refusal = shellCommandMovedReport(line);
@@ -1700,7 +2122,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         await postTypedInputReply(delivery, session, commandReply(refusal, outcome));
         return;
       }
-      const cwd = sessionDirectory || process.cwd();
+      const cwd = vars.sessionDirectory || process.cwd();
       markCommand(receipt, "shell-launching");
       const finished = Promise.withResolvers<void>();
       const claim = { command, finished: finished.promise, stop: () => {} };
@@ -1789,7 +2211,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       typeof content === "string"
         ? []
         : content.filter((block): block is ImageContent => block.type === "image");
-    const noted = sessionID;
+    const noted = vars.sessionID;
     if (images.length > 0) {
       typedPictures.admit(turn.messageId, {
         addresses: pictureAddresses,
@@ -1887,7 +2309,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       dispatch: () => timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => owner.sessionID),
       frame,
       handle: (key, delivery) => {
-        handledDispatchAttempts.add(key);
+        vars.handledDispatchAttempts.add(key);
         pi.appendEntry(HANDLED_ATTEMPT_ENTRY, {
           attempt: delivery.attempt,
           message_id: delivery.id,
@@ -1902,7 +2324,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           });
         }
       },
-      handled: (key) => handledDispatchAttempts.has(key),
+      handled: (key) => vars.handledDispatchAttempts.has(key),
       rendered,
       warn: (refusal) => {
         const fields = { attempt: refusal.delivery.attempt, messageID: refusal.delivery.id };
@@ -1942,7 +2364,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       ((privateReceipt || !transcriptOpen) && (mark.state === "spent" || mark.state === "answered"))
     ) {
       const { session_id, message_id, attempt, state, command_outcome } = mark;
-      if (transcriptOpen && state === "answered") dispatchCommands.set(key, mark);
+      if (transcriptOpen && state === "answered") vars.dispatchCommands.set(key, mark);
       recordLateCommandReceipt(process.env, {
         session_id,
         message_id,
@@ -1950,11 +2372,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         state,
         ...(command_outcome === undefined ? {} : { command_outcome }),
       });
-      if (transcriptOpen && state !== "answered") dispatchCommands.set(key, mark);
+      if (transcriptOpen && state !== "answered") vars.dispatchCommands.set(key, mark);
     } else if (transcriptOpen) {
-      if (mark.state === "pending" || mark.state === "answered") dispatchCommands.set(key, mark);
+      if (mark.state === "pending" || mark.state === "answered")
+        vars.dispatchCommands.set(key, mark);
       pi.appendEntry(COMMAND_RECEIPT_ENTRY, mark);
-      if (mark.state !== "pending" && mark.state !== "answered") dispatchCommands.set(key, mark);
+      if (mark.state !== "pending" && mark.state !== "answered")
+        vars.dispatchCommands.set(key, mark);
     } else {
       throw new Error("the command's transcript is no longer open");
     }
@@ -1994,7 +2418,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     movedSendReplies.add(reply);
   };
 
-  type MovedBtwReceipt = "pending" | "answered";
   const movedBtwFile = (session: string, event: string): string =>
     join(
       dispatchSessionDirectory(process.env, session),
@@ -2057,6 +2480,61 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (relayOpen(owner)) owner.delivery.persist();
   };
 
+  return {
+    btwEvents,
+    noteBtw,
+    runningShellCommands,
+    answeringCommands,
+    commandAnswerKey,
+    answerCommand,
+    refuseCommand,
+    replyToReturnedCommand,
+    returnedCommandReplies,
+    returnedShells,
+    pendingShellTimeLeft,
+    cancelReturnedShell,
+    returnPendingCommand,
+    resumeShellCommandTurn,
+    runShellCommandTurn,
+    runTypedInput,
+    isHumanDispatchCard,
+    commandKind,
+    acceptedUserTurn,
+    rememberCommand,
+    markCommand,
+    replyToMovedSend,
+    movedBtwFile,
+    movedBtwReplies,
+    readMovedBtw,
+    rememberMovedBtw,
+    replyToMovedBtw,
+    settleMovedBtw,
+  };
+}
+
+type PersonTurnsPart = ReturnType<typeof installPersonTurns>;
+
+function installControllerRequests(
+  scope: EnvoyExtensionSetup & InboundDialPart & DispatchReplyPart & PersonTurnsPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    logger,
+    publishedInterface,
+    underWay,
+    postDispatchReply,
+    answerCommand,
+    replyToReturnedCommand,
+    commandKind,
+    acceptedUserTurn,
+    rememberCommand,
+    markCommand,
+    replyToMovedSend,
+  } = scope;
+  const relayOpen: EnvoyExtensionLater["relayOpen"] = (...args) => later.relayOpen(...args);
+  const closedRelayRefusal: EnvoyExtensionLater["closedRelayRefusal"] = (...args) =>
+    later.closedRelayRefusal(...args);
   const acceptForHandoff = async (
     owner: Relay,
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
@@ -2098,7 +2576,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const confirmed = { ...address, command_outcome: "not_sent" } as const;
       markCommand(confirmed, "refuse");
       try {
-        const body = shuttingDown
+        const body = vars.shuttingDown
           ? shellCommandShutdownReport(turn.body)
           : shellCommandMovedReport(turn.body);
         await answerCommand(confirmed, () =>
@@ -2233,6 +2711,104 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return { body: stored.body };
   };
 
+  return { acceptForHandoff, checkControllerRequest };
+}
+
+type ControllerRequestsPart = ReturnType<typeof installControllerRequests>;
+
+interface DirectSubagent {
+  target: SubagentTopicTarget | undefined;
+  readonly childID: string;
+  readonly agentID: string | undefined;
+  readonly sessionFile: string | null | undefined;
+  opening: Promise<string | undefined> | undefined;
+}
+
+interface PendingFollow {
+  readonly visit: RegistrationVisit;
+  readonly subjects: Set<string>;
+  readonly claimed: Set<string>;
+}
+
+interface Relay {
+  readonly sessionID: string;
+  readonly delivery: ConsumerDelivery;
+  handoff: Promise<void>;
+  readonly waitingHandoffs: Map<DeliveryClaim, (() => void) | undefined>;
+  readonly pendingCommands: Map<string, PendingCommandHandoff>;
+  readonly pendingInputs: Map<DeliveryClaim, PendingDispatchInput>;
+  subscription: InboundSubscription | undefined;
+  subagentDirect: boolean | undefined;
+  missing: string | undefined;
+}
+
+function installDelivery(
+  scope: EnvoyExtensionSetup &
+    AskAwarenessPart &
+    SessionRestorePart &
+    InboundDialPart &
+    DispatchReplyPart &
+    CardsPart &
+    PersonTurnsPart &
+    ControllerRequestsPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    logger,
+    notify,
+    publishedInterface,
+    inbound,
+    active,
+    delivered,
+    recordOwner,
+    inbox,
+    acceptingDispatchAttempts,
+    notedSessionIDs,
+    markPicturesShown,
+    ensureConnection,
+    underWay,
+    postDispatchReply,
+    cardNotShown,
+    recordTake,
+    unwritten,
+    sendNotice,
+    showReplayCard,
+    btwEvents,
+    noteBtw,
+    answeringCommands,
+    commandAnswerKey,
+    answerCommand,
+    refuseCommand,
+    returnedShells,
+    pendingShellTimeLeft,
+    cancelReturnedShell,
+    returnPendingCommand,
+    resumeShellCommandTurn,
+    runShellCommandTurn,
+    runTypedInput,
+    isHumanDispatchCard,
+    commandKind,
+    markCommand,
+    movedBtwFile,
+    readMovedBtw,
+    rememberMovedBtw,
+    replyToMovedBtw,
+    settleMovedBtw,
+    acceptForHandoff,
+    checkControllerRequest,
+  } = scope;
+  const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
+    later.hostSessionID(...args);
+  const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
+  const registerSession: EnvoyExtensionLater["registerSession"] = (...args) =>
+    later.registerSession(...args);
+  const inTopicTurns: EnvoyExtensionLater["inTopicTurns"] = (...args) =>
+    later.inTopicTurns(...args);
+  const armAskAwarenessForPersonInput: EnvoyExtensionLater["armAskAwarenessForPersonInput"] = (
+    ...args
+  ) => later.armAskAwarenessForPersonInput(...args);
   const createRelayDeliveryClaim = (
     owner: Relay,
     relayed: ConsumerFrame,
@@ -2367,16 +2943,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         const inFlight = acceptingDispatchAttempts.get(scoped);
         if (inFlight !== undefined) await inFlight;
         if (relayOpen(owner)) {
-          resumedCommand = dispatchCommands.get(key) ?? returnedShells.get(scoped)?.receipt;
+          resumedCommand = vars.dispatchCommands.get(key) ?? returnedShells.get(scoped)?.receipt;
           if (resumedCommand?.state !== "answered" && resumedCommand?.state !== "spent") {
             const late = readLateCommandReceipt(process.env, address);
             if (late !== undefined) {
-              dispatchCommands.set(key, late);
+              vars.dispatchCommands.set(key, late);
               resumedCommand = late;
             }
           }
           if (resumedCommand === undefined) {
-            const canWithdraw = typeof activeSessionContext?.withdrawQueued === "function";
+            const canWithdraw = typeof vars.activeSessionContext?.withdrawQueued === "function";
             const reserve = (): PendingDispatchInput | undefined => {
               if (owner.pendingInputs.size >= AGENT_STREAM_LIMITS.withdrawnMessages)
                 return undefined;
@@ -2412,7 +2988,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               );
               relayed.done();
             };
-            const needsReservation = canWithdraw && !handledDispatchAttempts.has(key);
+            const needsReservation = canWithdraw && !vars.handledDispatchAttempts.has(key);
             let storedShell = false;
             if (needsReservation && commandKind(rendered.delivery.body) === "shell") {
               const dispatch = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
@@ -2449,7 +3025,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               input.state = "accepted";
             }
             if (relayOpen(owner) && owner.pendingCommands.has(key)) {
-              await activeSessionContext?.sessionManager.ensureOnDisk();
+              await vars.activeSessionContext?.sessionManager.ensureOnDisk();
             }
           } else if (
             resumedCommand.state === "pending" &&
@@ -2462,7 +3038,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               delivery: rendered.delivery,
               kind: "shell",
             });
-            dispatchCommands.set(key, resumedCommand);
+            vars.dispatchCommands.set(key, resumedCommand);
             cancelReturnedShell(scoped);
           }
         }
@@ -2482,7 +3058,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             held.release();
           }
           relayed.nak(closedRelayRefusal());
-          if (!shuttingDown && held !== undefined && rendered.delivery !== undefined) {
+          if (!vars.shuttingDown && held !== undefined && rendered.delivery !== undefined) {
             cardNotShown(session, identity);
           }
           return;
@@ -2558,7 +3134,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const recordTaken = async (frame: DedupeIdentity): Promise<void> => {
       if (
         ledger === undefined ||
-        ((relay === owner || stoppedRelay === owner) &&
+        ((vars.relay === owner || stoppedRelay === owner) &&
           (await ledger.recordDeliveredFor(session, frame)))
       ) {
         return;
@@ -2566,7 +3142,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       logger.warn("envoy: a delivery was not recorded in the session it was addressed to", {
         addressed: session,
         eventID: frame.event_id,
-        open: sessionID,
+        open: vars.sessionID,
       });
     };
     const taken = async (): Promise<void> => {
@@ -2577,7 +3153,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       logger.warn("envoy: a delivery was not taken here; the session it names is closed", {
         addressed: session,
         eventID: envelope?.event_id,
-        open: sessionID,
+        open: vars.sessionID,
       });
       claim.release();
     };
@@ -2618,7 +3194,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           ? handledAttemptKey(direct.id, direct.attempt)
           : undefined;
       const command =
-        commandKey === undefined ? undefined : (dispatchCommands.get(commandKey) ?? resumedCommand);
+        commandKey === undefined
+          ? undefined
+          : (vars.dispatchCommands.get(commandKey) ?? resumedCommand);
       if (commandKey !== undefined && command?.session_id === session && direct !== undefined) {
         if (!relayOpen(owner)) {
           returnPendingCommand(owner, commandKey);
@@ -2719,7 +3297,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         logger.warn("envoy: dropping malformed Dispatch targeted delivery without a reply address");
         claim.settle();
       } else if (rendered.delivery?.mode === "btw" && relayed.late === true) {
-        if (shuttingDown) {
+        if (vars.shuttingDown) {
           held.release();
           relayed.nak("shutdown");
           return;
@@ -2741,7 +3319,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         if (returnBtw?.() === true) return;
         owner.waitingHandoffs.delete(held);
         const delivery = rendered.delivery;
-        const answer = sideTurn(activeSessionContext);
+        const answer = sideTurn(vars.activeSessionContext);
         if (answer === undefined) {
           offWorker(() => refuse(delivery, "This OMP host does not support BTW delivery"));
         } else {
@@ -2784,17 +3362,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             rendered.pictures ?? [],
             () => timedDispatchClient(DELIVERY_PICTURES_TIMEOUT_MS, () => session),
             true,
-            shownPictures(sessionID)
+            shownPictures(vars.sessionID)
           );
           if (isHumanDispatchCard(rendered)) {
             let destination = cardSession();
-            await armAskAwarenessForPersonInput(activeSessionContext, destination);
+            await armAskAwarenessForPersonInput(vars.activeSessionContext, destination);
             while (cardSession() !== destination) {
               destination = cardSession();
-              await armAskAwarenessForPersonInput(activeSessionContext, destination);
+              await armAskAwarenessForPersonInput(vars.activeSessionContext, destination);
             }
           }
-          if (shuttingDown) {
+          if (vars.shuttingDown) {
             held.release();
             relayed.nak("shutdown");
             return;
@@ -2853,7 +3431,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               });
               return;
             }
-            const injectionSessionID = sessionID;
+            const injectionSessionID = vars.sessionID;
             noteInjectedUserTurn(injectionSessionID, turn.body, turn.messageId);
             notedSessionIDs.add(injectionSessionID);
             void Promise.resolve(
@@ -2876,7 +3454,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               via: "text",
             });
           } else {
-            unwritten.awaitTurn(turn.messageId, { sessionID, identity, claim, via: "typed" });
+            unwritten.awaitTurn(turn.messageId, {
+              sessionID: vars.sessionID,
+              identity,
+              claim,
+              via: "typed",
+            });
             runTypedInput(
               sendUserInput,
               accepted.delivery,
@@ -2896,24 +3479,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const followed = new Set<string>();
   const subagentTargets = new Set<SubagentTopicTarget>();
-  interface DirectSubagent {
-    target: SubagentTopicTarget | undefined;
-    readonly childID: string;
-    readonly agentID: string | undefined;
-    readonly sessionFile: string | null | undefined;
-    opening: Promise<string | undefined> | undefined;
-  }
   const directSubagents = new Map<string, DirectSubagent>();
-  let stopDirectRosterWatch: (() => void) | undefined;
-  let hasRelayedSubagentTopics = false;
   const parentFollowSince = new Map<string, number>();
+  later.parentFollowSince = parentFollowSince;
   const pendingSubagentRemovals = new Set<string>();
   const pendingSubscriptions = new Set<string[]>();
-  interface PendingFollow {
-    readonly visit: RegistrationVisit;
-    readonly subjects: Set<string>;
-    readonly claimed: Set<string>;
-  }
   const pendingFollows = new Set<PendingFollow>();
   const childRemovalsOnWire = new Map<string, Promise<void>>();
   const childTopicHeld = (topic: string): boolean => {
@@ -2944,20 +3514,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     for (const target of subagentTargets) target.topics.clear();
     subagentTargets.clear();
     directSubagents.clear();
-    stopDirectRosterWatch?.();
-    stopDirectRosterWatch = undefined;
+    vars.stopDirectRosterWatch?.();
+    vars.stopDirectRosterWatch = undefined;
     pendingSubagentRemovals.clear();
   };
-  let shortRegistry: { sessionID: string; keys: Map<string, string> } | undefined;
+  later.clearSubagentTopics = clearSubagentTopics;
   const shortRegistryKeysFor = (id: string) =>
-    shortRegistry?.sessionID === id ? shortRegistry.keys : undefined;
+    vars.shortRegistry?.sessionID === id ? vars.shortRegistry.keys : undefined;
 
   const followNew = (topic: string): string[] => {
     const added: string[] = [];
     for (const subject of expandSubscriptionTopics([topic])) {
       if (followed.has(subject)) continue;
       followed.add(subject);
-      if (hasRelayedSubagentTopics) parentFollowSince.set(subject, Date.now());
+      if (vars.hasRelayedSubagentTopics) parentFollowSince.set(subject, Date.now());
       added.push(subject);
     }
     return added;
@@ -2987,11 +3557,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     });
   };
   const undoPendingFollows = (): void => {
-    const notices = new Set(registrationState.pluginRoleSubjects());
+    const notices = new Set(later.registrationState.pluginRoleSubjects());
     for (const pending of pendingFollows) {
       for (const subject of [...pending.subjects, ...pending.claimed]) {
-        if (notices.has(subject) || roleTopicFollows.has(subject)) {
-          roleTopicFollows.releaseOwn(subject);
+        if (notices.has(subject) || later.roleTopicFollows.has(subject)) {
+          later.roleTopicFollows.releaseOwn(subject);
         } else {
           dropFollow(subject);
         }
@@ -2999,6 +3569,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     pendingFollows.clear();
   };
+  later.undoPendingFollows = undoPendingFollows;
 
   const takesFollowedBase = (subjects: readonly string[]): boolean =>
     expandSubscriptionTopics(subjects).some(
@@ -3020,8 +3591,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     SUBSCRIBE_FLUSH_TIMEOUT_MS +
     LISTENER_CALL_ATTEMPTS * LISTENER_CALL_TIMEOUT_MS +
     (LISTENER_CALL_ATTEMPTS - 1) * LISTENER_CALL_RETRY_DELAY_MS;
+  later.PASS_AFTER_DIAL_MS = PASS_AFTER_DIAL_MS;
 
   const unanswered = new Set<SessionInbound>();
+  later.unanswered = unanswered;
 
   const within = async <T>(promise: Promise<T>, ms: number, what: string): Promise<T> => {
     const expired = Promise.withResolvers<never>();
@@ -3043,7 +3616,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     try {
       await within(connection.flush(), SUBSCRIBE_FLUSH_TIMEOUT_MS, `confirming ${what}`);
     } catch (error) {
-      if (shuttingDown || connection.isClosed()) throw error;
+      if (vars.shuttingDown || connection.isClosed()) throw error;
       unanswered.add(connection);
       void confirmInBackground(connection, what);
     }
@@ -3052,9 +3625,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const confirmInBackground = async (connection: SessionInbound, what: string): Promise<void> => {
     const until = Date.now() + BACKGROUND_CONFIRM_CAP_MS;
     try {
-      while (!shuttingDown && !connection.isClosed() && Date.now() < until) {
+      while (!vars.shuttingDown && !connection.isClosed() && Date.now() < until) {
         await new Promise((resolve) => setTimeout(resolve, RESUBSCRIBE_DELAY_MS));
-        if (shuttingDown || connection.isClosed()) return;
+        if (vars.shuttingDown || connection.isClosed()) return;
         try {
           await within(connection.flush(), SUBSCRIBE_FLUSH_TIMEOUT_MS, `confirming ${what}`);
           return;
@@ -3076,12 +3649,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const followedSubjects = (): string[] => {
-    if (sessionID === "") return [];
+    if (vars.sessionID === "") return [];
     return replayFollowedSubjects(
-      legacyAgentSubject(sessionID),
+      legacyAgentSubject(vars.sessionID),
       followed,
       (subject) =>
-        registrationState.isRoleBound(subject) ||
+        later.registrationState.isRoleBound(subject) ||
         [...pendingFollows].some(
           (pending) => pending.subjects.has(subject) || pending.claimed.has(subject)
         )
@@ -3089,16 +3662,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const closeRemovedSubscriptions = async (frame: ConsumerFrame): Promise<void> => {
-    const id = sessionID;
+    const id = vars.sessionID;
     const closed = await closeReplayedRemoval(frame, {
-      sessionID,
+      sessionID: vars.sessionID,
       relay:
-        relay?.sessionID === sessionID
+        vars.relay?.sessionID === vars.sessionID
           ? {
               followedBefore: (topic, storedAtMs) => {
                 const since = parentFollowSince.get(topic);
                 return since === undefined
-                  ? (relay?.delivery.followedBefore(topic, storedAtMs) ?? false)
+                  ? (vars.relay?.delivery.followedBefore(topic, storedAtMs) ?? false)
                   : storedAtMs >= since - FOLLOW_CLOCK_ALLOWANCE_MS;
               },
             }
@@ -3109,7 +3682,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         return inTopicTurns(
           expanded,
           async () => {
-            if (shuttingDown || !sessionOpen(id)) return;
+            if (vars.shuttingDown || !sessionOpen(id)) return;
             const removed = expanded.filter(
               (topic) => !parentTopicHeld(topic) && !childTopicHeld(topic)
             );
@@ -3132,7 +3705,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                   )
               );
           },
-          sharedInterestTurns
+          later.sharedInterestTurns
         );
       },
       followedChanged: (topics) => ledgerFollowedChanged(expandSubscriptionTopics(topics)),
@@ -3145,8 +3718,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const transcriptSessionID = (): string | undefined => {
     const host = hostSessionID();
-    return host !== "" && host === sessionID ? host : undefined;
+    return host !== "" && host === vars.sessionID ? host : undefined;
   };
+  later.transcriptSessionID = transcriptSessionID;
 
   const tellGapNotice = (notice: ConsumerGapNotice): void => {
     logger.warn(`envoy: ${notice.message}`);
@@ -3158,7 +3732,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       ? undefined
       : createDeliveryLedger({
           host: {
-            sessionID: () => (shuttingDown ? undefined : transcriptSessionID()),
+            sessionID: () => (vars.shuttingDown ? undefined : transcriptSessionID()),
             writeSessionID: transcriptSessionID,
             followedSubjects,
             showFailureNotice: async (addressed, notice) => {
@@ -3177,7 +3751,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 error: messageFor(error),
               });
               notify(
-                activeSessionContext,
+                vars.activeSessionContext,
                 `envoy: message ${notice.eventId} from ${notice.sender} was not shown, nor was the notice naming it (${messageFor(error)})`,
                 "warning"
               );
@@ -3193,11 +3767,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             },
           },
         });
+  later.ledger = ledger;
 
   const ledgerOpen = (): boolean =>
-    !shuttingDown &&
-    sessionID !== "" &&
-    registrationState.inboundOpenVisit() === registrations.visit();
+    !vars.shuttingDown &&
+    vars.sessionID !== "" &&
+    later.registrationState.inboundOpenVisit() === later.registrations.visit();
   const ledgerFollowedChanged = async (
     unfollowed?: readonly string[],
     exactShortKeys?: readonly string[]
@@ -3216,27 +3791,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     await ledger.followedChanged([...pending], exactShortKeys);
   };
 
-  interface Relay {
-    readonly sessionID: string;
-    readonly delivery: ConsumerDelivery;
-    handoff: Promise<void>;
-    readonly waitingHandoffs: Map<DeliveryClaim, (() => void) | undefined>;
-    readonly pendingCommands: Map<string, PendingCommandHandoff>;
-    readonly pendingInputs: Map<DeliveryClaim, PendingDispatchInput>;
-    subscription: InboundSubscription | undefined;
-    subagentDirect: boolean | undefined;
-    missing: string | undefined;
-  }
-  let relay: Relay | undefined;
-  let listenerAdvertisedSubagentDirect = false;
   let stoppedRelay: Relay | undefined;
   const relayOpen = (owner: Relay): boolean =>
-    !shuttingDown && relay === owner && sessionOpen(owner.sessionID);
-  const closedRelayRefusal = (): CloseRefusal => (shuttingDown ? "shutdown" : "switch");
-  let passFailure: { readonly sessionID: string; readonly text: string } | undefined;
+    !vars.shuttingDown && vars.relay === owner && sessionOpen(owner.sessionID);
+  later.relayOpen = relayOpen;
+  const closedRelayRefusal = (): CloseRefusal => (vars.shuttingDown ? "shutdown" : "switch");
+  later.closedRelayRefusal = closedRelayRefusal;
 
   const deliverRelayed = async (delivery: ConsumerDelivery, frame: ConsumerFrame) => {
-    const owner = relay;
+    const owner = vars.relay;
     if (owner?.delivery !== delivery || !relayOpen(owner)) {
       frame.nak(closedRelayRefusal());
       return;
@@ -3260,7 +3823,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           frame.release();
           try {
             if (route.target === undefined && route.agentID !== undefined) {
-              const parentSessionFile = activeSessionContext?.sessionManager.getSessionFile();
+              const parentSessionFile = vars.activeSessionContext?.sessionManager.getSessionFile();
               if (parentSessionFile !== undefined) {
                 await pi.agents?.ensureLive(route.agentID, { parentSessionFile });
                 if (route.target === undefined && relayOpen(owner)) {
@@ -3292,7 +3855,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         owner.delivery.persist();
         return;
       }
-      if (hasRelayedSubagentTopics) {
+      if (vars.hasRelayedSubagentTopics) {
         const forms = topicForms(frame.subject);
         const namedOnly = forms.map(githubNamedOnlyKind).find((kind) => kind !== undefined);
         const sinceLimit = frame.storedAtMs + FOLLOW_CLOCK_ALLOWANCE_MS;
@@ -3386,11 +3949,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           ),
       },
       publish: (reply, body) => {
-        if (connection === undefined) throw new Error("no NATS connection");
-        connection.publish(reply, codec.encode(body));
+        if (vars.connection === undefined) throw new Error("no NATS connection");
+        vars.connection.publish(reply, codec.encode(body));
       },
       persist: (snapshot) => {
-        if (relay?.delivery !== delivery || transcriptSessionID() !== id) return false;
+        if (vars.relay?.delivery !== delivery || transcriptSessionID() !== id) return false;
         const follows = JSON.stringify(snapshot.follows);
         pi.appendEntry(CONSUMER_STATE_ENTRY, {
           session_id: id,
@@ -3426,12 +3989,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     try {
       connected = await connect();
     } catch (error) {
-      if (relay === owner && !stepWasRefused(error) && !taskWasAbandoned(error)) {
+      if (vars.relay === owner && !stepWasRefused(error) && !taskWasAbandoned(error)) {
         owner.missing = natsFailureReason(error);
       }
       throw error;
     }
-    if (relay !== owner || owner.subscription !== undefined) return;
+    if (vars.relay !== owner || owner.subscription !== undefined) return;
     const subscription = connected.subscribe(owner.delivery.subject);
     owner.subscription = subscription;
     owner.missing = undefined;
@@ -3455,18 +4018,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     connect: () => Promise<SessionInbound>
   ): Promise<void> => {
     if (ledger === undefined) return;
-    if (relay?.sessionID !== id) {
+    if (vars.relay?.sessionID !== id) {
       closeRelay();
-      relay = createRelay(id, context.sessionManager.getEntries(), ledger);
+      vars.relay = createRelay(id, context.sessionManager.getEntries(), ledger);
     }
-    await subscribeRelay(relay, connect);
+    await subscribeRelay(vars.relay, connect);
   };
 
   const closeRelay = (): void => {
-    const owner = relay;
+    const owner = vars.relay;
     if (owner === undefined) return;
-    relay = undefined;
-    if (shuttingDown) stoppedRelay = owner;
+    vars.relay = undefined;
+    if (vars.shuttingDown) stoppedRelay = owner;
     for (const key of owner.pendingCommands.keys()) returnPendingCommand(owner, key);
     for (const [claim, onReturn] of owner.waitingHandoffs) {
       onReturn?.();
@@ -3499,18 +4062,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     else if (connected.isClosed()) {
       owner.missing = RELAY_CONNECTION_CLOSED;
       void connected.closed().then((closedWith) => {
-        if (!(closedWith instanceof Error) || relay !== owner) return;
+        if (!(closedWith instanceof Error) || vars.relay !== owner) return;
         if (owner.subscription === undefined && owner.missing === RELAY_CONNECTION_CLOSED) {
           owner.missing = natsFailureReason(closedWith);
         }
       });
     }
-    if (!shuttingDown && relay === owner) retryRelay(owner, RESUBSCRIBE_DELAY_MS);
+    if (!vars.shuttingDown && vars.relay === owner) retryRelay(owner, RESUBSCRIBE_DELAY_MS);
   };
 
   const retryRelay = (owner: Relay, delayMs: number): void => {
     setTimeout(() => {
-      if (shuttingDown || relay !== owner || owner.subscription !== undefined) return;
+      if (vars.shuttingDown || vars.relay !== owner || owner.subscription !== undefined) return;
       subscribeRelay(owner).then(
         () =>
           void Promise.resolve()
@@ -3522,24 +4085,87 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const renewRelayEpoch = (): void => {
-    if (shuttingDown || relay?.subscription === undefined || relay.sessionID !== sessionID) return;
-    relay.delivery.beginEpoch();
+    if (
+      vars.shuttingDown ||
+      vars.relay?.subscription === undefined ||
+      vars.relay.sessionID !== vars.sessionID
+    )
+      return;
+    vars.relay.delivery.beginEpoch();
     void Promise.resolve()
       .then(() => registerSession())
       .catch(() => undefined);
   };
+  later.renewRelayEpoch = renewRelayEpoch;
 
   const takeDeliveryAnswer = (
     registeredSession: string,
     asked: Relay,
     result: SubscribeResult
   ): void => {
-    if (sessionID !== registeredSession || relay !== asked) return;
-    listenerAdvertisedSubagentDirect ||= result.subagentDirect === true;
-    asked.subagentDirect = listenerAdvertisedSubagentDirect;
+    if (vars.sessionID !== registeredSession || vars.relay !== asked) return;
+    vars.listenerAdvertisedSubagentDirect ||= result.subagentDirect === true;
+    asked.subagentDirect = vars.listenerAdvertisedSubagentDirect;
     asked.delivery.answered(result.delivery);
   };
 
+  return {
+    RESUBSCRIBE_DELAY_MS,
+    followed,
+    subagentTargets,
+    directSubagents,
+    parentFollowSince,
+    pendingSubagentRemovals,
+    pendingSubscriptions,
+    pendingFollows,
+    childRemovalsOnWire,
+    childTopicHeld,
+    parentTopicHeld,
+    registrationFollows,
+    clearSubagentTopics,
+    shortRegistryKeysFor,
+    followNew,
+    follow,
+    dropFollow,
+    settlePendingFollows,
+    takesFollowedBase,
+    unfollow,
+    unanswered,
+    within,
+    confirmSubscribed,
+    noteInbox,
+    ledger,
+    ledgerOpen,
+    ledgerFollowedChanged,
+    openRelay,
+    closeRelay,
+    takeDeliveryAnswer,
+  };
+}
+
+type DeliveryPart = ReturnType<typeof installDelivery>;
+
+function installAgentStream(
+  scope: EnvoyExtensionSetup &
+    AskAwarenessPart &
+    InboundDialPart &
+    CardsPart &
+    PersonTurnsPart &
+    DeliveryPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    logger,
+    legionManaged,
+    ensureConnection,
+    unwritten,
+    markCommand,
+    RESUBSCRIBE_DELAY_MS,
+    confirmSubscribed,
+  } = scope;
+  const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
   const agentStreams = new Map<string, AgentStreamPublisher>();
   const restoredAgentStreams = new Map<string, TranscriptBranchPosition>();
   const agentStreamTip = new WeakMap<AgentStreamPublisher, string>();
@@ -3555,11 +4181,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const agentStreamOf = (session: string): AgentStreamPublisher => {
     let ring = agentStreams.get(session);
     if (ring === undefined) {
-      pruneAgentStreams(agentStreamControlSession);
+      pruneAgentStreams(vars.agentStreamControlSession);
       ring = new AgentStreamPublisher({
         now: () => Date.now(),
         journalOrder: true,
-        publish: (subject, payload) => connection?.publish(subject, codec.encode(payload)),
+        publish: (subject, payload) => vars.connection?.publish(subject, codec.encode(payload)),
         failed: (error) =>
           logger.warn("envoy: the agent stream could not order the whole transcript", {
             error: messageFor(error),
@@ -3571,8 +4197,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     return ring;
   };
+  later.agentStreamOf = agentStreamOf;
   const managedStreamSession = (session: string, readBranch: () => readonly unknown[]): boolean =>
-    session === sessionID
+    session === vars.sessionID
       ? legionManaged(session)
       : legionRoleClaimBridge().managedSessions.has(session) ||
         readBranch().some(isLegionManagedEntry);
@@ -3583,6 +4210,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (daemonRpc && tag === undefined && nativeUserTurn(message)) return undefined;
     return matchInjectedUserTurn(session, message);
   };
+  later.matchStreamTurn = matchStreamTurn;
 
   const recordedDispatchTurn = (handled: ReadonlySet<string>, message: unknown) => {
     const tag = storedTag(message);
@@ -3594,7 +4222,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     session: string,
     data: UserTurnOriginRecord
   ): void => {
-    if (shuttingDown || context.sessionManager.getSessionId() !== session) return;
+    if (vars.shuttingDown || context.sessionManager.getSessionId() !== session) return;
     try {
       pi.appendEntry(USER_TURN_ORIGIN_ENTRY, data);
     } catch (error) {
@@ -3712,7 +4340,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           origins: (entry: unknown) => LegionTurnOrigin | undefined
         ) => T
       ): T | undefined => {
-        const current = activeSessionContext?.sessionManager;
+        const current = vars.activeSessionContext?.sessionManager;
         if (!sessionOpen(session) || current?.getBranch === undefined) return undefined;
         const active = current.getBranch();
         const start = transcriptHistoryStart(active);
@@ -3782,6 +4410,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       restoreAgentStream(session, context, decision, known);
     }
   };
+  later.refreshAgentStreamBranch = refreshAgentStreamBranch;
 
   const recordStreamBranchEvents = (
     session: string,
@@ -3789,7 +4418,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     readBranch = () => context.sessionManager.getBranch?.() ?? [],
     settled = false
   ): void => {
-    if (sessionID === "" || session === "" || context.sessionManager.getSessionId() !== session) {
+    if (
+      vars.sessionID === "" ||
+      session === "" ||
+      context.sessionManager.getSessionId() !== session
+    ) {
       return;
     }
     try {
@@ -3891,58 +4524,60 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   let runtimeSession: LiveAgentSession | undefined;
-  let unsubscribeRuntime: (() => void) | undefined;
   const bindStreamRuntimeContext = (context: SessionContext): void => {
     const live = liveAgentSession(context.sessionManager.getSessionId());
     if (live === runtimeSession) return;
-    unsubscribeRuntime?.();
-    unsubscribeRuntime = undefined;
+    vars.unsubscribeRuntime?.();
+    vars.unsubscribeRuntime = undefined;
     runtimeSession = live;
     if (live === undefined || !("subscribe" in live) || typeof live.subscribe !== "function") {
       return;
     }
     let prior: { session: string; leaf: string | undefined; message: unknown } | undefined;
-    unsubscribeRuntime = (live as LiveAgentSession & NativeSessionEvents).subscribe((event) => {
-      if (event.type !== "message_end" || shuttingDown) return;
-      const current = activeSessionContext ?? context;
-      const manager = current.sessionManager;
-      const session = live.sessionManager.getSessionId();
-      if (session === "" || session !== manager.getSessionId()) return;
-      const note = nativeRuntimeContext(event.message);
-      if (note === undefined) {
-        prior = { session, leaf: manager.getLeafId?.() ?? undefined, message: event.message };
-        return;
-      }
-      try {
-        const branch = manager.getBranch?.() ?? [];
-        let after: string | undefined;
-        if (prior?.session === session) {
-          const preceding = nativeMessageFingerprint(prior.message);
-          if (preceding !== undefined) {
-            const boundary = prior.leaf;
-            const index =
-              boundary === undefined
-                ? 0
-                : branch.findLastIndex((entry) => transcriptEntryId(entry) === boundary);
-            if (index !== -1) {
-              after = preceding;
-              for (let position = branch.length - 1; position >= index; position -= 1) {
-                if (journalMessageFingerprint(branch[position]) !== preceding) continue;
-                after = undefined;
-                break;
+    vars.unsubscribeRuntime = (live as LiveAgentSession & NativeSessionEvents).subscribe(
+      (event) => {
+        if (event.type !== "message_end" || vars.shuttingDown) return;
+        const current = vars.activeSessionContext ?? context;
+        const manager = current.sessionManager;
+        const session = live.sessionManager.getSessionId();
+        if (session === "" || session !== manager.getSessionId()) return;
+        const note = nativeRuntimeContext(event.message);
+        if (note === undefined) {
+          prior = { session, leaf: manager.getLeafId?.() ?? undefined, message: event.message };
+          return;
+        }
+        try {
+          const branch = manager.getBranch?.() ?? [];
+          let after: string | undefined;
+          if (prior?.session === session) {
+            const preceding = nativeMessageFingerprint(prior.message);
+            if (preceding !== undefined) {
+              const boundary = prior.leaf;
+              const index =
+                boundary === undefined
+                  ? 0
+                  : branch.findLastIndex((entry) => transcriptEntryId(entry) === boundary);
+              if (index !== -1) {
+                after = preceding;
+                for (let position = branch.length - 1; position >= index; position -= 1) {
+                  if (journalMessageFingerprint(branch[position]) !== preceding) continue;
+                  after = undefined;
+                  break;
+                }
               }
             }
           }
+          pi.appendEntry(RUNTIME_CONTEXT_ENTRY, after === undefined ? note : { ...note, after });
+        } catch (error) {
+          logger.warn("envoy: could not record a runtime context event", {
+            error: messageFor(error),
+            sessionID: session,
+          });
         }
-        pi.appendEntry(RUNTIME_CONTEXT_ENTRY, after === undefined ? note : { ...note, after });
-      } catch (error) {
-        logger.warn("envoy: could not record a runtime context event", {
-          error: messageFor(error),
-          sessionID: session,
-        });
       }
-    });
+    );
   };
+  later.bindStreamRuntimeContext = bindStreamRuntimeContext;
 
   const recordStreamDispatchFirst = (session: string, context: SessionContext): void => {
     const stream = agentStreamOf(session);
@@ -3960,9 +4595,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  let agentStreamControl: InboundSubscription | undefined;
-  let agentStreamControlSession = "";
-  let agentStreamCommandsRefreshedOnWatchAt = -Infinity;
   let agentStreamContextRefreshedAt = -Infinity;
   let agentStreamContextInterval = 0;
   let agentStreamContextTrailing: Timer | undefined;
@@ -3973,7 +4605,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         readonly readAt: number;
       }
     | undefined;
-  let agentStreamViewerAttached = false;
 
   const refreshAgentStreamCommands = (session: string): void => {
     if (typeof pi.sendUserInput !== "function") return;
@@ -4020,6 +4651,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
     }
   };
+  later.refreshAgentStreamSettings = refreshAgentStreamSettings;
 
   const CONTEXT_FRAME_INTERVAL_MS =
     Number(process.env.ENVOY_CONTEXT_FRAME_INTERVAL_MS ?? "") || 2_000;
@@ -4050,7 +4682,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
   const refreshAgentStreamContext = (session: string): void => {
     if (session === "") return;
-    const context = activeSessionContext;
+    const context = vars.activeSessionContext;
     if (context === undefined || typeof context.getContextUsage !== "function") return;
     let usage: ContextUsage | undefined;
     try {
@@ -4103,7 +4735,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     before: string,
     reply: string
   ): Promise<void> => {
-    const context = activeSessionContext;
+    const context = vars.activeSessionContext;
     const ring = agentStreams.get(session);
     const branch = restoredAgentStreams.get(session);
     if (
@@ -4115,12 +4747,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     const current = (): boolean => {
       if (
-        shuttingDown ||
-        agentStreamControl !== subscription ||
-        agentStreamControlSession !== session ||
-        connection !== transport ||
+        vars.shuttingDown ||
+        vars.agentStreamControl !== subscription ||
+        vars.agentStreamControlSession !== session ||
+        vars.connection !== transport ||
         transport.isClosed() ||
-        activeSessionContext !== context ||
+        vars.activeSessionContext !== context ||
         !sessionOpen(session) ||
         agentStreams.get(session) !== ring ||
         restoredAgentStreams.get(session) !== branch ||
@@ -4138,16 +4770,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  let agentStreamTurn: AgentStreamTurn | undefined;
-
   const publishAgentStreamTurn = (session: string, turnId?: string): void => {
-    if (shuttingDown || session === "" || connection?.liveView === false) return;
+    if (vars.shuttingDown || session === "" || vars.connection?.liveView === false) return;
     try {
       agentStreamOf(session).setTurn(agentStreamFramesSubject(session), {
         ...(turnId === undefined
           ? { running: false as const }
           : { running: true as const, turnId }),
-        ...(typeof activeSessionContext?.abort === "function"
+        ...(typeof vars.activeSessionContext?.abort === "function"
           ? { stoppable: true as const }
           : { stoppable: false as const, reason: NO_AGENT_STREAM_ABORT }),
       });
@@ -4158,6 +4788,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
     }
   };
+  later.publishAgentStreamTurn = publishAgentStreamTurn;
 
   const encodeAgentStreamInterruptAnswer = (answer: AgentStreamInterruptAnswer): Uint8Array =>
     codec.encode(JSON.stringify(answer));
@@ -4210,15 +4841,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const settleAgentStreamTurn = (): void => {
-    const turn = agentStreamTurn;
+    const turn = vars.agentStreamTurn;
     if (turn === undefined) return;
     if (turn.stop !== undefined && turn.stop.phase !== "waiting") {
       turn.stop.phase = "ended";
       return;
     }
-    agentStreamTurn = undefined;
+    vars.agentStreamTurn = undefined;
     if (turn.stop?.timer !== undefined) clearTimeout(turn.stop.timer);
-    if (shuttingDown) return;
+    if (vars.shuttingDown) return;
     publishAgentStreamTurn(turn.session);
     if (turn.stop === undefined) return;
     expireAgentStreamInterrupts(turn, turn.stop);
@@ -4230,6 +4861,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     });
     for (const reply of turn.stop.replies) answerAgentStreamInterrupt(turn.session, reply, answer);
   };
+  later.settleAgentStreamTurn = settleAgentStreamTurn;
 
   const withdrawForStop = (
     context: SessionContext | undefined,
@@ -4238,7 +4870,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const removed = new Map<string, PendingDispatchInput | undefined>();
     try {
       if (typeof context?.withdrawQueued !== "function") return removed;
-      const owner = relay?.sessionID === turn.session ? relay : undefined;
+      const owner = vars.relay?.sessionID === turn.session ? vars.relay : undefined;
       const typed = unwritten.typedTurns(turn.session);
       const inputs = [...(owner?.pendingInputs ?? [])].filter(
         ([, input]) =>
@@ -4289,7 +4921,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           continue;
         }
         if (input !== undefined) {
-          const owner = relay?.sessionID === turn.session ? relay : undefined;
+          const owner = vars.relay?.sessionID === turn.session ? vars.relay : undefined;
           const key = handledAttemptKey(messageID, input.address.attempt);
           const command = owner?.pendingCommands.get(key);
           if (command !== undefined) {
@@ -4334,11 +4966,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     turnId: string,
     reply: AgentStreamStopReply
   ): void => {
-    const context = activeSessionContext;
-    if (agentStreamTurn?.session === session && context?.isIdle?.() === true) {
+    const context = vars.activeSessionContext;
+    if (vars.agentStreamTurn?.session === session && context?.isIdle?.() === true) {
       settleAgentStreamTurn();
     }
-    const turn = agentStreamTurn;
+    const turn = vars.agentStreamTurn;
     if (turn?.session !== session || turn.id !== turnId) {
       answerAgentStreamInterrupt(
         session,
@@ -4444,8 +5076,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           const interrupt = parseAgentStreamInterrupt(parsed);
           if (interrupt !== null) {
             if (
-              !shuttingDown &&
-              agentStreamControl === subscription &&
+              !vars.shuttingDown &&
+              vars.agentStreamControl === subscription &&
               sessionOpen(session) &&
               message.reply !== undefined &&
               message.reply !== ""
@@ -4473,16 +5105,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
           const request = parsed as AgentStreamControlMessage;
           if (request.type !== "replay" && request.type !== "watch") continue;
-          if (agentStreamControlSession !== session) continue;
-          if (activeSessionContext !== undefined && sessionOpen(session)) {
-            refreshAgentStreamBranch(session, activeSessionContext);
+          if (vars.agentStreamControlSession !== session) continue;
+          if (vars.activeSessionContext !== undefined && sessionOpen(session)) {
+            refreshAgentStreamBranch(session, vars.activeSessionContext);
           }
           refreshAgentStreamSettings(session);
-          const attached = agentStreamViewerAttached;
+          const attached = vars.agentStreamViewerAttached;
           if (
             request.type === "replay" ||
             !attached ||
-            Date.now() - agentStreamCommandsRefreshedOnWatchAt >= AGENT_STREAM_WATCH_INTERVAL_MS
+            Date.now() - vars.agentStreamCommandsRefreshedOnWatchAt >=
+              AGENT_STREAM_WATCH_INTERVAL_MS
           ) {
             try {
               refreshAgentStreamCommands(session);
@@ -4493,12 +5126,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               });
             }
             if (request.type === "watch" && attached) {
-              agentStreamCommandsRefreshedOnWatchAt = Date.now();
+              vars.agentStreamCommandsRefreshedOnWatchAt = Date.now();
             }
           }
           const ring = agentStreamOf(session);
-          if (activeSessionContext !== undefined) {
-            recordStreamBranchEvents(session, activeSessionContext);
+          if (vars.activeSessionContext !== undefined) {
+            recordStreamBranchEvents(session, vars.activeSessionContext);
           }
           const reply = message.reply;
           const answer =
@@ -4507,7 +5140,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               : undefined;
           const arming = !ring.watched;
           ring.noteViewer();
-          agentStreamViewerAttached = true;
+          vars.agentStreamViewerAttached = true;
           const subject = agentStreamFramesSubject(session);
           if (arming) ring.publishState(subject);
           if (arming || firstWatch) ring.publishReplacement(subject);
@@ -4519,10 +5152,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
       }
     } catch {}
-    if (agentStreamControl === subscription) agentStreamControl = undefined;
-    if (shuttingDown || agentStreamControlSession !== session) return;
+    if (vars.agentStreamControl === subscription) vars.agentStreamControl = undefined;
+    if (vars.shuttingDown || vars.agentStreamControlSession !== session) return;
     setTimeout(() => {
-      if (shuttingDown || agentStreamControlSession !== session) return;
+      if (vars.shuttingDown || vars.agentStreamControlSession !== session) return;
       void watchAgentStream(session).catch(() => undefined);
     }, RESUBSCRIBE_DELAY_MS);
   };
@@ -4531,26 +5164,26 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     session: string,
     connect: () => Promise<SessionInbound> = ensureConnection
   ): Promise<void> => {
-    if (connection?.liveView === false) return;
-    if (agentStreamControlSession === session && agentStreamControl !== undefined) return;
-    agentStreamControl?.unsubscribe();
-    agentStreamControl = undefined;
-    if (agentStreamControlSession !== session) {
+    if (vars.connection?.liveView === false) return;
+    if (vars.agentStreamControlSession === session && vars.agentStreamControl !== undefined) return;
+    vars.agentStreamControl?.unsubscribe();
+    vars.agentStreamControl = undefined;
+    if (vars.agentStreamControlSession !== session) {
       pruneAgentStreams(session);
-      agentStreamViewerAttached = false;
-      agentStreamCommandsRefreshedOnWatchAt = -Infinity;
+      vars.agentStreamViewerAttached = false;
+      vars.agentStreamCommandsRefreshedOnWatchAt = -Infinity;
       forgetAgentStreamContext();
     }
-    agentStreamControlSession = session;
+    vars.agentStreamControlSession = session;
     const connected = await connect();
-    if (agentStreamControlSession !== session || agentStreamControl !== undefined) return;
+    if (vars.agentStreamControlSession !== session || vars.agentStreamControl !== undefined) return;
     const subscription = connected.subscribe(agentStreamControlSubject(session));
-    agentStreamControl = subscription;
+    vars.agentStreamControl = subscription;
     void pumpAgentStreamControl(subscription, session, connected);
     try {
       await confirmSubscribed(connected, `the agent stream control subscription for ${session}`);
     } catch (error) {
-      if (agentStreamControl === subscription) agentStreamControl = undefined;
+      if (vars.agentStreamControl === subscription) vars.agentStreamControl = undefined;
       subscription.unsubscribe();
       throw error;
     }
@@ -4563,7 +5196,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     context: SessionContext,
     source?: "update"
   ): boolean => {
-    if (sessionID === "" || host === "") return false;
+    if (vars.sessionID === "" || host === "") return false;
     const userTurn = nativeUserTurn(message) ? message : undefined;
     const ordinary = ordinaryStreamMessage(message);
     if (!ordinary && userTurn === undefined) {
@@ -4600,15 +5233,119 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     return true;
   };
+  return {
+    agentStreams,
+    restoredAgentStreams,
+    agentStreamUserOrigins,
+    pruneAgentStreams,
+    managedStreamSession,
+    matchStreamTurn,
+    writeUserTurnOrigin,
+    refreshAgentStreamBranch,
+    recordStreamBranchEvents,
+    recordStreamDispatchFirst,
+    refreshAgentStreamSettings,
+    refreshAgentStreamContext,
+    forgetAgentStreamContext,
+    publishAgentStreamTurn,
+    settleAgentStreamTurn,
+    watchAgentStream,
+    recordAgentStreamMessage,
+  };
+}
+
+type AgentStreamPart = ReturnType<typeof installAgentStream>;
+
+function installRegistration(
+  scope: EnvoyExtensionSetup &
+    SessionRestorePart &
+    InboundDialPart &
+    DispatchReplyPart &
+    CardsPart &
+    DeliveryPart &
+    AgentStreamPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    logger,
+    notify,
+    publishedInterface,
+    inbound,
+    active,
+    requireEnvoy,
+    passDeadlineMs,
+    registrationProof,
+    continues,
+    continuedBy,
+    notifiedSessions,
+    markPicturesShown,
+    restoreLocalSessionState,
+    bindDispatchSession,
+    dialInbound,
+    ensureConnection,
+    heldSessions,
+    typedPictures,
+    cardWake,
+    cardAges,
+    recordTake,
+    unwritten,
+    sendNotice,
+    followed,
+    subagentTargets,
+    directSubagents,
+    pendingSubagentRemovals,
+    pendingSubscriptions,
+    childRemovalsOnWire,
+    childTopicHeld,
+    parentTopicHeld,
+    registrationFollows,
+    shortRegistryKeysFor,
+    followNew,
+    follow,
+    dropFollow,
+    settlePendingFollows,
+    takesFollowedBase,
+    unfollow,
+    ledger,
+    ledgerFollowedChanged,
+    openRelay,
+    closeRelay,
+    takeDeliveryAnswer,
+    agentStreams,
+    agentStreamUserOrigins,
+    pruneAgentStreams,
+    managedStreamSession,
+    matchStreamTurn,
+    writeUserTurnOrigin,
+    refreshAgentStreamBranch,
+    recordStreamBranchEvents,
+    refreshAgentStreamSettings,
+    refreshAgentStreamContext,
+    forgetAgentStreamContext,
+    settleAgentStreamTurn,
+    watchAgentStream,
+    recordAgentStreamMessage,
+  } = scope;
+  const inTopicTurns: EnvoyExtensionLater["inTopicTurns"] = (...args) =>
+    later.inTopicTurns(...args);
+  const releaseSubagentInterests: EnvoyExtensionLater["releaseSubagentInterests"] = (...args) =>
+    later.releaseSubagentInterests(...args);
+  const carriesSession: EnvoyExtensionLater["carriesSession"] = (...args) =>
+    later.carriesSession(...args);
+  let heartbeatRegistered = false;
+  let extraTick: (() => void) | undefined;
+  let passFailure: { readonly sessionID: string; readonly text: string } | undefined;
   const eventSessionID = (context: SessionContext | undefined): string =>
     context?.sessionManager.getSessionId() ?? hostSessionID();
 
   pi.on("message_start", async (event, context) => {
     const shown = typedPictures.started(event.message);
-    if (shown !== undefined) markPicturesShown(shownPictures(sessionID), shown);
+    if (shown !== undefined) markPicturesShown(shownPictures(vars.sessionID), shown);
     const session = eventSessionID(context);
-    if (activeSessionContext !== undefined && sessionOpen(session)) {
-      refreshAgentStreamBranch(session, activeSessionContext);
+    if (vars.activeSessionContext !== undefined && sessionOpen(session)) {
+      refreshAgentStreamBranch(session, vars.activeSessionContext);
     }
     recordAgentStreamMessage(event.message, true, session, context);
   });
@@ -4618,10 +5355,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   pi.on("message_end", async (event, context) => {
     const { message } = event;
-    if (!shuttingDown) cardWake.messageEnd(message, context);
+    if (!vars.shuttingDown) cardWake.messageEnd(message, context);
     const host = eventSessionID(context);
     if (
-      subagentID === host &&
+      vars.subagentID === host &&
       typeof message === "object" &&
       message !== null &&
       "role" in message &&
@@ -4634,7 +5371,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       "subagentDelivery" in message.details &&
       typeof message.details.subagentDelivery === "string"
     ) {
-      subagentWrites.get(message.details.subagentDelivery)?.written();
+      later.subagentWrites.get(message.details.subagentDelivery)?.written();
     }
     const userTurn = nativeUserTurn(message) ? message : undefined;
     const mayMatchDispatch =
@@ -4679,7 +5416,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   });
   pi.on("session_compact", async (_event, context) => {
     const session = eventSessionID(context);
-    if (agentStreamTurn?.session === session && context.isIdle?.() === true) {
+    if (vars.agentStreamTurn?.session === session && context.isIdle?.() === true) {
       settleAgentStreamTurn();
     }
     cardWake.noteIfIdle(context);
@@ -4706,8 +5443,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   });
 
   const hostSessionID = (): string =>
-    activeSessionContext?.sessionManager.getSessionId() ?? sessionID;
-  const sessionOpen = (id: string): boolean => sessionID === id && hostSessionID() === id;
+    vars.activeSessionContext?.sessionManager.getSessionId() ?? vars.sessionID;
+  later.hostSessionID = hostSessionID;
+  const sessionOpen = (id: string): boolean => vars.sessionID === id && hostSessionID() === id;
+  later.sessionOpen = sessionOpen;
   const sessionLeftDuringClaim = (
     from: string,
     role: string,
@@ -4720,11 +5459,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     );
 
   const refuseClaimWhileStopping = (role: string): void => {
-    if (shuttingDown) throw new RoleClaimStoppingError(role);
+    if (vars.shuttingDown) throw new RoleClaimStoppingError(role);
   };
 
   const refuseBridgeWhileStopping = (targetSessionID: string, role: string, call: string): void => {
-    if (!shuttingDown) return;
+    if (!vars.shuttingDown) return;
     if (targetSessionID === hostSessionID()) throw new RoleClaimStoppingError(role);
     throw new Error(`Envoy has no active session for Legion ${call}: ${targetSessionID}`);
   };
@@ -4734,6 +5473,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const roleTopics = readRoleTopics(process.env[ROLE_TOPICS_VAR]);
   if (roleTopics.error !== undefined) logger.warn(`envoy: ${roleTopics.error}`);
   const roleTopicFollows = createRoleTopicFollows({ roleTopics, follow: followNew });
+  later.roleTopicFollows = roleTopicFollows;
   const sessionRoleNotified = new Set<string>();
   const sessionRoleRefusal = (id: string, role: string): string | undefined => {
     if (
@@ -4751,7 +5491,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (!sessionRoleNotified.has(id)) {
       sessionRoleNotified.add(id);
       notify(
-        activeSessionContext,
+        vars.activeSessionContext,
         sessionRoleSession === undefined
           ? `envoy: role ${sessionRole} is the pod's, but the pod names no session for it, so no session claims it; messages to the role are not delivered here`
           : `envoy: role ${sessionRole} stays with the pod's session ${sessionRoleSession}; messages to the role are not delivered here. /resume ${sessionRoleSession} takes it back`,
@@ -4769,15 +5509,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     client: () => requireEnvoy().client,
     sessionOpen,
     visit: () => registrations.visit(),
-    stopping: () => shuttingDown,
+    stopping: () => vars.shuttingDown,
     deadlineMs: passDeadlineMs,
-    notify: (message, level) => notify(activeSessionContext, message, level),
+    notify: (message, level) => notify(vars.activeSessionContext, message, level),
     log: logger,
     appendRoleClaimEntry: ({ role, sessionID: claimedFor, clientInstanceID }) => {
-      if (shuttingDown) return;
+      if (vars.shuttingDown) return;
       const newest =
         sessionRole !== undefined && listenerRoleKey(role) === listenerRoleKey(sessionRole)
-          ? transcriptRoleRecord(activeSessionContext?.sessionManager.getBranch?.() ?? [])
+          ? transcriptRoleRecord(vars.activeSessionContext?.sessionManager.getBranch?.() ?? [])
           : undefined;
       const recorded =
         newest?.role === role &&
@@ -4790,29 +5530,29 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           client_instance_id: clientInstanceID,
         });
       }
-      if (activeSessionContext !== undefined) ensureHeartbeat(activeSessionContext);
+      if (vars.activeSessionContext !== undefined) ensureHeartbeat(vars.activeSessionContext);
     },
     dial: dialInbound,
     connect: ensureConnection,
     subscribeTopic: async (topic) => follow(topic),
     closeSubjects: (held, subjects) => {
       for (const subject of subjects) dropFollow(subject);
-      const id = held === "" ? sessionID : held;
+      const id = held === "" ? vars.sessionID : held;
       if (subjects.length === 0 || id === "") return;
       void inTopicTurns(
         expandSubscriptionTopics(subjects),
         async () => {
           const removed =
-            id === sessionID
+            id === vars.sessionID
               ? subjects.filter((topic) => !parentTopicHeld(topic) && !childTopicHeld(topic))
               : subjects;
           if (removed.length === 0) return;
-          const keptBase = takesFollowedBase(removed) && id === sessionID;
+          const keptBase = takesFollowedBase(removed) && id === vars.sessionID;
           await active?.client
             .unsubscribe({
               sessionID: id,
               topics: removed,
-              exactTopics: hasRelayedSubagentTopics && id === sessionID,
+              exactTopics: vars.hasRelayedSubagentTopics && id === vars.sessionID,
               shortRegistryKeys: shortRegistryKeysFor(id),
             })
             .then(
@@ -4836,11 +5576,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 )
             );
         },
-        sharedInterestTurns
+        later.sharedInterestTurns
       );
     },
     roleTopics: roleTopicFollows,
   });
+  later.registrationState = registrationState;
 
   const deregisterSession = async (
     id: string,
@@ -4855,20 +5596,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       settleMs
     );
   };
+  later.deregisterSession = deregisterSession;
 
   const inboundOutage = inboundUnavailable(
     (outage) => {
       const lines = INBOUND_UNAVAILABLE_LINES[outage.kind];
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT);
       logger.warn(lines.log(outage.why));
-      notify(activeSessionContext, lines.pane(outage.why, retrying), "warning");
+      notify(vars.activeSessionContext, lines.pane(outage.why, retrying), "warning");
       sendNotice(inboundUnavailableNoticeText(outage, retrying));
     },
     {
       restored: ({ kind }) => {
         const lines = INBOUND_RESTORED_LINES[kind];
         logger.info(lines.log);
-        notify(activeSessionContext, lines.pane, "info");
+        notify(vars.activeSessionContext, lines.pane, "info");
         sendNotice(inboundRestoredNoticeText(kind));
       },
       held: (relayMissing) => {
@@ -4876,19 +5618,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           `envoy: a registration found that this session holds no relay subject${relayMissing === undefined ? "" : `, because its relay subject could not be opened: ${relayMissing}`}`
         );
       },
-      stopping: () => shuttingDown,
+      stopping: () => vars.shuttingDown,
     }
   );
+  later.inboundOutage = inboundOutage;
 
   const registrations = registrationLane<SubscribeResult>({
-    session: () => sessionID,
+    session: () => vars.sessionID,
     register: (sent) => sendRegistration(registrationState.refreshRegistration, sent),
     schedule: (run, delayMs) => {
-      activeSessionContext?.setTimeout(run, delayMs);
+      vars.activeSessionContext?.setTimeout(run, delayMs);
       return undefined;
     },
     extraTick: () => extraTick?.(),
   });
+  later.registrations = registrations;
 
   const tmuxPlaces = createTmuxPlaceCache({
     read: () => readTmuxPlace(process.env, defaultExec),
@@ -4902,9 +5646,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     sent: RegistrationSend,
     relayMissing?: string
   ): Promise<SubscribeResult> => {
-    if (shuttingDown) return Promise.reject(new RegistrationStoppingError());
+    if (vars.shuttingDown) return Promise.reject(new RegistrationStoppingError());
     const place = tmuxPlaces.place();
-    const registeringFor = sessionID;
+    const registeringFor = vars.sessionID;
     const visit = registrations.visit();
     let carried: readonly string[] = [];
     let proof: string | undefined;
@@ -4914,7 +5658,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       logger.warn("envoy: could not read the session's registration proof file");
     }
     const asking =
-      relay?.sessionID === registeringFor && relay.subscription !== undefined ? relay : undefined;
+      vars.relay?.sessionID === registeringFor && vars.relay.subscription !== undefined
+        ? vars.relay
+        : undefined;
     const role = registrationState.heldRole();
     return registerWithRelay({
       relay: asking?.delivery,
@@ -4922,8 +5668,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         relayMissing ??
         (asking !== undefined
           ? undefined
-          : relay?.sessionID === registeringFor && relay.missing !== undefined
-            ? relay.missing
+          : vars.relay?.sessionID === registeringFor && vars.relay.missing !== undefined
+            ? vars.relay.missing
             : passFailure?.sessionID === registeringFor
               ? passFailure.text
               : undefined),
@@ -4937,15 +5683,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         carried = topics;
         return send({
           sessionID: registeringFor,
-          directory: sessionDirectory,
+          directory: vars.sessionDirectory,
           ...(proof === undefined ? {} : { registrationProof: proof }),
           topics,
-          exactTopics: hasRelayedSubagentTopics,
+          exactTopics: vars.hasRelayedSubagentTopics,
           port: 0,
-          title: activeSessionContext?.sessionManager.getSessionName?.() ?? "",
+          title: vars.activeSessionContext?.sessionManager.getSessionName?.() ?? "",
           capabilities:
             REGISTRATION_CAPABILITIES[
-              sideTurn(activeSessionContext) === undefined ? "withoutBtw" : "withBtw"
+              sideTurn(vars.activeSessionContext) === undefined ? "withoutBtw" : "withBtw"
             ][pi.sendUserInput === undefined ? "modes" : "withShell"],
           driving: false,
           selfSubscribed: true,
@@ -4958,9 +5704,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       answered: (result) => {
         if (
           result.registrationProofOrder !== undefined &&
-          !shuttingDown &&
-          registeringFor === sessionID &&
-          registeringFor === activeSessionContext?.sessionManager.getSessionId() &&
+          !vars.shuttingDown &&
+          registeringFor === vars.sessionID &&
+          registeringFor === vars.activeSessionContext?.sessionManager.getSessionId() &&
           result.session_id === registeringFor
         ) {
           try {
@@ -4978,7 +5724,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       },
       drop: (topics, reason) => {
         for (const pending of pendingSubscriptions) pending.push(...topics);
-        if (sessionID !== registeringFor) return;
+        if (vars.sessionID !== registeringFor) return;
         const stillFollowed = topics.filter(dropFollow);
         for (const topic of topics) directSubagents.delete(legacyTwin(topic) ?? topic);
         for (const target of subagentTargets) {
@@ -4995,14 +5741,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           );
         });
         notify(
-          activeSessionContext,
+          vars.activeSessionContext,
           `envoy: the listener refused ${stillFollowed.join(", ")} for this session's projects (${reason}); the session no longer follows them`,
           "warning"
         );
         sendNotice(refusedTopicsNoticeText(stillFollowed, reason));
       },
       log: (line) => logger.warn(`envoy: ${line}`),
-      stopping: () => shuttingDown || sent.fenced(),
+      stopping: () => vars.shuttingDown || sent.fenced(),
     });
   };
 
@@ -5011,17 +5757,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     sent: RegistrationSend,
     relayMissing?: string
   ): Promise<SubscribeResult> => {
-    const id = sessionID;
+    const id = vars.sessionID;
     const removing = childRemovalsOnWire.get(id);
     if (removing === undefined) return sendRegistrationNow(send, sent, relayMissing);
     return removing.then(() => {
-      if (shuttingDown || !sessionOpen(id)) throw new RegistrationStoppingError();
+      if (vars.shuttingDown || !sessionOpen(id)) throw new RegistrationStoppingError();
       sent.check();
       return sendRegistrationNow(send, sent, relayMissing);
     });
   };
 
   const registerSession = () => registrations.register();
+  later.registerSession = registerSession;
 
   let writtenTitle: { readonly sessionID: string; readonly title: string } | undefined;
   const writeDispatchTitle = (context: SessionContext): void => {
@@ -5071,17 +5818,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       );
     };
     const tick = (fromRetry: boolean): void => {
-      if (shuttingDown) return;
+      if (vars.shuttingDown) return;
       if (context.sessionManager.getSessionId() === "") return;
       writeHeartbeatTitle(context);
       unwritten.handBackWithdrawn();
       if (healing) {
         const refreshMs = requireEnvoy().settings.heartbeatMs;
-        if (refreshing || registrationState.registrationFresherThan(sessionID, refreshMs)) return;
+        if (refreshing || registrationState.registrationFresherThan(vars.sessionID, refreshMs))
+          return;
         noteStall(
           "a pass has not settled a whole refresh interval after the last accepted registration"
         );
-        const refreshingSession = sessionID;
+        const refreshingSession = vars.sessionID;
         refreshing = true;
         void registerSession()
           .then(
@@ -5117,12 +5865,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           async (decided) => {
             settled(decided);
             if (pendingSubagentRemovals.size === 0) return;
-            const parentID = sessionID;
+            const parentID = vars.sessionID;
             const topics = [...pendingSubagentRemovals];
             await inTopicTurns(
               topics,
               () => releaseSubagentInterests(parentID, topics),
-              sharedInterestTurns
+              later.sharedInterestTurns
             ).catch((error: unknown) =>
               logger.warn("envoy: could not release stopped subagent interests", {
                 error: messageFor(error),
@@ -5144,7 +5892,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
         )
         .catch((error) => {
-          if (shuttingDown) return;
+          if (vars.shuttingDown) return;
           if (!fromRetry) registrations.heartbeatFailed(registrationReachedNothing);
           if (heartbeatOutageNotified) return;
           heartbeatOutageNotified = true;
@@ -5164,7 +5912,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const recoverRegisteredInterests = async (handle: TaskHandle): Promise<void> => {
-    const registry = await handle.readInterest(sessionID);
+    const registry = await handle.readInterest(vars.sessionID);
     const slackRetired = publishedInterface?.roleClaim.slackRoleOwned === true;
     const githubRetired = publishedInterface?.roleClaim.controllerProcess === true;
     const { topics: registered, shortKeys } = registrySubscriptionTopics(
@@ -5172,12 +5920,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     );
     if (registry.known) {
       handle.check();
-      shortRegistry = shortKeys === undefined ? undefined : { sessionID, keys: shortKeys };
+      vars.shortRegistry =
+        shortKeys === undefined ? undefined : { sessionID: vars.sessionID, keys: shortKeys };
     }
-    const state = newestReplayState(activeSessionContext?.sessionManager.getEntries() ?? []);
+    const state = newestReplayState(vars.activeSessionContext?.sessionManager.getEntries() ?? []);
     const remembered = rememberedTopics(state?.topics).map(normalizeSubscriptionTopic);
     const own = new Set(remembered);
-    const agentSubject = legacyAgentSubject(sessionID);
+    const agentSubject = legacyAgentSubject(vars.sessionID);
     const fate = (topic: string): "lane" | "role" | "retired" | "follow" =>
       topic === agentSubject || topic.startsWith(ROLE_TOPIC_PREFIX)
         ? "lane"
@@ -5196,7 +5945,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       (topic) => fates.get(topic) === "retired" && !childTopicHeld(topic)
     );
     if (retired.length > 0) {
-      const id = sessionID;
+      const id = vars.sessionID;
       await inTopicTurns(
         expandSubscriptionTopics(retired),
         async () => {
@@ -5215,7 +5964,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             { exactTopics: true, shortRegistryKeys: shortKeys }
           );
         },
-        sharedInterestTurns
+        later.sharedInterestTurns
       );
     }
     const released = releasedOnResume(
@@ -5230,7 +5979,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     );
     const pendingShortKeys = registry.known ? state?.unreleasedShortKeys : undefined;
     if (released.length > 0 || (pendingShortKeys?.length ?? 0) > 0) {
-      const id = sessionID;
+      const id = vars.sessionID;
       const exactShortKeys = shortKeysForRetry(pendingShortKeys, shortKeys);
       await inTopicTurns(
         [...released, ...exactShortKeys.map(normalizeSubscriptionTopic)],
@@ -5261,7 +6010,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if (needsRelease || (pendingShortKeys?.length ?? 0) > 0)
             await ledger?.released(removal, pendingShortKeys);
         },
-        sharedInterestTurns
+        later.sharedInterestTurns
       );
     }
     const notRememberedAsOwn = new Set(state?.unfollowed);
@@ -5275,19 +6024,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     const wanted = await desiredRole(
       handle,
-      sessionID,
-      activeSessionContext?.sessionManager.getBranch?.() ?? [],
+      vars.sessionID,
+      vars.activeSessionContext?.sessionManager.getBranch?.() ?? [],
       registry.known ? (registry.row ?? false) : false
     );
     if (typeof wanted === "string") {
       const holder = await handle.readRoleHolder(wanted);
       handle.check();
-      if (holder.known && (holder.holder === undefined || holder.holder === sessionID)) {
-        const dropped = roleTopicFollows.open(wanted, sessionID);
-        if (dropped.length > 0) await dropRoleSubjects(handle, sessionID, dropped);
+      if (holder.known && (holder.holder === undefined || holder.holder === vars.sessionID)) {
+        const dropped = roleTopicFollows.open(wanted, vars.sessionID);
+        if (dropped.length > 0) await dropRoleSubjects(handle, vars.sessionID, dropped);
       }
     }
-    roleRowCheck = sessionID;
+    roleRowCheck = vars.sessionID;
   };
   let roleRowCheck = "";
 
@@ -5301,7 +6050,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       expandSubscriptionTopics(subjects),
       async () => {
         const removed =
-          host === sessionID
+          host === vars.sessionID
             ? subjects.filter((topic) => !parentTopicHeld(topic) && !childTopicHeld(topic))
             : subjects;
         if (removed.length === 0) return false;
@@ -5316,13 +6065,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             ),
           },
           {
-            exactTopics: hasRelayedSubagentTopics && host === sessionID,
+            exactTopics: vars.hasRelayedSubagentTopics && host === vars.sessionID,
             shortRegistryKeys: shortRegistryKeysFor(host),
           }
         );
         return takesFollowedBase(removed);
       },
-      sharedInterestTurns
+      later.sharedInterestTurns
     );
   };
 
@@ -5425,7 +6174,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           "This conversation now lives under a new session id. Any identity you shared earlier (envoy_whoami output, session ids named in messages) is stale, and peers using the old id cannot reach you. Re-run envoy_whoami before identifying yourself and re-announce the new id to peers you already introduced yourself to.",
       },
     });
-    if (shuttingDown) return;
+    if (vars.shuttingDown) return;
     void pi.sendMessage(
       {
         customType: "envoy-message",
@@ -5439,14 +6188,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const noteMove = (host: string, reason?: { readonly kind: SessionSwitchReason | undefined }) => {
     if (host === "") return;
-    if (announced !== undefined && host === announced.from) {
-      if (reason !== undefined) announced = undefined;
+    if (vars.announced !== undefined && host === vars.announced.from) {
+      if (reason !== undefined) vars.announced = undefined;
       return;
     }
-    const from = announced?.from ?? sessionID;
-    const told = announced !== undefined || reason !== undefined;
-    const kind = announced !== undefined ? announced.reason : reason?.kind;
-    announced = undefined;
+    const from = vars.announced?.from ?? vars.sessionID;
+    const told = vars.announced !== undefined || reason !== undefined;
+    const kind = vars.announced !== undefined ? vars.announced.reason : reason?.kind;
+    vars.announced = undefined;
     if (from !== "" && from !== host) {
       if (told) {
         if (carriesSession(kind)) continues.set(host, from);
@@ -5480,10 +6229,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     cause: PassCause,
     handle: TaskHandle
   ): Promise<boolean> => {
-    if (shuttingDown) return false;
+    if (vars.shuttingDown) return false;
     const host = context.sessionManager.getSessionId();
     noteMove(host);
-    if (sessionID !== host) restoreLocalSessionState(context);
+    if (vars.sessionID !== host) restoreLocalSessionState(context);
     handle.actFor(host);
     if (registrationState.establishedFor() !== host) {
       if ((process.env.DISPATCH_SESSION_ID ?? "") !== host) {
@@ -5491,20 +6240,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         procmgr.refreshShellConfigCache();
       }
       tellIdChanged(host);
-      if (host !== lastHeard) lastHeard = "";
+      if (host !== vars.lastHeard) vars.lastHeard = "";
     }
     for (const other of handle.forgetOtherAgentSessions(host)) {
       unfollow(legacyAgentSubject(other));
       leftSessions.add(other);
     }
-    if (relay !== undefined && relay.sessionID !== host) closeRelay();
-    if (agentStreamControlSession !== "" && agentStreamControlSession !== host) {
-      agentStreamControl?.unsubscribe();
-      agentStreamControl = undefined;
+    if (vars.relay !== undefined && vars.relay.sessionID !== host) closeRelay();
+    if (vars.agentStreamControlSession !== "" && vars.agentStreamControlSession !== host) {
+      vars.agentStreamControl?.unsubscribe();
+      vars.agentStreamControl = undefined;
       pruneAgentStreams(host);
-      agentStreamControlSession = "";
-      agentStreamViewerAttached = false;
-      agentStreamCommandsRefreshedOnWatchAt = -Infinity;
+      vars.agentStreamControlSession = "";
+      vars.agentStreamViewerAttached = false;
+      vars.agentStreamCommandsRefreshedOnWatchAt = -Infinity;
       forgetAgentStreamContext();
     }
     if (host === "") {
@@ -5518,8 +6267,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (
       opening ||
       (inbound &&
-        ((relay?.sessionID === host && relay.subscription === undefined) ||
-          (agentStreamControlSession === host && agentStreamControl === undefined)))
+        ((vars.relay?.sessionID === host && vars.relay.subscription === undefined) ||
+          (vars.agentStreamControlSession === host && vars.agentStreamControl === undefined)))
     ) {
       try {
         if (opening) {
@@ -5563,7 +6312,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       );
     if (registration !== undefined && stepWasRefused(registration.error)) throw registration.error;
     handle.check();
-    if (shuttingDown) return false;
+    if (vars.shuttingDown) return false;
     if (registration === undefined) handle.markEstablished(host);
     ensureHeartbeat(context);
 
@@ -5597,8 +6346,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     return decided;
   };
-
-  let lastHeard = "";
 
   let unsettledPredecessor:
     | { readonly host: string; readonly role: string; readonly previous: string }
@@ -5639,7 +6386,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const read = await desiredRole(handle, host, branch, readRows);
     const roleUnknown = read === ROLE_READ_FAILED;
     const desired = roleUnknown ? undefined : read;
-    const unheard = lastHeard !== host;
+    const unheard = vars.lastHeard !== host;
     const held = registrationState.heldRole();
     if (held !== undefined && held !== desired) {
       await handle.handBackHeldRole(unheard);
@@ -5667,7 +6414,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (cause.heartbeat !== true) return { decided: true, role: desired };
       const checked = await handle.reassertRole(desired, cause.afterOutage === true);
       const { regain } = checked;
-      if (shuttingDown) return { decided: false, role: desired };
+      if (vars.shuttingDown) return { decided: false, role: desired };
       const regained = regain === undefined ? undefined : legionRoleClaimBridge().regained;
       if (regain !== undefined && regained !== undefined) {
         void Promise.resolve()
@@ -5733,6 +6480,59 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return { decided: true, role: desired };
   };
 
+  return {
+    eventSessionID,
+    hostSessionID,
+    sessionOpen,
+    sessionLeftDuringClaim,
+    refuseClaimWhileStopping,
+    refuseBridgeWhileStopping,
+    roleTopics,
+    roleTopicFollows,
+    sessionRoleRefusal,
+    requireSessionRoleFor,
+    registrationState,
+    deregisterSession,
+    registrations,
+    tmuxPlaces,
+    sendRegistration,
+    registerSession,
+    dispatchTitleWriter,
+    recordedRole,
+    noteMove,
+    reconcile,
+    reconcileNow,
+    registerRoleTopics,
+  };
+}
+
+type RegistrationPart = ReturnType<typeof installRegistration>;
+
+function installRoleClaimBridge(
+  scope: EnvoyExtensionSetup &
+    SessionRestorePart &
+    InboundDialPart &
+    DeliveryPart &
+    RegistrationPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    publishedInterface,
+    markLegionManagedSession,
+    requireInbound,
+    followNew,
+    dropFollow,
+    hostSessionID,
+    sessionLeftDuringClaim,
+    refuseClaimWhileStopping,
+    refuseBridgeWhileStopping,
+    requireSessionRoleFor,
+    registrationState,
+    registerSession,
+    reconcile,
+    registerRoleTopics,
+  } = scope;
   const establishForBridge = (context: SessionContext): Promise<void> =>
     reconcile(context).then(
       () => undefined,
@@ -5749,7 +6549,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     retryState
   ) => {
     refuseBridgeWhileStopping(targetSessionID, role, "role claim");
-    const context = callerContext ?? activeSessionContext;
+    const context = callerContext ?? vars.activeSessionContext;
     if (context === undefined || context.sessionManager.getSessionId() !== targetSessionID) {
       throw new Error(`Envoy has no active session for Legion role claim: ${targetSessionID}`);
     }
@@ -5789,7 +6589,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     whileHolding
   ) => {
     refuseBridgeWhileStopping(targetSessionID, whileHolding, "notice subscription");
-    const context = callerContext ?? activeSessionContext;
+    const context = callerContext ?? vars.activeSessionContext;
     if (context === undefined || context.sessionManager.getSessionId() !== targetSessionID) {
       throw new Error(
         `Envoy has no active session for Legion notice subscription: ${targetSessionID}`
@@ -5829,6 +6629,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const subscriptionTurns = new Map<string, Promise<void>>();
   const sharedInterestTurns = new Map<string, Promise<void>>();
+  later.sharedInterestTurns = sharedInterestTurns;
 
   const inTopicTurns = <T>(
     topics: readonly string[],
@@ -5844,6 +6645,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     for (const topic of topics) recordLatest(turns, topic, subscribing);
     return subscribing;
   };
+  later.inTopicTurns = inTopicTurns;
 
   const subscribeNotice: LegionNoticeSubscription = (
     targetSessionID,
@@ -5862,10 +6664,95 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
   if (publishedInterface !== undefined) publishedInterface.roleClaim.instances.push(claimInstance);
 
+  return { sharedInterestTurns, inTopicTurns, claimInstance };
+}
+
+type RoleClaimBridgePart = ReturnType<typeof installRoleClaimBridge>;
+
+function installSessionLifecycle(
+  scope: EnvoyExtensionSetup &
+    AskAwarenessPart &
+    SessionRestorePart &
+    CardsPart &
+    PersonTurnsPart &
+    DeliveryPart &
+    AgentStreamPart &
+    RegistrationPart &
+    RoleClaimBridgePart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    logger,
+    notify,
+    publishedInterface,
+    envoy,
+    inbound,
+    startNotice,
+    askNudge,
+    askNudgeState,
+    askNudgeEnvironmentError,
+    active,
+    delivered,
+    recordOwner,
+    continuedBy,
+    acceptingDispatchAttempts,
+    movedSendReplies,
+    restoreLocalSessionState,
+    bindDispatchSession,
+    cardWake,
+    runningShellCommands,
+    returnedCommandReplies,
+    returnedShells,
+    cancelReturnedShell,
+    movedBtwReplies,
+    followed,
+    subagentTargets,
+    directSubagents,
+    parentFollowSince,
+    pendingSubagentRemovals,
+    childRemovalsOnWire,
+    childTopicHeld,
+    parentTopicHeld,
+    clearSubagentTopics,
+    shortRegistryKeysFor,
+    unanswered,
+    within,
+    noteInbox,
+    ledger,
+    ledgerOpen,
+    ledgerFollowedChanged,
+    closeRelay,
+    agentStreams,
+    restoredAgentStreams,
+    refreshAgentStreamBranch,
+    recordStreamBranchEvents,
+    forgetAgentStreamContext,
+    publishAgentStreamTurn,
+    settleAgentStreamTurn,
+    hostSessionID,
+    sessionOpen,
+    roleTopics,
+    sessionRoleRefusal,
+    registrationState,
+    deregisterSession,
+    registrations,
+    tmuxPlaces,
+    registerSession,
+    recordedRole,
+    noteMove,
+    reconcile,
+    reconcileNow,
+    sharedInterestTurns,
+    inTopicTurns,
+    claimInstance,
+  } = scope;
+  const execute: EnvoyExtensionLater["execute"] = (...args) => later.execute(...args);
   const isSubagent = subagentSessionCheck();
 
   const releaseDirectSubagent = async (parentID: string, topic: string, route: DirectSubagent) => {
-    if (directSubagents.get(topic) !== route || !sessionOpen(parentID) || shuttingDown) return;
+    if (directSubagents.get(topic) !== route || !sessionOpen(parentID) || vars.shuttingDown) return;
     directSubagents.delete(topic);
     pendingSubagentRemovals.add(topic);
     await releaseSubagentInterests(parentID, [topic]);
@@ -5875,7 +6762,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     hostAgentRoster().find((agent) => agent.session?.sessionManager.getSessionId() === childID);
 
   const watchDirectSubagents = (parentID: string) => {
-    stopDirectRosterWatch ??= omp.AgentRegistry?.global().onChange?.((event) => {
+    vars.stopDirectRosterWatch ??= omp.AgentRegistry?.global().onChange?.((event) => {
       const detached = event.type === "status_changed" && !event.ref.session;
       const parked = detached && event.ref.status === "parked";
       if (event.type !== "removed" && !(detached && event.ref.status === "aborted") && !parked) {
@@ -5904,13 +6791,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const makeSubagentTopicRelay = (parentID: string): SubagentTopicRelay => ({
     directAddress: async (target, childID) => {
-      const parentID = sessionID;
-      const parentOpen = () => !shuttingDown && parentID !== "" && sessionOpen(parentID);
+      const parentID = vars.sessionID;
+      const parentOpen = () => !vars.shuttingDown && parentID !== "" && sessionOpen(parentID);
       if (!parentOpen()) return undefined;
       if (!target.open()) throw new Error(directAddressError);
-      if (relay?.subagentDirect === false) return parentID;
-      if (relay?.subscription === undefined && !listenerAdvertisedSubagentDirect) return parentID;
-      if (!relay?.subagentDirect || !ledgerOpen()) {
+      if (vars.relay?.subagentDirect === false) return parentID;
+      if (vars.relay?.subscription === undefined && !vars.listenerAdvertisedSubagentDirect)
+        return parentID;
+      if (!vars.relay?.subagentDirect || !ledgerOpen()) {
         throw new Error(directAddressError);
       }
       const address = taskSubagentAddress(parentID, childID);
@@ -5960,14 +6848,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return child.opening;
     },
     attachDirect: (target, childID) => {
-      if (shuttingDown || !sessionOpen(sessionID)) return;
-      const address = taskSubagentAddress(sessionID, childID);
+      if (vars.shuttingDown || !sessionOpen(vars.sessionID)) return;
+      const address = taskSubagentAddress(vars.sessionID, childID);
       if (address === undefined) return;
       const child = directSubagents.get(legacyAgentSubject(address));
       if (child !== undefined) child.target = target;
     },
     detachDirect: async (target, childID) => {
-      const parentID = sessionID;
+      const parentID = vars.sessionID;
       const address = taskSubagentAddress(parentID, childID);
       if (address === undefined) return;
       const topic = legacyAgentSubject(address);
@@ -6012,7 +6900,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           const now = Date.now();
           for (const topic of added) target.topics.set(topic, now);
           subagentTargets.add(target);
-          hasRelayedSubagentTopics = true;
+          vars.hasRelayedSubagentTopics = true;
           try {
             await ledgerFollowedChanged();
             if (!target.open() || !sessionOpen(parentID))
@@ -6044,16 +6932,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         sharedInterestTurns
       ),
   });
+  later.makeSubagentTopicRelay = makeSubagentTopicRelay;
 
   const removeSubagentTopics = async (
     target: SubagentTopicTarget,
     topics: readonly string[]
   ): Promise<string[]> => {
     if (!subagentTargets.has(target)) return [];
-    const parentID = sessionID;
+    const parentID = vars.sessionID;
     const removed = topics.filter((topic) => target.topics.delete(topic));
     if (target.topics.size === 0) subagentTargets.delete(target);
-    if (removed.length === 0 || shuttingDown || !sessionOpen(parentID)) return removed;
+    if (removed.length === 0 || vars.shuttingDown || !sessionOpen(parentID)) return removed;
     for (const topic of removed) pendingSubagentRemovals.add(topic);
     await releaseSubagentInterests(parentID, removed);
     return removed;
@@ -6064,7 +6953,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     topics: readonly string[]
   ): Promise<void> => {
     await registrations.onWire(parentID);
-    if (shuttingDown || !sessionOpen(parentID) || active === undefined) return;
+    if (vars.shuttingDown || !sessionOpen(parentID) || active === undefined) return;
     const release = topics.filter(
       (topic) =>
         pendingSubagentRemovals.has(topic) && !parentTopicHeld(topic) && !childTopicHeld(topic)
@@ -6084,21 +6973,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       );
       await removing;
     }
-    if (shuttingDown || !sessionOpen(parentID)) return;
+    if (vars.shuttingDown || !sessionOpen(parentID)) return;
     for (const topic of topics) pendingSubagentRemovals.delete(topic);
     if (release.length > 0) {
-      relay?.delivery.unfollow(release);
+      vars.relay?.delivery.unfollow(release);
       await ledger?.released(release);
     }
   };
+  later.releaseSubagentInterests = releaseSubagentInterests;
 
-  let parentTopicRelay: SubagentTopicRelay | undefined;
   const subagentWrites = new Map<string, { written: () => void; close: () => void }>();
+  later.subagentWrites = subagentWrites;
   const subagentTopicTarget: SubagentTopicTarget = {
     topics: new Map(),
-    open: () => !shuttingDown,
+    open: () => !vars.shuttingDown,
     deliver: (frame, direct) => {
-      const rendered = direct ?? renderInbound(frame.data, subagentID, frame.subject);
+      const rendered = direct ?? renderInbound(frame.data, vars.subagentID, frame.subject);
       if (rendered.skip || rendered.delivery !== undefined) return;
       const parsed = ClaimIdentitySchema.safeParse(rendered.envelope);
       const identity = parsed.success
@@ -6136,7 +7026,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         .then(
           () => {
             claim.settle();
-            if (rendered.envelope !== undefined && !shuttingDown) noteInbox(rendered.envelope);
+            if (rendered.envelope !== undefined && !vars.shuttingDown) noteInbox(rendered.envelope);
           },
           (error: unknown) => {
             if (direct) {
@@ -6144,9 +7034,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               throw error;
             }
             claim.settle();
-            if (!shuttingDown) {
+            if (!vars.shuttingDown) {
               logger.warn("envoy: a topic event could not be written to its subagent", {
-                sessionID: subagentID,
+                sessionID: vars.subagentID,
                 subject: frame.subject,
                 error: messageFor(error),
               });
@@ -6156,7 +7046,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         .finally(() => subagentWrites.delete(subagentDelivery));
     },
   };
-  let subagentID = "";
 
   let workerDirectReply: WorkerDirectReplyLink | undefined;
   const replyAddress = async (
@@ -6164,23 +7053,27 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     liveSessionID = "",
     subagent?: boolean
   ): Promise<string> => {
-    if (sessionID !== "") return liveSessionID || sessionID;
+    if (vars.sessionID !== "") return liveSessionID || vars.sessionID;
     if (!(subagent ?? (await isSubagent(context)))) return liveSessionID;
     if (workerDirectReply !== undefined) return workerDirectReply.address();
-    parentTopicRelay ??= resolveSubagentTopicRelay(
+    vars.parentTopicRelay ??= resolveSubagentTopicRelay(
       context.sessionManager.getSessionFile(),
-      subagentID
+      vars.subagentID
     );
-    return (await parentTopicRelay?.directAddress(subagentTopicTarget, subagentID)) ?? "";
+    return (await vars.parentTopicRelay?.directAddress(subagentTopicTarget, vars.subagentID)) ?? "";
   };
 
   pi.on("session_start", async (_event, context) => {
     if (await isSubagent(context)) {
-      subagentID = context.sessionManager.getSessionId();
+      vars.subagentID = context.sessionManager.getSessionId();
       const sessionFile = context.sessionManager.getSessionFile();
-      parentTopicRelay = resolveSubagentTopicRelay(sessionFile, subagentID);
-      workerDirectReply = createWorkerDirectReplyLink(sessionFile, subagentID, subagentTopicTarget);
-      parentTopicRelay?.attachDirect(subagentTopicTarget, subagentID);
+      vars.parentTopicRelay = resolveSubagentTopicRelay(sessionFile, vars.subagentID);
+      workerDirectReply = createWorkerDirectReplyLink(
+        sessionFile,
+        vars.subagentID,
+        subagentTopicTarget
+      );
+      vars.parentTopicRelay?.attachDirect(subagentTopicTarget, vars.subagentID);
       return;
     }
     cancelStopAtExit ??= postmortem.register("pi-envoy-session-stop", () => stopSession(context), {
@@ -6188,7 +7081,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     });
     bindDispatchSession(context.sessionManager.getSessionId());
     restoreLocalSessionState(context, true);
-    lastHeard = context.sessionManager.getSessionId();
+    vars.lastHeard = context.sessionManager.getSessionId();
     if (startNotice !== "") notify(context, `envoy: ${startNotice}`, "warning");
     if (askNudge.error !== null) {
       notify(context, `envoy: ${askNudge.error}; ${askNudgeState}`, "warning");
@@ -6207,7 +7100,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (completed !== undefined || registrations.acceptedAfter(began)) return;
       failedAtRegistration = true;
     } catch (error) {
-      if (shuttingDown) return;
+      if (vars.shuttingDown) return;
       notify(
         context,
         `envoy: this session is not registered (${messageFor(error)}); retrying in the background`,
@@ -6215,7 +7108,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       );
       failedAtRegistration = error instanceof RegistrationError;
     }
-    if (shuttingDown) return;
+    if (vars.shuttingDown) return;
     let established = false;
     let attempting = false;
     const accepted = (): boolean => failedAtRegistration && registrations.acceptedAfter(began);
@@ -6224,7 +7117,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       notify(context, "envoy: this session is registered", "warning");
     };
     context.setInterval(() => {
-      if (established || attempting || shuttingDown) return;
+      if (established || attempting || vars.shuttingDown) return;
       if (accepted()) {
         registered();
         return;
@@ -6248,6 +7141,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const carriesSession = (reason: SessionSwitchReason | undefined): boolean =>
     reason !== "new" && reason !== "resume";
+  later.carriesSession = carriesSession;
 
   const rebind = async (
     reason: SessionSwitchReason | undefined,
@@ -6255,16 +7149,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     subagent?: boolean
   ): Promise<void> => {
     cardWake.cancel();
-    if (shuttingDown || (subagent ?? (await isSubagent(context))) || shuttingDown) return;
+    if (vars.shuttingDown || (subagent ?? (await isSubagent(context))) || vars.shuttingDown) return;
     const host = context.sessionManager.getSessionId();
     noteMove(host, { kind: reason });
-    lastHeard = host;
+    vars.lastHeard = host;
     registrationState.clearRefusal(host);
-    if (relay !== undefined && relay.sessionID !== host) closeRelay();
-    if (sessionID !== host) {
+    if (vars.relay !== undefined && vars.relay.sessionID !== host) closeRelay();
+    if (vars.sessionID !== host) {
       restoreLocalSessionState(context);
     } else {
-      activeSessionContext = context;
+      vars.activeSessionContext = context;
       refreshAgentStreamBranch(host, context);
       if (reason !== undefined) {
         settleAgentStreamTurn();
@@ -6294,8 +7188,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     reason: SessionSwitchReason | undefined,
     context: SessionContext
   ): Promise<void> => {
-    const subagent = shuttingDown ? undefined : await isSubagent(context);
-    if (subagent === false && !shuttingDown) {
+    const subagent = vars.shuttingDown ? undefined : await isSubagent(context);
+    if (subagent === false && !vars.shuttingDown) {
       bindDispatchSession(context.sessionManager.getSessionId());
     }
     await rebind(reason, context, subagent);
@@ -6306,7 +7200,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   });
   pi.on("session_branch", (_event, context) => rebindDispatch(undefined, context));
   pi.on("session_tree", (_event, context) => {
-    if (!shuttingDown) {
+    if (!vars.shuttingDown) {
       const session = context.sessionManager.getSessionId();
       if (sessionOpen(session)) refreshAgentStreamBranch(session, context, undefined, true);
       recordStreamBranchEvents(session, context);
@@ -6317,8 +7211,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     cardWake.cancel();
     const from = context.sessionManager.getSessionId();
     noteMove(from);
-    if (from === "" || sessionID === "") return;
-    announced = { from, reason };
+    if (from === "" || vars.sessionID === "") return;
+    vars.announced = { from, reason };
   };
   pi.on("session_before_switch", async (event, context) => announce(event.reason, context));
   pi.on("session_before_branch", async (_event, context) => announce(undefined, context));
@@ -6334,7 +7228,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     } catch (error) {
       scrubbedHostLogger.warn(
         "envoy: the listener did not answer the release of the role claims in time",
-        { sessionID, error: messageFor(error) }
+        { sessionID: vars.sessionID, error: messageFor(error) }
       );
     }
   };
@@ -6349,9 +7243,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const shutDownSession = async (context: SessionContext): Promise<void> => {
     cancelStopAtExit?.();
     cancelStopAtExit = undefined;
-    unsubscribeRuntime?.();
-    unsubscribeRuntime = undefined;
-    shuttingDown = true;
+    vars.unsubscribeRuntime?.();
+    vars.unsubscribeRuntime = undefined;
+    vars.shuttingDown = true;
     registrations.stop();
     clearSubagentTopics();
     settleAgentStreamTurn();
@@ -6364,25 +7258,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const bound = instances.indexOf(claimInstance);
       if (bound !== -1) instances.unshift(...instances.splice(bound, 1));
     }
-    recordedSessionKey = recordEnvoySession({
-      previousKey: recordedSessionKey,
+    vars.recordedSessionKey = recordEnvoySession({
+      previousKey: vars.recordedSessionKey,
       sessionFile: undefined,
       sessionID: "",
       hostRoster: hostAgentRoster,
       owner: recordOwner,
     });
     closeRelay();
-    stopInboundKeeper();
+    vars.stopInboundKeeper();
     const deadline = Promise.withResolvers<void>();
     const endsAt = Date.now() + SHUTDOWN_DEADLINE_MS;
     const timer = setTimeout(deadline.resolve, SHUTDOWN_DEADLINE_MS);
     try {
-      const open = connection;
+      const open = vars.connection;
       const released = releaseRoleClaims();
       const deregistered = deregisterAndDrain({
-        sessionID,
+        sessionID: vars.sessionID,
         deregistration: released.then(() =>
-          deregisterSession(sessionID, SHUTDOWN_SETTLE_MS, endsAt)
+          deregisterSession(vars.sessionID, SHUTDOWN_SETTLE_MS, endsAt)
         ),
         draining: released.then(() => open?.drain()),
         deadline: deadline.promise,
@@ -6398,19 +7292,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       await Promise.all([deregistered, Promise.race([replies, deadline.promise])]);
     } finally {
       clearTimeout(timer);
-      connection = undefined;
-      activeSessionContext = undefined;
+      vars.connection = undefined;
+      vars.activeSessionContext = undefined;
       followed.clear();
       parentFollowSince.clear();
       unanswered.clear();
-      agentStreamControl = undefined;
-      agentStreamControlSession = "";
+      vars.agentStreamControl = undefined;
+      vars.agentStreamControlSession = "";
       const liveSessionID = context.sessionManager.getSessionId();
       forgetAgentStreamContext();
       agentStreams.clear();
       restoredAgentStreams.clear();
-      forgetShownPictures(sessionID);
-      if (liveSessionID !== sessionID) forgetShownPictures(liveSessionID);
+      forgetShownPictures(vars.sessionID);
+      if (liveSessionID !== vars.sessionID) forgetShownPictures(liveSessionID);
       if (publishedInterface !== undefined && hostSessionID() === "") {
         const bound = publishedInterface.roleClaim.instances.indexOf(claimInstance);
         if (bound !== -1) publishedInterface.roleClaim.instances.splice(bound, 1);
@@ -6430,8 +7324,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         })
       );
     }
-    const parent = parentTopicRelay;
-    parentTopicRelay = undefined;
+    const parent = vars.parentTopicRelay;
+    vars.parentTopicRelay = undefined;
     if (parent !== undefined) {
       await parent
         .unsubscribe(subagentTopicTarget, [...subagentTopicTarget.topics.keys()])
@@ -6440,7 +7334,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             error: messageFor(error),
           })
         );
-      await parent.detachDirect(subagentTopicTarget, subagentID).catch((error: unknown) =>
+      await parent.detachDirect(subagentTopicTarget, vars.subagentID).catch((error: unknown) =>
         scrubbedHostLogger.warn("envoy: could not release a stopped subagent's reply address", {
           error: messageFor(error),
         })
@@ -6464,6 +7358,51 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     registerEnvoyWhoamiCommand(pi, replyAddress);
   }
 
+  return { isSubagent, subagentTopicTarget, replyAddress };
+}
+
+type SessionLifecyclePart = ReturnType<typeof installSessionLifecycle>;
+
+function installRunHooks(
+  scope: EnvoyExtensionSetup &
+    AskAwarenessPart &
+    SessionRestorePart &
+    CardsPart &
+    AgentStreamPart &
+    RegistrationPart &
+    SessionLifecyclePart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    atStart,
+    inbound,
+    askNudgeEnabled,
+    takeSettledDuringCheck,
+    abortSelfCheck,
+    legionManaged,
+    warnAskAvailability,
+    selfCheckTimeoutMs,
+    logSelfCheckFailure,
+    queryOpenAsks,
+    readNewDispatchResults,
+    cardWake,
+    cardAges,
+    unwritten,
+    recordStreamBranchEvents,
+    recordStreamDispatchFirst,
+    publishAgentStreamTurn,
+    settleAgentStreamTurn,
+    eventSessionID,
+    dispatchTitleWriter,
+    isSubagent,
+  } = scope;
+  let runUnderAnnouncement: EnvoyExtensionState["announced"];
+  let armingPersonInput: { readonly session: string; readonly generation: number } | undefined;
+  let askCheckInFlight = false;
+  let runSeq = 0;
+  later.armAskAwarenessForPersonInput = armAskAwarenessForPersonInput;
   let readingAhead: Promise<void> = Promise.resolve();
   const readRequestAhead = (readBranch: () => readonly unknown[] | undefined): Promise<void> => {
     readingAhead = readingAhead
@@ -6479,7 +7418,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     pi.on("context", async (event, context) => {
       const id = context.sessionManager.getSessionId();
       const mainContext =
-        sessionID !== "" &&
+        vars.sessionID !== "" &&
         id !== "" &&
         !isSideTurn(event.messages) &&
         !isHandoffPrompt(event.messages);
@@ -6521,24 +7460,24 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   pi.on("agent_start", async (_event, context) => {
     const session = eventSessionID(context);
     if (
-      !shuttingDown &&
-      sessionID !== "" &&
+      !vars.shuttingDown &&
+      vars.sessionID !== "" &&
       session !== "" &&
-      agentStreamTurn?.session !== session
+      vars.agentStreamTurn?.session !== session
     ) {
       settleAgentStreamTurn();
-      agentStreamTurn = { id: crypto.randomUUID(), session };
-      publishAgentStreamTurn(session, agentStreamTurn.id);
+      vars.agentStreamTurn = { id: crypto.randomUUID(), session };
+      publishAgentStreamTurn(session, vars.agentStreamTurn.id);
     }
     runSeq += 1;
     cardWake.agentStart();
-    runUnderAnnouncement = announced?.from === session ? announced : undefined;
+    runUnderAnnouncement = vars.announced?.from === session ? vars.announced : undefined;
   });
 
   function armAskAwareness(id: string, asOf: string): void {
-    askAwareness = {
+    vars.askAwareness = {
       session_id: id,
-      period: (askAwareness.session_id === id ? askAwareness.period : 0) + 1,
+      period: (vars.askAwareness.session_id === id ? vars.askAwareness.period : 0) + 1,
       baseline_as_of: asOf,
       check_due: true,
       checks: 0,
@@ -6562,14 +7501,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return;
     }
     if (await isSubagent(context)) return;
-    const generation = ++awarenessGeneration;
+    const generation = ++vars.awarenessGeneration;
     abortSelfCheck("a new person turn superseded the self-check");
     armingPersonInput = { session: id, generation };
     try {
       const open = await queryOpenAsks(id);
       if (
         open !== null &&
-        generation === awarenessGeneration &&
+        generation === vars.awarenessGeneration &&
         context.sessionManager.getSessionId() === id
       ) {
         armAskAwareness(id, open.as_of);
@@ -6584,7 +7523,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   pi.on("agent_end", async (event, context) => {
     const id = eventSessionID(context);
     if (
-      agentStreamTurn?.session === id &&
+      vars.agentStreamTurn?.session === id &&
       (event.willContinue !== true || event.awaitingAsyncWork === true)
     ) {
       settleAgentStreamTurn();
@@ -6593,16 +7532,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     recordStreamBranchEvents(id, context, undefined, true);
     const lastReply = event.messages?.findLast((message) => message.role === "assistant");
     if (lastReply?.stopReason === "aborted") unwritten.runAborted();
-    endInjectedUserTurns(sessionID);
+    endInjectedUserTurns(vars.sessionID);
     await unwritten.textTurnsEnded();
     if (runUnderAnnouncement !== undefined && event.willContinue !== true) {
       if (
-        announced === runUnderAnnouncement &&
-        announced.from === id &&
+        vars.announced === runUnderAnnouncement &&
+        vars.announced.from === id &&
         lastReply !== undefined &&
         lastReply.stopReason !== "aborted"
       ) {
-        announced = undefined;
+        vars.announced = undefined;
       }
       runUnderAnnouncement = undefined;
     }
@@ -6617,9 +7556,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     ) {
       return;
     }
-    const settle: AskSettle = { context, ask, seenRun: runSeq, generation: awarenessGeneration };
+    const settle: AskSettle = {
+      context,
+      ask,
+      seenRun: runSeq,
+      generation: vars.awarenessGeneration,
+    };
     if (askCheckInFlight) {
-      settledDuringCheck = settle;
+      vars.settledDuringCheck = settle;
       return;
     }
     askCheckInFlight = true;
@@ -6635,49 +7579,49 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
     } finally {
       askCheckInFlight = false;
-      settledDuringCheck = undefined;
+      vars.settledDuringCheck = undefined;
     }
   }
 
   function checkOwed(id: string): boolean {
     return !(
-      shuttingDown ||
+      vars.shuttingDown ||
       (armingPersonInput !== undefined &&
         armingPersonInput.session === id &&
-        armingPersonInput.generation === awarenessGeneration) ||
+        armingPersonInput.generation === vars.awarenessGeneration) ||
       legionManaged(id) ||
-      askAwareness.session_id !== id ||
-      askAwareness.period === 0 ||
-      !askAwareness.check_due ||
-      askAwareness.checks >= ASK_CHECKS_PER_PERIOD ||
-      askAwareness.baseline_as_of === null
+      vars.askAwareness.session_id !== id ||
+      vars.askAwareness.period === 0 ||
+      !vars.askAwareness.check_due ||
+      vars.askAwareness.checks >= ASK_CHECKS_PER_PERIOD ||
+      vars.askAwareness.baseline_as_of === null
     );
   }
 
   async function checkAtSettle(id: string, settle: AskSettle): Promise<void> {
     const { context, ask, seenRun, generation } = settle;
-    const period = askAwareness.period;
-    const baseline = askAwareness.baseline_as_of;
+    const period = vars.askAwareness.period;
+    const baseline = vars.askAwareness.baseline_as_of;
     const stale = (): boolean =>
-      shuttingDown ||
-      generation !== awarenessGeneration ||
+      vars.shuttingDown ||
+      generation !== vars.awarenessGeneration ||
       context.sessionManager.getSessionId() !== id ||
       legionManaged(id) ||
-      askAwareness.session_id !== id ||
-      askAwareness.period !== period ||
-      !askAwareness.check_due;
+      vars.askAwareness.session_id !== id ||
+      vars.askAwareness.period !== period ||
+      !vars.askAwareness.check_due;
     if (baseline === null || !checkOwed(id) || stale() || runSeq !== seenRun) return;
     let open: OpenAsksResponse | null;
     try {
       open = await queryOpenAsks(id, baseline);
     } catch (error) {
-      if (generation === awarenessGeneration) warnAskAvailability(context, error);
+      if (generation === vars.awarenessGeneration) warnAskAvailability(context, error);
       return;
     }
     if (open === null || stale()) return;
     if (runSeq !== seenRun) return;
     const abort = new AbortController();
-    askCheckAbort = abort;
+    vars.askCheckAbort = abort;
     const answered = ask({
       prompt: ASK_SELF_CHECK_PROMPT(open.asks ?? []),
       signal: abort.signal,
@@ -6700,17 +7644,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       verdict = await Promise.race([answered, expiry.promise]);
     } finally {
       clearTimeout(expire);
-      if (askCheckAbort === abort) askCheckAbort = undefined;
+      if (vars.askCheckAbort === abort) vars.askCheckAbort = undefined;
     }
     if (stale()) {
       abort.abort(new Error("the self-check was superseded before its verdict arrived"));
       return;
     }
     const superseded = runSeq !== seenRun;
-    askAwareness = {
-      ...askAwareness,
+    vars.askAwareness = {
+      ...vars.askAwareness,
       check_due: superseded,
-      checks: askAwareness.checks + 1,
+      checks: vars.askAwareness.checks + 1,
       baseline_as_of: open.as_of,
     };
     if (superseded) return;
@@ -6732,8 +7676,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const entries = readNewDispatchResults();
     if (event.isError) return;
     if (
-      askAwareness.session_id !== context.sessionManager.getSessionId() ||
-      askAwareness.period === 0
+      vars.askAwareness.session_id !== context.sessionManager.getSessionId() ||
+      vars.askAwareness.period === 0
     ) {
       return;
     }
@@ -6745,13 +7689,55 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       event.toolName === "bash" && dispatchCommandHead(event.input.command) !== undefined;
     const owesNoCheck = entries.length > 0 && (bashRanDispatchAlone || event.toolName === "eval");
     if (openedAsk) {
-      askAwareness = { ...askAwareness, check_due: false };
+      vars.askAwareness = { ...vars.askAwareness, check_due: false };
       abortSelfCheck("the agent opened the ask itself");
     } else if (!owesNoCheck) {
-      askAwareness = { ...askAwareness, check_due: true };
+      vars.askAwareness = { ...vars.askAwareness, check_due: true };
     }
   });
+}
 
+function installEnvoyTools(
+  scope: EnvoyExtensionSetup &
+    InboundDialPart &
+    DeliveryPart &
+    RegistrationPart &
+    RoleClaimBridgePart &
+    SessionLifecyclePart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    requireEnvoy,
+    inbox,
+    requireInbound,
+    followed,
+    pendingSubagentRemovals,
+    pendingSubscriptions,
+    pendingFollows,
+    childTopicHeld,
+    parentTopicHeld,
+    shortRegistryKeysFor,
+    followNew,
+    dropFollow,
+    ledger,
+    ledgerFollowedChanged,
+    sessionLeftDuringClaim,
+    refuseClaimWhileStopping,
+    roleTopicFollows,
+    requireSessionRoleFor,
+    registrationState,
+    registrations,
+    sendRegistration,
+    registerSession,
+    registerRoleTopics,
+    sharedInterestTurns,
+    inTopicTurns,
+    isSubagent,
+    subagentTopicTarget,
+    replyAddress,
+  } = scope;
+  later.execute = execute;
   async function execute(
     operation: EnvoyToolOperation,
     rawParameters: Record<string, unknown>,
@@ -6765,13 +7751,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           requireInbound();
           const named = namedTopicsFor(parameters) ?? [];
           const requested = expandSubscriptionTopics(named);
-          if (sessionID === "" && (await isSubagent(context))) {
-            parentTopicRelay ??= resolveSubagentTopicRelay(
+          if (vars.sessionID === "" && (await isSubagent(context))) {
+            vars.parentTopicRelay ??= resolveSubagentTopicRelay(
               context.sessionManager.getSessionFile(),
               context.sessionManager.getSessionId()
             );
-            if (parentTopicRelay === undefined) throw new Error("no parent Envoy relay was found");
-            const { answer, added, already, refused } = await parentTopicRelay.subscribe(
+            if (vars.parentTopicRelay === undefined)
+              throw new Error("no parent Envoy relay was found");
+            const { answer, added, already, refused } = await vars.parentTopicRelay.subscribe(
               subagentTopicTarget,
               requested
             );
@@ -6828,16 +7815,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           return await inTopicTurns(requested, subscribe);
         }
         case EnvoyToolOperation.unsubscribe: {
-          if (shuttingDown) throw new Error(STOPPING_UNSUBSCRIBES_NOTHING);
-          if (sessionID === "" && (await isSubagent(context))) {
-            if (parentTopicRelay === undefined) throw new Error("no parent Envoy relay was found");
-            const removed = await parentTopicRelay.unsubscribe(
+          if (vars.shuttingDown) throw new Error(STOPPING_UNSUBSCRIBES_NOTHING);
+          if (vars.sessionID === "" && (await isSubagent(context))) {
+            if (vars.parentTopicRelay === undefined)
+              throw new Error("no parent Envoy relay was found");
+            const removed = await vars.parentTopicRelay.unsubscribe(
               subagentTopicTarget,
               topicsFor(parameters, [...subagentTopicTarget.topics.keys()])
             );
             return toolSuccess(`Unsubscribed: ${removed.join(", ") || "(none)"}`, { removed });
           }
-          const target = sessionID;
+          const target = vars.sessionID;
           const inbox = legacyAgentSubject(target);
           const named = namedTopicsFor(parameters);
           const candidates = (
@@ -6846,8 +7834,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           return await inTopicTurns(
             candidates,
             async () => {
-              if (shuttingDown) throw new Error(STOPPING_UNSUBSCRIBES_NOTHING);
-              if (target !== sessionID)
+              if (vars.shuttingDown) throw new Error(STOPPING_UNSUBSCRIBES_NOTHING);
+              if (target !== vars.sessionID)
                 throw new LoggableError("the session changed before unsubscribing");
               const notices = new Set(registrationState.pluginRoleSubjects());
               const keeps = (subject: string): boolean =>
@@ -6871,24 +7859,24 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               let registrationError: string | undefined;
               if (registryRemoved.length > 0 || exactShortKeys.length > 0) {
                 try {
-                  if (target !== sessionID)
+                  if (target !== vars.sessionID)
                     throw new LoggableError("the session changed before unsubscribing");
                   await client.unsubscribe({
                     sessionID: target,
                     topics: registryRemoved,
-                    exactTopics: hasRelayedSubagentTopics,
+                    exactTopics: vars.hasRelayedSubagentTopics,
                     shortRegistryKeys: observed,
                     exactShortKeys,
                   });
                   if (observed !== undefined) {
-                    for (const topic of hasRelayedSubagentTopics
+                    for (const topic of vars.hasRelayedSubagentTopics
                       ? registryRemoved
                       : expandSubscriptionTopics(registryRemoved))
                       observed.delete(topic);
                     for (const topic of registryOnly?.keys() ?? []) observed.delete(topic);
                   }
                   if (registryOnly !== undefined) removed.push(...registryOnly.keys());
-                  if (target === sessionID) {
+                  if (target === vars.sessionID) {
                     await ledger?.released(registryRemoved, exactShortKeys);
                     if (registryRemoved.length > 0) await registerSession();
                   }
@@ -6917,13 +7905,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           );
         }
         case EnvoyToolOperation.listInterests: {
-          if (sessionID === "" && (await isSubagent(context))) {
+          if (vars.sessionID === "" && (await isSubagent(context))) {
             const topics = [...subagentTopicTarget.topics.keys()];
             return toolSuccess(JSON.stringify({ topics }, null, 2), {
               interests: topics.map((topic) => ({ topic, source: "live" })),
             });
           }
-          const registry = await client.getInterest(sessionID);
+          const registry = await client.getInterest(vars.sessionID);
           const agentPrefix = legacyAgentSubject("");
           const registryTopics = registry.topics.filter((topic) => {
             const subject = legacyTwin(topic) ?? topic;
@@ -6933,7 +7921,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             );
           });
           const interests = mergeInterestSources(
-            hasRelayedSubagentTopics
+            vars.hasRelayedSubagentTopics
               ? registryTopics.filter(
                   (topic) =>
                     parentTopicHeld(topic) ||
@@ -6981,7 +7969,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 context.sessionManager.getSessionFile(),
                 context.sessionManager.getSessionId()
               )
-            : sessionID;
+            : vars.sessionID;
           const result = await client.publish({
             sourceSessionID: source,
             topic,
@@ -7009,12 +7997,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         case EnvoyToolOperation.setRole: {
           const role = stringFor(parameters, "role");
           refuseClaimWhileStopping(role);
-          let target = sessionID;
+          let target = vars.sessionID;
           let claimAdopted = false;
           const moved = await registrationState.roleMoves.run(
             async (handle) => {
               refuseClaimWhileStopping(role);
-              target = sessionID;
+              target = vars.sessionID;
               handle.actFor(target);
               requireSessionRoleFor(target, role);
               const held = registrationState.heldRole();
@@ -7088,7 +8076,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               {
                 session_id: address,
                 machine_id: machineID(),
-                dir: sessionDirectory || context.cwd,
+                dir: vars.sessionDirectory || context.cwd,
                 ...(subagent === undefined ? {} : { subagent }),
               },
               null,
