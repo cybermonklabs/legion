@@ -3637,7 +3637,7 @@ export class DispatchClient {
       if (answered || when < movedAt) return;
       movedAt = when;
       disarm();
-      disarm = armSilence(Math.max(0, when + silenceMs - now), silent);
+      disarm = armSilence(Math.max(0, silenceMs - (now - when)), silent);
     };
     const signal = AbortSignal.any([limit, cut.signal]);
     const sent = body === undefined ? { headers } : attemptBody(body, headers, moved);
