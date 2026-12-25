@@ -153,6 +153,13 @@ function modelServer() {
 
 function terminal(root: string, env: Record<string, string>, label: string, args: string[]) {
   const screen = new Screen({ ...dims, allowProposedApi: true });
+  const witnessOffset = readJsonl(rawFile).length;
+  let activity = "";
+  screen.parser.registerOscHandler(7501, (data: string) => {
+    const state = /^state=([^:]+):app=codex$/.exec(data)?.[1];
+    if (state) activity = state;
+    return false;
+  });
   const decoder = new TextDecoder();
   const terminalLog = join(output, `${label}.terminal.log`);
   const tty = new Bun.Terminal({ ...dims, data(_terminal, bytes) {
@@ -168,13 +175,16 @@ function terminal(root: string, env: Record<string, string>, label: string, args
     const buffer = screen.buffer.active;
     return Array.from({ length: dims.rows }, (_, row) => buffer.getLine(buffer.baseY + row)?.translateToString(true) ?? "").join("\n");
   }
+  function composerLine() {
+    const buffer = screen.buffer.active;
+    return buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(true) ?? "";
+  }
   async function ready() {
     await until(`${label} composer`, () => {
       assert.equal(child.exitCode, null, `${label} exited; see ${terminalLog}`);
-      const buffer = screen.buffer.active;
-      const line: string = buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(true) ?? "";
+      const line = composerLine();
       const rows = visible();
-      if (screen.modes.bracketedPasteMode && /(?:^|│)\s*›(?:\s*Ask Codex.*)?\s*$/.test(line) && rows.includes(model) && !/model:\s*loading/.test(rows)) return true;
+      if ((activity === "idle" || activity === "done") && screen.modes.bracketedPasteMode && /(?:^|│)\s*›(?:\s*Ask Codex.*)?\s*$/.test(line) && rows.includes(model) && !/model:\s*loading/.test(rows)) return true;
     });
   }
   async function send(text: string) {
@@ -186,6 +196,20 @@ function terminal(root: string, env: Record<string, string>, label: string, args
     }
     tty.write(`\x1b[200~${text}\x1b[201~\r`);
   }
+  async function sendPlan(route: string) {
+    const text = `/plan Recognition probe ${route}`;
+    let retried = false;
+    await send(text);
+    await until(`${route} first model request`, () => {
+      if (readJsonl(requestFile).some((row) => row.route === route && row.number)) return true;
+      if (!retried && (activity === "idle" || activity === "done") && composerLine().includes(text) &&
+          visible().includes("'/plan' is disabled while a task is in progress.")) {
+        retried = true;
+        append(join(output, `${label}.input.jsonl`), { text, retry: "Codex kept the rejected prompt" });
+        tty.write("\r");
+      }
+    });
+  }
   async function close() {
     writeFileSync(join(output, `${label}.screen.txt`), visible());
     if (child.exitCode === null) child.kill();
@@ -193,7 +217,7 @@ function terminal(root: string, env: Record<string, string>, label: string, args
     tty.close();
     screen.dispose();
   }
-  return { child, close, ready, send, visible };
+  return { child, close, ready, send, sendPlan, visible, witnessOffset };
 }
 
 function doneThread(env: Record<string, string>, route: string) {
@@ -209,19 +233,25 @@ type Terminal = {
   child: { pid: number };
   close(): Promise<void>;
   send(text: string): Promise<void>;
+  sendPlan(route: string): Promise<void>;
   ready(): Promise<void>;
   visible(): string;
+  witnessOffset: number;
 };
-async function turn(tui: Terminal, env: Record<string, string>, route: string) {
-  if (route === "launched" || route === "nested-embedded") {
-    await until(`${route} MCP startup`, () => {
-      const rows = readJsonl(rawFile);
-      if (["config", "plugin"].every((server) => rows.some((row) =>
-        row.route === server && row.event === "start" && row.nearest?.pid === tui.child.pid
-      ))) return true;
-    });
-  }
-  await tui.send(`/plan Recognition probe ${route}`);
+async function mcpReady(route: string, offset: number) {
+  await until(`${route} MCP tool lists`, () => {
+    const rows = readJsonl(rawFile).slice(offset);
+    if (["config", "plugin"].every((server) => rows.some((row) =>
+      row.route === server && row.event === "listed" && rows.some((start) =>
+        start.pid === row.pid && start.event === "start"
+      )
+    ))) return true;
+  });
+}
+
+async function turn(tui: Terminal, env: Record<string, string>, route: string, offset = tui.witnessOffset) {
+  await mcpReady(route, offset);
+  await tui.sendPlan(route);
   const thread = await until(`${route} completed rollout`, () => doneThread(env, route));
   append(join(output, "threads.jsonl"), { route, thread });
   await tui.send(`!${shell(...witnessCommand(`${route}/person`))}`);
@@ -389,16 +419,16 @@ if (mode === "nested") {
       await launched.send(`!${shell(bun, driver, "nested", deps, output, root, nested)}`);
       await until(`${nested} driver`, () => existsSync(join(output, `${nested}.done`)) || undefined, 65_000);
     }
-    const previousStarts = new Set(readJsonl(rawFile).filter((row) => row.event === "start").map((row) => row.pid));
+    const beforeNew = readJsonl(rawFile).length;
     await launched.send("/new");
-    await until("new embedded thread's plugin startup", () => readJsonl(rawFile).find((row) =>
-      row.event === "start" && row.route === "plugin" && row.nearest?.pid === proc.pid && !previousStarts.has(row.pid)
-    ));
+    await mcpReady("new embedded thread", beforeNew);
+    const beforeResume = readJsonl(rawFile).length;
     await launched.send(`/resume ${launchedThread}`);
-    assert.equal(await turn(launched, embedded, "resumed"), launchedThread, "resume must return to the original thread");
+    assert.equal(await turn(launched, embedded, "resumed", beforeResume), launchedThread, "resume must return to the original thread");
+    const beforeFork = readJsonl(rawFile).length;
     await launched.send("/fork");
     await until("fork confirmation", () => launched!.visible().includes("Fork created. You can continue here.") || undefined);
-    await turn(launched, embedded, "forked");
+    await turn(launched, embedded, "forked", beforeFork);
   } finally {
     await launched?.close();
     command(root, shared, "daemon-stop", "app-server", "daemon", "stop");

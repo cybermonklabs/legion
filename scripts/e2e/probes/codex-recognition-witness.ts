@@ -103,6 +103,7 @@ if (import.meta.main) {
           continue;
       }
       console.log(JSON.stringify({ jsonrpc: "2.0", id: packet.id, result }));
+      if (packet.method === "tools/list") witness(file, label, "listed", identity);
     }
   } else {
     throw new Error(`Unknown witness mode ${mode}`);
