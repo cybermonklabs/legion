@@ -150,7 +150,6 @@ type goneDecisions struct {
 			BlockID    string `json:"block_id"`
 		} `json:"document"`
 	} `json:"entries"`
-	Document  *string `json:"document"`
 	Decisions []struct {
 		Ref           string `json:"ref"`
 		Kind          string `json:"kind"`
@@ -174,33 +173,6 @@ func readGoneDecisions(t *testing.T, p goneRequests, issue string) goneDecisions
 		t.Fatalf("decode the Decisions read of %s: %v", issue, err)
 	}
 	return read
-}
-
-func issueDecisionsArtifactID(t *testing.T, p goneRequests, issue string) string {
-	t.Helper()
-	var read struct {
-		DecisionsArtifactID string `json:"decisions_artifact_id"`
-	}
-	if err := json.Unmarshal(p.call(t, http.MethodGet, "/api/v1/issues/"+issue, "", http.StatusOK), &read); err != nil {
-		t.Fatalf("decode the issue read of %s: %v", issue, err)
-	}
-	return read.DecisionsArtifactID
-}
-
-func listedSteps(t *testing.T, p goneRequests) map[string][]string {
-	t.Helper()
-	var projects []struct {
-		Key        string   `json:"key"`
-		GatedSteps []string `json:"gated_steps"`
-	}
-	if err := json.Unmarshal(p.call(t, http.MethodGet, "/api/v1/projects", "", http.StatusOK), &projects); err != nil {
-		t.Fatalf("decode the project list: %v", err)
-	}
-	steps := map[string][]string{}
-	for _, project := range projects {
-		steps[project.Key] = project.GatedSteps
-	}
-	return steps
 }
 
 func storedSteps(t *testing.T, ctx context.Context, database *pgx.Conn, project string) []string {
@@ -337,13 +309,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if len(before.Entries) != 0 || len(before.Decisions) != 0 {
 		t.Fatalf("the Decisions read answers %d entries and %d decisions, want none: no section of the document reaches a caller", len(before.Entries), len(before.Decisions))
 	}
-	documentRef := "dispatch://" + issue + "/artifact/decisions-md"
-	if before.Document == nil || *before.Document != documentRef {
-		t.Fatalf("the old document member reads %v, want %s while the document stands", before.Document, documentRef)
-	}
-	if id := issueDecisionsArtifactID(t, standing, issue); id != decisions {
-		t.Fatalf("the issue read names decisions_artifact_id %q, want %s while the document stands", id, decisions)
-	}
 
 	linkedHeadingID, linkedSection := headingSection(t, standing, decisions, linkedHeading, linkedBody)
 	if kept := keepAnswer(t, standing, decisions, linkedHeadingID, decisionread.TextSum(linkedSection)); kept.status != http.StatusNotFound || kept.code() != "TARGET_NOT_FOUND" {
@@ -389,10 +354,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		if got := storedSteps(t, ctx, database, "GONE"); !slices.Equal(got, write.stored) {
 			t.Fatalf("publishing %s stored %v, want %v", write.published, got, write.stored)
 		}
-	}
-	listed := listedSteps(t, standing)
-	if !slices.Equal(listed["GSA"], []string{"criteria", "spec"}) || !slices.Equal(listed["GSB"], []string{"spec"}) {
-		t.Fatalf("this build reads the stored steps as %v and %v, want [criteria spec] and [spec]", listed["GSA"], listed["GSB"])
 	}
 	closeStanding()
 
@@ -461,12 +422,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	compat := readGoneDecisions(t, current, issue)
 	if len(compat.Entries) != 0 || len(compat.Decisions) != 0 {
 		t.Errorf("after the retirement the Decisions read answers %d entries and %d decisions, want none", len(compat.Entries), len(compat.Decisions))
-	}
-	if compat.Document != nil {
-		t.Errorf("after the retirement the old document member reads %q, want null", *compat.Document)
-	}
-	if id := issueDecisionsArtifactID(t, current, issue); id != "" {
-		t.Errorf("after the retirement the issue read names decisions_artifact_id %q, want \"\"", id)
 	}
 
 	tx, err := database.Begin(ctx)

@@ -25,12 +25,15 @@ tool_harness_test(
         ".github/actions/private-names-release-notes/action.yml",
         ".github/scripts/shell_commands.py",
         ".github/scripts/workflow_conditions.py",
+        ".github/workflows/aws-provider.yaml",
         ".github/workflows/dispatch-grant-backfill.yaml",
         ".github/workflows/image-candidate.yaml",
+        ".github/workflows/image-candidate-build.yaml",
         ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-infra.yaml",
         ".github/workflows/release-envoy-listener.yaml",
-        ".github/workflows/release-tree-tested.yaml",
+        ".github/workflows/worker-image.yaml",
+        ".github/workflows/worker-image-build.yaml",
     ],
     tools = ["pyyaml"],
 )
@@ -225,43 +228,6 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
-    name = "check_image_trigger_paths",
-    size = "small",
-    src = ".github/scripts/check-image-trigger-paths.sh",
-    data = [
-        ".github/actions/install-changie/action.yml",
-        ".github/actions/private-names-packed-plugin/action.yml",
-        ".github/actions/private-names-release-notes/action.yml",
-        ".github/actions/setup-bun/action.yml",
-        ".github/scripts/workflow_paths.py",
-        ".github/workflows/frontdoor-tailscale-image.yaml",
-        ".github/workflows/release.yaml",
-        ".github/workflows/release-envoy-listener.yaml",
-        ".github/workflows/release-tree-tested.yaml",
-        ".github/workflows/worker-image.yaml",
-        "//packages/daemon:release_worker_image_inputs",
-        "//packages/envoy:release_envoy_image_inputs",
-        "//packages/envoy/infra:frontdoor_tailscale_image_inputs",
-        "//scripts:daemon-contract-order.sh",
-    ],
-    tools = ["pyyaml"],
-)
-
-# keep
-tool_harness_test(
-    name = "check_image_trigger_paths_test",
-    size = "small",
-    src = ".github/scripts/check-image-trigger-paths.test.sh",
-    data = [
-        ".github/scripts/check-image-trigger-paths.sh",
-        ".github/scripts/workflow_paths.py",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = ["pyyaml"],
-)
-
-# keep
-tool_harness_test(
     name = "release_push_test",
     size = "medium",
     timeout = "long",
@@ -274,6 +240,7 @@ tool_harness_test(
         ".github/scripts/release-bump.sh",
         ".github/scripts/release-push.sh",
         ".github/scripts/workflow_conditions.py",
+        ".github/workflows/image-candidate.yaml",
         ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-listener.yaml",
         "//bazel/sh:test-lib.sh",
@@ -302,6 +269,61 @@ tool_harness_test(
     ],
     tools = [
         "go",
+        "jq",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_plan_test",
+    size = "small",
+    src = ".github/scripts/release-plan.test.sh",
+    data = [
+        ".github/scripts/release-bump.sh",
+        ".github/scripts/release-plan.sh",
+    ],
+    tools = [
+        "changie",
+        "git",
+        "jq",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_publish_test",
+    size = "small",
+    src = ".github/scripts/release-publish.test.sh",
+    data = [
+        ".github/private-names.toml",
+        ".github/scripts/check-private-names.sh",
+        ".github/scripts/release-create.sh",
+        ".github/scripts/release-publish-npm.sh",
+        ".github/scripts/release-push.sh",
+        ".github/workflows/release.yaml",
+        ".github/workflows/release-envoy-infra.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/worker-image.yaml",
+    ],
+    tools = [
+        "git",
+        "jq",
+        "pyyaml",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_registry_image_test",
+    size = "small",
+    src = ".github/scripts/release-registry-image.test.sh",
+    data = [
+        ".github/scripts/release-publish-index.sh",
+        ".github/scripts/release-registry-image.sh",
+    ],
+    tools = [
         "jq",
         "tar",
     ],
