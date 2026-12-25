@@ -41,8 +41,36 @@ const (
 var jobServers = []string{"nats-0", "nats-1", "nats-2"}
 
 // DefaultNATSMemory is each NATS container's memory request and limit where the run file sets
-// none: production's, whose clustered hub runs each server at a 10 GiB limit.
-const DefaultNATSMemory = "10Gi"
+// none, and natsCPU its CPU request and limit: the size the deployed clustered hub gives a server.
+const (
+	DefaultNATSMemory = "32Gi"
+	natsCPU           = "5"
+)
+
+// natsStoreDir is where each NATS container mounts the volume that holds its server's store and
+// nothing else. natsStoreGiB sizes that volume for its rates, not its room: its storage class
+// provisions the default rates of its size (natsStoreRates).
+const (
+	natsStoreDir   = "/store"
+	natsStoreClass = "build-scratch"
+	natsStoreGiB   = 265
+)
+
+// StoreVolume is the volume of its own that each NATS server's store is on, and the rates its
+// size provisions.
+type StoreVolume struct {
+	StorageClass string  `json:"storage_class"`
+	SizeGiB      int     `json:"size_gib"`
+	IOPerS       float64 `json:"io_per_s"`
+	MiBPerS      float64 `json:"mib_per_s"`
+}
+
+// natsStoreRates is Google's default provisioning of a Hyperdisk Balanced volume of gib GiB:
+// 3,000 operations a second and 6 more for each GiB, and 140 MiB/s and 1.5 more for each GiB.
+func natsStoreRates(gib int) StoreVolume {
+	return StoreVolume{StorageClass: natsStoreClass, SizeGiB: gib,
+		IOPerS: 3000 + 6*float64(gib), MiBPerS: min(140+1.5*float64(gib), 2400)}
+}
 
 var natsMemoryPattern = regexp.MustCompile(`^([1-9][0-9]{0,6})(Mi|Gi)$`)
 
@@ -322,8 +350,12 @@ type jobTemplateData struct {
 	ReserveSeconds      int64
 	FinalizationSeconds int64
 	Servers             []string
+	NATSCPU             string
 	NATSMemory          string
 	NATSGoMemLimit      string
+	NATSStoreClass      string
+	NATSStoreGiB        int
+	NATSStoreDir        string
 }
 
 // RenderJobManifest fills the Job of one run. It refuses an unset or malformed input, a run file
@@ -384,8 +416,12 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 		ReserveSeconds:      int64(DeadlineReserve.Seconds()),
 		FinalizationSeconds: int64(DefaultFinalizationBound.Seconds()),
 		Servers:             jobServers,
+		NATSCPU:             natsCPU,
 		NATSMemory:          plan.Run.NATS.Memory,
 		NATSGoMemLimit:      natsGoMemLimit(plan.NATSMemory),
+		NATSStoreClass:      natsStoreClass,
+		NATSStoreGiB:        natsStoreGiB,
+		NATSStoreDir:        natsStoreDir,
 	}
 	var out bytes.Buffer
 	if err := tmpl.Execute(&out, data); err != nil {

@@ -10,6 +10,8 @@ import (
 	"testing"
 )
 
+const testIOPressure = "some avg10=1.67 avg60=2.59 avg300=1.75 total=12873977\nfull avg10=1.67 avg60=2.57 avg300=1.73 total=12836496\n"
+
 func writeTestFiles(t *testing.T, dir string, files map[string][]byte) {
 	t.Helper()
 	for name, data := range files {
@@ -67,19 +69,20 @@ func TestTheNodeReadsParseTheCapturedCgroupFiles(t *testing.T) {
 		t.Errorf("the cgroup v2 filesystem is named %q, the capture %q", got, want)
 	}
 
+	wantPressure := map[string]Pressure{"some": {1.67, 2.59, 1.75, 12873977}, "full": {1.67, 2.57, 1.73, 12836496}}
 	dir := t.TempDir()
-	writeTestFiles(t, dir, map[string][]byte{"memory.current": memoryCurrent, "memory.stat": memoryStat, "io.stat": ioStat})
+	writeTestFiles(t, dir, map[string][]byte{"memory.current": memoryCurrent, "memory.stat": memoryStat, "io.stat": ioStat, "io.pressure": []byte(testIOPressure)})
 	snap, err := ReadCgroupDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.MemoryCurrent != 22736896 || !reflect.DeepEqual(snap.MemoryStat, stat) || !slices.Equal(snap.IOStat, wantIO) || snap.FSType == "" {
+	if snap.MemoryCurrent != 22736896 || !reflect.DeepEqual(snap.MemoryStat, stat) || !slices.Equal(snap.IOStat, wantIO) || !reflect.DeepEqual(snap.IOPressure, wantPressure) || snap.FSType == "" {
 		t.Errorf("ReadCgroupDir: got %+v", snap)
 	}
 
 	noIO := t.TempDir()
 	writeTestFiles(t, noIO, map[string][]byte{"memory.current": memoryCurrent, "memory.stat": memoryStat})
-	if snap, err := ReadCgroupDir(noIO); err != nil || snap.IOStat != nil || snap.MemoryCurrent != 22736896 {
+	if snap, err := ReadCgroupDir(noIO); err != nil || snap.IOStat != nil || snap.IOPressure != nil || snap.MemoryCurrent != 22736896 {
 		t.Errorf("a cgroup without the io controller: got %+v, %v", snap, err)
 	}
 	if _, err := ReadCgroupDir(filepath.Join(noIO, "absent")); err == nil {
@@ -91,6 +94,8 @@ func TestTheNodeReadsParseTheCapturedCgroupFiles(t *testing.T) {
 		"memory.stat without values": func() error { _, err := ParseMemoryStat([]byte("anon\n")); return err },
 		"empty memory.stat":          func() error { _, err := ParseMemoryStat(nil); return err },
 		"io.stat without =":          func() error { _, err := ParseIOStat([]byte("259:0 rbytes\n")); return err },
+		"io.pressure without total":  func() error { _, err := ParsePressure([]byte("some avg10=0.00 avg60=0.00 avg300=0.00\n")); return err },
+		"empty io.pressure":          func() error { _, err := ParsePressure(nil); return err },
 	} {
 		if refused() == nil {
 			t.Errorf("%s was read", what)

@@ -4286,8 +4286,8 @@ func TestAProcessSampleAsksEveryServersNodeAtOnce(t *testing.T) {
 	}
 }
 
-// A step reads each server's memory.current and memory.stat from one read-cgroup answer of its
-// node, so the two reads cost the step's window one node round trip.
+// A step reads each server's cgroup files from one read-cgroup answer of its node, so they cost the
+// step's window one node round trip.
 func TestAStepReadsEachServersCgroupOnce(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -4299,7 +4299,9 @@ func TestAStepReadsEachServersCgroupOnce(t *testing.T) {
 	for i := range 2 {
 		node := &workloadTestNode{dir: t.TempDir(), answer: func(command string) nodeAnswer {
 			return nodeAnswer{Command: command, At: time.Now().UTC(), Running: true,
-				Cgroup: &CgroupSnapshot{MemoryCurrent: uint64(i+1) << 20, MemoryStat: map[string]uint64{"anon": uint64(i + 1)}}}
+				Cgroup: &CgroupSnapshot{MemoryCurrent: uint64(i+1) << 20, MemoryStat: map[string]uint64{"anon": uint64(i + 1)},
+					IOStat:     []IOStatEntry{{Device: "259:2", WBytes: uint64(i+1) << 12, WIOs: uint64(i + 1)}},
+					IOPressure: map[string]Pressure{"full": {1.67, 2.57, 1.73, 12836496}, "some": {1.67, 2.59, 1.75, 12873977}}}}
 		}}
 		nodes = append(nodes, node)
 		w.opts.Servers = append(w.opts.Servers, WorkloadServer{Name: fmt.Sprintf("nats-%d", i), ControlDir: node.dir})
@@ -4307,22 +4309,18 @@ func TestAStepReadsEachServersCgroupOnce(t *testing.T) {
 	}
 	read := w.stepReads()
 	for i, server := range w.opts.Servers {
-		current, err := read(ctx, StepServer{Name: server.Name}, "memory.current")
-		if err != nil {
-			t.Fatal(err)
-		}
-		stat, err := read(ctx, StepServer{Name: server.Name}, "memory.stat")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got, want := string(current), fmt.Sprintf("%d\n", (i+1)<<20); got != want {
-			t.Errorf("%s's memory.current reads %q, want %q", server.Name, got, want)
-		}
-		if got, want := string(stat), fmt.Sprintf("anon %d\n", i+1); got != want {
-			t.Errorf("%s's memory.stat reads %q, want %q", server.Name, got, want)
+		for file, want := range map[string]string{
+			"memory.current": fmt.Sprintf("%d\n", (i+1)<<20),
+			"memory.stat":    fmt.Sprintf("anon %d\n", i+1),
+			"io.stat":        fmt.Sprintf("259:2 rbytes=0 wbytes=%d rios=0 wios=%d dbytes=0 dios=0\n", (i+1)<<12, i+1),
+			"io.pressure":    "full avg10=1.67 avg60=2.57 avg300=1.73 total=12836496\nsome avg10=1.67 avg60=2.59 avg300=1.75 total=12873977\n",
+		} {
+			if got, err := read(ctx, StepServer{Name: server.Name}, file); err != nil || string(got) != want {
+				t.Errorf("%s's %s reads %q, %v, want %q", server.Name, file, got, err, want)
+			}
 		}
 		if took := nodes[i].took.Load(); took != 1 {
-			t.Errorf("%s's node took %d requests for the step's two cgroup reads, want 1", server.Name, took)
+			t.Errorf("%s's node took %d requests for the step's cgroup reads, want 1", server.Name, took)
 		}
 	}
 }
@@ -4446,7 +4444,9 @@ func TestServerSamplesRejectUnexpectedDeathAndLiveCorruption(t *testing.T) {
 func natsContainerAnswer(command string, at time.Time, oomKills uint64) nodeAnswer {
 	return nodeAnswer{Command: command, At: at, PID: 41, Running: true,
 		Cgroup: &CgroupSnapshot{MemoryCurrent: 9 << 30, MemoryMax: new("10737418240"),
-			MemoryEvents: map[string]uint64{"high": 0, "max": 37, "oom": oomKills, "oom_kill": oomKills}},
+			MemoryEvents: map[string]uint64{"high": 0, "max": 37, "oom": oomKills, "oom_kill": oomKills},
+			IOStat:       []IOStatEntry{{Device: "259:2", WBytes: 446124032, WIOs: 103296}},
+			IOPressure:   map[string]Pressure{"full": {1.67, 2.57, 1.73, 12836496}}},
 		Proc: &ProcSnapshot{Status: ProcStatus{Pid: 41}, Stat: ProcStat{Pid: 41, StartTime: 100, UTime: 10}, GoMemLimit: new("8192MiB")}}
 }
 
@@ -4462,9 +4462,9 @@ func natsContainerWorkload(t *testing.T, ctx context.Context, serving *sync.Wait
 	return w
 }
 
-// A process sample keeps each NATS container's memory.max, memory.events and GOMEMLIMIT from its
-// node's answer, and a value the node did not read as null, never as a value.
-func TestAProcessSampleKeepsEachNATSContainersMemoryAndGoMemLimit(t *testing.T) {
+// A process sample keeps each NATS container's memory.max, memory.events, io.stat, io.pressure and
+// GOMEMLIMIT from its node's answer, and a value the node did not read as null, never as a value.
+func TestAProcessSampleKeepsEachNATSContainersMemoryDiskAndGoMemLimit(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	var serving sync.WaitGroup
@@ -4476,14 +4476,15 @@ func TestAProcessSampleKeepsEachNATSContainersMemoryAndGoMemLimit(t *testing.T) 
 		func(command string) nodeAnswer {
 			a := natsContainerAnswer(command, at, 0)
 			a.Cgroup.MemoryMax, a.Cgroup.MemoryEvents, a.Proc.GoMemLimit = nil, nil, nil
+			a.Cgroup.IOStat, a.Cgroup.IOPressure = nil, nil
 			return a
 		})
 	if err := w.sampleProcesses(ctx); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"nats-0": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":"10737418240","memory_events":{"high":0,"max":37,"oom":0,"oom_kill":0},"gomemlimit":"8192MiB","lost_at":null}`,
-		"nats-1": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":null,"memory_events":null,"gomemlimit":null,"lost_at":null}`,
+		"nats-0": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":"10737418240","memory_events":{"high":0,"max":37,"oom":0,"oom_kill":0},"io_stat":[{"device":"259:2","rbytes":0,"wbytes":446124032,"rios":0,"wios":103296,"dbytes":0,"dios":0}],"io_pressure":{"full":{"avg10":1.67,"avg60":2.57,"avg300":1.73,"total_us":12836496}},"gomemlimit":"8192MiB","lost_at":null}`,
+		"nats-1": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":null,"memory_events":null,"io_stat":null,"io_pressure":null,"gomemlimit":null,"lost_at":null}`,
 	}
 	schema := resultsSchema(t, "#/$defs/process_resources")
 	for name, want := range want {

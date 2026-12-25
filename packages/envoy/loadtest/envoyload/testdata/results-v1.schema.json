@@ -895,6 +895,17 @@
           }
         },
         "config_sha256": { "$ref": "#/$defs/sha256" },
+        "store_volume": {
+          "$comment": "The volume of its own that each server's store is on, and the operations and MiB a second its size provisions; absent where the servers run outside the Job.",
+          "type": "object",
+          "required": ["storage_class", "size_gib", "io_per_s", "mib_per_s"],
+          "properties": {
+            "storage_class": { "type": "string", "minLength": 1 },
+            "size_gib": { "$ref": "#/$defs/count" },
+            "io_per_s": { "type": "number" },
+            "mib_per_s": { "type": "number" }
+          }
+        },
         "servers": {
           "type": "array",
           "items": {
@@ -1434,8 +1445,32 @@
         "container": { "$ref": "#/$defs/nats_container" }
       }
     },
+    "io_stat": {
+      "$comment": "A container's io.stat, one entry for each device it used: the bytes and operations it read, wrote and discarded there since it started. null where it was not read.",
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "required": ["device", "rbytes", "wbytes", "rios", "wios", "dbytes", "dios"],
+        "properties": { "device": { "type": "string", "minLength": 1 } },
+        "additionalProperties": { "$ref": "#/$defs/count" }
+      }
+    },
+    "io_pressure": {
+      "$comment": "A container's io.pressure by its line's name, some or full: the percent of the last 10, 60 and 300 seconds in which some or all of its tasks waited for a disk, and the whole time they have, in microseconds. null where it was not read.",
+      "type": ["object", "null"],
+      "additionalProperties": {
+        "type": "object",
+        "required": ["avg10", "avg60", "avg300", "total_us"],
+        "properties": {
+          "avg10": { "type": "number" },
+          "avg60": { "type": "number" },
+          "avg300": { "type": "number" },
+          "total_us": { "$ref": "#/$defs/count" }
+        }
+      }
+    },
     "nats_container": {
-      "$comment": "A NATS server's container as its node's last read-cgroup answer read it: its cgroup's memory.current, memory.max (max for no limit) and memory.events, and the GOMEMLIMIT of its server process's environment (\"\" where it holds none). A value that answer did not read is null. An oom_kill above 0 in memory.events failed the run. lost_at is when its node answered no read-cgroup within its bound, which failed the run; the values stay the last answer's.",
+      "$comment": "A NATS server's container as its node's last read-cgroup answer read it: its cgroup's memory.current, memory.max (max for no limit), memory.events, io.stat and io.pressure, and the GOMEMLIMIT of its server process's environment (\"\" where it holds none). A value that answer did not read is null. An oom_kill above 0 in memory.events failed the run. lost_at is when its node answered no read-cgroup within its bound, which failed the run; the values stay the last answer's.",
       "type": "object",
       "required": [
         "read_at",
@@ -1452,6 +1487,8 @@
           "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^([0-9]+|max)$" }]
         },
         "memory_events": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }] },
+        "io_stat": { "$ref": "#/$defs/io_stat" },
+        "io_pressure": { "$ref": "#/$defs/io_pressure" },
         "gomemlimit": { "type": ["string", "null"] },
         "lost_at": { "$ref": "#/$defs/nullable_time" }
       }
@@ -1524,6 +1561,10 @@
         "memory_stat_values": {
           "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }]
         },
+        "io_stat": { "$ref": "#/$defs/read" },
+        "io_pressure": { "$ref": "#/$defs/read" },
+        "io_stat_values": { "$ref": "#/$defs/io_stat" },
+        "io_pressure_values": { "$ref": "#/$defs/io_pressure" },
         "memstats": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/memstats" }] },
         "memstats_sum_holds": { "type": ["boolean", "null"] },
         "advisory_subscribers": {

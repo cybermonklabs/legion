@@ -48,6 +48,8 @@ var workloadIdentityTemplate []byte
 // envoy-node in that node's container; cgroup files must be read through it.
 // LogFile is the server's log, which envoy-node has the server write (its -log),
 // empty for a server whose log the run cannot read (DriverView.ServerLogs).
+// StoreDir is the server's JetStream store directory in its container, one under
+// the work directory where empty.
 type WorkloadServer struct {
 	Name        string
 	ClientPort  int
@@ -56,6 +58,7 @@ type WorkloadServer struct {
 	ClusterPort int
 	ControlDir  string
 	LogFile     string
+	StoreDir    string
 }
 
 // WorkloadRuntimeOptions replaces process and network boundaries, not the load
@@ -270,6 +273,7 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 				MonitorPort: 18220 + i, ProfPort: 16060 + i, ClusterPort: 16220 + i,
 				ControlDir: filepath.Join(oc.WorkDir, "control", name),
 				LogFile:    filepath.Join(oc.WorkDir, "out", name+".log"),
+				StoreDir:   natsStoreDir,
 			})
 		}
 	}
@@ -576,7 +580,7 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			ServerName: server.Name, ClusterName: "envoy-load",
 			ClientPort: server.ClientPort, MonitorPort: server.MonitorPort,
 			ProfPort: server.ProfPort, ClusterPort: server.ClusterPort,
-			StoreDir: filepath.Join(w.oc.WorkDir, "nats", server.Name), Routes: routes,
+			StoreDir: cmp.Or(server.StoreDir, filepath.Join(w.oc.WorkDir, "nats", server.Name)), Routes: routes,
 		}, "auth")
 		config, err := RenderServerConfig(natsConfTemplate, opts)
 		if err != nil {
@@ -636,6 +640,9 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			cluster = map[string]any{
 				"chart_archive": map[string]string{"path": "infra/internal/natschart/nats-2.15.1.tgz", "sha256": "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"},
 				"config_sha256": sha256Hex(configBytes), "accounts": accounts, "streams": []any{},
+			}
+			if server.StoreDir == natsStoreDir {
+				cluster["store_volume"] = natsStoreRates(natsStoreGiB)
 			}
 		}
 		cluster["nats_server_version"], cluster["servers"] = connection.ConnectedServerVersion(), servers
@@ -1431,7 +1438,7 @@ func (w *loadWorkload) stepReads() func(context.Context, StepServer, string) ([]
 	var mu sync.Mutex
 	cgroups := map[string]func() (nodeAnswer, error){}
 	return func(ctx context.Context, server StepServer, path string) ([]byte, error) {
-		if w.opts.ReadStep != nil || (path != "memory.current" && path != "memory.stat") {
+		if w.opts.ReadStep != nil || !slices.Contains(stepCgroupFiles, path) {
 			return w.stepRead(ctx, w.opts.HTTP, server, path)
 		}
 		mu.Lock()
@@ -1448,14 +1455,7 @@ func (w *loadWorkload) stepReads() func(context.Context, StepServer, string) ([]
 		if answer.Cgroup == nil {
 			return nil, errors.New("load cluster: node returned no cgroup read")
 		}
-		if path == "memory.current" {
-			return []byte(strconv.FormatUint(answer.Cgroup.MemoryCurrent, 10) + "\n"), nil
-		}
-		var text strings.Builder
-		for key, value := range answer.Cgroup.MemoryStat {
-			fmt.Fprintf(&text, "%s %d\n", key, value)
-		}
-		return []byte(text.String()), nil
+		return answer.Cgroup.file(path), nil
 	}
 }
 
@@ -1595,6 +1595,7 @@ func (w *loadWorkload) recordContainer(name string, answer nodeAnswer, lost bool
 	if answer.Cgroup != nil {
 		container.MemoryCurrent = new(answer.Cgroup.MemoryCurrent)
 		container.MemoryMax, container.MemoryEvents = answer.Cgroup.MemoryMax, answer.Cgroup.MemoryEvents
+		container.IOStat, container.IOPressure = answer.Cgroup.IOStat, answer.Cgroup.IOPressure
 	}
 	if answer.Proc != nil {
 		container.GoMemLimit = answer.Proc.GoMemLimit
@@ -4431,9 +4432,10 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}()
 	}
 	records, err = RunScheduleOnSessions(scheduleCtx, schedule, sessions, events, options)
+	producersStopped := time.Now().UTC()
 	w.progress.to(stageSettling)
 	if ended.IsZero() {
-		ended = time.Now().UTC()
+		ended = producersStopped
 	}
 	close(stopSampler)
 	sampler.Wait()
@@ -4465,7 +4467,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	settled = time.Now().UTC()
 	var settle DriverSettle
 	if last && w.driver().observed() {
-		settle = DriverSettle{Phase: phase.Name, Step: index, ProducersStoppedAt: ended, Fence: info.State.LastSeq, SettledAt: settled,
+		settle = DriverSettle{Phase: phase.Name, Step: index, ProducersStoppedAt: producersStopped, Fence: info.State.LastSeq, SettledAt: settled,
 			Outstanding: []LostDelivery{}, Absent: []string{}}
 		absent := sessions.absentSessions()
 		settle.LiveWork = (DeliveryAccounting{OnLost: func(lost LostDelivery) { settle.Outstanding = append(settle.Outstanding, lost) }}).

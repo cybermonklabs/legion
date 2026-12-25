@@ -5,9 +5,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -27,14 +29,54 @@ var fsTypeNames = map[int64]string{
 }
 
 // CgroupSnapshot is one read of a container's cgroup v2 files. MemoryMax is memory.max as the file
-// writes it (max for no limit); it and MemoryEvents are nil where their file was not read.
+// writes it (max for no limit); it, MemoryEvents and IOPressure are nil where their file was not
+// read. IOPressure is io.pressure by its line's name, some or full.
 type CgroupSnapshot struct {
-	MemoryCurrent uint64            `json:"memory_current"`
-	MemoryStat    map[string]uint64 `json:"memory_stat"`
-	IOStat        []IOStatEntry     `json:"io_stat"`
-	FSType        string            `json:"fs_type"`
-	MemoryMax     *string           `json:"memory_max"`
-	MemoryEvents  map[string]uint64 `json:"memory_events"`
+	MemoryCurrent uint64              `json:"memory_current"`
+	MemoryStat    map[string]uint64   `json:"memory_stat"`
+	IOStat        []IOStatEntry       `json:"io_stat"`
+	IOPressure    map[string]Pressure `json:"io_pressure"`
+	FSType        string              `json:"fs_type"`
+	MemoryMax     *string             `json:"memory_max"`
+	MemoryEvents  map[string]uint64   `json:"memory_events"`
+}
+
+// Pressure is one line of a cgroup pressure file: the share of time, in percent, that some or all
+// of the container's tasks stalled over the last 10, 60 and 300 seconds, and the whole time they
+// have stalled, in microseconds.
+type Pressure struct {
+	Avg10   float64 `json:"avg10"`
+	Avg60   float64 `json:"avg60"`
+	Avg300  float64 `json:"avg300"`
+	TotalUS uint64  `json:"total_us"`
+}
+
+// stepCgroupFiles are the cgroup files a step reads of each server's container.
+var stepCgroupFiles = []string{"memory.current", "memory.stat", "io.stat", "io.pressure"}
+
+// file is one of stepCgroupFiles as the kernel writes it, from the node's one read of them all;
+// empty where the node did not read it.
+func (s CgroupSnapshot) file(name string) []byte {
+	var text strings.Builder
+	switch name {
+	case "memory.current":
+		fmt.Fprintln(&text, s.MemoryCurrent)
+	case "memory.stat":
+		for key, value := range s.MemoryStat {
+			fmt.Fprintf(&text, "%s %d\n", key, value)
+		}
+	case "io.stat":
+		for _, e := range s.IOStat {
+			fmt.Fprintf(&text, "%s rbytes=%d wbytes=%d rios=%d wios=%d dbytes=%d dios=%d\n",
+				e.Device, e.RBytes, e.WBytes, e.RIOs, e.WIOs, e.DBytes, e.DIOs)
+		}
+	case "io.pressure":
+		for _, line := range slices.Sorted(maps.Keys(s.IOPressure)) {
+			p := s.IOPressure[line]
+			fmt.Fprintf(&text, "%s avg10=%.2f avg60=%.2f avg300=%.2f total=%d\n", line, p.Avg10, p.Avg60, p.Avg300, p.TotalUS)
+		}
+	}
+	return []byte(text.String())
 }
 
 // IOStatEntry is one device's line of io.stat.
@@ -207,9 +249,27 @@ func ParseIOStat(data []byte) ([]IOStatEntry, error) {
 	return entries, nil
 }
 
+// ParsePressure reads a pressure file: `<some or full> avg10=<percent> avg60=<percent>
+// avg300=<percent> total=<microseconds>` per line.
+func ParsePressure(data []byte) (map[string]Pressure, error) {
+	lines := map[string]Pressure{}
+	for line := range strings.Lines(string(data)) {
+		var name string
+		var p Pressure
+		if _, err := fmt.Sscanf(line, "%s avg10=%f avg60=%f avg300=%f total=%d", &name, &p.Avg10, &p.Avg60, &p.Avg300, &p.TotalUS); err != nil {
+			return nil, fmt.Errorf("pressure: line %q: %w", strings.TrimSpace(line), err)
+		}
+		lines[name] = p
+	}
+	if len(lines) == 0 {
+		return nil, errors.New("pressure: empty")
+	}
+	return lines, nil
+}
+
 // ReadCgroupDir reads the cgroup v2 files of dir, as /sys/fs/cgroup in a container. io.stat is
-// read where the io controller gives it. memory.max and memory.events are read where they can be;
-// either one's failure leaves it not read and fails nothing else.
+// read where the io controller gives it. memory.max, memory.events and io.pressure are read where
+// they can be; one's failure leaves it not read and fails nothing else.
 func ReadCgroupDir(dir string) (CgroupSnapshot, error) {
 	var s CgroupSnapshot
 	var st syscall.Statfs_t
@@ -252,6 +312,9 @@ func ReadCgroupDir(dir string) (CgroupSnapshot, error) {
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, "memory.events")); err == nil {
 		s.MemoryEvents, _ = ParseMemoryEvents(data)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "io.pressure")); err == nil {
+		s.IOPressure, _ = ParsePressure(data)
 	}
 	return s, nil
 }

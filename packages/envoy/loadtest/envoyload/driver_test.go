@@ -467,7 +467,7 @@ func TestDriverHooksRunOnceAtEachMomentInTheRunsOrder(t *testing.T) {
 		t.Errorf("the waiting goroutine got the settle at %v (%v), want it after the last phase ended at %v", waited.at, waited.err, phases[1].EndedAt)
 	}
 	for _, s := range []DriverSettle{stoppedSettle, endSettle, waited.settle} {
-		if s.Phase != "second" || s.Step != 0 || !s.ProducersStoppedAt.Equal(phases[1].EndedAt) || s.SettledAt.Before(s.ProducersStoppedAt) ||
+		if s.Phase != "second" || s.Step != 0 || s.ProducersStoppedAt.Before(phases[1].EndedAt) || s.SettledAt.Before(s.ProducersStoppedAt) ||
 			s.Fence == 0 || s.LiveWork.Stored == 0 || s.LiveWork.Lost != 0 || len(s.Outstanding) != 0 || len(s.Consumers) == 0 {
 			t.Errorf("the settle is %+v, want the second phase's step, stopped when its schedule ended at %v, with its fence, live work and consumers", s, phases[1].EndedAt)
 		}

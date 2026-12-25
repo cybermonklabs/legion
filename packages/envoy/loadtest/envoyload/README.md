@@ -64,21 +64,32 @@ The build farm's heavy-work procedure, which the deployment repository documents
   Prometheus comes from the release archive that the `promtool` row of `.github/ci-tools.yaml` names, checked against that row's digest: the harness sets no second pin.
 
 - **An unsandboxed class.**
-  The pod runs unsandboxed, so each NATS container has cgroup v2 files of its own (`memory.current`, `memory.stat`, `memory.max`, `memory.events`) and the drives see real kernel socket queues.
+  The pod runs unsandboxed, so each NATS container has cgroup v2 files of its own (`memory.current`, `memory.stat`, `memory.max`, `memory.events`, `io.stat`, `io.pressure`) and the drives see real kernel socket queues.
   It runs on demand, so no reclaim cuts a timed run.
 
 - **Default allocations.**
-  `envoy-job render` uses `job.yaml.tmpl`'s default resource requests and limits, except each NATS container's memory (below).
+  `envoy-job render` uses `job.yaml.tmpl`'s default resource requests and limits, except each NATS container's (below).
   `size.<label-domain>/source` and each container's sizing JSON identify these as `default-allocations`.
   The render does not read the build farm's live kind measurements.
   The annotations record allocation provenance, not a measurement or capacity result.
   Use the run's measured resource and workload results to assess whether its allocations suffice.
 
-- **NATS memory.**
-  Each NATS container's memory request and limit is the run file's `nats.memory`, production's `10Gi` by default: the deployed clustered hub runs each server at a 10 GiB limit.
-  Each server runs under `GOMEMLIMIT` by the hub's rule for that memory, ⌊80%⌋ of it in whole MiB (`8192MiB` for `10Gi`; `infra/README.md`, "Sizing"); the container sets it, and `envoy-node` starts `nats-server` with its own environment.
+- **NATS servers of production's size.**
+  Each NATS container has 5 CPU, and its memory request and limit is the run file's `nats.memory`, `32Gi` by default: the size of each server of the deployed clustered hub.
+  Each server runs under `GOMEMLIMIT` by the hub's rule for that memory, ⌊80%⌋ of it in whole MiB (`26214MiB` for `32Gi`; `infra/README.md`, "Sizing"); the container sets it, and `envoy-node` starts `nats-server` with its own environment.
   A run file sets more only with the run whose cgroup peak it is sized from ("Top-level fields"), and never less.
   The record keeps the memory and the `GOMEMLIMIT` each container ran with, read from it ("R3: counts, times and reads").
+
+- **A volume for each NATS server's store.**
+  Each NATS container mounts a new volume of its own at `/store`, and its server's JetStream store is the only thing written there.
+  On one shared node disk the three servers, the listeners, Dispatch and its Postgres together used up the disk's operations at two times the profile, so a run measured that disk instead of NATS.
+  A volume in memory is no substitute: the kernel counts its pages in `memory.current` and `memory.stat`, which R4 reads.
+  The volume is sized for its rates, not its room.
+  A Hyperdisk Balanced volume gets 3,000 operations a second and 6 more for each GiB, so 265 GiB gets 4,590, the most that the machine type of production's servers lets their own disks do.
+  Its 538 MiB/s is above that machine type's 245 MiB/s.
+  Three such volumes written at the same time by three containers of one node each did 4,607 writes of 16 KiB a second, and 534 to 538 MiB/s in writes of 1 MiB.
+  The record's `cluster.store_volume` holds the volume's class, size and both rates, and each step holds what each server used of them ("Step reads").
+  The volumes last as long as the Job's pod object: delete the Job once its record is saved.
 
 - **Dispatch and its Postgres.**
   A run whose profile has a question-map rate above 0 runs Dispatch's server, with a PostgreSQL of its own in the pod and a seed.
@@ -320,7 +331,7 @@ expect_fail: []
 | `rule_overrides` | `[]` | Alert rules of the rules file replaced for this run: each entry names an `alert` and gives its `expr`, its `for`, or both. The record names each override. |
 | `settle` | required for `load` | `bound`: the longest the run waits, after a phase or an event, for the work it waits on. |
 | `knobs` | `{}` | Settings that exist for one control each ("Knobs"). |
-| `nats` | `memory: 10Gi` | `memory`: each NATS container's memory request and limit, a whole number of `Mi` or `Gi`, under which its server runs with the clustered hub's `GOMEMLIMIT` ("Where a run runs"). Below production's `10Gi` is refused. More is refused unless `sized_from` names the run whose cgroup peak it is sized from (`run`) and that peak in bytes (`cgroup_peak_bytes`, a NATS server's `peak_memory_bytes` in that run's record); `sized_from` beside `10Gi` is refused. No committed run file sets it. |
+| `nats` | `memory: 32Gi` | `memory`: each NATS container's memory request and limit, a whole number of `Mi` or `Gi`, under which its server runs with the clustered hub's `GOMEMLIMIT` ("Where a run runs"). Below production's `32Gi` is refused. More is refused unless `sized_from` names the run whose cgroup peak it is sized from (`run`) and that peak in bytes (`cgroup_peak_bytes`, a NATS server's `peak_memory_bytes` in that run's record); `sized_from` beside `32Gi` is refused. No committed run file sets it. |
 | `expect_fail` | `[]` | For a control: the exact clause ids that must fail, with each aggregate clause they fail. Every other clause of the check must pass. |
 | `must_pass` | `false` | For a control that a correct harness passes: every clause of its check must pass. Refused beside a non-empty `expect_fail`. |
 
@@ -1069,7 +1080,7 @@ Each object is written once: it is created on the condition that no object of it
 | --- | --- | --- |
 | `started.json` | once, before any build | `$defs.started` of `testdata/results-v1.schema.json` |
 | `events-<n>.jsonl` | from `events-0.jsonl`: one part for an immediate observation, and bounded parts for replay deliveries and step-end request/session timings ("Event parts") | the observations, one `$defs.event_part_line` a line |
-| `reads/<sequence>-<server>-<path>` | at the end of each step, once for the notification stream's description (`reads/<sequence>-cluster-stream-info.json`) when the cluster is prepared, and after each consumer sample's timed read | each R4 read's raw answer ("Step reads"): the heap profile and its `debug=1` text, `/varz`, each `/jsz` page, `/raftz`, `memory.current`, `memory.stat` and each `/subsz` read, named by the run's six-digit read sequence, the server and the read's monitor path or cgroup file with each `/`, `?` and `&` written `_` (`reads/<sequence>-nats-0-_raftz`); and each answer a consumer sample stored ("R3: counts, times and reads"): `cluster-consumer-stream-info.json`, `cluster-consumer-list-offset-<n>.json` and `cluster-consumer-info-<consumer>.json` for each answered send, and each `/jsz` page of a kill window's sample, and each `/varz` of a restarted server it read, under its server's name |
+| `reads/<sequence>-<server>-<path>` | at the end of each step, once for the notification stream's description (`reads/<sequence>-cluster-stream-info.json`) when the cluster is prepared, and after each consumer sample's timed read | each R4 read's raw answer ("Step reads"): the heap profile and its `debug=1` text, `/varz`, each `/jsz` page, `/raftz`, `memory.current`, `memory.stat`, `io.stat`, `io.pressure` and each `/subsz` read, named by the run's six-digit read sequence, the server and the read's monitor path or cgroup file with each `/`, `?` and `&` written `_` (`reads/<sequence>-nats-0-_raftz`); and each answer a consumer sample stored ("R3: counts, times and reads"): `cluster-consumer-stream-info.json`, `cluster-consumer-list-offset-<n>.json` and `cluster-consumer-info-<consumer>.json` for each answered send, and each `/jsz` page of a kill window's sample, and each `/varz` of a restarted server it read, under its server's name |
 | `audit/<server>/…` | in the audit run | its `/subsz` readiness reads, its quiet, step and drain `/varz` reads and its system-account answer |
 | `audit-subjects.json` | at the audit run's end | the tally by whole API subject |
 | `output/<instance id>/<stream>-<n>` | while each child runs | its stdout or stderr, part by part ("Process output") |
@@ -1261,7 +1272,7 @@ The resource summary keeps its last real CPU measurement until restart.
 After restart, it adds each retired generation's last observed CPU ticks to the current generation's ticks.
 PID and process start time identify each generation.
 A decrease in the same live generation, an unexpected death, or a live process or cgroup read failure still fails the run.
-Each NATS server's entry of `processes` has `container`: its container's `memory.current`, `memory.max` and `memory.events` and its server's `GOMEMLIMIT`, from its node's last read-cgroup answer of a process sample, each `null` where that answer did not read it.
+Each NATS server's entry of `processes` has `container`: its container's `memory.current`, `memory.max`, `memory.events`, `io.stat` and `io.pressure` and its server's `GOMEMLIMIT`, from its node's last read-cgroup answer of a process sample, each `null` where that answer did not read it.
 An OOM kill that `memory.events` counts (`oom_kill` above 0) fails the run as an unexpected death does, and the failure names the container's state.
 A node that answers no read-cgroup of a process sample within 30 seconds loses its server: `container.lost_at` is set, the other values stay its last answer's, and the run fails naming them.
 The kubelet's OOM kill of a whole container ends `envoy-node` with its server, so no answer can read that kill: the record then holds the last state read before it and the lost server.
@@ -1384,7 +1395,7 @@ The recorder accepts any line with `at` and `kind` (`AttemptRecorder.WriteEventP
 
 ### Step reads (R4)
 
-At the end of each step the driver reads from each NATS server: the heap profile on `prof_port` in its default form and as `/debug/pprof/heap?debug=1`, `/varz`, `/jsz?accounts=true&streams=true&consumers=true&config=true` with each of its pages, `/raftz`, and the container's `memory.current` and `memory.stat`.
+At the end of each step the driver reads from each NATS server: the heap profile on `prof_port` in its default form and as `/debug/pprof/heap?debug=1`, `/varz`, `/jsz?accounts=true&streams=true&consumers=true&config=true` with each of its pages, `/raftz`, and the container's `memory.current`, `memory.stat`, `io.stat` and `io.pressure`.
 In a planted kill's window the consumer sampler reads the same `/jsz` pages of each server the kill left running ("R3: counts, times and reads"), apart from these reads and outside their window.
 In the run with no audit it also reads `/subsz?subs=1&test=$JS.EVENT.ADVISORY.API` of each account, which must list no subscriber (`advisory_subscribers`).
 
@@ -1397,6 +1408,12 @@ In the run with no audit it also reads `/subsz?subs=1&test=$JS.EVENT.ADVISORY.AP
   `memstats` holds each value of it by its `runtime.MemStats` name in snake case; `Stack`, `MSpan` and `MCache` print two numbers each, which become `stack_inuse` and `stack_sys`, `mspan_inuse` and `mspan_sys`, and `mcache_inuse` and `mcache_sys`.
   `memstats_sum_holds` says whether `sys` equals `heap_sys` plus `stack_sys`, `mspan_sys`, `mcache_sys`, `buck_hash_sys`, `gc_sys` and `other_sys`, as Go's `runtime.MemStats` states.
   A section that is missing (`memstats: null`) or does not sum fails the step.
+
+- **The disk.**
+  `io_stat_values` counts the bytes and operations of the container on each device since it started, so a server's rate over a step is the difference of two readings.
+  The process samples hold the same counts every sample interval (`processes[].container`), which gives the rate while the step's load ran.
+  `io_pressure_values` holds the share of time in which some or all of the container's tasks waited for a disk.
+  No clause judges these values; a missing read fails the step as any other does.
 - **Latency.**
   Each step records the publish-acknowledgement and fetch latency (`publish_ack`, `fetch`).
   `publish_ack` holds each profile message's publish that JetStream acknowledged, from before envelope encoding to the successful publish's return, excluding recording and spill I/O.

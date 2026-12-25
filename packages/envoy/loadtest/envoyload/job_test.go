@@ -191,16 +191,32 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 	if sel := pod["nodeSelector"]; !reflect.DeepEqual(sel, map[string]any{"cloud.google.com/compute-class": "build-nosandbox-c4d"}) {
 		t.Errorf("nodeSelector %v", sel)
 	}
+	volumes := map[string]any{"work": map[string]any{"name": "work", "emptyDir": map[string]any{"sizeLimit": "16Gi"}}}
+	for _, server := range jobServers {
+		volumes["store-"+server] = map[string]any{"name": "store-" + server, "ephemeral": map[string]any{"volumeClaimTemplate": map[string]any{"spec": map[string]any{
+			"accessModes": []any{"ReadWriteOnce"}, "storageClassName": "build-scratch", "resources": map[string]any{"requests": map[string]any{"storage": "265Gi"}}}}}}
+	}
 	for _, v := range pod["volumes"].([]any) {
-		vol := v.(map[string]any)
-		if _, ok := vol["emptyDir"]; !ok || len(vol) != 2 {
-			t.Errorf("volume %v is not an emptyDir alone", vol)
+		name := v.(map[string]any)["name"].(string)
+		if !reflect.DeepEqual(v, volumes[name]) {
+			t.Errorf("volume %v, want %v", v, volumes[name])
 		}
+		delete(volumes, name)
+	}
+	if len(volumes) > 0 {
+		t.Errorf("the pod has no volume %v", volumes)
 	}
 	var names []string
 	for _, c := range pod["containers"].([]any) {
 		container := c.(map[string]any)
 		names = append(names, container["name"].(string))
+		mounts := []any{map[string]any{"name": "work", "mountPath": "/work"}}
+		if container["name"] != "driver" {
+			mounts = append(mounts, map[string]any{"name": "store-" + container["name"].(string), "mountPath": natsStoreDir})
+		}
+		if !reflect.DeepEqual(container["volumeMounts"], mounts) {
+			t.Errorf("%s mounts %v, want %v: a server's store volume is its own alone", container["name"], container["volumeMounts"], mounts)
+		}
 		requests, limits := yamlAt(t, container, "resources", "requests"), yamlAt(t, container, "resources", "limits")
 		if !reflect.DeepEqual(requests, limits) || requests.(map[string]any)["cpu"] == nil || requests.(map[string]any)["memory"] == nil {
 			t.Errorf("%s: requests %v, limits %v, want equal with cpu and memory", container["name"], requests, limits)
@@ -343,16 +359,17 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 	}
 }
 
-const natsSizedRun = "nats:\n  memory: 16Gi\n  sized_from:\n    run: h-v-traffic-261214-070539-3732\n    cgroup_peak_bytes: 10737418240\n"
+const natsSizedRun = "nats:\n  memory: 48Gi\n  sized_from:\n    run: h-v-traffic-261214-070539-3732\n    cgroup_peak_bytes: 34359738368\n"
 
-// Each NATS container runs at the run file's nats.memory, production's 10Gi by default, its request
-// equal to its limit, under GOMEMLIMIT by the clustered hub's rule; the Job's other limits stay.
+// Each NATS container runs at production's 5 CPU and the run file's nats.memory, production's 32Gi
+// by default, its request equal to its limit, under GOMEMLIMIT by the clustered hub's rule; the
+// Job's other limits stay.
 func TestTheNATSContainersRunAtTheRunsMemoryUnderTheHubsGoMemLimit(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, run, memory, goMemLimit string }{
-		{"a load run at the default", jobTestLoadRun, "10Gi", "8192MiB"},
-		{"an external test at the default", jobTestExternalRun, "10Gi", "8192MiB"},
-		{"a run file's setting", natsSizedRun + jobTestLoadRun, "16Gi", "13107MiB"},
+		{"a load run at the default", jobTestLoadRun, "32Gi", "26214MiB"},
+		{"an external test at the default", jobTestExternalRun, "32Gi", "26214MiB"},
+		{"a run file's setting", natsSizedRun + jobTestLoadRun, "48Gi", "39321MiB"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -363,7 +380,7 @@ func TestTheNATSContainersRunAtTheRunsMemoryUnderTheHubsGoMemLimit(t *testing.T)
 				for _, e := range container["env"].([]any) {
 					env[e.(map[string]any)["name"].(string)] = e.(map[string]any)["value"]
 				}
-				want, goMemLimit := map[string]any{"cpu": "2", "memory": row.memory, "ephemeral-storage": "4Gi"}, any(row.goMemLimit)
+				want, goMemLimit := map[string]any{"cpu": "5", "memory": row.memory, "ephemeral-storage": "4Gi"}, any(row.goMemLimit)
 				if container["name"] == "driver" {
 					want, goMemLimit = map[string]any{"cpu": "4", "memory": "6Gi", "ephemeral-storage": "16Gi"}, nil
 				}
@@ -385,12 +402,12 @@ func TestTheNATSContainersRunAtTheRunsMemoryUnderTheHubsGoMemLimit(t *testing.T)
 func TestARunFileSetsMoreNATSMemoryOnlyWithItsSizingRun(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, nats, refusal string }{
-		{"more with no sizing run", "nats: {memory: 16Gi}\n", "needs sized_from"},
-		{"a sizing run with no peak", "nats: {memory: 16Gi, sized_from: {run: h-v-traffic-261214-070539-3732}}\n", "needs sized_from"},
-		{"a peak with no sizing run", "nats: {memory: 16Gi, sized_from: {cgroup_peak_bytes: 10737418240}}\n", "needs sized_from"},
-		{"a sizing run that is no run id", "nats: {memory: 16Gi, sized_from: {run: Not A Run, cgroup_peak_bytes: 10737418240}}\n", "needs sized_from"},
-		{"a sizing run beside the default", "nats: {sized_from: {run: h-v-traffic-261214-070539-3732, cgroup_peak_bytes: 10737418240}}\n", "nats.sized_from is refused"},
-		{"less than the default", "nats: {memory: 8Gi}\n", "below production's 10Gi"},
+		{"more with no sizing run", "nats: {memory: 48Gi}\n", "needs sized_from"},
+		{"a sizing run with no peak", "nats: {memory: 48Gi, sized_from: {run: h-v-traffic-261214-070539-3732}}\n", "needs sized_from"},
+		{"a peak with no sizing run", "nats: {memory: 48Gi, sized_from: {cgroup_peak_bytes: 34359738368}}\n", "needs sized_from"},
+		{"a sizing run that is no run id", "nats: {memory: 48Gi, sized_from: {run: Not A Run, cgroup_peak_bytes: 34359738368}}\n", "needs sized_from"},
+		{"a sizing run beside the default", "nats: {sized_from: {run: h-v-traffic-261214-070539-3732, cgroup_peak_bytes: 34359738368}}\n", "nats.sized_from is refused"},
+		{"less than the default", "nats: {memory: 10Gi}\n", "below production's 32Gi"},
 		{"no whole number of Mi or Gi", "nats: {memory: 16G}\n", "not a whole number of Mi or Gi"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -400,16 +417,16 @@ func TestARunFileSetsMoreNATSMemoryOnlyWithItsSizingRun(t *testing.T) {
 			}
 		})
 	}
-	if _, err := RenderJobManifest(jobTestOptions("nats: {memory: 10240Mi}\n" + jobTestLoadRun)); err != nil {
+	if _, err := RenderJobManifest(jobTestOptions("nats: {memory: 32768Mi}\n" + jobTestLoadRun)); err != nil {
 		t.Errorf("production's memory written out needs no sizing run: %v", err)
 	}
 }
 
 // The NATS servers' GOMEMLIMIT is the clustered hub's for the same memory: the values infra/gcp's
-// tests pin for natsMemory (clusteredhub_kube_test.go), and production's 10Gi.
+// tests pin for natsMemory (clusteredhub_kube_test.go), and production's 32Gi.
 func TestTheNATSGoMemLimitIsTheClusteredHubsRule(t *testing.T) {
 	t.Parallel()
-	for memory, want := range map[int64]string{2 << 30: "1638MiB", 4 << 30: "3276MiB", 4608 << 20: "3686MiB", 5 << 30: "4096MiB", 10 << 30: "8192MiB"} {
+	for memory, want := range map[int64]string{2 << 30: "1638MiB", 4 << 30: "3276MiB", 4608 << 20: "3686MiB", 5 << 30: "4096MiB", 32 << 30: "26214MiB"} {
 		if got := natsGoMemLimit(memory); got != want {
 			t.Errorf("GOMEMLIMIT for %d bytes: %s, want the hub's %s", memory, got, want)
 		}

@@ -1385,16 +1385,18 @@ type R3Process struct {
 
 // NATSContainer is a NATS server's container as its node's last read-cgroup answer read it
 // (results-v1.schema.json, nats_container): its cgroup's memory.current, memory.max (max for no
-// limit) and memory.events, and the GOMEMLIMIT of its server process's environment ("" where it
-// holds none), each nil where that answer did not read it. LostAt is when its node answered no
+// limit), memory.events, io.stat and io.pressure, and the GOMEMLIMIT of its server process's
+// environment ("" where it holds none), each nil where that answer did not read it. LostAt is when its node answered no
 // read within WorkloadRuntimeOptions.NodeLostAfter; the values stay the last answer's.
 type NATSContainer struct {
-	ReadAt        *time.Time        `json:"read_at"`
-	MemoryCurrent *uint64           `json:"memory_current"`
-	MemoryMax     *string           `json:"memory_max"`
-	MemoryEvents  map[string]uint64 `json:"memory_events"`
-	GoMemLimit    *string           `json:"gomemlimit"`
-	LostAt        *time.Time        `json:"lost_at"`
+	ReadAt        *time.Time          `json:"read_at"`
+	MemoryCurrent *uint64             `json:"memory_current"`
+	MemoryMax     *string             `json:"memory_max"`
+	MemoryEvents  map[string]uint64   `json:"memory_events"`
+	IOStat        []IOStatEntry       `json:"io_stat"`
+	IOPressure    map[string]Pressure `json:"io_pressure"`
+	GoMemLimit    *string             `json:"gomemlimit"`
+	LostAt        *time.Time          `json:"lost_at"`
 }
 
 func (c NATSContainer) state() string {
