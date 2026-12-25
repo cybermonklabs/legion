@@ -162,7 +162,7 @@ func TestAnOwnerLookupLineNamesItsCallerRouteAndRate(t *testing.T) {
 
 // A stored token sends its mutation directly, without a separate nodes lookup.
 func TestAStoredTokenMutationNamesItsCallerRouteAndRate(t *testing.T) {
-	r := newRuledRig(t, callLineRules(), Options{GitHubAPIHost: boundHost})
+	r := newRuledRig(t, callLineRules(), Options{GitHubAPIHost: boundHost, GitHubWriteCheck: allowFixtureGitHubWrite})
 	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{
 		"X-Ratelimit-Resource": {"graphql"}, "X-Ratelimit-Remaining": {"4999"}, "X-Ratelimit-Used": {"1"},
 	}, `{"data":{"addComment":{"clientMutationId":null}}}`))

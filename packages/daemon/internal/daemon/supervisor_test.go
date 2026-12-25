@@ -259,6 +259,10 @@ func (s *relaunchingStore) RetireDelivery(ctx context.Context, c supervise.Claim
 	return s.PutClaim(ctx, c)
 }
 
+func (s *relaunchingStore) ClearGitHubRoleEnd(context.Context, claim.Token, supervise.GitHubRoleEnd) error {
+	return errors.New("the relaunch fixture does not retire GitHub roles")
+}
+
 func (s *relaunchingStore) MarkDeliveryRan(context.Context, claim.Token, string) error { return nil }
 
 func (s *relaunchingStore) PutClaimStep(_ context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {

@@ -64,9 +64,11 @@ It carries:
 - watchman at `/usr/local/bin/watchman`, the release `ARG WATCHMAN_TOOL` pins, which needs nothing of the image but its C and C++ runtime libraries, and the empty directory `/var/run/legion/watchman`, owned by the runtime user, for the socket every role is told, watchman's listener, its statefile and its log: the pod's launcher runs it as jj's file monitor for the issue's workspace ([Watchman in the pod](watchman-in-the-pod.md#watchman-in-the-pod));
 
 - pinned Bun, `jj` (a fork of jj, the version the dogfood daemon runs) and `gh` at `/usr/local/bin`, and `git` at `/usr/bin/git` from the `debian:trixie-slim` base
-  — jj's git backend requires git >= 2.42, so the build also proves the image's jj accepts its git with a network-free `jj git clone` of a scratch bare repository before the probes run, and the step that runs the probes runs `/usr/bin/git --version`, the real git behind the wrapper below;
+  — jj's git backend requires git >= 2.42, so the build also proves the image's jj accepts its git with a network-free `jj git clone` of a scratch bare repository before the probes run, and the step that runs the probes runs `/usr/bin/git --version`, the real git behind the wrapper below.
+  `/usr/local/bin/gh` removes the Git cache route include for itself and its children, then runs the pinned binary at `/usr/local/libexec/gh-real`.
+  The role's worker shim supplies a session socket for GitHub API requests; `/opt/legion/bin` has no `gh` wrapper;
 
-- Legion's wrappers of those two and their pre-push hook, which make a pod's own pushes pass Legion's leak guard before a byte reaches a remote, all but a push that can only write to a local path (the next item):
+- Legion's Git and jj wrappers and their pre-push hook, which make a pod's own pushes pass Legion's leak guard before a byte reaches a remote, all but a push that can only write to a local path (the next item):
   `/opt/legion/bin/git` and `/opt/legion/bin/jj`, root-owned wrappers that lead every pod's `PATH`, and `/opt/legion/githooks/pre-push`, root's hook in a root-owned directory no role can write (`packages/daemon/docker/git`, `docker/jj` and `docker/githooks/pre-push`).
   The git wrapper changes two commands, a commit and a push, and runs every other one unchanged.
   A commit goes to `legion git --real /usr/bin/git`, which adds the commit's `Omp-Session` and `Legion-Role` trailers and then runs the real git.
@@ -166,9 +168,9 @@ It carries:
   A served digest other than the setting is drift that drains too, so the kept pod starts safely under its own pin and keeps it until its idle release.
   If its launcher holds an install from before, the role is told none and that install runs unhashed, as every check did before the setting, until the pod is next replaced.
   The role's name for the digest is not the daemon's, so a configuration a role loads, `legion config check` among them, never reads one half of the daemon's setting without the other.
-  A `legion gh` call that writes nothing is read by the check alone only where the check's `public_leak_check.py` hashes to the sha256 this release's read rule was proven against, which the release compiles in (`ghroute.ReadsProvenCheckSHA256`, `internal/ghroute/reads.go`); under any other check it gets the whole guard, and the digest a role is told plays no part in it.
   Each role's `legion worker-shim` only reads the install, and starts no agent when the install is absent, records another tag, its tag file is refused, or it has a manifest digest other than the one the role is told (`leakguard.Installed`, read by `spawnOnce`, `internal/shim/shim.go`): so a pin moved without the deployment's `manifest_sha256` starts no role.
-  Under the digest, the guard of every write but a push that can only write to a local path holds the check it finds to it as well: a check whose manifest digest is anything else, or that misses a file of it, refuses the call, a `legion gh` read included, with `LEAK CHECK SETUP ERROR: <the write>: the shared public leak check found is not the one the deployment names`, naming the digest told and the digest found (`Guard.sharedCheck`, `internal/leakguard/check.go`).
+  The Git pre-push guard also holds the installed check to that digest, except for a push that can only write to a local path.
+  A missing or mismatched check refuses the push with `LEAK CHECK SETUP ERROR` (`Guard.sharedCheck`, `internal/leakguard/check.go`).
   Where the environment names no check, the shim names the install for everything it starts.
   The pod holds no credential for that repository and reads nothing of Dispatch.
 

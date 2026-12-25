@@ -1,6 +1,7 @@
 package leakguard
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -98,14 +99,9 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, refs parentRefs
 func (g *Guard) publicParentURL(ctx context.Context, slug string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, ownBound(g.heldReadBound, &heldReadBound))
 	defer cancel()
-	source := TokenOf(g.base())
-	token, err := g.ghToken(ctx, slug, source)
+	response, err := g.readParentRepository(ctx, slug)
 	if err != nil {
-		return "", fmt.Errorf("the token for the fork lookup could not be read: %w", err)
-	}
-	response, err := g.CurlGet(ctx, "repos/"+slug, token, source)
-	if err != nil {
-		return "", fmt.Errorf("the fork lookup through curl: %w", err)
+		return "", err
 	}
 	answer, err := ReadRepositoryAnswer(response, slug)
 	if err != nil {
@@ -125,6 +121,37 @@ func (g *Guard) publicParentURL(ctx context.Context, slug string) (string, error
 		return "", fmt.Errorf(`the fork lookup returned "parent" visibility %q, not public, private or internal`, answer.Parent.Visibility)
 	}
 	return g.lsRemoteOrigin() + "/" + parent.String() + ".git", nil
+}
+
+func (g *Guard) readParentRepository(ctx context.Context, slug string) (CurlResponse, error) {
+	if g.opts.NoDirectGitHub {
+		return g.GhRepositoryGet(ctx, slug)
+	}
+	source := TokenOf(g.base())
+	token, err := g.ghToken(ctx, slug, source)
+	if err != nil {
+		return CurlResponse{}, fmt.Errorf("the token for the fork lookup could not be read: %w", err)
+	}
+	response, err := g.CurlGet(ctx, "repos/"+slug, token, source)
+	if err != nil {
+		return CurlResponse{}, fmt.Errorf("the fork lookup through curl: %w", err)
+	}
+	return response, nil
+}
+
+// GhRepositoryGet reads repository metadata with gh, without a curl fallback.
+func (g *Guard) GhRepositoryGet(ctx context.Context, slug string) (CurlResponse, error) {
+	read, err := g.ghReadChild(slug, []string{"api", "--hostname", "github.com", "repos/" + slug, "--include"})
+	if err != nil {
+		return CurlResponse{}, err
+	}
+	var stderr bytes.Buffer
+	read.stderr = &stderr
+	status, printed, err := g.run(ctx, read)
+	if err != nil {
+		return CurlResponse{}, procgroup.Said(err, stderr.String())
+	}
+	return CurlResponse{Exit: status, Stdout: printed, Stderr: stderr.String()}, nil
 }
 
 func (g *Guard) parentAdvertisement(ctx context.Context, url string) (string, error) {

@@ -1474,6 +1474,61 @@ func TestRetireDeliveryTellsARetirementAlreadyMadeFromARetirementUnderAnotherId(
 	sameClaim(t, onlyClaim(t, store), c)
 }
 
+func TestRetireDeliveryPersistsGitHubRoleEndWithDeletion(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-209-reviewer")
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	d := supervise.Delivery{ID: "step-to-end", Task: "review", QueuedAt: at(8)}
+	if err := st.PutDelivery(ctx, c.Token, d); err != nil {
+		t.Fatal(err)
+	}
+	c.GitHubRoleEnds = []supervise.GitHubRoleEnd{{Enrollment: "retiring-enrollment", Step: d.ID}}
+	if err := st.RetireDelivery(ctx, c, "another-step"); !errors.Is(err, supervise.ErrOtherDelivery) {
+		t.Fatalf("wrong retirement: %v", err)
+	}
+	if got := onlyClaim(t, st); len(got.GitHubRoleEnds) != 0 || got.Pending == nil || got.Pending.ID != d.ID {
+		t.Fatalf("refused retirement changed the claim: end=%+v pending=%v", got.GitHubRoleEnds, got.Pending)
+	}
+	if err := st.RetireDelivery(ctx, c, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := st.RetiredClaimsWithGitHubRoleEnds(ctx, c.Project); err != nil || len(rows) != 0 {
+		t.Fatalf("boot recovery selected the live claim: %v %v", rows, err)
+	}
+	c.State = supervise.StateRetired
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := st.RetiredClaimsWithGitHubRoleEnds(ctx, c.Project); err != nil || len(rows) != 1 {
+		t.Fatalf("boot recovery did not select the retired claim: %v %v", rows, err)
+	}
+	sameClaim(t, onlyClaim(t, st), c)
+	end := c.GitHubRoleEnds[0]
+	stale := c
+	stale.GitHubRoleEnds = nil
+	if err := st.PutClaim(ctx, stale); err != nil {
+		t.Fatal(err)
+	}
+	sameClaim(t, onlyClaim(t, st), c)
+	other := supervise.GitHubRoleEnd{Enrollment: "another-enrollment", Step: "another-step"}
+	if err := st.ClearGitHubRoleEnd(ctx, c.Token, other); err != nil {
+		t.Fatal(err)
+	}
+	sameClaim(t, onlyClaim(t, st), c)
+	if err := st.ClearGitHubRoleEnd(ctx, c.Token, end); err != nil {
+		t.Fatal(err)
+	}
+	c.GitHubRoleEnds = nil
+	sameClaim(t, onlyClaim(t, st), c)
+	if rows, err := st.RetiredClaimsWithGitHubRoleEnds(ctx, c.Project); err != nil || len(rows) != 0 {
+		t.Fatalf("boot recovery selected a settled claim: %v %v", rows, err)
+	}
+}
+
 func TestPutDeliveryRefusesAClaimTheStoreDoesNotHold(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)

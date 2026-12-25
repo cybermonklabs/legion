@@ -448,6 +448,16 @@ func (b brokerEnroller) Enroll(ctx context.Context, e supervise.PodEnrollment) (
 
 func (b brokerEnroller) Revoke(ctx context.Context, id string) error { return b.client.Revoke(ctx, id) }
 
+func (b brokerEnroller) RequiresGitHubLaunch() bool { return b.client.MachineLauncher != nil }
+
+func (b brokerEnroller) SetGitHubRoleStep(ctx context.Context, id, step, previous, role string, active bool) error {
+	return b.client.SetGitHubRoleStep(ctx, id, step, previous, role, active)
+}
+
+func (b brokerEnroller) GitHubRoleStep(ctx context.Context, id string) (string, bool, error) {
+	return b.client.GitHubRoleStep(ctx, id)
+}
+
 func (b brokerEnroller) Carried(ctx context.Context, sessionIDs []string) ([]supervise.CarriedEnrollment, error) {
 	carried, err := b.client.Carried(ctx, sessionIDs)
 	if err != nil {

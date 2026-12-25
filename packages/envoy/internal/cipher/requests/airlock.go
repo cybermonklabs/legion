@@ -752,12 +752,8 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 // release makes besides — the approval chain, the policy re-evaluation, the max-grant and the
 // profile fingerprint — are AirlockValues's, once per grant per pod.
 //
-// Its two ends, the restricted member's and the project rule's, are written only under the policy
-// set the connection captured at its start, in a fenced transaction of their own (endFenced),
-// which reads the head for share and compares it with that set before it writes: a process behind
-// the committed head takes its one catch-up load and checks the connection again under the set
-// that publishes (fenced), and still behind refuses policy.ErrPolicyStale, ending nothing. A
-// connection that ends nothing reads no head: a cache hit's admission costs what it did.
+// Session-bound grants recheck the principal and profile under the current policy fence on
+// every admission, including when the proxy already has the grant's values cached.
 func (m *Machine) AirlockConnection(ctx context.Context, presented string) (AirlockConnection, error) {
 	if word, tail := placeholder.MintedFromProxyPassword(presented); word != "" {
 		return m.mintedConnection(ctx, m.mintedKind(word), presented, tail)
@@ -774,12 +770,13 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presented string) (AirlockConnection, error) {
 	var conn AirlockConnection
 	var reason, decidedBy string
-	var live bool
+	var live, sessionBound bool
 	var enr enrollmentRow
 	var ends grantEnds
 	err := m.Store.Pool.QueryRow(ctx, `select p.grant_id, g.enrollment_id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''),
 		`+grantAndEnrollmentLive("g", "e")+`,
+		`+airlockSessionBound+`,
 		e.kind, e.operator, e.subject, e.issuer, e.projects, c.service,
 		g.revoked_at, coalesce(g.revoked_by, ''), e.revoked_at, e.lease_expires_at, enrollment_lease_live(e.lease_expires_at), now()
 		from airlock_placeholders p
@@ -789,7 +786,7 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where p.placeholder_sha256 = $1`, placeholder.Hash(presented)).
 		Scan(&conn.GrantID, &conn.EnrollmentID, &conn.RequestID, &conn.Expires, &reason, &decidedBy,
-			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service,
+			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &sessionBound, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service,
 			&ends.revokedAt, &ends.revokedBy, &ends.enrollmentRevokedAt, &ends.leaseExpires, &ends.leaseLive, &ends.now)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AirlockConnection{}, ErrGrantNotLive
@@ -830,7 +827,52 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	if len(conn.Names) == 0 {
 		return AirlockConnection{}, ErrAirlockNoNames
 	}
+	if err := m.checkAirlockSession(ctx, set, conn, sessionBound); err != nil {
+		return AirlockConnection{}, err
+	}
 	return conn, nil
+}
+
+const airlockSessionBound = `(r.github_role_step is not null or exists (
+	select 1 from request_secrets s where s.request_id=r.id and s.airlock_kind->>'sessionBound' = 'true'))`
+
+func (m *Machine) checkAirlockSession(ctx context.Context, set *policy.Set, conn AirlockConnection, sessionBound bool) error {
+	if !sessionBound {
+		for name := range conn.Names {
+			if set.SessionPrincipal(name) != nil {
+				sessionBound = true
+				break
+			}
+		}
+	}
+	if !sessionBound {
+		return nil
+	}
+	tx, err := m.beginFenced(ctx, set, true)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var live bool
+	err = tx.QueryRow(ctx, `select `+grantAndEnrollmentLive("g", "e")+`
+		from grants g join enrollments e on e.id=g.enrollment_id
+		where g.id=$1 and g.request_id=$2 and g.enrollment_id=$3`, conn.GrantID, conn.RequestID, conn.EnrollmentID).Scan(&live)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
+		return ErrGrantNotLive
+	}
+	if err != nil {
+		return err
+	}
+	granted, err := requestedSecrets(ctx, tx, conn.RequestID)
+	if err != nil {
+		return err
+	}
+	for _, g := range granted {
+		if set.Secrets[g.name].ProfileDigest != g.profileDigest {
+			return tx.finish(ctx, m.endGrant(ctx, tx, conn.GrantID, profileChanged(set, g.name, "")))
+		}
+	}
+	return checkGitHubSessionGrant(ctx, tx, set, conn.EnrollmentID, conn.RequestID, granted)
 }
 
 // withheldOf is every name the operator of enrollment enrollmentID withheld from it.
@@ -872,7 +914,8 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 // rows tie, and the statement answers its rows in one order on every plan.
 var proxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		p.name, p.slot, p.placeholder,
-		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, c.service
+		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, c.service,
+		` + airlockSessionBound + `
 		from grants g
 		join enrollments e on e.id = g.enrollment_id
 		join requests r on r.id = g.request_id
@@ -930,6 +973,7 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 		conn              AirlockConnection
 		reason, decidedBy string
 		held              map[string]map[string]string
+		sessionBound      bool
 	}
 	var grants []*liveGrant
 	enr := enrollmentRow{ID: enrollmentID}
@@ -938,7 +982,7 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 		var name, slot, placeholder string
 		if err := rows.Scan(&row.conn.GrantID, &row.conn.RequestID, &row.conn.Expires, &row.reason, &row.decidedBy,
 			&name, &slot, &placeholder,
-			&row.conn.RuntimeID, &row.conn.SessionID, &row.conn.Operator, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service); err != nil {
+			&row.conn.RuntimeID, &row.conn.SessionID, &row.conn.Operator, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service, &row.sessionBound); err != nil {
 			return nil, err
 		}
 		if len(grants) == 0 || grants[len(grants)-1].conn.GrantID != row.conn.GrantID {
@@ -994,6 +1038,11 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 			return nil, err
 		}
 		if len(g.conn.Names) > 0 {
+			if err := m.checkAirlockSession(ctx, set, g.conn, g.sessionBound); errors.Is(err, ErrGrantNotLive) {
+				continue
+			} else if err != nil {
+				return nil, err
+			}
 			answered = append(answered, g.conn)
 		}
 	}

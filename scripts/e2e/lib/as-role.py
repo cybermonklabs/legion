@@ -21,20 +21,13 @@ executing the image's root-owned /opt/legion/bin/legion, which rules out a renam
 copy of the binary) whose argv equals the shim's own argv after its first `--`, or, when that argv
 is the install wrapper `/bin/sh -c <script> legion-plugins <agent argv...>`
 (packages/daemon/internal/runtime/sandbox/plugins.go, installArgv), the argv after the wrapper's
-four leading elements, since the wrapper's `exec "$@"` replaces its image with the agent. A
-secrets-broker pod's shim also parents an `agent-secrets renew` process and briefly a `codegraph`
-warm-up, so parentage alone is ambiguous. The agent's /proc/<pid>/environ is read for two things: to
-compare what the agent was told (LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR, LEGION_GH_PATH) with the
-values the image fixes, a difference failing the check, and for the proxy variables (below).
-
-What the prober runs and trusts is the image's, never the agent's. The agent's own code runs in its
-process (the workspace's .omp/extensions, the profile plugins), and a process can rewrite its own
-/proc/<pid>/environ in place, so no executable, search path or credential directory is taken from
-it. `legion git-credential get` and `gh` run by absolute path, root-owned under /opt/legion/bin,
-with PATH, LEGION_GH_OWNERS_DIR (the role's read-only gh Secret projection) and LEGION_GH_PATH set
-to the image's constants and a HOME that does not exist. Only the proxy variables come from the
-role's environment: TLS is verified against the root-owned CA store, so a rewritten proxy can drop a
-request and cannot answer one.
+four leading elements, since the wrapper's `exec "$@"` replaces its image with the agent.
+Parentage alone is ambiguous because the shim starts other children. The GitHub session relay must be
+another direct child of the same shim, executing the image's agent-secrets
+binary with the expected profile. Its runtime directory determines the
+configuration and socket, which are checked before stock gh runs. The agent's
+environment confirms the configuration choice but cannot supply its path or
+any API token. Git receives its separate read-only owner bundle.
 
 What goes back is facts, never values: the pid, argv[0], the argument count and a sha256 of the
 whole /proc/<pid>/cmdline (the agent runs with `--append-system-prompt <its prompt file>`, and one
@@ -54,14 +47,19 @@ import base64
 import hashlib
 import json
 import os
+import re
+import socket
+import stat
+import struct
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 
 PROBE_TIMEOUT_SECONDS = 120
 LEGION_BINARY = "/opt/legion/bin/legion"
-GH_WRAPPER = "/opt/legion/bin/gh"
+AGENT_SECRETS = "/opt/legion/bin/agent-secrets"
 REAL_GH = "/usr/local/bin/gh"
 OWNERS_DIR = "/var/run/legion/gh"
 IMAGE_PATH = ("/opt/legion/bin", "/opt/omp/bin", "/opt/codegraph/bin", "/usr/local/bin", "/usr/bin", "/bin")
@@ -156,7 +154,107 @@ def resolve_agent(proc_root):
             "expected exactly one child of worker-shim %s matching its own argv (directly, or through "
             "the install wrapper's exec), found %d (%s)" % (shim, len(matches), " ".join(sorted(matches)))
         )
+    return shim, matches[0]
+
+
+def resolve_relay(proc_root, root, shim):
+    binary = os.stat(root + AGENT_SECRETS, follow_symlinks=False)
+    legion = os.stat(root + LEGION_BINARY, follow_symlinks=False)
+    if (
+        not stat.S_ISREG(binary.st_mode)
+        or binary.st_mode & 0o022
+        or binary.st_uid != legion.st_uid
+        or (not root and binary.st_uid == os.geteuid())
+    ):
+        fail("the relay executable is not owned by the image")
+    matches = []
+    for pid in pids_of(proc_root):
+        try:
+            if parent_of(proc_root, pid) != shim:
+                continue
+            exe = os.path.join(proc_root, pid, "exe")
+            if os.readlink(exe) != AGENT_SECRETS or (not root and not os.path.samestat(os.stat(exe), binary)):
+                continue
+            argv = argv_of(read_file(proc_root, pid, "cmdline"))
+        except OSError:
+            continue
+        if (
+            argv[:3] == [os.fsencode(AGENT_SECRETS), b"github-session", b"--runtime-dir"]
+            and argv[4:] == [b"--profile", b"GITHUB_SESSION", b"--ready-fd", b"3"]
+            and re.fullmatch(rb"/tmp/legion-gh-[A-Za-z0-9]+/relay", argv[3])
+        ):
+            matches.append((pid, os.fsdecode(argv[3])))
+    if len(matches) != 1:
+        fail("expected exactly one GitHub session relay under the worker shim, found %d" % len(matches))
     return matches[0]
+
+
+def expect_private(path, mode, kind):
+    info = os.lstat(path)
+    if not kind(info.st_mode) or stat.S_IMODE(info.st_mode) != mode or info.st_uid != os.geteuid():
+        raise ValueError("unexpected session file type, mode or owner")
+
+
+def read_private(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.geteuid():
+            raise ValueError("unexpected session configuration file")
+        return handle.read(4097)
+
+
+def config_for(socket_path):
+    return (
+        "version: '1'\nhttp_unix_socket: %s\ntelemetry: disabled\nprompt: disabled\n" % json.dumps(socket_path)
+    ).encode()
+
+
+def expect_socket_peer(path, pid):
+    expect_private(path, 0o600, stat.S_ISSOCK)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(5)
+        peer.connect(path)
+        peer_pid, peer_uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    if peer_pid != int(pid) or peer_uid != os.geteuid():
+        raise ValueError("the session socket belongs to another process")
+
+
+def read_through_session(root, relay_pid, relay_dir, repo, env):
+    agent_dir = os.path.dirname(relay_dir)
+    socket_path = relay_dir + "/github.sock"
+    try:
+        for directory in (agent_dir, relay_dir):
+            expect_private(root + directory, 0o700, stat.S_ISDIR)
+            if read_private(root + directory + "/config.yml") != config_for(socket_path):
+                raise ValueError("configuration did not name exactly the shim's socket")
+        hosts = read_private(root + relay_dir + "/hosts.yml")
+        if not re.fullmatch(
+            rb"github\.com:\n    user: x-access-token\n    oauth_token: github-session-[A-Z2-7]{26}\n", hosts
+        ) or read_private(root + agent_dir + "/hosts.yml") != hosts:
+            raise ValueError("the agent and relay do not hold the same session marker")
+        expect_socket_peer(root + socket_path, relay_pid)
+        # Use the verified bytes, not the agent's mutable config. With the socket
+        # fixed in this copy even a missing relay cannot cause a direct API call.
+        with tempfile.TemporaryDirectory(prefix="legion-gh-probe-", dir="/tmp") as snapshot:
+            for name, body in (("config.yml", config_for(root + socket_path)), ("hosts.yml", hosts)):
+                with open(os.path.join(snapshot, name), "xb") as handle:
+                    os.fchmod(handle.fileno(), 0o600)
+                    handle.write(body)
+            api_env = {
+                "HOME": env["HOME"],
+                "PATH": env["PATH"],
+                "GH_CONFIG_DIR": snapshot,
+                "GH_NO_UPDATE_NOTIFIER": "1",
+            }
+            result = run([root + REAL_GH, "api", "repos/" + repo, "--jq", ".full_name"], api_env)
+        expect_socket_peer(root + socket_path, relay_pid)
+    except (OSError, ValueError):
+        fail("could not verify the shim's GitHub session")
+    # The relay's error or an unexpected reply is not safe evidence text.
+    if result["status"] != 0 or result["output"].lower() != repo.lower():
+        return {"status": result["status"] or 1, "output": "GitHub session did not return the requested repository"}
+    return {"status": 0, "output": repo}
 
 
 def environment_of(proc_root, pid):
@@ -187,18 +285,14 @@ def run(argv, env, stdin=None):
 
 
 def trusted_environment(root, environ, owner):
-    """The environment `legion git-credential` and `gh` run under, and whose proxy the GitHub
-    requests use: the image's own constants, with GH_CONFIG_DIR at the issue owner's directory,
-    never values read from the agent's environment, which its own code can rewrite in place. Only
-    the proxy variables come from the role's environment: TLS is verified against the root-owned CA
-    store, so a rewritten proxy can drop a request and cannot answer one."""
+    """The separate Git helper gets the image's owner bundle and only proxy
+    routing from the agent; requests still verify TLS against the image CA."""
     owners_dir = root + OWNERS_DIR
     env = {
         "HOME": "/nonexistent",
         "PATH": ":".join(root + directory for directory in IMAGE_PATH),
         "LEGION_GH_OWNERS_DIR": owners_dir,
-        "LEGION_GH_PATH": root + REAL_GH,
-        "GH_CONFIG_DIR": owners_dir + "/" + owner,
+        "LEGION_GIT_CREDENTIAL_CONFIG_DIR": owners_dir + "/" + owner,
     }
     for name in ("https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"):
         if name in environ:
@@ -263,19 +357,22 @@ def main():
         fail("usage: as-role.py <proc root> <T repo> <O repo> <O owner> <GitHub base URL> <trusted root>")
     proc_root, t_repo, o_repo, o_owner, base_url, root = sys.argv[1:]
 
-    pid = resolve_agent(proc_root)
+    shim, pid = resolve_agent(proc_root)
+    relay_pid, relay_dir = resolve_relay(proc_root, root, shim)
     cmdline = read_file(proc_root, pid, "cmdline")
     argv = argv_of(cmdline)
     environ = environment_of(proc_root, pid)
 
-
-
     env_match = (
         environ.get("LEGION_GH_OWNERS_DIR") == OWNERS_DIR
-        and environ.get("GH_CONFIG_DIR") == OWNERS_DIR + "/" + o_owner
+        and environ.get("GH_CONFIG_DIR") == os.path.dirname(relay_dir)
+        and environ.get("LEGION_GIT_CREDENTIAL_CONFIG_DIR") == OWNERS_DIR + "/" + o_owner
         and environ.get("LEGION_GH_PATH") == REAL_GH
     )
+    if not env_match:
+        fail("agent environment does not match the shim's GitHub session and Git credential bundle")
     env = trusted_environment(root, environ, o_owner)
+    github_read = read_through_session(root, relay_pid, relay_dir, t_repo, env)
 
     print(
         json.dumps(
@@ -285,7 +382,7 @@ def main():
                 "argc": len(argv),
                 "sha256": hashlib.sha256(cmdline).hexdigest(),
                 "env_match": env_match,
-                "read": run([root + GH_WRAPPER, "api", "repos/" + t_repo, "--jq", ".full_name"], env),
+                "read": github_read,
                 "push_o": advertisement_of(root, base_url, o_repo, env),
                 "push_t": advertisement_of(root, base_url, t_repo, env),
             }

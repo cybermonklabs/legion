@@ -65,7 +65,7 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
 	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0), c.wake_place,
-	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, '')`
+	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), c.github_role_ends`
 
 const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
@@ -736,6 +736,13 @@ func (s *Store) ShownClaimsPage(ctx context.Context, project, dispatchProject st
 	return claims, false, nil
 }
 
+// RetiredClaimsWithGitHubRoleEnds reads stopped claims that still owe Cipher an end.
+// It is a boot read, separate from the recurring live-claim sweep.
+func (s *Store) RetiredClaimsWithGitHubRoleEnds(ctx context.Context, project string) ([]supervise.Claim, error) {
+	return s.readClaimsOnly(ctx, "read retired claims that still owe Cipher a GitHub role end",
+		" where c.project = $1 and c.retired and jsonb_array_length(c.github_role_ends) > 0", project)
+}
+
 func (s *Store) LiveClaims(ctx context.Context, project string) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, "read the live claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
 		return s.LiveClaimsTx(ctx, tx, project)
@@ -1207,6 +1214,16 @@ func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryI
 		if err != nil {
 			return fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, err)
 		}
+		for _, end := range c.GitHubRoleEnds {
+			if end.Step == deliveryID && end.Enrollment != "" {
+				if _, err := tx.Exec(ctx, `update claims
+					set github_role_ends = coalesce(github_role_ends, '[]'::jsonb) || jsonb_build_array($2::jsonb)
+					where token = $1`, string(c.Token), end); err != nil {
+					return fmt.Errorf("record the GitHub role end for %s: %w", deliveryID, err)
+				}
+				break
+			}
+		}
 		if completion := c.CompletionWrite; completion.Revision != 0 &&
 			(assignmentID != deliveryID || uint64(completion.Revision) != uint64(assignmentRevision) ||
 				issueGeneration < 0 || completion.Generation != uint64(issueGeneration) ||
@@ -1218,6 +1235,35 @@ func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryI
 		}
 		return releaseKeptDecisions(ctx, tx, c.Token, deliveryID)
 	})
+}
+
+// ClearGitHubRoleEnd acknowledges only the settled enrollment and step. It never
+// writes a claim snapshot that another decision may have replaced.
+func (s *Store) ClearGitHubRoleEnd(ctx context.Context, token claim.Token, end supervise.GitHubRoleEnd) error {
+	_, err := s.pool.Exec(ctx, `update claims c
+		set github_role_ends = (select jsonb_agg(item order by position)
+			from jsonb_array_elements(c.github_role_ends) with ordinality as held(item, position)
+			where item <> $2::jsonb)
+		where c.token = $1 and c.github_role_ends @> jsonb_build_array($2::jsonb)`, string(token), end)
+	return err
+}
+
+// PendingTmuxStops returns exact locators retained by claim writes that end
+// their pane before the runtime has confirmed its stop.
+func (s *Store) PendingTmuxStops(ctx context.Context, project string) ([]runtime.Locator, error) {
+	rows, err := s.pool.Query(ctx, `select locator from pending_tmux_stops
+		where project = $1 order by enrollment_id`, project)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[runtime.Locator])
+}
+
+// ClearPendingTmuxStop acknowledges only the exact locator that was stopped.
+func (s *Store) ClearPendingTmuxStop(ctx context.Context, loc runtime.Locator) error {
+	_, err := s.pool.Exec(ctx, `delete from pending_tmux_stops
+		where enrollment_id = $1 and locator = $2::jsonb`, loc.GitHubEnrollmentID, loc)
+	return err
 }
 
 func (s *Store) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
@@ -1386,7 +1432,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
 		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &pluginContractFloor,
-		&ownerStep, &promptReason)
+		&ownerStep, &promptReason, &c.GitHubRoleEnds)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}

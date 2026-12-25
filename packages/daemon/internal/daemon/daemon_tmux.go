@@ -2,19 +2,31 @@ package daemon
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/cipherclient"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
+	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
@@ -113,7 +125,18 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 			}
 			return state
 		}
-		p.newRuntime = tmuxRuntime(cfg, p, launchers, providerEnvDir, dispatchTokenFile, reads, log, o.paneLegion)
+		broker, binary, keepLogin, err := tmuxGitHubBroker(cfg, reads, log)
+		if err != nil {
+			return err
+		}
+		var githubSession *tmux.GitHubSession
+		if broker != nil {
+			githubSession = &tmux.GitHubSession{
+				Enroll: broker.EnrollTmux, Revoke: broker.Revoke, BrokerURL: broker.URL, Binary: binary,
+			}
+			p.secretsEnroller = brokerEnroller{client: broker}
+		}
+		p.newRuntime = tmuxRuntime(cfg, p, launchers, providerEnvDir, dispatchTokenFile, reads, githubSession, keepLogin, log, o.paneLegion)
 	}
 	if reads.pane != nil && p.gate != nil {
 		gate := p.gate
@@ -191,13 +214,17 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 	return nil
 }
 
-func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, log *slog.Logger, paneLegion string) runtimeFactory {
+func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, githubSession *tmux.GitHubSession, keepLogin func(context.Context), log *slog.Logger, paneLegion string) runtimeFactory {
 	project, served, installed, left, launchGate := p.project, p.repositories.servesRepository, p.installed, p.left, p.launchGate
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 		_ func() bool) (runtime.Runtime, error) {
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log, paneLegion)
 		opts.StreamAddress, opts.Conns, opts.LaunchGate = streamAddress, listener, launchGate
+		opts.GitHubSession = githubSession
+		if githubSession != nil {
+			opts.GH = reads.tools["gh"]
+		}
 		if tokens != nil {
 			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, roleApps, log), reads.tools["gh"]
 			opts.ControllerCredential = appauth.ControllerCredential(tokens, served, cfg.RepositoryRenames, installed, left, log)
@@ -215,8 +242,122 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 		if len(removed) > 0 {
 			log.Info("tmux runtime: removed variables the pane environment does not carry", "removed", removed)
 		}
+		if keepLogin != nil {
+			go keepLogin(ctx)
+		}
 		return rt, nil
 	}
+}
+
+const tmuxGitHubBrokerURLVar = "LEGION_TMUX_GITHUB_BROKER_URL"
+
+func tmuxGitHubBroker(cfg config.Config, reads tmuxReads, log *slog.Logger) (*cipher.Client, string, func(context.Context), error) {
+	getenv := func(name string) string {
+		value, _ := envValue(reads.environ, name)
+		return value
+	}
+	origin := strings.TrimSpace(getenv(tmuxGitHubBrokerURLVar))
+	if origin == "" {
+		return nil, "", nil, nil
+	}
+	broker := cipheraddr.New(strings.TrimSuffix(origin, "/"))
+	address, err := url.Parse(broker.Raw())
+	if err != nil || !broker.Clean() || address.Scheme != "https" || address.Hostname() == "" ||
+		address.Path != "" || strings.ContainsAny(origin, "?#") {
+		return nil, "", nil, errors.New(tmuxGitHubBrokerURLVar + " must be an HTTPS origin without credentials")
+	}
+	switch getenv(cipherclient.IdentityVar) {
+	case cipherclient.IdentityMetadata, cipherclient.IdentityPool:
+	default:
+		return nil, "", nil, errors.New("tmux GitHub enrollment requires a daemon machine identity (AGENT_SECRETS_MACHINE_IDENTITY)")
+	}
+	identity, err := cipherclient.MachineIdentity(getenv)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	if identity == nil {
+		return nil, "", nil, errors.New("tmux GitHub enrollment found no daemon machine identity")
+	}
+	binary, err := ToolPastLauncher(getenv("PATH"), cfg.StateDir, "agent-secrets")
+	if err != nil {
+		return nil, "", nil, err
+	}
+	if binary == "" {
+		return nil, "", nil, errors.New("tmux GitHub enrollment requires agent-secrets on the daemon PATH")
+	}
+	key, err := tmuxLauncherKey(filepath.Join(cfg.StateDir, "tmux-github-launcher.pem"))
+	if err != nil {
+		return nil, "", nil, err
+	}
+	pin, err := cipher.PublicKeyThumbprint(&key.PublicKey)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	log.Info("legion daemon: pin the tmux launcher key in Cipher", "BROKER_TMUX_LAUNCHER_THUMBPRINT", pin)
+	httpClient := secretsBrokerClient()
+	trade, err := cipherclient.New(cipherclient.Config{
+		BrokerURL: broker, Key: key, Subject: identity, Session: dispatch.DaemonSession(cfg.Project),
+		HTTP: httpClient, Log: log,
+	})
+	if err != nil {
+		return nil, "", nil, err
+	}
+	client := &cipher.Client{URL: broker.Raw(), HTTP: httpClient, Log: log}
+	client.MachineLauncher = func(ctx context.Context) (string, *ecdsa.PrivateKey, error) {
+		token, err := trade.Token(ctx)
+		if err != nil {
+			return "", nil, err
+		}
+		return token.CredentialID, key, nil
+	}
+	keepLogin := func(ctx context.Context) {
+		if err := trade.Run(ctx, func(context.Context, *cipherclient.Token) error { return nil }); err != nil && ctx.Err() == nil {
+			log.Error("tmux GitHub launcher login stopped", "error", err)
+		}
+	}
+	return client, binary, keepLogin, nil
+}
+
+func tmuxLauncherKey(path string) (*ecdsa.PrivateKey, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return nil, err
+		}
+		der, err := x509.MarshalECPrivateKey(key)
+		if err != nil {
+			return nil, err
+		}
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		writeErr := pem.Encode(file, &pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
+		if err := errors.Join(writeErr, file.Sync(), file.Close()); err != nil {
+			return nil, err
+		}
+		return key, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		return nil, errors.New("unsafe tmux GitHub launcher key file")
+	}
+	encoded, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	block, rest := pem.Decode(encoded)
+	if block == nil || block.Type != "EC PRIVATE KEY" || len(rest) != 0 {
+		return nil, errors.New("invalid tmux GitHub launcher key file")
+	}
+	key, err := x509.ParseECPrivateKey(block.Bytes)
+	if err != nil || key.Curve != elliptic.P256() {
+		return nil, errors.New("invalid tmux GitHub launcher key")
+	}
+	return key, nil
 }
 
 func claimRepository(issueOf func(context.Context, claim.Token) (string, error),

@@ -1611,7 +1611,7 @@ sleep() { open_gate; command sleep 0.05; }`;
       { mode: "--bind", source: `${run}/cwd`, dest: `${run}/cwd` },
       { mode: "--bind", source: `${run}/home`, dest: `${run}/home` },
       { mode: "--bind", source: `${run}/sessions`, dest: `${run}/home/.omp/sessions` },
-      ro(`${work}/commands/0123456789abcdef/gh`, "/opt/legion/bin/gh"),
+      ro(`${work}/commands/0123456789abcdef/gh`, "/usr/local/bin/gh"),
       ro(`${work}/commands/0123456789abcdef/bun`, "/opt/legion/bin/bun"),
       ro(`${profile}/pi-envoy`),
       ro(`${profile}/pi-legion`),

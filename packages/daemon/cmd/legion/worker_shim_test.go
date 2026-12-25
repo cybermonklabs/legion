@@ -220,7 +220,7 @@ func acceptShimHello(ln net.Listener, token string) error {
 	if err != nil {
 		return err
 	}
-	if frame, err := shimwire.Decode(line); err != nil || frame != (shimwire.Hello2{BootToken: token, ModelTotals: true}) {
+	if frame, err := shimwire.Decode(line); err != nil || frame != (shimwire.Hello2{BootToken: token, ModelTotals: true, GitHubRoleStep: true}) {
 		return errors.New("the first frame was " + string(line))
 	}
 	return shimwire.NewWriter(conn).WriteFrame(shimwire.HelloAck{})

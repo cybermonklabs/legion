@@ -117,6 +117,19 @@ func (r *transportRig) kept(t *testing.T) bool {
 	return r.keptAt(t, r.guard.visibilityCachePath(theRepo)) || r.keptAt(t, r.guard.privateVisibilityCachePath(theRepo))
 }
 
+func TestSocketVisibilityNeverUsesGitCredentialsForDirectAPI(t *testing.T) {
+	t.Parallel()
+	rig := newTransportRig(t, ghTLSTimeout, noGraphQL, curlAnswers("private"), answersTheRefs)
+	rig.guard.opts.NoDirectGitHub = true
+	got, err := rig.guard.Visibility(bound(t), theRepo)
+	if err != nil || got != Public {
+		t.Errorf("lost socket returned %q, %v; the anonymous Git read establishes public only", got, err)
+	}
+	if rest, gql, curl, git := rig.runs(t); rest != 1 || gql != 0 || curl != 0 || git != 1 {
+		t.Errorf("lost socket ran gh=%d graphql=%d curl=%d git=%d; want 1, 0, 0, 1", rest, gql, curl, git)
+	}
+}
+
 func TestVisibilityAfterAGhTransportFailureIsReadThroughCurl(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

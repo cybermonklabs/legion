@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,15 +27,20 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const (
-	githubSessionForm   = "github-session"
-	githubSessionSocket = "github.sock"
-	githubSessionAPI    = "api.github.com"
-	githubSessionReason = "Read GitHub CI status and logs through the session socket"
+	githubSessionForm    = "github-session"
+	githubSessionSocket  = "github.sock"
+	githubSessionAPI     = "api.github.com"
+	githubSessionUploads = "uploads.github.com"
+	githubSessionAlias   = "GITHUB_SESSION"
+	githubSessionReason  = "Use GitHub through the session socket"
+	githubPilotReason    = "Read GitHub CI status and logs through the session socket"
 )
 
 type pilotGrantDecisionError string
@@ -44,8 +50,15 @@ func (e pilotGrantDecisionError) Error() string { return string(e) }
 func cmdGitHubSession(args []string, stderr io.Writer, ancestorOwner func(path string, uid int) int) int {
 	flags := newFlagSet(githubSessionForm, stderr)
 	dir := flags.String("runtime-dir", "", "absolute path to an empty 0700 directory owned by this user")
-	profile := flags.String("profile", "", "the launcher's read-only GitHub profile")
-	target := flags.String("target", "", "the profile's one approved GitHub OWNER/REPO")
+	profile := flags.String("profile", "", "the launcher's approved GitHub App profile")
+	var target string
+	flags.Func("target", "optional OWNER/REPO for the read-only pilot", func(value string) error {
+		if strings.Count(value, "/") != 1 {
+			return errors.New("the pilot target must be OWNER/REPO")
+		}
+		target = value
+		return nil
+	})
 	readyFD := flags.Int("ready-fd", -1, "inherited pipe descriptor (at least 3); receives ready and a newline, then closes")
 	if err := flags.Parse(args); err != nil {
 		return exitUsage(err)
@@ -53,18 +66,22 @@ func cmdGitHubSession(args []string, stderr io.Writer, ancestorOwner func(path s
 	report := func(err error) {
 		fmt.Fprintf(stderr, "agent-secrets github-session: %s\n", redact.OneLine(err.Error()))
 	}
-	if flags.NArg() != 0 || *profile == "" || strings.Contains(*profile, "=") || strings.Count(*target, "/") != 1 || *readyFD < 3 {
-		report(errors.New("--runtime-dir, --profile, --target OWNER/REPO and --ready-fd are required"))
+	if flags.NArg() != 0 || *dir == "" || *profile == "" || strings.Contains(*profile, "=") || *readyFD < 3 {
+		report(errors.New("--runtime-dir, --profile and --ready-fd are required"))
 		return exitUsageError
 	}
 	if _, err := parseNameArgs([]string{*profile}); err != nil {
 		report(err)
 		return exitUsageError
 	}
-	locations, err := record.TargetLocations([]string{*profile}, []string{*target})
-	if err != nil {
-		report(err)
-		return exitUsageError
+	var locations []string
+	if target != "" {
+		var err error
+		locations, err = record.TargetLocations([]string{*profile}, []string{target})
+		if err != nil {
+			report(err)
+			return exitUsageError
+		}
 	}
 	root, err := openGitHubSessionDir(*dir, ancestorOwner)
 	if err != nil {
@@ -103,8 +120,13 @@ func cmdGitHubSession(args []string, stderr io.Writer, ancestorOwner func(path s
 		return exitUsageError
 	}
 	var signer Signer
-	if dir := os.Getenv("AGENT_SECRETS_KEY_DIR"); dir != "" {
-		if _, signer, err = keyDirSource(dir).build(startup); err != nil {
+	keyDir := os.Getenv("AGENT_SECRETS_KEY_DIR")
+	if *profile == githubSessionAlias && !filepath.IsAbs(keyDir) {
+		report(errors.New("the role socket needs an absolute AGENT_SECRETS_KEY_DIR from its launch"))
+		return 1
+	}
+	if keyDir != "" {
+		if _, signer, err = keyDirSource(keyDir).build(startup); err != nil {
 			report(err)
 			return 1
 		}
@@ -122,6 +144,13 @@ func cmdGitHubSession(args []string, stderr io.Writer, ancestorOwner func(path s
 	}
 	grant, err := acquire(startup, "")
 	if err != nil {
+		var refusal *apiError
+		if *profile == githubSessionAlias && target == "" && errors.As(err, &refusal) &&
+			refusal.Status == http.StatusForbidden && refusal.Code == "GITHUB_SESSION_PROFILE_ABSENT" {
+			if _, writeErr := io.WriteString(ready, "unconfigured\n"); writeErr != nil {
+				report(writeErr)
+			}
+		}
 		report(err)
 		return 1
 	}
@@ -132,37 +161,89 @@ type githubSessionGrant struct {
 	id      string
 	expires *time.Time
 	airlock *AirlockRelease
+	uploads bool
+	pilot   bool
 }
 
 func githubSessionRelease(ctx context.Context, c *client, signer Signer, name string, locations []string, replaces string) (githubSessionGrant, error) {
 	var grant githubSessionGrant
-	result, _, err := c.createRequest(ctx, signer, []string{name}, githubSessionReason, nil, requestSessionID(), locations, replaces)
+	pilot := len(locations) != 0
+	reason := githubSessionReason
+	if pilot {
+		reason = githubPilotReason
+	}
+	result, _, err := c.createRequest(ctx, signer, []string{name}, reason, nil, requestSessionID(), locations, replaces)
 	if err != nil {
-		return grant, fmt.Errorf("request the pilot grant: %w", err)
+		return grant, fmt.Errorf("request the GitHub session grant: %w", err)
 	}
 	if result.State != "granted" || result.GrantID == nil || !brokerIDShape.MatchString(*result.GrantID) {
 		return grant, pilotGrantDecisionError(pilotGrantDecisionWords(c.baseURL, result))
 	}
-	values, err := c.GrantValues(ctx, signer, *result.GrantID, releaseCall{Command: []string{"agent-secrets", githubSessionForm}, Reason: githubSessionReason})
+	values, err := c.GrantValues(ctx, signer, *result.GrantID, releaseCall{Command: []string{"agent-secrets", githubSessionForm}, Reason: reason})
 	if err != nil {
-		return grant, fmt.Errorf("release the pilot grant: %w", err)
+		return grant, fmt.Errorf("release the GitHub session grant: %w", err)
 	}
 	if !slices.Equal(values.Locations, locations) {
-		return grant, errors.New("the pilot grant release does not match --target")
+		return grant, errors.New("the GitHub session grant release does not match the requested scope")
 	}
 	if values.Airlock == nil || len(values.Values) != 0 || len(values.Airlock.Names) != 1 {
-		return grant, errors.New("the pilot requires one Airlock binding and no released credential")
+		return grant, errors.New("the GitHub session requires one Airlock binding and no released credential")
 	}
-	held := values.Airlock.Names[name]
-	if !placeholder.Whole(held.Value, placeholder.Prefix) || held.Value != values.Airlock.ProxyPassword ||
-		len(held.Slots) != 1 || held.Slots["value"] != held.Value ||
-		!slices.Equal(held.Hosts, []string{githubSessionAPI}) {
-		return grant, errors.New("the Airlock release is not a single token placeholder")
+	var held AirlockName
+	for released, binding := range values.Airlock.Names {
+		if !githubSessionReleaseNameOK(name, released, pilot, result.Secrets) {
+			return grant, errors.New("the Airlock release does not bind the requested GitHub profile")
+		}
+		held = binding
+	}
+	password := values.Airlock.ProxyPassword
+	uploads := !pilot && slices.Equal(held.Hosts, []string{githubSessionAPI, githubSessionUploads})
+	if !(uploads || slices.Equal(held.Hosts, []string{githubSessionAPI})) || !placeholder.Whole(password, placeholder.Prefix) {
+		return grant, errors.New("the Airlock release does not bind the requested GitHub profile")
+	}
+	if pilot {
+		if held.Value != password || len(held.Slots) != 1 || held.Slots["value"] != password {
+			return grant, errors.New("the pilot requires a single token placeholder")
+		}
+	} else if !githubSessionInstallationBinding(held, password) {
+		return grant, errors.New("the GitHub session requires Airlock installation placeholders")
 	}
 	if values.ExpiresAt != nil && !time.Now().Before(*values.ExpiresAt) {
-		return grant, errors.New("the pilot grant has already expired")
+		return grant, errors.New("the GitHub session grant has already expired")
 	}
-	return githubSessionGrant{id: *result.GrantID, expires: values.ExpiresAt, airlock: values.Airlock}, nil
+	return githubSessionGrant{id: *result.GrantID, expires: values.ExpiresAt, airlock: values.Airlock, pilot: pilot, uploads: uploads}, nil
+}
+
+func githubSessionReleaseNameOK(requested, released string, pilot bool, decisions []SecretDecision) bool {
+	if requested != githubSessionAlias {
+		return released == requested
+	}
+	return !pilot && released != "" && released != requested && len(decisions) == 1 &&
+		decisions[0].Decision == "automatic" && decisions[0].Name == released
+}
+
+func githubSessionInstallationBinding(held AirlockName, password string) bool {
+	var value struct {
+		Installations map[string]struct {
+			Token string `json:"token"`
+		} `json:"installations"`
+	}
+	if json.Unmarshal([]byte(held.Value), &value) != nil || len(value.Installations) != len(held.Slots) {
+		return false
+	}
+	foundPassword := false
+	seen := make(map[string]struct{}, len(value.Installations))
+	for owner, installation := range value.Installations {
+		token := installation.Token
+		slot := "github:" + fold.ASCII(owner)
+		_, duplicate := seen[slot]
+		if owner == "" || duplicate || !placeholder.Whole(token, placeholder.Prefix) || held.Slots[slot] != token {
+			return false
+		}
+		seen[slot] = struct{}{}
+		foundPassword = foundPassword || token == password
+	}
+	return foundPassword
 }
 
 func openGitHubSessionDir(dir string, ancestorOwner func(path string, uid int) int) (*os.Root, error) {
@@ -233,7 +314,7 @@ func (g githubSessionGrant) route(sentinel string, redirects *githubSessionRedir
 	proxyURL, err := url.Parse(proxy)
 	if err != nil || proxyURL.Scheme != "http" && proxyURL.Scheme != "https" ||
 		proxyURL.Path != "" || proxyURL.RawQuery != "" || proxyURL.Fragment != "" {
-		return nil, errors.New("the pilot requires an HTTP or HTTPS CONNECT Airlock proxy URL")
+		return nil, errors.New("the GitHub session requires an HTTP or HTTPS CONNECT Airlock proxy URL")
 	}
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM([]byte(g.airlock.CACertificate)) {
@@ -242,7 +323,7 @@ func (g githubSessionGrant) route(sentinel string, redirects *githubSessionRedir
 	api := githubSessionTransport(proxyURL, roots)
 	download := githubSessionTransport(proxyURL, nil)
 	return &githubSessionRoute{
-		Handler: newGitHubSessionRelay(sentinel, g.airlock.ProxyPassword, api, download, redirects, stderr),
+		Handler: newGitHubSessionRelay(sentinel, g.airlock.ProxyPassword, g.pilot, g.uploads, api, download, redirects, stderr),
 		expires: g.expires,
 		close: func() {
 			api.CloseIdleConnections()
@@ -268,14 +349,14 @@ func serveGitHubSession(ctx, startup context.Context, endStartup context.CancelF
 	socket := filepath.Join(dir, githubSessionSocket)
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
-		report(fmt.Errorf("listen on the pilot socket: %w", redact.File(err)))
+		report(fmt.Errorf("listen on the GitHub session socket: %w", redact.File(err)))
 		return 1
 	}
 	defer listener.Close()
 	listener.SetUnlinkOnClose(false)
 	defer root.Remove(githubSessionSocket)
 	if err := root.Chmod(githubSessionSocket, 0600); err != nil {
-		report(fmt.Errorf("set the pilot socket permissions: %w", redact.File(err)))
+		report(fmt.Errorf("set the GitHub session socket permissions: %w", redact.File(err)))
 		return 1
 	}
 	files := []struct{ name, data string }{
@@ -299,7 +380,7 @@ func serveGitHubSession(ctx, startup context.Context, endStartup context.CancelF
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			current := active.Load()
 			if current.expires != nil && !time.Now().Before(*current.expires) {
-				http.Error(w, "the pilot grant expired", http.StatusServiceUnavailable)
+				http.Error(w, "the GitHub session grant expired", http.StatusServiceUnavailable)
 				return
 			}
 			current.ServeHTTP(w, r)
@@ -322,7 +403,7 @@ func serveGitHubSession(ctx, startup context.Context, endStartup context.CancelF
 		return 0
 	}
 	if startup.Err() != nil {
-		report(errors.New("pilot startup deadline elapsed before readiness"))
+		report(errors.New("GitHub session startup deadline elapsed before readiness"))
 		return 1
 	}
 	if _, err := io.WriteString(ready, "ready\n"); err != nil {
@@ -355,7 +436,7 @@ func renewGitHubSession(ctx context.Context, grant githubSessionGrant, acquire f
 		if grant.expires != nil {
 			remaining := time.Until(*grant.expires)
 			if remaining <= 0 {
-				return errors.New("the pilot grant expired before a live successor was available")
+				return errors.New("the GitHub session grant expired before a live successor was available")
 			}
 			if delay == 0 {
 				delay = max(remaining/2, 250*time.Millisecond)
@@ -373,11 +454,11 @@ func renewGitHubSession(ctx context.Context, grant githubSessionGrant, acquire f
 			if timer != nil {
 				timer.Stop()
 			}
-			return fmt.Errorf("serve the pilot socket: %w", err)
+			return fmt.Errorf("serve the GitHub session socket: %w", err)
 		case <-due:
 		}
 		if !time.Now().Before(*grant.expires) {
-			return errors.New("the pilot grant expired before a live successor was available")
+			return errors.New("the GitHub session grant expired before a live successor was available")
 		}
 		renewal, end := context.WithDeadline(ctx, minTime(*grant.expires, time.Now().Add(20*time.Second)))
 		next, err := acquire(renewal, grant.id)
@@ -386,7 +467,7 @@ func renewGitHubSession(ctx context.Context, grant githubSessionGrant, acquire f
 			return nil
 		}
 		if pilotSuccessorRefusedForGood(err) {
-			return fmt.Errorf("the broker refused the pilot grant successor: %w", err)
+			return fmt.Errorf("the broker refused the GitHub session grant successor: %w", err)
 		}
 		if err == nil && (next.id == grant.id || next.expires != nil && !next.expires.After(*grant.expires)) {
 			err = errors.New("the broker did not return a later successor")
@@ -395,7 +476,7 @@ func renewGitHubSession(ctx context.Context, grant githubSessionGrant, acquire f
 			err = install(next)
 		}
 		if err != nil {
-			fmt.Fprintln(stderr, "agent-secrets github-session: could not renew the pilot grant; keeping the current grant until its deadline")
+			fmt.Fprintln(stderr, "agent-secrets github-session: could not renew the GitHub session grant; keeping the current grant until its deadline")
 			delay = 30 * time.Second
 			continue
 		}
@@ -496,21 +577,27 @@ func githubSessionDownload(u *url.URL) bool {
 		(strings.HasSuffix(u.Host, ".actions.githubusercontent.com") || strings.HasSuffix(u.Host, ".blob.core.windows.net"))
 }
 
-func newGitHubSessionRelay(sentinel, token string, api, download http.RoundTripper, redirects *githubSessionRedirects, stderr io.Writer) http.Handler {
+func newGitHubSessionRelay(sentinel, token string, pilot, uploads bool, api, download http.RoundTripper, redirects *githubSessionRedirects, stderr io.Writer) http.Handler {
+	repositoryHeader := http.CanonicalHeaderKey(proxyrules.CipherRepositoryHeader)
 	proxy := func(transport http.RoundTripper, auth string) *httputil.ReverseProxy {
 		return &httputil.ReverseProxy{
 			Transport: transport,
 			ErrorLog:  log.New(io.Discard, "", 0),
 			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
-				fmt.Fprintln(stderr, "agent-secrets github-session: upstream unavailable or pilot grant no longer live")
-				http.Error(w, "upstream unavailable or pilot grant no longer live", http.StatusBadGateway)
+				fmt.Fprintln(stderr, "agent-secrets github-session: upstream unavailable or GitHub session grant no longer live")
+				http.Error(w, "upstream unavailable or GitHub session grant no longer live", http.StatusBadGateway)
 			},
 			Rewrite: func(p *httputil.ProxyRequest) {
 				p.Out.URL.Scheme, p.Out.URL.Host = "https", p.In.Host
 				p.Out.URL.RawQuery = p.In.URL.RawQuery
+				p.Out.Trailer = nil
 				for header := range p.Out.Header {
 					switch header {
 					case "Accept", "Accept-Encoding", "User-Agent", "X-Github-Api-Version", "Range", "If-Range", "If-None-Match", "If-Modified-Since", "Cache-Control":
+					case "Content-Type", "Content-Encoding", "If-Match", "If-Unmodified-Since", repositoryHeader:
+						if auth == "" || pilot {
+							delete(p.Out.Header, header)
+						}
 					default:
 						delete(p.Out.Header, header)
 					}
@@ -521,40 +608,60 @@ func newGitHubSessionRelay(sentinel, token string, api, download http.RoundTripp
 			},
 			ModifyResponse: func(res *http.Response) error {
 				if res.StatusCode == http.StatusProxyAuthRequired {
-					fmt.Fprintln(stderr, "agent-secrets github-session: the broker refused the pilot grant")
+					fmt.Fprintln(stderr, "agent-secrets github-session: the broker refused the GitHub session grant")
 				}
-				if auth == "" || res.StatusCode < 300 || res.StatusCode >= 400 {
+				if res.StatusCode == http.StatusSwitchingProtocols {
+					return errors.New("the GitHub session does not permit upgrades")
+				}
+				locations := res.Header.Values("Location")
+				if res.StatusCode < 300 || res.StatusCode >= 400 || len(locations) == 0 {
 					return nil
 				}
-				if location, err := res.Location(); err == nil && githubSessionDownload(location) {
-					redirects.record(location)
+				if auth != "" && len(locations) == 1 {
+					if location, err := res.Location(); err == nil {
+						switch {
+						case location.Scheme == "https" && location.User == nil &&
+							(location.Host == githubSessionAPI || uploads && location.Host == githubSessionUploads):
+							return nil
+						case githubSessionDownload(location):
+							redirects.record(location)
+							return nil
+						}
+					}
 				}
-				return nil
+				return errors.New("the GitHub session does not relay this redirect destination")
 			},
 		}
 	}
 	apiProxy, downloadProxy := proxy(api, token), proxy(download, "")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		bound := r.Host == githubSessionAPI || uploads && r.Host == githubSessionUploads
+		readOnly := pilot || !bound
+		if readOnly && r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
-			http.Error(w, "only GET and HEAD are permitted in the pilot", http.StatusMethodNotAllowed)
+			http.Error(w, "only GET and HEAD are permitted", http.StatusMethodNotAllowed)
 			return
 		}
-		if r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.URL.IsAbs() || r.URL.Host != "" || r.Header.Get("Upgrade") != "" {
-			http.Error(w, "an origin-form read without a body or upgrade is required", http.StatusBadRequest)
+		if r.Method == http.MethodConnect || r.Method == http.MethodTrace || !strings.HasPrefix(r.RequestURI, "/") ||
+			r.URL.IsAbs() || r.URL.Host != "" || len(r.Header.Values("Upgrade")) != 0 {
+			http.Error(w, "an origin-form request without a tunnel or upgrade is required", http.StatusBadRequest)
+			return
+		}
+		if readOnly && (r.ContentLength != 0 || len(r.TransferEncoding) != 0) {
+			http.Error(w, "a read without a body is required", http.StatusBadRequest)
 			return
 		}
 		auth := r.Header.Values("Authorization")
 		matches := len(auth) == 1 && (auth[0] == "token "+sentinel || auth[0] == "Bearer "+sentinel)
 		switch {
-		case r.Host == githubSessionAPI && matches:
+		case bound && matches:
 			apiProxy.ServeHTTP(w, r)
-		case r.Host == githubSessionAPI || len(auth) > 0 && !matches:
-			http.Error(w, "the pilot accepts only its session sentinel", http.StatusForbidden)
+		case bound || len(auth) > 0 && !matches:
+			http.Error(w, "the GitHub session accepts only its sentinel", http.StatusForbidden)
 		case redirects.permits(r):
 			downloadProxy.ServeHTTP(w, r)
 		default:
-			http.Error(w, "the pilot does not relay this destination", http.StatusForbidden)
+			http.Error(w, "the GitHub session does not relay this destination", http.StatusForbidden)
 		}
 	})
 }

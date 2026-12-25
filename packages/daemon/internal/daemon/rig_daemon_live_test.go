@@ -240,15 +240,13 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 	r.configureMoment(&o, world)
 	o.clock = nil
 	o.paneLegion = local.legion
+	local.gh = filepath.Join(req.RunDir, "bin", "gh")
 	o.environ = append(tmuxBootEnviron(proof.cfg.StateDir),
 		"AGENT_SECRETS_URL="+req.BrokerURL, "AGENT_SECRETS_MACHINE_IDENTITY=kubernetes",
 		"AGENT_SECRETS_MACHINE_TOKEN_FILE="+writeSecret(t, "machine-token", "rig-daemon-subject-token"))
 	buildRuntime := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository, held func() bool) (runtime.Runtime, error) {
-		if err := rigPaneGH(proof.cfg.StateDir, req.RunDir); err != nil {
-			return nil, err
-		}
 		local.conns, local.stream = listener, address
 		return buildRuntime(ctx, listener, address, apps, roleApps, repository, st, cached, held)
 	}

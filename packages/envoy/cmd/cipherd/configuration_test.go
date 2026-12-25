@@ -99,6 +99,44 @@ func TestAConfigurationConflictFailsStartup(t *testing.T) {
 	requireHealthy(t, first.Addr)
 }
 
+func TestTmuxLauncherThumbprintConfiguration(t *testing.T) {
+	t.Parallel()
+	const setting = "BROKER_TMUX_LAUNCHER_THUMBPRINT"
+	for _, tc := range []struct {
+		name, value string
+		invalid     bool
+	}{
+		{name: "unset"},
+		{name: "canonical", value: strings.Repeat("a", 42) + "Q"},
+		{name: "short", value: "not-a-thumbprint", invalid: true},
+		{name: "padded", value: strings.Repeat("a", 42) + "Q=", invalid: true},
+		{name: "noncanonical", value: strings.Repeat("a", 43), invalid: true},
+		{name: "newline", value: strings.Repeat("a", 21) + "\n" + strings.Repeat("a", 21) + "Q", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := map[string]string{
+				"BROKER_DATABASE_URL":        "postgres://unused",
+				"BROKER_PUBLIC_URL":          "http://127.0.0.1:0",
+				"BROKER_SECRETS_STORE":       memory.Name,
+				"BROKER_SECRETS_PREFIX":      policytest.Prefix,
+				"BROKER_MEMORY_SECRETS_FILE": "/fixture/values-never-opened.json",
+				"BROKER_SIGNIN":              "off",
+				setting:                      tc.value,
+			}
+			cfg, err := config.Load(func(name string) string { return settings[name] })
+			if tc.invalid {
+				if err == nil || !strings.Contains(err.Error(), setting) || strings.Contains(err.Error(), tc.value) {
+					t.Fatalf("Load = %v, want refusal naming only %s", err, setting)
+				}
+			} else if err != nil {
+				t.Fatalf("Load: %v", err)
+			} else if cfg.TmuxLauncherThumbprint != tc.value {
+				t.Fatalf("loaded thumbprint = %q, want %q", cfg.TmuxLauncherThumbprint, tc.value)
+			}
+		})
+	}
+}
+
 const (
 	loaderOtherPrefix = "example/other-secrets/"
 	loaderWorker      = "worker"

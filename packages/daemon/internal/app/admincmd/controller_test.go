@@ -396,6 +396,9 @@ func TestControllerStartWritesTheSecretAndTheControllersFilesUnderTheStateDirect
 	if got := modeOf(t, filepath.Join(c.defaultDir, "bin", "legion")); got&0o111 == 0 {
 		t.Errorf("legion launcher mode %o, want executable", got)
 	}
+	if got := modeOf(t, filepath.Join(c.defaultDir, "bin", "gh")); got&0o111 == 0 {
+		t.Errorf("controller gh wrapper mode %o, want executable", got)
+	}
 	instructions, err := os.ReadFile(filepath.Join(c.defaultDir, "deployment-instructions.md"))
 	if err != nil || !strings.HasPrefix(string(instructions), "# Deployment instructions (demo)\n\nAlways be kind.") {
 		t.Errorf("deployment instructions = %q, %v", instructions, err)
@@ -410,6 +413,9 @@ func TestControllerStartWritesTheSecretAndTheControllersFilesUnderTheStateDirect
 func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *testing.T) {
 	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
+	for _, name := range []string{"LEGION_GIT_CREDENTIAL_CONFIG_DIR", "GH_PATH"} {
+		t.Setenv(name, filepath.Join(c.dir, "worker", name))
+	}
 	baseline := map[string]string{}
 	for _, entry := range os.Environ() {
 		name, value, _ := strings.Cut(entry, "=")
@@ -435,6 +441,11 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	}
 
 	env := c.env()
+	for _, name := range []string{"LEGION_GIT_CREDENTIAL_CONFIG_DIR", "GH_PATH"} {
+		if value, ok := env[name]; ok {
+			t.Errorf("standalone controller inherited worker %s=%q", name, value)
+		}
+	}
 	added := map[string]string{}
 	for name, value := range env {
 		if old, ok := baseline[name]; !ok || old != value {

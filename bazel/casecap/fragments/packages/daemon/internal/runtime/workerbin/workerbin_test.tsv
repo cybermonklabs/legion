@@ -1,5 +1,4 @@
 ["TestInstallGitWrapperSkipsItsOwnDirectory"]	300
-["TestInstallInstallsThePrivateLauncherAndTheGhWrapper"]	300
 ["TestInstallScriptRenamesANewFileOverTheOldOne"]	300
 ["TestInstallWritesAJJUnlessTheImagesWrapperIsNext"]	300
 ["TestInstallWritesNoGitWrapperWhereTheImagesGitLeadsPath"]	300

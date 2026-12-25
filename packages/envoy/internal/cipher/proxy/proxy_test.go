@@ -1704,7 +1704,7 @@ func TestLegionFullSuiteInstallationTokenPostsOnlyItsStatusContext(t *testing.T)
 		{Method: http.MethodGet, PathPrefix: "/repos/cybermonklabs/legion/commits/"},
 		{Method: http.MethodPost, PathPrefix: "/repos/cybermonklabs/legion/statuses/", Operation: "legion-full-suite-status"},
 	}
-	r := newRuledRig(t, rules, Options{GitHubAPIHost: boundHost})
+	r := newRuledRig(t, rules, Options{GitHubAPIHost: boundHost, GitHubWriteCheck: allowFixtureGitHubWrite})
 	r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{
 		workerName: {Type: "github-app", GitHubValue: "token", Slots: map[string]string{requests.SlotValue: workerValue}},
 	})

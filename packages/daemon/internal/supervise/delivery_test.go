@@ -3,7 +3,9 @@ package supervise
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -18,6 +21,333 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
+
+type observedGitHubStep struct {
+	enrollment, step, previous, role string
+	active                           bool
+	prompts                          int
+}
+
+type githubStepEnroller struct {
+	Enroller
+	calls   chan observedGitHubStep
+	prompts func() []fake.Prompt
+	mu      sync.Mutex
+	end     func(observedGitHubStep) error
+	last    observedGitHubStep
+}
+
+func (e *githubStepEnroller) SetGitHubRoleStep(_ context.Context, enrollment, step, previous, role string, active bool) error {
+	update := observedGitHubStep{enrollment, step, previous, role, active, len(e.prompts())}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if active && previous != e.last.step {
+		return fmt.Errorf("previous step = %q, want %q", previous, e.last.step)
+	}
+	if !active && e.end != nil {
+		if err := e.end(update); err != nil {
+			e.calls <- update
+			return err
+		}
+	}
+	if active || e.last.step == step {
+		e.last = update
+	}
+	e.calls <- update
+	return nil
+}
+
+func (e *githubStepEnroller) GitHubRoleStep(context.Context, string) (string, bool, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.last.step, e.last.active, nil
+}
+
+func TestDaemonRecordsGitHubRoleBeforePromptAndEndsItAtRetirement(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	broker := &githubStepEnroller{Enroller: h.withSecrets(), calls: make(chan observedGitHubStep, 8), prompts: h.prompts}
+	h.deps.Secrets = broker
+	h.start(h.store.load(h.token))
+	h.launch()
+	h.helloWithIdentity()
+	h.register()
+	h.ready()
+	h.must(RequestDeliver{Claim: testToken, Task: "check the change"})
+	first := h.wantPrompts(1)[0].DeliveryID
+	select {
+	case call := <-broker.calls:
+		if call.enrollment != "enr-1" || call.step != first || call.role != "implementer" || !call.active || call.prompts != 0 {
+			t.Fatalf("first role update = %+v, want active assignment before the prompt", call)
+		}
+		h.must(StreamTurnStart{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
+		h.settle(h.m)
+		select {
+		case end := <-broker.calls:
+			if end.enrollment != call.enrollment || end.step != call.step || end.active || end.prompts != 1 {
+				t.Fatalf("end = %+v, want the same inactive step after the prompt", end)
+			}
+		default:
+			t.Fatalf("the daemon did not end the role for delivery %s", first)
+		}
+		h.must(RequestDeliver{Claim: testToken, Role: "reviewer", Task: "review the change"})
+		second := h.wantPrompts(2)[1].DeliveryID
+		select {
+		case next := <-broker.calls:
+			if next.step != second || next.previous != first || next.role != "reviewer" || !next.active || next.prompts != 1 {
+				t.Fatalf("next role update = %+v, want reviewer assigned before second prompt", next)
+			}
+		default:
+			t.Fatal("the daemon did not record the new role")
+		}
+		wantSteps := []fake.GitHubSessionStep{
+			{EnrollmentID: "enr-1", StepID: first, Active: true},
+			{EnrollmentID: "enr-1", StepID: first},
+			{EnrollmentID: "enr-1", StepID: second, Active: true},
+		}
+		if got := h.conn.GitHubSessionSteps(); !slices.Equal(got, wantSteps) {
+			t.Fatalf("socket lifecycle = %+v, want %+v", got, wantSteps)
+		}
+	default:
+		t.Fatalf("the daemon sent delivery %s before authorizing a GitHub role step", first)
+	}
+}
+
+func TestBrokerRoleEndCannotBlockDeliveryRetirement(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		first error
+		retry bool
+	}{
+		{"enrollment already ended", &cipher.APIError{Status: 403, Code: "NOT_ENROLLING_CREDENTIAL"}, false},
+		{"broker outage", &cipher.APIError{Status: 503, Code: "UNAVAILABLE"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			var attempts atomic.Int32
+			broker := &githubStepEnroller{Enroller: h.withSecrets(), calls: make(chan observedGitHubStep, 8), prompts: h.prompts}
+			broker.end = func(call observedGitHubStep) error {
+				steps := h.conn.GitHubSessionSteps()
+				if !slices.Contains(steps, fake.GitHubSessionStep{EnrollmentID: call.enrollment, StepID: call.step}) {
+					t.Error("the daemon tried to end the broker grant before stopping the shim socket")
+				}
+				if attempts.Add(1) == 1 {
+					return tc.first
+				}
+				return nil
+			}
+			h.deps.Secrets = broker
+			h.start(h.store.load(h.token))
+			h.launch()
+			h.helloWithIdentity()
+			h.register()
+			h.ready()
+			h.must(RequestDeliver{Claim: testToken, Task: "check the change"})
+			h.wantPrompts(1)
+			h.must(StreamTurnStart{Claim: testToken})
+			if err := h.handle(StreamTurnEnd{Claim: testToken}); err != nil || h.claim().Pending != nil {
+				t.Errorf("turn end err=%v, pending after turn end=%t; want retirement despite Cipher refusal", err, h.claim().Pending != nil)
+			}
+			h.settle(h.m)
+			if got := attempts.Load(); got != 1 {
+				t.Errorf("broker saw %d end attempts before the retry delay, want one", got)
+			}
+			h.advance(revokeRetryDelay)
+			want := int32(1)
+			if tc.retry {
+				want++
+			}
+			if got := attempts.Load(); got != want {
+				t.Errorf("broker saw %d end attempts after the retry delay, want %d", got, want)
+			}
+		})
+	}
+}
+
+func TestRetiredGitHubRoleStepEndsAfterDaemonRestart(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	var unavailable atomic.Bool
+	unavailable.Store(true)
+	broker := &githubStepEnroller{Enroller: h.withSecrets(), calls: make(chan observedGitHubStep, 8), prompts: h.prompts}
+	broker.end = func(observedGitHubStep) error {
+		if unavailable.Load() {
+			return &cipher.APIError{Status: 503, Code: "UNAVAILABLE"}
+		}
+		return nil
+	}
+	h.deps.Secrets = broker
+	h.start(h.store.load(h.token))
+	h.launch()
+	h.helloWithIdentity()
+	h.register()
+	h.ready()
+	h.must(RequestDeliver{Claim: testToken, Task: "check the change"})
+	step := h.wantPrompts(1)[0].DeliveryID
+	h.must(StreamTurnStart{Claim: testToken})
+	h.must(StreamTurnEnd{Claim: testToken})
+	if h.store.load(h.token).Pending != nil {
+		t.Fatal("Cipher outage kept the delivery pending")
+	}
+	start, end := <-broker.calls, <-broker.calls
+	if !start.active || start.step != step || end.active || end.enrollment != start.enrollment || end.step != step {
+		t.Fatalf("expected an attempted end of the retired step during the outage: start=%+v end=%+v", start, end)
+	}
+	h.restart()
+	unavailable.Store(false)
+	h.helloWithIdentity()
+	h.advance(revokeRetryDelay)
+	if got, active, err := broker.GitHubRoleStep(h.ctx, start.enrollment); got != step || active || err != nil {
+		t.Fatalf("retired step %s still authorized after restart and broker recovery: step=%q active=%t err=%v", step, got, active, err)
+	}
+	if got := h.store.load(h.token).GitHubRoleEnds; len(got) != 0 {
+		t.Fatalf("the settled end is still recorded: %+v", got)
+	}
+}
+
+func TestFailedRetirementDoesNotPublishItsGitHubRoleEnd(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	broker := &githubStepEnroller{Enroller: h.withSecrets(), calls: make(chan observedGitHubStep, 8), prompts: h.prompts}
+	h.deps.Secrets = broker
+	h.start(h.store.load(h.token))
+	h.launch()
+	h.helloWithIdentity()
+	h.register()
+	h.ready()
+	h.must(RequestDeliver{Claim: testToken, Task: "deliver"})
+	h.wantPrompts(1)
+	h.must(StreamTurnStart{Claim: testToken})
+	h.store.fail("RetireDelivery", context.DeadlineExceeded)
+	if err := h.handle(StreamTurnEnd{Claim: testToken}); err == nil {
+		t.Fatal("fixture did not fail the retirement write")
+	}
+	h.must(StreamTurnStart{Claim: testToken})
+	if c := h.store.load(h.token); c.Pending == nil || len(c.GitHubRoleEnds) != 0 {
+		t.Fatalf("ordinary claim write published an uncommitted retirement: pending=%v ends=%+v", c.Pending, c.GitHubRoleEnds)
+	}
+	h.store.fail("RetireDelivery", nil)
+	h.must(StreamTurnEnd{Claim: testToken})
+	h.settle(h.m)
+	start := <-broker.calls
+	if got, active, err := broker.GitHubRoleStep(h.ctx, start.enrollment); got != start.step || active || err != nil {
+		t.Fatalf("ordinary write lost the owed role end before retirement: step=%q active=%t err=%v", got, active, err)
+	}
+}
+
+func TestFailedGitHubRoleAcknowledgementRetainsTheExactPair(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	broker := &githubStepEnroller{Enroller: h.withSecrets(), calls: make(chan observedGitHubStep, 8), prompts: h.prompts}
+	h.deps.Secrets = broker
+	end := GitHubRoleEnd{Enrollment: "enrollment", Step: "retired-step"}
+	c := h.store.load(h.token)
+	c.GitHubRoleEnds = []GitHubRoleEnd{end}
+	if err := h.store.PutDelivery(h.ctx, c.Token, Delivery{ID: end.Step}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.RetireDelivery(h.ctx, c, end.Step); err != nil {
+		t.Fatal(err)
+	}
+	h.store.fail("PutClaim", context.DeadlineExceeded)
+	h.store.fail("ClearGitHubRoleEnd", context.DeadlineExceeded)
+	h.start(h.store.load(h.token))
+	h.settle(h.m)
+	if got := h.claim().GitHubRoleEnds; !slices.Equal(got, []GitHubRoleEnd{end}) {
+		t.Fatalf("failed acknowledgement changed the owed pair: %+v", got)
+	}
+	h.store.fail("PutClaim", nil)
+	h.store.fail("ClearGitHubRoleEnd", nil)
+	h.advance(revokeRetryDelay)
+	if got := h.store.load(h.token).GitHubRoleEnds; len(got) != 0 {
+		t.Fatalf("acknowledgement did not retry: %+v", got)
+	}
+}
+
+func TestOldPodShimStillReceivesWorkWithoutGitHubRoleRPC(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	broker := &githubStepEnroller{Enroller: h.withSecrets(), calls: make(chan observedGitHubStep, 8), prompts: h.prompts}
+	h.deps.Secrets = broker
+	h.start(h.store.load(h.token))
+	h.launch()
+	h.conn.SetSupportsGitHubRoleStep(false)
+	h.helloWithIdentity()
+	h.register()
+	h.ready()
+	h.must(RequestDeliver{Claim: testToken, Task: "push the old pane's unpushed work"})
+	h.wantPrompts(1)
+	select {
+	case call := <-broker.calls:
+		t.Fatalf("an old shim caused a GitHub broker role update: %+v", call)
+	default:
+	}
+	if steps := h.conn.GitHubSessionSteps(); len(steps) != 0 {
+		t.Fatalf("sent the new frame to an old shim: %+v", steps)
+	}
+}
+
+func TestCurrentPodShimReceivesNoWorkUntilEnrolled(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	enroller := h.withSecrets()
+	enroller.enrollErr = &cipher.APIError{Status: 503, Code: "UNAVAILABLE"}
+	broker := &githubStepEnroller{Enroller: enroller, calls: make(chan observedGitHubStep, 8), prompts: h.prompts}
+	h.deps.Secrets = broker
+	h.start(h.store.load(h.token))
+	h.launch()
+	h.helloWithIdentity()
+	h.register()
+	h.ready()
+	_ = h.handle(RequestDeliver{Claim: testToken, Task: "must wait for enrollment"})
+	h.wantPrompts(0)
+}
+
+func TestFailedTmuxClaimWritesExactStopWithClearedLocator(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.launch()
+	c := h.store.load(h.token)
+	c.Locator.Runtime = runtime.RuntimeTmux
+	c.Locator.GitHubEnrollmentID = "01234567-89ab-4cde-8123-0123456789ab"
+	want := *c.Locator
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.m.mu.Lock()
+	err := h.m.fail(h.ctx, FailureCause("fixture"), "failed with a running tmux pane")
+	h.m.unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := h.store.load(h.token)
+	if got.Locator != nil || got.State != StateFailed {
+		t.Fatalf("failure did not clear the locator: %+v", got.Locator)
+	}
+	if !reflect.DeepEqual(got.TmuxStopsOnWrite, []runtime.Locator{want}) {
+		t.Fatal("the failure write did not carry its exact tmux stop locator")
+	}
+}
+
+type tmuxRoleEnroller struct{ githubStepEnroller }
+
+func (*tmuxRoleEnroller) RequiresGitHubLaunch() bool { return true }
+
+func TestEarlierTmuxLocatorCannotReceiveARolePrompt(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.deps.Secrets = &tmuxRoleEnroller{}
+	h.start(h.store.load(h.token))
+	h.launch()
+	h.connect()
+	h.register()
+	h.ready()
+	_ = h.handle(RequestDeliver{Claim: testToken, Task: "old pane must not run"})
+	h.wantPrompts(0)
+}
 
 func TestATaskQueuedBeforeReadyIsDeliveredOnceAtReady(t *testing.T) {
 	t.Parallel()

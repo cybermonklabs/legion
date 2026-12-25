@@ -29,11 +29,19 @@ type Target struct {
 	FileArguments       []FileArgument
 	RewrittenArgs       []string
 	PrintsOnly          bool
+	// Watches marks a call that reads GitHub again and again until something ends. A watch whose
+	// repository could not be resolved comes back with no Dir, Owner or Repo and no error, so a
+	// caller refuses a watch before it routes the target.
+	Watches bool
 }
 
 type TargetOptions struct {
 	PrivateNames bool
 	ReadBranch   func() (string, error)
+	// Unrouted stops once the command is read, before any repository is chosen, and takes an
+	// extension's call as a call of its own: the read of a gh that holds no owner's token, which
+	// asks only whether the call is gh's own and whether it watches.
+	Unrouted bool
 }
 
 type FileArgument struct {
@@ -108,6 +116,7 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	if len(argv) == 1 && (argv[0] == "--version" || argv[0] == "-h") {
 		return printsOnly(nil), nil
 	}
+	commandOnly := len(options) != 0 && options[0].Unrouted
 	walk := ghWalk{help: help}
 	var rest []string
 	var cmd, runs *ghCommand
@@ -144,6 +153,9 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 			return Target{}, cannotPlace(Shown(arg, "an option given before the command's name"), "is refused: only -R/--repo and --help may come there", false)
 		default:
 			if err := walk.check(arg); err != nil {
+				if commandOnly && walk.parent != nil && walk.parent.extensions[arg] {
+					return Target{Command: append(slices.Clone(walk.path), arg), Sent: &leakguard.GhSent{}}, nil
+				}
 				return Target{}, err
 			}
 			read, err := walk.read(arg)
@@ -177,12 +189,22 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	if err := refusedCommand(cmd.path); err != nil {
 		return Target{}, err
 	}
-	sel := selectors{api: cmd.isAPI()}
-	if err := sel.fromCommand(cmd, parsed); err != nil {
+	watches := slices.Equal(cmd.path, []string{"run", "watch"}) || parsed.booleans["watch"] && !parsed.booleans["web"]
+	if commandOnly {
+		return Target{Command: cmd.path, Sent: &leakguard.GhSent{}, Watches: watches}, nil
+	}
+	unrouted := func(err error) (Target, error) {
+		if watches {
+			return Target{Command: cmd.path, Sent: &leakguard.GhSent{}, Watches: true}, nil
+		}
 		return Target{}, err
 	}
+	sel := selectors{api: cmd.isAPI()}
+	if err := sel.fromCommand(cmd, parsed); err != nil {
+		return unrouted(err)
+	}
 	if err := sel.fromOwnRepository(cmd, parsed, env, remotes); err != nil {
-		return Target{}, err
+		return unrouted(err)
 	}
 	reads := writesNothing(argv, cmd.path)
 	graphQLRead := !reads && graphQLQueryRead(argv)
@@ -192,7 +214,7 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	}
 	dir, err := sel.dir(dirFor, fallback)
 	if err != nil {
-		return Target{}, err
+		return unrouted(err)
 	}
 	var privateNames, graphQL bool
 	var content leakguard.GhAPIContent
@@ -240,7 +262,7 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	return Target{
 		Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path,
 		Sent: sent, WritesNothing: reads, PrivateNames: privateNames, PrivateNamesGraphQL: graphQL, FileArguments: parsed.files,
-		RewrittenArgs: rewritten,
+		RewrittenArgs: rewritten, Watches: watches,
 	}, nil
 }
 
@@ -525,8 +547,25 @@ func ReentryRefusal(real string) error {
 	return fmt.Errorf("the real gh %s ran `legion gh` again, so it is no real gh but a wrapper or shim that leads back to this one; set LEGION_GH_PATH to the real gh's install path", real)
 }
 
+// WatchRefusal refuses a call that reads GitHub again and again until a run or a head's checks
+// finish: Envoy's GitHub topics announce that end, so a session waits on one of them and reads once.
+func WatchRefusal(command []string) error {
+	if slices.Equal(command, []string{"pr", "checks"}) {
+		return errors.New("`gh pr checks --watch` reads the checks from GitHub again and again until they finish, so it sends nothing. " +
+			"Wait on Envoy instead: subscribe to notifications.github.<owner>.<repo>.pr.<n>.checks, which fires once a head's checks have all finished, and match the event's head SHA " +
+			"(write each dot in the owner and the repository as _), then read the checks once with `gh pr checks <n> -R <owner>/<repo>`")
+	}
+	return errors.New("`gh run watch` reads the run and its jobs from GitHub again and again until the run ends, so it sends nothing. " +
+		"Wait on Envoy instead: subscribe to notifications.github.<owner>.<repo>.workflow.<file>.completed for a run with no pull request, " +
+		"or, where the listener publishes CI copies, to notifications.github.<owner>.<repo>.ci.workflow_run.completed for any run, and match the event's run id and attempt; " +
+		"for a pull request's run with neither, notifications.github.<owner>.<repo>.pr.<n>.checks fires once the head's checks have all finished " +
+		"(write each dot in the owner, the repository and the file name as _), then read the run once with `gh run view <run_id> --attempt <attempt> -R <owner>/<repo>`")
+}
+
 var refusedCommands = map[string]string{
 	"agent-task":     "sends the token to the Copilot API host GitHub names, not to GitHub's own API",
+	"alias import":   "writes gh aliases, and gh expands an alias to a command no reader of its arguments sees, so an alias call is refused",
+	"alias set":      "writes a gh alias, and gh expands an alias to a command no reader of its arguments sees, so an alias call is refused",
 	"auth login":     "writes a token into the gh directory, which the daemon alone writes",
 	"auth logout":    "removes the token from the gh directory, which the daemon alone writes",
 	"auth refresh":   "writes a new token into the gh directory, which the daemon alone writes",

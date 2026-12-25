@@ -170,8 +170,7 @@ func (q *treeWaitQuery) read(name, link string, dst any, valid func() bool, tool
 	}
 	cmd := exec.CommandContext(ctx, tool, args...)
 	if tool == "gh" {
-		deadline, _ := ctx.Deadline()
-		cmd.Env = append(cmd.Environ(), ghDeadlineVar+"="+strconv.FormatInt(deadline.UnixMilli(), 10))
+		setLegacyGhDeadline(cmd, ctx)
 	}
 	killed := procgroup.Configure(cmd)
 	var output bytes.Buffer

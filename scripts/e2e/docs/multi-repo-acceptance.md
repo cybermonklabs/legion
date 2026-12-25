@@ -95,15 +95,14 @@ Each item below names an observation, then what it judges; an item that names no
   A broker-enrolled pod's shim also parents `agent-secrets renew` and briefly `codegraph`, so parentage alone is ambiguous;
   zero or several candidates are refused by name, every candidate listed.
 
-- The agent's `/proc/<pid>/environ` is read for two things.
-  It is compared with what the image tells an agent:
-  `LEGION_GH_OWNERS_DIR` must be `/var/run/legion/gh`, `GH_CONFIG_DIR` its owner's directory under it and `LEGION_GH_PATH` `/usr/local/bin/gh`; any difference is a FAIL.
-  And the proxy variables come from it.
-  Nothing else is taken from it, since the agent's own code (the workspace's `.omp/extensions`, its profile plugins) runs in that process and can rewrite its environment in place:
-  `legion git-credential get` and `gh` run by absolute path under `/opt/legion/bin`, root-owned in the image, with `PATH`, `LEGION_GH_OWNERS_DIR` and `LEGION_GH_PATH` set to the image's constants and `HOME=/nonexistent` (TLS is verified against the root-owned CA store, so a proxy can drop a request and cannot answer one;
-  a test lays fakes out under `MULTIREPO_TRUSTED_ROOT`, same marker).
-  `gh api repos/<T> --jq .full_name` must say T.
-  Then, for O and for T, GitHub's answer to the request a `git push` opens with, `GET https://github.com/<repo>.git/info/refs?service=git-receive-pack`, sent with the credential that helper prints for that repository:
+- The probe verifies the shim's `agent-secrets github-session` child by executable, parent, profile and runtime directory.
+  It checks that the socket belongs to that process and that the agent's `GH_CONFIG_DIR` names the matching configuration.
+  It then runs `/usr/local/bin/gh api repos/<T> --jq .full_name` with a private copy of the verified socket configuration and session marker.
+  Missing or mismatched session data refuses the proof before any probe runs.
+  It never takes a GitHub API token from the agent's environment or Git credential bundle.
+  Independently, the probe gives the image's `/opt/legion/bin/legion git-credential` helper the read-only Git credential bundle.
+  Only Git's proxy variables come from the agent, and the advertisement requests verify TLS using the image's trust store.
+  For O and T it sends the credential the helper returned to `GET https://github.com/<repo>.git/info/refs?service=git-receive-pack`, the request a push opens with:
   for each of them, `200` and an `application/x-git-receive-pack-advertisement`, which is what GitHub answers a token that may write.
   O, the issue's own repository, is the control that the network, the helper and the token are sound;
   T is a repository of another owner, so its `200` is the reach the App's installations give across owners.

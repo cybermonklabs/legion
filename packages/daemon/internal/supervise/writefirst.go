@@ -57,6 +57,11 @@ func (s processStop) incarnation() string {
 const stopRefusedLine = "supervise: the runtime refused the suspend or the release of a process whose claim's record is written; the record stands"
 
 func (m *Machine) awaitRecord(after afterRecord) {
+	for _, stop := range after.stops {
+		if loc := stop.loc; !stop.made && loc != nil && loc.Runtime == runtime.RuntimeTmux && loc.GitHubEnrollmentID != "" {
+			m.claim.TmuxStopsOnWrite = append(m.claim.TmuxStopsOnWrite, *loc)
+		}
+	}
 	m.awaitingRecord = m.awaitingRecord.join(after)
 }
 
@@ -65,6 +70,7 @@ func (m *Machine) recorded(ctx context.Context, err error) {
 	m.awaitingRecord = afterRecord{}
 	switch {
 	case err == nil:
+		m.claim.TmuxStopsOnWrite = nil
 		m.act(ctx, after)
 	case errors.Is(err, errWritesWait):
 		m.holdAfterRecord(after)

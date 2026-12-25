@@ -748,11 +748,22 @@ func PendingTaskViewOf(d *supervise.Delivery) *PendingTaskView {
 	}
 }
 
+// ServedLocator is the claim's locator as a reader sees it: the GitHub enrollment its tmux pane
+// holds is the broker's business, which no contract describes.
+func ServedLocator(l *runtime.Locator) *runtime.Locator {
+	if l == nil || l.GitHubEnrollmentID == "" {
+		return l
+	}
+	served := *l
+	served.GitHubEnrollmentID = ""
+	return &served
+}
+
 func ClaimViewOf(c supervise.Claim) ClaimView {
 	return ClaimView{
 		Session:            c.Session,
 		State:              string(c.State),
-		Locator:            c.Locator,
+		Locator:            ServedLocator(c.Locator),
 		ServingGeneration:  c.ServingGeneration,
 		PluginContract:     c.PluginContract,
 		UpdateRound:        c.UpdateRound,

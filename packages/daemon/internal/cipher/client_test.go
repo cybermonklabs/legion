@@ -99,6 +99,7 @@ func newFakeBroker(t *testing.T) (*fakeBroker, *httptest.Server) {
 	mux.HandleFunc("POST /v1/enrollments", b.handleEnrollmentRoute)
 	mux.HandleFunc("DELETE /v1/enrollments/{id}", b.handleEnrollmentRoute)
 	mux.HandleFunc("POST /v1/enrollments/carried", b.handleEnrollmentRoute)
+	mux.HandleFunc("PUT /v1/enrollments/{id}/github-role-step", b.handleEnrollmentRoute)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	return b, server
@@ -957,6 +958,26 @@ func TestRevokeIsIdempotent(t *testing.T) {
 	broker.enrollAnswers = []enrollAnswer{{status: http.StatusServiceUnavailable, body: `{"code":"DATABASE","error":"down"}`}}
 	if err := c.Revoke(context.Background(), "enr-1"); err == nil || IsPermanent(err) {
 		t.Fatalf("503 revoke: err %v, want a transient failure", err)
+	}
+}
+
+func TestGitHubRoleStepUsesTheDaemonLauncherProof(t *testing.T) {
+	broker, c := newIssuedClient(t)
+	broker.enrollAnswers = []enrollAnswer{{status: http.StatusNoContent}}
+	updater, ok := any(c).(interface {
+		SetGitHubRoleStep(context.Context, string, string, string, string, bool) error
+	})
+	if !ok {
+		t.Fatal("daemon broker client cannot record a GitHub role step")
+	}
+	if err := updater.SetGitHubRoleStep(t.Context(), "enr-1", "next", "old", "reviewer", true); err != nil {
+		t.Fatal(err)
+	}
+	req := broker.lastEnrollRequest()
+	if req.method != http.MethodPut || req.path != "/v1/enrollments/enr-1/github-role-step" ||
+		req.proof == "" || req.authorization != "" || req.body["step"] != "next" ||
+		req.body["previous_step"] != "old" || req.body["role"] != "reviewer" || req.body["active"] != true {
+		t.Fatal("the daemon did not send the expected launcher-authenticated role update")
 	}
 }
 

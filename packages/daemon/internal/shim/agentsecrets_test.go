@@ -1,6 +1,8 @@
 package shim_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -42,6 +44,25 @@ case "$1" in
     fi
     if [ -n "$AGENT_SECRETS_TEST_RENEW_EXIT" ]; then exit "$AGENT_SECRETS_TEST_RENEW_EXIT"; fi
     exec sleep 300 ;;
+  github-session)
+    [ "$2" = --runtime-dir ] && [ "$4" = --profile ] && [ "$5" = GITHUB_SESSION ] &&
+      [ "$6" = --ready-fd ] && [ "$7" = 3 ] && [ "$#" = 7 ] || exit 64
+    [ "$(cat "$AGENT_SECRETS_KEY_DIR/enrollment")" = enr-github ] || exit 65
+    [ -z "$OMP_SESSION_ID$ENVOY_SESSION_ID$CLAUDE_CODE_SESSION_ID$CODEX_THREAD_ID$AGENT_SECRETS_HELPER_SOCK" ] || exit 66
+    umask 077
+    attempt=$(cat "$AGENT_SECRETS_KEY_DIR/broker-step") || exit 67
+    if [ "$attempt" = unconfigured ]; then
+      printf 'unconfigured\n' >&3
+      exit 0
+    fi
+    printf 'version: "1"\nhttp_unix_socket: "%s/github.sock"\n' "$3" >"$3/config.yml"
+    printf 'github.com:\n    user: x-access-token\n    oauth_token: github-session-%s\n' "$attempt" >"$3/hosts.yml"
+    printf 'started\n' >>"$AGENT_SECRETS_KEY_DIR/github.log"
+    printf 'ready\n' >&3
+    exec 3>&-
+    cat >/dev/null
+    rm -f "$3/config.yml" "$3/hosts.yml"
+    printf 'closed\n' >>"$AGENT_SECRETS_KEY_DIR/github.log" ;;
 esac
 `
 	if err := execfile.Write(path, []byte(script), 0o700); err != nil {
@@ -80,6 +101,15 @@ func TestTheHelloCarriesTheKeyThumbprintAndTheProjectedToken(t *testing.T) {
 	hello, ok := frame.(shimwire.Hello2)
 	if !ok || hello.BootToken != bootToken || hello.AgentSecrets == nil {
 		t.Fatalf("first frame %#v, want a hello2 with an identity", frame)
+	}
+	var capabilities struct {
+		GitHubRoleStep bool `json:"githubRoleStep"`
+	}
+	if err := json.Unmarshal(peer.last, &capabilities); err != nil {
+		t.Fatalf("decode Hello capabilities: %v", err)
+	}
+	if !capabilities.GitHubRoleStep {
+		t.Fatal("the pod shim's Hello did not advertise githubRoleStep")
 	}
 	if hello.AgentSecrets.Thumbprint != fakeThumbprint || hello.AgentSecrets.PodToken != "eyJhbGciOiJSUzI1NiJ9.e30.sig" {
 		t.Fatalf("identity %+v", *hello.AgentSecrets)
@@ -150,6 +180,134 @@ func TestTheEnrollmentFrameIsWrittenBesideTheKeyAndStartsTheRenewer(t *testing.T
 	r.stop(t)
 	if after, err := os.ReadFile(filepath.Join(keyDir, "renew.log")); err != nil || !slices.Equal(after, raw) {
 		t.Fatalf("renew.log %q (%v), want exactly the one renewer already recorded in %q", after, err, raw)
+	}
+}
+
+func TestTmuxShimRefusesMissingLaunchKeyDespiteInheritedCredentials(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	launch := filepath.Join(dir, "launch")
+	payload, err := json.Marshal(shimwire.TmuxGitHubLaunch{
+		EnrollmentID: "recorded-launch", BrokerURL: "https://broker.example", Binary: "/bin/false",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(launch, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status, err := shim.Run(t.Context(), shim.Config{
+		GitHubLaunchFile: launch, Network: "unix", Address: filepath.Join(dir, "does-not-exist"),
+		Env: []string{"LEGION_ROLE=tester", "GH_TOKEN=!",
+			"AGENT_SECRETS_KEY_DIR=/machine-authority", "AGENT_SECRETS_HELPER_SOCK=/machine-helper"},
+	})
+	if status != 1 || err == nil || !strings.Contains(err.Error(), "GitHub launch file") {
+		t.Fatalf("shim without launch key = %d, %v", status, err)
+	}
+}
+
+func TestEnrolledWorkerStartsAndStopsGitHubForAuthorizedSteps(t *testing.T) {
+	path := socketPath(t)
+	stub := listen(t, path)
+	o := newOMP(t)
+	cfg, keyDir, _ := agentSecretsConfig(t, path, o)
+	cfg.Env = append(cfg.Env,
+		"LEGION_ROLE=implementer",
+		"GH_CONFIG_DIR="+keyDir, "GH_TOKEN=!",
+		"GITHUB_TOKEN=!", "GH_ENTERPRISE_TOKEN=!",
+		"OMP_SESSION_ID=not-this-session", "AGENT_SECRETS_HELPER_SOCK=/not-this-session",
+		"GITHUB_ENTERPRISE_TOKEN=!", "GH_HOST=operator.example",
+	)
+	observed := filepath.Join(keyDir, "child-env")
+	cfg.Env = append(cfg.Env, "TEST_CHILD_ENV="+observed)
+	cfg.Argv = append([]string{"/bin/sh", "-c", `
+printf '%s\n' "$GH_CONFIG_DIR" "$GH_TOKEN$GITHUB_TOKEN$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN" "$GH_HOST" >"$TEST_CHILD_ENV"
+exec "$@"
+`, "child"}, cfg.Argv...)
+	r := run(t, cfg, newClock())
+	peer := stub.accept(t)
+	peer.open(t)
+
+	raw, err := os.ReadFile(observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairs := strings.Split(string(raw), "\n")
+	if len(pairs) != 4 || !filepath.IsAbs(pairs[0]) || pairs[0] == keyDir || pairs[1] != "" || (pairs[2] != "" && pairs[2] != "github.com") {
+		t.Fatal("worker started with inherited GitHub configuration, host or token")
+	}
+	workerDir := pairs[0]
+	config, err := os.ReadFile(filepath.Join(workerDir, "config.yml"))
+	if err != nil || !strings.Contains(string(config), "http_unix_socket:") {
+		t.Fatalf("before enrollment: worker has no socket configuration: %v", err)
+	}
+	if info, err := os.Stat(filepath.Join(workerDir, "relay")); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("the transport directory is not mode 0700: %v, %v", info, err)
+	}
+	hostsPath := filepath.Join(workerDir, "hosts.yml")
+	sessionLog := filepath.Join(keyDir, "github.log")
+	if _, err := os.Stat(sessionLog); !os.IsNotExist(err) {
+		t.Fatalf("transport ran before enrollment: %v", err)
+	}
+	for _, id := range []string{"first", "reconnect"} {
+		peer.send(t, shimwire.AgentSecretsEnrollment{ID: id, EnrollmentID: "enr-github"})
+		peer.expect(t, shimwire.AgentSecretsEnrollmentResult{ID: id, OK: true})
+	}
+	step := func(id, enrollment, name string, active, ok bool) {
+		t.Helper()
+		peer.sendLine(t, fmt.Sprintf(`{"type":"github-session-step","id":%q,"enrollmentId":%q,"stepId":%q,"active":%t}`, id, enrollment, name, active))
+		var result struct {
+			Type string `json:"type"`
+			ID   string `json:"id"`
+			OK   bool   `json:"ok"`
+		}
+		if err := peer.conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := peer.r.ReadLine()
+		if err != nil {
+			t.Fatalf("step %q received no acknowledgement: %v; shim log: %s", id, err, r.log.String())
+		}
+		if err := json.Unmarshal(raw, &result); err != nil || result.Type != "github-session-step-result" || result.ID != id || result.OK != ok {
+			t.Fatalf("step reply = %s (%v), want %q success=%t", raw, err, id, ok)
+		}
+	}
+	wantSentinel := func(name string) {
+		t.Helper()
+		hosts, err := os.ReadFile(hostsPath)
+		if err != nil || !strings.Contains(string(hosts), "oauth_token: github-session-"+name+"\n") {
+			t.Fatalf("step %q: worker did not see the expected sentinel: %v", name, err)
+		}
+	}
+	authorize := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(keyDir, "broker-step"), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantSentinel("unavailable")
+	step("not-authorized", "enr-github", "first", true, false)
+	wantSentinel("unavailable")
+	authorize("first")
+	step("wrong-enrollment", "enr-other", "first", true, false)
+	wantSentinel("unavailable")
+	step("start-first", "enr-github", "first", true, true)
+	wantSentinel("first")
+	step("repeat-first", "enr-github", "first", true, true)
+	step("end-first", "enr-github", "first", false, true)
+	wantSentinel("unavailable")
+	authorize("next")
+	step("start-next", "enr-github", "next", true, true)
+	step("delayed-end-first", "enr-github", "first", false, true)
+	wantSentinel("next")
+	step("end-next", "enr-github", "next", false, true)
+	authorize("unconfigured")
+	step("start-unconfigured", "enr-github", "unconfigured", true, true)
+	wantSentinel("unavailable")
+	r.stop(t)
+	log, err := os.ReadFile(sessionLog)
+	if err != nil || string(log) != "started\nclosed\nstarted\nclosed\n" {
+		t.Fatalf("transport lifecycle = %q, %v; want one child and stdin EOF for each step", log, err)
 	}
 }
 

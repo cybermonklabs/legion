@@ -443,7 +443,20 @@ function viewerLogin(): (typeof routes)[number] | undefined {
   if (!/^(?:query)?\{viewer\{login\}\}$/.test(query.replace(/\s+/g, ""))) return undefined;
   return { match: VIEWER_LOGIN, stdout: { data: { viewer: { login } } } };
 }
-route = routes[routeIndex] ?? viewerLogin();
+function repositoryProbe(): (typeof routes)[number] | undefined {
+  const repository = fixtures.repo ?? RIG_WORLD.repository;
+  if (
+    args.length === 4 &&
+    args[0] === "api" &&
+    args[1] === `repos/${repository}` &&
+    args[2] === "--jq" &&
+    args[3] === ".full_name"
+  ) {
+    return { match: "(the selected repository)", stdout: { full_name: repository } };
+  }
+  return undefined;
+}
+route = routes[routeIndex] ?? repositoryProbe() ?? viewerLogin();
 const enqueueArgs = mutation?.enqueueArgs;
 enqueue = enqueueArgs !== undefined;
 const named = (field: string, source = query): string | undefined => {

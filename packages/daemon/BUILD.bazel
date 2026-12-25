@@ -78,7 +78,7 @@ go_vet(
     name = "go_vet_darwin",
     tag_sources = vet_tag_sources(PACKAGES),
     variants = {"darwin_arm64": [
-        "e2e,legion_move_fixture,legion_prepush_fixture,legion_stagefault",
+        "e2e,legion_move_fixture,legion_prepush_fixture,legion_stagefault,legion_worker",
         "e2e,legion_move_fixture,legion_prepush_fixture",
     ]},
 )
@@ -103,17 +103,6 @@ exports_files(
         "docker/azure-cli/requirements.txt",
     ],
     visibility = ["//visibility:private"],
-)
-
-# keep
-exports_files(
-    [
-        "docker/gh",
-    ],
-    visibility = [
-        "//packages/daemon/cmd/legion:__pkg__",
-        "//packages/daemon/internal/runtime/workerbin:__pkg__",
-    ],
 )
 
 # keep
@@ -147,6 +136,7 @@ exports_files(
 # keep
 exports_files(
     [
+        "docker/gh-stock.sh",
         "docker/jj",
     ],
     visibility = [

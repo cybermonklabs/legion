@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
@@ -169,7 +170,7 @@ func newRoutedRigOn(t *testing.T, fake *fakeGrants, source GrantSource, options 
 	if source == nil {
 		source = fake
 	}
-	r := newRuledRig(t, fake.rules, Options{GitHubAPIHost: boundHost, Grants: source})
+	r := newRuledRig(t, fake.rules, Options{GitHubAPIHost: boundHost, Grants: source, GitHubWriteCheck: allowFixtureGitHubWrite})
 	r.grants = fake
 	stand := proxyrulestest.NewGitHubStand(options)
 	r.answerWith(stand.Answer)
@@ -286,10 +287,11 @@ func TestNodeIDOnlyMutationGoesToTheNodesInstallation(t *testing.T) {
 	want := []proxyrulestest.GitHubCall{
 		{Method: http.MethodGet, Path: "/repositories/1900000202", Installation: 7001, Status: http.StatusNotFound},
 		{Method: http.MethodGet, Path: "/repositories/1900000202", Installation: 7002, Status: http.StatusOK},
+		{Method: http.MethodGet, Path: "/repos/beta/b", Installation: 7002, Status: http.StatusOK},
 		{Method: http.MethodPost, Path: "/graphql", Installation: 7002, GraphQL: "enqueuePullRequest", Status: http.StatusOK},
 	}
 	if len(calls) != len(want) {
-		t.Fatalf("the stand saw %+v; want the two lookups and the enqueue", calls)
+		t.Fatalf("the stand saw %+v; want the two owner lookups, the visibility read, and the enqueue", calls)
 	}
 	for i, call := range calls {
 		if call.Method != want[i].Method || call.Path != want[i].Path || call.Installation != want[i].Installation || call.GraphQL != want[i].GraphQL || call.Status != want[i].Status {
@@ -545,49 +547,108 @@ func TestANodeIDOfAnotherAccountBesideANamedOneIsRefused(t *testing.T) {
 	checkAccountLine(t, "acme/a beside acme's pull request", rr.logs.callsAtLeast(t, 1)[0], routedApp, requests.GitHubSlot("acme"), "acme", "graphql", 7001)
 }
 
-// A stored token does not need installation binding. The proxy must forward its GraphQL body
-// without waiting for the command to finish writing it.
-// If this test fails because it is brittle, delete it.
-func TestAnUnroutedGraphQLBodyStreamsUnread(t *testing.T) {
-	r := newRuledRig(t, proxyrules.Rules{
-		Kinds: []proxyrules.Kind{swapKind("github", []string{boundHost}, "authorization")},
-		Names: []proxyrules.Binding{swapBinding(workerName, "github")},
-	}, Options{GitHubAPIHost: boundHost})
-	dialed := make(chan struct{})
-	var once sync.Once
-	r.holdDial = func(ctx context.Context) context.Context {
-		once.Do(func() { close(dialed) })
-		return ctx
+// TestAnOwnerLookupWritesItsOwnCallLine: each GET /repositories/{id} the proxy sends GitHub to read
+// a repository's owner is a call GitHub counts against an installation, so it writes the call line
+// every carried call writes, marked owner_lookup, naming the secret, the slot and the installation
+// it was sent under, the path and GitHub's status: here acme's lookup of beta's repository, answered
+// 404, then beta's, answered 200, before the call's own line. The named revert:
+// proxy-owner-lookup-unlogged.
+func TestAnOwnerLookupWritesItsOwnCallLine(t *testing.T) {
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "beta"))
+	if answer, body := rr.call(http.MethodPost, "/graphql", enqueueByID(proxyrulestest.GitHubNodeID("PR", 1900000202, 4)), rr.holder(routedApp, "acme")); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the enqueue answered %d %s; want 200", answer.StatusCode, body)
 	}
-	body, write := io.Pipe()
-	streamed := make(chan bool, 1)
-	giveUp := testwait.Context(t)
-	go func() {
-		_, _ = write.Write([]byte(`{"query":"query { viewer { login } }"`))
-		select {
-		case <-dialed:
-			streamed <- true
-		case <-giveUp.Done():
-			streamed <- false
+	lookups := rr.logs.ownerLookupsAtLeast(t, 2)
+	for i, want := range []struct {
+		account      string
+		installation int64
+		status       int64
+	}{{"acme", 7001, http.StatusNotFound}, {"beta", 7002, http.StatusOK}} {
+		got := lookups[i].fields
+		if got["secret"] != routedApp || got["slot"] != requests.GitHubSlot(want.account) || got["installation"] != want.installation ||
+			got["path"] != "/repositories/1900000202" || got["method"] != http.MethodGet || got["upstream_status"] != want.status || got["owner_lookup"] != true {
+			t.Errorf("owner lookup %d logged %v; want %s's slot and installation %d, GET /repositories/1900000202 answered %d", i, got, want.account, want.installation, want.status)
 		}
-		_, _ = write.Write([]byte(`}`))
-		_ = write.Close()
-	}()
-	request, err := http.NewRequestWithContext(giveUp, http.MethodPost, "https://"+boundHost+"/graphql", body)
-	if err != nil {
-		t.Fatal(err)
 	}
-	request.Header.Set("Authorization", "Bearer "+workerPlaceholder)
-	answer, err := r.client(workerPlaceholder).Do(request)
-	if err != nil {
-		t.Fatalf("the GraphQL call through the proxy: %v", err)
-	}
-	_ = answer.Body.Close()
-	if !<-streamed {
-		t.Fatal("the proxy dialed GitHub only after the body ended; want it to stream the body")
-	}
-	if answer.StatusCode != http.StatusOK || r.requests()[0].Body != `{"query":"query { viewer { login } }"}` {
-		t.Errorf("the call answered %d and the service saw %q; want 200 and the body as written", answer.StatusCode, r.requests()[0].Body)
+	checkAccountLine(t, "the enqueue", rr.logs.callsAtLeast(t, 1)[0], routedApp, requests.GitHubSlot("beta"), "beta", "node-id", 7002)
+}
+
+// A stored-token grant does not need installation binding, but it can still
+// publish to GitHub. No part of a GraphQL POST can be sent before the proxy
+// knows whether it is a read or a write.
+func TestUnroutedGraphQLBodyIsClassifiedBeforeForwarding(t *testing.T) {
+	for _, row := range []struct {
+		name, body string
+		status     int
+		check      bool
+	}{
+		{"query", `{"query":"query { viewer { login } }"}`, http.StatusOK, false},
+		{"mutation", `{"query":"mutation { addComment(input:{subjectId:\"unknown\",body:\"fixture-marker\"}) {clientMutationId} }"}`, http.StatusForbidden, true},
+		{"unknown", `{"query":"query { viewer { login } }"`, http.StatusBadRequest, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			checked := make(chan string, 1)
+			r := newRuledRig(t, proxyrules.Rules{
+				Kinds: []proxyrules.Kind{swapKind("github", []string{boundHost}, "authorization")},
+				Names: []proxyrules.Binding{swapBinding(workerName, "github")},
+			}, Options{GitHubAPIHost: boundHost, GitHubWriteCheck: func(_ context.Context, write GitHubWrite) (bool, error) {
+				checked <- string(write.Body)
+				return false, nil
+			}})
+			dialed := make(chan struct{})
+			var once sync.Once
+			r.holdDial = func(ctx context.Context) context.Context {
+				once.Do(func() { close(dialed) })
+				return ctx
+			}
+			body, writer := io.Pipe()
+			defer body.Close()
+			early := make(chan bool, 1)
+			go func() {
+				defer writer.Close()
+				_, _ = io.WriteString(writer, row.body[:len(row.body)-1])
+				select {
+				case <-dialed:
+					early <- true
+				case <-time.After(200 * time.Millisecond):
+					early <- false
+				}
+				_, _ = io.WriteString(writer, row.body[len(row.body)-1:])
+			}()
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+boundHost+"/graphql", body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Authorization", "Bearer "+workerPlaceholder)
+			answer, err := r.client(workerPlaceholder).Do(request)
+			if err != nil {
+				t.Fatalf("the GraphQL call through the proxy: %v", err)
+			}
+			_ = answer.Body.Close()
+			if <-early {
+				t.Error("the proxy dialed GitHub before it could classify the complete request")
+			}
+			if answer.StatusCode != row.status {
+				t.Errorf("GraphQL call answered %d; want %d", answer.StatusCode, row.status)
+			}
+			if sent := r.requests(); row.status == http.StatusOK {
+				if len(sent) != 1 || sent[0].Body != row.body {
+					t.Error("GitHub did not receive the original query bytes")
+				}
+			} else if len(sent) != 0 {
+				t.Error("the proxy sent an unchecked write or unknown operation to GitHub")
+			}
+			select {
+			case got := <-checked:
+				if !row.check || got != row.body {
+					t.Error("checker ran on the wrong operation or received incomplete bytes")
+				}
+			default:
+				if row.check {
+					t.Error("checker did not run on the mutation")
+				}
+			}
+		})
 	}
 }
 
@@ -918,5 +979,243 @@ func TestGitsPathNamesTheAccountOnGitHub(t *testing.T) {
 			t.Errorf("%s with %s's placeholder: github.com saw Authorization %q; want %q", row.path, carriedSlot(row.carried), got, want)
 		}
 		checkAccountLine(t, row.path, r.logs.callsAtLeast(t, carried)[carried-1], workerName, requests.GitHubSlot(row.account), row.account, "path", 0)
+	}
+}
+
+func TestPublicGitHubWriteScreen(t *testing.T) {
+	for _, row := range []struct {
+		name, path, body string
+		allowed          bool
+	}{
+		{"denied", "/repos/zed/widget/issues/planted-test-marker", `{"title":"example", "body":"planted-test-marker"}`, false},
+		{"permitted", "/repos/zed/widget/issues", "{ \"title\": \"example\", \"body\": \"plain\\u0020text\" }\n", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			checked := make(chan GitHubWrite, 1)
+			r := newRuledRig(t, githubRules(), Options{
+				GitHubAPIHost: boundHost,
+				GitHubWriteCheck: func(_ context.Context, write GitHubWrite) (bool, error) {
+					checked <- write
+					return !strings.Contains(string(write.Body), "planted-test-marker"), nil
+				},
+			})
+			r.useGitHubAppGrant()
+			r.answerWith(func(w http.ResponseWriter, req *http.Request, _ proxyrulestest.Request) bool {
+				if req.Method == http.MethodGet && req.URL.Path == "/repos/zed/widget" {
+					_, _ = io.WriteString(w, `{"full_name":"zed/widget","private":false,"visibility":"public"}`)
+					return true
+				}
+				if req.Method == http.MethodGet && req.URL.Path == "/repos/zed/spoofed" {
+					_, _ = io.WriteString(w, `{"full_name":"zed/spoofed","private":true,"visibility":"private"}`)
+					return true
+				}
+				return false
+			})
+			answer, body := r.do(r.client(workerPlaceholder), http.MethodPost, "https://"+boundHost+row.path, row.body,
+				"Authorization", "token "+workerPlaceholder, "Content-Type", "application/json",
+				"Cipher-Repository", "zed/spoofed")
+			select {
+			case got := <-checked:
+				if got.Host != boundHost || got.Method != http.MethodPost || got.Path != row.path || got.Repository != "zed/widget" || string(got.Body) != row.body {
+					t.Error("checker did not receive the bound route and exact request bytes")
+				}
+			default:
+				t.Error("checker did not run on the GitHub write")
+			}
+			sent := 0
+			for _, got := range r.requests() {
+				if got.Method != http.MethodPost {
+					continue
+				}
+				sent++
+				if row.allowed && (got.Body != row.body || got.Header.Get("Authorization") != "token "+githubZedToken) {
+					t.Error("GitHub did not receive the original bytes and the bound installation token")
+				}
+			}
+			if row.allowed {
+				if answer.StatusCode != http.StatusOK || sent != 1 {
+					t.Errorf("permitted write answered %d with %d writes sent; want 200 and one write", answer.StatusCode, sent)
+				}
+			} else {
+				if answer.StatusCode != http.StatusForbidden || sent != 0 {
+					t.Errorf("denied write answered %d with %d writes sent; want 403 and no write", answer.StatusCode, sent)
+				}
+				if strings.Contains(body, "planted-test-marker") {
+					t.Error("refusal exposed request text")
+				}
+				for _, entry := range r.logs.refusals() {
+					for _, field := range entry.fields {
+						if text, ok := field.(string); ok && strings.Contains(text, "planted-test-marker") {
+							t.Error("refusal log exposed request text")
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestRevokedGrantCannotForwardAfterGitHubWriteScreening(t *testing.T) {
+	started, cancelled, finish := make(chan struct{}), make(chan struct{}), make(chan struct{}, 1)
+	defer close(finish)
+	r := newRuledRig(t, githubRules(), Options{
+		Clock: fakeClock(), GitHubAPIHost: boundHost,
+		GitHubWriteCheck: func(ctx context.Context, _ GitHubWrite) (bool, error) {
+			close(started)
+			select {
+			case <-ctx.Done():
+				close(cancelled)
+				return true, nil
+			case <-finish:
+				return true, nil
+			}
+		},
+	})
+	r.useGitHubAppGrant()
+	r.answerWith(func(w http.ResponseWriter, req *http.Request, _ proxyrulestest.Request) bool {
+		if req.Method == http.MethodGet && req.URL.Path == "/repos/zed/widget" {
+			_, _ = io.WriteString(w, `{"full_name":"zed/widget","private":false,"visibility":"public"}`)
+			return true
+		}
+		return false
+	})
+	done := r.callInBackground(r.client(workerPlaceholder), http.MethodPost, "https://"+boundHost+"/repos/zed/widget/issues",
+		`{"title":"example"}`, "Authorization", "token "+workerPlaceholder, "Content-Type", "application/json")
+	testwait.Receive(t, "the public write checker to start", started)
+	r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
+	r.watchTick(t)
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		finish <- struct{}{}
+	}
+	got := testwait.Receive(t, "the revoked write to finish", done)
+	for _, req := range r.requests() {
+		if req.Method == http.MethodPost {
+			t.Fatal("revoked GitHub write reached upstream after screening")
+		}
+	}
+	if got.err != nil || got.answer.StatusCode != http.StatusProxyAuthRequired {
+		t.Fatalf("revoked GitHub write returned %+v, want the grant refusal", got)
+	}
+}
+
+func TestGitHubWriteVisibilityAndDecoding(t *testing.T) {
+	const rest = "/repos/zed/widget/issues"
+	const content = "/repos/zed/widget/contents/example"
+	widget := proxyrulestest.GitHubRepositoryNodeID(303)
+	privateIssue := graphQL(ghIssueCreate, `{"input":{"repositoryId":"`+widget+`","title":"marker-test-only"}}`)
+	second := proxyrulestest.GitHubNodeID("PR", 304, 7)
+	multi := graphQL(`mutation($input:CreateIssueInput!){a:createIssue(input:$input){issue{id}} b:addComment(input:{subjectId:"`+second+`",body:"marker\u{2d}test-only"}){clientMutationId}}`,
+		`{"input":{"repositoryId":"`+widget+`","title":"example"}}`)
+	for _, row := range []struct {
+		name, method, path, body string
+		private, noVisibility    bool
+		check                    bool
+		status                   int
+	}{
+		{name: "escaped REST value", method: http.MethodPost, path: rest, body: `{"body":"marker\u002dtest-only"}`, check: true, status: http.StatusForbidden},
+		{name: "escaped REST query", method: http.MethodPost, path: rest + "?name=marker%2dtest-only", check: true, status: http.StatusForbidden},
+		{name: "base64 contents", method: http.MethodPut, path: content, body: `{"message":"example","content":"bWFya2VyLXRlc3Qtb25seQ=="}`, check: true, status: http.StatusForbidden},
+		{name: "private REST", method: http.MethodPost, path: rest, body: `{"body":"marker-test-only"}`, private: true, status: http.StatusOK},
+		{name: "private nested mutation", method: http.MethodPost, path: "/graphql", body: privateIssue, private: true, status: http.StatusOK},
+		{name: "unknown visibility", method: http.MethodPost, path: rest, body: `{"body":"marker-test-only"}`, noVisibility: true, check: true, status: http.StatusForbidden},
+		{name: "multi-target mutation", method: http.MethodPost, path: "/graphql", body: multi, private: true, check: true, status: http.StatusForbidden},
+		{name: "GraphQL query", method: http.MethodPost, path: "/graphql", body: `{"query":"query { repository(owner:\"zed\",name:\"widget\") { id } }"}`, status: http.StatusOK},
+		{name: "duplicate GraphQL operation", method: http.MethodPost, path: "/graphql", body: `{"query":"mutation { addComment(input:{subjectId:\"unknown\",body:\"marker-test-only\"}) { clientMutationId } }","\u0071uery":"query { repository(owner:\"zed\",name:\"widget\") { id } }"}`, status: http.StatusBadRequest},
+		{name: "REST read", method: http.MethodGet, path: rest, status: http.StatusOK},
+		{name: "malformed payload", method: http.MethodPost, path: rest, body: `{"body":`, status: http.StatusBadRequest},
+		{name: "oversized payload", method: http.MethodPost, path: rest, body: `{"body":"` + strings.Repeat("x", maxGraphQLBody) + `"}`, status: http.StatusBadRequest},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			checked := make(chan struct{}, 2)
+			r := newRuledRig(t, githubRules(), Options{
+				GitHubAPIHost: boundHost,
+				GitHubWriteCheck: func(_ context.Context, write GitHubWrite) (bool, error) {
+					checked <- struct{}{}
+					return !strings.Contains(write.Text, "marker-test-only"), nil
+				},
+			})
+			r.useGitHubAppGrant()
+			r.answerWith(func(w http.ResponseWriter, req *http.Request, _ proxyrulestest.Request) bool {
+				if req.Method != http.MethodGet {
+					return false
+				}
+				switch req.URL.Path {
+				case "/repositories/303":
+					if req.Header.Get("Authorization") != "Bearer "+githubZedToken {
+						w.WriteHeader(http.StatusNotFound)
+					} else {
+						_, _ = io.WriteString(w, `{"full_name":"zed/widget"}`)
+					}
+				case "/repositories/304":
+					if req.Header.Get("Authorization") != "Bearer "+githubZedToken {
+						w.WriteHeader(http.StatusNotFound)
+					} else {
+						_, _ = io.WriteString(w, `{"full_name":"zed/other"}`)
+					}
+				case "/repos/zed/widget":
+					switch {
+					case row.noVisibility:
+						w.WriteHeader(http.StatusNotFound)
+					case row.private:
+						_, _ = io.WriteString(w, `{"id":303,"full_name":"zed/widget","private":true,"visibility":"private"}`)
+					default:
+						_, _ = io.WriteString(w, `{"full_name":"zed/widget","private":false,"visibility":"public"}`)
+					}
+				default:
+					return false
+				}
+				return true
+			})
+			answer, _ := r.do(r.client(workerPlaceholder), row.method, "https://"+boundHost+row.path, row.body,
+				"Authorization", "token "+workerPlaceholder, "Content-Type", "application/json")
+			if answer.StatusCode != row.status {
+				t.Errorf("GitHub call answered %d; want %d", answer.StatusCode, row.status)
+			}
+			want := 0
+			if row.check {
+				want = 1
+			}
+			if got := len(checked); got != want {
+				t.Errorf("checker ran %d times; want %d", got, want)
+			}
+			if row.status != http.StatusOK {
+				for _, seen := range r.requests() {
+					if seen.Method != http.MethodGet {
+						t.Error("a write the proxy refused reached GitHub")
+					}
+				}
+			}
+		})
+	}
+}
+
+// Tests of routing and call records use synthetic writes. Let those fixtures
+// reach the stand-in without a deployment's external checker bundle.
+func allowFixtureGitHubWrite(context.Context, GitHubWrite) (bool, error) {
+	return true, nil
+}
+
+func TestGitHubPublicWriteRequiresChecker(t *testing.T) {
+	r := newRuledRig(t, githubRules(), Options{GitHubAPIHost: boundHost})
+	r.useGitHubAppGrant()
+	answer, body := r.do(r.clientAs(r.addr, "agent-secrets+example+example", workerPlaceholder), http.MethodPost,
+		"https://"+boundHost+"/repos/zed/widget/issues", `{"title":"fixture"}`,
+		"Authorization", "token "+workerPlaceholder, "Content-Type", "application/json")
+	if code := answer.Header.Get(codeHeader); answer.StatusCode != http.StatusServiceUnavailable || code != "GITHUB_WRITE_CHECK_REFUSED" {
+		t.Errorf("public write without a checker answered %d with code %q; want 503 GITHUB_WRITE_CHECK_REFUSED", answer.StatusCode, code)
+	}
+	if !strings.Contains(body, "the GitHub public write checker is unavailable") {
+		t.Error("answer did not tell the caller the checker was unavailable")
+	}
+	id := answer.Header.Get("X-Broker-Answer-Id")
+	if calls := r.logs.calls(); id == "" || len(calls) != 1 || calls[0].fields["answer_id"] != id || calls[0].fields["allowed"] != false {
+		t.Error("the service failure did not record its answer ID and denied outcome")
+	}
+	for _, seen := range r.requests() {
+		if seen.Method != http.MethodGet {
+			t.Error("a public write with no checker reached GitHub")
+		}
 	}
 }

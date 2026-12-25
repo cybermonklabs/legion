@@ -4,16 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
+// A separate worker retries recorded revocations without making a stop wait for Cipher.
 func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
 	out := make(chan runtime.Observation)
 	go r.refreshGitHubCredentialsEvery(ctx, gitHubRefreshInterval)
+	if r.githubSession != nil {
+		go r.revokeStoppedGitHubLaunches(ctx)
+	}
 	go func() {
 		defer close(out)
 		period := r.clock.NewTimer(r.probeInterval)
@@ -30,6 +37,105 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 	return out, nil
 }
 
+type pendingTmuxStopStore interface {
+	PendingTmuxStops(context.Context, string) ([]runtime.Locator, error)
+	ClearPendingTmuxStop(context.Context, runtime.Locator) error
+}
+
+// ReplayPendingTmuxStops finishes write-first stops whose claim no longer holds
+// the active locator. Stop verifies the old pane before journaling revocation.
+func (r *Runtime) ReplayPendingTmuxStops(ctx context.Context, project string, store pendingTmuxStopStore) error {
+	stops, err := store.PendingTmuxStops(ctx, project)
+	if err != nil {
+		return fmt.Errorf("read pending tmux stops: %w", err)
+	}
+	var failures []error
+	for _, loc := range stops {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		err := r.stopRecordedTmuxLaunch(ctx, loc)
+		if err == nil {
+			err = store.ClearPendingTmuxStop(ctx, loc)
+		}
+		if err != nil {
+			failures = append(failures, fmt.Errorf("stop %s at %s: %w", loc.Claim, loc.Incarnation, err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func (r *Runtime) revokeStoppedGitHubLaunches(ctx context.Context) {
+	period := r.clock.NewTimer(r.probeInterval)
+	defer period.Stop()
+	for ctx.Err() == nil {
+		if err := r.retryGitHubRevocations(ctx); err != nil && ctx.Err() == nil {
+			r.log.Warn("tmux runtime: could not drain the GitHub enrollment revocation journal", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-period.C():
+			period.Reset(r.probeInterval)
+		}
+	}
+}
+
+func (r *Runtime) pendingGitHubRevocations() (*os.File, []os.DirEntry, error) {
+	r.revocationMu.Lock()
+	defer r.revocationMu.Unlock()
+	dir, err := r.openGitHubRevocationDir()
+	if err != nil {
+		return nil, nil, err
+	}
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		dir.Close()
+		return nil, nil, err
+	}
+	return dir, entries, nil
+}
+
+func (r *Runtime) retryGitHubRevocations(ctx context.Context) error {
+	dir, entries, err := r.pendingGitHubRevocations()
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		id := entry.Name()
+		if !entry.IsDir() || !paneuser.ValidGitHubEnrollmentID(id) {
+			continue
+		}
+		if err := r.revokeGitHubLaunch(ctx, id); err != nil {
+			if ctx.Err() == nil {
+				r.log.Warn("tmux runtime: could not revoke a stopped pane's GitHub enrollment; will retry", "enrollment", id, "err", err)
+			}
+			continue
+		}
+		if err := r.removeGitHubLaunchKey(id); err != nil {
+			r.log.Warn("tmux runtime: could not remove a revoked launch's key", "enrollment", id, "err", err)
+			continue
+		}
+		r.revocationMu.Lock()
+		err := removeGitHubLaunchPath(filepath.Join(dir.Name(), id))
+		if err == nil {
+			err = dir.Sync()
+		}
+		r.revocationMu.Unlock()
+		if err != nil {
+			r.log.Warn("tmux runtime: could not remove a completed GitHub revocation record", "enrollment", id, "err", err)
+		}
+	}
+	return nil
+}
+
 func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) bool {
 	for _, loc := range r.displacedLocators() {
 		select {
@@ -40,12 +146,15 @@ func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) boo
 		r.forgetDisplaced(loc)
 	}
 	for _, obs := range r.endedReplacements() {
+		obs = r.finishGoneObservation(obs)
 		select {
 		case <-ctx.Done():
 			return false
 		case out <- obs:
 		}
-		r.forgetReplacement(obs.Locator)
+		if obs.Kind == runtime.Gone {
+			r.forgetReplacement(obs.Locator)
+		}
 	}
 	for _, entry := range r.trackedProcesses() {
 		obs, err := r.Probe(ctx, entry.locator)

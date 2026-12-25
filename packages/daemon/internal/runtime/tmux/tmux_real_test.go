@@ -2,9 +2,13 @@ package tmux
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -35,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -47,7 +53,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -65,7 +75,9 @@ const (
 	standinOMPRunfile    = "LEGION_TEST_STANDIN_OMP"
 )
 
-func TestMain(m *testing.M) { os.Exit(runRemovingTheStandins(m)) }
+func TestMain(m *testing.M) {
+	os.Exit(testpg.Main("legion_tmux_test", func() int { return runRemovingTheStandins(m) }))
+}
 
 func runRemovingTheStandins(m *testing.M) int {
 	defer func() {
@@ -457,6 +469,12 @@ func (c *stubConn) AgentSecretsEnrollment(context.Context, string) error {
 	return errors.New("the stream stub does not enroll agent secrets")
 }
 
+func (*stubConn) SupportsGitHubRoleStep() bool { return true }
+
+func (*stubConn) GitHubSessionStep(context.Context, string, string, bool) error {
+	return errors.New("the stream stub does not serve GitHub sessions")
+}
+
 func (c *stubConn) AgentSecretsToken(context.Context) (string, error) {
 	return "", errors.New("the stream stub reads no projected token")
 }
@@ -575,6 +593,349 @@ func (r *rig) newRuntime(adjust ...func(*Options)) *Runtime {
 		return run(ctx, argv)
 	}
 	return rt
+}
+
+func TestTmuxRevokesStoppedLaunchAfterRuntimeRestart(t *testing.T) {
+	t.Parallel()
+	testTmuxRevokesStoppedLaunchAfterRuntimeRestart(t, nil, false)
+}
+
+func TestTmuxRevokesStoppedLaunchAfterWriteFirstCrash(t *testing.T) {
+	t.Parallel()
+	testdb.RequireUnderBazel(t)
+	testTmuxRevokesStoppedLaunchAfterRuntimeRestart(t, testpg.CloneStore(t, "legion_tmux_test"), false)
+}
+
+func TestTmuxRevokesStoppedLaunchAfterWorkerExitCrash(t *testing.T) {
+	t.Parallel()
+	testdb.RequireUnderBazel(t)
+	testTmuxRevokesStoppedLaunchAfterRuntimeRestart(t, testpg.CloneStore(t, "legion_tmux_test"), true)
+}
+
+type crashBeforeTmuxReleaseJournal struct {
+	runtime.Runtime
+	release func(runtime.Known) error
+}
+
+func (r crashBeforeTmuxReleaseJournal) Release(_ context.Context, k runtime.Known) error {
+	return r.release(k)
+}
+
+func testTmuxRevokesStoppedLaunchAfterRuntimeRestart(t *testing.T, st *store.Store, workerExit bool) {
+	t.Helper()
+	const oldID = "01234567-89ab-4cde-8123-0123456789ab"
+	const newID = "12345678-9abc-4def-8123-0123456789ab"
+	const terminalRefusal = `{"code":"ENROLLMENT_NOT_LIVE","error":"this enrollment is not live"}`
+
+	var recovered, revokedOld, revokedNew atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("DELETE /v1/enrollments/{id}", func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Proof") == "" {
+			http.Error(w, "missing launcher proof", http.StatusBadRequest)
+			return
+		}
+		if !recovered.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		switch req.PathValue("id") {
+		case oldID:
+			revokedOld.Store(true)
+		case newID:
+			revokedNew.Store(true)
+		default:
+			t.Error("revoke named neither launch")
+			http.NotFound(w, req)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /v1/enrollments/{id}/renew", func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Proof") == "" {
+			http.Error(w, "missing session proof", http.StatusBadRequest)
+			return
+		}
+		id := req.PathValue("id")
+		if id != oldID && id != newID || id == oldID && revokedOld.Load() || id == newID && revokedNew.Load() {
+			http.Error(w, terminalRefusal, http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]time.Time{"lease_expires_at": time.Now().Add(time.Hour)})
+	})
+	broker := httptest.NewServer(mux)
+	t.Cleanup(broker.Close)
+	makeKey := func() *ecdsa.PrivateKey {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	launcher := makeKey()
+	client := &cipher.Client{URL: broker.URL, HTTP: broker.Client(), MachineLauncher: func(context.Context) (string, *ecdsa.PrivateKey, error) {
+		return "fixture-launcher", launcher, nil
+	}}
+	binary := testCipherBinary(t)
+	adjust := func(attempts chan<- error) func(*Options) {
+		return func(o *Options) {
+			o.GitHubSession = &GitHubSession{
+				BrokerURL: broker.URL, Binary: binary,
+				Enroll: func(_ context.Context, _ string, generation int64) (string, []byte, error) {
+					id := oldID
+					if generation == 2 {
+						id = newID
+					}
+					key, err := x509.MarshalPKCS8PrivateKey(makeKey())
+					return id, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), err
+				},
+				Revoke: func(ctx context.Context, id string) error {
+					if id != oldID {
+						t.Error("expected a revoke only for the stopped launch")
+					}
+					err := client.Revoke(ctx, id)
+					select {
+					case attempts <- err:
+					case <-ctx.Done():
+					}
+					return err
+				},
+			}
+		}
+	}
+	first := make(chan error, 1)
+	r := newRig(t, adjust(first))
+	ctx := testwait.Context(t)
+	launch := func(rt *Runtime, generation uint64, id string) runtime.Locator {
+		t.Helper()
+		spec := r.spec("ACME-1", "ACME-1", claim.RoleTester)
+		spec.Generation = generation
+		r.daemon.mu.Lock()
+		boot := r.daemon.claims[spec.BootToken]
+		boot.generation = generation
+		r.daemon.claims[spec.BootToken] = boot
+		r.daemon.mu.Unlock()
+		loc, err := rt.Spawn(ctx, spec)
+		if err != nil {
+			t.Fatalf("spawn generation %d: %v", generation, err)
+		}
+		if loc.GitHubEnrollmentID != id || probe(t, rt, loc).Kind != runtime.Alive {
+			t.Fatalf("generation %d did not start with its own enrollment", generation)
+		}
+		r.daemon.awaitReady(t, spec.BootToken)
+		return loc
+	}
+	copyKey := func(id string) string {
+		t.Helper()
+		raw, err := os.ReadFile(paneuser.GitHubLaunchKeyPath(r.stateDir, id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var launch shimwire.TmuxGitHubLaunch
+		if err := json.Unmarshal(raw, &launch); err != nil || launch.EnrollmentID != id {
+			t.Fatal("launch file does not contain the expected enrollment")
+		}
+		dir := t.TempDir()
+		for name, data := range map[string][]byte{"key.pem": launch.Key, "enrollment": []byte(id + "\n")} {
+			if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	renew := func(id, dir string, want int) {
+		t.Helper()
+		url := broker.URL + "/v1/enrollments/" + id + "/renew"
+		cmd := exec.CommandContext(ctx, binary, "sign", "--method", http.MethodPost, "--url", url, "--enrollment", id)
+		cmd.Env = []string{"HOME=" + dir, "AGENT_SECRETS_KEY_DIR=" + dir}
+		proof, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("sign renewal: %v", err)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Proof", strings.TrimSpace(string(proof)))
+		resp, err := broker.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("renew %s: HTTP %d, want %d", id, resp.StatusCode, want)
+		}
+	}
+	old := launch(r.rt, 1, oldID)
+	oldCopy := copyKey(oldID)
+	renew(oldID, oldCopy, http.StatusOK)
+	journalEntry := filepath.Join(r.rt.gitHubRevocationDir(), oldID)
+	if st == nil {
+		if err := r.rt.Suspend(ctx, old); err != nil {
+			t.Fatalf("suspend during Cipher outage: %v", err)
+		}
+		awaitGone(t, r.rt, old, "suspend")
+		if _, err := os.Stat(paneuser.GitHubLaunchKeyPath(r.stateDir, oldID)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("suspend did not remove the old launch key: %v", err)
+		}
+	} else if workerExit {
+		c := supervise.Claim{
+			Token: old.Claim, Project: r.project, Tree: "ACME-1", Issue: "ACME-1", Role: claim.RoleTester,
+			TreeEpoch: 1, Generation: 1, State: supervise.StateIdle, Locator: &old, Session: "exit-crash-fixture",
+		}
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		releases := 0
+		rt := crashBeforeTmuxReleaseJournal{Runtime: r.rt, release: func(k runtime.Known) error {
+			releases++
+			got, found, err := st.ReadClaim(ctx, c.Token)
+			if err != nil || !found || got.State != supervise.StateRetired || got.Locator != nil {
+				t.Fatalf("release ran before committing retirement: found=%t state=%q locator=%v err=%v", found, got.State, got.Locator, err)
+			}
+			if !reflect.DeepEqual(k.Locator, &old) {
+				t.Fatalf("release used the wrong pane locator: %+v", k.Locator)
+			}
+			r.mustTmux("new-session", "-d", "-s", "crash-guard")
+			r.mustTmux("kill-pane", "-t", old.Tmux.Pane)
+			if panes := r.mustTmux("list-panes", "-a", "-F", "#{pane_id}"); slices.Contains(strings.Fields(panes), old.Tmux.Pane) {
+				t.Fatalf("old pane %s survived the kill", old.Tmux.Pane)
+			}
+			return context.Canceled
+		}}
+		m, err := supervise.NewMachine(ctx, supervise.Deps{
+			Runtime: rt, Conns: r.rt.conns, Store: st, Clock: supervise.RealClock{}, PluginContract: 1,
+			Limits: supervise.Limits{LaunchFailures: 1, PromptFailures: 1, PromptRetires: 1},
+			Timeouts: supervise.Timeouts{Boot: time.Second, RPC: time.Second, Probe: time.Second,
+				Stop: time.Second, LaunchBackoff: time.Second, RegistrationIntervals: 1},
+		}, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Handle(ctx, supervise.RequestExit{Claim: c.Token, Generation: c.Generation, Session: c.Session}); err != nil {
+			t.Fatal(err)
+		}
+		if releases != 1 {
+			t.Fatalf("runtime received %d releases, want one", releases)
+		}
+		if _, err := os.Stat(journalEntry); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the crash should leave no revocation journal entry: %v", err)
+		}
+	} else {
+		c := supervise.Claim{
+			Token: old.Claim, Project: r.project, Tree: "ACME-1", Issue: "ACME-1", Role: claim.RoleTester,
+			TreeEpoch: 1, Generation: 1, State: supervise.StateIdle, Locator: &old,
+		}
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatalf("write the running claim: %v", err)
+		}
+		c.State, c.Failure, c.Locator = supervise.StateFailed, "prompt failures ran out", nil
+		c.FailureCause, c.FailedAt = supervise.CauseProviderError, r.clock.Now()
+		wrong := old
+		wrong.Incarnation = ""
+		c.TmuxStopsOnWrite = []runtime.Locator{wrong}
+		if err := st.PutClaim(ctx, c); err == nil {
+			t.Fatal("committed a failed claim with an invalid stop locator")
+		}
+		if got, found, err := st.ReadClaim(ctx, c.Token); err != nil || !found || !reflect.DeepEqual(got.Locator, &old) {
+			t.Fatalf("refused stop also cleared the active locator: %+v, %t, %v", got.Locator, found, err)
+		}
+		c.TmuxStopsOnWrite = []runtime.Locator{old}
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatalf("commit the claim failure before killing tmux: %v", err)
+		}
+		got, found, err := st.ReadClaim(ctx, c.Token)
+		if err != nil || !found || got.State != supervise.StateFailed || got.Locator != nil {
+			t.Fatalf("read failed claim with cleared locator: found=%t state=%q locator=%+v err=%v", found, got.State, got.Locator, err)
+		}
+
+		r.mustTmux("new-session", "-d", "-s", "crash-guard")
+		r.mustTmux("kill-pane", "-t", old.Tmux.Pane)
+		if panes := r.mustTmux("list-panes", "-a", "-F", "#{pane_id}"); slices.Contains(strings.Fields(panes), old.Tmux.Pane) {
+			t.Fatalf("old pane %s survived the kill", old.Tmux.Pane)
+		}
+		if _, err := os.Stat(journalEntry); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the crash should leave no revocation journal entry for %s: %v", oldID, err)
+		}
+	}
+	observe := func(rt *Runtime) func() {
+		t.Helper()
+		watch, cancel := context.WithCancel(ctx)
+		out, err := rt.Observe(watch)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		t.Cleanup(cancel)
+		return func() {
+			cancel()
+			for range out {
+			}
+		}
+	}
+	if st == nil {
+		stopObserving := observe(r.rt)
+		defer stopObserving()
+		var refusal *cipher.APIError
+		if err := testwait.Receive(t, "the stopped launch's first revoke", first); !errors.As(err, &refusal) || refusal.Status != http.StatusServiceUnavailable {
+			t.Fatalf("first revoke = %v, want HTTP 503", err)
+		}
+		stopObserving()
+	}
+	renew(oldID, oldCopy, http.StatusOK)
+
+	second := make(chan error, 1)
+	restarted := r.newRuntime(adjust(second))
+	replacement := launch(restarted, 2, newID)
+	newCopy := copyKey(newID)
+	renew(newID, newCopy, http.StatusOK)
+	if st != nil {
+		pending, err := st.PendingTmuxStops(ctx, r.project)
+		if err != nil || len(pending) != 1 || !reflect.DeepEqual(pending[0], old) {
+			t.Fatalf("pending stops = %+v, %v; want only the old launch %+v", pending, err, old)
+		}
+		if err := restarted.ReplayPendingTmuxStops(ctx, r.project, st); err != nil {
+			t.Fatalf("replay the old pane's stop: %v", err)
+		}
+		if entry, err := os.Stat(journalEntry); err != nil || !entry.IsDir() {
+			t.Fatalf("replayed stop did not journal enrollment %s: %v", oldID, err)
+		}
+		if left, err := st.PendingTmuxStops(ctx, r.project); err != nil || len(left) != 0 {
+			t.Fatalf("pending stops after acknowledgement: %+v, %v", left, err)
+		}
+	}
+	recovered.Store(true)
+	stopRestarted := observe(restarted)
+	defer stopRestarted()
+	if err := testwait.Receive(t, "the restarted runtime to revoke the stopped launch", second); err != nil {
+		t.Fatal(err)
+	}
+	renew(newID, newCopy, http.StatusOK)
+	if probe(t, restarted, replacement).Kind != runtime.Alive {
+		t.Fatal("replaying the old stop killed its replacement")
+	}
+	renew(oldID, oldCopy, http.StatusUnauthorized)
+}
+
+func testCipherBinary(t *testing.T) string {
+	t.Helper()
+	if root := os.Getenv("TEST_SRCDIR"); root != "" {
+		path, err := bazelStandin(root, "LEGION_TEST_CIPHER")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	path := filepath.Join(t.TempDir(), "cipher")
+	dir, err := testcheckout.Find()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", path, "github.com/sjawhar/envoy/cmd/cipher")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build Cipher client: %v\n%s", err, out)
+	}
+	return path
 }
 
 func (r *rig) recorded() [][]string {
@@ -936,28 +1297,26 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	env := procEnviron(t, omp)
 	secrets := filepath.Join(r.stateDir, "secrets")
 	for name, want := range map[string]string{
-		"PATH":                   filepath.Join(r.stateDir, "bin") + ":/legion-test-path-marker:" + os.Getenv("PATH"),
-		"GH_CONFIG_DIR":          filepath.Join(secrets, string(spec.Claim)+"-gh", "acme"),
-		"LEGION_GH_OWNERS_DIR":   filepath.Join(secrets, string(spec.Claim)+"-gh"),
-		"LEGION_GH_PATH":         fakeGH,
-		"GH_TOKEN":               "",
-		"GITHUB_TOKEN":           "",
-		"GH_HOST":                "",
-		"PERSON_SIGNIN_TRADE":    "off",
-		"LEGION_TREE":            "LEGION-1",
-		"LEGION_ISSUE":           "LEGION-1",
-		"LEGION_ROLE":            "reviewer",
-		"LEGION_GENERATION":      "1",
-		"LEGION_PROJECT":         r.project,
-		"LEGION_DAEMON_URL":      r.daemon.server.URL,
-		"LEGION_STATE_DIR":       r.stateDir,
-		"LEGION_WORKSPACE":       r.workspace(spec.Issue),
-		"ENVOY_NATS_URL":         "nats://127.0.0.1:4222",
-		"ENVOY_URL":              "http://127.0.0.1:9020",
-		"GIT_TERMINAL_PROMPT":    "0",
-		"LEGION_BOOT_TOKEN_FILE": filepath.Join(secrets, string(spec.Claim)),
-		"ENVOY_TOKEN_FILE":       filepath.Join(secrets, string(spec.Claim)+"-envoy_token"),
-		"NATS_NKEY_SEED_FILE":    filepath.Join(secrets, string(spec.Claim)+"-nats_nkey_seed"),
+		"PATH":                             filepath.Join(env["GH_CONFIG_DIR"], "bin") + ":" + filepath.Join(r.stateDir, "bin") + ":/legion-test-path-marker:" + os.Getenv("PATH"),
+		"LEGION_GIT_CREDENTIAL_CONFIG_DIR": filepath.Join(secrets, string(spec.Claim)+"-gh", "acme"),
+		"LEGION_GH_OWNERS_DIR":             filepath.Join(secrets, string(spec.Claim)+"-gh"),
+		"LEGION_GH_PATH":                   fakeGH,
+		"GH_HOST":                          "github.com",
+		"PERSON_SIGNIN_TRADE":              "off",
+		"LEGION_TREE":                      "LEGION-1",
+		"LEGION_ISSUE":                     "LEGION-1",
+		"LEGION_ROLE":                      "reviewer",
+		"LEGION_GENERATION":                "1",
+		"LEGION_PROJECT":                   r.project,
+		"LEGION_DAEMON_URL":                r.daemon.server.URL,
+		"LEGION_STATE_DIR":                 r.stateDir,
+		"LEGION_WORKSPACE":                 r.workspace(spec.Issue),
+		"ENVOY_NATS_URL":                   "nats://127.0.0.1:4222",
+		"ENVOY_URL":                        "http://127.0.0.1:9020",
+		"GIT_TERMINAL_PROMPT":              "0",
+		"LEGION_BOOT_TOKEN_FILE":           filepath.Join(secrets, string(spec.Claim)),
+		"ENVOY_TOKEN_FILE":                 filepath.Join(secrets, string(spec.Claim)+"-envoy_token"),
+		"NATS_NKEY_SEED_FILE":              filepath.Join(secrets, string(spec.Claim)+"-nats_nkey_seed"),
 	} {
 		if env[name] != want {
 			t.Errorf("OMP's %s = %q, want %q", name, env[name], want)
@@ -982,17 +1341,22 @@ func TestRealTmuxLifecycle(t *testing.T) {
 			t.Errorf("%s file holds the wrong secret", pointer)
 		}
 	}
-	if info, err := os.Stat(env["GH_CONFIG_DIR"]); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
-		t.Errorf("GH_CONFIG_DIR %s: %v, %v; want a 0700 directory", env["GH_CONFIG_DIR"], info, err)
+	gitDir := env["LEGION_GIT_CREDENTIAL_CONFIG_DIR"]
+	if info, err := os.Stat(gitDir); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Errorf("Git credential directory %s: %v, %v; want a 0700 directory", gitDir, info, err)
 	}
-	hosts, err := os.ReadFile(filepath.Join(env["GH_CONFIG_DIR"], ghconfig.HostsFile))
+	hosts, err := os.ReadFile(filepath.Join(gitDir, ghconfig.HostsFile))
 	if err != nil {
-		t.Errorf("the pane's hosts.yml: %v", err)
+		t.Errorf("the Git credential hosts.yml: %v", err)
 	} else if token, err := ghconfig.TokenFromHosts(hosts); err != nil || token != staticOwnerToken(spec.Role, "acme") {
-		t.Errorf("the pane's hosts.yml holds %q (%v), want %q", token, err, staticOwnerToken(spec.Role, "acme"))
+		t.Errorf("the Git credential hosts.yml does not hold the role's lease: %v", err)
 	}
-	if info, err := os.Stat(filepath.Join(env["GH_CONFIG_DIR"], ghconfig.ConfigFile)); err != nil || info.Mode().Perm() != 0o600 {
-		t.Errorf("the pane's config.yml: %v, %v; want mode 0600", info, err)
+	config := filepath.Join(env["GH_CONFIG_DIR"], ghconfig.ConfigFile)
+	if file, err := os.ReadFile(config); err != nil || !strings.Contains(string(file), "http_unix_socket:") {
+		t.Errorf("the pane's gh configuration lacks a Unix socket: %v", err)
+	}
+	if info, err := os.Stat(config); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the pane's gh config.yml: %v, %v; want mode 0600", info, err)
 	}
 	if info, err := os.Stat(secrets); err != nil {
 		t.Errorf("secrets directory: %v", err)
@@ -1735,20 +2099,23 @@ func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 	env := procEnviron(t, descendant(t, pid, "sleep"))
 	secrets := filepath.Join(r.stateDir, "secrets")
 	for name, want := range map[string]string{
-		"PATH":                 filepath.Join(r.stateDir, "bin") + ":/legion-test-path-marker:" + os.Getenv("PATH"),
-		"GH_CONFIG_DIR":        filepath.Join(secrets, string(spec.Claim)+"-gh", "acme"),
-		"LEGION_GH_OWNERS_DIR": filepath.Join(secrets, string(spec.Claim)+"-gh"),
-		"LEGION_GH_PATH":       fakeGH,
-		"GH_TOKEN":             "",
-		"GITHUB_TOKEN":         "",
-		"GH_HOST":              "",
-		"CLAUDE_CONFIG_DIR":    ClaudeConfigDir(r.stateDir, spec.Claim),
+		"PATH":                             filepath.Join(env["GH_CONFIG_DIR"], "bin") + ":" + filepath.Join(r.stateDir, "bin") + ":/legion-test-path-marker:" + os.Getenv("PATH"),
+		"LEGION_GIT_CREDENTIAL_CONFIG_DIR": filepath.Join(secrets, string(spec.Claim)+"-gh", "acme"),
+		"LEGION_GH_OWNERS_DIR":             filepath.Join(secrets, string(spec.Claim)+"-gh"),
+		"LEGION_GH_PATH":                   fakeGH,
+		"GH_HOST":                          "github.com",
+		"CLAUDE_CONFIG_DIR":                ClaudeConfigDir(r.stateDir, spec.Claim),
 	} {
 		if got, ok := env[name]; !ok || got != want {
 			t.Errorf("Claude Code's %s = %q (set %v), want %q", name, got, ok, want)
 		}
 	}
-	if hosts, err := os.ReadFile(filepath.Join(env["GH_CONFIG_DIR"], ghconfig.HostsFile)); err != nil {
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"} {
+		if _, ok := env[name]; ok {
+			t.Errorf("Claude Code inherited %s", name)
+		}
+	}
+	if hosts, err := os.ReadFile(filepath.Join(env["LEGION_GIT_CREDENTIAL_CONFIG_DIR"], ghconfig.HostsFile)); err != nil {
 		t.Errorf("the Claude Code pane's hosts.yml: %v", err)
 	} else if token, err := ghconfig.TokenFromHosts(hosts); err != nil || token != staticOwnerToken(spec.Role, "acme") {
 		t.Errorf("the Claude Code pane's hosts.yml holds %q (%v), want %q", token, err, staticOwnerToken(spec.Role, "acme"))
@@ -1910,16 +2277,16 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	realGH := filepath.Join(t.TempDir(), "gh")
+	// The pane's gh is legion gh-gate, which reads each call with gh's own help before it runs
+	// gh, so the stand-in answers its help from the saved pages of the pinned gh.
 	help, err := filepath.Abs(filepath.Join("..", "..", "..", "cmd", "legion", "testdata", "gh-help"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	stub := "#!/bin/sh\nfor last; do :; done\n" +
-		"if [ \"$last\" = --help ]; then\n" +
+	stub := "#!/bin/sh\nfor last; do :; done\nif [ \"$last\" = --help ]; then\n" +
 		"  path=$(printf '%s ' \"$@\" | sed -e 's/--help $//' -e 's/ $//' -e 's/ /_/g')\n" +
 		"  exec cat " + shellprefix.Literal(help) + "/\"${path:-gh}\".txt\nfi\n" +
-		"case \" $* \" in\n\\ api\\ --hostname\\ github.com\\ *\\ --jq\\ .visibility\\ )\n  echo public\n  exit 0;;\nesac\n" +
-		"printf 'real gh %s\\n' \"$LEGION_GH_ROUTED_DIR\"\n"
+		"printf 'stock gh %s\\n' \"$GH_CONFIG_DIR\"\n"
 	if err := testexec.WriteFile(realGH, []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1963,6 +2330,9 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	env := procEnviron(t, descendant(t, panePid(t, loc), "omp"))
 	bin := filepath.Join(r.stateDir, "bin")
 	launcher := filepath.Join(bin, "legion")
+	ghConfig := env["GH_CONFIG_DIR"]
+	stock := filepath.Join(ghConfig, "bin", "gh")
+	wantPath = filepath.Dir(stock) + ":" + wantPath
 	if env["PATH"] != wantPath {
 		t.Fatalf("OMP's PATH = %q, want %q", env["PATH"], wantPath)
 	}
@@ -1976,10 +2346,9 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	out := paneShell(t, "legion and gh in the pane environment", t.TempDir(),
 		"command -v legion; legion version; command -v gh; gh api repos/sjawhar/legion-smoke --jq .full_name; gh pr list", shellEnv)
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	root := runtime.GHConfigDir(r.stateDir, spec.Claim)
-	if len(lines) != 5 || lines[0] != launcher || !strings.HasPrefix(lines[1], "legion ") || lines[2] != filepath.Join(bin, "gh") ||
-		lines[3] != "real gh "+filepath.Join(root, "sjawhar") || lines[4] != "real gh "+filepath.Join(root, "acme") {
-		t.Fatalf("pane legion and gh = %q, want the launcher %s printing the Go daemon's version, then the gh wrapper running the real gh in sjawhar's directory and then acme's", out, launcher)
+	if len(lines) != 5 || lines[0] != launcher || !strings.HasPrefix(lines[1], "legion ") ||
+		lines[2] != stock || lines[3] != "stock gh "+ghConfig || lines[4] != "stock gh "+ghConfig {
+		t.Fatalf("pane legion and gh = %q, want this daemon's legion and stock gh with its own config", out)
 	}
 	if info, err := os.Stat(launcher); err != nil || info.Mode().Perm() != 0o700 {
 		t.Fatalf("launcher stat = %v, %v; want mode 0700", info, err)
@@ -2009,6 +2378,9 @@ func TestRealTmuxAPanesGitWrapperTrailsACommit(t *testing.T) {
 	r.daemon.awaitReady(t, spec.BootToken)
 	env := procEnviron(t, descendant(t, panePid(t, loc), "omp"))
 	bin := filepath.Join(r.stateDir, "bin")
+	if env["LEGION_GH_PATH"] != "" {
+		wantPath = filepath.Join(env["GH_CONFIG_DIR"], "bin") + ":" + wantPath
+	}
 	if env["PATH"] != wantPath || env["LEGION_ROLE"] != "architect" {
 		t.Fatalf("OMP's PATH = %q and LEGION_ROLE = %q, want %q and architect", env["PATH"], env["LEGION_ROLE"], wantPath)
 	}

@@ -20,9 +20,6 @@ go_test(
         "workerbin_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/workerbin/workerbin_test.tsv",
-    data = [
-        "//packages/daemon:docker/gh",  # keep
-    ],
     embed = [":workerbin"],
     tags = ["x86_64"],
     deps = [

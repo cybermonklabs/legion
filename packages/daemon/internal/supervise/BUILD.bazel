@@ -49,6 +49,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/backoff",
+        "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/core/jjrevset",
@@ -254,6 +255,7 @@ go_test(
         "worker_events_test.go",
         "working_copy_test.go",
         "writefirst_test.go",
+        "zz_review_retire_test.go",
     ],
     args = [
         "-test.skip",

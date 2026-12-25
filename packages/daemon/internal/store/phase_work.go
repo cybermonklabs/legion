@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -31,6 +32,19 @@ func ReadPhaseCompletion(ctx context.Context, pool *Pool, token claim.Token) (su
 func upsertClaimAndWork(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	if err := upsertClaim(ctx, tx, c); err != nil {
 		return err
+	}
+	for _, loc := range c.TmuxStopsOnWrite {
+		if loc.Claim != c.Token || loc.Runtime != runtime.RuntimeTmux || loc.GitHubEnrollmentID == "" {
+			return fmt.Errorf("claim %s has an invalid pending tmux stop", c.Token)
+		}
+		if err := loc.Validate(); err != nil {
+			return fmt.Errorf("claim %s has an invalid pending tmux stop: %w", c.Token, err)
+		}
+		if _, err := tx.Exec(ctx, `insert into pending_tmux_stops (enrollment_id, project, locator)
+			values($1, $2, $3::jsonb) on conflict (enrollment_id) do nothing`,
+			loc.GitHubEnrollmentID, c.Project, loc); err != nil {
+			return fmt.Errorf("record pending tmux stop for %s: %w", c.Token, err)
+		}
 	}
 	return advancePhaseWork(ctx, tx, c)
 }

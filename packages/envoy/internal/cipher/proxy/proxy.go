@@ -258,6 +258,10 @@ type Options struct {
 	// broker_airlock_github_calls_total and the App's JSON Web Token. An empty value uses
 	// api.github.com. A local stack can name its stand-in with BROKER_AIRLOCK_TEST_GITHUB_API_HOST.
 	GitHubAPIHost string
+	// GitHubWriteCheck inspects public GitHub API writes before forwarding.
+	// Nil refuses writes unless GitHub confirms that the target remains private.
+	GitHubWriteCheck   GitHubWriteCheck
+	GitHubWriteIntents githubWriteIntentStore
 	// DPoPKey is the pod's own key, which the proxy signs the DPoP proof of each request to a
 	// host whose binding is a dpop block with (mintedTransport): made at the broker's start, held
 	// in this process alone, and the key every token this pod mints for a minted capability's
@@ -312,6 +316,9 @@ type Server struct {
 	azureAuthority string
 	// gitHubAPIHost is Options.GitHubAPIHost, or githubname.APIHost if none was given.
 	gitHubAPIHost string
+
+	gitHubWriteCheck   GitHubWriteCheck
+	gitHubWriteIntents githubWriteIntentStore
 
 	// outer serves the bound listener: CONNECT and absolute-URL proxy requests. inner serves
 	// what the outer one decrypted, through innerLn.
@@ -464,6 +471,8 @@ func New(o Options) *Server {
 		s.azureAuthority = microsoftAuthority
 	}
 	s.gitHubAPIHost = o.GitHubAPIHost
+	s.gitHubWriteCheck = o.GitHubWriteCheck
+	s.gitHubWriteIntents = o.GitHubWriteIntents
 	if s.gitHubAPIHost == "" {
 		s.gitHubAPIHost = githubname.APIHost
 	}

@@ -33,4 +33,10 @@ func TestEveryExistingEnrollmentPathBehavesAsBefore(t *testing.T) {
 	if status != http.StatusOK || values.Values["WORKER_TOKEN"] != "worker-v1" {
 		t.Fatalf("the pod's grant values = %d %s, want WORKER_TOKEN=worker-v1", status, body)
 	}
+	status, body = ts.launcher(t, launcherKey, credentialID, http.MethodPost, "/v1/enrollments", map[string]any{
+		"kind": "container", "runtime_id": uuid.NewString(), "thumbprint": thumbprintOf(t, newSigningKey(t)),
+	})
+	if refusal := decode[wireError](t, body); status != http.StatusBadRequest || refusal.Code != "INVALID_KIND" || refusal.Error != `kind must be "session", "pod" or "tmux"` {
+		t.Fatalf("a kind the broker does not serve = %d %s, want 400 INVALID_KIND", status, body)
+	}
 }

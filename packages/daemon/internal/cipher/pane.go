@@ -134,7 +134,7 @@ func NewPaneKey() (keyPEM []byte, thumb string, err error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("encode the pane's key: %w", err)
 	}
-	if thumb, err = thumbprint(&key.PublicKey); err != nil {
+	if thumb, err = PublicKeyThumbprint(&key.PublicKey); err != nil {
 		return nil, "", fmt.Errorf("the pane's key's thumbprint: %w", err)
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), thumb, nil

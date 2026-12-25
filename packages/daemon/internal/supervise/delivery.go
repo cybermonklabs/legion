@@ -997,8 +997,14 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 		}
 	}
 	p := m.claim.Pending
+	githubEnrollment := m.gitHubRoleEnrollmentID()
+	m.stopGitHubRoleTransport(ctx, githubEnrollment, p.ID)
 	m.disarm(TimerPromptRetry)
 	retired := m.stored()
+	githubEnd := GitHubRoleEnd{Enrollment: githubEnrollment, Step: p.ID}
+	if _, ok := m.deps.Secrets.(githubRoleEnroller); ok && githubEnrollment != "" {
+		retired.GitHubRoleEnds = append(slices.Clone(retired.GitHubRoleEnds), githubEnd)
+	}
 	var completion PhaseCompletion
 	if completed && p.PhaseAssignment {
 		completion = PhaseCompletion{Session: m.claim.Session, Generation: p.Generation, Phase: p.Phase,
@@ -1041,6 +1047,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	}
 	if err != nil {
 		retired.CompletedPhase = m.claim.CompletedPhase
+		retired.GitHubRoleEnds = m.claim.GitHubRoleEnds
 	}
 	writtenWork := retired.WorkAdvance
 	retired.WorkAdvance = WorkAdvance{}
@@ -1064,15 +1071,19 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 		m.log.Warn("supervise: the store holds no such delivery; the refusal is of a retirement it has already made",
 			"delivery", p.ID, "error", err)
 		m.oweWrite("RetireDelivery", err)
+		m.owedWrite.retire = p.ID
+		m.owedWrite.githubRoleEnd = githubEnd
 		m.recorded(ctx, err)
 		return nil
 	case err != nil:
 		m.oweWrite("RetireDelivery", err)
 		m.owedWrite.completion = completion
 		m.owedWrite.retire = p.ID
+		m.owedWrite.githubRoleEnd = githubEnd
 		m.recorded(ctx, err)
 		return err
 	}
+	m.endGitHubRoleStep(githubEnd)
 	m.retirementLanded(ctx, retired.State)
 	return nil
 }
@@ -1111,6 +1122,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		return err
 	}
 	d := *m.claim.Pending
+	if err := m.startGitHubRoleStep(ctx, conn, d); err != nil {
+		return err
+	}
 	token, generation := m.claim.Token, m.claim.Generation
 	prompt := m.composePrompt(d)
 	recordsPrompt := m.recordsWorkerEvents() && m.claim.Session != ""

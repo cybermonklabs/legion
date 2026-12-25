@@ -1228,6 +1228,63 @@ func TestTheBinaryExchangesAMachinesGoogleIdentityToken(t *testing.T) {
 	}
 }
 
+func TestTheBinaryRequiresThePinnedDaemonKeyForAFirstTmuxLaunch(t *testing.T) {
+	t.Parallel()
+	databaseURL := storetest.URL(t)
+	cluster, github, google := oidctest.New(t), oidctest.New(t), oidctest.New(t)
+	cluster.PublishKey(t, "cluster-key")
+	github.PublishKey(t, "github-key")
+	googleKey := google.PublishKey(t, "google-key")
+	thumbprint := func(key *ecdsa.PrivateKey) string {
+		t.Helper()
+		jkt, err := proof.Thumbprint(&key.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return jkt
+	}
+	daemonKey := proofKey(t)
+	env := append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
+		"BROKER_GOOGLE_OIDC_ISSUER="+google.URL(),
+		"BROKER_GOOGLE_OIDC_AUDIENCE="+machineAudience,
+		"BROKER_VM_SERVICES=legion-daemon="+pinnedFleetAccount,
+		"BROKER_VM_PROJECTS="+pinnedFleetAccount+"="+fleetCloudProject,
+		"BROKER_VM_INSTANCES="+pinnedFleetAccount+"="+fleetInstanceGlob,
+		"BROKER_TMUX_LAUNCHER_THUMBPRINT="+thumbprint(daemonKey),
+	)
+	broker := startBroker(t, brokerOptions{Env: env})
+	const path = "/v1/enrollments"
+	const claim = "legion-example-1-planner"
+	body := `{"kind":"tmux","runtime_id":"` + claim + `","claim":"` + claim + `","generation":1,"thumbprint":"` + thumbprint(proofKey(t)) + `"}`
+	for _, tc := range []struct {
+		session string
+		key     *ecdsa.PrivateKey
+		want    int
+	}{
+		{"example-unpinned", proofKey(t), http.StatusForbidden},
+		{"example-pinned", daemonKey, http.StatusCreated},
+	} {
+		live := newLiveBroker(broker.Addr, tc.key)
+		subject := mintMachineToken(t, google, googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, fleetInstanceName)
+		status, reply := live.exchange(t, machineForm(subject, tc.session))
+		credentialID, _ := reply[oauthwire.ExtraCredentialID].(string)
+		if status != http.StatusOK || credentialID == "" {
+			t.Fatalf("metadata exchange for %s = %d, credential issued: %t; want 200 and a launcher credential", tc.session, status, credentialID != "")
+		}
+		signed, err := proof.SignLauncher(tc.key, credentialID, http.MethodPost, live.base+path, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, raw := live.send(t, live.plain, brokerCall{
+			method: http.MethodPost, path: path, contentType: "application/json", body: body,
+			header: http.Header{"Proof": {signed}}, shown: "POST /v1/enrollments with launcher proof for " + tc.session,
+		})
+		if status != tc.want {
+			t.Fatalf("first tmux launch for %s = %d %s, want %d", tc.session, status, raw, tc.want)
+		}
+	}
+}
+
 const (
 	privateProject = "PRIV"
 	publicProject  = "PUB"

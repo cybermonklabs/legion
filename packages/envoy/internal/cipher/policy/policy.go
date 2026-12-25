@@ -982,6 +982,34 @@ type Set struct {
 // name uses, and for every name of a set no profiles were applied to (Profiles.apply).
 func (s *Set) ProfilesOf(source string) []string { return s.profiles.Of(source) }
 
+// SessionPrincipal reads the binding even when its profile's source is temporarily unservable.
+func (s *Set) SessionPrincipal(name string) *SessionPrincipal {
+	if p := s.Secrets[name].Profile; p != nil && p.SessionPrincipal != nil {
+		return p.SessionPrincipal
+	}
+	if p := s.profiles.Lookup(name); p != nil {
+		return p.SessionPrincipal
+	}
+	return nil
+}
+
+// GitHubRoleProfile resolves only an unambiguous binding in the effective served policy.
+func (s *Set) GitHubRoleProfile(role string) string {
+	if role == "" {
+		return ""
+	}
+	var found string
+	for name, served := range s.Secrets {
+		if p := served.Profile; p != nil && p.SessionPrincipal != nil && p.SessionPrincipal.Role == role {
+			if found != "" {
+				return ""
+			}
+			found = name
+		}
+	}
+	return found
+}
+
 // ProxyRules is the airlock's rules as the set serves them: the profiles file's kinds and its
 // dpop blocks' inline bindings (Profiles.FileRules), and one binding for each name the set serves
 // behind the proxy, in name order, with its kind (Secret.Proxy), its way (Secret.Way) and its

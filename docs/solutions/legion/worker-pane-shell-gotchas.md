@@ -13,7 +13,7 @@ tags:
   - jq
   - jaq
 date: 2026-09-12
-status: superseded by LEGION-631 — the grant file, `LEGION_GRANT`, the grant-redeeming `legion gh --`, `legion credential`, `legion push` (with its `pushTTL`), `legion handoff write|read|complete` and an agent's `legion state` are all gone; a pane's `gh` is the `legion gh` wrapper, which runs the real gh as the role's App from the gh directory of the owner the command names, its clones' git credential helper is `legion git-credential`, a push is plain `jj git push --bookmark legion/<KEY>`, and an issue record is read with its `read_record`, while the jj, jq/jaq, bun-test and Envoy sections stand; and since sjawhar/legion#2354 a handoff is a versioned record on the Dispatch issue, written with `dispatch handoff-write` and read with `dispatch handoff-read`, so the handoff file a worker wrote, committed and pushed is gone with the `.legion/` directory; superseded in part by INFRA-3570's one-call completion — a worker no longer writes its handoff with `dispatch handoff-write` or names a record: `handoff_complete` carries the report and the daemon writes the record (no `handoffId`/`handoffVersion`, no `LastHandoff`, no `HANDOFF_NOT_NEW`); no reply line `WAITING` holds a reminder, a worker calls `declare_wait`; and a review carries no footer, the reviewer submits through `submit_review`
+status: superseded by LEGION-631 — the grant file, `LEGION_GRANT`, the grant-redeeming `legion gh --`, `legion credential`, `legion push` (with its `pushTTL`), `legion handoff write|read|complete` and an agent's `legion state` are all gone; a pane's `gh` now uses the session's GitHub API socket, its clones' git credential helper is `legion git-credential`, a push is plain `jj git push --bookmark legion/<KEY>`, and an issue record is read with its `read_record`, while the jj, jq/jaq, bun-test and Envoy sections stand; and since sjawhar/legion#2354 a handoff is a versioned record on the Dispatch issue, written with `dispatch handoff-write` and read with `dispatch handoff-read`, so the handoff file a worker wrote, committed and pushed is gone with the `.legion/` directory; superseded in part by INFRA-3570's one-call completion — a worker no longer writes its handoff with `dispatch handoff-write` or names a record: `handoff_complete` carries the report and the daemon writes the record (no `handoffId`/`handoffVersion`, no `LastHandoff`, no `HANDOFF_NOT_NEW`); no reply line `WAITING` holds a reminder, a worker calls `declare_wait`; and a review carries no footer, the reviewer submits through `submit_review`
 module: legion
 related_issues:
   - "LEGION-9"
@@ -443,38 +443,21 @@ status never sees `needs_review` for a failed test. The daemon-provisioned
 writes it; OMP needed nothing from it — absent and empty parse the same, `{}`) for every workspace provisioned after
 the daemon that carries it was deployed; a tree provisioned before that keeps its copy until it closes, and its workers keep the path-scoped habit.
 
-## 13. The pane's `legion` and `gh` are the running daemon's build: a branch's `legion` is built and run by path (from LEGION-34)
+## 13. A pane runs the deployed `legion`, not your checkout's build
 
-`legion` first on a tmux pane's PATH is `<state_dir>/bin/legion`, a launcher script whose one command execs the
-executable the running daemon was started from, and the `gh` beside it execs that same executable's `legion gh`
-(`Install` in `packages/daemon/internal/runtime/workerbin/workerbin.go`, which the daemon's boot calls with its own
-`os.Executable()` in `packages/daemon/internal/daemon/daemon.go`; `workerbin.Path` puts that directory first on the
-pane's PATH and `PI_SHELL_PREFIX` keeps it first in the bash tool, `packages/daemon/internal/runtime/tmux/spawn.go`).
-An issue pod's `legion` is the worker image's `/opt/legion/bin/legion` and its `gh` the image's
-`/opt/legion/bin/gh`, which execs that binary's `legion gh` (`packages/daemon/docker/gh`). So every `gh` a pane runs
-goes through the deployed release's `legion gh`, and every git fetch or push through its `legion git-credential`:
-neither knows anything on your branch. A pane runs whatever file sits at the path the daemon resolved for itself at
-boot (`os.Executable()`, symlinks resolved): a change reaches it when the daemon restarts from the new release's
-binary, or as soon as the file at that resolved path is replaced in place (re-pointing a symlink to it is not
-enough), and a pod only when it runs the worker image of that release; the merge alone changes nothing. No pane runs
-`legion` from bash otherwise: the `legion` tool makes its daemon calls in-process
-(`packages/daemon/internal/prompts/roles/mechanics/headless.md`, `controller-root.md`).
+On a tmux pane's PATH, `<state_dir>/bin/legion` runs the executable that started the daemon.
+In an issue pod the worker image supplies `/opt/legion/bin/legion`.
+A tmux daemon restart or a new pod running the new image picks up the new binary; merging the branch does not.
+GitHub API calls use stock `gh` with the agent's session socket, not a `legion` subcommand.
 
-To exercise the branch's build live, build it in the workspace and run it by path, in the pane's own environment
-(§17 has the Go to use when `go` is not on the pane's PATH):
+To exercise the branch's build instead, build it in the workspace and run it by path (§17 has the Go to use when `go` is not on the pane's PATH):
 
 ```bash
 cd -- "$LEGION_WORKSPACE/packages/daemon" && go build -o /tmp/<issue>-legion ./cmd/legion
-/tmp/<issue>-legion gh pr view <n> -R cybermonklabs/legion --json url --jq .url
+/tmp/<issue>-legion version
 ```
 
-That is the branch's `legion gh` reading the command and picking the owner's directory under the pane's
-`LEGION_GH_OWNERS_DIR`, then running the real gh at `LEGION_GH_PATH` against real GitHub as your role's App. It still
-requires the pane's first `gh` on PATH to be a Legion wrapper (`ghWrapperPath` in `packages/daemon/cmd/legion/gh.go`),
-and the git that gh runs itself (a clone, `pr checkout`) still asks that wrapper, the deployed build's
-`legion gh auth git-credential`; a change to the credential helper is proved by feeding git's request to
-`/tmp/<issue>-legion git-credential get` on stdin. Name the branch-build form in the PR body's `E2E` line, and record
-in the handoff that the deployed form is exercised only after the release is deployed.
+To exercise a change to Git authentication, feed Git's request to `/tmp/<issue>-legion git-credential get` on standard input. This tests the branch's helper, not the one the deployed pane runs.
 
 A body-only or title-only PR edit re-runs only the `PR Title` workflow. The Tests workflow does not subscribe to
 `edited`.

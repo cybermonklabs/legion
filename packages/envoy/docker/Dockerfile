@@ -51,7 +51,7 @@ RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
 
 FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
 
-WORKDIR /src
+WORKDIR /src/packages/envoy
 
 ENV GOPROXY=https://proxy.golang.org|direct
 
@@ -109,19 +109,37 @@ COPY --from=web /repo/packages/dispatch/web/dist /srv/dispatch-web
 ENV DISPATCH_WEB_DIST=/srv/dispatch-web
 ENTRYPOINT ["/out/dispatchd-test"]
 
+# Build the same Legion command the worker uses for private-name and credential
+# checks, without the standalone controller's GitHub relay. Ship no worker
+# tools or deployment checker files in the public Envoy image.
+FROM build AS broker-scanner
+WORKDIR /src
+COPY go.work go.work.sum ./
+COPY tools/go.mod tools/go.sum tools/
+COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
+RUN go work edit -dropuse=./packages/envoy/infra
+WORKDIR /src/packages/daemon
+COPY packages/daemon ./
+RUN CGO_ENABLED=0 go build -tags legion_worker -ldflags "-X main.revision=${LEGION_COMMIT}" -o /out/legion ./cmd/legion \
+    && CGO_ENABLED=0 GOFLAGS=-tags=legion_worker go-third-party-notices.sh /out/BROKER_SCANNER_NOTICES ./cmd/legion
+
 FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git python3 && rm -rf /var/lib/apt/lists/* \
     && groupadd -r envoy && useradd -r -g envoy envoy \
-    && mkdir -p /home/envoy/.local/share/dispatch \
+    && mkdir -p /home/envoy/.local/share/dispatch /opt/leak-check \
     && chown -R envoy:envoy /home/envoy
 
 COPY --from=build /out/envoy-listener /usr/local/bin/envoy-listener
 COPY --from=build /out/envoy-probe /usr/local/bin/envoy-probe
 COPY --from=build /out/envoy-dispatch /usr/local/bin/envoy-dispatch
 COPY --from=build /out/envoy-broker /usr/local/bin/envoy-broker
+# Agent Infra mounts the manifest-checked bundle at /opt/leak-check and the
+# private-name rules separately. The image contains neither of those inputs.
+COPY --from=broker-scanner /out/legion /opt/legion/bin/legion
+COPY --from=broker-scanner /out/BROKER_SCANNER_NOTICES /usr/share/doc/legion/BROKER_SCANNER_NOTICES
 COPY --from=build /out/agent-secrets /usr/local/bin/agent-secrets
 COPY --from=build /out/envoy-infra /usr/local/bin/envoy-infra
 COPY --from=build /out/event-jobs /usr/local/bin/event-jobs

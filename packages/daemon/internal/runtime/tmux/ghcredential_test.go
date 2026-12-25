@@ -2,10 +2,16 @@ package tmux
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -26,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -270,6 +278,285 @@ func TestARuntimeWithoutACredentialFunctionSpawnsPanesWithNoGhFiles(t *testing.T
 	f.refreshGitHubCredentials(context.Background())
 	if _, err := os.Stat(runtime.GHConfigDir(f.stateDir, spec.Claim)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the refresher made a gh directory with no credential to put in it (%v)", err)
+	}
+}
+
+func TestTmuxLaunchPassesOnlyPrivateFilePointerAndRevokesOnRelease(t *testing.T) {
+	t.Parallel()
+	const id = "01234567-89ab-4cde-8123-0123456789ab"
+	const secret = "per-launch-only-fixture"
+	var enrolledClaim string
+	revoked := make(chan string, 1)
+	var enrolledGeneration int64
+	f := newFakeServerRuntimeWith(t, staticCredential, slog.New(slog.DiscardHandler), func(o *Options) {
+		o.GitHubSession = &GitHubSession{
+			BrokerURL: "https://broker.example", Binary: "/opt/agent-secrets",
+			Enroll: func(_ context.Context, claim string, generation int64) (string, []byte, error) {
+				enrolledClaim, enrolledGeneration = claim, generation
+				return id, []byte(secret), nil
+			},
+			Revoke: func(_ context.Context, enrollment string) error {
+				revoked <- enrollment
+				return nil
+			},
+		}
+	})
+	spec := f.spec(t, claim.RoleTester)
+	spec.Generation = 7
+	loc, err := f.Spawn(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if enrolledClaim != string(spec.Claim) || enrolledGeneration != 7 || loc.GitHubEnrollmentID != id {
+		t.Fatalf("spawn did not persist the enrollment for this claim generation: %+v", loc)
+	}
+	path := filepath.Join(f.stateDir, "tmux-github-launches", id, "key.json")
+	command := f.paneCommand(t)
+	if !strings.Contains(command, "--github-launch-file "+path) || strings.Contains(command, secret) ||
+		slices.ContainsFunc(f.pairs(t), func(pair string) bool { return strings.Contains(pair, secret) }) {
+		t.Fatal("tmux must receive the launch file path, not the launch key")
+	}
+	gitDir := filepath.Join(runtime.GHConfigDir(f.stateDir, spec.Claim), "acme")
+	if pairs := f.pairs(t); !slices.Contains(pairs, "LEGION_GIT_CREDENTIAL_CONFIG_DIR="+gitDir) ||
+		slices.ContainsFunc(pairs, func(pair string) bool { return strings.HasPrefix(pair, "GH_CONFIG_DIR=") }) {
+		t.Fatal("the independent Git credential must not become a gh fallback")
+	}
+	if token, err := ghconfig.DirToken(gitDir); err != nil || token != staticOwnerToken(claim.RoleTester, "acme") {
+		t.Fatal("Git lost its independent credential")
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("launch file not private: %v %v", info, err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Key []byte
+	}
+	if err := json.Unmarshal(raw, &body); err != nil || string(body.Key) != secret {
+		t.Fatal("launch file does not hold the per-launch key")
+	}
+	f.readProc = func(string) ([]byte, error) { return nil, os.ErrNotExist }
+	if err := f.Release(t.Context(), runtime.Known{Claim: spec.Claim, Locator: &loc}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Observe(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if revokedID := testwait.Receive(t, "the released enrollment to be revoked", revoked); revokedID != id {
+		t.Fatalf("release revoked %q, want its persisted enrollment", revokedID)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("release left its launch key: %v", err)
+	}
+}
+
+func TestTmuxStopWithCipherUnavailable(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"stop", "suspend", "release", "cannot-list", "cannot-kill", "cancel-observe"} {
+		t.Run(action, func(t *testing.T) {
+			const oldID = "01234567-89ab-4cde-8123-0123456789ab"
+			const newID = "12345678-9abc-4def-8123-0123456789ab"
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var recovered atomic.Bool
+			type attempt struct {
+				path   string
+				status int
+			}
+			attempts := make(chan attempt, 1)
+			requestCanceled := make(chan struct{})
+			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodDelete || req.Header.Get("Proof") == "" {
+					http.Error(w, "expected a signed DELETE", http.StatusBadRequest)
+					return
+				}
+				status := http.StatusServiceUnavailable
+				if recovered.Load() {
+					status = http.StatusNoContent
+				}
+				select {
+				case attempts <- attempt{req.URL.Path, status}:
+				case <-req.Context().Done():
+					return
+				}
+				if action == "cancel-observe" && status == http.StatusNoContent {
+					select {
+					case <-req.Context().Done():
+						close(requestCanceled)
+					case <-t.Context().Done():
+					}
+					return
+				}
+				w.WriteHeader(status)
+			}))
+			t.Cleanup(broker.Close)
+			client := &cipher.Client{
+				URL: broker.URL, HTTP: broker.Client(),
+				MachineLauncher: func(context.Context) (string, *ecdsa.PrivateKey, error) {
+					return "fixture-launcher", key, nil
+				},
+			}
+			f := newFakeServerRuntimeWith(t, nil, slog.New(slog.DiscardHandler), func(o *Options) {
+				o.ProbeInterval = 20 * time.Millisecond
+				o.GitHubSession = &GitHubSession{
+					BrokerURL: broker.URL, Binary: "/opt/agent-secrets", Revoke: client.Revoke,
+					Enroll: func(_ context.Context, _ string, generation int64) (string, []byte, error) {
+						if generation == 8 {
+							return newID, []byte("replacement-launch-key"), nil
+						}
+						return oldID, []byte("old-launch-key"), nil
+					},
+				}
+			})
+			var panePresent atomic.Bool
+			var killed bool
+			run := f.run
+			f.run = func(ctx context.Context, argv []string) (result, error) {
+				switch verb(argv) {
+				case "list-panes":
+					if action == "cannot-list" {
+						return result{exitCode: 1, stderr: "fixture cannot list"}, nil
+					}
+					if panePresent.Load() {
+						return result{stdout: "%1 4242\n"}, nil
+					}
+					return result{exitCode: 1, stderr: "can't find pane: %1"}, nil
+				case "kill-pane":
+					if action == "cannot-kill" {
+						return result{exitCode: 1, stderr: "fixture cannot kill"}, nil
+					}
+					killed = slices.Contains(argv, "%1")
+					panePresent.Store(!killed)
+					return result{}, nil
+				case "new-window":
+					panePresent.Store(true)
+				}
+				return run(ctx, argv)
+			}
+			readProc := f.readProc
+			f.readProc = func(path string) ([]byte, error) {
+				if path == "/proc/4242/cmdline" {
+					return []byte("legion\x00worker-shim\x00--\x00omp\x00"), nil
+				}
+				return readProc(path)
+			}
+			spec := f.spec(t, claim.RoleTester)
+			spec.Generation = 7
+			loc, err := f.Spawn(t.Context(), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stopCtx, cancelStop := context.WithCancel(t.Context())
+			defer cancelStop()
+			switch action {
+			case "release":
+				err = f.Release(stopCtx, runtime.Known{Claim: spec.Claim, Locator: &loc})
+			case "suspend":
+				err = f.Suspend(stopCtx, loc)
+			default:
+				err = f.stop(stopCtx, loc)
+			}
+			cancelStop()
+			oldKey := paneuser.GitHubLaunchKeyPath(f.stateDir, oldID)
+			_, statErr := os.Stat(oldKey)
+			if action == "cannot-list" || action == "cannot-kill" {
+				if err == nil || killed || !panePresent.Load() || statErr != nil {
+					t.Errorf("failed stop = %v; killed = %v, pane present = %v, launch key = %v", err, killed, panePresent.Load(), statErr)
+				}
+				select {
+				case got := <-attempts:
+					t.Fatalf("failed stop sent DELETE to Cipher: %+v", got)
+				default:
+				}
+				return
+			}
+			if !killed || panePresent.Load() || !errors.Is(statErr, os.ErrNotExist) {
+				t.Errorf("stop did not kill its pane and remove its key: killed = %v, pane present = %v, launch key = %v", killed, panePresent.Load(), statErr)
+			}
+			if err != nil {
+				t.Fatalf("stopped the pane, but %s failed because Cipher was down: %v", action, err)
+			}
+			observeCtx, cancelObserve := context.WithCancel(t.Context())
+			defer cancelObserve()
+			out, err := f.Observe(observeCtx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := testwait.Receive(t, "original enrollment revoke to hit the outage", attempts); got != (attempt{"/v1/enrollments/" + oldID, http.StatusServiceUnavailable}) {
+				t.Fatalf("first revoke = %+v, want the original enrollment and HTTP 503", got)
+			}
+			spec.Generation = 8
+			next, err := f.Spawn(t.Context(), spec)
+			if err != nil || next.GitHubEnrollmentID != newID {
+				t.Fatalf("replacement launch = %+v, %v", next, err)
+			}
+			recovered.Store(true)
+			for {
+				got := testwait.Receive(t, "original enrollment to be revoked after Cipher recovers", attempts)
+				if got.path != "/v1/enrollments/"+oldID {
+					t.Fatalf("retry touched the replacement enrollment: %+v", got)
+				}
+				if got.status == http.StatusNoContent {
+					break
+				}
+			}
+			_, err = os.Stat(paneuser.GitHubLaunchKeyPath(f.stateDir, newID))
+			if err != nil || !panePresent.Load() {
+				t.Fatalf("retry disturbed the replacement pane or launch key: %v", err)
+			}
+			cancelObserve()
+			if action == "cancel-observe" {
+				testwait.ReceiveWithin(t, time.Second, "the in-flight revoke to be canceled", "Observe ended before the revoke's own timeout", requestCanceled)
+			}
+			for range out {
+			}
+		})
+	}
+}
+
+func TestTmuxRecordsGoneEnrollmentBeforeReportingStoppedPane(t *testing.T) {
+	t.Parallel()
+	const id = "01234567-89ab-4cde-8123-0123456789ab"
+	log := slog.New(slog.DiscardHandler)
+	unavailable := &GitHubSession{
+		BrokerURL: "http://127.0.0.1:1", Binary: "/opt/agent-secrets",
+		Enroll: func(context.Context, string, int64) (string, []byte, error) {
+			return id, []byte("old-launch-key"), nil
+		},
+		Revoke: func(context.Context, string) error { return errors.New("Cipher unavailable") },
+	}
+	before := newFakeServerRuntimeWith(t, nil, log, func(o *Options) { o.GitHubSession = unavailable })
+	spec := before.spec(t, claim.RoleTester)
+	loc, err := before.Spawn(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	after := newFakeServerRuntimeWith(t, nil, log, func(o *Options) {
+		o.StateDir, o.GitHubSession = before.stateDir, unavailable
+	})
+	if err := after.ReconcileOrphans(t.Context(), []runtime.Known{{Claim: spec.Claim, Locator: &loc}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	watch, stop := context.WithCancel(t.Context())
+	defer stop()
+	out, err := after.Observe(watch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the adopted locator's gone observation", out); got.Kind != runtime.Gone {
+		t.Fatalf("observation = %s, want Gone", got.Kind)
+	}
+	if _, err := os.Stat(paneuser.GitHubLaunchKeyPath(before.stateDir, id)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("reported Gone before disposing of the stopped launch: %v", err)
+	}
+	stop()
+	for range out {
 	}
 }
 

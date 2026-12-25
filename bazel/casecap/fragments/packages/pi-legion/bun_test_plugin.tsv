@@ -923,14 +923,10 @@
 ["packages/pi-legion/src/capability-report.test.ts","github","a call still running at its deadline whose step file holds two lines reads legion gh wrote no step"]	300
 ["packages/pi-legion/src/capability-report.test.ts","github","a call still running at its deadline whose step file holds two spaces reads legion gh wrote no step"]	300
 ["packages/pi-legion/src/capability-report.test.ts","github","a call still running at its deadline with no step file says legion gh wrote no step, read before the abort"]	300
-["packages/pi-legion/src/capability-report.test.ts","github","a call that answers before its deadline reads its login, and its step file's directory is gone"]	300
 ["packages/pi-legion/src/capability-report.test.ts","github","a call that fails at its deadline reads the missed budget and its step, as a call still running there does"]	300
-["packages/pi-legion/src/capability-report.test.ts","github","a call that fails before its deadline reads gh's first stderr line, and its step file's directory is gone"]	300
 ["packages/pi-legion/src/capability-report.test.ts","github","every other row that misses its deadline reads the budget alone"]	300
 ["packages/pi-legion/src/capability-report.test.ts","github","fails with gh's first stderr line, else its exit code"]	300
 ["packages/pi-legion/src/capability-report.test.ts","github","measures the credential from a fork checkout whose remotes name two owners"]	300
-["packages/pi-legion/src/capability-report.test.ts","github","passes under a GitHub App installation token, the only credential a Legion role holds"]	300
-["packages/pi-legion/src/capability-report.test.ts","github","passes with the login the viewer query answers"]	300
 ["packages/pi-legion/src/capability-report.test.ts","github","the call's environment names a step file in a directory of mode 0700 and the row's own deadline; dispatch's names neither"]	300
 ["packages/pi-legion/src/capability-report.test.ts","mcp","disconnects even when waiting for the connections throws, and the row carries the error"]	300
 ["packages/pi-legion/src/capability-report.test.ts","mcp","disconnects when the budget aborted while the manager was still being made"]	300

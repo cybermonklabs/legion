@@ -4,16 +4,18 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 type owedClaimWrite struct {
-	reports    []owedReport
-	stops      []PauseStop
-	retire     string
-	completion PhaseCompletion
-	after      afterRecord
+	reports       []owedReport
+	stops         []PauseStop
+	retire        string
+	githubRoleEnd GitHubRoleEnd
+	completion    PhaseCompletion
+	after         afterRecord
 }
 
 type owedReport struct {
@@ -113,6 +115,10 @@ func (m *Machine) repairWrite(ctx context.Context) bool {
 
 func (m *Machine) repairRetirement(ctx context.Context) {
 	id, c := m.owedWrite.retire, m.stored()
+	end := m.owedWrite.githubRoleEnd
+	if end.Enrollment != "" {
+		c.GitHubRoleEnds = append(slices.Clone(c.GitHubRoleEnds), end)
+	}
 	if completion := m.owedWrite.completion; completion.Revision != 0 && completion.Revision == c.WorkRevision && completion.Session == c.Session {
 		c.CompletedPhase = completion
 		c.CompletionWrite = completion
@@ -120,6 +126,8 @@ func (m *Machine) repairRetirement(ctx context.Context) {
 	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.RetireDelivery(ctx, c, id) })
 	switch {
 	case err == nil:
+		m.claim.GitHubRoleEnds = c.GitHubRoleEnds
+		m.endGitHubRoleStep(end)
 		m.confirmWork(c.WorkAdvance)
 		if c.CompletionWrite.Revision != 0 {
 			m.claim.CompletedPhase = c.CompletionWrite
@@ -129,6 +137,7 @@ func (m *Machine) repairRetirement(ctx context.Context) {
 		m.log.Warn("supervise: the owed retirement's delivery is no longer in the row; the claim write it carried is made alone",
 			"delivery", id, "error", err)
 		m.owedWrite.retire = ""
+		m.endGitHubRoleStep(end)
 		m.repairWrite(ctx)
 	case errors.Is(err, ErrOtherDelivery):
 		m.dropOwedWrite("RetireDelivery", err)
@@ -156,9 +165,10 @@ func (m *Machine) settleOwedWrite(ctx context.Context, method string) {
 		return
 	}
 	reports, retire, completion, after := m.owedWrite.reports, m.owedWrite.retire, m.owedWrite.completion, m.owedWrite.after
+	githubRoleEnd := m.owedWrite.githubRoleEnd
 	m.owedWrite = nil
 	if retire != "" {
-		m.owedWrite = &owedClaimWrite{retire: retire, completion: completion}
+		m.owedWrite = &owedClaimWrite{retire: retire, completion: completion, githubRoleEnd: githubRoleEnd}
 	}
 	m.log.Info(repairedWriteLine, "store", method)
 	m.act(ctx, after)

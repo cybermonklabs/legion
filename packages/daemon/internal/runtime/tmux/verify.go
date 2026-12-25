@@ -251,7 +251,7 @@ func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Obser
 	}
 	if r.isReplacement(loc) {
 		if obs, ended := r.replacementObservation(loc); ended {
-			return obs, nil
+			return r.finishGoneObservation(obs), nil
 		}
 		return runtime.Observation{Locator: loc, Kind: runtime.Uncertain, At: r.now(),
 			Detail: "this daemon stopped the pane, whose worker shim ran as another Unix user than runtime.tmux.pane_user, and waits for its recorded process to end before the claim relaunches as the pane user"}, nil
@@ -282,5 +282,16 @@ func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Obser
 		obs.Kind = runtime.NotRecordedProcess
 		obs.Detail = describeVerdict(pane, inc, v)
 	}
-	return obs, nil
+	return r.finishGoneObservation(obs), nil
+}
+
+func (r *Runtime) finishGoneObservation(obs runtime.Observation) runtime.Observation {
+	if obs.Kind != runtime.Gone && obs.Kind != runtime.NotRecordedProcess {
+		return obs
+	}
+	if err := r.finishStoppedGitHubLaunch(obs.Locator.GitHubEnrollmentID); err != nil {
+		r.log.Error("tmux runtime: could not finish a stopped launch", "claim", obs.Locator.Claim, "err", err)
+		obs.Kind, obs.Displaced, obs.Detail = runtime.Uncertain, false, err.Error()
+	}
+	return obs
 }

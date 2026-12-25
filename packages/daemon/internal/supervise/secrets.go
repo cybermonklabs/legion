@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -186,6 +188,146 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 	}
 	m.enrollmentSent = true
 	return nil
+}
+
+type githubRoleEnroller interface {
+	GitHubRoleStep(context.Context, string) (string, bool, error)
+	SetGitHubRoleStep(context.Context, string, string, string, string, bool) error
+}
+
+func (m *Machine) startGitHubRoleStep(ctx context.Context, conn runtime.Conn, delivery Delivery) error {
+	id := m.gitHubRoleEnrollmentID()
+	if id == "" {
+		launch, configured := m.deps.Secrets.(interface{ RequiresGitHubLaunch() bool })
+		if loc := m.claim.Locator; configured && launch.RequiresGitHubLaunch() && loc != nil && loc.Runtime == runtime.RuntimeTmux {
+			return errors.New("the tmux pane predates GitHub enrollment; retire and relaunch it")
+		}
+		if _, configured := m.deps.Secrets.(githubRoleEnroller); configured && conn.SupportsGitHubRoleStep() {
+			return errors.New("the worker has not accepted its GitHub enrollment")
+		}
+		return nil
+	}
+	broker, ok := m.deps.Secrets.(githubRoleEnroller)
+	if !ok {
+		if loc := m.claim.Locator; loc != nil && loc.GitHubEnrollmentID != "" {
+			return errors.New("the enrolled tmux session has no daemon role broker")
+		}
+		return nil
+	}
+	if !conn.SupportsGitHubRoleStep() {
+		if m.claim.Enrollment != nil && id == m.claim.Enrollment.ID {
+			return nil
+		}
+		return errors.New("the enrolled tmux pane does not support the GitHub role step")
+	}
+	if m.claim.Enrollment != nil && id == m.claim.Enrollment.ID && !m.enrollmentSent {
+		return errors.New("the worker has not accepted its GitHub enrollment")
+	}
+	role := delivery.Role
+	if role == "" {
+		role = m.claim.Role
+	}
+	checking, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
+	defer cancel()
+	previous, active, err := broker.GitHubRoleStep(checking, id)
+	if err != nil {
+		return err
+	}
+	if previous != "" && previous != delivery.ID && active {
+		if err := conn.GitHubSessionStep(checking, id, previous, false); err != nil {
+			return err
+		}
+	}
+	if err := broker.SetGitHubRoleStep(checking, id, delivery.ID, previous, string(role), true); err != nil {
+		return err
+	}
+	starting, stop := context.WithTimeout(ctx, max(25*time.Second, m.deps.Timeouts.RPC))
+	defer stop()
+	return conn.GitHubSessionStep(starting, id, delivery.ID, true)
+}
+
+func (m *Machine) gitHubRoleEnrollmentID() string {
+	if loc := m.claim.Locator; loc != nil && loc.GitHubEnrollmentID != "" {
+		return loc.GitHubEnrollmentID
+	}
+	if m.claim.Enrollment == nil {
+		return ""
+	}
+	return m.claim.Enrollment.ID
+}
+
+func (m *Machine) stopGitHubRoleTransport(ctx context.Context, id, step string) {
+	if _, ok := m.deps.Secrets.(githubRoleEnroller); !ok || id == "" {
+		return
+	}
+	if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
+		if !conn.SupportsGitHubRoleStep() {
+			return
+		}
+		stopping, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
+		err := conn.GitHubSessionStep(stopping, id, step, false)
+		cancel()
+		if err != nil {
+			m.log.Warn("supervise: the shim did not stop the GitHub socket", "step", step, "error", err)
+		}
+	}
+}
+
+type GitHubRoleEnd struct {
+	Enrollment string `json:"enrollment"`
+	Step       string `json:"step"`
+}
+
+func (m *Machine) endGitHubRoleStep(end GitHubRoleEnd) {
+	broker, ok := m.deps.Secrets.(githubRoleEnroller)
+	if !ok || end.Enrollment == "" {
+		return
+	}
+	m.goroutines++
+	go func() {
+		defer m.finishGoroutine()
+		m.retryGitHubRoleEnd(broker, end, true)
+	}()
+}
+
+func (m *Machine) retryGitHubRoleEnd(broker githubRoleEnroller, end GitHubRoleEnd, first bool) {
+	if m.ctx.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(m.ctx, m.deps.Timeouts.RPC)
+	err := broker.SetGitHubRoleStep(ctx, end.Enrollment, end.Step, "", "", false)
+	cancel()
+	var refusal *cipher.APIError
+	if err == nil || errors.As(err, &refusal) && refusal.Status == http.StatusForbidden && refusal.Code == "NOT_ENROLLING_CREDENTIAL" {
+		m.clearGitHubRoleEnd(end)
+		return
+	}
+	if first {
+		m.log.Warn("supervise: Cipher could not end the GitHub role step; retrying", "enrollment", end.Enrollment, "step", end.Step, "error", err)
+	}
+	m.deps.Clock.AfterFunc(revokeRetryDelay, func() { m.retryGitHubRoleEnd(broker, end, false) })
+}
+
+func (m *Machine) clearGitHubRoleEnd(end GitHubRoleEnd) {
+	m.mu.Lock()
+	defer m.unlock()
+	if m.ctx.Err() != nil || m.evicted.Load() {
+		return
+	}
+	err := m.write(m.worker(), func(ctx context.Context) error {
+		return m.deps.Store.ClearGitHubRoleEnd(ctx, m.claim.Token, end)
+	})
+	if err != nil {
+		m.log.Warn("supervise: could not clear the settled GitHub role end; retrying", "step", end.Step, "error", err)
+		m.deps.Clock.AfterFunc(revokeRetryDelay, func() { m.clearGitHubRoleEnd(end) })
+		return
+	}
+	if i := slices.Index(m.claim.GitHubRoleEnds, end); i >= 0 {
+		m.claim.GitHubRoleEnds = slices.Delete(slices.Clone(m.claim.GitHubRoleEnds), i, i+1)
+		if len(m.claim.GitHubRoleEnds) == 0 {
+			m.claim.GitHubRoleEnds = nil
+		}
+	}
 }
 
 var (

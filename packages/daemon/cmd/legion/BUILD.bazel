@@ -3,6 +3,8 @@
 
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
+# gazelle:build_tags legion_worker
+
 go_library(
     name = "legion_lib",
     srcs = glob(
@@ -112,6 +114,15 @@ go_binary(
 
 # keep
 go_binary(
+    name = "legion_worker_cli_fixture",
+    testonly = True,
+    embed = [":legion_lib"],
+    gotags = ["legion_worker"],
+    x_defs = _TEST_NO_NETWORK_X_DEFS | {"main.leakguardCurl": "./curl"},
+)
+
+# keep
+go_binary(
     name = "git_host_fixture",
     testonly = True,
     srcs = ["testdata/git-host.go"],
@@ -145,9 +156,10 @@ go_test(
         ":git_descriptor_fixture",  # keep
         ":git_host_fixture",  # keep
         ":legion_cli_fixture",  # keep
+        ":legion_worker_cli_fixture",  # keep
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
-        "//packages/daemon:docker/gh",  # keep
+        "//packages/daemon:docker/gh-stock.sh",  # keep
         "//packages/daemon:docker/jj",  # keep
         "//packages/daemon/cmd/legiond",  # keep
         "//packages/daemon/cmd/legiond:legiond_plugin_fixture",  # keep
@@ -166,6 +178,7 @@ go_test(
         "LEGION_TEST_FIXTURE_GIT_HOST": "$(rlocationpath :git_host_fixture)",
         "LEGION_TEST_FIXTURE_INVALID_CONTRACT": "$(rlocationpath //packages/daemon/internal/api:legion_invalid_contract_fixture)",
         "LEGION_TEST_FIXTURE_RELEASE": "$(rlocationpath //packages/daemon/internal/api:legion_release_fixture)",
+        "LEGION_TEST_FIXTURE_WORKER_CLI": "$(rlocationpath :legion_worker_cli_fixture)",
     },  # keep
     services = ["postgres"],
     shards = 12,  # keep

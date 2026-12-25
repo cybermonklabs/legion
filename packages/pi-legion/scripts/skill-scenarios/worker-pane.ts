@@ -47,7 +47,7 @@ const pane = await workerPane(
     ghPath,
   }
 );
-pane.env.LEGION_GH_PATH = "/opt/legion/bin/gh";
+pane.env.LEGION_GH_PATH = "/usr/local/bin/gh";
 for (const [key, value] of Object.entries(pane.env)) {
   if (value.includes("\n")) {
     console.error(`worker-pane.ts: ${key} holds a newline, which a KEY=value line cannot carry`);

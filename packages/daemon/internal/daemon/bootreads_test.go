@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -14,6 +16,84 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
+
+func TestTmuxGitHubBrokerRequiresExplicitOptIn(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{StateDir: t.TempDir(), Project: "demo"}
+	client, binary, login, err := tmuxGitHubBroker(cfg, tmuxReads{
+		environ: []string{"AGENT_SECRETS_URL=https://shell-broker.example"},
+	}, quietLogger())
+	if err != nil || client != nil || binary != "" || login != nil {
+		t.Fatalf("inheriting AGENT_SECRETS_URL must not enable tmux GitHub enrollment: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.StateDir, "tmux-github-launcher.pem")); !os.IsNotExist(err) {
+		t.Fatalf("boot without opt-in must not generate a launcher key: %v", err)
+	}
+}
+
+func TestTmuxGitHubBrokerOptInAllowsTheDaemonAccount(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{StateDir: t.TempDir(), Project: "demo"}
+	tools := t.TempDir()
+	binary := filepath.Join(tools, "agent-secrets")
+	if err := execfile.Write(binary, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reads := tmuxReads{environ: []string{
+		"PATH=" + tools,
+		"AGENT_SECRETS_MACHINE_IDENTITY=metadata",
+		"AGENT_SECRETS_MACHINE_AUDIENCE=https://broker.example",
+		"LEGION_TMUX_GITHUB_BROKER_URL=https://broker.example",
+	}}
+	var firstKey []byte
+	for _, name := range []string{"implicit daemon account", "explicit same Unix account"} {
+		t.Run(name, func(t *testing.T) {
+			if name == "explicit same Unix account" {
+				reads.pane = paneUserOf(t, paneuser.Account{Name: "pane", UID: os.Geteuid(), GID: os.Getegid(), Home: t.TempDir()}, &answeringSwitch{})
+			}
+			client, tool, login, err := tmuxGitHubBroker(cfg, reads, quietLogger())
+			if err != nil || client == nil || client.MachineLauncher == nil || tool != binary || login == nil {
+				t.Fatalf("same-account launch could not configure broker enrollment: %v", err)
+			}
+			key, err := os.ReadFile(filepath.Join(cfg.StateDir, "tmux-github-launcher.pem"))
+			if err != nil || len(key) == 0 {
+				t.Fatalf("launcher did not retain the key Cipher must pin: %v", err)
+			}
+			if firstKey != nil && !bytes.Equal(firstKey, key) {
+				t.Fatal("the same daemon booted with a different launcher key")
+			}
+			firstKey = key
+		})
+	}
+}
+
+func TestTmuxGitHubBrokerUsesOnlyTheOptInOrigin(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{StateDir: t.TempDir(), Project: "demo"}
+	tools := t.TempDir()
+	binary := filepath.Join(tools, "agent-secrets")
+	if err := execfile.Write(binary, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reads := tmuxReads{
+		pane: paneUserOf(t, paneuser.Account{Name: "pane", UID: os.Geteuid() + 1, GID: os.Getegid(), Home: t.TempDir()}, &answeringSwitch{}),
+		environ: []string{
+			"PATH=" + tools,
+			"AGENT_SECRETS_URL=https://shell-broker.example",
+			"AGENT_SECRETS_MACHINE_IDENTITY=metadata",
+			"AGENT_SECRETS_MACHINE_AUDIENCE=https://broker.example",
+			"LEGION_TMUX_GITHUB_BROKER_URL=https://broker.example/",
+		},
+	}
+	var bootLog bytes.Buffer
+	client, agentSecrets, login, err := tmuxGitHubBroker(cfg, reads, slog.New(slog.NewTextHandler(&bootLog, nil)))
+	if err != nil || client == nil || client.URL != "https://broker.example" || agentSecrets != binary || login == nil {
+		t.Fatalf("the opt-in origin did not configure the tmux broker: %v", err)
+	}
+	if !strings.Contains(bootLog.String(), "BROKER_TMUX_LAUNCHER_THUMBPRINT=") {
+		t.Fatalf("tmux boot did not report the public launcher pin: %s", &bootLog)
+	}
+}
 
 func TestTheDaemonRefusesAPathWithoutItsLauncherDirectoryFirst(t *testing.T) {
 	t.Parallel()

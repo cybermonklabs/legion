@@ -1230,7 +1230,7 @@ agent_view() {
   view_bind --bind "$R/cwd"
   view_bind --bind "$R/home"
   view_bind --bind "$R/sessions" "$session_dir"
-  view_bind --ro-bind "$commands/gh" /opt/legion/bin/gh
+  view_bind --ro-bind "$commands/gh" /usr/local/bin/gh
   view_bind --ro-bind "$commands/bun" /opt/legion/bin/bun
   for dir in "$P/pi-envoy" "$P/pi-legion" "$P/model-key" "$P/key"; do
     [ ! -e "$dir" ] || view_bind --ro-bind "$dir"

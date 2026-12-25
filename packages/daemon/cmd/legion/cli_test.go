@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,9 +19,11 @@ import (
 	"github.com/sjawhar/envoy/programfile"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -157,7 +161,7 @@ var legionHidden = [][]string{
 	{"claude-bridge"}, {"model-token"}, {"probe-image"},
 	{"workspace-init"},
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},
-	{"git-credential"}, {"git"}, {"jj"}, {"gh"},
+	{"git-credential"}, {"git"}, {"jj"}, {"gh"}, {"gh-gate"},
 	{"leak-check"}, {"leak-check", "credentials"}, {"leak-check", "pre-push"}, {"leak-check", "text"},
 }
 
@@ -207,6 +211,151 @@ func TestLegionConformance(t *testing.T) {
 			t.Errorf("help and completion asked the daemon %q", requests)
 		}
 	})
+}
+
+func TestLegionRejectsLegacyGhCommand(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, want string
+		path       func(*testing.T) string
+	}{
+		{"host control", "LEGION_GH_PATH is unset", buildLegion},
+		{"worker", `unknown command "gh" for "legion"`, func(t *testing.T) string {
+			return fixtureExecutable(t, "LEGION_TEST_FIXTURE_WORKER_CLI")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.CommandContext(testwait.Context(t), tc.path(t), "gh", "api", "rate_limit")
+			cmd.Dir = t.TempDir()
+			cmd.Env = []string{"HOME=" + cmd.Dir}
+			code, stdout, stderr := runLegionCommand(t, cmd, "")
+			if code != 2 || stdout != "" || !strings.Contains(stderr, tc.want) {
+				t.Fatalf("legion gh api rate_limit: exit %d, stdout %q, stderr %q; want exit 2 with %q on stderr", code, stdout, stderr, tc.want)
+			}
+		})
+	}
+}
+
+func TestWorkerGitCredentialReadsForkOnlyThroughSessionGh(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, binary := range []struct{ name, path string }{
+		{"pod", fixtureExecutable(t, "LEGION_TEST_FIXTURE_WORKER_CLI")},
+		{"tmux", self},
+	} {
+		t.Run(binary.name, func(t *testing.T) {
+			t.Parallel()
+			testWorkerForkCredential(t, binary.path, self)
+		})
+	}
+}
+
+func testWorkerForkCredential(t *testing.T, binary, self string) {
+	t.Helper()
+	root, acme := gitCredentialBundle(t)
+	const slug = "outside-author/sample-project"
+	const ghArgs = "api --hostname github.com repos/" + slug + " --include"
+	const credential = "username=x-access-token\npassword=ghs_acme_write\n"
+	const sessionToken = "github-session-test-sentinel"
+	for _, tc := range []struct {
+		name, repo, stdout, wantError string
+		socketStatus                  int
+		wantRead                      bool
+	}{
+		{name: "fork", repo: slug + ".git", stdout: credential, socketStatus: http.StatusOK, wantRead: true},
+		{name: "socket down", repo: slug + ".git", wantError: "dial unix", wantRead: true},
+		{name: "repository refused", repo: slug + ".git", wantError: "with the status 404", socketStatus: http.StatusNotFound, wantRead: true},
+		{name: "served owner", repo: "acme/widgets.git", stdout: credential},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, sessionDir := t.TempDir(), t.TempDir()
+			socket := testtmp.Socket(t, "gh")
+			if tc.socketStatus != 0 {
+				ln, err := net.Listen("unix", socket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodGet || r.Host != "api.github.com" || r.URL.RequestURI() != "/repos/"+slug ||
+						r.Header.Get("Authorization") != "token "+sessionToken {
+						t.Error("unexpected repository request or credential on the session socket")
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.socketStatus)
+					if tc.socketStatus == http.StatusOK {
+						fmt.Fprintln(w, ghRelayForkBody)
+					} else {
+						fmt.Fprintln(w, `{"message":"Not Found"}`)
+					}
+				})}
+				t.Cleanup(func() {
+					_ = server.Close()
+					_ = ln.Close()
+				})
+				go func() { _ = server.Serve(ln) }()
+			}
+			write := func(path, text string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(filepath.Join(sessionDir, "config.yml"), fmt.Sprintf("version: '1'\nhttp_unix_socket: %q\n", socket))
+			write(filepath.Join(sessionDir, "hosts.yml"), ghconfig.Hosts(sessionToken))
+			capture, requests := filepath.Join(dir, "capture"), filepath.Join(dir, "requests")
+			write(capture, "GET / HTTP/1.1\r\nHost: api.github.com\r\n\r\n")
+			write(requests, `[{"uri":"/repos/`+slug+`"}]`)
+			ghCalls, curlCalls := filepath.Join(dir, "gh-calls"), filepath.Join(dir, "curl-calls")
+			gh := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + shellWord(ghCalls) + "\n" +
+				"[ \"$*\" = " + shellWord(ghArgs) + " ] && " +
+				"[ -z \"$GH_TOKEN$GITHUB_TOKEN$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN\" ] || exit 125\n" +
+				"exec " + shellWord(self) + " --test-gh-relay-standin \"$@\"\n"
+			if err := execfile.Write(filepath.Join(dir, "gh"), []byte(gh), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			curl := "#!/bin/sh\nprintf 'called\\n' >> " + shellWord(curlCalls) + "\n" +
+				"IFS= read -r header && [ \"$header\" = 'Authorization: Bearer ghs_acme_write' ] || exit 1\n" +
+				"printf '%s\\r\\n' 'HTTP/2 200 OK' ''; printf '%s\\n' " + shellWord(ghRelayForkBody) + "\n"
+			if err := execfile.Write(filepath.Join(dir, "curl"), []byte(curl), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(testwait.Context(t), binary, "git-credential", "get")
+			cmd.Dir = dir
+			cmd.Env = []string{
+				"HOME=" + dir, "PATH=" + dir, "LEGION_ROLE=implementer",
+				"LEGION_GH_OWNERS_DIR=" + root, "LEGION_GIT_CREDENTIAL_CONFIG_DIR=" + acme,
+				"GH_CONFIG_DIR=" + sessionDir, "GH_TOKEN=!", "GITHUB_TOKEN=!",
+				"GH_ENTERPRISE_TOKEN=!", "GITHUB_ENTERPRISE_TOKEN=!",
+				"GH_STANDIN_RELAY_CAPTURE=" + capture, "GH_STANDIN_RELAY_REQUESTS=" + requests,
+				"GH_STANDIN_RELAY_SEEN=" + filepath.Join(dir, "gh-seen"),
+			}
+			if binary == self {
+				cmd.Env = append(cmd.Env, testMainEnv+"=1", testCurlEnv+"="+filepath.Join(dir, "curl"))
+			}
+			code, stdout, stderr := runLegionCommand(t, cmd, forkRequest(tc.repo))
+			if tc.stdout == "" {
+				answersNothingForTheFork(t, code, stdout, stderr, root, slug, tc.wantError)
+			} else if code != 0 || stdout != tc.stdout || stderr != "" {
+				t.Errorf("git-credential = exit %d, stdout %q, stderr %q; want exit 0, stdout %q and no diagnostic", code, stdout, stderr, tc.stdout)
+			}
+			wantCalls := ""
+			if tc.wantRead {
+				wantCalls = ghArgs + "\n"
+			}
+			if got := readRecord(t, ghCalls); got != wantCalls {
+				t.Errorf("stock gh ran %q, want %q", got, wantCalls)
+			}
+			if got := readRecord(t, curlCalls); got != "" {
+				t.Errorf("worker ran direct curl: %q", got)
+			}
+		})
+	}
 }
 
 func TestCobraBuiltinsRefuseAWordTheyDoNotKnow(t *testing.T) {

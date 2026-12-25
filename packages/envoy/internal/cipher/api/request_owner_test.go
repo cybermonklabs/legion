@@ -222,6 +222,135 @@ func TestAnotherVMOfTheSameServiceCannotReadTheRequest(t *testing.T) {
 	ts.wantState(t, ts.enrolSession(t, first, ""), created.RequestID, "pending")
 }
 
+func TestTmuxEnrollmentFencesClaimLaunches(t *testing.T) {
+	t.Parallel()
+	const service = "legion-daemon"
+	var enrollments *enroll.Service
+	start := func(pin string, previous *testServer) *testServer {
+		t.Helper()
+		return newTestServerWith(t, func(d *api.Deps) {
+			d.Enroll.Policy = fleetPolicy(t, map[string]string{vmAccount: service})
+			d.Enroll.TmuxLauncherThumbprint = pin
+			if previous != nil {
+				d.Enroll.Store = previous.Store
+			}
+			enrollments = d.Enroll
+		})
+	}
+	aKey, bKey := newSigningKey(t), newSigningKey(t)
+	original := start(thumbprintOf(t, aKey), nil)
+	ts := original
+	machine := func(key *ecdsa.PrivateKey) launcherLogin {
+		t.Helper()
+		const instance = "daemon-a"
+		jkt := thumbprintOf(t, key)
+		expiry := time.Now().Add(time.Hour)
+		id, err := enrollments.IssueTokenLogin(t.Context(), enroll.TokenLogin{
+			Subject: google.MachineSubject(google.Identity{Account: vmAccount, Compute: google.ComputeEngine{
+				Project: "example-project", Zone: "example-zone-a", Instance: instance, InstanceID: instance,
+			}}, jkt),
+			Service: service, Host: instance, TokenExpires: expiry, Thumbprint: jkt, Expires: expiry,
+			JWK: json.RawMessage(`{"kty":"EC"}`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return launcherLogin{id: id.String(), key: key}
+	}
+	a, b := machine(aKey), machine(bKey)
+	human, humanKey := ts.mintLauncherCredential(t, testApprover, "general-purpose-devbox")
+	body := func(gen int, key *ecdsa.PrivateKey) map[string]any {
+		in := map[string]any{"kind": "tmux", "runtime_id": plannerClaim, "claim": plannerClaim, "generation": gen}
+		if key != nil {
+			in["thumbprint"] = thumbprintOf(t, key)
+		}
+		return in
+	}
+	create := func(l launcherLogin, in map[string]any, want int) string {
+		t.Helper()
+		status, raw := ts.launcher(t, l.key, l.id, http.MethodPost, "/v1/enrollments", in)
+		if status != want {
+			t.Fatalf("tmux enrollment = %d %s, want %d", status, raw, want)
+		}
+		if status == http.StatusCreated {
+			return decode[wireEnrolled](t, raw).EnrollmentID
+		}
+		return ""
+	}
+	oldKey, nextKey, rotatedKey := newSigningKey(t), newSigningKey(t), newSigningKey(t)
+	ts = start("", original)
+	create(a, body(1, oldKey), http.StatusForbidden)
+	ts.enrolSession(t, a, "")
+	ts = original
+	t.Run("fresh key on the same machine cannot enroll a first launch", func(t *testing.T) {
+		first := body(1, newSigningKey(t))
+		first["claim"], first["runtime_id"] = implementerClaim, implementerClaim
+		if status, raw := ts.launcher(t, b.key, b.id, http.MethodPost, "/v1/enrollments", first); status != http.StatusForbidden {
+			t.Fatalf("fresh key on the same machine enrolled a first launch: got %d %s, want 403", status, raw)
+		}
+	})
+	create(a, body(1, nil), http.StatusBadRequest)
+	create(a, body(1, a.key), http.StatusBadRequest)
+	create(launcherLogin{id: human, key: humanKey}, body(1, oldKey), http.StatusForbidden)
+	old := create(a, body(1, oldKey), http.StatusCreated)
+	create(b, body(2, nextKey), http.StatusForbidden)
+	update := map[string]any{"step": "delivery-1", "role": "planner", "active": true}
+	refuseControl := func(l launcherLogin, id string) {
+		t.Helper()
+		path := "/v1/enrollments/" + id
+		for _, op := range []struct {
+			method, path string
+			body         any
+		}{
+			{http.MethodGet, path + "/github-role-step", nil},
+			{http.MethodPut, path + "/github-role-step", update},
+			{http.MethodDelete, path, nil},
+		} {
+			if status, raw := ts.launcher(t, l.key, l.id, op.method, op.path, op.body); status != http.StatusForbidden {
+				t.Fatalf("unpinned %s = %d %s, want 403", op.method, status, raw)
+			}
+		}
+	}
+	refuseControl(b, old)
+	if status, raw := ts.launcher(t, a.key, a.id, http.MethodPut, "/v1/enrollments/"+old+"/github-role-step", update); status != http.StatusNoContent {
+		t.Fatalf("own role update = %d %s, want 204", status, raw)
+	}
+	read := func(key *ecdsa.PrivateKey, id string, want int) {
+		t.Helper()
+		if status, raw := ts.session(t, key, id, http.MethodGet, "/v1/enrollments/self", nil); status != want {
+			t.Fatalf("tmux launch proof = %d %s, want %d", status, raw, want)
+		}
+	}
+	read(a.key, old, http.StatusUnauthorized)
+	read(oldKey, old, http.StatusOK)
+	if status, raw := ts.session(t, oldKey, old, http.MethodPost, "/v1/requests",
+		map[string]any{"request": signAgentSecretRequest(t, oldKey, ts.URL, "test the role boundary", "WORKER_TOKEN")}); status != http.StatusForbidden {
+		t.Fatalf("tmux non-GitHub request = %d %s, want 403", status, raw)
+	}
+	next := create(a, body(2, nextKey), http.StatusCreated)
+	create(a, body(1, oldKey), http.StatusConflict)
+	create(a, body(3, oldKey), http.StatusConflict)
+	read(oldKey, old, http.StatusUnauthorized)
+	read(nextKey, next, http.StatusOK)
+	ts = start(thumbprintOf(t, bKey), original)
+	create(b, body(3, rotatedKey), http.StatusForbidden)
+	refuseControl(a, next)
+	read(nextKey, next, http.StatusOK)
+	if _, err := original.Store.Pool.Exec(t.Context(), `update enrollments set lease_expires_at=now() - interval '1 second' where id=$1`, next); err != nil {
+		t.Fatal(err)
+	}
+	read(nextKey, next, http.StatusUnauthorized)
+	create(a, body(3, rotatedKey), http.StatusForbidden)
+	create(b, body(2, rotatedKey), http.StatusConflict)
+	rotated := create(b, body(3, rotatedKey), http.StatusCreated)
+	read(nextKey, next, http.StatusUnauthorized)
+	read(rotatedKey, rotated, http.StatusOK)
+	if status, raw := ts.launcher(t, b.key, b.id, http.MethodDelete, "/v1/enrollments/"+rotated, nil); status != http.StatusNoContent {
+		t.Fatalf("end claim = %d %s, want 204", status, raw)
+	}
+	read(rotatedKey, rotated, http.StatusUnauthorized)
+}
+
 func TestAnEqualRequestFromTheNextPodOfTheClaimJoinsThePendingOne(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

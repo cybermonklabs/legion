@@ -56,6 +56,7 @@ type localRuntime struct {
 	stateDir                       string
 	legion                         string
 	omp                            string
+	gh                             string
 	claude                         tmux.ClaudeLaunch
 	home                           string
 	profile                        string
@@ -325,6 +326,9 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = workDir
 	cmd.Env = append(r.paneEnvironment(spec.Claim, variables, spec.Issue), pairs...)
+	if r.gh != "" {
+		cmd.Env = append(cmd.Env, "LEGION_GH_PATH="+r.gh)
+	}
 	if stateHome != "" {
 		cmd.Env = append(cmd.Env, "XDG_STATE_HOME="+stateHome)
 	}

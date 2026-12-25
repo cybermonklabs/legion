@@ -17,6 +17,66 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
+func GitHubLaunchRoot(stateDir string) string {
+	return filepath.Join(stateDir, "tmux-github-launches")
+}
+
+func GitHubLaunchKeyPath(stateDir, id string) string {
+	return filepath.Join(GitHubLaunchRoot(stateDir), id, "key.json")
+}
+
+func ValidGitHubEnrollmentID(id string) bool {
+	if len(id) != 36 {
+		return false
+	}
+	for i := range len(id) {
+		c := id[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// WriteGitHubLaunchKey uses the daemon-created directory for this enrollment.
+// It cannot follow a pane's symlink or write over an existing key.
+func WriteGitHubLaunchKey(req WriteGitHubLaunchRequest) error {
+	if !filepath.IsAbs(req.StateDir) || !ValidGitHubEnrollmentID(req.EnrollmentID) ||
+		req.PaneUID != os.Geteuid() || len(req.Payload) == 0 {
+		return errors.New("invalid GitHub launch key request")
+	}
+	path := GitHubLaunchKeyPath(req.StateDir, req.EnrollmentID)
+	parent, name, err := openParentNoFollow(path)
+	if err != nil {
+		return err
+	}
+	defer rolefile.CloseWalked(parent)
+	var stat unix.Stat_t
+	if err := unix.Fstat(parent, &stat); err != nil {
+		return err
+	}
+	if int(stat.Uid) != req.DaemonUID || stat.Mode&0o007 != 0 {
+		return errors.New("unsafe GitHub launch key directory")
+	}
+	fd, err := rolefile.Openat(parent, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return &fs.PathError{Op: "create", Path: path, Err: err}
+	}
+	file := os.NewFile(uintptr(fd), path)
+	err = file.Chmod(0o600)
+	if err == nil {
+		_, err = file.Write(req.Payload)
+	}
+	return errors.Join(err, file.Close())
+}
+
 func applyNoFollow(path string, group int, mode fs.FileMode) error {
 	parent, name, err := openParentNoFollow(path)
 	if err != nil {

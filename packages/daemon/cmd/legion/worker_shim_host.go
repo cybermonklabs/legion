@@ -42,6 +42,7 @@ var hostOps = map[string]func(*hostSession, context.Context, paneuser.Request) e
 	paneuser.OpWarmCodegraph:       (*hostSession).warmCodegraph,
 	paneuser.OpFindSession:         (*hostSession).findSession,
 	paneuser.OpCarrySession:        (*hostSession).carrySession,
+	paneuser.OpWriteGitHubLaunch:   (*hostSession).writeGitHubLaunch,
 	paneuser.OpEnd:                 (*hostSession).end,
 }
 
@@ -222,6 +223,20 @@ func (s *hostSession) canRead(_ context.Context, asked paneuser.Request) error {
 
 func deniedRead(err error) bool {
 	return errors.Is(err, unix.EACCES) || errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP)
+}
+
+func (*hostSession) writeGitHubLaunch(ctx context.Context, asked paneuser.Request) error {
+	var wanted paneuser.WriteGitHubLaunchRequest
+	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
+		return errors.New("invalid write-github-launch request")
+	}
+	if os.Geteuid() == 0 || os.Geteuid() == wanted.DaemonUID {
+		return errors.New("write-github-launch must run as the non-root pane user, not the daemon")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return paneuser.WriteGitHubLaunchKey(wanted)
 }
 
 func (s *hostSession) run(ctx context.Context, asked paneuser.Request) error {

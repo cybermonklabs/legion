@@ -114,9 +114,11 @@ go_test(
         ":omp_standin",  # keep
         "//packages/daemon/cmd/legion:files_testdata_gh_help_all",  # keep
         "//packages/daemon/cmd/legion:legion_test_nonetwork",  # keep
+        "//packages/envoy/cmd/cipher",  # keep
     ],
     embed = [":tmux"],
     env = {
+        "LEGION_TEST_CIPHER": "$(rlocationpath //packages/envoy/cmd/cipher)",
         "LEGION_TEST_STANDIN_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nonetwork)",
         "LEGION_TEST_STANDIN_OMP": "$(rlocationpath :omp_standin)",
     },  # keep
@@ -148,9 +150,12 @@ go_test(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testfifo",
+        "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",

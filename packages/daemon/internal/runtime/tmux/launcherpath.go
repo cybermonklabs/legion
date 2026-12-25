@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
-var wrappedTools = []string{"gh", "git", "jj"}
+var wrappedTools = []string{"git", "jj"}
 
 func CheckLauncherFirst(path, stateDir string) error {
 	launcher := workerbin.LauncherDir(stateDir)

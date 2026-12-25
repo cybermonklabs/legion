@@ -93,6 +93,10 @@ func (s *switchStore) RetireDelivery(ctx context.Context, c supervise.Claim, del
 	return s.now().RetireDelivery(ctx, c, deliveryID)
 }
 
+func (s *switchStore) ClearGitHubRoleEnd(ctx context.Context, token claim.Token, end supervise.GitHubRoleEnd) error {
+	return s.now().ClearGitHubRoleEnd(ctx, token, end)
+}
+
 func (s *switchStore) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
 	return s.now().MarkDeliveryRan(ctx, token, deliveryID)
 }

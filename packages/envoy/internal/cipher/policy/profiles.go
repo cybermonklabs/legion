@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/rulehost"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 // Profiles is the deployment's profiles file, BROKER_PROFILES_FILE, as ParseProfiles read it: the
@@ -79,9 +80,10 @@ type Profile struct {
 	// nil for the source's.
 	Requesters []string `json:"requesters,omitempty"`
 	// MaxGrant is the longest grant of it, or 0 for the source's.
-	MaxGrant time.Duration `json:"maxGrant,omitempty"`
-	GitHub   *GitHubBlock  `json:"github,omitempty"`
-	Google   *GoogleBlock  `json:"google,omitempty"`
+	MaxGrant         time.Duration     `json:"maxGrant,omitempty"`
+	GitHub           *GitHubBlock      `json:"github,omitempty"`
+	SessionPrincipal *SessionPrincipal `json:"sessionPrincipal,omitempty"`
+	Google           *GoogleBlock      `json:"google,omitempty"`
 	// Proxy is the profile's proxy block of kind dpop, the one block a kinds file still serves (a
 	// capability the broker mints for a grant of its own and holds), and nil for every other
 	// profile. It is transitional: it goes, with each branch that reads it, once the broker's
@@ -109,6 +111,13 @@ type Profile struct {
 	// field of the JSON a Profile marshals to, and both go with readsBlocks.
 	blockKind string
 	block     *ProxyBlock
+}
+
+const GitHubSessionCapability = "GITHUB_SESSION"
+
+// SessionPrincipal restricts an installation profile to a daemon-assigned role.
+type SessionPrincipal struct {
+	Role string `json:"role"`
 }
 
 // GitHubBlock is a GitHub App profile's scope: the installations its token is minted on, the
@@ -169,15 +178,16 @@ type proxyEntry struct {
 // duration in the file and a time.Duration once read, and for proxy, whose two forms Profile reads
 // into Proxy and ProxyKind. The other fields' tags are Profile's.
 type profileEntry struct {
-	Name       string             `json:"name"`
-	Source     string             `json:"source"`
-	Tier       string             `json:"tier"`
-	Requesters []string           `json:"requesters"`
-	MaxGrant   string             `json:"maxGrant"`
-	GitHub     *GitHubBlock       `json:"github"`
-	Google     *GoogleBlock       `json:"google"`
-	Proxy      *proxyField        `json:"proxy"`
-	Allow      []proxyrules.Allow `json:"allow"`
+	Name             string             `json:"name"`
+	Source           string             `json:"source"`
+	Tier             string             `json:"tier"`
+	Requesters       []string           `json:"requesters"`
+	MaxGrant         string             `json:"maxGrant"`
+	GitHub           *GitHubBlock       `json:"github"`
+	SessionPrincipal *SessionPrincipal  `json:"sessionPrincipal"`
+	Google           *GoogleBlock       `json:"google"`
+	Proxy            *proxyField        `json:"proxy"`
+	Allow            []proxyrules.Allow `json:"allow"`
 }
 
 // ParseProfiles reads a profiles file and refuses one the broker would not serve. It decodes the
@@ -220,9 +230,17 @@ func ParseProfiles(data []byte) (Profiles, error) {
 		return Profiles{}, err
 	}
 	seen := make(map[string]int, len(entries))
+	roles := make(map[string]int)
 	for i, e := range entries {
 		if err := e.check(i, seen, kinds); err != nil {
 			return Profiles{}, err
+		}
+		if e.SessionPrincipal != nil && e.SessionPrincipal.Role != "" {
+			role := e.SessionPrincipal.Role
+			if j, ok := roles[role]; ok {
+				return Profiles{}, refusal(i, e.Name, "sessionPrincipal.role", fmt.Sprintf("repeats profiles[%d]'s role %q", j, role))
+			}
+			roles[role] = i
 		}
 		seen[e.Name] = i
 	}
@@ -304,13 +322,14 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []
 	declared, blocks := len(kinds), readsBlocks(kinds)
 	for i, e := range entries {
 		p := Profile{
-			Name:       e.Name,
-			Source:     cmp.Or(e.Source, e.Name),
-			Tier:       e.Tier,
-			Requesters: sortedOnce(e.Requesters),
-			GitHub:     e.GitHub.read(),
-			Google:     e.Google.read(),
-			Allow:      e.Allow,
+			Name:             e.Name,
+			Source:           cmp.Or(e.Source, e.Name),
+			Tier:             e.Tier,
+			Requesters:       sortedOnce(e.Requesters),
+			GitHub:           e.GitHub.read(),
+			SessionPrincipal: e.SessionPrincipal,
+			Google:           e.Google.read(),
+			Allow:            e.Allow,
 		}
 		switch {
 		case e.Proxy == nil:
@@ -473,6 +492,9 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 	case err != nil:
 		return refuse("name", fmt.Sprintf("is %v, so no caller can ask for it", err))
 	}
+	if e.Name == GitHubSessionCapability {
+		return refuse("name", "is reserved for daemon-assigned GitHub sessions")
+	}
 	if j, ok := seen[e.Name]; ok {
 		return refuse("name", fmt.Sprintf("repeats profiles[%d]'s name, and a caller asks for one profile by it", j))
 	}
@@ -498,6 +520,9 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 	if err := e.GitHub.check(refuse); err != nil {
 		return err
 	}
+	if err := e.checkSessionPrincipal(refuse); err != nil {
+		return err
+	}
 	if err := e.Google.check(refuse); err != nil {
 		return err
 	}
@@ -512,6 +537,24 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 		if err := proxyrules.CheckRow(row); err != nil {
 			return refuse(fmt.Sprintf("allow[%d]", j), strings.TrimPrefix(err.Error(), "allow row "))
 		}
+	}
+	return nil
+}
+
+func (e profileEntry) checkSessionPrincipal(refuse func(field, why string) error) error {
+	p := e.SessionPrincipal
+	if p == nil {
+		return nil
+	}
+	if e.GitHub == nil || (e.GitHub.Value != "" && e.GitHub.Value != githubname.ValueInstallations) ||
+		e.GitHub.Repositories != nil || e.Proxy != nil && e.Proxy.block != nil && e.Proxy.block.Kind == ProxyBlockKindDPoP {
+		return refuse("sessionPrincipal", "requires a proxied GitHub App installations profile without a repository list")
+	}
+	if e.Tier == TierHuman {
+		return refuse("sessionPrincipal", "requires an automatic grant")
+	}
+	if p.Role != "controller" && !legionclaim.IsRole(p.Role) {
+		return refuse("sessionPrincipal.role", "must be a lowercase role name")
 	}
 	return nil
 }

@@ -255,10 +255,10 @@ type grantRelease struct {
 func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Set, read releaseReads, grantID, owner, at string) (grantRelease, error) {
 	// The grant's eligibility as it stands under the fence: the row the reads before it found,
 	// still live, still the caller's and still held by the enrollment Dispatch was asked about.
-	var enrollmentID string
+	var enrollmentID, kind string
 	var live bool
-	err := tx.QueryRow(ctx, `select g.enrollment_id, `+grantAndEnrollmentLive("g", "e")+` from grants g join enrollments e on e.id=g.enrollment_id where g.id=$1`, grantID).
-		Scan(&enrollmentID, &live)
+	err := tx.QueryRow(ctx, `select g.enrollment_id, e.kind, `+grantAndEnrollmentLive("g", "e")+` from grants g join enrollments e on e.id=g.enrollment_id where g.id=$1`, grantID).
+		Scan(&enrollmentID, &kind, &live)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return grantRelease{}, ErrGrantNotLive
 	}
@@ -336,6 +336,11 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 			return grantRelease{}, m.endGrant(ctx, tx, grantID, kindNarrowed(g.name, lost))
 		}
 	}
+	if kind == "tmux" || sessionGrantNeedsCheck(set, read.granted) {
+		if err := checkGitHubSessionGrant(ctx, tx, set, enrollmentID, read.requestID, read.granted); err != nil {
+			return grantRelease{}, err
+		}
+	}
 	checked := read.grantRelease
 	checked.set = set
 	return checked, nil
@@ -378,10 +383,11 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 	var r releaseReads
 	var live bool
 	enr := &r.enr
-	err := m.Store.Pool.QueryRow(ctx, `select g.enrollment_id, g.expires_at, `+grantAndEnrollmentLive("g", "e")+`,
+	err := m.Store.Pool.QueryRow(ctx, `select g.enrollment_id, g.expires_at, (`+grantAndEnrollmentLive("g", "e")+`) and `+githubRoleStepMatches+`,
 		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.projects
 		from grants g join enrollments e on e.id=g.enrollment_id join requests r on r.id=g.request_id
-		left join launcher_credentials c on c.id = e.launcher_credential_id where g.id=$1`, grantID).
+		left join launcher_credentials c on c.id = e.launcher_credential_id
+		left join github_role_steps gs on gs.enrollment_id = e.id where g.id=$1`, grantID).
 		Scan(&r.enrollmentID, &r.expires, &live, &r.requestID, &r.reason, &r.policyVersion, &r.decidedBy, &r.lifetime, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return releaseReads{}, ErrGrantNotLive
@@ -2049,6 +2055,9 @@ func liveGrantsLookup(more string) string {
 	cross join lateral (
 		select r.id, r.record_id from requests r
 		where r.id=g.request_id and r.enrollment_id=$1 and r.state='granted'
+		and (r.github_role_step is null or exists (
+			select 1 from github_role_steps gs where gs.enrollment_id=$1 and gs.active and gs.step=r.github_role_step
+		))
 		and coalesce(` + requestSessionExpr("$4::text", "r.session_id") + `, '')=$5 and (
 			r.lifetime_seconds is not distinct from $2 or (not $3 and (g.expires_at is null or ($2::int is not null and g.expires_at >= now() + make_interval(secs => $2))))
 		)
@@ -2187,6 +2196,14 @@ func (m *Machine) reuseLiveGrant(ctx context.Context, principal SessionPrincipal
 		return Request{}, false, nil, err
 	}
 	defer tx.Rollback(ctx)
+	if len(sorted) == 1 && set.SessionPrincipal(sorted[0]) != nil {
+		if err := lockLiveEnrollment(ctx, tx, enr.ID); err != nil {
+			return Request{}, false, nil, err
+		}
+		if err := checkGitHubSessionPrincipal(ctx, tx, set, enr.ID, sorted[0], enr.GitHubRoleStep); err != nil {
+			return Request{}, false, nil, err
+		}
+	}
 	requestID, err := m.reuseUnder(ctx, tx, principal, enr, sorted, query, args, set, target, facts, narrowing, chains)
 	if err := tx.finish(ctx, err); err != nil {
 		return Request{}, false, nil, err
@@ -2313,6 +2330,13 @@ candidates:
 					return "", ended
 				}
 				return "", nil
+			}
+		}
+		if sessionGrantNeedsCheck(set, granted) {
+			if err := checkGitHubSessionGrant(ctx, tx, set, enr.ID, match.requestID, granted); errors.Is(err, ErrGrantNotLive) {
+				continue candidates
+			} else if err != nil {
+				return "", err
 			}
 		}
 		return match.requestID, nil

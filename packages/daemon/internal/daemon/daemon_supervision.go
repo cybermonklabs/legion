@@ -389,6 +389,15 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	if err != nil {
 		return err
 	}
+	if s.supervisor.deps.Secrets != nil {
+		retired, err := s.supervisor.store.RetiredClaimsWithGitHubRoleEnds(starting, s.plan.project)
+		if err != nil {
+			return err
+		}
+		if _, err := s.supervisor.restore(starting, retired); err != nil {
+			return err
+		}
+	}
 	if paused {
 		if err := s.pauses.askBootStops(starting, open, s.plan.claimCall); err != nil {
 			return fmt.Errorf("ask the stops of pause %d: %w", open.ID, err)

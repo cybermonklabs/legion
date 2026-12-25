@@ -16,12 +16,21 @@ import (
 
 var forkReadBound = 10 * time.Second
 
+const gitCredentialConfigDir = "LEGION_GIT_CREDENTIAL_CONFIG_DIR"
+
+type gitForkSource struct {
+	name, dir  string
+	socketOnly bool
+	observe    func(*leakguard.Options)
+	finish     func(int)
+}
+
 func init() {
 	programbound.Register(&forkReadBound)
 }
 
-func forkUpstreamDir(ctx context.Context, call *ghCallRecord, ownersDir string, repo ghrepo.Repository, refused error) (dir, route string, err error) {
-	dir, route, err = readForkUpstream(ctx, call, ownersDir, repo)
+func forkUpstreamDir(ctx context.Context, ownersDir string, repo ghrepo.Repository, refused error, source gitForkSource) (dir, route string, err error) {
+	dir, route, err = readForkUpstream(ctx, ownersDir, repo, source)
 	if err != nil {
 		reason := strings.Join(strings.FieldsFunc(err.Error(), func(r rune) bool { return r == '\n' || r == '\r' }), " ")
 		return "", "", fmt.Errorf("%w, and %s", refused, reason)
@@ -29,18 +38,25 @@ func forkUpstreamDir(ctx context.Context, call *ghCallRecord, ownersDir string, 
 	return dir, route, nil
 }
 
-func readForkUpstream(ctx context.Context, call *ghCallRecord, ownersDir string, repo ghrepo.Repository) (dir, route string, err error) {
+func readForkUpstream(ctx context.Context, ownersDir string, repo ghrepo.Repository, source gitForkSource) (dir, route string, err error) {
 	ctx, stopHangup := hangupCancels(ctx)
 	defer stopHangup()
 	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&forkReadBound))
 	defer cancel()
-	token, err := forkReadToken(ownersDir, call.env["GH_CONFIG_DIR"], repo)
-	if err != nil {
-		return "", "", err
+	var response leakguard.CurlResponse
+	if source.socketOnly {
+		response, err = readForkViaSession(ctx, repo)
+	} else {
+		token, tokenErr := forkReadToken(ownersDir, source, repo)
+		if tokenErr != nil {
+			return "", "", tokenErr
+		}
+		var options leakguard.Options
+		if source.observe != nil {
+			source.observe(&options)
+		}
+		response, err = leakguard.New(leakguardOptions(options)).CurlGet(ctx, "repos/"+repo.String(), token, leakguard.DirectoryToken)
 	}
-	call.repository, call.owner = repo.String(), ghCallOwner(call.env, call.env["GH_CONFIG_DIR"], "")
-	response, err := leakguard.New(leakguardOptions(leakguard.Options{OnCurl: call.curlRead(ghKindCredential)})).
-		CurlGet(ctx, "repos/"+repo.String(), token, leakguard.DirectoryToken)
 	if err != nil {
 		return "", "", fmt.Errorf("the helper could not read %s from GitHub: %w", repo, err)
 	}
@@ -51,14 +67,30 @@ func readForkUpstream(ctx context.Context, call *ghCallRecord, ownersDir string,
 	return ghroute.ForkDir(ownersDir, repo, answer.Parent.FullName, answer.Source.FullName)
 }
 
-func forkReadToken(ownersDir, configDir string, repo ghrepo.Repository) (string, error) {
-	if configDir == "" {
-		return "", fmt.Errorf("GH_CONFIG_DIR is unset, so there is no token to read %s from GitHub with", repo)
+func readForkViaSession(ctx context.Context, repo ghrepo.Repository) (leakguard.CurlResponse, error) {
+	guard := leakguard.New(leakguard.Options{NoDirectGitHub: true})
+	response, err := guard.GhRepositoryGet(ctx, repo.String())
+	if err != nil {
+		return leakguard.CurlResponse{}, err
 	}
-	dir := filepath.Clean(configDir)
+	if response.Exit != 0 {
+		status, _ := response.Status()
+		if status < 300 || status > 599 {
+			return leakguard.CurlResponse{}, fmt.Errorf("gh exited %d: %s", response.Exit, strings.TrimSpace(response.Stderr))
+		}
+		response.Exit = 0
+	}
+	return response, nil
+}
+
+func forkReadToken(ownersDir string, source gitForkSource, repo ghrepo.Repository) (string, error) {
+	if source.dir == "" {
+		return "", fmt.Errorf("%s is unset, so there is no token to read %s from GitHub with", source.name, repo)
+	}
+	dir := filepath.Clean(source.dir)
 	if filepath.Dir(dir) != filepath.Clean(ownersDir) || !ghconfig.IsOwner(filepath.Base(dir)) {
-		return "", fmt.Errorf("GH_CONFIG_DIR %s is no directory of the bundle %s, so the helper does not read %s from GitHub with its token",
-			configDir, ownersDir, repo)
+		return "", fmt.Errorf("%s %s is no directory of the bundle %s, so the helper does not read %s from GitHub with its token",
+			source.name, source.dir, ownersDir, repo)
 	}
 	token, err := ghconfig.DirToken(dir)
 	if err != nil {

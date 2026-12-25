@@ -132,6 +132,13 @@ var errNoCurlRead = errors.New("the read through curl could not be made")
 var errNoTimeForCurl = errors.New("too little of the caller's bound is left for the read through curl")
 
 func (g *Guard) readWithoutGh(ctx context.Context, slug string, ghFailed error) (Visibility, VisibilitySource, error) {
+	if g.opts.NoDirectGitHub {
+		visibility, err := g.lsRemote(ctx, g.lsRemoteOrigin(), slug)
+		if err != nil {
+			return "", "", fmt.Errorf("%w; anonymous git ls-remote could not establish public visibility: %w", ghFailed, err)
+		}
+		return visibility, VisibilityFromLsRemote, nil
+	}
 	visibility, err := g.curlVisibility(ctx, slug)
 	var limited *rateLimitError
 	switch {
@@ -388,9 +395,14 @@ func (g *Guard) ghToken(ctx context.Context, slug string, source TokenSource) (s
 			return token, nil
 		}
 	}
+	argv := []string{"gh", "auth", "git-credential", "get"}
+	if g.opts.GitCredentialHelper != "" {
+		argv = []string{g.opts.GitCredentialHelper, "git-credential", "get"}
+	}
+	name := strings.Join(argv[:len(argv)-1], " ")
 	var stderr bytes.Buffer
 	status, printed, err := g.run(ctx, child{
-		argv:   []string{"gh", "auth", "git-credential", "get"},
+		argv:   argv,
 		stdin:  strings.NewReader("protocol=https\nhost=github.com\npath=" + slug + ".git\n\n"),
 		stderr: &stderr,
 	})
@@ -398,7 +410,7 @@ func (g *Guard) ghToken(ctx context.Context, slug string, source TokenSource) (s
 		return "", procgroup.Said(err, stderr.String())
 	}
 	if status != 0 {
-		return "", fmt.Errorf("gh auth git-credential get exited %d: %s", status, said("", stderr.String()))
+		return "", fmt.Errorf("%s get exited %d: %s", name, status, said("", stderr.String()))
 	}
 	token := ""
 	for line := range strings.Lines(printed) {
@@ -408,9 +420,9 @@ func (g *Guard) ghToken(ctx context.Context, slug string, source TokenSource) (s
 	}
 	switch {
 	case token == "":
-		return "", errors.New("gh auth git-credential get answered no password")
+		return "", fmt.Errorf("%s get answered no password", name)
 	case strings.ContainsAny(token, "\r\n"):
-		return "", errors.New("gh auth git-credential get answered a password that holds a line break")
+		return "", fmt.Errorf("%s get answered a password that holds a line break", name)
 	}
 	return token, nil
 }

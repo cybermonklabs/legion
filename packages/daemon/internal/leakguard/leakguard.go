@@ -22,20 +22,22 @@ const (
 )
 
 type Options struct {
-	Check           string
-	Visibility      func(ctx context.Context, slug string) (Visibility, error)
-	GhRead          func(slug string, environ []string) (GhReadChild, error)
-	Clock           Clock
-	OnVisibility    func(VisibilitySource)
-	OnStep          func(Step)
-	OnTLSTimeout    func(host string, event tlstimeout.Event)
-	Env             []string
-	Curl            string
-	LsRemoteOrigin  string
-	OnCurl          func(path string, response CurlResponse)
-	Stderr          io.Writer
-	RoleState       string
-	PrivateCopyBase string
+	Check               string
+	Visibility          func(ctx context.Context, slug string) (Visibility, error)
+	GhRead              func(slug string, environ []string) (GhReadChild, error)
+	GitCredentialHelper string
+	NoDirectGitHub      bool
+	Clock               Clock
+	OnVisibility        func(VisibilitySource)
+	OnStep              func(Step)
+	OnTLSTimeout        func(host string, event tlstimeout.Event)
+	Env                 []string
+	Curl                string
+	LsRemoteOrigin      string
+	OnCurl              func(path string, response CurlResponse)
+	Stderr              io.Writer
+	RoleState           string
+	PrivateCopyBase     string
 }
 
 type Guard struct {

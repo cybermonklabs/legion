@@ -43,7 +43,13 @@ func newGitHubConditionalRig(t *testing.T, options Options) *rig {
 // part way writes its line as its handler aborts, which can be after a later request has started.
 func conditionalRead(t *testing.T, r *rig, client *http.Client, method, target string, header http.Header) (*http.Response, string) {
 	t.Helper()
-	request, err := newRequest(testwait.Context(t), method, target, "")
+	return conditionalSend(t, r, client, method, target, "", header)
+}
+
+// conditionalSend is conditionalRead with a request body.
+func conditionalSend(t *testing.T, r *rig, client *http.Client, method, target, sent string, header http.Header) (*http.Response, string) {
+	t.Helper()
+	request, err := newRequest(testwait.Context(t), method, target, sent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,11 +501,11 @@ func TestARepeatedGetIsRevalidatedUnderItsOwnGrant(t *testing.T) {
 	conditionalAssertNoTokens(t, &r.proxy.githubCache, repeatToken, readA.placeholder, readB.placeholder, readA.id, readB.id)
 }
 
-// TestGraphQLIsNeverStored: GitHub's GraphQL endpoint is no REST resource. A POST to /graphql and a
-// GET of it, with and without a query, each get GitHub's answer as it came, though that answer is
-// a 200 the cache could store: nothing is stored, the next call sends no validator, and each call
-// counts as a call and none as a repeat. The control: the same answer to a REST GET is stored, and
-// the next GET revalidates it and is a repeat.
+// TestGraphQLIsNeverStored: GitHub's GraphQL endpoint is no REST resource. A POST of a query to
+// /graphql and a GET of it, with and without a query, each get GitHub's answer as it came, though
+// that answer is a 200 the cache could store: nothing is stored, the next call sends no validator,
+// and each call counts as a call and none as a repeat. The control: the same answer to a REST GET
+// is stored, and the next GET revalidates it and is a repeat.
 //
 // The negative control: drop the /graphql bypass (githubConditionalTransport), and the second GET of
 // /graphql sends the first one's validator, so this fails.
@@ -509,13 +515,14 @@ func TestGraphQLIsNeverStored(t *testing.T) {
 	readA.hold(r, repeatToken, repeatInstallation)
 	a := readA.client(r, r.addr)
 	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"Etag": {`"graphql"`}, "Last-Modified": {"Wed, 04 Nov 2026 09:00:00 GMT"}}, answered))
-	for _, row := range []struct{ method, path string }{
-		{http.MethodPost, "/graphql"},
-		{http.MethodGet, "/graphql"},
-		{http.MethodGet, "/graphql?query=%7Bviewer%7Blogin%7D%7D"},
+	for _, row := range []struct{ method, path, body string }{
+		{http.MethodPost, "/graphql", `{"query":"{viewer{login}}"}`},
+		{http.MethodGet, "/graphql", ""},
+		{http.MethodGet, "/graphql?query=%7Bviewer%7Blogin%7D%7D", ""},
 	} {
 		for range 2 {
-			answer, body := readA.call(t, r, a, row.method, row.path)
+			answer, body := conditionalSend(t, r, a, row.method, "https://"+conditionalHost+row.path, row.body,
+				http.Header{"Authorization": {"Bearer " + readA.placeholder}})
 			conditionalValidator(t, r, "", "")
 			if answer.StatusCode != http.StatusOK || body != answered {
 				t.Fatalf("%s %s = %d %q; want GitHub's own answer", row.method, row.path, answer.StatusCode, body)
@@ -1117,7 +1124,7 @@ func TestGitHubConditionalStoreConcurrentRevalidation(t *testing.T) {
 }
 
 func TestGitHubConditionalLogOutcomes(t *testing.T) {
-	r := newGitHubConditionalRig(t, Options{})
+	r := newGitHubConditionalRig(t, Options{GitHubWriteCheck: allowFixtureGitHubWrite})
 	client := r.client(workerPlaceholder)
 	for _, row := range []struct {
 		status     int

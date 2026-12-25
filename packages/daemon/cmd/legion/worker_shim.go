@@ -52,6 +52,7 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&given.keyDir, "agent-secrets-key-dir", "", "the pod's tmpfs directory for its agent-secrets key and enrollment id")
 	flags.StringVar(&given.tokenFile, "pod-token-file", "", "the projected service-account token for the secrets broker's audience")
 	flags.StringVar(&given.agentSecretsBin, shimwire.AgentSecretsBinFlag, "", "the agent-secrets binary that generates the key and renews the lease")
+	flags.StringVar(&given.githubLaunchFile, "github-launch-file", "", "the private file with this tmux launch's GitHub broker enrollment")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int {
 		return runWorkerShim(ctx, cmd, given, *podSafety, args, stdout, stderr)
 	})
@@ -107,7 +108,7 @@ func podSafeEnvironment(environ []string) ([]string, error) {
 
 type workerShimFlags struct {
 	connect, bootTokenFile, providerEnvDir, path, dir, keyDir, tokenFile, agentSecretsBin string
-	sessionEvidenceID                                                                     string
+	githubLaunchFile, sessionEvidenceID                                                   string
 	warmCodegraph, reapOrphans                                                            bool
 	stopGrace                                                                             time.Duration
 }
@@ -169,6 +170,9 @@ func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string)
 	if err != nil {
 		return shim.Config{}, err
 	}
+	if set["github-launch-file"] && (!filepath.IsAbs(given.githubLaunchFile) || agentSecrets != nil) {
+		return shim.Config{}, errors.New("--github-launch-file requires an absolute path and cannot use the pod enrollment flags")
+	}
 	cfg := shim.Config{
 		Network:           network,
 		Address:           address,
@@ -177,6 +181,7 @@ func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string)
 		Env:               os.Environ(),
 		ProviderEnv:       providerEnv,
 		AgentSecrets:      agentSecrets,
+		GitHubLaunchFile:  given.githubLaunchFile,
 		Grace:             programbound.Of(&workerShimGrace),
 		StopGrace:         given.stopGrace,
 		ReapOrphans:       given.reapOrphans,

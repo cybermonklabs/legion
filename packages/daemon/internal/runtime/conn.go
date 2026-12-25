@@ -62,6 +62,8 @@ type Conn interface {
 	WorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (WorkspaceWork, error)
 	ReadUnpushed(ctx context.Context, read UnpushedRead, timeout time.Duration) (UnpushedWork, error)
 	AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error
+	SupportsGitHubRoleStep() bool
+	GitHubSessionStep(ctx context.Context, enrollmentID, stepID string, active bool) error
 	AgentSecretsToken(ctx context.Context) (string, error)
 	ModelTotals(ctx context.Context) (LaunchTotals, error)
 	Sequence() uint64

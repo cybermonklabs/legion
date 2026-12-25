@@ -577,15 +577,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, refused, http.StatusForbidden, codePlaceholderLeft, placeholderLeft)
 		return
 	}
-
-	// Observe unchecked GraphQL as it streams, without delaying the upstream request.
-	var streamed *graphQLCapture
-	if !graphql.attempted && !graphql.read && info.host == s.gitHubAPIHost && r.Method == http.MethodPost &&
-		r.URL.Path == githubGraphQLPath && r.Body != nil && r.Body != http.NoBody {
-		streamed = &graphQLCapture{ReadCloser: r.Body}
-		r.Body = streamed
-	}
-
 	id := answerOf(w).ID()
 	// Every call the proxy carries is held to its grant for as long as it runs, as a request on
 	// this connection is held to it when it starts. A call can run for as long as its service
@@ -596,6 +587,69 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// which ends the call at the service, and ServeHTTP's return cancels it too.
 	carried, cut := context.WithCancelCause(r.Context())
 	defer cut(nil)
+	served := &statusWriter{ResponseWriter: w}
+	toCommand := &commandSide{w: served}
+	defer toCommand.finish()
+	end, message := func(why *cutCall) { cut(why); toCommand.stop() }, cutMessage
+	if decrypted, ok := r.Context().Value(decryptedKey{}).(net.Conn); ok && upgrading(r) {
+		end, message = func(*cutCall) { cutJoined(info.cut, decrypted) }, joinMessage
+	}
+	leave := s.watchCarried(connection, info, r, chosen, id, message, end)
+	defer leave()
+
+	refuseCut := func(w http.ResponseWriter, ctx context.Context) bool {
+		var why *cutCall
+		if !errors.As(context.Cause(ctx), &why) {
+			return false
+		}
+		if r.ProtoMajor == 1 {
+			w.Header().Set("Connection", "close")
+		}
+		s.refuse(w, r, info.callFor(chosen), why.status, why.code, why.why)
+		return true
+	}
+
+	if carried.Err() != nil {
+		refuseCut(w, carried)
+		return
+	}
+	// Scan before handing the request to any upstream write transport. Only a
+	// credential selected from this grant's bound App can establish private visibility.
+	if info.host == s.gitHubAPIHost || info.host == gitHubUploadsHost {
+		// GitHub does not honor these headers. Go's transport treats
+		// them as permission to retry a POST on a broken connection.
+		header.Del("Idempotency-Key")
+		header.Del("X-Idempotency-Key")
+	}
+	if info.host == s.gitHubAPIHost || info.host == gitHubUploadsHost {
+		r = r.WithContext(carried)
+		// A stored-token grant has no installation binding to parse the
+		// body for it. Read that GraphQL request before the write decision.
+		if !graphql.attempted && !graphql.read && info.host == s.gitHubAPIHost &&
+			r.Method == http.MethodPost && r.URL.Path == githubGraphQLPath {
+			graphql = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
+			info.route = graphqlRoute(graphql)
+		}
+		var installationToken string
+		if account.Account != "" {
+			installationToken = value
+		}
+		status, why := s.githubWriteRefusal(r, request, info.host, installationToken, graphql)
+		if carried.Err() != nil {
+			refuseCut(w, carried)
+			return
+		}
+		if status != 0 {
+			refused := info.callFor(chosen)
+			refused.route, refused.caller = "", proxyCaller{}
+			// The finding can be in the path as well as in the body. Keep
+			// the answer ID and verified grant, not caller-supplied text.
+			diagnostic := &http.Request{Method: "GitHub write", URL: &url.URL{}, RemoteAddr: r.RemoteAddr}
+			s.refuse(w, diagnostic, refused, status, githubWriteCheckRefused, why)
+			return
+		}
+	}
+
 	// What ReverseProxy is handed: this request with the swap's headers and that context, and the
 	// trace that marks the moment it may leave for the service (leaving), which is what the
 	// ErrorHandler's answers below say of it.
@@ -606,23 +660,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// would otherwise reach the service, and fail every call to one that speaks HTTP/2.
 	out := leaving(w, r.WithContext(carried))
 	out.Header = header
-	served := &statusWriter{ResponseWriter: w}
-	// The command's side of the call, which the watcher ends too: the cancel above ends the
-	// call at the service, and neither the command's upload nor a write of the service's answer
-	// to the command is ended by it (commandSide).
-	toCommand := &commandSide{w: served}
-	defer toCommand.finish()
-	end, message := func(why *cutCall) { cut(why); toCommand.stop() }, cutMessage
-	if decrypted, ok := r.Context().Value(decryptedKey{}).(net.Conn); ok && upgrading(r) {
-		// An upgrade is the one request whose connection outlives it. ReverseProxy joins the
-		// two connections inside the call below and copies bytes until one end closes, so it is
-		// the connection the watcher ends, the command's side first (cutJoined).
-		end, message = func(*cutCall) { cutJoined(info.cut, decrypted) }, joinMessage
-	}
-	// The call leaves the watch as this function returns, before the cancel above.
-	leave := s.watchCarried(connection, info, r, chosen, id, message, end)
-	defer leave()
-
 	upstreamFailed := s.badGateway(info.host, r.URL.Path)
 	// refusedByCut is whether the watcher ended the call before its service answered, which
 	// ErrorHandler answers as a refusal; ErrorHandler runs inside ServeHTTP, on this goroutine.
@@ -640,6 +677,41 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// which names the destination's in-cluster address (destinationUnreachable).
 		upstreamFailed = s.destinationUnreachable(info.host, r.URL.Path)
 	}
+	var writeIntent *githubWriteIntent
+	var writeFinished bool
+	finishWrite := func(settled bool) {
+		if writeIntent != nil && !writeFinished {
+			writeFinished = true
+			s.finishGitHubWrite(carried, writeIntent, settled)
+		}
+	}
+	if s.gitHubWriteIntents != nil && info.host == s.gitHubAPIHost && holdsPlaceholder && account.Installation > 0 &&
+		r.Method == http.MethodPost && proxyrules.PathUnder("/", request) {
+		read := s.githubWriteReader(transport, url.URL{Scheme: scheme, Host: upstreamHost}, hostHeaderOf(info.target),
+			rules, grant, value, request, info, chosen, account, id)
+		var allowed bool
+		intentRequest := r.WithContext(carried)
+		writeIntent, allowed = s.githubWriteIntent(w, intentRequest, info, chosen, account, graphql, read)
+		if !allowed {
+			return
+		}
+		// Reading the original body can replace r.Body. Replace the
+		// outgoing copy as well, including on routes we cannot mark.
+		if writeIntent != nil {
+			defer finishWrite(false)
+			if writeIntent.recovered == nil {
+				ctx, cancel := context.WithTimeout(out.Context(), githubWriteSendBound)
+				defer cancel()
+				out = out.WithContext(ctx)
+				out.Body = io.NopCloser(bytes.NewReader(writeIntent.body))
+				out.ContentLength = int64(len(writeIntent.body))
+				out.GetBody = nil
+				out.Header.Del("Content-Length")
+			}
+		} else {
+			out.Body, out.ContentLength = intentRequest.Body, intentRequest.ContentLength
+		}
+	}
 	if way == proxyrules.WayDPoP {
 		// The swap put the grant's token in; mintedTransport signs its proof with the pod's key,
 		// for the bound host's origin whatever address the request is sent to, and hands it to
@@ -651,7 +723,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	installation := secret.Installations[chosen.slot].ID
 	result := &boundResult{}
 	transport = &boundStatusTransport{base: transport, result: result, github: info.host == s.gitHubAPIHost}
-	if info.host == s.gitHubAPIHost && s.githubCalls != nil {
+	recovered := writeIntent != nil && writeIntent.recovered != nil
+	if recovered {
+		transport = githubRecoveredWriteTransport{response: writeIntent.recovered}
+	} else if info.host == s.gitHubAPIHost && s.githubCalls != nil {
 		// broker_airlock_github_calls_total counts each call GitHub answers, by the grant this
 		// request is handled for, its name and the installation of the slot whose token it
 		// carries. It sits below the conditional cache, so GitHub's own 304 counts and a body the
@@ -727,36 +802,28 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 				return context.Cause(carried)
 			}
 			answer.Header.Set(forwardedHeader, "true")
+			if recovered {
+				answer.Header.Set(forwardedHeader, "false")
+				answer.Header.Set("Cipher-GitHub-Write-Recovered", "true")
+			} else if writeIntent != nil && (answer.StatusCode < 200 || answer.StatusCode >= 300) {
+				finishWrite(githubWriteDefinitelyRejected(answer.StatusCode))
+			}
 			answer.Header.Del(codeHeader)
 			answer.Header.Del(valuesRemovedHeader)
 			served.whole.Store(answer.ContentLength == 0)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, sent *http.Request, err error) {
-			var why *cutCall
-			if !errors.As(context.Cause(sent.Context()), &why) {
+			finishWrite(false)
+			refusedByCut = refuseCut(w, sent.Context())
+			if !refusedByCut {
 				upstreamFailed(w, sent, err)
-				return
 			}
-			// The watcher ended this call before its service's answer reached the command, so
-			// the answer is the refusal every call of this grant now gets, rather than a 502
-			// that would read as a service out of reach. Its record is the call's one line, as
-			// every refusal's is. The call may have reached the service before the cut - it can
-			// hold a whole write and not have answered, or have answered on the way back - so the
-			// answer says Cipher-Proxy-Forwarded: unknown once the transport held a connection for it
-			// (leaving, ownAnswer).
-			refusedByCut = true
-			if r.ProtoMajor == 1 {
-				// The cut set a read deadline in the past on this HTTP/1.1 connection
-				// (commandSide.stop), which ends net/http's background read of it, and that end
-				// cancels the context of every later request on the connection: the next request
-				// the command sent on it would be answered 502 before it reached the service. So
-				// the refusal closes the connection, and the command's next request opens one of
-				// its own. An HTTP/2 stream's cut ends that stream alone, and its connection goes on.
-				w.Header().Set("Connection", "close")
-			}
-			s.refuse(w, r, info.callFor(chosen), why.status, why.code, why.why)
 		},
+	}
+	if carried.Err() != nil {
+		refuseCut(w, carried)
+		return
 	}
 	// The service's answer, which the proxy carries and does not write: counted served whatever
 	// its status, unless the service could not be reached (badGateway) or the watcher ended the
@@ -770,11 +837,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// as the handler aborts, marked aborted, as the broker's edge request line marks a handler
 	// that panicked.
 	logCarried := func(aborted bool) {
-		if streamed != nil {
-			if body, whole := streamed.whole(); whole {
-				info.route = graphqlRoute(parseGitHubGraphQL(body))
-			}
-		}
 		fields := append(s.callFields(id, info.callFor(chosen), r, served.status, ""), account.callFields()...)
 		if result.upstreamStatus != 0 {
 			fields = append(fields, "upstream_status", result.upstreamStatus)
@@ -795,6 +857,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if aborted {
 			fields = append(fields, "aborted", true)
 		}
+		if recovered {
+			fields = append(fields, "github_write_recovered", true)
+		}
 		// The whole list passes the cut (answer.ClipFields), the fields added after callFields'
 		// among them: ratelimit_resource is the service's own header.
 		s.log.Info(callMessage, answer.ClipFields(fields)...)
@@ -809,6 +874,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	returned = true
 	if refusedByCut {
 		return
+	}
+	if writeIntent != nil && carried.Err() == nil && served.status >= 200 && served.status < 300 {
+		// The proxy returned without a response copy error. An empty
+		// body has not caused a write yet; flush its headers first.
+		if !served.whole.Load() || http.NewResponseController(w).Flush() == nil {
+			finishWrite(true)
+		}
 	}
 	logCarried(false)
 	if result.upstreamStatus == http.StatusUnauthorized && holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue == githubname.ValueToken {

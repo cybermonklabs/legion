@@ -234,16 +234,17 @@ func secondPod(t *testing.T, r *rig) string {
 		calls = r.proxy.githubCalls.counter
 	}
 	second := New(Options{
-		Grants:         r.proxy.grants,
-		GitHubAPIHost:  r.proxy.gitHubAPIHost,
-		CA:             r.authority,
-		Log:            slog.New(r.logs),
-		Dial:           r.dial,
-		Clock:          r.proxy.clock,
-		Resolve:        r.resolve,
-		UpstreamRoots:  r.service.Authority().Pool(),
-		AzureAuthority: r.proxy.azureAuthority,
-		GitHubCalls:    calls,
+		Grants:           r.proxy.grants,
+		GitHubAPIHost:    r.proxy.gitHubAPIHost,
+		GitHubWriteCheck: r.proxy.gitHubWriteCheck,
+		CA:               r.authority,
+		Log:              slog.New(r.logs),
+		Dial:             r.dial,
+		Clock:            r.proxy.clock,
+		Resolve:          r.resolve,
+		UpstreamRoots:    r.service.Authority().Pool(),
+		AzureAuthority:   r.proxy.azureAuthority,
+		GitHubCalls:      calls,
 	})
 	listener, err := testport.ListenLoopback()
 	if err != nil {

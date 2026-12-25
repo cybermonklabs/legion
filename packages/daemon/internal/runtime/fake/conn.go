@@ -34,6 +34,11 @@ type Compaction struct {
 	Bound              time.Duration
 }
 
+type GitHubSessionStep struct {
+	EnrollmentID, StepID string
+	Active               bool
+}
+
 type Conn struct {
 	seq           uint64
 	mu            sync.Mutex
@@ -46,16 +51,19 @@ type Conn struct {
 	unpushedReads []runtime.UnpushedRead
 	unpushed      *runtime.UnpushedWork
 	enrollments   []string
+	gitHubSteps   []GitHubSessionStep
 	podToken      string
 	tokenReads    int
 	shutdowns     int
 	state         runtime.ConnState
 	unresulted    string
 	failures      map[string]error
+
+	githubRoleStep bool
 }
 
 func NewConn() *Conn {
-	return &Conn{failures: map[string]error{}}
+	return &Conn{failures: map[string]error{}, githubRoleStep: true}
 }
 
 func (c *Conn) Sequence() uint64 {
@@ -220,6 +228,33 @@ func (c *Conn) AgentSecretsEnrollment(_ context.Context, enrollmentID string) er
 	c.enrollments = append(c.enrollments, enrollmentID)
 	return c.failures["AgentSecretsEnrollment"]
 }
+
+func (c *Conn) SupportsGitHubRoleStep() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.githubRoleStep
+}
+
+func (c *Conn) SetSupportsGitHubRoleStep(supported bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.githubRoleStep = supported
+}
+
+func (c *Conn) GitHubSessionStep(_ context.Context, enrollmentID, stepID string, active bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gitHubSteps = append(c.gitHubSteps, GitHubSessionStep{EnrollmentID: enrollmentID, StepID: stepID, Active: active})
+	return c.failures["GitHubSessionStep"]
+}
+
+func (c *Conn) GitHubSessionSteps() []GitHubSessionStep {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.gitHubSteps)
+}
+
+func (c *Conn) FailGitHubSessionStep(err error) { c.fail("GitHubSessionStep", err) }
 
 func (c *Conn) AgentSecretsToken(_ context.Context) (string, error) {
 	c.mu.Lock()

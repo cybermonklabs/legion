@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -59,7 +61,9 @@ var runtimeOwned = map[string]bool{
 	"DISPATCH_URL": true, "DISPATCH_TOKEN_FILE": true,
 	"GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
 	"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
-	"PI_SHELL_PREFIX": true, "PI_CONFIG_FILES": true,
+	shimwire.GitCredentialConfigDir:  true,
+	"LEGION_GITHUB_PROBE_REPOSITORY": true,
+	"PI_SHELL_PREFIX":                true, "PI_CONFIG_FILES": true,
 	ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
 	runtime.PersonTradeVariable: true,
 	leakguard.CheckerVar:        true,
@@ -184,6 +188,7 @@ type PaneInputs struct {
 	NATSURLs                                                                 []string
 	PaneStateDir                                                             string
 	GHOwnersDir, GHDefault, GH                                               string
+	GitHubSocket                                                             bool
 	SessionDSNFile                                                           string
 	OperatorEnv                                                              map[string]string
 	PiConfigFiles                                                            []string
@@ -208,6 +213,9 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		add("LEGION_CONTROLLER", "1")
 	} else {
 		add("LEGION_TREE", spec.Tree)
+		if !spec.Repository.IsZero() {
+			add("LEGION_GITHUB_PROBE_REPOSITORY", spec.Repository.String())
+		}
 		add("LEGION_ISSUE", spec.Issue)
 		if spec.IssueTrailer != "" {
 			add("LEGION_ISSUE_TRAILER", spec.IssueTrailer)
@@ -237,11 +245,17 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		}
 	}
 	if in.GHOwnersDir != "" {
-		add("GH_CONFIG_DIR", ghconfig.Dir(in.GHOwnersDir, in.GHDefault))
+		config := "GH_CONFIG_DIR"
+		if in.GitHubSocket {
+			config = shimwire.GitCredentialConfigDir
+		}
+		add(config, ghconfig.Dir(in.GHOwnersDir, in.GHDefault))
 		for _, name := range EmptiedGHVariables {
 			add(name, "")
 		}
 		add("LEGION_GH_OWNERS_DIR", in.GHOwnersDir)
+	}
+	if in.GHOwnersDir != "" || (in.GitHubSocket && in.GH != "") {
 		add("LEGION_GH_PATH", in.GH)
 	}
 	if in.SessionDSNFile != "" {
@@ -371,11 +385,13 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 	case reasonListingFailed:
 		return fmt.Errorf("resume %s: cannot confirm its previous incarnation is gone: %s", loc.Claim, describeVerdict(pane, inc, v))
 	}
-	r.untrack(loc)
+	if err := r.forgetStopped(loc); err != nil {
+		return fmt.Errorf("resume %s: %w", loc.Claim, err)
+	}
 	return nil
 }
 
-func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (_ runtime.Locator, launchErr error) {
 	if err := validateSpawnSpec(spec, r.providerKeys, r.operatorEnv); err != nil {
 		return runtime.Locator{}, err
 	}
@@ -448,6 +464,11 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
+		defer func() {
+			if launchErr != nil {
+				r.releaseUnopened(spec.Claim, identity)
+			}
+		}()
 		broker = r.paneBroker.pairs(registrar, keyDir)
 		if identity.fresh {
 			host.Session = identity.registration.Session
@@ -456,7 +477,6 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	path := r.paneLaunchPath()
 	inner, backendPairs, err := launcher.Launch(spec, host, promptFile)
 	if err != nil {
-		r.releaseUnopened(spec.Claim, identity)
 		return runtime.Locator{}, err
 	}
 	if promptArms != "" {
@@ -467,10 +487,22 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		}
 		backendPairs = append(backendPairs, "-e", runtime.SystemPromptArmsVariable+"="+path)
 	}
+	enrollmentID, launchFile, err := r.enrollGitHubLaunch(ctx, spec)
+	if err != nil {
+		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+	}
+	if enrollmentID != "" {
+		defer func() {
+			if launchErr != nil {
+				launchErr = errors.Join(launchErr, r.endGitHubLaunch(ctx, enrollmentID))
+			}
+		}()
+	}
 	command := shimShellCommand(shimCommand{
 		tmux: r.tmuxPath, socket: r.socket, path: path, workspace: workDir, legion: r.legion,
 		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir,
-		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner,
+		githubLaunchFile: launchFile,
+		sudo:             r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner,
 	})
 	leakCheck, err := resolveLeakCheck(r.ownEnviron)
 	if err != nil {
@@ -485,20 +517,125 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	pairs := panePairs(spec, PaneInputs{
 		StateDir: r.stateDir, PaneStateDir: r.paneStateDir(), Workspace: workDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchToken, GHOwnersDir: credential.root, GHDefault: ghDefault, GH: r.gh,
+		GitHubSocket:   enrollmentID != "",
 		SessionDSNFile: r.sessionDSNFile,
 		OperatorEnv:    r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: spec.OwnConfigFiles(r.roleConfigFiles),
 		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
 		DispatchBroker: broker,
 	}, files)
-	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))
+	loc, err := r.openPane(ctx, spec, ghDefault, enrollmentID, paneCommand(append(pairs, backendPairs...), command))
 	if err != nil {
-		r.releaseUnopened(spec.Claim, identity)
 		return runtime.Locator{}, err
 	}
 	if identity != nil {
 		r.keepPaneSession(spec.Claim, loc.Incarnation, identity.registration, false)
 	}
 	return loc, nil
+}
+
+// GitHubSession is the daemon's enrollment service. Its launcher credential
+// does not go to the pane.
+type GitHubSession struct {
+	Enroll            func(context.Context, string, int64) (string, []byte, error)
+	Revoke            func(context.Context, string) error
+	BrokerURL, Binary string
+}
+
+func (r *Runtime) enrollGitHubLaunch(ctx context.Context, spec runtime.SpawnSpec) (id, path string, err error) {
+	g := r.githubSession
+	if g == nil {
+		return "", "", nil
+	}
+	id, key, err := g.Enroll(ctx, string(spec.Claim), int64(spec.Generation))
+	if err != nil {
+		return "", "", err
+	}
+	if !paneuser.ValidGitHubEnrollmentID(id) {
+		return "", "", errors.New("the secrets broker returned an invalid tmux enrollment id")
+	}
+	var registeredDir bool
+	defer func() {
+		if err == nil {
+			return
+		}
+		if registeredDir {
+			err = errors.Join(err, r.endGitHubLaunch(ctx, id))
+		} else {
+			err = errors.Join(err, r.revokeGitHubLaunch(context.WithoutCancel(ctx), id))
+		}
+	}()
+	payload, err := json.Marshal(shimwire.TmuxGitHubLaunch{EnrollmentID: id, Key: key, BrokerURL: g.BrokerURL, Binary: g.Binary})
+	if err != nil {
+		return id, "", err
+	}
+	modes := r.pane.Modes()
+	if err := modes.MakeDir(paneuser.GitHubLaunchRoot(r.stateDir), modes.Dir()); err != nil {
+		return id, "", err
+	}
+	path = paneuser.GitHubLaunchKeyPath(r.stateDir, id)
+	dir := filepath.Dir(path)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return id, "", err
+	}
+	registeredDir = true
+	if err := modes.Apply(dir, modes.SharedDir()); err != nil {
+		return id, "", err
+	}
+	daemonUID := os.Geteuid()
+	paneUID := daemonUID
+	if r.pane != nil {
+		paneUID = r.pane.Account().UID
+	}
+	req := paneuser.WriteGitHubLaunchRequest{StateDir: r.stateDir, EnrollmentID: id, DaemonUID: daemonUID, PaneUID: paneUID, Payload: payload}
+	if paneUID != daemonUID {
+		err = r.pane.Switch().Host(ctx, paneuser.OpWriteGitHubLaunch, req, func([]byte) error {
+			return errors.New("unexpected output from the GitHub launch key helper")
+		})
+	} else {
+		err = paneuser.WriteGitHubLaunchKey(req)
+	}
+	if err != nil {
+		return id, "", fmt.Errorf("write the GitHub launch key: %w", err)
+	}
+	return id, path, nil
+}
+
+func (r *Runtime) endGitHubLaunch(ctx context.Context, id string) error {
+	if r.githubSession == nil || !paneuser.ValidGitHubEnrollmentID(id) {
+		return errors.New("no secrets broker configured for this tmux enrollment")
+	}
+	return errors.Join(r.removeGitHubLaunchKey(id), r.revokeGitHubLaunch(context.WithoutCancel(ctx), id))
+}
+
+func (r *Runtime) finishStoppedGitHubLaunch(id string) error {
+	if id == "" {
+		return nil
+	}
+	if err := r.recordStoppedGitHubLaunch(id); err != nil {
+		return fmt.Errorf("record pending GitHub enrollment revocation: %w", err)
+	}
+	return r.removeGitHubLaunchKey(id)
+}
+
+func (r *Runtime) removeGitHubLaunchKey(id string) error {
+	path := paneuser.GitHubLaunchKeyPath(r.stateDir, id)
+	return errors.Join(removeGitHubLaunchPath(path), removeGitHubLaunchPath(filepath.Dir(path)))
+}
+
+func removeGitHubLaunchPath(path string) error {
+	err := os.Remove(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+const gitHubRevokeTimeout = 10 * time.Second
+
+func (r *Runtime) revokeGitHubLaunch(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, gitHubRevokeTimeout)
+	defer cancel()
+	return r.githubSession.Revoke(ctx, id)
 }
 
 type launchGitHubCredential struct {
@@ -546,7 +683,7 @@ func (r *Runtime) writeGitHubCredential(spec runtime.SpawnSpec, credential launc
 	return bundle.Default, nil
 }
 
-func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefault string, pane []string) (runtime.Locator, error) {
+func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefault, enrollmentID string, pane []string) (runtime.Locator, error) {
 	key := windowKey(spec)
 	window, err := r.issueWindow(ctx, key)
 	if err != nil {
@@ -573,10 +710,11 @@ func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefaul
 			spec.Claim, report.pane, report.pid)
 	}
 	loc := runtime.Locator{
-		Runtime:     runtime.RuntimeTmux,
-		Claim:       spec.Claim,
-		Incarnation: incarnation{pid: report.pid, ticks: ticks}.String(),
-		Tmux:        &runtime.TmuxLocator{Window: report.window, Pane: report.pane},
+		Runtime:            runtime.RuntimeTmux,
+		Claim:              spec.Claim,
+		Incarnation:        incarnation{pid: report.pid, ticks: ticks}.String(),
+		Tmux:               &runtime.TmuxLocator{Window: report.window, Pane: report.pane},
+		GitHubEnrollmentID: enrollmentID,
 	}
 	r.track(loc, key, spec.Repository, ghDefault, spec.Role)
 	return loc, nil
@@ -626,7 +764,9 @@ func (r *Runtime) refuseLiveIncarnation(ctx context.Context, token claim.Token) 
 		case reasonListingFailed:
 			return fmt.Errorf("spawn %s: cannot tell whether the claim's process %s still runs: %s", token, entry.locator.Incarnation, describeVerdict(pane, inc, v))
 		}
-		r.untrack(entry.locator)
+		if err := r.forgetStopped(entry.locator); err != nil {
+			return fmt.Errorf("spawn %s: %w", token, err)
+		}
 	}
 	return nil
 }

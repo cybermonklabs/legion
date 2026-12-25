@@ -24,7 +24,8 @@ for path in "pr" "pr view" "pr create" "pr list" "pr ls" "pr comment" "pr diff" 
   "project" "project link" "project unlink" "run" "run list" "run view" "run watch" "run rerun" "release" "release create" \
   "release view" "release list" "release delete" "workflow" "workflow view" "workflow list" "workflow run" "cache" \
   "cache list" "cache delete" "search" "search code" "search commits" "search issues" "search prs" "search repos" "auth" \
-  "auth setup-git" "auth status" "co" "secret" "secret set" "browse" "extension" "agent-task" "agent-task view"; do
+  "auth setup-git" "auth status" "co" "secret" "secret set" "browse" "extension" "agent-task" "agent-task view" \
+  "alias" "alias set" "alias import"; do
   # shellcheck disable=SC2086
   run $path --help >"$out/${path// /_}.txt"
 done

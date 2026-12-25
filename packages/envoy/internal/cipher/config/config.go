@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -743,6 +744,10 @@ type Config struct {
 	// 403 PERSON_ACCOUNT. A mapped account's token is held to the issuers its entry here names, as
 	// every other account's is.
 	ServiceLogins map[string]enroll.ServiceLogin
+	// BROKER_TMUX_LAUNCHER_THUMBPRINT: the RFC 7638 SHA-256 thumbprint of the daemon's
+	// public launcher proof key, in unpadded base64url. With no pin, only tmux launch
+	// operations are disabled. A rotated key may take over once the old generation ends.
+	TmuxLauncherThumbprint string
 	// BROKER_SERVICE_ENROLLERS: the services whose logins may enrol the pods of another service,
 	// whitespace-separated <enroller service>=<pod service> entries, such as
 	// legion-daemon=legion-worker. A token login of service E (BROKER_SERVICE_LOGINS) enrols a pod
@@ -2832,11 +2837,19 @@ func Load(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	tmuxLauncherThumbprint := getenv("BROKER_TMUX_LAUNCHER_THUMBPRINT")
+	if tmuxLauncherThumbprint != "" {
+		digest, err := base64.RawURLEncoding.Strict().DecodeString(tmuxLauncherThumbprint)
+		if err != nil || len(digest) != sha256.Size || len(tmuxLauncherThumbprint) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
+			return Config{}, errors.New("BROKER_TMUX_LAUNCHER_THUMBPRINT must be an unpadded base64url SHA-256 thumbprint")
+		}
+	}
 	cfg := Config{
 		PolicyConfiguration:              inputs,
 		Secrets:                          storeConfig,
 		ServicesByAccount:                policyInputs.ServicesByAccount,
 		ServiceEnrollers:                 policyInputs.ServiceEnrollers,
+		TmuxLauncherThumbprint:           tmuxLauncherThumbprint,
 		ListenAddr:                       orDefault(getenv("BROKER_LISTEN_ADDR"), "127.0.0.1:13380"),
 		MetricsListenAddr:                orDefault(getenv("BROKER_METRICS_LISTEN_ADDR"), "127.0.0.1:13382"),
 		DatabaseURL:                      getenv("BROKER_DATABASE_URL"),

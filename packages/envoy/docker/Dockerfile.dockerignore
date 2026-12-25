@@ -22,6 +22,7 @@ skills/AGENTS.md
 **/out
 
 **/testdata/**
+packages/daemon/**/*_test.go
 
 packages/envoy/**/*_test.go
 packages/envoy/internal/integration/

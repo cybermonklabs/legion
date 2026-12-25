@@ -2,6 +2,8 @@ package tmux
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -50,6 +52,109 @@ func unsetLiveVariables(name, sudo, legion string) string {
 		}
 	}
 	return strings.Join(missing, ", ")
+}
+
+func TestGitHubLaunchKeyModeWithPaneUser(t *testing.T) {
+	t.Parallel()
+	account := thisAccount(t)
+	r := &Runtime{stateDir: t.TempDir(), pane: paneUserOf(t, account, &recordingSwitch{}, "")}
+	path := enrollFixtureGitHubLaunch(t, r)
+	checkGitHubLaunchKeyMode(t, path, account)
+}
+
+func TestGitHubLaunchKeyDoesNotOverwriteExistingEnrollment(t *testing.T) {
+	t.Parallel()
+	account := thisAccount(t)
+	r := &Runtime{stateDir: t.TempDir(), pane: paneUserOf(t, account, &recordingSwitch{}, "")}
+	path := enrollFixtureGitHubLaunch(t, r)
+	if _, _, err := r.enrollGitHubLaunch(t.Context(), testSpec()); err == nil {
+		t.Fatal("enrollment succeeded despite an existing launch key")
+	}
+	checkGitHubLaunchKeyMode(t, path, account)
+}
+
+func TestRealPaneUserReadsGitHubLaunchKey(t *testing.T) {
+	t.Parallel()
+	account, sudo, legion := thePaneUserOfTheLiveRun(t)
+	if account.UID == os.Geteuid() {
+		t.Fatal("the real pane user fixture must use a different Unix UID")
+	}
+	var environ []string
+	for name, value := range PaneUserEnvironment(os.Environ(), account) {
+		environ = append(environ, name+"="+value)
+	}
+	host, err := paneuser.NewSwitch(account, environ, sudo, legion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp("", "legion-launch-key-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	openToThePaneUser(t, dir)
+	r := &Runtime{stateDir: filepath.Join(dir, "state"), pane: paneUserOf(t, account, host, sudo)}
+	if err := paneuser.PrepareStateDir(r.stateDir, r.pane.Modes(), StateDirLayout(r.stateDir), quietLog()); err != nil {
+		t.Fatal(err)
+	}
+	path := enrollFixtureGitHubLaunch(t, r)
+	checkGitHubLaunchKeyMode(t, path, account)
+	var read paneuser.CanReadAnswer
+	err = host.Host(t.Context(), paneuser.OpCanRead, paneuser.CanReadRequest{Paths: []string{path}}, func(line []byte) error {
+		return json.Unmarshal(line, &read)
+	})
+	if err != nil || read.Path != path || !read.Readable {
+		t.Fatalf("pane UID %d could not read the launch key: %+v, %v", account.UID, read, err)
+	}
+	if os.Geteuid() != 0 {
+		if _, err := os.ReadFile(path); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("the daemon UID is not the owner but opening the key returned %v, want permission denied", err)
+		}
+	}
+}
+
+func enrollFixtureGitHubLaunch(t *testing.T, r *Runtime) string {
+	t.Helper()
+	r.githubSession = &GitHubSession{
+		BrokerURL: "https://broker.example", Binary: "/opt/agent-secrets",
+		Enroll: func(context.Context, string, int64) (string, []byte, error) {
+			return "01234567-89ab-4cde-8123-0123456789ab", []byte("pane-key-fixture"), nil
+		},
+		Revoke: func(context.Context, string) error { return nil },
+	}
+	id, path, err := r.enrollGitHubLaunch(t.Context(), testSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := r.endGitHubLaunch(t.Context(), id); err != nil {
+			t.Error(err)
+		}
+	})
+	return path
+}
+
+func checkGitHubLaunchKeyMode(t *testing.T, path string, account paneuser.Account) {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uid := int(info.Sys().(*syscall.Stat_t).Uid); !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || uid != account.UID {
+		t.Errorf("launch key mode %v, UID %d, want a regular file with 0600 and UID %d", info.Mode(), uid, account.UID)
+	}
+	parent, err := os.Lstat(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := parent.Sys().(*syscall.Stat_t)
+	if !parent.IsDir() || parent.Mode().Perm()&0o007 != 0 || int(owner.Uid) != os.Geteuid() || int(owner.Gid) != account.GID {
+		t.Errorf("key directory mode %v, UID %d, GID %d, want no other access, daemon UID and pane GID", parent.Mode(), owner.Uid, owner.Gid)
+	}
 }
 
 func TestRealTmuxAPaneUnderThePaneUser(t *testing.T) {

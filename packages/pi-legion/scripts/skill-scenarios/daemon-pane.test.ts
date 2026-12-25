@@ -106,6 +106,7 @@ test.skipIf(skip)(
       LEGION_GH_PATH: path.join(outerBin, "gh"),
       GH_TOKEN: "",
       GITHUB_TOKEN: "",
+      LEGION_GITHUB_PROBE_REPOSITORY: RIG_WORLD.repository,
       GH_HOST: "",
       LEGION_ISSUE: worldIssueKey(1),
       LEGION_ROLE: "tester",

@@ -76,6 +76,7 @@ type Config struct {
 	Env               []string
 	ProviderEnv       []string
 	AgentSecrets      *AgentSecrets
+	GitHubLaunchFile  string
 	WarmCodegraph     func(ctx context.Context, start procgroup.Starter, dir string, launched time.Time)
 	ReapOrphans       bool
 	LeakCheckDir      string
@@ -87,6 +88,17 @@ type Config struct {
 
 func Run(ctx context.Context, cfg Config) (int, error) {
 	s := &shim{cfg: cfg, clock: cfg.Clock, grace: cfg.Grace, stopGrace: cfg.StopGrace, childExited: make(chan struct{}), started: time.Now(), children: subreaper.NewGuard()}
+	if cfg.GitHubLaunchFile != "" {
+		if cfg.AgentSecrets != nil {
+			return 1, errors.New("a tmux GitHub launch cannot use the pod enrollment")
+		}
+		a, id, err := readTmuxLaunch(cfg.GitHubLaunchFile)
+		if err != nil {
+			return 1, fmt.Errorf("configure tmux GitHub launch: %w", err)
+		}
+		defer os.RemoveAll(a.KeyDir)
+		s.cfg.AgentSecrets, s.github.enrollment = a, id
+	}
 	if s.clock == nil {
 		s.clock = realClock{}
 	}
@@ -119,6 +131,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	s.commands, s.cancelCommands = context.WithCancel(ctx)
 	context.AfterFunc(s.loop, s.endCommands)
 	defer s.drainWarmUp()
+	defer s.github.close()
 	defer func() {
 		if s.child == nil {
 			s.closeEvidence()
@@ -127,6 +140,9 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	defer s.renewers.Wait()
 	defer s.drainCommands()
 	defer s.stop()
+	if cfg.GitHubLaunchFile != "" {
+		s.startRenewer(s.github.enrollment)
+	}
 	go s.watch(ctx)
 	return s.run()
 }
@@ -172,6 +188,7 @@ type shim struct {
 	renewing    bool
 
 	renewers sync.WaitGroup
+	github   gitHubSession
 
 	warmed      sync.Once
 	warmUps     sync.WaitGroup
@@ -231,7 +248,9 @@ func (s *shim) connect() (acked bool, err error) {
 	defer context.AfterFunc(s.loop, func() { _ = conn.Close() })()
 
 	w := shimwire.NewWriter(conn)
-	if err := w.WriteFrame(shimwire.Hello2{BootToken: s.cfg.BootToken, AgentSecrets: identity, ModelTotals: true}); err != nil {
+	if err := w.WriteFrame(shimwire.Hello2{
+		BootToken: s.cfg.BootToken, AgentSecrets: identity, ModelTotals: true, GitHubRoleStep: true,
+	}); err != nil {
 		return false, fmt.Errorf("send hello: %w", err)
 	}
 	r := shimwire.NewReader(conn)
@@ -272,7 +291,7 @@ func (s *shim) fromDaemon(line []byte) {
 	frame, err := shimwire.Decode(line)
 	if err != nil {
 		switch typ := frameType(line); typ {
-		case shimwire.TypeWorkspaceWork, shimwire.TypeReadUnpushed, shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals:
+		case shimwire.TypeWorkspaceWork, shimwire.TypeReadUnpushed, shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals, shimwire.TypeGitHubSessionStep, shimwire.TypeGitHubSessionStepResult:
 			s.log.Printf("[worker-shim] refusing a malformed %s frame: %v", typ, err)
 			return
 		}
@@ -291,6 +310,17 @@ func (s *shim) fromDaemon(line []byte) {
 		return
 	case shimwire.AgentSecretsEnrollment:
 		s.enroll(f)
+		return
+	case shimwire.GitHubSessionStep:
+		result := shimwire.GitHubSessionStepResult{ID: f.ID}
+		if err := s.githubSessionStep(f); err != nil {
+			result.Error = err.Error()
+		} else {
+			result.OK = true
+		}
+		s.toDaemon(result)
+		return
+	case shimwire.GitHubSessionStepResult:
 		return
 	case shimwire.AgentSecretsToken:
 		s.podToken(f)
@@ -380,6 +410,11 @@ func (s *shim) spawnOnce() bool {
 			s.cfg.Env = append(slices.Clone(s.cfg.Env), leakguard.CheckVar+"="+check)
 		}
 	}
+	if err := s.github.prepare(s.cfg.Env); err != nil {
+		s.exiting = true
+		s.finish(1, fmt.Errorf("configure GitHub CLI: %w", err))
+		return false
+	}
 	if err := s.openEvidence(); err != nil {
 		s.exiting = true
 		s.finish(1, err)
@@ -393,6 +428,9 @@ func (s *shim) spawnOnce() bool {
 	argv, session := agentSession(s.cfg.Argv, s.cfg.Env)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = agentSessionEnv(shimwire.PreloadedAgentEnv(s.cfg.Env, s.cfg.ProviderEnv, os.Getpid()), session)
+	if s.github.dir != "" {
+		cmd.Env = s.github.environment(cmd.Env, s.cfg.Env)
+	}
 	cmd.Env = shimwire.WithoutEnv(cmd.Env, shimwire.WarmCodegraphEnv)
 	if s.cfg.WarmCodegraph != nil {
 		cmd.Env = append(cmd.Env, shimwire.WarmCodegraphEnv+"=1")
@@ -541,6 +579,8 @@ func (s *shim) harnessLine(h *harnessFrames, line, original []byte) {
 
 func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, size int) {
 	switch f := frame.(type) {
+	case shimwire.GitHubSessionStep, shimwire.GitHubSessionStepResult:
+		return
 	case shimwire.AgentEnd:
 		if s.evidenceErr != nil {
 			return

@@ -91,6 +91,8 @@ export interface CapabilityInput {
   readonly cwd: string;
   readonly sessionId: string;
   readonly issue: string;
+  readonly githubRepository?: string;
+  readonly legacyGitHubDiagnostics?: boolean;
   readonly promptAgents: readonly string[];
   readonly activeTools: readonly string[];
   readonly agentsExposed: boolean;
@@ -365,31 +367,41 @@ function stepAt(file: string): string {
 
 const GITHUB_PROBE_CWD = "/";
 
-const checkGitHub: Check = async (host, _input, signal, row) => {
-  const stepDirectory = makeStepDirectory();
-  const env: Record<string, string> = { LEGION_GH_DEADLINE: String(row.deadline) };
-  if (stepDirectory !== undefined) {
-    const file = path.join(stepDirectory, "step");
-    env.LEGION_GH_STEP_FILE = file;
-    row.onDeadline(() => {
-      const step = stepAt(file);
-      removeStepDirectory(stepDirectory);
-      return step;
-    });
-  } else {
-    row.onDeadline(() => GH_NO_STEP);
+const checkGitHub: Check = async (host, input, signal, row) => {
+  const repository = input.githubRepository;
+  if (repository === undefined || repository === "") {
+    return failed("GitHub repository access not measured: no repository selected for this launch");
+  }
+  const stepDirectory = input.legacyGitHubDiagnostics ? makeStepDirectory() : undefined;
+  let env: Record<string, string> | undefined;
+  if (input.legacyGitHubDiagnostics) {
+    env = { LEGION_GH_DEADLINE: String(row.deadline) };
+    if (stepDirectory !== undefined) {
+      const file = path.join(stepDirectory, "step");
+      env.LEGION_GH_STEP_FILE = file;
+      row.onDeadline(() => {
+        const step = stepAt(file);
+        removeStepDirectory(stepDirectory);
+        return step;
+      });
+    } else {
+      row.onDeadline(() => GH_NO_STEP);
+    }
   }
   try {
-    const result = await host.run(
-      "gh",
-      ["api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"],
-      { cwd: GITHUB_PROBE_CWD, signal, env }
-    );
+    const result = await host.run("gh", ["api", `repos/${repository}`, "--jq", ".full_name"], {
+      cwd: GITHUB_PROBE_CWD,
+      signal,
+      env,
+    });
     if (result.code !== 0) {
       if (Date.now() >= row.deadline) return row.missed();
-      return failed(`gh viewer login failed: ${commandFailure(result)}`);
+      return failed(`gh repository read failed: ${commandFailure(result)}`);
     }
-    return ok(`gh viewer login: ${result.stdout.trim()}`);
+    if (result.stdout.trim().toLowerCase() !== repository.toLowerCase()) {
+      return failed("gh repository read did not identify the selected repository");
+    }
+    return ok(`gh repository access: ${repository}`);
   } finally {
     if (stepDirectory !== undefined) removeStepDirectory(stepDirectory);
   }

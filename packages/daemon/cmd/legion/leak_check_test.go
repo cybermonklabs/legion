@@ -190,6 +190,55 @@ func legionLeakCheckPrePush(t *testing.T, dir string, env map[string]string, lin
 	return code, stderr.String()
 }
 
+func TestEnrolledPrePushUsesStockGhForVisibilityAndForkParent(t *testing.T) {
+	t.Parallel()
+	dir, _, line := aPushFixture(t, "a clean commit")
+	bin := gitWithNoAdvertisedTips(t)
+	root, gitDir := gitCredentialBundle(t)
+	sessionDir := t.TempDir()
+	ghCalls, curlCalls := filepath.Join(t.TempDir(), "gh"), filepath.Join(t.TempDir(), "curl")
+	const slug = "acme/widgets"
+	visibility := strings.Join(leakguard.VisibilityReadWithHeadersArgs(slug), " ")
+	parent := "api --hostname github.com repos/" + slug + " --include"
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + shellWord(ghCalls) + "\n" +
+		"[ \"$GH_CONFIG_DIR\" = " + shellWord(sessionDir) + " ] && " +
+		"[ -z \"$GH_TOKEN$GITHUB_TOKEN$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN\" ] || exit 1\n" +
+		"case \"$*\" in\n" +
+		shellWord(visibility) + ") printf '%s\\r\\n' 'HTTP/2.0 200 OK' ''; printf 'public\\n' ;;\n" +
+		shellWord(parent) + `) printf '%s\r\n' 'HTTP/2.0 200 OK' 'Content-Type: application/json' ''; printf '%s\n' '{"full_name":"acme/widgets","fork":false}' ;;` + "\n" +
+		"*) exit 1 ;;\nesac\n"
+	if err := execfile.Write(filepath.Join(bin, "gh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	curl := filepath.Join(bin, "curl")
+	if err := execfile.Write(curl, []byte("#!/bin/sh\necho ran >> "+shellWord(curlCalls)+"\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code, printed := legionLeakCheckPrePush(t, dir, map[string]string{
+		"GH_CONFIG_DIR":                    sessionDir,
+		"LEGION_GH_OWNERS_DIR":             root,
+		"LEGION_GIT_CREDENTIAL_CONFIG_DIR": gitDir,
+		"LEGION_ROLE":                      "implementer",
+		"GH_TOKEN":                         "operator-token",
+		"GITHUB_TOKEN":                     "another-token",
+		"GH_ENTERPRISE_TOKEN":              "enterprise-token",
+		"GITHUB_ENTERPRISE_TOKEN":          "another-enterprise-token",
+		"PATH":                             bin + ":" + os.Getenv("PATH"),
+		"PUBLIC_LEAK_CHECK":                leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
+		leakguard.RulesFileVar:             leakguardtest.WriteRules(t, t.TempDir()),
+		testCurlEnv:                        curl,
+	}, line, "https://github.com/"+slug+".git")
+	if code != leakguard.StatusClean || printed != "" {
+		t.Errorf("agent pre-push = exit %d, stderr %q; want exit 0 and no diagnostic", code, printed)
+	}
+	if got, want := readRecord(t, ghCalls), visibility+"\n"+parent+"\n"; got != want {
+		t.Errorf("stock gh ran %q, want the visibility and fork parent reads %q", got, want)
+	}
+	if got := readRecord(t, curlCalls); got != "" {
+		t.Errorf("agent pre-push ran direct curl: %q", got)
+	}
+}
+
 func TestLeakCheckPrePushUnderTheRealGhsVariableReadsTheVisibility(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -208,6 +257,7 @@ func TestLeakCheckPrePushUnderTheRealGhsVariableReadsTheVisibility(t *testing.T)
 	bin := gitWithNoAdvertisedTips(t)
 	code, printed := legionLeakCheckPrePush(t, dir, map[string]string{
 		"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
+		"LEGION_ROLE":       "controller",
 		"PATH":              strings.Join([]string{bin, ghWrapperDir(t), os.Getenv("PATH")}, string(os.PathListSeparator)),
 		"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
 		"GH_STANDIN_RECORD": record, leakguard.RunByRealGhVar: stub,

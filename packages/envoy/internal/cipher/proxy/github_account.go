@@ -17,6 +17,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -506,11 +508,7 @@ func graphQLTokens(document string) []graphQLToken {
 				}
 				end++
 			}
-			raw := document[i+1 : min(end, len(document))]
-			var decoded string
-			if json.Unmarshal([]byte(`"`+raw+`"`), &decoded) != nil {
-				decoded = raw
-			}
+			decoded := decodeGraphQLString(document[i+1 : min(end, len(document))])
 			tokens = append(tokens, graphQLToken{'s', decoded})
 			i = end + 1
 		case c == '_' || (c|0x20 >= 'a' && c|0x20 <= 'z'):
@@ -533,6 +531,50 @@ func graphQLTokens(document string) []graphQLToken {
 		}
 	}
 	return tokens
+}
+
+// GraphQL's variable-width Unicode escapes are not JSON escapes. Convert them
+// to JSON's fixed-width spelling before decoding, leaving escaped backslashes
+// alone. This keeps target resolution and the write checker on the same text.
+func decodeGraphQLString(raw string) string {
+	if strings.Contains(raw, `\u{`) {
+		var jsonString strings.Builder
+		start := 0
+		for i := 0; i+1 < len(raw); i++ {
+			if raw[i] != '\\' {
+				continue
+			}
+			if strings.HasPrefix(raw[i:], `\u{`) {
+				hex := raw[i+3 : min(i+12, len(raw))]
+				if end := strings.IndexByte(hex, '}'); end > 0 {
+					value, err := strconv.ParseUint(hex[:end], 16, 32)
+					r := rune(value)
+					if err == nil && utf8.ValidRune(r) {
+						jsonString.WriteString(raw[start:i])
+						if r > 0xffff {
+							high, low := utf16.EncodeRune(r)
+							fmt.Fprintf(&jsonString, `\u%04x\u%04x`, high, low)
+						} else {
+							fmt.Fprintf(&jsonString, `\u%04x`, r)
+						}
+						i += 3 + end
+						start = i + 1
+						continue
+					}
+				}
+			}
+			i++
+		}
+		if start != 0 {
+			jsonString.WriteString(raw[start:])
+			raw = jsonString.String()
+		}
+	}
+	var decoded string
+	if json.Unmarshal([]byte(`"`+raw+`"`), &decoded) != nil {
+		return raw
+	}
+	return decoded
 }
 
 // graphQLArguments is each argument list of tokens, and each input object an argument's value

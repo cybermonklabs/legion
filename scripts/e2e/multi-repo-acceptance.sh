@@ -436,10 +436,10 @@ merged (GitHub, repos/$LEGION_E2E_REPO_O/pulls/$pr_number): $merged
 proc root: $proc_root
 role pid: $pid
 role cmdline: argv0=$argv0 argc=$argc sha256=$sha256
-role env: the agent's LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR and LEGION_GH_PATH are the image's: $env_match
+role env: the agent names the verified session socket configuration and separate Git bundle: $env_match
 trusted root: ${trusted_root:-<the image>}
 GitHub: $github_url
-as role: gh api repos/$LEGION_E2E_REPO_T --jq .full_name = $read_out (exit $read_status)
+as role through the session socket: gh api repos/$LEGION_E2E_REPO_T --jq .full_name = $read_out (exit $read_status)
 positive control: GET $LEGION_E2E_REPO_O.git/info/refs?service=git-receive-pack as role: HTTP $push_o_status, $push_o_type
 cross-owner reach: the same request for $LEGION_E2E_REPO_T as role: HTTP $push_t_status, $push_t_type
 ---

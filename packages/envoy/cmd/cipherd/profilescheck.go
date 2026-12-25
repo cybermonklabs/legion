@@ -389,10 +389,15 @@ func profileReport(profiles policy.Profiles, p *policy.Profile) *entryReport {
 	if p.MaxGrant != 0 {
 		maxGrant = p.MaxGrant.String()
 	}
+	sessionPrincipal := noneWord
+	if p.SessionPrincipal != nil {
+		sessionPrincipal = p.SessionPrincipal.Role
+	}
 	report := &entryReport{fields: []reportField{
 		textField("source", p.Source),
 		textField("tier", cmp.Or(p.Tier, sourcesWord)),
 		listOr("requesters", p.Requesters, sourcesWord),
+		textField("sessionPrincipal", sessionPrincipal),
 		textField("maxGrant", maxGrant),
 		textField("proxy", cmp.Or(p.ProxyKind, noneWord)),
 		allowField("allow", p.Allow, noneWord),

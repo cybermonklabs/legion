@@ -151,6 +151,8 @@ type Claim struct {
 	LeakCheckCause               string
 	PendingCause                 FailureCause
 	Pending                      *Delivery
+	GitHubRoleEnds               []GitHubRoleEnd
+	TmuxStopsOnWrite             []runtime.Locator `json:"-"`
 	LastTurnStart                time.Time
 	LastTurnEnd                  time.Time
 	TurnOutcomes                 []TurnOutcome
@@ -411,6 +413,7 @@ type Store interface {
 	PutDelivery(ctx context.Context, token claim.Token, d Delivery) error
 	PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error
 	RetireDelivery(ctx context.Context, c Claim, deliveryID string) error
+	ClearGitHubRoleEnd(ctx context.Context, token claim.Token, end GitHubRoleEnd) error
 	MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error
 	PutClaimStep(ctx context.Context, token claim.Token, step StepRecord) (bool, error)
 	HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold) (bool, error)
@@ -797,6 +800,11 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	if c.State == StateRetired && c.AnsweredModel != "" {
 		m.answer.Store(&sessionAnswer{Answer: Answer{Model: c.AnsweredModel}, session: c.Session})
 	}
+	m.mu.Lock()
+	for _, end := range c.GitHubRoleEnds {
+		m.endGitHubRoleStep(end)
+	}
+	m.mu.Unlock()
 	return m, nil
 }
 
@@ -1528,7 +1536,8 @@ func (m *Machine) unlock() {
 }
 
 func (m *Machine) evictableLocked() bool {
-	return m.claim.State == StateRetired && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
+	return m.claim.State == StateRetired && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" &&
+		m.goroutines == 0 && len(m.claim.GitHubRoleEnds) == 0
 }
 
 func (m *Machine) quiescentLocked() func(*Machine) {
@@ -3844,6 +3853,8 @@ func claimOf(ev Event) claim.Token {
 
 func copyClaim(c Claim) Claim {
 	c.WorkAdvance.IDs = slices.Clone(c.WorkAdvance.IDs)
+	c.GitHubRoleEnds = slices.Clone(c.GitHubRoleEnds)
+	c.TmuxStopsOnWrite = slices.Clone(c.TmuxStopsOnWrite)
 	c.Locator = cloneLocator(c.Locator)
 	c.AwaitsPod = cloneLocator(c.AwaitsPod)
 	c.RegisteredPods = c.RegisteredPods.clone()

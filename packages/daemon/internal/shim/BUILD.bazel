@@ -24,9 +24,11 @@ go_library(
         "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/redial",
+        "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/subreaper",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/programfile",
         "//packages/envoy/steprecord",
     ],
 )
@@ -39,6 +41,7 @@ go_test(
         "agentsecrets_test.go",
         "config_test.go",
         "drain_test.go",
+        "github_git_test.go",
         "outbox_test.go",
         "reap_linux_test.go",
         "redial_test.go",
@@ -53,15 +56,18 @@ go_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/shim/shim_test.tsv",
     data = [
+        "//packages/daemon/cmd/legion",  # keep
         "//packages/daemon/internal/workspace:all_files",  # keep
     ],
     embed = [":shim"],
+    env = {"LEGION_TEST_GIT_CREDENTIAL_CLI": "$(rlocationpath //packages/daemon/cmd/legion:legion)"},  # keep
     services = ["postgres"],  # keep
     tags = [
         "resources:memory:3300",
         "x86_64",
     ],  # keep
     tools = [
+        "gh",
         "git",
         "jj",
     ],  # keep
@@ -69,12 +75,15 @@ go_test(
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
+        "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",

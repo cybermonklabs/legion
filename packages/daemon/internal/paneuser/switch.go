@@ -35,6 +35,7 @@ const (
 	OpWarmCodegraphRun    = "warm-codegraph-run"
 	OpFindSession         = "find-session"
 	OpCarrySession        = "carry-session"
+	OpWriteGitHubLaunch   = "write-github-launch"
 	OpEnd                 = "end"
 )
 
@@ -48,6 +49,7 @@ var Bounds = map[string]*time.Duration{
 	OpWarmCodegraph:       new(time.Minute),
 	OpFindSession:         new(2 * time.Minute),
 	OpCarrySession:        new(10 * time.Minute),
+	OpWriteGitHubLaunch:   new(time.Minute),
 	OpEnd:                 new(time.Minute),
 }
 

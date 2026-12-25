@@ -8,6 +8,7 @@ go_library(
         "end_pending.go",
         "event_subscriptions.go",
         "github_app.go",
+        "github_role_step.go",
         "hide.go",
         "kindreach.go",
         "machine_read.go",

@@ -524,6 +524,11 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err := m.recheckStoredSources(ctx, tx, grantID, checked.granted); err != nil {
 		return tx.finish(ctx, err)
 	}
+	if sessionGrantNeedsCheck(checked.set, checked.granted) {
+		if err := checkGitHubSessionGrant(ctx, tx, checked.set, checked.enrollmentID, checked.requestID, checked.granted); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
 		return err
 	}

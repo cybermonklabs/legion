@@ -242,8 +242,7 @@ Each token is a lease of its owner's installation, minted at the role's permissi
 It reaches every repository the installation holds.
 A directory the bundle leaves out receives no new token, so any token it held expires within the hour.
 In an issue pod each role sees the directories of its own bundle, as the projection below says.
-`GH_CONFIG_DIR` names the directory the issue's repository routes to: its recorded owner's, or, for a repository a configured rename moved, the directory of the owner it moved to.
-Which repository the issue names decides that default and nothing else.
+The default directory for Git credentials belongs to the issue's repository owner, or to the destination owner when a configured rename moved that repository.
 The one directory minted on another owner's installation is the one a configured rename adds: it holds the lease of the owner whose installation serves the moved repository.
 Each mint asks for what the App's installation on that owner is granted of the set it names, so a permission the account has not approved — such as one added to the App after the account installed it, until the account approves it — is left out of the request and said once in a warn record of the daemon's log, naming the App, the owner, the permission and the access asked and granted, rather than costing the role the whole bundle.
 
@@ -381,17 +380,18 @@ The pod is bounded on the node's disk, and Legion sets no affinity on it (GKE Au
 The variables below are the ones a role's agent process carries, not the ones its container's pod spec lists:
 the `roles` container's own spec carries a single variable, `POD_UID` from the downward API (`packages/daemon/internal/runtime/sandbox/testdata/golden/worker.json` gives the `roles` container an `env` of `POD_UID` alone).
 `launchEnvironment` (`manifest.go`) splits the rendered environment in two
-— the kubelet-resolved entries go on the container, and the plain `NAME=value` pairs travel in the daemon's start command for that role to `legion launcher`, which hands them to that role's `legion worker-shim` and so to its agent (`launcherCommand`, `launcher.go`).
-So a `printenv` run by `kubectl exec` into the container finds none of them but `PATH`, which the worker image's own `ENV` sets (`packages/daemon/docker/worker.Dockerfile`) to the value the row below documents, so every process of the container carries it however it was started;
-one the role's own agent runs prints each of them the runtime sets, and exits 1 for the four it never sets and for `LEGION_PRIVATE_NAME_RULES_FILE` in a deployment that names no private-name rule file.
+— the kubelet-resolved entries go on the container, and the plain `NAME=value` pairs travel in the daemon's start command for that role to `legion launcher`, which hands them to the role's worker shim (`launcherCommand`, `launcher.go`).
+The shim supplies the GitHub session variables to the agent.
+`kubectl exec` sees only the container's image PATH, without the agent's session directory.
 They are an issue pod's role's; `<generation>` is the role's own generation counter, which differs between the roles of one pod and rises on each relaunch of that role in it, and every path under `/var/run/legion` is the role's own directory, bound there in its namespaces.
 `ENVOY_TOKEN_FILE` is stated where the daemon has an Envoy bearer, which configuration load requires of a `runtime: kubernetes` daemon unless `runtime.kubernetes.agent_secrets.exchange_audience` is set (`checkKubernetesKeys`, `packages/daemon/internal/config/kubernetes.go`; [The daemon's own Envoy credential](the-daemons-own-envoy-credential-no-envoy_token_file.md#the-daemons-own-envoy-credential-no-envoy_token_file)), and `DISPATCH_TOKEN_FILE` is stated only for a launch that carries the transition token into a pod built before `dispatch_token_broker`, since the daemon's boot refuses a configured `dispatch_url` without that setting (`readBoot`, `packages/daemon/internal/daemon/bootreads.go`).
 Under that setting a role in a pod that carries the exchange identity is told `DISPATCH_TOKEN_BROKER=1` and no `DISPATCH_TOKEN_FILE` ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
 
 | variable | value | renderer |
 | :--- | :--- | :--- |
-| `PATH` | `/opt/legion/bin` first, then the image's own | `podPath`, `manifest.go` |
-| `GH_CONFIG_DIR` | `/var/run/legion/gh/<owner>`, the issue's repository's owner's directory in the role's gh bundle | `ghAgentEnv`, `podkind.go` |
+| `PATH` | The role's session command directory, then `/opt/legion/bin` and the rest of the image path | `podPath`, `manifest.go`; `gitHubSession.environment`, `internal/shim/agentsecrets.go` |
+| `GH_CONFIG_DIR` | The role's private configuration for its GitHub API socket | `gitHubSession.environment` |
+| `LEGION_GIT_CREDENTIAL_CONFIG_DIR` | The default owner's directory in the separate Git credential bundle | `gitHubSession.environment` |
 | `LEGION_GRANT_FILE` | the runtime sets it in no container: the `legion` tool mints the grants for its own daemon calls in-process | — |
 | `LEGION_STATE_DIR` | `/var/run/legion/state` | `StateDir`, `names.go`; `manifest.go` |
 | `LEGION_CREDENTIAL_HELPER` | the runtime sets it in no container | — |
@@ -409,8 +409,8 @@ Under that setting a role in a pod that carries the exchange identity is told `D
 `<owner>`, `<repo>`, `<key-lower>` and `<generation>` are the pod's own:
 the owner and repository of the issue's repository, the issue key in lower case, and the role's generation counter.
 The daemon-launched controller's container differs:
-of these sixteen names its agent carries no `LEGION_WORKSPACE`, because it is told no tree, issue or checkout.
-Its `GH_CONFIG_DIR` is the first directory of its read-only bundle, sorted, including any configured rename alias (`appauth.ControllerCredential` and `bundleDefault`, `credential.go`);
+Its agent carries no `LEGION_WORKSPACE`, because it is told no tree, issue or checkout.
+Its default Git credential directory is the first directory of its read-only bundle, sorted, including any configured rename alias (`appauth.ControllerCredential` and `bundleDefault`, `credential.go`);
 [Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller) has the rest of it.
 
 The token behind `DISPATCH_TOKEN_FILE` is the daemon's own, not the role's.
@@ -449,8 +449,9 @@ The setting does not change the controller's own `agent-secrets` secret reads: t
 What the broker can already issue is [The Dispatch identity the broker can issue](the-dispatch-identity-the-broker-can-issue.md#the-dispatch-identity-the-broker-can-issue).
 `dispatch://INFRA-267` is where Legion's pods and its daemon get tokens of their own, and Dispatch already accepts one, as that section says.
 
-Every role is told `LEGION_GH_OWNERS_DIR=/var/run/legion/gh`, the bundle's root (its own, bound there in its namespaces), `GH_CONFIG_DIR` at the issue's repository's owner's directory under it (the table above), and `LEGION_GH_PATH=/usr/local/bin/gh`, the image's real gh.
-The root holds at most one directory per owner account the role's App is installed on, since an owner other than the one the issue's repository routes to whose lease GitHub definitively refuses (its installation suspended, granted none of the role's permissions, or the permissions refused) gets none, while a refusal of that owner's lease fails the whole bundle (`mintBundle` and `leaveOutReason`, `internal/appauth/credential.go`), and two files of its own: `renames.txt`, the configured renames the project's pairs resolve to, which both wrappers route a moved repository by and read from there and from nowhere else (`ghconfig.PairsFile`; the role Secret's `github-renames` key, projected like the gh files), and `prepush-repositories.txt`, the deployment's trusted list (below).
+Each role's `LEGION_GH_OWNERS_DIR` is `/var/run/legion/gh`, the root of its private Git credential bundle.
+The shim keeps the default owner's directory at `LEGION_GIT_CREDENTIAL_CONFIG_DIR`, separate from `GH_CONFIG_DIR`.
+The bundle holds the available per-owner Git credentials, `renames.txt` for routing moved repositories, and `prepush-repositories.txt` for the Git pre-push step.
 
 `prepush-repositories.txt` is `prepush_repositories` of the daemon's `legion.yaml`: the repositories a push from the pod runs the push step for, one URL a line (`ghconfig.PrepushRepositoriesFile`; the role Secret's `prepush-repositories` key, projected like the gh files).
 With no key the list is empty, as `prepush_repositories: []` is, so no repository is trusted and no push runs the push step.
@@ -467,15 +468,13 @@ So a daemon downgraded past the release that brought the list, which rewrites a 
 `github-renames` has the same shape for a downgrade past the release that brought the renames.
 A launch with no owner directory, the controller's of a project with no GitHub owner, has an empty gh directory and so no list.
 
-The `gh` first on a role's PATH is `/opt/legion/bin/gh`, which runs `legion gh`:
-it reads the real gh's own help to route every repository the command targets to one credential directory (see docs/deployment.md, "What a pane's gh, git and jj are"): the owner's, or the directory of the owner a configured rename moved a repository to, each repository routed on its own, and the issue owner's when no repository is named.
-It runs the real gh through a private Unix-socket relay with that directory's token, linked into the temporary `GH_CONFIG_DIR`, and sets `LEGION_GH_ROUTED_DIR` for Legion's own child readers.
-The relay revalidates eligible REST reads from the shared issue-volume cache and refuses no call for the number of calls its session has made ([No limit on a session's GitHub REST calls](../deployment.md#no-limit-on-a-sessions-github-rest-calls)).
-A command it cannot read for certain, one whose repositories route to two directories (two owners' repositories, or a repository a pair moved beside another of the owner it moved from), one naming an owner the bundle holds no directory for, and one naming a repository a pair moved to an owner the bundle holds no directory for is refused with exit 2 and sends nothing.
-A read `legion gh` reads for certain that names only owners the bundle holds no directory for, names no repository a configured rename moves, and has no `github.com` remote of the working directory read for it runs with `GH_CONFIG_DIR`'s token instead (docs/deployment.md, "What a pane's gh, git and jj are", says which calls are such reads).
-In a checkout whose one gh-resolved line is `remote.origin.gh-resolved base`, on an `origin` whose one fetch URL gh keeps as a `github.com` URL that is not ssh, a command of the groups gh resolves through that marker (`repo set-default` only with `--view` or `--unset`) counts origin's repository alone (docs/deployment.md, "What a pane's gh, git and jj are").
-`git` reads the same files through `!legion git-credential` (`workspace.GitHubCredentialHelper`) with `credential.useHttpPath` on, so the helper answers from the `hosts.yml` of the owner of the repository in the path git asks about — of the owner that repository moved to where a pair names it — and from nothing else, but for a repository of an owner the bundle holds no directory for.
-The helper reads such a repository from GitHub once (`GET /repos/<owner>/<name>` through `/usr/bin/curl`, within 10 s), with the token of the directory `GH_CONFIG_DIR` names where that is a directory of the bundle, and answers a fork with the token it would answer for the fork's `parent`, or else for its `source`, where the bundle holds that owner's directory, and every other repository of such an owner with nothing.
+The image runs the pinned GitHub CLI through `/usr/local/bin/gh`.
+The role's worker shim starts `agent-secrets github-session` after enrollment and sets `GH_CONFIG_DIR` to a private configuration that sends GitHub API requests over the role's Unix socket.
+Cipher authorizes and routes those requests.
+Git uses the separate credential bundle.
+`git` reads it through `!legion git-credential` (`workspace.GitHubCredentialHelper`) with `credential.useHttpPath` on.
+The helper answers from the `hosts.yml` for the requested repository's owner or the owner it moved to.
+If the bundle has no directory for that owner, the helper checks whether the repository is a fork and can answer with the credential for its parent or source repository.
 That is how a role pushes a commit to the branch of an outside contributor's pull request from a fork in a personal account: the helper answers the token of the repository the fork was made from, which is usually the base of its pull requests, and GitHub decides which branch of the fork that token may update.
 The issue clone names it as its `credential.helper`: `workspace-init provision` is passed it as `--credential-helper '!legion git-credential'`.
 The launcher keeps the container's numbered Git configuration (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`) and appends the nine settings Legion supplies to every role.
@@ -484,7 +483,7 @@ The operator can supply an `include.path` pair for Git routing without changing 
 The same includes reach the task-branch fetch when a role's shim creates its working copy.
 For pushes, the worker's Git wrapper omits the container's includes so the pre-push checks see the original destination.
 This preserves both a repository's own push rewrites and an explicit `remote.<name>.pushurl`.
-`legion gh` still ignores that include: it uses the GitHub remote to select an owner and starts its own Git with restricted configuration.
+`/usr/local/bin/gh` hides the Git cache include for itself and its children so the CLI sees the GitHub remote, without changing ordinary Git's configuration.
 Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone (`configureIssueCloneMaintenance`, `internal/workspace/config.go`).
 Ordinary Git and jj commands in the pod read those maintenance settings from the clone, rather than from reviewer-only overrides.
 Tmux shared clones keep Git's automatic maintenance for every role.
@@ -555,7 +554,7 @@ It skips a slot whose role has no GitHub App and a slot with a start in flight.
 It updates the directories whose `hosts.yml` changed and logs `sandbox runtime: github credential refreshed`.
 The kubelet rewrites the projection in place so the next `gh` reads the new token.
 The `appauth` lease re-mints 20 minutes before its token expires, so a new token lands at least 15 minutes before the old one lapses, and GitHub keeps the old token valid until its own expiry.
-`gh config set`, `gh alias set` and `gh auth login` cannot write the read-only directory, and `gh auth status` reports the account as `x-access-token`.
+The pod's `gh` (`legion gh-gate`, from `gh-stock.sh`) refuses `gh config set`, `gh alias set` and `gh auth login` before gh runs, as it refuses a watch and a gh alias's call, and `gh auth status` reports the account as `x-access-token`.
 A `task` subagent inherits its agent's environment, so its `gh` acts as the same App.
 
 Every role is told where to put what it writes without being told where, and every one of those values names a path on the issue's volume.

@@ -46,6 +46,7 @@ type Options struct {
 	GitHubBundles           func() *appauth.Bundles
 	ControllerCredential    runtime.ControllerCredential
 	GH                      string
+	GitHubSession           *GitHubSession
 	ClaimRepository         func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
 	ClaimRole               func(ctx context.Context, token claim.Token) (claim.Role, error)
 	Launchers               map[runtime.Backend]Launcher
@@ -82,6 +83,7 @@ type Runtime struct {
 	dispatchToken           string
 	newGitHubBundles        func() *appauth.Bundles
 	controllerCredential    runtime.ControllerCredential
+	githubSession           *GitHubSession
 	gh                      string
 	claimRepository         func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
 	claimRole               func(ctx context.Context, token claim.Token) (claim.Role, error)
@@ -119,6 +121,8 @@ type Runtime struct {
 	writeBundle func(root string, bundle ghconfig.Bundle, modes paneuser.Modes) ([]string, error)
 
 	launchMu sync.Mutex
+
+	revocationMu sync.Mutex
 
 	trackedMu    sync.Mutex
 	tracked      map[string]*trackedProcess
@@ -236,6 +240,7 @@ func New(opts Options) (*Runtime, error) {
 		newGitHubBundles:        opts.GitHubBundles,
 		controllerCredential:    opts.ControllerCredential,
 		gh:                      opts.GH,
+		githubSession:           opts.GitHubSession,
 		claimRepository:         opts.ClaimRepository,
 		claimRole:               opts.ClaimRole,
 		launchers:               opts.Launchers,
@@ -452,6 +457,17 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 }
 
 func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
+	return r.stopPane(ctx, loc, true)
+}
+
+func (r *Runtime) stopRecordedTmuxLaunch(ctx context.Context, loc runtime.Locator) error {
+	if loc.Runtime != runtime.RuntimeTmux || loc.GitHubEnrollmentID == "" {
+		return errors.New("the recorded tmux stop has no enrollment locator")
+	}
+	return r.stopPane(ctx, loc, false)
+}
+
+func (r *Runtime) stopPane(ctx context.Context, loc runtime.Locator, graceful bool) error {
 	if r.foreign(loc) {
 		r.log.Info("tmux runtime: nothing to stop for a process another runtime recorded", "claim", loc.Claim, "process", loc.Label())
 		r.forgetDisplaced(loc)
@@ -468,7 +484,7 @@ func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
 	if !v.verified() {
 		return r.settleUnverified(loc, pane, inc, v)
 	}
-	if conn, ok := r.conns.Conn(loc.Claim); ok {
+	if conn, ok := r.conns.Conn(loc.Claim); graceful && ok {
 		if err := conn.Shutdown(ctx); err != nil {
 			r.log.Warn("tmux runtime: shutdown frame not sent; killing the pane", "claim", loc.Claim, "pane", pane, "err", err)
 		} else {
@@ -487,7 +503,9 @@ func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
 	if res.exitCode != 0 && !paneGoneStderr.MatchString(res.stderr) {
 		return fmt.Errorf("stop %s: kill-pane %s%s", loc.Claim, pane, exited(res))
 	}
-	r.untrack(loc)
+	if err := r.forgetStopped(loc); err != nil {
+		return fmt.Errorf("stop %s: %w", loc.Claim, err)
+	}
 	return nil
 }
 
@@ -499,6 +517,16 @@ func (r *Runtime) settleUnverified(loc runtime.Locator, pane string, inc incarna
 	default:
 		r.log.Warn("tmux runtime: not killing a pane that is not the recorded process; treating it as gone",
 			"claim", loc.Claim, "detail", describeVerdict(pane, inc, v))
+	}
+	if err := r.forgetStopped(loc); err != nil {
+		return fmt.Errorf("stop %s: %w", loc.Claim, err)
+	}
+	return nil
+}
+
+func (r *Runtime) forgetStopped(loc runtime.Locator) error {
+	if err := r.finishStoppedGitHubLaunch(loc.GitHubEnrollmentID); err != nil {
+		return err
 	}
 	r.untrack(loc)
 	return nil

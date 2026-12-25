@@ -21,12 +21,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
 func newRigRuntime(first, second runtime.Runtime, moment claim.Token) *rigRuntime {
@@ -386,15 +383,6 @@ func passAtHead(d rigDispatch, issue, head string, passes []string) error {
 	if len(unpassed) > 0 {
 		return fmt.Errorf("the before_merge checks %s of %s have no required pass at the head %s",
 			strings.Join(unpassed, ", "), issue, head)
-	}
-	return nil
-}
-
-func rigPaneGH(stateDir, runDir string) error {
-	gh := filepath.Join(workerbin.LauncherDir(stateDir), "gh")
-	script := "#!/bin/sh\nexec " + shellprefix.Literal(filepath.Join(runDir, "bin", "gh")) + " \"$@\"\n"
-	if err := execfile.Write(gh, []byte(script), 0o755); err != nil {
-		return fmt.Errorf("make the pane's gh the rig's stand-in: %w", err)
 	}
 	return nil
 }

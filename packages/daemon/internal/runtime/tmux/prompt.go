@@ -22,17 +22,18 @@ func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, se
 }
 
 type shimCommand struct {
-	tmux           string
-	socket         string
-	path           string
-	workspace      string
-	legion         string
-	streamAddress  string
-	bootTokenFile  string
-	providerEnvDir string
-	sudo           string
-	paneUser       string
-	inner          string
+	tmux             string
+	socket           string
+	path             string
+	workspace        string
+	legion           string
+	streamAddress    string
+	bootTokenFile    string
+	providerEnvDir   string
+	githubLaunchFile string
+	sudo             string
+	paneUser         string
+	inner            string
 }
 
 func shimShellCommand(c shimCommand) string {
@@ -49,6 +50,9 @@ func shimShellCommand(c shimCommand) string {
 	providerEnv := ""
 	if c.providerEnvDir != "" {
 		providerEnv = " --provider-env-dir " + shellprefix.Word(c.providerEnvDir)
+	}
+	if c.githubLaunchFile != "" {
+		providerEnv += " --github-launch-file " + shellprefix.Word(c.githubLaunchFile)
 	}
 	return marker + export + "exec " + switchUser + shellprefix.Word(c.legion) +
 		" worker-shim" + pathFlag + " --dir " + shellprefix.Word(c.workspace) +

@@ -18,7 +18,7 @@ func TestTheScriptsInstallWritesRunWhileTheProcessForks(t *testing.T) {
 		t.Fatalf("no true command for the scripts to exec: %v", err)
 	}
 	root := t.TempDir()
-	names := []string{"jj", "git", "gh", "legion"}
+	names := []string{"jj", "git", "legion"}
 	const installs = 150
 	ctx := testwait.Context(t)
 	testexec.RunsBeside(t, len(names)*installs, func(i int) error {

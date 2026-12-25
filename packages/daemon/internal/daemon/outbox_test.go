@@ -4146,6 +4146,10 @@ func (s *outboxClaimStore) PutClaimAndDelivery(ctx context.Context, c supervise.
 	return s.PutDelivery(ctx, c.Token, d)
 }
 
+func (s *outboxClaimStore) ClearGitHubRoleEnd(context.Context, claim.Token, supervise.GitHubRoleEnd) error {
+	return errors.New("the outbox fixture does not retire GitHub roles")
+}
+
 func (s *outboxClaimStore) RetireDelivery(ctx context.Context, c supervise.Claim, _ string) error {
 	if err := s.PutClaim(ctx, c); err != nil {
 		return err

@@ -24,7 +24,9 @@ var taskHeldAddedFields = []string{"PlanTask"}
 
 var claimReadVersions = []int{claimProcessLifetimeVersion, stepRunWaitsVersion, 20261210175931, 20261211074433, 20261211130303, claimPodReplacementHoldVersion,
 	deliveryShimRecordVersion, claimStartObligationVersion, claimWakePlaceVersion, claimAnsweredModelVersion, backgroundSinceVersion, workerPromptReasonVersion,
-	terminalCapabilityHashVersion, deliveryPluginContractFloorVersion}
+	terminalCapabilityHashVersion, deliveryPluginContractFloorVersion, githubRoleEndsVersion}
+
+const githubRoleEndsVersion = 20261224172118
 
 func decodeWithout(payload []byte, shape any, added []string) error {
 	of := reflect.TypeOf(shape)

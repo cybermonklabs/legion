@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testfifo"
@@ -482,24 +481,18 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 	}
 }
 
-func TestTheRuntimesGhWrappersAreOnesLegionGhAccepts(t *testing.T) {
+func TestTheControllerGhWrapperIsOneLegionGhAccepts(t *testing.T) {
 	t.Parallel()
-	image, err := os.ReadFile(filepath.Join("..", "..", "docker", "gh"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	root := t.TempDir()
-	if err := workerbin.Install(root, "/opt/legion state/legion", "/usr/bin:/bin", paneuser.Modes{}); err != nil {
+	if err := workerbin.InstallController(root, "/opt/legion state/legion", "/usr/bin:/bin"); err != nil {
 		t.Fatal(err)
 	}
-	pane, err := os.ReadFile(filepath.Join(workerbin.LauncherDir(root), "gh"))
+	wrapper, err := os.ReadFile(filepath.Join(workerbin.LauncherDir(root), "gh"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, script := range map[string][]byte{"the image's": image, "a tmux pane's": pane} {
-		if !ghWrapperScript.Match(script) {
-			t.Errorf("%s gh wrapper %q is not one legion gh accepts", name, script)
-		}
+	if !ghWrapperScript.Match(wrapper) {
+		t.Errorf("the controller's gh wrapper %q is not one legion gh accepts", wrapper)
 	}
 	for _, script := range []string{"#!/bin/sh\nexec \"/opt/legion state/legion\" gh \"$@\"\n", "#!/bin/sh\nexec '/opt/legion'\\''s/legion' gh \"$@\"\n", "#!/bin/sh\nexec /opt/legion/bin/legion gh \"$@\"\n"} {
 		if !ghWrapperScript.MatchString(script) {
@@ -2243,36 +2236,30 @@ func TestLegionGhPassesAHelpCallAndOpensNothing(t *testing.T) {
 	}
 }
 
-func TestLegionGhRunWatchHelpGetsNoInterval(t *testing.T) {
+func TestLegionGhPassesARunWatchHelpCall(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
 	stub := ghHelpStandIn(t)
-	for _, tc := range []struct {
-		name         string
-		args, ghArgs []string
-		stderr       string
-	}{
-		{"--help", []string{"run", "watch", "42", "--help"}, []string{"run", "watch", "42", "--help"}, ""},
-		{"-h", []string{"run", "watch", "42", "-h"}, []string{"run", "watch", "42", "-h"}, ""},
-		{"--help with an interval under the floor", []string{"run", "watch", "42", "-i", "3", "--help"}, []string{"run", "watch", "42", "-i", "3", "--help"}, ""},
-		{"no help", []string{"run", "watch", "42"}, []string{"run", "watch", "42", "--interval", "60"},
-			"legion gh: run watch polls at most once every 60 seconds, to spare the GitHub App's hourly API limit\n"},
+	for _, args := range [][]string{
+		{"run", "watch", "42", "--help"},
+		{"run", "watch", "42", "-h"},
+		{"run", "watch", "42", "-i", "3", "--help"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			records := t.TempDir()
 			ghRecord, checkRecord := filepath.Join(records, "gh"), filepath.Join(records, "check")
 			code, stdout, stderr := legionGh(t, map[string]string{
 				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
 				"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
 				"GH_STANDIN_RECORD": ghRecord, "LEAK_CHECK_RECORD": checkRecord, "XDG_STATE_HOME": filepath.Join(records, "state"),
-			}, tc.args...)
-			if code != 0 || stdout != "the help gh prints\n" || stderr != tc.stderr {
-				t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 0, the stand-in's line and stderr %q", tc.args, code, stdout, stderr, tc.stderr)
+			}, args...)
+			if code != 0 || stdout != "the help gh prints\n" || stderr != "" {
+				t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 0, the stand-in's line and nothing on stderr", args, code, stdout, stderr)
 			}
-			if got, want := readRecord(t, ghRecord), "gh "+strings.Join(tc.ghArgs, " ")+"\n"; got != want {
+			if got, want := readRecord(t, ghRecord), "gh "+strings.Join(args, " ")+"\n"; got != want {
 				t.Errorf("gh recorded %q, want its one run of the call, %q", got, want)
 			}
-			if got, want := readRecord(t, checkRecord), ghGuardRun(tc.args); got != want {
+			if got, want := readRecord(t, checkRecord), ghGuardRun(args); got != want {
 				t.Errorf("the shared check recorded %q, want its one run of the caller's argv, %q", got, want)
 			}
 		})

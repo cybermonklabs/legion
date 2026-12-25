@@ -24,6 +24,15 @@ var imageJJ = ImageJJ
 func LauncherDir(root string) string { return filepath.Join(root, "bin") }
 
 func Install(root, legionExecutable, path string, modes paneuser.Modes) error {
+	return install(root, legionExecutable, path, modes, false)
+}
+
+// InstallController keeps the standalone controller's wrapper for its read-only owner bundle.
+func InstallController(root, legionExecutable, path string) error {
+	return install(root, legionExecutable, path, paneuser.Modes{}, true)
+}
+
+func install(root, legionExecutable, path string, modes paneuser.Modes, controller bool) error {
 	if !filepath.IsAbs(legionExecutable) {
 		return fmt.Errorf("legion launcher target %q is not an absolute path", legionExecutable)
 	}
@@ -35,7 +44,11 @@ func Install(root, legionExecutable, path string, modes paneuser.Modes) error {
 	if err := installScript(bin, "legion", "#!/bin/sh\nexec "+legion+" \"$@\"\n", modes); err != nil {
 		return err
 	}
-	if err := installScript(bin, "gh", "#!/bin/sh\nexec "+legion+" gh \"$@\"\n", modes); err != nil {
+	if controller {
+		if err := installScript(bin, "gh", "#!/bin/sh\nexec "+legion+" gh \"$@\"\n", modes); err != nil {
+			return err
+		}
+	} else if err := installScript(bin, "gh", "#!/bin/sh\nexec "+legion+" gh-gate --after "+shellprefix.Literal(bin)+" -- \"$@\"\n", modes); err != nil {
 		return err
 	}
 	if err := installWrapper(bin, legion, path, "git", imageGit, modes); err != nil {

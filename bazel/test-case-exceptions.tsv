@@ -313,7 +313,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestGhRepoGitConfigRefusalNamesWhatHandsTheTokenOn"]	300	-
 //packages/daemon/cmd/legion:legion_test	go	["TestGhRepoGitConfigRefusalSeesWhatALaterGitReads"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestGhRepoGitConfigRefusalSeesWhatALaterGitReads"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestGhRepoGitConfigRefusalWithNoGitOrAnOldGit"]	300	["//packages/daemon/cmd/legion:legion_test_shard_2","go",["TestGhRepoGitConfigRefusalWithNoGitOrAnOldGit"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestGhRunWatchArgsReadsTheIntervalAsPflagDoes"]	300	-
 //packages/daemon/cmd/legion:legion_test	go	["TestGhTellsAVisibilityRead404AsNotFound"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestGhTellsAVisibilityRead404AsNotFound"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestGhVisibilityReadLetsThroughOnlyTheExactReads"]	300	["//packages/daemon/cmd/legion:legion_test_shard_9","go",["TestGhVisibilityReadLetsThroughOnlyTheExactReads"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestGhsChildEnvironmentGivesGhNeitherOfLegionGhsOwnVariables"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestGhsChildEnvironmentGivesGhNeitherOfLegionGhsOwnVariables"]]
@@ -408,6 +407,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhLookupFixtureReadsFormattedJSON"]	300	["//packages/daemon/cmd/legion:legion_test_shard_5","go",["TestLegionGhLookupFixtureReadsFormattedJSON"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhNamesAStrayArgumentOrOptionWithoutItsValue"]	300	["//packages/daemon/cmd/legion:legion_test_shard_2","go",["TestLegionGhNamesAStrayArgumentOrOptionWithoutItsValue"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPassesAHelpCallAndOpensNothing"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestLegionGhPassesAHelpCallAndOpensNothing"]]
+//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPassesARunWatchHelpCall"]	300	["//packages/daemon/cmd/legion:legion_test","go",["TestLegionGhRunWatchHelpGetsNoInterval"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPrintsNoCredentialARemotesURLCarries"]	300	["//packages/daemon/cmd/legion:legion_test_shard_7","go",["TestLegionGhPrintsNoCredentialARemotesURLCarries"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPrintsNoTokenOfAURLScopedGitConfigKey"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestLegionGhPrintsNoTokenOfAURLScopedGitConfigKey"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPrivateNamesAlias"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestLegionGhPrivateNamesAlias"]]
@@ -427,14 +427,13 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesAReadWhoseGuardCannotRun"]	300	["//packages/daemon/cmd/legion:legion_test_shard_10","go",["TestLegionGhRefusesAReadWhoseGuardCannotRun"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesAReadWhoseGuardIsStopped"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestLegionGhRefusesAReadWhoseGuardIsStopped"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesARealGhThatRunsLegionGhAgain"]	300	["//packages/daemon/cmd/legion:legion_test_shard_2","go",["TestLegionGhRefusesARealGhThatRunsLegionGhAgain"]]
+//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesAWatchAndNamesTheEnvoyEventThatEndsIt"]	300	["//packages/daemon/cmd/legion:legion_test","go",["TestLegionGhRunWatchIntervalFloor"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesDuplicateRESTHistoryKeys"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestLegionGhRefusesDuplicateRESTHistoryKeys"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesTheGuardsVisibilityReadForAnUnheldOwnerWithoutACallerToken"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestLegionGhRefusesTheGuardsVisibilityReadForAnUnheldOwnerWithoutACallerToken"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesUnscannedTypedRESTField"]	300	["//packages/daemon/cmd/legion:legion_test_shard_8","go",["TestLegionGhRefusesUnscannedTypedRESTField"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesUnseenPrivateNamesInput"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestLegionGhRefusesUnseenPrivateNamesInput"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRequiresPrivateNamesRulesForProtectedWrites"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestLegionGhRequiresPrivateNamesRulesForProtectedWrites"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhResolvesGraphQLPrivateNameFindingsBeforeWriting"]	300	["//packages/daemon/cmd/legion:legion_test_shard_9","go",["TestLegionGhResolvesGraphQLPrivateNameFindingsBeforeWriting"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRunWatchHelpGetsNoInterval"]	300	-
-//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRunWatchIntervalFloor"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestLegionGhRunWatchIntervalFloor"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRunsAWriteWithNoRuleFile"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestLegionGhRunsAWriteWithNoRuleFile"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRunsItsGuardUnderTheCallersDeadline"]	300	["//packages/daemon/cmd/legion:legion_test_shard_7","go",["TestLegionGhRunsItsGuardUnderTheCallersDeadline"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRunsOneGhProcessForARepeatedAPICall"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestLegionGhRunsOneGhProcessForARepeatedAPICall"]]
@@ -663,7 +662,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestTheRelayWaitsForSameKeyPublicationWithoutBlockingOtherRequests"]	300	["//packages/daemon/cmd/legion:legion_test_shard_7","go",["TestTheRelayWaitsForSameKeyPublicationWithoutBlockingOtherRequests"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestTheRelaysConfigDirectoryHoldsNoTokenWhileGhRuns"]	300	["//packages/daemon/cmd/legion:legion_test_shard_10","go",["TestTheRelaysConfigDirectoryHoldsNoTokenWhileGhRuns"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestTheRoleConfigFilesFlagTakesARoleOncePerArmAndReadsEach"]	300	["//packages/daemon/cmd/legion:legion_test_shard_2","go",["TestTheRoleConfigFilesFlagTakesARoleOncePerArmAndReadsEach"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestTheRuntimesGhWrappersAreOnesLegionGhAccepts"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestTheRuntimesGhWrappersAreOnesLegionGhAccepts"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestTheSharedChecksOwnVisibilityReadStartsOneLegionGh"]	300	["//packages/daemon/cmd/legion:legion_test_shard_7","go",["TestTheSharedChecksOwnVisibilityReadStartsOneLegionGh"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestTheShippedWordsNameTheWaitingLineCount"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestTheShippedWordsNameTheWaitingLineCount"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestTheSlotsLineTheJSONAndTheTickAgree"]	300	["//packages/daemon/cmd/legion:legion_test_shard_2","go",["TestTheSlotsLineTheJSONAndTheTickAgree"]]
@@ -8088,7 +8086,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestWriteClaudeMCPConfigReplacesAFifoOrALinkAtItsPath"]	300	-
 //packages/daemon/internal/runtime/tmux:tmux_test	go	["TestWriteClaudeMCPConfigUnderAPaneUserWritesNowhereASymlinkLeadsTo"]	300	-
 //packages/daemon/internal/runtime/workerbin:workerbin_test	go	["TestInstallGitWrapperSkipsItsOwnDirectory"]	300	-
-//packages/daemon/internal/runtime/workerbin:workerbin_test	go	["TestInstallInstallsThePrivateLauncherAndTheGhWrapper"]	300	-
 //packages/daemon/internal/runtime/workerbin:workerbin_test	go	["TestInstallScriptRenamesANewFileOverTheOldOne"]	300	-
 //packages/daemon/internal/runtime/workerbin:workerbin_test	go	["TestInstallWritesAJJUnlessTheImagesWrapperIsNext"]	300	-
 //packages/daemon/internal/runtime/workerbin:workerbin_test	go	["TestInstallWritesNoGitWrapperWhereTheImagesGitLeadsPath"]	300	-
@@ -30317,14 +30314,10 @@ public_target	runner	case_id	cap_seconds	from
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/capability-report.test.ts","github","a call still running at its deadline whose step file holds two lines reads legion gh wrote no step"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/capability-report.test.ts","github","a call still running at its deadline whose step file holds two spaces reads legion gh wrote no step"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/capability-report.test.ts","github","a call still running at its deadline with no step file says legion gh wrote no step, read before the abort"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/capability-report.test.ts","github","a call that answers before its deadline reads its login, and its step file's directory is gone"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/capability-report.test.ts","github","a call that fails at its deadline reads the missed budget and its step, as a call still running there does"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/capability-report.test.ts","github","a call that fails before its deadline reads gh's first stderr line, and its step file's directory is gone"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/capability-report.test.ts","github","every other row that misses its deadline reads the budget alone"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/capability-report.test.ts","github","fails with gh's first stderr line, else its exit code"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/capability-report.test.ts","github","measures the credential from a fork checkout whose remotes name two owners"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/capability-report.test.ts","github","passes under a GitHub App installation token, the only credential a Legion role holds"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/capability-report.test.ts","github","passes with the login the viewer query answers"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/capability-report.test.ts","github","the call's environment names a step file in a directory of mode 0700 and the row's own deadline; dispatch's names neither"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/capability-report.test.ts","mcp","disconnects even when waiting for the connections throws, and the row carries the error"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/capability-report.test.ts","mcp","disconnects when the budget aborted while the manager was still being made"]	300	-

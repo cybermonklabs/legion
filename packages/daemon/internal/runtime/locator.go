@@ -13,11 +13,12 @@ const (
 )
 
 type Locator struct {
-	Runtime     string          `json:"runtime"`
-	Claim       claim.Token     `json:"claim"`
-	Incarnation string          `json:"incarnation"`
-	Tmux        *TmuxLocator    `json:"tmux,omitempty"`
-	Sandbox     *SandboxLocator `json:"sandbox,omitempty"`
+	Runtime            string          `json:"runtime"`
+	Claim              claim.Token     `json:"claim"`
+	Incarnation        string          `json:"incarnation"`
+	Tmux               *TmuxLocator    `json:"tmux,omitempty"`
+	Sandbox            *SandboxLocator `json:"sandbox,omitempty"`
+	GitHubEnrollmentID string          `json:"github_enrollment_id,omitempty"`
 }
 
 type TmuxLocator struct {

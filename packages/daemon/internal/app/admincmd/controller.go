@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const controllerSecretVariable = "LEGION_CONTROLLER_SECRET"
@@ -140,6 +141,8 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	delete(env, runtime.RoleIdentitiesVariable)
 	delete(env, "LEGION_SLACK_CHANNELS")
 	delete(env, runtime.SessionExclusiveVariable)
+	delete(env, shimwire.GitCredentialConfigDir)
+	delete(env, "GH_PATH")
 	if cfg.DispatchTokenBroker {
 		delete(env, "DISPATCH_TOKEN")
 		delete(env, "DISPATCH_TOKEN_FILE")
@@ -192,7 +195,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	if err := writeRepositorySkills(controllerDir, answer.RepositorySkills); err != nil {
 		return 0, err
 	}
-	if err := workerbin.Install(stateDir, executable, os.Getenv("PATH"), paneuser.Modes{}); err != nil {
+	if err := workerbin.InstallController(stateDir, executable, os.Getenv("PATH")); err != nil {
 		return 0, err
 	}
 	instructionsFile := ""

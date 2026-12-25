@@ -245,7 +245,12 @@ const environmentKeys = [
   "AGENT_SECRETS_MACHINE_IDENTITY",
 ] as const;
 
-const entryEnvironmentKeys = ["PATH", "DISPATCH_HOST", "DISPATCH_SESSION_ID"] as const;
+const entryEnvironmentKeys = [
+  "PATH",
+  "DISPATCH_HOST",
+  "DISPATCH_SESSION_ID",
+  "LEGION_GITHUB_PROBE_REPOSITORY",
+] as const;
 restoreEnvironment([...environmentKeys, ...entryEnvironmentKeys]);
 
 const envoyConfigDirectory = temporaryDirectory("legion-envoy-config");
@@ -691,7 +696,7 @@ function fakeCapabilityHost(overrides: Partial<CapabilityHost> = {}): Capability
     kindOf: async () => undefined,
     run: async (command) =>
       command === "gh"
-        ? { code: 0, stdout: "legion-reviewer[bot]\n", stderr: "" }
+        ? { code: 0, stdout: "acme/widgets\n", stderr: "" }
         : { code: 0, stdout: "REPO-43\n", stderr: "" },
     ...overrides,
   };
@@ -807,6 +812,7 @@ async function claimPane(options: {
   process.env.LEGION_TREE = tree;
   process.env.LEGION_ISSUE = issue;
   process.env.LEGION_ROLE = options.role;
+  process.env.LEGION_GITHUB_PROBE_REPOSITORY = "acme/widgets";
   process.env.LEGION_WORKSPACE = workspace;
   process.env.LEGION_STATE_DIR = stateDir;
   process.env.LEGION_CLAIM_FIRST_TURN_BOUND_MS = "3600000";

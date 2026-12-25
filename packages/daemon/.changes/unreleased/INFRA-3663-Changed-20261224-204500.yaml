@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+    Every gh a Legion pane or pod runs now refuses `gh run watch` and `gh pr checks --watch`, exit 2, without running gh, with the same refusal as `legion gh`, which names the Envoy topic that announces the end the watch waited for.
+    A pod's `/usr/local/bin/gh`, the `gh` in a pane's launcher directory, and the `gh` the session shim puts first on an agent's `PATH` (under its `GH_CONFIG_DIR`) run the new hidden `legion gh-gate`. It reads every call with `legion gh`'s read of gh's help, without choosing a repository, and refuses, exit 2, without running gh, what `legion gh` refuses the call for being:
+    a watch; a call of a gh alias, gh's default `co` included (gh expands an alias to a command no reader of its arguments sees, so an alias for a watch would pass); `gh alias set` and `gh alias import`; `gh auth login`, `logout`, `refresh`, `switch` and `setup-git`, `gh config set`, `gh gist edit` and `gh agent-task`; `gh copilot` and `gh extension exec`; an `--editor`, `--attach` or `--recurse-submodules` option; `gh repo clone`, `gh repo fork` or `gh gist clone` with a git flag after `--` outside `legion gh`'s allow-list; an option before the command's name other than `-R`/`--repo` and `--help`, and `gh help` given an option; and a call it cannot read.
+    It runs the real gh, with its arguments unchanged, for every other call, a gh extension's call included, with `GH_NO_UPDATE_NOTIFIER=1` and `GH_NO_EXTENSION_UPDATE_NOTIFIER=1`, so gh makes no daily GitHub call for a newer release.
+    `legion gh` and the gate also refuse `gh alias set` and `gh alias import`, since the alias they write would be refused.
+    The shim writes that `gh` as a script where it was a link to `LEGION_GH_PATH`.
+    The launcher directory no longer removes an earlier `legion gh` script: it writes the gate in its place.
+time: 2026-12-24T20:45:00Z
+custom:
+    Issue: INFRA-3663

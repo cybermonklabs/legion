@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -1095,11 +1096,32 @@ func (r *liveRig) checkSecondOwner() error {
 	}
 	own, other := strings.ToLower(c.repo.Owner()), strings.ToLower(r.env.repo.Owner())
 	for name, want := range map[string]string{
-		"LEGION_GH_OWNERS_DIR": GHConfigDir, "GH_CONFIG_DIR": GHConfigDir + "/" + own, "LEGION_GH_PATH": "/usr/local/bin/gh",
+		"LEGION_GH_OWNERS_DIR": GHConfigDir, shimwire.GitCredentialConfigDir: GHConfigDir + "/" + own, "LEGION_GH_PATH": "/usr/local/bin/gh",
 	} {
 		if agent[name] != want {
 			return fmt.Errorf("%s's agent is told %s=%q, want %q", c.name, name, agent[name], want)
 		}
+	}
+	apiDir := agent["GH_CONFIG_DIR"]
+	if !filepath.IsAbs(apiDir) || filepath.Dir(apiDir) != "/tmp" || !strings.HasPrefix(filepath.Base(apiDir), "legion-gh-") {
+		return fmt.Errorf("%s's GH_CONFIG_DIR=%q is not the shim's private API directory", c.name, apiDir)
+	}
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"} {
+		if agent[name] != "" {
+			return fmt.Errorf("%s's agent has %s instead of using its relay sentinel", c.name, name)
+		}
+	}
+	socket := filepath.Join(apiDir, "relay", "github.sock")
+	checkRelay := `test "$(stat -c %a "$GH_CONFIG_DIR")" = 700 &&
+test "$(command -v gh)" = "$GH_CONFIG_DIR/bin/gh" &&
+grep -Fq -- "gh-gate --real '$LEGION_GH_PATH' --" "$(command -v gh)" &&
+test -x "$GH_PATH" &&
+test "$(dirname "$GH_PATH")" = "$GH_CONFIG_DIR" &&
+grep -Fxq -- ` + shellQuote(fmt.Sprintf("http_unix_socket: %q", socket)) + ` "$GH_CONFIG_DIR/config.yml" &&
+grep -Fxq '    oauth_token: github-session-unavailable' "$GH_CONFIG_DIR/hosts.yml" &&
+test ! -e ` + shellQuote(socket)
+	if _, err := r.asAgent(c, checkRelay); err != nil {
+		return fmt.Errorf("%s does not have stock gh, a separate Git helper and an inactive API relay: %w", c.name, err)
 	}
 	owners, err := r.asAgent(c, `ls "$LEGION_GH_OWNERS_DIR"`)
 	if err != nil {
@@ -1108,20 +1130,12 @@ func (r *liveRig) checkSecondOwner() error {
 	if got := strings.Fields(owners); !slices.Contains(got, own) || !slices.Contains(got, other) {
 		return fmt.Errorf("%s's LEGION_GH_OWNERS_DIR lists %v, want %s and %s among them", c.name, got, own, other)
 	}
-	note("operator", "%s's agent: LEGION_GH_OWNERS_DIR=%s lists %v; GH_CONFIG_DIR=%s", c.name, GHConfigDir, strings.Fields(owners), agent["GH_CONFIG_DIR"])
-	read, err := r.asAgent(c, "gh api repos/"+r.env.repo.String()+" --jq .full_name")
-	if err != nil {
-		return fmt.Errorf("%s's gh could not read %s: %w", c.name, r.env.repo, err)
+	note("operator", "%s's stock gh uses socket %s; the separate Git bundle at %s lists %v", c.name, socket, GHConfigDir, strings.Fields(owners))
+	out, err := r.asAgent(c, "gh api --silent "+shellQuote("repos/"+r.env.repo.String())+" 2>&1")
+	if err == nil || !strings.Contains(out+err.Error(), "dial unix "+socket) || !strings.Contains(out+err.Error(), "no such file or directory") {
+		return fmt.Errorf("%s's gh did not fail at the inactive relay socket %s: %v: %s", c.name, socket, err, oneLine(out))
 	}
-	if read != r.env.repo.String() {
-		return fmt.Errorf("%s's gh api repos/%s answered %q, want %s", c.name, r.env.repo, read, r.env.repo)
-	}
-	note("operator", "%s's agent: gh api repos/%s --jq .full_name = %s (the wrapper picked %s's directory)", c.name, r.env.repo, read, other)
-	out, err := r.asAgent(c, `env GH_CONFIG_DIR="$LEGION_GH_OWNERS_DIR/`+own+`" "$LEGION_GH_PATH" api repos/`+r.env.repo.String()+` 2>&1`)
-	if err == nil || !strings.Contains(out+err.Error(), "404") {
-		return fmt.Errorf("the real gh with %s's own directory read %s (%v): %s; want a 404, or the wrapper's pick proves nothing", c.name, r.env.repo, err, oneLine(out))
-	}
-	note("operator", "negative control: the real gh with GH_CONFIG_DIR=%s/%s on repos/%s: 404", GHConfigDir, own, r.env.repo)
+	note("operator", "negative control: stock gh cannot read repos/%s without its relay socket", r.env.repo)
 	clone := TreeRoot + "/repos/github.com/" + c.repo.Owner() + "/" + c.repo.Name()
 	url := "https://github.com/" + r.env.repo.String()
 	refs, err := r.asAgent(c, "git --git-dir="+clone+"/.git ls-remote "+url+" HEAD")
@@ -1130,11 +1144,20 @@ func (r *liveRig) checkSecondOwner() error {
 	}
 	note("operator", "%s's agent: git ls-remote %s HEAD: %s", c.name, url, oneLine(refs))
 	const advertisement = "application/x-git-receive-pack-advertisement"
-	answer, err := r.asAgent(c, `printf 'protocol=https\nhost=github.com\npath=`+r.env.repo.String()+`\n\n'`+
-		` | git --git-dir=`+clone+`/.git credential fill`+
-		` | python3 -c 'import base64, sys; f = dict(l.split("=", 1) for l in sys.stdin.read().splitlines() if "=" in l);`+
-		` print("Authorization: Basic " + base64.b64encode(("%s:%s" % (f.get("username", ""), f["password"])).encode()).decode())'`+
-		` | curl -sS -o /dev/null -H @- -w '%{http_code} %{content_type}' '`+url+`.git/info/refs?service=git-receive-pack'`)
+	receivePack := func(credentialRepo string) (string, error) {
+		return r.asAgent(c, `header=$(printf 'protocol=https\nhost=github.com\npath=%s\n\n' `+shellQuote(credentialRepo)+
+			` | git --git-dir=`+shellQuote(clone+"/.git")+` credential fill`+
+			` | python3 -c 'import base64, sys; f = dict(l.split("=", 1) for l in sys.stdin.read().splitlines() if "=" in l);`+
+			` assert f["username"] and f["password"] and not f["password"].startswith("github-session-");`+
+			` print("Authorization: Basic " + base64.b64encode((f["username"] + ":" + f["password"]).encode()).decode())') || exit 1
+printf '%s\n' "$header" | curl -sS -o /dev/null -H @- -w '%{http_code} %{content_type}' `+shellQuote(url+".git/info/refs?service=git-receive-pack"))
+	}
+	wrongOwner, err := receivePack(c.repo.String())
+	if status, _, _ := strings.Cut(wrongOwner, " "); err != nil || (status != "403" && status != "404") {
+		return fmt.Errorf("%s's Git credential for %s on the other owner's receive-pack endpoint answered %q (%v); want a 403 or 404", c.name, c.repo, oneLine(wrongOwner), err)
+	}
+	note("operator", "negative control: Git credential for %s is denied the receive-pack advertisement for %s", c.repo, r.env.repo)
+	answer, err := receivePack(r.env.repo.String())
 	if err != nil {
 		return fmt.Errorf("%s's receive-pack advertisement request for %s: %w", c.name, r.env.repo, err)
 	}

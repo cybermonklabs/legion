@@ -407,6 +407,7 @@ func (s *memStore) PutClaim(ctx context.Context, c Claim) error {
 	c.Pending = nil
 	proposedRevision := c.WorkRevision
 	held, stored := s.claims[c.Token]
+	c.GitHubRoleEnds = held.GitHubRoleEnds
 	if stored {
 		c.CompletedPhase, c.WorkRevision, c.WorkRevisionOp = held.CompletedPhase, held.WorkRevision, held.WorkRevisionOp
 	} else {
@@ -585,8 +586,30 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 		stored.CompletedPhase = c.CompletionWrite
 		s.claims[c.Token] = stored
 	}
+	for _, end := range c.GitHubRoleEnds {
+		if end.Step == deliveryID && end.Enrollment != "" {
+			stored := s.claims[c.Token]
+			stored.GitHubRoleEnds = append(slices.Clone(stored.GitHubRoleEnds), end)
+			s.claims[c.Token] = stored
+			break
+		}
+	}
 	delete(s.deliveries, c.Token)
 	s.writes = append(s.writes, "retire "+deliveryID)
+	return nil
+}
+
+func (s *memStore) ClearGitHubRoleEnd(_ context.Context, token claim.Token, end GitHubRoleEnd) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.failures["ClearGitHubRoleEnd"]; err != nil {
+		return err
+	}
+	c := s.claims[token]
+	if i := slices.Index(c.GitHubRoleEnds, end); i >= 0 {
+		c.GitHubRoleEnds = slices.Delete(slices.Clone(c.GitHubRoleEnds), i, i+1)
+		s.claims[token] = c
+	}
 	return nil
 }
 
