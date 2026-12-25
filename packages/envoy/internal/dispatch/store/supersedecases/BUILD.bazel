@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "supersedecases",
-    srcs = ["entries.go"],
+    srcs = [
+        "control_a.go",
+        "entries.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/supersedecases",
     visibility = ["//packages/envoy:__subpackages__"],
 )
