@@ -16,7 +16,7 @@ load("@bazel_skylib//lib:shell.bzl", "shell")
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
 load("//bazel/go:required_cases.bzl", "selected_cases_check")
 
-PARTS = [
+_PACKED = [
     [
         "TestHoldTheCensusListsInsideTheMetaBarrier",
     ],
@@ -237,6 +237,8 @@ PARTS = [
         "TestHoldAbort",
     ],
 ]
+
+PARTS = [[case] for cases in _PACKED for case in cases]
 
 SUBTESTS = [
     (
