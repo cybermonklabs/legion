@@ -52,10 +52,9 @@ try {
   await find("h1");
   assert.equal(await evaluate('document.querySelector("h1").textContent'), "Timeline");
   await text("Measure browser activity");
-  assert.deepEqual(
-    await evaluate('[...document.querySelectorAll("nav a")].map(a => a.textContent)'),
-    ["Timeline"]
-  );
+  // Other surfaces add their own links after it, so only the Timeline's place is fixed here.
+  const nav = await evaluate('[...document.querySelectorAll("nav a")].map(a => a.textContent)');
+  assert.equal(nav[0], "Timeline", `Nav links: ${JSON.stringify(nav)}`);
   await text("Partial coverage");
   await text("Last good data");
   assert.deepEqual(
