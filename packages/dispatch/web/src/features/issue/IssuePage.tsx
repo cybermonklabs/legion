@@ -334,10 +334,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     delete panelScroll.current.conversation;
   }, []);
 
-  const priorityWrite = useIssuePriority(
-    route.key,
-    issuePriority(issue.data ?? { priority: null })
-  );
+  const priorityHost = useMemo(() => issuePriority(issue.data ?? { priority: null }), [issue.data]);
+  const priorityWrite = useIssuePriority(route.key, priorityHost);
   useKeymapScope("issue");
   useSelectionBarKeys("issue");
   useKeymap("issue", [

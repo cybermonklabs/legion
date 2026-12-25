@@ -531,7 +531,11 @@ function ShellProviders({
   );
 }
 
-function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode {
+const CompactInboxBadge = memo(function CompactInboxBadge({
+  onInboxPage,
+}: {
+  onInboxPage: boolean;
+}): ReactNode {
   const { count, pending } = useDrawnInboxCount();
   const counted = count !== undefined && count !== 0;
   const label = counted ? `Inbox ${count}` : "Inbox";
@@ -548,7 +552,7 @@ function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode
       {label}
     </Link>
   );
-}
+});
 
 function CompactUnreadReplies(): ReactNode {
   const unread =
