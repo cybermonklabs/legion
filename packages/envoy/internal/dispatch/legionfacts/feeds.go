@@ -539,7 +539,7 @@ func advanceCursors(ctx context.Context, tx pgx.Tx, cursors feedCursors, ran tim
 }
 
 func lockCursors(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `lock table issue_facts_cursor in share row exclusive mode`); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `lock table issue_facts_cursor in share row exclusive mode`); err != nil {
 		return fmt.Errorf("lock the Legion facts' cursors: %w", err)
 	}
 	return nil

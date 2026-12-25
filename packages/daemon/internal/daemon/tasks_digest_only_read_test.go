@@ -10,6 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// loader. The older plan: a implements, and its own tester attests it; b implements and needs a;
+// c uses an externally prepared pull request to test b. So b's read finds a and its step 2
+// attestation at a's head. The walk waits until b's read is answered and none is queued, so the
+// old read cannot write its answer again. It stops the daemon, rewrites b's stored read without
+// the compared inputs, reads that row back, then boots the daemon and walks to the end.
 func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -22,7 +27,7 @@ func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			r := newTasksRig(t, false)
-			r.giveTasksPlan(tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"b": {"a"}, "c": {"b"}},
+			r.seedLegacyTasksPlan(tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"b": {"a"}, "c": {"b"}},
 				steps: map[string]string{"a": "implementer tester", "b": "implementer", "c": "tester"}})
 			r.openGate(phase.Implementing)
 			r.walkOn(func() bool { return r.took("b", phase.Implementing) == 1 })
@@ -63,7 +68,13 @@ func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 			for _, agent := range r.claims {
 				agent.reconnect()
 			}
-			r.walkOn(nil)
+			for !r.done {
+				agent, step := r.nextStep("the next step after the restart")
+				if step.task == "c" && step.phase == string(phase.Testing) {
+					r.prepareLegacyTask(agent, step, r.lasts["b"])
+				}
+				r.workStep(agent, step)
+			}
 			if states := r.taskStates(); states["a"] != record.TaskDone || states["b"] != record.TaskDone || states["c"] != record.TaskDone {
 				t.Fatalf("the walk ended with the tasks %v, want each done", states)
 			}

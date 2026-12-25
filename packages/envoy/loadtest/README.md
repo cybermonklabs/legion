@@ -56,7 +56,8 @@ same step before and after its change, and compares the two rows.
 | `xactsampler.go` | The 10 ms sampler of `pg_stat_activity` that times how long each Dispatch transaction holds a transaction id (`-xact-interval`) |
 | `pgpoll.go` | The poll loop of the lock probes and the transaction-id hold sampler (`pollPG`) and of the room sampler (`poll`), and the error policy of the probes' reads, which the 5 s sampler shares: failed reads are counted, the first three are logged, and so is their total past three |
 | `live.go` | The dashboard live sockets' reader of `GET /ws/live` event frames, and the live frame latencies |
-| `editors.go` | The browser-editor workload: Yjs peers on the document websocket, the relay latency and the durable-latency probe (Editors, below) |
+| `editors.go` | The browser-editor workload: Yjs peers on the document websocket, the relay latency and the markers the durable-latency probe times (Editors, below) |
+| `durable_probe.go` | The editors' durable-latency probe: each marker's time from its send to the commit of the `doc_updates` row that holds it, read through `commit-trigger.sql`'s copy (Editors, below) |
 | `rooms.go` | The document rooms' measurements: the 100 ms sampler of the connections rooms hold, and the window's readings of the proxy's wire counts, `dispatch_rooms` and `artifact_versions` (Document rooms, below) |
 | `opendocs.go` | `loadgen open-docs`, the open-documents drive: it holds a whole-number multiple of the reading file's documents open on one Dispatch, each of its row's size with its row's sockets, each socket an editor of `editors.go` that types at the drive's rate, and writes `open-docs.json` (Open documents, below) |
 | `opendocs_lines.go` | The document sockets' access lines: the parse of Dispatch's access line; the readers of Cloud Logging (`entries:list`), of the extract file (`-lines`) and of Dispatch's own stderr text (`-access-log`), each of which drops a copied entry; the extract's writer (`-lines-out`); the count of open documents by R1's rule, and a day's `peak.json` |
@@ -74,6 +75,7 @@ same step before and after its change, and compares the two rows.
 | `proxy.go` | The TCP latency proxy toward Postgres, and toward the listener for `--envoy-rtt`, and its wire-count endpoint |
 | `pgwire.go` | The proxy's reading of the Postgres wire protocol: round trips, room work and the timing of version inserts |
 | `tables.go` | `TABLES.md` from one or more `summary.json` files, the pprof tops and the goroutine summary |
+| `hold_check.go` | `TABLES.md`'s store wait parts and the hold check: its three judgments of each step with editors, with their named limits and floors |
 | `cgroup.go` | `loadgen cgroup-merge`: a step's `cgroup.json` from the cluster sampler's `cgroup.jsonl` (cores, working set and per-minute figures per container, and the sampler-gap failure) |
 | `vmsample.go` | `loadgen vm-sample`: one long-lived ssh per virtual machine, each running `vm/sample.sh`, every reading appended to the `cgroup.jsonl` that `cgroup-merge` already merges |
 | `cloudsqlcpu.go` | `loadgen cloudsql-cpu`: a step's Cloud SQL instance CPU and memory over its window, from Cloud Monitoring's `database/cpu/utilization` and `database/memory/total_usage` at their own 60 s alignment, as `cloudsql-cpu.json`. It is where the database's cores and bytes come from when the database is an instance and not a container, and pass criterion (h) reads it. |
@@ -163,7 +165,7 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
   Its extension directory must supply `vector`, contrib `btree_gin`, and `pg_textsearch` with default version **1.5.1**.
   `setup` checks their control files and shared libraries through that installation's own `pg_config`.
   It also checks `pg_textsearch--1.5.1.sql`.
-  The image definitions are `packages/daemon/docker/worker.Dockerfile` and `.github/docker/browser.Dockerfile`.
+  The worker image recipe is `packages/daemon/docker/worker.Dockerfile`.
   On another machine, install these server, client and extension files before setup.
   The harness installs or modifies none of them.
   It needs no Docker, Python, `uv`, extension compiler or wheel.
@@ -1763,15 +1765,21 @@ document websocket, as the dashboard's editor does
 
 - Editor i edits spec i mod D of the first D seeded specs in key order (`--editor-docs`), as the
   person `person-<i>`: the request carries `X-Dispatch-User: person-<i>`, the stack's header
-  identity. The api package reads it as the document websocket's sign-in and hands that person
-  to the document service (`api.refuseDocumentSocketCredential`, `docs.Service.requestCaller`).
+  identity, which the document websocket takes as a person (`docs.Service.resolveSocketCaller`).
 - It connects to `/ws/doc/{artifact_id}?schema_version=<pmdoc.SchemaVersion()>`, on Hocuspocus
   framing (each frame starts with the document's name). As `@hocuspocus/provider` does, it sends
   the token frame (the dashboard's token is its schema version), then sync step 1. It answers the
   room's sync step 1 and applies every update the room relays. It is synced once the room's sync
   step 2 has arrived.
-- The editors connect when the step starts, at the start of the warm-up. An editor whose
-  connection ends or fails connects again 1 s later, with a new copy of the document.
+- The editors connect before the step starts, and the step waits, up to 2 min, until every editor
+  is synced (`run.log`: `editors: <n> of <N> synced <t> after the first dial, before the load
+  starts`); only then do the warm-up, the events and the requests start. Dialled under a load that
+  saturates the server, an editor's upgrade can wait past its 10 s handshake timeout again and
+  again, and an editor that is not synced sends nothing, so the step would measure a fraction of
+  the editors' rate. An editor whose connection ends or fails connects again 1 s later, with a new
+  copy of the document: the edits its old copy held that the room had not stored are dropped, and
+  nothing sends them again (a real page keeps them and sends them after its reload). So a marker
+  edit whose room closed with 4412 before storing it is lost by the editor, not resent.
 - Each editor sends updates at `--editor-rate` per second, open-loop Poisson from the RNG seed
   (stream 3 + i, which also picks each update's word), from the step's start to the window's end.
   Where an update lands in the document comes from another stream, so a skipped update does not
@@ -1798,18 +1806,55 @@ The two latencies:
   synced when the update was sent counts one receipt. Both times are `loadgen`'s clock. The value
   includes `loadgen`'s own scheduling of its readers. A document with one editor has no relay
   latency; `TABLES.md` names those documents. That happens when N < 2D.
-- **Durable**: from the same send time to when a probe finds the marker's row in `doc_updates`.
-  The probe has its own direct Postgres connection (`application_name` `loadgen-durable-probe`),
-  not through the proxy. Every 10 ms it sends, in one pipelined batch, for each marker not yet
-  found, `select version from doc_updates where artifact_id = $1 and version > $2 and
-  position($3 in update) > 0`, so it reads the documents with a marker pending only. `$2` is the
-  highest version the probe had seen on the document before the marker was sent: its read of each
-  document's head before the first editor connects, then the versions of the markers it found. The
-  found time is when the batch's answer arrives, so the value is up to 10 ms plus the batch's
-  time late (±10 ms). A marker not found 60 s after its send is given up: `markers` minus
-  `markers_found`.
+- **Durable**: from the same send time to the commit of the transaction that stored the marker's
+  row in `doc_updates`. A probe finds the row over its own direct Postgres connection
+  (`application_name` `loadgen-durable-probe`), not through the proxy. Every 10 ms it sends, in one
+  pipelined batch, for each marker not yet found, `select d.version,
+  pg_xact_commit_timestamp(c.xmin) from doc_updates d join public.loadtest_doc_update_commits c
+  using (artifact_id, version) where artifact_id = $1 and version > $2 and position($3 in update) >
+  0`, so it reads the documents with a marker pending only. `$2` is the highest version the probe
+  had seen on the document before the marker was sent: its read of each document's head before the
+  first editor connects, then the versions of the markers it found. The value ends at the commit of
+  the transaction that stored the row, not at the look's answer, which can come long after it under
+  load. The probe does not read that commit from the `doc_updates` row's own `xmin`: Dispatch
+  rewrites a row in place when a guarded landing moves parked bytes out of it
+  (`docs.landedGuardRewrites`) or a refusal cuts a client's bytes out of it
+  (`docs.PgVersioned.RefuseGuarded`), and compaction folds it after 2 min, each of which gives the
+  row a new `xmin`. It reads the `xmin` of the row's copy in `public.loadtest_doc_update_commits`,
+  which `commit-trigger.sql`'s trigger on `doc_updates` inserts inside the storing transaction, for
+  each row that holds `lge`, and which nothing rewrites. A marker row with no copy is never found,
+  so it counts in `markers` minus `markers_found`. Postgres takes the commit time just before it
+  flushes the commit to the WAL, so the value leaves out that flush and Dispatch's read of the
+  commit's answer; the probe's own timing is not in it. The commit time needs
+  `track_commit_timestamp = on`, which the local stack and the cluster copy set, and the trigger,
+  which `loadgen seed-finish` installs: on a Postgres without either the probe does not start, and
+  `durable_note` says which. The trigger adds one small insert to each storing transaction of a
+  marker row (every 50th update of an editor), as the events trigger does to each event's. The
+  commit time is Postgres's clock: on the local stack that is the box's clock, and elsewhere the
+  value needs `loadgen` and Postgres on one clock, as the delivery latency from commit does. A
+  marker not found 60 s after
+  its send is given up: `markers` minus `markers_found`.
 
-Both latencies count only the updates whose schedule is in the window, as the other workloads do.
+- **Delivery beyond the store**: for each marker update, each of its relay latencies minus that
+  same marker's durable latency (`editors.delivery_over_store_ms`): the delivery delay one edit
+  sees beyond its own store, paired edit by edit rather than as two percentiles over different
+  edits. `editors.paired_markers` counts the markers with both a durable latency and a receipt.
+  The durable side ends at the commit time (above), so a value also holds the commit's WAL flush
+  and Dispatch's read of its answer. On one clock, a value below 0 is a delivery before the edit's
+  commit.
+- **Marker deliveries** (`editors.marker_deliveries`): for every in-window marker update, whether
+  the probe found its row, how many other editors of its document were relaying when it was sent,
+  how many of them received it by the step's end and the first receipt's delay, and its delivery:
+  `delivered` when one received it, `not delivered` when it had a receiver and every receiver's
+  connection lasted to the step's end or ended on the room's close frame (any code but 1006) without
+  receiving it, and `unknown` when it had no receiver, or a receiver's connection ended with no close
+  frame, on a read error or on a frame it could not read before receiving it. A receipt after the
+  sender's own connection ended still counts. Of the markers the probe never found,
+  `markers_delivered_not_found` were delivered (an editor read an edit the store never held),
+  `markers_delivery_unknown_not_found` have a delivery that cannot be told, and
+  `markers_neither_stored_nor_delivered` were neither.
+
+The latencies count only the updates whose schedule is in the window, as the other workloads do.
 
 ### Open documents
 
@@ -3678,13 +3723,15 @@ warm-up and grace included.
 | `updates/s target / sent` | updates per second | Editors × `--editor-rate`, then the updates sent in the window divided by the window. | `editors.target_per_s`, `editors.sent_per_s` |
 | `updates sent / acknowledged / refused` | count | The updates sent, then those the room answered with SyncStatus 1, then with 0. The rest had no answer by the end of the grace. | `editors.sent`, `editors.acknowledged`, `editors.refused` |
 | `updates not sent` | count | The updates scheduled in the window that were not sent, then the count per reason: `disconnected` (the editor was not connected and synced), `no paragraph` (its copy held no paragraph it may edit) or `write failed` (the socket refused the frame). | `editors.not_sent` |
-| `relay ms p50 / p99` | ms | Relay latency over every receipt (Editors, above). | `editors.relay_ms` |
-| `durable ms p50 / p99 (found / markers)` | ms, then count | Durable latency, ±10 ms, then the markers found and the markers sent. `-` when the probe could not connect or read the heads; a note names why. | `editors.durable_ms`, `editors.markers_found`, `editors.markers`, `editors.durable_note` |
+| `relay ms p50 / p95 / p99` | ms | Relay latency over every receipt (Editors, above). | `editors.relay_ms` |
+| `durable ms p50 / p99 / max (found / markers)` | ms, then count | Durable latency, send to the row's commit, then the markers found and the markers sent. `-` when the probe could not connect, found `track_commit_timestamp` off or `commit-trigger.sql` missing, or could not read the heads; a note names why. The max is `-` too where no marker was measured. | `editors.durable_ms`, `editors.markers_found`, `editors.markers`, `editors.durable_note` |
 | `connects / connect failures` | count | The connections opened, then the connection attempts that failed, with the count per reason: `http <status>` for a refused upgrade, `dial` for any other failure. | `editors.connects`, `editors.connect_failures` |
 | `closes by code` | count | The connections the room ended, per WebSocket close code (`1006`: no close frame), most first; `read error` and `unreadable frame` for the other ends. `0` when the room ended none. | `editors.closes` |
 
 `editors` also holds `readonly_connections` (the room admitted the editor read-only, so it
-refused its updates) and `auth_denied` (the room refused the token frame).
+refused its updates), `auth_denied` (the room refused the token frame), and `paired_markers` and
+`delivery_over_store_ms` (Delivery beyond the store, Editors, above), which the Hold check table
+reads.
 
 ### Document rooms
 
@@ -3759,6 +3806,47 @@ prepares the insert is not timed.
 | `artifact_versions KiB/s` | KiB per second | The growth of `artifact_versions` divided by the seconds between the two reads. Postgres grows a relation by 8 KiB pages, so the growth is exact to a few pages per relation. | `rooms.versions.bytes_per_s` |
 | `versions written` | count | The rows `artifact_versions` gained. | `rooms.versions.written` |
 | `version insert ms p50 / p99 (count, total ms)` | ms, then count and ms | The timed version inserts: p50 / p99 over those the proxy's ring of the latest 16,384 still held (`insert_samples_missing` counts the rest), then their count and their time in all, which are exact. | `rooms.versions.insert_ms`, `.insert_count`, `.insert_total_ms` |
+
+### Store wait parts
+
+Only for a build that serves `dispatch_rooms.hold_ms`, Dispatch's store hold:
+each part of a browser update's wait for its store, as the window's difference of five
+histograms whose buckets end at 1, 2, 5, 10, 20, 50, 100, 200, 500, 1,000, 2,000, 5,000 and
+10,000 ms. Each cell is p50 / p95 / p99, each the upper bound of the bucket it falls in
+(`> 10,000` past the last), then the count.
+
+| Column | What it counts |
+| --- | --- |
+| `queued` | Each stored update, from its classification to the start of the room append that stores it: the wait for the room's appender. |
+| `locked` | From that start, or its classification if later, to the answer of the append's opening pipeline: a room-appends connection, the document's advisory lock, begin and the gate's read. |
+| `committed` | From there to the commit's answer. |
+| `released` | Once per releaser wait that ends in a release, for the oldest held commit position it waited for: from the last commit of that position's updates that the room's own append stamped to the end of the wait. The positions let go with it add none, and a wait whose updates a joined writer stored, so carrying no stamp, adds none. The hold's own lag. |
+| `held` | Once per held commit position let go, from the offer of its first message to its release: the whole wait that position saw. The messages offered at one position share one wait, so a position counts once, however many messages and sockets it held. |
+
+### Hold check
+
+The store hold's delivery judgments, for each step with editors.
+Five floors keep a judgment from passing without making a measured failure UNKNOWN: a step whose
+editors sent under 90% of their target rate (every judgment), judgment 2 under 1,000 paired
+markers, judgment 3 with no store wait measured, judgments 2 and 3 with a marker the probe never
+found whose delivery cannot be told (Marker deliveries, Editors, above), or that a summary written
+before deliveries were recorded gives no delivery, and judgments 2 and 3 on a summary.json written
+before stats held a p95 (`p95 not recorded`, `delivery p95 not recorded`; the tables show such a
+p95 as `-`, never 0). Under a floor, a judgment that would pass is `UNKNOWN`, naming the floor,
+and one that fails on what was measured is `FAIL`; a step short of the rate ends its `FAIL` cells
+with the share sent. A marker the probe never found that an editor received fails judgments 2 and
+3, naming the count delivered and never stored. A marker
+neither found nor delivered measures no delivery beyond the store and floors nothing; the cell
+counts it after the verdict, as `PASS (27 / 53 (1,389)), 1 marker neither stored nor delivered`.
+A judgment with nothing measured is `UNKNOWN`. Which step each judgment binds at is the
+measurement's (10x for 1 and 2, 5x for 3), not the table's.
+
+| Column | Judgment | Source |
+| --- | --- | --- |
+| `editors sent of target` | - | `editors.sent_per_s` / `editors.target_per_s` |
+| `1: hold's own part p95 ≤ 50, p99 ≤ 200 ms` | The `released` part's p95 at most 50 ms and its p99 at most 200 ms, each by its bucket's upper bound. `UNKNOWN` on a build that serves no parts, or with no held message. | `rooms.batches.hold_ms.released` |
+| `2: delivery − own store wait p95 ≤ 50, p99 ≤ 200 ms` | Delivery beyond the store (Editors, above): p95 at most 50 ms and p99 at most 200 ms; the cell ends with the paired markers. Under 1,000 paired markers, or with a marker the probe never found whose delivery cannot be told, a pass is `UNKNOWN`, naming the floor, and a failure is `FAIL`; with no paired marker it is `UNKNOWN`. A marker never found that an editor received is `FAIL`. Markers neither found nor delivered are counted after the verdict. `editors.marker_pairs` keeps each paired marker's store wait and deliveries. | `editors.delivery_over_store_ms`, `editors.paired_markers`, `editors.markers_found`, `editors.markers`, `editors.markers_delivered_not_found`, `editors.markers_delivery_unknown_not_found`, `editors.markers_neither_stored_nor_delivered` |
+| `3: delivery p95 ≤ 500 ms, p99 ≤ 2 s, longest store wait < 10 s` | Relay p95 at most 500 ms and p99 at most 2 s, and the longest durable latency under 10 s. With no relay latency measured, a longest store wait at or over 10 s is `FAIL` and anything else `UNKNOWN`. When the probe found no marker, failing relay limits are `FAIL` and passing ones `UNKNOWN`. When it found some but not all, the markers it did not find are read as in judgment 2: one an editor received is `FAIL`, one whose delivery cannot be told floors a pass to `UNKNOWN`, and one neither found nor delivered is counted after the verdict. | `editors.relay_ms`, `editors.durable_ms.max`, `editors.markers_found`, `editors.markers`, and the three counts of judgment 2 |
 
 ### Requests by route
 
@@ -4743,19 +4831,10 @@ its cores and working set from `cgroup.json`. It also holds:
 
 ### An image for a commit
 
-`up` resolves `--dispatch-commit` to `ghcr.io/cybermonklabs/legion/envoy:<full sha>` by digest. A main
-commit that touches the image's inputs (`packages/envoy` among them) gets its image on push. A
-branch head gets one from:
-
-```bash
-gh workflow run release-envoy-listener.yaml --ref <branch>
-```
-
-That run builds and smoke-tests the branch head's images, pushes nothing itself and releases nothing
-off main. Once it ends green, `.github/workflows/image-candidate.yaml` pushes its image as
-`envoy:<sha>`, a few minutes later; the image carries no attestation. `up` refuses a commit with no
-image before it creates anything. It names the commit and the newest first-parent ancestor on main
-that has an image.
+`up --dispatch-commit` resolves `ghcr.io/cybermonklabs/legion/envoy:<full sha>` by digest.
+If that production tag is missing, it tries `envoy:test-<full sha>`.
+To publish a branch image for a test, run `gh workflow run image-candidate-build.yaml --ref <branch>` on a branch other than `main`, then wait for its `Image Candidate` publisher.
+If neither tag is available, `up` refuses before creating resources and names the newest first-parent ancestor on `main` with an image.
 
 ### Clean up after a killed run
 
@@ -5303,6 +5382,10 @@ leaves half:
   - no delivery latency from commit when its database has the trigger but
     `track_commit_timestamp` is off: `commit_times_missing` counts those events, and the
     committed counts, receipts and the other latencies stay,
+  - no editors' durable latency, store waits or paired markers when its database has
+    `track_commit_timestamp` off or lacks `commit-trigger.sql`'s `doc_updates` trigger: the durable
+    probe does not start, `editors.durable_note` names what is missing, and the Hold check reads
+    judgments 2 and 3 `UNKNOWN`, or `FAIL` on failing delivery limits, never `PASS`,
   - no reset per step. `cluster.sh` resets its copy before each step (Running on a cluster copy,
     above).
 - `cluster.sh` runs the 10-minute steps, the hour with its trend, and INFRA-639's replay of

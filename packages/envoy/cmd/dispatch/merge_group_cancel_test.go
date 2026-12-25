@@ -21,8 +21,8 @@ import (
 func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 	t.Parallel()
 	run := startGroupCancelRun(t, true, groupCancelProcesses...)
-	if store.LeasePoolSize != 38 || store.ConnectionsPerProcess != 130 {
-		t.Errorf("store.LeasePoolSize = %d and store.ConnectionsPerProcess = %d, want 38 and 130: the cancel's worker takes no lease",
+	if store.LeasePoolSize != 46 || store.ConnectionsPerProcess != 138 {
+		t.Errorf("store.LeasePoolSize = %d and store.ConnectionsPerProcess = %d, want 46 and 138: the cancel's worker takes no lease",
 			store.LeasePoolSize, store.ConnectionsPerProcess)
 	}
 	for _, name := range groupCancelProcesses {
@@ -300,7 +300,7 @@ func TestMergeGroupCancelOffWithoutThePrimaryAppKey(t *testing.T) {
 	if started := groupCancelLines(output, "dispatch: merge group cancel on"); len(started) != 0 {
 		t.Errorf("the process logged the cancel's start without the primary App key: %v", started)
 	}
-	holdNames := []string{"delivery-intake-" + bus.DispatchCIDurable, "delivery-intake-" + bus.DispatchDeliveryDurable, "delivery-intake-" + bus.DispatchJobDurable}
+	holdNames := []string{"delivery-intake-" + bus.DispatchCICopiesPosition, "delivery-intake-" + bus.DispatchDeliveryDurable, "delivery-intake-" + bus.DispatchJobDurable}
 	held := testwait.Until(t, "the process to take the CI intake's hold", func() (withOutput[[]string], bool) {
 		var names []string
 		if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(name order by name), '{}') from duty_holds where expires_at > now() and name = any($1)`,

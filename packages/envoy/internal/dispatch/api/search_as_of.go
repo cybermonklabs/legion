@@ -171,7 +171,8 @@ func searchAsOfKeywordLegs(cut string, ranksFirst bool, kinds searchKinds) strin
          true, ` + rank + `
     from q, unnest(q.own_keys) as named(key), issues i, text_versions v
    where i.key = named.key and v.kind = 'issue' and v.id = i.key and ` + searchOneProject.ofReadable("i.project_key") +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince)
+		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince) + `
+     and ` + searchNamedKeyMeets(`v.search @@ q.tsq`)
 	legs := joinKeywordSearchArms(kinds, [...]string{issue, "\n" + searchAsOfDocumentLegs(cut), posts[0], posts[1], posts[2]})
 	if ranksFirst && kinds&asOfPostKinds != asOfPostKinds {
 		legs = "select * from (" + legs + ") kept\n  union all\n" + searchAsOfBoundedTail

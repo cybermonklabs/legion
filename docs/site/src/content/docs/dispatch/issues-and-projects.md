@@ -59,6 +59,28 @@ Triage → Icebox → Backlog → Todo → In progress → Testing → Needs rev
 An open issue's **Status** menu offers every status except Done. **Close issue** is the way into
 Done, and a closed issue offers **Reopen**, which puts it back in Backlog.
 
+If an issue has a merged pull request, Dispatch closes it only when every check in its Verification
+document passes, including checks that run after the merge. Dispatch reads each check at the same
+head as `dispatch results --issue <KEY>`. An issue with no merged pull request or no Verification
+document closes as before.
+
+A refused close leaves the issue open, including on a dry run. `409 ISSUE_CHECKS_NOT_PASSING` lists
+the first ten checks that do not pass and the number of any others. If every non-passing check
+is one Dispatch could not read, it returns `503 ISSUE_CHECKS_UNREADABLE` with the same list and
+asks you to retry. Both refusals give the results command, which shows every check. Close the
+issue when all checks pass, or edit the Verification document to remove a check that no longer
+applies.
+
+Dispatch checks every issue in a close that includes children before changing any status.
+If saving pending document edits changes a check, Dispatch checks it again. Those versions
+stay saved even if the recheck refuses the close. Retry `503 ISSUE_CHECKS_CHANGED`, which
+means the inputs changed while Dispatch read them. If a close would also change the set of
+pull requests it checks, save the links, repository, or parent separately, then close the issue.
+
+A status-change dry run to Done accepts proposed `external_links`, `repo`, and `parent` values.
+Dispatch uses them to check the basis for the close without saving them or anything it discovers.
+Those fields are valid only on a status-change request to Done with `dry_run: true`.
+
 A closed issue still takes comments and messages, from people and agents: a comment, a reply, a
 reply on an ask, a comment on a quote of one of its documents, and a message to an agent all post,
 and a mentioned agent is still told and can answer. Everything else waits for **Reopen**: a new
@@ -187,9 +209,9 @@ Dropping a card in Done closes the issue. Moving it out of Done reopens it.
 Icebox and Done start folded, with their issue counts visible. They still take drops.
 **Show Icebox and Done** opens their cards, and Dispatch remembers that choice.
 
-The Board loads the cards of a visible column up to 50 at a time. Scroll to the end or use
-**Load more** to see the next cards. When priority lanes are shown, each cell loads its own
-cards. A column or cell outside the view shows its count until you reach it.
+The Board loads the first 50 cards of every open column at once, whether or not the column is in
+view. Scroll to the end of a column or use **Load more** to see its next cards. When priority
+lanes are shown, each cell loads its own cards. A folded column loads only its count.
 
 A card with an open child stays in place while Dispatch checks a drop into Done. When an open
 issue blocks the close, the Board asks the same question as the issue page (see
@@ -260,8 +282,9 @@ assignee, or on the project's default assignee while nobody holds the issue. Eve
 default, so every ask reaches somebody.
 Change the issue's assignee from its header. A full member can pick **Unassigned** or someone
 who has signed in. For a limited member, the API accepts themselves, the project owner, or
-someone who has written or acted in that project. The web picker does not list people for
-limited members. An invitation alone does not make someone assignable.
+someone who wrote, acted, or was named on an item the member can read in that project.
+The web picker does not list people for limited members. An invitation alone does not make
+someone assignable.
 An issue created without an assignee takes the person its token acts for, else its
 parent's assignee in the same project, else its project's default. An API create with
 `unassigned: true` leaves the issue unassigned. A person moves a project's default in
@@ -365,8 +388,19 @@ is down, and again at once when Dispatch is reachable again; while Dispatch keep
 change with an error, or the change keeps failing on its way while the rest of Dispatch answers,
 the tries spread out, up to 30 seconds apart; when Dispatch answers that it is too busy and says
 how long to leave it, the page waits exactly that, for a change and for what the page reads alike.
-A change Dispatch is slow to finish is waited
-for and made once, and an upload still going up is never cut off, however long a slow link takes.
+A change Dispatch is slow to finish is waited for and made once. A try that gets no answer and
+shows no progress for 15 seconds is given up and made again under the same name. For an upload,
+progress is the browser sending more of the file, or Dispatch saying it has received more of it:
+the browser counts a piece as sent once your computer holds it ready to go, megabytes ahead of a
+slow link, so Dispatch's count is what keeps a slow upload going. While an upload shows no other
+progress, the page asks Dispatch for that count every 3.75 seconds, and each time the count has
+grown, the 15 seconds start again from the moment the page asked the time before. So an upload is
+not given up while Dispatch receives more of it at least every 7.5 seconds, and one that stops
+reaching Dispatch is given up within 15 seconds of the last of it Dispatch received. Each Dispatch
+process keeps that count for the uploads it receives itself, so where more than one Dispatch
+process serves the page, a slow upload can still be given up and tried again while it is going
+up. An upload through the `dispatch` command is kept going by Dispatch's count the same way, on a
+bound of 20 seconds, and must still finish within the command's 60-second limit on every call.
 
 A corner of the screen accounts for the ones still out: **Saving 2 changes…**, and once one has
 gone 30 seconds unconfirmed, **Dispatch has not confirmed 2 changes — still trying**, with **Stop
@@ -440,6 +474,8 @@ stop working at once.
   check's words moved after the result was recorded. Adding, changing or removing only the check's
   `branches` does not move its words.
   A retracted result shows as retracted with its reason, and counts as no evidence.
+  If the project requires approval and Verification has an approved version, the list uses the latest approved version. Checks in a later draft count only after approval.
+  These same answers decide whether an issue with merged work can [close](#statuses).
 
   The results routes and the check-state settler compare the check's words in the same way. If
   neither the result's digest nor its version matches and Dispatch has no record of the earlier

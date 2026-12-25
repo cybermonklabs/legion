@@ -38,12 +38,8 @@ func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.C
 	return id, call.failure(err)
 }
 
-// checksScope is the scope the check-write budget holds the merge-bot check's writes under: no
-// installation of Dispatch's own App shares it, since another App's token posts them.
 const checksScope = "broker:" + brokertokens.GITHUB_DISPATCH_CHECKS
 
-// checksWrite is a check write's call, carrying GITHUB_DISPATCH_CHECKS's grant, once the
-// check-write budget has room for it.
 func (w LandWrites) checksWrite(ctx context.Context, repo string) (grantCall, error) {
 	call, err := w.write(ctx, repo, brokertokens.GITHUB_DISPATCH_CHECKS)
 	if err != nil {
@@ -61,12 +57,12 @@ func (w LandWrites) checksWrite(ctx context.Context, repo string) (grantCall, er
 
 // SquashMerge merges through the merge API with the land profile, which holds the Contents: write
 // GitHub's permission table names for it, taking the grant PrepareMerge took where ctx carries it.
-func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, head string, workflows bool) (string, error) {
+func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error) {
 	call, err := w.mergeCall(ctx, repo, workflows)
 	if err != nil {
 		return "", err
 	}
-	commit, err := w.client.SquashMergePullRequest(call.ctx, call.grant.Placeholder, call.owner, call.name, number, head)
+	commit, err := w.client.SquashMergePullRequest(call.ctx, call.grant.Placeholder, call.owner, call.name, number, head, message)
 	return commit, call.mergeFailure(err)
 }
 
@@ -84,10 +80,6 @@ func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head s
 	return request, call.mergeFailure(err)
 }
 
-// notSent is whether err, a call's error, says the call never reached GitHub: the airlock proxy's
-// 407 or other refusal, at the CONNECT (the broker transport's *brokertokens.TunnelRefused) or
-// inside an open tunnel when the grant has ended, or a connection to GitHub or to the proxy refused
-// before the request was sent (a dial, or a proxy connect, that failed).
 func notSent(err error) bool {
 	var status *githubapp.StatusError
 	if errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired {
@@ -115,16 +107,11 @@ func (w LandWrites) StackMerge(ctx context.Context, repo string, top int, reques
 	case mergebot.StackMergeMerged, mergebot.StackMergeFailed:
 		return mergebot.StackMerge{Status: state.Status, Message: state.Message, Commit: state.SHA}, nil
 	}
-	// Any other answer, enqueued among them, is no result yet: the bot sends no merge_action, so
-	// GitHub's queue holds no request of its.
 	return mergebot.StackMerge{Status: mergebot.StackMergePending, Message: state.Message}, nil
 }
 
-// preparedMergeKey is the context key of a merge call's grant taken ahead of the call
-// (PrepareMerge).
 type preparedMergeKey struct{}
 
-// preparedMerge is the call of repo's next merge, with profile's grant.
 type preparedMerge struct {
 	repo, profile string
 	call          grantCall
@@ -142,8 +129,6 @@ func (w LandWrites) PrepareMerge(ctx context.Context, repo string, workflows boo
 	return context.WithValue(ctx, preparedMergeKey{}, preparedMerge{repo: repo, profile: profile, call: call}), nil
 }
 
-// mergeCall is a merge call to repo with the land profile workflows chooses: the one ctx carries
-// for repo and that profile (PrepareMerge), else one whose grant is taken now.
 func (w LandWrites) mergeCall(ctx context.Context, repo string, workflows bool) (grantCall, error) {
 	profile := landProfile(workflows)
 	if prepared, ok := ctx.Value(preparedMergeKey{}).(preparedMerge); ok && prepared.repo == repo && prepared.profile == profile {
@@ -157,7 +142,6 @@ func (w LandWrites) mergeCall(ctx context.Context, repo string, workflows bool) 
 	return w.write(ctx, repo, profile)
 }
 
-// landProfile is the merge's profile: the workflows one for a unit that changes a workflow file.
 func landProfile(workflows bool) string {
 	if workflows {
 		return brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS
@@ -165,9 +149,6 @@ func landProfile(workflows bool) string {
 	return brokertokens.GITHUB_MERGE_BOT_LAND
 }
 
-// grantCall is one land write's call: its context, which carries the grant
-// (brokertokens.WithGrant), the repository's owner and name, and the grant, whose placeholder the
-// call carries as its token, and whose credentials no error of the call may print.
 type grantCall struct {
 	ctx         context.Context
 	owner, name string
@@ -186,7 +167,6 @@ func (w LandWrites) write(ctx context.Context, repo, profile string) (grantCall,
 	return grantCall{ctx: ctx, owner: owner, name: name, grant: grant}, nil
 }
 
-// failure is err, an error of the call, as a grantCallError, nil for nil.
 func (c grantCall) failure(err error) error {
 	if err == nil {
 		return nil
@@ -201,13 +181,6 @@ func (c grantCall) failure(err error) error {
 	return grantCallError{message: c.grant.Redact(err.Error()), end: end}
 }
 
-// mergeFailure is err, an error of a merge call, as the landing reads it: GitHub's answer of a 4xx
-// status is a refusal that merged nothing (mergebot.MergeRefusal), its reason GitHub's body with
-// the credentials taken out before the body is cut. A rate limit, a 5xx, a timeout, an answer that
-// names no merge, and a 407, which the airlock proxy answers inside an open tunnel when the grant it
-// was opened with has ended and which never reached GitHub, leave the merge's outcome unknown
-// (failure): a later step merges again, once the broker has released a new grant. MergeStack reads
-// a 407 as a call never sent (notSent) before it comes here.
 func (c grantCall) mergeFailure(err error) error {
 	var status *githubapp.StatusError
 	if _, limited := githubapp.AsRateLimit(err); err != nil && !limited && errors.As(err, &status) &&
@@ -218,9 +191,6 @@ func (c grantCall) mergeFailure(err error) error {
 	return c.failure(err)
 }
 
-// grantCallError is a land write's error with its grant's credentials taken out of its text. It
-// keeps no error it stands for, whose text could still hold one, and only a context end of it,
-// which errors.Is finds: a caller reads nothing else of a land write's error.
 type grantCallError struct {
 	message string
 	end     error

@@ -22,9 +22,10 @@ import (
 type routeAuth string
 
 const (
-	authPublic routeAuth = "public"
-	authAny    routeAuth = "any"
-	authBearer routeAuth = "bearer"
+	authPublic  routeAuth = "public"
+	authAny     routeAuth = "any"
+	authBearer  routeAuth = "bearer"
+	authBrowser routeAuth = "browser"
 	// authSignIn requires the person's current sign-in, not a personal agent token,
 	// even when the token has every scope the route names.
 	authSignIn routeAuth = "sign-in"
@@ -136,6 +137,8 @@ type routeDecl struct {
 	TestHook bool
 
 	WriteClass writeScope
+
+	WritesContent bool
 
 	ID *idRoute
 

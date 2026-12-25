@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 const (
@@ -44,9 +46,9 @@ func taskBlock(id, steps string) dispatch.DocumentBlock {
 	return dispatch.DocumentBlock{ID: id, Type: plan.TaskBlockType, Attributes: attributes, Text: "Do the change."}
 }
 
-func planHarness(t *testing.T) (*harness, *factRecorder, *statusRecorder) {
+func planHarness(t *testing.T, adjust ...func(*Options)) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
-	h, facts, statuses := newArchitectHarness(t, nil, nil)
+	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, adjust...)
 	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 	statuses.documents = map[string]string{planDoc: "LEGION-208", childDoc: "LEGION-209"}
 	statuses.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 9}, childDoc: {State: "none", LatestVersion: 3}}
@@ -212,6 +214,7 @@ func roleBlock(name string, typ plan.Type) dispatch.DocumentBlock {
 }
 
 func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
+	t.Parallel()
 	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of the issue's plan that reports pass or fail needs none. This release of Legion does not carry it out yet."}
 	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither Legion, the plan nor the repository's .legion/roles defines."}
 	legions := plan.Deployment{Roles: plan.BuiltinRoles()}
@@ -255,6 +258,7 @@ func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
 var fuzzer = plan.PlanRole{Name: "fuzzer", Type: plan.TypeTesting, Model: "fuzz-model", Prompt: "# Fuzzer\n\nFuzz the parser.\n"}
 
 func TestFilePinnedKeepsOnlyRepositoryRoles(t *testing.T) {
+	t.Parallel()
 	storedCritic := plan.PlanRole{Name: "critic", Type: plan.TypeTesting, Prompt: "Stored critic"}
 	recorded := []plan.PlanRole{storedCritic, fuzzer}
 	blocks := []plan.PlanRole{{Name: "critic", Type: plan.TypeTesting, Prompt: "Block critic"}}
@@ -271,6 +275,7 @@ type repositoryRolesRead struct {
 type rolesReader = func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 
 func TestRegisterPlanTakesARoleARepositorysFileDefines(t *testing.T) {
+	t.Parallel()
 	undefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role fuzzer, which neither Legion, the plan nor the repository's .legion/roles defines."}
 	answering := func(roles []plan.PlanRole, refused map[string]plan.Refusal, err error) rolesReader {
 		return func(context.Context, string, []string) ([]plan.PlanRole, map[string]plan.Refusal, error) {
@@ -550,7 +555,10 @@ func servedVersion(t *testing.T, name string, status int, artifactID string) (di
 
 func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
 	t.Parallel()
-	h, facts, statuses := planHarness(t)
+	var logs testlog.Buffer
+	h, facts, statuses := planHarness(t, func(opts *Options) {
+		opts.Log = slog.New(slog.NewJSONHandler(&logs, redact.HandlerOptions(nil)))
+	})
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	statuses.givePlan(planDoc, 1, taskBlock("a", "Implementer!"))
 	statuses.givePlan(planDoc, 2, dispatch.DocumentBlock{ID: "note", Type: "callout", Attributes: map[string]string{}, Text: "No task here."})
@@ -565,16 +573,47 @@ func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "PLAN_UNREADABLE",
 		"Dispatch gave version 1 of "+planDoc+" without its blocks, so Legion cannot read a plan from it: that Dispatch predates the plan's blocks. "+
 			"Nothing was recorded; give the plan again once Dispatch is upgraded")
-	statuses.planErr = errors.New("connection reset")
-	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED",
-		"Dispatch read of "+planDoc+" at version 1 failed; retry register_plan")
+	assertReadFailure := func(cause string) {
+		t.Helper()
+		before := logs.Len()
+		refusal := refused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED")
+		for _, part := range []string{planDoc + " at version 1", cause} {
+			if !strings.Contains(refusal, part) {
+				t.Errorf("the refusal %q does not name %q", refusal, part)
+			}
+		}
+		logged := logs.String()[before:]
+		for _, part := range []string{cause, `"artifact":"` + planDoc + `"`, `"version":1`} {
+			if !strings.Contains(logged, part) {
+				t.Errorf("the log %q does not name %q", logged, part)
+			}
+		}
+		if strings.Contains(refusal, "fixture-password") || strings.Contains(logged, "fixture-password") {
+			t.Error("the Dispatch read failure exposed URL credentials")
+		}
+	}
+	statuses.planErr = fmt.Errorf("GET https://fixture-user:fixture-password@example.test/version: %w", context.DeadlineExceeded)
+	assertReadFailure("context deadline exceeded")
 	if _, statuses.planErr = servedVersion(t, "older-build-newer-content.json", http.StatusConflict, planDoc); statuses.planErr == nil {
 		t.Fatal("the real client read the older build's refusal as a version")
 	}
-	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED",
-		"Dispatch read of "+planDoc+" at version 1 failed; retry register_plan")
+	assertReadFailure("DOC_NEWER_CONTENT")
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("unreadable documents recorded %#v, want nothing", got)
+	}
+	statuses.planErr = nil
+	statuses.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"))
+	retried := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1)
+	if retried.Code != http.StatusOK {
+		t.Fatalf("registration after Dispatch recovered answered %d: %s", retried.Code, retried.Body)
+	}
+	var answer PlanRegisterResponse
+	decodeInto(t, retried, &answer)
+	if answer.Plan.Version != 1 || len(answer.Plan.Tasks) != 1 || answer.Plan.Tasks[0].ID != "a" {
+		t.Fatalf("registration after Dispatch recovered answered %+v, want version 1 with task a", answer)
+	}
+	if got := facts.recorded(); len(got) != 1 {
+		t.Fatalf("registration after Dispatch recovered recorded %d facts, want one", len(got))
 	}
 }
 
@@ -744,6 +783,33 @@ func TestARegisteredPlanStoresItsNeedsAsTaskIds(t *testing.T) {
 	}
 	if !slices.Equal(needs, []string{"a", "c"}) {
 		t.Fatalf("plan_tasks.needs of d = %q, want {a,c}: each need stored as the id of the task it names", needs)
+	}
+}
+
+func TestRegisterPlanRequiresPreparationBeforeADependentReviewer(t *testing.T) {
+	w := newPlanWorld(t, true)
+	w.givesWithSlug()
+	const child = "LEGION-209"
+	upstream := taskBlock("a", "implementer reviewer")
+	w.h.handoffs.givePlan(childDoc, 1, upstream)
+	if got := w.registeredAdded(t, w.root, 1); !slices.Equal(got, []string{"a"}) {
+		t.Fatalf("first version added %v, want just a", got)
+	}
+	w.h.handoffs.givePlan(childDoc, 2, upstream, needing(taskBlock("b", "reviewer"), childRef("a")))
+	answer := registerPlan(w.h, w.root.grant(t), child, childDoc, 2)
+	if answer.Code != http.StatusConflict {
+		t.Errorf("register reviewer without preparation = %d %s, want PLAN_REFUSED (409)", answer.Code, answer.Body)
+	} else {
+		var refusal PlanRefusal
+		decodeInto(t, answer, &refusal)
+		if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "b" ||
+			!strings.Contains(refusal.Reasons[0].Reason, "implementer") {
+			t.Errorf("register reviewer without preparation = %+v, want refusal naming b's missing implementer", refusal)
+		}
+	}
+	w.h.handoffs.givePlan(childDoc, 3, upstream, needing(taskBlock("b", "implementer reviewer"), childRef("a")))
+	if got := w.registeredAdded(t, w.root, 3); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("prepared version added %v, want just b (the refused version recorded nothing)", got)
 	}
 }
 
@@ -1236,7 +1302,6 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestRegisterPlanRefusesAJoinUntilJoinsAreEnabled(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {

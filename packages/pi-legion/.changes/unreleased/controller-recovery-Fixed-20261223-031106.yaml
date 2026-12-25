@@ -1,0 +1,5 @@
+kind: Fixed
+body: The controller's stall watchdog stops at cancellation instead of ending the controller process. The plugin no longer adds Dispatch's open or closed records to the controller's model requests.
+time: 2026-12-23T03:11:06Z
+custom:
+    Issue: INFRA-3570

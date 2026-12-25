@@ -94,7 +94,6 @@ async function boxOf(
   y: number;
 }> {
   await expect(locator, `${what} is not drawn`).toBeVisible();
-  // The wait above drew the element, and a drawn element has a box, so the box is there.
   const box = await locator.boundingBox();
   if (box === null) throw new Error(`${what} draws no box`);
   return box;
@@ -311,14 +310,10 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
         await assertPageFits(page);
         await assertWhole(filterRow(page));
         await assertNoSidewaysScroll(filterRow(page), `the view row at ${width} px`);
-        // The shell draws the rail from a width query, whose render the load or the resize above
-        // waited out, so one count says whether this width has the rail.
         if ((await iconRail(page).count()) > 0) {
           await assertWhole(iconRail(page));
           await assertNoSidewaysScroll(iconRail(page), `the rail at ${width} px`);
         }
-        // The page draws the Contents pane from a width query, whose render the load or the
-        // resize above waited out, so one count says whether this width has it.
         if ((await contentsPane(page).count()) > 0) {
           await assertNoSidewaysScroll(contentsPane(page), `the pane at ${width} px`);
         }
@@ -331,8 +326,6 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
           await closeDetails(page);
         }
       }
-      // The view row draws the Outline control from a width query, whose render the load or the
-      // resize above waited out, so one count says whether this width has it.
       if ((await outlineControl(page).count()) > 0) {
         await outlineControl(page).click();
         await assertNoSidewaysScroll(outlineSheet(page), `the Outline sheet at ${width} px`);
@@ -552,8 +545,6 @@ test("the controls are toggles with an address each, and the t chords reach them
       }
       const named = filterRow(page).locator("button:visible");
       for (let at = 0; at < (await named.count()); at += 1) {
-        // The count above found this control drawn, and its words are the ones its render wrote,
-        // so one read says whether it shows any words.
         const words = await named.nth(at).evaluate((control: HTMLElement) => {
           let text = control.innerText;
           for (const hidden of control.querySelectorAll<HTMLElement>('[aria-hidden="true"]')) {

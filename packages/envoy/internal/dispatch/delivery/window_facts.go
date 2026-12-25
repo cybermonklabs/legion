@@ -102,6 +102,7 @@ type WindowFacts struct {
 	MergeableReadAt       time.Time
 	ReviewDecision        string
 	Labels                []string
+	GitHubReadiness       *mergewindow.GitHubReadiness
 	approvalCheck         *windowApprovalCheckRead
 	approvalCheckAnswered int64
 	checkRuns             []cievents.RunRef
@@ -146,6 +147,7 @@ type WindowRepository struct {
 	ReviewsRead                  bool
 	Private                      bool
 	ReadAt                       time.Time
+	GitHubReadinessCompleteAt    *time.Time
 }
 
 // WindowPullRequest is one open pull request as the window reads it: its head row, read whole in
@@ -547,8 +549,12 @@ func windowBaseLockKey(repo string) string {
 	return "merge_window_base:" + repo
 }
 
+func lockWindowBase(ctx context.Context, q store.LockWaiter, repo string) error {
+	return store.ExecLockWait(ctx, q, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, windowBaseLockKey(repo))
+}
+
 func markWindowBaseForcePush(ctx context.Context, db windowDB, e windowEnvelope, branch string) (bool, error) {
-	if _, err := db.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, windowBaseLockKey(e.repo)); err != nil {
+	if err := lockWindowBase(ctx, db, e.repo); err != nil {
 		return false, err
 	}
 	var wrote bool
@@ -623,12 +629,12 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	err := q.QueryRow(ctx, `
 		select repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
-			required_reviewers, reviews_read, coalesce(private, false)
+			required_reviewers, reviews_read, coalesce(private, false), github_readiness_complete_at
 		from merge_window_repositories where repo = $1`, repo).
 		Scan(&repository.Repo, &repository.DefaultBranch, &repository.BaseSHA, &repository.RequiredChecks, &repository.ReadAt,
 			&repository.Rules.CheckApps, &mergeQueue,
 			&repository.Reviews.Approvals, &repository.Reviews.CodeOwners, &repository.Reviews.LastPushApproval, &repository.Reviews.ThreadResolution,
-			&repository.Reviews.RequiredReviewers, &repository.ReviewsRead, &repository.Private)
+			&repository.Reviews.RequiredReviewers, &repository.ReviewsRead, &repository.Private, &repository.GitHubReadinessCompleteAt)
 	repository.Rules.Read, repository.Rules.MergeQueue = mergeQueue != nil, mergeQueue != nil && *mergeQueue
 	switch {
 	case err == nil:
@@ -804,7 +810,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
 			&checksHead, &settlement, &checksUnread, &f.EventCIEvidence, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
-			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision, &f.Labels); err != nil {
+			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision, &f.Labels, &f.GitHubReadiness); err != nil {
 			return p, err
 		}
 		if factsHead == nil {
@@ -942,7 +948,12 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			f.approval_check_conclusion, f.approval_check_completed_at,
 			coalesce(f.approval_check_answered, 0),
 			case when f.review_decision_head = h.head_sha then coalesce(f.review_decision, '') else '' end,
-			f.labels
+			f.labels,
+			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref then
+				case when w.default_branch = h.base_ref and f.github_readiness->>'base' is distinct from w.base_sha
+					then f.github_readiness || jsonb_build_object('conflict', 'UNKNOWN', 'merge_checks', null)
+					else f.github_readiness end
+			end
 		from pull_request_heads h
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 		left join merge_window_repositories w on w.repo = f.repo

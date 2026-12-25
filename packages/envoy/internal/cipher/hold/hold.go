@@ -8,10 +8,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -43,6 +43,9 @@ type Config struct {
 	Now             func() time.Time
 	Clock           clock.Clock
 	RequireDeadline bool
+	// AskTimeout replaces askTimeout when positive, for a test of a bound behind the ask that must
+	// not wait the ask out; no deployment sets it.
+	AskTimeout time.Duration
 }
 
 type Gate struct {
@@ -52,6 +55,7 @@ type Gate struct {
 	now             func() time.Time
 	clock           clock.Clock
 	requireDeadline bool
+	askTimeout      time.Duration
 
 	mu            sync.Mutex
 	warned        map[string]time.Time
@@ -61,7 +65,7 @@ type Gate struct {
 
 func New(cfg Config) *Gate {
 	g := &Gate{
-		access: cfg.Access, log: cfg.Log, now: cfg.Now, clock: cfg.Clock, requireDeadline: cfg.RequireDeadline,
+		access: cfg.Access, log: cfg.Log, now: cfg.Now, clock: cfg.Clock, requireDeadline: cfg.RequireDeadline, askTimeout: cfg.AskTimeout,
 		warned: map[string]time.Time{},
 	}
 	if g.log == nil {
@@ -72,6 +76,9 @@ func New(cfg Config) *Gate {
 	}
 	if g.clock == nil {
 		g.clock = clock.Real()
+	}
+	if g.askTimeout <= 0 {
+		g.askTimeout = askTimeout
 	}
 	if cfg.Metrics != nil {
 		g.unchecked = cfg.Metrics.NewCounter("broker_hold_unchecked_total",
@@ -88,7 +95,7 @@ func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error)
 	if person == "" {
 		return time.Time{}, errors.New("hold: a person's hold is checked, and none was named")
 	}
-	bound := askTimeout
+	bound := g.askTimeout
 	if deadline, ok := ctx.Deadline(); ok {
 		if left := deadline.Sub(g.clock.Now()) - readReserve; left < bound {
 			bound = left

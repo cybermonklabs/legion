@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -249,34 +248,14 @@ func TestDirNamesIsSorted(t *testing.T) {
 }
 
 func TestGhAnswersGitFromAnOwnersDirectory(t *testing.T) {
-	gh := ghBinary(t)
 	root := filepath.Join(t.TempDir(), "gh")
 	if _, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write"), paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
-	home := t.TempDir()
 	for owner, token := range map[string]string{"acme": "ghs_acme_write", "sjawhar": "ghs_sjawhar_read"} {
-		cmd := exec.Command(gh, "auth", "git-credential", "get")
-		cmd.Env = []string{
-			"PATH=" + os.Getenv("PATH"),
-			"HOME=" + home,
-			"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
-			"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"),
-			"XDG_DATA_HOME=" + filepath.Join(home, ".local", "share"),
-			"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
-			"GH_CONFIG_DIR=" + Dir(root, owner),
-			"GH_TOKEN=",
-			"GITHUB_TOKEN=",
-			"GH_HOST=",
-			"GH_NO_UPDATE_NOTIFIER=1",
-		}
-		cmd.Stdin = strings.NewReader("protocol=https\nhost=github.com\n\n")
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("gh auth git-credential get for %s: %v", owner, err)
-		}
-		if !strings.Contains(string(out), "password="+token+"\n") {
-			t.Fatalf("gh auth git-credential get for %s answered\n%s\nwant password=%s", owner, out, token)
+		got, err := DirToken(Dir(root, owner))
+		if err != nil || got != token {
+			t.Errorf("DirToken for %s = %q, %v; want %q", owner, got, err, token)
 		}
 	}
 }

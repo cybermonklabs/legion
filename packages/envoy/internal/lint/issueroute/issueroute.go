@@ -1,24 +1,3 @@
-// Package issueroute holds the rule that only the PATCH of an issue changes its route on a
-// running server.
-//
-// What the order of a mention's copy behind an earlier event of its issue rests on when the
-// issue's route moves: every write of an issue's route appends an event of that issue in its
-// transaction. Appending it moves the issue's last_seq past the owed_seq of every earlier record,
-// so each earlier unpublished event holds every copy of a later comment until a batch that read
-// the move records it again, the new route among what it owes (owedAgain in
-// internal/dispatch/outbox). A route written with no event moves no last_seq, so an earlier
-// event's record recorded after the comment keeps naming the old route's session, and a later
-// comment's copy for the new one passes it.
-//
-// The PATCH of an issue is that one writer (Writer, internal/dispatch/api/issue_patch.go): it
-// builds its update from set("route", ...) and appends issue.updated in the same transaction. The
-// rule reads each statement of every non-test file of the module as package sqltext folds it, for
-// an update that sets the column or an insert or a copy that lists it (ColumnWrites), and each
-// call of a function named set whose first argument is the string "route": no statement may write
-// the column outside the offline evaluation seed. The seed inserts the initial route before
-// Dispatch starts, then writes and orders that issue's historical events in the same transaction.
-// fixtureimports checks that no server package imports the seed. Writer holds exactly one such
-// set call, which no other file holds. The rule does not read test files or non-Go files.
 package issueroute
 
 import (
@@ -35,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each write of an issue's route outside the PATCH of an issue.
 var Analyzer = &analysis.Analyzer{
 	Name:     "issueroute",
 	Doc:      "reports writes of an issue's route outside the PATCH's one set(\"route\", ...) call and the offline evaluation seed's one initial insert",
@@ -43,9 +21,6 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-// Writer is the one file of the module allowed to write an issue's route, by its path within
-// packages/envoy: the PATCH of an issue, which names the column through its own set("route", ...)
-// and appends issue.updated in the same transaction. It holds WriterSetCalls such calls.
 const (
 	Writer         = "internal/dispatch/api/issue_patch.go"
 	WriterSetCalls = 1
@@ -53,12 +28,6 @@ const (
 	seedMethod     = "seedWriter.writeIssues"
 )
 
-// ColumnWrites matches a statement, lower-cased with its whitespace collapsed (package sqltext),
-// that writes a column of Dispatch's issues table that columns names: an update that sets it, an
-// insert or a copy that lists it. columns is one column's name, or a group of names such as
-// (status|labels). The words of each pattern are apart by \s+, so its source folds to no write of
-// its own; on a folded statement, whose whitespace is one space, \s+ and \s? read one space as the
-// space between the words did.
 func ColumnWrites(columns string) []*regexp.Regexp {
 	return []*regexp.Regexp{
 		regexp.MustCompile(`\bupdate\s+(only\s+)?(public\.)?issues\b(\s+(as\s+)?\w+)?\s+set\b[^;]{0,400}?\b` + columns + `\s?=`),
