@@ -699,6 +699,28 @@ func newOutageRig(t *testing.T) *outageRig {
 	r := &outageRig{t: t, start0: time.Now(), database: storetest.Open(t), deliveries: map[string][]string{}, during: map[string]bool{},
 		base: time.Now().UTC().Truncate(time.Second).Add(-20 * time.Minute)}
 	r.databaseURL = databaseURLOf(t, r.database)
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		for _, q := range []string{
+			`select raw_stream, stream_epoch, raw_seq, receipt_seq, delivery_guid, kind, object_id, context, attempt, claimed_through, answered_through, recovery_checked from ci_receipt_debts order by raw_seq`,
+			`select a.*, exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect) held from applied_deliveries a where a.delivery_id in (select delivery_guid from ci_receipt_debts)`,
+			`select * from ci_event_parked where delivery in (select delivery_guid from ci_receipt_debts)`,
+			`select * from ci_event_held`,
+			`select delivery_guid, raw_seq from ci_receipt_uncovered`,
+			`select * from ci_loss_recovery`,
+			`select * from ci_event_gaps`,
+			`select * from ci_event_positions`,
+			`select * from ci_lane_controls`,
+		} {
+			var rows string
+			err := r.database.Pool.QueryRow(ctx, `select coalesce(json_agg(t), '[]')::text from (`+q+`) t`).Scan(&rows)
+			t.Logf("DIAG %s\n=> %s (%v)", q, rows, err)
+		}
+	})
 	cieventstest.ActivateLongAgo(t, r.database.Pool)
 	for _, statement := range outageLeaseAudit {
 		if _, err := r.database.Pool.Exec(testwait.Context(t), statement); err != nil {
