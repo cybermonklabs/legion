@@ -29,10 +29,10 @@ const CopiedLayout = "INFRA-7057 spec v24"
 // operator user that may do anything there. No import carries one store account's operations into
 // another.
 const (
-	MailboxesAccount     = "MAILBOXES"
-	NotificationsAccount = "NOTIFICATIONS"
-	PresenceAccount      = "PRESENCE"
-	StoreAccount         = "STORE"
+	MailboxesAccount     = topology.MailboxesAccount
+	NotificationsAccount = topology.NotificationsAccount
+	PresenceAccount      = topology.PresenceAccount
+	StoreAccount         = topology.StoreAccount
 )
 
 // StoreAccounts are the store accounts, in the order Accounts renders them.
@@ -42,14 +42,14 @@ var StoreAccounts = []string{MailboxesAccount, NotificationsAccount, PresenceAcc
 // their account's imports.
 const (
 	// FanoutAccount holds fan-out's users and no other identity.
-	FanoutAccount = "FANOUT"
+	FanoutAccount = topology.FanoutAccount
 	// RoleAccount holds the role-service stand-in.
-	RoleAccount = "ROLE"
+	RoleAccount = topology.RoleAccount
 	// ServingAccount holds the writer, which stands in for the services that store notifications,
 	// context records, presence and positions.
-	ServingAccount = "SERVING"
+	ServingAccount = topology.ServingAccount
 	// SessionAccount holds the session users.
-	SessionAccount = "SESSION"
+	SessionAccount = topology.SessionAccount
 )
 
 // placement is the store account of each stream that sits outside StoreAccount.
