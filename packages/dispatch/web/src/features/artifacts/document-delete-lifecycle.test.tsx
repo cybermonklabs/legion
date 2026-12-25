@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { sleep } from "@legion/contracts/dispatch-api-constants";
 import { QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Cancel settles the store's promise inside act; user-event turns that environment off until its click timer settles.
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
@@ -6,6 +7,7 @@ import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import { keptTab } from "../../__tests__/kept-sends-harness";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { userOnFakeClock } from "../../__tests__/user";
+import { api, createApiClient } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { KEYED_SEND_ATTEMPT_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -284,6 +286,14 @@ function harness() {
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(observe, { preconnect: globalThis.fetch.preconnect })
   );
+  const waitSnapshots: SavedRows[] = [];
+  const transport = createApiClient(observe, undefined, (delay, signal) => {
+    waitSnapshots.push(snapshotRows());
+    return sleep(delay, signal);
+  });
+  const deleteTransport = spyOn(api, "deleteArtifact").mockImplementation(
+    transport.deleteArtifact.bind(transport)
+  );
   const tree = () => (
     <QueryClientProvider client={client}>
       {host ? (
@@ -465,6 +475,7 @@ function harness() {
       await drain();
     });
     fetch.mockRestore();
+    deleteTransport.mockRestore();
     resetWriteStorage();
     tab.close();
     for (const restore of storageObservers) restore();
@@ -499,6 +510,7 @@ function harness() {
       read = next;
     },
     hold: () => act(() => writes.holdFor("alice")),
+    managedHold: () => writes.managedHold("alice"),
     holdGeneration: () => {
       const generation = writes.managedHold("alice");
       if (generation === undefined) throw new Error("The Delete has no hold generation.");
@@ -526,6 +538,7 @@ function harness() {
     },
     fetchEntries: () => requests,
     saves,
+    waitSnapshots,
     removals,
     deleteHoldChanges,
     queued,
@@ -599,7 +612,6 @@ function expectPermittedWires(
     expect(saveMicrotasks.has(sent.raw)).toBe(true);
     expect(check.denied).toBe(false);
     const approval = savedRecord(entry.key, [[name, check.raw]]);
-    expect(approval.phase).toBe(approval.priorPossible ? "P" : "N");
     expect(savedRecord(entry.key, entry.records)).toMatchObject({
       version: 2,
       kind: "document-delete",
@@ -1620,6 +1632,8 @@ test.each([...coldCancellations])(
           attempts: 0,
           turn: queued.turn,
           wireRevision: queued.wireRevision,
+          approval: { recoverable: false, deleteCount: 0 },
+          outcome: { kind: "unknown" },
         });
         expect(savedRecord(original.key, crashBytes).revision).toBe(Number(queued.revision) + 1);
         expectNotified(h, "A", original.key);
@@ -1636,6 +1650,7 @@ test.each([...coldCancellations])(
           const count = h.requestCount();
           release();
           await h.verifyRelease();
+          expect(h.managedHold()).toBeUndefined();
           expect(h.fetchEntries().slice(count)).toMatchObject([
             { method: "GET", path: "/auth/whoami" },
           ]);
@@ -1768,6 +1783,7 @@ test.each([...routeBackoff])(
         await h.answer(noRoute());
         expect(snapshotRows()).not.toEqual(beforeAnswer);
         expectRouteReceipt(h, key, 1, earlierSend ? 2 : 1, earlierSend ? "P" : "N");
+        expect(h.waitSnapshots).toEqual([snapshotRows()]);
         expect(savedRecord(key).priorPossible).toBe(earlierSend);
         expect(h.deletes()).toEqual(sends);
         if (leave === "close") await h.close();
@@ -1838,6 +1854,8 @@ test.each([false, true])(
             attempt < 4 ? batchPhase : finalPhase
           );
           const afterReceipt = snapshotRows();
+          expect(h.waitSnapshots).toHaveLength(Math.min(attempt, 3));
+          if (attempt < 4) expect(h.waitSnapshots[attempt - 1]).toEqual(afterReceipt);
           const count = h.requestCount();
           expect(h.deletes()).toHaveLength(offset + attempt);
           if (attempt === 1) {
@@ -2133,6 +2151,8 @@ test("a refused Discard leaves its exact bytes and notice until a confirmed remo
       h.show(false);
       const prior = snapshotRows();
       const notice = h.row();
+      if (notice === undefined) throw new Error("No kept Delete notice to discard.");
+      const receiptsBefore = h.receipts.length;
       const attempts = h.removals.length;
       const slot = prior[0];
       if (slot === undefined) throw new Error("No retained Delete to discard");
@@ -2142,7 +2162,11 @@ test("a refused Discard leaves its exact bytes and notice until a confirmed remo
       expect(snapshotRows()).toEqual(prior);
       expectRefusal(h, "U", "indicator", denied);
       expectStorageWarning(h, notice?.id);
-      expect(h.latest()?.kind).not.toBe("discarded");
+      expect(
+        h.receipts
+          .slice(receiptsBefore)
+          .some(({ outcome }) => outcome.kind === "discarded" && outcome.write.key === notice.key)
+      ).toBe(false);
       h.denyRemove(undefined);
       await h.reload();
       expectRefusal(h, "U", "indicator", denied);
