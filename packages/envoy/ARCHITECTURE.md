@@ -85,9 +85,24 @@ The three share one module, which pins their dependency versions, and one image;
   The outbox sends a batch only to nats-server 2.14 or later on a stream that allows fast batches, and one send at a time otherwise.
   An event whose form an earlier pass or holder recorded goes by a single publish, never in a batch: it may be in flight, and on a stream with more than one copy a fast batch counts as stored a message whose earlier copy the stream has not committed yet.
   Each topic send goes under the `Nats-Msg-Id` form recorded on its row at its first topic send, so a resend by any process or build is a repeat the stream drops.
-  The outbox sends on a NATS connection of its own whose replies come under `natsgrant.DispatchOutboxInbox`, outside `_INBOX.`, which only Dispatch's grant names: a fast batch takes any message on its inbox as the stream's answer, so no session may publish there.
-  From that inbox's first subscription until the server confirms it, and while the server refuses it, the outbox sends nothing and `/healthz` and `/readyz` answer 503, so a rollout whose grant lacks the row keeps the earlier release where the deployment starts the new one first.
-  No probe that restarts a process reads that state, and a lost or reconnecting connection changes neither status.
+
+- The outbox sends on a NATS connection of its own whose replies come under `natsgrant.DispatchOutboxInbox`, outside `_INBOX.`, which only Dispatch's grant names: a fast batch takes any message on its inbox as the stream's answer, so no session may publish there.
+  One type of `internal/bus`, `ReplyPath`, owns that connection, its inbox and the subscription that hears the stream's answers, and gives Dispatch named operations alone, never the connection or a subscription, so the outbox's sends and Dispatch's probes read one record of whether the server takes the inbox.
+  In each life of the connection, from a connect to the next disconnect, the subscription is `ReplyNotSubscribed` (no life, or a subscription not yet sent), `ReplyPending` (sent and not yet confirmed), `ReplyConfirmed` or `ReplyRefused`.
+  Across lives and connections the type keeps the last settled outcome, `ConfirmedOutcome` or `RefusedOutcome`, and none before the first settles.
+  The latest event decides, under the type's lock: a confirmation counts only for the send it answers and only while no refusal, resend or new life has come after that send, and an event of an earlier life or of a replaced connection changes nothing.
+  nats.go reports a refusal with no subscription id, on one callback queue for each connection, so the type counts a refusal in the life whose callbacks it falls between.
+  It knows a refusal by the subject the server's error names, never by the connection's last error, which a publish denial also sets.
+  It confirms on a probe of the whole inbox, which a grant admits only where it admits every reply subscription the outbox's sends take, so a grant narrower than the inbox fails at the probe and not at a later batch.
+  A refusal ends only with a new life: a server that withdraws the grant also drops nats.go's own reply subscriptions, which only a new life sends again, so once the grant admits the inbox again the type ends the connection and connects again.
+
+- Every send on the outbox's reply path asks its fence, `Connected()`, immediately before its write, and the fence is open only while the subscription is `ReplyConfirmed` in a life still current, so a grant withdrawn during a scan stops that scan's later sends, and after a reconnect nothing goes until the new life is confirmed.
+  The gating probes, `/healthz` and `/readyz`, read the last settled outcome through `Status()` and nothing else of the outbox: `ConfirmedOutcome` is ready and `RefusedOutcome` is not, and with nothing settled `ReplyPending` is not ready and every other state is.
+  So a lost or reconnecting connection leaves the probes on the last settled outcome: a NATS outage, after which every replica subscribes again at once, takes no confirmed replica out of service, as probes that followed the connection would take them all out at once.
+  A replica started while NATS is down has nothing settled and serves, and once NATS returns it is not ready until its first confirmation.
+  While NATS is up, a rollout whose grant does not admit the inbox keeps the earlier release where the deployment starts the new one first; during an outage a replica that cannot reach NATS has sent no subscription and serves, so the deploy order is the only guard then.
+  Health's body reports the current life's state beside whether the connection is up, and neither decides a status.
+  The one probe that restarts a process and reads the settled outcome is ECS's replacement of a task that fails its load balancer target group's check, on `aws:Dispatch` behind a `listener`; no other probe that restarts a process reads it.
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
 

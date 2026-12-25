@@ -18,30 +18,55 @@ body: |-
   no batch, since on a stream with more than one copy a fast batch counts as stored a message
   whose earlier copy the stream has not committed yet; after a take-over of the publisher hold
   that backlog goes one publish at a time. A denial during a batch stops it, so only the denied
-  event backs off, and a pass that stops records every answer a batch already gave. A scan that
-  stopped while a batch released its events for a new connection no longer loses the reconnect's
-  wake, which had left the outbox sending nothing until the next commit.
+  event backs off, and a pass that stops records every answer a batch gave before it stopped. A
+  scan that stopped while a batch released its events for a new connection no longer loses the
+  reconnect's wake, which had left the outbox sending nothing until the next commit.
 
   The outbox sends on a NATS connection of its own, `dispatch-outbox`, whose replies come under
   `_INBOX_envoy.dispatch.<machine id>.outbox`, which only Dispatch's grant subscribes to and no
   grant publishes to, so no session can answer a send in the stream's place. Dispatch now requires
   `ENVOY_MACHINE_ID` while NATS is on: the machine id of Dispatch's NATS grant, which
   `gcp:Dispatch` renders from the machine id it gives Dispatch's listener. Unset, or holding a
-  wildcard, a space or a control character, it refuses startup. From that inbox's first
-  subscription until the server confirms it, and while the server refuses it, `/healthz` answers
-  503 with `ok` false and `outbox_inbox_refused` naming the refusal, beside `outbox_nats`, which
-  still reports whether the connection is up, `/readyz` answers 503 naming `outbox_inbox`, and the
-  outbox sends nothing. A lost, reconnecting or closed NATS connection changes neither status. On
-  `aws:Dispatch` the container's health check reads `/livez` in place of `/healthz`, so no check
-  on which ECS replaces a task reads the refusal but the load balancer's target group. Deploy the
-  `gcp:Dispatch` version that renders `ENVOY_MACHINE_ID` with or before the Dispatch image that
-  reads it: new pods of an image that arrives first refuse startup, and the earlier release keeps
-  serving.
+  wildcard, a space or a control character, it refuses startup.
 
-  Every bus client's subject limit now leaves room for its own longest reply within the server's
-  4,096-byte control line: a default-prefix client keeps 4,032 bytes for a send, a client with a
-  longer inbox prefix, such as the outbox's connection, takes less, and a fast batch's messages,
-  whose replies are longer, take less again.
+  One type of the bus, the reply path, holds that connection, its inbox and the subscription that
+  hears the stream's answers. For each life of the connection, from a connect to the next
+  disconnect, the subscription is not yet sent, sent and not yet confirmed, confirmed or refused,
+  and across lives the reply path keeps the last settled outcome, confirmed or refused.
+  `/healthz` and `/readyz` read that outcome directly, with no cache: a confirmed subscription is
+  ready and a refused one is not, and before any outcome has settled a subscription sent and not
+  yet confirmed is not ready and one not yet sent is ready, so a Dispatch started while NATS is
+  down serves. While a refusal is the last outcome, `/healthz` answers 503 with `ok` false and
+  `outbox_inbox_refused` naming the refusal, `/readyz` answers 503 naming `outbox_inbox`, and the
+  outbox sends nothing. `/healthz` also reports the current life's state as `outbox_inbox`
+  (`not_subscribed`, `pending`, `confirmed` or `refused`), beside `outbox_nats`, which reports
+  whether the connection is up; neither decides its status, and a lost, reconnecting or closed
+  connection leaves both probes on the last settled outcome. The outbox asks the reply path before
+  every send, a fast batch, a single publish and a role forward alike, and sends only while the
+  subscription is confirmed in the connection's current life, so a grant withdrawn during a scan
+  stops that scan's later sends. A refusal ends only with a new life of the connection: once the
+  grant admits the inbox again, the connection reconnects by itself, and the outbox sends again
+  once the new life's subscription is confirmed. During a NATS outage the deploy order is the only
+  guard against a release whose grant lacks the inbox, since a Dispatch that cannot reach NATS has
+  sent no subscription and serves. On `aws:Dispatch` the container's health check reads `/livez`
+  in place of `/healthz`, so the load balancer's target group is the one check on which ECS
+  replaces a task that reads the outcome. A NATS server that grants Dispatch by hand must give it
+  the one subscribe entry `_INBOX_envoy.dispatch.<machine id>.>`: under a grant split into
+  `<inbox>.*` and `<inbox>.*.>` of the outbox's inbox, nats-server 2.15.4 refuses the reply path's
+  subscription to the whole inbox, and Dispatch stays not ready. Deploy the `gcp:Dispatch` version
+  that renders `ENVOY_MACHINE_ID` with or before the Dispatch image that reads it: new pods of an
+  image that arrives first refuse startup, and the earlier release keeps serving.
+
+  An answer that reaches a send of the outbox after the outbox's pass stopped no longer settles
+  that send: the send settles lost and goes again in the next scan under the same message id, with
+  no attempt counted, where the pass used to settle it by the answer's value and back off a send
+  whose wait timed out after the stop. Each event is still stored once and in order.
+
+  A bus send whose protocol line, with the reply it carries and the sizes of its own message,
+  would pass the server's 4,096-byte control line is refused before it is sent, where the server
+  would close the connection; every send whose line fits still takes a subject of up to 4,032
+  bytes. An event whose subject fits a single publish but not a fast batch's longer reply goes
+  alone, by a single publish.
 
   Each topic send of an outbox event, and the stand-in of a refused one, goes under a
   `Nats-Msg-Id` whose form is recorded on the event's row at its first topic send. Rows appended
