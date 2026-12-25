@@ -3857,7 +3857,7 @@ test("safe delete: unknown event type: a page of this tree's build draws an even
     watchErrors(page);
     await page.goto(`/issues/${issue.key}/activity`);
     await expect(issuePage(page), "History is in the issue outline").toBeVisible();
-    const history = issuePage(page).getByRole("list", { name: "Issue activity" });
+    const history = page.getByRole("list", { name: "Issue activity" });
     await expect(history.or(failedRegion(page)).first()).toBeVisible();
     await expect(named(history), "a readable line that names the type, in History").toBeVisible();
     await expect(
@@ -4417,8 +4417,7 @@ async function expectRestoreEventOfPreviousPage(
           page.getByRole("tab", { exact: true, name: "Activity", selected: true })
         ).toBeVisible();
       }
-      const viewRoot = view === "History" ? issuePage(page) : page;
-      const activity = viewRoot.getByRole("list", { name: "Issue activity" });
+      const activity = page.getByRole("list", { name: "Issue activity" });
       await expect(activity, `the previous page draws ${view}`).toBeVisible();
       await expect(
         activity.getByText(new RegExp(`restored\\s+${name}`, "iu")),
