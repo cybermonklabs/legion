@@ -708,12 +708,13 @@ func ParseEndKey(key string) (EndKey, error) {
 	return EndKey{Owner: parts[0], Session: parts[1], Operator: operator}, nil
 }
 
-// LaneMsgID is the Nats-Msg-Id of a message of kind, a LaneKind word, that fan-out stores on an
-// owner lane: envoy-fanout:<kind>:<part>, where part is the lowercase hexadecimal HMAC-SHA256,
-// keyed by key, the bytes of wake-key, of the JSON array of kind and inputs, each number in its
-// decimal text. A wake's inputs are the session, the lane, P and the lowest unhandled record, and
-// for a presence-lapse wake the presence key's last revision; a re-store's the session, the lane,
-// P and the re-wake interval; a restore wake's the owner lane, the bucket and its new identity; a
+// LaneMsgID is the Nats-Msg-Id of a message that fan-out stores on an owner lane, under kind, a
+// LaneKind word: envoy-fanout:<kind>:<part>, where part is the lowercase hexadecimal
+// HMAC-SHA256, keyed by key, the bytes of wake-key, of the JSON array of kind and inputs, each
+// number in its decimal text. A wake's inputs are the session, the lane, P and the lowest
+// unhandled record, and for a presence-lapse wake the presence key's last revision, under
+// LaneKindMarkedMail; a re-store's the session, the lane, P and the re-wake interval's index, under
+// LaneKindMarkedMailRewake; a restore wake's the owner lane, the bucket and its new identity; a
 // mark's answer's the session, the lane, N and the publication id; and an end's answer's the
 // session, the lane, N and the case, then, where the end has a key, that key's subject and sequence
 // and envoy_session_ends' stream identity, and where it has none (an end (c) or (m)), the ended
@@ -732,7 +733,7 @@ func LaneMsgID(key []byte, kind string, inputs ...string) string {
 func ParseLaneMsgID(id string) (kind, part string, err error) {
 	rest, ok := strings.CutPrefix(id, FanoutMsgIDPrefix)
 	kind, part, cut := strings.Cut(rest, ":")
-	if !ok || !cut || !slices.Contains(laneMessageKinds, kind) || !isDigestHex(part) {
+	if !ok || !cut || !slices.Contains(laneMsgIDKinds, kind) || !isDigestHex(part) {
 		return "", "", fmt.Errorf("native: %q is not a lane message id", id)
 	}
 	return kind, part, nil
