@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { EditorState } from "@milkdown/kit/prose/state";
 import { createAskMark, findAskMarkRange, removeAskMark } from "../src/dispatch-marks.js";
+import { documentFromJSON } from "../src/document-json";
 import { createHeadlessProof, milkdownMarkOpens } from "../src/lib-headless.js";
 import { markedText } from "./mark-text";
 import { viewDouble } from "./view-double";
@@ -164,19 +165,24 @@ const nestedAsks: (readonly [string, string, string])[] = [
     docJson(
       '{"type":"paragraph","attrs":{"blockId":"<id>"},"content":[{"type":"text","marks":[{"type":"dispatchAsk","attrs":{"id":"a","by":"user:a"}}],"text":"a1"}]}',
       '{"type":"paragraph","attrs":{"blockId":"<id>"},"content":[{"type":"text","marks":[{"type":"dispatchAsk","attrs":{"id":"b","by":"user:b"}}],"text":"b1"}]}',
-      '{"type":"paragraph","attrs":{"blockId":"<id>"},"content":[{"type":"image","attrs":{"src":"u","alt":"i","title":null,"link":null,"linkTitle":null}},{"type":"text","marks":[{"type":"dispatchAsk","attrs":{"id":"a","by":"user:a"}}],"text":" a2"}]}'
+      '{"type":"paragraph","attrs":{"blockId":"<id>"},"content":[{"type":"image","attrs":{"src":"u","alt":"i","title":null}},{"type":"text","marks":[{"type":"dispatchAsk","attrs":{"id":"a","by":"user:a"}}],"text":" a2"}]}'
     ),
   ],
 ];
 
 for (const [shape, markdown, main] of nestedAsks) {
-  test(`${shape} parses to main's document, byte for byte`, async () => {
+  test(`${shape} parses to main's document tree`, async () => {
     for (const readOnly of [false, true]) {
-      const { parseMarkdown } = await createHeadlessProof({ readOnly });
-      const parsed = JSON.stringify(parseMarkdown(markdown).toJSON(), (key, value) =>
-        key === "blockId" ? "<id>" : value
-      );
-      expect({ readOnly, parsed }).toEqual({ readOnly, parsed: main });
+      const { schema, parseMarkdown } = await createHeadlessProof({
+        readOnly,
+        blockId: () => "<id>",
+      });
+      const parsed = parseMarkdown(markdown);
+      const expected = documentFromJSON(schema, JSON.parse(main));
+      expect({ readOnly, parsed: parsed.toJSON() }).toEqual({
+        readOnly,
+        parsed: expected.toJSON(),
+      });
     }
   });
 }

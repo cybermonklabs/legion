@@ -18,6 +18,7 @@ export interface PictureAnchor {
   readonly key: string;
   readonly linked: boolean;
   readonly route: DispatchReferenceRoute;
+  readonly title: string;
 }
 
 export const pictureClassName = `not-prose inline-block h-auto w-auto max-w-full cursor-zoom-in rounded border object-contain align-bottom ${borderDefault}`;
@@ -37,6 +38,7 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
       key: `picture:${reference}:${index}`,
       linked: anchor.parentElement?.closest("a") != null,
       route,
+      title: anchor.getAttribute("data-picture-title") ?? "",
     });
     index += 1;
   }
@@ -48,11 +50,13 @@ function BlockPicture({
   linked,
   onError,
   src,
+  title,
 }: {
   caption: string;
   linked: boolean;
   onError: () => void;
   src: string;
+  title: string;
 }): ReactNode {
   const picture = useRef<HTMLImageElement>(null);
   useEffect(() => {
@@ -79,6 +83,7 @@ function BlockPicture({
       onError={onError}
       ref={picture}
       src={src}
+      title={title || undefined}
     />
   );
 }
@@ -87,11 +92,13 @@ export function DispatchPicture({
   caption,
   linked = false,
   route,
+  title = "",
   variant,
 }: {
   caption: string;
   linked?: boolean;
   route: DispatchReferenceRoute;
+  title?: string;
   variant: "block" | "inline";
 }): ReactNode {
   const [failedSrc, setFailedSrc] = useState<string>();
@@ -121,10 +128,17 @@ export function DispatchPicture({
         loading="lazy"
         onError={() => setFailedSrc(src)}
         src={src}
+        title={title || undefined}
       />{" "}
       {caption}
     </>
   ) : (
-    <BlockPicture caption={caption} linked={linked} onError={() => setFailedSrc(src)} src={src} />
+    <BlockPicture
+      caption={caption}
+      linked={linked}
+      onError={() => setFailedSrc(src)}
+      src={src}
+      title={title}
+    />
   );
 }

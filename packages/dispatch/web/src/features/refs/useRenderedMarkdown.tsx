@@ -896,9 +896,15 @@ export function useRenderedMarkdown(
             preserving ? `ref-${portalKey(host)}` : key
           )
       ),
-      ...portals.pictures.map(({ anchor, caption, key, linked, route }) =>
+      ...portals.pictures.map(({ anchor, caption, key, linked, route, title }) =>
         createPortal(
-          <DispatchPicture caption={caption} linked={linked} route={route} variant={pictures} />,
+          <DispatchPicture
+            caption={caption}
+            linked={linked}
+            route={route}
+            title={title}
+            variant={pictures}
+          />,
           anchor,
           preserving ? `picture-${portalKey(anchor)}` : key
         )

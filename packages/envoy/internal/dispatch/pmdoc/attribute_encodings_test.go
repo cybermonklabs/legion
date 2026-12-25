@@ -315,8 +315,10 @@ func attributeWireInputs(t *testing.T) ([]attributeEncodingRef, map[attributeEnc
 		Name   string `json:"name"`
 		Update []byte `json:"yjs_update_v1_b64"`
 	}
-	var fixtures []wireFixture
-	readAttributeCaptureJSON(t, "testdata/fixtures.json", &fixtures)
+	var frozen struct {
+		Fixtures []wireFixture `json:"fixtures"`
+	}
+	readAttributeCaptureJSON(t, "testdata/attribute-encoding-fixtures.json", &frozen)
 	var browser struct {
 		Fixtures []wireFixture `json:"fixtures"`
 	}
@@ -324,7 +326,7 @@ func attributeWireInputs(t *testing.T) ([]attributeEncodingRef, map[attributeEnc
 	for _, source := range []struct {
 		name string
 		rows []wireFixture
-	}{{"fixtures.json", fixtures}, {"browser-attributes.json", browser.Fixtures}} {
+	}{{"fixtures.json", frozen.Fixtures}, {"browser-attributes.json", browser.Fixtures}} {
 		for _, row := range source.rows {
 			add(attributeEncodingRef{Source: source.name, Name: row.Name}, row.Update)
 		}

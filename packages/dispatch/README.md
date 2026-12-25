@@ -289,6 +289,7 @@ A link to lines of a file on GitHub (`https://github.com/OWNER/REPO/blob/REF/PAT
 The header names the repository, the path, the lines and the commit, and it is the link, which still opens GitHub.
 The lines are a code block of the file's language, coloured by the highlighter above.
 A link inside a sentence stays a link, and so does every link in a compact preview, which draws one run of inline text and no paragraph.
+A link that contains a picture stays a linked picture, even when its destination names GitHub source lines.
 A comment, an ask, a message, an agent turn and every other block body draw the snippet in place of the paragraph; the document editor, a past version's included, draws it under the paragraph, which stays the editable link, and hides it while the paragraph is hidden, as a folded outline hides it.
 A paragraph at any depth draws one, in a quote or a list item, loose or tight, a task item's and one before a nested list among them; in a tight item, whose paragraph a body draws unwrapped into the item, the snippet takes the place of the link and its emphasis, and the item, its box and its list stay as they were.
 

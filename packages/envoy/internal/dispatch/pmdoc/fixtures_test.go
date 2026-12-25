@@ -64,11 +64,15 @@ func loadFixtureFile(t *testing.T, name string) []fixture {
 }
 
 func FromJSON(b []byte) (*Node, error) {
+	return decodeJSON(b, true)
+}
+
+func decodeJSON(b []byte, normalizeImageLinks bool) (*Node, error) {
 	var j jsonNode
 	if err := json.Unmarshal(b, &j); err != nil {
 		return nil, fmt.Errorf("pmdoc: decode json: %w", err)
 	}
-	n := j.toNode()
+	n := j.toNode(normalizeImageLinks)
 	sortNodeMarks(n)
 	if err := n.Validate(); err != nil {
 		return nil, err
@@ -76,15 +80,59 @@ func FromJSON(b []byte) (*Node, error) {
 	return n, nil
 }
 
-func (j *jsonNode) toNode() *Node {
+func (j *jsonNode) toNode(normalizeImageLinks bool) *Node {
+	if normalizeImageLinks && j.Type == "image" {
+		normalizeImageLinkAttrs(j.Attrs)
+	}
 	n := &Node{Type: j.Type, Attrs: decodeNodeAttrs(j.Type, j.Attrs, false, false), Text: j.Text}
 	for _, m := range j.Marks {
 		n.Marks = append(n.Marks, Mark{Type: m.Type, Attrs: decodeMarkAttrs(m.Type, m.Attrs, false)})
 	}
 	for _, c := range j.Content {
-		n.Children = append(n.Children, c.toNode())
+		n.Children = append(n.Children, c.toNode(normalizeImageLinks))
 	}
 	return n
+}
+
+func TestDifferentialImageLinkDefaultsKeepTheWholeImageGate(t *testing.T) {
+	t.Parallel()
+	markdown := "[![x](i.png \"picture\")](https://u.test)\n"
+	tree, err := Parse(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := diffJSON(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, title, link, linkTitle string
+		correct                      bool
+	}{
+		{"empty link title", "picture", "https://u.test", "", true},
+		{"lost link", "picture", "", "", false},
+		{"changed link", "picture", "https://other.test", "", false},
+		{"changed link title", "picture", "https://u.test", "other", false},
+		{"changed picture title", "other", "https://u.test", "", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			reading := &diffReading{PM: fmt.Appendf(nil, `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"src":"i.png","alt":"x","title":%q,"link":%q,"linkTitle":%q}}]}]}`, row.title, row.link, row.linkTitle)}
+			source, refused := diffRead(reading)
+			if refused || source == nil {
+				t.Fatalf("diffRead refused browser JSON: %s", reading.PM)
+			}
+			side := judge(diffDump{Tree: raw, Render: &markdown, ReadsBack: true}, source, diffRenderings{Render: reading})
+			if side.correct != row.correct {
+				t.Errorf("whole-image document correct = %t, want %t", side.correct, row.correct)
+			}
+			if row.correct {
+				images, kept := linkedImages(source), linkedImages(side.tree)
+				if len(images) != 1 || len(kept) != 1 || !keepsLink(images[0], kept[0]) {
+					t.Error("the whole-image gate did not keep the browser image's link")
+				}
+			}
+		})
+	}
 }
 
 func loadSpliceFixtures(t *testing.T) []spliceFixture {

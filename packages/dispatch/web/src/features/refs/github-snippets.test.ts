@@ -1,5 +1,6 @@
 import { afterEach, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
 import type { GitHubSnippetAnswer, GitHubSnippetRead } from "@legion/contracts";
+import { createHeadlessProof } from "@legion/proof-editor/headless";
 import { settled } from "@legion/test-fixtures/wait";
 
 import { api } from "../../api/client";
@@ -19,6 +20,7 @@ import {
   standaloneGitHubLineLink,
 } from "./github-snippets";
 import { finishBlock } from "./MarkdownBody";
+import { buildEngine } from "./markdown-serializer";
 
 const COMMIT = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00";
 const RANGE = "https://github.com/acme/widgets/blob/main/src/main.go#L10-L20";
@@ -119,6 +121,9 @@ test("a line link alone under emphasis is standalone, as the editor reads it, an
     `<span><a href="${RANGE}">${RANGE}</a></span>`,
     `<code><a href="${RANGE}">${RANGE}</a></code>`,
     `<a href="${RANGE}">${RANGE}</a><img src="https://example.test/a.png" alt="">`,
+    `<a href="${RANGE}"><img src="badge.svg" alt="build"></a>`,
+    `<strong><em><a href="${RANGE}"><img src="badge.svg" alt="build"></a></em></strong>`,
+    `<a href="${RANGE}"><em><img src="badge.svg" alt="build"></em></a>`,
   ]) {
     expect(standaloneGitHubLineLink(paragraph(html)), html).toBeUndefined();
   }
@@ -174,6 +179,60 @@ test("a link alone under emphasis draws its lines in place of its paragraph, or 
   expect(childNames(item)).toEqual(["FIGURE"]);
   expect(drawnSources.get(item?.firstElementChild as Node)?.nodeName).toBe("STRONG");
   expect(root.lastElementChild?.querySelector("a")?.getAttribute("href")).toBe(NOTES);
+});
+
+test("a successful source answer replaces text links without replacing pictures linked to the same lines", () => {
+  const image = `<img src="badge.svg" alt="build" title="Build status">`;
+  const anchor = `<a href="${NOTES}" title="Build source">${image}</a>`;
+  for (const html of [
+    `<p>${anchor}</p>`,
+    `<p><strong>${anchor}</strong></p>`,
+    `<p><em>${anchor}</em></p>`,
+    `<p><del>${anchor}</del></p>`,
+    `<p><strong><em><del>${anchor}</del></em></strong></p>`,
+    `<p><a href="${NOTES}" title="Build source"><em>${image}</em></a></p>`,
+    `<p><a href="${NOTES}" title="Build source">build ${image}</a></p>`,
+    `<ul><li data-spread="false"><p><strong>${anchor}</strong></p></li></ul>`,
+  ]) {
+    const { asked, root } = drawnBody(`<p><a href="${NOTES}">the notes</a></p>${html}`);
+    expect(asked, html).toEqual(["main/notes.txt"]);
+    expect(root.querySelectorAll("figure[data-github-snippet]"), html).toHaveLength(1);
+    expect(root.querySelector("pre > code")?.textContent, html).toBe("one\ntwo");
+    expect(root.querySelectorAll("img"), html).toHaveLength(1);
+    const picture = root.querySelector("img");
+    expect(picture?.getAttribute("src"), html).toBe("badge.svg");
+    expect(picture?.getAttribute("alt"), html).toBe("build");
+    expect(picture?.getAttribute("title"), html).toBe("Build status");
+    expect(picture?.closest("a")?.getAttribute("href"), html).toBe(NOTES);
+    expect(picture?.closest("a")?.getAttribute("title"), html).toBe("Build source");
+  }
+});
+
+test("a successful source answer keeps a linked Dispatch picture's placeholder before its portal draws", async () => {
+  const engine = buildEngine(await createHeadlessProof());
+  const source = "dispatch://CORE-1/artifact/chart-png@v1";
+  const picture = `[![chart](${source} "image title")](${NOTES} "link title")`;
+  for (const markdown of [picture, `**${picture}**`, `***${picture}***`, `- **${picture}**`]) {
+    const parsed = engine.parse(`[the notes](${NOTES})\n\n${markdown}\n`);
+    if (parsed === undefined) throw new Error("the linked picture Markdown did not parse");
+    const root = document.createElement("div");
+    root.append(engine.serializer.serializeFragment(parsed.content, { document }));
+    finishBlock(root);
+    expect(root.querySelector("img"), markdown).toBeNull();
+    drawGitHubSnippets(root, (_link, draw) => {
+      draw({ commit: COMMIT, lines: ["one", "two"], path: "notes.txt" });
+      return () => {};
+    });
+    expect(root.querySelectorAll("figure[data-github-snippet]"), markdown).toHaveLength(1);
+    expect(root.querySelector("pre > code")?.textContent, markdown).toBe("one\ntwo");
+    expect(root.querySelectorAll("[data-dispatch-picture]"), markdown).toHaveLength(1);
+    const placeholder = root.querySelector("[data-dispatch-picture]");
+    expect(placeholder?.getAttribute("data-dispatch-picture"), markdown).toBe(source);
+    expect(placeholder?.getAttribute("data-picture-caption"), markdown).toBe("chart");
+    expect(placeholder?.getAttribute("data-picture-title"), markdown).toBe("image title");
+    expect(placeholder?.closest("a")?.getAttribute("href"), markdown).toBe(NOTES);
+    expect(placeholder?.closest("a")?.getAttribute("title"), markdown).toBe("link title");
+  }
 });
 
 test("a link alone in a tight task item keeps the item's box beside its lines", () => {

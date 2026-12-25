@@ -59,3 +59,47 @@ for (const { name, markdown, href } of [
     }
   });
 }
+
+for (const { name, markdown, href } of [
+  {
+    name: "an unlinked artifact picture",
+    markdown: '![chart](dispatch://CORE-1/artifact/chart-png@v1 "image title")\n',
+    href: "/issues/CORE-1/artifacts/chart-png?v=1",
+  },
+  {
+    name: "an artifact picture linked to an external page",
+    markdown:
+      '[![chart](dispatch://CORE-1/artifact/chart-png@v1 "image title")](https://docs.example/chart "link title")\n',
+    href: "https://docs.example/chart",
+  },
+  {
+    name: "an artifact picture linked to a Dispatch reference",
+    markdown:
+      '[![chart](dispatch://CORE-1/artifact/chart-png@v1 "image title")](dispatch://CORE-2/spec "link title")\n',
+    href: "",
+  },
+]) {
+  test(`serialization of ${name} keeps its title without loading the artifact`, async () => {
+    const engine = buildEngine(await createHeadlessProof());
+    const parsed = engine.parse(markdown);
+    if (parsed === undefined) throw new Error("the artifact picture Markdown did not parse");
+    for (const serializer of [engine.serializer, engine.heldSerializer]) {
+      const root = document.createElement("div");
+      root.append(serializer.serializeFragment(parsed.content, { document }));
+      const placeholder = root.querySelector("[data-dispatch-picture]");
+      expect(placeholder?.getAttribute("data-dispatch-picture")).toBe(
+        "dispatch://CORE-1/artifact/chart-png@v1"
+      );
+      expect(placeholder?.getAttribute("data-picture-caption")).toBe("chart");
+      expect(placeholder?.getAttribute("data-picture-title")).toBe("image title");
+      expect(root.querySelector("img")).toBeNull();
+      expect(root.querySelector("a")?.getAttribute("href")).toBe(href);
+      if (name !== "an unlinked artifact picture") {
+        expect(root.querySelector("a")?.getAttribute("title")).toBe("link title");
+      }
+      releaseHeldImages(root);
+      expect(root.querySelector("img")).toBeNull();
+      expect(placeholder?.getAttribute("data-picture-title")).toBe("image title");
+    }
+  });
+}

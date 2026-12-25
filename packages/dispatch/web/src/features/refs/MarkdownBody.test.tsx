@@ -19,6 +19,7 @@ import type {
   IssueReferenceSummaryDocument,
 } from "../../api/types";
 import { TextAskBlockCard } from "../doc/AskBlockCard";
+import { selectionMarkdown } from "../threads/selection-markdown";
 import { MarkdownBody } from "./MarkdownBody";
 import { TextAskCard } from "./markdown-cards";
 import { setParseDeadline, warmMarkdownRenderer } from "./markdown-engine";
@@ -29,6 +30,7 @@ import {
   installFakeParseWorker,
   restoreParseWorker,
 } from "./parse-worker-fixture";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { blockQuery } from "./reference-target";
 import { cutScope, EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import {
@@ -114,6 +116,105 @@ describe("Dispatch pictures", () => {
     }
   });
 
+  for (const { name, markdown, href, reference } of [
+    {
+      name: "external",
+      markdown:
+        '[![shot.png](dispatch://CORE-1/artifact/shot-png@v1 "image title")](https://docs.example/chart "link title")',
+      href: "https://docs.example/chart",
+      reference: null,
+    },
+    {
+      name: "Dispatch",
+      markdown:
+        '[![shot.png](dispatch://CORE-1/artifact/shot-png@v1 "image title")](dispatch://CORE-2 "link title")',
+      href: "/issues/CORE-2",
+      reference: "dispatch://CORE-2",
+    },
+  ]) {
+    test(`a whole artifact picture's ${name} link keeps its titles when quoted`, async () => {
+      const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+        ...issueSummary([]),
+        key,
+      }));
+      const view = render(
+        withQueries(
+          <MarkdownBody
+            markdown={markdown}
+            taskComments={WHOLE_TEXT}
+            tree={displayTree(markdown)}
+          />
+        )
+      );
+      try {
+        const image = await within(view.container).findByRole("img", { name: "shot.png" });
+        expect(image).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1");
+        expect(image).toHaveAttribute("title", "image title");
+        const link = image.closest("a");
+        expect(link?.getAttribute("href")).toBe(href);
+        expect(link?.getAttribute("data-dispatch-ref")).toBe(reference);
+        expect(link?.getAttribute("title")).toBe("link title");
+        expect(view.container.querySelectorAll("a")).toHaveLength(1);
+        const range = document.createRange();
+        range.selectNode(image);
+        expect(selectionMarkdown(range, view.container)).toEqual([markdown]);
+      } finally {
+        view.unmount();
+        getIssueSummary.mockRestore();
+      }
+    });
+  }
+
+  test("releasing held linked pictures keeps their sources and titles without loading them early", async () => {
+    const markdown =
+      '[![shot.png](dispatch://CORE-1/artifact/shot-png@v1 "artifact title")](https://docs.example/artifact "artifact link title")\n\n' +
+      '[![chart](https://images.example/chart.png "web title")](https://docs.example/chart "web link title")';
+    const tree = displayTree(markdown);
+    const draw = (held: boolean) => (
+      <ReferenceReadsHeld.Provider value={held}>
+        <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
+      </ReferenceReadsHeld.Provider>
+    );
+    const view = render(draw(true));
+    try {
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-dispatch-picture]")).not.toBeNull()
+      );
+      const placeholder = view.container.querySelector("[data-dispatch-picture]");
+      expect(placeholder?.getAttribute("data-picture-title")).toBe("artifact title");
+      expect(placeholder?.closest("a")?.getAttribute("title")).toBe("artifact link title");
+      expect(view.container.querySelector("img[src]")).toBeNull();
+      const heldWeb = view.container.querySelector("img[data-held-image-src]");
+      expect(heldWeb?.getAttribute("data-held-image-src")).toBe("https://images.example/chart.png");
+      expect(heldWeb?.getAttribute("title")).toBe("web title");
+      const heldRange = document.createRange();
+      heldRange.selectNodeContents(view.container);
+      expect(selectionMarkdown(heldRange, view.container)).toEqual([
+        '[![shot.png](dispatch://CORE-1/artifact/shot-png@v1 "artifact title")](https://docs.example/artifact "artifact link title")',
+        '[![chart](https://images.example/chart.png "web title")](https://docs.example/chart "web link title")',
+      ]);
+      view.rerender(draw(false));
+      const artifact = await within(view.container).findByRole("img", { name: "shot.png" });
+      const web = within(view.container).getByRole("img", { name: "chart" });
+      expect(artifact).toHaveAttribute(
+        "src",
+        "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
+      );
+      expect(artifact).toHaveAttribute("title", "artifact title");
+      expect(web).toHaveAttribute("src", "https://images.example/chart.png");
+      expect(web).toHaveAttribute("title", "web title");
+      expect(view.container.querySelector("[data-held-image-src]")).toBeNull();
+      const releasedRange = document.createRange();
+      releasedRange.selectNodeContents(view.container);
+      expect(selectionMarkdown(releasedRange, view.container)).toEqual([
+        '[![shot.png](dispatch://CORE-1/artifact/shot-png@v1 "artifact title")](https://docs.example/artifact "artifact link title")',
+        '[![chart](https://images.example/chart.png "web title")](https://docs.example/chart "web link title")',
+      ]);
+    } finally {
+      view.unmount();
+    }
+  });
+
   test("a pending picture shows the words Uploading <caption>… without an img beside web and Dispatch pictures", async () => {
     const view = render(
       withQueries(
@@ -169,7 +270,7 @@ describe("Dispatch pictures", () => {
       withQueries(
         <MarkdownBody
           taskComments={WHOLE_TEXT}
-          markdown="See ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)"
+          markdown={'See ![shot.png](dispatch://CORE-1/artifact/shot-png@v1 "image title")'}
           variant="inline"
         />
       )
@@ -181,6 +282,7 @@ describe("Dispatch pictures", () => {
       expect(thumbnail?.getAttribute("src")).toBe(
         "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
       );
+      expect(thumbnail?.getAttribute("title")).toBe("image title");
       expect(thumbnail?.className.split(" ")).toEqual(
         expect.arrayContaining(["h-10", "w-10", "object-cover"])
       );
@@ -551,11 +653,6 @@ describe("Dispatch pictures", () => {
     }
   });
 
-  // A link around one whole picture (`[![x](i.png)](https://u.com "lt")`), drawn from the tree
-  // the server sends with a stored body, is one anchor around the picture, as a text link is one
-  // anchor around its words. A Dispatch picture inside it is the link's: a plain click opens no
-  // full-size view, and where no picture can be drawn it is its short form as words, never a link
-  // of its own inside the link.
   const linkedBody = (picture: string, link: string) => {
     const markdown = `See [${picture}](${link}) here.`;
     return (
@@ -601,7 +698,6 @@ describe("Dispatch pictures", () => {
   });
 
   test("a linked Dispatch picture that pins no version is its short form inside the link until its latest version is read", async () => {
-    // The summary names the artifact's latest version; it answers once the row says so.
     const summaryRead = Promise.withResolvers<IssueReferenceSummary>();
     const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(
       () => summaryRead.promise

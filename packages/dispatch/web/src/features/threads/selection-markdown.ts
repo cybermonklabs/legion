@@ -102,8 +102,15 @@ function codeSpan(text: string): string {
   return `${fence}${pad}${text}${pad}${fence}`;
 }
 
-function destination(href: string): string {
-  return /[\s()<>]/.test(href) ? `<${href.replace(/[<>]/g, encodeURIComponent)}>` : href;
+function destination(href: string, title = ""): string {
+  const address = /[\s()<>]/.test(href) ? `<${href.replace(/[<>]/g, encodeURIComponent)}>` : href;
+  if (title === "") return address;
+  const escaped = title
+    .replace(/&/g, "&amp;")
+    .replace(/[\\"]/g, "\\$&")
+    .replace(/\n/g, "&#10;")
+    .replace(/\r/g, "&#13;");
+  return `${address} "${escaped}"`;
 }
 
 interface Context {
@@ -293,15 +300,36 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
 
   const link = (anchor: Element, ctx: Context): void => {
     const reference = anchor.getAttribute("data-dispatch-ref");
-    if (reference !== null) {
+    const picture = anchor.querySelector(
+      reference === null
+        ? "img, [data-dispatch-picture]"
+        : "img[data-link], [data-dispatch-picture]"
+    );
+    const image = picture?.tagName === "IMG" ? picture : picture?.querySelector("img");
+    const selectedPicture =
+      picture !== null &&
+      (image != null
+        ? range.intersectsNode(image)
+        : range.intersectsNode(picture) && selectedText(picture) === picture.textContent);
+    if (reference !== null && !selectedPicture) {
       writer.append(reference, ctx);
       return;
     }
-    const href = anchor.getAttribute("data-dispatch-href") ?? anchor.getAttribute("href") ?? "";
-    const picture = anchor.querySelector("img");
-    if (picture !== null && href !== "") {
+    const href =
+      reference ??
+      (selectedPicture ? anchor.getAttribute("data-dispatch-missing") : null) ??
+      anchor.getAttribute("data-dispatch-href") ??
+      anchor.getAttribute("href") ??
+      "";
+    if (
+      selectedPicture &&
+      href !== "" &&
+      anchor.hasAttribute("data-dispatch-href") &&
+      !picture.hasAttribute("data-link") &&
+      (picture.getAttribute("src") ?? "").startsWith("blob:")
+    ) {
       writer.append(
-        `![${escapeMarkdownText(picture.getAttribute("alt") ?? "")}](${destination(href)})`,
+        `![${escapeMarkdownText(picture.getAttribute("alt") ?? "")}](${destination(href, picture.getAttribute("title") ?? "")})`,
         ctx
       );
       return;
@@ -310,14 +338,30 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
     children(anchor, ctx);
     if (href === "") return;
     const plain = selectedText(anchor).trim();
-    if (plain === href && /^(https?:|mailto:|dispatch:)/.test(href)) {
+    if (!selectedPicture && plain === href && /^(https?:|mailto:|dispatch:)/.test(href)) {
       writer.replaceSince(start, href);
       return;
     }
-    writer.wrapSince(start, "[", `](${destination(href)})`);
+    writer.wrapSince(
+      start,
+      "[",
+      `](${destination(href, selectedPicture ? (anchor.getAttribute("title") ?? "") : "")})`
+    );
   };
 
   const marked = (node: Element, tag: string, ctx: Context, inner: Context): boolean => {
+    const picture = node.getAttribute("data-dispatch-picture");
+    const image = picture === null ? null : node.querySelector("img");
+    if (
+      picture !== null &&
+      (image === null ? selectedText(node) === node.textContent : range.intersectsNode(image))
+    ) {
+      writer.append(
+        `![${escapeMarkdownText(node.getAttribute("data-picture-caption") ?? "")}](${destination(picture, node.getAttribute("data-picture-title") ?? "")})`,
+        ctx
+      );
+      return true;
+    }
     if (tag === "PRE") {
       codeBlock(node, ctx);
       return true;
@@ -328,10 +372,10 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
       return true;
     }
     if (tag === "IMG") {
-      const src = node.getAttribute("src") ?? "";
+      const src = node.getAttribute("src") ?? node.getAttribute("data-held-image-src") ?? "";
       if (src !== "") {
         const alt = escapeMarkdownText(node.getAttribute("alt") ?? "");
-        writer.append(`![${alt}](${destination(src)})`, ctx);
+        writer.append(`![${alt}](${destination(src, node.getAttribute("title") ?? "")})`, ctx);
       }
       return true;
     }

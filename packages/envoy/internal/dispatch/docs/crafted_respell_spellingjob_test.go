@@ -24,22 +24,19 @@ import (
 // when each query started, on which connection, its first six words, and which respell read it
 // is (respelledBlocks): 1 for the texts recorded for a version's respell candidates, 2 for the
 // stored markdown of versions by number (versions.Form.Texts), which no other step of the row's
-// write sends, 0 for any other. Where plant is set, the control run's, it waits that long before
-// the first read of kind 1 starts, inside the hold that read runs in.
+// write sends, 0 for any other.
 type heldStatements struct {
 	mu         sync.Mutex
 	conns      map[*pgx.Conn]int
 	statements []heldStatement
-	plant      time.Duration
 }
 
-// heldStatement is one QueryTracer query heldStatements kept, with the wait the control made before it.
+// heldStatement is one QueryTracer query heldStatements kept.
 type heldStatement struct {
-	at      time.Time
-	conn    int
-	head    string
-	read    int
-	planted time.Duration
+	at   time.Time
+	conn int
+	head string
+	read int
 }
 
 func (h *heldStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -50,13 +47,6 @@ func (h *heldStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	case strings.Contains(data.SQL, "from artifact_versions v") && strings.Contains(data.SQL, "v.number = any($2::int[])"):
 		read = 2
 	}
-	h.mu.Lock()
-	var planted time.Duration
-	if read == 1 {
-		planted, h.plant = h.plant, 0
-	}
-	h.mu.Unlock()
-	time.Sleep(planted)
 	words := strings.Fields(data.SQL)
 	head := strings.Join(words[:min(len(words), 6)], " ")
 	h.mu.Lock()
@@ -69,7 +59,7 @@ func (h *heldStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 		id = len(h.conns) + 1
 		h.conns[conn] = id
 	}
-	h.statements = append(h.statements, heldStatement{at: time.Now(), conn: id, head: head, read: read, planted: planted})
+	h.statements = append(h.statements, heldStatement{at: time.Now(), conn: id, head: head, read: read})
 	return ctx
 }
 
@@ -104,9 +94,8 @@ func listHolds(row string, holds []jobHold, statements []heldStatement) respellC
 		fmt.Printf("JOBHOLD %s hold=%d hold_ms=%.1f statements=%d respell_first=%d respell_second=%d\n",
 			row, index+1, float64(hold.end.Sub(hold.start).Microseconds())/1000, len(in), kinds[1], kinds[2])
 		for _, statement := range in {
-			fmt.Printf("JOBSTMT %s hold=%d at_ms=%.1f conn=%d respell_read=%d planted_ms=%.1f sql=%q\n",
-				row, index+1, float64(statement.at.Sub(hold.start).Microseconds())/1000, statement.conn, statement.read,
-				float64(statement.planted.Microseconds())/1000, statement.head)
+			fmt.Printf("JOBSTMT %s hold=%d at_ms=%.1f conn=%d respell_read=%d sql=%q\n",
+				row, index+1, float64(statement.at.Sub(hold.start).Microseconds())/1000, statement.conn, statement.read, statement.head)
 		}
 		counts.first += kinds[1]
 		counts.second += kinds[2]
@@ -220,13 +209,12 @@ func markdownSum(markdown string) string {
 // harness writes the same document and edit and prints the same stored and written sha256s and
 // counts. The request holds its lock, summed over every hold, at most main's hold for the same
 // write and 250 ms (SPELLINGJOB_MAIN_HOLDS, key renderer-12/<paragraphs>). The row prints its hold
-// listing and counts the holds in which a respell read started. SPELLINGJOB_RENDERER12_PLANT_MS,
-// the control run's alone, waits that long before the first respell read, which must fail the row.
+// listing and counts the holds in which a respell read started.
 //
 //nolint:paralleltest // it records every spelling and owner-lock hold of the process (recordJob: SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 func TestJobRowAFirstWriteToADocumentStoredAtRenderer12(t *testing.T) {
 	record := recordJob(t)
-	statements := &heldStatements{plant: time.Duration(jobInt("SPELLINGJOB_RENDERER12_PLANT_MS", 0)) * time.Millisecond}
+	statements := &heldStatements{}
 	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.ConnConfig.Tracer = statements })
 	artifactID := createDocument(t, database, "# First")
 	service := newTestServiceOnTo(t, database, slog.New(slog.DiscardHandler))
