@@ -12,6 +12,19 @@ exports_files(
     visibility = ["//bazel/clickhouse:__pkg__"],
 )
 
+_GITHUB_USE_HISTORY_SQL = [
+    "testdata/github-use/history.sql",
+    "testdata/github-use/history-edges.sql",
+]
+
+genrule(
+    name = "github_use_history_fill",
+    srcs = _GITHUB_USE_HISTORY_SQL,
+    outs = ["github-use-history-fill.sql"],
+    cmd = "cat %s > $@" % " ".join(["$(location %s)" % src for src in _GITHUB_USE_HISTORY_SQL]),
+    visibility = ["//bazel/clickhouse:__pkg__"],
+)
+
 go_library(
     name = "telemetry",
     srcs = [
@@ -318,7 +331,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_2_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_3_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_7_test": _EXPANDED_CLICKHOUSE,
-    "telemetry_containers_8_test": _EXPANDED_MIGRATED_CLICKHOUSE,
+    "telemetry_containers_8_test": ("clickhouse_volume_timeline", 2500),
     "telemetry_containers_9_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_blocked_by_edges_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_blocker_waits_test": _MIGRATED_CLICKHOUSE,
@@ -337,7 +350,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_document_versions_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_github_rate_contract_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_github_rate_visibility_test": _EXPANDED_CLICKHOUSE,
-    "telemetry_containers_github_use_volume_test": _EXPANDED_MIGRATED_CLICKHOUSE,
+    "telemetry_containers_github_use_volume_test": ("clickhouse_github_use_volume", 2500),
     "telemetry_containers_issue_lives_starting_state_migration_test": ("clickhouse_before_starting_state", 1500),
     "telemetry_containers_issue_lives_starting_state_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_linear_views_claims_test": ("clickhouse_claims", 3000),
@@ -397,6 +410,7 @@ go_test(
         "github_deliveries_parsed_fields_test.go",
         "github_deliveries_public_test.go",
         "github_rate_example_test.go",
+        "github_rate_parts_test.go",
         "github_rate_test.go",
         "github_repository_ids_test.go",
         "github_use_instant_test.go",
@@ -447,6 +461,8 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/displaymodel",
@@ -458,6 +474,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -510,8 +527,7 @@ _PART_CASE_CAPS = {
             anchored(cases),
         ],
         case_caps = _PART_CASE_CAPS.get(name),
-        data = ["REFERENCE.md"] + (glob(["schema/*.up.sql"]) if name in [
-            "telemetry_containers_github_use_volume_test",
+        data = ["testdata/github-use/views-before-the-aggregate.sql"] + glob(["schema/*.up.sql"]) if github_use_volume else ["REFERENCE.md"] + (glob(["schema/*.up.sql"]) if name in [
             "telemetry_containers_1_test",
             "telemetry_containers_3_test",
             "telemetry_containers_github_rate_visibility_test",
@@ -527,6 +543,8 @@ _PART_CASE_CAPS = {
             "telemetry_containers_tree_facts_cache_test",
         ] else []),
         deadline = budget[1],
+        env = {"TELEMETRY_GITHUB_USE_REQUIRE_SEED": "1"} if github_use_volume else {},
+        package_test_files = not github_use_volume,
         services = [
             clickhouse[0],
             "nats_event_store",
@@ -536,6 +554,7 @@ _PART_CASE_CAPS = {
         ],
     )
     for name, cases in CONTAINER_PARTS.items()
+    for github_use_volume in [name == "telemetry_containers_github_use_volume_test"]
     for budget in [_PART_BUDGETS.get(name, _MEDIUM_BUDGET)]
     for clickhouse in [_CLICKHOUSE_SERVICE.get(
         name,

@@ -170,6 +170,10 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 			Path: map[string]string{"id": "retract"}, Body: map[string]any{"state": "retracted"},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/result-carries",
+			Path: map[string]string{"key": "issue"}, WhenArgument: "carried_from",
+		},
+		{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/results",
 			Path: map[string]string{"key": "issue"},
 		},

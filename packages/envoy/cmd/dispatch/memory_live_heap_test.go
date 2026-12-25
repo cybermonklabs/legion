@@ -12,8 +12,11 @@ import (
 	"time"
 )
 
+const liveHeapGCPercent = 5
+
 var liveHeapServerEnv = []string{
-	"GOGC=5",
+	"GOGC=100",
+	memoryTestMeasureGCEnv + "=" + strconv.Itoa(liveHeapGCPercent),
 	"GODEBUG=gctrace=1,gcstoptheworld=1",
 }
 
@@ -46,10 +49,16 @@ func (p *memoryServer) tryLiveHeapAboveIdle(during func() error) (int64, error) 
 	if err != nil {
 		return 0, err
 	}
+	if idle.gcPercent != liveHeapGCPercent {
+		return 0, fmt.Errorf("the idle heap was read at GOGC=%d, want %d", idle.gcPercent, liveHeapGCPercent)
+	}
 	operationErr := during()
 	last, _, _, err := p.tryCollect()
 	if err != nil {
 		return 0, errors.Join(operationErr, err)
+	}
+	if last.gcPercent != liveHeapGCPercent {
+		return 0, errors.Join(operationErr, fmt.Errorf("the final heap was read at GOGC=%d, want %d", last.gcPercent, liveHeapGCPercent))
 	}
 	if err := noBlockIndexPass(p.outputFrom(reported), opened); err != nil {
 		return 0, errors.Join(operationErr, err)
