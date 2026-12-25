@@ -157,6 +157,8 @@ type Store struct {
 	sweepAt sweepCursor
 }
 
+// New answers a store on db, which is the broker store's pool (store.Open): its connections open
+// at read committed, which the store's writes need where the database's default is another level.
 func New(db *pgxpool.Pool) *Store {
 	return &Store{pool: db}
 }
