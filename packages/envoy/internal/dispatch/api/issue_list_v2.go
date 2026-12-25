@@ -230,7 +230,7 @@ var issuePriorityFilterTermsV2 = refs.IssueInheritingLevelDescent("priority_desc
 const issuePriorityDescentSeedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) and c.priority is not null and (c.priority = any($7::smallint[]) or $8::boolean)`
 
 var (
-	v2ReaderSeesEveryProject = access.EveryProjectClause("$19")
+	v2ReaderSeesEveryProject = `(true or ` + access.EveryProjectClause("$19") + `)`
 	v2ReaderCuts             = `not (` + v2ReaderSeesEveryProject + `)`
 )
 
