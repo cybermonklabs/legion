@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  In Dispatch's live view of an agent, thinking and reasoning blocks stay open while they stream,
+  once they are done and on replayed or earlier turns: only the reader's press folds a block. A
+  block far from the reader shows its words unformatted until the reader scrolls near it, so a
+  long transcript opens as fast as before, and what the reader is reading stays in place while
+  the blocks around it format. A reader's wheel scroll in Safari is no longer stopped partway
+  when rows above them change height, a change of the window's width keeps the reader's place,
+  and the first press in a live view no longer draws the whole page again.
+time: 2026-12-20T23:44:17Z
+custom:
+  Issue: LINUX-4020

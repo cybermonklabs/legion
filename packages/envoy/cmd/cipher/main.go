@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -32,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/tlstimeout"
 )
@@ -869,11 +869,19 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 
 func printRequester(stdout io.Writer, addr cipheraddr.Address, result RequestStatus) {
 	if result.SessionID != nil {
+		stored := *result.SessionID
+		if result.SessionIDEscaped {
+			decoded, err := strconv.Unquote(stored)
+			if err != nil {
+				decoded = ""
+			}
+			stored = decoded
+		}
 		var whose string
 		switch own := requestSessionID(); {
 		case own == "":
 			whose = "this process names no session id"
-		case own == *result.SessionID:
+		case own == stored:
 			whose = "this session"
 		default:
 			whose = "differs from this process's session id"

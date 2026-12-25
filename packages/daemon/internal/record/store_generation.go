@@ -222,7 +222,7 @@ func runStatements(where, phases string) []string {
 	return []string{
 		"update pull_requests set " +
 			"head_run = null, planned_red = false, checked_head = '', failing = '[]'::jsonb, cancelled = '[]'::jsonb, " +
-			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, merge_forward = null, forward_read = null, review_decision = null, direct_review = null where " + where,
+			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, forward_read = null, review_decision = null, direct_review = null where " + where,
 		"update pull_request_links set told_at = null, cleared_read = false where (told_at is not null or cleared_read) and " + where,
 		"delete from phases where " + phases + " and (issue, role, step_task, step_place) not in " +
 			"(select distinct on (issue, role) issue, role, step_task, step_place from phases where " + phases +
@@ -289,7 +289,7 @@ func (s *Postgres) keptAtMerge(ctx context.Context, tx pgx.Tx, tree string) (kep
 
 func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, describe, key string, generation uint64, args ...any) error {
 	rows, err := tx.Query(ctx, `select issue, branch, state, number, head_sha, merge_sha, base, repo, merged_at, head_updated_at,
-		merged_into_issue_base, merged_as_own, `+pullRequestLinked+`,
+		merged_as_own, `+pullRequestLinked+`,
 		(select i.generation from issues i where i.key = pull_requests.issue),
 		(select i.repo from issues i where i.key = pull_requests.issue),
 		(select i.github_repo from issues i where i.key = pull_requests.issue),
@@ -307,12 +307,12 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 		)
 		pr := &row.pr
 		if err := rows.Scan(&pr.Issue, &pr.Branch, &pr.State, &pr.Number, &pr.HeadSHA, &pr.MergeSHA, &pr.Base, &pr.Repo, &mergedAt,
-			&pr.HeadUpdatedAt, &pr.MergedIntoIssueBase, &pr.MergedAsOwn, &pr.Linked, &current, &row.issueRepo, &row.issueGitHubRepo,
+			&pr.HeadUpdatedAt, &pr.MergedAsOwn, &pr.Linked, &current, &row.issueRepo, &row.issueGitHubRepo,
 			&row.issueDefaultBranch); err != nil {
 			rows.Close()
 			return fmt.Errorf("%s: read the pull requests to delete: %w", describe, err)
 		}
-		if pr.State != PullRequestMerged || pr.MergedIntoIssueBase {
+		if !IssueMerged(pr) {
 			continue
 		}
 		pr.MergedAt, row.generation = utcOrZero(mergedAt), uint64(current)
@@ -450,8 +450,9 @@ func (s *Postgres) clearGates(ctx context.Context, tx pgx.Tx, where, key, descri
 	if len(cleared) > 0 {
 		noteRecordWrite(ctx)
 	}
+	steps := DesignSteps()
 	slices.SortFunc(cleared, func(a, b DesignGate) int {
-		return cmp.Or(strings.Compare(a.Issue, b.Issue), cmp.Compare(slices.Index(DesignSteps, a.Step), slices.Index(DesignSteps, b.Step)))
+		return cmp.Or(strings.Compare(a.Issue, b.Issue), cmp.Compare(slices.Index(steps, a.Step), slices.Index(steps, b.Step)))
 	})
 	state := s.state.Load()
 	emptied := make([]string, 0, len(cleared))

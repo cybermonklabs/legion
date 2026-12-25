@@ -60,6 +60,7 @@ func DaemonKeyFiles(cfg Config, lookup func(string) (string, bool)) []KeyFile {
 		{"operator_token_file", cfg.OperatorTokenFile},
 		{"github_apps.implement.app_operations_token_file", cfg.GitHubApps.Implement.AppOperationsTokenFile},
 		{"github_apps.review.app_operations_token_file", cfg.GitHubApps.Review.AppOperationsTokenFile},
+		{"AGENT_SECRETS_MACHINE_TOKEN_FILE", value("AGENT_SECRETS_MACHINE_TOKEN_FILE")},
 		service,
 		password,
 		clientKey,

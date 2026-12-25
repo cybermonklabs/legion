@@ -150,6 +150,9 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 	case errors.Is(err, enroll.ErrSessionReserved):
 		writeError(w, http.StatusBadRequest, "SESSION_RESERVED", err.Error())
 		return
+	case errors.Is(err, enroll.ErrSessionInvalid):
+		writeError(w, http.StatusBadRequest, "SESSION_INVALID", err.Error())
+		return
 	case errors.Is(err, enroll.ErrOperatorMismatch):
 		writeError(w, http.StatusForbidden, "OPERATOR_MISMATCH", err.Error())
 		return
@@ -479,7 +482,8 @@ func (s *server) renewEnrollment(w http.ResponseWriter, r *http.Request, id stri
 	writeJSON(w, http.StatusOK, leaseResponse{LeaseExpiresAt: renewal.LeaseExpires})
 }
 
-func (s *server) readSelf(w http.ResponseWriter, r *http.Request, id string) {
+func (s *server) readSelf(w http.ResponseWriter, r *http.Request, principal requests.SessionPrincipal) {
+	id := principal.Enrollment
 	ctx := r.Context()
 	enr, err := s.deps.Enroll.Get(ctx, id)
 	if errors.Is(err, enroll.ErrNotLive) {

@@ -16,7 +16,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -44,6 +44,8 @@ type liveSocket struct {
 	cancel       context.CancelFunc
 	credential   *model.Credential
 	caller       model.Actor
+	readMu       sync.Mutex
+	read         liveSocketRead
 	queue        chan any
 	stream       chan liveStreamFrame
 	full         chan struct{}
@@ -89,6 +91,57 @@ func (socket *liveSocket) holds(scope string) bool {
 	return socket.credential.Holds(scope)
 }
 
+type liveSocketRead struct {
+	epoch  <-chan struct{}
+	viewer *model.Viewer
+}
+
+type liveSocketReadKey struct{}
+
+func (s *server) liveSocketViewerOf(r *http.Request) (*http.Request, model.Viewer, bool, error) {
+	epoch := s.socketAccess.Epoch()
+	r, viewer, resolved, err := s.requestViewerOf(r)
+	if err == nil && resolved {
+		r = r.WithContext(context.WithValue(r.Context(), liveSocketReadKey{}, liveSocketRead{epoch, &viewer}))
+	}
+	return r, viewer, resolved, err
+}
+
+func (s *server) liveSocketReader(ctx context.Context, socket *liveSocket) (model.Actor, <-chan struct{}, error) {
+	socket.readMu.Lock()
+	defer socket.readMu.Unlock()
+	epoch := s.socketAccess.Epoch()
+	caller := socket.caller
+	if socket.read.epoch != epoch {
+		viewer, err := s.viewerOf(ctx, caller)
+		if err != nil {
+			return model.Actor{}, nil, err
+		}
+		socket.read = liveSocketRead{epoch, &viewer}
+	}
+	caller.Viewer = socket.read.viewer
+	return caller, epoch, nil
+}
+
+func (s *server) socketViewContext(ctx context.Context, stream liveStreamer) (context.Context, <-chan struct{}, error) {
+	socketStream, ok := stream.(*liveSubscriptionStream)
+	if !ok {
+		return ctx, nil, nil
+	}
+	reader, epoch, err := s.liveSocketReader(ctx, socketStream.socket)
+	if err != nil {
+		return ctx, nil, err
+	}
+	return model.WithSocketReader(ctx, reader), epoch, nil
+}
+
+func withSocketRequestReader(ctx context.Context, reader model.Actor) context.Context {
+	if lazy, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok && lazy.read.Load() && lazy.err == nil {
+		reader.Viewer = &lazy.viewer
+	}
+	return model.WithSocketReader(ctx, reader)
+}
+
 func (s *server) liveSocketAge() time.Duration {
 	if s.deps.LiveSocketAge != nil {
 		return s.deps.LiveSocketAge()
@@ -100,9 +153,6 @@ func randomLiveSocketAge() time.Duration {
 	return contracts.LiveSocketMinAge + rand.N(contracts.LiveSocketMaxAge-contracts.LiveSocketMinAge)
 }
 
-// Send queues frame for the page without blocking. A full queue answers false and closes the
-// socket with 1013, since a page that far behind reads a delta of what changed since sooner by
-// resuming than by reading every frame it missed.
 func (socket *liveSocket) Send(frame any) bool {
 	select {
 	case socket.queue <- frame:
@@ -248,10 +298,7 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, p
 		if taken.from != nil && len(socket.queue) == 0 {
 			queued := taken
 			taken = liveStreamFrame{}
-			if queued.from.stopped.Load() {
-				continue
-			}
-			if !socket.writeFrame(ctx, queued.frame) {
+			if !socket.writeStreamFrame(ctx, queued) {
 				return
 			}
 			continue
@@ -303,14 +350,40 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, p
 				taken = queued
 				continue
 			}
-			if queued.from.stopped.Load() {
-				continue
+			if !socket.writeStreamFrame(ctx, queued) {
+				return
 			}
-			frame = queued.frame
+			continue
 		}
 		if !socket.writeFrame(ctx, frame) {
 			return
 		}
+	}
+}
+
+func (socket *liveSocket) writeStreamFrame(ctx context.Context, queued liveStreamFrame) bool {
+	if queued.from.stopped.Load() {
+		return true
+	}
+	switch frame := queued.frame.(type) {
+	case eventCursorBarrier:
+		frame <- queued.from.progress
+		queued.from.progress.dropped = nil
+		return true
+	case queuedLiveEvent:
+		select {
+		case <-frame.epoch:
+			queued.from.progress.dropped = append(queued.from.progress.dropped, frame)
+			return true
+		default:
+		}
+		if !socket.writeFrame(ctx, frame.wire) {
+			return false
+		}
+		queued.from.progress.written = frame.position
+		return true
+	default:
+		return socket.writeFrame(ctx, queued.frame)
 	}
 }
 
@@ -380,6 +453,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	defer aged.Stop()
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
 	socket.caller = actor
+	socket.read, _ = r.Context().Value(liveSocketReadKey{}).(liveSocketRead)
 	socket.beforePick = s.liveWriterBeforePick
 	socket.relayClock, socket.relayLatency = s.clock(), s.agentFrameRelayLatency
 	if retired {

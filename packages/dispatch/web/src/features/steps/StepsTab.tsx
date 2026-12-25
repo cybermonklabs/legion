@@ -1,8 +1,7 @@
-import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useEffect, useSyncExternalStore } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Fragment, type ReactNode } from "react";
 
 import { issueStepsQuery } from "../../api/queries";
-import { ownQuery } from "../../api/query-refresh";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -26,6 +25,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { useStepsCatchUp } from "./steps-catch-up";
 import {
   type PlannedStep,
   type ShownState,
@@ -312,38 +312,9 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
   );
 }
 
-const CATCH_UP_READS_MS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000] as const;
-
-export function useCatchUp(issueKey: string, shown: boolean): void {
-  const queryClient = useQueryClient();
-  const visible = useSyncExternalStore(focusManager.subscribe, () => focusManager.isFocused());
-  useEffect(() => {
-    if (!shown || !visible) {
-      return;
-    }
-    let timers: number[] = [];
-    const stop = () => {
-      for (const timer of timers) {
-        window.clearTimeout(timer);
-      }
-    };
-    const start = () => {
-      stop();
-      owner.read();
-      timers = CATCH_UP_READS_MS.map((ms) => window.setTimeout(owner.read, ms));
-    };
-    const owner = ownQuery(queryClient, issueStepsQuery(issueKey).queryKey, start);
-    start();
-    return () => {
-      owner.stop();
-      stop();
-    };
-  }, [issueKey, queryClient, shown, visible]);
-}
-
 export function StepsTab({ active, issueKey }: { active: boolean; issueKey: string }): ReactNode {
   const query = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
-  useCatchUp(issueKey, active);
+  useStepsCatchUp(issueKey, active, "catch-up");
   const failure = query.isError ? (
     <QueryError
       message={`Couldn't load the steps of ${issueKey}: ${query.error.message}`}

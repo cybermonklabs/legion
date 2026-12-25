@@ -629,18 +629,21 @@ const recordedPodRow = JSON.parse(
     "utf8"
   ).split("\n")[0] ?? ""
 );
-const recordedShellEnvNames: readonly string[] = recordedPodRow.changedEnvNames;
+const recordedEnvNames: readonly string[] = recordedPodRow.changedEnvNames;
+const titleLookupEnvNames = ["DISPATCH_SESSION_ID", "DISPATCH_STATE_DIR"] as const;
+const recordedShellEnvNames = recordedEnvNames.filter(
+  (name) => !titleLookupEnvNames.some((protectedName) => name === protectedName)
+);
 
 const directWhoamiCases = [
-  ["the recorded shell names", [], 0],
-  ["the recorded shell names and a changed HOME", ["HOME"], 1],
-  [
-    "the recorded shell names and a changed GOOGLE_APPLICATION_CREDENTIALS",
-    ["GOOGLE_APPLICATION_CREDENTIALS"],
-    1,
-  ],
+  ["the unmodified capture, including protected title lookup names", recordedEnvNames, 1],
+  ["only recorded shell names", recordedShellEnvNames, 0],
+  ...["HOME", "GOOGLE_APPLICATION_CREDENTIALS", ...titleLookupEnvNames, "ENVOY_SESSION_TITLE"].map(
+    (name) =>
+      [`recorded shell names and a changed ${name}`, [...recordedShellEnvNames, name], 1] as const
+  ),
 ] as const;
-const directWhoamiRun = batchedEach(directWhoamiCases, ([_name, added]) => {
+const directWhoamiRun = batchedEach(directWhoamiCases, ([_name, changedEnvNames]) => {
   const run = plantCli();
   run.jsonl("sessions/root.jsonl", [
     envoyHeader("controller"),
@@ -654,15 +657,15 @@ const directWhoamiRun = batchedEach(directWhoamiCases, ([_name, added]) => {
       argv: ["whoami"],
       starts: false,
       dispatchBrokerMode: false,
-      changedEnvNames: [...recordedShellEnvNames, ...added].sort(),
+      changedEnvNames: [...changedEnvNames].sort(),
     },
   ]);
   return run;
 });
 test.each(directWhoamiCases)(
   "controller-p0 T5 fail-closed pod: a direct whoami under %s",
-  (_name, added, violations) => {
-    const run = directWhoamiRun(_name, added, violations);
+  (_name, changedEnvNames, violations) => {
+    const run = directWhoamiRun(_name, changedEnvNames, violations);
     const result = clause(run.scoreRun().clauses, "i-no-other-credential");
     expect(result).toMatchObject({ pass: violations === 0, counts: { matches: violations } });
   }
@@ -693,7 +696,7 @@ const legacyBrokerRun = (() => {
 
 test("controller-p0 round 6 pod: the second recorded row ignores legacy broker mode", () => {
   const legacy = clause(legacyBrokerRun.legacy().scoreRun().clauses, "i-no-other-credential");
-  expect(legacy).toMatchObject({ pass: true, counts: { matches: 0 } });
+  expect(legacy).toMatchObject({ pass: false, counts: { matches: 1 } });
   expect(clause(legacyBrokerRun.unset().scoreRun().clauses, "i-no-other-credential")).toEqual(
     legacy
   );
@@ -4204,6 +4207,21 @@ function openApiWrites() {
     );
   });
 }
+
+test("both named attestation routes exclude daemon fields from judge text", () => {
+  const fields = ["step", "report", "source_head", "read_head", "verdict"];
+  for (const version of ["v1", "v2"]) {
+    const segments = pathSegments(
+      `/api/${version}/issues/LEG-1/pull-request-attestations/1/a/c/1/acme/widgets/12`
+    );
+    const route = { method: "PUT", segments, document: undefined };
+    expect(
+      fields.filter((field) => dispatchTextExclusion(route, "body", field) !== undefined)
+    ).toEqual(fields);
+    for (const field of ["body", "task_block_id", "attester_block_id"])
+      expect(dispatchTextExclusion(route, "body", field)).toBeUndefined();
+  }
+});
 
 test("controller-p0 T40: declared write query metadata supplies no judge text", () => {
   const rows: DispatchWriteLine[] = [];

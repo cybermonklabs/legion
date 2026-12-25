@@ -88,21 +88,21 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 	const earlier = "0000000000000000000000000000000000000abc"
 	t.Run("the current head's statuses", func(t *testing.T) {
 		pool := migratedPool(t)
-		seedMergeStateRound(t, pool, record.MergeStateBehind)
+		seedMergeStateRound(t, pool, record.MergeStateDraft)
 		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 		apply("settled", naming(settledRunsAt(headOne, 1, []record.AttemptRun{{Name: "unit tests", ID: 2}}),
 			status("deploy", "success", 1), status("ci", "failure", 1)))
 		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 			HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 		told := reviewStuckNotices(t, pool)
-		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded; commit statuses: "ci" failure, "deploy" success. The issue waits in reviewing`
-		if len(told) != 1 || !strings.Contains(told[0].Reason, want) {
-			t.Fatalf("review-stuck notices %+v, want one reading %q", told, want)
+		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded; commit statuses: "ci" failure, "deploy" success`
+		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
+			t.Fatalf("review-stuck notices %+v, want one ending %q", told, want)
 		}
 	})
 	t.Run("a new head whose settlement names none", func(t *testing.T) {
 		pool := migratedPool(t)
-		seedMergeStateRound(t, pool, record.MergeStateBehind)
+		seedMergeStateRound(t, pool, record.MergeStateDraft)
 		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 		apply("settled", naming(settledRunsAt(headOne, 1, []record.AttemptRun{{Name: "unit tests", ID: 2}}), status("ci", "failure", 1)))
 		apply("push", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "legion-implementer[bot]"})
@@ -113,29 +113,29 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 		apply("settled-new-head", settledRunsAt(headTwo, 1, []record.AttemptRun{{Name: "unit tests", ID: 3}}))
 		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headTwo,
 			HeadSHA: headTwo, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headTwo)})
-		apply("behind", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
-			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBehind})
+		apply("draft", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
+			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft})
 		told := reviewStuckNotices(t, pool)
-		want := "GitHub reported on head " + headTwo + `: "unit tests" succeeded. The issue waits in reviewing`
-		if len(told) != 1 || !strings.Contains(told[0].Reason, want) {
-			t.Fatalf("review-stuck notices %+v, want one reading %q and naming no status of %s", told, want, headOne)
+		want := "GitHub reported on head " + headTwo + `: "unit tests" succeeded`
+		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
+			t.Fatalf("review-stuck notices %+v, want one ending %q and naming no status of %s", told, want, headOne)
 		}
 	})
 	t.Run("a list an earlier release left beside its checked head", func(t *testing.T) {
 		pool := migratedPool(t)
-		seedMergeStateRound(t, pool, record.MergeStateBehind)
+		seedMergeStateRound(t, pool, record.MergeStateDraft)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 			Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBehind,
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateDraft,
 			CheckedHead: headOne, CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 1, Head: headOne, Conclusion: record.RunSucceeded}},
 			Statuses: []record.CommitStatus{keptStatus("ci", "failure", 1, earlier)}})
 		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 			HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 		told := reviewStuckNotices(t, pool)
-		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded. The issue waits in reviewing`
-		if len(told) != 1 || !strings.Contains(told[0].Reason, want) {
-			t.Fatalf("review-stuck notices %+v, want one reading %q and naming no status of %s", told, want, earlier)
+		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded`
+		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
+			t.Fatalf("review-stuck notices %+v, want one ending %q and naming no status of %s", told, want, earlier)
 		}
 	})
 }

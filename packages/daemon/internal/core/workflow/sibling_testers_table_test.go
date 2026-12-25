@@ -46,7 +46,7 @@ func siblingTestersClose(s State, at core.Time) State {
 }
 
 func completeButFence(s State, t Task) bool {
-	return inputsDone(s.Tasks, t) && joinedCurrent(s.Tasks, t) && taskAttested(s, t.ID) && attesterCovered(s, t) &&
+	return inputsDone(s.Tasks, t) && joinedCurrent(s.Tasks, t) && taskAttested(s, t.ID) && attesterCovered(s, t, t.ID) &&
 		passedHeadCurrent(s, t)
 }
 

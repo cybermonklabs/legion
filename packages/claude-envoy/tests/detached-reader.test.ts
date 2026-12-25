@@ -10,7 +10,7 @@ const stateBefore = process.env["DISPATCH_STATE_DIR"]
 afterEach(() => {
   if (stateBefore === undefined) delete process.env["DISPATCH_STATE_DIR"]
   else process.env["DISPATCH_STATE_DIR"] = stateBefore
-})
+}, 150_000)
 
 function waited(start: () => Promise<number | undefined>, waitMs: number) {
   process.env["DISPATCH_STATE_DIR"] = join(makeScratch("state"), "state")

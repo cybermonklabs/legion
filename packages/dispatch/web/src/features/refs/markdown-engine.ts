@@ -48,6 +48,7 @@ export interface MarkdownEngine {
   readonly schema: Schema;
   readonly displaySchema: Schema;
   draw(tree: DisplayTree): ProseMirrorNode | undefined;
+  serialize(document: ProseMirrorNode): string;
   parse(markdown: string, softBreaks?: SoftBreaks, rawHtml?: RawHtml): ProseMirrorNode | undefined;
 }
 
@@ -87,7 +88,7 @@ export async function warmMarkdownRenderer(): Promise<void> {
 
 const PARSE_TIME_LIMIT_MS = 10_000;
 
-const ANSWER_LIMIT = 4;
+const ANSWER_LIMIT = 32;
 
 export interface MarkdownRendering {
   readonly engine: MarkdownEngine | undefined;
@@ -102,6 +103,10 @@ export function parsesInTheWorker(markdown: string): boolean {
 
 export type ParseWorkerFactory = () => Worker;
 
+export interface AnswerSlot {
+  held?: string;
+}
+
 interface ParsedAnswer {
   readonly parsed: ProseMirrorNode | undefined;
   readonly openMermaidFence: boolean | undefined;
@@ -110,6 +115,7 @@ interface ParsedAnswer {
 interface SentBody extends WorkerJob {
   readonly engine: MarkdownEngine;
   readonly key: string;
+  readonly slot: AnswerSlot | undefined;
   readonly markdown: string;
   readonly rawHtml: RawHtml;
   readonly softBreaks: SoftBreaks;
@@ -119,12 +125,21 @@ let createParseWorker: ParseWorkerFactory | undefined;
 let deadlineMs = PARSE_TIME_LIMIT_MS;
 const answers = new Map<string, ParsedAnswer>();
 
+function remember(body: SentBody, answer: ParsedAnswer): void {
+  const { key, slot } = body;
+  if (slot !== undefined) {
+    if (slot.held !== undefined) answers.delete(slot.held);
+    slot.held = key;
+  }
+  rememberUpTo(answers, ANSWER_LIMIT, key, answer);
+}
+
 function parseOnThePage(body: SentBody): ParsedAnswer {
   const answer: ParsedAnswer = {
     openMermaidFence: undefined,
     parsed: body.engine.parse(body.markdown, body.softBreaks, body.rawHtml),
   };
-  rememberUpTo(answers, ANSWER_LIMIT, body.key, answer);
+  remember(body, answer);
   return answer;
 }
 
@@ -137,7 +152,7 @@ const parseQueue = new WorkerQueue<SentBody, ParsedBody, ParsedAnswer>({
   answerOf(body, reply) {
     if (reply.doc === undefined) {
       const refused: ParsedAnswer = { openMermaidFence: undefined, parsed: undefined };
-      rememberUpTo(answers, ANSWER_LIMIT, body.key, refused);
+      remember(body, refused);
       return refused;
     }
     let answer: ParsedAnswer;
@@ -153,7 +168,7 @@ const parseQueue = new WorkerQueue<SentBody, ParsedBody, ParsedAnswer>({
       );
       return parseOnThePage(body);
     }
-    rememberUpTo(answers, ANSWER_LIMIT, body.key, answer);
+    remember(body, answer);
     return answer;
   },
   createWorker() {
@@ -193,6 +208,7 @@ export function setParseDeadline(limitMs = PARSE_TIME_LIMIT_MS): void {
 
 export interface RenderWithEngineOptions {
   readonly keepAPostedParse?: boolean;
+  readonly slot?: AnswerSlot;
 }
 
 function renderLoaded(
@@ -202,7 +218,7 @@ function renderLoaded(
   softBreaks: SoftBreaks,
   rawHtml: RawHtml,
   render: (rendering: MarkdownRendering) => void,
-  { keepAPostedParse = false }: RenderWithEngineOptions
+  { keepAPostedParse = false, slot }: RenderWithEngineOptions
 ): () => void {
   if (tree !== undefined) {
     render({ engine, openMermaidFence: false, parsed: engine.draw(tree), pending: false });
@@ -233,7 +249,7 @@ function renderLoaded(
   render({ engine, openMermaidFence: undefined, parsed: undefined, pending: true });
   return parseQueue.wait(
     key,
-    () => ({ engine, key, markdown, rawHtml, softBreaks }),
+    () => ({ engine, key, markdown, rawHtml, slot, softBreaks }),
     ({ openMermaidFence, parsed }) => {
       render({ engine, openMermaidFence, parsed, pending: false });
     },

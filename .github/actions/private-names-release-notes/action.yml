@@ -1,14 +1,14 @@
 name: Check a release's changelog entries for private names
 description: >-
   The private-name check of the changelog entries a release's build job rendered with
-  `release-push.sh fold-notes` and uploaded as an artifact: downloads that artifact and runs
+  `release-plan.sh` and uploaded as an artifact: downloads that artifact and runs
   .github/scripts/check-private-names.sh, with the deployment's term list, over the one file in it,
   release-notes.md, which is the file the publish job writes into the GitHub release's body. A
   missing file fails the check (exit 2), so an artifact that holds no entries never passes as
   clean. It runs that shell script and nothing else, so the job that calls it runs no dependency
   code (.github/scripts/check-release-credentials.sh reads these steps). The job supplies its own
-  `release` Environment's term list and the artifact to scan. The steps that publish the notes
-  require the scan's job to succeed.
+  `release` Environment's term list and the artifact to scan. Publishers require the scan to pass
+  before they publish the notes.
 
 inputs:
   artifact:
@@ -16,8 +16,8 @@ inputs:
     required: true
   private-name-terms:
     description: >-
-      The deployment's term list, PRIVATE_NAME_TERMS, from the secret of that name in the calling
-      job's `release` Environment. The check fails a push's or a dispatched run's scan without it.
+      The deployment's term list, PRIVATE_NAME_TERMS, from the secret of that name in the
+      release environment. The check fails without it.
     required: false
     default: ""
 

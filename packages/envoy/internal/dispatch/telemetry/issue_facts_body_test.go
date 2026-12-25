@@ -9,8 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-func TestIssueFactsKeepARepairCommentWhole(t *testing.T) {
-	store := migratedStore(t)
+func issueFactsKeepARepairCommentWhole(t *testing.T, store *telemetrytest.Store) {
 	const at = "2026-12-15 09:00:00"
 	const merge = "2c53f5e0c818b1002789e876cd12a13300adb0e4"
 	comments := []struct{ id, body string }{
@@ -54,8 +53,8 @@ func TestIssueFactsKeepARepairCommentWhole(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	alter(t.Context(), strings.Replace(current, repairRule, "", 1))
 	t.Cleanup(func() { alter(context.Background(), current) })
+	alter(t.Context(), strings.Replace(current, repairRule, "", 1))
 	insert("RC", 9500011)
 	controlWant := strings.Replace(want, "||VLX-165, VLX-197||python3 -I .legion/spec-change/route.py affected", "", 1)
 	if got := bodies("RC"); got != controlWant {

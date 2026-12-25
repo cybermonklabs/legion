@@ -19,7 +19,7 @@ import (
 )
 
 func AttestingStep(step PlanStep) bool {
-	return plan.StepAttests(plan.Step{Role: step.Role, Key: step.AgentKey}, step.Type)
+	return step.Role != "acceptance" && !step.PlanAgent().Owner() && (step.Type == plan.TypeTesting || step.Type == plan.TypeReview)
 }
 
 func (p *StoredPlan) ImplementationInputs(task string) []string {
@@ -484,10 +484,10 @@ func (a *Attestation) appendScanFields(fields []any) []any {
 		&a.TaskBlockID, &a.AttesterBlockID, &a.Step)
 }
 
-func (s *Postgres) TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskBranch) (bool, error) {
+func (s *Postgres) TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskAttestationRead) (bool, error) {
 	var queued bool
-	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = 'task_branch'
-		and payload->>'readAttestations' = 'true' and (payload->>'generation')::bigint = $2
+	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = 'task_attestation_read'
+		and (payload->>'generation')::bigint = $2
 		and payload->>'task' = $3 and (payload->>'attempt')::int = $4
 		and (payload->>'attestationPosition')::int = $5 and coalesce((payload->>'attestationEntry')::bigint, 0) = $6)`,
 		issue, int64(read.Generation), read.Task, read.Attempt, read.AttestationPosition, read.AttestationEntry).Scan(&queued)

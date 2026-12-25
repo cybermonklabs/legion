@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,8 +22,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
-	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -184,6 +186,30 @@ func newProber(ctx context.Context, c runtimeClients, opts Options, clk clock.Cl
 
 func (p *Prober) ProbeImage(ctx context.Context, probe ImageProbe) (bootprobe.ImageReport, error) {
 	return p.r.ProbeImage(ctx, probe)
+}
+
+func (r *Runtime) ProbeInputDigest(p ImageProbe) (string, error) {
+	p.CommandBudget = p.commandBudget()
+	in := struct {
+		Pod                podTemplate
+		PaneNATSUser       string
+		RequireSessionID   bool
+		RequireResumeInCWD bool
+	}{
+		Pod:                r.probeManifest("", p, time.Time{}).Spec.PodTemplate,
+		PaneNATSUser:       r.natsUser,
+		RequireSessionID:   r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != "",
+		RequireResumeInCWD: p.RequireResumeInCWD,
+	}
+	data, err := json.Marshal(in)
+	if err != nil {
+		return "", fmt.Errorf("encode boot probe inputs: %w", err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
+}
+
+func (p *Prober) ProbeInputDigest(probe ImageProbe) (string, error) {
+	return p.r.ProbeInputDigest(probe)
 }
 
 func (r *Runtime) probeAttempt(ctx context.Context, p ImageProbe, name, digest string) bootprobe.Outcome {

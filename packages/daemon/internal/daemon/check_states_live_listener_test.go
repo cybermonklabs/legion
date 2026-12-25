@@ -46,7 +46,7 @@ func startStatesListener(t *testing.T, natsURL, evidence string) *statesListener
 	if binary == "" {
 		binary = testbuild.EnvoyBinary(t, "./cmd/listener")
 	}
-	testbuild.ProvisionFixtureBuckets(t, natsURL)
+	testbuild.ProvisionFixtureBuckets(t, natsURL, "-ci-evidence")
 	socket, port := heldSocket(t)
 	l := &statesListener{t: t, binary: binary, natsURL: natsURL, home: t.TempDir(), socket: socket,
 		base: fmt.Sprintf("http://127.0.0.1:%d", port), log: io.Discard}
@@ -68,6 +68,7 @@ func (l *statesListener) start() {
 		"NATS_URLS=" + l.natsURL,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=" + statesWebhookSecret, "ENVOY_REVIEWER_APP_ID=1",
 		"ENVOY_GITHUB_CI_COPIES=on",
+		"ENVOY_MERGE_WINDOW_APP_ID=" + strconv.Itoa(statesWindowAppID),
 	}
 	command.ExtraFiles = []*os.File{l.socket}
 	command.Stdout, command.Stderr = l.log, l.log
@@ -135,7 +136,12 @@ func (l *statesListener) post(event string, body map[string]any) {
 	l.postAs(event, "check-states-"+strconv.FormatInt(time.Now().UnixNano(), 36)+"-"+strconv.FormatInt(l.deliveries.Add(1), 10), body)
 }
 
-func (l *statesListener) postAs(event, delivery string, body map[string]any) {
+type statesHookTarget struct {
+	kind string
+	id   int
+}
+
+func (l *statesListener) postAs(event, delivery string, body map[string]any, target ...statesHookTarget) {
 	t := l.t
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -152,14 +158,20 @@ func (l *statesListener) postAs(event, delivery string, body map[string]any) {
 	request.Header.Set("X-GitHub-Event", event)
 	request.Header.Set("X-GitHub-Delivery", delivery)
 	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	sent := delivery
+	for _, hook := range target {
+		request.Header.Set("X-GitHub-Hook-Installation-Target-Type", hook.kind)
+		request.Header.Set("X-GitHub-Hook-Installation-Target-ID", strconv.Itoa(hook.id))
+		sent += fmt.Sprintf(" of hook target %s %d", hook.kind, hook.id)
+	}
 	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
 	if err != nil {
-		t.Fatalf("post the %s delivery %s to the Envoy listener: %v", event, delivery, err)
+		t.Fatalf("post the %s delivery %s to the Envoy listener: %v", event, sent, err)
 	}
 	defer response.Body.Close()
 	answer, _ := io.ReadAll(response.Body)
 	if response.StatusCode != http.StatusOK {
-		t.Fatalf("the Envoy listener answered the %s delivery %s %d %s, want 200", event, delivery, response.StatusCode, answer)
+		t.Fatalf("the Envoy listener answered the %s delivery %s %d %s, want 200", event, sent, response.StatusCode, answer)
 	}
 }
 
@@ -182,6 +194,7 @@ func pullRequestHook(action string, pull statesPull, before string) map[string]a
 
 func checkRunHook(action string, pull statesPull, head string, run statesRun) map[string]any {
 	object := statesRunObject(head, run)
+	object["check_suite"].(map[string]any)["created_at"] = run.startedAt.UTC().Format(time.RFC3339)
 	object["pull_requests"] = []any{map[string]any{
 		"number": pull.number,
 		"head":   map[string]any{"ref": pull.branch, "sha": head},
