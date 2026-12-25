@@ -11,7 +11,7 @@ bash scripts/e2e/step-setting-launchers.sh     # → "launcher list read: PASS: 
 
 It runs from a git checkout with `git` and `bash` 4 or newer, starts nothing, and needs no network.
 No CI test runs it: the list read holds a checkout's launchers to the table written for that checkout, so a launcher that a later change adds fails it until a row names it, and it is run at the head it judges.
-`//packages/envoy/cmd/dispatch/stepsetting:stepsetting_test` holds the rest of the proof: the render of `dispatch.compose.yml` and the starts of the server, each with its control.
+The labels of `//packages/envoy/cmd/dispatch/stepsetting` hold the rest of the proof, each launcher's cases with their control: `:stepsetting_render_test` the render of `dispatch.compose.yml`, and `:stepsetting_devstack_test`, `:stepsetting_rig_test` and `:stepsetting_loadtest_test` the starts of the server.
 
 The read runs `git grep -l -E 'envoy-dispatch|[.]/cmd/dispatch|dispatchd' -- '*.sh' '*.ts' '*.yml' '*.yaml' ':!**/.changes/**'` from the checkout's root, so it lists the files git tracks, and reads `scripts/e2e/testdata/compose-step-setting/launchers.tsv`: one tab-separated row of each listed file, `path`, `kind` and `detail`.
 A `sets` row prints each line of the file that names the step, a comment's left out; a `via` row prints those lines of the file its detail names, the file that sets the step for that start (a helper, a stack file or a test's helper); a `none` row prints its reason.

@@ -8,7 +8,10 @@
 //
 // The tests run under Bazel, which hands them the prebuilt binaries, Compose, PostgreSQL and the
 // postgres service; a plain go test skips them. Every start starts processes and no container.
-// scripts/e2e/step-setting-launchers.sh, which no test runs, reads the list of launchers.
+// Each launcher's cases, its control among them, run in a label of their own:
+// stepsetting_render_test, stepsetting_devstack_test, stepsetting_rig_test and
+// stepsetting_loadtest_test. scripts/e2e/step-setting-launchers.sh, which no test runs, reads the
+// list of launchers.
 package stepsetting
 
 import (
@@ -42,7 +45,7 @@ func checkout(t *testing.T) string {
 func underBazel(t *testing.T) {
 	t.Helper()
 	if os.Getenv("TEST_SRCDIR") == "" {
-		t.Skip("runs under Bazel, which hands it its binaries and tools: bazel test //packages/envoy/cmd/dispatch/stepsetting:stepsetting_test")
+		t.Skip("runs under Bazel, which hands it its binaries and tools: bazel test //packages/envoy/cmd/dispatch/stepsetting:all")
 	}
 }
 

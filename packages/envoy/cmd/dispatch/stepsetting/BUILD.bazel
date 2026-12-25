@@ -1,8 +1,22 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 
+# Each launcher's cases run in a small, short label of their own, all of one compile (below).
+# gazelle:exclude devstack_test.go
+# gazelle:exclude loadtest_test.go
+# gazelle:exclude render_test.go
+# gazelle:exclude rig_test.go
+# gazelle:exclude stepsetting_test.go
+
+_BINARIES = "//packages/envoy:stepsetting_binaries"
+
+_DEV_STACK_BIN = "//packages/envoy:callout_binaries"
+
+_NATS_SERVER = "//bazel/tools:nats_server_2_15_4"
+
+# keep
 go_test(
-    name = "stepsetting_test",
-    size = "small",  # keep
+    name = "stepsetting_render_test",
+    size = "small",
     srcs = [
         "devstack_test.go",
         "loadtest_test.go",
@@ -10,33 +24,95 @@ go_test(
         "rig_test.go",
         "stepsetting_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        "//bazel/tools:nats_server_2_15_4",  # keep
-        "//packages/envoy:callout_binaries",  # keep
-        "//packages/envoy:deploy_compose",  # keep
-        "//packages/envoy:go.mod",  # keep
-        "//packages/envoy:stepsetting_binaries",  # keep
-        "//packages/envoy/cmd/dispatch:subcommands.go",  # keep
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-        "//packages/envoy/loadtest:common_scripts",  # keep
-        "//packages/envoy/scripts:callout_stack",  # keep
-        "//scripts/e2e/lib:reads_envoy_stepsetting",  # keep
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheComposeRenderGivesTheStepOff",
+            "TestTheComposeRenderOfACopyWithoutTheStepLineHasNoStep",
+        ]),
     ],
-    deadline = 300,  # keep
-    env = {
-        "STEPSETTING_BINARIES": "$(rlocationpath //packages/envoy:stepsetting_binaries)",
-        "STEPSETTING_DEV_STACK_BIN": "$(rlocationpath //packages/envoy:callout_binaries)",
-        "STEPSETTING_NATS_SERVER": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
-    },  # keep
-    services = ["postgres"],  # keep
-    tools = [
-        "docker_compose_2_40_3",
-        "go_sdk",
-        "jq",
-        "postgresql_server",
-    ],  # keep
+    data = glob(["testdata/**"]) + ["//packages/envoy:deploy_compose"],
+    deadline = 60,
+    shared_inner = True,
+    tools = ["docker_compose_2_40_3"],
     deps = [
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "stepsetting_devstack_test",
+    of = "stepsetting_render_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestDispatchFromDevStackAnswersTheStepOff",
+            "TestDispatchFromACopyOfDevStackWithoutTheStepLineIsRefused",
+        ]),
+    ],
+    data = [
+        _DEV_STACK_BIN,
+        "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:reads_envoy_stepsetting",
+    ],
+    deadline = 60,
+    env = {"STEPSETTING_DEV_STACK_BIN": "$(rlocationpath %s)" % _DEV_STACK_BIN},
+    services = ["postgres"],
+    shared = True,
+    tools = [
+        "jq",
+        "postgresql_server",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "stepsetting_rig_test",
+    of = "stepsetting_render_test",
+    args = [
+        "-test.run",
+        anchored(["TestDispatchFromTheAcceptanceRigAnswersTheStepOff"]),
+    ],
+    data = [
+        _BINARIES,
+        "//scripts/e2e/lib:reads_envoy_stepsetting",
+    ],
+    deadline = 60,
+    env = {"STEPSETTING_BINARIES": "$(rlocationpath %s)" % _BINARIES},
+    services = ["postgres"],
+    shared = True,
+    tools = ["postgresql_server"],
+)
+
+# keep
+go_test_part(
+    name = "stepsetting_loadtest_test",
+    of = "stepsetting_render_test",
+    args = [
+        "-test.run",
+        anchored(["TestDispatchFromTheLoadTestStackAnswersTheStepOff"]),
+    ],
+    data = [
+        _BINARIES,
+        _DEV_STACK_BIN,
+        _NATS_SERVER,
+        "//packages/envoy:go.mod",
+        "//packages/envoy/cmd/dispatch:subcommands.go",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/loadtest:common_scripts",
+    ],
+    deadline = 60,
+    env = {
+        "STEPSETTING_BINARIES": "$(rlocationpath %s)" % _BINARIES,
+        "STEPSETTING_DEV_STACK_BIN": "$(rlocationpath %s)" % _DEV_STACK_BIN,
+        "STEPSETTING_NATS_SERVER": "$(rlocationpath %s)" % _NATS_SERVER,
+    },
+    shared = True,
+    tools = [
+        "go_sdk",
+        "jq",
+        "postgresql_server",
     ],
 )
