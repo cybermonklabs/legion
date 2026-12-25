@@ -134,12 +134,13 @@ func (p *Partition) TakeRetentionGap(ctx context.Context, after uint64) (bool, e
 }
 
 // Turn is the owner's work but a pull: a recovery in place, with every step of its rebuild, where
-// a writer hold came with a restore (RecoverAfterHold); partition 0's pass where it is due; a read
-// again for the source the core holds; each handed source in turn while the core holds none and
-// fewer than Config.Batch decided sources sit above the committed checkpoint, each decided as
-// CopyStep decides the source it takes; the stores the queue owes, as drain says; and the read of
-// its oldest owed source where LagReadEvery has passed (ReadOwedNow). It neither moves the
-// checkpoint nor acknowledges anything.
+// a writer hold came with a restore (RecoverAfterHold); partition 0's pass where it is due; the
+// retire step of each retire its route or its arm handed it (Arm.Retire); a read again for the
+// source the core holds; each handed source in turn while the core holds none and fewer than
+// Config.Batch decided sources sit above the committed checkpoint, each decided as CopyStep decides
+// the source it takes; the stores the queue owes, as drain says; and the read of its oldest owed
+// source where LagReadEvery has passed (ReadOwedNow). It neither moves the checkpoint nor
+// acknowledges anything.
 func (p *Partition) Turn(ctx context.Context) error {
 	if !p.started {
 		return errNotStarted
@@ -156,6 +157,9 @@ func (p *Partition) Turn(ctx context.Context) error {
 		return err
 	}
 	if err := p.holdTurn(ctx); err != nil {
+		return err
+	}
+	if err := p.retireTurn(ctx); err != nil {
 		return err
 	}
 	if p.held != nil {

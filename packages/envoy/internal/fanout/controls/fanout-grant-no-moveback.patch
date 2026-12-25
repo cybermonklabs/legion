@@ -1,0 +1,19 @@
+Control fanout-grant-no-moveback: fan-out's grant holds neither the queue subscription on the move-back endpoint, envoy.fanout.v1.moveback, nor the publish of its answers under _R_., so the server refuses both.
+It must fail TestTheFanoutUserIsRefusedOutsideItsPermissions:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestTheFanoutUserIsRefusedOutsideItsPermissions$' ./internal/fanout/fanouttest/
+
+--- a/packages/envoy/internal/nativeaccounts/nativeaccounts.go
++++ b/packages/envoy/internal/nativeaccounts/nativeaccounts.go
+@@ -415,9 +415,10 @@
+ // move-back endpoint, listenerwire.MoveBackSubject, in its queue group, listenerwire.MoveBackQueue,
+ // alone.
+ func FanoutGrant(durables []string, partitions uint32) (publish, subscribe []string) {
++	// Control fanout-grant-no-moveback: no move-back subscription and no answer under _R_.
+ 	publish = append(subjects(fanoutCrossings(FanoutAccount, durables, partitions, nil), FanoutAccount),
+-		topology.ControlFanoutPrefix+"fence.0", topology.ControlFanoutPrefix+"pass", fanoutRoutes, FanoutInboxPrefix+".>", serviceImportReplies)
+-	return publish, []string{FanoutInboxPrefix + ".>", fanoutRoutes, listenerwire.MoveBackSubject + " " + listenerwire.MoveBackQueue}
++		topology.ControlFanoutPrefix+"fence.0", topology.ControlFanoutPrefix+"pass", fanoutRoutes, FanoutInboxPrefix+".>")
++	return publish, []string{FanoutInboxPrefix + ".>", fanoutRoutes}
+ }
+ 
+ const serviceImportReplies = "_R_.>"

@@ -1221,7 +1221,12 @@ type holdWorld struct {
 
 func startHoldWorld(t *testing.T, partitions uint32, options fanouttest.Options) *holdWorld {
 	t.Helper()
-	w := &holdWorld{world: startWorld(t, partitions, options)}
+	return startHoldWorldOf(t, fanouttest.RigConfig{}, partitions, options)
+}
+
+func startHoldWorldOf(t *testing.T, config fanouttest.RigConfig, partitions uint32, options fanouttest.Options) *holdWorld {
+	t.Helper()
+	w := &holdWorld{world: startWorldOf(t, config, partitions, options)}
 	conn := w.rig.Connect(t, 2, w.rig.Writer)
 	js, err := jetstream.New(conn)
 	if err != nil {

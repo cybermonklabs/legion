@@ -145,6 +145,9 @@ type Partition struct {
 	holds    map[string]*sessionHold
 	pending  map[string]*pendingView
 
+	retires   chan retireCall
+	retireSub *nats.Subscription
+
 	stored               atomic.Uint64
 	refusedSenderNotices atomic.Uint64
 	// maxUnsettled is the most decided sources the owner held unsettled at once (unsettled),
@@ -271,6 +274,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 		cfg: cfg, partition: partition, log: cfg.logger().With("partition", partition, "holder", cfg.Holder),
 		clock: cfg.clock(), js: js, client: &bus.Client{Conn: conn}, routed: routed,
 		running: running, halt: halt, halted: make(chan struct{}), holds: map[string]*sessionHold{}, pending: map[string]*pendingView{},
+		retires: make(chan retireCall),
 	}
 	go func() {
 		<-running.Done()
@@ -711,9 +715,10 @@ func (p *Partition) awaitReconnection(ctx context.Context, err error) error {
 // which a routed owner has none of, starts its readers of envoy_presence and
 // envoy_session_positions together, each through the partition's reader durable reset to the
 // position the recovered checkpoint names (store.Owner.ReadReaders), commits its first
-// checkpoint, through the rebuild's end, so its later batches accept it, and reads its oldest owed
-// source (ReadOwedNow). A bucket whose stream carries no identity refuses the activation, naming
-// the bucket. The owner's steps refuse to run before it.
+// checkpoint, through the rebuild's end, so its later batches accept it, reads its oldest owed
+// source (ReadOwedNow), and subscribes to its partition's retire route (RetireSubject), which Run
+// or Turn serves. A bucket whose stream carries no identity refuses the activation, naming the
+// bucket. The owner's steps refuse to run before it.
 func (p *Partition) Start(ctx context.Context) error {
 	switch {
 	case p.started:
@@ -737,7 +742,7 @@ func (p *Partition) Start(ctx context.Context) error {
 		return err
 	}
 	p.readOwedIfDue(ctx, p.clock.Now())
-	return nil
+	return p.subscribeRetires(ctx)
 }
 
 // errNotStarted refuses a step of an owner that Start has not started.
@@ -1068,13 +1073,15 @@ func (p *Partition) runPass(ctx context.Context) error {
 }
 
 // Run takes the partition's two steps until ctx ends or its owner stops, and answers why. Each
-// turn runs partition 0's pass where it is due, reads for a held source again, or decides each
-// source its last pull delivered, then stores what the queue owes; once each checkpoint interval
-// it checks absence (CheckAbsence) and takes CommitStep, and between them it takes CommitStep at
-// once wherever its window is full and a commit makes room in it (commitDue); once each
-// LagReadEvery it reads its oldest owed source (ReadOwedNow). A pull waits at most until the next
-// checkpoint or read is due. Where a read of the sources a delivery skipped found damage, the
-// owner takes no step until the damage ends (store.Owner.HoldDamaged), and then reads them again.
+// turn runs partition 0's pass where it is due, takes the retire step of each retire its route or
+// its arm handed it (Arm.Retire), reads for a held source again, or decides each source its last
+// pull delivered, then stores what the queue owes; once each checkpoint interval it checks absence
+// (CheckAbsence) and takes CommitStep, and between them it takes CommitStep at once wherever its
+// window is full and a commit makes room in it (commitDue); once each LagReadEvery it reads its
+// oldest owed source (ReadOwedNow). A pull waits at most until the next checkpoint or read is due,
+// so a retire waits at most that long for its turn. Where a read of the sources a delivery skipped
+// found damage, the owner takes no step until the damage ends (store.Owner.HoldDamaged), and then
+// reads them again.
 func (p *Partition) Run(ctx context.Context) error {
 	if !p.started {
 		return errNotStarted
@@ -1096,6 +1103,9 @@ func (p *Partition) Run(ctx context.Context) error {
 			return err
 		}
 		if err := p.holdTurn(ctx); err != nil {
+			return err
+		}
+		if err := p.retireTurn(ctx); err != nil {
 			return err
 		}
 		switch {
@@ -1205,11 +1215,14 @@ func (p *Partition) Drain(ctx context.Context) error {
 	return nil
 }
 
-// Close stops the owner's intervals and the readers. The owner then renews nothing, and its
-// liveness key ages out.
+// Close stops the owner's intervals and the readers, and drains its retire route, answering no
+// retire it holds. The owner then renews nothing, and its liveness key ages out.
 func (p *Partition) Close() {
 	p.haltOnce.Do(func() {
 		p.halt()
+		if p.retireSub != nil {
+			_ = p.retireSub.Drain()
+		}
 		if p.presence != nil {
 			p.presence.Stop()
 		}
