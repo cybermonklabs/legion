@@ -226,7 +226,6 @@ func newCursorRace(t *testing.T, rig *lastseqfault.Rig) *cursorRace {
 	race.secondWalk.keptDrainMax = lsfWalked
 	setTakeoverFaults(t, race.second, takeoverFaultSet{keptCursorWritten: func(string) {
 		if race.answered != nil {
-			race.answered()
 			if !race.slowed {
 				race.slowed = true
 				time.Sleep(2 * bus.PublishBound)
