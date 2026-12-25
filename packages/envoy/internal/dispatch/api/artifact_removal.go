@@ -184,9 +184,6 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, found 
 		return
 	}
 	s.publish(ctx, appendedEvents(append(events, removed)...)...)
-	if err := s.deps.Docs.CloseDeletedRoom(context.WithoutCancel(ctx), artifact.ID); err != nil {
-		slog.Error("dispatch: close the editor room of a deleted document", "artifact", artifact.ID, "error", err)
-	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
