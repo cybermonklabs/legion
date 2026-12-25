@@ -920,7 +920,7 @@ func TestReadJUnitRecognisesResolvedCaseOutcomes(t *testing.T) {
 		{"testcase CDATA says skipped", "", "<![CDATA[skipped]]>", "PASSED", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			xml := `<testsuite xmlns:x="urn:fixture"><testcase name="case" ` + tc.attrs + `>` + tc.child + `</testcase></testsuite>`
+			xml := `<testsuite xmlns="urn:fixture" xmlns:x="urn:fixture"><testcase name="case" ` + tc.attrs + `>` + tc.child + `</testcase></testsuite>`
 			cases, err := readJUnit([]byte(xml))
 			if tc.want == "" {
 				if len(cases) != 0 || err == nil || !strings.Contains(err.Error(), tc.reason) {

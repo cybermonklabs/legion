@@ -1,0 +1,67 @@
+package junit
+
+import (
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestElementIdentity(t *testing.T) {
+	t.Parallel()
+	const bindings = ` xmlns="urn:report" xmlns:alias="urn:report" xmlns:foreign="urn:foreign"`
+	const good = `<testcase name="good"/>`
+	const bad = `<testcase name="bad"><failure/></testcase>`
+	const hiddenFailure = `<failure/>`
+
+	wrap := func(name, attrs, content string) string {
+		return "<" + name + attrs + ">" + content + "</" + name + ">"
+	}
+	for _, name := range slices.Sorted(maps.Keys(elementKinds)) {
+		kind := elementKinds[name]
+		t.Run(name, func(t *testing.T) {
+			for _, variant := range []string{name, strings.ToUpper(name)} {
+				t.Run(variant, func(t *testing.T) {
+					tag := "alias:" + variant
+					status := "PASSED"
+					var valid string
+					switch kind {
+					case suiteListElement:
+						valid = wrap(tag, bindings, wrap("testsuite", "", good))
+					case suiteElement:
+						valid = wrap("testsuites", bindings, wrap(tag, "", good))
+					case caseElement:
+						valid = wrap("testsuite", bindings, wrap(tag, ` name="good"`, ""))
+					case metadataElement:
+						valid = wrap("testsuite", bindings, wrap(tag, "", bad)+good)
+					case failedElement, skippedElement, recoveredRetryElement:
+						valid = wrap("testsuite", bindings, wrap("testcase", ` name="good"`, wrap(tag, "", "")))
+						if kind == failedElement {
+							status = "FAILED"
+						} else if kind == skippedElement {
+							status = "SKIPPED"
+						}
+					default:
+						t.Fatalf("no valid report context for element kind %d", kind)
+					}
+					cases, err := Parse([]byte(valid))
+					want := []Case{{Name: "good", Status: status}}
+					if err != nil || !slices.Equal(cases, want) {
+						t.Errorf("same-URI alias read %+v, %v; want %+v", cases, err, want)
+					}
+
+					foreignTag := "foreign:" + variant
+					for _, fixture := range []struct{ scope, report string }{
+						{"suite", wrap("testsuite", bindings, wrap(foreignTag, ` name="hidden"`, bad)+good)},
+						{"case", wrap("testsuite", bindings, wrap("testcase", ` name="bad"`, wrap(foreignTag, ` name="hidden"`, hiddenFailure))+good)},
+					} {
+						cases, err := Parse([]byte(fixture.report))
+						if len(cases) != 0 || err == nil || !strings.Contains(err.Error(), "urn:foreign") {
+							t.Errorf("foreign %s element read %+v, %v; want an unreadable report naming the foreign namespace", fixture.scope, cases, err)
+						}
+					}
+				})
+			}
+		})
+	}
+}

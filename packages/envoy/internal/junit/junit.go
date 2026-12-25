@@ -18,6 +18,44 @@ type Case struct {
 	Status string
 }
 
+type elementKind uint8
+
+const (
+	unknownElement elementKind = iota
+	suiteListElement
+	suiteElement
+	caseElement
+	metadataElement
+	failedElement
+	skippedElement
+	recoveredRetryElement
+)
+
+var elementKinds = map[string]elementKind{
+	"testsuites":   suiteListElement,
+	"testsuite":    suiteElement,
+	"testcase":     caseElement,
+	"properties":   metadataElement,
+	"system-out":   metadataElement,
+	"system-err":   metadataElement,
+	"failure":      failedElement,
+	"error":        failedElement,
+	"skipped":      skippedElement,
+	"disabled":     skippedElement,
+	"flakyfailure": recoveredRetryElement,
+	"flakyerror":   recoveredRetryElement,
+	"rerunfailure": failedElement,
+	"rerunerror":   failedElement,
+}
+
+// classifyElement is the sole identity check for elements interpreted as JUnit.
+func classifyElement(name xml.Name, reportNamespace string) elementKind {
+	if name.Space != reportNamespace {
+		return unknownElement
+	}
+	return elementKinds[localName(name)]
+}
+
 // Parse reads the cases in a single JUnit suite or suite list.
 func Parse(raw []byte) ([]Case, error) {
 	decoder := xml.NewTokenDecoder(&namespaceTokens{
@@ -25,7 +63,7 @@ func Parse(raw []byte) ([]Case, error) {
 		bound: make(map[string]int),
 	})
 	var cases []Case
-	var parents []string
+	var parents []elementKind
 	var root bool
 	var reportNamespace string
 	for {
@@ -38,27 +76,27 @@ func Parse(raw []byte) ([]Case, error) {
 		}
 		switch element := token.(type) {
 		case xml.StartElement:
-			name := localName(element.Name)
 			if len(parents) == 0 {
-				if root || name != "testsuite" && name != "testsuites" {
+				reportNamespace = element.Name.Space
+			}
+			kind := classifyElement(element.Name, reportNamespace)
+			if len(parents) == 0 {
+				if root || kind != suiteElement && kind != suiteListElement {
 					return nil, errors.New("the report must contain one JUnit suite or suite list")
 				}
 				root = true
-				reportNamespace = element.Name.Space
-			} else if element.Name.Space != reportNamespace {
-				return nil, fmt.Errorf("unrecognised JUnit report element <%s> in namespace %q", element.Name.Local, element.Name.Space)
 			}
-			switch name {
-			case "testsuite", "testsuites":
-				if name == "testsuites" && len(parents) != 0 {
+			switch kind {
+			case suiteElement, suiteListElement:
+				if kind == suiteListElement && len(parents) != 0 {
 					return nil, errors.New("JUnit <testsuites> must be the report root")
 				}
 				if err := validateSuiteOutcomes(element); err != nil {
 					return nil, err
 				}
-				parents = append(parents, name)
-			case "testcase":
-				if parents[len(parents)-1] != "testsuite" {
+				parents = append(parents, kind)
+			case caseElement:
+				if parents[len(parents)-1] != suiteElement {
 					return nil, errors.New("the report contains a JUnit testcase outside a suite")
 				}
 				c, err := readCase(decoder, element)
@@ -66,12 +104,12 @@ func Parse(raw []byte) ([]Case, error) {
 					return nil, err
 				}
 				cases = append(cases, c)
-			case "properties", "system-out", "system-err":
+			case metadataElement:
 				if err := discardElement(decoder); err != nil {
 					return nil, fmt.Errorf("unreadable JUnit <%s>: %w", element.Name.Local, err)
 				}
 			default:
-				return nil, fmt.Errorf("unrecognised JUnit report element <%s>", element.Name.Local)
+				return nil, fmt.Errorf("unrecognised JUnit report element <%s> in namespace %q", element.Name.Local, element.Name.Space)
 			}
 		case xml.EndElement:
 			parents = parents[:len(parents)-1]
@@ -203,24 +241,18 @@ func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
 		}
 		switch element := token.(type) {
 		case xml.StartElement:
-			name := localName(element.Name)
 			if depth == 1 {
-				switch name {
-				case "testcase":
+				switch classifyElement(element.Name, start.Name.Space) {
+				case caseElement:
 					return Case{}, errors.New("the report contains a nested JUnit testcase")
-				case "failure", "error":
+				case failedElement:
 					failed = true
-				case "skipped", "disabled":
+				case skippedElement:
 					skipped = true
-				case "properties", "system-out", "system-err", "flakyfailure", "flakyerror", "rerunfailure", "rerunerror":
-					if element.Name.Space != start.Name.Space {
-						return Case{}, fmt.Errorf("unrecognised JUnit testcase child <%s> in namespace %q", element.Name.Local, element.Name.Space)
-					}
-					// Surefire writes rerun failures only when all attempts fail.
-					// Flaky history records failed attempts before a successful retry.
-					failed = failed || name == "rerunfailure" || name == "rerunerror"
+				case metadataElement, recoveredRetryElement:
+					// Metadata and earlier failures before a pass do not set the outcome.
 				default:
-					return Case{}, fmt.Errorf("unrecognised JUnit testcase child <%s>", element.Name.Local)
+					return Case{}, fmt.Errorf("unrecognised JUnit testcase child <%s> in namespace %q", element.Name.Local, element.Name.Space)
 				}
 			}
 			depth++
