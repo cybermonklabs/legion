@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,11 +20,12 @@ import (
 // with its last_seen moved back past the retention through the Go type, so its scope stays recorded
 // (the scope's recorded_at moves with last_seen). Control: the same record moved back only two hours,
 // inside the retention and past the refresh age: the act moves its last_seen, and keeps the topics of
-// the registration that wrote it.
+// the registration that wrote it. The rule's other half: a full registration over the same record, past
+// the retention or inside it, lands with its own title and topics and moves the time.
 func TestTesterAttackAClaimAndACleanStopMoveNoTimeOnARecordPastTheRetention(t *testing.T) {
 	t.Parallel()
-	const topic = "notifications.team.tester-aged-writer"
-	for _, act := range []string{"claim", "clean_stop"} {
+	const topic, replacing = "notifications.team.tester-aged-writer", "notifications.team.tester-replacing"
+	for _, act := range []string{"claim", "clean_stop", "registration"} {
 		for _, expired := range []bool{true, false} {
 			name := act + "/record_past_the_retention"
 			if !expired {
@@ -95,10 +97,22 @@ func TestTesterAttackAClaimAndACleanStopMoveNoTimeOnARecordPastTheRetention(t *t
 				case "clean_stop":
 					stop := rig.call(t, http.MethodDelete, registered, "/v1/sessions/"+target, "")
 					t.Logf("%s: the clean stop answered %d %s", name, stop.Code, stop.Body.String())
+				case "registration":
+					requireStatus(t, rig.call(t, http.MethodPost, registered, "/v1/interests/subscribe", testerRegistration(target, "tester replacing registration", "tester-replacing-cap", replacing)), http.StatusOK, "the later registration of "+target)
 				}
 				after := raw()
 				t.Logf("%s: before %s", name, mustJSON(t, before))
 				t.Logf("%s: after  %s", name, mustJSON(t, after))
+				if act == "registration" {
+					var got session.KnownSession
+					if err := json.Unmarshal(mustJSON(t, after), &got); err != nil {
+						t.Fatal(err)
+					}
+					if got.Title != "tester replacing registration" || !slices.Contains(got.Topics, replacing) || got.LastSeen <= aged {
+						t.Errorf("a full registration over the record (expired %t) left title %q topics %v last_seen %d (aged %d); want its own fields and a moved time", expired, got.Title, got.Topics, got.LastSeen, aged)
+					}
+					return
+				}
 				switch {
 				case expired && !maps.EqualFunc(before, after, func(a, b json.RawMessage) bool { return string(a) == string(b) }):
 					t.Errorf("the %s changed a record past the retention: before %s, after %s", act, mustJSON(t, before), mustJSON(t, after))

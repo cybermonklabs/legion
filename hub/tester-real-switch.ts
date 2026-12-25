@@ -2,7 +2,9 @@
 /**
  * Tester's real-extension switch probes for INFRA-9352 (#13157's goal, guarding #12522): the real
  * pi-envoy extension, Bun's real fetch and timers, real NATS (ENVOY_NATS_URL), and a stand-in
- * listener on PROBE_PORT that records every registration with the host visit it arrived in.
+ * listener on PROBE_PORT that records every registration with the host visit it arrived in, and keeps
+ * each session's interest row as the listener does: a registration answered 200 adds its topics, an
+ * unsubscribe removes its topics, and GET /v1/interests/<session> answers the row, or 404 for none.
  * MODE:
  *   own      A subscribes TA; A -> B (REASON); B subscribes TB; B -> A (resume).
  *   toolaba  A's registration of FIRST is held; envoy_subscribe(TOPIC) queues behind it; A -> B
@@ -17,6 +19,10 @@
  *            forks A -> B with no reason, so B continues the hold.
  *   unheld   A's file records a claim of ROLE, the role has no live holder and a claim is refused
  *            409 (held by A), so A opens RT without a hold; A -> B (new); B -> A (resume).
+ *   rowfail  As wire, so A's row holds T and A's tool records no T; on the return to A the first ROW_FAILS
+ *            (2) reads of A's row answer 503, then the row is answered.
+ *   emptytranscript  A's tool subscribes TA and every entry A's visit appends is dropped, so A's
+ *            file stays empty and only A's row holds TA; A -> B (REASON); B -> A (resume).
  * Prints one `tester-real-report <json>` line. Run from packages/pi-envoy/test:
  *   bun --preload ../scripts/role-takeover/host-stub.ts tester-real-switch.ts
  */
@@ -56,6 +62,13 @@ const held = Promise.withResolvers<void>();
 const release = Promise.withResolvers<void>();
 let refuseTopic: string | undefined;
 let failTopic: string | undefined;
+const rows = new Map<string, Set<string>>();
+let rowFailures = 0;
+const keepRow = (session: string, topics: readonly string[]) => {
+  const row = rows.get(session) ?? new Set<string>();
+  for (const topic of topics) row.add(topic);
+  rows.set(session, row);
+};
 
 Bun.serve({
   hostname: "127.0.0.1",
@@ -64,7 +77,22 @@ Bun.serve({
     const text = await request.text();
     const url = new URL(request.url);
     const body = text === "" ? {} : JSON.parse(text);
-    if (url.pathname !== "/v1/interests/subscribe") requests.push(`${visit} ${request.method} ${url.pathname}${url.pathname === "/v1/interests/unsubscribe" ? ` ${String(body.session_id)} ${JSON.stringify(body.topics)}` : ""}`);
+    if (url.pathname !== "/v1/interests/subscribe") requests.push(`${at()} ${visit} ${request.method} ${url.pathname}${url.pathname === "/v1/interests/unsubscribe" ? ` ${String(body.session_id)} ${JSON.stringify(body.topics)}` : ""}`);
+    if (url.pathname === "/v1/interests/unsubscribe") {
+      const row = rows.get(String(body.session_id));
+      for (const topic of Array.isArray(body.topics) ? (body.topics as string[]) : []) row?.delete(topic);
+    }
+    if (url.pathname.startsWith("/v1/interests/") && url.pathname !== "/v1/interests/subscribe" && url.pathname !== "/v1/interests/unsubscribe" && request.method === "GET") {
+      const session = decodeURIComponent(url.pathname.slice("/v1/interests/".length));
+      if (session === A && rowFailures > 0) {
+        rowFailures -= 1;
+        requests.push(`${at()} ${visit} row read of A answered 503`);
+        return Response.json({ error: "listener overloaded" }, { status: 503 });
+      }
+      const row = rows.get(session);
+      if (row === undefined) return Response.json({ error: "no interest record" }, { status: 404 });
+      return Response.json({ session_id: session, machine_id: "test", dir: "/tmp", topics: [...row] });
+    }
     if (MODE === "unheld" && url.pathname === `/v1/roles/${ROLE}` && request.method === "GET") {
       return Response.json({ error: "no live holder" }, { status: 404 });
     }
@@ -87,6 +115,7 @@ Bun.serve({
         await release.promise;
         entry.status = heldStatus;
         if (heldStatus !== 200) return Response.json({ error: "listener overloaded" }, { status: heldStatus });
+        keepRow(entry.session, topics);
       } else if (refuseTopic !== undefined && topics.includes(refuseTopic)) {
         entry.status = 403;
         return Response.json(projectRefusal([refuseTopic], "topic_not_in_project"), { status: 403 });
@@ -95,6 +124,7 @@ Bun.serve({
         return Response.json({ error: "listener overloaded" }, { status: 503 });
       } else {
         entry.status = 200;
+        keepRow(entry.session, topics);
       }
     }
     return answer(request.url, { method: request.method, body: text === "" ? undefined : text });
@@ -106,10 +136,15 @@ const transcripts: Record<string, { type: "custom"; customType: string; data: un
   [B]: [],
 };
 const notices: string[] = [];
+const dropped: string[] = [];
 const host = createStandInHost();
 const pi = {
   ...host.pi,
   appendEntry: (customType: string, data: unknown) => {
+    if (MODE === "emptytranscript" && current === A) {
+      dropped.push(customType);
+      return;
+    }
     transcripts[current]?.push({ type: "custom", customType, data });
   },
 };
@@ -220,7 +255,7 @@ if (MODE === "own") {
   await switchTo(A, "A2", "resume");
   await Bun.sleep(1500);
   out.a2CarriesT = registrations.some((r) => r.session === A && r.at >= toA && r.topics.includes(T));
-} else if (MODE === "wire") {
+} else if (MODE === "wire" || MODE === "rowfail") {
   holdTopic = T;
   const subscribing = tool("envoy_subscribe").execute("", { topics: [T] }).then((v: { details?: unknown }) => v.details ?? v, (e: unknown) => `threw ${String(e)}`);
   await held.promise;
@@ -234,11 +269,43 @@ if (MODE === "own") {
   await switching;
   await until("an accepted registration of B", () => accepted(B, toB));
   out.bCarriesT = registrations.some((r) => r.session === B && r.at >= toB && r.topics.includes(T));
+  out.aRowBeforeReturn = [...(rows.get(A) ?? [])].map((t) => t.split(".").slice(-1)[0]);
+  out.aFileNamesT = JSON.stringify(transcripts[A]).includes(T);
+  out.aFileEntriesNamingT = (transcripts[A] ?? []).filter((entry) => JSON.stringify(entry.data).includes(T)).map((entry) => entry.customType);
   await Bun.sleep(300);
+  const toA = at();
+  if (MODE === "rowfail") {
+    rowFailures = Number(process.env.ROW_FAILS ?? "2");
+    current = A;
+    visit = "A2";
+    await handlers.get("session_switch")?.({ reason: "resume" }, context);
+    await until("an accepted registration of A carrying T", () => registrations.some((r) => r.session === A && r.at >= toA && r.status === 200 && r.topics.includes(T)), 20_000).catch((e: unknown) => {
+      waitFailures.push(String(e));
+    });
+    await Bun.sleep(500);
+    out.rowFailuresLeft = rowFailures;
+    out.a2 = registrations.filter((r) => r.session === A && r.at >= toA).map((r) => `${r.at}/${r.status}:T=${r.topics.includes(T)}`);
+    out.a2RowReads = requests.filter((line) => Number(line.split(" ")[0]) >= toA && line.includes(`/v1/interests/${A}`) || line.includes("row read of A"));
+  } else {
+    await switchTo(A, "A2", "resume");
+    await Bun.sleep(1500);
+  }
+  out.a2CarriesT = registrations.some((r) => r.session === A && r.at >= toA && r.status === 200 && r.topics.includes(T));
+} else if (MODE === "emptytranscript") {
+  out.subscribeA = (await tool("envoy_subscribe").execute("", { topics: [TA] })).details;
+  await Bun.sleep(300);
+  out.aTranscriptEntries = transcripts[A]?.length;
+  out.droppedOnA = dropped;
+  out.aRow = [...(rows.get(A) ?? [])].map((t) => t.split(".").slice(-1)[0]);
+  const toB = at();
+  await switchTo(B, "B", REASON);
+  out.bCarriesTA = registrations.some((r) => r.session === B && r.at >= toB && r.topics.includes(TA));
   const toA = at();
   await switchTo(A, "A2", "resume");
   await Bun.sleep(1500);
-  out.a2CarriesT = registrations.some((r) => r.session === A && r.at >= toA && r.topics.includes(T));
+  out.a2 = registrations.filter((r) => r.session === A && r.at >= toA).map((r) => `${r.at}/${r.status}:TA=${r.topics.includes(TA)}`);
+  out.a2CarriesTA = registrations.some((r) => r.session === A && r.at >= toA && r.status === 200 && r.topics.includes(TA));
+  out.a2RowReads = requests.filter((line) => Number(line.split(" ")[0]) >= toA && line.includes(`/v1/interests/${A}`));
 }
 if (MODE === "rolefork") {
   out.subscribeA = (await tool("envoy_subscribe").execute("", { topics: [TA] })).details;

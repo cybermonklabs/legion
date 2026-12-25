@@ -1,70 +1,94 @@
 import { describe, expect, test } from "bun:test";
 import { inRow } from "../test/listener-stand-in";
-import { describeScenario, generate, type Scenario, type Step, unexplained, useRoleDifferential } from "../test/role-differential";
+import { describeScenario, type Scenario, type Step, unexplained, useRoleDifferential } from "../test/role-differential";
 
 const { both } = useRoleDifferential();
 
-const report = (name: string, scenario: Scenario, head: readonly Step[], main: readonly Step[], extra: Record<string, unknown> = {}) =>
+const report = (name: string, scenario: Scenario, head: readonly Step[], main: readonly Step[]) =>
   console.error(
     `tester-differential ${JSON.stringify({
       name,
       scenario: describeScenario(scenario),
-      head: head.map(({ event, registered, noted, follows, frame, active }) => ({ event, registered, noted, follows, frame, active })),
-      main: main.map(({ event, registered, noted, follows, frame, active }) => ({ event, registered, noted, follows, frame, active })),
+      head: head.map(({ event, registered, unsubscribed, answered, noted, follows, frame, active }) => ({ event, registered, unsubscribed, answered, noted, follows, frame, active })),
+      main: main.map(({ event, registered, unsubscribed, answered, noted, follows, frame, active }) => ({ event, registered, unsubscribed, answered, noted, follows, frame, active })),
       unexplained: unexplained(scenario, head, main),
-      ...extra,
     })}`
   );
 
-const REVIEWER: readonly (readonly [string, Scenario])[] = [
+// The reviewer's orders at #13157's 9fa77274, as far as the harness's events express them. Each names
+// the reviewer's item; "approx" marks an order the events can only come near.
+const ORDERS: readonly (readonly [string, Scenario])[] = [
   [
-    "reviewer: hold, fork, resume, answer 403T, frame T now",
-    {
-      start: "holds",
-      bRole: false,
-      events: [
-        { kind: "hold" },
-        { kind: "switch", reason: "fork" },
-        { kind: "switch", reason: "resume" },
-        { kind: "answer", answer: "403T" },
-        { kind: "frame", topic: "T", stored: "now" },
-      ],
-    },
+    "first message (4a): U's registration held, A left, 503 while away, return with the row read held, frame U now",
+    { start: "plain", bRole: false, events: [{ kind: "hold" }, { kind: "subscribe", topic: "U" }, { kind: "switch", reason: "new" }, { kind: "answer", answer: "503" }, { kind: "reads", interest: "held", holder: "known" }, { kind: "switch", reason: "resume" }, { kind: "frame", topic: "U", stored: "now" }] },
+  ],
+  [
+    "first message (4b): U's registration answered 503 on A, A left, return with the row read held, frame U now",
+    { start: "plain", bRole: false, events: [{ kind: "hold" }, { kind: "subscribe", topic: "U" }, { kind: "answer", answer: "503" }, { kind: "switch", reason: "new" }, { kind: "reads", interest: "held", holder: "known" }, { kind: "switch", reason: "resume" }, { kind: "frame", topic: "U", stored: "now" }] },
+  ],
+  [
+    "first message (5) clock order",
+    { start: "clock", bRole: false, events: [{ kind: "removal", topic: "T" }, { kind: "switch", reason: "new" }, { kind: "reads", interest: "held", holder: "known" }, { kind: "switch", reason: "resume" }, { kind: "frame", topic: "T", stored: "between" }, { kind: "reads", interest: "known", holder: "known" }] },
+  ],
+  [
+    "first message (5) fenced-403 order",
+    { start: "holds", bRole: false, events: [{ kind: "hold" }, { kind: "switch", reason: "fork" }, { kind: "switch", reason: "resume" }, { kind: "answer", answer: "403T" }, { kind: "frame", topic: "T", stored: "now" }] },
+  ],
+  [
+    "second message (1) approx: A and B subscribe T, B claims R (names T), return to A with the row read held, reconnect, older T frame",
+    { start: "plain", bRole: false, events: [{ kind: "subscribe", topic: "T" }, { kind: "switch", reason: "new" }, { kind: "subscribe", topic: "T" }, { kind: "claim", role: "R" }, { kind: "claimed", answer: "grant" }, { kind: "reads", interest: "held", holder: "known" }, { kind: "switch", reason: "resume" }, { kind: "hold" }, { kind: "frame", topic: "T", stored: "before" }] },
+  ],
+  [
+    "second message (2) approx, roles of A and B swapped: B's opening row read held, B subscribes T (role R's, not held), accepted, read released, B left and returned",
+    { start: "plain", bRole: false, events: [{ kind: "reads", interest: "held", holder: "known" }, { kind: "switch", reason: "new" }, { kind: "subscribe", topic: "T" }, { kind: "reads", interest: "known", holder: "known" }, { kind: "switch", reason: "resume" }, { kind: "switch", reason: "resume" }] },
+  ],
+  [
+    "second message (4): U's subscribe gets a 503, A left, return with the row read held, reconnect before release",
+    { start: "plain", bRole: false, events: [{ kind: "hold" }, { kind: "subscribe", topic: "U" }, { kind: "answer", answer: "503" }, { kind: "switch", reason: "new" }, { kind: "reads", interest: "held", holder: "known" }, { kind: "switch", reason: "resume" }, { kind: "hold" }] },
+  ],
+  [
+    "second message (5) approx: B owns U, A's return read held, a return to B in A's wait, then the held reads fail",
+    { start: "plain", bRole: false, events: [{ kind: "switch", reason: "new" }, { kind: "subscribe", topic: "U" }, { kind: "reads", interest: "held", holder: "known" }, { kind: "switch", reason: "resume" }, { kind: "switch", reason: "resume" }, { kind: "reads", interest: "unknown", holder: "known" }] },
+  ],
+  [
+    "second message (6) approx: unheld 409-self opening, removal of T, B's read held, back to A, holder read fails",
+    { start: "opened", bRole: false, events: [{ kind: "removal", topic: "T" }, { kind: "reads", interest: "held", holder: "known" }, { kind: "switch", reason: "new" }, { kind: "switch", reason: "resume" }, { kind: "reads", interest: "known", holder: "unknown" }] },
+  ],
+  [
+    "second message (7): A owns U, A left, return with the row read held, subscribe U again",
+    { start: "own", bRole: false, events: [{ kind: "switch", reason: "new" }, { kind: "reads", interest: "held", holder: "known" }, { kind: "switch", reason: "resume" }, { kind: "subscribe", topic: "U" }] },
+  ],
+  [
+    "control for (1): the same without B's claim of R",
+    { start: "plain", bRole: false, events: [{ kind: "subscribe", topic: "T" }, { kind: "switch", reason: "new" }, { kind: "subscribe", topic: "T" }, { kind: "reads", interest: "held", holder: "known" }, { kind: "switch", reason: "resume" }, { kind: "hold" }, { kind: "frame", topic: "T", stored: "before" }] },
+  ],
+  [
+    "control for (1): B's claim of R with the row read known on the return",
+    { start: "plain", bRole: false, events: [{ kind: "subscribe", topic: "T" }, { kind: "switch", reason: "new" }, { kind: "subscribe", topic: "T" }, { kind: "claim", role: "R" }, { kind: "claimed", answer: "grant" }, { kind: "switch", reason: "resume" }, { kind: "hold" }, { kind: "frame", topic: "T", stored: "before" }] },
+  ],
+  [
+    "control for (2): the same with U, which no role names",
+    { start: "plain", bRole: false, events: [{ kind: "reads", interest: "held", holder: "known" }, { kind: "switch", reason: "new" }, { kind: "subscribe", topic: "U" }, { kind: "reads", interest: "known", holder: "known" }, { kind: "switch", reason: "resume" }, { kind: "switch", reason: "resume" }] },
+  ],
+  [
+    "control for (2): B subscribes T with its opening read known",
+    { start: "plain", bRole: false, events: [{ kind: "switch", reason: "new" }, { kind: "subscribe", topic: "T" }, { kind: "switch", reason: "resume" }, { kind: "switch", reason: "resume" }] },
+  ],
+  [
+    "control for (6): the same with no removal",
+    { start: "opened", bRole: false, events: [{ kind: "reads", interest: "held", holder: "known" }, { kind: "switch", reason: "new" }, { kind: "switch", reason: "resume" }, { kind: "reads", interest: "known", holder: "unknown" }] },
+  ],
+  [
+    "control for (6): removal of T with the holder read known",
+    { start: "opened", bRole: false, events: [{ kind: "removal", topic: "T" }, { kind: "reads", interest: "held", holder: "known" }, { kind: "switch", reason: "new" }, { kind: "switch", reason: "resume" }, { kind: "reads", interest: "known", holder: "known" }] },
   ],
 ];
 
-const dropU = (list: readonly string[]) =>
-  list
-    .map((entry) => entry.replace(/(^|[,\s(\[])U(?=$|[,\s)\]])/g, "$1").replace(/,,+/g, ",").replace(/([(\[,])\s*,/g, "$1").replace(/,\s*([)\]])/g, "$1"))
-    .filter((entry) => entry !== "U");
-
 describe("tester's differential probes", () => {
-  test.each(REVIEWER)("%s", (name, scenario) =>
+  test.each(ORDERS)("%s", (name, scenario) =>
     inRow(async () => {
       const { head, main } = await both(scenario);
       report(name, scenario, head, main);
-      expect(true).toBe(true);
-    })()
-  );
-
-  test("seed 1's sequence 349 with the head's return mutated to drop U is caught", () =>
-    inRow(async () => {
-      const scenario = generate(1, 400)[349]!;
-      const { head, main } = await both(scenario);
-      const returnAt = head.findIndex((step) => step.event.startsWith("switch(resume"));
-      const frameOnly: Step[] = head.map((step) => (step.frame === "shown" ? { ...step, frame: "done" } : step));
-      const dropped: Step[] = head.map((step, index) =>
-        returnAt < 0 || index < returnAt
-          ? step
-          : {
-              ...step,
-              registered: step.registered.map((entry) => entry.split(" ").filter((token) => token !== "U").join(" ")),
-              follows: step.follows.filter((topic) => topic !== "U"),
-              frame: step.frame === "shown" ? "done" : step.frame,
-            }
-      );
-      report("seed 1 #349 with only the head's frame mutated shown->done", scenario, frameOnly, main, { returnAt });
-      report("seed 1 #349 with the head's return dropping U (registration, follows, frame)", scenario, dropped, main, { returnAt });
       expect(true).toBe(true);
     })()
   );
