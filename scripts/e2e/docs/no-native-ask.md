@@ -7,7 +7,7 @@ An optional argument of `pi`, `claude` or `codex` runs one runtime.
 
 Use a build job at the commit under test, run `bun install --frozen-lockfile`, and point `LEGION_TEST_PG_DSN` at the job's private PostgreSQL server with `vector` and preloaded `pg_textsearch`.
 Supply the pinned Oh My Pi executable as `LEGION_TEST_OMP`.
-The script installs Claude Code and Codex at the repository's pins and uses the job's `tmux` for Claude Code.
+The script installs Claude Code and Codex at the repository's pins and uses the job's `tmux` for the interactive cases.
 `LEGION_TEST_CLAUDE` can supply an installed executable of the pinned version.
 The driver writes its evidence beneath `NO_NATIVE_ASK_OUT` when set, or beneath `TMPDIR`.
 
@@ -20,11 +20,18 @@ The driver writes its evidence beneath `NO_NATIVE_ASK_OUT` when set, or beneath 
   In the `-p` stream mode the bridge runs, Claude Code 2.1.311 refuses `AskUserQuestion` for the whole session by itself, so these cases require that refusal and have no launcher-flag control.
   A separate interactive Claude Code pane exercises the plugin's hook and native dialog, with only its `PreToolUse` entry removed in the control, and shows the dialog with Dispatch disabled.
 
-- Codex uses the shared app-server daemon for a thread start and resume, also starts one standalone stdio server, and runs both Plan and async question tools.
-  The driver reads native `item/tool/requestUserInput` requests and async agent messages, and reads the hook's denial from the next model request.
-  The controls remove the matching hook entry from a copy of the installed plugin.
-  The trust case starts with an untrusted plugin, then trusts its hooks before the next turn on the same server and thread.
+- Codex starts with `dispatch codex` in a tmux pane and records the terminal-to-host and host-to-app-server traffic on Unix sockets.
+  The driver reads tool declarations and call results in ordinary Responses requests and in Responses Lite `additional_tools` items.
+  Every served turn must make a model request with an ordinary tool and keep all three native question and message tools out of its inventory.
+  The driver reads the terminal, the Dispatch live-view stream, the Inbox and the recorded take for sent messages.
+  It compares the launcher's catalog with `codex debug models` and the full model picker, including hidden models, with plain Codex.
 
-Each runtime also starts with Dispatch disabled and must surface its question at the same native boundary.
+- Each managed configuration case runs with a private `/etc/codex` bound through PRoot.
+  The cloud policy cases use a loopback HTTPS configuration server and run alongside the other cases while the pinned Codex app server waits for its background refresh.
+  Queue checks read the native `queue_1.sqlite` while the session is running and compare the queue rows with the marked inputs and delivery records.
+  Negative controls change the targeted input at the recorded protocol boundary or build a private copy of the targeted launcher or plugin bundle.
+
+Oh My Pi and interactive Claude Code also run with Dispatch disabled and must show the question at their native boundary.
+Plain Codex runs in Plan mode and must show the native question while refusing Dispatch calls.
 A negative control passes the driver only when the missing guard has the expected observable effect.
 A startup error, missing tool result or unexpected runtime failure fails the proof.

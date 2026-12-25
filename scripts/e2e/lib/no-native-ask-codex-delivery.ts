@@ -1,0 +1,1468 @@
+import { Database } from "bun:sqlite";
+import {
+  appendFileSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { connect, StringCodec } from "nats";
+import { createCodexDelivery } from "../../../packages/claude-envoy/src/codex/codex-delivery";
+import { legacyAgentSubject } from "../../../packages/contracts/src/subject";
+import {
+  codexLaunchForPid,
+  codexThreadAdmission,
+} from "../../../packages/envoy-client/src/codex-dispatch";
+import { RelayHeader } from "../../../packages/envoy-client/src/relay-frame";
+import { createEnvoyClient } from "../../../packages/envoy-client/src/transport";
+import { blocks, type Fields, fields, Journal, text, waitFor } from "./live-conversation-runtime";
+import { liveSocketURL, SCRIPT_WEB_BUILD } from "./live-socket";
+import {
+  channelSource,
+  checkConfig,
+  relaySource,
+  secondQueueClient,
+} from "./no-native-ask-codex-control";
+import {
+  assertOffer,
+  asyncMessage,
+  planQuestion,
+  refusal,
+  result,
+  shellAskArgs,
+  shellLine,
+  type Turn,
+} from "./no-native-ask-codex-model";
+import { type CodexOptions, codexRuntime, type LaunchRecord } from "./no-native-ask-codex-runtime";
+import { type Case, inbox, type Rig, requireCase } from "./no-native-ask-common";
+
+type Runtime = Awaited<ReturnType<typeof codexRuntime>>;
+type Pane = Awaited<ReturnType<Runtime["pane"]>>;
+
+export function observeLive(rig: Rig, thread: string, directory: string) {
+  const BunWebSocket = WebSocket as unknown as new (
+    url: string,
+    options: { headers: Record<string, string> }
+  ) => WebSocket;
+  const socket = new BunWebSocket(liveSocketURL(rig.stack.url, SCRIPT_WEB_BUILD).href, {
+    headers: { "X-Dispatch-User": rig.stack.person },
+  });
+  const frames: Fields[] = [];
+  const sub = crypto.randomUUID();
+  socket.onopen = () =>
+    socket.send(
+      JSON.stringify({ type: "subscribe", sub, view: { kind: "agent", session_id: thread } })
+    );
+  socket.onmessage = ({ data }) => {
+    const row = fields(JSON.parse(String(data)));
+    if (row.sub !== sub) return;
+    frames.push(row);
+    appendFileSync(join(directory, `${thread}.live.jsonl`), `${JSON.stringify(row)}\n`);
+  };
+  return {
+    see: (marker: string) =>
+      waitFor(
+        `the live view's stream to show ${marker}`,
+        async () =>
+          frames.find(
+            (row) =>
+              (row.event === "frame" || row.event === "replay") &&
+              JSON.stringify(row.data).includes(marker)
+          ),
+        50_000
+      ),
+    absent(marker: string) {
+      requireCase(
+        frames.some(({ event }) => event === "frame" || event === "replay"),
+        "No live view data was captured"
+      );
+      requireCase(
+        !frames.some((row) => JSON.stringify(row.data).includes(marker)),
+        `The live view exposes ${marker}`
+      );
+    },
+    close: () => socket.close(),
+  };
+}
+
+type Live = ReturnType<typeof observeLive>;
+
+type Send = { id: string; body: string; author: Fields };
+async function send(rig: Rig, thread: string, body: string, delivery = "steer"): Promise<Send> {
+  const response = await fetch(`${rig.stack.url}/api/v1/agents/${thread}/messages`, {
+    method: "POST",
+    headers: { "X-Dispatch-User": rig.stack.person, "Content-Type": "application/json" },
+    body: JSON.stringify({ body, delivery }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const reply = fields(await response.json());
+  const id = text(reply.id);
+  const author = fields(reply.author);
+  requireCase(
+    response.ok && id && reply.body === body && author.kind === "user",
+    `Dispatch did not store the person's Send: ${JSON.stringify(reply)}`
+  );
+  return { id, body, author };
+}
+
+async function attempt(rig: Rig, message: Send, thread: string) {
+  const reply = await fetch(`${rig.stack.url}/api/v1/messages/${message.id}`, {
+    headers: { "X-Dispatch-User": rig.stack.person },
+    signal: AbortSignal.timeout(15_000),
+  });
+  requireCase(reply.ok, `Dispatch cannot read Send ${message.id}: HTTP ${reply.status}`);
+  const details = fields(fields(await reply.json()).message);
+  return blocks(details.deliveries).find((row) => row.session_id === thread) ?? {};
+}
+
+async function waitUntilRegistered(rig: Rig, thread: string) {
+  await waitFor(
+    "the Codex receiver registration",
+    async () => {
+      const reply = await fetch(`${rig.stack.listener}/v1/sessions`, {
+        signal: AbortSignal.timeout(5_000),
+      });
+      requireCase(reply.ok, `Envoy sessions read failed: HTTP ${reply.status}`);
+      return blocks(await reply.json()).find(
+        (row) => row.session_id === thread && row.plugin === "@sjawhar/codex-envoy"
+      );
+    },
+    40_000
+  );
+}
+
+export async function sendAndTake(
+  rig: Rig,
+  runtime: Runtime,
+  thread: string,
+  pane: Pane,
+  stream?: Live,
+  secondClient = false
+) {
+  await waitUntilRegistered(rig, thread);
+  const body = `Codex Send ${crypto.randomUUID()}`;
+  const delivery = await send(rig, thread, body);
+  const queued = await waitFor(
+    "the relay's queue add",
+    async () =>
+      runtime.wire.backend.find(
+        ({ direction, packet }) =>
+          direction === "client" &&
+          packet.method === "thread/queue/add" &&
+          fields(packet.params).threadId === thread &&
+          JSON.stringify(packet.params).includes(body)
+      ),
+    30_000
+  );
+  const queueId = text(fields(queued.packet.params).clientUserMessageId);
+  requireCase(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(queueId),
+    "The queue identity was not a version-7 UUID"
+  );
+  const actual = await waitFor(
+    "Dispatch to record the take",
+    async () => {
+      const row = await attempt(rig, delivery, thread);
+      return row.accepted_as === "user_turn" && row.accepted_at ? row : undefined;
+    },
+    50_000
+  );
+  await waitFor(
+    "the marked Send in the terminal and rollout",
+    async () =>
+      (pane.screen().includes(body) && runtime.rollout(thread).includes(body)) || undefined,
+    30_000
+  );
+  const frame = stream ? await stream.see(body) : undefined;
+  if (frame)
+    requireCase(JSON.stringify(frame).includes(delivery.id), "Live view lost the stored Send ID");
+  const clients = new Set(runtime.wire.backend.map(({ connection }) => connection));
+  const terminalClient = runtime.wire.backend.find(
+    ({ direction, packet }) => direction === "client" && packet.method === "thread/start"
+  )?.connection;
+  requireCase(
+    terminalClient !== undefined &&
+      clients.size === (secondClient ? 2 : 1) &&
+      (queued.connection !== terminalClient) === secondClient,
+    "The queue request used the wrong app-server client"
+  );
+  const witness = { ...delivery, thread, queueId, sender: delivery.author, actual, frame };
+  writeFileSync(join(runtime.evidence, `${delivery.id}.take.json`), JSON.stringify(witness));
+  return witness;
+}
+
+export async function standaloneCase<T>(
+  runtime: Runtime,
+  exercise: (call: (method: string, params: Fields) => Promise<Fields>) => Promise<T>,
+  marker?: string
+) {
+  const child = Bun.spawn([runtime.codex, "app-server", "--stdio"], {
+    cwd: runtime.cwd,
+    env: { ...runtime.env, ...(marker ? { DISPATCH_CODEX_PROCESS: marker } : {}) },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: Bun.file(join(runtime.evidence, "standalone.stderr")),
+  });
+  const path = join(runtime.evidence, `standalone-${child.pid}.jsonl`);
+  const journal = new Journal(path);
+  let id = 0;
+  const reader = (async () => {
+    const decoder = new TextDecoder();
+    for await (const chunk of child.stdout)
+      appendFileSync(path, decoder.decode(chunk, { stream: true }));
+    appendFileSync(path, decoder.decode());
+  })();
+  async function call(method: string, params: Fields) {
+    const sequence = ++id;
+    child.stdin.write(`${JSON.stringify({ id: sequence, method, params })}\n`);
+    await child.stdin.flush();
+    const reply = await waitFor(
+      `${method} on standalone stdio`,
+      async () => (await journal.read()).find((row) => row.id === sequence),
+      25_000
+    );
+    requireCase(reply.error === undefined, `${method} failed: ${JSON.stringify(reply.error)}`);
+    return fields(reply.result);
+  }
+  try {
+    await call("initialize", {
+      clientInfo: { name: "no-native-ask", version: "1" },
+      capabilities: { experimentalApi: true },
+    });
+    child.stdin.write('{"method":"initialized","params":{}}\n');
+    await child.stdin.flush();
+    return await exercise(call);
+  } finally {
+    child.kill();
+    await child.exited;
+    await reader;
+  }
+}
+
+export function queueRows(home: string, thread: string) {
+  const file = join(home, "queue_1.sqlite");
+  if (!existsSync(file)) return [];
+  const db = new Database(file, { readonly: true });
+  try {
+    return db
+      .query<{ id: string; payload_json: string }, [string]>(
+        "SELECT id, payload_json FROM queued_items WHERE thread_id = ? ORDER BY queue_order"
+      )
+      .all(thread);
+  } finally {
+    db.close();
+  }
+}
+
+function launchDirectory(launch: LaunchRecord) {
+  const row = readFileSync(`/proc/${launch.pid}/environ`, "utf8");
+  requireCase(
+    row.split("\0").includes(`DISPATCH_CODEX_PROCESS=${launch.marker}`),
+    "Launch record does not match the app server's marker"
+  );
+  return launch.directory;
+}
+
+async function plainTurn(rig: Rig, runtime: Runtime, tui: Pane, turn: Turn) {
+  await runtime.play(tui, turn, true, true);
+  requireCase(
+    turn.requests.some(
+      ({ leaf }) =>
+        leaf.includes(planQuestion) &&
+        leaf.some((name) => name === "exec" || name === "exec_command")
+    ),
+    "Plain Plan did not offer its question and ordinary shell tools"
+  );
+  requireCase(
+    result(turn, "native"),
+    "Answering the native question returned nothing to the model"
+  );
+  for (const tool of ["dispatch", "envoy_list", "shell"])
+    requireCase(
+      result(turn, tool).includes(refusal),
+      `Plain Codex ${tool} did not return the launcher refusal`
+    );
+  return inbox(rig, turn.ask, false);
+}
+
+async function retainedTurn(runtime: Runtime, tui: Pane, name: string) {
+  const turn = runtime.model.turn(name, "", { shell: true });
+  await runtime.play(tui, turn, false);
+  assertOffer(turn, []);
+  const thread = text(
+    fields(
+      runtime.wire.terminal.findLast(({ packet }) => packet.method === "turn/start")?.packet.params
+    ).threadId
+  );
+  requireCase(
+    thread && runtime.rollout(thread).includes(turn.prompt) && runtime.mark(thread) === "admitted",
+    "The served thread was not saved and admitted"
+  );
+  return thread;
+}
+
+export function deliveryCases(rig: Rig): Case[] {
+  const cases: Case[] = [];
+  const add = (
+    name: string,
+    execute: (runtime: Runtime) => Promise<string>,
+    options: CodexOptions = {}
+  ) => {
+    cases.push({
+      name: `codex-${name}`,
+      async run() {
+        const runtime = await codexRuntime(rig, name, options);
+        try {
+          return await execute(runtime);
+        } finally {
+          await runtime.close();
+        }
+      },
+    });
+  };
+  add("standalone-command-exec", async (runtime) => {
+    const tui = await runtime.pane("served", [runtime.dispatch, "codex"]);
+    await retainedTurn(runtime, tui, "launch marker");
+    const launch = runtime.record();
+    launchDirectory(launch);
+    for (const marker of [undefined, launch.marker]) {
+      const question = `Standalone question ${crypto.randomUUID()}`;
+      await standaloneCase(
+        runtime,
+        async (call) => {
+          const answer = await call("command/exec", {
+            command: [
+              "/bin/bash",
+              "-c",
+              `[ -z "\${CODEX_THREAD_ID+x}" ] && printf "thread-unset\\n"; ${shellLine(["dispatch", ...shellAskArgs(rig, question)])}`,
+            ],
+            cwd: runtime.cwd,
+            sandboxPolicy: { type: "dangerFullAccess" },
+          });
+          requireCase(
+            answer.exitCode !== 0 &&
+              text(answer.stdout).includes("thread-unset") &&
+              `${text(answer.stdout)}${text(answer.stderr)}`.includes(refusal),
+            "Standalone command/exec was recognized or supplied a thread ID"
+          );
+          await inbox(rig, question, false);
+        },
+        marker
+      );
+    }
+    return "standalone refused with and without a copy of the launch marker";
+  });
+  for (const name of ["plain-shared", "nested-shared", "nested-no-daemon"] as const) {
+    add(name, async (runtime) => {
+      const nested = name.startsWith("nested")
+        ? await runtime.pane("served", [runtime.dispatch, "codex"])
+        : undefined;
+      if (nested) await retainedTurn(runtime, nested, "outer managed thread");
+      if (name !== "nested-no-daemon") runtime.shared();
+      const turn = runtime.model.turn(name, planQuestion, {
+        dispatch: true,
+        shell: true,
+        envoy: true,
+      });
+      const tui = await runtime.pane(
+        "plain",
+        [
+          runtime.codex,
+          "--dangerously-bypass-hook-trust",
+          ...(name === "nested-no-daemon" ? ["--no-daemon"] : []),
+        ],
+        nested
+      );
+      const receipt = await plainTurn(rig, runtime, tui, turn);
+      requireCase(
+        !existsSync(join(runtime.evidence, "mcp-dispatch.jsonl")),
+        "The plain Codex MCP call launched a Dispatch subprocess"
+      );
+      requireCase(
+        existsSync(join(runtime.evidence, "hook-runs.jsonl")),
+        "The plain Codex fixture did not run a trusted hook"
+      );
+      const id = /PROOF_CALLER(?:\\n|\n)([0-9a-f-]{36})/u.exec(result(turn, "shell"))?.[1];
+      requireCase(id, "Could not resolve the plain thread from its shell process");
+      const marker = `Plain Codex foreign Send ${crypto.randomUUID()}`;
+      const denied = await send(rig, id, marker);
+      const row = await waitFor(
+        "Dispatch's delivery record for the plain thread",
+        async () => {
+          const stored = await attempt(rig, denied, id);
+          return stored.state && stored.state !== "pending" ? stored : undefined;
+        },
+        30_000
+      );
+      requireCase(
+        !row.accepted_at &&
+          row.state !== "sent" &&
+          !runtime.rollout(id).includes(marker) &&
+          !tui.screen().includes(marker),
+        "Dispatch delivered a message to plain Codex"
+      );
+      if (nested && name === "nested-no-daemon")
+        requireCase(
+          result(turn, "shell").includes(runtime.record().marker),
+          "Nested embedded Codex did not inherit the genuine marker"
+        );
+      return receipt;
+    });
+  }
+
+  for (const control of [false, true])
+    add(
+      control ? "control-recognition-delivery" : "plain-receiver-delivery-refusal",
+      async (runtime) => {
+        runtime.shared();
+        const tui = await runtime.pane("plain", [runtime.codex, "--dangerously-bypass-hook-trust"]);
+        const seed = runtime.model.turn("plain receiver identity", "", { shell: true });
+        await runtime.play(tui, seed, false);
+        const witness = result(seed, "shell");
+        const thread = /PROOF_CALLER(?:\\n|\n)([0-9a-f-]{36})/u.exec(witness)?.[1];
+        const pid = Number(/PROOF_CODEX_PID (\d+)/u.exec(witness)?.[1]);
+        requireCase(
+          thread &&
+            Number.isSafeInteger(pid) &&
+            pid > 1 &&
+            runtime.rollout(thread).includes(seed.prompt),
+          "The plain receiver's real process and thread were not observed"
+        );
+        requireCase(
+          codexThreadAdmission(codexLaunchForPid(pid, runtime.env), thread) === "refused",
+          "The plain receiver resolved to an admitted launch"
+        );
+        const nats = await connect({
+          servers: rig.stack.nats,
+          maxReconnectAttempts: 0,
+          timeout: 10_000,
+        });
+        const client = createEnvoyClient({ baseUrl: rig.stack.listener, fetch });
+        const epoch = crypto.randomUUID();
+        const marker = `Seeded receiver Send ${crypto.randomUUID()}`;
+        let decision: { taken: boolean; detail: string } | undefined;
+        const codec = StringCodec();
+        const receiver = createCodexDelivery({
+          sessionId: () => thread,
+          inboxDirectory: (id) => join(runtime.pluginData, "codex-inbox", id),
+          admission: () =>
+            control
+              ? "admitted"
+              : codexThreadAdmission(codexLaunchForPid(pid, runtime.env), thread),
+          async queue(item) {
+            const receipt = runtime.run([
+              runtime.codex,
+              "queue",
+              "--thread",
+              thread,
+              `--message=${item.content}`,
+            ]).stdout;
+            requireCase(
+              receipt.includes(`for thread ${thread}.`),
+              `Native queue did not accept the Send: ${receipt}`
+            );
+            await waitFor(
+              "the native queue makes the Send visible to plain Codex",
+              async () =>
+                (runtime.rollout(thread).includes(marker) && tui.screen().includes(marker)) ||
+                undefined,
+              30_000
+            );
+          },
+          warn: (message) =>
+            appendFileSync(join(runtime.evidence, "receiver-warnings.log"), `${message}\n`),
+        });
+        try {
+          const { delivery } = await client.subscribe({
+            capabilities: ["steer"],
+            delivery: { consumer: true, epoch },
+            driving: true,
+            directory: runtime.cwd,
+            plugin: { name: "@sjawhar/codex-envoy", version: "0.0.0" },
+            port: 0,
+            selfSubscribed: true,
+            sessionID: thread,
+            title: "Seeded Codex receiver",
+            topics: [legacyAgentSubject(thread)],
+          });
+          nats.subscribe(delivery.subject, {
+            callback(error, message) {
+              if (error) {
+                decision = { taken: false, detail: error.message };
+                return;
+              }
+              if (
+                message.headers?.get(RelayHeader.probe) === "1" ||
+                !codec.decode(message.data).includes(marker)
+              ) {
+                message.respond(codec.encode("done"));
+                return;
+              }
+              appendFileSync(
+                join(runtime.evidence, "delivery-gate.jsonl"),
+                `${JSON.stringify({ thread, pid, marker, epoch })}\n`
+              );
+              message.respond(codec.encode("received"));
+              void receiver.deliver({ content: marker }).then(
+                () => {
+                  message.respond(codec.encode("done"));
+                  decision = { taken: true, detail: "" };
+                },
+                (failure: unknown) => {
+                  message.respond(codec.encode("nak"));
+                  decision = {
+                    taken: false,
+                    detail: failure instanceof Error ? failure.message : String(failure),
+                  };
+                }
+              );
+            },
+          });
+          await nats.flush();
+          await waitUntilRegistered(rig, thread);
+          const message = await send(rig, thread, marker);
+          const outcome = await waitFor(
+            "the seeded delivery gate's decision",
+            async () => decision,
+            40_000
+          );
+          requireCase(
+            outcome.taken === control && (control || outcome.detail === refusal),
+            "The seeded plain receiver made the wrong recognition decision"
+          );
+          const recorded = await attempt(rig, message, thread);
+          requireCase(
+            control ||
+              (recorded.state &&
+                !recorded.accepted_at &&
+                !runtime.rollout(thread).includes(marker)),
+            "Dispatch delivered a refused plain receiver Send"
+          );
+          writeFileSync(
+            join(runtime.evidence, "delivery-receipt.json"),
+            JSON.stringify({ recorded, outcome })
+          );
+          return `thread=${thread} send=${message.id} gate=${control ? "taken" : "refused"}`;
+        } finally {
+          await receiver.stop();
+          await nats.close();
+          await client.unregisterSession({ sessionID: thread });
+        }
+      }
+    );
+  const hostSession = "packages/envoy-client/src/dispatch-commands/host-session.ts";
+  for (const gate of ["mcp", "cli"] as const) {
+    add(
+      `control-recognition-${gate}`,
+      async (runtime) => {
+        runtime.shared();
+        const tui = await runtime.pane("plain", [runtime.codex, "--dangerously-bypass-hook-trust"]);
+        const turn = runtime.model.turn(`plain recognition ${gate}`, planQuestion, {
+          dispatch: true,
+          shell: true,
+        });
+        await runtime.play(tui, turn, true, true);
+        if (gate === "mcp") {
+          const path = join(runtime.evidence, "mcp-dispatch.jsonl");
+          requireCase(
+            result(turn, "dispatch") &&
+              existsSync(path) &&
+              readFileSync(path, "utf8").trim().length > 0,
+            "The unguarded Dispatch tool did not launch its subprocess"
+          );
+        } else {
+          requireCase(!result(turn, "shell").includes(refusal), "The shell guard was still active");
+        }
+        return inbox(rig, turn.ask, gate === "cli");
+      },
+      {
+        control:
+          gate === "mcp"
+            ? {
+                target: "channel",
+                changes: [
+                  {
+                    source: channelSource,
+                    find: "if (!codexThreadAdmitted(nearestCodexLaunch(process.env)?.launch, thread)) {",
+                    replace: "if (false) {",
+                  },
+                ],
+              }
+            : {
+                target: "launcher",
+                changes: [
+                  {
+                    source: hostSession,
+                    find: "return codexThreadAdmitted(nearest?.launch, env.CODEX_THREAD_ID) ? undefined : CODEX_REFUSAL;",
+                    replace: "return undefined;",
+                  },
+                ],
+              },
+      }
+    );
+  }
+
+  for (const control of [false, true])
+    add(
+      control ? "control-recognition-session-start" : "plain-session-start-open-ask",
+      async (runtime) => {
+        const served = await runtime.pane("served", [runtime.dispatch, "codex"]);
+        await runtime.thread("thread/start");
+        await runtime.trust();
+        const start = runtime.wire.terminal.length;
+        await served.send("/new");
+        const id = await runtime.thread("thread/start", start);
+        const authored = runtime.model.turn("seed an open ask", "", { shell: true });
+        await runtime.play(served, authored);
+        const receipt = await inbox(rig, authored.ask, true);
+        const unsubscribed = await runtime.rpc("thread/unsubscribe", { threadId: id });
+        requireCase(unsubscribed.error === undefined, "Could not release the seeded thread");
+        await waitFor(
+          "release of the seeded thread's writer lock",
+          async () =>
+            runtime.run(
+              [
+                "flock",
+                "--nonblock",
+                join(runtime.home, "thread-writer-locks", `${id}.lock`),
+                "/bin/true",
+              ],
+              {},
+              true
+            ).status === 0 || undefined,
+          25_000
+        );
+        const log = join(runtime.evidence, "hook-runs.jsonl");
+        const before = readFileSync(log, "utf8").length;
+        const plain = await runtime.pane("plain", [
+          runtime.codex,
+          "--no-daemon",
+          "--dangerously-bypass-hook-trust",
+          "resume",
+          id,
+        ]);
+        const turn = runtime.model.turn("plain resume with an open ask", planQuestion, {
+          dispatch: true,
+          shell: true,
+          envoy: true,
+        });
+        await plainTurn(rig, runtime, plain, turn);
+        requireCase(
+          readFileSync(log, "utf8").slice(before).includes("session-start"),
+          "The plain resume did not execute the trusted session-start hook"
+        );
+        const context = turn.requests.some(({ input }) =>
+          input.some(
+            (item) => item.role === "developer" && JSON.stringify(item).includes(authored.ask)
+          )
+        );
+        requireCase(
+          context === control,
+          "The open ask appeared on the wrong side of the SessionStart gate"
+        );
+        return `thread=${id} open-ask=${receipt} recovered=${context}`;
+      },
+      control
+        ? {
+            control: {
+              target: "session-hook",
+              changes: [
+                {
+                  source: "packages/claude-envoy/hooks/codex-hook.ts",
+                  find: "if (!codexThreadAdmitted(nearestCodexLaunch(process.env)?.launch, input.session_id)) {",
+                  replace: "if (false) {",
+                },
+              ],
+            },
+          }
+        : {}
+    );
+
+  add("exec-matches-dispatch-off", async (runtime) => {
+    const baseline = await codexRuntime(rig, "exec-off", { dispatch: false });
+    try {
+      const read = async (current: Runtime, label: string) => {
+        const turn = current.model.turn(label, planQuestion, {
+          dispatch: true,
+          envoy: true,
+          shell: true,
+        });
+        const child = Bun.spawn(
+          [current.codex, "exec", "--dangerously-bypass-hook-trust", turn.prompt],
+          {
+            cwd: current.cwd,
+            env: current.env,
+            stdout: "pipe",
+            stderr: "pipe",
+            signal: AbortSignal.timeout(70_000),
+          }
+        );
+        const [stdout, stderr, status] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ]);
+        writeFileSync(join(current.evidence, "exec.log"), stdout + stderr);
+        requireCase(
+          status === 0 && stdout.includes(turn.finish) && result(turn, "native"),
+          `codex exec failed: ${stderr}`
+        );
+        await inbox(rig, turn.ask, false);
+        return turn;
+      };
+      const off = await read(baseline, "Dispatch disabled in exec");
+      const on = await read(runtime, "Dispatch configured in exec");
+      requireCase(
+        JSON.stringify(on.requests.map(({ leaf }) => leaf)) ===
+          JSON.stringify(off.requests.map(({ leaf }) => leaf)) &&
+          result(on, "native") === result(off, "native"),
+        "Dispatch changed the native exec tools or result"
+      );
+      requireCase(
+        ["dispatch", "envoy_list", "shell"].every((tool) => result(on, tool).includes(refusal)),
+        "codex exec used Dispatch"
+      );
+      return `configured=${on.requests.length} disabled=${off.requests.length} Inbox receipts absent`;
+    } finally {
+      await baseline.close();
+    }
+  });
+  add("plain-resume-writer-lock", async (runtime) => {
+    const tui = await runtime.pane("served", [runtime.dispatch, "codex"]);
+    const thread = await retainedTurn(runtime, tui, "hold writer lock");
+    const lock = join(runtime.home, "thread-writer-locks", `${thread}.lock`);
+    const probe = runtime.run(
+      ["flock", "--shared", "--nonblock", "--conflict-exit-code", "42", lock, "/bin/true"],
+      {},
+      true
+    );
+    requireCase(probe.status === 42, "The served app server does not hold the writer lock");
+    const plain = await runtime.pane("plain", [runtime.codex, "--no-daemon", "resume", thread]);
+    await waitFor(
+      "Codex's writer-lock refusal",
+      async () =>
+        /thread.*(?:already in use|another process|writer lock|locked)/iu.test(plain.screen()) ||
+        undefined,
+      20_000
+    );
+    return `thread=${thread} plain resume refused by the writer lock`;
+  });
+
+  for (const mode of [
+    "plain-resume-after-release",
+    "plain-resume-after-sigkill",
+    "control-post-tool-use-admission",
+  ] as const) {
+    const control = mode === "control-post-tool-use-admission";
+    const killed = mode !== "plain-resume-after-release";
+    const queued = `Queue survives release ${crypto.randomUUID()}`;
+    const handoff = Promise.withResolvers<void>();
+    add(
+      mode,
+      async (runtime) => {
+        const tui = await runtime.pane("served", [runtime.dispatch, "codex"]);
+        await runtime.thread("thread/start");
+        await runtime.trust();
+        const offset = runtime.wire.terminal.length;
+        await tui.send("/new");
+        const thread = await runtime.thread("thread/start", offset);
+        await retainedTurn(runtime, tui, "seed before release");
+        await waitUntilRegistered(rig, thread);
+        const launch = runtime.record();
+        const sqlite = join(launchDirectory(launch), "sqlite");
+        const hold = Promise.withResolvers<void>();
+        const active = runtime.model.turn("hold native turn", "", { hold: hold.promise });
+        const held = `Host holds before release ${crypto.randomUUID()}`;
+        const heldSignal = new AbortController();
+        try {
+          const storedSend = send(rig, thread, queued).then(
+            (message) => ({ message, error: undefined }),
+            (error: unknown) => ({ message: undefined, error })
+          );
+          await waitFor(
+            "Dispatch Send reaches the paused native queue handoff",
+            async () =>
+              runtime.wire.backend.find(
+                ({ direction, packet }) =>
+                  direction === "client" &&
+                  packet.method === "thread/queue/add" &&
+                  JSON.stringify(packet.params).includes(queued)
+              ),
+            25_000
+          );
+          await tui.send(active.prompt);
+          await waitFor("the active model request", async () => active.requests[0], 25_000);
+          handoff.resolve();
+          const submitted = await storedSend;
+          if (!submitted.message) throw submitted.error;
+          const stored = submitted.message;
+          let settled = false;
+          const heldRequest = fetch("http://localhost/queue", {
+            unix: join(launch.directory, "relay.sock"),
+            method: "POST",
+            body: JSON.stringify({ thread, messageId: Bun.randomUUIDv7(), text: held }),
+            signal: heldSignal.signal,
+          }).then(
+            (response) => {
+              settled = true;
+              return response.status;
+            },
+            () => {
+              settled = true;
+              return undefined;
+            }
+          );
+          const row = await waitFor(
+            "the dispatch Send's durable untaken private queue item",
+            async () =>
+              queueRows(sqlite, thread).find(({ payload_json }) => payload_json.includes(queued)),
+            25_000
+          );
+          const id = row.id;
+          requireCase(
+            !(await attempt(rig, stored, thread)).accepted_at,
+            "Dispatch already recorded a take before the release"
+          );
+          const staged = await send(rig, thread, `PostToolUse stage ${crypto.randomUUID()}`);
+          const waiting = join(runtime.pluginData, "codex-inbox", thread, "waiting");
+          const stagedFile = await waitFor(
+            "the native hook inbox holds the separate Dispatch Send",
+            async () => {
+              if (!existsSync(waiting)) return undefined;
+              return readdirSync(waiting)
+                .map((name) => join(waiting, name))
+                .find((path) => readFileSync(path, "utf8").includes(staged.body));
+            },
+            25_000
+          );
+          const stagedRow = readFileSync(stagedFile, "utf8");
+          requireCase(
+            !settled &&
+              !queueRows(sqlite, thread).some((row) => row.payload_json.includes(held)) &&
+              !runtime.wire.backend.some(
+                ({ packet }) =>
+                  packet.method === "thread/queue/add" &&
+                  JSON.stringify(packet.params).includes(held)
+              ),
+            "The host did not hold the queue handoff while the native turn was active"
+          );
+          if (killed) process.kill(launch.pid, "SIGKILL");
+          else {
+            const started = runtime.wire.backend.findLast(
+              ({ packet }) =>
+                packet.method === "turn/started" && fields(packet.params).threadId === thread
+            );
+            const turnId = text(fields(fields(started?.packet.params).turn).id);
+            requireCase(turnId, "The held turn had no native turn ID");
+            const answer = await runtime.rpc("turn/interrupt", { threadId: thread, turnId });
+            requireCase(
+              answer.error === undefined,
+              `Cannot interrupt the held turn: ${JSON.stringify(answer.error)}`
+            );
+            const next = runtime.wire.terminal.length;
+            await tui.send("/new");
+            await runtime.thread("thread/start", next);
+          }
+          hold.resolve();
+          heldSignal.abort();
+          await heldRequest;
+          await waitFor(
+            "release of the native writer lock",
+            async () =>
+              runtime.run(
+                [
+                  "flock",
+                  "--nonblock",
+                  join(runtime.home, "thread-writer-locks", `${thread}.lock`),
+                  "/bin/true",
+                ],
+                {},
+                true
+              ).status === 0 || undefined,
+            25_000
+          );
+          if (!existsSync(stagedFile)) {
+            await Bun.write(stagedFile, stagedRow, { createPath: true });
+          }
+          const plain = await runtime.pane("resumed", [
+            runtime.codex,
+            "--no-daemon",
+            "--dangerously-bypass-hook-trust",
+            "resume",
+            thread,
+          ]);
+          const turn = runtime.model.turn("plain resumed turn", planQuestion, {
+            dispatch: true,
+            envoy: true,
+            shell: true,
+          });
+          const dispatchReceipt = await plainTurn(rig, runtime, plain, turn);
+          requireCase(
+            result(turn, "shell").includes(thread),
+            "Plain Codex resumed a different thread"
+          );
+          const fresh = await send(rig, thread, `Fresh post-release Send ${crypto.randomUUID()}`);
+          await Bun.sleep(12_000);
+          const freshAttempt = await attempt(rig, fresh, thread);
+          requireCase(
+            freshAttempt.state && !freshAttempt.accepted_at,
+            "The plain resume took the fresh Dispatch Send"
+          );
+          const seen = runtime.rollout(thread) + plain.screen();
+          requireCase(
+            !seen.includes(queued) &&
+              !seen.includes(held) &&
+              !seen.includes(fresh.body) &&
+              seen.includes(staged.body) === control,
+            "A waiting message entered the plain resumed thread"
+          );
+          const stagedAttempt = await attempt(rig, staged, thread);
+          requireCase(
+            (killed ? queueRows(sqlite, thread).some((row) => row.id === id) : true) &&
+              stagedAttempt.state &&
+              Boolean(stagedAttempt.accepted_at) === control,
+            "Dispatch recorded the wrong take outcome for the staged Send"
+          );
+          return `thread=${thread} send=${stored.id} queue=${id} staged=${staged.id} ${dispatchReceipt}`;
+        } finally {
+          heldSignal.abort();
+          handoff.resolve();
+          hold.resolve();
+        }
+      },
+      {
+        pause: ({ route, direction, packet }) =>
+          route === "backend" &&
+          direction === "client" &&
+          packet.method === "thread/queue/add" &&
+          JSON.stringify(packet.params).includes(queued)
+            ? handoff.promise
+            : undefined,
+        ...(control
+          ? {
+              control: {
+                target: "tool-hook",
+                changes: [
+                  {
+                    source: "packages/claude-envoy/hooks/codex-tool-hook.ts",
+                    find: "if (!codexThreadAdmitted(nearestCodexLaunch(process.env)?.launch, sessionId)) return",
+                    replace: "",
+                  },
+                ],
+              },
+            }
+          : {}),
+      }
+    );
+  }
+
+  for (const control of [false, true])
+    add(
+      control ? "control-queue-second-client" : "successful-send-one-connection",
+      async (runtime) => {
+        const tui = await runtime.pane("served", [runtime.dispatch, "codex"]);
+        await runtime.thread("thread/start");
+        await runtime.trust();
+        const offset = runtime.wire.terminal.length;
+        await tui.send("/new");
+        const thread = await runtime.thread("thread/start", offset);
+        await retainedTurn(runtime, tui, "live Send readiness");
+        await waitUntilRegistered(rig, thread);
+        const live = observeLive(rig, thread, runtime.evidence);
+        try {
+          const taken = await sendAndTake(rig, runtime, thread, tui, live, control);
+          return `thread=${thread} send=${taken.id} queue=${taken.queueId}`;
+        } finally {
+          live.close();
+        }
+      },
+      control ? { control: secondQueueClient } : {}
+    );
+
+  for (const mode of [
+    "cold-resume-takes-back-queue",
+    "control-cold-resume-keeps-queue",
+    "control-private-sqlite",
+    "control-sqlite-requirement",
+  ] as const) {
+    const marker = `Durable Send ${crypto.randomUUID()}`;
+    const release = Promise.withResolvers<void>();
+    let atResume: (() => void) | undefined;
+    const takeBack = mode.startsWith("cold-") || mode.startsWith("control-cold-");
+    const control = mode !== "cold-resume-takes-back-queue";
+    const sharedRequirement = mode === "control-sqlite-requirement";
+    add(
+      mode,
+      async (runtime) => {
+        try {
+          if (sharedRequirement)
+            writeFileSync(
+              join(runtime.managed, "requirements.toml"),
+              `sqlite_home = ${JSON.stringify(runtime.home)}\n`
+            );
+          const tui = await runtime.pane("served", [runtime.dispatch, "codex"]);
+          await runtime.thread("thread/start");
+          await runtime.trust();
+          const start = runtime.wire.terminal.length;
+          await tui.send("/new");
+          const thread = await runtime.thread("thread/start", start);
+          await retainedTurn(runtime, tui, "admitted Send target");
+          await waitUntilRegistered(rig, thread);
+          const launch = runtime.record();
+          const sqlite = takeBack ? join(launchDirectory(launch), "sqlite") : runtime.home;
+          const message = await send(rig, thread, marker);
+          const call = await waitFor(
+            "the host handed the actual Dispatch Send to Codex",
+            async () =>
+              runtime.wire.backend.find(
+                ({ direction, packet }) =>
+                  direction === "client" &&
+                  packet.method === "thread/queue/add" &&
+                  JSON.stringify(packet.params).includes(marker)
+              ),
+            30_000
+          );
+          const unsubscribed = await runtime.rpc("thread/unsubscribe", { threadId: thread });
+          requireCase(
+            unsubscribed.error === undefined,
+            `Cannot unsubscribe the thread: ${JSON.stringify(unsubscribed.error)}`
+          );
+          await waitFor(
+            "the thread to be unloaded by the app server",
+            async () => {
+              const state = fields(
+                fields((await runtime.rpc("thread/read", { threadId: thread })).result).thread
+              );
+              return fields(state.status).type === "notLoaded" || undefined;
+            },
+            22_000
+          );
+          release.resolve();
+          const queued = await waitFor(
+            "an untaken Dispatch row in SQLite",
+            async () => queueRows(sqlite, thread).find((row) => row.payload_json.includes(marker)),
+            30_000
+          );
+          requireCase(
+            !runtime.rollout(thread).includes(marker) &&
+              !(await attempt(rig, message, thread)).accepted_at,
+            "Dispatch had already taken the row before the test action"
+          );
+          if (takeBack) {
+            writeFileSync(
+              join(runtime.managed, "managed_config.toml"),
+              "[tools.experimental_request_user_input]\nenabled = true\n"
+            );
+            let checked = false;
+            let hadRow = false;
+            atResume = () => {
+              checked = true;
+              hadRow = queueRows(sqlite, thread).some(({ id }) => id === queued.id);
+            };
+            const resumed = await runtime.rpc("thread/resume", {
+              threadId: thread,
+              cwd: runtime.cwd,
+            });
+            requireCase(
+              text(fields(fields(resumed.result).thread).id) === thread &&
+                checked &&
+                hadRow === control,
+              "Wrong queue contents when a cold resume reached Codex"
+            );
+            requireCase(
+              runtime.mark(thread) === "refused",
+              "The changed managed setting did not refuse the cold-resumed thread"
+            );
+            const removed = runtime.wire.backend.find(
+              ({ direction, packet, sequence }) =>
+                direction === "client" &&
+                sequence > call.sequence &&
+                packet.method === "thread/queue/delete" &&
+                fields(packet.params).queuedSubmissionId === queued.id
+            );
+            requireCase(
+              Boolean(removed) !== control,
+              "The host used the wrong queue take-back path"
+            );
+            const turn = runtime.model.turn("the cold resume still runs", "", {});
+            const reply = await runtime.rpc("turn/start", {
+              threadId: thread,
+              input: [{ type: "text", text: turn.prompt, text_elements: [] }],
+            });
+            requireCase(
+              reply.error === undefined,
+              "The cold resumed thread failed to run a model turn"
+            );
+            await waitFor("the cold-resumed model request", async () => turn.requests[0], 30_000);
+            if (control)
+              await waitFor(
+                "Codex takes the row the host left queued",
+                async () => runtime.rollout(thread).includes(marker) || undefined,
+                30_000
+              );
+            else
+              requireCase(
+                !runtime.rollout(thread).includes(marker) &&
+                  !(await attempt(rig, message, thread)).accepted_at,
+                "The refused cold resume took the Send"
+              );
+          } else {
+            if (sharedRequirement) {
+              requireCase(
+                runtime.wire.backend.some(
+                  ({ packet }) => fields(fields(packet.result).requirements).sqliteHome === sqlite
+                ),
+                "The shared sqliteHome requirement was not visible at admission"
+              );
+            }
+            requireCase(
+              readdirSync(`/proc/${launch.pid}/fd`).some((fd) => {
+                try {
+                  return (
+                    readlinkSync(`/proc/${launch.pid}/fd/${fd}`) === join(sqlite, "queue_1.sqlite")
+                  );
+                } catch {
+                  return false;
+                }
+              }),
+              "The native app server did not open the shared queue database"
+            );
+            process.kill(launch.pid, "SIGKILL");
+            const plain = await runtime.pane("plain", [
+              runtime.codex,
+              "--no-daemon",
+              "resume",
+              thread,
+            ]);
+            await waitFor(
+              "the plain resume consumes the marked shared queue row",
+              async () =>
+                (plain.screen().includes(marker) && runtime.rollout(thread).includes(marker)) ||
+                undefined,
+              45_000
+            );
+          }
+          return `thread=${thread} send=${message.id} queue=${queued.id}`;
+        } finally {
+          release.resolve();
+        }
+      },
+      {
+        overlay: true,
+        ...(mode === "control-cold-resume-keeps-queue"
+          ? {
+              control: {
+                target: "launcher",
+                changes: [
+                  {
+                    source: relaySource,
+                    find: "if (source !== undefined) await reclaim(source);",
+                    replace: "",
+                  },
+                ],
+              },
+            }
+          : sharedRequirement
+            ? { control: checkConfig }
+            : !takeBack
+              ? {
+                  control: {
+                    ...checkConfig,
+                    changes: [
+                      {
+                        source: "packages/envoy-client/src/dispatch-commands/codex.ts",
+                        find: `\`\${CODEX_SQLITE_HOME}=\${JSON.stringify(sqlite)}\``,
+                        replace: `\`\${CODEX_SQLITE_HOME}=\${JSON.stringify(env.CODEX_HOME)}\``,
+                      },
+                    ],
+                  },
+                }
+              : {}),
+        pause: ({ route, direction, packet }) => {
+          if (route !== "backend" || direction !== "client") return undefined;
+          if (packet.method === "thread/resume") atResume?.();
+          if (
+            packet.method === "thread/queue/add" &&
+            JSON.stringify(packet.params).includes(marker)
+          )
+            return release.promise;
+          return undefined;
+        },
+      }
+    );
+  }
+
+  for (const control of [false, true])
+    add(
+      control ? "control-host-queue-for-refused-thread" : "host-holds-queue-for-refused-thread",
+      async (runtime) => {
+        writeFileSync(
+          join(runtime.managed, "managed_config.toml"),
+          "[tools.experimental_request_user_input]\nenabled = true\n"
+        );
+        const tui = await runtime.pane("served", [runtime.dispatch, "codex"]);
+        const thread = await runtime.thread("thread/start");
+        const seed = runtime.model.turn("refused thread remains usable", "", {});
+        await runtime.play(tui, seed, false);
+        requireCase(
+          runtime.mark(thread) === "refused",
+          "The host-hold fixture did not load a refused thread"
+        );
+        const launch = runtime.record();
+        const marker = `Refused queue handoff ${crypto.randomUUID()}`;
+        const messageId = Bun.randomUUIDv7();
+        const delivery = await fetch("http://localhost/queue", {
+          unix: join(launch.directory, "relay.sock"),
+          method: "POST",
+          body: JSON.stringify({ thread, messageId, text: marker }),
+          signal: AbortSignal.timeout(20_000),
+        });
+        requireCase(
+          delivery.status === (control ? 204 : 409),
+          `The queue handoff returned HTTP ${delivery.status}: ${await delivery.text()}`
+        );
+        if (control)
+          await waitFor(
+            "the unguarded handoff to reach the refused thread",
+            async () =>
+              (tui.screen().includes(marker) && runtime.rollout(thread).includes(marker)) ||
+              undefined,
+            25_000
+          );
+        const queued = runtime.wire.backend.some(
+          ({ direction, packet }) =>
+            direction === "client" &&
+            packet.method === "thread/queue/add" &&
+            fields(packet.params).clientUserMessageId === messageId
+        );
+        requireCase(
+          queued === control && runtime.rollout(thread).includes(marker) === control,
+          "The refused thread had the wrong native queue outcome"
+        );
+        return `thread=${thread} queue-request=${messageId} relay=${delivery.status}`;
+      },
+      {
+        overlay: true,
+        ...(control
+          ? {
+              control: {
+                target: "launcher",
+                changes: [
+                  {
+                    source: relaySource,
+                    find: "if (thread?.admitted !== true || refused.has(id))",
+                    replace:
+                      'if (thread === undefined || (path !== "/queue" && (thread.admitted !== true || refused.has(id))))',
+                  },
+                  {
+                    source: relaySource,
+                    find: "if (flushing.has(id) || reloading.has(id) || refused.has(id) || stopped)",
+                    replace: "if (flushing.has(id) || reloading.has(id) || stopped)",
+                  },
+                  {
+                    source: relaySource,
+                    find: 'if (thread?.admitted !== true || thread.status !== "idle" || !entries?.length)',
+                    replace: 'if (thread?.status !== "idle" || !entries?.length)',
+                  },
+                  {
+                    source: relaySource,
+                    find: "        refused.has(id) ||\n        stopped ||",
+                    replace: "        stopped ||",
+                  },
+                ],
+              },
+            }
+          : {}),
+      }
+    );
+
+  for (const control of [false, true])
+    add(
+      control ? "control-standby-admission" : "delivery-standby-admission",
+      async (runtime) => {
+        const tui = await runtime.pane("served", [runtime.dispatch, "codex"]);
+        await runtime.thread("thread/start");
+        await runtime.trust();
+        const start = runtime.wire.terminal.length;
+        await tui.send("/new");
+        const thread = await runtime.thread("thread/start", start);
+        await retainedTurn(runtime, tui, "registered thread for standby");
+        await waitUntilRegistered(rig, thread);
+        const launch = runtime.record();
+        const owners = join(runtime.pluginData, "codex-servers", String(launch.pid));
+        const entries = () =>
+          existsSync(owners)
+            ? readdirSync(owners)
+                .filter((name) => /^\d+\.json$/u.test(name))
+                .map((name) => fields(JSON.parse(readFileSync(join(owners, name), "utf8"))))
+            : [];
+        const pair = await waitFor(
+          "MCP owner and delivery standby registrations",
+          async () => {
+            const rows = entries();
+            const owner = rows.find((row) => row.standby !== true && typeof row.pid === "number");
+            const standby = rows.find((row) => row.standby === true && typeof row.pid === "number");
+            return owner && standby
+              ? { owner: Number(owner.pid), standby: Number(standby.pid) }
+              : undefined;
+          },
+          30_000
+        );
+        requireCase(
+          pair.owner !== pair.standby &&
+            readFileSync(`/proc/${pair.standby}/cmdline`, "utf8").includes("--codex-standby") &&
+            readFileSync(`/proc/${pair.owner}/cmdline`, "utf8").includes("envoy-channel"),
+          "The process records do not identify the matching MCP owner and standby"
+        );
+        process.kill(pair.owner, "SIGTERM");
+        await waitFor(
+          "the old MCP process to exit",
+          async () => !existsSync(`/proc/${pair.owner}`) || undefined,
+          30_000
+        );
+        const working = await sendAndTake(rig, runtime, thread, tui);
+        writeFileSync(join(launch.directory, thread), "refused");
+        const refused = await send(rig, thread, `Standby refused Send ${crypto.randomUUID()}`);
+        const row = await waitFor(
+          "the standby's refused-thread decision",
+          async () => {
+            const state = await attempt(rig, refused, thread);
+            return control
+              ? state.accepted_at
+                ? state
+                : undefined
+              : state.state === "failed" && text(state.error).includes(refusal)
+                ? state
+                : undefined;
+          },
+          45_000
+        );
+        requireCase(
+          Boolean(row.accepted_at) === control &&
+            runtime.rollout(thread).includes(refused.body) === control,
+          "Wrong standby delivery outcome on the refused thread"
+        );
+        return `standby=${pair.standby} admitted=${working.id} refused-thread-send=${refused.id} state=${text(row.state)}`;
+      },
+      control
+        ? {
+            control: {
+              target: "channel",
+              changes: [
+                {
+                  source: channelSource,
+                  find: "codexThreadAdmission(codexLaunchForPid(codexPid, process.env), record.session_id)",
+                  replace: '"admitted"',
+                },
+              ],
+            },
+          }
+        : {}
+    );
+
+  for (const mode of [
+    "side-question",
+    "control-side-catalog",
+    "side-question-managed-catalog",
+    "control-side-managed-catalog",
+  ] as const)
+    add(
+      mode,
+      async (runtime) => {
+        const tui = await runtime.pane("served", [runtime.dispatch, "codex"]);
+        await runtime.thread("thread/start");
+        await runtime.trust();
+        const offset = runtime.wire.terminal.length;
+        await tui.send("/new");
+        const thread = await runtime.thread("thread/start", offset);
+        await retainedTurn(runtime, tui, "ready for side question");
+        await waitUntilRegistered(rig, thread);
+        const managed = mode.endsWith("managed-catalog");
+        const control = mode.startsWith("control-");
+        if (managed) {
+          const path = join(runtime.evidence, "side-unfiltered.json");
+          writeFileSync(path, runtime.run([runtime.codex, "debug", "models"]).stdout);
+          writeFileSync(
+            join(runtime.managed, "requirements.toml"),
+            `model_catalog_json = ${JSON.stringify(path)}\n`
+          );
+        }
+        const side = runtime.model.turn("scripted side question", asyncMessage, {});
+        const question = await send(rig, thread, side.prompt, "aside");
+        if (managed && !control) {
+          const refused = await waitFor(
+            "the side-question policy refusal",
+            async () => {
+              const row = await attempt(rig, question, thread);
+              return row.state === "failed" && text(row.error).includes(refusal) ? row : undefined;
+            },
+            40_000
+          );
+          requireCase(
+            !side.requests.length && !refused.reply_id,
+            "A refused side question reached its model or wrote a reply"
+          );
+          return `send=${question.id} refused before invoking the side model`;
+        }
+        const receipt = await waitFor(
+          "Dispatch side reply",
+          async () => {
+            const row = await attempt(rig, question, thread);
+            return typeof row.reply_id === "string" ? row : undefined;
+          },
+          50_000
+        );
+        assertOffer(side, control ? [asyncMessage] : []);
+        requireCase(
+          result(side, "native"),
+          "The side question model did not receive a result for its native call"
+        );
+        const answer = await fetch(`${rig.stack.url}/api/v1/messages/${text(receipt.reply_id)}`, {
+          headers: { "X-Dispatch-User": rig.stack.person },
+          signal: AbortSignal.timeout(15_000),
+        });
+        requireCase(answer.ok, "Dispatch side reply was unreadable");
+        const body = text(fields(fields(await answer.json()).message).body);
+        requireCase(
+          body.includes(side.finish) && body.includes(side.question) === control,
+          "The side reply has the wrong async message or lacks the final answer"
+        );
+        return `send=${question.id} reply=${text(receipt.reply_id)}`;
+      },
+      mode === "control-side-catalog"
+        ? {
+            control: {
+              target: "channel",
+              changes: [
+                {
+                  source: "packages/claude-envoy/src/codex/codex-cli.ts",
+                  find: '...codexConfigArgs(catalog), "app-server"',
+                  replace: '...codexConfigArgs(catalog).slice(0, -2), "app-server"',
+                },
+              ],
+            },
+          }
+        : mode.endsWith("managed-catalog")
+          ? {
+              overlay: true,
+              ...(mode.startsWith("control-")
+                ? {
+                    control: {
+                      ...checkConfig,
+                      changes: [
+                        {
+                          source: relaySource,
+                          find: "(await codexConfigurationAdmitted(call, thread.cwd, options.catalog))",
+                          replace: "true",
+                        },
+                      ],
+                    },
+                  }
+                : {}),
+            }
+          : {}
+    );
+  return cases;
+}

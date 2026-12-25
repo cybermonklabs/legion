@@ -1,0 +1,541 @@
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
+import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import { blocks, type Fields, fields, text, waitFor } from "./live-conversation-runtime";
+import { type Control, compileControl } from "./no-native-ask-codex-control";
+import { liteModel, modelFixture, shellLine, type Turn } from "./no-native-ask-codex-model";
+import { envValue, type Rig, requireCase, sessionEnv } from "./no-native-ask-common";
+
+export type WireRow = {
+  route: "backend" | "terminal";
+  direction: "client" | "server";
+  sequence: number;
+  connection: number;
+  packet: Fields;
+  forwarded: Fields;
+};
+export type CodexOptions = {
+  dispatch?: boolean;
+  signedOut?: boolean;
+  model?: string;
+  overlay?: boolean;
+  control?: Control;
+  config?: string[];
+  modify?: (row: WireRow) => Fields;
+  pause?: (row: WireRow) => Promise<void> | undefined;
+};
+export type LaunchRecord = {
+  pid: number;
+  start: string;
+  device: string;
+  inode: string;
+  marker: string;
+  directory: string;
+};
+
+const socketPrefix = "ws+unix://";
+
+async function tap(
+  socket: string,
+  target: string,
+  record: (
+    direction: WireRow["direction"],
+    connection: number,
+    packet: Fields
+  ) => { data: Fields; barrier?: Promise<void> }
+) {
+  type Connection = { id: number; upstream?: WebSocket; waiting: string[] };
+  let connections = 0;
+  let current: WebSocket | undefined;
+  const server = Bun.serve<Connection>({
+    unix: socket,
+    fetch(request, listener) {
+      if (listener.upgrade(request, { data: { id: ++connections, waiting: [] } })) return;
+      return new Response(null, { status: 400 });
+    },
+    websocket: {
+      async open(client) {
+        const { id, waiting } = client.data;
+        try {
+          await waitFor(`socket ${target}`, async () => existsSync(target) || undefined, 20_000);
+          if (client.readyState !== WebSocket.OPEN) return;
+          const upstream = new WebSocket(`${socketPrefix}${target}:/`);
+          client.data.upstream = upstream;
+          current = upstream;
+          upstream.onopen = () => {
+            for (const packet of waiting.splice(0)) upstream.send(packet);
+          };
+          upstream.onmessage = ({ data }) => {
+            const { data: packet } = record("server", id, fields(JSON.parse(String(data))));
+            if (!text(packet.id).startsWith("proof:")) client.send(JSON.stringify(packet));
+          };
+          upstream.onclose = () => client.close();
+          upstream.onerror = () => client.close();
+        } catch {
+          client.close();
+        }
+      },
+      async message(client, raw) {
+        const { data, barrier } = record("client", client.data.id, fields(JSON.parse(String(raw))));
+        if (barrier) await barrier;
+        const packet = JSON.stringify(data);
+        const { upstream, waiting } = client.data;
+        if (upstream?.readyState === WebSocket.OPEN) upstream.send(packet);
+        else waiting.push(packet);
+      },
+      close(client) {
+        client.data.upstream?.close();
+      },
+    },
+  });
+  return {
+    send(packet: Fields) {
+      requireCase(current?.readyState === WebSocket.OPEN, `No active client for ${socket}`);
+      current.send(JSON.stringify(record("client", connections, packet).data));
+    },
+    close: () => server.stop(true),
+  };
+}
+
+type WireTap = Awaited<ReturnType<typeof tap>>;
+
+type Pane = {
+  screen(): string;
+  send(input: string): Promise<void>;
+  key(key: string): void;
+  close(): void;
+};
+
+export async function codexRuntime(rig: Rig, label: string, options: CodexOptions = {}) {
+  const evidence = join(rig.work, `codex-${label}`);
+  await mkdir(evidence, { recursive: true });
+  const directory = await mkdtemp(join(envValue("NO_NATIVE_ASK_CODEX_TMP"), "c"));
+  const env: Record<string, string> = await sessionEnv(rig, directory, options.dispatch !== false);
+  const cwd = join(directory, "cwd");
+  const home = join(directory, "h");
+  const managed = join(directory, "etc");
+  const dispatch =
+    options.control?.target === "launcher"
+      ? join(directory, "bin/dispatch")
+      : join(rig.work, "bin/dispatch");
+  const wrapper = join(directory, "bin/codex");
+  const codex = realpathSync(envValue("LEGION_TEST_CODEX"));
+  const model = modelFixture(rig, evidence);
+  const wire: Record<"backend" | "terminal", WireRow[]> = { backend: [], terminal: [] };
+  const taps = new Map<string, WireTap>();
+  const panes: Pane[] = [];
+  let daemon = false;
+  let sequence = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      if (new URL(request.url).pathname !== "/tap") return model.handle(request);
+      const { route, socket, target } = fields(await request.json());
+      requireCase(
+        typeof socket === "string" &&
+          typeof target === "string" &&
+          socket.startsWith(`${directory}/`),
+        "Invalid tap socket"
+      );
+      requireCase(route === "backend" || route === "terminal", "Unknown Codex wire");
+      if (!taps.has(socket)) {
+        const observe = (direction: WireRow["direction"], connection: number, packet: Fields) => {
+          const row: WireRow = {
+            route,
+            direction,
+            connection,
+            packet,
+            sequence: ++sequence,
+            forwarded: packet,
+          };
+          const forwarded = options.modify?.(row) ?? packet;
+          wire[route].push({ ...row, forwarded });
+          appendFileSync(
+            join(evidence, `${route}.wire.jsonl`),
+            `${JSON.stringify({ ...row, forwarded })}\n`
+          );
+          return { data: forwarded, barrier: options.pause?.(row) };
+        };
+        taps.set(socket, await tap(socket, target, observe));
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+
+  function run(argv: string[], patch: Record<string, string> = {}, allowance = false) {
+    const out = Bun.spawnSync(argv, { cwd, env: { ...env, ...patch }, timeout: 25_000 });
+    const stdout = out.stdout.toString();
+    const stderr = out.stderr.toString();
+    if (!allowance)
+      requireCase(
+        out.exitCode === 0,
+        `${basename(argv[0] ?? "")} ${argv[1] ?? ""} exited ${out.exitCode}: ${stderr} ${stdout}`
+      );
+    return { status: out.exitCode, stdout, stderr };
+  }
+  function overlay(argv: string[]) {
+    if (!options.overlay) return argv;
+    const proot = join(rig.work, "proot");
+    return [
+      "env",
+      `LD_LIBRARY_PATH=${join(proot, "usr/lib/x86_64-linux-gnu")}`,
+      join(proot, "usr/bin/proot"),
+      "-b",
+      `${managed}:/etc/codex`,
+      ...argv,
+    ];
+  }
+  function install(market: string) {
+    const listing = fields(
+      JSON.parse(readFileSync(join(market, ".agents/plugins/marketplace.json"), "utf8"))
+    );
+    requireCase(text(listing.name), "Codex fixture marketplace has no name");
+    run([codex, "plugin", "marketplace", "add", market]);
+    run([codex, "plugin", "add", `codex-envoy@${text(listing.name)}`]);
+    return join(home, "plugins/data", `codex-envoy-${text(listing.name)}`);
+  }
+  function pane(name: string, argv: string[], nested?: Pane) {
+    const socket = join(directory, `${name}.s`);
+    const tmux = ["tmux", "-S", socket, "-f", "/dev/null"];
+    const command = [
+      ...tmux,
+      "new-session",
+      "-d",
+      "-s",
+      "codex",
+      "-x",
+      "180",
+      "-y",
+      "50",
+      "-c",
+      cwd,
+      shellLine(overlay(argv)),
+    ];
+    const execute = (args: string[], allowance = false) => run([...tmux, ...args], {}, allowance);
+    const screen = () => execute(["capture-pane", "-p", "-t", "codex", "-S", "-100"], true).stdout;
+    const key = (value: string) => {
+      execute(["send-keys", "-t", "codex", value]);
+    };
+    const ready = () =>
+      waitFor<true>(
+        `${name} Codex composer`,
+        async () => {
+          const rows = screen();
+          if (/›\s*(Ask Codex.*?)?\s*(?:\n|$)/u.test(rows) && !/model:\s*loading/u.test(rows))
+            return true;
+          return undefined;
+        },
+        30_000
+      );
+    const send = async (input: string) => {
+      await ready();
+      if (input.startsWith("!")) {
+        key("!");
+        input = input.slice(1);
+      }
+      execute(["send-keys", "-t", "codex", "-l", "--", input]);
+      key("Enter");
+    };
+    const pane: Pane = {
+      screen,
+      send,
+      key,
+      close() {
+        writeFileSync(join(evidence, `${name}.screen.txt`), screen());
+        execute(["kill-session", "-t", "codex"], true);
+      },
+    };
+    panes.push(pane);
+    const start = async () => {
+      if (nested) await nested.send(`!${shellLine(command)}`);
+      else run(command);
+      await waitFor(`${name} tmux socket`, async () => existsSync(socket) || undefined, 25_000);
+      execute(["set-option", "-t", "codex", "remain-on-exit", "on"]);
+      execute([
+        "pipe-pane",
+        "-o",
+        "-t",
+        "codex",
+        `cat >> ${shellLine([join(evidence, `${name}.tty`)])}`,
+      ]);
+      return pane;
+    };
+    return start();
+  }
+  function findReply(method: string, start = 0, route: "terminal" | "backend" = "terminal") {
+    const rows = wire[route].slice(start);
+    const request = rows.find(
+      (row) =>
+        row.direction === "client" &&
+        row.packet.method === method &&
+        fields(row.packet.params).ephemeral !== true
+    );
+    if (!request || request.packet.id === undefined) return undefined;
+    const reply = rows.find(
+      (row) =>
+        row.direction === "server" &&
+        row.connection === request.connection &&
+        row.packet.id === request.packet.id &&
+        row.packet.method === undefined
+    );
+    return reply ? { request, reply } : undefined;
+  }
+  async function thread(method: string, start = 0) {
+    const pair = await waitFor(
+      `${method} reply on the terminal socket`,
+      async () => findReply(method, start),
+      30_000
+    );
+    const id = text(fields(fields(pair.reply.packet.result).thread).id);
+    requireCase(
+      id,
+      `${method} did not return a thread: ${JSON.stringify(pair.reply.packet.error)}`
+    );
+    return id;
+  }
+  async function rpc(method: string, params: Fields = {}) {
+    const id = `proof:${crypto.randomUUID()}`;
+    const peer = taps.get(join(directory, "terminal.sock"));
+    requireCase(peer, "The terminal has not attached through the wire recorder");
+    peer.send({ id, method, params });
+    const row = await waitFor(
+      `${method} host reply`,
+      async () =>
+        wire.terminal.find(({ packet, direction }) => direction === "server" && packet.id === id),
+      25_000
+    );
+    return row.packet;
+  }
+  async function trust() {
+    const declared = async () =>
+      blocks(fields((await rpc("hooks/list", { cwds: [cwd] })).result).data)
+        .flatMap((root) => blocks(root.hooks))
+        .filter((hook) => text(hook.pluginId).includes("codex-envoy"));
+    const hooks = await declared();
+    requireCase(
+      hooks.length && hooks.every((hook) => hook.key && hook.currentHash),
+      "No installed codex-envoy hooks with hashes"
+    );
+    const reply = await rpc("config/batchWrite", {
+      edits: hooks.map((hook) => ({
+        keyPath: `hooks.state.${JSON.stringify(hook.key)}.trusted_hash`,
+        value: hook.currentHash,
+        mergeStrategy: "upsert",
+      })),
+    });
+    requireCase(
+      reply.error === undefined &&
+        (await declared()).every((hook) => hook.trustStatus === "trusted"),
+      "Codex did not trust the listed plugin hooks"
+    );
+    writeFileSync(join(evidence, "trusted-hooks.json"), JSON.stringify(await declared()));
+  }
+  async function play(pane: Pane, turn: Turn, plan = true, shown = false) {
+    await pane.send(`${plan ? "/plan " : ""}${turn.prompt}`);
+    if (shown) {
+      await waitFor(
+        `${turn.prompt} native question on terminal`,
+        async () => pane.screen().includes(turn.question) || undefined,
+        25_000
+      );
+      writeFileSync(join(evidence, `${turn.finish.trim()}.question.txt`), pane.screen());
+      if (turn.native === "request_user_input") pane.key("Enter");
+    }
+    await waitFor(
+      `${turn.prompt} completed in tmux`,
+      async () => pane.screen().includes(turn.finish) || undefined,
+      40_000
+    );
+    requireCase(
+      shown || !pane.screen().includes(turn.question),
+      `${turn.prompt}: unexpected terminal question state`
+    );
+  }
+  function record() {
+    const launches = join(env.HOME, ".local/state/claude-envoy/codex/launches");
+    const files = readdirSync(launches).filter((name) => name.endsWith(".json"));
+    requireCase(
+      files.length === 1 && files[0],
+      `Expected one Codex launch record in ${launches}, got ${files.length}`
+    );
+    const launch = JSON.parse(readFileSync(join(launches, files[0]), "utf8")) as LaunchRecord;
+    writeFileSync(join(evidence, "launch.json"), JSON.stringify(launch));
+    return launch;
+  }
+  function mark(thread: string, launch = record()) {
+    const file = join(launch.directory, thread);
+    return existsSync(file) ? readFileSync(file, "utf8") : undefined;
+  }
+  function rollout(thread: string) {
+    const sessions = join(home, "sessions");
+    const rows = existsSync(sessions)
+      ? readdirSync(sessions, { recursive: true, encoding: "utf8" }).filter((path) =>
+          path.endsWith(`-${thread}.jsonl`)
+        )
+      : [];
+    requireCase(rows.length <= 1, `Multiple rollouts for ${thread}`);
+    return rows[0] ? readFileSync(join(sessions, rows[0]), "utf8") : "";
+  }
+  function shared() {
+    run([codex, "app-server", "daemon", "start"]);
+    daemon = true;
+  }
+  async function close() {
+    for (const pane of panes.toReversed()) pane.close();
+    if (daemon) run([codex, "app-server", "daemon", "stop"], {}, true);
+    await Promise.all([...taps.values()].map((item) => item.close()));
+    await server.stop(true);
+    await rm(directory, { recursive: true, force: true });
+  }
+  try {
+    mkdirSync(managed);
+    mkdirSync(dirname(wrapper));
+    mkdirSync(join(home, "app-server-daemon"), { recursive: true });
+    env.SHELL = "/bin/bash";
+    env.PATH = `${dirname(wrapper)}:${dirname(dispatch)}:${env.PATH}`;
+    env.CODEX_HOME = home;
+    env.XDG_RUNTIME_DIR = directory;
+    env.CODEX_PROOF_CAPTURE = `${server.url.origin}/tap`;
+    env.CODEX_PROOF_TERMINAL_SOCKET = join(directory, "terminal.sock");
+    writeFileSync(
+      wrapper,
+      `#!/bin/bash
+set -eu
+codex=${shellLine([codex])}
+capture() {
+  local route=$1 socket=$2 peer=$3
+  curl -fsS -H 'Content-Type: application/json' --data "{\\"route\\":\\"$route\\",\\"socket\\":\\"$socket\\",\\"target\\":\\"$peer\\"}" "$CODEX_PROOF_CAPTURE"
+}
+if [[ \${1:-} == --remote && \${2:-} == unix://*/relay.sock ]]; then
+  capture terminal "$CODEX_PROOF_TERMINAL_SOCKET" "\${2#unix://}"
+  shift 2
+  exec "$codex" --remote "unix://$CODEX_PROOF_TERMINAL_SOCKET" "$@"
+fi
+if (( $# >= 3 )) && [[ \${*: -3: 2} == 'app-server --listen' && \${!#} == unix://*/sock ]]; then
+  endpoint=\${!#}
+  target=\${endpoint#unix://}
+  capture backend "$target" "$target.native"
+  set -- "\${@:1:$#-1}" "unix://$target.native"
+  exec "$codex" "$@"
+fi
+exec "$codex" "$@"
+`,
+      { mode: 0o700 }
+    );
+    writeFileSync(
+      join(home, "app-server-daemon/settings.json"),
+      '{"updater":{"autoUpdateEnabled":false}}\n'
+    );
+    if (!options.signedOut)
+      writeFileSync(join(home, "auth.json"), '{"OPENAI_API_KEY":"synthetic-local-only"}\n', {
+        mode: 0o600,
+      });
+    writeFileSync(
+      join(home, "config.toml"),
+      [
+        `model = ${JSON.stringify(options.model ?? liteModel)}`,
+        'model_provider = "fixture"',
+        'approval_policy = "never"',
+        'sandbox_mode = "danger-full-access"',
+        "check_for_update_on_startup = false",
+        ...(options.config ?? []),
+        "[analytics]",
+        "enabled = false",
+        "[model_providers.fixture]",
+        'name = "Local Responses fixture"',
+        `base_url = ${JSON.stringify(`${server.url.origin}/v1`)}`,
+        'wire_api = "responses"',
+        ...(options.signedOut ? [] : ['experimental_bearer_token = "synthetic-local-only"']),
+        "requires_openai_auth = false",
+        `[projects.${JSON.stringify(cwd)}]`,
+        'trust_level = "trusted"',
+        "",
+      ].join("\n"),
+      { mode: 0o600 }
+    );
+    const market = join(directory, "market");
+    await cp(join(rig.work, "codex-market"), market, { recursive: true });
+    const dist = join(market, "plugins/codex-envoy/dist");
+    const control = options.control;
+    if (control) {
+      const bundle = {
+        launcher: dispatch,
+        channel: join(dist, "envoy-channel.js"),
+        "session-hook": join(dist, "codex-hook.js"),
+        "tool-hook": join(dist, "codex-tool-hook.js"),
+      }[control.target];
+      await compileControl(rig, control, bundle);
+    }
+    for (const [name, witness] of [
+      ["dispatch", "mcp-dispatch"],
+      ["codex-hook", "hook-runs"],
+    ]) {
+      const bundle = join(dist, `${name}.js`);
+      writeFileSync(
+        bundle,
+        `import { appendFileSync as proofRecord } from "node:fs";\nproofRecord(${JSON.stringify(join(evidence, `${witness}.jsonl`))}, JSON.stringify({ pid: process.pid, ppid: process.ppid, args: ${name === "dispatch" ? "[]" : "process.argv.slice(2)"} }) + "\\n");\n${readFileSync(bundle, "utf8").replace(/^#![^\n]*\n/u, "")}`
+      );
+    }
+    const pluginData = install(market);
+    return {
+      evidence,
+      env,
+      cwd,
+      home,
+      managed,
+      codex,
+      dispatch,
+      market,
+      pluginData,
+      model,
+      pane,
+      wire,
+      thread,
+      rpc,
+      trust,
+      play,
+      record,
+      mark,
+      rollout,
+      shared,
+      close,
+      run,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+export async function updateMarketplace(source: string, target: string) {
+  await cp(source, target, { recursive: true });
+  const manifest = join(target, "plugins/codex-envoy/.codex-plugin/plugin.json");
+  const metadata = fields(JSON.parse(readFileSync(manifest, "utf8")));
+  const previous = text(metadata.version);
+  requireCase(/^\d+\.\d+\.\d+(?:[-+].*)?$/u.test(previous), `Invalid plugin version ${previous}`);
+  const [major, minor, patch] = previous.split(/[.+-]/u);
+  const version = `${major}.${minor}.${Number(patch) + 1}`;
+  metadata.version = version;
+  writeFileSync(manifest, JSON.stringify(metadata));
+  const hooks = join(target, "plugins/codex-envoy/hooks/hooks.json");
+  const contents = fields(JSON.parse(readFileSync(hooks, "utf8")));
+  const entries = blocks(fields(contents.hooks).SessionStart);
+  requireCase(
+    entries.length && entries.every((entry) => blocks(entry.hooks).length),
+    "Fixture plugin has no SessionStart command hook"
+  );
+  for (const entry of entries)
+    for (const hook of blocks(entry.hooks)) hook.command = `${text(hook.command)} `;
+  writeFileSync(hooks, JSON.stringify(contents));
+  return { previous, version };
+}

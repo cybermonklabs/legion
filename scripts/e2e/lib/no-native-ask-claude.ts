@@ -80,8 +80,8 @@ if (import.meta.main && process.argv[2] === "tap") {
 
 export async function claudeCases(rig: Rig): Promise<Case[]> {
   const claude = envValue("LEGION_TEST_CLAUDE");
-  const tmux = Bun.which("tmux");
-  requireCase(tmux, "Claude pane cases need tmux");
+  const tmux = Bun.which("tmux") ?? "";
+  requireCase(tmux !== "", "Claude pane cases need tmux");
   const argvCommand = await launcher(rig);
   const plugin = join(rig.work, "claude-envoy");
   const controlPlugin = join(rig.work, "claude-no-hook");

@@ -16,6 +16,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 [[ -d "$root/scripts/node_modules" ]] || fail 'run bun install --frozen-lockfile first'
 work=$(mktemp -d "${NO_NATIVE_ASK_OUT:-${TMPDIR:-/tmp}}/no-native-ask.XXXXXXXX")
 mkdir -p "$work/logs" "$work/bin" "$work/cli" "$work/services-bin"
+codex_tmp=''
 agent_stack_pid=''
 cleanup() {
   local status=$? stack_status=0
@@ -26,6 +27,9 @@ cleanup() {
       printf 'FAIL stack-teardown exited %s\n' "$stack_status" >&2
       status=1
     fi
+  fi
+  if [[ -n "$codex_tmp" ]]; then
+    rm -rf -- "$codex_tmp"
   fi
   if ((status != 0)) && [[ -r "$work/logs/stack.log" ]]; then cat "$work/logs/stack.log" >&2; fi
   printf 'Native ask evidence %s\n' "$work"
@@ -81,6 +85,18 @@ if [[ -z "$runtime" || "$runtime" == codex ]]; then
   codex_install_pinned "$work/codex" "$work/logs" fail "$PATH" "$work/npm-home"
   export LEGION_TEST_CODEX="$codex_bin"
   codex_build_market "$root"
+  : "${PROOF_JOB_NAME:?Run the Codex cases on the build service}"
+  mkdir -p /work/tmp "$work/proot"
+  codex_tmp=$(mktemp -d /work/tmp/na.XXXXXX)
+  export NO_NATIVE_ASK_CODEX_TMP="$codex_tmp"
+  extract_codex_package() {
+    local path=$1 digest=$2 archive="$codex_tmp/${1##*/}"
+    curl -fsSL "https://deb.debian.org/debian/pool/main/$path" -o "$archive"
+    printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --status
+    dpkg-deb -x "$archive" "$work/proot"
+  }
+  extract_codex_package p/proot/proot_5.1.0-1.3_amd64.deb ba51946d76c0a681c034b93266d870db7e21b0d3230a4d2dea3bffb556271aeb
+  extract_codex_package t/talloc/libtalloc2_2.3.1-2+b1_amd64.deb 9a870146bfb43e8104a8fe4b2e395c65c8ca2fe30bc617e3a2ec51968b2255da
 fi
 
 bash "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" "$work/cli" >/dev/null
