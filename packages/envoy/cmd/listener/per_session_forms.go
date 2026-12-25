@@ -55,6 +55,9 @@ type ownSubjectHead struct {
 
 func newOwnSubjectScan(client *bus.Client, session string, last uint64) *ownSubjectScan {
 	subjects := bus.SessionOwnSubjects(session)
+	if testerCtrl("readers-handover-agent-only") {
+		subjects = contracts.TopicForms(contracts.LegacyAgentSubject(session))
+	}
 	return &ownSubjectScan{client: client, subjects: subjects, last: last, horizon: last, heads: make([]ownSubjectHead, len(subjects))}
 }
 
@@ -65,7 +68,7 @@ func (s *ownSubjectScan) next(ctx context.Context, from uint64) (bus.StoredMessa
 		}
 	}
 	first, found := s.first()
-	if found && first.Sequence > s.horizon && s.anyNone() {
+	if found && first.Sequence > s.horizon && s.anyNone() && !testerCtrl("new-scan-no-second-read") {
 		_, horizon, err := s.client.StreamIDAndLastSequence(ctx)
 		if err != nil && !errors.Is(err, bus.ErrNoStreamID) {
 			return bus.StoredMessage{}, fmt.Errorf("read the end of %s: %w", bus.Stream, err)

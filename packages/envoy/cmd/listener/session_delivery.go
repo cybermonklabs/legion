@@ -1584,6 +1584,9 @@ func sessionFilter(sessionID string, topics []string) ([]string, []filterLeftOut
 			expanded = append(expanded, topic)
 			continue
 		}
+		if i := strings.Index(topic, ".pr."); testerCtrl("readers-follow-widen-all-prs") && i >= 0 {
+			topic = topic[:i] + ".pr.>"
+		}
 		expanded = append(expanded, contracts.GithubSessionTopics(topic)...)
 	}
 	return expanded, leftOut
@@ -1598,6 +1601,9 @@ func sessionFilterUnexpanded(sessionID string, topics []string) ([]string, []fil
 	filter := make([]string, 0, len(topics))
 	var leftOut []filterLeftOut
 	for _, topic := range topics {
+		if testerCtrl("readers-drop-follow") && topic == bus.DispatchTopicPrefix+">" {
+			continue
+		}
 		if bus.CheckFilterSubject(topic) != nil || bus.RoleLane(topic) || wildcardReachesAnotherSession(sessionID, topic) {
 			continue
 		}

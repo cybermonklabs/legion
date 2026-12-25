@@ -406,8 +406,14 @@ func messageToSession(frame roleFrame, subject, session string) bool {
 
 func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, message bus.StoredMessage) (bool, error) {
 	item := frame.envelope()
-	if item.EventID == "" {
+	if item.EventID == "" || testerCtrl("lane-successor-new-eid") {
 		item.EventID = handedOverEventID(previous, message.Sequence)
+	}
+	if testerCtrl("lane-handover-rule-on-copy") && bus.LaneMessageRefusal(bus.StoredMessage{Subject: message.Subject}) != "" {
+		return false, nil
+	}
+	if testerCtrl("origin-handover-stored") {
+		message.Keep.Origin = message.Subject
 	}
 	handed := item
 	handed.Topic = contracts.LegacyAgentSubject(successor)

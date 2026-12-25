@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natsversion"
 )
 
 const (
@@ -145,7 +144,7 @@ func ConnectSessionConsumers(urls []string, inactiveThreshold time.Duration, log
 	if err != nil {
 		return nil, err
 	}
-	if err := natsversion.ConnectedListenerRefusal(context.Background(), client.Connection()); err != nil {
+	if err := testerFloor(client); err != nil {
 		client.Close()
 		return nil, fmt.Errorf("bus: session consumers: %w", err)
 	}
@@ -883,10 +882,18 @@ func SessionConsumerFilters(own, follows []string) []string {
 }
 
 func joinedSessionFilters(own, follows []string, track bool) []filterSubject {
+	switch {
+	case testerCtrl("readers-agent-forms-only"):
+		own = slices.DeleteFunc(slices.Clone(own), func(subject string) bool { return !strings.HasPrefix(subject, contracts.AgentTopicPrefix) })
+	case testerCtrl("readers-filter-omits-form"):
+		own = slices.DeleteFunc(slices.Clone(own), func(subject string) bool { return strings.HasPrefix(subject, native.DispatchAgentPrefix) })
+	case testerCtrl("readers-lanes-until-refilter"):
+		own = slices.DeleteFunc(slices.Clone(own), OnEnvoyLane)
+	}
 	var perSessionForms []string
 	listed := slices.Clone(follows)
 	for _, subject := range own {
-		if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
+		if strings.HasPrefix(subject, contracts.AgentTopicPrefix) || testerCtrl("new-filter-forms-reduced") {
 			listed = append(listed, subject)
 		} else {
 			perSessionForms = append(perSessionForms, subject)

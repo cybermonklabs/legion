@@ -1007,8 +1007,8 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			}
 			continue
 		}
-		current.forwarded = duplicate || claim.forwardUnconfirmed()
-		if terminal, ended := current.tooLarge(&cfg, judged.at, forwarded); ended && !errors.Is(forwarded, errLateFrameUnsettled) {
+		current.forwarded = duplicate && !testerCtrl("new-letter-forgets-duplicate") || claim.forwardUnconfirmed()
+		if terminal, ended := current.tooLarge(&cfg, judged.at, forwarded); ended && (!errors.Is(forwarded, errLateFrameUnsettled) || testerCtrl("new-mark-too-large-ends-copy")) {
 			cfg.attemptCache.Clear(key, holder)
 			report := terminal.report
 			terminal.report = owedReport(owe, func(refusal error) {

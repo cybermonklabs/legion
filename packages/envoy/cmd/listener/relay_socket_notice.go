@@ -28,6 +28,9 @@ func noticeHold(reason string) frameVerdict {
 
 func (socket *relaySocket) frameVerdict(shown string, msg *nats.Msg) (frameVerdict, error) {
 	if contracts.UnderPerSessionFormPrefix(shown) {
+		if testerCtrl("new-shown-form-drops") {
+			return frameDrops(withheldShownFormSubject), nil
+		}
 		return frameEnds(withheldShownFormSubject), nil
 	}
 	subject, origin, ok := relayFrameCopy(shown, msg.Header)
@@ -50,6 +53,9 @@ func relayFrameCopy(shown string, header nats.Header) (subject, origin string, o
 		return bus.RelayFrameCopy(shown, "")
 	case len(values) != 1 || values[0] == "":
 		return "", "", false
+	}
+	if testerCtrl("new-scope-pair-any") {
+		return shown, values[0], true
 	}
 	return bus.RelayFrameCopy(shown, values[0])
 }
@@ -91,7 +97,7 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 	if err != nil {
 		return noticeHold(withheldNoticeUnread), err
 	}
-	if reason := bus.LaneMessageRefusal(original); reason != "" {
+	if reason := bus.LaneMessageRefusal(original); reason != "" && !testerCtrl("lane-socket-notice-no-rule") {
 		return frameVerdict{action: frameEnd, reason: reason, storedSubject: original.Subject}, nil
 	}
 	if bytes.Equal(msg.Data, original.Data) {
