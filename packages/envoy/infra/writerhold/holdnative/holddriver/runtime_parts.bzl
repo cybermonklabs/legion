@@ -118,7 +118,7 @@ def runtime_exclusion_parts(prefix, of, env):
             "-test.run",
             anchored(["TestEachRuntimeCaseRunsInOnePart"]),
         ],
-        env = {"HOLDDRIVER_RUNTIME_PARTS": " ".join(patterns)},
+        env = dict(env, HOLDDRIVER_RUNTIME_PARTS = " ".join(patterns)),
         services = [],
         shared = True,
         tags = [],
