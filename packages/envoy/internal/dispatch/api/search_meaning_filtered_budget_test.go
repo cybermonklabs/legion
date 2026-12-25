@@ -17,9 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The budget tests hold the fake clock and move it only in their hooks, and tune each allowance and
-// bound in whole seconds of it: every real statement timeout they meet is that bound turned into
-// statement_timeout, and every barrier they release lands a second or more from the bound it tests.
+// The fake clock separates queue waiting from real PostgreSQL statement timeouts. A release
+// past a slice's share must still precede the whole-search bound, so the final answer distinguishes
+// a missing slice limit from a search timeout.
 
 // filteredBudgetLockKey is the advisory lock a test holds so that an item whose batch first waits
 // for it ends in SQLSTATE 55P03 at the queue's lock bound (meaningArmsLockWait) and is handed to the
@@ -365,10 +365,8 @@ func eachFilteredBudget(t *testing.T, check func(t *testing.T, kind, project str
 	}
 }
 
-// requireFilteredBoundary runs of twice, with target's work held by a barrier the plan places,
-// released a second before share, the bound that work's statement runs under, and a second past
-// it: before, the search answers every slice's code read, unmarked; past, it leaves target's slice
-// out, marked filter_budget.
+// A one-item share leaves only meaningShareReserve before the whole-search bound. Releasing
+// halfway through that gap keeps both the slice timeout and final-answer work separate.
 func (w *filteredWorld) requireFilteredBoundary(t *testing.T, of filteredSearchOf, target string, share time.Duration, plan func(sleep time.Duration) filteredBudgetPlan) {
 	t.Helper()
 	t.Run("released before the boundary", func(t *testing.T) {
@@ -379,7 +377,7 @@ func (w *filteredWorld) requireFilteredBoundary(t *testing.T, of filteredSearchO
 		w.requireAnswer(t, got, w.exactCodeAnswer(of.kind, of.project, of.filter), "")
 	})
 	t.Run("released past it", func(t *testing.T) {
-		run := w.budgetRun(t, plan(share+time.Second))
+		run := w.budgetRun(t, plan(share+meaningShareReserve/2))
 		got := w.search(t, of)
 		run.requireFired(t)
 		w.requireAnswer(t, got, w.budgetAnswer(of.kind, of.project, of.filter, w.code, target), searchCauseFilterBudget)
@@ -657,7 +655,7 @@ func TestFilteredSlicesShareOnePreparationPass(t *testing.T) {
 				sides = []budgetSide{
 					{name: "both slices within their allowances", far: 4 * time.Second, near: 2 * time.Second},
 					{name: "the first slice past A_f − P", far: 6 * time.Second, near: 2 * time.Second, omitted: []string{filteredFar}},
-					{name: "the later slice past its share", far: 4 * time.Second, near: 4 * time.Second, omitted: []string{filteredNear}},
+					{name: "the later slice past its share", far: 4 * time.Second, near: 3*time.Second + meaningShareReserve/2, omitted: []string{filteredNear}},
 				}
 			}
 			for _, kind := range filteredKinds {

@@ -161,6 +161,16 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 		t.Parallel()
 		w := newFilteredWorld(t)
 		projects := []string{filteredNear, filteredFar, ""}
+		var hasIndex bool
+		if err := w.database.Pool.QueryRow(t.Context(), `select to_regclass('public.search_items_project_kind_author') is not null`).Scan(&hasIndex); err != nil {
+			t.Fatalf("find the fixture's pass index: %v", err)
+		}
+		if !hasIndex {
+			// The template uses the builder under test; provisioning must not depend on its list.
+			seedExec(t, w.database, "provision the fixture's pass index",
+				`create index search_items_project_kind_author on public.search_items using btree (project_key, kind, ((author ->> 'id'::text)))`)
+		}
+		requireFilteredIndexesReady(t, w.database, true)
 		seedExec(t, w.database, "drop a pass index", `drop index public.search_items_project_kind_author`)
 		t.Run("with the index missing", func(t *testing.T) {
 			eachFiltered(t, filteredFilters, projects, func(t *testing.T, kind string, filter filteredFilter, project string) {

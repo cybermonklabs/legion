@@ -1,0 +1,5 @@
+kind: Changed
+body: The Envoy image packages the production web bundle already built for the route-budget check, without its Vite manifest. Browser tests keep their separate test-hooks bundle; shipped assets, notices and source maps stay in the image.
+time: 2026-12-25T22:00:00Z
+custom:
+  Issue: INFRA-7302

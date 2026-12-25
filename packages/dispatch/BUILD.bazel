@@ -10,6 +10,7 @@ load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_
 load(":e2e/import-closure.bzl", "e2e_import_closure")
 load(":e2e/population.bzl", "FULL_STUB_PROJECTS")
 load(":e2e/visual-runtime.bzl", "visual_runtime")
+load(":web-dist.bzl", "image_web_dist")
 load(":web-test-shards.bzl", "web_test_shard", "web_test_shards")
 
 _LANE_LABELS = [
@@ -404,14 +405,9 @@ bun_build(
     ],
 )
 
-# keep
-bun_build(
+image_web_dist(
     name = "envoy_image_web_dist",
-    srcs = _BUILD_DATA,
-    env = _PRODUCTION_BUILD_ENV,
-    memory = 5600,
-    out_dir = "web/dist",
-    script = "build:web",
+    dist = ":route_budget_web_dist",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
