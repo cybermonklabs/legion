@@ -11,6 +11,7 @@ import {
   stageMarksMissingDetail,
   surfacePreparation,
 } from "./model";
+import { StaleSessionSpansError } from "./model/session-spans";
 import { withPage } from "./pages";
 import {
   experimentScopeSql,
@@ -208,7 +209,8 @@ test("a host interval receipt counts each member session once, by cause, activit
   const model = openModel(":memory:");
   try {
     model.db.exec(`
-      UPDATE generation SET id = 'g', uncounted_work_generation_id = 'g';
+      UPDATE generation SET id = 'g', uncounted_work_generation_id = 'g',
+        session_spans_generation_id = 'g';
       INSERT INTO coverage VALUES ('intervals', 'covered', 100, 'complete', NULL, 100),
         ('transcripts', 'covered', 100, 'complete', NULL, 100);
       INSERT INTO uncounted_work VALUES ('covered', 'waiting', 'waiting'),
@@ -264,7 +266,10 @@ test("a host interval receipt counts each member session once, by cause, activit
       },
       ...transcripts,
     ]);
-    model.db.run("UPDATE generation SET id = 'from-a-rolled-back-writer'");
+    // Counted work of another generation, with current spans: the counted work is unknown.
+    model.db.run(
+      "UPDATE generation SET id = 'from-a-rolled-back-writer', session_spans_generation_id = 'from-a-rolled-back-writer'"
+    );
     const unknown = "Sessions without counted work are not known for this generation.";
     expect(read()).toEqual([
       { source: "intervals", host: "bare", through: null, state: "unknown", detail: unknown },
@@ -277,6 +282,9 @@ test("a host interval receipt counts each member session once, by cause, activit
       },
       ...transcripts,
     ]);
+    // Spans that describe another generation are refused, not read for the idle-host rule.
+    model.db.run("UPDATE generation SET session_spans_generation_id = 'older'");
+    expect(read).toThrow(StaleSessionSpansError);
   } finally {
     model.close();
   }
@@ -299,7 +307,8 @@ test("experiment scope selects the members whose sessions belong in the window",
     model.db.run(`INSERT INTO session_spans VALUES ('modern', 'ends-at-from', 5, 10),
       ('legacy', 'start-only-before', 9, 12), ('modern', 'starts-at-to', 20, 25),
       ('legacy', 'stored-end-before', 1, 15), ('modern', 'overlaps', 10, 15)`);
-    const { members, bindings } = experimentScopeSql(experimentScope, 10, 20);
+    model.db.run("UPDATE generation SET id = 'g', session_spans_generation_id = 'g'");
+    const { members, bindings } = experimentScopeSql(model.db, "g", experimentScope, 10, 20);
     expect(
       model.db
         .query(`WITH ${members} SELECT experiment_id, host, session_id, from_at, to_at

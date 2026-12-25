@@ -42,16 +42,27 @@ export function stageCommonWorkMembers(db: Database) {
     SELECT i.project, m.host, m.session_id FROM stage_memberships m JOIN stage_issues i USING (issue_key)`);
 }
 
-const projectPeriods = belongingPeriods(
-  "SELECT m.*, i.project FROM memberships m JOIN issues i USING (issue_key)",
-  "issue"
-);
 const activeStates = Object.entries(workTimeClassification.stateToPart)
   .filter(([, part]) => part === "work")
   .map(([state]) => state);
 
-/** Sums whole hours in SQLite and decodes only the hours at the edges of membership periods. */
-export function stageProjectWorkDays(db: Database, from: number, to: number, side: 0 | 1) {
+/**
+ * Sums whole hours in SQLite and decodes only the hours at the edges of membership periods. The
+ * periods are the spans of `generation`, which the read refuses when the spans describe another.
+ */
+export function stageProjectWorkDays(
+  db: Database,
+  from: number,
+  to: number,
+  side: 0 | 1,
+  generation: string
+) {
+  const projectPeriods = belongingPeriods(
+    db,
+    generation,
+    "SELECT m.*, i.project FROM memberships m JOIN issues i USING (issue_key)",
+    "issue"
+  );
   db.query<unknown, { from: number; to: number }>(`WITH RECURSIVE
     days(day) AS (SELECT $from UNION ALL SELECT day + ${workDayMs} FROM days WHERE day + ${workDayMs} < $to),
     periods AS MATERIALIZED (
