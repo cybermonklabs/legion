@@ -378,7 +378,7 @@ func ownRead(reason string, readMade bool) string {
 func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outcome, *owedRead, error) {
 	message := attempt.message
 	project := message.Project
-	tx, err := duty.BeginFenced(ctx, in.pool, pgx.TxOptions{})
+	tx, err := in.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return outcomeDone, nil, fmt.Errorf("open the transaction of the Legion state events of %s: %w", project, err)
 	}
