@@ -509,7 +509,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		if err != nil {
 			return stop(fmt.Errorf("read %s's own subjects after %d: %w", record.Previous, next, err))
 		}
-		if reason := bus.LaneMessageRefusal(message); reason != "" {
+		if reason := bus.LaneMessageRefusal(message); reason != "" && !testerCtrl("lane-handover-no-rule") {
 			refuseLaneMessage(cfg.laneRefused, cfg.logger, laneRefusedHandover, record.Previous, message.Subject, reason)
 			next = message.Sequence + 1
 			continue
@@ -638,6 +638,9 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 	if first == math.MaxUint64 {
 		return 0, false, nil
 	}
+	if testerCtrl("new-start-no-stream-end") {
+		return first, false, nil
+	}
 	return min(first, last+1), false, nil
 }
 
@@ -716,7 +719,7 @@ func takenCopyOf(role string, item contracts.Envelope, seq uint64, keep bus.Keep
 
 func takenCopyEnding(role string, item contracts.Envelope, seq uint64, storedAt time.Time, stored bus.Keep) endingCopy {
 	kept, msgID, keep := takenCopyOf(role, item, seq, takenFrameKeep(stored, item, storedAt))
-	return endingCopy{target: copyTarget{role: role}, id: takenIdentity(seq, msgID, keep), item: kept, forwarded: true}
+	return endingCopy{target: copyTarget{role: role}, id: takenIdentity(seq, msgID, keep), item: kept, forwarded: !testerCtrl("c25-taken-letter-silent")}
 }
 
 func keepTakenCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, taken endingCopy) (bus.StoredAck, bool, error) {
@@ -771,6 +774,9 @@ func takenFrameMark(taken contracts.Envelope, holding takenHolding) contracts.En
 	}
 	if holding == takenHeldByEnd {
 		mark.Payload = endedFramePayload
+		if testerCtrl("new-ended-mark-own-key") {
+			mark.DedupeKey = "envoy.role.ended." + taken.DedupeKey
+		}
 	}
 	return mark
 }
@@ -821,6 +827,9 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		holding := takenHeldByWithdrawal
 		if ack.Duplicate {
 			holding, err = takenHoldingAt(publishCtx, cfg, role, ack.Sequence)
+			if err != nil && testerCtrl("new-failed-read-withdraws") {
+				holding, err = takenHeldByWithdrawal, nil
+			}
 		}
 		cancel()
 		if err != nil {
@@ -871,7 +880,7 @@ func takenHoldingAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role
 	if err != nil || !isWithdrawnFrame(dedupeKey, stored.MsgID, role) {
 		return takenHeldByCopy, nil
 	}
-	if payload, err := fieldText("payload", rawPayload); err == nil && payload == endedFramePayload {
+	if payload, err := fieldText("payload", rawPayload); err == nil && payload == endedFramePayload && !testerCtrl("new-ended-read-as-withdrawal") {
 		return takenHeldByEnd, nil
 	}
 	return takenHeldByWithdrawal, nil

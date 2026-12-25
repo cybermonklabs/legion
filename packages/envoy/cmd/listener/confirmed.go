@@ -297,7 +297,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 }
 
 func (s *roleSend) refusedForward(err error) {
-	if len(s.superseded) == 0 {
+	if len(s.superseded) == 0 || testerCtrl("new-413-beside-late-frame") {
 		s.refused(err)
 		return
 	}
@@ -327,7 +327,7 @@ func (s *roleSend) shownRecipient(id string) string {
 
 func (s *roleSend) shownHandoffError(err error) error {
 	var failed *handoffFailed
-	if !errors.As(err, &failed) || s.shownRecipient(failed.session) != "" {
+	if !errors.As(err, &failed) || s.shownRecipient(failed.session) != "" || testerCtrl("new-handoff-names-hidden") {
 		return err
 	}
 	return hideHolder(s.d.delivery.logger, "listener's legion hand-off of a role message failed; its answer names no session", s.role, failed.session,

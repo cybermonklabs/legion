@@ -51,6 +51,9 @@ func KeepFor(keepFor time.Duration, key string) Keep {
 }
 
 func ForwardKeep(origin string, keep Keep) Keep {
+	if testerCtrl("origin-header-add") && keep.Origin != "" {
+		return keep
+	}
 	keep.Origin = origin
 	return keep
 }
@@ -105,6 +108,9 @@ func (k Keep) header() nats.Header {
 		}
 		if k.Origin != "" {
 			header.Set(native.HeaderOriginSubject, k.Origin)
+			if testerCtrl("origin-two-values") {
+				header[native.HeaderOriginSubject] = []string{"notifications.github.forged", k.Origin}
+			}
 		}
 	}
 	return header

@@ -111,7 +111,7 @@ func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope c
 
 func edgeSubjectVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
 	subject := scope.subject
-	if contracts.UnderPerSessionFormPrefix(subject) {
+	if contracts.UnderPerSessionFormPrefix(subject) && !testerCtrl("readers-edge-form-as-other") {
 		verdict := edgeFormVerdict(repositories, projects, scope)
 		if verdict.action != framePass {
 			return verdict

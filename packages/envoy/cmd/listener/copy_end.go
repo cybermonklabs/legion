@@ -123,6 +123,9 @@ func markTooLargeFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, t
 		return bus.StoredAck{}, holding, false, nil
 	}
 	role := taken.target.role
+	if testerCtrl("new-letter-no-mark") && holding == takenHeldByEnd {
+		return bus.StoredAck{}, holding, true, nil
+	}
 	ack, err := storeTakenCopy(ctx, cfg, role, takenFrameMark(taken.item, holding), taken.id.msgID, taken.id.keep)
 	if err == nil && ack.Duplicate {
 		holding, err = takenHoldingAt(ctx, cfg, role, ack.Sequence)
@@ -177,6 +180,9 @@ func (s *supersededCopies) take(cfg listenerDeliveryHandlerConfig, c endingCopy,
 	if slices.ContainsFunc(*s, func(taken supersededCopy) bool { return taken.sequence == c.id.sequence }) {
 		return true
 	}
+	if testerCtrl("new-superseded-at-take") {
+		cfg.roleKeptCopySuperseded.Inc([2]string{"reason", string(reason)})
+	}
 	*s = append(*s, supersededCopy{sequence: c.id.sequence, report: func() {
 		cfg.roleKeptCopySuperseded.Inc([2]string{"reason", string(reason)})
 		item := c.item
@@ -218,7 +224,7 @@ func keptEndReport(cfg *listenerDeliveryHandlerConfig, c endingCopy, reason dead
 	item := c.item
 	return func(refusal error) {
 		ended := untold
-		if refusal != nil {
+		if refusal != nil && !testerCtrl("new-refused-letter-told") {
 			ended = keptCopyUntold{untold: true, kind: refusedKind, forwarded: c.forwarded}
 		}
 		cfg.messagesDelivered.Inc([2]string{"delivery_status", "failed"})
