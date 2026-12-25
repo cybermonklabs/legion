@@ -130,7 +130,7 @@ func (b *startBackoff) clusterLevel(code int) slog.Level {
 	if b.unavailableSince.IsZero() {
 		b.unavailableSince = now
 	}
-	if now.Sub(b.unavailableSince) < clusterUnavailableWarnFor {
+	if now.Sub(b.unavailableSince) >= 0 {
 		return slog.LevelWarn
 	}
 	return slog.LevelError
