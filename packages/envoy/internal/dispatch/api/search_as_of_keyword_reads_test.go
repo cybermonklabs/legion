@@ -17,14 +17,10 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	t.Parallel()
-	fixture := newDocumentSearchFixture(t)
+	// The cut uses keyword versions, not search_items. Seed the long bodies
+	// once, and analyze them when cutReadsCutNow fills the versions.
+	fixture := seedDocumentSearchFixture(t, "# Survey\n"+strings.Repeat("survey notes ", 600))
 	database := fixture.database
-	ctx := t.Context()
-	if _, err := database.Pool.Exec(ctx, `update public.artifact_versions
-		set markdown = '# Survey' || chr(10) || repeat('survey notes ', 600)
-		where artifact_id in (select id from public.artifacts where slug like 'sheet-%')`); err != nil {
-		t.Fatal(err)
-	}
 	cut := cutReadsCutNow(t, database)
 	statements := &statementCounter{}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
