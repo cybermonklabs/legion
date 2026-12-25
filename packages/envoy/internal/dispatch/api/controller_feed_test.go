@@ -667,11 +667,10 @@ func TestAForeignControllerCopyOmitsPrivateWriterProvenance(t *testing.T) {
 	}
 }
 
-func TestAnOutageWriteTakesTheSameMixedOwnerLockOrder(t *testing.T) {
+func TestAnExistingOutageWriteLocksItsIssueBeforeItsProject(t *testing.T) {
 	t.Parallel()
 	rig := newOutageRig(t)
 	const project = brokerTestProject
-	seedExec(t, rig.database, "published outage controller", `insert into project_controllers (project_key, publication_revision) values ($1, 0)`, project)
 	var number int
 	if err := rig.database.Pool.QueryRow(t.Context(), `
 		select n from generate_series(1, 10000) n
@@ -679,13 +678,14 @@ func TestAnOutageWriteTakesTheSameMixedOwnerLockOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedExec(t, rig.database, "the project hash sorts before its issue hash", `update projects set next_number = $2 where key = $1`, project, number)
-	key := fmt.Sprintf("%s-%d", project, number)
 	from := lastEventID(t, rig.database)
+	opened := rig.send(t, "open", outageJoin(1, 11, "first", "Can not start the first worker"))
+	requireTaken(t, "open the outage", opened, http.StatusOK)
+	key := decodeBody[legionOutageRecord](t, opened).Issue
 	for _, c := range []struct {
 		key  string
 		body map[string]any
 	}{
-		{"open", outageJoin(1, 11, "first", "Can not start the first worker")},
 		{"join", outageJoin(1, 12, "second", "Can not start the second worker")},
 		{"end", map[string]any{"action": "end", "item": 1, "effect": 13}},
 	} {

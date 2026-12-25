@@ -200,21 +200,24 @@ func TestTheEventFeedReplaysThenStreamsACommittedEvent(t *testing.T) {
 	if _, project := nextEvent(t, client, "events"); project.Type != "project.created" {
 		t.Fatalf("first replayed event = %+v, want project.created", project)
 	}
-	if _, replayed := nextEvent(t, client, "events"); replayed.Type != "issue.created" || replayed.IssueKey == nil || *replayed.IssueKey != "TEST-1" {
+	_, replayed := nextEvent(t, client, "events")
+	if replayed.Type != "issue.created" || replayed.IssueKey == nil || *replayed.IssueKey != "TEST-1" {
 		t.Fatalf("second replayed event = %+v, want issue.created of TEST-1", replayed)
 	}
 
 	renameIssue(t, rig.handler, issue, "Renamed")
-	if _, live := nextEvent(t, client, "events"); live.Type != "issue.updated" || !strings.Contains(string(live.Payload), `"title":"Renamed"`) {
+	_, live := nextEvent(t, client, "events")
+	if live.Type != "issue.updated" || !strings.Contains(string(live.Payload), `"title":"Renamed"`) {
 		t.Fatalf("live event = %+v, want the rename's issue.updated", live)
 	}
 
 	resumed := rig.dial(t, withBearer("agent-token"))
-	if start := subscribeEvents(t, resumed, "events", new(int64(2))); start != 2 {
-		t.Fatalf("the resumed subscription's events_start.since = %d, want 2", start)
+	if start := subscribeEvents(t, resumed, "events", &replayed.ID); start != replayed.ID {
+		t.Fatalf("the resumed subscription's events_start.since = %d, want %d", start, replayed.ID)
 	}
-	if _, event := nextEvent(t, resumed, "events"); event.ID != 3 || event.Type != "issue.updated" {
-		t.Fatalf("resumed replay = %+v, want event 3, the issue.updated", event)
+	if _, event := nextEvent(t, resumed, "events"); event.ID != live.ID || event.Type != "issue.updated" ||
+		!strings.Contains(string(event.Payload), `"title":"Renamed"`) {
+		t.Fatalf("resumed replay = %+v, want the live issue.updated event %d", event, live.ID)
 	}
 }
 
