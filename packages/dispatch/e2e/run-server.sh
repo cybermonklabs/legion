@@ -340,6 +340,8 @@ fi
 push_key="${DISPATCH_E2E_PUSH_VAPID_KEY:-}"
 push_origins="${DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS:-}"
 
+document_delete_dir="$(cd -- "${DISPATCH_E2E_SERVER_TMPDIR:-${TMPDIR:-/tmp}}" && pwd)"
+
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
@@ -365,6 +367,9 @@ if [ "$migrate_step" = "1" ]; then
   migrate_env=(DISPATCH_MIGRATE_STEP=on)
 fi
 
+document_delete_file="$(mktemp "$document_delete_dir/document-delete.XXXXXXXX")"
+printf 'off\n' >"$document_delete_file"
+
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
 [ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"
 [ "${#github_link_secret_env[@]}" -eq 0 ] || export "${github_link_secret_env[@]}"
@@ -388,6 +393,7 @@ exec "${listen[@]}" env \
   "${rum_env[@]}" \
   DISPATCH_AGENT_TOKEN=e2e-token \
   DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
+  DISPATCH_DOCUMENT_DELETE_FILE="$document_delete_file" \
   DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$fake_github_port" \
   "${github_link_env[@]}" \
   "${iap_env[@]}" \

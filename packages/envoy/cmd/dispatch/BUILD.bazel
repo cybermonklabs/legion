@@ -107,6 +107,7 @@ go_library(
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/dashboard",
+        "//packages/envoy/internal/dispatch/deleteflag",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/delivery/githubfacts",
         "//packages/envoy/internal/dispatch/deliveryaudit",

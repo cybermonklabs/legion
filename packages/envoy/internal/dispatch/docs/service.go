@@ -90,6 +90,7 @@ type Deps struct {
 	DeferBlockIndexBlocks  int
 	TestHooks              bool
 	SafeDeleteHooks        *safedeletehooks.Switches
+	DocumentDeleteFile     string
 	EditNoticeQuiet        time.Duration
 	ShutdownDrainDeadline  clock.Deadline
 	PeerWriteDeadline      clock.Deadline
@@ -258,6 +259,7 @@ type Service struct {
 	warmingAppends              atomic.Bool
 	hooks                       *testHooks
 	safeDeleteHooks             *safedeletehooks.Switches
+	documentDeleteFile          string
 	storeDelivery               time.Duration
 	compactions                 *compactionQueue
 	processID                   string
@@ -599,33 +601,34 @@ func New(deps Deps) *Service {
 		persist = pg
 	}
 	service := &Service{
-		store:             deps.Store,
-		persistence:       persist,
-		processID:         processID,
-		events:            deps.Events,
-		identity:          deps.Identity,
-		origins:           deps.Origins,
-		settle:            settle,
-		resumePeriod:      deps.SettlementResumePeriod,
-		markWait:          markWait,
-		now:               time.Now,
-		markTimer:         markTimerOn(deps.Clock),
-		timers:            make(map[uint64]clock.Timer),
-		unrecordedMarkTTL: unrecordedMarkTTL,
-		editNoticeQuiet:   editNoticeQuiet,
-		clock:             serviceClock,
-		excerptClock:      deps.Clock,
-		shutdownDrain:     deps.ShutdownDrainDeadline,
-		buildCommit:       deps.BuildCommit,
-		markingRule:       refs.BlockIndexMarkingRule,
-		blockIndexBound:   blockIndexBound,
-		reads:             newDocumentReads(readBudget),
-		roomCap:           roomCap,
-		connectionCap:     connectionCap,
-		maxPendingItems:   maxUpdateItems,
-		logger:            deps.Logger,
-		safeDeleteHooks:   deps.SafeDeleteHooks,
-		storeDelivery:     cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
+		store:              deps.Store,
+		persistence:        persist,
+		processID:          processID,
+		events:             deps.Events,
+		identity:           deps.Identity,
+		origins:            deps.Origins,
+		settle:             settle,
+		resumePeriod:       deps.SettlementResumePeriod,
+		markWait:           markWait,
+		now:                time.Now,
+		markTimer:          markTimerOn(deps.Clock),
+		timers:             make(map[uint64]clock.Timer),
+		unrecordedMarkTTL:  unrecordedMarkTTL,
+		editNoticeQuiet:    editNoticeQuiet,
+		clock:              serviceClock,
+		excerptClock:       deps.Clock,
+		shutdownDrain:      deps.ShutdownDrainDeadline,
+		buildCommit:        deps.BuildCommit,
+		markingRule:        refs.BlockIndexMarkingRule,
+		blockIndexBound:    blockIndexBound,
+		reads:              newDocumentReads(readBudget),
+		roomCap:            roomCap,
+		connectionCap:      connectionCap,
+		maxPendingItems:    maxUpdateItems,
+		logger:             deps.Logger,
+		safeDeleteHooks:    deps.SafeDeleteHooks,
+		documentDeleteFile: deps.DocumentDeleteFile,
+		storeDelivery:      cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
@@ -1834,6 +1837,9 @@ func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error
 	case !owner.Removed && !owner.Retired:
 		return nil
 	case owner.Removed:
+		if !owner.Retired && s.keepOpenFlagSockets(s.liveInstance(artifactID)) {
+			return nil
+		}
 		s.closeDeletedRoomSockets(artifactID)
 	}
 	return s.Evict(ctx, artifactID)

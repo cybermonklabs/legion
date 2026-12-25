@@ -235,7 +235,7 @@ func (state *startupState) serve() {
 	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
-		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
+		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads, boot.DocumentDeleteFile)
 	if !boot.MigrateStep {
 		state.server = newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
 		if boot.TestHooksEnabled {

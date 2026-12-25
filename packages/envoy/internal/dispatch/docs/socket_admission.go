@@ -202,6 +202,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	admission.openFlagOff = s.openFlagOffSwitch(r.Context(), room)
 	admission.joining.Store(true)
 	if !s.reserveConnection() {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
@@ -456,7 +457,8 @@ func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string
 	s.socketPause(ctx, room, SocketPauseBeforeToken)
 	deletes, err := readLiveDeletes(ctx, s.queryFrom(ctx), room)
 	s.socketPause(ctx, room, SocketPauseAfterTokenRead)
-	if cause := admission.countClose(deletes, err); cause != nil && s.safeDeleteHooks.DeleteCountFenceOn() {
+	if cause := admission.countClose(deletes, err); cause != nil && s.safeDeleteHooks.DeleteCountFenceOn() &&
+		(err != nil || !admission.skipDeleteCount()) {
 		admission.closeFor(cause)
 		return websocket.ConnectionConfig{ReadOnly: true}, nil
 	}

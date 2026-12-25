@@ -487,6 +487,9 @@ pid. A caller that needs the port before the server starts (the broker docs rig
 names it in the broker's settings) starts `scripts/e2e/lib/held-port.py keep`
 first and sets `DISPATCH_E2E_LISTEN_FROM` to the keeper's unix socket: the
 server serves on the keeper's port.
+Each server gets a separate document-delete flag file, initialized to `off`.
+For a direct shell launch, set `DISPATCH_E2E_SERVER_TMPDIR` to the run's own directory, or let the launcher use `TMPDIR`.
+Remove that directory after stopping the server.
 
 Two-process mode runs two Dispatch servers against the one database, behind a round-robin proxy, the way a rolling release serves a browser from two builds at once:
 

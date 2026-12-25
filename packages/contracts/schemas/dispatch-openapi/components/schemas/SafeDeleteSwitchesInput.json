@@ -3,6 +3,9 @@
     "capability_check_off": {
       "type": "boolean"
     },
+    "count_check_open_flag_only": {
+      "type": "boolean"
+    },
     "delete_count_fence_off": {
       "type": "boolean"
     },

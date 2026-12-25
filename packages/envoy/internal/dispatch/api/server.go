@@ -292,7 +292,8 @@ type Deps struct {
 	LargeFileStorage string
 	TestHooksEnabled bool
 	// SafeDeleteHooks are the test switches shared with the document service.
-	SafeDeleteHooks *safedeletehooks.Switches
+	SafeDeleteHooks    *safedeletehooks.Switches
+	DocumentDeleteFile string
 	// BeforeDeliveryCommit is what a test process runs inside the transaction of every write
 	// that makes a delivery, after its write batch and before its commit, with the kind and the
 	// id of the post it writes; its error rolls that write back. nil, which every deployment
@@ -702,7 +703,8 @@ type DepsInput struct {
 	LargeFileStorage string
 	TestHooksEnabled bool
 	// SafeDeleteHooks are the safe delete's test switches; see Deps.SafeDeleteHooks.
-	SafeDeleteHooks *safedeletehooks.Switches
+	SafeDeleteHooks    *safedeletehooks.Switches
+	DocumentDeleteFile string
 	// BeforeDeliveryCommit is for test processes only (cmd/dispatch:
 	// DISPATCH_TEST_DELIVERY_COMMIT); see Deps.BeforeDeliveryCommit.
 	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
@@ -913,6 +915,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		LargeFileStorage:             input.LargeFileStorage,
 		TestHooksEnabled:             input.TestHooksEnabled,
 		SafeDeleteHooks:              input.SafeDeleteHooks,
+		DocumentDeleteFile:           input.DocumentDeleteFile,
 		BeforeDeliveryCommit:         input.BeforeDeliveryCommit,
 		Notices:                      input.Notices,
 		CredentialCheck:              check,

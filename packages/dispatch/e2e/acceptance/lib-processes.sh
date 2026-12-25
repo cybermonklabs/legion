@@ -120,6 +120,7 @@ boot_server() {
   env -u DISPATCH_E2E_PORT -u DISPATCH_E2E_PROCESSES -u DISPATCH_E2E_SIGNIN -u DISPATCH_E2E_LISTEN_FROM \
     DATABASE_URL="$database_url" FAKE_ENVOY_PORT="$envoy_port" FAKE_GITHUB_PORT="$github_port" \
     DISPATCH_E2E_AGENT_SECRETS_URL= DISPATCH_E2E_SERVER_BIN="$3" \
+    DISPATCH_E2E_SERVER_TMPDIR="$work" \
     DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY="$baseline_signin_key" \
     bash "$e2e_dir/run-server.sh" >"$work/$2.log" 2>&1 &
   server_pid="$!"
