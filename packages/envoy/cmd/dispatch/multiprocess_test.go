@@ -3654,7 +3654,8 @@ func TestASessionMintedOnOneProcessAuthenticatesOnTheOtherUnderOneSigningKey(t *
 func TestAProcessWhoseKeySetALivePeerDoesNotShareRefusesToStart(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 3)
-	pair := startPair(t, map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": stagedPastTheRun.String()})
+	pair := newPairWithGitHubRateReader(t)
+	pair.start(t, map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": stagedPastTheRun.String()})
 	stagePairLive(t, pair)
 	for _, refused := range []struct{ name, key string }{
 		{"a process carrying a key of its own", "a-key-of-its-own"},
@@ -3746,11 +3747,21 @@ func TestAProcessThatResumesBesideAPeerWhoseKeySetItDoesNotShareDoesNotServeBesi
 
 func requireRefusedToStart(t *testing.T, p *dispatchProcess, name string) {
 	t.Helper()
-	client := &http.Client{Timeout: time.Second}
+	client := &http.Client{
+		Timeout:   time.Second,
+		Transport: dispatchTestClient.Transport.(*http.Transport).Clone(),
+	}
+	defer client.CloseIdleConnections()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	var probe <-chan bool
 	answered := 0
 	refusal := []string{`msg="dispatch: a live server process refuses this one's signing keys`,
 		"signing key set does not match a live server process", "DISPATCH_SIGNING_KEY"}
 	testwait.Until(t, name+" to log the registry's refusal", func() (fmt.Stringer, bool) {
+		if p.logged(`msg="dispatch: listening"`) {
+			t.Fatalf("%s logged that it serves:\n%s", name, p.Output.String())
+		}
 		if p.logged(refusal...) {
 			return p.Output, true
 		}
@@ -3762,24 +3773,40 @@ func requireRefusedToStart(t *testing.T, p *dispatchProcess, name string) {
 			t.Fatalf("%s exited %s without the registry's refusal:\n%s", name, p.Cmd.ProcessState, p.Output.String())
 		default:
 		}
-		if response, err := client.Get(p.url("/healthz")); err == nil {
-			_ = response.Body.Close()
-			answered++
+		if probe != nil {
+			select {
+			case answeredHealth := <-probe:
+				if answeredHealth {
+					t.Fatalf("%s answered /healthz before the registry refused it", name)
+				}
+			default:
+				return p.Output, false
+			}
 		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
+		if err != nil {
+			t.Fatalf("build the health probe for %s: %v", name, err)
+		}
+		done := make(chan bool, 1)
+		probe = done
+		go func() {
+			response, err := client.Do(request)
+			if err == nil {
+				_ = response.Body.Close()
+			}
+			done <- err == nil
+		}()
 		return p.Output, false
 	})
+	cancel()
+	if probe != nil && testwait.Receive(t, name+"'s last health probe to end", probe) {
+		answered++
+	}
 	stopped := p.Cmd.Process.Signal(syscall.SIGTERM)
 	if stopped != nil && !errors.Is(stopped, os.ErrProcessDone) {
 		t.Fatalf("SIGTERM %s: %v", name, stopped)
 	}
-	testwait.Until(t, name+" to exit after SIGTERM, once it logged the registry's refusal", func() (fmt.Stringer, bool) {
-		select {
-		case <-p.Exited:
-			return p.Output, true
-		default:
-			return p.Output, false
-		}
-	})
+	p.WaitExit(t, "SIGTERM once "+name+" logged the registry's refusal")
 	output := p.Output.String()
 	if code := p.Cmd.ProcessState.ExitCode(); stopped != nil && code != 1 {
 		t.Errorf("%s ended its wait for admission on its own and exited %d, want 1:\n%s", name, code, output)
@@ -3912,24 +3939,24 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), cookieClientID, cookieClientSecret, loopbackCallback)
-	pair := newPair(t)
+	pair := newPairWithGitHubRateReader(t)
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	start := func(setting string) *dispatchProcess {
 		t.Helper()
-		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
+		return startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
 			NATSURL: pair.nats, SkipProvision: true, SigningKey: setting, Env: cookieSignIn(issuer), Binary: binary,
 		})
-		process.waitHealthy(t)
-		return process
 	}
 	apply := func(setting string) {
 		t.Helper()
 		pair.a.Terminate(t)
 		pair.a.WaitExit(t, "SIGTERM to A")
 		pair.a = start(setting)
+		pair.a.waitHealthy(t)
 		pair.b.Terminate(t)
 		pair.b.WaitExit(t, "SIGTERM to B")
 		pair.b = start(setting)
+		pair.b.waitHealthy(t)
 	}
 	readOnBoth := func(session *http.Cookie, what string) {
 		t.Helper()
@@ -3938,6 +3965,8 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 	}
 
 	pair.a, pair.b = start(stagedGeneration0), start(stagedGeneration0)
+	pair.a.waitHealthy(t)
+	pair.b.waitHealthy(t)
 	underK0 := signInThrough(t, pair.b, issuer)
 	readOnBoth(underK0, "the cookie B minted under generation 0")
 	requireSealedUnder(t, pair.database, stagedK0, "the refresh token B's sign-in stored")
@@ -3991,11 +4020,10 @@ const (
 	fleetBuildC2 = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	pair := newPair(t)
+	pair := newPairWithGitHubRateReader(t)
 	c1 := cmdtest.BuildStamped(t, "envoy-dispatch-c1", fleetBuildC1, serverTag)
 	c2 := cmdtest.BuildStamped(t, "envoy-dispatch-c2", fleetBuildC2, serverTag)
 	start := func(binary string) *dispatchProcess {

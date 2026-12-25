@@ -57,6 +57,17 @@ func newPair(t *testing.T) *dispatchPair {
 	return newPairOn(t, storetest.Open(t))
 }
 
+func newPairWithGitHubRateReader(t *testing.T) *dispatchPair {
+	t.Helper()
+	pair := newPair(t)
+	_, js := streamCheckBus(t, pair.nats)
+	durable := bus.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
+		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
+	}
+	return pair
+}
+
 func newPairOn(t *testing.T, database *store.Store) *dispatchPair {
 	t.Helper()
 	server, url := multiprocessNATS(t)

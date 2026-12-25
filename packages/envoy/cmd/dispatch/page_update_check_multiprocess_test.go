@@ -38,7 +38,7 @@ type checkedPageStack struct {
 func newCheckedPageStack(t *testing.T) *checkedPageStack {
 	t.Helper()
 	head := checkedPageHeadBinary(t)
-	s := &checkedPageStack{pair: newPair(t), head: head}
+	s := &checkedPageStack{pair: newPairWithGitHubRateReader(t), head: head}
 	dispatchSlots.reserve(t, 2)
 	s.startHeads(t)
 	checkedPageLogBuild(t, "A", s.pair.a)
@@ -82,10 +82,20 @@ func (s *checkedPageStack) restartHeads(t *testing.T) {
 	s.startHeads(t)
 }
 
-func (s *checkedPageStack) document(t *testing.T, seed string) (string, string) {
+func (s *checkedPageStack) project(t *testing.T) string {
 	t.Helper()
 	project := uniqueProjectKey(t, "CHK")
 	s.pair.a.createProject(t, project, "Page update checks")
+	return project
+}
+
+func (s *checkedPageStack) document(t *testing.T, seed string) (string, string) {
+	t.Helper()
+	return s.documentIn(t, s.project(t), seed)
+}
+
+func (s *checkedPageStack) documentIn(t *testing.T, project, seed string) (string, string) {
+	t.Helper()
 	_, id := s.pair.a.createIssueIn(t, project, "What a page's update may insert", seed)
 	return id, s.pair.a.documentText(t, id)
 }
@@ -311,28 +321,37 @@ func checkedPageRefusalRows() []checkedPageRefusalRow {
 	}
 }
 
-// the room lacks, alone or beside a valid edit in one frame, is answered 0 and refused when the
-// predecessor lands (checkParkedPage).
 func TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess(t *testing.T) {
 	t.Parallel()
-	t.Run("own-apply", func(t *testing.T) {
-		t.Parallel()
-		checkOwnApplies(t)
-	})
-	for _, mode := range []checkedPageParkMode{parkThenRestart, predecessorFromB, predecessorFromTheSender, mixedSenderOpen, mixedSenderGone, mixedRestartBeforeP} {
-		t.Run(string(mode), func(t *testing.T) {
+	for _, group := range []struct {
+		name     string
+		ownApply bool
+		parked   []checkedPageParkMode
+	}{
+		{name: "restarted-or-other-process", parked: []checkedPageParkMode{parkThenRestart, predecessorFromB}},
+		{name: "mixed-with-restart-or-disconnect", parked: []checkedPageParkMode{mixedRestartBeforeP, mixedSenderGone}},
+		{name: "connected-pages", ownApply: true, parked: []checkedPageParkMode{predecessorFromTheSender, mixedSenderOpen}},
+	} {
+		t.Run(group.name, func(t *testing.T) {
 			t.Parallel()
-			checkParkedPage(t, newCheckedPageStack(t), mode)
+			s := newCheckedPageStack(t)
+			if group.ownApply {
+				t.Run("own-apply", func(t *testing.T) { checkOwnApplies(t, s) })
+			}
+			for _, mode := range group.parked {
+				t.Logf("parked update scenario: %s", mode)
+				checkParkedPage(t, s, mode)
+			}
 		})
 	}
 }
 
-func checkOwnApplies(t *testing.T) {
+func checkOwnApplies(t *testing.T, s *checkedPageStack) {
 	t.Helper()
-	s := newCheckedPageStack(t)
+	project := s.project(t)
 	for _, row := range checkedPageRefusalRows() {
 		t.Run(row.name, func(t *testing.T) {
-			id, earlier := s.document(t, checkedPageSeed)
+			id, earlier := s.documentIn(t, project, checkedPageSeed)
 			sender := openStatusPeer(t, s.pair.a, dispatchTestLogin, id)
 			others := []*statusPeer{openStatusPeer(t, s.pair.a, "bob", id), openStatusPeer(t, s.pair.b, "carol", id)}
 			state := crdt.EncodeStateAsUpdateV1(sender.doc, nil)

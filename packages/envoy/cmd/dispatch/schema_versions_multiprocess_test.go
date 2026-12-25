@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -380,7 +379,9 @@ func (p *dispatchPair) startHeldSchemaProcess(t *testing.T, hold *schemaNotifyHo
 	}
 	address.Host = hold.listener.Addr().String()
 	proxy := testnats.StartProxy(t, p.nats)
-	process := startDispatchProcessWith(t, address.String(), dispatchOptions{NATSURL: proxy.URL(), SigningKey: multiprocessSigningKey})
+	process := startDispatchProcessWith(t, address.String(), dispatchOptions{
+		NATSURL: proxy.URL(), SkipProvision: true, SigningKey: multiprocessSigningKey,
+	})
 	p.proxies[process] = proxy
 	return process
 }
@@ -461,7 +462,7 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
-	pair := newPair(t)
+	pair := newPairWithGitHubRateReader(t)
 	file := readBlockSchemaFile(t)
 	if !t.Run("the three tree-owned versions agree in the file and store", func(t *testing.T) {
 		held, err := schemanodes.Read(ctx, pair.database.Pool)
@@ -505,6 +506,7 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	project := uniqueProjectKey(t, "SCH")
 	pair.a.createProject(t, project, "Schema versions")
 	_, document := pair.a.createIssueIn(t, project, "The schema switch", "# Versions\n\n"+schemaPageWords+"\n")
+	want := checkedPageStored(t, pair.database, document)
 	editor, scope := pair.a.openSchemaPage(t, document, older, crdt.New())
 	if scope != "read-write" {
 		t.Fatalf("before the bump old page is %s, want read-write", scope)
@@ -566,14 +568,16 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		if scope != "readonly" {
 			t.Errorf("%s: obsolete editor admitted %s, want readonly", stage, scope)
 		}
+		testwait.Receive(t, stage+": the initial document answer on the obsolete editor's socket", peer.Answers)
 		before := storedHead(t, pair, document)
 		writeLegacyTaskMetadata(t, peer, "refused"+strconv.Itoa(stages))
-		testwait.Span(t, 3*time.Second, "a read-only room drops an update without answering it, so no state "+
-			"or later action on that socket shows the refusal, and the server processes run outside synctest; "+
-			"an update the room accepted would be stored within the span")
+		got := checkedPageRoomDoc(t, peer)
 		head := storedHead(t, pair, document)
 		if head != before {
 			t.Errorf("%s: accepted incompatible task metadata from obsolete editor", stage)
+		}
+		if difference := checkedPageDifference(got, want); difference != "" {
+			t.Errorf("%s: the obsolete editor changed the live room: %s", stage, difference)
 		}
 		t.Logf("%s: editor=%s; stored head %d before the write, %d after", stage, scope, before, head)
 		peer.Close()
@@ -618,8 +622,10 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		t.Fatalf("legacy update control page is %s, want read-write", scope)
 	}
 	defer control.Close()
+	testwait.Receive(t, "the initial document answer on the writable control's socket", control.Answers)
 	beforeControl := storedHead(t, pair, document)
 	writeLegacyTaskMetadata(t, control, "legacycontrol")
+	requireCheckedPageSame(t, checkedPageRoomDoc(t, control), control.Doc, "the writable room after the legacy update")
 	testwait.Until(t, "writable room to store the legacy update", func() (int64, bool) {
 		head := storedHead(t, pair, document)
 		return head, head > beforeControl
