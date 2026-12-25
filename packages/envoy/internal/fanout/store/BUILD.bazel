@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
+# gazelle:build_tags odatrace
 
 go_library(
     name = "store",
@@ -84,6 +85,7 @@ go_test(
         "identity_leader_live_test.go",
         "ids_live_test.go",
         "laneblock_live_test.go",
+        "lastseqfault_marks_test.go",
         "lead_live_test.go",
         "mailbox_reads_live_test.go",
         "marker_capacity_live_test.go",
@@ -117,10 +119,14 @@ go_test(
     data = ["//packages/envoy/internal/contextstate:source_origin_vectors"],  # keep
     deadline = 600,  # keep
     embed = [":store"],
+    # The LoadLastSeq fault targets of this package compile its tests (go_srcs of
+    # //packages/envoy/scripts:lastseqfault_marks_go_srcs).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/config",
@@ -136,6 +142,8 @@ go_test(
         "//packages/envoy/internal/fanout/scan",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/lastseqfault",
+        "//packages/envoy/internal/lastseqfault/asks",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/nativeaccounts",

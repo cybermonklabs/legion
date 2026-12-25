@@ -484,6 +484,19 @@ hooked_test_binaries(
     packages = ["./cmd/listener/"],
 )
 
+hooked_test_binaries(
+    name = "lastseqfault_marks_binaries",
+    testonly = True,
+    srcs = [
+        "forced-order.sh",
+        ":lastseqfault_marks_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    module = "packages/envoy",
+    packages = ["./internal/fanout/store/"],
+)
+
 _LASTSEQFAULT_AFTER_LANDING = [
     "leader-copy/before-reads/envoy",
     "leader-copy/before-reads/planted-success",
@@ -543,6 +556,34 @@ lastseqfault_tests(
     package = "./cmd/listener/",
 )
 
+lastseqfault_tests(
+    name = "lastseqfault_marks",
+    binaries = ":lastseqfault_marks_binaries",
+    cases = {
+        "TestLastSeqFaultC12": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultC13": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultC14": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultC15": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultC16": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultC17": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultC18": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultC19": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultC20": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultC21": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultC22": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultC23": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultC24": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultC25": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultC27": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultC7": _LASTSEQFAULT_AFTER_LANDING,
+    },
+    data = [
+        "//packages/envoy/internal/fanout/store:all_files",
+        "//packages/envoy/internal/lastseqfault:all_files",
+    ],
+    package = "./internal/fanout/store/",
+)
+
 # keep
 go_srcs(
     name = "lastseqfault_go_srcs",
@@ -555,6 +596,13 @@ go_srcs(
     name = "lastseqfault_listener_go_srcs",
     testonly = True,
     deps = ["//packages/envoy/cmd/listener:listener_test"],
+)
+
+# keep
+go_srcs(
+    name = "lastseqfault_marks_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/internal/fanout/store:store_test"],
 )
 
 # keep
