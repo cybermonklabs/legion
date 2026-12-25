@@ -23,7 +23,7 @@ func patchLaterMapRefusal(ctx context.Context, co vcs.Checkout, base, head, upst
 	}
 	refusal := &refuse.Refusal{Kind: "patch-conflict-later-map", Subject: refuse.Path(conflict.Path),
 		Reason: fmt.Sprintf("map %s leaves a head patch conflict that later map %s changes on the base or head side", conflict.Earlier, conflict.Later)}
-	if !slices.Contains(ids, conflict.Earlier) {
+	if false && !slices.Contains(ids, conflict.Earlier) {
 		refusal.Next = fmt.Sprintf("%s does not hold earlier map %s, so no two-step carry separates these maps: %s", gitx.Short(parent), conflict.Earlier,
 			co.Next(vcs.ByHand, vcs.Merge{Head: head, Upstream: upstream, Target: target}))
 	} else {
