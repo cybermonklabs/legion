@@ -24,7 +24,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/go-github/v93/github"
@@ -1657,9 +1656,11 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 		c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
 		return nil, 0, nil, held
 	}
+	if err := githubreads.Spend(ctx); err != nil {
+		return nil, 0, nil, err
+	}
 	const method = http.MethodPost
-	var admitted atomic.Bool
-	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), context.WithValue(ctx, admittedKey{}, &admitted), c.callTimeout())
+	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
 	defer cancel()
 	request, err := http.NewRequestWithContext(bounded, method, target, bytes.NewReader(body))
 	if err != nil {
@@ -1671,15 +1672,14 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	if err := bounded.Err(); err != nil {
 		return nil, 0, nil, err
 	}
+	githubreads.NoteSent(ctx)
+	times.Sent = true
 	began := c.limitClock.Now()
 	response, err := c.http.Do(request)
-	times.Sent = admitted.Load()
 	if err != nil {
 		times.GitHub = c.limitClock.Now().Sub(began)
 		err = fmt.Errorf("%s %s: %w", method, ShownBody(target), ShownErr(err))
-		if times.Sent {
-			noteFailure(ctx, err)
-		}
+		noteFailure(ctx, err)
 		return nil, 0, nil, err
 	}
 	defer response.Body.Close()
