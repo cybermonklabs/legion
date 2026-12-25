@@ -69,8 +69,9 @@ Our own code:
 
 A module dependency, which is otherwise not read:
 
-- imports one of our packages, or names one of our symbols in a `//go:linkname` or in assembly;
-- can reach code that nothing mentions: it compiles a `.syso` file, or links into the Go runtime other than to the functions a short list holds. `github.com/modern-go/reflect2` links to the runtime's table of all types. The one version whose code was read counts only in a binary where some code names `TypeByName` or `TypeByPackageName`, which read that table;
+- imports one of our packages, or names one of our symbols in a `//go:linkname`, in assembly or in C code;
+- compiles C or assembly code that includes what `testkeys` cannot place. It does not run the preprocessor: an `#include` must be a plain relative name, and a header it names inside the module is read too. An absolute path, a name the preprocessor makes, a header outside the module, a name with `..` that names nothing in it, or `.incbin` and `.include` leave no key;
+- can reach code that nothing mentions: it compiles a `.syso`, SWIG or Fortran file, or links into the Go runtime other than to the functions a short list holds. `github.com/modern-go/reflect2` links to the runtime's table of all types. The one version whose code was read counts only in a binary where some code names `TypeByName` or `TypeByPackageName`, which read that table;
 - builds C code with a flag that can bring in a file or a library from outside its module (`-l` other than the C library's own, `-L`, a path, `pkg-config`), also when the flag comes from `CGO_*FLAGS`.
 
 The command:
@@ -82,6 +83,8 @@ The command:
 
 ## What no key shows
 
+- the system's and the C compiler's own headers, which a dependency's C code can include, such as libc's `stdio.h`, the kernel's `linux/futex.h` or the compiler's `stddef.h` and `immintrin.h`, and the C compiler itself. The Go toolchain's `textflag.h` and `funcdata.h` are fixed by the Go version, and `go_asm.h` is made from the package's own Go code;
+- whether a header exists, which a dependency's `__has_include` can ask without including it;
 - the files, environment and services that a test uses when it runs, a fuzz target's seed files under `testdata/fuzz` among them;
 - source positions and the bytes of the test binary. An edit that only moves lines changes no key, not even that of a test that reads line numbers through `runtime.Caller` or hashes its own binary;
 - the list of tests and examples that `testing.M` holds, which a `TestMain` could read only by reflection into private fields;

@@ -711,6 +711,54 @@ func TestAModuleDependencyThatCanReachCodeNothingMentionsLeavesNoKey(t *testing.
 			"third.go": "//go:build cgo\n\npackage third\n\n/*\n#cgo\tLDFLAGS: -lprebuilt\n*/\nimport \"C\"\n\nfunc N() int { return 1 }\n",
 			"pure.go":  "//go:build !cgo\n\npackage third\n\nfunc N() int { return 1 }\n",
 		}, "example.com/third builds its C code with -lprebuilt"},
+		"its assembly names our variable through a header's macro": {map[string]string{
+			"third.go":         "package third\n\nfunc N() int64\n",
+			"third.s":          "#include \"textflag.h\"\n#include \"include/target.h\"\n\nTEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ TARGET(SB), AX\n\tMOVQ AX, ret+0(FP)\n\tRET\n",
+			"include/target.h": "#define TARGET example\u00b7com\u2215fixture\u2215use\u00b7Hidden\n",
+		}, "example.com/third links to example.com/fixture/use.Hidden"},
+		"its assembly includes a header outside its module": {map[string]string{
+			"third.go": "package third\n\nfunc N() int64\n",
+			"third.s":  "#include \"/nowhere/value.h\"\n\nTEXT \u00b7N(SB),$0-8\n\tMOVQ $VALUE, ret+0(FP)\n\tRET\n",
+		}, "example.com/third includes /nowhere/value.h, an absolute path"},
+		"its cgo includes a header outside its module": {map[string]string{
+			"third.go": "package third\n\n/*\n#include \"/nowhere/value.h\"\n*/\nimport \"C\"\n\nfunc N() int { return 1 }\n",
+		}, "example.com/third includes /nowhere/value.h, an absolute path"},
+		"an include spelled with comments and a splice": {map[string]string{
+			"third.go": "package third\n\nimport \"C\"\n\nfunc N() int { return 1 }\n",
+			"third.c":  "/* a */ # \\\n/* b */ include \"/nowhere/value.h\"\n",
+		}, "example.com/third includes /nowhere/value.h, an absolute path"},
+		"its include climbs out of its module": {map[string]string{
+			"third.go": "package third\n\nimport \"C\"\n\nfunc N() int { return 1 }\n",
+			"third.c":  "#ifdef NEVER\n#include \"../../value.h\"\n#endif\n",
+		}, "example.com/third includes ../../value.h, which is not in its module"},
+		"its include reaches a file outside its module": {map[string]string{
+			"third.go": "package third\n\n// #include \"../../cache/download/example.com/third/@v/v1.0.0.mod\"\nimport \"C\"\n\nfunc N() int { return 1 }\n",
+		}, "example.com/third includes ../../cache/download/example.com/third/@v/v1.0.0.mod, a file outside its module"},
+		"its include is a name the preprocessor makes": {map[string]string{
+			"third.go": "package third\n\nimport \"C\"\n\nfunc N() int { return 1 }\n",
+			"third.c":  "#define H \"value.h\"\n#include H\n",
+		}, "example.com/third includes H, a name that only the preprocessor makes"},
+		"its inline assembly reads a file": {map[string]string{
+			"third.go": "package third\n\n// static void f(void) { __asm__(\".incbin \\\"/nowhere/value\\\"\"); }\nimport \"C\"\n\nfunc N() int { return 1 }\n",
+		}, "example.com/third reads a file through .incbin or .include"},
+		"its C code names our variable": {map[string]string{
+			"third.go": "package third\n\n// extern long hidden __asm__(\"example.com/fixture/use.Hidden\");\nimport \"C\"\n\nfunc N() int { return 1 }\n",
+		}, "example.com/third links to example.com/fixture/use.Hidden"},
+		"a header that its -I flag finds names our variable": {map[string]string{
+			"third.go":        "package third\n\n/*\n#cgo CFLAGS: -I${SRCDIR}/include\n#include <inner.h>\n*/\nimport \"C\"\n\nfunc N() int { return 1 }\n",
+			"include/inner.h": "extern long hidden __asm__(\"example.com/fixture/use.Hidden\");\n",
+		}, "example.com/third links to example.com/fixture/use.Hidden"},
+		"it compiles Fortran": {map[string]string{"third.go": "package third\n\nimport \"C\"\n\nfunc N() int { return 1 }\n", "x.f": "      END\n"},
+			"example.com/third compiles x.f"},
+		"its assembly includes its own header and the toolchain's": {map[string]string{
+			"third.go": "package third\n\nfunc N() int64\n",
+			"third.s":  "#include \"textflag.h\"\n#include \"go_asm.h\"\n#include \"one.h\"\n\nTEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ $ONE, ret+0(FP)\n\tRET\n",
+			"one.h":    "#define ONE 1\n",
+		}, ""},
+		"its C code includes its own header and the system's": {map[string]string{
+			"third.go": "package third\n\n/*\n#include <stdio.h>\n#include \"stdlib.h\"\n#include \"one.h\"\n*/\nimport \"C\"\n\nfunc N() int { return 1 }\n",
+			"one.h":    "#define ONE 1\n",
+		}, ""},
 		"it only reads the clock": {map[string]string{"third.go": linking + "//go:linkname nanotime runtime.nanotime\nfunc nanotime() int64\n\nfunc N() int { return int(nanotime()) }\n"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {

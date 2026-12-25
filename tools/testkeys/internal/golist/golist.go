@@ -23,8 +23,8 @@ import (
 
 // Package is one package of a test binary. ID is the go command's name for it, which names a
 // package compiled for the test, such as "p [p.test]", apart from the plain one; Path is the path
-// it compiles under. GoFiles (cgo files among them) and Others (assembly, C, headers, .syso) are
-// absolute paths; Ignored are the names of the source files of Dir that the build leaves out;
+// it compiles under. GoFiles (cgo files among them, which CgoFiles lists) and Others (assembly, C,
+// headers, .syso) are absolute paths; Ignored are the names of the source files of Dir that the build leaves out;
 // Embeds are slash paths from Dir. Imports maps each import path the package's files write to the
 // ID of the package it names.
 //
@@ -34,26 +34,30 @@ import (
 // are Own.
 //
 // Module is the path, version and checksum of the package's module, with those of its replacement:
-// all of them are in the binary, where runtime/debug.ReadBuildInfo finds them.
+// all of them are in the binary, where runtime/debug.ReadBuildInfo finds them. Root is that
+// module's directory, and IncludeDirs are those that the -I flags of the package's C code add.
 //
 // Unknown says why the package cannot be analysed as the binary compiles it: it is Own and
 // compiles code that is not Go, or its C code is built with a flag that can bring in a file or a
 // library from outside its module.
 type Package struct {
-	ID        string
-	Path      string
-	Name      string
-	Dir       string
-	Std       bool
-	Own       bool
-	GoFiles   []string
-	Ignored   []string
-	Embeds    []string
-	Others    []string
-	Imports   map[string]string
-	Module    string
-	GoVersion string
-	Unknown   string
+	ID          string
+	Path        string
+	Name        string
+	Dir         string
+	Std         bool
+	Own         bool
+	GoFiles     []string
+	CgoFiles    []string
+	Ignored     []string
+	Embeds      []string
+	Others      []string
+	Imports     map[string]string
+	Module      string
+	GoVersion   string
+	Root        string
+	IncludeDirs []string
+	Unknown     string
 }
 
 // Binary is the packages of one test binary, each after the packages it imports. Tests are the
@@ -214,9 +218,13 @@ func convert(p *listed, modcache string, env map[string]string) *Package {
 	pkg.Own = !p.Standard && !strings.HasPrefix(p.Dir, modcache)
 	pkg.Path, _, _ = strings.Cut(p.ImportPath, " ")
 	pkg.Ignored = append(slices.Clone(p.IgnoredGoFiles), p.IgnoredOtherFiles...)
-	for _, f := range slices.Concat(p.GoFiles, p.CgoFiles) {
+	for _, f := range p.CgoFiles {
+		pkg.CgoFiles = append(pkg.CgoFiles, filepath.Join(p.Dir, f))
+	}
+	for _, f := range p.GoFiles {
 		pkg.GoFiles = append(pkg.GoFiles, filepath.Join(p.Dir, f))
 	}
+	pkg.GoFiles = append(pkg.GoFiles, pkg.CgoFiles...)
 	compiled := slices.Concat(p.CgoFiles, p.SFiles, p.CFiles, p.CXXFiles, p.MFiles, p.FFiles, p.SysoFiles, p.SwigFiles, p.SwigCXXFiles)
 	for _, f := range slices.Concat(compiled[len(p.CgoFiles):], p.HFiles) {
 		pkg.Others = append(pkg.Others, filepath.Join(p.Dir, f))
@@ -237,9 +245,14 @@ func convert(p *listed, modcache string, env map[string]string) *Package {
 		pkg.Imports["runtime/cgo"], pkg.Imports["syscall"] = "runtime/cgo", "syscall"
 	}
 	if m := p.Module; m != nil {
-		pkg.GoVersion, pkg.Module = m.GoVersion, m.String()
+		pkg.GoVersion, pkg.Module, pkg.Root = m.GoVersion, m.String(), m.Dir
 		if m.Replace != nil {
 			pkg.Module += " => " + m.Replace.String()
+		}
+	}
+	for _, flag := range slices.Concat(p.CgoCFLAGS, p.CgoCPPFLAGS, p.CgoCXXFLAGS, p.CgoFFLAGS) {
+		if dir, ok := includeDir(flag, p.Dir); ok {
+			pkg.IncludeDirs = append(pkg.IncludeDirs, dir)
 		}
 	}
 	if pkg.Own && len(compiled) > 0 {
@@ -263,16 +276,24 @@ func outsideFlag(pkg *Package, p *listed, env map[string]string) string {
 		flags = slices.Concat(flags, p.CgoCFLAGS, p.CgoCPPFLAGS, p.CgoCXXFLAGS, p.CgoFFLAGS, p.CgoLDFLAGS, p.CgoPkgConfig)
 	}
 	for _, flag := range flags {
-		dir, isDir := strings.CutPrefix(flag, "-I")
-		if isDir && !filepath.IsAbs(dir) {
-			dir = filepath.Join(p.Dir, dir)
-		}
-		if isDir && p.Module != nil && strings.HasPrefix(filepath.Clean(dir)+string(filepath.Separator), p.Module.Dir+string(filepath.Separator)) || selfContained.MatchString(flag) {
+		dir, isDir := includeDir(flag, p.Dir)
+		if isDir && p.Module != nil && strings.HasPrefix(dir+string(filepath.Separator), p.Module.Dir+string(filepath.Separator)) || selfContained.MatchString(flag) {
 			continue
 		}
 		return pkg.Path + " builds its C code with " + flag + ", which can bring in what is outside its module"
 	}
 	return ""
+}
+
+func includeDir(flag, pkgDir string) (string, bool) {
+	dir, ok := strings.CutPrefix(flag, "-I")
+	if !ok {
+		return "", false
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(pkgDir, dir)
+	}
+	return filepath.Clean(dir), true
 }
 
 func goCommand(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
