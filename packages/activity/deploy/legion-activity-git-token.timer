@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh the git read token of the Legion Activity branch preview every 30 minutes
+
+[Timer]
+# An installation token lasts one hour. Two refreshes in each hour keep a valid token in the file.
+OnActiveSec=0
+OnUnitActiveSec=30min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

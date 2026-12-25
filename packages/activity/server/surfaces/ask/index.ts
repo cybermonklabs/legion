@@ -1,0 +1,451 @@
+import { z } from "zod";
+import {
+  type AskInput,
+  type AskJob,
+  type AskTranscript,
+  askIdSchema,
+  askInputSchema,
+  askJobSchema,
+  askTranscriptSchema,
+} from "../../../shared/ask";
+import { type Scope, type Selection, selectionParams } from "../../../shared/contract";
+import { defineRoute, HttpError } from "../../http";
+import { hasSessionSpans } from "../../model/session-spans";
+import { iso, readHostCoverage, staleGeneration, withSelection } from "../../selection";
+import { createSources, TranscriptObservationError } from "../../sources";
+import { StoreUnavailableError } from "../../sources/store";
+import type {
+  MainRouteDependencies,
+  SurfaceChild,
+  SurfaceDependencies,
+  SurfaceProcess,
+} from "../../surface-modules";
+import { linksInWindow, shown } from "./evidence";
+import { type JobUpdate, type RunMessage, runJob, updateSchema } from "./job";
+import { checkQuestion, parseQuestion } from "./question";
+
+const deadlineMs = 90_000;
+/** Bun's SQLite ignores PRAGMA hard_heap_limit, so the question's process is the memory bound. The
+ * copy of all projects' rows for exploration needs a few hundred MB. */
+const memoryLimitBytes = 2 * 1024 ** 3;
+const memoryCheckMs = 250;
+const retentionMs = 20 * 60_000;
+const maxRequestBytes = 32_768;
+const maxJobs = 256;
+/** Each question process can grow to the memory limit, so their number bounds Ask's memory. */
+const maxRunning = 8;
+const idParameter = [{ name: "id", required: true, description: "The Ask job ID." }];
+
+export const surfaceProcess: SurfaceProcess = {
+  name: "ask",
+  run: (deps, channel) => runJob(deps, channel),
+};
+
+type JobState = AskJob extends infer Job
+  ? Job extends AskJob
+    ? Omit<Job, "id" | "elapsedMs">
+    : never
+  : never;
+
+type Job = {
+  id: string;
+  owner: string;
+  input: AskInput;
+  selection: Selection;
+  started: number;
+  finished?: number;
+  state: JobState;
+  focus: string[];
+  sessions: string[];
+  sessionHost: string | null;
+  /** Whether "Show the evidence." or "Show the transcript." may follow this job's answer. */
+  followable: boolean;
+  child?: SurfaceChild;
+  timer?: Timer;
+  watchdog?: Timer;
+};
+
+function jobView(job: Job): AskJob {
+  return {
+    id: job.id,
+    elapsedMs: Math.round((job.finished ?? performance.now()) - job.started),
+    ...job.state,
+  };
+}
+
+function sameScope(left: Scope, right: Scope): boolean {
+  if (left.kind === "roots")
+    return (
+      right.kind === "roots" &&
+      left.roots.length === right.roots.length &&
+      left.roots.every((root) => right.roots.includes(root))
+    );
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function sameSelection(left: Selection, right: Selection): boolean {
+  return (
+    sameScope(left.scope, right.scope) &&
+    selectionParams(left).toString() === selectionParams({ ...right, scope: left.scope }).toString()
+  );
+}
+
+function requireJson(request: Request) {
+  const mediaType = request.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
+  if (mediaType !== "application/json")
+    throw new HttpError(415, "invalid_content_type", "Send the request as application/json.");
+}
+
+const fieldMessages: Record<string, string> = {
+  question: "Supply a question of 1 to 4,000 characters.",
+  previous: "Use the ID of a completed question as previous.",
+  mode: 'Use "scoped" or "exploratory" as mode.',
+};
+
+async function readInput(request: Request, signal: AbortSignal): Promise<AskInput> {
+  requireJson(request);
+  const reader = request.body?.getReader();
+  if (!reader) throw new HttpError(400, "invalid_question", "Send a JSON object with a question.");
+  const abort = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+  signal.addEventListener("abort", abort, { once: true });
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let bytes = 0;
+  let text = "";
+  let body: unknown;
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const next = await reader.read();
+      if (next.done) break;
+      bytes += next.value.byteLength;
+      if (bytes > maxRequestBytes)
+        throw new HttpError(400, "invalid_question", "Send at most 32,768 bytes.");
+      text += decoder.decode(next.value, { stream: true });
+    }
+    body = JSON.parse(text + decoder.decode());
+  } catch (cause) {
+    signal.throwIfAborted();
+    if (cause instanceof HttpError) throw cause;
+    throw new HttpError(400, "invalid_question", "Send a JSON object with a question.");
+  } finally {
+    signal.removeEventListener("abort", abort);
+    abort();
+  }
+  const parsed = askInputSchema.safeParse(body);
+  if (parsed.success) return parsed.data;
+  const issue = parsed.error.issues[0];
+  const field =
+    issue?.code === "unrecognized_keys" ? issue.keys[0] : String(issue?.path[0] ?? "question");
+  throw new HttpError(
+    400,
+    "invalid_question",
+    fieldMessages[field ?? ""] ?? "Remove the unsupported field.",
+    undefined,
+    field
+  );
+}
+
+/** The job table lives in the main process, so a question's status and cancel reach the same job. */
+export function mainRoutes(deps: MainRouteDependencies) {
+  const jobs = new Map<string, Job>();
+
+  function find(id: string | null, caller: string) {
+    const job = id === null ? undefined : jobs.get(id);
+    if (
+      !job ||
+      job.owner !== caller ||
+      (job.finished !== undefined && performance.now() - job.finished >= retentionMs)
+    ) {
+      throw new HttpError(404, "ask_not_found", "This question is no longer available.");
+    }
+    return job;
+  }
+
+  function finish(job: Job, state: JobState) {
+    if (job.finished !== undefined) return;
+    job.finished = performance.now();
+    job.state = state;
+    clearTimeout(job.timer);
+    clearInterval(job.watchdog);
+    // SIGKILL stops a running SQLite statement, and the closed sockets hang up the job's store reads.
+    job.child?.kill("SIGKILL");
+  }
+
+  function start(job: Job, message: Omit<RunMessage, "type">) {
+    job.timer = setTimeout(
+      () =>
+        finish(job, {
+          status: "failed",
+          error: { code: "deadline", message: "The question took too long." },
+        }),
+      deadlineMs
+    );
+    const receive = (raw: unknown) => {
+      const update = updateSchema.safeParse(raw);
+      if (!update.success) return;
+      handle(job, update.data, message);
+    };
+    let child: SurfaceChild;
+    try {
+      child = deps.spawnSurface("ask", receive);
+    } catch (cause) {
+      console.error(
+        "Ask could not start a question process",
+        cause instanceof Error ? cause.name : "unknown error"
+      );
+      finish(job, {
+        status: "failed",
+        error: {
+          code: "answer_unavailable",
+          message: "Ask could not start the question's process. The result is unknown.",
+        },
+      });
+      return;
+    }
+    job.child = child;
+    job.watchdog = setInterval(() => {
+      if ((child.residentBytes() ?? 0) > memoryLimitBytes)
+        finish(job, {
+          status: "failed",
+          error: {
+            code: "memory_limit",
+            message:
+              "The question used more than 2 GiB of memory, so Ask stopped it. Ask a narrower question.",
+          },
+        });
+    }, memoryCheckMs);
+    void child.exited.then(() =>
+      finish(job, {
+        status: "failed",
+        error: {
+          code: "answer_unavailable",
+          message: "The Ask process stopped before it answered. The result is unknown.",
+        },
+      })
+    );
+  }
+
+  function handle(job: Job, update: JobUpdate, message: Omit<RunMessage, "type">) {
+    if (job.finished !== undefined) return;
+    switch (update.type) {
+      case "ready":
+        job.child?.send({ type: "run", ...message } satisfies RunMessage);
+        return;
+      case "reading":
+        job.state = { status: "reading" };
+        return;
+      case "complete":
+        job.focus = update.answer.focus?.named ?? [];
+        job.sessions = update.sessions;
+        job.sessionHost = update.sessionHost;
+        job.followable = update.followable;
+        finish(job, { status: "complete", answer: update.answer });
+        return;
+      case "failed":
+        finish(job, { status: "failed", error: update.error });
+        return;
+    }
+  }
+
+  function requestedId(url: URL) {
+    const ids = url.searchParams.getAll("id");
+    const id = askIdSchema.safeParse(ids.length === 1 ? ids[0] : undefined);
+    if (!id.success)
+      throw new HttpError(400, "invalid_ask_id", "Supply one Ask job ID.", undefined, "id");
+    return id.data;
+  }
+
+  function admit(caller: string) {
+    const now = performance.now();
+    let active = 0;
+    let running = 0;
+    let oldest: Job | undefined;
+    for (const job of jobs.values()) {
+      if (job.finished === undefined) {
+        running++;
+        if (job.owner === caller) active++;
+      } else if (now - job.finished >= retentionMs) {
+        jobs.delete(job.id);
+      } else if (!oldest || job.finished < (oldest.finished ?? Infinity)) {
+        oldest = job;
+      }
+    }
+    if (active >= 2 || running >= maxRunning || (jobs.size >= maxJobs && !oldest))
+      throw new HttpError(429, "ask_busy", "Wait for an active question or cancel it.");
+    if (jobs.size >= maxJobs && oldest) jobs.delete(oldest.id);
+  }
+
+  return [
+    defineRoute({
+      path: "/api/ask",
+      method: "POST",
+      requestSchema: askInputSchema,
+      failures: { 429: "Too many active questions for this caller or for the service" },
+      schema: askJobSchema,
+      summary:
+        "Start a question for the selected scope and window. A question that names another scope, project, period or an issue outside the selection fails with scope_conflict or window_conflict before any model call.",
+      handle: async ({ request, caller, signal, selection }) => {
+        const input = await readInput(request, signal);
+        let prior: RunMessage["prior"];
+        if (input.previous) {
+          const previous = find(input.previous, caller);
+          if (previous.state.status !== "complete")
+            throw new HttpError(409, "answer_not_ready", "Wait for the previous answer first.");
+          if (!sameSelection(selection, previous.selection))
+            throw new HttpError(
+              409,
+              "scope_conflict",
+              "Use the previous question's scope and window for a follow-up, or start a new question."
+            );
+          prior = {
+            question: previous.input.question,
+            focus: previous.focus,
+            sessions: previous.sessions,
+            sessionHost: previous.sessionHost,
+            followable: previous.followable,
+          };
+        }
+        checkQuestion(parseQuestion(input.question, new Set(), Date.now()), selection);
+        admit(caller);
+        const job: Job = {
+          id: crypto.randomUUID(),
+          owner: caller,
+          input,
+          selection,
+          started: performance.now(),
+          state: { status: "planning" },
+          focus: [],
+          sessions: [],
+          sessionHost: null,
+          followable: false,
+        };
+        jobs.set(job.id, job);
+        start(job, { id: job.id, input, selection, prior, deadline: Date.now() + deadlineMs });
+        return jobView(job);
+      },
+    }),
+    defineRoute({
+      path: "/api/ask/status",
+      method: "GET",
+      usesSelection: false,
+      parameters: idParameter,
+      schema: askJobSchema,
+      summary: "Read the progress, answer or error of your question.",
+      handle: ({ caller, url }) => jobView(find(requestedId(url), caller)),
+    }),
+    defineRoute({
+      path: "/api/ask/cancel",
+      method: "POST",
+      usesSelection: false,
+      parameters: idParameter,
+      failures: { 415: "Request must use Content-Type application/json" },
+      schema: askJobSchema,
+      summary:
+        "Cancel your question. The service stops the question's process, which ends its model and store requests.",
+      handle: ({ caller, request, url }) => {
+        requireJson(request);
+        const job = find(requestedId(url), caller);
+        finish(job, { status: "cancelled" });
+        return jobView(job);
+      },
+    }),
+  ];
+}
+
+export function routes(deps: SurfaceDependencies) {
+  return [
+    defineRoute({
+      path: "/api/ask/transcript",
+      parameters: [
+        { name: "host", required: true, description: "The session's host." },
+        { name: "session", required: true, description: "The session ID." },
+      ],
+      schema: askTranscriptSchema,
+      // The handler waits on the transcript store, so the read pool keeps a worker free of it.
+      readsStore: true,
+      failures: { 502: "The transcript store read failed" },
+      summary:
+        "Read the first transcript entries of a session linked to the selected issues, on the current snapshot.",
+      handle: async ({ selection, signal, url }): Promise<AskTranscript> => {
+        const host = z.string().min(1).max(256).safeParse(url.searchParams.get("host"));
+        const session = z.string().min(1).max(256).safeParse(url.searchParams.get("session"));
+        if (!host.success)
+          throw new HttpError(400, "invalid_transcript", "Supply a host.", undefined, "host");
+        if (!session.success)
+          throw new HttpError(
+            400,
+            "invalid_transcript",
+            "Supply a session ID.",
+            undefined,
+            "session"
+          );
+        const linked = withSelection(deps.model, selection, (read) => {
+          if (!hasSessionSpans(deps.model.db, read.receipt.generation))
+            throw new HttpError(
+              503,
+              "source_unavailable",
+              "Session links need the next refresh before Ask can read them. The result is unknown."
+            );
+          return {
+            read,
+            issue: deps.model.db
+              .query<{ issue_key: string }, Record<string, string | number | null>>(
+                `WITH ${read.scoped} SELECT m.issue_key FROM ${linksInWindow("scoped")} m
+               WHERE m.host = $host AND m.session_id = $session
+               ORDER BY m.issue_key LIMIT 1`
+              )
+              .get({ ...read.bindings, host: host.data, session: session.data })?.issue_key,
+            coverage: readHostCoverage(deps.model.db, read, {
+              sql: "SELECT $host AS host, $session AS session_id",
+              bindings: { host: host.data, session: session.data },
+            }).filter(({ source }) => source === "transcripts"),
+          };
+        });
+        if (!linked.issue)
+          throw new HttpError(
+            404,
+            "not_found",
+            "This session is not linked to the selected issues."
+          );
+        const { read } = linked;
+        const queryId = `activity-ask-transcript-${crypto.randomUUID()}`;
+        const entries = await createSources({}, (sql, params, decode, querySignal, seconds) =>
+          deps.store(sql, params, decode, querySignal, seconds, queryId)
+        )
+          .transcript(
+            host.data,
+            session.data,
+            read.from,
+            read.to,
+            null,
+            shown + 1,
+            signal,
+            read.observedAt
+          )
+          .catch((cause: unknown) => {
+            signal.throwIfAborted();
+            if (cause instanceof TranscriptObservationError) throw staleGeneration();
+            // The store refused the read after the reader's last try: 503 with Retry-After.
+            if (cause instanceof StoreUnavailableError) throw cause;
+            throw new HttpError(
+              502,
+              "source_unavailable",
+              "The transcript read failed. The result is unknown."
+            );
+          });
+        return {
+          receipt: { ...read.receipt, coverage: [...read.receipt.coverage, ...linked.coverage] },
+          issue: linked.issue,
+          host: host.data,
+          session: session.data,
+          entries: entries
+            .slice(0, shown)
+            .map(({ id, at, kind, text }) => ({ id, at: iso(at), kind, text })),
+          truncated: entries.length > shown,
+        };
+      },
+    }),
+  ];
+}

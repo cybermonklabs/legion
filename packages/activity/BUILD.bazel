@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load(":preview.bzl", "activity_preview_targets")
 
 # The read pool, its store lane and the service tests start worker processes and wait on their
 # restarts, so each runs as its own lane to keep every run inside a small test's 60 seconds.
@@ -15,8 +16,8 @@ _SERVICE_TESTS = [
     "server/warm.test.ts",
 ]
 
-# Each surface's tests run as their own lane, so the main lane keeps room inside a small test's
-# 60 seconds as surfaces grow.
+# The Timeline's and Change effect's tests each run as their own lane, so the main lane keeps room
+# inside a small test's 60 seconds as the surfaces grow.
 _TIMELINE_TESTS = glob(
     [
         "server/surfaces/timeline/**/*.test.ts",
@@ -34,13 +35,24 @@ _CHANGE_EFFECT_TESTS = glob(
     allow_empty = True,
 )
 
+# Ask's tests build read models and wait out a busy service's retries, so they run as their own
+# lane to keep it and the main lane each inside a small test's 60 seconds.
+_ASK_TESTS = glob(
+    [
+        "server/surfaces/ask/**/*.test.ts",
+        "web/src/surfaces/ask/**/*.test.ts",
+        "web/src/surfaces/ask/**/*.test.tsx",
+    ],
+    allow_empty = True,
+)
+
 _TESTS = glob(
     [
         "**/*.test.ts",
         "**/*.test.tsx",
     ],
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _TIMELINE_TESTS + _CHANGE_EFFECT_TESTS,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _ASK_TESTS + _TIMELINE_TESTS + _CHANGE_EFFECT_TESTS,
 )
 
 _SOURCES = [
@@ -119,6 +131,13 @@ bun_test(
     data = _TEST_DATA,
 )
 
+bun_test(
+    name = "bun_test_ask",
+    size = "small",
+    srcs = _ASK_TESTS,
+    data = _TEST_DATA,
+)
+
 bun_script_test(
     name = "typecheck",
     size = "small",
@@ -132,6 +151,8 @@ bun_script_test(
     data = _APP,
     tools = ["node"],
 )
+
+activity_preview_targets()
 
 exports_files(
     ["package.json"],

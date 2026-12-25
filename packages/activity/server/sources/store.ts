@@ -7,7 +7,8 @@ export type StoreReader = <T>(
   params: Params,
   decode: (raw: unknown) => T,
   signal: AbortSignal,
-  executionSeconds?: number
+  executionSeconds?: number,
+  queryId?: string
 ) => AsyncIterable<T>;
 
 export class StoreResponseError extends Error {
@@ -126,13 +127,16 @@ export function createReader(
     params: Params,
     decode: (raw: unknown) => T,
     signal: AbortSignal,
-    executionSeconds = defaultExecutionSeconds
+    executionSeconds = defaultExecutionSeconds,
+    queryId?: string
   ): AsyncIterable<T> {
     const attempts = (retry?.delaysMs.length ?? 0) + 1;
     for (let attempt = 1; ; attempt++) {
       let returnedRows = false;
       try {
-        for await (const row of readOnce(sql, params, decode, signal, executionSeconds)) {
+        // A retried read is a separate execution in the store's query log, so it gets its own ID.
+        const id = queryId && attempt > 1 ? `${queryId}-retry${attempt}` : queryId;
+        for await (const row of readOnce(sql, params, decode, signal, executionSeconds, id)) {
           returnedRows = true;
           yield row;
         }
@@ -152,7 +156,8 @@ export function createReader(
     params: Params,
     decode: (raw: unknown) => T,
     signal: AbortSignal,
-    executionSeconds: number
+    executionSeconds: number,
+    queryId: string | undefined
   ): AsyncIterable<T> {
     signal.throwIfAborted();
     if (!Number.isFinite(executionSeconds) || executionSeconds < 1)
@@ -180,8 +185,10 @@ export function createReader(
       // Credential retrieval also uses the request budget. ClickHouse treats zero as unlimited.
       const remainingSeconds = remainingRequestSeconds(signal, transportMarginMs);
       const cap = Math.min(defaultExecutionSeconds, Math.floor(executionSeconds), remainingSeconds);
-      const endpoint = cap === defaultExecutionSeconds ? url : new URL(url);
-      if (endpoint !== url) endpoint.searchParams.set("max_execution_time", String(cap));
+      const endpoint = cap === defaultExecutionSeconds && !queryId ? url : new URL(url);
+      if (cap !== defaultExecutionSeconds)
+        endpoint.searchParams.set("max_execution_time", String(cap));
+      if (queryId) endpoint.searchParams.set("query_id", queryId);
       const response = await fetch(endpoint, {
         method: "POST",
         body,

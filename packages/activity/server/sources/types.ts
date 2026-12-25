@@ -113,6 +113,11 @@ export interface Sources {
   activity(cut: ReadCut, signal: AbortSignal): AsyncIterable<ActivityRecord>;
   intervals(cut: ReadCut, signal: AbortSignal): AsyncIterable<SessionIntervals>;
   markers(cut: ReadCut, signal: AbortSignal): AsyncIterable<MarkerRecord>;
+  /**
+   * The stage visit marks of one project's issues. Stage marks are marks, not measures: a writer
+   * publishes without a project's stage marks when this read fails, and says so.
+   */
+  stageMarkers?(cut: ReadCut, project: string, signal: AbortSignal): AsyncIterable<MarkerRecord>;
   coverage(cut: ReadCut, signal: AbortSignal): Promise<CoverageRecord[]>;
   transcriptSpans?(cut: ReadCut, signal: AbortSignal): AsyncIterable<TranscriptSpan>;
   transcript(
