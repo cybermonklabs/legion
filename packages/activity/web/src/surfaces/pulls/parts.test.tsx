@@ -1,14 +1,16 @@
 import { expect, test } from "bun:test";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { PullRow } from "../../../../server/surfaces/pulls/contract";
+import type { PullEvent, PullRow } from "../../../../server/surfaces/pulls/contract";
 import type { UnitSource } from "./coverage";
 import {
   Attention,
+  CutoffLine,
   countText,
   edgeTone,
-  hasGitHubRecord,
+  eventTone,
   PullDecision,
+  RecordNote,
   UnitCount,
   UtcTime,
 } from "./parts";
@@ -24,8 +26,9 @@ const quiet: PullRow = {
   counts: { reviews: 0, decisions: 0, attempts: 0, requests: 0, jobs: 0, unresolved: 0 },
   failedJobs: 0,
   changesRequested: 0,
+  record: "loaded",
 };
-const unrecorded: PullRow = {
+const credited: PullRow = {
   ...quiet,
   number: 200,
   title: null,
@@ -41,6 +44,7 @@ const unrecorded: PullRow = {
   },
   failedJobs: null,
   changesRequested: null,
+  record: "none",
 };
 const none: ReadonlySet<UnitSource> = new Set();
 
@@ -89,12 +93,46 @@ test("a signal whose source has no record in the selection does not make the row
   expect(row).toContain("data-quiet");
 });
 
-test("only a pull request with no GitHub-derived value has no GitHub record", () => {
-  expect(hasGitHubRecord(unrecorded)).toBe(false);
-  expect(hasGitHubRecord({ ...unrecorded, state: "merged" })).toBe(false);
-  expect(hasGitHubRecord({ ...unrecorded, title: "Example change" })).toBe(true);
-  expect(hasGitHubRecord({ ...unrecorded, counts: { ...unrecorded.counts, jobs: 0 } })).toBe(true);
-  expect(hasGitHubRecord(quiet)).toBe(true);
+test("a row says whether its GitHub records are loaded, from its record field alone", () => {
+  expect(markup(<RecordNote record={quiet.record} />)).toBe("");
+  expect(markup(<RecordNote record={{ ...quiet, title: null }.record} />)).toBe("");
+  const missing = <RecordNote record={credited.record} />;
+  const notLoaded = <RecordNote record={{ ...credited, record: "not_loaded" as const }.record} />;
+  expect(markup(missing)).toContain('data-record="none"');
+  expect(markup(notLoaded)).toContain('data-record="not_loaded"');
+  expect(text(notLoaded)).not.toBe("");
+  expect(text(notLoaded)).not.toBe(text(missing));
+});
+
+function event(kind: PullEvent["kind"], outcome: string, finding: boolean): PullEvent {
+  return {
+    id: `${kind}:1`,
+    kind,
+    label: "Example",
+    outcome,
+    at: kind === "queue" ? null : "2026-12-23T16:10:15.000Z",
+    receivedAt: "2026-12-23T21:01:00.000Z",
+    revision: null,
+    url: null,
+    runId: null,
+    attempt: null,
+    finding,
+  };
+}
+
+test.each([
+  ["a dequeue that holds nothing", event("queue", "dequeued", false), undefined],
+  [
+    "an auto-merge disable that holds the pull request",
+    event("queue", "auto_merge_disabled", true),
+    "danger",
+  ],
+  ["a change request", event("decision", "changes_requested", true), "attention"],
+  ["a failed job", event("job", "failure", true), "danger"],
+  ["a failure the server does not call a finding", event("job", "failure", false), undefined],
+  ["an approval", event("decision", "approved", false), "success"],
+] as const)("%s takes its warning colour from the finding flag", (_, record, tone) => {
+  expect(eventTone(record)).toBe(tone);
 });
 
 test.each([
@@ -129,4 +167,11 @@ test("a time shows the minute, and its title keeps the full time", () => {
   expect(text(<UtcTime value="2026-12-23T16:10:19.827Z" />)).not.toContain("16:10:19");
   expect(text(<UtcTime value="2026-12-23T16:10:19.827Z" />)).toContain("16:10");
   expect(time).toMatch(/title="[^"]*16:10:19\.827/);
+});
+
+test("an earlier cutoff is named to the minute, and the latest cutoff names nothing", () => {
+  const line = <CutoffLine cutoff="2026-12-23T16:10:19.826Z" />;
+  expect(text(line)).toBe("Cutoff at 23 December, 16:10 UTC");
+  expect(markup(line)).toMatch(/title="[^"]*16:10:19\.826/);
+  expect(markup(<CutoffLine cutoff={undefined} />)).toBe("");
 });

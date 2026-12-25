@@ -17,14 +17,13 @@ import {
   cellsAt,
   findingAt,
   formAt,
-  knownAt,
+  formsOf,
   type Range,
   type Receipts,
   rangeCountsSql,
   rangeReceiptsSql,
   receiptSources,
-  unknownAt,
-  unknownAtNativeTime,
+  visibleAt,
   type Window,
   windowAt,
 } from "./counts";
@@ -206,6 +205,7 @@ export type Summary = PullKey & {
   counts: PullRow["counts"];
   failedJobs: number | null;
   changesRequested: number | null;
+  record: PullRow["record"];
   seen: Seen;
 };
 
@@ -225,6 +225,7 @@ function summaries(db: Database, read: SelectionRead, observed: number, pulls: P
     const has = (from: number | null) => from !== null && from <= observed;
     const known = (condition: boolean, value: number) => (condition ? value : null);
     const { reviews_from, decisions_from, attempts_from, jobs_from, records_from } = row.prepared;
+    const { loaded, status_from } = row.prepared;
     const reviewed = has(reviews_from) || has(decisions_from);
     const attempted = has(attempts_from) && counts.attempts_unknown === 0;
     const jobbed = has(jobs_from) && counts.jobs_unknown === 0;
@@ -246,6 +247,8 @@ function summaries(db: Database, read: SelectionRead, observed: number, pulls: P
       },
       failedJobs: known(jobbed, counts.failed_jobs),
       changesRequested: known(reviewed, counts.changes_requested),
+      record:
+        loaded === 0 ? "not_loaded" : has(status_from) || has(records_from) ? "loaded" : "none",
       seen: row.moved ? movedSeen(row.seen, part.receipts, exact.receipts.get(key)) : row.seen,
     };
   });
@@ -431,6 +434,7 @@ export function pullRow(row: Summary & { issues: string }): PullRow {
     counts: row.counts,
     failedJobs: row.failedJobs,
     changesRequested: row.changesRequested,
+    record: row.record,
   };
 }
 
@@ -519,41 +523,43 @@ export function list(
   };
 }
 
-export type EventRow = Omit<PullEvent, "at" | "receivedAt" | "url"> & {
+export type EventRow = Omit<PullEvent, "at" | "receivedAt" | "url" | "finding"> & {
   repo: string;
   number: number;
   at: number | null;
   receivedAt: number;
   undated: 0 | 1;
   timeline: number;
+  finding: 0 | 1;
 };
 
 function eventsSql(undated: 0 | 1, view: PullDetailView, moved: boolean) {
   const page = (time: string, id: string) => `${time} >= $from AND ${time} < $before
     AND ($id IS NULL OR ${time} < $last OR (${time} = $last AND ${id} > $id))`;
+  const { own, atStart, atNativeTime } = formsOf("e");
   const shown =
     view === "findings"
       ? findingAt("e")
-      : `(${knownAt("e")} OR (${unknownAtNativeTime("e")}
-        AND NOT (e.unknown_from >= $from AND e.unknown_from < $to)))`;
-  const own = `SELECT e.repo, e.number, e.id AS id, ${formAt("e", "kind")}, e.label,
-      CASE WHEN e.undated = 0 THEN e.timeline END AS at, e.revision, e.run_id AS runId, e.attempt,
-      e.undated, e.timeline AS timeline
+      : `(${visibleAt(own)} OR (${visibleAt(atNativeTime)}
+        AND NOT (${atStart.time} >= $from AND ${atStart.time} < $to)))`;
+  const keyed = `SELECT e.repo, e.number, e.id AS id, ${formAt("e", "kind")}, e.label,
+      CASE WHEN e.undated = 0 THEN ${own.time} END AS at, e.revision, e.run_id AS runId, e.attempt,
+      e.undated, ${own.time} AS timeline, ${findingAt("e")} AS finding
     FROM pulls_event e
     WHERE e.repo = $repo AND e.number = $number AND e.undated = ${undated}
-      AND ${page("e.timeline", "e.id")} AND ${shown}`;
+      AND ${page(own.time, "e.id")} AND ${shown}`;
   const started = `SELECT e.repo, e.number, e.id, e.kind || '_unknown', NULL, e.received, e.label,
-      e.unknown_from, e.revision, e.run_id, e.attempt, e.undated, e.unknown_from
+      ${atStart.time}, e.revision, e.run_id, e.attempt, e.undated, ${atStart.time}, 0
     FROM pulls_event e
     WHERE e.repo = $repo AND e.number = $number AND e.undated = 0
-      AND ${page("e.unknown_from", "e.id")} AND ${unknownAt("e")}`;
+      AND ${page(atStart.time, "e.id")} AND ${visibleAt(atStart)}`;
   const actions = `SELECT q.repo, q.number, q.id, 'queue', q.action, q.received, q.reason, NULL,
-      NULL, NULL, NULL, 1, q.received
+      NULL, NULL, NULL, 1, q.received, ${failedQueueAction("q")}
     FROM pulls_queue q
     WHERE q.repo = $repo AND q.number = $number AND q.received <= $observed
       AND ${page("q.received", "q.id")}
       ${view === "findings" ? `AND ${failedQueueAction("q")}` : ""}`;
-  const arms = [own];
+  const arms = [keyed];
   if (undated === 0 && view === "all" && moved) arms.push(started);
   if (undated === 1) arms.push(actions);
   return `${arms.join(" UNION ALL ")} ORDER BY timeline DESC, id LIMIT $limit`;
@@ -609,6 +615,7 @@ export function pullEvent({
   timeline: _timeline,
   repo,
   number,
+  finding,
   ...payload
 }: EventRow): PullEvent {
   return {
@@ -616,5 +623,6 @@ export function pullEvent({
     at: at === null ? null : iso(at),
     receivedAt: iso(receivedAt),
     url: unitUrl({ repo, number, ...payload }),
+    finding: finding === 1,
   };
 }

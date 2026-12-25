@@ -18,13 +18,14 @@ import { activityPageOptions } from "../../pages";
 import { LoadError } from "../../receipt";
 import type { PullTarget } from "./page";
 import {
+  CutoffLine,
   countText,
   eventTone,
-  hasGitHubRecord,
   Outcome,
   PullDecision,
   PullState,
   plural,
+  RecordNote,
   UtcTime,
   unitLabel,
   utcParts,
@@ -186,6 +187,7 @@ export function PullDetail({
   target,
   row,
   heading,
+  cutoff,
   close,
   reload,
 }: {
@@ -194,6 +196,7 @@ export function PullDetail({
   target: PullTarget;
   row: PullRow | undefined;
   heading: RefObject<HTMLHeadingElement | null>;
+  cutoff: string | undefined;
   close: () => void;
   reload: () => void;
 }) {
@@ -216,7 +219,7 @@ export function PullDetail({
   );
   const detail = query.data?.pages[0];
   const pull = row ?? detail?.pull;
-  const recorded = pull === undefined || hasGitHubRecord(pull);
+  const recorded = pull === undefined || pull.record === "loaded";
   const stale = isStaleGeneration(query.error);
 
   return (
@@ -243,6 +246,11 @@ export function PullDetail({
             {target.repo} #{target.number}
           </p>
         )}
+        {cutoff && (
+          <p className="hidden text-xs font-semibold text-text max-[40rem]:block">
+            <CutoffLine cutoff={cutoff} />
+          </p>
+        )}
         <h2
           id="pulls-detail-title"
           tabIndex={-1}
@@ -254,11 +262,7 @@ export function PullDetail({
         {pull && (
           <p className="mt-1 flex flex-wrap items-center gap-x-3 text-xs text-text-muted">
             {(recorded || pull.state !== "unknown") && <PullState state={pull.state} />}
-            {recorded ? (
-              <PullDecision pull={pull} />
-            ) : (
-              <span data-record="none">No GitHub record in the store</span>
-            )}
+            {recorded ? <PullDecision pull={pull} /> : <RecordNote record={pull.record} />}
             {pull.updatedAt && (
               <span>
                 Updated <UtcTime value={pull.updatedAt} />

@@ -1,4 +1,6 @@
 import { Database, SQLiteError } from "bun:sqlite";
+import type { Coverage } from "../../../shared/contract";
+import type { TimeParts } from "../../../shared/timeline";
 import type { ReadModel } from "../../model";
 
 export type Value = string | number | null;
@@ -18,6 +20,24 @@ export type ComputedRows = Pick<ExploreRows, "name" | "columns"> & {
   read: (db: Database) => ExploreRows["rows"];
   requiresSessionSpans?: true;
 };
+export type CoverageSession = {
+  host: string;
+  session_id: string;
+  issue_key?: string;
+  experiment_id?: string;
+};
+export type TimeCoverage = {
+  rows: Coverage[];
+  timeByPart: TimeParts | null;
+  sessions: number;
+  partialWorkSessions: number;
+  uncountedWorkKnown: number;
+};
+type SessionCoverage = TimeCoverage & {
+  selectionWide: boolean;
+  listed?: Rows;
+  fallbackReason?: string;
+};
 export type ReadRequest = {
   generation: string;
   statements: readonly ReadStatement[];
@@ -27,18 +47,26 @@ export type ReadRequest = {
     built?: readonly ComputedRows[];
     sql: string;
     limit: number;
+    sessionCoverage?: {
+      sql?: string;
+      read: (db: Database, sessions?: readonly CoverageSession[]) => TimeCoverage;
+    };
   };
 };
 type Rows = { rows: Record<string, unknown>[]; truncated: boolean };
 export type ReadResult = {
   generation: string;
   results: Record<string, Rows>;
-  explore?: Rows & { columns: string[]; counts: Record<string, number> };
+  explore?: Rows & {
+    columns: string[];
+    counts: Record<string, number>;
+    sessionCoverage?: SessionCoverage;
+  };
 };
 
 export class ReaderError extends Error {
   constructor(
-    readonly code: "stale_generation" | "invalid_sql" | "spans_unavailable",
+    readonly code: "stale_generation" | "invalid_sql" | "spans_unavailable" | "session_plan",
     message: string
   ) {
     super(message);
@@ -149,6 +177,7 @@ export function admit(
   tables: string[];
   columns: ReadonlyMap<string, ReadonlySet<string>>;
   declared: ReadonlyMap<string, readonly string[]>;
+  aggregates: boolean;
 } {
   const sql = text.trim().replace(/;\s*(?:--[^\n]*)?$/, "");
   using schema = new Database(":memory:");
@@ -203,7 +232,109 @@ export function admit(
       if (column !== undefined) opened.get(table)?.add(column);
     }
   }
-  return { sql, tables: [...opened.keys()], columns: opened, declared: tableColumns };
+  return {
+    sql,
+    tables: [...opened.keys()],
+    columns: opened,
+    declared: tableColumns,
+    aggregates: program.some(({ opcode }) => opcode.startsWith("Agg") || opcode === "Count"),
+  };
+}
+
+export function admitSessions(
+  model: ReadModel,
+  tables: readonly ExploreTable[],
+  given: readonly Pick<ExploreRows, "name" | "columns">[],
+  sql: string
+) {
+  const plan = admit(model, tables, given, sql);
+  if (plan.tables.includes("session_time") || plan.tables.includes("issue_session_time"))
+    throw new ReaderError(
+      "session_plan",
+      "sessions_sql must list sessions from a membership table without reading time tables or time columns."
+    );
+  if (!plan.tables.includes("session_links") && !plan.tables.includes("experiment_sessions"))
+    throw new ReaderError(
+      "session_plan",
+      "sessions_sql must read session_links or experiment_sessions."
+    );
+  if (plan.aggregates)
+    throw new ReaderError("session_plan", "sessions_sql must list sessions without aggregation.");
+  return plan;
+}
+
+const sessionColumns = { host: true, session_id: true, issue_key: true, experiment_id: true };
+
+function coverageSessions(memory: Database, sql: string, needsIssue: boolean): CoverageSession[] {
+  const query = memory.query<Record<string, unknown>, []>(sql);
+  const columns = query.columnNames;
+  const hasIssue = columns.includes("issue_key");
+  const hasExperiment = columns.includes("experiment_id");
+  if (needsIssue && !hasIssue)
+    throw new ReaderError("session_plan", "sessions_sql must return issue_key for time per issue.");
+  if (
+    !columns.includes("host") ||
+    !columns.includes("session_id") ||
+    new Set(columns).size !== columns.length ||
+    !columns.every((name) => Object.hasOwn(sessionColumns, name))
+  )
+    throw new ReaderError("session_plan", "sessions_sql must return session identities.");
+  const { rows, truncated } = bounded(query.iterate(), Number.POSITIVE_INFINITY, resultBytes);
+  if (truncated)
+    throw new ReaderError("session_plan", "sessions_sql exceeded the session list size limit.");
+  const sessions: CoverageSession[] = [];
+  for (const { host, session_id, issue_key, experiment_id } of rows) {
+    if (
+      typeof host !== "string" ||
+      host.length === 0 ||
+      typeof session_id !== "string" ||
+      session_id.length === 0 ||
+      (hasIssue && (typeof issue_key !== "string" || issue_key.length === 0)) ||
+      (hasExperiment && (typeof experiment_id !== "string" || experiment_id.length === 0))
+    )
+      throw new ReaderError("session_plan", "sessions_sql returned an invalid session identity.");
+    sessions.push({
+      host,
+      session_id,
+      ...(typeof issue_key === "string" && { issue_key }),
+      ...(typeof experiment_id === "string" && { experiment_id }),
+    });
+  }
+  return sessions;
+}
+
+function readSessionCoverage(
+  model: ReadModel,
+  memory: Database,
+  explore: NonNullable<ReadRequest["explore"]>,
+  tables: readonly Pick<ExploreRows, "name" | "columns">[],
+  needsIssue: boolean
+): SessionCoverage | undefined {
+  const coverage = explore.sessionCoverage;
+  if (!coverage) return;
+  const fallback = (reason?: string): SessionCoverage => ({
+    ...coverage.read(model.db),
+    selectionWide: true,
+    fallbackReason: reason,
+  });
+  if (!coverage.sql) return fallback();
+  let sessions: CoverageSession[];
+  try {
+    const plan = admitSessions(model, explore.tables, tables, coverage.sql);
+    sessions = coverageSessions(memory, plan.sql, needsIssue);
+  } catch (cause) {
+    if (cause instanceof ReaderError || cause instanceof SQLiteError)
+      return fallback(cause.message);
+    throw cause;
+  }
+  if (sessions.length === 0) return fallback("sessions_sql returned no sessions.");
+  const scoped = coverage.read(model.db, sessions);
+  if (scoped.sessions === 0) return fallback("sessions_sql matched no selected sessions.");
+  return {
+    ...scoped,
+    selectionWide: false,
+    listed: { rows: sessions.slice(0, explore.limit), truncated: sessions.length > explore.limit },
+  };
 }
 
 /** Runs every statement, and copies every exploration table, inside one read of one generation. */
@@ -213,8 +344,9 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
   // This SQLite build writes temporary data to files unless told otherwise (TEMP_STORE=1); in
   // memory it counts toward the process's memory limit instead.
   memory.run("PRAGMA temp_store = MEMORY");
-  const built = request.explore?.built ?? [];
-  const read = model.db.transaction(() => {
+  const { explore } = request;
+  const built = explore?.built ?? [];
+  return model.db.transaction((): ReadResult => {
     const current = model.db
       .query<{ id: string | null; spans: string | null }, []>(
         "SELECT id, session_spans_generation_id AS spans FROM generation"
@@ -254,25 +386,28 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
     for (const table of built)
       counts[table.name] = build(memory, table.name, table.columns, table.read(model.db));
     memory.run("COMMIT");
-    return { results, counts };
-  })();
-  const { explore } = request;
-  if (!explore) return { generation: request.generation, results: read.results };
-  memory.run("PRAGMA query_only = ON");
-  try {
-    const admitted = admit(model, explore.tables, [...explore.rows, ...built], explore.sql);
-    const query = memory.query<Record<string, unknown>, []>(admitted.sql);
-    return {
-      generation: request.generation,
-      results: read.results,
-      explore: {
+    if (!explore) return { generation: request.generation, results };
+    memory.run("PRAGMA query_only = ON");
+    const tables = [...explore.rows, ...built];
+    let answer: Rows & { columns: string[] };
+    let needsIssue: boolean;
+    try {
+      const admitted = admit(model, explore.tables, tables, explore.sql);
+      needsIssue = admitted.tables.includes("issue_session_time");
+      const query = memory.query<Record<string, unknown>, []>(admitted.sql);
+      answer = {
         columns: query.columnNames,
         ...bounded(query.iterate(), explore.limit, resultBytes, hexBlobs),
-        counts: read.counts,
-      },
+      };
+    } catch (cause) {
+      if (cause instanceof SQLiteError) throw new ReaderError("invalid_sql", cause.message);
+      throw cause;
+    }
+    const sessionCoverage = readSessionCoverage(model, memory, explore, tables, needsIssue);
+    return {
+      generation: request.generation,
+      results,
+      explore: { ...answer, counts, ...(sessionCoverage && { sessionCoverage }) },
     };
-  } catch (cause) {
-    if (cause instanceof SQLiteError) throw new ReaderError("invalid_sql", cause.message);
-    throw cause;
-  }
+  })();
 }

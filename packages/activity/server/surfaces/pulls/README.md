@@ -42,6 +42,7 @@ The detail has two views.
 The `all` view lists every record in the window that is visible at the cutoff.
 The `findings` view lists only the change requests, the workflow attempts and jobs with an outcome in `failedOutcomes`, and every queue action of a kind that a queue hold counts (see Holds), not only the latest.
 An unknown version has no outcome, so it is never a finding.
+Each event of either view has `finding`, true for exactly the records the `findings` view lists, by the same rules (`findingAt` in `counts.ts` and `failedQueueAction` in `schema.ts`).
 Both views list dated records newest first, then the records with no native time, newest receipt first.
 The view is part of the continuation.
 
@@ -69,11 +70,14 @@ A count is known once the pull request has a record that makes it known at the c
 | Unresolved | any record |
 
 Before that, the count is `null`.
+A row's `record` says why every count can be `null`: `not_loaded` while the refresh has not loaded the pull request, `none` when it is loaded and the store has no GitHub receipt of it at the cutoff (no pull state receipt and no other record), else `loaded`.
 A known count is zero when none of its records falls in the window.
 So Decisions can read zero for a pull request that has reviews but no decision, and Requests can read zero for a pull request that has attempts but no unstarted request.
 When an unknown attempt is in the window by one of its event times, Attempts and Requests are `null`.
 When an unknown job is in the window by one of its event times, Jobs and Failed jobs are `null`.
 The read model does not keep the creation time of a unit whose link came later, so a fixed window that holds its creation and ends before its link shows a known count without it.
+An attempt or job whose kept row is unstarted has no unknown time, so at a cutoff between its creation and that row's receipt a known count can miss it (usually a minute or two for an attempt, seconds for a job).
+The next refresh reads it.
 At the generation's own cutoff, only an attempt or job whose newest row the store received after the cut is unknown (see Refresh).
 Failed jobs count the outcomes in `failedOutcomes` (`contract.ts`).
 Pull state comes from the newest native update.
@@ -161,7 +165,8 @@ It also prepares the hold of each open or draft pull request at that cutoff (`pu
 The holds reader takes that hold for a pull request with no record received or superseded after the cutoff, and reads the records only of the others.
 The refresh also packs the pull request's cells into `pulls_pull.cells`.
 A cell holds, per 10 minutes of event time and 10 minutes of visibility time, the change of each count, the newest receipt of each source, the first and last visibility time, and the first and last event time.
-An unknown version is in a cell at its start and, when its native time is another time, also at its native time, visible there from the later of the two times (`forms` in `counts.ts`).
+An unknown version is in a cell at its start and, when its native time is another time, also at its native time, visible there from the later of the two times.
+`formsOf` in `counts.ts` defines each form once, and the cells, the exact reads and the detail all take them from there.
 A cell whose forms all became visible or stopped by the cutoff counts whole, and one whose forms all did so after it does not count.
 In 10 minutes that the window cuts, a cell whose event times all fall inside the window counts, and one whose event times all fall outside it does not.
 A list sums the cells in the window and reads rows one by one only in the 10 minutes that hold a cell across the window's edge or the cutoff.

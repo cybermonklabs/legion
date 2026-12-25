@@ -1,8 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
 
-import { createSources, TranscriptObservationError } from "./index";
+import { createSources, revisionPartSessions, TranscriptObservationError } from "./index";
 import { queries } from "./queries";
-import { type StoreReader, StoreResponseError } from "./store";
+import { type StoreReader, StoreResponseError, UnreadSessionsError } from "./store";
 import type { Sources } from "./types";
 
 const cut = { from: 1_900_000_000_000, to: 1_900_000_060_000, previous: null };
@@ -248,7 +248,7 @@ async function fixture(
         );
       if (sql.replaceAll("\r\n", "\n") === queries.issues)
         return new Response(issues.map((row) => JSON.stringify(row)).join("\n"));
-      if (sql.replaceAll("\r\n", "\n") === queries.intervalRevisions)
+      if (sql.replaceAll("\r\n", "\n") === queries.selectedIntervalRevisions)
         return new Response(revisions.map((row) => JSON.stringify(row)).join("\n"));
       if (sql.replaceAll("\r\n", "\n") === queries.intervalSizes)
         return new Response(intervalSizes.map((row) => JSON.stringify(row)).join("\n"));
@@ -1083,4 +1083,79 @@ test("a lone signal aborts an outstanding store request", async () => {
     release.resolve();
     await server.stop(true);
   }
+});
+
+/**
+ * A store whose member keys are `count` sessions of one host, and whose revisions read answers
+ * each part with one row for each session in it, after `fail(part, attempt)` refuses it or not.
+ */
+function revisionStore(count: number, fail: (part: number, attempt: number) => number | null) {
+  const parts: number[][] = [];
+  const read: StoreReader = async function* (sql, params, decode) {
+    if (sql === queries.sessionKeys) {
+      for (let index = 0; index < count; index++)
+        yield decode({ host: "many", sessionId: `s${String(index).padStart(6, "0")}` });
+      return;
+    }
+    if (sql !== queries.selectedIntervalRevisions) throw new Error("Unexpected query.");
+    const sessions = params.sessions as string[];
+    const part = Math.floor(Number(sessions[0]?.slice(1)) / revisionPartSessions);
+    const attempt = parts.filter(([seen]) => seen === part).length;
+    parts.push([part, sessions.length]);
+    const code = fail(part, attempt);
+    if (code !== null) throw new StoreResponseError(500, code);
+    for (const sessionId of sessions)
+      yield decode({ host: "many", sessionId, revision: "7", certified: 1, refused: 0 });
+  };
+  const source = createSources({}, read, { revisionRetryDelays: [1, 1] });
+  return { source, parts };
+}
+const allRevisions = async (source: Sources) =>
+  Array.fromAsync(source.intervalRevisions?.(cut, new AbortController().signal) ?? []);
+
+test("the classifier revisions of every member are read in parts", async () => {
+  const count = 2 * revisionPartSessions + 5;
+  const { source, parts } = revisionStore(count, () => null);
+  const rows = await allRevisions(source);
+  expect(rows).toHaveLength(count);
+  expect(parts.map(([, size]) => size)).toEqual([revisionPartSessions, revisionPartSessions, 5]);
+});
+
+test("a part the store stops at its time or memory limit is tried again", async () => {
+  for (const code of [159, 241]) {
+    const { source, parts } = revisionStore(2 * revisionPartSessions, (part, attempt) =>
+      part === 1 && attempt < 2 ? code : null
+    );
+    expect(await allRevisions(source)).toHaveLength(2 * revisionPartSessions);
+    expect(parts.map(([part]) => part)).toEqual([0, 1, 1, 1]);
+  }
+});
+
+test("a part that still fails names its sessions after the other parts were read", async () => {
+  const { source } = revisionStore(3 * revisionPartSessions, (part) => (part === 1 ? 159 : null));
+  const rows: unknown[] = [];
+  let failure: unknown = null;
+  try {
+    for await (const row of source.intervalRevisions?.(cut, new AbortController().signal) ?? [])
+      rows.push(row);
+  } catch (error) {
+    failure = error;
+  }
+  expect(rows).toHaveLength(2 * revisionPartSessions);
+  expect(failure).toBeInstanceOf(UnreadSessionsError);
+  const unread = failure as UnreadSessionsError;
+  expect(unread.clickHouseCode).toBe(159);
+  expect(unread.sessions).toHaveLength(revisionPartSessions);
+  expect(unread.sessions[0]).toEqual({
+    host: "many",
+    sessionId: `s${String(revisionPartSessions).padStart(6, "0")}`,
+  });
+});
+
+test("another failure of a part still fails the read at once", async () => {
+  const { source, parts } = revisionStore(2 * revisionPartSessions, (part) =>
+    part === 0 ? 62 : null
+  );
+  await expect(allRevisions(source)).rejects.toThrow("ClickHouse 62");
+  expect(parts).toHaveLength(1);
 });

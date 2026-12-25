@@ -1,10 +1,9 @@
 import { Status } from "@legion/design/forms";
 import type { z } from "zod";
-import {
-  failedOutcomes,
-  type PullCounts,
-  type PullEvent,
-  type PullRow,
+import type {
+  PullCounts,
+  PullEvent,
+  PullRow,
   pullDecisionSchema,
 } from "../../../../server/surfaces/pulls/contract";
 import type { UnitSource } from "./coverage";
@@ -35,7 +34,6 @@ const decisionTone: Record<Decision, Tone> = {
   approved: "success",
   changes_requested: "attention",
 };
-const failed: ReadonlySet<string> = new Set(failedOutcomes);
 const outcomeLabel: Readonly<Record<string, string>> = {
   ...decisionLabel,
   commented: "Commented",
@@ -85,17 +83,15 @@ export function orList(words: readonly string[]) {
   return words.length > 1 ? `${words.slice(0, -1).join(", ")} or ${last}` : (last ?? "");
 }
 
-export function eventTone(event: Pick<PullEvent, "kind" | "outcome">): Tone | undefined {
-  const outcome = event.outcome ?? "";
-  if (failed.has(outcome)) return "danger";
-  const decision = pullDecisionSchema.safeParse(outcome);
-  if (decision.success) return decisionTone[decision.data];
-  if (outcome === "success") return "success";
-  if (event.kind === "queue") return outcome === "dequeued" ? "danger" : undefined;
-  return event.kind === "request" ? "attention" : undefined;
+/** The warning colours come from the server's finding flag alone; green marks an approval or a success. */
+export function eventTone(
+  event: Pick<PullEvent, "kind" | "outcome" | "finding">
+): Tone | undefined {
+  if (event.finding) return event.kind === "decision" ? "attention" : "danger";
+  return event.outcome === "approved" || event.outcome === "success" ? "success" : undefined;
 }
 
-export function Outcome({ event }: { event: Pick<PullEvent, "kind" | "outcome"> }) {
+export function Outcome({ event }: { event: Pick<PullEvent, "kind" | "outcome" | "finding"> }) {
   if (event.outcome === null) return null;
   const tone = eventTone(event);
   const label = Object.hasOwn(outcomeLabel, event.outcome)
@@ -227,16 +223,16 @@ export function UnitCount({ unit, value }: { unit: keyof PullCounts; value: numb
   );
 }
 
-/** False when no GitHub receipt of the pull request reached the store: only its credit is known. */
-export function hasGitHubRecord(pull: PullRow) {
-  return (
-    pull.title !== null ||
-    pull.updatedAt !== null ||
-    pull.decision !== null ||
-    pull.failedJobs !== null ||
-    pull.changesRequested !== null ||
-    Object.values(pull.counts).some((value) => value !== null)
-  );
+const recordNote: Record<PullRow["record"], string | undefined> = {
+  loaded: undefined,
+  not_loaded: "Not loaded yet",
+  none: "No GitHub record in the store",
+};
+
+/** Says that a credited pull request's GitHub records are not loaded yet, or that the store has none. */
+export function RecordNote({ record }: { record: PullRow["record"] }) {
+  const note = recordNote[record];
+  return note === undefined ? null : <span data-record={record}>{note}</span>;
 }
 
 /** The edge colour of a row: only an open or draft pull request can still need action. */
@@ -279,6 +275,27 @@ export function utcParts(value: string) {
     minute: minuteFormat.format(time),
     clock: `${secondFormat.format(time)}${millis ? `.${String(millis).padStart(3, "0")}` : ""}`,
   };
+}
+
+const longDayFormat = new Intl.DateTimeFormat("en-GB", {
+  month: "long",
+  day: "numeric",
+  timeZone: "UTC",
+});
+
+/** Names an earlier cutoff to the minute, for a view that hides the cutoff control; nothing at the latest. */
+export function CutoffLine({ cutoff }: { cutoff: string | undefined }) {
+  if (cutoff === undefined) return null;
+  const { day, minute, clock } = utcParts(cutoff);
+  return (
+    <span data-cutoff={cutoff}>
+      Cutoff at{" "}
+      <time dateTime={cutoff} title={`${day}, ${clock} UTC`}>
+        {longDayFormat.format(Date.parse(cutoff))}, {minute}
+      </time>{" "}
+      UTC
+    </span>
+  );
 }
 
 export function UtcTime({ value }: { value: string }) {

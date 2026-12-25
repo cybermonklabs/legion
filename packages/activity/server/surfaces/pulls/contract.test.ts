@@ -12,6 +12,7 @@ const witness = {
   url: "https://github.com/cybermonklabs/legion/pull/11101#pullrequestreview-6482745324",
   runId: null,
   attempt: null,
+  finding: false,
 };
 
 test("review links accept safe evidence but refuse script URLs", () => {
