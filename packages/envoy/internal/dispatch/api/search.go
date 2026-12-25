@@ -403,13 +403,14 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
     -- be older than the item and must not reach the reranker: an issue then takes its own title,
     -- and every other kind takes the text the answer's snippet is cut from, whatever the queue
     -- holds. search_items.written_at answers nothing here: for an issue it is the issue's creation
-    -- time, which no write of the issue moves.
+    -- time, which no write of the issue moves. The queue is asked about this row alone, through
+    -- search_items_queue_item (20261225185500), so a long queue does not reach this read.
   left join lateral (
     select regexp_replace(left(case r.kind
       when 'issue' then coalesce((select si.text from search_items si
                                    where si.kind = 'issue' and si.id = r.id
-                                     and not exists (select from stale_items s
-                                                      where s.kind = 'issue' and s.item_id = r.id)
+                                     and not exists (select from search_items_queue sq
+                                                      where sq.kind = 'issue' and sq.item_id = r.id)
                                    limit 1), search_text(txt.text))
       else search_text(txt.text)
     end, %d), '\s+', ' ', 'g') as rerank_text
@@ -468,9 +469,6 @@ select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 
  order by %[2]s
 `, searchPresentOrder("h"), searchPresentOrder("p"), searchHeadlineSelectSQL, searchSnippetLaterals(searchPresentTexts, seen), searchPartsSelectSQL,
 		pageStart, pageEnd, snippetColumns, lookup, payload, payloadInner, passagePage)
-	if rerank {
-		statement = "stale_items as materialized (select distinct kind, item_id from search_items_queue),\n" + statement
-	}
 	return statement
 }
 
