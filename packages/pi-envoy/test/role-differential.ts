@@ -81,20 +81,31 @@ export interface Scenario {
 }
 
 /**
- * What one build did in one step, in the harness's names (A, B, R, S, T, U, V, W, agent(A)): the listener's
- * requests in the order it took them (registrations, unsubscribes and claims), the tool answers, the UI
- * notifications and the agent's notices, the active session's follows and the frame's fate. The rest is
- * the context the comparison reads: the listener's log of requests and answers, the active session, the
- * roles the listener granted and the holder it names for each, the role each transcript records, the
- * requests the listener still held, and an answer event that found nothing to answer.
+ * One tool call's answer: the tool, the step the call was made in, the session the host was on then,
+ * the answer's text and details, and whether the tool answered an error or threw.
+ */
+export interface ToolAnswer {
+  readonly tool: string;
+  readonly call: number;
+  readonly session: string;
+  readonly text: string;
+  readonly details?: unknown;
+  readonly error?: "isError" | "threw";
+}
+
+/**
+ * What one build did in one step, in the harness's names (A, B, R, S, T, U, V, W, agent(A)): the
+ * listener's log of the requests it took and the answers it gave, in order (registrations, unsubscribes,
+ * claims and each answer), the tool answers in the order they landed, the UI notifications and the
+ * agent's notices, the active session's follows and the frame's fate. The rest is the context the
+ * comparison reads: the active session, the roles the listener granted and the holder it names for each,
+ * the role each transcript records, the requests the listener still held, and an answer event that found
+ * nothing to answer.
  */
 export interface Step {
   readonly event: string;
-  readonly registered: string[];
-  readonly unsubscribed: string[];
-  readonly claimed: string[];
   readonly listener: string[];
-  readonly answered: string[];
+  readonly answered: ToolAnswer[];
   readonly noted: string[];
   readonly notices: string[];
   follows: readonly string[];
@@ -223,9 +234,7 @@ const roleSubjectsOf = (scenario: Scenario): Readonly<Record<string, readonly st
 });
 
 const COMPARED = [
-  "registered",
-  "unsubscribed",
-  "claimed",
+  "requests",
   "answered",
   "noted",
   "notices",
@@ -293,8 +302,7 @@ interface Moment {
   readonly leftOpen: (session: string) => ReadonlySet<string>;
   readonly closed: (session: string) => ReadonlySet<string>;
   readonly facts: readonly Facts[];
-  readonly undecidedNow: readonly string[];
-  readonly leftOutcome: string | undefined;
+  readonly visitStart: number;
 }
 
 const other = (session: string): string => (session === "A" ? "B" : "A");
@@ -304,8 +312,34 @@ const lineOf = (line: string): { readonly session: string; readonly tokens: stri
   const [session = "", rest = ""] = line.split(": ");
   return { session, tokens: rest.split(" ").filter(Boolean) };
 };
+interface Request {
+  readonly kind: string;
+  readonly session: string;
+  readonly tokens: readonly string[];
+  readonly answer?: string;
+  readonly entry: string;
+}
+const requestOf = (entry: string): Request => {
+  const [kind = "", rest = ""] = entry.split(/ (.*)/s);
+  if (kind === "claim" || kind === "claimed") {
+    return { kind, session: rest.split(" ")[0] ?? "", tokens: [], entry };
+  }
+  const [line = "", answer] = rest.split(" = ");
+  return { kind, ...lineOf(line), answer, entry };
+};
 const OWN_TOPIC = /^(U|T|P|agent\((A|B)\))$/;
 const LOCAL_ONLY = /^(P|agent\((A|B)\))$/;
+const TOKEN = /agent\((?:A|B)\)|\b[PTUVW]\*?(?![\w(])/g;
+const LISTED_TOKEN = /(agent\((?:A|B)\)|\b[PTUVW]\*?(?![\w(]))(, | )?/g;
+const CARRIED_ANSWER: Readonly<Record<string, readonly [string, string | undefined]>> = {
+  subscribe: ["already", "added"],
+  unsubscribe: ["removed", undefined],
+};
+
+interface Apart {
+  readonly foreign: Set<string>;
+  readonly restored: Set<string>;
+}
 
 const chainOf = (continues: ReadonlyMap<string, string>, session: string): string[] => {
   const chain = [session];
@@ -338,8 +372,7 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
   let active = "A";
   let returned = false;
   let visit = 0;
-  let leftOutcome: string | undefined;
-  const unsent = new Set<string>();
+  let visitStart = 0;
   const expire = (subjects: readonly string[] | undefined): void => {
     for (const open of leftOpen.values()) {
       for (const subject of subjects ?? [...open]) open.delete(subject);
@@ -351,23 +384,16 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
   };
   const fateOf = (session: string, token: string): ToolFate =>
     fates[session]?.[token] ?? { state: "not" };
+  const undecide = (session: string, token: string, outcome: string): void =>
+    setFate(session, token, { state: "undecided", outcome });
   return head.map((step, at) => {
     const event = scenario.events[at - 1];
-    const changed: string[] = [];
     if ((main[at - 1]?.listener ?? []).some((entry) => entry.startsWith("claimed "))) {
       expire(undefined);
     }
-    const undecide = (session: string, token: string, outcome: string): void => {
-      setFate(session, token, { state: "undecided", outcome });
-      changed.push(outcome);
-    };
     if (event?.kind === "switch") {
       const from = active;
       const to = other(from);
-      leftOutcome = [...unsent].some((call) => call.startsWith(`${from} `))
-        ? OUTCOMES.neverSent
-        : OUTCOMES.leftCall;
-      for (const call of unsent) if (call.startsWith(`${from} `)) unsent.delete(call);
       for (const [token, fate] of Object.entries(fates[from] ?? {})) {
         if (fate.state === "pending" && !fate.sent) undecide(from, token, OUTCOMES.neverSent);
       }
@@ -391,24 +417,29 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
       left.add(from);
       active = to;
       visit += 1;
+      visitStart = at;
     }
-    const hereAnswered = step.answered.join(" | ");
+    const failed = (tool: string, error: RegExp) =>
+      step.answered.some(
+        (answer) =>
+          answer.tool === tool &&
+          answer.call === at &&
+          (answer.error !== undefined || error.test(answer.text))
+      );
     switch (event?.kind) {
       case "subscribe": {
         const token = event.topic === "O" ? `agent(${other(active)})` : (event.topic ?? "U");
-        if (step.answered.some((line) => /^subscribe( threw:|: Could not)/.test(line))) break;
+        if (failed("subscribe", /^Could not/)) break;
         if (LOCAL_ONLY.test(token)) {
           setFate(active, token, { state: "own" });
           break;
         }
         setFate(active, token, { state: "pending", kind: "subscribe", sent: false, visit });
-        unsent.add(`${active} register ${token}`);
         break;
       }
       case "unsubscribe":
         if (fateOf(active, "U").state !== "not") {
           setFate(active, "U", { state: "pending", kind: "unsubscribe", sent: false, visit });
-          unsent.add(`${active} unsubscribe U`);
         }
         break;
       case "removal":
@@ -419,7 +450,7 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
         }
         break;
       case "child":
-        if (!/child: (no relay|threw)/.test(hereAnswered)) {
+        if (!failed("child", /^no relay$/)) {
           children[active]?.add(event.topic);
           everChildren[active]?.add(event.topic);
         }
@@ -431,29 +462,22 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
         closed[active]?.clear();
         break;
     }
-    for (const entry of step.listener) {
-      const [kind = "", rest = ""] = entry.split(/ (.*)/s);
-      if (kind === "register" || kind === "unsubscribe") {
-        const { session, tokens } = lineOf(rest);
-        for (const token of tokens) unsent.delete(`${session} ${kind} ${subjectOf(token)}`);
-      }
+    for (const { kind, session, tokens, answer = "" } of step.listener.map(requestOf)) {
+      const owned = tokens.map(subjectOf).filter((each) => OWN_TOPIC.test(each));
       if (kind === "register") {
-        const { session, tokens } = lineOf(rest);
-        for (const token of tokens.map(subjectOf).filter((each) => OWN_TOPIC.test(each))) {
+        for (const token of owned) {
           const fate = fateOf(session, token);
           if (fate.state === "pending" && fate.kind === "subscribe" && !fate.sent) {
             setFate(session, token, { ...fate, sent: true, visit });
           }
         }
       } else if (kind === "answer") {
-        const [line = "", answer = ""] = rest.split(" = ");
-        const { session, tokens } = lineOf(line);
         const refused = answer.startsWith("403") ? answer.slice(3) : undefined;
         if (refused !== undefined && tokens.includes(refused)) {
           if (session === active) closed[session]?.add(refused);
           expire([refused]);
         }
-        for (const token of tokens.map(subjectOf).filter((each) => OWN_TOPIC.test(each))) {
+        for (const token of owned) {
           const fate = fateOf(session, token);
           const away = session !== active || (fate.state === "pending" && fate.visit !== visit);
           if (answer === "503" || answer === "lost") {
@@ -482,8 +506,7 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
           }
         }
       } else if (kind === "unsubscribe") {
-        const { session, tokens } = lineOf(rest);
-        for (const token of tokens.map(subjectOf).filter((each) => OWN_TOPIC.test(each))) {
+        for (const token of owned) {
           const fate = fateOf(session, token);
           if (fate.state === "pending" && fate.kind === "unsubscribe") {
             setFate(session, token, { state: "not" });
@@ -515,8 +538,7 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
       leftOpen: (session) => snapshot.leftOpen.get(session) ?? new Set(),
       closed: (session) => snapshot.closed[session] ?? new Set(),
       facts,
-      undecidedNow: changed,
-      leftOutcome,
+      visitStart,
     };
   });
 }
@@ -536,17 +558,24 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
  * - main's missing restored token: a U, T, P or O the session's own tool calls made its own, which
  *   this head carries after the host returned to the session and main does not.
  * - main taking a foreign token back: main's unsubscribe of only foreign tokens, or its refusal of a
- *   foreign token, and the registration of that session it sends after it, when that registration's
- *   other tokens equal this head's previous one; a tool answer that differs only because main followed
- *   a foreign token earlier in the visit; and this head's unsubscribe of a tool topic the session does
- *   not own that main kept only because the other session does.
+ *   foreign token, and the registration of that session it sends after it (with that registration's
+ *   answer), when that registration's other tokens equal this head's previous one; and this head's
+ *   unsubscribe of a tool topic the session does not own that main kept only because the other
+ *   session does.
+ * - a token carried apart: one main carried as foreign, or this head carried as restored, in the
+ *   visit so far. A tool answer may differ only by it (a subscribe answers it `already` in the build
+ *   that carried it and `added` in the other; an unsubscribe removes it only in the build that carried
+ *   it), and so may a notice or a UI notification line (one that names only such tokens, or a pair that
+ *   differs only by them) and a frame of its topic shown only by the build that carried it.
  * The outcomes main shares are named, not explained: a tool topic whose registration met a 503 or a
- * lost answer, was never sent before the host left, or was answered after the host left, and a tool
- * answer to a call still unanswered when the host left. Sends are compared in order with nothing left
- * out, and so are tool answers, UI notifications, the agent's notices, the frame's fate (shown, and its
- * reply), the held requests and an answer event that found nothing to answer. A sequence must end
- * settled. For a session after the host returned to it, every token main carries in its follows or
- * registrations that is not foreign must be carried by this head too.
+ * lost answer, was never sent before the host left, or was answered after the host left, and the
+ * answer to the tool call of such a topic. The listener's log, each request and each answer, is
+ * compared in order with nothing grouped or merged; so are the tool answers, each with its details and
+ * paired with its call, the UI notifications and the agent's notices. So are the frame's fate (shown,
+ * and its reply), the held requests and an answer event that found nothing to answer. A sequence must
+ * end settled. For a session after the host returned to it, main's follows and each registration main
+ * sends for it, in order, may hold no token beyond the follows and the registration at that place of
+ * this head's, unless the token is foreign.
  */
 export function compare(scenario: Scenario, head: readonly Step[], main: readonly Step[]): Verdict {
   const moments = model(scenario, head, main);
@@ -674,36 +703,144 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
     return { left, outcomes };
   };
 
-  const textTokens = (text: string): string[] =>
-    [...text.matchAll(/agent\((?:A|B)\)|\b[PTUVW]\*?(?![\w(])/g)].map((match) => match[0]);
+  const textTokens = (text: string): string[] => [...text.matchAll(TOKEN)].map((match) => match[0]);
+  const strip = (text: string, tokens: ReadonlySet<string>): string =>
+    text
+      .replace(/\(none( new)?\)/g, "")
+      .replace(LISTED_TOKEN, (match, token: string) => (tokens.has(subjectOf(token)) ? "" : match))
+      .split("\n")
+      .map((line) => line.replace(/(, |\s)+$/, ""))
+      .join("\n");
+
+  const carriedBy = (step: Step, session: string): string[] =>
+    [
+      ...step.follows,
+      ...step.listener
+        .map(requestOf)
+        .flatMap((request) =>
+          request.kind === "register" && request.session === session ? request.tokens : []
+        ),
+    ].map(subjectOf);
+  const carriedApart = (session: string, from: number, to: number): Apart => {
+    const apart: Apart = { foreign: new Set(), restored: new Set() };
+    for (let at = from; at <= to; at += 1) {
+      const ours = head[at];
+      const theirs = main[at];
+      const moment = moments[at];
+      if (ours === undefined || theirs === undefined || moment === undefined) continue;
+      const mine = carriedBy(ours, session);
+      const base = carriedBy(theirs, session);
+      for (const token of base) {
+        if (!mine.includes(token) && foreign(session, token, moment)) apart.foreign.add(token);
+      }
+      for (const token of mine) {
+        if (!base.includes(token) && restored(session, token, moment)) apart.restored.add(token);
+      }
+    }
+    return apart;
+  };
 
   const judgeLines = (
     session: string,
     mine: readonly string[],
     base: readonly string[],
-    moment: Moment
+    moment: Moment,
+    apart: Apart
   ): { readonly left: boolean; readonly outcomes: string[] } => {
-    const remaining = [...base];
-    const extra: string[] = [];
-    for (const line of mine) {
-      const at = remaining.indexOf(line);
-      if (at === -1) extra.push(line);
-      else remaining.splice(at, 1);
-    }
     const outcomes: string[] = [];
     let left = false;
-    const judgeLine = (line: string, excused: (token: string) => boolean): void => {
-      const tokens = textTokens(line);
-      const decided = tokens.map((token) => outcomeOf(session, token, moment));
-      const outcome = decided.find((each) => each !== undefined);
+    const differ = (...lines: string[]): void => {
+      const outcome = lines
+        .flatMap(textTokens)
+        .map((token) => outcomeOf(session, token, moment))
+        .find((each) => each !== undefined);
       if (outcome !== undefined) outcomes.push(outcome);
-      else if (tokens.length === 0 || !tokens.every(excused)) left = true;
+      else left = true;
     };
-    for (const line of remaining) judgeLine(line, (token) => foreign(session, token, moment));
-    for (const line of extra) judgeLine(line, (token) => restored(session, token, moment));
+    const only = (line: string, carried: ReadonlySet<string>): boolean => {
+      const tokens = textTokens(line).map(subjectOf);
+      return tokens.length > 0 && tokens.every((token) => carried.has(token));
+    };
+    let ours = 0;
+    let theirs = 0;
+    while (ours < mine.length || theirs < base.length) {
+      const line = mine[ours];
+      const baseLine = base[theirs];
+      if (line !== undefined && line === baseLine) {
+        ours += 1;
+        theirs += 1;
+      } else if (line !== undefined && only(line, apart.restored)) {
+        ours += 1;
+      } else if (baseLine !== undefined && only(baseLine, apart.foreign)) {
+        theirs += 1;
+      } else if (line !== undefined && baseLine !== undefined) {
+        const lineTokens = textTokens(line).map(subjectOf);
+        const baseTokens = textTokens(baseLine).map(subjectOf);
+        const added = lineTokens.filter((token) => !baseTokens.includes(token));
+        const lost = baseTokens.filter((token) => !lineTokens.includes(token));
+        const explained =
+          added.length + lost.length > 0 &&
+          added.every((token) => apart.restored.has(token)) &&
+          lost.every((token) => apart.foreign.has(token)) &&
+          strip(line, new Set(added)) === strip(baseLine, new Set(lost));
+        if (!explained) differ(line, baseLine);
+        ours += 1;
+        theirs += 1;
+      } else {
+        differ(line ?? baseLine ?? "");
+        if (line !== undefined) ours += 1;
+        else theirs += 1;
+      }
+    }
     return { left, outcomes };
   };
 
+  const callToken = (answer: ToolAnswer): string | undefined => {
+    const event = scenario.events[answer.call - 1];
+    if (event?.kind === "unsubscribe") return "U";
+    if (event?.kind !== "subscribe") return undefined;
+    return event.topic === "O" ? `agent(${other(answer.session)})` : (event.topic ?? "U");
+  };
+  const listOf = (answer: ToolAnswer, field: string | undefined): string[] => {
+    const value =
+      field === undefined ? undefined : (answer.details as Record<string, unknown>)[field];
+    return Array.isArray(value) ? value.map(String) : [];
+  };
+  const carriedAnswer = (mine: ToolAnswer, base: ToolAnswer): boolean => {
+    const move = CARRIED_ANSWER[mine.tool];
+    if (move === undefined || mine.error !== base.error) return false;
+    const [carried, anew] = move;
+    const apart = carriedApart(mine.session, moments[mine.call]?.visitStart ?? 0, mine.call);
+    const moved = new Set<string>();
+    for (const [carrier, other, by] of [
+      [base, mine, apart.foreign],
+      [mine, base, apart.restored],
+    ] as const) {
+      for (const token of listOf(carrier, carried)) {
+        if (listOf(other, carried).includes(token)) continue;
+        const answeredAnew =
+          anew === undefined ||
+          (listOf(other, anew).includes(token) && !listOf(carrier, anew).includes(token));
+        if (!by.has(subjectOf(token)) || !answeredAnew) return false;
+        moved.add(token);
+      }
+    }
+    if (moved.size === 0) return false;
+    const rest = (answer: ToolAnswer): string =>
+      JSON.stringify({
+        text: strip(answer.text, moved),
+        details: Object.fromEntries(
+          Object.entries(answer.details as Record<string, unknown>).map(([key, value]) => [
+            key,
+            Array.isArray(value) ? value.filter((each) => !moved.has(each)) : value,
+          ])
+        ),
+      });
+    return rest(mine) === rest(base);
+  };
+  const keyOf = (answer: ToolAnswer): string => `${answer.tool}@${answer.call}`;
+
+  const takenAnswers: string[] = [];
   for (let at = 0; at < Math.max(head.length, main.length); at += 1) {
     const ours = head[at];
     const theirs = main[at];
@@ -712,21 +849,23 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
       unexplainedFound.push({
         at,
         event: ours?.event ?? theirs?.event ?? "",
-        field: "registered",
+        field: "requests",
         head: ours,
         main: theirs,
       });
       continue;
     }
     const session = moment.active;
-    const report = (field: Difference["field"], outcomes: readonly string[], left: boolean) => {
-      const difference = {
-        at,
-        event: ours.event,
-        field,
-        head: ours[field as keyof Step],
-        main: theirs[field as keyof Step],
-      };
+    const report = (
+      field: Difference["field"],
+      outcomes: readonly string[],
+      left: boolean,
+      [headValue, mainValue]: readonly [unknown, unknown] = [
+        ours[field as keyof Step],
+        theirs[field as keyof Step],
+      ]
+    ) => {
+      const difference = { at, event: ours.event, field, head: headValue, main: mainValue };
       if (left) unexplainedFound.push(difference);
       for (const outcome of new Set(outcomes)) named.push({ ...difference, outcome });
     };
@@ -734,10 +873,13 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
     const previous = moments[at - 1] ?? moment;
     const foreignHere = (who: string, token: string): boolean =>
       foreign(who, token, moment) || foreign(who, token, previous);
-    const ourUnsubscribed = ours.unsubscribed.map(lineOf);
-    const lastRegistered = (who: string): string[] | undefined => {
+    const ourRequests = ours.listener.map(requestOf);
+    const theirAll = theirs.listener.map(requestOf);
+    const lastRegistered = (who: string): readonly string[] | undefined => {
       for (let back = at - 1; back >= 0; back -= 1) {
-        const found = head[back]?.registered.map(lineOf).findLast((line) => line.session === who);
+        const found = (head[back]?.listener ?? [])
+          .map(requestOf)
+          .findLast((request) => request.kind === "register" && request.session === who);
         if (found !== undefined) return found.tokens;
       }
       return undefined;
@@ -746,147 +888,119 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
       JSON.stringify(tokens.filter((token) => !foreignHere(who, token)));
     const owed = new Map<string, number>();
     const owe = (who: string, change: number) => owed.set(who, (owed.get(who) ?? 0) + change);
-    const takenBack = { registered: new Set<number>(), unsubscribed: new Set<number>() };
-    const sent = { register: 0, unsubscribe: 0 };
-    for (const entry of theirs.listener) {
-      const [kind = "", rest = ""] = entry.split(/ (.*)/s);
-      if (kind === "unsubscribe") {
-        const line = lineOf(rest);
+    const takenBack = new Set<number>();
+    theirAll.forEach((request, index) => {
+      const line = `${request.session}: ${request.tokens.join(" ")}`;
+      if (request.kind === "unsubscribe") {
         if (
-          line.tokens.length > 0 &&
-          line.tokens.every((token) => foreignHere(line.session, token)) &&
-          !ourUnsubscribed.some(
+          request.tokens.length > 0 &&
+          request.tokens.every((token) => foreignHere(request.session, token)) &&
+          !ourRequests.some(
             (each) =>
-              each.session === line.session &&
-              line.tokens.every((token) => each.tokens.includes(token))
+              each.kind === "unsubscribe" &&
+              each.session === request.session &&
+              request.tokens.every((token) => each.tokens.includes(token))
           )
         ) {
-          takenBack.unsubscribed.add(sent.unsubscribe);
-          owe(line.session, 1);
+          takenBack.add(index);
+          owe(request.session, 1);
         }
-        sent.unsubscribe += 1;
-      } else if (kind === "answer") {
-        const [text = "", answer = ""] = rest.split(" = ");
-        const line = lineOf(text);
-        const refusedToken = answer.startsWith("403") ? answer.slice(3) : undefined;
+      } else if (request.kind === "answer") {
+        const taken = takenAnswers.indexOf(line);
+        if (taken !== -1) {
+          takenAnswers.splice(taken, 1);
+          takenBack.add(index);
+          return;
+        }
+        const refusedToken = request.answer?.startsWith("403")
+          ? request.answer.slice(3)
+          : undefined;
         if (
           refusedToken !== undefined &&
-          line.tokens.includes(refusedToken) &&
-          foreignHere(line.session, refusedToken) &&
-          !ours.listener.includes(entry)
+          request.tokens.includes(refusedToken) &&
+          foreignHere(request.session, refusedToken) &&
+          !ours.listener.includes(request.entry)
         ) {
-          owe(line.session, 1);
+          owe(request.session, 1);
         }
-      } else if (kind === "register") {
-        const line = lineOf(rest);
-        const before = lastRegistered(line.session);
+      } else if (request.kind === "register") {
+        const before = lastRegistered(request.session);
         if (
-          (owed.get(line.session) ?? 0) > 0 &&
+          (owed.get(request.session) ?? 0) > 0 &&
           before !== undefined &&
-          kept(line.session, line.tokens) === kept(line.session, before)
+          kept(request.session, request.tokens) === kept(request.session, before)
         ) {
-          takenBack.registered.add(sent.register);
-          owe(line.session, -1);
+          takenBack.add(index);
+          owe(request.session, -1);
+          takenAnswers.push(line);
         }
-        sent.register += 1;
       }
-    }
-    const theirUnsubscribed = theirs.unsubscribed
-      .map(lineOf)
-      .filter((_, index) => !takenBack.unsubscribed.has(index));
-    const theirRegistered = theirs.registered
-      .map(lineOf)
-      .filter((_, index) => !takenBack.registered.has(index));
-    const sends = {
-      registered: [ours.registered.map(lineOf), theirRegistered],
-      unsubscribed: [ourUnsubscribed, theirUnsubscribed],
-    } as const;
-    for (const field of ["registered", "unsubscribed"] as const) {
-      const [mine, base] = sends[field];
-      if (mine.length !== base.length) {
-        report(field, [], true);
-        continue;
-      }
+    });
+    const theirRequests = theirAll.filter((_, index) => !takenBack.has(index));
+    {
       const outcomes: string[] = [];
-      let left = false;
-      mine.forEach((line, index) => {
-        const baseLine = base[index];
-        if (baseLine === undefined || baseLine.session !== line.session) {
+      let left = ourRequests.length !== theirRequests.length;
+      const own = (fate: ToolFate) => fate.state !== "not" || fate.via !== undefined;
+      ourRequests.forEach((request, index) => {
+        const base = theirRequests[index];
+        if (base === undefined || request.entry === base.entry) return;
+        if (
+          request.kind !== base.kind ||
+          request.session !== base.session ||
+          request.answer !== base.answer ||
+          request.kind === "claim" ||
+          request.kind === "claimed"
+        ) {
           left = true;
           return;
         }
-        const judged = judgeTokens(line.session, line.tokens, baseLine.tokens, moment);
+        const judged = judgeTokens(request.session, request.tokens, base.tokens, moment);
         outcomes.push(...judged.outcomes);
         const spared = (token: string) => {
           const subject = subjectOf(token.slice(1));
-          const own = (fate: ToolFate) => fate.state !== "not" || fate.via !== undefined;
           return (
-            field === "unsubscribed" &&
+            request.kind === "unsubscribe" &&
             token.startsWith("+") &&
             OWN_TOPIC.test(subject) &&
-            !own(moment.tool(line.session, subject)) &&
-            own(moment.tool(other(line.session), subject))
+            !own(moment.tool(request.session, subject)) &&
+            own(moment.tool(other(request.session), subject))
           );
         };
         if (judged.left.some((token) => !spared(token))) left = true;
       });
-      if (left || outcomes.length > 0) report(field, outcomes, left);
-    }
-
-    if (JSON.stringify(ours.claimed) !== JSON.stringify(theirs.claimed))
-      report("claimed", [], true);
-
-    const answered = judgeLines(
-      session,
-      [...ours.answered].sort(),
-      [...theirs.answered].sort(),
-      moment
-    );
-    if (answered.left || answered.outcomes.length > 0) {
-      const differing = [
-        ...ours.answered.filter((line) => !theirs.answered.includes(line)),
-        ...theirs.answered.filter((line) => !ours.answered.includes(line)),
-      ];
-      const toolsOnly = differing.every((line) => /^(subscribe|unsubscribe)/.test(line));
-      const lastSwitch = scenario.events
-        .slice(0, at)
-        .findLastIndex((each) => each.kind === "switch");
-      const carriedByMain = main.slice(lastSwitch + 1, at).flatMap((step, offset) => {
-        const back = lastSwitch + 1 + offset;
-        return step.follows.filter(
-          (token) =>
-            !(head[back]?.follows ?? []).includes(token) &&
-            foreign(session, token, moments[back] ?? moment)
-        );
-      });
-      const aboutCarried = differing
-        .flatMap(textTokens)
-        .some((token) => carriedByMain.includes(token));
-      const outstanding = (["subscribe", "unsubscribe"] as const).some((kind) => {
-        const made = scenario.events
-          .slice(0, Math.max(lastSwitch, 0))
-          .filter((each) => each.kind === kind).length;
-        const pattern = new RegExp(`^${kind}( threw)?:`);
-        const answeredBy = (steps: readonly Step[]) =>
-          steps
-            .slice(0, at)
-            .flatMap((step) => step.answered)
-            .filter((line) => pattern.test(line)).length;
-        return Math.min(answeredBy(head), answeredBy(main)) < made;
-      });
-      if (!(toolsOnly && aboutCarried)) {
-        if (toolsOnly && outstanding && moment.leftOutcome !== undefined) {
-          report("answered", [moment.leftOutcome], false);
-        } else if (toolsOnly && moment.undecidedNow.length > 0) {
-          report("answered", moment.undecidedNow, false);
-        } else {
-          report("answered", answered.outcomes, answered.left);
-        }
+      if (left || outcomes.length > 0) {
+        report("requests", outcomes, left, [ours.listener, theirs.listener]);
       }
     }
 
+    {
+      const outcomes: string[] = [];
+      let left = false;
+      const differ = (answer: ToolAnswer): void => {
+        const token = callToken(answer);
+        const outcome = token === undefined ? undefined : outcomeOf(answer.session, token, moment);
+        if (outcome !== undefined) outcomes.push(outcome);
+        else left = true;
+      };
+      const ourKeys = ours.answered.map(keyOf);
+      const theirKeys = theirs.answered.map(keyOf);
+      for (const answer of ours.answered) {
+        const base = theirs.answered.find((each) => keyOf(each) === keyOf(answer));
+        if (base === undefined) differ(answer);
+        else if (JSON.stringify(answer) !== JSON.stringify(base) && !carriedAnswer(answer, base)) {
+          differ(answer);
+        }
+      }
+      for (const base of theirs.answered) if (!ourKeys.includes(keyOf(base))) differ(base);
+      const inBoth = (keys: readonly string[], others: readonly string[]) =>
+        JSON.stringify(keys.filter((key) => others.includes(key)));
+      if (inBoth(ourKeys, theirKeys) !== inBoth(theirKeys, ourKeys)) left = true;
+      if (left || outcomes.length > 0) report("answered", outcomes, left);
+    }
+
+    const apart = carriedApart(session, moment.visitStart, at);
     for (const field of ["noted", "notices"] as const) {
-      const judged = judgeLines(session, ours[field], theirs[field], moment);
+      const judged = judgeLines(session, ours[field], theirs[field], moment, apart);
       if (judged.left || judged.outcomes.length > 0) report(field, judged.outcomes, judged.left);
     }
 
@@ -911,7 +1025,7 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
         mine.shown !== base.shown &&
         skippedSide.replies.includes("done") &&
         shownSide.replies.some((reply) => reply === "received" || reply === "done") &&
-        (base.shown ? foreign(session, topic, moment) : restored(session, topic, moment));
+        (base.shown ? apart.foreign : apart.restored).has(topic);
       if (!excused) report("frame", outcome === undefined ? [] : [outcome], outcome === undefined);
     }
 
@@ -923,27 +1037,37 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
     if (at === head.length - 1 && (!ours.settled || !theirs.settled)) report("settled", [], true);
 
     if (moment.returned) {
-      const registeredBy = (step: Step): string[] =>
-        step.registered
-          .map(lineOf)
-          .flatMap((line) => (line.session === session ? line.tokens : []));
-      for (const [kind, mine, base] of [
-        ["follows", ours.follows, theirs.follows],
-        ["registered", registeredBy(ours), registeredBy(theirs)],
-      ] as const) {
-        const missing = [...new Set(base)].filter(
-          (token) => !mine.includes(token) && !foreign(session, token, moment)
+      const missing = theirs.follows.filter(
+        (token) => !ours.follows.includes(token) && !foreign(session, token, moment)
+      );
+      if (missing.length > 0) {
+        unexplainedFound.push({
+          at,
+          event: ours.event,
+          field: "carried",
+          head: { follows: ours.follows },
+          main: { follows: missing },
+        });
+      }
+      const registrationsOf = (requests: readonly Request[]) =>
+        requests
+          .filter((request) => request.kind === "register" && request.session === session)
+          .map((request) => request.tokens);
+      const mine = registrationsOf(ourRequests);
+      registrationsOf(theirRequests).forEach((tokens, index) => {
+        const lost = tokens.filter(
+          (token) => !(mine[index] ?? []).includes(token) && !foreign(session, token, moment)
         );
-        if (missing.length > 0) {
+        if (lost.length > 0) {
           unexplainedFound.push({
             at,
             event: ours.event,
             field: "carried",
-            head: { [kind]: [...new Set(mine)].sort() },
-            main: { [kind]: missing },
+            head: { registration: index, tokens: mine[index] ?? [] },
+            main: { registration: index, missing: lost },
           });
         }
-      }
+      });
     }
   }
   return { unexplained: unexplainedFound, named, refused };
@@ -1041,9 +1165,6 @@ async function observe(entry: string, query: string, scenario: Scenario): Promis
   const begin = (event: string): Step => {
     const step: Step = {
       event,
-      registered: [],
-      unsubscribed: [],
-      claimed: [],
       listener: [],
       answered: [],
       noted: [],
@@ -1164,7 +1285,6 @@ async function observe(entry: string, query: string, scenario: Scenario): Promis
       const session = String(body.session_id);
       const topics: string[] = Array.isArray(body.topics) ? body.topics : [];
       const line = `${plain(session)}: ${topics.map(plain).sort().join(" ")}`;
-      step.registered.push(line);
       step.listener.push(`register ${line}`);
       const retry = retries.get(session)?.shift();
       if (retry !== undefined)
@@ -1180,7 +1300,6 @@ async function observe(entry: string, query: string, scenario: Scenario): Promis
       const session = String(body.session_id);
       const topics: string[] = Array.isArray(body.topics) ? body.topics : [];
       const line = `${plain(session)}: ${topics.map(plain).sort().join(" ")}`;
-      step.unsubscribed.push(line);
       step.listener.push(`unsubscribe ${line}`);
       for (const topic of topics) {
         rows.get(session)?.delete(topic);
@@ -1193,7 +1312,6 @@ async function observe(entry: string, query: string, scenario: Scenario): Promis
     if (path === "/v1/roles/set" || path === "/v1/roles/set-if-holder") {
       const session = String(body.session_id);
       const role = String(body.role);
-      step.claimed.push(`${plain(session)} claims ${plain(role)}`);
       step.listener.push(`claim ${plain(session)} ${plain(role)}`);
       let chosen = claimMode;
       if (parkClaim) {
@@ -1310,20 +1428,30 @@ async function observe(entry: string, query: string, scenario: Scenario): Promis
       },
     } as unknown as PiApi);
     const started = natsState.statusReaders.length;
-    const act = (what: string, running: Promise<unknown> | undefined): void => {
+    const act = (tool: string, running: Promise<unknown> | undefined): void => {
+      const call = steps.length - 1;
+      const session = plain(host);
       void Promise.resolve(running).then(
         (result) => {
           const told = result as ToolResult | undefined;
-          if (told?.content !== undefined) {
-            step.answered.push(
-              plain(`${what}: ${told.content.map((each) => each.text).join(" | ")}`)
-            );
-          }
+          if (told?.content === undefined) return;
+          step.answered.push({
+            tool,
+            call,
+            session,
+            text: plain(told.content.map((each) => each.text).join(" | ")),
+            details: JSON.parse(plain(JSON.stringify(told.details ?? {}))),
+            ...(told.isError === true ? { error: "isError" as const } : {}),
+          });
         },
         (error: unknown) =>
-          step.answered.push(
-            plain(`${what} threw: ${error instanceof Error ? error.message : String(error)}`)
-          )
+          step.answered.push({
+            tool,
+            call,
+            session,
+            text: plain(error instanceof Error ? error.message : String(error)),
+            error: "threw",
+          })
       );
     };
     const tool = (name: string, parameters: Record<string, unknown>): Promise<ToolResult> => {
@@ -1452,19 +1580,30 @@ async function observe(entry: string, query: string, scenario: Scenario): Promis
         case "childRemoval": {
           const relay = resolveSubagentTopicRelay(`/tmp/${host}/Scout.jsonl`, "ses_child");
           if (relay === undefined) {
-            step.answered.push(`${event.kind}: no relay`);
+            step.answered.push({
+              tool: event.kind,
+              call: steps.length - 1,
+              session: plain(host),
+              text: "no relay",
+            });
             break;
           }
           const known = children.get(host);
           if (event.kind === "childRemoval") {
             if (known === undefined) {
-              step.answered.push("childRemoval: no child");
+              step.answered.push({
+                tool: "childRemoval",
+                call: steps.length - 1,
+                session: plain(host),
+                text: "no child",
+              });
               break;
             }
             act(
               "childRemoval",
               relay.unsubscribe(known, [TOPICS[event.topic]]).then((removed) => ({
-                content: [{ type: "text", text: `removed [${removed.map(plain).join(",")}]` }],
+                content: [{ type: "text", text: `removed [${removed.join(",")}]` }],
+                details: { removed },
               }))
             );
             break;
@@ -1473,8 +1612,9 @@ async function observe(entry: string, query: string, scenario: Scenario): Promis
           children.set(host, target);
           act(
             "child",
-            relay.subscribe(target, [TOPICS[event.topic]]).then((answered) => ({
-              content: [{ type: "text", text: `refused [${answered.refused.join(",")}]` }],
+            relay.subscribe(target, [TOPICS[event.topic]]).then(({ added, already, refused }) => ({
+              content: [{ type: "text", text: `refused [${refused.join(",")}]` }],
+              details: { added, already, refused },
             }))
           );
           break;

@@ -6,6 +6,7 @@ import {
   OUTCOMES,
   type Scenario,
   type Step,
+  type ToolAnswer,
   unexplained,
   useRoleDifferential,
 } from "../test/role-differential";
@@ -195,6 +196,66 @@ const REVIEWED: readonly (readonly [string, Scenario])[] = [
     "17, the left session's tool follow of a peer's agent subject across a return",
     PEER_ACROSS_RETURN,
   ],
+  [
+    "18, a return to a session that follows T, whose row read is held, after the other session's hold of a role naming T ends",
+    {
+      start: "plain",
+      bRole: false,
+      events: [
+        { kind: "subscribe", topic: "T" },
+        { kind: "switch", reason: "new" },
+        { kind: "subscribe", topic: "T" },
+        { kind: "claim", role: "R" },
+        { kind: "claimed", answer: "grant" },
+        { kind: "reads", interest: "held", holder: "known" },
+        { kind: "switch", reason: "resume" },
+        { kind: "hold" },
+        { kind: "frame", topic: "T", stored: "before" },
+      ],
+    },
+  ],
+  [
+    "19, a return to a session that subscribed a role-named T while its opening row read was held",
+    {
+      start: "plain",
+      bRole: false,
+      events: [
+        { kind: "reads", interest: "held", holder: "known" },
+        { kind: "switch", reason: "new" },
+        { kind: "subscribe", topic: "T" },
+        { kind: "reads", interest: "known", holder: "known" },
+        { kind: "switch", reason: "resume" },
+        { kind: "switch", reason: "resume" },
+      ],
+    },
+  ],
+  [
+    "20, a return to an unheld opening whose T the listener removed, with the holder read failing",
+    {
+      start: "opened",
+      bRole: false,
+      events: [
+        { kind: "removal", topic: "T" },
+        { kind: "reads", interest: "held", holder: "known" },
+        { kind: "switch", reason: "new" },
+        { kind: "switch", reason: "resume" },
+        { kind: "reads", interest: "known", holder: "unknown" },
+      ],
+    },
+  ],
+  [
+    "21, a subscribe of the session's own U while its return's row read is held",
+    {
+      start: "own",
+      bRole: false,
+      events: [
+        { kind: "switch", reason: "new" },
+        { kind: "reads", interest: "held", holder: "known" },
+        { kind: "switch", reason: "resume" },
+        { kind: "subscribe", topic: "U" },
+      ],
+    },
+  ],
 ];
 
 describe("this build's role half against main's", () => {
@@ -208,7 +269,10 @@ describe("this build's role half against main's", () => {
   );
 });
 
-const distinct = (registered: readonly string[]) => [...new Set(registered)];
+const registrations = (step: Step | undefined) =>
+  (step?.listener ?? [])
+    .filter((entry) => entry.startsWith("register "))
+    .map((entry) => entry.slice("register ".length));
 
 const FIXED: readonly (readonly [
   string,
@@ -219,7 +283,7 @@ const FIXED: readonly (readonly [
   [
     "a server's removal of a topic only the role follows keeps it out of the session's next registration",
     { start: "clock", bRole: false, events: [{ kind: "removal", topic: "T" }] },
-    (steps) => ({ registered: distinct(steps[1]?.registered ?? []), follows: steps[1]?.follows }),
+    (steps) => ({ registered: registrations(steps[1]), follows: steps[1]?.follows }),
     { registered: ["A: agent(A)"], follows: ["agent(A)"] },
   ],
   [
@@ -231,8 +295,8 @@ const FIXED: readonly (readonly [
   [
     "a move with no session event to a session that records another role carries that role's opening from its first registration",
     { start: "holds", bRole: true, events: [{ kind: "switch", reason: "none" }] },
-    (steps) => distinct(steps[1]?.registered ?? []),
-    ["B: T V agent(B)"],
+    (steps) => registrations(steps[1]),
+    ["B: T V agent(B)", "B: T V agent(B)"],
   ],
   [
     "a child started before a frame of a role topic, stored since the session file's clock, leaves the frame to the parent",
@@ -328,16 +392,27 @@ const changed = (steps: readonly Step[], change: (copy: Step[]) => void): Step[]
 const reported = (found: readonly Difference[]) => [
   ...new Set(found.map(({ at, field }) => `${at} ${field}`)),
 ];
-const without = (token: string) => (line: string) =>
-  line
-    .split(" ")
-    .filter((each) => each !== token)
-    .join(" ");
+const without = (token: string) => (entry: string) =>
+  /^(register|answer) /.test(entry)
+    ? entry
+        .split(" ")
+        .filter((each) => each !== token)
+        .join(" ")
+    : entry;
 const dropFrom = (steps: Step[], from: number, token: string, to = steps.length - 1): void => {
   for (const step of steps.slice(from, to + 1)) {
-    step.registered.splice(0, Infinity, ...step.registered.map(without(token)));
+    step.listener.splice(0, Infinity, ...step.listener.map(without(token)));
     step.follows = step.follows.filter((each) => each !== token);
   }
+};
+const answerOf = (
+  step: Step | undefined,
+  tool: string,
+  change: (answer: ToolAnswer) => ToolAnswer
+): void => {
+  const at = step?.answered.findIndex((each) => each.tool === tool) ?? -1;
+  const answer = step?.answered[at];
+  if (answer !== undefined) step?.answered.splice(at, 1, change(answer));
 };
 
 const NEVER_SENT: Scenario = {
@@ -361,6 +436,42 @@ const UNSUBSCRIBED_AWAY: Scenario = {
     { kind: "frame", topic: "U", stored: "now" },
   ],
 };
+const OWN_UNSUBSCRIBED: Scenario = {
+  start: "own",
+  bRole: false,
+  events: [{ kind: "unsubscribe" }],
+};
+const TWO_EQUAL_REGISTRATIONS: Scenario = {
+  start: "own",
+  bRole: false,
+  sharedT: false,
+  events: [
+    { kind: "hold" },
+    { kind: "switch", reason: "new" },
+    { kind: "subscribe" },
+    { kind: "answer", answer: "403T" },
+  ],
+};
+const SUBSCRIBED: Scenario = { start: "plain", bRole: false, events: [{ kind: "subscribe" }] };
+const SUBSCRIBED_AT_B: Scenario = {
+  start: "own",
+  bRole: true,
+  events: [{ kind: "switch", reason: "new" }, { kind: "subscribe" }],
+};
+const subscribedAnew =
+  (warning?: string) =>
+  (steps: Step[]): void => {
+    dropFrom(steps, 1, "U", 1);
+    answerOf(steps[2], "subscribe", (answer) => ({
+      ...answer,
+      text: warning === undefined ? "Subscribed: U" : `Subscribed: U\nWarnings: ${warning}`,
+      details: {
+        added: ["U"],
+        already: [],
+        ...(warning === undefined ? {} : { warnings: [warning] }),
+      },
+    }));
+  };
 
 const JUDGED: readonly (readonly [
   string,
@@ -374,7 +485,7 @@ const JUDGED: readonly (readonly [
     OWN_ACROSS_RETURN,
     "head",
     (steps) => dropFrom(steps, 2, "U", 2),
-    { reported: ["2 registered", "2 follows", "2 carried"], named: [] },
+    { reported: ["2 requests", "2 follows", "2 carried"], named: [] },
   ],
   [
     "a return's follows that lose the session's own U are reported",
@@ -403,7 +514,7 @@ const JUDGED: readonly (readonly [
     OWN_ACROSS_RETURN,
     "main",
     (steps) => dropFrom(steps, 1, "U", 1),
-    { reported: ["1 registered", "1 follows"], named: [] },
+    { reported: ["1 requests", "1 follows"], named: [] },
   ],
   [
     "B carrying none of A's U where main's B carries it is f09d4197's class",
@@ -433,7 +544,7 @@ const JUDGED: readonly (readonly [
       if (frame !== undefined) frame.frame = "not shown, received,done";
     },
     {
-      reported: ["1 registered", "1 follows", "2 follows", "2 frame", "3 follows"],
+      reported: ["1 requests", "1 follows", "2 follows", "2 frame", "3 follows"],
       named: [],
     },
   ],
@@ -456,9 +567,14 @@ const JUDGED: readonly (readonly [
     HELD_RECONNECT,
     "head",
     (steps) => {
-      steps[1]?.registered.splice(0);
+      const step = steps[1];
+      step?.listener.splice(
+        0,
+        Infinity,
+        ...step.listener.filter((entry) => !/^(register|answer) /.test(entry))
+      );
     },
-    { reported: ["1 registered"], named: [] },
+    { reported: ["1 requests"], named: [] },
   ],
   [
     "a sequence that ends with a request still held is reported",
@@ -478,15 +594,85 @@ const JUDGED: readonly (readonly [
     "head",
     (steps) => {
       for (const step of steps.slice(5)) {
-        step.registered.splice(
+        step.listener.splice(
           0,
           Infinity,
-          ...step.registered.map((line) => line.replace("A: ", "A: U "))
+          ...step.listener.map((entry) => entry.replace(/^(register|answer) A: /, "$1 A: U "))
         );
         step.follows = ["U", ...step.follows];
       }
     },
     { reported: [], named: [OUTCOMES.neverSent] },
+  ],
+  [
+    "the reversed-send control: main's own unsubscribe and the registration after it, sent in the other order, are reported",
+    OWN_UNSUBSCRIBED,
+    "head",
+    (steps) => {
+      const listener = steps[1]?.listener ?? [];
+      const [unsubscribe] = listener.splice(
+        listener.findIndex((entry) => entry.startsWith("unsubscribe ")),
+        1
+      );
+      if (unsubscribe !== undefined) listener.push(unsubscribe);
+    },
+    { reported: ["1 requests"], named: [] },
+  ],
+  [
+    "the one-send-missing control: main's own step with one of its two equal registrations left out is reported",
+    TWO_EQUAL_REGISTRATIONS,
+    "head",
+    (steps) => {
+      const listener = steps[4]?.listener ?? [];
+      const at = listener.lastIndexOf("register B: U agent(B)");
+      if (at !== -1) listener.splice(at, 2);
+    },
+    { reported: ["4 requests"], named: [] },
+  ],
+  [
+    "a subscribe answer whose details differ from main's while its text does not is reported",
+    SUBSCRIBED,
+    "head",
+    (steps) =>
+      answerOf(steps[1], "subscribe", (answer) => ({
+        ...answer,
+        details: { ...(answer.details as object), already: ["U"] },
+      })),
+    { reported: ["1 answered"], named: [] },
+  ],
+  [
+    "a refusal notice of the session's own U at its return, where both builds carry U, is reported",
+    OWN_ACROSS_RETURN,
+    "head",
+    (steps) => {
+      steps[2]?.notices.push("handed: Envoy topics refused: U");
+    },
+    { reported: ["2 notices"], named: [] },
+  ],
+  [
+    "a subscribe that adds the U main's B carried from A, and answers only that, is f09d4197's class",
+    SUBSCRIBED_AT_B,
+    "head",
+    subscribedAnew(),
+    { reported: [], named: [] },
+  ],
+  [
+    "a subscribe that adds the U main's B carried from A and answers a warning main's did not is reported",
+    SUBSCRIBED_AT_B,
+    "head",
+    subscribedAnew("x"),
+    { reported: ["2 answered"], named: [] },
+  ],
+  [
+    "a return's first registration without the session's own U is reported though a later one in its step carries U",
+    OWN_ACROSS_RETURN,
+    "head",
+    (steps) => {
+      const listener = steps[2]?.listener ?? [];
+      const at = listener.findIndex((entry) => entry.startsWith("register A: "));
+      if (at !== -1) listener.splice(at, 0, "register A: agent(A)", "answer A: agent(A) = 200");
+    },
+    { reported: ["2 requests", "2 carried"], named: [] },
   ],
 ];
 
@@ -511,7 +697,7 @@ describe("the comparison judges a build that differs from main's as f09d4197's c
       const steps = await seen("main", QUEUED_RECONNECT);
       expect({
         held: steps.map((step) => step.held),
-        drained: steps.at(-1)?.registered,
+        drained: registrations(steps.at(-1)),
         settled: steps.at(-1)?.settled,
       }).toEqual({
         held: [[], [], ["registration"], ["registration"], []],
