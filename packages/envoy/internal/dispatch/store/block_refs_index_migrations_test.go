@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,14 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const (
-	blockRefsSourceIndex     = 20261120222732
-	dropBlockRefsTargetIndex = 20261120222733
-)
+const dropBlockRefsTargetIndex = 20261120222733
 
 const blockRefsDropBound = 120 * time.Second
 
-const blockRefsReaderHold = 30 * time.Second
+const blockRefsReaderHold = 22 * time.Second
 
 type blockRefsDropWait struct {
 	PID    uint32
@@ -39,8 +37,21 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 	if blockRefsReaderHold >= blockRefsDropBound {
 		t.Fatalf("the reader commits once the drop has waited %s, which the drop's own lock_timeout of %s does not outlast, so that lock_timeout would end the wait and fail a drop that is right", blockRefsReaderHold, blockRefsDropBound)
 	}
-	ctx := context.Background()
-	store := openMigratedTestStore(t, blockRefsSourceIndex)
+	ctx := t.Context()
+	store := openEmptyTestStore(t)
+	if _, err := store.Pool.Exec(ctx, `
+		create table block_refs (artifact_id uuid not null, to_kind text not null, to_id text not null);
+		create index block_refs_to on block_refs (to_kind, to_id);
+		create index block_refs_to_source on block_refs (to_kind, to_id, ((artifact_id)::text));
+	`); err != nil {
+		t.Fatalf("create the block_refs indexes: %v", err)
+	}
+	name := fmt.Sprintf("migrations/%d_drop_block_refs_to.up.sql", dropBlockRefsTargetIndex)
+	sql, err := migrationFiles.ReadFile(name)
+	if err != nil {
+		t.Fatalf("read the shipped index drop: %v", err)
+	}
+	set := fstest.MapFS{name: {Data: sql}}
 	fake := underLocking(store, shortLockTimeout)
 	reader, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {
@@ -57,7 +68,7 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 	}
 
 	migrated := make(chan error, 1)
-	go func() { migrated <- store.Migrate(context.Background()) }()
+	go func() { migrated <- store.MigrateSet(ctx, set) }()
 	pausing := func(now time.Time, pending []time.Time) bool {
 		return slices.ContainsFunc(pending, now.Add(retryPause(1)).Equal)
 	}
@@ -74,7 +85,7 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 		}
 		return wait, true
 	}
-	waited := testwait.Until(t, "the drop of block_refs_to to wait for block_refs past the runner's lock_timeout", func() (blockRefsDropWait, bool) {
+	waited := testwait.UntilBeforeAnswer(t, "the drop of block_refs_to to wait for block_refs past the runner's lock_timeout", "store.MigrateSet", migrated, func() (blockRefsDropWait, bool) {
 		if pausing(fake.Now(), fake.Armed()) {
 			t.Fatalf("the runner armed its pause after an attempt that gave up at its own lock_timeout of %s: the drop waited for the reader under the runner's bound, not its own", shortLockTimeout)
 		}
@@ -95,7 +106,7 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 		}
 		select {
 		case err := <-migrated:
-			t.Fatalf("store.Migrate returned %v while the reader still held block_refs, when the drop (pid %d) had waited %s for it at the last reading, short of %s: something ended the drop's wait", err, last.PID, last.Waited, blockRefsReaderHold)
+			t.Fatalf("store.MigrateSet returned %v while the reader still held block_refs, when the drop (pid %d) had waited %s for it at the last reading, short of %s: something ended the drop's wait", err, last.PID, last.Waited, blockRefsReaderHold)
 		default:
 		}
 		if pausing(fake.Now(), fake.Armed()) {
@@ -111,14 +122,14 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 	})
 	select {
 	case err := <-migrated:
-		t.Fatalf("store.Migrate returned %v while the reader still held block_refs, after the drop (pid %d) had waited %s for it: the drop did not wait for the reader", err, held.PID, held.Waited)
+		t.Fatalf("store.MigrateSet returned %v while the reader still held block_refs, after the drop (pid %d) had waited %s for it: the drop did not wait for the reader", err, held.PID, held.Waited)
 	default:
 	}
 	if err := read.Commit(ctx); err != nil {
 		t.Fatalf("commit the reader: %v", err)
 	}
-	if err := receiveMovingPastTheKeyPauses(t, store, fake, "store.Migrate to return once the reader committed", migrated); err != nil {
-		t.Fatalf("store.Migrate with a reader of block_refs held until the drop had waited %s, past the runner's lock_timeout of %s, while its clock passed the drop's own %s: %v", held.Waited, shortLockTimeout, blockRefsDropBound, err)
+	if err := receiveMovingPastTheKeyPauses(t, store, fake, "store.MigrateSet to return once the reader committed", migrated); err != nil {
+		t.Fatalf("store.MigrateSet with a reader of block_refs held until the drop had waited %s, past the runner's lock_timeout of %s, while its clock passed the drop's own %s: %v", held.Waited, shortLockTimeout, blockRefsDropBound, err)
 	}
 	assertDatabaseObjectsAbsent(t, ctx, store.Pool, "select indexname from pg_indexes where schemaname = current_schema()", []string{"block_refs_to"})
 	var recorded bool

@@ -493,7 +493,7 @@ func issueCreateClient(t *testing.T, script, private string, config any, mode st
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + private, "TMPDIR=" + private}
 	cmd.Stdin = bytes.NewReader(raw)
 	procgroup.Prepare(cmd)
-	cmd.WaitDelay = testwait.CleanupShare
+	cmd.WaitDelay = testwait.CleanupShare()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	output, runErr := cmd.Output()

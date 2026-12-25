@@ -64,4 +64,4 @@ Everything it starts goes on any exit, by the exact pid it was started as, and i
 
 ## In CI
 
-`.github/e2e-scripts.json` lists it in `hosted`, so `gh workflow run e2e.yaml --ref <branch> -f script=dispatch-subscriber-reads` runs it on a GitHub-hosted runner, against the job's PostgreSQL service.
+No CI job runs it: run it from a checkout of the commit to test, with `LEGION_TEST_PG_DSN` naming a loopback PostgreSQL server.

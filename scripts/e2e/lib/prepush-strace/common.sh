@@ -49,7 +49,7 @@ ps_setup() {
   ps_end
 
   ps_begin base
-  local recipe=.github/actions/install-strace patch
+  local recipe=bazel/tools/prepush-strace patch
   ps_base_dir=$ps_work/base
   mkdir -p "$ps_base_dir/$recipe" "$ps_base_dir/.github/scripts"
   cp "$root/.github/scripts/ci-tools.sh" "$ps_base_dir/.github/scripts/"
@@ -100,8 +100,8 @@ ps_setup() {
 
 ps_install() {
   local arm=$1 tree=$2 dest=$evidence/recorders/$1 hash
-  printf 'bash %q %q\n' "$tree/.github/actions/install-strace/install.sh" "$dest" >"$evidence/recorders/$arm.command"
-  bash "$tree/.github/actions/install-strace/install.sh" "$dest" >"$evidence/recorders/$arm.stdout" 2>"$evidence/recorders/$arm.log" ||
+  printf 'bash %q %q\n' "$tree/bazel/tools/prepush-strace/install.sh" "$dest" >"$evidence/recorders/$arm.command"
+  bash "$tree/bazel/tools/prepush-strace/install.sh" "$dest" >"$evidence/recorders/$arm.stdout" 2>"$evidence/recorders/$arm.log" ||
     ps_fail "the $arm arm's install.sh failed (recorders/$arm.log)"
   hash=$(sha256sum "$dest/bin/strace") || ps_fail "the $arm arm's install.sh built no bin/strace"
   hash=${hash%% *}
@@ -109,7 +109,7 @@ ps_install() {
     ps_fail "the $arm arm's install.sh printed other lines than its binary's path and SHA-256 (recorders/$arm.stdout)"
   [ -f "$dest/install-identity.json" ] || ps_fail "the $arm arm's install.sh wrote no install-identity.json"
   "$dest/bin/strace" -V >"$evidence/recorders/$arm.version" 2>&1 || ps_fail "the $arm arm's strace -V failed"
-  local installer=$tree/.github/actions/install-strace/install.sh before tampered=$ps_work/tampered-$arm
+  local installer=$tree/bazel/tools/prepush-strace/install.sh before tampered=$ps_work/tampered-$arm
   before=$(stat -c '%d:%i:%s:%Y' "$dest/bin/strace")
   bash "$installer" "$dest" >"$evidence/recorders/$arm.reuse.stdout" 2>"$evidence/recorders/$arm.reuse.log" ||
     ps_fail "the $arm arm's second install.sh run failed (recorders/$arm.reuse.log)"
@@ -137,7 +137,7 @@ ps_install() {
 
 ps_rebuild() {
   local dest=$ps_work/rebuild/prepush-strace hash
-  bash "$root/.github/actions/install-strace/install.sh" "$dest" >"$evidence/recorders/rebuild.stdout" 2>"$evidence/recorders/rebuild.log" ||
+  bash "$root/bazel/tools/prepush-strace/install.sh" "$dest" >"$evidence/recorders/rebuild.stdout" 2>"$evidence/recorders/rebuild.log" ||
     ps_fail "the corrected recipe's second build failed (recorders/rebuild.log)"
   hash=$(sha256sum "$dest/bin/strace") || ps_fail "the corrected recipe's second build made no bin/strace"
   hash=${hash%% *}

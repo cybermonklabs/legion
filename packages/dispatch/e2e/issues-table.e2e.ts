@@ -938,11 +938,15 @@ test("a live insertion above a vertically and horizontally scrolled reader keeps
     const original = await scroller.elementHandle();
     const ancestorRequested = Promise.withResolvers<void>();
     const ancestorReady = Promise.withResolvers<void>();
-    await page.route(`**/api/v1/issues/${parent.key}`, async (route) => {
-      ancestorRequested.resolve();
-      await ancestorReady.promise;
-      await route.continue();
-    });
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${parent.key}`,
+      async (route) => {
+        if (route.request().method() !== "GET") return route.fallback();
+        ancestorRequested.resolve();
+        await ancestorReady.promise;
+        await route.continue();
+      }
+    );
     await scroller.evaluate((element) => {
       element.scrollTop = 1600;
       element.scrollLeft = 600;
@@ -1487,10 +1491,14 @@ test("an unavailable ancestor uses one retry policy per attempt @phone", async (
     const page = await context.newPage();
     await page.setViewportSize({ width: 390, height: 844 });
     let attempts = 0;
-    await page.route(`**/api/v1/issues/${parent.key}`, async (route) => {
-      attempts++;
-      await route.fulfill({ status: 503, json: { error: "Ancestor unavailable" } });
-    });
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${parent.key}`,
+      async (route) => {
+        if (route.request().method() !== "GET") return route.fallback();
+        attempts++;
+        await route.fulfill({ status: 503, json: { error: "Ancestor unavailable" } });
+      }
+    );
     await page.goto("/projects/CORE/issues");
     await expect(page.getByRole("alert")).toContainText("Could not load 1 ancestor");
     expect(attempts).toBe(3);

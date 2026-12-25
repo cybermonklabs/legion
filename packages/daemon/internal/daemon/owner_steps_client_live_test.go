@@ -69,7 +69,7 @@ func (o clientOutcome) String() string {
 
 func heldOlder(outcome clientOutcome, contract int) error {
 	if !outcome.OK {
-		return fmt.Errorf("it %s; the release before's own schema must parse what this daemon serves it", outcome)
+		return fmt.Errorf("it %s; the pinned client's own schema must parse what this daemon serves it", outcome)
 	}
 	var read struct {
 		Issue *struct {
@@ -560,17 +560,25 @@ func (l *ownerStepsClientLive) olderClient() {
 	if !api.ContractOrderStamped() {
 		t.Fatal("the older client requires the daemon's merge-order stamp")
 	}
+	const (
+		pinnedFloorEntry = 20261218082828
+		pinnedContract   = 371
+	)
+	floor, current := api.DaemonAPIFloor(), api.DaemonAPIVersion()
+	if pinnedFloor, ok := api.ContractNumber(pinnedFloorEntry); !ok || floor != pinnedFloor {
+		t.Fatalf("daemon API floor is contract %d, not the pinned floor entry %d; pin dispatch_owner_source in MODULE.bazel to the first main commit containing the new floor entry and update the fixture check", floor, pinnedFloorEntry)
+	}
 	tree := os.Getenv("LEGION_E2E_PREVIOUS_CLIENT")
 	if !filepath.IsAbs(tree) {
 		t.Fatal("LEGION_E2E_PREVIOUS_CLIENT must name the extracted plugin checkout")
 	}
 	printed := l.run(tree, "bash", "scripts/daemon-contract.sh")
 	contract, err := strconv.Atoi(printed)
-	if want := api.DaemonAPIVersion() - 1; err != nil || contract != want {
-		t.Fatalf("pinned client reported contract %q, want the immediately preceding contract %d; refresh owner_client_archive in MODULE.bazel and owner_order.txt", printed, want)
+	if err != nil || contract != pinnedContract || contract < floor || contract >= current {
+		t.Fatalf("pinned client reported contract %q, want contract %d (the first main build at or above floor %d and below daemon contract %d); check dispatch_owner_source in MODULE.bazel", printed, pinnedContract, floor, current)
 	}
 	l.oldTree, l.oldContract = tree, contract
-	l.note("pinned plugin at contract %d, daemon at %d", contract, api.DaemonAPIVersion())
+	l.note("pinned plugin at contract %d, daemon at %d (pod floor %d)", contract, current, floor)
 }
 
 func (l *ownerStepsClientLive) run(dir, name string, args ...string) string {

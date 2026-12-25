@@ -66,10 +66,9 @@ The child-view control stays in kind because it needs the actual plan selection 
 ## Run it
 
 ```sh
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> \
-  -f script=issue-create-scope -f "request_id=$(uuidgen)"
+bash scripts/e2e/issue-create-scope.sh
 ```
 
-The hosted runner builds the named head's worker image and runs all arms in one proof job.
+Run from a Linux host with the prerequisites in the [kind proof](issue-create-production-kind.md), including a worker image built from the commit under test.
 The evidence directory, `ISSUE_CREATE_SCOPE_EVIDENCE_DIR`, keeps the receiver controls and candidate under `receiver/` and the kind proof's trace under `kind/`.
 It must not contain credentials or private keys.

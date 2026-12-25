@@ -217,6 +217,27 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+filegroup(
+    name = "reads_pane_rig",
+    srcs = [
+        "held-port.py",
+        "host-tools.sh",
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+        "nats-server.sh",
+        "pane-rig.sh",
+        "pane-stub.py",
+        "port-file.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+        "run-verdict.sh",
+        "transcript.sh",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
 exports_files(
     [
         "go-tests-passed.sh",
@@ -238,16 +259,6 @@ exports_files(
     ],
 )
 
-exports_files(
-    [
-        "daemon-go-events.jq",
-        "daemon-go-job-envoy.py",
-        "daemon-go-job-run.sh",
-        "daemon-go-skip-report.jq",
-    ],
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
 all_files()
 
 # keep
@@ -265,10 +276,4 @@ exports_files(
 exports_files(
     ["process-tree.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
-)
-
-# keep
-exports_files(
-    ["kind-sandbox.sh"],
-    visibility = ["//.github/scripts:__pkg__"],
 )

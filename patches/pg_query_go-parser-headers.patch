@@ -34,10 +34,10 @@ index 0000000..53a3807
 +        ],
 +        exclude = ["build_cgo.go"],
 +    ),
-+    # A platform with cgo off, as each rules_go platform a release command is cross-built for is
-+    # (.github/scripts/families/release.bzl), compiles none of the package's C, and Bazel finds no
-+    # C toolchain for one that is not the host's: there the library has no cdeps, as rules_go itself
-+    # resolves no C toolchain for it.
++    # The release workflows cross-build with cgo off, so they compile none of this package's C.
++    # Bazel's rules_go does not resolve a C toolchain in that configuration; there must be
++    # no cdeps that need one. Builds with cgo enable the headers through the default branch.
++    # See the cgo_off constraint in the Go toolchain.
 +    cdeps = select({
 +        "@io_bazel_rules_go//go/toolchain:cgo_off": [],
 +        "//conditions:default": [":headers"],

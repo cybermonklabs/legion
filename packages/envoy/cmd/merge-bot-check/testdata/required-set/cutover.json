@@ -9,20 +9,12 @@
         "parameters": {
           "required_status_checks": [
             {
-              "context": "ci-ok",
-              "integration_id": 15368
-            },
-            {
-              "context": "pr-title",
+              "context": "ci",
               "integration_id": 15368
             },
             {
               "context": "Dispatch verification",
               "integration_id": 5341305
-            },
-            {
-              "context": "merge-bot",
-              "integration_id": 5341240
             }
           ],
           "strict_required_status_checks_policy": false
@@ -34,7 +26,9 @@
       {
         "type": "pull_request",
         "parameters": {
-          "allowed_merge_methods": ["squash"],
+          "allowed_merge_methods": [
+            "squash"
+          ],
           "require_code_owner_review": true,
           "required_approving_review_count": 1
         }
@@ -45,8 +39,8 @@
   "ci_workflow": {
     "path": ".github/workflows/ci.yaml",
     "ref": "main",
-    "sha": "958b0a80a9269d65f8d3b693de466e167ca5b95c",
-    "text": "on:\n  pull_request:\n    types: [opened, reopened, synchronize, ready_for_review]\n  merge_group:\n    types: [checks_requested]\n  workflow_dispatch:\njobs:\n  ci-ok:\n    # A condition that names merge_group is not a trigger.\n    if: github.event_name != 'merge_group'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: \"true\""
+    "sha": "6ace826a9acf182dad4e429a32cd415a8f2fb9be",
+    "text": "on:\n  pull_request:\n    types: [opened, reopened, synchronize, ready_for_review]\njobs:\n  ci:\n    # A condition that names merge_group is not a trigger.\n    if: github.event_name != 'merge_group'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: \"true\""
   },
   "main_rules": [
     {
@@ -55,20 +49,12 @@
       "parameters": {
         "required_status_checks": [
           {
-            "context": "ci-ok",
-            "integration_id": 15368
-          },
-          {
-            "context": "pr-title",
+            "context": "ci",
             "integration_id": 15368
           },
           {
             "context": "Dispatch verification",
             "integration_id": 5341305
-          },
-          {
-            "context": "merge-bot",
-            "integration_id": 5341240
           }
         ]
       }

@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -26,17 +27,19 @@ const artifact: Artifact = {
 
 function renderHeader(highlight: boolean) {
   return render(
-    <MemoryRouter>
-      <ArtifactHeader
-        artifact={artifact}
-        highlight={highlight}
-        isClosed={false}
-        showVersionPicker
-        version={undefined}
-      >
-        <p>the document</p>
-      </ArtifactHeader>
-    </MemoryRouter>
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <ArtifactHeader
+          artifact={artifact}
+          highlight={highlight}
+          isClosed={false}
+          showVersionPicker
+          version={undefined}
+        >
+          <p>the document</p>
+        </ArtifactHeader>
+      </MemoryRouter>
+    </QueryClientProvider>
   );
 }
 

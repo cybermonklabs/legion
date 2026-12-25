@@ -942,7 +942,7 @@ test("Shift+L moves before the first card of an offscreen column, not after the 
       requests
         .filter((params) => params.get("status") === "in_progress")
         .map((params) => params.get("limit"))
-    ).toEqual(["1"]);
+    ).toEqual(["50"]);
     act(() => card.focus());
     await user.keyboard("{Shift>}L{/Shift}");
     await waitFor(() =>

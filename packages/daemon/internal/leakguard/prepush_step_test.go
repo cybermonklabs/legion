@@ -1027,7 +1027,7 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			if worktrees := r.worktrees(t, repo); !slices.ContainsFunc(worktrees, func(w string) bool { return strings.HasPrefix(w, hand.scratch+"/") }) {
 				t.Errorf("git worktree list names %q after the push, want the hand run's worktree under %s still there", worktrees, hand.scratch)
 			}
-			if err := os.WriteFile(hand.release, nil, 0o600); err != nil {
+			if err := hand.release.Close(); err != nil {
 				t.Fatal(err)
 			}
 			select {
