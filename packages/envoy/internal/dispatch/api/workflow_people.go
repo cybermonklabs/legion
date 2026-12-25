@@ -52,7 +52,9 @@ func workflowIssueAsks(people workflowstore.WorkflowPeople) []workflowIssueAsk {
 }
 
 func readWorkflowPeopleFor(ctx context.Context, q queryer, issue string, caller model.Actor) (workflowstore.WorkflowPeople, error) {
-	people, err := workflowstore.WorkflowPeopleOf(ctx, q, issue)
+	people, err := workflowstore.WorkflowPeopleOf(ctx, q, issue, func() ([]workflowstore.WorkflowAsk, error) {
+		return workflowAsksOf(ctx, q, issue, nil)
+	})
 	if err != nil {
 		return workflowstore.WorkflowPeople{}, err
 	}
@@ -193,7 +195,7 @@ func (s *server) declareWorkflowWait(writer workflowWaitWriter, input workflowst
 	if writer.status == "done" {
 		return workflowstore.WorkflowWait{}, nil, errorf(apicode.IssueClosed, "a closed issue takes no new wait")
 	}
-	ask, err := workflowstore.ReadWorkflowAsk(ctx, tx, writer.issue, input.AskID)
+	ask, err := readWorkflowAsk(ctx, tx, writer.issue, input.AskID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = askNotFoundV2(input.AskID)
 	}

@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -319,12 +321,37 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	if blocked.Receipt != next {
 		t.Fatalf("retirement answered %+v, want the receipt that already stood: %+v", blocked.Receipt, next)
 	}
+	type downgradeRetirement struct {
+		Receipt receipt `json:"receipt"`
+		Retired bool    `json:"retired"`
+	}
+	downgrade := launchPath(current, 2) + "?downgrade=true"
+	if got := decodeBody[downgradeRetirement](t, wantStatus(t, "downgrade retirement hands back accepted custody",
+		daemon.send(t, http.MethodDelete, downgrade, nil), http.StatusOK)); got.Receipt != next || got.Retired {
+		t.Fatalf("downgrade retirement answered %+v, want the exact accepted receipt", got)
+	}
+	if got := decodeBody[downgradeRetirement](t, wantStatus(t, "an old returned receipt cannot retire a newer accepted one",
+		daemon.send(t, http.MethodDelete, downgrade+"&obsolete_receipt="+returned.ID, nil), http.StatusOK)); got.Receipt != next || got.Retired {
+		t.Fatalf("the older receipt changed the standing accepted receipt: %+v", got)
+	}
+	wantStatus(t, "downgrade retirement refuses forced cancellation",
+		daemon.send(t, http.MethodDelete, downgrade+"&cancel=true", nil), http.StatusBadRequest)
 	applied := next
 	applied.Status = "applied"
 	if got := decodeBody[receipt](t, wantStatus(t, "mark the accepted receipt applied",
 		daemon.send(t, http.MethodPut, runPath(current)+"/report-applications/"+next.ID, nil), http.StatusOK)); got != applied {
 		t.Fatalf("application answered %+v, want %+v", got, applied)
 	}
+	for range 2 {
+		if got := decodeBody[downgradeRetirement](t, wantStatus(t, "downgrade retirement confirms an applied launch is retired",
+			daemon.send(t, http.MethodDelete, downgrade, nil), http.StatusOK)); !got.Retired || got.Receipt.ID != "" {
+			t.Fatalf("downgrade retirement of the applied launch answered %+v", got)
+		}
+	}
+	wantStatus(t, "replay the identical bound launch after confirmed retirement",
+		daemon.send(t, http.MethodPut, launchPath(current, 2), map[string]any{
+			"session": session, "start": 2, "binding_id": latestBinding,
+		}), http.StatusOK)
 	wantStatus(t, "project completion of the run",
 		daemon.send(t, http.MethodPut, stepPath(current), implementerEnd(daemonSessionOf(brokerTestProject), "passed", stepEnd)), http.StatusOK)
 	const replacement = "11111111-1111-4111-8111-111111111111"
@@ -371,14 +398,15 @@ func TestAProjectedReplacementRefusesTheOlderLaunchBeforeBinding(t *testing.T) {
 		name        string
 		first       time.Time
 		replacement time.Time
-		ordinal     bool
+		ordinal     int
 		bind        bool
 	}{
-		{"ordinary start times", stepStart, stepEnd, false, false},
-		{"starts within one microsecond", stepStart.Add(100 * time.Nanosecond), stepStart.Add(200 * time.Nanosecond), false, false},
-		{"year zero starts", time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(0, 1, 2, 0, 0, 0, 0, time.UTC), false, false},
-		{"equal times refuse the lower ordinal report", stepStart, stepStart, true, false},
-		{"equal times bind the later ordinal", stepStart, stepStart, true, true},
+		{"ordinary start times", stepStart, stepEnd, 0, false},
+		{"starts within one microsecond", stepStart.Add(100 * time.Nanosecond), stepStart.Add(200 * time.Nanosecond), 0, false},
+		{"year zero starts", time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(0, 1, 2, 0, 0, 0, 0, time.UTC), 0, false},
+		{"equal times refuse the lower ordinal report", stepStart, stepStart, 2, false},
+		{"equal times bind the later ordinal", stepStart, stepStart, 2, true},
+		{"a duplicate projected ordinal is unresolved", stepStart, stepStart, 1, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			rig := newLegionStatusRig(t)
@@ -395,8 +423,8 @@ func TestAProjectedReplacementRefusesTheOlderLaunchBeforeBinding(t *testing.T) {
 			started := implementerStart(daemonSessionOf(brokerTestProject))
 			first := withFields(started, map[string]any{"started_at": test.first})
 			replacement := withFields(started, map[string]any{"started_at": test.replacement})
-			if test.ordinal {
-				first["start_ordinal"], replacement["start_ordinal"] = 1, 2
+			if test.ordinal > 0 {
+				first["start_ordinal"], replacement["start_ordinal"] = 1, test.ordinal
 			}
 
 			wantStatus(t, "project the first run",
@@ -435,6 +463,245 @@ func TestAProjectedReplacementRefusesTheOlderLaunchBeforeBinding(t *testing.T) {
 			if got := countRows(t, rig.database, `select count(*) from events where issue_key = $1 and type = 'workflow.report.accepted'`, issue); got != 0 {
 				t.Fatalf("published %d acceptance events after refusing the superseded launch", got)
 			}
+		})
+	}
+}
+
+func TestMixedVersionReportAdmissionRequiresProvenStartOrdinals(t *testing.T) {
+	t.Parallel()
+	const low = "11111111-1111-4111-8111-111111111111"
+	const high = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+	for _, ids := range []struct{ name, old, new string }{
+		{"older UUID sorts first", low, high}, {"older UUID sorts last", high, low},
+	} {
+		for _, upgrade := range []bool{true, false} {
+			name := "legacy writer replaces a numbered launch"
+			if upgrade {
+				name = "numbered writer replaces an ended legacy run"
+			}
+			t.Run(name+"/"+ids.name, func(t *testing.T) {
+				rig := newLegionStatusRig(t)
+				issue := rig.issue(t, nil, "", "")
+				daemon := rig.credential(t, legionDaemonToken)
+				worker := newBrokerCaller(t)
+				token := liveNamedToken(worker.jkt)
+				token.Session = "ses-mixed-version-report"
+				rig.broker.Says("mixed-report-worker", token)
+				prefix := "/api/v2/issues/" + issue
+				actor := daemonSessionOf(brokerTestProject)
+				legacy := implementerStart(actor)
+				oldBinding, newBinding := uuid.NewString(), uuid.NewString()
+				project := func(id string, fields map[string]any) {
+					t.Helper()
+					wantStatus(t, "record a projected start", daemon.send(t, http.MethodPut, prefix+"/steps/"+id, withFields(legacy, fields)), http.StatusOK)
+				}
+				bind := func(id, bindingID string, ordinal int) *httptest.ResponseRecorder {
+					return daemon.send(t, http.MethodPut, prefix+"/runs/"+id+"/launches/1", map[string]any{
+						"session": token.Session, "start": ordinal, "binding_id": bindingID,
+					})
+				}
+				if upgrade {
+					project(ids.old, nil)
+					wantStatus(t, "end the older unbound run", daemon.send(t, http.MethodPut,
+						prefix+"/steps/"+ids.old, implementerEnd(actor, "failed", stepEnd)), http.StatusOK)
+					project(ids.new, map[string]any{"start_ordinal": 2})
+					wantStatus(t, "refuse a new bind until the ended predecessor is backfilled", bind(ids.new, newBinding, 2), http.StatusConflict)
+					project(ids.old, map[string]any{"start_ordinal": 1})
+					project(ids.old, nil)
+				} else {
+					project(ids.old, map[string]any{"start_ordinal": 1})
+					wantStatus(t, "bind the original numbered launch", bind(ids.old, oldBinding, 1), http.StatusOK)
+					project(ids.new, nil)
+					firstReport := map[string]any{"launch": 1, "binding_id": oldBinding, "summary": "Stopped work",
+						"commit": "0123456789abcdef0123456789abcdef01234567", "body": `{"summary":"Stopped work"}`}
+					wantStatus(t, "refuse the old report once an unresolved run is projected", rig.serve(worker.presenting(t,
+						http.MethodPut, prefix+"/runs/"+ids.old+"/report", "mixed-report-worker", firstReport)), http.StatusConflict)
+					wantStatus(t, "replay the identical earlier binding despite unresolved currentness", bind(ids.old, oldBinding, 1), http.StatusOK)
+					project(ids.new, map[string]any{"start_ordinal": 2})
+				}
+				if got := countRows(t, rig.database, `select count(*) from workflow_run_reports where issue_key = $1`, issue); got != 0 {
+					t.Fatalf("a refused write stored %d reports", got)
+				}
+				if got := countRows(t, rig.database, `select count(*) from events where issue_key = $1 and type in ('workflow.report.accepted','handoff.recorded')`, issue); got != 0 {
+					t.Fatalf("a refused write stored %d report or handoff events", got)
+				}
+				wantStatus(t, "bind the new run after every ordinal is proven", bind(ids.new, newBinding, 2), http.StatusOK)
+			})
+		}
+	}
+}
+
+func TestReportDowngradeSealsOnlyTheExactAbsentLaunch(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	issue := rig.issue(t, nil, "", "")
+	daemon := rig.credential(t, legionDaemonToken)
+	worker := newBrokerCaller(t)
+	token := liveNamedToken(worker.jkt)
+	token.Session = "ses-report-downgrade"
+	rig.broker.Says("downgrade-worker", token)
+	rig.broker.Says("downgrade-other-daemon", liveDaemonTokenOf(worker.jkt, "OTHER"))
+	wantStatus(t, "authenticate the other project's daemon",
+		rig.serve(worker.presenting(t, http.MethodGet, "/api/v1/whoami", "downgrade-other-daemon", nil)), http.StatusOK)
+	prefix := "/api/v2/issues/" + issue
+	run, neighborRun := uuid.NewString(), uuid.NewString()
+	runPath := prefix + "/runs/" + run
+	launch := func(n int) string { return fmt.Sprintf("%s/launches/%d", runPath, n) }
+	start := implementerStart(daemonSessionOf(brokerTestProject))
+	start["start_ordinal"] = 1
+	wantStatus(t, "project the launch's step", daemon.send(t, http.MethodPut, prefix+"/steps/"+run, start), http.StatusOK)
+
+	wantStatus(t, "ordinary retirement of an absent launch", daemon.send(t, http.MethodDelete, launch(2), nil), http.StatusNotFound)
+	foreign := rig.serve(worker.presenting(t, http.MethodDelete, launch(1)+"?downgrade=true", "downgrade-other-daemon", nil))
+	if foreign.Code != http.StatusForbidden {
+		t.Errorf("another project's retirement request = %d %s, want refusal", foreign.Code, foreign.Body.String())
+	}
+	binding := func() map[string]any {
+		return map[string]any{"session": token.Session, "start": 1, "binding_id": uuid.NewString()}
+	}
+	for range 2 {
+		response := daemon.send(t, http.MethodDelete, launch(2)+"?downgrade=true", nil)
+		var answer struct {
+			Retired bool            `json:"retired"`
+			Receipt json.RawMessage `json:"receipt"`
+		}
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &answer) != nil || !answer.Retired || answer.Receipt != nil {
+			t.Errorf("retire the exact absent launch = %d %s, want confirmed retirement", response.Code, response.Body.String())
+		}
+	}
+	if got := countRows(t, rig.database, `select count(*) from workflow_run_launch_seals where issue_key=$1`, issue); got != 1 {
+		t.Fatalf("two successful retirements stored %d seals, want one", got)
+	}
+	if got := countRows(t, rig.database, `select count(*) from workflow_run_launches where issue_key=$1`, issue); got != 0 {
+		t.Fatalf("sealing an absent launch created %d launch bindings", got)
+	}
+	first := binding()
+	wantStatus(t, "bind the lower neighboring launch the other daemon could not seal",
+		daemon.send(t, http.MethodPut, launch(1), first), http.StatusOK)
+	wantStatus(t, "ordinary retirement still sees no launch", daemon.send(t, http.MethodDelete, launch(2), nil), http.StatusNotFound)
+	delayed := binding()
+	if response := daemon.send(t, http.MethodPut, launch(2), delayed); response.Code != http.StatusConflict {
+		t.Errorf("delayed authenticated bind = %d %s, want a refusal after downgrade retirement", response.Code, response.Body.String())
+	}
+	submission := map[string]any{"launch": 2, "binding_id": delayed["binding_id"], "summary": "Delayed report",
+		"commit": "0123456789abcdef0123456789abcdef01234567", "body": `{"summary":"Delayed report"}`}
+	requireRefused(t, rig.serve(worker.presenting(t, http.MethodPut, runPath+"/report", "downgrade-worker", submission)),
+		http.StatusNotFound, "RUN_REPORT_NOT_FOUND")
+	wantStatus(t, "replay the identical earlier neighboring binding",
+		daemon.send(t, http.MethodPut, launch(1), first), http.StatusOK)
+	wantStatus(t, "bind a later launch for the same run",
+		daemon.send(t, http.MethodPut, launch(3), binding()), http.StatusOK)
+	wantStatus(t, "project a run in another step slot",
+		daemon.send(t, http.MethodPut, prefix+"/steps/"+neighborRun, withFields(start, map[string]any{"step": 3})), http.StatusOK)
+	wantStatus(t, "bind the same launch number for another step",
+		daemon.send(t, http.MethodPut, prefix+"/runs/"+neighborRun+"/launches/2", binding()), http.StatusOK)
+	for _, tc := range []struct {
+		number int
+		code   string
+		start  int
+	}{
+		{4, "RUN_REPORT_CONFLICT", 2},
+		{5, "ISSUE_CLOSED", 1},
+	} {
+		if tc.code == "ISSUE_CLOSED" {
+			if _, err := rig.database.Pool.Exec(t.Context(), `update issues set closed_at = now() where key = $1`, issue); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write := binding()
+		write["start"] = tc.start
+		requireRefused(t, daemon.send(t, http.MethodPut, launch(tc.number), write), http.StatusConflict, tc.code)
+		if got := decodeBody[report.Retirement](t, wantStatus(t, "seal the exact bind Dispatch refused",
+			daemon.send(t, http.MethodDelete, launch(tc.number)+"?downgrade=true", nil), http.StatusOK)); !got.Retired || got.Receipt != nil {
+			t.Fatalf("sealing the exact refused bind %s replied %+v", tc.code, got)
+		}
+		if got := countRows(t, rig.database, `select count(*) from workflow_run_launch_seals where issue_key=$1 and run_id=$2 and launch=$3`,
+			issue, run, tc.number); got != 1 {
+			t.Fatalf("refused bind %s has %d exact seals, want one", tc.code, got)
+		}
+	}
+}
+
+func TestReportDowngradeReturnsStrandedAcceptedReceipts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		retired bool
+		reason  string
+	}{
+		{"previously cancelled launch", true, "retired"},
+		{"daemon found the original launch obsolete", false, "no longer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newLegionStatusRig(t)
+			issue := rig.issue(t, nil, "", "")
+			daemon := rig.credential(t, legionDaemonToken)
+			worker := newBrokerCaller(t)
+			token := liveNamedToken(worker.jkt)
+			token.Session = "ses-obsolete-report"
+			rig.broker.Says("obsolete-report-worker", token)
+			prefix := "/api/v2/issues/" + issue
+			run, bindingID := uuid.NewString(), uuid.NewString()
+			runPath := prefix + "/runs/" + run
+			launchPath := runPath + "/launches/1"
+			stepPath := prefix + "/steps/" + run
+			actor := daemonSessionOf(brokerTestProject)
+			binding := map[string]any{"session": token.Session, "start": 1, "binding_id": bindingID}
+			submission := map[string]any{"launch": 1, "binding_id": bindingID, "summary": "Work held by the original session",
+				"commit": "0123456789abcdef0123456789abcdef01234567", "body": `{"summary":"Work held by the original session"}`}
+			wantStatus(t, "start the original run", daemon.send(t, http.MethodPut, stepPath, implementerStart(actor)), http.StatusOK)
+			wantStatus(t, "bind the original launch", daemon.send(t, http.MethodPut, launchPath, binding), http.StatusOK)
+			writeReport := func() *httptest.ResponseRecorder {
+				return rig.serve(worker.presenting(t, http.MethodPut, runPath+"/report", "obsolete-report-worker", submission))
+			}
+			accepted := decodeBody[report.Receipt](t, wantStatus(t, "accept the original report", writeReport(), http.StatusOK))
+			if !accepted.ForLaunch(issue, run, 1, token.Session) || accepted.Status != report.Accepted {
+				t.Fatalf("the fixture did not accept the exact report: %+v", accepted)
+			}
+			downgrade := launchPath + "?downgrade=true"
+			if tc.retired {
+				wantStatus(t, "cancel through the existing route", daemon.send(t, http.MethodDelete, launchPath+"?cancel=true", nil), http.StatusOK)
+			} else {
+				wantStatus(t, "project the original run as stopped", daemon.send(t, http.MethodPut, stepPath, implementerEnd(actor, "stopped", stepEnd)), http.StatusOK)
+				held := decodeBody[report.Retirement](t, wantStatus(t, "ordinary downgrade still yields accepted custody",
+					daemon.send(t, http.MethodDelete, downgrade, nil), http.StatusOK))
+				if held.Retired || held.Receipt == nil || held.Receipt.ID != accepted.ID || held.Receipt.Status != report.Accepted {
+					t.Fatalf("a standing report was changed without the original receipt ID: %+v", held)
+				}
+				unrelated := daemon.send(t, http.MethodDelete, downgrade+"&obsolete_receipt="+uuid.NewString(), nil)
+				if unrelated.Code != http.StatusConflict {
+					t.Errorf("retirement with an unrelated obsolete receipt = %d %s, want 409", unrelated.Code, unrelated.Body.String())
+				}
+				downgrade += "&obsolete_receipt=" + accepted.ID
+			}
+			readExact := func() report.Receipt {
+				t.Helper()
+				return decodeBody[report.Receipt](t, wantStatus(t, "read the original receipt by ID",
+					daemon.send(t, http.MethodGet, runPath+"/reports/"+accepted.ID, nil), http.StatusOK))
+			}
+			if got := readExact(); got.Status != report.Accepted {
+				t.Fatalf("the control changed the accepted receipt before exact downgrade: %+v", got)
+			}
+			for range 2 {
+				response := daemon.send(t, http.MethodDelete, downgrade, nil)
+				if response.Code != http.StatusOK {
+					t.Errorf("retire the stranded accepted receipt's launch = %d %s, want 200", response.Code, response.Body.String())
+					continue
+				}
+				if answer := decodeBody[report.Retirement](t, response); !answer.Retired || answer.Receipt != nil {
+					t.Errorf("downgrade retirement = %+v, want confirmed retirement", answer)
+				}
+			}
+			terminal := readExact()
+			if terminal.ID != accepted.ID || terminal.Status != report.Returned || !strings.Contains(terminal.Reason, tc.reason) ||
+				terminal.HandoffID != accepted.HandoffID || terminal.Body != accepted.Body || terminal.Session != accepted.Session {
+				t.Errorf("expected the original report, returned with its reason, got %+v", terminal)
+			}
+			if replay := decodeBody[report.Receipt](t, wantStatus(t, "replay the original submission", writeReport(), http.StatusOK)); replay.ID != terminal.ID ||
+				replay.Status != terminal.Status || replay.Reason != terminal.Reason || replay.Body != terminal.Body {
+				t.Errorf("replaying the original submission changed the receipt: %+v", replay)
+			}
+			wantStatus(t, "replay the original exact binding", daemon.send(t, http.MethodPut, launchPath, binding), http.StatusOK)
 		})
 	}
 }

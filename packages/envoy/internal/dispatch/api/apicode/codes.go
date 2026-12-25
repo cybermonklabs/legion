@@ -1025,6 +1025,18 @@ var (
 	RunReportConflict   = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
 	WorkflowWaitMissing = v2Only("WORKFLOW_WAIT_NOT_FOUND", http.StatusNotFound)
 
+	CloseInput           = v2Only("CLOSE_INPUT", http.StatusBadRequest)
+	CloseCallerForbidden = v2Only("CLOSE_CALLER_FORBIDDEN", http.StatusForbidden)
+	CloseRevisionStale   = v2Only("CLOSE_REVISION_STALE", http.StatusConflict)
+	CloseChildOpen       = v2Only("CLOSE_CHILD_OPEN", http.StatusConflict)
+	ClosePullRequestOpen = v2Only("CLOSE_PULL_REQUEST_OPEN", http.StatusConflict)
+	CloseDeliveryMissing = v2Only("CLOSE_DELIVERY_MISSING", http.StatusConflict)
+	CloseCheckFailed     = v2Only("CLOSE_CHECK_FAILED", http.StatusConflict)
+	CloseCheckPending    = v2Only("CLOSE_CHECK_PENDING", http.StatusConflict)
+	CloseDefectOpen      = v2Only("CLOSE_DEFECT_OPEN", http.StatusConflict)
+	CloseAskOpen         = v2Only("CLOSE_ASK_OPEN", http.StatusConflict)
+	CloseRequestReused   = v2Only("CLOSE_REQUEST_REUSED", http.StatusConflict)
+
 	RunNeedsPersonCredential = v2Only("RUN_NEEDS_PERSON_CREDENTIAL", http.StatusForbidden)
 	RunModeUnknown           = v2Only("RUN_MODE_UNKNOWN", http.StatusBadRequest)
 	GoingRunNotEnded         = v2Only("GOING_RUN_NOT_ENDED", http.StatusConflict)

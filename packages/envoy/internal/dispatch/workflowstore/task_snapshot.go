@@ -27,10 +27,13 @@ type TaskSlot struct {
 	ReleaseID         string       `json:"release_id,omitempty"`
 	ClosedAt          *time.Time   `json:"closed_at,omitempty"`
 	Cancelled         bool         `json:"cancelled"`
+	CancelReason      *string      `json:"cancel_reason"`
 	Ready             bool         `json:"ready"`
 	LaunchReady       bool         `json:"launch_ready"`
 	Child             *TaskChild   `json:"child"`
 	Archive           *TaskArchive `json:"archive,omitempty"`
+	failedWhileClosed bool
+	fixesDefect       string
 }
 
 type TaskChild struct {
@@ -38,6 +41,8 @@ type TaskChild struct {
 	Status string `json:"status"`
 	Open   bool   `json:"open"`
 }
+
+func (slot TaskSlot) FixesDefect() string { return slot.fixesDefect }
 
 type TaskArchive struct {
 	Task       string `json:"task" required:"true"`
@@ -85,6 +90,7 @@ type TaskAttempt struct {
 	Findings       []string          `json:"findings" nullable:"false"`
 	Step           *model.StepRecord `json:"step,omitempty"`
 	storedDecision string
+	failureRound   string
 }
 
 func (a *TaskAttempt) LatestLaunch() *AttemptLaunch {
@@ -104,13 +110,14 @@ type TaskFailureRound struct {
 }
 
 type TaskCheck struct {
-	ID       string `json:"id"`
-	State    string `json:"state"`
-	Reason   string `json:"reason"`
-	CI       string `json:"ci_case,omitempty"`
-	Cursor   int64  `json:"event_cursor"`
-	ciResult *string
-	ciLogURL *string
+	ID        string `json:"id"`
+	State     string `json:"state"`
+	Reason    string `json:"reason"`
+	CI        string `json:"ci_case,omitempty"`
+	Cursor    int64  `json:"event_cursor"`
+	ciResult  *string
+	ciLogURL  *string
+	ciJobName *string
 }
 
 type TaskCheckSet struct {
@@ -123,14 +130,14 @@ type TaskCheckSet struct {
 }
 
 type TaskPull struct {
-	Repository   string `json:"repository"`
-	Number       int    `json:"number"`
-	Head         string `json:"head"`
-	Merge        string `json:"merge,omitempty"`
-	State        string `json:"state"`
-	Base         string `json:"base"`
-	Protected    bool   `json:"protected"`
-	earlierHeads []string
+	Repository      string `json:"repository"`
+	Number          int    `json:"number"`
+	Head            string `json:"head"`
+	Merge           string `json:"merge,omitempty"`
+	State           string `json:"state"`
+	Base            string `json:"base"`
+	Protected       bool   `json:"protected"`
+	carriedReceipts []string
 }
 
 type TaskDefect struct {
@@ -147,6 +154,7 @@ type TaskCIFailure struct {
 	Check      string  `json:"check"`
 	Serial     int64   `json:"serial"`
 	LogURL     *string `json:"log_url"`
+	JobName    *string `json:"job_name"`
 }
 
 type TaskWorkflow struct {
@@ -238,6 +246,13 @@ func (w *TaskWorkflow) Attempt(id string) *TaskAttempt {
 	return nil
 }
 
+func (w *TaskWorkflow) TaskResultAttempt(slot *TaskSlot) *TaskAttempt {
+	if slot == nil {
+		return nil
+	}
+	return w.Attempt(slot.Attempt)
+}
+
 func (w *TaskWorkflow) Slot(key string) *TaskSlot {
 	if i, ok := w.byTaskKey[key]; ok {
 		return &w.Tasks[i]
@@ -268,10 +283,16 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		w.bySlug[w.Plan.Tasks[i].ID] = i
 	}
 	if err := readTaskRows(ctx, q, issue, `
-		select task_id, task_key, readiness_revision, coalesce(attempt::text, ''), coalesce(release_id::text, ''), closed_at, cancelled, archive
-		from workflow_task_slots where issue_key = $1 order by task_id, task_key`, func(row pgx.Rows) error {
+		select s.task_id, s.task_key, s.readiness_revision, coalesce(s.attempt::text, ''), coalesce(s.release_id::text, ''),
+		       s.closed_at, s.cancelled, s.cancel_reason, coalesce(s.fixes_defect::text, ''), s.archive,
+		       case when s.closed_at is not null and not s.cancelled then exists (
+		           select 1 from workflow_task_failure_rounds r
+		           where r.issue_key = s.issue_key and r.merged_into is null and s.attempt = any(r.failed)
+		       ) else false end
+		from workflow_task_slots s where s.issue_key = $1 order by s.task_id, s.task_key`, func(row pgx.Rows) error {
 		var slot TaskSlot
-		if err := row.Scan(&slot.ID, &slot.Key, &slot.ReadinessRevision, &slot.Attempt, &slot.ReleaseID, &slot.ClosedAt, &slot.Cancelled, &slot.Archive); err != nil {
+		if err := row.Scan(&slot.ID, &slot.Key, &slot.ReadinessRevision, &slot.Attempt, &slot.ReleaseID, &slot.ClosedAt, &slot.Cancelled,
+			&slot.CancelReason, &slot.fixesDefect, &slot.Archive, &slot.failedWhileClosed); err != nil {
 			return err
 		}
 		w.byTaskKey[slot.Key] = len(w.Tasks)
@@ -282,7 +303,7 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 	}
 	if err := readTaskRows(ctx, q, issue, `
 		select a.id::text, a.task_id, a.task_key, a.team_run::text, a.team_project, a.plan_id, a.plan_version, a.task,
-		       coalesce(a.previous_attempt::text, ''), a.started_at, coalesce(a.fix_check, ''),
+		       coalesce(a.previous_attempt::text, ''), a.started_at, coalesce(a.fix_check, ''), coalesce(a.failure_round::text, ''),
 		       coalesce(round.reports::text[], '{}') || array(
 		          select r.id::text from workflow_run_reports r
 		          where r.issue_key = a.issue_key and r.run_id = a.previous_attempt and r.state = 'historical'
@@ -292,7 +313,8 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		  on round.issue_key = a.issue_key and round.id = a.failure_round
 		where a.issue_key = $1 order by a.started_at, a.id`, func(row pgx.Rows) error {
 		var a TaskAttempt
-		if err := row.Scan(&a.ID, &a.Task, &a.TaskKey, &a.TeamRun, &a.TeamProject, &a.PlanID, &a.PlanVersion, &a.Definition, &a.Previous, &a.StartedAt, &a.FixCheck, &a.Findings); err != nil {
+		if err := row.Scan(&a.ID, &a.Task, &a.TaskKey, &a.TeamRun, &a.TeamProject, &a.PlanID, &a.PlanVersion, &a.Definition, &a.Previous,
+			&a.StartedAt, &a.FixCheck, &a.failureRound, &a.Findings); err != nil {
 			return err
 		}
 		w.addAttempt(a)
@@ -327,10 +349,11 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		return err
 	}
 	if err := readTaskRows(ctx, q, issue, `
-		select f.source::text, f.fix::text, f.round::text, f.repo, f.head, f.check_id, f.serial, f.log_url
+		select f.source::text, f.fix::text, f.round::text, f.repo, f.head, f.check_id, f.serial, f.log_url, f.job_name
 		from workflow_task_ci_failures f where f.issue_key = $1 order by f.serial, f.check_id`, func(row pgx.Rows) error {
 		var failure TaskCIFailure
-		if err := row.Scan(&failure.Source, &failure.Fix, &failure.Round, &failure.Repository, &failure.Head, &failure.Check, &failure.Serial, &failure.LogURL); err != nil {
+		if err := row.Scan(&failure.Source, &failure.Fix, &failure.Round, &failure.Repository, &failure.Head,
+			&failure.Check, &failure.Serial, &failure.LogURL, &failure.JobName); err != nil {
 			return err
 		}
 		w.CIFailures = append(w.CIFailures, failure)
@@ -395,13 +418,14 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 	return readTaskRows(ctx, q, issue, `
 		select p.repo, p.number, p.head_sha, coalesce(p.merge_commit_sha, ''), p.state, p.base_ref,
 		       coalesce(r.default_branch = p.base_ref, false) and p.state = 'merged' and p.merge_commit_sha <> '',
-		       array(select f.earlier_sha from workflow_task_forward_merges f
-		             where f.issue_key = p.issue_key and f.repo = lower(p.repo) and f.number = p.number
-		               and f.head_sha = p.head_sha and f.base_sha = r.base_sha)
+		       array(select c.receipt_id::text from workflow_task_carried_heads c
+		             where c.issue_key = p.issue_key and c.repository = lower(p.repo) and c.pull_request = p.number
+		               and c.base_ref = p.base_ref and c.head_sha = p.head_sha
+		               and (p.state = 'merged' or c.base_sha = r.base_sha))
 		from pull_request_heads p left join merge_window_repositories r on r.repo = lower(p.repo)
 		where p.issue_key = $1 and p.attribution_complete order by p.repo, p.number`, func(row pgx.Rows) error {
 		var p TaskPull
-		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected, &p.earlierHeads); err != nil {
+		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected, &p.carriedReceipts); err != nil {
 			return err
 		}
 		w.PullRequests = append(w.PullRequests, p)
@@ -414,7 +438,7 @@ func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 		select s.repo, s.head_sha, coalesce(v.serial, 0), s.pull_requests,
 		       coalesce(s.verification_serial <= v.verification_serial and v.basis_owed is null and v.parent_verification_owed is null, false),
 		       ids.id, coalesce(c.state, 'unknown'), coalesce(c.reason, ''), coalesce(c.ci_case, ''), coalesce(c.event_seq, 0),
-		       c.ci_result_id, c.ci_log_url
+		       c.ci_result_id, c.ci_log_url, c.ci_job_name
 		from check_state_sets s left join check_state_serials v using (issue_key)
 		left join lateral unnest(s.checks) ids(id) on true
 		left join check_states c on c.issue_key = s.issue_key and c.repo = s.repo and c.head_sha = s.head_sha and c.check_block_id = ids.id
@@ -426,7 +450,7 @@ func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 		var id *string
 		var check TaskCheck
 		if err := row.Scan(&repo, &head, &serial, &pullRequests, &current, &id, &check.State, &check.Reason,
-			&check.CI, &check.Cursor, &check.ciResult, &check.ciLogURL); err != nil {
+			&check.CI, &check.Cursor, &check.ciResult, &check.ciLogURL, &check.ciJobName); err != nil {
 			return err
 		}
 		if len(w.Checks) == 0 || w.Checks[len(w.Checks)-1].Repository != repo || w.Checks[len(w.Checks)-1].Head != head {
@@ -521,11 +545,15 @@ func (w *TaskWorkflow) InputsCurrent(a *TaskAttempt) bool {
 	return true
 }
 
+func (slot *TaskSlot) selects(attempt *TaskAttempt) bool {
+	return slot != nil && slot.Attempt == attempt.ID && !slot.Cancelled
+}
+
 func (w *TaskWorkflow) inputStillStands(input *TaskAttempt) bool {
-	if input.Current {
-		return true
-	}
 	slot := w.Slot(input.TaskKey)
+	if slot.selects(input) {
+		return input.Report != nil && (input.Delivered || input.Decision == "pass" && !slot.failedWhileClosed)
+	}
 	if slot == nil || slot.ClosedAt != nil || slot.Cancelled || input.Report == nil {
 		return false
 	}
@@ -538,12 +566,12 @@ func (w *TaskWorkflow) derive() {
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		slot := w.Slot(a.TaskKey)
-		a.Current = slot != nil && slot.Attempt == a.ID && slot.ClosedAt == nil && !slot.Cancelled
+		a.Current = slot.selects(a) && slot.ClosedAt == nil
 		pull := w.ReportedPull(a)
 		_, generated := generatedTaskOf(a.TaskKey)
-		a.Delivered = !generated && pull != nil && pull.Protected && pull.Head == a.Report.Commit
+		a.Delivered = !generated && pull != nil && pull.Protected && pull.holdsReport(a.Report)
 		latest := a.LatestLaunch()
-		if latest != nil && latest.Placement != nil && a.Report != nil && uint64(latest.Number) == a.Report.Launch &&
+		if latest != nil && latest.Placement != nil && uint64(latest.Number) == a.Report.Launch &&
 			a.Definition.Testing() && a.storedDecision == "pass" && !w.testingDecisionFinal(a) {
 			decision, serial := w.TestingDecision(latest.Placement, a.Report.Commit, false)
 			if decision != "pass" || serial < a.CheckSerial {
@@ -553,7 +581,8 @@ func (w *TaskWorkflow) derive() {
 	}
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
-		a.PassStands = a.Current && a.Report != nil && a.Decision == "pass"
+		slot := w.Slot(a.TaskKey)
+		a.PassStands = slot.selects(a) && !slot.failedWhileClosed && a.Report != nil && a.Decision == "pass"
 		if a.PassStands {
 			if delivery, production := w.ProductionMerge(a); production {
 				a.PassStands = delivery != nil && delivery.Merge == a.Report.Commit
@@ -594,15 +623,24 @@ func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {
 	if launch == nil || launch.Agent == "" {
 		return false
 	}
+	agent := canonicalTaskAgent(launch.Agent)
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		if a.TaskKey == contribution.TaskKey && a.Definition.ProducesWork() && a.Report != nil {
-			if source := a.LatestLaunch(); source == nil || source.Agent == "" || source.Agent == launch.Agent || source.Session == launch.Session {
+			if source := a.LatestLaunch(); source == nil || source.Agent == "" ||
+				canonicalTaskAgent(source.Agent) == agent || source.Session == launch.Session {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+func canonicalTaskAgent(agent string) string {
+	if agent == "owner" {
+		return "architect"
+	}
+	return agent
 }
 
 func (task PlanTask) Testing() bool {

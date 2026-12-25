@@ -1,14 +1,13 @@
 package workflowstore
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 )
 
 const (
@@ -171,6 +170,15 @@ func (w *TaskWorkflow) HeldRetro(attempt *TaskAttempt) bool {
 
 // ProductionMerge gives the recorded delivery that the production attempt was taken to check.
 func (w *TaskWorkflow) ProductionMerge(attempt *TaskAttempt) (*TaskPull, bool) {
+	source, production := w.ProductionSource(attempt)
+	if source == nil {
+		return nil, production
+	}
+	return w.ReportedPull(source), production
+}
+
+// ProductionSource returns the delivered attempt a generated production check serves.
+func (w *TaskWorkflow) ProductionSource(attempt *TaskAttempt) (*TaskAttempt, bool) {
 	duty, generated := generatedTaskOf(attempt.TaskKey)
 	if !generated || duty.role != generatedProduction {
 		return nil, false
@@ -178,27 +186,15 @@ func (w *TaskWorkflow) ProductionMerge(attempt *TaskAttempt) (*TaskPull, bool) {
 	for _, edge := range attempt.Inputs {
 		source := w.Attempt(edge.Attempt)
 		if source != nil && source.TaskKey == duty.serves && source.Delivered {
-			return w.ReportedPull(source), true
+			return source, true
 		}
 	}
 	return nil, true
 }
 
-// RecordTaskForwardMerges keeps a proof only for the attributed pull request and default base the merge gate read.
-func RecordTaskForwardMerges(ctx context.Context, tx pgx.Tx, issue, repo string, number int, head, base string, earlier []string) (bool, error) {
-	tag, err := tx.Exec(ctx, `
-		insert into workflow_task_forward_merges (issue_key, repo, number, head_sha, base_sha, earlier_sha)
-		select p.issue_key, r.repo, p.number, p.head_sha, r.base_sha, proof.sha
-		from pull_request_heads p join merge_window_repositories r on r.repo = lower(p.repo)
-		cross join unnest($6::text[]) as proof(sha)
-		where p.issue_key = $1 and p.attribution_complete and p.state = 'open'
-		  and r.repo = lower($2) and p.number = $3 and p.head_sha = $4 and r.base_sha = $5
-		on conflict do nothing`, issue, repo, number, head, base, earlier)
-	return tag.RowsAffected() != 0, err
-}
-
-func (pull *TaskPull) holdsRevision(revision string) bool {
-	return revision != "" && (pull.Head == revision || slices.Contains(pull.earlierHeads, revision))
+func (pull *TaskPull) holdsReport(receipt *report.Receipt) bool {
+	return receipt != nil && receipt.Commit != "" &&
+		(pull.Head == receipt.Commit || slices.Contains(pull.carriedReceipts, receipt.ID))
 }
 
 func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool) {
@@ -215,7 +211,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 	}
 	pull := w.ReportedPull(source)
 	if pull == nil && (source.ResultPullRequest() != nil || task.Merges == nil) ||
-		pull != nil && (pull.State != "open" || !pull.holdsRevision(source.Report.Commit)) {
+		pull != nil && (pull.State != "open" || !pull.holdsReport(source.Report)) {
 		return nil, false
 	}
 	included, checks := mergePlanTasks(w.Plan, *task)
@@ -229,7 +225,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		if a == nil || !a.PassStands {
 			return nil, false
 		}
-		if pull != nil && !pull.holdsRevision(a.Report.Commit) {
+		if pull != nil && !pull.holdsReport(a.Report) {
 			return nil, false
 		}
 		inputs = append(inputs, AttemptInput{Attempt: a.ID})

@@ -330,6 +330,41 @@ func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
 	if result := taskAttemptIn(t, f.workflow(t), attempt); !result.PassStands || result.Decision != "pass" {
 		t.Fatalf("the exact protected-delivery result did not stand: %+v", result)
 	}
+	var secondSlot workflowstore.TaskSlot
+	for _, slot := range slots {
+		if slot.Serves != nil && *slot.Serves == secondKey {
+			secondSlot = slot
+		}
+	}
+	secondCheck := takeGeneratedRolesTask(t, f, secondSlot)
+	secondBinding := uuid.NewString()
+	wantStatus(t, "confirm the second production check at its exact merge",
+		f.call(t, http.MethodPut, "/runs/"+secondCheck+"/launches/1", f.daemon, map[string]any{
+			"team_run": f.team, "session": worker.Token, "binding_id": secondBinding,
+			"repository": settlementRepo, "pull_request": second.number, "revision": second.landed,
+			"readiness_revision": f.launchRevision(t, secondCheck),
+		}), http.StatusOK)
+	failure := report.Facts{Summary: "The second production check found a regression", Body: "{}", Commit: second.landed,
+		Verdict: "fail", FailedTasks: []string{second.task}}
+	wrongTarget := failure
+	wrongTarget.FailedTasks = []string{first.task}
+	wantStatus(t, "refuse a failure attributed to the other protected merge",
+		f.submit(t, secondCheck, secondBinding, worker, wrongTarget), http.StatusBadRequest)
+	receipt := f.reportFor(t, secondCheck, secondBinding, worker, failure)
+	if replay := f.reportFor(t, secondCheck, secondBinding, worker, failure); replay.ID != receipt.ID {
+		t.Fatalf("retry returned receipt %s, want %s", replay.ID, receipt.ID)
+	}
+	after := f.workflow(t)
+	want := []workflowstore.TaskDefect{{Attempt: secondAttempt, Receipt: receipt.ID}}
+	if !slices.Equal(after.Defects, want) {
+		t.Fatalf("production report %s recorded defects %+v, want one for its delivered attempt %+v", receipt.ID, after.Defects, want)
+	}
+	if result := taskAttemptIn(t, after, secondCheck); result.Decision != "fail" || result.PassStands {
+		t.Errorf("production failure passed verification: %+v", result)
+	}
+	if source := taskSlotIn(t, after, second.task); source.Attempt != secondAttempt || source.Ready || !taskAttemptIn(t, after, secondAttempt).Delivered {
+		t.Errorf("production failure restarted delivered work: %+v", source)
+	}
 }
 
 func generatedRoleOccurrence(t *testing.T, f taskSettlementFixture, sourceKey string, generated []workflowstore.TaskSlot) string {

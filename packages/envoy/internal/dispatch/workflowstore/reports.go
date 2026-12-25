@@ -34,64 +34,29 @@ func ReadReportRun(ctx context.Context, q store.Queryer, issue, run string) (Rep
 	return ReportRun{Step: step, Writer: step.MadeBy.ID, Ended: step.EndedAt != nil}, nil
 }
 
-// Superseded reports whether the issue's current projections have moved past this run.
-// A projected or bound start ordinal orders same-step runs. Older unbound projections use compareRuns.
-func (run ReportRun) Superseded(ctx context.Context, q store.Queryer, startOrdinal int64) (bool, error) {
-	rows, err := q.Query(ctx, `
-		select n.id, n.attributes, n.made_by, n.made_at, (n.attributes->>'generation')::bigint > $2,
-		       case when t.from_kind = 'step' and (n.attributes->>'generation')::bigint = $2
-		               and not n.attributes ? 'start_ordinal'
-		            then coalesce((select l.start_no from workflow_run_launches l
-		                 where l.issue_key = $1 and l.run_id = n.id::uuid order by l.launch desc limit 1), 0)
-		            else 0 end
-		from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-		where t.to_kind = 'issue' and t.to_id = $1 and t.kind = 'part_of' and t.asserted
-		  and t.from_kind in ('step', 'plan')
-		  and n.made_by->>'kind' = 'session' and n.made_by->>'id' = $3
-		  and (
-			(n.attributes->>'generation')::bigint > $2
-			or (t.from_kind = 'step' and (n.attributes->>'generation')::bigint = $2
-			    and n.attributes->>'task' = $4 and n.attributes->>'kind' = $5
-			    and (n.attributes->>'step')::integer = $6 and n.id <> $7)
-		  )
-	`, run.Issue, run.Generation, run.Writer, run.Task, run.Kind, run.Place, run.ID)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		var attributes, madeBy []byte
-		var madeAt time.Time
-		var newerGeneration bool
-		var candidateOrdinal int64
-		if err := rows.Scan(&id, &attributes, &madeBy, &madeAt, &newerGeneration, &candidateOrdinal); err != nil {
-			return false, err
-		}
-		if newerGeneration {
-			return true, nil
-		}
-		candidate, err := stepFrom(id, attributes, madeBy, madeAt)
-		if err != nil {
-			return false, err
-		}
-		if candidate.StartedAt == nil {
-			continue
-		}
-		if candidate.StartOrdinal != nil {
-			candidateOrdinal = *candidate.StartOrdinal
-		}
-		if candidateOrdinal > 0 {
-			if candidateOrdinal > startOrdinal {
-				return true, nil
-			}
-			continue
-		}
-		if compareRuns(candidate, run.Step) > 0 {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
+// SupersededOrUnresolved refuses new bindings and reports when the issue has moved
+// to a later generation or start, or when a competing start is missing or reuses the ordinal.
+func (run ReportRun) SupersededOrUnresolved(ctx context.Context, q store.Queryer, startOrdinal int64) (bool, error) {
+	var blocked bool
+	err := q.QueryRow(ctx, `
+		select exists (
+			select from workflow_tuples t
+			join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+			where t.to_kind = 'issue' and t.to_id = $1 and t.kind = 'part_of' and t.asserted
+			  and t.from_kind in ('step', 'plan')
+			  and n.made_by->>'kind' = 'session' and n.made_by->>'id' = $3
+			  and (
+				(n.attributes->>'generation')::bigint > $2
+				or (t.from_kind = 'step' and (n.attributes->>'generation')::bigint = $2
+				    and n.attributes->>'task' = $4 and n.attributes->>'kind' = $5
+				    and (n.attributes->>'step')::integer = $6 and n.id <> $7
+				    and n.attributes->>'started_at' is not null
+				    and (n.attributes->>'start_ordinal' is null
+				         or (n.attributes->>'start_ordinal')::bigint >= $8))
+			  )
+		)
+	`, run.Issue, run.Generation, run.Writer, run.Task, run.Kind, run.Place, run.ID, startOrdinal).Scan(&blocked)
+	return blocked, err
 }
 
 type RunLaunch struct {
@@ -127,6 +92,12 @@ func (run ReportRun) LatestLaunch(ctx context.Context, q store.Queryer) (RunLaun
 }
 
 func (run ReportRun) BindLaunch(ctx context.Context, tx pgx.Tx, launch RunLaunch) error {
+	if run.StartOrdinal == nil {
+		write := StepWrite{ID: run.ID, Issue: run.Issue, StartOrdinal: &launch.Start}
+		if _, _, err := PutStep(ctx, tx, write, run.MadeBy, time.Now().UTC()); err != nil {
+			return err
+		}
+	}
 	_, err := tx.Exec(ctx, `
 		insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -140,6 +111,22 @@ func RetireRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch i
 		where issue_key = $1 and run_id = $2 and launch = $3 and not retired
 	`, issue, run, launch, result)
 	return err
+}
+
+func SealRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch int64) error {
+	_, err := tx.Exec(ctx, `
+		insert into workflow_run_launch_seals (issue_key, run_id, launch)
+		values ($1, $2, $3) on conflict do nothing
+	`, issue, run, launch)
+	return err
+}
+
+func RunLaunchSealed(ctx context.Context, q store.Queryer, issue, run string, launch int64) (bool, error) {
+	var sealed bool
+	err := q.QueryRow(ctx, `select exists (
+		select 1 from workflow_run_launch_seals where issue_key = $1 and run_id = $2 and launch = $3
+	)`, issue, run, launch).Scan(&sealed)
+	return sealed, err
 }
 
 const runReportRows = `

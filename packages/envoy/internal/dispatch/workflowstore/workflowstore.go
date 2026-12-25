@@ -167,9 +167,11 @@ const (
 
 // RecordFields are the names of set, the attributes PutStep or PutPlan answers it set, that its
 // record carries, each the JSON name of a field of model.StepRecord or model.PlanRecord: every one
-// but AttributeProject, which only the node holds.
+// but AttributeProject and AttributeStartOrdinal, which only the node holds.
 func RecordFields(set []string) []string {
-	return slices.DeleteFunc(slices.Clone(set), func(name string) bool { return name == AttributeProject })
+	return slices.DeleteFunc(slices.Clone(set), func(name string) bool {
+		return name == AttributeProject || name == AttributeStartOrdinal
+	})
 }
 
 // The two sources of a plan: the owner's document, or the default steps of an issue whose owner
@@ -316,6 +318,7 @@ type PlanTask struct {
 	Merges      *bool           `json:"merges,omitempty"`
 	Repository  string          `json:"repository,omitempty"`
 	PullRequest int             `json:"pull_request,omitempty"`
+	FixesDefect string          `json:"fixes_defect,omitempty"`
 
 	Text       string                 `json:"text,omitempty"`
 	Guidance   model.PlanTaskGuidance `json:"guidance"`

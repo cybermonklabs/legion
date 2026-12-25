@@ -147,7 +147,13 @@ func taskWriteError(err error) error {
 }
 
 func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, personAllowed bool, run func(context.Context, pgx.Tx, issueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
-	writer, err := s.requestWriter(r, nil)
+	var writer issueWriter
+	var err error
+	if personAllowed {
+		writer, err = s.requestWriter(r, nil)
+	} else {
+		writer, err = s.runReportWriter(r)
+	}
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -595,12 +601,22 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	if facts.Commit != "" && !commitid.Valid(facts.Commit) || a.Definition.ProducesWork() && facts.Commit == "" {
 		return "", 0, nil, errorf(apicode.RunReportInput, "the task requires an exact commit")
 	}
-	if delivery, production := workflow.ProductionMerge(a); production {
+	if source, production := workflow.ProductionSource(a); production {
+		if source == nil {
+			return "", 0, nil, errReportStale
+		}
+		delivery := workflow.ReportedPull(source)
 		if delivery == nil || placement.Revision != delivery.Merge || facts.Commit != delivery.Merge {
 			return "", 0, nil, errReportStale
 		}
 		if facts.Verdict == "" {
 			return "", 0, nil, errorf(apicode.RunReportInput, "the production check requires its verdict")
+		}
+		if facts.Verdict == "fail" {
+			if len(facts.FailedTasks) != 0 && !slices.Equal(facts.FailedTasks, []string{source.Task}) {
+				return "", 0, nil, errorf(apicode.RunReportInput, "the production check must name the task it checked")
+			}
+			return "fail", 0, []string{source.ID}, nil
 		}
 		return facts.Verdict, 0, nil, nil
 	}
@@ -691,7 +707,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	return &taskReportWrite{workflow: workflow, attempt: a, decision: decision, serial: serial, failed: failed, historical: historical}, nil
 }
 
-func (s *server) historicalTaskReport(write *runReportWrite, launch workflowstore.RunLaunch, input report.Submission, task *taskReportWrite, afterReceipt string) (report.Receipt, error) {
+func (s *server) historicalTaskReport(write *runReportWrite, launch workflowstore.RunLaunch, input report.Submission, task *taskReportWrite, afterReceipt string, author model.Actor) (report.Receipt, error) {
 	ctx := write.request.Context()
 	if existing := task.attempt.Report; existing != nil && existing.Launch == input.Launch {
 		return report.Receipt{}, errReportHeld
@@ -717,6 +733,12 @@ func (s *server) historicalTaskReport(write *runReportWrite, launch workflowstor
 			return report.Receipt{}, err
 		}
 	}
+	event, err := s.appendEvent(ctx, write.tx, issueOwner(write.issue).event(
+		report.TaskChangedEvent, author, report.TaskChanged{Task: task.attempt.Task}))
+	if err != nil {
+		return report.Receipt{}, err
+	}
+	write.events = append(write.events, event)
 	return receipt, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID})
 }
 

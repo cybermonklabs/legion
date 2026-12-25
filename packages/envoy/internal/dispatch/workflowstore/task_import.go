@@ -97,7 +97,7 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		if err != nil {
 			return answer, false, err
 		}
-		if err := SyncTaskPlan(ctx, tx, w.Issue, w.Plan, &written); err != nil {
+		if err := SyncTaskPlan(ctx, tx, w.Issue, w.Plan, &written, nil); err != nil {
 			return answer, false, err
 		}
 	} else if len(input.Plan.Tasks) != 0 || len(input.Attempts) != 0 || input.PersonWait == nil {

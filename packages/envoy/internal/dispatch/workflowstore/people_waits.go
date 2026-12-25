@@ -52,7 +52,7 @@ const workflowWaitsSQL = `
 	left join events origin on origin.id = w.declaration_event and origin.issue_key = $1
 	left join lateral (
 		select e.seq from events e where e.issue_key = $1 and e.payload->>'id' = w.ask_id::text
-		  and e.type in ` + workflowAskRevisions + ` and e.created_at is not null and e.seq > w.ask_revision
+		  and e.type in ` + WorkflowAskRevisionEventsSQL + ` and e.created_at is not null and e.seq > w.ask_revision
 		order by e.id limit 1
 	) later_revision on true
 	left join lateral (
@@ -99,16 +99,16 @@ func workflowWaitsOf(ctx context.Context, q store.Queryer, issue string, id *str
 			&answer, &wait.Resolution, &ackID, &ackSeq, &ackAt, &acknowledger, &wait.Disposition); err != nil {
 			return nil, fmt.Errorf("read a declared wait of %s: %w", issue, err)
 		}
-		wait.Link = workflowAskLink(issue, wait.AskID)
-		wait.Declared = workflowSource(originID, originSeq, originAt, origin)
-		wait.Answered = workflowSource(answerID, answerSeq, answerAt, responder)
-		wait.Acknowledged = workflowSource(ackID, ackSeq, ackAt, acknowledger)
+		wait.Link = WorkflowAskLink(issue, wait.AskID)
+		wait.Declared = NewWorkflowPeopleSource(originID, originSeq, originAt, origin)
+		wait.Answered = NewWorkflowPeopleSource(answerID, answerSeq, answerAt, responder)
+		wait.Acknowledged = NewWorkflowPeopleSource(ackID, ackSeq, ackAt, acknowledger)
 		wait.AcknowledgedEventID = ackID
 		if wait.Answer, err = workflowAnswerFromEvent(answer); err != nil {
 			return nil, fmt.Errorf("read the answer of wait %s: %w", wait.ID, err)
 		}
 		if wait.Resolution != nil {
-			wait.Resolution.Actor = workflowPublicActor(wait.Resolution.Actor)
+			wait.Resolution.Actor = WorkflowPublicActor(wait.Resolution.Actor)
 		}
 		waits = append(waits, wait)
 	}
@@ -125,18 +125,6 @@ func ReadWorkflowWait(ctx context.Context, q store.Queryer, issue, id string) (W
 		return WorkflowWait{}, pgx.ErrNoRows
 	}
 	return waits[0], nil
-}
-
-// ReadWorkflowAsk returns a question of this issue or pgx.ErrNoRows.
-func ReadWorkflowAsk(ctx context.Context, q store.Queryer, issue, id string) (WorkflowAsk, error) {
-	asks, err := workflowAsksOf(ctx, q, issue, &id)
-	if err != nil {
-		return WorkflowAsk{}, err
-	}
-	if len(asks) == 0 {
-		return WorkflowAsk{}, pgx.ErrNoRows
-	}
-	return asks[0], nil
 }
 
 // InsertWorkflowWait binds one issue's declared wait to the actual declaration event.

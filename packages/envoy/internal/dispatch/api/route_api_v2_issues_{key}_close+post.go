@@ -1,0 +1,137 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+const closeVerificationDescription = "Dispatch uses the live Verification checks for an issue with no parent in its project when the project gates no step. " +
+	"Other issues use the approved Verification version. If approval is required and no version is approved, no checks count. "
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{
+		Method: http.MethodPost, Pattern: "/issues/{key}/close", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath, Scope: scopeProject, ProjectOf: projectPathIssue,
+		Description: "Close the issue (status done) on Dispatch's verified basis. Send {request_id, expected_revision}, where " +
+			"request_id is a UUID and expected_revision is the issue's last_seq. Only the issue's proven project daemon or a person " +
+			"may call it (403 CLOSE_CALLER_FORBIDDEN). An invalid UUID or missing or negative revision gives 400 CLOSE_INPUT. " +
+			"Dispatch stores request IDs in lowercase. A repeat returns the first close record. Changing the actor or expected_revision " +
+			"of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
+			closeVerificationDescription +
+			"Dispatch computes the standing check verdicts before taking the issue's lock. " +
+			"Under the lock, Dispatch answers already_closed for a done issue, then checks the rules in order. " +
+			"A changed revision gives CLOSE_REVISION_STALE. An open child gives CLOSE_CHILD_OPEN. An open attributed pull request " +
+			"gives CLOSE_PULL_REQUEST_OPEN. A non-cancelled task that merges separately gives CLOSE_DELIVERY_MISSING until it " +
+			"delivers, and the refusal names the undelivered task IDs. A task merges separately when merges is true. If merges " +
+			"is omitted, a task that produces work merges separately when no other task that produces work lists it in needs. " +
+			"A task with merges set to false does not merge separately. Delivery requires a merge commit into the repository's " +
+			"recorded default branch. " +
+			"Without a qualifying merge, document-only work needs at least one eligible check. " +
+			"A check with a standing failure gives CLOSE_CHECK_FAILED. A check with no standing pass gives " +
+			"CLOSE_CHECK_PENDING. Where the workflow holds a generated production check for a delivered merge (task key " +
+			"generated/production/{generation}/{task key}), that check's attempt must take the merge's attempt as input and report " +
+			"the merge commit, and its pass must stand: a failure gives CLOSE_CHECK_FAILED and anything else CLOSE_CHECK_PENDING, " +
+			"whatever the other checks say, until a later attempt of that check passes or its slot is cancelled. " +
+			"A defect gives CLOSE_DEFECT_OPEN until at least one task names it and every such task is delivered " +
+			"or cancelled with a recorded reason. An ask that is still open gives CLOSE_ASK_OPEN. " +
+			"Dispatch records a verified close and appends issue.closed with close {disposition: verified, request_id, actor} in the " +
+			"same transaction. The close record gives 200 for closed or already_closed, and 409 with error for a verified-close " +
+			"refusal. The reason names only issues the caller may read and counts the rest. A refusal from the shared PATCH status " +
+			"write is returned without a close record.",
+		Handler: s.closeIssue, Resource: "close", Kind: kindSingleton, Key: "{key}",
+		Body: requestBody{Kind: bodyJSON, Type: issueCloseInput{}},
+		Shape: routeShape{
+			Status: http.StatusOK, Response: issueCloseRecord{},
+			Refusals: []routeAnswer{
+				{Status: http.StatusConflict, Body: issueCloseRefusalBody{}},
+				{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
+			},
+		},
+		NoRequestKey: true, NoCommand: "program-only:verified-close",
+		Refusals: documentRefusals(
+			undeclaredKeyRefusal, issueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
+			closeRevisionRefusal, closeChildRefusal, closePullRequestRefusal, closeDeliveryRefusal, closeCheckFailedRefusal,
+			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, parentStatusConflictRefusal,
+			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
+			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
+		),
+	}
+})
+
+func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
+	writer, err := s.requestWriter(r, nil)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	ctx, key := r.Context(), r.PathValue("key")
+	if hidesIssue(ctx, key) {
+		writeError(w, r, apicode.IssueNotFound, "issue not found")
+		return
+	}
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var project string
+	if err := pool.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, r, apicode.IssueNotFound, "issue not found")
+		return
+	} else if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !writer.provesProjectDaemon(project) && !writer.credential.IsPerson() {
+		writeError(w, r, apicode.CloseCallerForbidden,
+			"only the issue's proven project daemon or a person can close an issue on Dispatch's verified basis")
+		return
+	}
+	input := v2Body[issueCloseInput](r)
+	if !isWriteID(input.RequestID) {
+		writeError(w, r, apicode.CloseInput, "request_id must be a UUID: 36 characters, of version 1 to 8 and the RFC 9562 variant")
+		return
+	}
+	if input.ExpectedRevision == nil || *input.ExpectedRevision < 0 {
+		writeError(w, r, apicode.CloseInput, "expected_revision is required: the issue's revision (its last_seq) the caller read, zero or more")
+		return
+	}
+	input.RequestID = strings.ToLower(input.RequestID)
+	actor := closeActorOf(writer.actor)
+	if held, found, err := readCloseRecord(ctx, pool, key, input.RequestID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	} else if found {
+		if err := refuseChangedCloseRequest(held, *input.ExpectedRevision, actor); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.writeCloseRecord(w, held)
+		return
+	}
+	checks, err := s.readCloseChecks(ctx, key)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	request := &issueCloseRequest{requestID: input.RequestID, expected: *input.ExpectedRevision, actor: actor, checks: checks,
+		sees: closeSight(ctx)}
+	done := "done"
+	if _, err := s.writeIssue(ctx, issueWriteCall{
+		writer: writer, key: key, fields: updateIssueInput{Status: &done},
+		outliving: outlivingTheClient(r), adviceRoute: routeName(ctx), close: request,
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if request.record == nil {
+		s.writeHandlerError(w, r, errors.New("the verified close wrote no record of its request"))
+		return
+	}
+	s.writeCloseRecord(w, *request.record)
+}

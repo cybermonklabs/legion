@@ -458,6 +458,7 @@ var checkKinds = map[string]checkClass{
 	"workflow_run_launches.workflow_run_launches_launch_check":                        numericInvariant,
 	"workflow_run_launches.workflow_run_launches_place_check":                         numericInvariant,
 	"workflow_run_launches.workflow_run_launches_start_no_check":                      numericInvariant,
+	"workflow_run_launch_seals.workflow_run_launch_seals_launch_check":                numericInvariant,
 	"workflow_run_reports.workflow_run_reports_check":                                 rowInvariant,
 	"write_suggestions.write_suggestions_check":                                       rowInvariant,
 	"write_suggestions.write_suggestions_check1":                                      rowInvariant,

@@ -106,18 +106,17 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
 	}
 	var fix, round string
 	for _, active := range w.FailureRounds {
-		for _, previous := range w.CIFailures {
-			if previous.Round == active.ID && (previous.Source == source.ID || previous.Fix == source.ID) {
-				fix, round = previous.Fix, active.ID
-				break
-			}
+		if !slices.Contains(active.Failed, source.ID) && !slices.ContainsFunc(w.CIFailures, func(previous TaskCIFailure) bool {
+			return previous.Round == active.ID && (previous.Source == source.ID || previous.Fix == source.ID)
+		}) {
+			continue
 		}
-		if fix != "" {
-			break
+		round = active.ID
+		if pending := w.Attempt(slot.Attempt); pending != nil && pending.Report == nil && pending.FixCheck != "" &&
+			slices.Contains(active.Members, pending.ID) && !slices.Contains(active.Released, pending.ID) {
+			fix = pending.ID
 		}
-		if slices.Contains(active.Failed, source.ID) {
-			round = active.ID
-		}
+		break
 	}
 	if fix == "" {
 		if !source.Current {
@@ -148,6 +147,7 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
 			active := &w.FailureRounds[i]
 			if active.ID == round {
 				active.Members = append(active.Members, fix)
+				active.Reports = unionTaskIDs(active.Reports, []string{source.Report.ID})
 				if err := w.saveFailureRound(ctx, tx, *active); err != nil {
 					return err
 				}
@@ -156,10 +156,10 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
 		}
 	}
 	failure := TaskCIFailure{Source: source.ID, Fix: fix, Round: round, Repository: pull.Repository,
-		Head: pull.Head, Check: check.ID, Serial: serial, LogURL: check.ciLogURL}
-	if _, err := tx.Exec(ctx, `insert into workflow_task_ci_failures (issue_key, source, fix, round, repo, head, check_id, serial, ci_result_id, log_url)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, w.Issue, failure.Source, failure.Fix, failure.Round,
-		failure.Repository, failure.Head, failure.Check, failure.Serial, check.ciResult, failure.LogURL); err != nil {
+		Head: pull.Head, Check: check.ID, Serial: serial, LogURL: check.ciLogURL, JobName: check.ciJobName}
+	if _, err := tx.Exec(ctx, `insert into workflow_task_ci_failures (issue_key, source, fix, round, repo, head, check_id, serial, ci_result_id, log_url, job_name)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, w.Issue, failure.Source, failure.Fix, failure.Round,
+		failure.Repository, failure.Head, failure.Check, failure.Serial, check.ciResult, failure.LogURL, failure.JobName); err != nil {
 		return err
 	}
 	w.CIFailures = append(w.CIFailures, failure)

@@ -122,7 +122,7 @@
     }
   },
   "put": {
-    "description": "Confirm the current task attempt's launch for its team, or bind a projected step run. Only the issue's proven daemon writes it. A task confirmation sends team_run and binding_id and records the attempt's placement. A later write can bind its worker session. A projected step run sends session, its positive start ordinal and binding_id. Launch numbers increase within a run.",
+    "description": "Confirm the current task attempt's launch for its team, or bind a projected step run. Only the issue's proven daemon writes it. A task confirmation sends team_run and binding_id and records the attempt's placement. A later write can bind its worker session. A projected step run sends session, its positive start ordinal and binding_id. Launch numbers increase within a run. A downgrade seal refuses the first bind of that exact launch.",
     "operationId": "putApiV2IssuesByKeyRunsByRunLaunchesByNumber",
     "parameters": [
       {

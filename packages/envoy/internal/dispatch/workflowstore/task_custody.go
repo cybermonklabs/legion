@@ -66,14 +66,20 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if !slot.Ready || slot.ReadinessRevision != take.ReadinessRevision {
 		return TaskGrant{}, false, ErrTaskStale
 	}
-	if previous := w.Attempt(slot.Attempt); previous != nil && (previous.TeamProject != project || previous.TeamRun != take.TeamRun) {
+	previous := w.Attempt(slot.Attempt)
+	if previous != nil && (previous.TeamProject != project || previous.TeamRun != take.TeamRun) {
 		return TaskGrant{}, false, ErrTaskStale
 	}
 	inputs, ready := w.taskInputs(*task)
 	if !ready {
 		return TaskGrant{}, false, ErrTaskStale
 	}
-	id, err := w.newTaskAttempt(ctx, tx, slot, *task, take.TeamRun, project, inputs, "")
+	fix := ""
+	replacingUnreported := previous != nil && previous.Report == nil
+	if replacingUnreported {
+		fix = previous.FixCheck
+	}
+	id, err := w.newTaskAttempt(ctx, tx, slot, *task, take.TeamRun, project, inputs, fix)
 	if err != nil {
 		return TaskGrant{}, false, err
 	}
@@ -81,6 +87,11 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 		(issue_key, request_id, task_key, team_run, team_project, readiness_revision, attempt)
 		values ($1, $2, $3, $4, $5, $6, $7)`, w.Issue, take.RequestID, slot.Key, take.TeamRun, project, take.ReadinessRevision, id); err != nil {
 		return TaskGrant{}, false, err
+	}
+	if replacingUnreported {
+		if err := w.replaceUnreportedRoundMember(ctx, tx, previous, id); err != nil {
+			return TaskGrant{}, false, err
+		}
 	}
 	if err := w.replaceReleasedMember(ctx, tx, slot.Key, id, inputs); err != nil {
 		return TaskGrant{}, false, err
@@ -130,6 +141,31 @@ func (w *TaskWorkflow) newTaskAttempt(ctx context.Context, tx pgx.Tx, slot *Task
 	return id, err
 }
 
+func (w *TaskWorkflow) replaceUnreportedRoundMember(ctx context.Context, tx pgx.Tx, previous *TaskAttempt, next string) error {
+	if previous.failureRound != "" {
+		if err := w.linkRound(ctx, tx, next, previous.failureRound); err != nil {
+			return err
+		}
+	}
+	for _, r := range w.FailureRounds {
+		i := slices.Index(r.Members, previous.ID)
+		if i < 0 || slices.Contains(r.Released, previous.ID) {
+			continue
+		}
+		r.Members[i] = next
+		if err := w.saveFailureRound(ctx, tx, r); err != nil {
+			return err
+		}
+		if previous.FixCheck != "" {
+			if _, err := tx.Exec(ctx, `update workflow_task_ci_failures set fix = $4
+				where issue_key = $1 and round = $2 and fix = $3`, w.Issue, r.ID, previous.ID, next); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (w *TaskWorkflow) replaceReleasedMember(ctx context.Context, tx pgx.Tx, key, attempt string, inputs []AttemptInput) error {
 	for _, r := range w.FailureRounds {
 		if !slices.ContainsFunc(inputs, func(in AttemptInput) bool { return in.Attests && slices.Contains(r.Inputs, in.Attempt) }) {
@@ -139,7 +175,7 @@ func (w *TaskWorkflow) replaceReleasedMember(ctx context.Context, tx pgx.Tx, key
 			continue
 		}
 		if _, err := tx.Exec(ctx, `update workflow_task_failure_rounds set members = array_append(members, $3)
-			where issue_key = $1 and id = $2`, w.Issue, r.ID, attempt); err != nil {
+			where issue_key = $1 and id = $2 and not ($3 = any(members))`, w.Issue, r.ID, attempt); err != nil {
 			return err
 		}
 	}
@@ -182,6 +218,13 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 	}
 	a := w.Attempt(slot.Attempt)
 	if a == nil {
+		if len(w.FailureRounds) > 0 {
+			if released := w.releasedTaskAttempt(slot); released != nil {
+				return !slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
+					return slices.Contains(round.Failed, released.ID)
+				})
+			}
+		}
 		return true
 	}
 	if a.Report == nil {
@@ -333,7 +376,14 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 		if launch.Number != want {
 			return ErrTaskStale
 		}
-		_, err := tx.Exec(ctx, `insert into workflow_run_launches
+		sealed, err := RunLaunchSealed(ctx, tx, w.Issue, a.ID, launch.Number)
+		if err != nil {
+			return err
+		}
+		if sealed {
+			return ErrTaskStale
+		}
+		_, err = tx.Exec(ctx, `insert into workflow_run_launches
 			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, readiness_revision)
 			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5, $6, $7, $8)`,
 			w.Issue, a.ID, launch.Number, launch.Session, launch.BindingID, launch.AgentKey, launch.Placement, launch.ReadinessRevision)
