@@ -29,11 +29,12 @@ and [newMergeBot](https://github.com/cybermonklabs/legion/blob/main/packages/env
 The [configuration reference](/legion/dispatch/reference/configuration/) is generated from
 `envoy-dispatch settings`. The settings take effect at startup:
 
-- `DISPATCH_MERGE_BOT_MODES` accepts comma-separated `owner/name=off|print|stage|drain|land`
+- `DISPATCH_MERGE_BOT_MODES` accepts comma-separated `owner/name=off|print|stage|land|drain:<id>`
   entries. Names are trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`.
-  An omitted repository is off. A blank setting leaves every repository off. `drain` is the
-  handover out of `land`: the bot merges nothing new and posts no new `merge-bot` success. A
-  landing in flight waits while GitHub still runs a stack merge it asked for, counts the merges
+  An omitted repository is off. A blank setting leaves every repository off. `drain:<id>` is the
+  handover out of `land`, and each drain names a drain id of its own, 1 to 64 letters, digits,
+  `.`, `_` or `-`; a `drain` with no id is refused. The bot merges nothing new and posts no new
+  `merge-bot` success. A landing in flight waits while a merge call it made is pending, counts the merges
   already made at its tested heads, and ends: as landed when every member merged, else discarded,
   with `merge-bot` set back to failure on each head where it posted success and has no confirmed
   merge. A staging that passes in drain ends with its passing verdict and lands nothing, whatever
@@ -95,17 +96,24 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   label of each open pull request whose last counted write (one GitHub took, or an add of unknown
   outcome) was its own add, and no other.
 
-A repository leaves `land` through `drain`: move it to `drain`, wait until it is drained, then move
-it on to `off` or `print`. Off and print run no landing step, so a landing left in flight there
-keeps any `merge-bot` success it posted. Drain merges nothing and starts no staging; it reads each
-stack merge GitHub still runs until it resolves, posts `merge-bot` failure on each head where a
-success of the bot's stands and did not merge, and then writes the journal's `drained` row, only in
-a step whose read of each such head shows no success standing. A repository is drained when the
-latest entry of its journal is `drained`. The two reads that show what is in flight take
+A repository leaves `land` through `drain`: move it to `drain:<id>` with a new drain id, wait until
+that drain is done, then move it on to `off` or `print`. Off and print run no landing step, so a
+landing left in flight there keeps any `merge-bot` success it posted. Drain merges nothing and
+starts no staging; it reads each pending merge call until it settles (a stack merge until GitHub
+resolves it), posts `merge-bot` failure on each head where a success of the bot's stands and did not
+merge, keeps the success of each head that merged, and then writes the journal's `drained` row with
+its drain id only after the last pending call has settled and in a step whose read of each such
+head shows no success standing, unless the journal's newest row is already that drain's `drained`
+row. A drain is done when the journal's newest row (its greatest `id`) is the `drained` row whose
+`drain_id` is that drain's id. The `drained` row of an earlier drain does not count, and neither
+does an earlier row of a reused id once a unit row follows it, so a rollback's ruleset write waits
+for the row of its own drain. The journal answers `drain_id` to a read that adds `drain_ids=true`.
+The two reads that show what is in flight take
 `?repo=<owner/name>&day=<YYYY-MM-DD>` and answer for that one UTC day:
 `GET /api/v2/merge-bot/staging` and `GET /api/v2/merge-bot/journal`. Read them for each repository
 the bot serves, for every UTC day it ran there in `stage`, `drain` or `land` mode. Nothing is in
-flight when no staging has a null `ended_at` and the journal's latest entry is `drained`.
+flight when no staging has a null `ended_at` and the journal's newest row is the drain's own
+`drained` row.
 
 The generated rows specify complete accepted syntax, omissions and startup refusals. They come
 from the [registered setting declarations](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_merge_window.go),
@@ -698,19 +706,56 @@ merge it finds against the tested head and the recorded parent.
 
 If the bot cannot read a stack merge result because it has no recorded request, it reads the
 layers and their commits. If the whole unit merged at its tested heads on the recorded commit
-chain, the bot records it as found done and goes on from that commit. Otherwise it stops the
-group and posts failure on each tested head where it posted success and did not merge. A call
-that never reached GitHub also clears those checks if the unit did not merge. The bot does not
-track the request after discard.
+chain, the bot records it as found done and goes on from that commit. A unit whose merge may still
+run at GitHub is in doubt, as the paragraph on `stack_call` below says. Otherwise the bot stops the
+group and posts failure on each tested head where it posted success and did not merge. A call that
+never reached GitHub also clears those checks if the unit did not merge. The bot does not track the
+request after discard.
 
 Each landing step sets `merge-bot` back to failure on every head whose success no running stack merge
-holds and whose pull request did not merge. Each staging step in drain and land mode also sets
+holds, no stack merge in doubt holds, and whose pull request did not merge. Each staging step in drain and land mode also sets
 `merge-bot` back to failure on each head that did not merge of every journal row of another
-staging that is neither confirmed nor `failure_posted`: a process that stopped between a post and
-its merge, or a landing that ended, leaves such a success behind. Where every layer of such a row
+staging that is neither confirmed nor `failure_posted` nor in doubt: a process that stopped between
+a post and its merge, or a landing that ended, leaves such a success behind. Where every layer of such a row
 merged, the row is confirmed only where the squash commits chain from the commit the bot read
 before its post, as [a merge found done](#a-merge-found-done) requires; any other such merge is
 none of the bot's, and its row records the refusal and the failure, never a confirmation.
+
+Right before a stack's `merge-async` call, the bot marks the unit's row as a stack call
+(`stack_call`). A process can stop, or lose GitHub's answer, after GitHub accepted the call and
+before the row recorded the call's request. A marked row with no request and a layer that did not
+merge is then in doubt: GitHub may still run that merge, and the bot has no request to read. The
+bot posts nothing on the unit's heads while the row is in doubt, in land and in drain, and the
+start sweep leaves them alone too. In land the landing ends in doubt: the bot records the landing's
+failure and discards the staging, which frees it for the next group. The row stays open, so a drain
+does not write its `drained` row while it is in doubt, and the bot starts no staging for that
+repository while it lands there: the merge GitHub may run holds those pull requests and can move
+the branch under a new group, and a later group holding them would post `merge-bot` success on
+their heads and call `merge-async` again, which GitHub answers 409 for a request already pending.
+A repository the bot does not land is not held, since the staging step reads no row there, and
+nothing in the bot could settle it. The same staging step settles a row and starts a staging, in
+that order, so the bot starts one again in the step after the row settles. A landing already in
+flight posts nothing and merges nothing on a head another row in doubt holds, and ends in doubt
+instead. Two readings settle the row. Each layer
+merged at its tested head: the merge counts as [a merge found done](#a-merge-found-done), and each
+layer keeps its success. A recorded push displaced the top layer's tested head after the bounded
+merge attempt: GitHub cancels a pending asynchronous merge of a pull request that is updated
+before the merge runs ([Merge a pull request asynchronously](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request-asynchronously)).
+Dispatch requires the GitHub event time of that push to follow the merge attempt's latest send
+time, allowing for clock skew. It then reads the unresolved layers again. The bot records a
+merge at the tested head as soon as it observes it, even if the next layer's read fails.
+The bot saves the heads that need a failure post before it sends any failure.
+After a restart it resumes at the first unacknowledged head. If a POST reply was lost, the bot
+looks for the writer App's check run with the same head, conclusion and external ID.
+It records the matching GitHub run ID as the acknowledgement. An empty listing can authorize
+another POST after the observation interval. The row remains unsettled until all posts are acknowledged.
+The startup and drain sweeps preserve any success for a tested head whose merge the journal records.
+A closed pull request settles nothing, since GitHub's documentation gives no outcome for a pending
+merge of a pull request that closes. If GitHub never ran or failed the call, its heads stay as they
+are until a person merges the top layer or pushes to it. The bot logs each step that finds the row
+in doubt. A row with no mark proves that no stack call went out, so it settles as above. The release
+before the one that added `stack_call` never writes it, so a stack call it sends and whose request
+it loses reads as a plain stop. Its heads get the same failure post they would get on that release.
 
 At each start of the process, before its first merge, the bot waits while a stack merge of the
 landing in flight still runs, then lists every open pull request from GitHub with the `merge-bot`
@@ -725,8 +770,8 @@ left, or a check run it cannot read, stops the sweep there, and the next step re
 left; a head that moved is a new head. The bot merges nothing until the sweep has reached every
 open head. Drain reads, with the same kept progress, every head with no confirmed merge of the
 journal rows written after its latest `drained` row (the drain that wrote that row read the
-earlier ones clear), and writes its `drained` row only once a read of each shows no success
-standing.
+earlier ones clear), and writes its own `drained` row, with its drain id, only once no merge call
+is pending and a read of each shows no success standing.
 
 While a success stands, from its post to the end of the merge call, GitHub accepts a merge of that
 head by anyone who can merge, auto-merge included; [a merge found done](#a-merge-found-done)
@@ -790,7 +835,8 @@ from the operation descriptions and response schemas:
   unit row open at that day's start (written before it, and neither confirmed nor its failure
   posted before it), oldest written first. A unit row is thus in the answer of every day from its
   write to its confirmation or failure post. An entry names its `id` (the row's id, the same on
-  each day that lists it), its `staging` (empty for a `drained` row), its `action`, `main_before`
+  each day that lists it), its `staging` (empty for a `drained` row), its `drain_id` (the drain id of a `drained` row, only
+  where the read adds `drain_ids=true`, and never on another row), its `action`, `main_before`
   (the commit the bot read before its post), `layers` (each layer bottom first: `number`, tested
   `head`, `commit`, its squash commit, and `landed_at`, when it merged: GitHub's `merged_at`, or
   the committer date of the squash commit the bot's own merge call made, which GitHub sets when it

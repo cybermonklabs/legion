@@ -45,6 +45,7 @@ type landingGitHub struct {
 	workflows     []bool
 	autoMerge     map[int]bool
 	onPost        func(githubapp.CheckRunPost)
+	onPullRead    func(number int)
 	checkReadFail map[string]bool
 	checkReads    []string
 	unpaged       map[string]bool
@@ -126,6 +127,9 @@ func (g *landingGitHub) pushMain() {
 func (g *landingGitHub) PullRequest(_ context.Context, _ string, number int) (mergebot.PullRequestState, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.onPullRead != nil {
+		g.onPullRead(number)
+	}
 	p, ok := g.pulls[number]
 	if !ok {
 		return mergebot.PullRequestState{}, fmt.Errorf("no pull request #%d", number)
@@ -195,6 +199,10 @@ func (g *landingGitHub) PostCheck(_ context.Context, _ string, post githubapp.Ch
 		}
 	}
 	return int64(len(g.calls)), nil
+}
+
+func (g *landingGitHub) CheckRunForPost(context.Context, string, githubapp.CheckRunPost) (int64, error) {
+	return 0, nil
 }
 
 func (g *landingGitHub) text(head string) string {
@@ -375,7 +383,11 @@ func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
 
 func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {
 	t.Helper()
-	r := newStagingRig(t)
+	return landingRigOn(t, newStagingRig(t), layers...)
+}
+
+func landingRigOn(t *testing.T, r *stagingRig, layers ...int) (*stagingRig, *landingGitHub) {
+	t.Helper()
 	var stacks [][]int
 	if len(layers) > 1 {
 		for i := range r.group.Members {
@@ -916,7 +928,7 @@ func TestMergeBotLandsDirectRejectingChangedOrUnreadyMembersBeforeAnyMerge(t *te
 func TestMergeBotDrainMergesNothingNew(t *testing.T) {
 	t.Run("before any merge", func(t *testing.T) {
 		r, g := newLandingRig(t)
-		r.b.Modes[stagingRepo] = mergebot.ModeDrain
+		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-1")
 		r.step(t)
 		if len(g.merges()) != 0 || r.first(t).EndedAt.IsZero() || landed(t, r) {
 			t.Fatalf("drain: merges=%v staging=%+v", g.merges(), r.first(t))
@@ -926,7 +938,7 @@ func TestMergeBotDrainMergesNothingNew(t *testing.T) {
 		r, g := newLandingRig(t, 2, 3)
 		g.pending = 2
 		r.step(t)
-		r.b.Modes[stagingRepo] = mergebot.ModeDrain
+		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-1")
 		r.step(t)
 		if !r.first(t).EndedAt.IsZero() {
 			t.Fatalf("drain ended a landing while its stack merge ran: %+v", r.first(t))

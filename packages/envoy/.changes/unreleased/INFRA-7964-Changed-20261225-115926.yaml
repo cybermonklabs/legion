@@ -1,0 +1,26 @@
+kind: Changed
+body: |-
+  The merge bot's drain names a drain id of its own: `DISPATCH_MERGE_BOT_MODES`, and the
+  infrastructure component's `mergeBotModes`, take `drain:<id>`, the id 1 to 64 letters,
+  digits, `.`, `_` or `-`, and refuse a `drain` with no id. The drain writes its `drained`
+  row with that id (`merge_bot_merges.drain_id`) only after the last pending merge call has
+  settled, unless the journal's newest row is already that row, and a drain is done when the
+  newest row is its drained row: a drained row of an earlier drain, or an earlier row of a
+  reused id, does not stand for a later drain. The bot marks a stack's row
+  (`merge_bot_merges.stack_call`) right before its merge-async call. A marked row whose request the
+  journal did not record is in doubt, since GitHub may still run that merge: the bot posts
+  nothing on its heads, a landing in land mode ends in doubt and frees its staging, the bot
+  starts no staging for that repository, and a drain writes no `drained` row, until each layer
+  merges at its tested head or a recorded push displaces the top layer's tested head after the
+  merge attempt. The bot then rereads only unresolved layers. It saves each observed merge before
+  reading the next layer, and saves the intended failure posts before sending them. After an
+  ambiguous reply, the bot can recover the writer App's matching check run and acknowledge it
+  with its GitHub run ID. A closed pull request settles nothing. The release
+  before this one never writes `stack_call`, so a stack call it sends and whose request it loses
+  reads as a plain stop and takes the failure post. `GET /api/v2/merge-bot/journal?drain_ids=true`
+  answers each drained row's `drain_id`. Before moving a repository from `land` to `off` or
+  `print`, move it to `drain:<id>` with a new id and wait until no staging is in flight and the
+  journal's newest row is the `drained` row of that id.
+time: 2026-12-25T11:59:26Z
+custom:
+  Issue: INFRA-7964

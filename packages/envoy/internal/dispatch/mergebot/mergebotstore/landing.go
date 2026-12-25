@@ -56,6 +56,15 @@ func (s *Store) PostedSuccess(ctx context.Context, id int64) error {
 	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
 }
 
+// MarkStackCall marks merge id as a stack's merge-async call, right before the bot sends it, or,
+// with call false, as a call that never reached GitHub. A marked row with no recorded request is a
+// call that GitHub may have taken.
+func (s *Store) MarkStackCall(ctx context.Context, id int64, call bool) error {
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set stack_call=$2
+		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`, id, call)
+	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
+}
+
 func (s *Store) RecordStackMerge(ctx context.Context, id int64, request string) error {
 	if request == "" {
 		return errors.New("a stack merge needs its request")
@@ -74,14 +83,14 @@ func (s *Store) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.Me
 	if found {
 		action = mergebot.MergeFoundDone
 	}
-	return s.updateMerge(ctx, id, layers, func(tx pgx.Tx, a mergebot.MergeAction, encoded string) error {
+	return s.updateMerge(ctx, id, layers, func(tx pgx.Tx, a mergebot.MergeAction, written []mergebot.MergeLayer) error {
 		if !a.ConfirmedAt.IsZero() {
 			if slices.Equal(commitsOf(a.Layers), commits) {
 				return nil
 			}
 			return fmt.Errorf("merge %d is confirmed with other commits", id)
 		}
-		_, err := tx.Exec(ctx, `update merge_bot_merges set confirmed_at=clock_timestamp(),action=$2,layers=$3::jsonb where id=$1`, id, action, encoded)
+		_, err := tx.Exec(ctx, `update merge_bot_merges set confirmed_at=clock_timestamp(),action=$2,layers=$3::jsonb where id=$1`, id, action, written)
 		return err
 	})
 }
@@ -98,17 +107,79 @@ func (s *Store) RefuseMerge(ctx context.Context, id int64, kind, reason string) 
 	return oneRow(tag, err, fmt.Sprintf("merge %d cannot record this refusal", id))
 }
 
-func (s *Store) PostedFailure(ctx context.Context, id int64, layers []mergebot.MergeLayer) error {
-	return s.updateMerge(ctx, id, layers, func(tx pgx.Tx, a mergebot.MergeAction, encoded string) error {
-		if !a.ConfirmedAt.IsZero() {
-			return fmt.Errorf("merge %d is confirmed", id)
-		}
-		_, err := tx.Exec(ctx, `update merge_bot_merges set action='failure_posted',failure_posted_at=coalesce(failure_posted_at,clock_timestamp()),layers=$2::jsonb where id=$1`, id, encoded)
+func (s *Store) RecordLayerMerges(ctx context.Context, id int64, layers []mergebot.MergeLayer) error {
+	return s.updateMerge(ctx, id, layers, func(tx pgx.Tx, _ mergebot.MergeAction, written []mergebot.MergeLayer) error {
+		_, err := tx.Exec(ctx, `update merge_bot_merges set layers=$2::jsonb where id=$1`, id, written)
 		return err
 	})
 }
 
-func (s *Store) updateMerge(ctx context.Context, id int64, layers []mergebot.MergeLayer, update func(pgx.Tx, mergebot.MergeAction, string) error) error {
+func (s *Store) PlanFailure(ctx context.Context, id int64, layers []mergebot.MergeLayer, reason string) (mergebot.MergeAction, error) {
+	if reason == "" {
+		return mergebot.MergeAction{}, errors.New("a merge failure plan needs its reason")
+	}
+	var saved mergebot.MergeAction
+	err := s.updateMerge(ctx, id, layers, func(tx pgx.Tx, a mergebot.MergeAction, written []mergebot.MergeLayer) error {
+		saved = a
+		if a.FailurePlan.Reason != "" {
+			return nil
+		}
+		if !a.ConfirmedAt.IsZero() || a.Action == mergebot.MergeFailurePosted {
+			return fmt.Errorf("merge %d is already settled", id)
+		}
+		plan := mergebot.MergeFailurePlan{Reason: reason}
+		for _, layer := range written {
+			if !layer.ObservedMerged && layer.Commit == "" {
+				plan.Heads = append(plan.Heads, layer.Head)
+			}
+		}
+		if len(plan.Heads) == 0 {
+			return fmt.Errorf("merge %d has no unmerged heads for a failure post", id)
+		}
+		return tx.QueryRow(ctx, `update merge_bot_merges set layers=$2::jsonb,failure_plan=$3::jsonb where id=$1
+			returning layers,failure_plan`, id, written, plan).Scan(&saved.Layers, &saved.FailurePlan)
+	})
+	return saved, err
+}
+
+func (s *Store) SetFailurePostAttempt(ctx context.Context, id int64, index int, at *time.Time) error {
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges
+		set failure_plan=case when $3::timestamptz is null then failure_plan-'attempted_at'
+			else jsonb_set(failure_plan,'{attempted_at}',to_jsonb($3::timestamptz)) end
+		where id=$1 and action in ('merge','success_posted') and confirmed_at is null
+		and coalesce((failure_plan->>'posted')::int,0)=$2
+		and jsonb_array_length(failure_plan->'heads')>$2`, id, index, at)
+	return oneRow(tag, err, fmt.Sprintf("merge %d is not awaiting failure post %d", id, index))
+}
+
+func (s *Store) AcknowledgeFailurePost(ctx context.Context, id int64, index int, runID int64) error {
+	if runID <= 0 {
+		return errors.New("a failure post acknowledgement needs its check run ID")
+	}
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges
+		set failure_plan=(failure_plan-'attempted_at') || jsonb_build_object(
+			'posted',$2::int+1,
+			'run_ids',coalesce(failure_plan->'run_ids','{}'::jsonb)||jsonb_build_object($2::int::text,$3::bigint))
+		where id=$1 and action in ('merge','success_posted') and confirmed_at is null
+		and coalesce((failure_plan->>'posted')::int,0)=$2
+		and jsonb_array_length(failure_plan->'heads')>$2`, id, index, runID)
+	return oneRow(tag, err, fmt.Sprintf("merge %d is not awaiting failure post %d", id, index))
+}
+
+func (s *Store) PostedFailure(ctx context.Context, id int64, layers []mergebot.MergeLayer) error {
+	return s.updateMerge(ctx, id, layers, func(tx pgx.Tx, a mergebot.MergeAction, written []mergebot.MergeLayer) error {
+		if !a.ConfirmedAt.IsZero() {
+			return fmt.Errorf("merge %d is confirmed", id)
+		}
+		if plan := a.FailurePlan; plan.Reason != "" && plan.Posted != len(plan.Heads) {
+			return fmt.Errorf("merge %d has %d failure posts still unacknowledged", id, len(plan.Heads)-plan.Posted)
+		}
+		_, err := tx.Exec(ctx, `update merge_bot_merges set action='failure_posted',failure_posted_at=coalesce(failure_posted_at,clock_timestamp()),layers=$2::jsonb where id=$1`, id, written)
+		return err
+	})
+}
+
+func (s *Store) updateMerge(ctx context.Context, id int64, layers []mergebot.MergeLayer, update func(pgx.Tx, mergebot.MergeAction, []mergebot.MergeLayer) error) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -127,13 +198,15 @@ func (s *Store) updateMerge(ctx context.Context, id int64, layers []mergebot.Mer
 	}
 	written := slices.Clone(a.Layers)
 	for i, layer := range layers {
-		written[i].Commit, written[i].LandedAt = layer.Commit, layer.LandedAt.UTC()
+		written[i].ObservedMerged = written[i].ObservedMerged || layer.ObservedMerged
+		if layer.Commit != "" {
+			written[i].Commit = layer.Commit
+		}
+		if !layer.LandedAt.IsZero() {
+			written[i].LandedAt = layer.LandedAt.UTC()
+		}
 	}
-	encoded, err := json.Marshal(written)
-	if err != nil {
-		return err
-	}
-	if err := update(tx, a, string(encoded)); err != nil {
+	if err := update(tx, a, written); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -147,18 +220,27 @@ func commitsOf(layers []mergebot.MergeLayer) []string {
 	return out
 }
 
-func (s *Store) Drained(ctx context.Context, repo string) (bool, error) {
+// Drained answers whether repo's newest journal row is the drained row of drainID's drain. A
+// drained row of another drain does not count, and neither does an earlier row of a reused drain
+// id once a row of a unit follows it.
+func (s *Store) Drained(ctx context.Context, repo, drainID string) (bool, error) {
+	if drainID == "" {
+		return false, errors.New("a drained row is read by its drain id")
+	}
 	var drained bool
-	err := s.pool.QueryRow(ctx, `select coalesce((select action='drained' from merge_bot_merges where repo=$1 order by id desc limit 1),false)`, repo).Scan(&drained)
+	err := s.pool.QueryRow(ctx, `select coalesce((select action='drained' and drain_id=$2 from merge_bot_merges where repo=$1 order by id desc limit 1),false)`,
+		repo, drainID).Scan(&drained)
 	return drained, err
 }
 
-func (s *Store) JournalDrained(ctx context.Context, repo string) error {
-	if repo == "" {
-		return errors.New("a drained row needs its repository")
+// JournalDrained writes the drained row of drainID's drain in repo, unless repo's newest journal
+// row is already that row.
+func (s *Store) JournalDrained(ctx context.Context, repo, drainID string) error {
+	if repo == "" || drainID == "" {
+		return errors.New("a drained row needs its repository and its drain id")
 	}
-	_, err := s.pool.Exec(ctx, `insert into merge_bot_merges(repo,action) select $1,'drained'
-		where coalesce((select action<>'drained' from merge_bot_merges where repo=$1 order by id desc limit 1),true)`, repo)
+	_, err := s.pool.Exec(ctx, `insert into merge_bot_merges(repo,action,drain_id) select $1,'drained',$2
+		where coalesce((select not (action='drained' and drain_id=$2) from merge_bot_merges where repo=$1 order by id desc limit 1),true)`, repo, drainID)
 	return err
 }
 
@@ -172,7 +254,7 @@ func oneRow(tag pgconn.CommandTag, err error, absent string) error {
 	return nil
 }
 
-const mergeColumns = `id,staging,action,main_before,intended_at,posted_at,confirmed_at,refused_at,failure_posted_at,refused_kind,refused_reason,stack_request,layers`
+const mergeColumns = `id,staging,action,main_before,intended_at,posted_at,confirmed_at,refused_at,failure_posted_at,refused_kind,refused_reason,stack_request,drain_id,stack_call,layers,failure_plan`
 
 func scanMerges(rows pgx.Rows, err error) ([]mergebot.MergeAction, error) {
 	if err != nil {
@@ -182,7 +264,7 @@ func scanMerges(rows pgx.Rows, err error) ([]mergebot.MergeAction, error) {
 		var a mergebot.MergeAction
 		var staging *uuid.UUID
 		var posted, confirmed, refused, failed *time.Time
-		err := row.Scan(&a.ID, &staging, &a.Action, &a.Main, &a.IntendedAt, &posted, &confirmed, &refused, &failed, &a.RefusedKind, &a.Refused, &a.Request, &a.Layers)
+		err := row.Scan(&a.ID, &staging, &a.Action, &a.Main, &a.IntendedAt, &posted, &confirmed, &refused, &failed, &a.RefusedKind, &a.Refused, &a.Request, &a.DrainID, &a.StackCall, &a.Layers, &a.FailurePlan)
 		if staging != nil {
 			a.Staging = *staging
 		}
@@ -224,6 +306,26 @@ func (s *Store) JournalHeads(ctx context.Context, repo string) ([]mergebot.Merge
 		err := row.Scan(&l.Number, &l.Head, &l.Commit)
 		return l, err
 	})
+}
+
+func (s *Store) MergedHeads(ctx context.Context, repo string, heads []string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `select distinct l->>'head'
+		from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
+		where a.repo=$1 and l->>'head'=any($2::text[])
+		and ((l->>'observed_merged')::boolean or l->>'commit'<>'')`, repo, heads)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func (s *Store) FormerHeadAfter(ctx context.Context, repo string, number int, head string, cutoff time.Time) (bool, error) {
+	var found bool
+	err := s.pool.QueryRow(ctx, `select exists (
+		select from pull_request_former_heads
+		where lower(repo)=lower($1) and number=$2 and head_sha=$3 and event_at>$4)`,
+		repo, number, head, cutoff).Scan(&found)
+	return found, err
 }
 
 func (s *Store) DayMergeJournal(ctx context.Context, repo string, day time.Time) ([]mergebot.MergeAction, error) {

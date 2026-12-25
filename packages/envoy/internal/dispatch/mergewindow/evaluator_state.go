@@ -397,7 +397,7 @@ func (j publicationJournal) observePublications(e *Evaluator, ctx context.Contex
 		from merge_window_post_attempts a
 		where a.repo=$1 and a.head_sha=any($2::text[]) and a.unresolved/*a.check*/ and (a.observe_after is null or a.observe_after<=$3)
 		group by a.head_sha order by min(coalesce(a.observe_after,'-infinity'::timestamptz)),a.head_sha limit $4`,
-		repo, heads, now, publicationReadsPerPass, now.Add(-postSettled))
+		repo, heads, now, publicationReadsPerPass, now.Add(-CheckCreateSettledAfter))
 	if err != nil {
 		e.log().Error(j.logPrefix+" read unresolved publications", "error", err)
 		return allUnread(heads), false
