@@ -350,6 +350,16 @@ func (row *latencyRow) lines() int {
 	return len(row.rl.elapsed)
 }
 
+func latencyLimitReasons(reasons []string, p95, p99 int64) []string {
+	if p95 > latencyP95LimitMs {
+		reasons = append(reasons, fmt.Sprintf("p95 %d ms > %d ms", p95, latencyP95LimitMs))
+	}
+	if p99 > latencyP99LimitMs {
+		reasons = append(reasons, fmt.Sprintf("p99 %d ms > %s ms", p99, num(latencyP99LimitMs, 0)))
+	}
+	return reasons
+}
+
 func (row *latencyRow) judge() {
 	if !row.judged || row.aside != nil {
 		return
@@ -363,12 +373,7 @@ func (row *latencyRow) judge() {
 		return
 	}
 	sorted := row.rl.elapsed
-	if p95 := nearestRank(sorted, 95); p95 > latencyP95LimitMs {
-		row.reasons = append(row.reasons, fmt.Sprintf("p95 %d ms > %d ms", p95, latencyP95LimitMs))
-	}
-	if p99 := nearestRank(sorted, 99); p99 > latencyP99LimitMs {
-		row.reasons = append(row.reasons, fmt.Sprintf("p99 %d ms > %s ms", p99, num(latencyP99LimitMs, 0)))
-	}
+	row.reasons = latencyLimitReasons(row.reasons, nearestRank(sorted, 95), nearestRank(sorted, 99))
 	if 1000*row.rl.fiveXX > count {
 		row.reasons = append(row.reasons, fmt.Sprintf("%s of %s answers are 5xx, over 1 in 1,000", num(float64(row.rl.fiveXX), 0), num(float64(count), 0)))
 	}

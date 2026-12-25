@@ -90,8 +90,9 @@ commands:
                    compare the recipients of the events one replay made with a base build and with a
                    head build, each in its own database (-base-db, -head-db) with its step
                    directory (-base-step, -head-step), and each write family's server time; exit 1
-                   on a counted difference. With -remeasure writes|answers, judge a figure measured
-                   again over the steps -remeasure-base and -remeasure-head name
+                   on a counted difference. With -remeasure writes|answers, report the raw relative
+                   comparison over -remeasure-base and -remeasure-head. With -judge-latency
+                   writes|answers, judge saved evidence against absolute limits and sticky breaches
 
 Run "loadgen <command> -h" for a command's flags.
 `

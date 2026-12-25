@@ -695,14 +695,32 @@ func runRecipientsParity(args []string) error {
 	baseStep := fs.String("base-step", "", "the base's replay step directory: its meta.json, replay-ids.jsonl and dispatch.log (required)")
 	headStep := fs.String("head-step", "", "the head's replay step directory (required)")
 	out := fs.String("out", "", "write the report as JSON to this file too")
-	remeasure := fs.String("remeasure", "", "judge a figure measured again, writes or answers, over -remeasure-base and -remeasure-head instead")
+	remeasure := fs.String("remeasure", "", "make the raw comparative report for writes or answers over -remeasure-base and -remeasure-head")
 	remeasureBase := fs.String("remeasure-base", "", "the base's step directories of the figure measured again, comma-separated")
 	remeasureHead := fs.String("remeasure-head", "", "the head's step directories of the figure measured again, comma-separated")
+	var judgment parityLatencyJudgeOptions
+	fs.StringVar(&judgment.figure, "judge-latency", "", "classify writes or answers from saved evidence without measuring")
+	fs.StringVar(&judgment.base, "latency-base", "", "the measured base's full revision")
+	fs.StringVar(&judgment.head, "latency-head", "", "the measured head's full revision")
+	fs.StringVar(&judgment.rate, "latency-rate", "", "the measured replay rate F, as recorded")
+	fs.StringVar(&judgment.window, "latency-window", "", "the measured window, as recorded; empty for the default")
+	fs.StringVar(&judgment.source, "latency-source-revision", "", "the full revision containing this judgment code")
+	fs.StringVar(&judgment.initial, "latency-initial", "", "a saved typed classification or judgment of this identity")
+	fs.StringVar(&judgment.parity, "latency-parity", "", "the original parity.json containing initial write samples")
+	fs.StringVar(&judgment.answers, "latency-answers-report", "", "the original head polls server-latency report")
+	fs.StringVar(&judgment.report, "latency-report", "", "the preserved raw six-run comparative report")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if judgment.figure != "" {
+		if *remeasure != "" {
+			return errors.New("-judge-latency and -remeasure are separate modes")
+		}
+		judgment.out = *out
+		return runParityLatencyJudgment(judgment)
 	}
 	if *remeasure != "" {
 		if *remeasure != parityFigureWrites && *remeasure != parityFigureAnswers {

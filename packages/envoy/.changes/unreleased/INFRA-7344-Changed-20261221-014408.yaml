@@ -71,6 +71,14 @@ body: |-
 
   `dispatch-seed` runs its own sessions with no statement timeout, so a role's default no longer
   cancels its longer steps at `--scale 1`.
+
+  The recipient-parity latency harness distinguishes missing measurements from measured breaches.
+  Its conditional judgment applies absolute limits first and preserves each family's earlier breach
+  and unresolved evidence independently. A replacement original no longer confirms an unfinished
+  comparison. It reconstructs judgments from identity-owned originals and registered measurement
+  inputs, recovers completed polls before auxiliary writes finish, and regenerates interrupted
+  rendering offline. Missing or corrupt classified evidence stops reconstruction. Completed loads
+  and raw comparative reports remain unchanged, and identity switches remove stale public raw text.
 time: 2026-12-21T01:44:08Z
 custom:
     Issue: INFRA-7344

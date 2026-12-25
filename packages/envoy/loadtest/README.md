@@ -108,7 +108,7 @@ same step before and after its change, and compares the two rows.
 | `replay_record.go` | The replay's per-run record: `summary.json` `replay` (Dispatch's CPU over the window from `/proc`, cores at the full rate, idle-corrected, drain, writes, saturation), `meta.json` `replay`, and the id record `replay-ids.jsonl` |
 | `recipients_parity.go` | `loadgen recipients-parity`: the comparison of the parity run's two replays (Recipient parity across two builds, below) |
 | `recipients_parity_read.go` | The comparison's reads: each run's events, rows and marks, the base's changes and credits, and each step's `dispatch.log` |
-| `recipients_parity_remeasure.go` | `loadgen recipients-parity -remeasure`: the verdict of a figure measured again |
+| `recipients_parity_remeasure.go` | The raw comparative `-remeasure` report and the separate conditional `-judge-latency` judgment |
 | `replay-seed-len16.patch` | The allocation-free `len16` that `stack.sh replay-seed` applies to Dispatch at 35efd326 for the seed, with its tests (The replay, below) |
 | `zz_loadtest_pprof.go.txt` | The pprof listener a Dispatch tree without `cmd/dispatch/pprof.go` gets when `stack.sh` builds it from another commit |
 | `commit-trigger.sql` | The commit-time trigger for the delivery latency from commit |
@@ -2967,7 +2967,7 @@ packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --from-dir P
 packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --from-dir PARTS --to 5m --base-only
 # The comparison alone, on the kept databases and their steps, for a change to its SQL:
 packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --compare-only [--to 5m]
-# A figure the head exceeds its limit on, measured again (writes, answers, or both):
+# Obtain an unjudged figure, or measure a breached figure again (writes, answers, or both):
 packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --latency writes --deadline <Unix second>
 ```
 
@@ -3010,21 +3010,28 @@ order:
    each a JSON string equal to the value, so a field that is missing, null or a number matches
    nothing. The script removes `parity.json` first, and stops where it cannot, so a comparison that
    ends before it writes one leaves none.
-6. In a run of a real head, `polls-limits.sh <base> <head> <out>/polls-<n>`, the answers read's
-   time, which the replay does not send (The polls run, above); n is the first number at which
-   nothing stands, and the script makes the directory there (`mkdir`, which fails where anything
-   stands), so each report read below is this run's. `<out>/latency-figures.txt` then names each
-   figure the head exceeds its limit on, or that this run's reports do not judge: `writes`, unless
-   the comparison wrote one whole JSON object, its `latency` holds a write family, and each
-   family's `verdict` is `within`; and `answers`, unless the answers poll's verdict in
-   `<out>/polls-<n>/head-polls-latency.txt` is `pass`.
+6. Before its producer runs, each acquisition is registered monotonically as `acquisition-<n>/`
+   beneath the full base/head/rate/figure/window identity, with its `kind` (`original` or
+   `six-run`) published first.
+   The comparison writes `parity.json` directly into its `original` acquisition, and the script
+   publishes a public copy before classification.
+   Both evidence mode and `--latency` validate any existing `state.json` without using it as
+   reducer authority, then reconstruct the judgment from empty family state in monotonic
+   acquisition order.
+   Writes are reconstructed before the original polls run.
+   The polls run writes under the answers identity's own `original` acquisition, so a completed
+   head-polls table survives interruption and an ephemeral or reused `--out`.
+   Its public `<out>/polls-<n>` is a copy, never a source for recovery.
+   `<out>/latency-judgment-<figure>.json` publishes the derived classification, while
+   `<out>/latency-figures.txt` lists figures still needing measurements, not comparative obligations.
 
-Each file the script writes (a record, `parity.txt`, `parity.json`, which `loadgen` fills,
-`latency-figures.txt`, a figure's report and the latency state) goes into a new temp file beside
-it, which is what the script prints or reads, and is then moved into place whole with `mv -T`,
-which refuses a directory at the path; `parity.json` moves after the script's last read of it (step
-6), so another run that shares `--out` cannot change what this run reads, and only where `loadgen`
-wrote exactly one whole JSON object, so a partial file is removed and never published. It exits
+Public reports and derived judgments use a new temporary file beside their destination and are
+published whole with `mv -T`, which refuses a directory at the path.
+Original producer outputs remain in their registered identity-owned directories.
+A completed comparison is therefore recoverable even if the process stops before public
+publication or classification.
+Partial comparison JSON is not published or imported as a complete original.
+It exits
 with the comparison's status, or 1 where a record is missing or not this run's, where it cannot
 remove `parity.json`, or where a file it writes cannot be made or moved into place. `--base-only`
 stops after step 3; `--scratch-head` runs no seed check and no polls; `--compare-only` builds the
@@ -3121,35 +3128,125 @@ none, and `replay.outbox_wait.ended`) and `replay-ids.jsonl`.
   `quiet` (it reached its bound, the step stopped, it had no connection, or the step recorded no
   wait), or where a counted difference remains.
 
-With `-remeasure writes|answers -remeasure-base DIR,DIR,DIR -remeasure-head DIR,DIR,DIR` it judges
-a figure measured again instead: for each family (each write family, or the answers poll's route),
-the head passes where the lowest of its runs' p95 and the lowest of their p99 are no higher than the
-highest of the base's; it exits 1 where a family fails or the runs hold none.
+With `-remeasure writes|answers -remeasure-base DIR,DIR,DIR -remeasure-head DIR,DIR,DIR` it makes
+a raw comparative report instead: for every family, the head passes where the lowest of its runs'
+p95 and the lowest of their p99 are no higher than the highest of the base's.
+It exits 1 where a family fails or the runs hold none.
+This mode applies no absolute-limit precondition; its report and exit are not the conditional
+latency check's verdict.
 
-**The latency figures measured again.** Where a head figure exceeds its limit, `--latency` measures
-it again, base and head in turn on one box, with no outbox wait, since these steps measure times:
+**Conditional judgment without measurements.**
+`loadgen recipients-parity -judge-latency writes|answers` reads saved evidence without starting
+the stack or changing a report.
+It requires `-latency-base SHA`, `-latency-head SHA`, `-latency-rate F`,
+`-latency-window WINDOW`, `-latency-source-revision SHA` and `-out NEW_JSON`.
+The source revision identifies the checkout containing the judgment code, not a measured server.
+An empty window denotes the default whole replay or default polls duration, as in the script's
+state; use the same string throughout one judgment.
+
+- `-latency-parity FILE` imports the original `parity.json` write families.
+  It validates each `within`, `OVER` or `unjudged` classification against its recorded head sample.
+- `-latency-answers-report FILE` imports the original head polls server-latency table.
+  Both v1 and v2 answers routes are recognized.
+  Omit it where the original run never obtained a valid head answers measurement.
+- `-latency-initial FILE` reads an earlier typed classification or judgment of this identity.
+  Its per-family measured breach remains required even where later samples meet absolute bounds.
+  When combined with new original evidence, a previously unjudged family adopts its first valid
+  sample and absolute classification, without clearing an earlier breach.
+  When new original evidence establishes a family's first measured breach after earlier comparative
+  samples, those older samples are cleared so the family stays `OVER` until a later qualifying
+  comparison arrives.
+  A valid original also discards samples from an unconfirmed comparison without clearing its
+  trigger: a triggered family remains `OVER` until a confirmed comparison arrives.
+  Without a trigger, that original can pass by its absolute limits.
+- `-latency-report FILE` reads the preserved raw six-run comparative report.
+  Every row must contain three p95 and three p99 values for each side.
+  A missing, duplicate, unknown or malformed row cannot pass.
+  The raw row and final comparative verdicts must agree with their numbers.
+  Every recognized family remains in the inventory even when its row is invalid or incomplete.
+  Its `unresolved` status is `invalid`, `missing` or `unconfirmed`, and makes that family unjudged.
+  Complete valid siblings still establish sticky breaches, including a last complete row without
+  an aggregate footer; invalid integer tokens establish neither samples nor triggers.
+  A later valid observation resolves its own family; omission cannot resolve an obligation.
+  There is no stored whole-report completeness flag.
+  These arrays prove percentile values and the number of runs, not request pacing, HTTP success,
+  seed validity or build provenance.
+  Qualify those independently from the six original server-latency tables and step metadata before
+  using the conditional result as check evidence.
+
+Without `-latency-report`, the command writes an initial classification and selects whether
+measurements are needed.
+With it, an unjudged family's first valid samples are checked against the absolute bounds:
+writes p95 ≤ 500 ms and p99 ≤ 2,000 ms; answers p95 ≤ 300 ms and p99 ≤ 1,000 ms.
+Only a measured breach activates the comparative rule, independently for each family.
+Once activated, that family must satisfy both comparative percentiles, including after later
+below-limit samples.
+Missing measurements never pass.
+The JSON preserves initial states, sticky breaches, samples, decisions and durable evidence paths.
+`original_evidence` holds original measurement files separately from `prior_classification`.
+`evidence_sizes` retains the path and byte size of every classified original and comparative
+report, including earlier reports that still establish a breach.
+Recovery uses these references only to check availability, not to recover historical verdicts.
+It is published through a temporary file beside the destination.
+Use a new destination: the command refuses any existing output and never rewrites an evidence
+input.
+To continue a judgment, pass the previous output as `-latency-initial` and choose another output.
+The command exits 1 for a completed failing judgment or any unresolved family.
+An initial missing measurement and a measured `OVER` classification are successful classification
+operations, not passing checks; `OVER` means a measured breach still needs comparative judgment.
+
+**The latency figures measured again.** `--latency` obtains an unjudged figure or measures a
+breached figure again, base and head in turn on one box, with no outbox wait:
 `writes` by six whole-window replay steps (`parity-lat-base-...`, `parity-lat-head-...`, base,
 head, base, head, base, head; Measuring a change, above), `answers` by six `polls-limits.sh
---step base` and `--step head` runs on the kept seed (`LOADTEST_REUSE_SEED=1`), each into a
-directory of its own under `<out>`. `--deadline` is the Unix second the Job's pod ends at. A figure
-starts only where the time left holds its six runs by the normal estimates (`writes` 23,400 s,
+--step base` and `--step head` runs on the kept seed (`LOADTEST_REUSE_SEED=1`), each beneath its
+identity-owned measurement directory.
+`--deadline` is the Unix second the Job's pod ends at.
+A figure starts only where the time left holds its six runs by the normal estimates (`writes` 23,400 s,
 `answers` 28,080 s), and each run only where the time left holds it (3,960 s and 4,680 s).
 An `answers` run whose `polls-limits.sh` exits non-zero after its polls step wrote its verdict to
 `verdicts.txt` (a sample over its limit) is kept for the comparison; one that exits before that
-verdict stops the script. Each figure's comparison (`-remeasure`) goes into a new temp file, which
-alone gives the verdict and is moved onto `<out>/latency-<figure>.txt` before the verdict is
-recorded in `$LOADTEST_ROOT/parity/latency-<base sha12>-<head sha12>-f<F × 10,000>.json`. That
-file records each figure's step directories, F as given (`--rate`, which the file name rounds), the
-window its runs measured (`writes`: `--to`, empty for the whole window; `answers`:
-`LOADTEST_POLLS_DURATION` as set, empty for `polls-limits.sh`'s default) and its verdict, so a
-later Job on the same PVC at the same base, head, F and window measures no judged figure again (its
-verdict still counts), and runs a figure stopped part way, one whose comparison gave no verdict,
-or one judged at another F or window again from its first run, under new names, since a
-comparison holds only between runs interleaved in one session. A comparison that gives no
-verdict, or whose report cannot be moved into place, stops the script. It exits 3 where the rest
-go in a further Job, and 4 where a figure it started first cannot finish in its Job: that goes to
-the work's architect, not to another Job. Once every figure is judged, it exits 0 where each
-passes and 1 where one fails.
+verdict stops the script.
+The raw comparison still goes into `<out>/latency-<figure>.txt`.
+The separate conditional judgment goes into `<out>/latency-judgment-<figure>.json`.
+The script's only evidence owner is
+`$LOADTEST_ROOT/parity/latency/<identity digest>/`, where the digest covers the NUL-separated full
+base revision, head revision, rate string, figure and window string.
+Both originals and six-run acquisitions share one monotonic `acquisition-<n>/` sequence beneath
+that identity, each recording `kind` (`original` or `six-run`) before its producer starts.
+A `six-run` acquisition records `completed-inputs.txt` and its own `raw-report.txt` in place.
+Each journal row registers the side, input directory and `pending` status before invoking its
+producer, then changes to `complete` after the producer returns.
+A durable polls verdict also completes an answers input before that change, so interruption
+during the sixth child's auxiliary writes does not repeat six finished polls.
+If aggregation or report publication is interrupted, recovery regenerates `raw-report.txt`
+offline from those same six directories without a new replay or polls measurement.
+A genuinely incomplete acquisition may restart from its first run under a new `acquisition-<n>/`.
+Top-level `state.json`, `raw-report.txt` and public JSON/text are derived outputs.
+Recovery strictly validates any existing `state.json` for schema and identity before replacing it,
+refusing malformed or foreign snapshots without repeating measurements; it never uses `state.json`
+as reducer authority and instead folds all completed acquisitions in monotonic order from empty
+family state.
+Before reconstruction, every retained evidence reference must still have its acquisition
+directory, matching kind, readable file and recorded byte size.
+Missing or corrupt classified evidence stops recovery before it replaces any judgment.
+An original answers table that was never classified is unfinished renderer output when it is
+empty, or when it is absent after the poll's `head-cache-stats` verdict: that verdict follows a
+successful step and an accepted set-aside check.
+Recovery then regenerates it offline from the poll's log, metadata, summary and judged routes.
+A completed-looking summary without that verdict belongs to an unfinished or refused step, which
+restarts rather than imports.
+Nonempty identifiable invalid rows remain unresolved observations and are not replaced by rendering.
+The direct CLI's `-latency-initial` remains available for an explicit continuation;
+`prior_classification` names its input location, not immutable historical state.
+Both completed pass and fail judgments are recovered without measurement, including after another
+identity used the same `--out`.
+The public raw report and JSON are refreshed together from the reconstructed identity.
+When the selected identity has no raw comparison, the script removes the public raw text.
+A raw comparative `FAIL` can remain unchanged beside an absolute conditional pass.
+The script exits 3 where the rest go in a further Job, and 4 where a figure it started first
+cannot finish in its Job.
+Once every requested figure is judged, it exits 0 where each passes and 1 where one fails.
 
 **Templates and times.** `replay-prepare` keeps three templates (`REPLAY_KEEP=3`), so the base's,
 the head's and a scratch head's fit, and a fourth evicts the least recently used. A head's prepare

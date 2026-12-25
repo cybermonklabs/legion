@@ -26,17 +26,17 @@
 # database's own (rec_of: one JSON object that names the database, a base's with head ""), both
 # name --base, the head's names this checkout, and both hold F as given and one window, --to's where
 # given, each field a JSON string equal to its value (rec_is), so a missing or null field matches
-# nothing; and, in a run of a real head, polls-limits.sh <base> <head> <out>/polls-<n> for the
-# answers read's time, n the first number at which no directory stands (first_free makes it).
-# <out>/latency-figures.txt then names each figure whose head exceeds its limit, or that this run's
-# report does not judge: writes (parity.json latency: no parity.json, no write family, or a family
-# whose verdict is not within) and answers (the answers poll's verdict in
-# <out>/polls-<n>/head-polls-latency.txt). Each file the script writes (a record, parity.txt,
-# parity.json, which loadgen fills, latency-figures.txt, a figure's report, the latency state) goes
-# into a new temp file beside it, whose content is what the script prints or reads, and is then
-# moved into place whole (publish: mv -T, which refuses a directory at the path); parity.json moves
-# after the script's last read of it, and only where loadgen wrote exactly one whole JSON object
-# there (one_object). It exits with the comparison's status, or 1 where a record is missing or not
+# nothing; each acquisition is numbered monotonically under its full base/head/rate/figure/window
+# identity as acquisition-<n>/ with its kind (original or six-run) registered before its producer
+# runs. Original writes retain parity.json, original answers retain the polls output, and six-run
+# acquisitions retain completed-inputs.txt and raw-report.txt. One recovery path validates any
+# existing state.json without using it as reducer authority, then reconstructs from empty family
+# state in acquisition order. state.json, raw-report.txt and public JSON/text are derived views.
+# latency-figures.txt lists measurements still needed, never merely a comparative obligation.
+# Public files use new temp files beside their targets and atomic publication (publish: mv -T,
+# which refuses a directory at the path).
+# Only a whole comparison JSON object is published to <out>/parity.json before classification.
+# It exits with the comparison's status, or 1 where a record is missing or not
 # this run's, where it cannot remove parity.json, or where a file it writes cannot be made or moved
 # into place. It holds LOADTEST_ROOT for its whole run (common.sh), as run-series.sh does, and its
 # steps, polls-limits.sh and stack.sh calls inherit the lock. The first build's prepare drops each
@@ -61,24 +61,23 @@
 # build an earlier step left; then stack.sh start and the comparison alone, on the kept databases
 # and the steps their records name.
 #
-# --latency: where a head figure exceeds its limit, the base and the head measured again in turn,
+# --latency: obtain an unjudged figure or measure a breached figure again, in turn,
 # with no outbox wait: writes is six whole-window replay steps (base, head, base, head, base,
 # head; README.md, "Measuring a change"), answers six polls-limits.sh runs (--step base, --step
 # head, ...) on the kept seed (LOADTEST_REUSE_SEED=1). --deadline is the Unix second this Job's
 # pod ends at. A figure starts only where the time left holds its six runs by the normal estimates
 # (writes 23,400 s, answers 28,080 s), and each run only where the time left holds it (writes
-# 3,960 s, answers 4,680 s); a figure stopped part way runs again from its first run, under new step
-# names, in the next Job. An answers run whose polls-limits.sh exits non-zero after its polls step
-# gave a verdict (an over-limit sample) is kept, and one that exits before stops the script. Each
-# figure's comparison (`loadgen recipients-parity -remeasure`) goes into a new temp file, which
-# alone gives the verdict and is moved onto <out>/latency-<figure>.txt before the verdict goes into
-# $LOADTEST_ROOT/parity/latency-<base sha12>-<head sha12>-f<F x 10000>.json beside its steps, F as
-# given and the window they measured (writes: --to; answers: LOADTEST_POLLS_DURATION as set), so a
-# figure judged at the same F and window is not measured again; a comparison that gives no verdict,
-# or whose report cannot be moved into place, stops the script and leaves the figure unjudged. It
-# exits 3 where the rest go in a further Job, 4 where a figure it started first cannot finish in
-# this Job, which goes to the architect rather than to another Job, and once every figure is
-# judged, 0 where each passes and 1 where one fails.
+# 3,960 s, answers 4,680 s); a genuinely incomplete acquisition runs again from its first run,
+# under new names. Each input path is registered before its producer starts. A durable polls
+# verdict completes an answers input even while the child still runs auxiliary writes; recovery
+# aggregates six completed inputs offline. An exit before the polls verdict stops the script.
+# Each figure's raw comparison (`loadgen recipients-parity -remeasure`) is saved under that identity
+# as raw-report.txt and published to <out>/latency-<figure>.txt unchanged. Separate conditional
+# judgment (`loadgen recipients-parity -judge-latency`) updates that identity's state.json and
+# publishes public JSON and raw text. Completed pass and fail results are reconstructed without
+# measurement. An absolute-pass figure needs no six-run comparison.
+# Incomplete or malformed evidence never passes. Exit 3 means the rest need another Job; 4 means
+# a figure started first cannot finish in this Job; final exit is 0 if all pass, otherwise 1.
 #
 # LOADTEST_REPLAY_ISSUE defaults to INFRA-639, whose file artifacts the parts are (run-step.sh
 # --replay requires it). Postgres is reached through common.sh (pg_tool, as sql_dispatch reaches
@@ -321,14 +320,8 @@ kept() {
 
 print_wait() { note "outbox wait of $1: $(jq -c '.replay.outbox_wait // "none"' "$1/meta.json")"; }
 
-# compare: loadgen recipients-parity on the kept base and head, by their records, once the records
-# are this run's (header); answers its exit status. Its text goes into a new temp file, which is
-# printed and then published onto <out>/parity.txt; its JSON goes into another, PARITY_JSON, which
-# the caller reads and then publishes (publish_json). Where loadgen wrote anything but exactly one
-# whole JSON object there (one_object), PARITY_JSON is removed and left empty, as if loadgen wrote
-# none.
 compare() {
-  local base_rec=$records/$base_db.json head_rec=$records/$head_db.json db rec window from base_step head_step text rc=0
+  local base_rec=$records/$base_db.json head_rec=$records/$head_db.json db rec window from base_step head_step text original rc=0
   for db in "$base_db" "$head_db"; do
     rec=$records/$db.json
     [ -f "$rec" ] || die "no record of database $db in $records: run its step first"
@@ -359,50 +352,354 @@ compare() {
   rm -f -- "$out/parity.json" || die "cannot remove $out/parity.json, an earlier comparison's, so this comparison is not run"
   text=$(mktemp "$out/parity.txt.XXXXXX") ||
     die "no file for the comparison's text could be made in $out, so the comparison is not run and its text is not published"
-  PARITY_JSON=$(mktemp "$out/parity.json.XXXXXX") || {
-    rm -f -- "$text"
-    die "no file for the comparison's JSON could be made in $out, so the comparison is not run"
-  }
+  if [ "$mode" = evidence ]; then
+    latency_identity_dir writes || die "the writes identity could not be registered, so the comparison is not run"
+    original=$(register_latency_acquisition "$LATENCY_DIR" original) ||
+      die "the original acquisition could not be registered, so the comparison is not run"
+    PARITY_JSON=$original/parity.json
+  else
+    PARITY_JSON=$(mktemp "$out/parity.json.XXXXXX") || {
+      rm -f -- "$text"
+      die "no file for the comparison's JSON could be made in $out, so the comparison is not run"
+    }
+  fi
   "$stack" loadgen recipients-parity -base-db "$base_db" -head-db "$head_db" -base-step "$base_step" -head-step "$head_step" \
     -out "$PARITY_JSON" >"$text" || rc=$?
   cat -- "$text"
   publish "$text" "$out/parity.txt" "the comparison's text is not published"
-  note "comparison of $base_db and $head_db at F $rate and window '$window': exit $rc ($out/parity.txt, $out/parity.json)"
-  if ! one_object "$PARITY_JSON"; then
-    [ ! -s "$PARITY_JSON" ] ||
-      note "$PARITY_JSON, the comparison's JSON, is not one whole JSON object, so it is removed and no parity.json is published"
-    rm -f -- "$PARITY_JSON"
+  if [ -e "$PARITY_JSON" ] || [ -L "$PARITY_JSON" ]; then
+    [ -f "$PARITY_JSON" ] && [ -r "$PARITY_JSON" ] ||
+      die "$PARITY_JSON, the comparison's JSON, is not a readable file; evidence is kept"
+    if [ -s "$PARITY_JSON" ]; then
+      if ! one_object "$PARITY_JSON"; then
+        [ "$mode" != evidence ] ||
+          die "$PARITY_JSON could not be read as one whole JSON object; evidence is kept and classification stops"
+        rm -f -- "$PARITY_JSON" || die "the comparison's incomplete JSON could not be removed"
+        PARITY_JSON=""
+      fi
+    else
+      [ "$mode" = evidence ] || rm -f -- "$PARITY_JSON" || die "the comparison's empty JSON could not be removed"
+      PARITY_JSON=""
+    fi
+  else
     PARITY_JSON=""
   fi
+  note "comparison of $base_db and $head_db at F $rate and window '$window': exit $rc ($out/parity.txt, $out/parity.json)"
   return "$rc"
 }
 
-# publish_json: move the comparison's JSON (PARITY_JSON) onto <out>/parity.json after the script's
-# last read of it, so no other run that shares --out replaces what this one reads; where compare
-# left PARITY_JSON empty, parity.json stays absent.
 publish_json() {
-  [ -z "$PARITY_JSON" ] || publish "$PARITY_JSON" "$out/parity.json" "the comparison's JSON is not published"
+  local tmp
+  [ -n "$PARITY_JSON" ] || return 0
+  tmp=$(mktemp "$out/parity.json.XXXXXX") || die "no file for the public comparison JSON"
+  cat -- "$PARITY_JSON" >"$tmp"
+  publish "$tmp" "$out/parity.json" "the comparison's JSON is not published"
+  if [ "$mode" != evidence ]; then rm -f -- "$PARITY_JSON"; fi
+  PARITY_JSON=""
 }
 
 # --- the latency figures measured again ---------------------------------------------------------------
 
-latency_runs() {
-  local state=$records/latency-${base:0:12}-${head:0:12}-f$f4.json figure need each window first="" i side now name dir rc verdict sample report tmp
-  local -a bases heads failed=()
-  if [ ! -f "$state" ]; then
-    tmp=$(mktemp "$state.XXXXXX") || die "no file for the latency state $state could be made in $records, so no figure is measured"
-    printf '{}\n' >"$tmp"
-    publish "$tmp" "$state" "no figure is measured"
+latency_identity_dir() {
+  local figure=$1 identity
+  case $figure in
+    writes) LATENCY_WINDOW=$to ;;
+    answers) LATENCY_WINDOW=${LOADTEST_POLLS_DURATION:-} ;;
+    *) die "unknown latency figure $figure" ;;
+  esac
+  identity=$(printf '%s\0' "$base" "$head" "$rate" "$figure" "$LATENCY_WINDOW" | sha256sum | cut -d' ' -f1) ||
+    die "figure $figure: its identity digest could not be made"
+  [[ $identity =~ ^[0-9a-f]{64}$ ]] || die "figure $figure: invalid identity digest"
+  LATENCY_DIR=$records/latency/$identity
+  mkdir -p -- "$LATENCY_DIR" || die "figure $figure: its identity directory could not be made"
+}
+
+register_latency_acquisition() {
+  local dir=$1 kind=$2 acquisition tmp
+  acquisition=$(first_free "$dir/acquisition") || die "no directory for acquisition"
+  if [ "$kind" = six-run ]; then
+    tmp=$(mktemp "$acquisition/completed-inputs.txt.XXXXXX") || die "no file for acquisition inputs"
+    publish "$tmp" "$acquisition/completed-inputs.txt" "acquisition inputs are not registered"
   fi
+  tmp=$(mktemp "$acquisition/kind.XXXXXX") || die "no file for acquisition kind"
+  printf '%s\n' "$kind" >"$tmp" || die "acquisition kind could not be written"
+  publish "$tmp" "$acquisition/kind" "acquisition kind is not registered"
+  printf '%s\n' "$acquisition"
+}
+
+publish_latency_views() {
+  local dir=$1 figure=$2 source target tmp
+  for source in state.json raw-report.txt; do
+    if [ ! -e "$dir/$source" ] && [ ! -L "$dir/$source" ]; then
+      [ "$source" != raw-report.txt ] || rm -f -- "$out/latency-$figure.txt" ||
+        die "figure $figure: stale public raw report could not be removed"
+      continue
+    fi
+    [ -f "$dir/$source" ] && [ -r "$dir/$source" ] || die "figure $figure: unreadable public view source $dir/$source"
+    case $source in
+      state.json) target=$out/latency-judgment-$figure.json ;;
+      raw-report.txt) target=$out/latency-$figure.txt ;;
+    esac
+    tmp=$(mktemp "$target.XXXXXX") || die "figure $figure: no file for its public view"
+    cat -- "$dir/$source" >"$tmp"
+    publish "$tmp" "$target" "figure $figure's public view is not published"
+  done
+}
+
+judge_latency_input() {
+  local figure=$1 prior=$2 target=$3 rc=0 verdict
+  local -a previous=()
+  shift 3
+  [ -z "$prior" ] || previous=(-latency-initial "$prior")
+  latency_identity_dir "$figure"
+  "$stack" loadgen recipients-parity -judge-latency "$figure" -latency-base "$base" -latency-head "$head" \
+    -latency-rate "$rate" -latency-window "$LATENCY_WINDOW" -latency-source-revision "$head" "${previous[@]}" "$@" -out "$target" || rc=$?
+  one_object "$target" || die "figure $figure: invalid judgment (exit $rc)"
+  verdict=$(jq -r .verdict "$target")
+  case $verdict/$rc in
+    pass/0 | OVER/0 | OVER/1 | unjudged/0 | unjudged/1 | fail/1) ;;
+    *) die "figure $figure: judgment exit $rc disagrees with '$verdict'" ;;
+  esac
+}
+
+register_latency_input() {
+  local journal=$1 side=$2 step=$3 tmp
+  tmp=$(mktemp "$journal.XXXXXX") || die "no file for registered measurement input"
+  cat -- "$journal" >"$tmp" || die "measurement input journal could not be read"
+  printf '%s\t%s\tpending\n' "$side" "$step" >>"$tmp" || die "measurement input could not be written"
+  publish "$tmp" "$journal" "measurement input is not registered"
+}
+
+complete_latency_input() {
+  local journal=$1 tmp
+  tmp=$(mktemp "$journal.XXXXXX") || die "no file for completed measurement input"
+  sed '$s/\tpending$/\tcomplete/' "$journal" >"$tmp" || die "measurement completion could not be written"
+  publish "$tmp" "$journal" "measurement completion is not saved"
+}
+
+recover_answers_render() {
+  local acquisition=$1 evidence=$2 dir=$1/head-polls tmp from rc=0
+  [ -f "$dir/meta.json" ] && [ -r "$dir/meta.json" ] &&
+    [ -f "$dir/summary.json" ] && [ -r "$dir/summary.json" ] &&
+    [ -f "$dir/dispatch.log" ] && [ -r "$dir/dispatch.log" ] &&
+    [ -f "$acquisition/routes-polls-judged.txt" ] && [ -r "$acquisition/routes-polls-judged.txt" ] ||
+    die "figure answers: interrupted rendering lacks its completed poll inputs: $acquisition"
+  from=$(jq -er '.window_start | strings | select(length > 0)' "$dir/meta.json") ||
+    die "figure answers: interrupted rendering has invalid poll metadata"
+  jq -e '.set_aside == null and (.requests.routes | type == "object" and length > 0)' "$dir/summary.json" >/dev/null ||
+    die "figure answers: interrupted rendering has no completed, non-set-aside poll summary"
+  tmp=$(mktemp "$evidence.XXXXXX") || die "figure answers: no file for offline rendering"
+  "$stack" loadgen server-latency --log "$dir/dispatch.log" --from "$from" \
+    --routes "$acquisition/routes-polls-judged.txt" --scheduled "$dir/summary.json" >"$tmp" || rc=$?
+  [ -s "$tmp" ] || die "figure answers: offline rendering failed without a table (exit $rc); original evidence is kept"
+  publish "$tmp" "$evidence" "figure answers' offline table is not saved"
+}
+
+polls_reached_render() {
+  local verdicts=$1/verdicts.txt probe=0
+  [ -e "$verdicts" ] || [ -L "$verdicts" ] || return 1
+  [ -f "$verdicts" ] && [ -r "$verdicts" ] || die "figure answers: poll verdicts are unreadable: $verdicts"
+  grep -q '^head-cache-stats: ' "$verdicts" || probe=$?
+  case $probe in
+    0) return 0 ;;
+    1) return 1 ;;
+    *) die "figure answers: poll verdicts could not be read: $verdicts" ;;
+  esac
+}
+
+aggregate_latency() {
+  local figure=$1 dir=$2 side step status extra expected=base count=0 tmp rc=0 complete=true verdict probe
+  local -a bases=() heads=()
+  [ ! -e "$dir/raw-report.txt" ] && [ ! -L "$dir/raw-report.txt" ] || return 0
+  [ -f "$dir/completed-inputs.txt" ] && [ -r "$dir/completed-inputs.txt" ] ||
+    die "figure $figure: registered acquisition inputs are unavailable: $dir/completed-inputs.txt"
+  while IFS=$'\t' read -r side step status extra; do
+    [ "$side" = "$expected" ] && [ -n "$step" ] && [ -z "$extra" ] &&
+      { [ "$status" = pending ] || [ "$status" = complete ]; } ||
+      die "figure $figure: malformed acquisition input journal"
+    case $side in
+      base) bases+=("$step") expected=head ;;
+      head) heads+=("$step") expected=base ;;
+    esac
+    [ -d "$step" ] || {
+      [ "$status" = pending ] && [ "$figure" = answers ] && [ -d "${step%/*}" ] ||
+        die "figure $figure: registered measurement input is missing: $step"
+    }
+    if [ "$figure" = answers ]; then
+      verdict=${step%/*}/verdicts.txt
+      if [ -e "$verdict" ] || [ -L "$verdict" ]; then
+        [ -f "$verdict" ] && [ -r "$verdict" ] || die "figure answers: poll verdict is unreadable: $verdict"
+        probe=0
+        grep -q "^$side-polls: " "$verdict" || probe=$?
+        case $probe in
+          0) ;;
+          1)
+            [ "$status" != complete ] || die "figure answers: completed poll verdict is missing: $step"
+            complete=false
+            ;;
+          *) die "figure answers: poll verdict could not be read: $verdict" ;;
+        esac
+      else
+        [ "$status" != complete ] || die "figure answers: completed poll verdict is missing: $step"
+        complete=false
+      fi
+    elif [ "$status" != complete ]; then
+      complete=false
+    fi
+    count=$((count + 1))
+  done <"$dir/completed-inputs.txt"
+  ((count <= 6)) || die "figure $figure: acquisition input journal holds too many runs"
+  ((count == 6)) && $complete || return 0
+  tmp=$(mktemp "$dir/raw-report.txt.XXXXXX") || die "figure $figure: no file for offline aggregation"
+  "$stack" loadgen recipients-parity -remeasure "$figure" -remeasure-base "$(
+    IFS=,
+    printf '%s' "${bases[*]}"
+  )" \
+    -remeasure-head "$(
+      IFS=,
+      printf '%s' "${heads[*]}"
+    )" >"$tmp" || rc=$?
+  cat -- "$tmp"
+  case $rc/$(tail -n 1 -- "$tmp") in
+    0/PASS | [1-9]*/FAIL*) ;;
+    *) die "figure $figure: offline aggregation gave no verdict (exit $rc); completed inputs are kept" ;;
+  esac
+  publish "$tmp" "$dir/raw-report.txt" "figure $figure's offline report is not saved"
+}
+
+recover_latency() {
+  local figure=$1 dir acquisition kind evidence flag tmp reference expected_size size max=0 n index
+  local prior="" latest_raw="" references=""
+  local -a inputs=() flags=()
+  latency_identity_dir "$figure"
+  dir=$LATENCY_DIR
+  if [ -e "$dir/state.json" ] || [ -L "$dir/state.json" ]; then
+    tmp=$(mktemp "$dir/validate.XXXXXX") || die "figure $figure: no file for snapshot validation"
+    rm -f -- "$tmp"
+    judge_latency_input "$figure" "$dir/state.json" "$tmp"
+    rm -f -- "$tmp"
+    references=$(jq -r '.evidence_sizes | to_entries[] | [.key, (.value | tostring)] | @tsv' "$dir/state.json") ||
+      die "figure $figure: retained evidence references could not be read"
+    while IFS=$'\t' read -r reference expected_size; do
+      [ -n "$reference" ] || continue
+      [[ $reference == "$dir"/acquisition-*/* ]] ||
+        die "figure $figure: retained evidence is outside its acquisition namespace: $reference"
+      acquisition=${reference%/*}
+      [ -d "$acquisition" ] && [ -f "$acquisition/kind" ] && [ -r "$acquisition/kind" ] ||
+        die "figure $figure: classified acquisition directory or kind is unavailable: $acquisition"
+      kind=$(cat -- "$acquisition/kind") || die "figure $figure: classified acquisition kind could not be read"
+      case $kind/${reference##*/} in
+        original/parity.json | original/head-polls-latency.txt | six-run/raw-report.txt) ;;
+        *) die "figure $figure: classified evidence no longer matches its acquisition kind: $reference" ;;
+      esac
+      [ -f "$reference" ] && [ -r "$reference" ] ||
+        die "figure $figure: classified evidence is unavailable: $reference"
+      size=$(wc -c <"$reference") || die "figure $figure: classified evidence could not be read: $reference"
+      [ "$size" = "$expected_size" ] || die "figure $figure: classified evidence size changed: $reference"
+    done <<<"$references"
+  fi
+  for acquisition in "$dir"/acquisition-*; do
+    [ -e "$acquisition" ] || [ -L "$acquisition" ] || continue
+    n=${acquisition##*/acquisition-}
+    [[ $n =~ ^[1-9][0-9]*$ ]] || die "figure $figure: invalid acquisition path: $acquisition"
+    ((n <= max)) || max=$n
+  done
+  for ((n = 1; n <= max; n++)); do
+    acquisition=$dir/acquisition-$n
+    [ -d "$acquisition" ] || die "figure $figure: acquisition directory is missing: $acquisition"
+    if [ ! -e "$acquisition/kind" ] && [ ! -L "$acquisition/kind" ]; then
+      continue
+    fi
+    [ -f "$acquisition/kind" ] && [ -r "$acquisition/kind" ] ||
+      die "figure $figure: acquisition kind is unreadable: $acquisition/kind"
+    kind=$(cat -- "$acquisition/kind") || die "figure $figure: acquisition kind could not be read"
+    case $kind/$figure in
+      original/writes) evidence=$acquisition/parity.json flag=-latency-parity ;;
+      original/answers) evidence=$acquisition/head-polls-latency.txt flag=-latency-answers-report ;;
+      six-run/*)
+        aggregate_latency "$figure" "$acquisition"
+        evidence=$acquisition/raw-report.txt flag=-latency-report
+        ;;
+      *) die "figure $figure: invalid acquisition kind '$kind' in $acquisition" ;;
+    esac
+    if [ ! -e "$evidence" ] && [ ! -L "$evidence" ]; then
+      [ "$kind/$figure" = original/answers ] && polls_reached_render "$acquisition" || continue
+      recover_answers_render "$acquisition" "$evidence"
+    fi
+    [ -f "$evidence" ] && [ -r "$evidence" ] || die "figure $figure: evidence is unreadable: $evidence"
+    if [ "$kind/$figure" = original/answers ] && [ ! -s "$evidence" ]; then
+      recover_answers_render "$acquisition" "$evidence"
+    elif [ "$kind/$figure" = original/writes ]; then
+      [ -s "$evidence" ] || continue
+      one_object "$evidence" || die "figure writes: original is corrupt or could not be read: $evidence"
+    fi
+    inputs+=("$evidence")
+    flags+=("$flag")
+    [ "$kind" != six-run ] || latest_raw=$evidence
+  done
+  while IFS=$'\t' read -r reference expected_size; do
+    [ -n "$reference" ] || continue
+    evidence=""
+    for tmp in "${inputs[@]}"; do
+      if [ "$reference" = "$tmp" ]; then
+        evidence=$tmp
+        break
+      fi
+    done
+    [ "$evidence" = "$reference" ] ||
+      die "figure $figure: classified evidence was not recovered: $reference"
+  done <<<"$references"
+  for index in "${!inputs[@]}"; do
+    tmp=$(mktemp "$dir/judgment.XXXXXX") || die "figure $figure: no file for reconstruction"
+    rm -f -- "$tmp"
+    judge_latency_input "$figure" "$prior" "$tmp" "${flags[index]}" "${inputs[index]}"
+    [ -z "$prior" ] || rm -f -- "$prior"
+    prior=$tmp
+  done
+  if [ -z "$prior" ]; then
+    prior=$(mktemp "$dir/judgment.XXXXXX") || die "figure $figure: no file for empty classification"
+    rm -f -- "$prior"
+    judge_latency_input "$figure" "" "$prior"
+  fi
+  publish "$prior" "$dir/state.json" "figure $figure's derived state is not published"
+  LATENCY_COMPARED=false
+  if [ -n "$latest_raw" ]; then
+    LATENCY_COMPARED=true
+    tmp=$(mktemp "$dir/raw-report.txt.XXXXXX") || die "figure $figure: no file for the current raw view"
+    cat -- "$latest_raw" >"$tmp"
+    publish "$tmp" "$dir/raw-report.txt" "figure $figure's current raw view is not published"
+  else
+    rm -f -- "$dir/raw-report.txt"
+  fi
+  publish_latency_views "$dir" "$figure"
+}
+
+latency_runs() {
+  local figure need each first="" i side now name dir rc verdict sample identity_dir state acquisition journal
+  local -a failed=()
   for figure in ${figures//,/ }; do
     case $figure in
-      writes) need=23400 each=3960 window=$to ;;
-      answers) need=28080 each=4680 window=${LOADTEST_POLLS_DURATION:-} ;;
+      writes) need=23400 each=3960 ;;
+      answers) need=28080 each=4680 ;;
     esac
-    verdict=$(jq -r --arg f "$figure" --arg r "$rate" --arg w "$window" '.[$f] | select(.rate == $r and .window == $w) | .verdict | select(. == "pass" or . == "fail")' "$state")
-    if [ -n "$verdict" ]; then
-      note "figure $figure: judged $verdict at F $rate and window '$window' in an earlier Job ($state); not measured again"
-      [ "$verdict" = pass ] || failed+=("$figure")
+    latency_identity_dir "$figure"
+    identity_dir=$LATENCY_DIR
+    state=$identity_dir/state.json
+    recover_latency "$figure"
+    if [ -e "$state" ]; then
+      verdict=$(jq -r .verdict "$state")
+      case $verdict in
+        pass | fail)
+          note "figure $figure: $verdict at this base/head/rate/window ($state); not measured again"
+          [ "$verdict" = pass ] || failed+=("$figure")
+          continue
+          ;;
+        OVER | unjudged) ;;
+        *) die "figure $figure: invalid saved classification in $state" ;;
+      esac
+    fi
+    if $LATENCY_COMPARED; then
+      failed+=("$figure")
       continue
     fi
     now=$EPOCHSECONDS
@@ -411,8 +708,8 @@ latency_runs() {
       exit 3
     fi
     first=${first:-$figure}
-    json_set "$state" '.[$f] = {rate: $r, window: $w, base: [], head: [], verdict: null}' --arg f "$figure" --arg r "$rate" --arg w "$window"
-    bases=() heads=()
+    acquisition=$(register_latency_acquisition "$identity_dir" six-run) || die "figure $figure: acquisition registration failed"
+    journal=$acquisition/completed-inputs.txt
     for i in 1 2 3; do
       for side in base head; do
         now=$EPOCHSECONDS
@@ -426,71 +723,64 @@ latency_runs() {
         fi
         if [ "$figure" = writes ]; then
           if [ "$side" = base ]; then
-            name=$(next_step "parity-lat-base-${base:0:12}-$rate")
+            name=$(next_step "parity-lat-base-${base:0:12}-$rate") || die "figure writes: base input allocation failed"
+          else
+            name=$(next_step "parity-lat-head-${head:0:12}-$rate") || die "figure writes: head input allocation failed"
+          fi
+          dir=$ROOT/runs/$name
+        else
+          name=$(first_free "$acquisition/measurement-$side") || die "figure answers: input allocation failed"
+          dir=$name/$side-polls
+        fi
+        register_latency_input "$journal" "$side" "$dir"
+        if [ "$figure" = writes ]; then
+          if [ "$side" = base ]; then
             replay_step "$name" --dispatch-commit "$base"
           else
-            name=$(next_step "parity-lat-head-${head:0:12}-$rate")
             replay_step "$name"
           fi
-          dir=$STEP_DIR
         else
-          name=$(first_free "$out/answers-$side")
           rc=0
           LOADTEST_REUSE_SEED=1 "$here/polls-limits.sh" "$base" "$head" "$name" --step "$side" || rc=$?
-          dir=$name/$side-polls
           if ((rc != 0)); then
-            sample=$(grep -m 1 "^$side-polls: " "$name/verdicts.txt" 2>/dev/null) ||
+            sample=$(grep -m 1 "^$side-polls: " "$name/verdicts.txt") ||
               die "figure answers: polls-limits.sh exited $rc before its $side-polls step gave a verdict (its message above says why); the figure stays unjudged"
             note "figure answers: polls-limits.sh exited $rc after its sample's verdict ($sample); the sample is kept for the comparison of the six runs"
           fi
         fi
-        if [ "$side" = base ]; then bases+=("$dir"); else heads+=("$dir"); fi
-        json_set "$state" '.[$f][$s] += [$d]' --arg f "$figure" --arg s "$side" --arg d "$dir"
+        complete_latency_input "$journal"
       done
     done
-    report=$out/latency-$figure.txt
-    tmp=$(mktemp "$report.XXXXXX") ||
-      die "figure $figure: no file for its comparison's report could be made in $out; the figure stays unjudged, and a further run measures it again"
-    rc=0
-    "$stack" loadgen recipients-parity -remeasure "$figure" -remeasure-base "$(
-      IFS=,
-      printf '%s' "${bases[*]}"
-    )" -remeasure-head "$(
-      IFS=,
-      printf '%s' "${heads[*]}"
-    )" >"$tmp" || rc=$?
-    cat -- "$tmp"
-    case $rc/$(tail -n 1 -- "$tmp") in
-      0/PASS) verdict=pass ;;
-      [1-9]*/FAIL*) verdict=fail ;;
-      *) verdict="" ;;
-    esac
-    publish "$tmp" "$report" "figure $figure stays unjudged, and a further run measures it again"
-    [ -n "$verdict" ] ||
-      die "figure $figure: the comparison of its six runs gave no verdict (exit $rc, $report); the figure stays unjudged, and a further run measures it again"
-    json_set "$state" '.[$f].verdict = $v' --arg f "$figure" --arg v "$verdict"
-    note "figure $figure measured again: $verdict ($report)"
+    recover_latency "$figure"
+    verdict=$(jq -r .verdict "$state")
     [ "$verdict" = pass ] || failed+=("$figure")
   done
-  ((${#failed[@]} == 0)) || die "the head fails the figures measured again: ${failed[*]} (<out>/latency-<figure>.txt in $out)"
+  ((${#failed[@]} == 0)) || die "the head has nonpassing latency figures: ${failed[*]} ($out/latency-judgment-<figure>.json)"
 }
 
-# json_set FILE FILTER [JQ_ARGS...]: rewrite FILE through jq FILTER into a temp file beside it,
-# published onto FILE.
-json_set() {
-  local file=$1 filter=$2 tmp
-  shift 2
-  tmp=$(mktemp "$file.XXXXXX") || die "no file to rewrite $file through could be made beside it, so it is not rewritten"
-  jq "$@" "$filter" "$file" >"$tmp" && publish "$tmp" "$file" "$file is not rewritten"
-}
-
-# answers_verdict DIR: the verdict cell of the answers poll's row in the head polls step's
-# server-latency report that polls-limits.sh wrote into DIR.
-answers_verdict() {
-  local report=$1/head-polls-latency.txt
-  [ -f "$report" ] || return 0
-  awk -v route='GET /api/v1/agents/{session_id}/answers' \
-    'index($0, "| " route " |") == 1 { n = split($0, cell, " \\| "); v = cell[n]; sub(/ \|$/, "", v); print v }' "$report"
+latency_evidence() {
+  local writes_dir answers_dir polls public_polls polls_rc=0 tmp listed
+  publish_json
+  latency_identity_dir writes
+  writes_dir=$LATENCY_DIR
+  recover_latency writes
+  latency_identity_dir answers
+  answers_dir=$LATENCY_DIR
+  polls=$(register_latency_acquisition "$answers_dir" original) || die "original polls acquisition registration failed"
+  public_polls=$(first_free "$out/polls") || die "public polls output allocation failed"
+  "$here/polls-limits.sh" "$base" "$head" "$polls" || polls_rc=$?
+  note "polls-limits.sh exited $polls_rc ($polls)"
+  cp -a --reflink=auto -- "$polls/." "$public_polls/" ||
+    die "the identity-owned polls evidence could not be copied to $public_polls"
+  recover_latency answers
+  tmp=$(mktemp "$out/latency-figures.txt.XXXXXX") || die "no file for latency selection"
+  {
+    [ "$(jq -r .verdict "$writes_dir/state.json")" = pass ] || echo writes
+    [ "$(jq -r .verdict "$answers_dir/state.json")" = pass ] || echo answers
+  } >"$tmp"
+  listed=$(paste -sd, "$tmp" | sed 's/^$/none/')
+  publish "$tmp" "$out/latency-figures.txt" "the figures needing measurement are not published"
+  note "figures needing latency measurement with --latency: $listed"
 }
 
 case $mode in
@@ -534,21 +824,7 @@ keep_database "$head_db" "$STEP_DIR" "$head"
 rc=0
 compare || rc=$?
 if [ "$mode" = evidence ]; then
-  polls=$(first_free "$out/polls")
-  polls_rc=0
-  "$here/polls-limits.sh" "$base" "$head" "$polls" || polls_rc=$?
-  note "polls-limits.sh exited $polls_rc ($polls)"
-  tmp=$(mktemp "$out/latency-figures.txt.XXXXXX") ||
-    die "no file for latency-figures.txt could be made in $out, so the figures to measure again are not published"
-  {
-    [ -n "$PARITY_JSON" ] &&
-      jq -e '.latency | type == "array" and length > 0 and (map(select(.verdict != "within")) | length == 0)' "$PARITY_JSON" >/dev/null ||
-      echo writes
-    [ "$(answers_verdict "$polls")" = pass ] || echo answers
-  } >"$tmp"
-  listed=$(paste -sd, "$tmp" | sed 's/^$/none/')
-  publish "$tmp" "$out/latency-figures.txt" "the figures to measure again are not published"
-  note "figures the head exceeds its limit on, or that this run's reports do not judge, to measure again with --latency: $listed"
+  latency_evidence
 fi
 publish_json
 exit "$rc"

@@ -208,6 +208,8 @@ go_binary(
 )
 
 # recipients_parity_test.go calls replay_plan_test.go's plan helpers, so it sits in this target too.
+# gazelle:exclude recipients_parity_latency_script_test.go
+# gazelle:exclude recipients_parity_latency_test.go
 # gazelle:exclude recipients_parity_test.go
 # gazelle:exclude replay_due_date_test.go
 # gazelle:exclude replay_plan_bundle_test.go
@@ -218,13 +220,20 @@ go_test(
     name = "loadtest_replay_plan_test",
     size = "small",
     srcs = [
+        "recipients_parity_latency_script_test.go",
+        "recipients_parity_latency_test.go",
         "recipients_parity_test.go",
         "replay_due_date_test.go",
         "replay_plan_bundle_test.go",
         "replay_plan_test.go",
         "replay_reconstruction_fixture_test.go",
     ],
+    data = [
+        "common.sh",
+        "recipients-parity.sh",
+    ],  # keep
     embed = [":loadtest_lib"],
+    tools = ["jq"],  # keep
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
