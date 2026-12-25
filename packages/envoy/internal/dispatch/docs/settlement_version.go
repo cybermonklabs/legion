@@ -228,7 +228,7 @@ func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, 
 		stated = append(stated, indexed)
 	}
 	if deferred {
-		links, err := st.indexCitingBlocks(ctx, *version, markdown, offsets, opened)
+		links, err := st.indexCitingBlocks(ctx, *version, markdown, offsets, slices.Sorted(maps.Values(st.reconciliation.opened)))
 		if err != nil {
 			return nil, false, err
 		}
@@ -237,7 +237,7 @@ func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, 
 	return stated, true, nil
 }
 
-func (st *settlement) indexCitingBlocks(ctx context.Context, version model.Version, markdown string, offsets []pmdoc.BlockOffset, opened []string) (graphstore.Uncaused, error) {
+func (st *settlement) indexCitingBlocks(ctx context.Context, version model.Version, markdown string, offsets []pmdoc.BlockOffset, asks []string) (graphstore.Uncaused, error) {
 	s, tx, room := st.service, st.tx, st.room
 	record, err := indexedVersionOf(ctx, tx, room, version.Number)
 	if err != nil {
@@ -248,7 +248,7 @@ func (st *settlement) indexCitingBlocks(ctx context.Context, version model.Versi
 		return graphstore.Uncaused{}, err
 	}
 	located := refs.NewReader(ctx, tx, record.Writer, "artifact", room, s.origins).Mentions(markdown)
-	plan, err := refs.PlanQuestionCitations(ctx, tx, index, room, record, version.Number, version.CreatedAt, offsetBlocks(offsets), located, opened)
+	plan, err := refs.PlanQuestionCitations(ctx, tx, index, room, record, version.Number, version.CreatedAt, offsetBlocks(offsets), located, asks)
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
