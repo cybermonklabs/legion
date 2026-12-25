@@ -638,11 +638,14 @@ so while pushes keep every source synced its newest attempt can be any age on a 
 A sync refuses the notes when one does not parse or a note or the set is over its size limit;
 while the architecture folder keeps its tree, a later sync by a server of the same version records
 the same failure without reading the notes again, and the architecture import does not read such
-a source at all while the intake runs: its next push imports it. A push that a server received
-and did not import, because the server stopped or the import failed, marks its source for the
-next pass. A push the intake could not hand to the import within its deliveries, as while the
-database is out of reach for the whole redelivery window, leaves a source whose notes were refused
-as it is until its next push or a **Refresh** (`dispatch architecture-sync`). The intake counts as running
+a source at all while the intake runs: its next push imports it. The intake hands a push to the
+import only once the import has marked each source of its repository and branch for the next pass
+in the database, and the import that covers the push clears the mark, so a push a server received
+and did not import, because the server stopped or was killed or the import failed, is imported by
+the next pass of any server. A push that never reaches the import leaves a source whose notes were
+refused as it is until its next push or a **Refresh** (`dispatch architecture-sync`): one the
+delivery durable lost, or one the intake could not hand over within its deliveries because the
+database refused each mark, as while it is out of reach for the whole redelivery window. The intake counts as running
 from its start, before it reaches NATS, so while NATS is out of reach a source whose latest sync
 succeeded is read once its hour has passed. Where no server runs the intake, as without NATS, each pass reads every enabled
 source. A pass that the server's shutdown cut short records nothing either. The same reads made

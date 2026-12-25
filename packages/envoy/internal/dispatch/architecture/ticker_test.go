@@ -203,6 +203,13 @@ func TestAnImportPassReadsASourceHourlyAfterASuccessAndNotAfterARefusalOfItsNote
 			ageSync(t, database, "10 minutes")
 		},
 	}, {
+		name: "a source a push of its unchanged head found 10 minutes ago",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			syncAll(context.Background(), importer)
+			pushImport(t, importer)
+			ageSync(t, database, "10 minutes")
+		},
+	}, {
 		name: "a source the pass imported 61 minutes ago",
 		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
 			syncAll(context.Background(), importer)
@@ -246,11 +253,19 @@ func TestAnImportPassReadsASourceHourlyAfterASuccessAndNotAfterARefusalOfItsNote
 			importer.ServesBuild(commitTwo)
 		},
 	}, {
-		name: "a source whose notes failed to parse, after a push that no import covered",
-		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
+		name: "a source whose notes failed to parse, after a push an importer stopped before importing",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, database *store.Store) {
 			fake.files = unparsableFiles()
 			syncAll(context.Background(), importer)
-			importer.readAtNextPass(archRepo, "main")
+			handOverToAStoppedImporter(t, database)
+		},
+		read: true,
+	}, {
+		name: "a source the pass imported 10 minutes ago, after a push an importer stopped before importing",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			syncAll(context.Background(), importer)
+			ageSync(t, database, "10 minutes")
+			handOverToAStoppedImporter(t, database)
 		},
 		read: true,
 	}, {
