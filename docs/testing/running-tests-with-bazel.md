@@ -45,13 +45,6 @@ Without a base, the test checks against the seed alone unless the configuration 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.
 The target `//:gazelle_test` fails on drift; `bazel/test-inventory.sh` checks test source coverage.
 
-The TypeScript integrations of `//tools/quality/internal/tools` run in ten `tools_tsc_*` parts.
-`_TSC_GROUPS` in that package's `BUILD.bazel` lists their tests and also supplies the exclusions for `tools_test`, so each named integration runs in exactly one part.
-The cancellation-cleanup and stale-output cases run separately, as do the unequal-length-root and single-quoted-path cases.
-Every part inherits `tools_test`'s 45-second deadline; splitting a part changes neither that deadline nor a test's assertions.
-The quality tool checks each tree and its filesystem twin concurrently, with up to four compiler checks in each tree: eight compiler processes at once.
-It still compares the reached paths, input bytes and diagnostics before accepting the result.
-
 Every package calls `all_files()` in `bazel/go/defs.bzl` to declare its own files.
 Gazelle's Go rules call it; hand-written BUILD files call it directly.
 A target that reads a directory tree uses a flat group declared with `workspace_sources()` at the tree's root.
@@ -91,6 +84,11 @@ Give it an explicit Bazel label to test the invocation without running the whole
 ## How many tests an edit reruns
 
 [List the tests an edit reaches and find their measured durations](bazel-edit-impact.md).
+
+The quality tool compares each TypeScript check with a filesystem twin before accepting its reached paths, input bytes and diagnostics.
+The twin preserves symlinks and shares the original root's parent, so generated output can belong to both trees even when their source files are separate.
+Only checks with no build or clean steps overlap across trees; they use `--noEmit --incremental false`.
+Build and composite paths finish the original tree's clean, build, strict checks and input hashing before independently cleaning and checking the twin.
 
 ## Optional servers for a target
 

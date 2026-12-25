@@ -183,30 +183,40 @@ func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan
 	if snapshotErr != nil && ctx.Err() != nil {
 		return run.Result{}, snapshotErr
 	}
-	// Both roots must still be checked to keep every input and diagnostic refusal in pair.
-	// Independent trees let the compiler runs overlap instead of waiting for CPUs in sequence.
-	var counterfactual []tscExecution
-	var twinErr error
-	twinDone := make(chan struct{})
-	if snapshotErr == nil {
-		go func() {
-			defer close(twinDone)
-			counterfactual, twinErr = tscRunAt(ctx, compiler, twin, steps)
-		}()
-	} else {
-		close(twinDone)
+	roots := []string{side.Root, twin}
+	if snapshotErr != nil {
+		roots = roots[:1]
 	}
-	original, err := tscRunAt(ctx, compiler, side.Root, steps)
-	<-twinDone
+	var executions [2][]tscExecution
+	execute := func(i int, root string) error {
+		var runErr error
+		if i == 1 {
+			runErr = tscBuild(ctx, compiler, root, true, steps.Clean)
+		}
+		if runErr == nil {
+			executions[i], runErr = tscRunAt(ctx, compiler, root, steps)
+		}
+		if i == 1 && runErr != nil {
+			return &run.Unreadable{Reason: fmt.Sprintf("tsc twin of %s: %v", side.Root, runErr)}
+		}
+		return runErr
+	}
+	if len(steps.Clean) == 0 && len(steps.Build) == 0 {
+		err = tscEach(roots, execute)
+	} else {
+		for i, root := range roots {
+			if err = execute(i, root); err != nil {
+				break
+			}
+		}
+	}
 	if err != nil {
 		return run.Result{}, err
 	}
 	if snapshotErr != nil {
 		return run.Result{}, snapshotErr
 	}
-	if twinErr != nil {
-		return run.Result{}, &run.Unreadable{Reason: fmt.Sprintf("tsc twin of %s: %v", side.Root, twinErr)}
-	}
+	original, counterfactual := executions[0], executions[1]
 	identity, err := tscIdentity(ctx, compiler, side.Root, twin)
 	if err != nil {
 		return run.Result{}, err

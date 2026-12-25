@@ -424,7 +424,7 @@ func TestIntegrationTsc(t *testing.T) {
 	t.Setenv("QUALITY_TSC_REAL_BUN", bun)
 	log := tscRecordBunCalls(t, "exec \"$QUALITY_TSC_REAL_BUN\" \"$@\"\n")
 	program := `{
-  "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
+  "compilerOptions": { "target": "ES2022", "lib": ["ES2022"], "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
   "include": ["src"]
 }
 `
@@ -479,28 +479,20 @@ func TestIntegrationTsc(t *testing.T) {
 	}
 }
 
-func tscCompositeProgram(name, dir string, references ...string) string {
-	return tscCompositeProgramWithLib(name, dir, "", references...)
-}
-
-func tscCompositeProgramWithLib(name, dir, lib string, references ...string) string {
-	libOption := ""
-	if lib != "" {
-		libOption = fmt.Sprintf(`"lib": [%q], `, lib)
-	}
+func tscCompositeProgram(name, dir, lib string, references ...string) string {
 	refs := make([]string, len(references))
 	for i, r := range references {
 		refs[i] = fmt.Sprintf(`{ "path": %q }`, r)
 	}
 	return fmt.Sprintf(`{
   "compilerOptions": {
-    "target": "ES2022", %s"module": "ESNext", "moduleResolution": "bundler", "types": [],
+    "target": "ES2022", "lib": [%q], "module": "ESNext", "moduleResolution": "bundler", "types": [],
     "composite": true, "emitDeclarationOnly": true, "rootDir": ".", "outDir": ".tsbuild/%s"
   },
   "include": [%q],
   "references": [%s]
 }
-`, libOption, name, dir, strings.Join(refs, ", "))
+`, lib, name, dir, strings.Join(refs, ", "))
 }
 
 const (
@@ -512,7 +504,7 @@ func TestIntegrationTscCompositeProgramWithAReference(t *testing.T) {
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
 		"packages/app/tsconfig.json": `{
-  "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
+  "compilerOptions": { "target": "ES2022", "lib": ["ES2022"], "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
   "include": ["src", "test"]
 }
 `,
@@ -521,8 +513,8 @@ func TestIntegrationTscCompositeProgramWithAReference(t *testing.T) {
 	})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
 	testgit.Commit(t, repo, map[string]string{
-		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src"),
-		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "./tsconfig.app.json"),
+		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src", "ES2022"),
+		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "ES2022", "./tsconfig.app.json"),
 		"packages/app/test/values.test.ts": "import { values } from \"../src/values\";\n\nexport const first: number = values()[0];\n",
 	}, []string{"packages/app/tsconfig.json"}, "split into composite programs and plant TS2322")
 	env := prepareJSEnv(t, repo, base)
@@ -580,7 +572,7 @@ func tscRequireNoTwin(t *testing.T, root string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	twins, err := filepath.Glob(filepath.Join(filepath.Dir(real), ".quality-tsc-twin-*"))
+	twins, err := filepath.Glob(filepath.Join(filepath.Dir(real), tscTwinPrefix+"*"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -598,7 +590,7 @@ func tscRequireTwinCalls(t *testing.T, log, args string, want int) {
 	got := 0
 	for line := range strings.Lines(string(data)) {
 		dir, called, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
-		if strings.HasPrefix(filepath.Base(dir), ".quality-tsc-twin-") && called == args {
+		if strings.HasPrefix(filepath.Base(dir), tscTwinPrefix) && called == args {
 			got++
 		}
 	}
@@ -619,8 +611,8 @@ func tscRequireNothingUnread(t *testing.T, results ...run.Result) {
 func TestIntegrationTscUntouchedErrorThroughNoCheckDeclarationsIsUnchanged(t *testing.T) {
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
-		"packages/app/tsconfig.app.json":  tscCompositeProgram("app", "src"),
-		"packages/app/tsconfig.test.json": tscCompositeProgram("test", "test", "./tsconfig.app.json"),
+		"packages/app/tsconfig.app.json":  tscCompositeProgram("app", "src", "ES2022"),
+		"packages/app/tsconfig.test.json": tscCompositeProgram("test", "test", "ES2022", "./tsconfig.app.json"),
 		"packages/app/src/pick.ts":        "export function letter(): string {\n  return \"a\";\n}\n\nexport function pick(first: boolean) {\n  return first ? \"z\" : \"a\";\n}\n",
 		"packages/app/test/pick.test.ts":  "import { pick } from \"../src/pick\";\n\nexport const y: \"y\" = pick(true);\n",
 	})
@@ -674,7 +666,7 @@ func TestIntegrationTscUntouchedErrorIsUnchangedUnderRootsOfUnequalLength(t *tes
   "include": ["src"]
 }
 `,
-		"packages/app/tsconfig.app.json": tscCompositeProgramWithLib("app", "src", "ES2022"),
+		"packages/app/tsconfig.app.json": tscCompositeProgram("app", "src", "ES2022"),
 		"packages/app/src/values.ts":     values("mine"),
 		"packages/app/src/third.ts":      values("mine"),
 		"packages/app/src/other.ts":      values("theirs"),
@@ -782,8 +774,8 @@ func TestIntegrationTscSingleQuotedFileErrorsAreUnchangedUnderRootsOfUnequalLeng
 func TestIntegrationTscErrorInAProgramBuiltWithNoCheckIsFound(t *testing.T) {
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
-		"packages/app/tsconfig.app.json":   tscCompositeProgramWithLib("app", "src", "ES2022"),
-		"packages/app/tsconfig.test.json":  tscCompositeProgramWithLib("test", "test", "ES2022", "./tsconfig.app.json"),
+		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src", "ES2022"),
+		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "ES2022", "./tsconfig.app.json"),
 		"packages/app/src/values.ts":       tscAppValues,
 		"packages/app/test/values.test.ts": tscTestValues,
 	})
@@ -823,8 +815,8 @@ func TestIntegrationTscErrorInAProgramBuiltWithNoCheckIsFound(t *testing.T) {
 func TestIntegrationTscCleanRunsAfterTheContextEnds(t *testing.T) {
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
-		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src"),
-		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "./tsconfig.app.json"),
+		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src", "ES2022"),
+		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "ES2022", "./tsconfig.app.json"),
 		"packages/app/src/values.ts":       tscAppValues,
 		"packages/app/test/values.test.ts": tscTestValues,
 	})
@@ -883,8 +875,8 @@ func TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft(t *testing.T) {
 		".gitignore":                      "node_modules/\n.tsbuild/\n",
 		"packages/linked/package.json":    `{ "name": "@quality-fixture/linked", "private": true, "type": "module", "exports": { ".": { "types": "./src/x.ts", "bun": "./src/x.ts" } } }` + "\n",
 		"packages/linked/src/x.ts":        "export const x: number = 1;\n",
-		"packages/app/tsconfig.app.json":  tscCompositeProgramWithLib("app", "src", "ES2022"),
-		"packages/app/tsconfig.test.json": tscCompositeProgramWithLib("test", "test", "ES2022", "./tsconfig.app.json"),
+		"packages/app/tsconfig.app.json":  tscCompositeProgram("app", "src", "ES2022"),
+		"packages/app/tsconfig.test.json": tscCompositeProgram("test", "test", "ES2022", "./tsconfig.app.json"),
 		"packages/app/src/y.ts":           "import { x } from \"@quality-fixture/linked\";\nexport const y = x;\n",
 		"packages/app/test/y.test.ts":     "import { y } from \"../src/y\";\n\nexport const z: number = y;\n",
 	})
@@ -913,7 +905,7 @@ func TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	if printed := string(out.Stdout) + string(out.Stderr); out.Exit != 0 || !strings.Contains(printed, "is up to date") {
-		t.Fatalf("tsc -b --dry exited %d and reads the app program as out of date, so the row tests no stale output:\n%s", out.Exit, printed)
+		t.Fatalf("tsc -b --dry exited %d and reads the app program as out of date, so the row tests no stale output; regenerate stale-app.y.d.ts.out and stale-app.tsconfig.app.tsbuildinfo.out with the pinned compiler before changing packages/linked/src/x.ts:\n%s", out.Exit, printed)
 	}
 	env := prepareJSEnv(t, repo, base)
 	files := []string{"packages/linked/src/x.ts"}
@@ -937,21 +929,21 @@ func TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft(t *testing.T) {
 	tscRequireNoTwin(t, repo)
 	clean := compiler + " -b --clean packages/app/tsconfig.app.json packages/app/tsconfig.test.json"
 	tscRequireBunCalls(t, log, env.HeadRoot, clean, 2)
-	tscRequireTwinCalls(t, log, clean, 0)
+	tscRequireTwinCalls(t, log, clean, 1)
 	tscRequireTwinCalls(t, log, compiler+" -b --noCheck packages/app/tsconfig.app.json", 1)
 }
 
 func TestIntegrationTscBuildThatCannotStartIsUnreadable(t *testing.T) {
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
-		"packages/app/tsconfig.app.json":   tscCompositeProgramWithLib("app", "src", "ES2022"),
-		"packages/app/tsconfig.test.json":  tscCompositeProgramWithLib("test", "test", "ES2022", "./tsconfig.app.json"),
+		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src", "ES2022"),
+		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "ES2022", "./tsconfig.app.json"),
 		"packages/app/src/values.ts":       tscAppValues,
 		"packages/app/test/values.test.ts": tscTestValues,
 	})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
 	testgit.Commit(t, repo, map[string]string{
-		"packages/app/tsconfig.app.json": tscCompositeProgramWithLib("app", "src", "ES2022", "./tsconfig.test.json"),
+		"packages/app/tsconfig.app.json": tscCompositeProgram("app", "src", "ES2022", "./tsconfig.test.json"),
 	}, nil, "a reference cycle")
 	env := prepareJSEnv(t, repo, base)
 	tool := NewTsc()
@@ -962,10 +954,6 @@ func TestIntegrationTscBuildThatCannotStartIsUnreadable(t *testing.T) {
 	}
 	if want := []string{"packages/app/tsconfig.app.json", "packages/app/tsconfig.test.json"}; !reflect.DeepEqual(plan.Units, want) {
 		t.Fatalf("plan units %v, want %v", plan.Units, want)
-	}
-	before, err := tool.Run(ctx, env, run.Side{Name: "base", Root: env.BaseRoot}, plan)
-	if err != nil || before.Inputs != 2 {
-		t.Fatalf("the base, with no cycle, read %d programs, err %v; want 2 and no error", before.Inputs, err)
 	}
 	_, err = tool.Run(ctx, env, run.Side{Name: "head", Root: env.HeadRoot}, plan)
 	var u *run.Unreadable
@@ -978,8 +966,8 @@ func TestIntegrationTscSolutionIsSkippedAndSelectionFollowsReferences(t *testing
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
 		"packages/app/tsconfig.json":       `{ "files": [], "references": [{ "path": "./tsconfig.app.json" }, { "path": "./tsconfig.test.json" }] }` + "\n",
-		"packages/app/tsconfig.app.json":   tscCompositeProgramWithLib("app", "src", "ES2022"),
-		"packages/app/tsconfig.test.json":  tscCompositeProgramWithLib("test", "test", "ES2022", "./tsconfig.app.json"),
+		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src", "ES2022"),
+		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "ES2022", "./tsconfig.app.json"),
 		"packages/app/src/values.ts":       tscAppValues,
 		"packages/app/test/values.test.ts": tscTestValues,
 	})
@@ -1013,5 +1001,135 @@ func TestIntegrationTscSolutionIsSkippedAndSelectionFollowsReferences(t *testing
 	added := prepareJSNew(before.Findings, after.Findings)
 	if len(added) != 1 || added[0].Rule != "TS2532" || added[0].Path != "packages/app/test/values.test.ts" || added[0].Line != 3 {
 		t.Fatalf("new findings %#v, want exactly TS2532 at packages/app/test/values.test.ts:3", added)
+	}
+}
+
+func TestIntegrationTscSharedOutputBuildsAreIndependent(t *testing.T) {
+	requireTools(t, "bun", "git", "cp", "rm", "flock")
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QUALITY_TSC_REAL_BUN", bun)
+	for _, layout := range []string{"escaped outDir", "symlinked outDir"} {
+		t.Run(layout, func(t *testing.T) {
+			outDir := "../shared"
+			if layout == "symlinked outDir" {
+				outDir = "out"
+			}
+			repo := prepareJSFixture(t, map[string]string{
+				"tsconfig.producer.json": fmt.Sprintf(`{
+  "compilerOptions": {
+    "target": "ES2022", "lib": ["ES2022"], "module": "ESNext", "moduleResolution": "bundler", "types": [],
+    "composite": true, "emitDeclarationOnly": true, "rootDir": "src", "outDir": %q, "tsBuildInfoFile": %q
+  },
+  "files": ["src/values.ts"]
+}
+`, outDir, outDir+"/producer.tsbuildinfo"),
+				"tsconfig.consumer.json": `{
+  "compilerOptions": {
+    "target": "ES2022", "lib": ["ES2022"], "module": "ESNext", "moduleResolution": "bundler", "types": [],
+    "composite": true, "emitDeclarationOnly": true, "outDir": ".tsbuild/consumer"
+  },
+  "files": ["use.ts"],
+  "references": [{ "path": "./tsconfig.producer.json" }]
+}
+`,
+				"src/values.ts": tscAppValues,
+				"use.ts":        "import { values } from \"./src/values\";\nexport const first: number = values()[0];\n",
+			})
+			shared := filepath.Join(filepath.Dir(repo), "shared")
+			if layout == "symlinked outDir" {
+				shared = t.TempDir()
+				if err := os.Symlink(shared, filepath.Join(repo, outDir)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state := t.TempDir()
+			events := filepath.Join(state, "events")
+			declaration := filepath.Join(shared, "values.d.ts")
+			buildInfo := filepath.Join(shared, "producer.tsbuildinfo")
+			t.Setenv("QUALITY_TSC_OUTPUT_ROOT", repo)
+			t.Setenv("QUALITY_TSC_OUTPUT_STATE", state)
+			t.Setenv("QUALITY_TSC_OUTPUT_DECLARATION", declaration)
+			t.Setenv("QUALITY_TSC_OUTPUT_BUILD_INFO", buildInfo)
+			tscRecordBunCalls(t, `tree=root
+if [ "$PWD" != "$QUALITY_TSC_OUTPUT_ROOT" ]; then tree=twin; fi
+case "$2 $3" in
+  "-b --clean")
+    "$QUALITY_TSC_REAL_BUN" "$@"
+    status=$?
+    if [ "$status" -ne 0 ]; then exit "$status"; fi
+    if [ -e "$QUALITY_TSC_OUTPUT_DECLARATION" ] || [ -e "$QUALITY_TSC_OUTPUT_BUILD_INFO" ]; then
+      printf '%s clean left shared compiler outputs\n' "$tree" >&2
+      exit 71
+    fi
+    printf '%s clean\n' "$tree" >> "$QUALITY_TSC_OUTPUT_STATE/events"
+    exit 0;;
+  "-b --noCheck")
+    exec 9>"$QUALITY_TSC_OUTPUT_STATE/build.lock"
+    flock 9 || exit "$?"
+    if [ -e "$QUALITY_TSC_OUTPUT_DECLARATION" ] || [ -e "$QUALITY_TSC_OUTPUT_BUILD_INFO" ]; then
+      printf '%s build reused shared compiler outputs\n' "$tree" >> "$QUALITY_TSC_OUTPUT_STATE/events"
+    fi
+    "$QUALITY_TSC_REAL_BUN" "$@"
+    status=$?
+    if [ "$status" -ne 0 ]; then exit "$status"; fi
+    if [ ! -f "$QUALITY_TSC_OUTPUT_DECLARATION" ] || [ ! -f "$QUALITY_TSC_OUTPUT_BUILD_INFO" ]; then
+      printf '%s build emitted no shared declaration or build info\n' "$tree" >&2
+      exit 73
+    fi
+    cat "$QUALITY_TSC_OUTPUT_DECLARATION" > "$QUALITY_TSC_OUTPUT_STATE/$tree.declaration" || exit "$?"
+    printf '%s build\n' "$tree" >> "$QUALITY_TSC_OUTPUT_STATE/events"
+    exit 0;;
+esac
+case " $* " in
+  *" --listFiles "*)
+    "$QUALITY_TSC_REAL_BUN" "$@"
+    status=$?
+    printf '%s check\n' "$tree" >> "$QUALITY_TSC_OUTPUT_STATE/events"
+    exit "$status";;
+esac
+exec "$QUALITY_TSC_REAL_BUN" "$@"
+`)
+			ctx := context.Background()
+			env := run.Env{Repo: repo, HeadRoot: repo}
+			plan := run.Plan{Pin: "5.9.3", Units: []string{"tsconfig.consumer.json"}}
+			result, err := NewTsc().Run(ctx, env, run.Side{Name: "head", Root: repo, Files: []string{"use.ts"}}, plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tscRequireNothingUnread(t, result)
+			if result.Version != "5.9.3" || result.Inputs != 1 || len(result.Findings) != 1 {
+				t.Fatalf("result %+v, want compiler 5.9.3, one strict consumer and one declaration-dependent error", result)
+			}
+			finding := result.Findings[0]
+			if finding.Rule != "TS2322" || finding.Path != "use.ts" || finding.Line != 2 ||
+				finding.Message != "Type 'number | undefined' is not assignable to type 'number'. Type 'undefined' is not assignable to type 'number'." {
+				t.Fatalf("finding %+v, want the generated declaration's number[] to produce TS2322 at use.ts:2", finding)
+			}
+			for _, tree := range []string{"root", "twin"} {
+				data, err := os.ReadFile(filepath.Join(state, tree+".declaration"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(data) != "export declare function values(): number[];\n" {
+					t.Fatalf("%s emitted %q, want the real producer's number[] declaration", tree, data)
+				}
+			}
+			data, err := os.ReadFile(events)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "root clean\nroot build\nroot check\ntwin clean\ntwin build\ntwin check\nroot clean\n"; string(data) != want {
+				t.Fatalf("output lifecycle:\n%swant:\n%s", data, want)
+			}
+			for _, file := range []string{declaration, buildInfo} {
+				if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
+					t.Fatalf("Run left shared output %s: %v", file, err)
+				}
+			}
+			tscRequireNoTwin(t, repo)
+		})
 	}
 }

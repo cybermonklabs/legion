@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
+const tscTwinPrefix = ".quality-tsc-twin-"
+
 func tscSnapshot(ctx context.Context, root string) (string, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -28,7 +30,7 @@ func tscSnapshot(ctx context.Context, root string) (string, error) {
 	if filepath.Dir(resolved) == resolved {
 		return "", &run.Unreadable{Reason: fmt.Sprintf("tsc snapshot of %s has no sibling directory", root)}
 	}
-	twin, err := os.MkdirTemp(filepath.Dir(resolved), ".quality-tsc-twin-")
+	twin, err := os.MkdirTemp(filepath.Dir(resolved), tscTwinPrefix)
 	if err != nil {
 		return "", &run.Unreadable{Reason: fmt.Sprintf("tsc snapshot beside %s: %v", root, err)}
 	}

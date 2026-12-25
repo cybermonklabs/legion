@@ -38,7 +38,10 @@ _TSC_GROUPS = {
     "tools_tsc_no_check_error_test": ["TestIntegrationTscErrorInAProgramBuiltWithNoCheckIsFound"],
     "tools_tsc_paths_test": ["TestIntegrationTscUntouchedErrorIsUnchangedUnderRootsOfUnequalLength"],
     "tools_tsc_quoted_paths_test": ["TestIntegrationTscSingleQuotedFileErrorsAreUnchangedUnderRootsOfUnequalLength"],
-    "tools_tsc_cleanup_test": ["TestIntegrationTscCleanRunsAfterTheContextEnds"],
+    "tools_tsc_cleanup_test": [
+        "TestIntegrationTscCleanRunsAfterTheContextEnds",
+        "TestIntegrationTscSharedOutputBuildsAreIndependent",
+    ],
     "tools_tsc_stale_output_test": ["TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft"],
     "tools_tsc_programs_test": [
         "TestIntegrationTscBuildThatCannotStartIsUnreadable",
