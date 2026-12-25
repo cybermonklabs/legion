@@ -19,13 +19,14 @@ import (
 )
 
 type capabilityMatrixFamily struct {
-	name    string
-	private string
-	public  string
-	options func(t *testing.T) testServerOptions
-	fill    func(t *testing.T, fill capabilityMatrixFill) error
-	cases   []capabilityMatrixCase
-	apart   []string
+	name         string
+	private      string
+	public       string
+	options      func(t *testing.T) testServerOptions
+	fill         func(t *testing.T, fill capabilityMatrixFill) error
+	cases        []capabilityMatrixCase
+	apart        []string
+	classesApart []string
 }
 
 var capabilityMatrixFamilies = map[string]capabilityMatrixFamily{}
@@ -262,7 +263,13 @@ func runCapabilityMatrix(t *testing.T, family string) {
 			t.Errorf("the %s family runs %s in a test of its own, and none of its cases is of that tool", family, tool)
 		}
 	}
-	runCapabilityMatrixTools(t, matrix, func(tool string) bool { return !slices.Contains(matrix.apart, tool) })
+	for _, class := range matrix.classesApart {
+		if !slices.Contains(capabilityMatrixClasses, class) {
+			t.Errorf("the %s family runs the class %s in a test of its own, and the matrix has no such class", family, class)
+		}
+	}
+	runCapabilityMatrixTools(t, matrix, func(tool string) bool { return !slices.Contains(matrix.apart, tool) },
+		func(class string) bool { return !slices.Contains(matrix.classesApart, class) })
 }
 
 func runCapabilityMatrixApart(t *testing.T, family, tool string) {
@@ -270,7 +277,16 @@ func runCapabilityMatrixApart(t *testing.T, family, tool string) {
 	if !slices.Contains(matrix.apart, tool) {
 		t.Fatalf("the %s family's own test runs %s, which it does not set apart", family, tool)
 	}
-	runCapabilityMatrixTools(t, matrix, func(each string) bool { return each == tool })
+	runCapabilityMatrixTools(t, matrix, func(each string) bool { return each == tool }, func(string) bool { return true })
+}
+
+func runCapabilityMatrixClassesApart(t *testing.T, family string) {
+	matrix := registeredCapabilityMatrixFamily(t, family)
+	if len(matrix.classesApart) == 0 {
+		t.Fatalf("the %s family sets no credential class apart", family)
+	}
+	runCapabilityMatrixTools(t, matrix, func(tool string) bool { return !slices.Contains(matrix.apart, tool) },
+		func(class string) bool { return slices.Contains(matrix.classesApart, class) })
 }
 
 func registeredCapabilityMatrixFamily(t *testing.T, family string) capabilityMatrixFamily {
@@ -282,7 +298,7 @@ func registeredCapabilityMatrixFamily(t *testing.T, family string) capabilityMat
 	return matrix
 }
 
-func runCapabilityMatrixTools(t *testing.T, matrix capabilityMatrixFamily, runs func(tool string) bool) {
+func runCapabilityMatrixTools(t *testing.T, matrix capabilityMatrixFamily, runs func(tool string) bool, holds func(class string) bool) {
 	fill := capabilityMatrixFixture(t)
 	var tools []string
 	for _, each := range matrix.cases {
@@ -294,6 +310,9 @@ func runCapabilityMatrixTools(t *testing.T, matrix capabilityMatrixFamily, runs 
 		t.Run(tool, func(t *testing.T) {
 			t.Parallel()
 			for _, name := range capabilityMatrixClasses {
+				if !holds(name) {
+					continue
+				}
 				t.Run(name, func(t *testing.T) {
 					t.Parallel()
 					rig := newCapabilityMatrixRig(t, fill, matrix, name)

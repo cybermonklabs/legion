@@ -19,11 +19,18 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	private: matrixIssueCreatesPrivate,
 	fill:    fillCapabilityMatrixIssueCreates,
 	cases:   capabilityMatrixIssueCreatesCases,
+	classesApart: []string{"delegated", "read-only-broker", "cut", "read-only-personal", "writing-personal", "shared-agent", "service-token",
+		"project-scoped-unseen", "project-scoped-restricted"},
 })
 
 func TestCapabilityMatrixIssueCreates(t *testing.T) {
 	t.Parallel()
 	runCapabilityMatrix(t, "issue-creates")
+}
+
+func TestCapabilityMatrixIssueCreatesByNarrowedCredentials(t *testing.T) {
+	t.Parallel()
+	runCapabilityMatrixClassesApart(t, "issue-creates")
 }
 
 func fillCapabilityMatrixIssueCreates(t *testing.T, fill capabilityMatrixFill) error {
