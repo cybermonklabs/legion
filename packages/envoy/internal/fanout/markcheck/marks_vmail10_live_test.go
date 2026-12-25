@@ -260,7 +260,7 @@ func TestMarksVMail10(t *testing.T) {
 	fanouttest.RestoreMarks(t, r.Ops, fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket), fanouttest.RestoreMarksOptions{})
 	reached, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	defer once.Do(func() { close(release) })
 	var reachedOnce sync.Once
 	held := declared(r.HookedFanoutOptions("fanout-held", CopyHooks{Marks: scan.MarksHooks{BeforeMarkcopyListing: func() {
 		reachedOnce.Do(func() { close(reached) })

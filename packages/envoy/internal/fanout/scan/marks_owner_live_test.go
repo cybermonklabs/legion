@@ -294,8 +294,6 @@ func TestTheOwnerCheckReadsEachContextsAuthorityExceptAtTheOwnersEndB(t *testing
 	})
 }
 
-// endRetryLast is the longest the end step's retry list waits before it tries a held end again,
-// and so reads its undecoded heads again.
 const endRetryLast = time.Minute
 
 // An end (b) that ended the record while a head's authority read was held stays on the retry list;
@@ -359,9 +357,6 @@ func TestTheOwnerCheckReadsEachContextsAuthorityAfterTheOwnersEndBOnceItsReadAns
 	}
 }
 
-// partReads records the answer to each read of the first authority part of sid's context of auth at
-// envoy_context_records' leader that crosses proxy from now on, as the owner check and the end step
-// read it.
 func partReads(t *testing.T, proxy *testnats.Proxy, sid string, auth native.ContextAuthority) *testnats.RecordedAnswers {
 	t.Helper()
 	ctx, err := native.ContextID(sid, auth)
@@ -375,10 +370,6 @@ func partReads(t *testing.T, proxy *testnats.Proxy, sid string, auth native.Cont
 	return proxy.RecordAnswers("$JS.API.STREAM.MSG.GET."+store.ContextRecordsStream, `"last_by_subj":"$KV.`+native.ContextRecordsBucket+`.`+first+`"`)
 }
 
-// retiredWithinAMinuteOfARead waits for partition 0's retirement request of sid's context ctx and
-// requires it within a minute of the latest answer before it to a read of reads past the first n,
-// the reads answered once ctx's held read was released at released. Fan-out reads again only on the
-// end step's retry list, so the wait for that read is bounded by endRetryLast.
 func retiredWithinAMinuteOfARead(t *testing.T, w *marksWorld, sid, ctx string, reads *testnats.RecordedAnswers, n int, released time.Time) {
 	t.Helper()
 	var answeredAt []time.Time

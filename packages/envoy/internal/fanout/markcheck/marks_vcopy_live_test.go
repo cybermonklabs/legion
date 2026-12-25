@@ -346,6 +346,7 @@ func TestMarksVCopy1(t *testing.T) {
 		id, p := vcopyCrashedCreate(t, r, c, older, 1, 2)
 
 		replay, settled := newVcopyHold(t), newVcopySignal(sid)
+		defer replay.Release()
 		opts := r.FanoutOptions("fanout-a")
 		opts.LagReadHooks.BeforeMarkDecision = func(s string) {
 			if s == sid {
@@ -406,6 +407,7 @@ func TestMarksVCopy1(t *testing.T) {
 		f.Stop(t)
 
 		listed, settled := newVcopyHold(t), newVcopySignal(sid)
+		defer listed.Release()
 		opts, hooks := vcopyOptions(r, "fanout-a")
 		opts.LagReadHooks.BeforeReconcileSession = func(s string) {
 			if s == sid {
@@ -1488,6 +1490,7 @@ func TestMarksVCopy7(t *testing.T) {
 	r := StartRig(t, RigOptions{MarksMaxBytes: vcopyMarksLimit})
 	s := r.Settings
 	fence := &vcopyFence{hold: newVcopyHold(t)}
+	defer fence.hold.Release()
 	opts := r.FanoutOptions("fanout-a")
 	opts.Marks.RewakeInterval = max(s.ReWake, vcopyLeastRewake)
 	opts.LagReadHooks.MarkStore = func(_ uint32, ms scan.MarkStore) scan.MarkStore { return vcopyFenceStore{MarkStore: ms, f: fence} }
@@ -1646,6 +1649,7 @@ func TestMarksVCopy8(t *testing.T) {
 	}
 
 	replay := newVcopyHold(t)
+	defer replay.Release()
 	settledCreate, settledRaise := newVcopySignal(created), newVcopySignal(raised)
 	restart := r.FanoutOptions("fanout-a")
 	restart.LagReadHooks.BeforeMarkDecision = func(s string) {
@@ -2519,6 +2523,7 @@ func TestMarksVCopy11(t *testing.T) {
 		r := StartRig(t, RigOptions{})
 		d := vcopyDeposedCreate(t, r, "ses_copy11_landed", 1, false, nil)
 		replay, settled := newVcopyHold(t), newVcopySignal(d.sid)
+		defer replay.Release()
 		opts := r.FanoutOptions("fanout-b")
 		opts.LagReadHooks.BeforeMarkDecision = func(s string) {
 			if s == d.sid {
@@ -2532,7 +2537,6 @@ func TestMarksVCopy11(t *testing.T) {
 			t.Fatalf("after the takeover's write-back the copy is %+v (found %t), want the deposed create held as pending", got, ok)
 		}
 		landed := d.landCreate(t)
-		replay.Release()
 		got := testwait.Until(t, "the copy to be rewritten from the deposed create's record", func() (native.MarkCopy, bool) {
 			got, ok := vcopyCopy(t, r, d.sid)
 			return got, ok && got.Record != nil && got.Pending == nil
@@ -2540,6 +2544,7 @@ func TestMarksVCopy11(t *testing.T) {
 		if got.Record.Version != landed.Version || got.Record.Term != landed.Term || got.Record.PublicationID != landed.PublicationID {
 			t.Errorf("the copy holds %+v, want the record the deposed create wrote, %+v", *got.Record, landed)
 		}
+		replay.Release()
 		vcopyAnsweredOnce(t, r, "the replay of the landed create", d.sid, d.id)
 	})
 
@@ -2554,6 +2559,8 @@ func TestMarksVCopy11(t *testing.T) {
 			r := StartRig(t, RigOptions{})
 			d := vcopyDeposedCreate(t, r, "ses_copy11_end_first", 1, false, nil)
 			replay, settled, pulls := newVcopyHold(t), newVcopySignal(d.sid), newVcopyHold(t)
+			defer replay.Release()
+			defer pulls.Release()
 			opts, hooks := vcopyOptions(r, "fanout-b")
 			opts.Marks.TestHooks.Ends.BeforePull = func(uint32) { pulls.wait() }
 			opts.LagReadHooks.BeforeMarkDecision = func(s string) {
@@ -2565,7 +2572,7 @@ func TestMarksVCopy11(t *testing.T) {
 			var put *fanouttest.Hold
 			if row.dropped {
 				put = hooks.HoldRecordWrite(d.sid)
-				t.Cleanup(put.Release)
+				defer put.Release()
 				hooks.DropRecordAnswers(d.sid, 2)
 			}
 			b := d.takeOver(t, opts)
@@ -2621,6 +2628,7 @@ func TestMarksVCopy11(t *testing.T) {
 			r := StartRig(t, RigOptions{})
 			d := vcopyDeposedCreate(t, r, "ses_copy11_held_reconcile", 1, true, nil)
 			hold, settled := newVcopyHold(t), newVcopySignal(d.sid)
+			defer hold.Release()
 			opts := r.FanoutOptions("fanout-b")
 			if row.listing {
 				opts.LagReadHooks.BeforeMarkcopyListing = hold.wait

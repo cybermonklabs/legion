@@ -173,7 +173,7 @@ func TestMarksVMail7(t *testing.T) {
 
 	reached, release := make(chan struct{}), make(chan struct{})
 	var reachedOnce, releaseOnce sync.Once
-	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+	defer releaseOnce.Do(func() { close(release) })
 	takerOpts := r.HookedFanoutOptions("fanout-c", CopyHooks{Marks: scan.MarksHooks{BeforeTakeoverEndC: func(uint32) {
 		reachedOnce.Do(func() { close(reached) })
 		<-release

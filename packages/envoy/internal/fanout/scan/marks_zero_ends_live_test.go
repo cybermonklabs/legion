@@ -96,7 +96,11 @@ func TestAnEndsOnlyNewIdentityGatesNothing(t *testing.T) {
 		w := startZeroWorld(t, zeroOptions{marks: true, wake: true, ends: true, reconciled: true, object: http.StatusOK})
 		old := w.streamIdentity(t, "KV_"+native.EndsBucket)
 		sid := w.sessionIn(t, "ses_reanswered", 0)
-		answered := w.plantAnswered(t, sid, 1, old, time.Now().Add(-200*time.Hour))
+		oldSeq := w.putOwnerEnd(t, sid, native.MarkEndCaseA, 0, 1)
+		if oldSeq != 1 {
+			t.Fatalf("the old stream stored the end key at %d, want 1", oldSeq)
+		}
+		answered := w.plantAnswered(t, sid, oldSeq, old, time.Now())
 		cfg := w.marksConfig("replica-0", w.marks(t, true))
 		clk := fanouttest.Ahead()
 		cfg.Clock = clk
@@ -104,6 +108,9 @@ func TestAnEndsOnlyNewIdentityGatesNothing(t *testing.T) {
 		awaitGate(t, r.Partition)
 		kw := &keyWatch{}
 		w.watchKeys(t, kw, native.FanoutBucket, answered, native.EndsIdentityKey)
+		if _, _, ok := w.key(t, native.FanoutBucket, answered); !ok {
+			t.Fatalf("the current identity's unexpired answered key is absent before the restore")
+		}
 		ends := w.recreateEnds(t)
 		w.watchKeys(t, kw, native.MarksBucket, native.EndsIdentityKey)
 		endSeq := w.putOwnerEnd(t, sid, native.MarkEndCaseA, 0, 1)

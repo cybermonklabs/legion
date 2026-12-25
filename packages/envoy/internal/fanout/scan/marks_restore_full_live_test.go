@@ -241,9 +241,10 @@ func TestAFullBucketHoldsOnlyThePartitionsMarkWorkOfASessionMarkedAfterTheBackup
 	w := startMarksWorld(t, fanouttest.Options{MarksMaxBytes: fullMarksBytes})
 	after := w.sessionIn(t, "ses_full_after", 0)
 	mc := marksOn()
-	mc.RewakeInterval = 3 * time.Minute
+	mc.RewakeInterval = 200 * time.Millisecond
 	cfg := w.marksConfig("fanout-a", mc)
 	cfg.AbsenceBound = fullAbsenceBound
+	cfg.CheckpointEvery = 100 * time.Millisecond
 	armed, fill := withFenceHeld(t, &cfg)
 	a := w.activate(t, 0, cfg, 0)
 	awaitGate(t, a.Partition)

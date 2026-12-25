@@ -250,7 +250,7 @@ func TestMarksVMail5b(t *testing.T) {
 	newID, _ := r.Mark(t, third, 2, 1)
 	decided, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
-	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+	defer releaseOnce.Do(func() { close(release) })
 	held := r.HookedFanoutOptions("fanout-c", CopyHooks{Ends: store.EndReaderHooks{BeforePull: func(uint32) {
 		select {
 		case <-decided:

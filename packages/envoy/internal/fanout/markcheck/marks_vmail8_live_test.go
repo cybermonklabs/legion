@@ -627,6 +627,7 @@ func TestMarksVMail8(t *testing.T) {
 			r := StartRig(t, RigOptions{})
 			d := vcopyDeposedCreate(t, r, "ses_mail8_held_reconcile", 1, true, nil)
 			hold, called := newVcopyHold(t), newVcopySignal(d.sid)
+			defer hold.Release()
 			opts := r.FanoutOptions("fanout-b")
 			if row.listing {
 				opts.LagReadHooks.BeforeMarkcopyListing = hold.wait

@@ -33,8 +33,6 @@ const (
 	vrRetireWithin = time.Minute
 	vrSetupWait    = 45 * time.Second
 	vrOwnerRetry   = 10 * time.Second
-	// vrEndRetryLast is the longest fan-out's end step waits on its retry list before it tries a
-	// held end again, and so reads that end's undecoded heads again.
 	vrEndRetryLast = time.Minute
 	vrReadPoll     = 50 * time.Millisecond
 )
@@ -106,7 +104,6 @@ func vrMark(t *testing.T, r *Rig, sid string, binding, n uint64, host, title str
 	return id, ack.Sequence
 }
 
-// vrText is a record's host or title as a failure names it: quoted, or absent where nil.
 func vrText(s *string) string {
 	if s == nil {
 		return "absent"
@@ -235,16 +232,11 @@ func vrAwaitRetirement(t *testing.T, r *Rig, what, sid, ctx string, within time.
 	}
 }
 
-// vrReads holds the time of each answer to a read of a context's first authority part at
-// envoy_context_records' leader that crosses the proxy, stamped within vrReadPoll of its arrival.
 type vrReads struct {
 	mu sync.Mutex
 	at []time.Time
 }
 
-// vrPartReads starts stamping the answers to the reads of the first authority part of sid's context
-// of auth, as the owner check and the end step read it, until the test ends. Made before the read is
-// held, it also stamps the answers to the reads that the hold releases.
 func vrPartReads(t *testing.T, proxy *testnats.Proxy, sid string, auth native.ContextAuthority) *vrReads {
 	t.Helper()
 	ctx, err := native.ContextID(sid, auth)
@@ -281,7 +273,6 @@ func vrPartReads(t *testing.T, proxy *testnats.Proxy, sid string, auth native.Co
 	return reads
 }
 
-// since is the times of the answers stamped at or after from.
 func (r *vrReads) since(from time.Time) []time.Time {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -289,7 +280,6 @@ func (r *vrReads) since(from time.Time) []time.Time {
 	return slices.Clone(r.at[i:])
 }
 
-// vrRetiredAt is the stored time of partition 0's first retirement request of sid's context ctx.
 func vrRetiredAt(t *testing.T, r *Rig, sid, ctx string) (time.Time, bool) {
 	t.Helper()
 	for _, msg := range r.Messages(t, bus.Stream, native.RetirementRequestSubject(0)) {
@@ -304,10 +294,6 @@ func vrRetiredAt(t *testing.T, r *Rig, sid, ctx string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// vrRetiredAfterARead waits for partition 0's retirement request of sid's context ctx and requires it
-// within vrRetireWithin of the latest read of reads answered before it since released, when the
-// context's held read was released. Fan-out reads again only on the end step's retry list, so the
-// wait for that read is bounded by vrEndRetryLast.
 func vrRetiredAfterARead(t *testing.T, r *Rig, what, sid, ctx string, reads *vrReads, released time.Time) {
 	t.Helper()
 	retired := vrWithin(t, what+": partition 0's retirement request of "+sid+"/"+ctx, time.Until(released.Add(vrEndRetryLast+vrReadWait+vrRetireWithin)), func() (time.Time, bool) {
@@ -430,8 +416,6 @@ func vrMarkApplied(t *testing.T, r *Rig, what, sid string, binding, n uint64) La
 	return a
 }
 
-// vrMarkAnswered marks sid at n and, as the owner does, marks it again at the same n each
-// vrOwnerRetry until fan-out answers one of those marks; it returns that first answer.
 func vrMarkAnswered(t *testing.T, r *Rig, what, sid string, binding, n uint64, within time.Duration) LaneAnswer {
 	t.Helper()
 	var ids []string
@@ -715,6 +699,12 @@ func TestMarksVRecord2UnansweredFifthAndSixth(t *testing.T) {
 	for _, sid := range []string{endCBinding, endCOther} {
 		vrRetireOwn(t, r, ownOf[sid])
 	}
+	vrWithin(t, "the older binding's end retained while its authority read is held", vrSetupWait, func() (native.MarkRecord, bool) {
+		rec, ok := r.Record(t, older)
+		return rec, ok && rec.Ended == nil && rec.BindingGeneration == 2 && slices.ContainsFunc(rec.PriorEnds, func(e native.MarkPriorEnd) bool {
+			return e.Owner == nativeaccounts.RigOwner && e.BindingGeneration == 1 && e.Case == native.MarkEndCaseB && e.N == 1
+		})
+	})
 	vrUntil(time.Now().Add(unanswered))
 	if answers := r.EndAnswersOf(t, nativeaccounts.RigOwner, older); len(answers) > 0 {
 		t.Errorf("while the read is held, fan-out answered the older binding's end (b) of %s with %+v, want no answer", older, answers[0].EndAnswer)
