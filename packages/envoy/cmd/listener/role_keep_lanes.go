@@ -383,7 +383,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 			slog.String("error", holderErr.Error()))
 	}
 	switch result.end {
-	case roleKeepLaneDrained, roleKeepCopyWaits:
+	case roleKeepLaneDrained, roleKeepCopyWaits, roleKeepGiveUpCapped:
 		return true
 	case roleKeepDrainFailed:
 		s.waitOut()

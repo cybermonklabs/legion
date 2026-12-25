@@ -66,6 +66,48 @@ const roleKeepScanMax = 200
 
 const roleKeepStaleAfter = time.Hour
 
+const keptGivenUpPerHour = 2_000
+
+type keptGivenUpBudget struct {
+	mu     sync.Mutex
+	tokens float64
+	at     time.Time
+	capped bool
+}
+
+func newKeptGivenUpBudget(start time.Time) *keptGivenUpBudget {
+	return &keptGivenUpBudget{at: start}
+}
+
+func (b *keptGivenUpBudget) take(now time.Time) (taken, first bool) {
+	if b == nil {
+		return true, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if now.After(b.at) {
+		b.tokens = min(keptGivenUpPerHour, b.tokens+now.Sub(b.at).Hours()*keptGivenUpPerHour)
+		b.at = now
+	}
+	if b.tokens < 1 {
+		first, b.capped = !b.capped, true
+		return false, first
+	}
+	b.tokens--
+	b.capped = false
+	return true, false
+}
+
+var errKeptGivenUpCapped = errors.New("this listener stored its hour's given-up notices")
+
+const roleKeptGivenUpCappedMetric = "envoy_role_kept_given_up_capped_total"
+
+func newRoleKeptGivenUpCapped(met *metrics.Registry) *metrics.Counter {
+	counter := met.NewCounter(roleKeptGivenUpCappedMetric, "Give-ups of a stretch of a role's kept lane that this listener did not store, because it had stored its hour's given-up notices (2,000 an hour, none banked at its start and at most an hour's held): the stretch stays unread, with the lane's cursor before it, and the lane's next walk gives it up")
+	counter.Declare()
+	return counter
+}
+
 const (
 	keptByListener        = "listener"
 	keptByDispatchOutbox  = "dispatch_outbox"
@@ -407,6 +449,19 @@ func (c *roleKeepLaneCursor) advance(ctx context.Context, move keptMove, confirm
 	}
 	notice, needed := c.givenUp(move)
 	if needed {
+		if taken, first := c.cfg.keptGivenUp.take(c.cfg.now()); !taken {
+			c.cfg.roleKeptGivenUpCapped.Inc()
+			if first {
+				c.cfg.logger.LogEvent(slog.LevelWarn, "listener kept role drain left a kept stretch unread: this listener stored its hour's given-up notices, and the lane's next walk gives the stretch up",
+					slog.String("role", c.role),
+					slog.Duration("keep_for", c.keepFor),
+					slog.Uint64("from", notice.From),
+					slog.Uint64("through", notice.Through),
+					slog.String("reason", notice.Reason),
+					slog.Int("per_hour", keptGivenUpPerHour))
+			}
+			return false, errKeptGivenUpCapped
+		}
 		writeCtx, cancel := context.WithTimeout(ctx, keptLaneHeadReadBound())
 		err := c.cfg.client.PublishKeptLaneGivenUp(writeCtx, notice)
 		cancel()
@@ -506,6 +561,9 @@ func (c *roleKeepLaneCursor) releaseFailed(err error) {
 func roleKeepWriteFailed(err error) (roleKeepDrainEnd, error) {
 	if errors.Is(err, bus.ErrCursorMoved) {
 		return roleKeepLaneBusy, nil
+	}
+	if errors.Is(err, errKeptGivenUpCapped) {
+		return roleKeepGiveUpCapped, nil
 	}
 	return roleKeepDrainFailed, err
 }
@@ -901,6 +959,7 @@ const (
 	roleKeepHolderMoved
 	roleKeepCopyWaits
 	roleKeepDrainFailed
+	roleKeepGiveUpCapped
 )
 
 type roleKeepDrainResult struct {

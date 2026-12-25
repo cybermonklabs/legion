@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  A listener stores at most 2,000 given-up notices an hour (`notifications.envoy.kept.given-up.<role>`),
+  so the store that holds them can be sized from the cap. The budget banks no notice at the
+  listener's start and holds at most an hour's, so a restart adds none, and a listener stores at
+  most 73 hours' worth in any 72. A give-up past the cap stores nothing and leaves the lane's cursor
+  before the stretch: the lane's walk ends there, its next walk gives the stretch up, and the refusal
+  counts on `envoy_role_kept_given_up_capped_total`. The first refusal since the last notice stored
+  logs `listener kept role drain left a kept stretch unread: this listener stored its hour's
+  given-up notices, and the lane's next walk gives the stretch up`, with the notice's `reason`.
+time: 2026-12-25T06:06:35Z
+custom:
+    Issue: INFRA-3663
