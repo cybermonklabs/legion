@@ -24,6 +24,33 @@ gate_target() {
   rm -rf "$tree" "$tree.err"
   echo "$target"
 }
+scoped_job() {
+  local mutation=$1 selector=$STORED judge
+  [ "$mutation" != recorded-frame ] || selector="$STORED/^first-frame\$"
+  judge=$(base64 -w0 "${SCOPED_CONTROLS_JUDGE:?SCOPED_CONTROLS_JUDGE names the strict control judge}") || return 1
+  printf 'mutation=%q\nselector=%q\njudge=%q\n' "$mutation" "$selector" "$judge"
+  cat <<'SH'
+set -uo pipefail
+art=/work/out/scoped-controls
+mkdir -p "$art" || exit 3
+printf '%s' "$judge" | base64 -d > "$art/judge-control.py" || exit 3
+printf 'SCOPED-CONTROL mutation=%s tree=%s\n' "$mutation" "$(git rev-parse HEAD)"
+run() {
+  local name=$1 package=$2 selector=$3
+  local -a codes
+  go -C packages/envoy test -json -v -count=1 -parallel=1 -timeout=5m -run "$selector" "$package" 2>&1 | tee "$art/$name.jsonl"
+  codes=("${PIPESTATUS[@]}")
+  printf '%s\n' "${codes[0]}" > "$art/$name.status" || return 3
+  [ "${codes[1]}" = 0 ] || return 3
+}
+run refs ./internal/dispatch/refs/ '^TestGoingRunsBacklinkCountDistinguishesPersonScope$' || exit 3
+run api ./internal/dispatch/api/ "$selector" || exit 3
+python3 -B "$art/judge-control.py" "$mutation" "$art" | tee "$art/verdict.txt"
+codes=("${PIPESTATUS[@]}")
+[ "${codes[1]}" = 0 ] || exit 3
+exit "${codes[0]}"
+SH
+}
 case $name in
   csame) ref=$HEAD; args=(--second-ref "$BASE" --mem 8Gi --deadline 5400 --sh "$(csame "$(cat "$T/csame.re")")") ;;
   gate) ref=$HEAD; args=(--class build-nosandbox --mem 16Gi --work-disk 40Gi --deadline 10800 --bazel "$(gate_target "$ref")") ;;
@@ -40,8 +67,17 @@ case $name in
   csame-3) ref=$(ctl csame-3); args=(--mem 8Gi --deadline 5400 --sh "$(cat "$T/ctl3-cmd.sh")") ;;
   csame-4b) ref=$(ctl csame-4b); args=(--class build-nosandbox --mem 16Gi --work-disk 40Gi --deadline 10800 --bazel "$(gate_target "$ref")") ;;
   ckept-1) ref=$(ctl ckept-1); args=(--go packages/envoy ./internal/dispatch/refs/ --run '^TestTheWorkerKeepsQOfRefs$/^insert$' --count 1 -v) ;;
-  ckept-2 | ckept-3 | ckept-4) ref=$(ctl "$name"); args=(--go packages/envoy ./internal/dispatch/api/ --run "$STORED" --count 1 -v) ;;
+  ckept-2 | ckept-3) ref=$(ctl "$name"); args=(--go packages/envoy ./internal/dispatch/api/ --run "$STORED" --count 1 -v) ;;
   ckept-5) ref=$(ctl ckept-5); args=(--go packages/envoy ./internal/dispatch/refs/ --run '^TestTheFillHoldsAtMostNPassesAcrossProcesses$' --count 1 -v) ;;
+  ckept-4 | ckept-6a | ckept-6b)
+    ref=$(ctl "$name")
+    case $name in
+      ckept-4) mutation=omit-credential ;;
+      ckept-6a) mutation=omit-scoped ;;
+      ckept-6b) mutation=recorded-frame ;;
+    esac
+    args=(--artifacts /work/out/scoped-controls --sh "$(scoped_job "$mutation")")
+    ;;
   cdbcalls-2) ref=$(ctl cdbcalls-2); args=(--go packages/envoy ./internal/dispatch/api/ --run "$COST" --count 1 -v) ;;
   *) echo "step1.sh: no Job $name" >&2; exit 1 ;;
 esac

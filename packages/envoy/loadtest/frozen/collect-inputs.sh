@@ -7,7 +7,7 @@
 # path, the legion-remote-test.sh it runs, is made the copy beside it in inputs/, for
 # fill-jobs/cloudlog.sh, whose copy fails on a page that Cloud Logging refuses, for
 # step1-m9/csame.re, whose copy leaves out a test that main deleted, for
-# step1-m9/kept-nv/combined-job.sh, whose copy selects the 123 c-kept cases and rejects missing passes, for
+# step1-m9/kept-nv/combined-job.sh, whose copy selects the 135 c-kept cases and rejects missing passes, for
 # step2-m9/page/cpagefz.sh, whose copy runs the awaited-save inventory and takes JUDGES and an idle
 # time in seconds, as its source does not, so collecting any again drops those, and for
 # freeze/shaped/jobs/corpus.sh,
@@ -23,7 +23,7 @@ src=${INPUTS_SOURCE:-/legion/scratch/tmp/i7290}
 repo=${REPO_GIT:-/legion/repos/github.com/cybermonklabs/legion/.git}
 list=$here/inputs/SOURCES
 declare -A record=(
-  [step2-m9/page/analyze_v29.py]=c9b36f21501f929282531b23bdf58931f00e9b29:measure/c-page/analyze_v29.py
+  [step2-m9/page/analyze_v29.py]=8fa2b4f9bcda493043061172c15fbf923f76dc00:measure/c-page/analyze_v29.py
   [step1-m9/gate-record.py]=886985ed09a43f1e7eb6687097589b39a703c658:packages/envoy/loadtest/frozen/step1/gate-record.py
   [step1-m9/shard-of.py]=886985ed09a43f1e7eb6687097589b39a703c658:packages/envoy/loadtest/frozen/step1/shard-of.py
 )

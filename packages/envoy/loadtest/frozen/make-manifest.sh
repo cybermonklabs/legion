@@ -73,6 +73,6 @@ part cwrite-sixth c-write "c-write links at 100 with the sixth control" 2042 2 t
 part clag c-lag "c-lag, the multiprocess suite and its controls" 2789 2 true "bash $F/render/clag.sh" gcs "$rt_end"
 
 # Step 1 beside the timed checks.
-for name in csame gate kept-nv cdb cdb-base csame-1 csame-2 csame-3 csame-4b ckept-1 ckept-2 ckept-3 ckept-4 ckept-5 cdbcalls-2; do
+for name in csame gate kept-nv cdb cdb-base csame-1 csame-2 csame-3 csame-4b ckept-1 ckept-2 ckept-3 ckept-4 ckept-5 ckept-6a ckept-6b cdbcalls-2; do
   part "step1-$name" step1 "$name" 700 1 false "bash $F/render/step1.sh $name" gcs "$rt_end"
 done

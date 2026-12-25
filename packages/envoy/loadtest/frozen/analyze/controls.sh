@@ -61,6 +61,14 @@ def go(text, e):
         return "DIFFERENT-FAILURE", f"another test failed: {' '.join(others)}"
     if not re.search(re.escape(file) + r":\d+: .*" + re.escape(message), text):
         return "DIFFERENT-FAILURE", f"no {file}:<n>: ...{message} line"
+    required = e.get("required_reader_line")
+    if required is not None:
+        reader = e.get("required_reader")
+        if not reader or f" as {reader} " not in required:
+            return "DIFFERENT-FAILURE", "the required reader witness does not identify its reader"
+        witness_file, witness_message = required.split(": ", 1)
+        if not re.search(re.escape(witness_file) + r":\d+: .*" + re.escape(witness_message), text):
+            return "DIFFERENT-FAILURE", f"no required reader {reader} line: {required}"
     return "MATCH", f"{' '.join(failing) or e['test']} at {e['line']}"
 
 def scoped(text, e):

@@ -28,7 +28,7 @@ PH=$I/step2-h9/page/out
 declare -A logs=(
   [step1-csame-1]=$S1/rt-step1-m9-11.pod.log [step1-csame-2]=$S1/rt-step1-m9-12.pod.log [step1-csame-3]=$S1/rt-step1-m9-23.pod.log
   [step1-csame-4b]=$S1/rt-step1-m9-14.pod.log [step1-ckept-1]=$S1/rt-step1-m9-16.pod.log [step1-ckept-2]=$S1/rt-step1-m9-17.pod.log
-  [step1-ckept-3]=$S1/rt-step1-m9-18.pod.log [step1-ckept-4]=$S1/rt-step1-m9-19.pod.log [step1-ckept-5]=$S1/rt-step1-m9-20.pod.log
+  [step1-ckept-3]=$I/step1-r2/ctl/ckept-3.pod.log [step1-ckept-4]=$S1/rt-step1-m9-19.pod.log [step1-ckept-5]=$S1/rt-step1-m9-20.pod.log
   [step1-cdbcalls-2]=$S1/rt-step1-m9-21.pod.log [clag]=$I/step2-m9/write-lag/infra-7290-m9-clag-zxvgb.log
   [cpage-c1]=$P9/infra-7290-m9-cpage-m9c1-rr54x.log [cpage-i1]=$P9/infra-7290-m9-cpage-m9i1-ddlvt.log
   [cpage-c5]=$PH/infra-7290-fz-cpage-h14c5-b4g4p.log [cpage-i5]=$PH/infra-7290-fz-cpage-h14i5-vpbpz.log
@@ -42,7 +42,13 @@ mkrun() { # mkrun <dir> [part...]: a run dir whose every part (or only the named
   local d=$1 part
   shift
   mkdir -p "$d/ends" "$d/keep"
-  cp "$tools/params-frozen.conf" "$d/run.conf"
+  awk '
+    function control(line) { sub(/^.*"control": "/, "", line); sub(/".*$/, "", line); return line }
+    FNR == NR { if (/^# OBSERVED /) observed[control($0)] = 1; next }
+    /^# OBSERVED / { sub(/^# OBSERVED /, "# EXPECT "); print; next }
+    /^# EXPECT / && (control($0) in observed) { next }
+    { print }
+  ' "$tools/params-frozen.conf" "$tools/params-frozen.conf" > "$d/run.conf"
   : > "$d/submitted.jsonl"
   for part in "${!logs[@]}"; do
     jq -nc --arg id "$part" --arg job "job-$part" '{id: $id, job: $job}' >> "$d/submitted.jsonl"
@@ -69,6 +75,46 @@ rc=$?
 [ "$(grep -c '^MATCH ' "$T/orig.out")" = 32 ] || f "originals: $(grep -c '^MATCH ' "$T/orig.out") MATCH lines, want 32 (one per control and part)"
 grep -q '^step1-csame-4a: no part runs it$' "$T/orig.out" || f "originals: 4a is not named as run by no part"
 
+mkrun "$T/reader" step1-ckept-3
+python3 -B - "$T/reader/run.conf" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+lines = []
+for line in path.read_text().splitlines():
+    if line.startswith("# EXPECT "):
+        record = json.loads(line.removeprefix("# EXPECT "))
+        if record["control"] == "step1-ckept-3":
+            record["required_reader"] = "bob"
+            record["required_reader_line"] = "backlink_read_parts_test.go: GET /api/v1/issues/BRK-1 as bob answers 5, want its Q, 2 (Q(NULL) = 2): off by +3"
+            line = "# EXPECT " + json.dumps(record)
+    lines.append(line)
+path.write_text("\n".join(lines) + "\n")
+PY
+judge "$T/reader"
+rc=$?
+[ "$rc" = 0 ] && grep -q '^MATCH step1-ckept-3 ' "$T/reader.out" ||
+  f "required-reader: retained ckept-3 with bob witness exits $rc: $(grep 'step1-ckept-3' "$T/reader.out")"
+python3 -B - "$T/reader/keep/job-step1-ckept-3/pod.log" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+message = "GET /api/v1/issues/BRK-1 as bob answers 5, want its Q, 2 (Q(NULL) = 2): off by +3"
+lines = path.read_text().splitlines(keepends=True)
+removed = [line for line in lines if message in line]
+assert len(removed) == 1, f"expected one retained bob diagnostic, found {len(removed)}"
+path.write_text("".join(line for line in lines if message not in line))
+PY
+grep -qF 'GET /api/v1/issues/BRK-1 as a answers 5, want its Q, 3 (Q(NULL) = 2): off by +2' "$T/reader/keep/job-step1-ckept-3/pod.log" ||
+  f "required-reader: removing bob also removed the primary alice diagnostic"
+judge "$T/reader"
+rc=$?
+[ "$rc" = 1 ] && grep -q '^DIFFERENT-FAILURE step1-ckept-3 ' "$T/reader.out" ||
+  f "required-reader: missing bob witness exits $rc: $(grep 'step1-ckept-3' "$T/reader.out")"
+
 # ---- a different assertion, another test, a build error, no failure
 mkrun "$T/bad"
 sed -i 's/as a answers 2, want its Q, 3 (Q(NULL) = 2): off by -1/as a answers 2, want its Q, 2 (Q(NULL) = 2): off by 0/' "$T/bad/keep/job-step1-ckept-2/pod.log"
@@ -82,7 +128,7 @@ grep -q '^DIFFERENT-FAILURE clag-notice-off clag job-clag: no line holding Error
 
 mkrun "$T/other"
 printf -- '--- FAIL: TestSomethingElse (0.01s)\n' >> "$T/other/keep/job-step1-ckept-2/pod.log"
-sed -i 's/^\(\s*backlink_read_parts_test.go:390: GET \)/    x_test.go:1: undefined: foo\n\1/' "$T/other/keep/job-step1-ckept-3/pod.log"
+sed -i 's/^\(\s*backlink_read_parts_test.go:[0-9]\+: GET \)/    x_test.go:1: undefined: foo\n\1/' "$T/other/keep/job-step1-ckept-3/pod.log"
 sed -i '/^--- FAIL\|^\s*--- FAIL\|^FAIL\b/d' "$T/other/keep/job-step1-ckept-4/pod.log"
 sed -i '/^CPF-BUILT .*dispatch-ctl-ctl3 from/d' "$T/other/keep/job-cpage-k3c/pod.log"
 sed -i '/^CTL7-QUERY ctl7   tags/s/"merge-group-excluded", //' "$T/other/keep/job-cpage-ctl7/pod.log"
@@ -112,7 +158,7 @@ rc=$?
   f "not-ended: exit $rc, $(grep -c '^MATCH ' "$T/partial.out") MATCH lines, want 0 and 6 with the rest named as not ended"
 
 if [ "${#fails[@]}" = 0 ]; then
-  echo "PASS controls-test: originals (32 MATCH), assertion, other-test, build, no-failure, random-key, not-ended"
+  echo "PASS controls-test: originals (32 MATCH), required-reader, assertion, other-test, build, no-failure, random-key, not-ended"
   rm -rf "$T"
   exit 0
 fi

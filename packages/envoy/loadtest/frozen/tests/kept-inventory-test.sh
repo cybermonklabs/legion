@@ -57,6 +57,20 @@ TestTheWorkerKeepsQOfOtherWrites
 TestTheWorkerKeepsQOfRefs
 TestTwoMarksInsideTheMarkDelayMakeOneCount
 """.split())
+repairs = set("""
+TestAnAccessChangeStopsAQueuedFirstBacklinkFrame
+TestEachDefinitionSweepsItsOwnDailyCounts
+TestGoingRunsBacklinkCountDistinguishesPersonScope
+TestScopedBacklinkPartsUpgradePreservesThePreviousReaderAndWriter
+TestTheFillProbeUsesBoundedIndexedKeys
+TestTheFillRecoversItsLastMissingCountAfterAnotherDefinitionsClaimEnds
+TestTheFirstBacklinkFrameChecksAccessAfterItsCountRead
+TestTheRunningMarkLoopRetriesARefusedRawTakeWithoutAnotherWake
+TestTheStoredReadAnswersEachCase
+TestTheStoredReadsFunctionsAreTheOnesGoRenders
+TestTheSweepGoesOnPastAComparisonTheBoundCuts
+TestTheSweepRetriesOnlyUnfinishedHeldKeysAndStartsANewPeriod
+""".split())
 
 
 def payload(script, name):
@@ -92,9 +106,15 @@ try:
     script = (kept / "combined-job.sh").read_text()
     selector = payload(script, "ckept.re")
     names = selector.decode()[2:-2].split("|")
+    assert len(names) == len(set(names)) == 135, "the executed inventory must hold 135 distinct names"
+    assert repairs <= set(names), f"repair cases are not selected: {sorted(repairs - set(names))}"
+    previous_names = set(names) - repairs
+    previous_selector = ("^(" + "|".join(sorted(previous_names)) + ")$").encode()
+    assert len(previous_names) == 123, "the pre-repair inventory must retain 123 names"
+    assert hashlib.sha256(previous_selector).hexdigest() == "d5e7615373a6d5b34e843fd3e257946ec6e02fbdad76136c65442eb88692c218", "the executed pre-repair inventory changed"
     assert added <= set(names), f"required behavior cases are not selected: {sorted(added - set(names))}"
     assert "TestTheWorkerKeepsQ" not in names, "the removed worker case is still selected"
-    old_selector = ("^(" + "|".join(sorted((set(names) - added) | {"TestTheWorkerKeepsQ"})) + ")$").encode()
+    old_selector = ("^(" + "|".join(sorted((previous_names - added) | {"TestTheWorkerKeepsQ"})) + ")$").encode()
     assert hashlib.sha256(old_selector).hexdigest() == "2ef49ebbd37e24b69c761a529036436ec6a48586cba92123242aa23bb9d6e57b", "the stale fixture is not the original executed inventory"
 
     remote = local / "inputs/legion-remote-test.sh"
@@ -129,6 +149,17 @@ out.with_suffix(".job.json").write_text(json.dumps({"sh": args[args.index("--sh"
 
     stale, _ = render("stale", replace_selector(script, old_selector), 1)
     assert "TestTheWorkerKeepsQ" in stale.stdout, stale.stdout
+    missing_repair = "TestTheFirstBacklinkFrameChecksAccessAfterItsCountRead"
+    source = test_file.read_text()
+    test_file.write_text(source.replace(f"func {missing_repair}(t *testing.T) {{}}\n", ""))
+    for args in (("add", "."), ("-c", "user.name=t", "-c", "user.email=t", "commit", "-qm", "missing repair fixture")):
+        result = run("/usr/bin/git", "-C", str(repo), *args)
+        assert result.returncode == 0, result.stdout
+    missing_head = run("/usr/bin/git", "-C", str(repo), "rev-parse", "HEAD").stdout.strip()
+    env["HEAD"] = missing_head
+    missing, _ = render("missing-repair", script, 1)
+    assert missing_repair in missing.stdout, missing.stdout
+    env["HEAD"] = head
     render("wrong-digest", replace_selector(script, ("^(" + "|".join(names[1:]) + ")$").encode(), False), 1)
     render("duplicate", replace_selector(script, ("^(" + "|".join(names + [names[0]]) + ")$").encode()), 1)
     render("pattern", replace_selector(script, b"^TestTheWorkerKeepsQOf.*$"), 1)

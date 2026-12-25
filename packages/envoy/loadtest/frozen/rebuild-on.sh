@@ -28,6 +28,9 @@
 #                 and the notices as for resolved.
 # Any other difference or conflict is a STOP. Each control must have an EXPECT line in the params (its
 # expected failure, which analyze/controls.sh holds its run to); one without is a STOP.
+# A byte-identical ckept-4 slice [1:2] would also omit the scoped key on a four-key head.
+# That control must be replaced through STEP1_CONTROLS' last-row-wins rule with keys 1,2,4.
+# Its fresh commit then uses the same rebuild and patch-identity checks as every other control.
 #
 # LIMITS_MEASURE is one merge: the limits harness (its second parent) merged into an older head (its
 # first parent), with the merge's own resolution. It is rebuilt as the merge of that second parent
@@ -265,6 +268,17 @@ rebuild_commit() { # rebuild_commit <series> <commit> <rebuilt parent> <series b
   else
     stop "$s: $c's patch-id ${p_old:-none} is ${p_new:-none} rebuilt onto $np as $rb, and its added and removed lines differ from the original's by the rename map"
     return 1
+  fi
+  if [ "$s" = step1-ckept-4 ]; then
+    local source=packages/envoy/internal/dispatch/refs/backlink_store.go credential_only before after
+    credential_only=$'\t\twhere c.issue_key = $1 and c.definition_id = d.id and c.part = any((` + backlinkKeysFunction.call("$3::jsonb") + `)[1:2] || (` + backlinkKeysFunction.call("$3::jsonb") + `)[4:4])'
+    before=$(g cat-file blob "$np:$source") || { stop "$s: $np has no readable $source"; return 1; }
+    after=$(g cat-file blob "$rb:$source") || { stop "$s: $rb has no readable $source"; return 1; }
+    if grep -qF backlinkScopedAuthorPart <<< "$before" &&
+      ! grep -qxF "$credential_only" <<< "$after"; then
+      stop "$s: $c does not preserve the scoped key on $np; replace its STEP1_CONTROLS row with a candidate-relative credential-only control"
+      return 1
+    fi
   fi
   new[$c]=$rb
   records+=("$s $c $p1 $rb $np $match")
