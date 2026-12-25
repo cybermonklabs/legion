@@ -138,13 +138,13 @@ func TestADeletedDocumentsNodeStaysLiveThroughItsDeleteAndItsRestore(t *testing.
 	issue := createInteractionIssue(t, handler, "MARK", "A document deleted and restored", "The spec.\n").Key
 	document := uploadDocument(t, handler, "/api/v1/issues/"+issue, "notes.md", "# Notes\n\nWritten in.\n").Artifact
 	created := artifactEvent(t, database, "artifact.created", document.ID)
-	requireDocumentNode(t, database, document.RefKey, graphstore.StateLive, created)
+	requireDocumentNode(t, database, document.RefKey, "live", created)
 
 	removedDocument(t, handler, document.ID)
 	requireDeletedBy(t, database, document.ID, "user", "alice")
-	requireDocumentNode(t, database, document.RefKey, graphstore.StateLive, created)
+	requireDocumentNode(t, database, document.RefKey, "live", created)
 	restoredDocument(t, handler, document.ID)
-	requireDocumentNode(t, database, document.RefKey, graphstore.StateLive, created)
+	requireDocumentNode(t, database, document.RefKey, "live", created)
 
 	history, err := graphstore.History(t.Context(), database.Pool, graphstore.KindArtifact, document.RefKey, graphstore.AttributeState)
 	if err != nil || len(history) != 1 {

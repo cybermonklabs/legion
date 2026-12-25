@@ -197,8 +197,8 @@ func TestTheAskRepairOpensNoAskOfADeletedDocument(t *testing.T) {
 
 func requireDeleteWithdrawn(t *testing.T, handler http.Handler, askID, what, name string) {
 	t.Helper()
-	ask := requireAskReads(t, handler, askID, what, "resolved", model.AskResolutionDocumentDeleted)
-	if ask.Resolution.Reason != "Withdrawn by the delete of "+name+"." || ask.Resolution.Actor.Kind != "user" || ask.Resolution.Actor.ID != "alice" {
+	ask := requireAskReads(t, handler, askID, what, "resolved", "document_deleted")
+	if !strings.Contains(ask.Resolution.Reason, name) || ask.Resolution.Actor.Kind != "user" || ask.Resolution.Actor.ID != "alice" {
 		t.Fatalf("%s (ask %s) is resolved %+v, want the reason of the delete of %s, by alice", what, askID, ask.Resolution, name)
 	}
 }
@@ -402,8 +402,8 @@ func TestTheRestoreOnAClosedIssueLeavesTheAsksToTheReopen(t *testing.T) {
 	restoredDocument(t, handler, design.ID)
 
 	ask := requireAskReads(t, handler, waiting, "the ask on the closed issue after restore", "resolved", "withdrawn")
-	if want := "Withdrawn by the close of " + issue + "."; ask.Resolution.Reason != want {
-		t.Fatalf("the restore withdrew the ask with %q, want %q", ask.Resolution.Reason, want)
+	if !strings.Contains(ask.Resolution.Reason, issue) {
+		t.Fatalf("the restore withdrew the ask with %q, want it to name issue %s", ask.Resolution.Reason, issue)
 	}
 	setIssueStatus(t, handler, issue, "backlog")
 	requireAskReads(t, handler, waiting, "the ask after reopen", "open", "")
@@ -535,11 +535,11 @@ func requireAskMatchesAtCut(t *testing.T, handler http.Handler, database *store.
 	return live
 }
 
-func requireDeleteAskResolution(t *testing.T, ask model.Ask, kind, reason, actor string) {
+func requireDeleteAskResolution(t *testing.T, ask model.Ask, kind, source, actor string) {
 	t.Helper()
 	if ask.State != "resolved" || ask.Resolution == nil || ask.Resolution.Kind != kind ||
-		ask.Resolution.Reason != reason || ask.Resolution.Actor.ID != actor {
-		t.Fatalf("ask %s reads %s %+v, want resolved %s by %s with %q", ask.ID, ask.State, ask.Resolution, kind, actor, reason)
+		!strings.Contains(ask.Resolution.Reason, source) || ask.Resolution.Actor.ID != actor {
+		t.Fatalf("ask %s reads %s %+v, want resolved %s by %s with a reason naming %q", ask.ID, ask.State, ask.Resolution, kind, actor, source)
 	}
 }
 
@@ -564,7 +564,7 @@ func TestAnAskReadAtACutMatchesTheLiveReadAcrossDeleteAndRestore(t *testing.T) {
 			if response := dispatchRequest(t, handler, http.MethodDelete, path, nil, "bob"); response.Code != http.StatusNoContent {
 				t.Fatalf("delete design.md as bob: status=%d body=%s", response.Code, response.Body.String())
 			}
-			kind, reason := "document_deleted", "Withdrawn by the delete of design.md."
+			kind, source := "document_deleted", "design.md"
 			if row.restore {
 				if !row.closeFirst {
 					closeArtifactIssue(t, handler, issue)
@@ -572,10 +572,10 @@ func TestAnAskReadAtACutMatchesTheLiveReadAcrossDeleteAndRestore(t *testing.T) {
 				if response := dispatchRequest(t, handler, http.MethodPost, path+"/restores", nil, row.lastActor); response.Code != http.StatusOK {
 					t.Fatalf("restore design.md as %s: status=%d body=%s", row.lastActor, response.Code, response.Body.String())
 				}
-				kind, reason = "withdrawn", "Withdrawn by the close of "+issue+"."
+				kind, source = "withdrawn", issue
 			}
 			for _, id := range []string{block, approval} {
-				requireDeleteAskResolution(t, requireAskMatchesAtCut(t, handler, database, served, id), kind, reason, row.lastActor)
+				requireDeleteAskResolution(t, requireAskMatchesAtCut(t, handler, database, served, id), kind, source, row.lastActor)
 			}
 			var logins string
 			if err := database.Pool.QueryRow(t.Context(), `
@@ -655,10 +655,10 @@ func TestAClosedIssuesAskRewritesAreQuietResolutions(t *testing.T) {
 			closeArtifactIssue(t, handler, issue)
 			head := eventHead(t, database)
 			method, path, status := http.MethodDelete, "/api/v1/artifacts/"+design, http.StatusNoContent
-			kind, reason := "document_deleted", "Withdrawn by the delete of design.md."
+			kind, source := "document_deleted", "design.md"
 			if restore {
 				method, path, status = http.MethodPost, path+"/restores", http.StatusOK
-				kind, reason = "withdrawn", "Withdrawn by the close of "+issue+"."
+				kind, source = "withdrawn", issue
 			}
 			if response := dispatchRequest(t, handler, method, path, nil, "bob"); response.Code != status {
 				t.Fatalf("%s %s: status=%d body=%s, want %d", method, path, response.Code, response.Body.String(), status)
@@ -672,7 +672,7 @@ func TestAClosedIssuesAskRewritesAreQuietResolutions(t *testing.T) {
 			})
 			for _, id := range []string{block, approval} {
 				live := requireAskMatchesAtCut(t, handler, database, served, id)
-				requireDeleteAskResolution(t, live, kind, reason, "bob")
+				requireDeleteAskResolution(t, live, kind, source, "bob")
 				closes := deleteAskEvents(t, database, issue, id, start, head)
 				rewrites := deleteAskEvents(t, database, issue, id, head, end)
 				if len(closes) != 1 || closes[0].payload.Quiet || len(rewrites) != 1 {

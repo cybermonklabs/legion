@@ -155,8 +155,8 @@ func TestARunListsAndCountsADocumentItMadeThroughItsDeleteAndItsRestore(t *testi
 	t.Parallel()
 	rig := newRunDocumentRigWithDeleteFile(t, "KEPT", documentDeleteOn(t))
 	document := rig.madeForRun(t)
-	wantIn := []string{graphstore.TupleChangedByRun + " artifact/" + document.ID}
-	wantOut := []string{graphstore.KindInteraction + "/" + rig.run}
+	wantIn := []string{"changed_by_run artifact/" + document.ID}
+	wantOut := []string{"interaction/" + rig.run}
 	for _, step := range []struct {
 		name string
 		run  func()
@@ -171,8 +171,8 @@ func TestARunListsAndCountsADocumentItMadeThroughItsDeleteAndItsRestore(t *testi
 		if got := rig.outOfDocument(t, step.name, document.ID); !slices.Equal(got, wantOut) {
 			t.Errorf("%s the document lists %v, want %v", step.name, got, wantOut)
 		}
-		if state, held := rig.storedNode(t, step.name, document.RefKey); state != graphstore.StateLive || len(held) != 1 ||
-			held[0].ToKind != graphstore.KindInteraction || held[0].ToID != rig.run {
+		if state, held := rig.storedNode(t, step.name, document.RefKey); state != "live" || len(held) != 1 ||
+			held[0].ToKind != "interaction" || held[0].ToID != rig.run {
 			t.Errorf("%s the node of %s is %s and holds %+v, want live and the one edge to %s", step.name, document.RefKey, state, held, rig.run)
 		}
 		requireTheCensusAgreesOver(t, rig.database, step.name, graphstore.KindInteraction)

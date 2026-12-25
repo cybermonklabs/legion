@@ -160,6 +160,7 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 			}
 			defer func() { _ = owner.Rollback(context.Background()) }()
 			if err := store.LockOwner(ctx, owner, store.IssueOwner(issueKey)); err != nil {
+				t.Fatalf("hold the issue's owner lock: %v", err)
 			}
 
 			proxy := newPostgresProxy(t, deps)

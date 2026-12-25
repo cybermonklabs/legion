@@ -54,7 +54,7 @@ func TestALensOnADeletedDocumentStaysLive(t *testing.T) {
 	} {
 		step.run()
 		for _, node := range stood {
-			if state := storedNodeOf(t, settle.database, node).State; state != graphstore.StateLive {
+			if state := storedNodeOf(t, settle.database, node).State; state != "live" {
 				t.Errorf("%s, %s reads %s, want live", step.name, node, state)
 			}
 		}

@@ -409,11 +409,11 @@ func TestDeleteAndRestoreKeepTheRunThatMadeTheDocument(t *testing.T) {
 		if response.Code != write.status {
 			t.Fatalf("%s %s: status=%d body=%s, want %d", write.method, write.target, response.Code, response.Body.String(), write.status)
 		}
-		if got, want := rig.outOfDocument(t, write.method, document.ID), []string{graphstore.KindInteraction + "/" + first}; !slices.Equal(got, want) {
+		if got, want := rig.outOfDocument(t, write.method, document.ID), []string{"interaction/" + first}; !slices.Equal(got, want) {
 			t.Errorf("%s changed_by_run = %v, want only %v", write.method, got, want)
 		}
-		if state, held := rig.storedNode(t, write.method, document.RefKey); state != graphstore.StateLive || len(held) != 1 ||
-			held[0].ToKind != graphstore.KindInteraction || held[0].ToID != first {
+		if state, held := rig.storedNode(t, write.method, document.RefKey); state != "live" || len(held) != 1 ||
+			held[0].ToKind != "interaction" || held[0].ToID != first {
 			t.Errorf("%s node state=%s changed_by_run=%+v, want live with the one edge to %s", write.method, state, held, first)
 		}
 	}
