@@ -82,9 +82,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	)
 	for {
 		var holderEpoch uint64
-		sameHolder := oldClaim.Revision != 0 &&
-			oldClaim.HolderSessionID == req.SessionID &&
-			oldClaim.HeldByProcess(req.ClientInstanceID)
+		sameHolder := oldClaim.Revision != 0 && oldClaim.HeldByClaimant(req.SessionID, req.ClientInstanceID)
 		if sameHolder && oldClaim.HolderEpoch() > 0 {
 			holderEpoch = oldClaim.HolderEpoch()
 		} else {
@@ -190,8 +188,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			return Interest{}, RoleClaim{}, err
 		}
 		holder := current.HolderSessionID
-		heldBySession := holder == req.SessionID
-		heldByClaimant := heldBySession && current.HeldByProcess(req.ClientInstanceID)
+		heldByClaimant := current.HeldByClaimant(req.SessionID, req.ClientInstanceID)
 		conditionalLoss := req.IfClaimRevision != nil && bus.IsCASConflict(err)
 		if heldByClaimant && !conditionalLoss {
 			return item, current, nil
@@ -284,8 +281,14 @@ func (r *Registry) claimTriesContext(ctx context.Context) (context.Context, cont
 		return context.WithCancel(ctx)
 	}
 	clk := r.timerClock()
-	reserve := min(claimCleanupWindow, deadline.Sub(clk.Now())/3)
-	return clk.WithDeadline(ctx, deadline.Add(-reserve))
+	return clk.WithDeadline(ctx, ClaimTriesDeadline(deadline, clk.Now()))
+}
+
+// ClaimTriesDeadline is when a role claim's tries end, for a caller whose deadline is deadline,
+// at now: it keeps back the lesser of claimCleanupWindow and a third of the time left, for the
+// cleanup read that answers a claim whose tries ran out.
+func ClaimTriesDeadline(deadline, now time.Time) time.Time {
+	return deadline.Add(-min(claimCleanupWindow, deadline.Sub(now)/3))
 }
 
 func (r *Registry) claimCleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {

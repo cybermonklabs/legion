@@ -137,9 +137,9 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 			claim := bus.TakeoverRecord{Role: lsfTakenRole, Previous: lsfPrevious, ClaimedAt: race.first.now().UnixMilli()}
 			first := &lastseqfault.Contender{
 				Name: lastSeqFirstListener,
-				Write: func(ctx context.Context) error {
+				Write: func(ctx context.Context, _ func()) error {
 					return race.claimAndPass(ctx, func(ctx context.Context) error {
-						return race.first.client.WriteTakeoverRecord(ctx, subject, claim)
+						return writeTakeoverClaim(ctx, race.first, subject, claim)
 					})
 				},
 				Owns: func(data []byte) bool {
@@ -148,8 +148,9 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 				},
 			}
 			second := &lastseqfault.Contender{
-				Name:  lastSeqSecondListener,
-				Write: func(ctx context.Context) error { return race.second.client.WriteTakeoverRecord(ctx, subject, claim) },
+				SendDeadline: recordWindowGivesUp,
+				Name:         lastSeqSecondListener,
+				Write:        func(ctx context.Context, _ func()) error { return writeTakeoverClaim(ctx, race.second, subject, claim) },
 				Owns: func(data []byte) bool {
 					record, ok := decodeLastSeqRecord(data)
 					return ok && record == claim
@@ -218,7 +219,7 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 			race.second.now = func() time.Time { return reclaimed }
 			first := &lastseqfault.Contender{
 				Name: lastSeqFirstListener,
-				Write: func(ctx context.Context) error {
+				Write: func(ctx context.Context, _ func()) error {
 					return race.claimAndPass(ctx, func(ctx context.Context) error {
 						return publishHandover(ctx, race.first, lsfTakenRole, lsfPrevious, lsfSuccessor)
 					})
@@ -229,8 +230,9 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 				},
 			}
 			second := &lastseqfault.Contender{
-				Name: lastSeqSecondListener,
-				Write: func(ctx context.Context) error {
+				SendDeadline: recordWindowGivesUp,
+				Name:         lastSeqSecondListener,
+				Write: func(ctx context.Context, _ func()) error {
 					return reclaim(ctx, race.second, lsfTakenRole, lsfPrevious, lsfSuccessor)
 				},
 				// WriteHandoverRecord answers a refusal nil, as the record already there, so the
@@ -299,19 +301,20 @@ func TestLastSeqFaultTheTakeoverRecordInFlight(t *testing.T) {
 			}
 			first := &lastseqfault.Contender{
 				Name: lastSeqFirstListener,
-				Write: func(ctx context.Context) error {
+				Write: func(ctx context.Context, _ func()) error {
 					return race.claimOnly(ctx, func(ctx context.Context) error {
-						return race.first.client.WriteTakeoverRecord(ctx, subject, claim)
+						return writeTakeoverClaim(ctx, race.first, subject, claim)
 					})
 				},
 				Owns: owns,
 			}
 			second := &lastseqfault.Contender{
-				Name: lastSeqSecondListener,
-				Write: func(ctx context.Context) error {
+				SendDeadline: recordWindowGivesUp,
+				Name:         lastSeqSecondListener,
+				Write: func(ctx context.Context, answered func()) error {
 					return race.claimAndHandOver(ctx, func(ctx context.Context) error {
-						return race.second.client.WriteTakeoverRecord(ctx, subject, claim)
-					}, false)
+						return writeTakeoverClaim(ctx, race.second, subject, claim)
+					}, answered, false)
 				},
 				Owns: owns,
 			}
@@ -363,7 +366,7 @@ func TestLastSeqFaultTheHandoverRecordInFlight(t *testing.T) {
 			race.second.now = func() time.Time { return time.Now().Add(lsfInFlightSkew) }
 			first := &lastseqfault.Contender{
 				Name: lastSeqFirstListener,
-				Write: func(ctx context.Context) error {
+				Write: func(ctx context.Context, _ func()) error {
 					return race.claimOnly(ctx, func(ctx context.Context) error {
 						return publishHandover(ctx, race.first, lsfTakenRole, lsfPrevious, lsfSuccessor)
 					})
@@ -374,11 +377,12 @@ func TestLastSeqFaultTheHandoverRecordInFlight(t *testing.T) {
 				},
 			}
 			second := &lastseqfault.Contender{
-				Name: lastSeqSecondListener,
-				Write: func(ctx context.Context) error {
+				SendDeadline: recordWindowGivesUp,
+				Name:         lastSeqSecondListener,
+				Write: func(ctx context.Context, answered func()) error {
 					return race.claimAndHandOver(ctx, func(ctx context.Context) error {
 						return publishHandover(ctx, race.second, lsfTakenRole, lsfPrevious, lsfSuccessor)
-					}, true)
+					}, answered, true)
 				},
 				Owns: func(data []byte) bool {
 					record, ok := decodeLastSeqRecord(data)
@@ -489,8 +493,9 @@ func (r *takeoverRace) claimOnly(ctx context.Context, claim func(context.Context
 // record's handover runs whatever its write answered (roleSetHandler). The answer is the
 // write's. The planted reader holds each subject STREAM.INFO lists that the read left out as
 // removed (the test's doc comment).
-func (r *takeoverRace) claimAndHandOver(ctx context.Context, claim func(context.Context) error, afterRefusal bool) error {
+func (r *takeoverRace) claimAndHandOver(ctx context.Context, claim func(context.Context) error, answered func(), afterRefusal bool) error {
 	answer := claim(ctx)
+	answered()
 	if answer != nil && !afterRefusal {
 		r.handedOver = "the claim's record write failed, so the claim and its handover were refused"
 		return answer

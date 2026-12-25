@@ -68,7 +68,6 @@ func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 		Stream:             "KV_" + bus.RoleClaimBucket,
 		Subject:            "$KV." + bus.RoleClaimBucket + "." + faultRole,
 		Shape:              shape,
-		EveryCopyWriteWait: 2 * time.Second,
 		Provision: func(t *testing.T, rig *lastseqfault.Rig) {
 			conn := bustest.Fixture(testnats.Connect(t, rig.Cluster.URL()))
 			defer conn.Close()
@@ -83,6 +82,7 @@ func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 				}
 			}
 		},
+		EveryCopyOnMemoryFilesystem: true,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, _ lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			first, firstRegistry := claimant(t, rig, 1, "session-a")
 			second, secondRegistry := claimant(t, rig, 2, "session-b")
@@ -147,26 +147,32 @@ func claimant(t *testing.T, rig *lastseqfault.Rig, n int, session string) (*last
 	}
 	t.Cleanup(reg.StopWatch)
 	machine := "machine-" + session
+	instance := "instance-" + session
 	unclaimed := uint64(0)
 	return &lastseqfault.Contender{
 		Name: name,
-		Write: func(ctx context.Context) error {
+		SendDeadline: func(start, deadline time.Time) time.Time {
+			return store.ClaimTriesDeadline(deadline, start).Add(-bus.NoStreamMargin)
+		},
+		MayDecline: true,
+		Write: func(ctx context.Context, _ func()) error {
 			_, _, err := reg.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
-				SessionID:       session,
-				MachineID:       machine,
-				Role:            faultRole,
-				Soft:            true,
-				IfClaimRevision: &unclaimed,
+				SessionID:        session,
+				MachineID:        machine,
+				ClientInstanceID: instance,
+				Role:             faultRole,
+				Soft:             true,
+				IfClaimRevision:  &unclaimed,
 			})
 			return err
 		},
 		Owns: func(data []byte) bool {
 			claim, err := store.DecodeRoleClaim(data)
-			return err == nil && claim.HolderSessionID == session
+			return err == nil && claim.HeldByClaimant(session, instance)
 		},
 		Gate: func(ctx context.Context) (bool, string) {
 			record := store.Interest{SessionID: session, MachineID: machine, Topics: []string{contracts.RoleTopicPrefix + faultRole}}
-			renewal, err := reg.RenewRoleClaims(ctx, session, "", record, time.Now().UnixMilli(), nil, nil, nil)
+			renewal, err := reg.RenewRoleClaims(ctx, session, instance, record, time.Now().UnixMilli(), nil, nil, nil)
 			switch {
 			case err != nil:
 				return false, "its renewal failed: " + err.Error()

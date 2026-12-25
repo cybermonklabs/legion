@@ -486,3 +486,9 @@ func writeAmbiguousTarget(w http.ResponseWriter, r *http.Request, message string
 		Error:      message,
 	})
 }
+
+type ambiguousIDError struct {
+	Candidates []refs.Candidate `json:"candidates"`
+	Code       string           `json:"code"`
+	Error      string           `json:"error"`
+}
