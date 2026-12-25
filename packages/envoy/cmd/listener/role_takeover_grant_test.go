@@ -69,7 +69,7 @@ func TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass(t *testing.T)
 	server, listenerURL, dispatchURL := grantHub(t)
 	rig := newCrashRigOn(t, listenerURL)
 	const records, roles = 20, 5
-	names := rig.burstRecords("nogrant", records, roles, 10*time.Minute, false)
+	names := rig.burstRecords("nogrant", records, roles, 10*time.Minute, true)
 	dispatch := rig.dispatchListener(dispatchURL)
 	wire := watchTakeoverWire(t, listenerURL)
 

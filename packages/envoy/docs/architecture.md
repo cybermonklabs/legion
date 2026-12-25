@@ -2068,6 +2068,12 @@ messages remain at or after the record's saved sequence, the pass marks it finis
 reading the claim. Otherwise it checks the claim and reads through that bound, without asking
 for a message after it. The role forward fence ensures forwards that resolved the previous
 holder before the claim have already stored if they are eligible for copying.
+Before each new stored-message read of an own-subject filter, the scan reads that filter's current tail.
+A successfully read tail below the replay position makes that filter empty for the read, without a `next_by_subj` request.
+Valid cached heads keep their stream order; before returning a head beyond its observed stream horizon, the scan refreshes that horizon and reads empty filters again, with fresh tails.
+The new horizon is committed only after those reads succeed, so a failed refresh can be retried without skipping earlier mail.
+A tail lookup first reads filtered stream metadata and, for a nonempty filter, reads the last stored message with `no_hdr`, which can still include its payload.
+This guard makes no constant-time or production-cost guarantee, and a failed tail read never means empty.
 No pass runs a finished record again or writes over it. Each listener reads it again only when
 the age limit removes an older message from its subject. The record ages out with the stream.
 The sweep does not read the kept lane for a role absent from its walk unless a takeover pass

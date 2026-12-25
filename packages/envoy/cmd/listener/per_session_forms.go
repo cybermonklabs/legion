@@ -70,12 +70,12 @@ func (s *ownSubjectScan) next(ctx context.Context, from uint64) (bus.StoredMessa
 		if err != nil && !errors.Is(err, bus.ErrNoStreamID) {
 			return bus.StoredMessage{}, fmt.Errorf("read the end of %s: %w", bus.Stream, err)
 		}
-		s.horizon = horizon
 		for i := range s.heads {
 			if err := s.read(ctx, i, from, true); err != nil {
 				return bus.StoredMessage{}, err
 			}
 		}
+		s.horizon = horizon
 		first, found = s.first()
 	}
 	if !found {
@@ -93,6 +93,14 @@ func (s *ownSubjectScan) read(ctx context.Context, i int, from uint64, again boo
 			return nil
 		}
 	case head.message.Sequence >= from:
+		return nil
+	}
+	last, err := s.client.LastStoredSequence(ctx, s.subjects[i])
+	if err != nil {
+		return fmt.Errorf("read the end of %s: %w", s.subjects[i], err)
+	}
+	if last < from {
+		*head = ownSubjectHead{read: true, none: true}
 		return nil
 	}
 	message, err := nextStoredThrough(ctx, s.client, s.subjects[i], from, s.last)

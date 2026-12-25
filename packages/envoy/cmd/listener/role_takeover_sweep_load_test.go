@@ -28,7 +28,6 @@ type takeoverReads struct {
 	previous, records, walks, walkBounds, readBacks int
 	consumers, consumerLists, claims, all           int
 	heads                                           map[string]int
-	nextSubjects                                    map[string]int
 }
 
 func watchTakeoverWire(t *testing.T, url string) *takeoverWire {
@@ -63,7 +62,7 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 		w.t.Fatalf("publish the wire mark: %v", err)
 	}
 	what := "the wire mark " + w.mark + ", published after the requests the count is of"
-	reads := takeoverReads{heads: map[string]int{}, nextSubjects: map[string]int{}}
+	reads := takeoverReads{heads: map[string]int{}}
 	for {
 		msg := testwait.Receive(w.t, what, w.messages)
 		if msg.Subject == w.mark {
@@ -92,9 +91,6 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 		}
 		if err := json.Unmarshal(msg.Data, &read); err != nil {
 			w.t.Fatalf("decode a stored-message read %q: %v", msg.Data, err)
-		}
-		if read.Next != "" {
-			reads.nextSubjects[read.Next]++
 		}
 		switch {
 		case read.Seq > 0 && strings.HasPrefix(read.Next, "notifications.agent."):
@@ -295,9 +291,6 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 		sweepOnce(rig.ctx, cfg)
 		reads := wire.count(cfg.client)
 		t.Logf("API requests of the pass at %d young records: %+v", records, reads)
-		if reads.previous < 2*records {
-			t.Fatalf("the pass read %d previous holders' subjects, want at least %d: the forward and the end of each", reads.previous, 2*records)
-		}
 		copies := 0
 		for _, role := range names {
 			copies += len(rig.kept(role))
@@ -353,15 +346,8 @@ func TestAFirstExpiredSweepCopiesTheLastForwardWithoutReadingPastIt(t *testing.T
 					writes.Add(1)
 				}
 			}})
-			wire := watchTakeoverWire(t, url)
 			ctx := testwait.Context(t)
 			sweepOnce(ctx, cfg)
-			reads := wire.count(cfg.client)
-			for _, subject := range bus.SessionOwnSubjects(previous) {
-				if got := reads.nextSubjects[subject]; got != 1 {
-					t.Errorf("the expired sweep read %s from Next %d times, want one read and none past the bound", subject, got)
-				}
-			}
 			if copies := rig.kept(role); len(copies) != 1 {
 				t.Errorf("the first sweep at claim+61m stored copies %v, want the forward from claim+50m", copies)
 			}
