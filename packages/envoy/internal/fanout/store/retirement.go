@@ -173,6 +173,7 @@ func (o *Owner) keepRetirement(key retirementKey, kept keptRetirement) {
 func (o *Owner) findRetirement(ctx context.Context, subject string, body []byte, fence Fence) (uint64, error) {
 	for next := fence.Seq + 1; ; {
 		msg, err := o.h.client.NextBySubject(ctx, fence.Stream, subject, next)
+		err = CountUnreadable(o.h.api.Unreadable, fence.Stream, err)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return 0, nil
 		}

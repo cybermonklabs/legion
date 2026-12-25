@@ -36,6 +36,17 @@ func newestOrNone(ctx context.Context, client *bus.Client, unreadable *metrics.C
 	}
 }
 
+// CountUnreadable counts err on unreadable, under stream and writer fanout, where it is a next
+// read (bus.Client.NextBySubject) whose filter the stream's leader shows a message on and cannot
+// load (bus.ErrUnreadableSubject), and answers err. The bus counts nothing of it; each caller reads
+// again at its own interval, so each such read is counted once.
+func CountUnreadable(unreadable *metrics.Counter, stream string, err error) error {
+	if errors.Is(err, bus.ErrUnreadableSubject) {
+		unreadable.Inc([2]string{"stream", stream}, [2]string{"writer", guardWriter})
+	}
+	return err
+}
+
 // seqGone answers nil where stream no longer holds a message at seq, which a read of it at the
 // stream's leader answered "no message" for: seq is below the stream's first sequence or on its
 // deleted list (readGap). At any other sequence the leader holds a message it could not load, and

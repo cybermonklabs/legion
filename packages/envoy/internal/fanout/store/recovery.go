@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -371,7 +372,7 @@ func (w *CopyWriter) recoverCheckpoint(ctx context.Context, rec *Recovery, strea
 		}
 		if linked {
 			gap.Gap.Seq = links[0].RestoredThrough + 1
-			newest, held, found, err := newestCopy(ctx, w.client, w.owner.cfg.Partition, through)
+			newest, held, found, err := newestCopy(ctx, w.client, w.owner.h.api.Unreadable, w.owner.cfg.Partition, through)
 			if err != nil {
 				return false, err
 			}
@@ -468,6 +469,7 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 	}
 	if r.next <= r.rec.Through {
 		msg, err := r.w.client.NextBySubject(ctx, bus.Stream, ">", r.next)
+		err = CountUnreadable(r.w.owner.h.api.Unreadable, bus.Stream, err)
 		switch {
 		case ReadNoMessage(err):
 			return false, fmt.Errorf("store: %w: the read of the source at %d to rebuild returned no message at or below the restore boundary %d: %w", ErrUndecided, r.next, r.rec.Through, err)
@@ -561,7 +563,8 @@ type heldCopy struct {
 // its sources in their order, so every copy of that source lies above the partition's newest copy
 // of an earlier one. It reads the session mailboxes' messages at the stream's leader,
 // in stream order, in windows below seq that double in width, down to a copy of an earlier source.
-func newestCopy(ctx context.Context, client *bus.Client, partition uint32, seq uint64) (protocol.Position, map[string]uint64, bool, error) {
+// A read the leader shows a message for and cannot load is counted on unreadable.
+func newestCopy(ctx context.Context, client *bus.Client, unreadable *metrics.Counter, partition uint32, seq uint64) (protocol.Position, map[string]uint64, bool, error) {
 	fence := native.MailboxFenceSubject(uint64(partition))
 	var newest protocol.Position
 	held := map[string]uint64{}
@@ -574,6 +577,7 @@ func newestCopy(ctx context.Context, client *bus.Client, partition uint32, seq u
 		var copies []heldCopy
 		for next := low; next <= high; {
 			msg, err := client.NextBySubject(ctx, native.MailboxStream, native.SessionMailboxPrefix+">", next)
+			err = CountUnreadable(unreadable, native.MailboxStream, err)
 			if errors.Is(err, bus.ErrNoMessage) {
 				break
 			}

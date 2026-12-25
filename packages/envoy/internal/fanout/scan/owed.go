@@ -130,6 +130,7 @@ func (p *Partition) oldestOwed(ctx context.Context) (bus.StreamStatus, uint64, b
 	}
 	seq, owed, err := store.OldestOwedSeq(p.checkpoint, *status, func(seq uint64) store.SeqState {
 		msg, err := p.client.NextBySubject(ctx, bus.Stream, ">", seq)
+		err = store.CountUnreadable(p.cfg.Unreadable, bus.Stream, err)
 		switch {
 		case err != nil:
 			return store.SeqUndecided
@@ -153,6 +154,7 @@ func (p *Partition) StoredTimeAt(ctx context.Context, seq uint64) (time.Time, ui
 		}
 	}
 	msg, err := p.client.NextBySubject(ctx, bus.Stream, ">", seq)
+	err = store.CountUnreadable(p.cfg.Unreadable, bus.Stream, err)
 	if err != nil {
 		if store.ReadNoMessage(err) {
 			err = fmt.Errorf("%w: %w", store.ErrUndecided, err)

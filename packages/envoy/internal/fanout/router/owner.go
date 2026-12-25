@@ -421,6 +421,7 @@ func (o *Owner) answer() {
 // (store.ErrUndecided): a deposed leader's older prefix or a failed load answers so.
 func (o *Owner) read(ctx context.Context, seq uint64) (protocol.Source, bool, error) {
 	msg, err := o.client.NextBySubject(ctx, bus.Stream, ">", seq)
+	err = store.CountUnreadable(o.cfg.Unreadable, bus.Stream, err)
 	if store.ReadNoMessage(err) {
 		return protocol.Source{}, false, fmt.Errorf("%w: the read of the routed source at %d returned no message: %w", store.ErrUndecided, seq, err)
 	}

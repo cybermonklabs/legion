@@ -370,6 +370,7 @@ func (c *chainReader) firstPassAfter(ctx context.Context, after uint64) (protoco
 	var rec listenerwire.CatchupPassRecord
 	for next := after + 1; first.Seq == 0; {
 		msg, err := c.client.NextBySubject(ctx, bus.Stream, native.AuthorityPassSubject, next)
+		err = CountUnreadable(c.owner.h.api.Unreadable, bus.Stream, err)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return protocol.Source{}, listenerwire.CatchupPassRecord{}, false, nil
 		}

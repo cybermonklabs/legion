@@ -504,6 +504,7 @@ func (p *Partition) readHeld(d *sessionDrain, seq uint64) {
 				}
 			}
 			msg, err := p.client.NextBySubject(ctx, bus.Stream, ">", seq)
+			err = store.CountUnreadable(p.cfg.Unreadable, bus.Stream, err)
 			if err != nil {
 				if !errors.Is(err, bus.ErrNoMessage) && ctx.Err() == nil {
 					p.log.Warn("a drain could not read a held source; it reads again", "seq", seq, "error", err)
@@ -726,6 +727,7 @@ func (p *Partition) rederiveContext(ctx context.Context, sid, cid string, h *ses
 	mark := h.marks[cid]
 	for seq := mark.position.Seq; seq <= through; {
 		msg, err := p.client.NextBySubject(ctx, bus.Stream, subject, seq)
+		err = store.CountUnreadable(p.cfg.Unreadable, bus.Stream, err)
 		switch {
 		case errors.Is(err, bus.ErrNoMessage):
 			return nil

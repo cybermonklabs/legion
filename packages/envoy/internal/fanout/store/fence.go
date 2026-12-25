@@ -161,6 +161,7 @@ func deleteOlder(ctx context.Context, h handles, f Fence, identity string, below
 		if read == nil {
 			read = &versionsRead{}
 			read.msg, read.err = h.client.NextBySubject(ctx, f.Stream, f.Subject, next)
+			read.err = CountUnreadable(h.api.Unreadable, f.Stream, read.err)
 		}
 		msg, err := read.msg, read.err
 		if ReadNoMessage(err) {
@@ -196,6 +197,7 @@ type versionsRead struct {
 // returns no message (ReadNoMessage) decides nothing (ErrUndecided).
 func deleteReplaced(ctx context.Context, h handles, f Fence, identity string, replaced, stored uint64, budget *deleteBudget) error {
 	msg, err := h.client.NextBySubject(ctx, f.Stream, f.Subject, replaced)
+	err = CountUnreadable(h.api.Unreadable, f.Stream, err)
 	if ReadNoMessage(err) {
 		return fmt.Errorf("%w: the read of %s's versions from %d returned no message below its version at %d: %w", ErrUndecided, f.Subject, replaced, stored, err)
 	}
@@ -239,6 +241,7 @@ func deleteVersion(ctx context.Context, h handles, f Fence, identity string, msg
 			continue
 		}
 		again, readErr := h.client.NextBySubject(ctx, f.Stream, f.Subject, msg.Sequence)
+		readErr = CountUnreadable(h.api.Unreadable, f.Stream, readErr)
 		if ReadNoMessage(readErr) || readErr == nil && again.Sequence != msg.Sequence {
 			return &versionsRead{msg: again, err: readErr}, nil
 		}

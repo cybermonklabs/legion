@@ -106,9 +106,10 @@ func TestADuplicateReadThatAnswersNoMessageRepublishesUnderAPersistedNonce(t *te
 // (store.ErrUndecided), and the step is taken again. Owner A copies s1 into a context's mailbox and
 // checkpoints it; ENVOY_MAILBOXES is snapshotted; A copies s2 and s3 and checkpoints s3; the stream
 // is restored from the snapshot, which lacks the copies of s2 and s3. Owner B recovers, and its
-// rebuild's first read answers no message: the step is undecided, and the mailbox holds no
-// rebuild_complete and none of the missing copies. The steps taken again rebuild the copies of s2
-// and s3, and only then store rebuild_complete.
+// rebuild's first read answers no message: the step is undecided, counted once on the unreadable
+// series of ENVOY_NOTIFICATIONS under writer fanout, and the mailbox holds no rebuild_complete and
+// none of the missing copies. The steps taken again rebuild the copies of s2 and s3, and only then
+// store rebuild_complete.
 // It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete(t *testing.T) {
 	r := startRestoreRig(t)
@@ -126,7 +127,8 @@ func TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete(t *testing.T) {
 	mailbox := mailboxOf(t, sid(0), c1)
 	r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
 
-	b, _, proxy := r.acquire(t, 1, config(0, holderB))
+	cfg, registry := guarded(0, holderB)
+	b, _, proxy := r.acquire(t, 1, cfg)
 	bw := writerOf(t, b, 0)
 	rec, err := bw.Recover(testnats.Context(t))
 	if err != nil {
@@ -147,6 +149,9 @@ func TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete(t *testing.T) {
 	}
 	if !errors.Is(stepped, store.ErrUndecided) {
 		t.Fatalf("the rebuild's step whose read answered no message: %v, want it undecided", stepped)
+	}
+	if count, _ := guardSeries(t, registry, bus.Stream); count != 1 {
+		t.Fatalf("the unreadable series of %s under writer %s is %d after the rebuild's unreadable read, want 1", bus.Stream, guardWriter, count)
 	}
 	for !done {
 		if done, err = rebuild.Step(testnats.Context(t)); err != nil {

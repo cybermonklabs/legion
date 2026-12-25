@@ -136,6 +136,7 @@ func (b *Backfill) readSources(ctx context.Context, pending protocol.Pending) (p
 	}
 	for next := pending.After + 1; next < pending.Before; {
 		msg, err := b.owner.h.client.NextBySubject(ctx, bus.Stream, ">", next)
+		err = CountUnreadable(b.owner.h.api.Unreadable, bus.Stream, err)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return protocol.Read{}, fmt.Errorf("store: the backfill's read after %d answered no message before the registration at %d", next-1, pending.Before)
 		}
@@ -180,6 +181,7 @@ func (b *Backfill) readAuthority(ctx context.Context, pending protocol.Pending) 
 	read := protocol.Read{FirstSeq: c.first, ReadAt: c.readAt}
 	if c.first > 0 {
 		first, err := b.owner.h.client.NextBySubject(ctx, bus.Stream, ">", c.first)
+		err = CountUnreadable(b.owner.h.api.Unreadable, bus.Stream, err)
 		if err != nil {
 			return protocol.Read{}, fmt.Errorf("store: read %s's first message at %d: %w", bus.Stream, c.first, err)
 		}

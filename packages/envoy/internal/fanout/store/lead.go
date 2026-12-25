@@ -606,15 +606,17 @@ func (a *AuthorityWriter) readControlLead(ctx context.Context, s *leadState, con
 	if s.prev, s.first, err = copyAtOrBefore(ctx, a.owner.h.client, s.c.rec.PredecessorSeq, control.FirstSequence); err != nil || s.n != nil {
 		return err
 	}
-	s.oldest, err = oldestCopy(ctx, a.owner.h.client, control.FirstSequence)
+	s.oldest, err = oldestCopy(ctx, a.owner.h.client, a.owner.h.api.Unreadable, control.FirstSequence)
 	return err
 }
 
 // oldestCopy is ENVOY_CONTROL's oldest pass copy, read forward from first, the stream's first
 // sequence, past validation records at the stream's leader through client; nil where it holds none.
-func oldestCopy(ctx context.Context, client *bus.Client, first uint64) (*controlLink, error) {
+// A read the leader shows a message for and cannot load is counted on unreadable.
+func oldestCopy(ctx context.Context, client *bus.Client, unreadable *metrics.Counter, first uint64) (*controlLink, error) {
 	for next := max(first, 1); ; {
 		msg, err := client.NextBySubject(ctx, topology.ControlStream, ControlPassSubject, next)
+		err = CountUnreadable(unreadable, topology.ControlStream, err)
 		switch {
 		case errors.Is(err, bus.ErrNoMessage):
 			return nil, nil
@@ -782,7 +784,7 @@ func leadCleared(ctx context.Context, client *bus.Client, unreadable *metrics.Co
 	case err != nil:
 		return false, err
 	case !found:
-		return clearedWithoutPass(ctx, client, s, control.FirstSequence)
+		return clearedWithoutPass(ctx, client, unreadable, s, control.FirstSequence)
 	}
 	s.r = &r
 	for msg := r; ; {
@@ -802,7 +804,7 @@ func leadCleared(ctx context.Context, client *bus.Client, unreadable *metrics.Co
 		}
 	}
 	if s.n == nil {
-		return clearedWithoutPass(ctx, client, s, control.FirstSequence)
+		return clearedWithoutPass(ctx, client, unreadable, s, control.FirstSequence)
 	}
 	return s.classify() != leadBroken, nil
 }
@@ -810,8 +812,8 @@ func leadCleared(ctx context.Context, client *bus.Client, unreadable *metrics.Co
 // clearedWithoutPass is leadCleared's answer for s, whose ENVOY_NOTIFICATIONS pass subject holds no
 // pass: its classification with ENVOY_CONTROL's oldest copy, read from first, the stream's first
 // sequence.
-func clearedWithoutPass(ctx context.Context, client *bus.Client, s leadState, first uint64) (bool, error) {
-	oldest, err := oldestCopy(ctx, client, first)
+func clearedWithoutPass(ctx context.Context, client *bus.Client, unreadable *metrics.Counter, s leadState, first uint64) (bool, error) {
+	oldest, err := oldestCopy(ctx, client, unreadable, first)
 	if err != nil {
 		return false, err
 	}
