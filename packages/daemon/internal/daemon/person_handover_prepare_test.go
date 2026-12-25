@@ -665,3 +665,13 @@ func TestARepositoryRecoveryLeavesOutAnIssueWhoseOwnWriteLogCannotBeRead(t *test
 		})
 	}
 }
+
+func ownWriteRowText(reading int64, status string, requester claim.Role, person string) string {
+	quoted := func(value string) string {
+		if value == "" {
+			return `""`
+		}
+		return value
+	}
+	return fmt.Sprintf("(%d,%s,%s,%s)", reading, status, quoted(string(requester)), quoted(person))
+}

@@ -524,13 +524,3 @@ func rigJSON(body []byte) json.RawMessage {
 	}
 	return encoded
 }
-
-func recordedPull(t *testing.T, pool *store.Pool, issue string) *record.PullRequest {
-	t.Helper()
-	recorded, err := issueRecord(context.Background(), pool, record.NewStore(), issue, "")
-	pr := recorded.pullRequest()
-	if err != nil || pr == nil {
-		t.Fatalf("read %s's pull request: %v, %v", issue, pr, err)
-	}
-	return pr
-}

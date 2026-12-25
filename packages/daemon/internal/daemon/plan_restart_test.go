@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type restartedStepStartsMismatch struct {
@@ -312,32 +311,6 @@ func (r *ownerStepsRig) runningChildIdentity(child string, before restartState, 
 	}
 }
 
-func (r *ownerStepsRig) applyChildCheckRead(child, id string, fact intake.CloseChecksRead) {
-	t := r.t
-	t.Helper()
-	fact.ReadAt = time.Now().UTC().Truncate(time.Microsecond)
-	result, err := r.apply(context.Background(), "outbox", "identity-read:"+child+":"+id, fact)
-	if err != nil || result.Duplicate || result.Unspent {
-		t.Fatalf("apply check read %s = %+v, %v, want a newly applied fact", id, result, err)
-	}
-	if result.Refusal != nil {
-		t.Fatalf("apply check read %s: refused %+v", id, *result.Refusal)
-	}
-	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		read, err := r.records.NewestCheckRead(ctx, tx, child)
-		if err != nil {
-			return err
-		}
-		if read == nil || read.Generation != fact.Generation || !read.ReadAt.Equal(fact.ReadAt) || read.Failure != fact.Failure {
-			return fmt.Errorf("stored check read = %+v, want generation %d at %s with failure %q",
-				read, fact.Generation, fact.ReadAt, fact.Failure)
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("check read %s did not become the newest read: %v", id, err)
-	}
-}
-
 func (r *ownerStepsRig) finishChildChangeWithQueuedRead(child string, row int64, generation uint64) {
 	t := r.t
 	t.Helper()
@@ -374,161 +347,6 @@ func (r *ownerStepsRig) finishChildChangeWithQueuedRead(child string, row int64,
 	}); err != nil {
 		t.Fatalf("queued-read generation capture: %v", err)
 	}
-}
-
-func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int64) {
-	t := r.t
-	t.Helper()
-	child, defect := r.seedMergedChildForChange()
-	prior := r.restartStateOf(child)
-	passing := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child, Checks: []dispatch.CheckBlock{{
-		BlockID: "c-after", When: dispatch.CheckAfterMerge, PassStands: dispatch.PassStands{Answer: dispatch.PassStandsYes},
-		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: prior.issue.Merge.SHA}},
-	}}}}
-	stale := passing
-	stale.Results.Checks = slices.Clone(passing.Results.Checks)
-	stale.Results.Checks[0].ComparedWith = []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: strings.Repeat("5", 40)}}
-	r.applyChildCheckRead(child, "await-create", intake.CloseChecksRead{Issue: child, Generation: prior.issue.Generation, Answer: &stale})
-	var queuedRead int64
-	if err := r.st.Pool().QueryRow(context.Background(), `select id from outbox where issue = $1 and kind = 'close_read'
-		and (payload->>'generation')::bigint = $2 and lease_until is null`, child, prior.issue.Generation).Scan(&queuedRead); err != nil {
-		t.Fatalf("the verifying child's real queued read at generation %d: %v", prior.issue.Generation, err)
-	}
-	generation, changes := prior.issue.Generation+1, prior.issue.NextChanges+1
-	createdIdentity := func(when string) restartState {
-		t.Helper()
-		got := r.restartStateOf(child)
-		if got.issue.Generation != generation || got.issue.NextChange != generation || got.issue.NextChanges != changes ||
-			got.issue.Tree != prior.issue.Tree || got.issue.NextChangeFollows != prior.issue.NextChangeFollows ||
-			got.issue.Merge != prior.issue.Merge || got.defect(defect).CarriedBy != generation ||
-			!got.defect(defect).Open() || !reflect.DeepEqual(got.gates, prior.gates) || got.pull != nil {
-			t.Fatalf("created-child responsibility changed %s: issue %+v, defect %+v, gates %+v, pull %+v; "+
-				"want generation/change %d, count %d, carried report and retained merge/follows/gates",
-				when, got.issue, got.defect(defect), got.gates, got.pull, generation, changes)
-		}
-		return got
-	}
-	slots := func() []string {
-		t.Helper()
-		rows, err := r.st.Pool().Query(context.Background(), `select issue from slots order by issue`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		var keys []string
-		for rows.Next() {
-			var key string
-			if err := rows.Scan(&key); err != nil {
-				t.Fatal(err)
-			}
-			keys = append(keys, key)
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatal(err)
-		}
-		return keys
-	}
-	var holders []string
-	if held {
-		holders = []string{r.issues[1].key}
-		if got := slots(); r.cfg.AdmissionCap != 1 || !reflect.DeepEqual(got, holders) {
-			t.Fatalf("held-capacity setup: cap %d, slots %v, want cap 1 full with %v", r.cfg.AdmissionCap, got, holders)
-		}
-	}
-	r.heldOutbox.hold(child, record.OutboxKindDispatchStatus)
-	r.applyChildCheckRead(child, "create", intake.CloseChecksRead{Issue: child, Generation: prior.issue.Generation, Answer: &passing})
-	created := createdIdentity("after the creation read")
-	var oldReadKept bool
-	if err := r.st.Pool().QueryRow(context.Background(), `select exists(select 1 from outbox
-		where id = $1 and kind = 'close_read' and (payload->>'generation')::bigint = $2 and lease_until is null)`,
-		queuedRead, prior.issue.Generation).Scan(&oldReadKept); err != nil || !oldReadKept {
-		t.Fatalf("creation replaced or relabelled the old queued read %d: kept %t, %v", queuedRead, oldReadKept, err)
-	}
-	var todoRows int
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox
-		where issue = $1 and kind = 'dispatch_status' and payload->>'status' = 'todo' and lease_until is null`,
-		child).Scan(&todoRows); err != nil || todoRows != 1 {
-		t.Fatalf("the creation's deferred todo rows = %d, %v, want one unleased real status write", todoRows, err)
-	}
-	if held {
-		if created.issue.Phase != phase.Admitted || len(r.stepStartsOfGeneration(child, generation)) != 0 {
-			t.Fatalf("the full-cap creation = %+v, starts %v, want admitted with no implementation start", created.issue, r.stepStartsOfGeneration(child, generation))
-		}
-		const obsoleteTask = "This obsolete planner start must finish before capacity frees."
-		var row int64
-		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if err := workflow.StartOrOwe(ctx, tx, r.records, child, record.SuperviseRequest{Op: "start", Tree: r.key,
-				Role: claim.RolePlanner, Generation: generation, Phase: phase.Planning, Task: obsoleteTask, Entry: 1}, time.Now().UTC()); err != nil {
-				return err
-			}
-			return tx.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'
-				and payload->>'task' = $2 and payload->>'needsSlot' = 'true' and lease_until is null`, child, obsoleteTask).Scan(&row)
-		}); err != nil {
-			t.Fatalf("queue the exact unleased slot-held planner start: %v", err)
-		}
-		result, err := r.apply(context.Background(), "controller", "retire-planner:"+child, intake.ControllerTick{})
-		if err != nil || result.Duplicate || result.Unspent || result.Refusal != nil {
-			t.Fatalf("the full-cap admission pass = %+v, %v, want an applied controller fact", result, err)
-		}
-		var remains bool
-		if err := r.st.Pool().QueryRow(context.Background(), `select exists(select 1 from outbox where id = $1)`, row).Scan(&remains); err != nil {
-			t.Fatal(err)
-		}
-		if remains {
-			t.Fatalf("held-capacity exact-row-finished: obsolete planner row %d remains after the full-cap admission pass, before capacity frees", row)
-		}
-		after := createdIdentity("after the full-cap admission pass")
-		if after.issue.Phase != phase.Admitted || !reflect.DeepEqual(after.plan, created.plan) ||
-			!reflect.DeepEqual(after.phases, created.phases) || !reflect.DeepEqual(slots(), holders) || len(r.stepStartsOfGeneration(child, generation)) != 0 {
-			t.Fatalf("the fenced-start repair changed admitted work: issue %+v, plan %+v, phases %+v, slots %v, starts %v",
-				after.issue, after.plan, after.phases, slots(), r.stepStartsOfGeneration(child, generation))
-		}
-		r.person(http.MethodPatch, "/api/v1/issues/"+r.issues[1].key, map[string]string{"status": "done"}, http.StatusOK, nil)
-	}
-	r.waitPhaseOf(child, phase.Implementing)
-	promoted := createdIdentity("after gate opening")
-	starts := r.stepStartsOfGeneration(child, generation)
-	if want := []string{planwords.DefaultTask + " step 1 starts 1 run open"}; !reflect.DeepEqual(starts, want) ||
-		promoted.plan == nil || promoted.plan.Version.Source != record.PlanSourceDefault ||
-		len(promoted.plan.Tasks) != 1 || promoted.plan.Tasks[0].Task != planwords.DefaultTask ||
-		promoted.plan.Tasks[0].Counts.Pass != 0 || promoted.plan.Tasks[0].State != record.TaskRunning ||
-		promoted.plan.Tasks[0].Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-		t.Fatalf("the gate opening = %+v, plan %+v, starts %v, want one default implementation at step 1 pass 0",
-			promoted.issue, promoted.plan, starts)
-	}
-	client := dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil))
-	r.heldOutbox.releaseKind(child, record.OutboxKindDispatchStatus)
-	var echo intake.DispatchIssue
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the creation's real delayed todo echo to be consumed after gate opening", func() bool {
-		for _, event := range issueFactsOf(loggedEventsAfter(t, client, child, promoted.issue.LastDispatchSeq)) {
-			if event.Status == "todo" {
-				echo = event
-				break
-			}
-		}
-		return echo.Seq > promoted.issue.LastDispatchSeq && readIssue(t, r.st.Pool(), child).LastDispatchSeq >= echo.Seq
-	})
-	if !echo.DaemonActor || echo.ActorSession != "" {
-		t.Fatalf("the delayed creation echo = %+v, want Dispatch's daemon actor with no session", echo)
-	}
-	r.runningChildIdentity(child, promoted, starts, "after delayed creation todo echo")
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the creation's status work and reassertion echoes to settle", func() bool {
-		shown, err := client.IssueRow(context.Background(), child)
-		if err != nil {
-			t.Fatal(err)
-		}
-		newest := r.newestIssueEventSeq(child)
-		got := readIssue(t, r.st.Pool(), child)
-		return shown.Status == "in_progress" && newest > echo.Seq &&
-			got.Status == "in_progress" && got.DispatchStatus == "in_progress" && got.LastDispatchSeq >= newest
-	})
-	r.runningChildIdentity(child, promoted, starts, "after delayed creation reassertion and echo")
-	for _, call := range r.rt.Calls() {
-		if call.Spec.Issue == child && call.Spec.Role == claim.RolePlanner && (call.Method == "Spawn" || call.Method == "Resume") {
-			t.Fatalf("the obsolete planner started: %+v", call)
-		}
-	}
-	return child, defect, queuedRead
 }
 
 type seededChild struct {
@@ -663,4 +481,53 @@ func (r *ownerStepsRig) seedRunningChildChange() (string, int64) {
 		r.t.Fatalf("seed the running child's next change: %v", err)
 	}
 	return child.Key, defect
+}
+
+func issueFactsOf(events []loggedEvent) []intake.DispatchIssue {
+	var issues []intake.DispatchIssue
+	for _, event := range events {
+		if issue, ok := event.fact.(intake.DispatchIssue); ok {
+			issues = append(issues, issue)
+		}
+	}
+	return issues
+}
+
+func loggedEventsAfter(t *testing.T, client *dispatch.HTTPClient, key string, after int64) []loggedEvent {
+	t.Helper()
+	raw, err := client.EventsAfter(context.Background(), key, after)
+	if err != nil {
+		t.Fatalf("read the events of %s after %d: %v", key, after, err)
+	}
+	project := claim.ProjectOfKey(key)
+	entries, err := decodeEventLog(project, key, raw)
+	if err != nil {
+		t.Fatalf("decode the events of %s after %d: %v", key, after, err)
+	}
+	events := make([]loggedEvent, len(entries))
+	for i, entry := range entries {
+		var head struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw[i], &head); err != nil {
+			t.Fatalf("read the type of the event %d of %s: %v", entry.seq, key, err)
+		}
+		events[i] = loggedEvent{seq: entry.seq, kind: head.Type}
+		if entry.issue != nil {
+			events[i].fact = *entry.issue
+			continue
+		}
+		fact, _, err := intake.DecodeDispatchEvent(project, key, raw[i])
+		if err != nil {
+			t.Fatalf("decode the event %d of %s (%s) as the consumer does: %v", entry.seq, key, head.Type, err)
+		}
+		events[i].fact = fact
+	}
+	return events
+}
+
+type loggedEvent struct {
+	seq  int64
+	kind string
+	fact intake.Fact
 }
