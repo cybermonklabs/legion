@@ -1073,6 +1073,8 @@ const InboxCardRow = memo(function InboxCardRow({
   // Assign to me while its write is out or refused as well: `Assigning…`, and a refusal with its
   // Retry.
   const assign = useAskAssign(ask.id);
+  const seed = useMemo(() => ({ ask, ...ask.thread }), [ask]);
+  const seededAt = useMemo(() => inboxRowSnapshotAt(ask), [ask]);
   return (
     <InboxRowShell
       group={groupKey}
@@ -1113,8 +1115,8 @@ const InboxCardRow = memo(function InboxCardRow({
       </div>
       <AskCard
         ask={ask}
-        initialThread={{ ask, ...ask.thread }}
-        initialThreadUpdatedAt={inboxRowSnapshotAt(ask)}
+        initialThread={seed}
+        initialThreadUpdatedAt={seededAt}
         onAnswered={onAnswered}
       />
     </InboxRowShell>

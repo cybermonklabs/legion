@@ -85,14 +85,9 @@ interface PaneFlowProps {
 }
 
 function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswered">): ReactNode {
+  const seed = useMemo(() => ({ ask, ...ask.thread }), [ask]);
   return (
-    <AskCard
-      ask={ask}
-      initialThread={{ ask, ...ask.thread }}
-      key={ask.id}
-      onAnswered={onAnswered}
-      variant="full"
-    />
+    <AskCard ask={ask} initialThread={seed} key={ask.id} onAnswered={onAnswered} variant="full" />
   );
 }
 
