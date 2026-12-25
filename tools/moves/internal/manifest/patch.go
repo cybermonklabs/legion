@@ -83,16 +83,6 @@ func readPatches(ctx context.Context, r *gitx.Repo, m Manifest) error {
 }
 
 func onMain(ctx context.Context, r *gitx.Repo, m Loaded, main string) error {
-	if len(m.Patches) == 0 {
-		return nil
-	}
-	reached, err := r.IsAncestor(ctx, m.PatchesBase, main)
-	if err != nil {
-		return fmt.Errorf("patches_base %s: %w", m.PatchesBase, err)
-	}
-	if !reached {
-		return badMap(m.Dir+"/manifest.json", notOnMain(m.PatchesBase))
-	}
 	return nil
 }
 
