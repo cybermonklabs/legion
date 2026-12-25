@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -1074,56 +1072,28 @@ func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *
 	})
 	t.Run("direct Send becomes one user turn after a minute", testDelayedDirectSendBecomesOneUserTurn)
 	t.Run("direct Send becomes one user turn after the edge withholds its first copy", func(t *testing.T) {
-		testDelayedDirectSend(t, false, true)
-	})
-	t.Run("direct Send can be accepted before the attempt settles", func(t *testing.T) {
-		testDelayedDirectSend(t, true, false)
+		testDelayedDirectSend(t, true)
 	})
 }
 
 func testDelayedDirectSendBecomesOneUserTurn(t *testing.T) {
-	testDelayedDirectSend(t, false, false)
+	testDelayedDirectSend(t, false)
 }
 
-func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool) {
+func testDelayedDirectSend(t *testing.T, withholdFirstCopy bool) {
 	t.Helper()
-	const sessionID = "ses_delayed_direct_send"
-	const body = "Take this as my next turn."
-	database := migratedDispatchDatabase(t)
+	const sessionID = dispatchRequestTarget
+	const send = "a direct Send"
 	relay, fake := newRelayRigUnownedOnFakeClock(t)
 	if withholdFirstCopy {
 		relay.relays.nakDelay = 20 * time.Millisecond
 	}
-	routes, tokenFile := dispatchsListener(t, relay.deps, relay.mux)
-	publication := make(chan *httptest.ResponseRecorder, 1)
-	settle := make(chan struct{})
-	var settledOnce sync.Once
-	unhold := func() { settledOnce.Do(func() { close(settle) }) }
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !holdSettlement || r.URL.Path != "/v1/messages/send" {
-			routes.ServeHTTP(w, r)
-			return
-		}
-		rr := httptest.NewRecorder()
-		routes.ServeHTTP(rr, r)
-		publication <- rr
-		select {
-		case <-settle:
-		case <-r.Context().Done():
-			return
-		}
-		maps.Copy(w.Header(), rr.Header())
-		w.WriteHeader(rr.Code)
-		_, _ = w.Write(rr.Body.Bytes())
-	}))
-	t.Cleanup(listener.Close)
-	t.Cleanup(unhold)
-	dispatch := &dispatchRig{
-		database: database,
-		dispatch: queueingDispatchMux(t, database, listener.URL, relay.harness.client, nil, func(input *dispatchapi.DepsInput) {
-			presentAccountToken(input, tokenFile)
-		}),
+	routes, token := dispatchsListener(t, relay.deps, relay.mux)
+	var sent listenerwire.SendRequest
+	if err := json.Unmarshal([]byte(loadDispatchFrames(t).Requests[send].Body), &sent); err != nil || sent.DirectSend == nil {
+		t.Fatalf("%s's %q names no direct Send (%v)", dispatchFramesFile, send, err)
 	}
+	messageID := sent.DirectSend.MessageID
 
 	standIn := startSessionStandIn(t, relay.url, sessionID, nil)
 	relay.register(t, sessionID, deliveryModes(map[string]any{
@@ -1139,30 +1109,18 @@ func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool)
 	resume := sentAt.Add(backoff)
 	fake.AwaitArmedAt(t, "the relay's first pause backoff", resume)
 
-	created := dispatch.asHuman(t, http.MethodPost, "/api/v1/agents/"+sessionID+"/messages", map[string]any{
-		"body": body, "delivery": "steer",
-	})
-	if created.Code != http.StatusCreated {
-		t.Fatalf("direct Send: status=%d body=%s, want 201", created.Code, created.Body.String())
+	stored := httptest.NewRecorder()
+	routes.ServeHTTP(stored, dispatchsRequest(t, send, sessionID, "", "", "Bearer "+token))
+	if stored.Code != http.StatusOK {
+		t.Fatalf("store the Send: status=%d body=%s", stored.Code, stored.Body.String())
 	}
-	message := decodeRigBody[model.Message](t, created)
-	wantState := "sent"
-	var envelopeID string
-	if holdSettlement {
-		wantState = "pending"
-		rr := testwait.Receive(t, "the real listener to store and enroll the Send", publication)
-		if rr.Code != http.StatusOK {
-			t.Fatalf("store the Send: status=%d body=%s", rr.Code, rr.Body.String())
-		}
-		envelopeID = decodeRigBody[struct {
-			EventID string `json:"event_id"`
-		}](t, rr).EventID
-	} else {
-		try := dispatch.awaitTry(t, "the direct Send to settle", messageTry, settled, message.ID)
-		if try.attempt.State != "sent" || try.attempt.SessionID == nil || *try.attempt.SessionID != sessionID {
-			t.Fatalf("direct Send: %s, want sent to %s", try, sessionID)
-		}
+	var answer struct {
+		EventID string `json:"event_id"`
 	}
+	if err := json.Unmarshal(stored.Body.Bytes(), &answer); err != nil || answer.EventID == "" {
+		t.Fatalf("the listener stored the Send with %s, want its envelope id (%v)", stored.Body.String(), err)
+	}
+	envelopeID := answer.EventID
 	if standIn.probed.Load() == 0 {
 		t.Fatal("the listener never checked the target session's connection")
 	}
@@ -1178,38 +1136,13 @@ func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool)
 	}
 	requireRelayStillPaused(t, fake, resume, standIn)
 
-	var settledEnvelopeID *string
-	if err := database.Pool.QueryRow(t.Context(), `
-		update message_deliveries
-		set created_at = now() - $3::bigint * interval '1 millisecond'
-		where message_id = $1 and attempt = 1 and session_id = $2 and accepted_at is null
-		  and state = $4
-		returning envelope_id
-	`, message.ID, sessionID, resume.Sub(sentAt).Milliseconds(), wantState).Scan(&settledEnvelopeID); err != nil {
-		t.Fatalf("age the pinned Send attempt: %v", err)
-	}
-	if !holdSettlement && settledEnvelopeID != nil {
-		envelopeID = *settledEnvelopeID
-	}
-	if envelopeID == "" || holdSettlement && settledEnvelopeID != nil {
-		t.Fatalf("publication ID = %q, stored settlement ID = %v, attempt state = %s", envelopeID, settledEnvelopeID, wantState)
-	}
-
-	path := "/api/v1/messages/" + message.ID + "/deliveries/1/accept"
-	actor := map[string]any{"actor": map[string]string{"kind": "session", "id": sessionID}}
-	type refusal struct {
-		Code string `json:"code"`
-	}
-	premature := dispatch.asSession(t, http.MethodPost, path, actor)
-	if premature.Code != http.StatusConflict || decodeRigBody[refusal](t, premature).Code != "ACCEPT_STALE" {
-		t.Fatalf("accept before the paused relay reached the session: got %d %s, want 409 ACCEPT_STALE",
-			premature.Code, premature.Body.String())
-	}
-	forged := dispatch.asSessionKeyed(t, http.MethodPost, path, "4a9e7c2e-677f-4244-ac4d-077c607e7ecf", map[string]any{
-		"actor": actor["actor"], "first_handling": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
-	})
-	if forged.Code != http.StatusConflict || decodeRigBody[refusal](t, forged).Code != "ACCEPT_STALE" {
-		t.Fatalf("forged receipt before the relay reached the session: got %d %s, want 409 ACCEPT_STALE", forged.Code, forged.Body.String())
+	client := relay.harness.client
+	ctx := testwait.Context(t)
+	lookup, cancel := context.WithTimeout(ctx, time.Second)
+	forgedAt, _, _ := client.DirectSendReceivedAt(lookup, sessionID, messageID, 1, "4a9e7c2e-677f-4244-ac4d-077c607e7ecf", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	cancel()
+	if !forgedAt.IsZero() {
+		t.Fatal("forged receipt before the relay reached the session: the bus holds first handling for it")
 	}
 
 	fake.Set(resume)
@@ -1252,9 +1185,9 @@ func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool)
 	if err := json.Unmarshal([]byte(frame.item.Payload), &payload); err != nil {
 		t.Fatalf("decode the Send frame: %v", err)
 	}
-	if payload.Event.Payload.ID != message.ID || payload.Delivery.Attempt != 1 {
+	if payload.Event.Payload.ID != messageID || payload.Delivery.Attempt != 1 {
 		t.Fatalf("the Send frame names %s attempt %d, want %s attempt 1",
-			payload.Event.Payload.ID, payload.Delivery.Attempt, message.ID)
+			payload.Event.Payload.ID, payload.Delivery.Attempt, messageID)
 	}
 	if frame.msg.Header.Get(relayHeaderFirstHandling) == "" {
 		t.Fatal("the first live Send frame offers no first-handling receipt")
@@ -1262,38 +1195,13 @@ func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool)
 	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	standIn.claim(frame, key)
 	standIn.reply(frame, bus.RelayReplyReceived)
-	accepted := dispatch.asSessionKeyed(t, http.MethodPost, path, key, map[string]any{
-		"actor": actor["actor"], "first_handling": replyLastToken(frame.proofSubject()),
-	})
-	if accepted.Code != http.StatusOK {
-		t.Fatalf("accept the delayed Send: got %d %s, want 200 user_turn; body=%s",
-			accepted.Code, decodeRigBody[refusal](t, accepted).Code, accepted.Body.String())
+	lookup, cancel = context.WithTimeout(ctx, time.Second)
+	at, event, err := client.DirectSendReceivedAt(lookup, sessionID, messageID, 1, key, replyLastToken(frame.proofSubject()))
+	cancel()
+	if err != nil || at.IsZero() || event != envelopeID {
+		t.Fatalf("first handling proof missing for the delayed Send %s: event %q, error %v", envelopeID, event, err)
 	}
-	turn := decodeRigBody[struct {
-		model.MessageDelivery
-		Body string `json:"body"`
-	}](t, accepted)
-	if turn.AcceptedAs == nil || *turn.AcceptedAs != "user_turn" || turn.AcceptedAt == nil ||
-		turn.MessageID != message.ID || turn.Attempt != 1 || turn.SessionID != sessionID ||
-		turn.Delivery != "steer" || turn.Body != body || turn.State != wantState {
-		t.Fatalf("accepted Send: %s, want attempt 1 to %s accepted as user_turn with the stored body",
-			accepted.Body.String(), sessionID)
-	}
-	unhold()
 	standIn.reply(frame, bus.RelayReplyDone)
-	again := dispatch.asSession(t, http.MethodPost, path, actor)
-	if again.Code != http.StatusConflict || decodeRigBody[refusal](t, again).Code != "ACCEPT_ALREADY_ACCEPTED" {
-		t.Fatalf("accept the same frame again: got %d %s, want 409 ACCEPT_ALREADY_ACCEPTED", again.Code, again.Body.String())
-	}
-	var events int
-	if err := database.Pool.QueryRow(t.Context(), `
-		select count(*) from events where type = 'message.accepted' and payload ->> 'message_id' = $1
-	`, message.ID).Scan(&events); err != nil {
-		t.Fatalf("count the Send's acceptance events: %v", err)
-	}
-	if events != 1 {
-		t.Fatalf("message.accepted events for the Send = %d, want one", events)
-	}
 }
 
 // The host can start handling an already queued Send after the relay retires its reply
@@ -1435,7 +1343,7 @@ func (rig *relayRig) storeEnrolledSend(t *testing.T, sessionID, epoch, message s
 		t.Fatal(err)
 	}
 	const text = "Take this as my next turn."
-	event := messagePayloadForRelaySend(sessionID, message, text)
+	event := messagePayloadForRelaySend(t, sessionID, message, text)
 	payload := payloadJSON(t, map[string]any{"event": event, "delivery": map[string]any{"attempt": 1, "mode": "steer"}})
 	item := contracts.AgentSendEnvelope(sessionID, message+":steer", contracts.Message{Source: "dispatch", Text: text, Payload: &payload})
 	ack, err := client.PublishEnrolledDirectSend(ctx, item, listenerwire.DirectSend{MessageID: message, Attempt: 1}, epoch)
@@ -1449,10 +1357,19 @@ func (rig *relayRig) storeEnrolledSend(t *testing.T, sessionID, epoch, message s
 	return relayEnrolledSend{message: message, item: item, seq: ack.Sequence}
 }
 
-func messagePayloadForRelaySend(sessionID, messageID, text string) model.Event {
-	payload := message("", text, "session:"+sessionID)
-	payload.Message.ID = messageID
-	return apiEvent("", "message.created", payload)
+func messagePayloadForRelaySend(t *testing.T, sessionID, messageID, text string) map[string]any {
+	t.Helper()
+	const name = "a person's direct message, as the API's frame carries it"
+	var event map[string]any
+	if err := json.Unmarshal([]byte(dispatchEventJSON(t, name)), &event); err != nil {
+		t.Fatalf("decode %s's %q: %v", dispatchFramesFile, name, err)
+	}
+	payload, ok := event["payload"].(map[string]any)
+	if !ok {
+		t.Fatalf("%s's %q carries no message", dispatchFramesFile, name)
+	}
+	payload["id"], payload["body"], payload["target"] = messageID, text, "session:"+sessionID
+	return event
 }
 
 func TestReplacedRelayRecordsFirstHandlingForTheSameReceiver(t *testing.T) {

@@ -134,6 +134,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
         "//packages/envoy/poolguard",
+        "//packages/envoy/roleholder",
         "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",

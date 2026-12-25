@@ -595,7 +595,6 @@
 ["TestDeregistrationOfAnotherInstanceKeepsTheSessionConsumer"]	270
 ["TestDeregistrationOfTheSessionsOwnInstanceDeletesItsConsumer"]	270
 ["TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled"]	270
-["TestDispatchClientSendFrameModeIsGuardedEndToEnd"]	270
 ["TestDispatchMentionResolvesASessionTheCacheHasNotRefilled"]	270
 ["TestDispatchQueuesATargetedMessageForASessionNoStoreHolds"]	270
 ["TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills"]	270
@@ -835,7 +834,6 @@
 ["TestTheInterestListAnswersTheRowsThatFollowASubject"]	270
 ["TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget"]	270
 ["TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests"]	270
-["TestTheKeptDeliveryRetentionsHourIsTheKeepWindow"]	270
 ["TestTheKeptLaneSweepHandsACopyToAHolderWhileTheSessionsCopyIsBehind"]	270
 ["TestTheLastDeliveryAfterAnUnansweredRecordReadOffersTheHandoff"]	270
 ["TestTheLegionDaemonsRegistryWritesAreTakenByTheRealMux"]	270

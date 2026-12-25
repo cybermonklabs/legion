@@ -70,6 +70,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerservertest"
 )
 
 const apiTestParallelism = 8
@@ -81,9 +82,11 @@ const apiTestParallelism = 8
 // server used by the CI verification route tests. Each merge-window harness's origin is a copy of
 // the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
-// run. Once the tests end it removes the counted test binary that the walks of the list of terms
-// share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
-// binary their target declares and leave it in place.
+// run. All of it runs inside listenerservertest.Run, which removes the listener binaries the tests
+// of listener_dispatch_sends_test.go built. Once the tests end it removes the counted test binary
+// that the walks of the list of terms share if they built it under go test
+// (removeCountedWalkBuild). Under Bazel the tests run the binary their target declares and leave it
+// in place.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
@@ -93,7 +96,9 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
-	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
+	code := listenerservertest.Run(func() int {
+		return storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
+	})
 	removeCountedWalkBuild()
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",

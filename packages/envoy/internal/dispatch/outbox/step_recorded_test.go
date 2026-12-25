@@ -28,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var updateRecordFixtures = flag.Bool("update", false, "rewrite packages/contracts/fixtures/dispatch-events/step-recorded.json and plan-recorded.json from the events TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes")
+var update = flag.Bool("update", false, "rewrite the fixture of each test -run names rather than compare with it: packages/contracts/fixtures/dispatch-events/step-recorded.json and plan-recorded.json from the events TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes, or packages/envoy/cmd/listener/testdata/dispatch-kept-copies.json")
 
 var recordFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-events")
 
@@ -238,7 +238,7 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 func holdRecordFixture(t *testing.T, name string, captured []json.RawMessage) {
 	t.Helper()
 	path := filepath.Join(recordFixtures, name)
-	if *updateRecordFixtures {
+	if *update {
 		written, err := json.MarshalIndent(captured, "", "  ")
 		if err != nil {
 			t.Fatalf("encode %s: %v", name, err)

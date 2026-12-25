@@ -1,0 +1,41 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "listenerservertest",
+    srcs = ["listenerservertest.go"],
+    importpath = "github.com/sjawhar/envoy/listenerservertest",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/session",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "listenerservertest_test",
+    size = "small",
+    srcs = ["listenerservertest_test.go"],
+    data = ["//packages/envoy/cmd/listener"],  # keep
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "command": "envoy-listener",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            }],
+        }),
+    },  # keep
+    deps = [
+        ":listenerservertest",
+        "//packages/envoy/internal/testwait",
+    ],
+)

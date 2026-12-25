@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -160,15 +159,17 @@ func storeAs(t *testing.T, rig *relayRig, sessionID, prefix string) (contracts.E
 func storePRIVEvent(t *testing.T, rig *relayRig, sessionID, prefix string) contracts.Envelope {
 	t.Helper()
 	own := contracts.LegacyAgentSubject(sessionID)
-	var item contracts.Envelope
-	if err := json.Unmarshal(routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own, ""), &item); err != nil {
-		t.Fatalf("decode the routed event: %v", err)
-	}
+	item := readdressed(t, "owner route: PRIV's issue event", sessionID)
 	item.EventID = prefix + id.New()
 	if _, err := rig.harness.client.JS().Publish(own, marshalListenerEnvelope(t, item)); err != nil {
 		t.Fatalf("store PRIV's event on %s: %v", own, err)
 	}
 	return item
+}
+
+func ownerRouteFrame(t *testing.T, project, sessionID string) []byte {
+	t.Helper()
+	return marshalListenerEnvelope(t, readdressed(t, "owner route: "+project+"'s issue event", sessionID))
 }
 
 func answerByPrefix(frame relayedFrame) []string {
@@ -2662,7 +2663,7 @@ func edgeRefusalRow(reason string) func(t *testing.T) {
 			subject = own
 			switch reason {
 			case withheldProjectNotHeld:
-				data = routed(t, issueEvent("PUB", "comment.created", comment("PUB-1", "PUB's comment")), own, "")
+				data = ownerRouteFrame(t, "PUB", sessionID)
 			case withheldDispatchProjectUnread:
 				data = []byte(payloadJSON(t, contracts.Envelope{EventID: "dispatch-outcome", Source: "dispatch", Topic: own, DedupeKey: "dispatch-outcome",
 					Payload: `{"type":"comment.created","actor":{"kind":"user","id":"alice"},"issue_key":null,"payload":{"body":"unplaced"}}`}))
@@ -2696,7 +2697,7 @@ func privateRefusalRow(reason string) func(t *testing.T) {
 		own := contracts.LegacyAgentSubject(sessionID)
 		data := []byte(`"for the session"`)
 		if reason == withheldPrivateProject {
-			data = routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own, "")
+			data = ownerRouteFrame(t, "PRIV", sessionID)
 		}
 		if verdict := (&sessionRelays{sessions: rig.deps.sessions, private: rig.private}).privateWithholds(sessionID, bus.SessionMessage{Subject: own, Data: data}); verdict.action != frameDrop || verdict.reason != reason {
 			t.Fatalf("UNKNOWN: the row's frame is judged {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, reason)
@@ -2724,7 +2725,7 @@ func socketRefusal(t *testing.T) (*outcomeRig, <-chan *natsgo.Msg) {
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
 	own := contracts.LegacyAgentSubject(sessionID)
-	if _, err := rig.harness.client.JS().Publish(own, routed(t, issueEvent("PUB", "comment.created", comment("PUB-1", "PUB's comment")), own, "")); err != nil {
+	if _, err := rig.harness.client.JS().Publish(own, ownerRouteFrame(t, "PUB", sessionID)); err != nil {
 		t.Fatalf("store PUB's frame: %v", err)
 	}
 	return rig, frames
@@ -2944,7 +2945,7 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 
 	publisher := connectPublisher(t, uri)
 	own := contracts.LegacyAgentSubject(sessionID)
-	if _, err := publisher.JS().Publish(own, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own, "")); err != nil {
+	if _, err := publisher.JS().Publish(own, ownerRouteFrame(t, "PRIV", sessionID)); err != nil {
 		t.Fatalf("store PRIV's frame: %v", err)
 	}
 	frame := client.next(20 * time.Second)
@@ -2955,7 +2956,7 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 	client.pub(frame.Reply, bus.RelayReplyDone)
 	await(outcomeCounts{outcomeSeries(outcomeReceived): 1, outcomeSeries(outcomeDone): 1})
 
-	if _, err := publisher.JS().Publish(own, routed(t, issueEvent("INFRA", "comment.created", comment("INFRA-1", "INFRA's comment")), own, "")); err != nil {
+	if _, err := publisher.JS().Publish(own, ownerRouteFrame(t, "INFRA", sessionID)); err != nil {
 		t.Fatalf("store INFRA's frame: %v", err)
 	}
 	await(outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldProjectNotHeld): 1, `envoy_edge_github_withheld_total{reason="project_not_held"}`: 1})

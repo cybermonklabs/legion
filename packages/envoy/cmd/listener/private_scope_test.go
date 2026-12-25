@@ -617,9 +617,6 @@ func TestAFrameTheReadersCannotPlaceIsWithheldWhileAPrivateProjectIsUnnamed(t *t
 		}
 	}
 	own := contracts.LegacyAgentSubject(payloadSession)
-	contradictory := issueEvent("PRIV", "comment.created", comment("PRIV-1", "private"))
-	infraKey := "INFRA-1"
-	contradictory.IssueKey = &infraKey
 	rows := []struct {
 		name    string
 		subject string
@@ -629,8 +626,8 @@ func TestAFrameTheReadersCannotPlaceIsWithheldWhileAPrivateProjectIsUnnamed(t *t
 		{"a topic under two keys", infraEvent, []byte(`{"topic":"` + infraEvent + `","Topic":"` + privEvent + `"}`), withheldAmbiguousKey},
 		{"a __proto__ key", infraEvent, []byte(`{"__proto__":{"topic":"` + privEvent + `"},"topic":"` + infraEvent + `"}`), withheldPrototypeKey},
 		{"an agent-subject frame that is no JSON object", own, []byte(`"for the session"`), withheldFrameUnread},
-		{"a Dispatch event whose project and issue key disagree", own, routed(t, contradictory, own, ""), withheldDispatchProjectUnread},
-		{"a Dispatch event naming neither", own, routed(t, apiEvent("", "comment.created", comment("", "no project")), own, ""), withheldDispatchProjectUnread},
+		{"a Dispatch event whose project and issue key disagree", own, dispatchFrame(t, "a Dispatch event of PRIV whose issue key is INFRA's"), withheldDispatchProjectUnread},
+		{"a Dispatch event naming neither", own, dispatchFrame(t, "a Dispatch event naming neither a project nor an issue"), withheldDispatchProjectUnread},
 	}
 	for _, row := range rows {
 		msg := bus.SessionMessage{Subject: row.subject, Data: row.data}

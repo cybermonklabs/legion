@@ -1,65 +1,14 @@
 package main
 
 import (
-	"context"
-	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func outboxFailedRoleComment(
-	t *testing.T, database *dispatchstore.Store, broker *events.Broker, key, role, first, second string,
-) (string, model.Event, string, string) {
-	t.Helper()
-	ctx := context.Background()
-	body := "@" + first + " @" + second + " are you there?"
-	var commentID string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into comments (issue_key, author, body)
-		values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text
-	`, key, body).Scan(&commentID); err != nil {
-		t.Fatalf("create the comment: %v", err)
-	}
-	var mentions []model.Mention
-	for _, sessionID := range []string{first, second} {
-		target := "session:" + sessionID
-		if _, err := database.Pool.Exec(ctx, `
-			insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')
-		`, commentID, target); err != nil {
-			t.Fatalf("create the mention of %s: %v", target, err)
-		}
-		if _, err := database.Pool.Exec(ctx, `
-			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, created_at)
-			values ($1, $2, 1, 'steer', $3, 'failed',
-			        'the listener did not answer within the send window', now() - interval '2 minutes')
-		`, commentID, target, sessionID); err != nil {
-			t.Fatalf("create the failed attempt of %s: %v", target, err)
-		}
-		mentions = append(mentions, model.Mention{Target: target, Delivery: "steer", SessionID: new(sessionID)})
-	}
-	event := outboxEvent(t, database, broker, model.Event{
-		IssueKey: new(key), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.CommentEventPayload{
-			Comment: model.Comment{
-				ID: commentID, IssueKey: new(key), Body: body, Mentions: mentions,
-			},
-			SuppressRoute: true, SuppressedRoute: "role:" + role, SuppressedRouteSessionID: new(first),
-		},
-	})
-	sendKey := func(sessionID string) string {
-		return contracts.AgentSendDedupeKey(
-			sessionID, model.CommentMentionIdempotencyKey(commentID, "session:"+sessionID, "steer"))
-	}
-	return commentID, event, sendKey(first), sendKey(second)
-}
 
 func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *testing.T) {
 	t.Parallel()
@@ -68,23 +17,20 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 		role   = "kept-for-two-mentioned-sessions"
 		first  = "ses_a_mentioned_first"
 		second = "ses_b_mentioned_second"
-		key    = "T-1"
 	)
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
-	database := migratedDispatchDatabase(t)
-	broker := events.NewBroker()
-	outboxRoleIssue(t, database, key, role)
+	kept := dispatchKeptCopiesOf(t, 1)
+	item, firstKey, secondKey := kept.Copies[0], kept.Keys["first"], kept.Keys["second"]
+	if !strings.Contains(firstKey, first) || !strings.Contains(secondKey, second) || item.DedupeKey != firstKey {
+		t.Fatalf("%s holds the copy %q and the keys %q and %q, want the copy under %s's mention's key beside %s's",
+			dispatchKeptCopiesFile, item.DedupeKey, firstKey, secondKey, first, second)
+	}
 	takenForwards(t, harness, first)
 	secondsFrames := takenForwards(t, harness, second)
-	_, event, firstKey, secondKey := outboxFailedRoleComment(t, database, broker, key, role, first, second)
-	runOutbox(t, harness, database, broker)
-
-	testwait.Eventually(t, "Dispatch's outbox to publish the comment of an unheld role", func() bool {
-		return publishedEventAt(t, database, event.ID) != nil
-	})
-	kept := waitForKeptRoleMessage(t, harness.client, role, fmt.Sprintf("dispatch-%d", event.ID))
-	if kept.Topic != contracts.RoleTopicPrefix+role {
-		t.Fatalf("the kept copy's topic is %q, want the role topic Dispatch published it on", kept.Topic)
+	keepAsTheOutbox(t, harness.client, role, item)
+	stored := waitForKeptRoleMessage(t, harness.client, role, item.EventID)
+	if stored.Topic != contracts.RoleTopicPrefix+role {
+		t.Fatalf("the kept copy's topic is %q, want the role topic Dispatch published it on", stored.Topic)
 	}
 
 	lane.register(t, second)
@@ -96,7 +42,7 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 	}
 	if handed[0].key != secondKey {
 		t.Fatalf("the copy forwarded to %s, whose own mention's send landed before its attempt failed, is keyed %q, want that mention's own key %q, which its host drops; the kept copy carries %q, the first mentioned session's",
-			second, handed[0].key, secondKey, kept.DedupeKey)
+			second, handed[0].key, secondKey, stored.DedupeKey)
 	}
 	if strings.HasPrefix(handed[0].key, roleForwardDedupePrefix) {
 		t.Fatalf("the copy forwarded to the session whose own mention it repeats carries %q, want no role forward's prefix: a key no host has claimed shows the comment a second time",

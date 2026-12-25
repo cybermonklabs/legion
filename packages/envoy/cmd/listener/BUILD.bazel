@@ -506,7 +506,6 @@ go_test(
         "api_test.go",
         "apiauth_broker_required_test.go",
         "apiauth_credentials_test.go",
-        "apiauth_issuer_unavailable_test.go",
         "apiauth_jws_json_test.go",
         "apiauth_process_test.go",
         "apiauth_silent_issuer_test.go",
@@ -560,7 +559,6 @@ go_test(
         "dispatch_principal_test.go",
         "dispatch_queued_handoff_test.go",
         "dispatch_resolution_test.go",
-        "dispatch_role_route_seams_test.go",
         "dispatch_role_route_test.go",
         "dotted_machine_id_test.go",
         "drain_watchers_test.go",
@@ -671,6 +669,7 @@ go_test(
         "listener_durable_naming_test.go",
         "listener_durable_owner_test.go",
         "listener_durable_removed_test.go",
+        "listener_rig_test.go",
         "lock_held_loss_test.go",
         "lookup_refusal_fields_test.go",
         "lost_reply_cursor_test.go",
@@ -1041,23 +1040,10 @@ go_test(
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dedupe",
-        "//packages/envoy/internal/dispatch/api",
-        "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/docs",
-        "//packages/envoy/internal/dispatch/envoy",
-        "//packages/envoy/internal/dispatch/events",
-        "//packages/envoy/internal/dispatch/identity",
-        "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/outbox",
-        "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/peoplestore",
-        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
-        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/forcedorder",
         "//packages/envoy/internal/ghrename",
-        "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvchunk",
@@ -1229,6 +1215,33 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/agenthistory:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "testdata/dispatch-frames.json",
+        "testdata/send-maybe-stored-answers.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/envoy:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    ["testdata/dispatch-kept-copies.json"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/outbox:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    ["testdata/stalled-session-read-answer.json"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )
 

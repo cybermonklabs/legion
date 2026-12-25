@@ -138,8 +138,7 @@ func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {
 	m := &sessionRelays{sessions: rig.deps.sessions, private: private}
 	own := contracts.LegacyAgentSubject(payloadSession)
 	freeLane := contracts.RoleTopicPrefix + "lead-reviewer"
-	person := sent(t, apiEvent("", "message.created", message("", "Look at the build.", "session:"+payloadSession)),
-		map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", "")
+	person := dispatchFrame(t, "a person's message in the session's own conversation")
 	for _, row := range []struct {
 		name    string
 		subject string
@@ -150,9 +149,9 @@ func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {
 		{"role-marked send", own, []byte(`{"topic":"` + own + `","role":"legion-priv-priv-1-tester"}`), frameDrop},
 		{"a lane forward marked with PRIV's role", own, []byte(`{"topic":"` + freeLane + `","role":"legion-priv-priv-1-tester"}`), frameDrop},
 		{"forwarded issue", own, []byte(`{"topic":"notifications.dispatch.issue.PRIV.PRIV-1.comment.created"}`), frameDrop},
-		{"Dispatch issue", own, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private")), own, ""), frameDrop},
-		{"Dispatch issue on a lane naming no project", freeLane, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private")), freeLane, ""), frameDrop},
-		{"public Dispatch issue", own, routed(t, issueEvent("PUB", "comment.created", comment("PUB-1", "public")), own, ""), framePass},
+		{"Dispatch issue", own, dispatchFrame(t, "owner route: PRIV's issue event"), frameDrop},
+		{"Dispatch issue on a lane naming no project", freeLane, dispatchFrame(t, "role forward: PRIV's issue event on a lane naming no project"), frameDrop},
+		{"public Dispatch issue", own, dispatchFrame(t, "owner route: PUB's issue event"), framePass},
 		{"the token's role", own, []byte(`{"topic":"notifications.role.INFRA.lead-reviewer"}`), framePass},
 		{"a person's message in its own conversation", own, person, framePass},
 		{"a direct send", own, []byte(`{"topic":"` + own + `","source":"agent","payload":"{\"project\":\"PRIV\"}"}`), framePass},
@@ -211,9 +210,8 @@ func TestARoleClaimedWhileItsProjectWasPublicHandsNothingOnceItIsPrivate(t *test
 				}
 				return item.EventID
 			}
-			dispatched := stored(routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private")), own, ""))
-			person := stored(sent(t, apiEvent("", "message.created", message("", "Look at the build.", "session:"+payloadSession)),
-				map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""))
+			dispatched := stored(dispatchFrame(t, "owner route: PRIV's issue event"))
+			person := stored(dispatchFrame(t, "a person's message in the session's own conversation"))
 			marker, _ := rig.storeEvent(t, infraEvent)
 			want := []string{published.EventID, dispatched, person, marker.EventID}
 			if row.withheld {
@@ -237,6 +235,122 @@ func TestARoleClaimedWhileItsProjectWasPublicHandsNothingOnceItIsPrivate(t *test
 			after, _ := rig.storeEvent(t, infraEvent)
 			standIn.noneBefore(t, after)
 		})
+	}
+}
+
+func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"child.status", "child.added", "child.removed"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			rig.makePrivate(t, "PRIV")
+			limited := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+			allowed := startSessionStandIn(t, rig.url, privOwner, answerDone)
+			markerSubject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "issue.marker")
+			topics := []string{contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "child.>"), markerSubject}
+			requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "ALPHA"), privIntruder, topics...), http.StatusOK, "parent-only subscription")
+			requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "ALPHA", "PRIV"), privOwner, topics...), http.StatusOK, "subscription with both projects")
+
+			frame := childEventFrame(t, kind, "ALPHA-1", "PRIV-2")
+			var child contracts.Envelope
+			if err := json.Unmarshal(frame, &child); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rig.harness.client.JS().Publish(child.Topic, frame); err != nil {
+				t.Fatalf("store the child's event on %s: %v", child.Topic, err)
+			}
+			marker, _ := rig.storeEvent(t, markerSubject)
+			limited.noneBefore(t, marker)
+			frames := receiveFrames(t, allowed, 2)
+			if frames[0].item.EventID != child.EventID || frames[1].item.EventID != marker.EventID {
+				t.Errorf("the subscriber naming both projects received %s then %s, want the child's event %s then the marker %s",
+					frames[0].item.EventID, frames[1].item.EventID, child.EventID, marker.EventID)
+			}
+		})
+	}
+}
+
+func TestAnIssueSubscriptionConcealsPrivateRelationships(t *testing.T) {
+	t.Parallel()
+	const issue, parent, blocker, cited, public = "ALPHA-1", "PRIV-1", "PRIV-2", "PRIV-3", "ALPHA-2"
+	rig := newPrivateRig(t)
+	rig.makePrivate(t, "PRIV")
+	limited := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	allowed := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	markerSubject := contracts.DispatchIssueSubject("ALPHA", public, "issue.marker")
+	topics := []string{contracts.DispatchIssueSubject("ALPHA", "*", "issue.created"), markerSubject}
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "ALPHA"), privIntruder, topics...), http.StatusOK, "one-project subscription")
+	requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "ALPHA", "PRIV"), privOwner, topics...), http.StatusOK, "subscription with both projects")
+	frame := dispatchFrame(t, "issue.created on ALPHA-1, naming PRIV's parent, dependency and citation")
+	var created contracts.Envelope
+	if err := json.Unmarshal(frame, &created); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.harness.client.JS().Publish(created.Topic, frame); err != nil {
+		t.Fatalf("store the visible issue's event on %s: %v", created.Topic, err)
+	}
+	type reference struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	}
+	check := func(raw string, authorized bool) bool {
+		t.Helper()
+		var event struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Key               string      `json:"key"`
+				Parent            *string     `json:"parent"`
+				Ancestors         []string    `json:"ancestors"`
+				BlockedBy         []string    `json:"blocked_by"`
+				Needs             []string    `json:"needs"`
+				ReferencesChanged []reference `json:"references_changed"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(raw), &event); err != nil {
+			t.Fatalf("decode issue event: %v", err)
+		}
+		data := event.Payload
+		if event.Type != "issue.created" || data.Key != issue {
+			return false
+		}
+		hasReference := func(key string) bool {
+			return slices.Contains(data.ReferencesChanged, reference{Kind: "issue", ID: key})
+		}
+		for _, row := range []struct {
+			field string
+			found bool
+		}{
+			{"parent", data.Parent != nil && *data.Parent == parent},
+			{"ancestors", slices.Contains(data.Ancestors, parent)},
+			{"blocked_by", slices.Contains(data.BlockedBy, blocker)},
+			{"needs", slices.Contains(data.Needs, blocker)},
+			{"references_changed", hasReference(cited)},
+		} {
+			if row.found != authorized {
+				t.Errorf("%s contains a private issue: %t, want %t", row.field, row.found, authorized)
+			}
+		}
+		if !slices.Contains(data.BlockedBy, public) || !slices.Contains(data.Needs, public) || !hasReference(public) {
+			t.Errorf("public relationships missing: %s", raw)
+		}
+		return true
+	}
+	for delivered := false; !delivered; {
+		frame := testwait.Receive(t, "issue.created delivered to the authorized subscriber", allowed.frames)
+		delivered = check(frame.item.Payload, true)
+	}
+	marker, _ := rig.storeEvent(t, markerSubject)
+	seen := false
+	for {
+		frame := testwait.Receive(t, "one-project frames through the marker", limited.frames)
+		if frame.item.EventID == marker.EventID {
+			break
+		}
+		seen = check(frame.item.Payload, false) || seen
+	}
+	if !seen {
+		t.Fatal("the one-project subscriber did not receive the visible issue's event")
 	}
 }
 

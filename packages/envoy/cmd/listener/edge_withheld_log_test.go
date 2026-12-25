@@ -27,7 +27,7 @@ type withheldFrameCase struct {
 func withheldFrameCases(t *testing.T) []withheldFrameCase {
 	t.Helper()
 	own := contracts.LegacyAgentSubject(payloadSession)
-	pubEvent := routed(t, issueEvent("PUB", "comment.created", comment("PUB-1", withheldPayloadMark+" PUB's comment")), own, "")
+	pubEvent := markedDispatchFrame(t, "withheld log: PUB's comment")
 	unplaced := []byte(payloadJSON(t, contracts.Envelope{EventID: "dispatch-45", Source: "dispatch", Topic: own, DedupeKey: "dispatch-45",
 		Payload: `{"type":"comment.created","actor":{"kind":"user","id":"alice"},"issue_key":null,"payload":{"body":"` + withheldPayloadMark + `"}}`}))
 	roleMarked := []byte(payloadJSON(t, contracts.Envelope{EventID: "agent-46", Source: "agent", Topic: own, DedupeKey: "agent.ses_v.k46",
@@ -39,6 +39,14 @@ func withheldFrameCases(t *testing.T) []withheldFrameCase {
 	}
 }
 
+func markedDispatchFrame(t *testing.T, name string) []byte {
+	t.Helper()
+	frame := dispatchFrame(t, name)
+	if !strings.Contains(string(frame), withheldPayloadMark) {
+		t.Fatalf("%s's frame %q carries no %s", dispatchFramesFile, name, withheldPayloadMark)
+	}
+	return frame
+}
 func withheldCount(t *testing.T, met *metrics.Registry, reason string) int64 {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -63,7 +71,7 @@ func requireWithheldLine(t *testing.T, logged, message, subject, reason string) 
 func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
-	control := routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", withheldPayloadMark+" PRIV's comment")), own, "")
+	control := markedDispatchFrame(t, "withheld log: PRIV's comment")
 
 	t.Run("the session relay", func(t *testing.T) {
 		for _, tc := range withheldFrameCases(t) {

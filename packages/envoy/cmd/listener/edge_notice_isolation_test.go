@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -196,17 +195,9 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 			return item
 		}
 	}
-	decoded := func(t *testing.T, data []byte) contracts.Envelope {
-		t.Helper()
-		var item contracts.Envelope
-		if err := json.Unmarshal(data, &item); err != nil {
-			t.Fatal(err)
-		}
-		return item
-	}
 	dispatchEvent := func(project string) func(*testing.T, string) contracts.Envelope {
 		return func(t *testing.T, session string) contracts.Envelope {
-			return decoded(t, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "a comment")), contracts.LegacyAgentSubject(session), ""))
+			return readdressed(t, "owner route: "+project+"'s issue event", session)
 		}
 	}
 	roleLane := func(role string) func(*testing.T, string) contracts.Envelope {
@@ -221,9 +212,12 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 			return item
 		}
 	}
-	directMessage := func(t *testing.T, session string) contracts.Envelope {
-		return decoded(t, edgeDispatchPayloadTo(t, session, apiEvent("", "message.created", message("", "Look at the build.", "session:"+session)),
-			map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""))
+	directMessage := func(t *testing.T, _ string) contracts.Envelope {
+		var item contracts.Envelope
+		if err := json.Unmarshal(dispatchFrame(t, "a person's message in the session's own conversation"), &item); err != nil {
+			t.Fatal(err)
+		}
+		return item
 	}
 	type original struct {
 		name   string
@@ -311,10 +305,8 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					}
 				})
 			}
-			delivered := append(slices.Clone(authorized), original{"a person's direct message", false, directMessage, "", ""})
-			for i, row := range delivered {
+			deliver := func(session string, row original) {
 				t.Run("the socket delivers the notice of "+row.name, func(t *testing.T) {
-					session := fmt.Sprintf("ses_notice_delivers_%s_%d", form.name, i)
 					client, item, subject := begin(t, session, "PRIV", row)
 					item, data, seq := rig.store(t, subject, item)
 					frame := client.next(listenerWaitBound(t))
@@ -328,6 +320,10 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					requireSettledBefore(t, rig.owner.consumers, session, seq, markerSeq)
 				})
 			}
+			for i, row := range authorized {
+				deliver(fmt.Sprintf("ses_notice_delivers_%s_%d", form.name, i), row)
+			}
+			deliver(payloadSession, original{"a person's direct message", false, directMessage, "", ""})
 			respelt := func(spelling string) func(*testing.T, []byte) []byte {
 				return func(t *testing.T, honest []byte) []byte {
 					t.Helper()
