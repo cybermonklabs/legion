@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "subjectnames_test",
+    size = "small",
     srcs = ["subjectnames_test.go"],
     embed = [":subjectnames"],
     deps = ["//packages/envoy/internal/contracts"],
