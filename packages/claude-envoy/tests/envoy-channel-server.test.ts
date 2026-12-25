@@ -44,6 +44,7 @@ import {
   type ChannelNotification,
   type ChannelNotifier,
   type ChannelSession,
+  type ChannelSessionOptions,
   CLAUDE_ENVOY_USER_AGENT,
   createChannelDelivery,
   postDispatchReply,
@@ -2198,6 +2199,72 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
     stderr.mockRestore()
     for (const session of sessions) await session.shutdown()
     server?.stop(true)
+  }
+})
+
+test("a session reads its start options in their first order, so a stop during the User-Agent read starts it stopping", async () => {
+  const stopping = new AbortController()
+  const calls: string[] = []
+  const reads: string[] = []
+  const stateDirectory = scratchState()
+  const identity = new SessionIdentity("ses_order", "/tmp")
+  await writeFile(replayStateFile(stateDirectory, identity.id), "not JSON\n")
+  const base = sessionOptions(identity, stateDirectory, { client: recordingClient(calls) })
+  const options: ChannelSessionOptions = {
+    ...base,
+    get identity() {
+      reads.push("identity")
+      return identity
+    },
+    get connection() {
+      reads.push("connection")
+      return base.connection
+    },
+    get followSession() {
+      reads.push("followSession")
+      return async () => undefined
+    },
+    get userAgent() {
+      reads.push("userAgent")
+      stopping.abort()
+      return CLAUDE_ENVOY_USER_AGENT
+    },
+    get startSignal() {
+      reads.push("startSignal")
+      return stopping.signal
+    },
+  }
+  const stderr = spyOn(process.stderr, "write").mockImplementation(() => true)
+  try {
+    const outcome = await startChannelSession(options).then(
+      async (session) => {
+        await session.shutdown()
+        return "started"
+      },
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    )
+    const lines = stderr.mock.calls.map(([chunk]) => String(chunk))
+    expect({
+      outcome,
+      reads,
+      unreadState: lines.filter((line) => line.includes("could not read the delivery state")),
+      calls,
+    }).toEqual({
+      outcome: "the channel server stopped before its NATS subscriptions reached the server",
+      reads: [
+        "identity",
+        "connection",
+        "followSession",
+        "userAgent",
+        "startSignal",
+        "startSignal",
+        "startSignal",
+      ],
+      unreadState: [],
+      calls: [],
+    })
+  } finally {
+    stderr.mockRestore()
   }
 })
 
