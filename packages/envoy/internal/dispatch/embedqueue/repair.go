@@ -73,12 +73,12 @@ const canClearForeign = `(e.kind <> 'issue'
 	or not exists (select from search_upkeep_marks m
 		where m.source = any($4) and m.source = 'issue_text' and m.key = e.id))`
 
-func coverForeignVectors(ctx context.Context, deps Deps) (int64, bool, error) {
+func coverForeignVectors(ctx context.Context, deps Deps) (int64, error) {
 	identity := deps.Embedder.Identity()
 	const pick = `select e.kind, e.id, e.content_hash from embeddings e
 		where e.kind = any($1) and e.embedding is not null and e.model is distinct from $2
 		  and ` + canClearForeign + ` and (e.kind, e.id) > ($5::text, $6::text) order by e.kind,e.id limit $3`
-	return coverMutation(ctx, deps, "clear foreign vectors", pick, []any{coverageKinds, identity, coverageStatementRows, upkeep.OwnSources},
+	dropped, _, err := coverMutation(ctx, deps, "clear foreign vectors", pick, []any{coverageKinds, identity, coverageStatementRows, upkeep.OwnSources},
 		func(tx pgx.Tx, kinds, ids, hashes []string) (int64, error) {
 			if err := lockVectorRows(ctx, tx, kinds, ids); err != nil {
 				return 0, err
@@ -113,14 +113,15 @@ func coverForeignVectors(ctx context.Context, deps Deps) (int64, bool, error) {
 				on conflict (kind,id) do nothing`, kinds, ids)
 			return int64(len(ids)), err
 		})
+	return dropped, err
 }
 
-func coverForeignDead(ctx context.Context, deps Deps) (int64, bool, error) {
+func coverForeignDead(ctx context.Context, deps Deps) (int64, error) {
 	identity := deps.Embedder.Identity()
 	const pick = `select kind, id, content_hash from embedding_queue
 		where kind = any($1) and dead and dead_model is distinct from $2
 		  and (kind, id) > ($4::text, $5::text) order by kind,id limit $3`
-	return coverMutation(ctx, deps, "readmit foreign dead rows", pick, []any{coverageKinds, identity, coverageStatementRows},
+	readmitted, _, err := coverMutation(ctx, deps, "readmit foreign dead rows", pick, []any{coverageKinds, identity, coverageStatementRows},
 		func(tx pgx.Tx, kinds, ids, hashes []string) (int64, error) {
 			if err := lockQueuedRows(ctx, tx, kinds, ids, hashes); err != nil {
 				return 0, err
@@ -133,6 +134,7 @@ func coverForeignDead(ctx context.Context, deps Deps) (int64, bool, error) {
 				kinds, ids, hashes, identity)
 			return tag.RowsAffected(), err
 		})
+	return readmitted, err
 }
 
 func coverDeadBlank(ctx context.Context, deps Deps) (int64, bool, error) {

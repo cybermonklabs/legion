@@ -158,10 +158,10 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 	if !run {
 		return result, nil
 	}
-	if result.dropped, _, err = coverForeignVectors(ctx, deps); err != nil {
+	if result.dropped, err = coverForeignVectors(ctx, deps); err != nil {
 		return identityRun{}, err
 	}
-	if result.readmitted, _, err = coverForeignDead(ctx, deps); err != nil {
+	if result.readmitted, err = coverForeignDead(ctx, deps); err != nil {
 		return identityRun{}, err
 	}
 	return result, nil

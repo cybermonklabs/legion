@@ -386,9 +386,9 @@ func scanPending(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{
 }
 
 func withoutHeldOwners(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingRow, error) {
-	kept, err := takeIssueOwners(ctx, deps.Store.Pool, rows)
+	kept, err := takeItemOwners(ctx, deps.Store.Pool, rows)
 	if err != nil {
-		return nil, fmt.Errorf("read which due issues another writer holds: %w", err)
+		return nil, fmt.Errorf("read which due items' owners another writer holds: %w", err)
 	}
 	return keepOnly(rows, kept), nil
 }

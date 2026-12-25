@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -274,6 +275,97 @@ func TestAQueueWriteLeavesAHeldOwnersRowAndStoresTheRest(t *testing.T) {
 		t.Fatalf("the batch after the owner lock was let go: %d stored, %d model calls, %v; want %s embedded once and stored", n, len(model.calls), err, held)
 	}
 	requireQueuedAndStored(nil, []string{held, other})
+}
+
+// A queue write whose rows hold a window of a document whose owner lock another transaction holds, as
+// a block-index pass holds it while it writes the document's windows and touches their upkeep slot,
+// leaves that window queued and commits the other rows at once: it tries a window's owner as it tries
+// an issue's, so it never holds one owner while it waits on another owner's slot.
+func TestAQueueWriteLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	activateTestQueue(t, database)
+	seedIssue(t, database, "WOWN", "WOWN-1", "An issue whose document a pass windows")
+	seedIssue(t, database, "WOWN", "WOWN-2", "An issue written beside it")
+	document := seedSpec(t, database.Pool, "WOWN", "WOWN-1", "## Summary\n\nThe windowed document.\n")
+	enqueueWindow(t, database.Pool, "document_block", document, "b1", "spec.md\n\nThe windowed document.", "b1")
+	enqueueLegacyFixtures(t, database)
+	deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
+	due, _, err := scanPending(ctx, deps, nil, scanStart)
+	if err != nil {
+		t.Fatalf("scanPending: %v", err)
+	}
+	window := document + "#b1"
+	var rows, windowRows []pendingRow
+	for _, row := range due {
+		switch {
+		case row.kind == issueKind && row.id == "WOWN-2":
+			rows = append(rows, row)
+		case row.kind == "document_block" && row.id == window:
+			rows, windowRows = append(rows, row), append(windowRows, row)
+		}
+	}
+	if len(rows) != 2 || len(windowRows) != 1 {
+		t.Fatalf("scanPending = %+v, want WOWN-2's queued row and the window %s among them", due, window)
+	}
+
+	pass, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the pass's transaction: %v", err)
+	}
+	t.Cleanup(func() { _ = pass.Rollback(context.Background()) })
+	if err := store.LockOwners(ctx, pass, store.IssueOwner("WOWN-1")); err != nil {
+		t.Fatalf("hold WOWN-1's owner lock: %v", err)
+	}
+	if err := upkeep.LockSlots(ctx, pass, upkeep.ItemSlot("document_block", window)); err != nil {
+		t.Fatalf("hold the window's upkeep slot: %v", err)
+	}
+
+	writing := storetest.SingleConnection(t, database)
+	connection, err := writing.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take the write's one connection: %v", err)
+	}
+	pid := connection.Conn().PgConn().PID()
+	connection.Release()
+	writeDeps := deps
+	writeDeps.Store = writing
+	type written struct {
+		succeeded int
+		err       error
+	}
+	committed := make(chan written, 1)
+	go func() {
+		succeeded, _, err := commitEmbeddings(ctx, writeDeps, rows, [][]float32{oneVector(), oneVector()})
+		committed <- written{succeeded, err}
+	}()
+	got, early := storetest.WaitForQueuedBehind(t, pass, pid, committed)
+	if !early {
+		t.Fatal("the queue write queued behind the pass over WOWN-1's document; want it to leave the window and commit the rest")
+	}
+	if got.err != nil || got.succeeded != 1 {
+		t.Fatalf("commitEmbeddings = %d, %v, want WOWN-2 stored and the window left queued", got.succeeded, got.err)
+	}
+	var issueStored, windowQueued bool
+	if err := database.Pool.QueryRow(ctx, `select
+		not exists (select from embedding_queue where kind = 'issue' and id = 'WOWN-2')
+		  and exists (select from embeddings where kind = 'issue' and id = 'WOWN-2' and embedding is not null),
+		exists (select from embedding_queue where kind = 'document_block' and id = $1)
+		  and not exists (select from embeddings where kind = 'document_block' and id = $1 and embedding is not null)`,
+		window).Scan(&issueStored, &windowQueued); err != nil {
+		t.Fatalf("read the two rows: %v", err)
+	}
+	if !issueStored || !windowQueued {
+		t.Fatalf("WOWN-2 stored %t and the window left queued %t while the pass holds WOWN-1, want both", issueStored, windowQueued)
+	}
+
+	if err := pass.Rollback(ctx); err != nil {
+		t.Fatalf("end the pass: %v", err)
+	}
+	if n, _, err := commitEmbeddings(ctx, deps, windowRows, [][]float32{oneVector()}); err != nil || n != 1 {
+		t.Fatalf("the write of the window once the pass ended = %d, %v, want it stored", n, err)
+	}
 }
 
 // A scan whose page of due rows is all held issues' walks past that page to the rows behind it, so an

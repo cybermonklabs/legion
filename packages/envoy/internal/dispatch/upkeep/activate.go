@@ -155,6 +155,7 @@ select kind, id from (
 
 func (r *runner) reconcile(ctx context.Context) error {
 	pending := pendingKey{at: pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true}}
+	waited := false
 	for {
 		var last pendingKey
 		found, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
@@ -175,7 +176,7 @@ func (r *runner) reconcile(ctx context.Context) error {
 			return items, nil
 		})
 		if errors.Is(err, errOwnersHeld) {
-			if err := r.waitForOwners(ctx); err != nil {
+			if err := r.waitForOwners(ctx, &waited); err != nil {
 				return err
 			}
 			continue
@@ -186,7 +187,7 @@ func (r *runner) reconcile(ctx context.Context) error {
 		if !found {
 			break
 		}
-		pending = last
+		pending, waited = last, false
 		if r.afterPendingBatch != nil {
 			if err := r.afterPendingBatch(ctx, pending.at, pending.kind, pending.id); err != nil {
 				return err
@@ -207,7 +208,7 @@ func (r *runner) reconcile(ctx context.Context) error {
 			return items, err
 		})
 		if errors.Is(err, errOwnersHeld) {
-			if err := r.waitForOwners(ctx); err != nil {
+			if err := r.waitForOwners(ctx, &waited); err != nil {
 				return err
 			}
 			continue
@@ -215,7 +216,7 @@ func (r *runner) reconcile(ctx context.Context) error {
 		if err != nil || !found {
 			return err
 		}
-		cursor = last
+		cursor, waited = last, false
 	}
 }
 
@@ -225,7 +226,11 @@ func (r *runner) reconcileLimit() int {
 
 var errOwnersHeld = errors.New("another writer holds an owner lock of the reconcile's page")
 
-func (r *runner) waitForOwners(ctx context.Context) error {
+func (r *runner) waitForOwners(ctx context.Context, waited *bool) error {
+	if !*waited {
+		*waited = true
+		r.Logger.Info("dispatch upkeep: a reconcile page holds an item whose owner another writer holds; the reconcile takes none of the page's owners and reads the page again each second until it can take them all")
+	}
 	if r.metHeldOwner != nil {
 		r.metHeldOwner()
 	}
@@ -357,34 +362,19 @@ func itemInputs(items []item) ([]string, []string, []Slot) {
 }
 
 func reconcileOwners(ctx context.Context, tx pgx.Tx, kinds, ids []string) ([]store.Owner, error) {
-	rows, err := tx.Query(ctx, `with keys as materialized (
-		select distinct kind, case when kind = 'document_block' then split_part(id, '#', 1)
-			when kind = 'issue' then id else split_part(split_part(id, '#', 1), '/', 2) end as id
-		from unnest($1::text[], $2::text[]) as k(kind, id)
-	)
-	select 'issue', id from keys where kind = 'issue'
-	union select case when a.issue_key is not null then 'issue' else 'artifact' end,
-		coalesce(a.issue_key, a.id::text) from keys k join artifacts a
-		on a.id = case when k.kind = 'document_block' then case when pg_input_is_valid(k.id, 'uuid') then k.id::uuid end end
-	union select case when c.issue_key is not null then 'issue' else 'artifact' end,
-		coalesce(c.issue_key, c.artifact_id::text) from keys k join comments c
-		on c.id = case when k.kind = 'comment_block' then case when pg_input_is_valid(k.id, 'uuid') then k.id::uuid end end
-		where c.issue_key is not null or c.artifact_id is not null
-	union select 'issue', m.issue_key from keys k join messages m
-		on m.id = case when k.kind = 'message_block' then case when pg_input_is_valid(k.id, 'uuid') then k.id::uuid end end
-		where m.issue_key is not null
-	union select case when a.issue_key is not null then 'issue' else 'artifact' end,
-		coalesce(a.issue_key, a.artifact_id::text) from keys k join asks a
-		on a.id = case when k.kind = 'ask_part' then case when pg_input_is_valid(k.id, 'uuid') then k.id::uuid end end
-		where a.issue_key is not null or a.artifact_id is not null`, kinds, ids)
+	owners, err := ItemOwners(ctx, tx, kinds, ids)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (store.Owner, error) {
-		var o store.Owner
-		err := row.Scan(&o.Kind, &o.Key)
-		return o, err
-	})
+	seen := make(map[store.Owner]bool, len(owners))
+	distinct := owners[:0]
+	for _, owner := range owners {
+		if owner.Key != "" && !seen[owner] {
+			seen[owner] = true
+			distinct = append(distinct, owner)
+		}
+	}
+	return distinct, nil
 }
 
 var ageFillBatch = `select kind, id from embeddings

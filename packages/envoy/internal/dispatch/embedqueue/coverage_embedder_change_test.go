@@ -15,7 +15,7 @@ func TestCoverageReadsNoWindowsTextAfterAnEmbedderChangeDropsEveryVector(t *test
 
 	const newIdentity = "azure:example.services.ai.azure.com/embed-v-5-0"
 	deps, _ := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: database, Embedder: newPlaceEmbedder(newIdentity)}))
-	dropped, _, err := coverForeignVectors(ctx, deps)
+	dropped, err := coverForeignVectors(ctx, deps)
 	if err != nil {
 		t.Fatalf("drop the old identity's vectors: %v", err)
 	}

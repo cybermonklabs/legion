@@ -21,6 +21,62 @@ func ItemSlot(kind, id string) Slot {
 	return Slot{Kind: kind, Owner: id}
 }
 
+const windowOwners = `with windows as materialized (
+	select k.n, k.kind, case when pg_input_is_valid(k.parent, 'uuid') then k.parent::uuid end as parent
+	from (
+		select n, kind, case when kind = 'document_block' then split_part(id, '#', 1)
+			else split_part(split_part(id, '#', 1), '/', 2) end as parent
+		from unnest($1::text[], $2::text[]) with ordinality as k(kind, id, n)
+		where kind <> 'issue'
+	) k
+)
+select w.n, case when a.issue_key is not null then 'issue' else 'artifact' end, coalesce(a.issue_key, a.id::text)
+	from windows w join artifacts a on w.kind = 'document_block' and a.id = w.parent
+union all select w.n, case when c.issue_key is not null then 'issue' else 'artifact' end, coalesce(c.issue_key, c.artifact_id::text)
+	from windows w join comments c on w.kind = 'comment_block' and c.id = w.parent
+	where c.issue_key is not null or c.artifact_id is not null
+union all select w.n, 'issue', m.issue_key
+	from windows w join messages m on w.kind = 'message_block' and m.id = w.parent
+	where m.issue_key is not null
+union all select w.n, case when a.issue_key is not null then 'issue' else 'artifact' end, coalesce(a.issue_key, a.artifact_id::text)
+	from windows w join asks a on w.kind = 'ask_part' and a.id = w.parent
+	where a.issue_key is not null or a.artifact_id is not null`
+
+// ItemOwners answers, for each search item of kinds and ids in order, the owner whose lock a write
+// of that item holds: an issue's own key, and for a window the issue, or else the document, that
+// holds its document, comment, message or ask. An item with no such owner answers the zero Owner.
+func ItemOwners(ctx context.Context, q store.OwnerLocker, kinds, ids []string) ([]store.Owner, error) {
+	owners := make([]store.Owner, len(kinds))
+	windows := false
+	for i, kind := range kinds {
+		if kind == "issue" {
+			owners[i] = store.IssueOwner(ids[i])
+		} else {
+			windows = true
+		}
+	}
+	if !windows {
+		return owners, nil
+	}
+	rows, err := q.Query(ctx, windowOwners, kinds, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read the owners of search windows: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n int64
+		var owner store.Owner
+		if err := rows.Scan(&n, &owner.Kind, &owner.Key); err != nil {
+			return nil, fmt.Errorf("read the owners of search windows: %w", err)
+		}
+		owners[n-1] = owner
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the owners of search windows: %w", err)
+	}
+	return owners, nil
+}
+
 type slotWriter interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }

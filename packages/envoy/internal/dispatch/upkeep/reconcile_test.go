@@ -2,6 +2,7 @@ package upkeep_test
 
 import (
 	"context"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -230,6 +231,8 @@ func TestTheReconcileTakesNoOwnerOfAPageWhileAnotherWriterHoldsOne(t *testing.T)
 	must(t, store.LockOwners(ctx, owner, store.IssueOwner(held)))
 
 	w, _ := f.worker(t)
+	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
+		from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, owner)))
 	var met atomic.Bool
 	w.MetHeldOwner(func() { met.Store(true) })
 	activated := make(chan error, 1)

@@ -51,7 +51,7 @@ func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) ([]int, error)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}
-	kept, err := takeIssueOwners(ctx, tx, rows)
+	kept, err := takeItemOwners(ctx, tx, rows)
 	if err != nil {
 		return nil, err
 	}
@@ -62,24 +62,31 @@ func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) ([]int, error)
 	return kept, upkeep.LockSlots(ctx, tx, slots...)
 }
 
-func takeIssueOwners(ctx context.Context, q store.OwnerLocker, rows []pendingRow) ([]int, error) {
-	var owners []store.Owner
-	for _, row := range rows {
-		if row.kind == issueKind {
-			owners = append(owners, store.IssueOwner(row.id))
-		}
-	}
-	took, err := store.TryLockOwners(ctx, q, owners...)
+func takeItemOwners(ctx context.Context, q store.OwnerLocker, rows []pendingRow) ([]int, error) {
+	kinds, ids, _ := itemKeys(rows)
+	owners, err := upkeep.ItemOwners(ctx, q, kinds, ids)
 	if err != nil {
 		return nil, err
 	}
-	taken := make(map[string]bool, len(took))
+	wanted := make([]store.Owner, 0, len(owners))
+	listed := make(map[store.Owner]bool, len(owners))
+	for _, owner := range owners {
+		if owner.Key != "" && !listed[owner] {
+			listed[owner] = true
+			wanted = append(wanted, owner)
+		}
+	}
+	took, err := store.TryLockOwners(ctx, q, wanted...)
+	if err != nil {
+		return nil, err
+	}
+	taken := make(map[store.Owner]bool, len(took))
 	for _, owner := range took {
-		taken[owner.Key] = true
+		taken[owner] = true
 	}
 	kept := make([]int, 0, len(rows))
-	for i, row := range rows {
-		if row.kind != issueKind || taken[row.id] {
+	for i, owner := range owners {
+		if owner.Key == "" || taken[owner] {
 			kept = append(kept, i)
 		}
 	}
