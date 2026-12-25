@@ -160,8 +160,10 @@ When the saved prompt can be sent without rejudging a review, the migration also
 An unentered terminal place gets no wait on the children:
 the candidate starts it once, at the same task, generation and place, while the real child is still open.
 The check fails if the child is already closed when the place starts, since that start would show nothing about a wait.
-The isolated project pause stays in force through the migration, the migration's way back run by `psql -X -v ON_ERROR_STOP=1` and the integrated predecessor's boot.
-Reapplication keeps one pending delivery and the candidate delivers it after resume.
+The isolated project pause stays in force through rollback and the integrated predecessor's boot.
+The proof runs the applicable ways back in reverse application order with `psql -X -v ON_ERROR_STOP=1`.
+Migrations with no way back stay recorded. The predecessor's boot does not change the migration set.
+Reapplication restores the candidate's migration set and keeps one pending delivery. The candidate delivers it after resume.
 Separately, the early paused copy runs the ordered ways back and boots the released `legion-v28.13.1` executable while its original controller pause stays active.
 That is the `legion` of the release's `legion-linux-amd64.tar.gz`, whose sha256 `e3e401688a99d9f525570e7894ac72b6373c5e20d13c4cad39f462ca95ef960c` and `legion version` the driver checks, and whose running process it reads from `/proc`.
 It runs `legion config check` and `legion start` on the tmux runtime that release ships, beside the archived v28.13.1 Dispatch, and reads its `/healthz` and `/legion/v1/state`.
@@ -175,7 +177,8 @@ an attestation is read by its key before `20261222161400_attestation_block_ident
 Only `defects`, `close_reads` and `production_checks` exist in the earlier releases' schema, and the writers' seed writes no row to any of the seven; a real-copy seed can.
 While `dispatch read` still shows the legacy parent's child open, the parent stands in `awaiting_children`, its wait on the child holding the start of implementing.
 The person then closes the open child with `dispatch issue-update --status done` and reads it with `dispatch read`, with a personal token of the person.
-The parent then returns to implementing, and its implementer claim continues in the session it held while it waited.
+The parent then returns to implementing and queues the implementer's start.
+The proof waits for the launch and checks that it resumes the same session.
 Each owner gives its plan versions with `dispatch artifact --force` in its own session, the architect claim's session the earlier release recorded, with the scratch Dispatch's agent token.
 Both run this checkout's command line client against Dispatch's own routes.
 For each textless entry the migration writes the original open obligation but no empty start.
@@ -189,8 +192,8 @@ Each case reads back the same technical handoff from Dispatch.
 The failed-claim case also lets the ordinary start's lease expire after a failed finish and requires replay to keep the first confirmed delivery and launch count.
 The plan cases pin main's behaviour.
 Each unattested plan goes on at boot with its plan as stored.
-Legion takes the same older unattested version again with one warning.
-Legion refuses a text-only later version of the second unattested plan, which changes the text of its unattested task, with `409 PLAN_REFUSED` naming that task, so that plan stays at version 1.
+Legion accepts the first plan's already registered version again.
+Legion accepts a text-only edit to the second plan and stores the clarified task as version 2.
 Each goes on with the steps its plan stored and starts no tester or reviewer.
 The grandfathered plan reaches done; the second unattested plan, whose change no independent pass checks, stops in merging and nothing of it merges.
 The planner-block case keeps each original block under one default task.
@@ -256,7 +259,7 @@ Run each negative case separately with `--control NAME` and a fresh evidence dir
 | `v87-ended-pause` | The earlier controller ended the original pause before the candidate boot. |
 | `v87-repeat-launch` | Once the paused boot stops, its own runtime, the one its daemon launched through, takes each Spawn and Resume of the first boot again. The two-boot launch check, which every run makes on the paused boot's runtime record, then finds a claim that launches two times. |
 | `v87-reject-stored-plan` | The missing-attester refusal, applied at boot as well as at registration, stops the first issue with an unattested task before its stored entry continues. |
-| `v87-accept-later-plan` | The missing-attester refusal, dropped for a later plan version only, lets Legion take the second issue's text-only version at registration. |
+| `v87-reject-later-plan` | Restoring the missing-attester refusal at registration rejects the second plan's text-only edit with HTTP 409. |
 | `v87-drop-owner-hint` | The earlier planner blocks survive, but the continued owner's launch prompt lacks the sentence of `architect.md` on a planner's blocks with no `parent`. |
 
 Each control requires an observed failure at the listed assertion and writes no `obsolete-holds-complete.json`.
