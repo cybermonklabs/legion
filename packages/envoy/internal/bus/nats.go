@@ -377,7 +377,10 @@ type Client struct {
 	closedHook                  func()
 	closeSettleBound            time.Duration
 	readFloors                  streamfloor.Cache
-	mu                          sync.Mutex
+	// ciReadFloorBounds are the bounds of FirstStoredAfter's read floor, streamfloor.Default when
+	// zero.
+	ciReadFloorBounds streamfloor.Bounds
+	mu                sync.Mutex
 
 	eventWork         sync.WaitGroup
 	lastClosed        *nats.Conn
