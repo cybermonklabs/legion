@@ -76,9 +76,9 @@ $$;
 
 create trigger issue_folds_insert after insert on public.issues
   for each row execute function public.issue_folds_write();
-create trigger issue_folds_update after update of key, title, project_key on public.issues
+create trigger issue_folds_update after update of key, title on public.issues
   for each row
-  when (old.key is distinct from new.key or old.title is distinct from new.title or old.project_key is distinct from new.project_key)
+  when (old.key is distinct from new.key or old.title is distinct from new.title)
   execute function public.issue_folds_write();
 create trigger issue_folds_delete after delete on public.issues
   for each row execute function public.issue_folds_write();
