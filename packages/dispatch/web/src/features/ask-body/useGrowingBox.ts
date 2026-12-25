@@ -1,14 +1,17 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
+import { drawnHeight } from "./block-question";
+
 const EASE_MS = 160;
 
 /** A box around one element whose height follows that element's smoothly while growing is true.
  *  When growing begins, the box takes as its least height its own height then, or floorSource's
- *  where that is taller (the text the box's words replace, drawn elsewhere), so words that
+ *  where that is taller (the text the box's words stand in for, drawn elsewhere), so words that
  *  replace a longer text do not pull what is below up. The least height holds while the box draws
  *  something (filled); it is set in the same commit that fills the box, before the page lays the
  *  box out at its first word's height, which would clamp a scrolled pane's place. When growing
- *  ends, the box eases to its element's own height and then lets layout size it again. */
+ *  ends, the box eases to the height floorSource now takes, else its element's own, and then lets
+ *  layout size it again, so floorSource can take its place with nothing below moving. */
 export function useGrowingBox(
   growing: boolean,
   floorSource: Element | null,
@@ -28,11 +31,15 @@ export function useGrowingBox(
         box.style.removeProperty("overflow");
         box.style.removeProperty("transition");
       };
-      if (reduced) {
+      if (reduced || innerHeight() === 0) {
         free();
         return undefined;
       }
-      box.style.height = `${innerHeight()}px`;
+      const end =
+        floorSource === null
+          ? innerHeight()
+          : drawnHeight(floorSource, box.getBoundingClientRect().width);
+      box.style.height = `${end}px`;
       const freed = window.setTimeout(free, EASE_MS + 40);
       return () => window.clearTimeout(freed);
     }

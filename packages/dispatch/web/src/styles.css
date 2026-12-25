@@ -1084,6 +1084,13 @@ html[data-issue-page-drawn]
   display: none;
 }
 
+.proof-typed-block-ask[data-ask-original][data-ask-measure] > [data-proof-block-content] {
+  display: block;
+  position: absolute;
+  visibility: hidden;
+  width: var(--ask-measure-width);
+}
+
 :is(.dispatch-markdown, .dispatch-doc[data-read-only="true"])
   .proof-typed-block-ask[data-dispatch-ask-malformed="true"]
   > [data-proof-block-content]

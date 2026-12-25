@@ -16,7 +16,8 @@ const LAST_WORD_WAIT_MS = 250;
 export interface DraftReveal {
   /** The Markdown to draw in place of the question, undefined once the card draws its own. */
   readonly markdown: string | undefined;
-  /** Whether words are still to come or to be shown. */
+  /** Whether words are still to come or to be shown, or the place that draws the whole text next
+   *  does not draw it yet. */
   readonly revealing: boolean;
 }
 
@@ -83,6 +84,6 @@ export function useDraftReveal(
   }, [done, settledDrawn]);
   return {
     markdown: shown === undefined ? undefined : draftMarkdown(shown),
-    revealing: shown !== undefined && !done,
+    revealing: shown !== undefined && !(done && settledDrawn),
   };
 }

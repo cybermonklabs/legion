@@ -13,6 +13,22 @@ function words(text: string): Set<string> {
   return new Set(plain.match(/[\p{L}\p{N}]{4,}/gu) ?? []);
 }
 
+/** The height text would take at width, drawn where it stands: a decision block's own text that
+ *  the card hides while it draws another wording (`data-ask-original`) is laid out out of flow
+ *  and unseen for the one read, so nothing else on the page moves. */
+export function drawnHeight(text: Element, width: number): number {
+  const frame = text.parentElement;
+  if (frame === null || !frame.hasAttribute("data-ask-original")) {
+    return text.getBoundingClientRect().height;
+  }
+  frame.style.setProperty("--ask-measure-width", `${width}px`);
+  frame.setAttribute("data-ask-measure", "");
+  const height = text.getBoundingClientRect().height;
+  frame.removeAttribute("data-ask-measure");
+  frame.style.removeProperty("--ask-measure-width");
+  return height;
+}
+
 /** Whether a decision block's document text already draws wording, rather than replaced: true
  *  once the block's text holds the words of wording that replaced holds none of. Its signal is the
  *  words alone, since the document draws links, pictures and references in its own way. Off a
