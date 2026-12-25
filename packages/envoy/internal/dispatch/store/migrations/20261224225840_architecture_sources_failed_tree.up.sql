@@ -7,11 +7,16 @@
 -- that write. A sync that records such a failure writes them in the statement that writes
 -- last_error and last_sync_at, so failed_tree_at equals last_sync_at while that failure is the
 -- source's latest: each other write of a sync moves last_sync_at away, and a failed GitHub read
--- and a successful sync write them as null. failed_tree_due is true where a push that no import
--- covered marked the source for the next pass; each write of a sync sets it to null. While a
--- delivery intake holds its durable, the leased import pass leaves out a source whose failure is
--- current and not marked due, whatever its age and whichever build recorded it, since a push of
--- the source's branch imports it.
+-- and a successful sync write them as null.
+-- The same write sets succeeded_at to '-infinity' where it is null and leaves it otherwise, so
+-- after such a failure succeeded_at is not null. A push that no import covered sets succeeded_at to
+-- null in this release and in the release before alike, and leaves these columns alone, so a null
+-- succeeded_at is the mark that the next pass syncs the source, and that sync finds the tree
+-- remembered. While a delivery intake holds its durable, the leased import pass leaves out a source
+-- whose failure is current and whose succeeded_at is not null, whatever its age and whichever build
+-- recorded it, since a push of the source's branch imports it. The pass of the release before
+-- leaves out only a source whose succeeded_at equals last_sync_at, which '-infinity' never does,
+-- so it reads such a source at each pass, as it did before.
 -- Nullable columns with no default and no constraint are a catalog change that refuses and
 -- rewrites no row, under architecture_sources' ACCESS EXCLUSIVE lock for milliseconds. The release
 -- before neither reads nor writes them, and each of its writes of a sync or a save sets
@@ -22,5 +27,4 @@ alter table architecture_sources
     add column failed_tree_sha text,
     add column failed_tree_kind text,
     add column failed_tree_build text,
-    add column failed_tree_at timestamptz,
-    add column failed_tree_due boolean;
+    add column failed_tree_at timestamptz;

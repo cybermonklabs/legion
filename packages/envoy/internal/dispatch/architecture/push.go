@@ -68,7 +68,7 @@ func (i *Importer) readAtNextPass(repo, branch string) {
 	ctx, cancel := context.WithTimeout(context.Background(), markDueTimeout)
 	defer cancel()
 	if _, err := i.store.Pool.Exec(ctx, `
-		update architecture_sources set succeeded_at = null, failed_tree_due = true
+		update architecture_sources set succeeded_at = null
 		where enabled and lower(repo) = lower($1) and branch = $2
 	`, repo, branch); err != nil {
 		slog.Warn(markDueFailedMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch), "error", err)

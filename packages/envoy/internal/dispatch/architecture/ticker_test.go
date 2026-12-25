@@ -218,10 +218,17 @@ func TestAnImportPassReadsASourceHourlyAfterASuccessAndNotAfterARefusalOfItsNote
 		},
 		read: true,
 	}, {
-		name: "a source whose notes failed to parse at the pass before",
+		name: "a source whose first sync, at the pass before, refused its notes",
 		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
 			fake.files = unparsableFiles()
 			syncAll(context.Background(), importer)
+		},
+	}, {
+		name: "a source that synced, then refused its notes at a push",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
+			syncAll(context.Background(), importer)
+			fake.commit, fake.files = commitBroken, unparsableFiles()
+			pushImport(t, importer)
 		},
 	}, {
 		name: "a source whose notes failed to parse 61 minutes ago",
