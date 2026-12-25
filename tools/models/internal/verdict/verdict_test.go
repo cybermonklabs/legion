@@ -250,6 +250,46 @@ func TestLeanBuildAttributesOnlyWhatOneNamedTheoremHolds(t *testing.T) {
 	}
 }
 
+func TestLeanBuildCreditsNoTheoremForAnErrorAfterACommandAwayFromTheMargin(t *testing.T) {
+	const indented = "namespace A\ntheorem chosen : True := trivial\n  #check unrelatedMissingName\nend A\n"
+	const ambiguous = "build error in Proofs.lean:%d, which lies after the command %s away from the margin, so this scan cannot say which declaration owns it"
+	for _, tc := range []struct {
+		name, source string
+		line, column int
+		want, detail string
+	}{
+		{"an indented #check of a missing name", indented, 3, 9, "", fmt.Sprintf(ambiguous, 3, "#check")},
+		{"the theorem before the indented command", indented, 2, 25, "A.chosen", ""},
+		{"a #check on the theorem's own line", "theorem chosen : True := trivial #check unrelatedMissingName\n", 1, 39, "", fmt.Sprintf(ambiguous, 1, "#check")},
+		{"an indented set_option", "theorem chosen : True := by\n  set_option maxHeartbeats 1 in\n  exact bad\n", 3, 8, "", fmt.Sprintf(ambiguous, 3, "set_option")},
+		{"a command at the margin", "theorem chosen : True := trivial\n#check unrelatedMissingName\n", 2, 7, "", "build error in Proofs.lean:2, which lies in no theorem"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "Proofs.lean"), []byte(tc.source), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out := checker.Output{Text: fmt.Sprintf("error: Proofs.lean:%d:%d: unknown identifier 'unrelatedMissingName'\n", tc.line, tc.column), Code: 1}
+			build, err := LeanBuild(out, "Proofs.lean", dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names := slices.Collect(maps.Keys(build.failing))
+			if tc.want == "" && len(names) != 0 || tc.want != "" && !slices.Equal(names, []string{tc.want}) {
+				t.Fatalf("the error is credited to %v (%+v), want %q", names, build.Verdict, tc.want)
+			}
+			if tc.want == "" && build.Detail != tc.detail {
+				t.Errorf("the verdict is %+v, want the detail %q", build.Verdict, tc.detail)
+			}
+			if tc.want != "" {
+				if got := TheoremBuild(out, build, tc.want); got.Status != Fail {
+					t.Errorf("%s is %+v, want %s", tc.want, got, Fail)
+				}
+			}
+		})
+	}
+}
+
 func TestTheoremBuildKeepsMissingExecutableVerdict(t *testing.T) {
 	out := checker.Output{Text: "Build completed successfully.\r\n"}
 	build, err := LeanBuild(out, "Proofs.lean", t.TempDir())

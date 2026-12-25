@@ -1,6 +1,7 @@
 package verdict
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -80,9 +81,11 @@ func TheoremBuild(out checker.Output, result BuildResult, theorem string) Verdic
 
 // DeclaresTheorem reports whether the Lean source declares the theorem of the fully qualified name.
 // The scan fails closed: a declaration runs from its first modifier, attribute or doc comment to
-// the next declaration or command, which may start at any column; a `where` starts helpers that
-// belong to no theorem; a private theorem matches no name; and a scope closed against Lean's rules
-// leaves every name unknown. So a build error counts for no theorem rather than for the wrong one.
+// the next declaration or command, which may start at any column; a command away from the margin
+// ends the declaration before it, because Lean reads it as a command there and this scan cannot
+// say which declaration an error after it belongs to; a `where` starts helpers that belong to no
+// theorem; a private theorem matches no name; and a scope closed against Lean's rules leaves every
+// name unknown. So a build error counts for no theorem rather than for the wrong one.
 func DeclaresTheorem(source, theorem string) bool {
 	scan := scanLean(source)
 	return scan.reliable && slices.ContainsFunc(scan.spans, func(s leanSpan) bool { return s.theorem == theorem })
@@ -102,6 +105,7 @@ type leanToken struct {
 type leanSpan struct {
 	start   leanPos
 	theorem string
+	why     string
 }
 
 type leanScan struct {
@@ -120,8 +124,10 @@ func (s leanScan) theoremAt(p leanPos) (string, string) {
 	switch {
 	case !s.reliable:
 		return "", "lies in a source whose scopes do not close as Lean closes them"
-	case i < 0 || s.spans[i].theorem == "":
+	case i < 0:
 		return "", "lies in no theorem"
+	case s.spans[i].theorem == "":
+		return "", cmp.Or(s.spans[i].why, "lies in no theorem")
 	}
 	return s.spans[i].theorem, ""
 }
@@ -130,9 +136,9 @@ var (
 	leanDeclarations = words("theorem", "lemma", "def", "abbrev", "instance", "example", "structure", "inductive", "class", "axiom", "opaque",
 		"macro", "macro_rules", "syntax", "notation", "infix", "infixl", "infixr", "prefix", "postfix", "elab", "elab_rules", "declare_syntax_cat",
 		"initialize", "builtin_initialize", "deriving", "where", "termination_by", "decreasing_by")
-	leanScopes       = words("namespace", "section", "end", "mutual")
-	leanLineCommands = words("import", "open", "export", "variable", "universe", "set_option", "attribute", "#print", "#check", "#eval", "#reduce", "#exit")
-	leanModifiers    = words("private", "protected", "noncomputable", "partial", "unsafe", "nonrec", "scoped", "local")
+	leanScopes    = words("namespace", "section", "end", "mutual")
+	leanCommands  = words("import", "open", "export", "variable", "universe", "set_option", "attribute")
+	leanModifiers = words("private", "protected", "noncomputable", "partial", "unsafe", "nonrec", "scoped", "local")
 )
 
 func words(list ...string) map[string]bool {
@@ -141,6 +147,10 @@ func words(list ...string) map[string]bool {
 		m[w] = true
 	}
 	return m
+}
+
+func leanCommand(text string) bool {
+	return leanCommands[text] || len(text) > 1 && strings.HasPrefix(text, "#")
 }
 
 func scanLean(source string) leanScan {
@@ -222,8 +232,11 @@ func scanLean(source string) leanScan {
 					scopes = scopes[:top]
 				}
 			}
-		case leanLineCommands[t.text] && t.pos.column == 0:
+		case leanCommand(t.text):
 			open(t)
+			if t.pos.column > 0 {
+				scan.spans[len(scan.spans)-1].why = "lies after the command " + t.text + " away from the margin, so this scan cannot say which declaration owns it"
+			}
 		}
 	}
 	return scan

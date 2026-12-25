@@ -208,6 +208,14 @@ func TestFaultThatBreaksAnIndentedDefinitionIsNotCaught(t *testing.T) {
 	}
 }
 
+func TestFaultThatErrorsInAnIndentedCommandIsNotCaught(t *testing.T) {
+	f, stderr := realFault(t, "indented-command", 1)
+	want := "planted fault indented-command was not caught: build error in Fixture/Proofs.lean:6, which lies after the command #check away from the margin"
+	if f.Caught() || f.Stage != "build" || !strings.Contains(stderr, want) {
+		t.Errorf("fault verdict %+v\n%s", f.Verdict, stderr)
+	}
+}
+
 func TestFaultThatAddsAFileTheAuditReadsIsNotCaught(t *testing.T) {
 	srcs := executionRoot(t, map[string]string{"axioms.sh": "#!/usr/bin/env bash\nset -euo pipefail\ncd \"$1\"\nif [ -f override ]; then cat override; else lake env lean Axioms.lean; fi\n"})
 	override := fixturePackage + "/override"
