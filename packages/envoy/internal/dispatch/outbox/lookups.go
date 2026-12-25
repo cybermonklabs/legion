@@ -32,6 +32,7 @@ type lookup interface {
 	documentAuthors(artifactID string) ([]string, error)
 	commentRecipients(commentID string) ([]threadRecipient, error)
 	primaryDocumentAuthors(issueKey string) ([]string, error)
+	issueArchitect(issueKey string) (architectRoute, error)
 	mentionDeliveries(commentID string) (mentionDeliveries, error)
 	// mentionFallbackKeys answers the failed mentions of one comment alone
 	// (mentionDeliveries.fallbackKeys, keyed by session), which is all a comment's edit asks of
@@ -57,6 +58,7 @@ type lookup interface {
 type wanted struct {
 	asks, comments, messages, documents, threads, issues, mentions, editMentions, leaves map[string]struct{}
 	events                                                                               map[int64]struct{}
+	architects                                                                           map[string]struct{}
 }
 
 func newWanted() *wanted {
@@ -97,6 +99,14 @@ func (w *wanted) commentRecipients(commentID string) ([]threadRecipient, error) 
 func (w *wanted) primaryDocumentAuthors(issueKey string) ([]string, error) {
 	w.issues[issueKey] = struct{}{}
 	return nil, nil
+}
+
+func (w *wanted) issueArchitect(issueKey string) (architectRoute, error) {
+	if w.architects == nil {
+		w.architects = make(map[string]struct{})
+	}
+	w.architects[issueKey] = struct{}{}
+	return architectRoute{}, nil
 }
 
 func (w *wanted) mentionDeliveries(commentID string) (mentionDeliveries, error) {
@@ -144,6 +154,7 @@ type lookups struct {
 	documents    map[string][]string
 	threads      map[string][]threadRecipient
 	primaries    map[string][]string
+	architects   map[string]architectRoute
 	mentions     map[string]mentionDeliveries
 	leaves       map[string][]string
 	eventIntents map[int64][]eventIntent
@@ -208,6 +219,10 @@ func (l *lookups) primaryDocumentAuthors(issueKey string) ([]string, error) {
 	return l.primaries[issueKey], nil
 }
 
+func (l *lookups) issueArchitect(issueKey string) (architectRoute, error) {
+	return l.architects[issueKey], l.failed["architect:"+issueKey]
+}
+
 func (l *lookups) mentionDeliveries(commentID string) (mentionDeliveries, error) {
 	id := canonicalID(commentID)
 	if err := l.failed["mention:"+id]; err != nil {
@@ -261,24 +276,6 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 	return author, true, nil
 }
 
-// loadLookups reads what want asks for, one statement per kind that asks anything, so a batch costs
-// at most ten reads however many events it holds: ask followers, thread root authors, message
-// authors, document credits (loadDocumentSessionAuthors), mention deliveries and the fallback
-// copies that own a destination of one (loadMentionDeliveries, two statements), comment recipients
-// (loadCommentRecipients), primary document authors (loadPrimaryDocumentAuthors), the leaves of
-// the batch's threads (loadThreadLeaves) and the delivery intents of the batch's events
-// (loadEventIntents, dispatch://INFRA-7343). Each read is
-// the per-id read the outbox made before, over a set of ids: the same rows, in the same order for
-// each id. Every kind but the issues' is a uuid, read and answered in its canonical form
-// (validIDs, canonicalID); an id that is no uuid is never sent to Postgres, which would refuse the
-// whole statement over it, and is recorded failed, as the per-id read failed on it before - but a
-// reply's reply_to, which then names no thread, has no recipients and fails nothing. The mention
-// read is of two sets of comments at once - the new comments whose destinations read what their
-// mentions did (wanted.mentions) and the comments whose edits ask which of their mentions failed
-// (wanted.editMentions, mentionFallbackKeys) - so it costs its two statements whatever either set
-// holds, and the reading of a comment only an edit asked for is left out of the batch's readings
-// (editOnlyIDs, lookups.readings).
-//
 // A read of ask followers, thread root authors, message authors, mention deliveries or the
 // delivery intents of the batch's events (loadEventIntents, dispatch://INFRA-7343) that fails
 // fails the batch, which is then left unrecorded and read again. A recipient read - document
@@ -328,6 +325,10 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 	_ = loadRecipients(ctx, db, loadThreadLeaves, leaves, "leave", found.leaves, found.failed)
 	_ = loadRecipients(ctx, db, loadCommentRecipients, threads, "thread", found.threads, found.failed)
 	_ = loadRecipients(ctx, db, loadPrimaryDocumentAuthors, issues, "issue", found.primaries, found.failed)
+	if len(want.architects) != 0 {
+		found.architects = make(map[string]architectRoute, len(want.architects))
+		_ = loadRecipients(ctx, db, loadIssueArchitects, slices.Sorted(maps.Keys(want.architects)), "architect", found.architects, found.failed)
+	}
 	if err := loadEventIntents(ctx, db, slices.Sorted(maps.Keys(want.events)), found); err != nil {
 		return nil, err
 	}
@@ -388,7 +389,7 @@ func canonicalID(id string) string {
 	return id
 }
 
-type recipientRead[T any] func(ctx context.Context, db store.Queryer, ids []string) (map[string][]T, error)
+type recipientRead[T any] func(ctx context.Context, db store.Queryer, ids []string) (map[string]T, error)
 
 // loadRecipients runs read over ids in one statement and adds each id's sessions to into. A
 // statement Postgres refuses (refusedStatement) - over a row of one id no read can take, a credit
@@ -403,7 +404,7 @@ type recipientRead[T any] func(ctx context.Context, db store.Queryer, ids []stri
 // yet run failed too and returns it in turn: every id not yet run is recorded failed, which
 // releases the events when the error is the stop (batchEvent.resolveLost). The error the outermost
 // run returns leaves nothing to record, and loadLookups drops it.
-func loadRecipients[T any](ctx context.Context, db store.Queryer, read recipientRead[T], ids []string, kind string, into map[string][]T, failed map[string]error) error {
+func loadRecipients[T any](ctx context.Context, db store.Queryer, read recipientRead[T], ids []string, kind string, into map[string]T, failed map[string]error) error {
 	recipients, err := read(ctx, db, ids)
 	switch {
 	case err == nil:

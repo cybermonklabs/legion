@@ -147,7 +147,6 @@ func (s *server) publishControllerFeed(ctx context.Context, feed []model.Event) 
 	if len(feed) == 0 {
 		return
 	}
-	markControllerFeedWrite(ctx)
 	s.publish(ctx, feed...)
 }
 
