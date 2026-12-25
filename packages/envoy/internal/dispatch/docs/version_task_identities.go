@@ -57,9 +57,9 @@ const taskOpenerFence = 16
 // so those rows say which versions the id named a plan task. The read settles nothing unless the
 // index holds every version up to the one read: a version no pass indexed records no change of its
 // own, and a run that crossed it would read as unbroken. It also settles nothing where a recorded
-// text opens as no plan task of that id, since then the id named a block of another type, or a
-// renderer spelled the opening line in a way this read does not know; the walk over the stored
-// versions answers both.
+// text opens as no plan task of that id, since then the id named a block of another type. The walk
+// over the stored versions answers both, so this read moves nothing into starts until it has
+// settled every run.
 func extendTaskRunsFromBlockIndex(ctx context.Context, q store.Queryer, artifactID string, selected int, starts map[string]int) (bool, error) {
 	var indexed int
 	if err := q.QueryRow(ctx, `
@@ -71,11 +71,12 @@ func extendTaskRunsFromBlockIndex(ctx context.Context, q store.Queryer, artifact
 		return false, nil
 	}
 	ids := slices.Sorted(maps.Keys(starts))
-	longest := 0
+	openers := make(map[string]string, len(ids))
+	opener := 0
 	for _, id := range ids {
-		longest = max(longest, len(id))
+		openers[id] = planTaskBlockType + "{" + pmdoc.TypedBlockIDAttribute(id)
+		opener = max(opener, taskOpenerFence+len(openers[id])+1)
 	}
-	opener := taskOpenerFence + len(planTaskBlockType) + len("{#") + longest + 1
 	rows, err := q.Query(ctx, `
 		select block_id, version, left(text, $4) from document_block_texts
 		where artifact_id = $1 and block_id = any($2) and version <= $3
@@ -96,7 +97,7 @@ func extendTaskRunsFromBlockIndex(ctx context.Context, q store.Queryer, artifact
 		switch {
 		case head == nil:
 			delete(runs, id)
-		case !opensPlanTask(*head, id):
+		case !opensPlanTask(*head, openers[id]):
 			return false, nil
 		default:
 			if _, running := runs[id]; !running {
@@ -107,25 +108,25 @@ func extendTaskRunsFromBlockIndex(ctx context.Context, q store.Queryer, artifact
 	if err := rows.Err(); err != nil {
 		return false, err
 	}
-	for id := range starts {
-		run, running := runs[id]
-		if !running {
+	for _, id := range ids {
+		if _, running := runs[id]; !running {
 			return false, nil
 		}
+	}
+	for id, run := range runs {
 		starts[id] = run
 	}
 	return true, nil
 }
 
-// opensPlanTask reports whether head, the opening bytes of a block's recorded text, is the
-// directive line of the plan task named id, as the renderer writes one: a fence of at least three
-// colons, the type, and the id as the first attribute.
-func opensPlanTask(head, id string) bool {
+// opensPlanTask reports whether head, the opening bytes of a block's recorded text, is a directive
+// line that opens with opener, under a fence of at least three colons.
+func opensPlanTask(head, opener string) bool {
 	named := strings.TrimLeft(head, ":")
 	if len(head)-len(named) < 3 {
 		return false
 	}
-	rest, opens := strings.CutPrefix(named, planTaskBlockType+"{#"+id)
+	rest, opens := strings.CutPrefix(named, opener)
 	return opens && (strings.HasPrefix(rest, "}") || strings.HasPrefix(rest, " "))
 }
 
