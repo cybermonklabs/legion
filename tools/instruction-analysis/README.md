@@ -89,6 +89,20 @@ Submit only the request rows with `ReviewGateway.create_batch(list(read_rows(req
 After `gateway.batch_status(batch_id)` returns `ended`, save the bound replies with `write_rows(replies_path, collect(gateway, batch_id, read_rows(requests_path), read_rows(key_path)))`. Import `collect` from `pairwise_measure`, `read_rows` and `write_rows` from `sources`, and construct the gateway with `ReviewGateway.from_environment(trace_path)`.
 Run `pairwise report --requests <requests.jsonl> --key <key.jsonl> --replies <replies.jsonl>` to print the validation in JSON. The controls use identical answers. An incomplete or failing validation does not qualify a judge for causal scoring.
 
+## Test one instruction edit
+
+These modules compare the current and a revised instruction text on the same recorded requests. Keep cases, requests and replies in a private directory outside the checkout.
+
+- **Cases.** `edit_cases.build_case` reads a journal from a session SQL store and rebuilds the decisive request with the native bridge. Two opt-in flags change the bridge's behaviour, and each case records them:
+  - `allow_sensitive` redacts known credential patterns instead of refusing.
+  - `transplant` rebuilds another provider's history as an Anthropic request.
+
+  A subagent journal records no system prompt, so use `edit_cases.build_captured_case` with its verified capture instead. A Responses capture is carried to Anthropic by `transplant`.
+- **Arms.** An edit names `region` (the opening words of the passage's first and last lines), `current` (the live text), `revised` and optional `extra` substitutions. `edit_trial.edit_substitutions` gives an older recorded version the live text in both arms. `build_arms` refuses a pair that differs outside the instruction text. A constructed case adds `case_substitutions` with `scope: messages` to both arms.
+- **Runs.** `plan_run` writes both arms and N samples per arm, and each current/revised pair of samples goes in one batch. `submit_run` writes a claim, named by its first sample, before each Message Batch and keeps the batch ID in it. A definite rejection (HTTP 400, 413 or 422) removes its claim. Any other failure leaves an ambiguous claim, which is never resubmitted. `collect_run` reads each ended batch once. Use `ReplayGateway(..., account=...)` to tag the gateway account. Under `allow_sensitive`, the bridge replaces each message line Oh My Pi's credential detector flags, and each value under a secret-named key, and still refuses a request that stays flagged.
+- **Scoring.** The mechanical measures are in `edit_measures`: `asked_owner`, `acts_on`, `committed`, `ran_check`, `claims_pass`, `over_length`, `mentions` and `is_final`. A turn they cannot read is unmeasured, not clean. `OUTCOME_JUDGE` scores a report's first sentence; validate it on confirmed examples before use.
+- **Report.** `paired_summary` gives per-arm rates and the mean per-case difference with a two-stage bootstrap interval. `decide` applies the adopt, reject and inconclusive rule against a preservation margin.
+
 ## Check claims against tool results
 
 Run `instruction_analysis.py claims --start <UTC time> --end <UTC time> --transcript-store <events.jsonl> --legion-postgres <events.jsonl> --words <words.jsonl> --out-dir <new directory>`.
