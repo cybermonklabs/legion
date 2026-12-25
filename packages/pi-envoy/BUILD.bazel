@@ -265,8 +265,8 @@ genrule(
 )
 
 _ORDER_SHARDS = {
-    "command/not-applicable": 15,
-    "plain/not-applicable": 50,
+    "command/not-applicable": 40,
+    "plain/not-applicable": 100,
 }
 
 [
