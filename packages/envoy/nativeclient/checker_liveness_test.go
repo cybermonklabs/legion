@@ -634,33 +634,70 @@ func TestTheInvariantCheckerFailsAMarkerOfARestoredCaptureStoredAtOrBelowRestore
 	}
 }
 
-// The checker fails two captured identities for one registration among the rig's inputs: catch-up
-// fixes a registration's triple at its commit, and a retry, an equal registration and every tail
-// answer return that triple. A context with no record has its connect tail check answer positionAt's
-// registration captured under streamB, with no failure, and then that registration's commit
-// answer captured under streamA, with the hook told of the context, the pair, streamB and
-// streamA. Catches: a checker that takes each input's triple on its own, so a case whose tail
-// answer names another capture than the commit passes.
+// The checker fails two captured triples for one registration among the rig's inputs: catch-up
+// fixes a registration's triple (mailbox_stream_id, seq, at) at its commit, and a retry, an equal
+// registration and every tail answer return that triple. A context with no record has its connect
+// tail check answer positionAt's registration captured under streamB at tail 12 and the rig's now,
+// with no failure, and then that registration's commit answer with a triple that differs in one
+// field alone: the identity streamA, the tail 13, or a time a second later; each time the hook is
+// told of the context, the pair and both triples. Catches: a checker that takes each input's triple
+// on its own, so a case whose tail answer names another capture than the commit passes, and one
+// that compares the identity alone, so a case can rest on two triples of one identity.
 func TestTheInvariantCheckerFailsTwoCapturedIdentitiesForOneRegistration(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, nil)
-	failures := recordFailures(r)
-	var faults []tripleFault
-	r.inv.retripled = func(f tripleFault) { faults = append(faults, f) }
-	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
-	tail := one[nativeclient.SendTail](t, effects).Request.RequestID
-	reg := one[nativeclient.SendRegistration](t, effects).Request
-	r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
-		RequestID: tail,
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamB, TailSeq: 12, TailAt: r.now, Registration: tailRegistration(streamB, r.now)},
-	}})
-	wantNoFailure(t, failures())
-	r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, RequestID: reg.RequestID,
-		Result: &listenerwire.CatchupRegisterResult{Commit: commitOf(reg, registrationSeq, 12, r.now), MailboxStreamID: streamA}})
-	want := []tripleFault{{context: r.ctx, captured: streamB, other: streamA, pair: native.ContextRetirementPair{Seq: registrationSeq, Stream: registrationStream}}}
-	if !slices.Equal(faults, want) || len(failures()) == 0 {
-		t.Fatalf("the commit under %s left the checker's triple faults %+v and %d failures; want the faults %+v", streamA, faults, len(failures()), want)
+	for _, tc := range []struct {
+		field  string
+		differ func(*listenerwire.CatchupHeadWatermark)
+	}{
+		{"mailbox_stream_id", func(w *listenerwire.CatchupHeadWatermark) { w.MailboxStreamID = streamA }},
+		{"seq", func(w *listenerwire.CatchupHeadWatermark) { w.Seq++ }},
+		{"at", func(w *listenerwire.CatchupHeadWatermark) { w.At = w.At.Add(time.Second) }},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, nil)
+			failures := recordFailures(r)
+			var faults []tripleFault
+			r.inv.retripled = func(f tripleFault) { faults = append(faults, f) }
+			effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+			tail := one[nativeclient.SendTail](t, effects).Request.RequestID
+			reg := one[nativeclient.SendRegistration](t, effects).Request
+			captured := tailRegistration(streamB, r.now)
+			captured.Watermark.Seq = 12
+			r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
+				RequestID: tail,
+				Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamB, TailSeq: 12, TailAt: r.now, Registration: captured},
+			}})
+			wantNoFailure(t, failures())
+			other := captured.Watermark
+			tc.differ(&other)
+			r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, RequestID: reg.RequestID,
+				Result: &listenerwire.CatchupRegisterResult{Commit: commitOf(reg, registrationSeq, other.Seq, other.At), MailboxStreamID: other.MailboxStreamID}})
+			want := []tripleFault{{context: r.ctx, captured: captured.Watermark, other: other, pair: native.ContextRetirementPair{Seq: registrationSeq, Stream: registrationStream}}}
+			if !slices.Equal(faults, want) || len(failures()) == 0 {
+				t.Fatalf("the commit captured as %+v left the checker's triple faults %+v and %d failures; want the faults %+v", other, faults, len(failures()), want)
+			}
+		})
 	}
+}
+
+// The checker fails a registered context whose activation holds the capture of another pair than
+// its position's, where the activation rule's capture lookup would read differently with and
+// without its pair check. A context activated at 3 settles at positionAt's pair, captured under
+// streamA, with no failure; a machine fault then gives its activation the capture of pair 9, and
+// the next check fails, naming the context, the capture and both pairs. Catches: a checker without
+// the rule, so a machine that keeps a registration's capture once its position holds another pair
+// passes.
+func TestTheInvariantCheckerFailsACaptureOfAnotherPairThanThePositions(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(3))
+	failures := recordFailures(r)
+	r.settle()
+	wantNoFailure(t, failures())
+	other := native.ContextRetirementPair{Seq: 9, Stream: registrationStream}
+	nativeclient.SetActivationCapture(r.m, r.ctx, streamA, other)
+	r.inv.after(r.inv.snapshot(), nil)
+	wantFailure(t, failures(), fmt.Sprintf("registered context %s holds the capture %s of pair %d/%s, not of its position's pair %d/%s", r.ctx, streamA, other.Seq, other.Stream, registrationSeq, registrationStream))
 }
 
 // The checker fails a PositionFound the Session cannot send: the Session sends one only for a

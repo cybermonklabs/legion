@@ -679,6 +679,10 @@ type sessionRig struct {
 	checkMu      sync.Mutex
 	inv          *invariants
 
+	// registrations, which mu guards, is the registration in force catch-up holds for each
+	// context, which answerTail names.
+	registrations map[string]listenerwire.CatchupTailRegistration
+
 	ctx, mailbox, live, replyPrefix string
 }
 
@@ -1002,12 +1006,27 @@ func (r *sessionRig) hostCall(nth int) hostCall {
 }
 
 // answerOn puts body, encoded by encode, on the reply subject of request p, on the connection p
-// went out on, as the server delivers a reply.
+// went out on, as the server delivers a reply. A registration result is the registration in force
+// of p's context from then on, with the triple it captured.
 func answerOn[T any](r *sessionRig, p published, body T, encode func(T) ([]byte, error)) {
 	r.t.Helper()
 	data, err := encode(body)
 	if err != nil {
 		r.t.Fatalf("encode an answer: %v", err)
+	}
+	if res, ok := any(body).(listenerwire.CatchupRegisterResult); ok {
+		r.mu.Lock()
+		if r.registrations == nil {
+			r.registrations = map[string]listenerwire.CatchupTailRegistration{}
+		}
+		r.registrations[p.link.cid] = listenerwire.CatchupTailRegistration{
+			Change:                res.Commit.Change,
+			ContextRetirementPair: native.ContextRetirementPair{Seq: res.Commit.RegistrationSeq, Stream: res.Commit.RegistrationStream},
+			Watermark:             listenerwire.CatchupHeadWatermark{MailboxStreamID: res.MailboxStreamID, ContextWatermark: res.Commit.Watermark},
+			AccountedSeq:          res.AccountedSeq,
+			AccountedAt:           res.AccountedAt,
+		}
+		r.mu.Unlock()
 	}
 	select {
 	case p.link.in <- &nats.Msg{Subject: p.msg.Reply, Data: data}:
@@ -1036,12 +1055,42 @@ func (r *sessionRig) catchupRequest(p published) listenerwire.CatchupCatchupRequ
 	return req
 }
 
-// answerTail answers tail request p: stream at tail, at the clock's moment.
+// answerTail answers tail request p: stream at tail, at the clock's moment, naming the registration
+// in force of p's context. That is the last registration result the rig answered for the context;
+// before any, the registration at the pair of the position its key holds, captured as that
+// position's watermark, or with no position one at a pair no test commits. The registration a
+// tail first names stays the context's until a registration result names another, since catch-up
+// fixes a registration's captured triple at its commit.
 func (r *sessionRig) answerTail(p published, tail uint64) {
 	r.t.Helper()
+	r.mu.Lock()
+	reg, named := r.registrations[p.link.cid]
+	if !named {
+		reg = tailRegistrationOf(native.ContextRetirementPair{Seq: 1, Stream: registrationStream}, streamA, t0)
+		var value []byte
+		if b := r.buckets[p.link.cid]; b != nil {
+			b.mu.Lock()
+			value = b.value
+			b.mu.Unlock()
+		}
+		if value != nil {
+			held, err := native.DecodeNativePosition(value)
+			if err != nil {
+				r.mu.Unlock()
+				r.t.Fatalf("the key of context %s holds no position: %v", p.link.cid, err)
+			}
+			reg = tailRegistrationOf(native.ContextRetirementPair{Seq: held.RegistrationSeq, Stream: held.RegistrationStream}, held.MailboxStreamID, held.AccountedAt)
+			reg.Watermark.Seq = held.AccountedSeq
+		}
+		if r.registrations == nil {
+			r.registrations = map[string]listenerwire.CatchupTailRegistration{}
+		}
+		r.registrations[p.link.cid] = reg
+	}
+	r.mu.Unlock()
 	answerOn(r, p, listenerwire.CatchupTailAnswer{
 		RequestID: r.tailRequest(p),
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: tail, TailAt: r.clock.Now(), Registration: tailRegistration(streamA, r.clock.Now())},
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: tail, TailAt: r.clock.Now(), Registration: reg},
 	}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
 }
 

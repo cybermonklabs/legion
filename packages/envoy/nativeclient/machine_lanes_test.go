@@ -1066,17 +1066,19 @@ func TestAPairCheckThatTakesAFreshRegistrationLeavesItsMarkerTheActivationPoint(
 // of registrationSeq's pair, captured under streamA before the restore, and its connect tail check
 // names restored_through 10. Its merged read passes the registration marker in force at 5, which
 // the restore kept and so activates nothing, and the sibling's copy at 11, and ends there. Its
-// heartbeat tail check then meets a lost head; the host applies the context's report, and the
-// registration that acknowledges the head is answered with the registration in force: the same
-// pair, under the change id and the triple of that equal registration, which commits nothing and
-// so has fan-out store no new registration marker. The answer's identity, streamA, is not the one
-// the context holds, so a tail check names streamB and restored_through 10 again before the read.
-// The registration marker in force is still the one at 5, at or below restored_through, so the
-// activation point is the first rebuild_complete marker above restored_through: the
-// rebuild_complete marker at 12 in the read the admission starts activates the context, and the
-// context's own copy at 13 after it reaches the host. Catches: an admission that owes a fresh
-// registration marker above the restore boundary for a registration whose pair is unchanged, so no
-// rebuild_complete marker activates the context and it waits for a marker fan-out never writes.
+// heartbeat tail check then meets a lost head; the host applies the context's report, and catch-up
+// refuses the registration that acknowledges the head registration_moved, since the registration
+// in force is registered at the same pair and commits nothing, so fan-out stores no new
+// registration marker. The tail check the refusal sends at once names that registration in force,
+// under its change id and its triple, and the context takes it as its registration. That triple's
+// identity, streamA, is not the one the context holds, so a tail check names streamB and
+// restored_through 10 again before the read. The registration marker in force is still the one at
+// 5, at or below restored_through, so the activation point is the first rebuild_complete marker
+// above restored_through: the rebuild_complete marker at 12 in the read the admission starts
+// activates the context, and the context's own copy at 13 after it reaches the host. Catches: an
+// admission that owes a fresh registration marker above the restore boundary for a registration
+// whose pair is unchanged, so no rebuild_complete marker activates the context and it waits for a
+// marker fan-out never writes; and one that takes registration_moved as a wait.
 func TestASamePairRegistrationAfterARestoreLeavesTheFirstRebuildCompleteTheActivationPoint(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1120,21 +1122,18 @@ func TestASamePairRegistrationAfterARestoreLeavesTheFirstRebuildCompleteTheActiv
 		t.Fatalf("precondition: registration %+v; want the one that acknowledges the lost head", reg)
 	}
 
-	equal := r.registrationOf(r.ctx)
-	commit := commitOf(reg, registrationSeq, equal.Watermark.Seq, equal.Watermark.At)
-	commit.Change = equal.Change
-	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, RequestID: reg.RequestID,
-		Result: &listenerwire.CatchupRegisterResult{Commit: commit, MailboxStreamID: equal.Watermark.MailboxStreamID}})
+	moved := oneAt[nativeclient.SendTail](t, "the tail check registration_moved sends", r.movedRegistration(r.ctx, reg)).Request.RequestID
+	effects = r.tailRestored(moved, streamB, sibling, &through)
 	if ws := all[nativeclient.WritePosition](effects); len(ws) != 0 {
-		t.Fatalf("precondition: the registration answered with the pair in force wrote %+v; want no write: %s", ws, show(effects))
+		t.Fatalf("precondition: the registration in force at the same pair that the tail check named wrote %+v; want no write: %s", ws, show(effects))
 	}
 	if v := r.view(); !v.Registered || v.Activated || v.RegistrationSeq != registrationSeq || v.RegistrationStream != registrationStream || v.ReadSeq != sibling || v.MailboxSeq != kept || v.MailboxStreamID != streamB {
-		t.Fatalf("precondition: view %+v after the registration answered with pair (%d, %s); want it registered, not activated, the pair kept with read_seq %d and mailbox_seq %d under %s", v, registrationSeq, registrationStream, sibling, kept, streamB)
+		t.Fatalf("precondition: view %+v after the tail check named the registration in force at pair (%d, %s); want it registered, not activated, the pair kept with read_seq %d and mailbox_seq %d under %s", v, registrationSeq, registrationStream, sibling, kept, streamB)
 	}
 	if point, known := nativeclient.ActivationPoint(r.m, r.ctx); known {
 		t.Fatalf("precondition: the context knows its activation point %d after the same-pair registration, before its read passed any marker above restored_through %d", point, through)
 	}
-	check := oneAt[nativeclient.SendTail](t, "the tail check of the answer's identity", effects).Request.RequestID
+	check := oneAt[nativeclient.SendTail](t, "the tail check of the registration's identity", effects).Request.RequestID
 	reread := oneAt[nativeclient.SendCatchup](t, "the read the admission starts", r.tailRestored(check, streamB, sibling, &through)).Request
 	if reread.ReadSeq == nil || *reread.ReadSeq != sibling || reread.MailboxSeq != nil || reread.MailboxStreamID != streamB {
 		t.Fatalf("precondition: the read after the admission is %+v; want the merged view from read_seq %d under %s", reread, sibling, streamB)
@@ -1167,18 +1166,20 @@ func TestASamePairRegistrationAfterARestoreLeavesTheFirstRebuildCompleteTheActiv
 
 // A context activated under streamA at registrationSeq's pair, captured under streamA, meets a lost
 // head on its heartbeat tail check, the host applies its report, and the registration that
-// acknowledges the head goes. An operator's replay of copy 2 is with the host when that
-// registration is answered with the registration in force, the same pair under its own change id
-// and triple, so the answer waits. A live frame of streamB then starts a tail check, which names
-// streamB, a restore's identity with restored_through 10, so a stream_replaced gap is owed behind
-// the waiting answer. Once the host returns the replay, the answer is admitted while the context
-// holds streamB and its position is still under streamA, the answer's identity, so no tail check
-// follows it. The host then applies the stream_replaced gap and the context reads streamB from 0:
-// the kept registration marker at 5 activates nothing, the sibling's copy at 11 reaches the host,
-// and the rebuild_complete marker at 12 is the activation point, since the registration in force
-// was captured under streamA, before the restore. Catches: an equal-pair admission that takes the
-// identity the context holds as the registration's capture, so no rebuild_complete marker
-// activates the replaced view.
+// acknowledges the head goes. An operator's replay of copy 2 is with the host when catch-up refuses
+// that registration registration_moved, the registration in force being registered at the same
+// pair; the tail check the refusal sends at once names that registration, under its own change id
+// and triple, which the context takes as its registration, so the admission waits. A live frame of
+// streamB then starts a tail check, which names streamB, a restore's identity with restored_through
+// 10, so a stream_replaced gap is owed behind the waiting admission. Once the host returns the
+// replay, the registration is admitted while the context holds streamB and its position is still
+// under streamA, the triple's identity, so no tail check follows it. The host then applies the
+// stream_replaced gap and the context reads streamB from 0: the kept registration marker at 5
+// activates nothing, the sibling's copy at 11 reaches the host, and the rebuild_complete marker at
+// 12 is the activation point, since the registration in force was captured under streamA, before
+// the restore. Catches: an equal-pair admission that takes the identity the context holds as the
+// registration's capture, so no rebuild_complete marker activates the replaced view; and one that
+// takes registration_moved as a wait.
 func TestASamePairRegistrationAdmittedBeforeItsStreamIsReplacedLeavesTheFirstRebuildCompleteTheActivationPoint(t *testing.T) {
 	t.Parallel()
 	through := uint64(10)
@@ -1191,13 +1192,10 @@ func TestASamePairRegistrationAdmittedBeforeItsStreamIsReplacedLeavesTheFirstReb
 	reg := oneAt[nativeclient.SendRegistration](t, "the registration that acknowledges the lost head", r.host(report.Ticket, nativeclient.HostApplied)).Request
 
 	replay := oneAt[nativeclient.Deliver](t, "the operator's replay of copy 2", r.live(replayFrame(t, copyHeader(t, r.mailbox, streamA, 2), r.mailbox, 2, 1, "operator-1", envelopeBody(t, 2))))
-	equal := r.registrationOf(r.ctx)
-	commit := commitOf(reg, registrationSeq, equal.Watermark.Seq, equal.Watermark.At)
-	commit.Change = equal.Change
-	none[nativeclient.SendTail](t, r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, RequestID: reg.RequestID,
-		Result: &listenerwire.CatchupRegisterResult{Commit: commit, MailboxStreamID: equal.Watermark.MailboxStreamID}}))
+	moved := oneAt[nativeclient.SendTail](t, "the tail check registration_moved sends", r.movedRegistration(r.ctx, reg)).Request.RequestID
+	none[nativeclient.SendTail](t, r.tailOK(moved, streamA, 3))
 	if v := r.view(); v.Registered {
-		t.Fatalf("precondition: the registration's answer was admitted while the replay was with the host: %+v", v)
+		t.Fatalf("precondition: the registration in force the tail check named was admitted while the replay was with the host: %+v", v)
 	}
 
 	check := oneAt[nativeclient.SendTail](t, "the tail check a frame of streamB starts", r.live(r.liveCopyOf(streamB, 20, 19))).Request.RequestID
@@ -1205,7 +1203,7 @@ func TestASamePairRegistrationAdmittedBeforeItsStreamIsReplacedLeavesTheFirstReb
 	effects := r.host(replay.Ticket, nativeclient.HostApplied)
 	none[nativeclient.SendTail](t, effects)
 	if v := r.view(); !v.Registered || v.Held != streamB || v.MailboxStreamID != streamA {
-		t.Fatalf("precondition: view %+v once the host returned the replay; want the answer admitted with %s held and the position still under %s", v, streamB, streamA)
+		t.Fatalf("precondition: view %+v once the host returned the replay; want the registration admitted with %s held and the position still under %s", v, streamB, streamA)
 	}
 	_, effects = r.handled(effects)
 	read := oneAt[nativeclient.SendCatchup](t, "the read of streamB after the stream_replaced gap", effects).Request

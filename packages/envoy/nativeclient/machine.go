@@ -399,7 +399,7 @@ const (
 	// tailHeartbeat is the heartbeat's tail check.
 	tailHeartbeat
 	// tailRecheck is the check a retired or unknown refusal of a change, a read or a retirement
-	// starts.
+	// starts, or a registration refused registration_moved.
 	tailRecheck
 	// tailPair is the check a registration marker naming another pair than the position starts.
 	tailPair
@@ -414,9 +414,11 @@ type tailRequest struct {
 	purpose tailPurpose
 	pending bool
 	// recheck says the request went after a retired or unknown refusal, so its result decides it,
-	// and pair that it went while a registration marker waits for it (pairMarker).
+	// pair that it went while a registration marker waits for it (pairMarker), and moved that it
+	// went while the registration was refused registration_moved (registration.moved).
 	recheck bool
 	pair    bool
+	moved   bool
 	// registrations is the context's registrations when the request went.
 	registrations uint64
 	progress      native.ProgressReport
@@ -425,13 +427,16 @@ type tailRequest struct {
 // registration is one registration of a context: its change id, "" until its first attempt draws
 // it, which every attempt keeps, and the request id of its latest attempt, which is pending until
 // that attempt has its answer; and, for the registration that follows a challenge's report or a
-// host's answer new, the binding it acknowledges, as the challenge carried it.
+// host's answer new, the binding it acknowledges, as the challenge carried it. moved says catch-up
+// refused it registration_moved: it committed nothing, it goes no more, and a tail check sent after
+// that refusal decides the context in its place.
 type registration struct {
 	change       string
 	id           string
 	pending      bool
 	retryAt      time.Time
 	failed       error
+	moved        bool
 	acknowledges *native.ContextBinding
 }
 

@@ -35,9 +35,9 @@ import (
 //   - a registered context holds no capture of another pair than its position's, so the
 //     activation's capture lookup reads the same with or without its pair check;
 //   - no rig input is one catch-up and fan-out cannot produce: inputs that name two captured
-//     identities for one registration of a context (capture), or a registration marker stored
-//     under a restored identity where fan-out cannot store it, by the identity its registration
-//     was captured under (stored);
+//     triples (mailbox_stream_id, seq, at) for one registration of a context (capture), or a
+//     registration marker stored under a restored identity where fan-out cannot store it, by the
+//     identity its registration was captured under (stored);
 //   - no PositionFound is one the Session cannot send: the Session sends one only for a write of a
 //     context whose start read no record, until a write of that context is confirmed or meets a
 //     record (foundRecord).
@@ -72,9 +72,9 @@ type invariants struct {
 	markers map[string][]native.Frame
 	// missed, when set, is told of each activation that breaks the rule of decided.
 	missed func(activationMiss)
-	// captures is the identity each registration of a context was captured under, as the first
+	// captures is the triple each registration of a context was captured under, as the first
 	// registration or tail result that named it gave it; faults are the faults stored failed.
-	captures map[string]map[native.ContextRetirementPair]string
+	captures map[string]map[native.ContextRetirementPair]listenerwire.CatchupHeadWatermark
 	faults   map[any]bool
 	// misordered, belowBound and retripled, when set, are told of each rig input that stored and
 	// capture fail.
@@ -114,11 +114,12 @@ type boundFault struct {
 	marker, through   uint64
 }
 
-// tripleFault is a rig input of context that names other as the identity pair was captured under,
+// tripleFault is a rig input of context that names other as the triple pair was captured under,
 // where an earlier input named captured.
 type tripleFault struct {
-	context, captured, other string
-	pair                     native.ContextRetirementPair
+	context         string
+	captured, other listenerwire.CatchupHeadWatermark
+	pair            native.ContextRetirementPair
 }
 
 // foundFault is a PositionFound of write of context that the Session does not send, for why.
@@ -169,7 +170,7 @@ func newInvariants(t *testing.T, m *nativeclient.Machine, started, recorded map[
 		changes: map[string]map[uint64]bool{}, tails: map[string]tailCheck{}, registrations: map[string]registrationAttempt{}, results: map[string]int{},
 		challenges: map[string]native.ContextBinding{}, recoveries: map[string]string{}, subscribed: map[string]bool{},
 		bounds: map[string]restoreBound{}, floors: map[string]uint64{}, exempt: map[string]bool{}, markers: map[string][]native.Frame{},
-		captures: map[string]map[native.ContextRetirementPair]string{}, faults: map[any]bool{}, confirmed: map[string]string{}}
+		captures: map[string]map[native.ContextRetirementPair]listenerwire.CatchupHeadWatermark{}, faults: map[any]bool{}, confirmed: map[string]string{}}
 	for id, activated := range started {
 		if view, ok := m.View(id); ok {
 			v.floors[id], v.exempt[id] = view.MailboxSeq, activated
@@ -288,12 +289,13 @@ func (v *invariants) take(in nativeclient.Input, before map[string]contextSnapsh
 		v.marker(in)
 	case nativeclient.TailAnswer:
 		if r := in.Answer.Result; r != nil && in.Answer.Refusal == nil && in.Answer.Challenge == nil {
-			v.capture(in.Context, r.Registration.ContextRetirementPair, r.Registration.Watermark.MailboxStreamID)
+			v.capture(in.Context, r.Registration.ContextRetirementPair, r.Registration.Watermark)
 		}
 		v.tailAnswer(in, before[in.Context])
 	case nativeclient.RegistrationAnswer:
 		if r := in.Result; r != nil && in.Err == nil && in.Refusal == nil && in.Challenge == nil {
-			v.capture(in.Context, native.ContextRetirementPair{Seq: r.Commit.RegistrationSeq, Stream: r.Commit.RegistrationStream}, r.MailboxStreamID)
+			v.capture(in.Context, native.ContextRetirementPair{Seq: r.Commit.RegistrationSeq, Stream: r.Commit.RegistrationStream},
+				listenerwire.CatchupHeadWatermark{MailboxStreamID: r.MailboxStreamID, ContextWatermark: r.Commit.Watermark})
 		}
 		v.registrationAnswer(in)
 	}
@@ -325,30 +327,36 @@ func (v *invariants) marker(in nativeclient.LiveMessage) {
 	}
 }
 
-// capture takes identity as the one pair was captured under, as an input of context cid names it.
-// Catch-up fixes a registration's captured triple at its commit, and a retry, an equal
-// registration and every tail answer return that same triple, so a second identity is a rig input
-// the service cannot produce.
-func (v *invariants) capture(cid string, pair native.ContextRetirementPair, identity string) {
+// capture takes triple as the one pair was captured under, as an input of context cid names it:
+// a commit answer's mailbox_stream_id with its watermark, or a tail result registration's
+// watermark. Catch-up fixes a registration's captured triple at its commit, and a retry, an equal
+// registration and every tail answer return that same triple, so a second triple is a rig input the
+// service cannot produce.
+func (v *invariants) capture(cid string, pair native.ContextRetirementPair, triple listenerwire.CatchupHeadWatermark) {
 	v.t.Helper()
-	if pair.Seq == 0 || identity == "" {
+	if pair.Seq == 0 || triple.MailboxStreamID == "" {
 		return
 	}
 	if v.captures[cid] == nil {
-		v.captures[cid] = map[native.ContextRetirementPair]string{}
+		v.captures[cid] = map[native.ContextRetirementPair]listenerwire.CatchupHeadWatermark{}
 	}
 	was, named := v.captures[cid][pair]
 	if !named {
-		v.captures[cid][pair] = identity
+		v.captures[cid][pair] = triple
 		return
 	}
-	if was == identity {
+	if was.MailboxStreamID == triple.MailboxStreamID && was.Seq == triple.Seq && was.At.Equal(triple.At) {
 		return
 	}
-	v.fail("invariant: impossible rig input: context %s's inputs name %s and then %s as the identity registration %d/%s was captured under, whose triple catch-up fixes at its commit", cid, was, identity, pair.Seq, pair.Stream)
+	v.fail("invariant: impossible rig input: context %s's inputs name %s and then %s as the triple registration %d/%s was captured under, which catch-up fixes at its commit", cid, tripleOf(was), tripleOf(triple), pair.Seq, pair.Stream)
 	if v.retripled != nil {
-		v.retripled(tripleFault{context: cid, captured: was, other: identity, pair: pair})
+		v.retripled(tripleFault{context: cid, captured: was, other: triple, pair: pair})
 	}
+}
+
+// tripleOf writes a captured triple as (mailbox_stream_id, seq, at).
+func tripleOf(w listenerwire.CatchupHeadWatermark) string {
+	return fmt.Sprintf("(%s, %d, %s)", w.MailboxStreamID, w.Seq, w.At.Format(time.RFC3339Nano))
 }
 
 // foundRecord takes PositionFound in, and fails it where the Session cannot send it (unconfirmed in
@@ -685,10 +693,11 @@ func (v *invariants) stored(id string) {
 	}
 	for _, f := range v.markers[id] {
 		pair, ok := markerPair(f)
-		captured, known := v.captures[id][pair]
+		triple, known := v.captures[id][pair]
 		if !ok || !known {
 			continue
 		}
+		captured := triple.MailboxStreamID
 		rebuild, rebuilt := rebuilds[f.MailboxStreamID]
 		switch {
 		case bounded && f.MailboxStreamID == r.stream && captured == r.stream && f.Sequence <= r.through:

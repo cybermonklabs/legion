@@ -258,7 +258,7 @@ func TestTheWatermarkMovesToTheServiceTimeOfACompleteRead(t *testing.T) {
 		tailReq := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
 		return r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
 			RequestID: tailReq.Request.RequestID,
-			Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: seq, TailAt: serviceAt, Registration: tailRegistration(streamA, serviceAt)},
+			Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: seq, TailAt: serviceAt, Registration: r.registrationOf(r.ctx)},
 		}})
 	}
 	read := func(seq uint64, serviceAt time.Time) []nativeclient.Effect {
@@ -372,7 +372,7 @@ func TestAWatermarkMovedWhileACopysWriteWaitsIsWrittenWithOutcomeHandled(t *test
 	tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
 	effects := r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
 		RequestID: tail.Request.RequestID,
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 4, TailAt: serviceAt, Registration: tailRegistration(streamA, serviceAt)},
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 4, TailAt: serviceAt, Registration: r.registrationOf(r.ctx)},
 	}})
 	none[nativeclient.SendCatchup](t, effects)
 	none[nativeclient.WritePosition](t, effects)
@@ -590,6 +590,9 @@ func TestANewRegistrationStartsReadSeqAtZeroAndARetryOfTheSameKeepsIt(t *testing
 			reg := one[nativeclient.SendRegistration](t, r.host(one[nativeclient.ReportGap](t, effects).Ticket, nativeclient.HostApplied)).Request
 			commit := commitOf(reg, tc.registration, 40, r.now)
 			commit.RegistrationStream = tc.stream
+			if !tc.new {
+				commit.Watermark = r.registrationOf(r.ctx).Watermark.ContextWatermark
+			}
 			accountedAt := r.now.Add(-30 * time.Second)
 			effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx,
 				RequestID: reg.RequestID,

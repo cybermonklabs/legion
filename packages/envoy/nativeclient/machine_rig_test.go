@@ -137,6 +137,23 @@ func (r *rig) challengeRegistration(ctx string, req listenerwire.CatchupRegister
 		Challenge: &native.ContextChallenge{Change: req.Change, Challenge: b, GenerationSeen: seen}})
 }
 
+// movedRegistration answers registration req of context ctx as catch-up answers an acknowledged
+// registration that meets a registered context: the refusal registration_moved, with a retry
+// interval of 0. It fails unless the machine leaves that registration unsent and its retry
+// unarmed, and returns the effects, which hold the tail check that decides the context instead.
+func (r *rig) movedRegistration(ctx string, req listenerwire.CatchupRegisterRequest) []nativeclient.Effect {
+	r.t.Helper()
+	effects := r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: ctx, RequestID: req.RequestID,
+		Refusal: &native.ContextRefusal{Change: req.Change, Refused: native.ContextRefusalRegistrationMoved}})
+	none[nativeclient.SendRegistration](r.t, effects)
+	for _, a := range all[nativeclient.Arm](effects) {
+		if a.Timer == (nativeclient.Timer{Kind: nativeclient.TimerRegistration, Context: ctx}) {
+			r.t.Fatalf("registration_moved of change %s armed the registration's retry at %s, want no retry: %s", req.Change, a.At, show(effects))
+		}
+	}
+	return effects
+}
+
 // answerQuestion answers the one AskContextIsNew among effects: isNew, or err.
 func (r *rig) answerQuestion(effects []nativeclient.Effect, isNew bool, err error) []nativeclient.Effect {
 	r.t.Helper()

@@ -392,14 +392,16 @@ func TestGoVReportBeforeReplacementCase4ARestartReportsAgainAndReplacesOnce(t *t
 	}
 }
 
-// go-v-report-before-replacement, case 5: while the library holds a challenge, its host answering
-// wait, another instance of the session reports and registers the context again, so catch-up
-// answers the acknowledged registration with the registration in force; the library takes it as its
-// context's registration, sends its refused follow again against it and gives no second report. In
-// a second run the head changes, so the acknowledged registration meets a challenge with another
-// binding: the library reports again and acknowledges the new binding under another change id.
-// Catches: a library that reports on registered, and one that acknowledges a binding it did not
-// report.
+// While the library holds a challenge, its host answering wait, another instance of the session
+// reports and registers the context again, so the stand-in refuses the acknowledged
+// registration registration_moved, with a retry interval of 0, as catch-up refuses one that meets a
+// registered context. The library sends no retry of that registration: the tail check goes at once,
+// and its registered answer is taken as the context's registration; the library sends its refused
+// follow again against it and gives no second report. In a second run the head changes, so the
+// acknowledged registration meets a challenge with another binding: the library reports again and
+// acknowledges the new binding under another change id. Catches: a library that takes
+// registration_moved as a wait and sends the same registration again after its retry, one that
+// reports on registered, and one that acknowledges a binding it did not report.
 func TestGoVReportBeforeReplacementCase5AnotherInstanceOrAnotherBinding(t *testing.T) {
 	t.Parallel()
 	for _, run := range []string{"registered elsewhere", "another binding"} {
@@ -419,7 +421,18 @@ func TestGoVReportBeforeReplacementCase5AnotherInstanceOrAnotherBinding(t *testi
 			req := reg.register(t)
 			acknowledgesLive(t, req, b, change)
 			if run == "registered elsewhere" {
-				x.s.registered(t, reg, "0f0e0d0c0b0a09080706050403020100", x.pair, 0, time.Time{})
+				armed := x.clock.Armed()
+				retry := x.clock.Now().Add(sessionPeriods.Heartbeat)
+				x.s.refuse(t, reg, native.ContextRefusalRegistrationMoved, 0)
+				x.until("the tail check after registration_moved, or the registration's retry armed", func() bool {
+					return x.s.untaken(listenerwire.CatchupVerbTail) > 0 || slices.ContainsFunc(x.clock.Armed(), func(at time.Time) bool {
+						return !slices.ContainsFunc(armed, at.Equal) && !at.Before(retry)
+					})
+				})
+				if x.s.untaken(listenerwire.CatchupVerbTail) == 0 {
+					t.Fatalf("after registration_moved the session armed a retry at %v and sent no tail check, want the tail check at once and no retry of change %s", x.clock.Armed(), req.Change)
+				}
+				x.s.tailRegistered(t, x.s.next(t, listenerwire.CatchupVerbTail), x.pair, 0, time.Time{})
 				again := x.s.next(t, listenerwire.CatchupVerbFollow)
 				if again.change(t) != change {
 					t.Fatalf("the follow went again under change %s, want %s", again.change(t), change)
@@ -427,6 +440,9 @@ func TestGoVReportBeforeReplacementCase5AnotherInstanceOrAnotherBinding(t *testi
 				x.s.commit(t, again, 40, x.pair)
 				if err := x.topicDone("the follow", done); err != nil {
 					t.Fatalf("Follow: %v", err)
+				}
+				if n := x.s.untaken(listenerwire.CatchupVerbRegister); n != 0 {
+					t.Fatalf("the session sent %d more registrations after registration_moved of change %s, want none", n, req.Change)
 				}
 				x.reportedOnce(t, b, nativeclient.GapContextRetired, heldIssueHints, req.Change)
 				return

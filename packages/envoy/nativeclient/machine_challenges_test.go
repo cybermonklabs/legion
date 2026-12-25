@@ -347,13 +347,14 @@ func TestTheAcknowledgedRegistrationWaitsForSuccessAndKeepsItsChangeID(t *testin
 	}
 }
 
-// go-v-report-before-replacement, case 5, at the machine: the acknowledged registration that meets a
-// challenge with another binding reports again, keyed by the new binding, and acknowledges the new
-// binding under another new change id; one answered registered by another instance's registration
-// in force is taken as the context's registration, with no second report and no new registration
-// state written, as is a registration equal to the one in force answered with its change id (case
-// 8). Catches: a machine that acknowledges a binding it did not report, one that reports on
-// registered, and one that takes an equal registration's answer as a refusal or a new registration.
+// The acknowledged registration that meets a challenge with another binding reports again, keyed by
+// the new binding, and acknowledges the new binding under another new change id. One refused
+// registration_moved, because another instance's registration is in force, is not sent again: the
+// tail check goes at once, and its registered answer is taken as the context's registration, with
+// no second report and no new registration state written; its challenge with another binding is
+// reported and acknowledged as any challenge is. Catches: a machine that acknowledges a binding it
+// did not report, one that reports on registered, and one that takes registration_moved as a wait
+// and sends the same registration again.
 func TestAnAcknowledgedRegistrationReportsAnotherBindingAndTakesRegisteredAsIs(t *testing.T) {
 	t.Parallel()
 	t.Run("another binding", func(t *testing.T) {
@@ -376,12 +377,8 @@ func TestAnAcknowledgedRegistrationReportsAnotherBindingAndTakesRegisteredAsIs(t
 		t.Parallel()
 		r, _, g := challengedRig(t, native.ContextChallengeUnknown)
 		ack := one[nativeclient.SendRegistration](t, r.host(g.Ticket, nativeclient.HostApplied)).Request
-		inForce := native.ContextCommitAnswer{
-			Change: "0f0e0d0c0b0a09080706050403020100", Seq: registrationSeq, RegistrationSeq: registrationSeq, RegistrationStream: registrationStream,
-			Watermark: native.ContextWatermark{Seq: 3, At: t0},
-		}
-		effects := r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, RequestID: ack.RequestID,
-			Result: &listenerwire.CatchupRegisterResult{Commit: inForce, MailboxStreamID: streamA, AccountedSeq: 3, AccountedAt: t0}})
+		tail := one[nativeclient.SendTail](t, r.movedRegistration(r.ctx, ack)).Request.RequestID
+		effects := r.tailOK(tail, streamA, 3)
 		none[nativeclient.ReportGap](t, effects)
 		none[nativeclient.WritePosition](t, effects)
 		none[nativeclient.SendRegistration](t, effects)
@@ -389,6 +386,61 @@ func TestAnAcknowledgedRegistrationReportsAnotherBindingAndTakesRegisteredAsIs(t
 			t.Fatalf("view %+v, want the registration in force at the position, read_seq 3 kept", v)
 		}
 	})
+	t.Run("registered in force, then another binding", func(t *testing.T) {
+		t.Parallel()
+		r, _, g := challengedRig(t, native.ContextChallengeRetired)
+		ack := one[nativeclient.SendRegistration](t, r.host(g.Ticket, nativeclient.HostApplied)).Request
+		tail := one[nativeclient.SendTail](t, r.movedRegistration(r.ctx, ack)).Request.RequestID
+		b2 := bindingOf(t, r.ctx, native.ContextChallengeUnknown, digestOf([]byte(`{"lost":"loss-2"}`)), r.now)
+		effects := r.challengeTail(r.ctx, tail, b2)
+		none[nativeclient.SendRegistration](t, effects)
+		g2 := one[nativeclient.ReportGap](t, effects)
+		if g2.Gap.RecordKey != recordKeyOf(t, b2) || g2.Gap.Kind != nativeclient.GapContextUnknown {
+			t.Fatalf("the second report %+v, want context_unknown under the new binding's key", g2.Gap)
+		}
+		ack2 := one[nativeclient.SendRegistration](t, r.host(g2.Ticket, nativeclient.HostApplied)).Request
+		if ack2.Change == ack.Change || ack2.Acknowledges == nil || !reflect.DeepEqual(*ack2.Acknowledges, b2) {
+			t.Fatalf("registration %+v after %+v, want the new binding acknowledged under another change id", ack2, ack)
+		}
+	})
+}
+
+// A tail check that a frame of another identity started while the acknowledged registration was
+// out went before catch-up refused that registration registration_moved, so it may have read the
+// head before the registration now in force: its challenge of the state the context reported, and
+// its registered answer, each send the check again, and that check's registered answer is taken as
+// the context's registration, with no second report and no registration sent. Catches: a machine
+// that takes the earlier check's challenge as the one it reported and then waits for nothing, and
+// one that takes a registered answer read before the refusal.
+func TestATailCheckSentBeforeRegistrationMovedGoesAgain(t *testing.T) {
+	t.Parallel()
+	for _, answer := range []string{"the reported challenge", "registered"} {
+		t.Run(answer, func(t *testing.T) {
+			t.Parallel()
+			r, b, g := challengedRig(t, native.ContextChallengeUnknown)
+			ack := one[nativeclient.SendRegistration](t, r.host(g.Ticket, nativeclient.HostApplied)).Request
+			early := one[nativeclient.SendTail](t, r.live(r.liveCopyOf(streamB, 5, 0))).Request.RequestID
+			none[nativeclient.SendTail](t, r.movedRegistration(r.ctx, ack))
+			var effects []nativeclient.Effect
+			if answer == "registered" {
+				effects = r.tailOK(early, streamA, 3)
+			} else {
+				effects = r.challengeTail(r.ctx, early, b)
+			}
+			none[nativeclient.ReportGap](t, effects)
+			none[nativeclient.SendRegistration](t, effects)
+			if v := r.view(); v.Registered {
+				t.Fatalf("view %+v after the answer of the check sent before registration_moved, want no registration taken from it", v)
+			}
+			again := one[nativeclient.SendTail](t, effects).Request.RequestID
+			effects = r.tailOK(again, streamA, 3)
+			none[nativeclient.ReportGap](t, effects)
+			none[nativeclient.SendRegistration](t, effects)
+			if v := r.view(); !v.Registered || v.RegistrationSeq != registrationSeq || v.ReadSeq != 3 {
+				t.Fatalf("view %+v, want the registration in force the later check named, read_seq 3 kept", v)
+			}
+		})
+	}
 }
 
 // go-v-report-before-replacement, at the session's end: a challenge taken at the end asks nothing,

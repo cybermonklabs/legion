@@ -193,14 +193,15 @@ func TestATailAnswerOfAnotherPairKeepsThePositionsCapture(t *testing.T) {
 
 // A context starts unactivated under streamB, the identity a restore made, at (0, 0) of
 // registrationSeq's pair, which committed under streamB after the restore. Its connect tail check
-// meets a lost head before it names any triple; the host applies the report, and the registration
-// that acknowledges the head is answered with the registration in force: the same pair, under that
-// registration's change id and its triple, captured under streamB. The tail check the admission
-// sends names restored_through 10 and a later registration of another pair, which another instance
-// of the session committed, so it tells nothing of the position's registration. The answer's
-// capture under streamB decides, and the rebuild_complete marker at 12 activates nothing. Catches:
-// a same-pair admission that takes no capture from its answer, so the rebuild_complete marker at
-// 12 activates and the sibling's copy at 13 is dropped as not in the view.
+// meets a lost head before it names any triple; the host applies the report, and catch-up refuses
+// the registration that acknowledges the head registration_moved, the registration in force being
+// registered at that same pair. The tail check the refusal sends at once names streamB,
+// restored_through 10 and that registration in force, under its change id and its triple, captured
+// under streamB, and the context takes it as its registration. That capture decides, and the
+// rebuild_complete marker at 12 activates nothing. Catches: a same-pair registration taken from
+// the tail check that drops the capture it names, so the rebuild_complete marker at 12 activates
+// and the sibling's copy at 13 is dropped as not in the view; and one that takes
+// registration_moved as a wait.
 func TestASamePairRegistrationTakesTheCaptureItsAnswerNames(t *testing.T) {
 	t.Parallel()
 	r := restoredStart(t)
@@ -208,17 +209,9 @@ func TestASamePairRegistrationTakesTheCaptureItsAnswerNames(t *testing.T) {
 	head := bindingOf(t, r.ctx, native.ContextChallengeUnknown, lostState, r.now)
 	report := oneAt[nativeclient.ReportGap](t, "the report of the lost head", r.challengeTail(r.ctx, r.subscribe(), head))
 	reg := oneAt[nativeclient.SendRegistration](t, "the registration that acknowledges the lost head", r.host(report.Ticket, nativeclient.HostApplied)).Request
-	equal := r.registrationOf(r.ctx)
-	commit := commitOf(reg, registrationSeq, equal.Watermark.Seq, equal.Watermark.At)
-	commit.Change = equal.Change
-	check := oneAt[nativeclient.SendTail](t, "the tail check of the admission", r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, RequestID: reg.RequestID,
-		Result: &listenerwire.CatchupRegisterResult{Commit: commit, MailboxStreamID: equal.Watermark.MailboxStreamID}})).Request.RequestID
+	moved := oneAt[nativeclient.SendTail](t, "the tail check registration_moved sends", r.movedRegistration(r.ctx, reg)).Request.RequestID
 	through := uint64(10)
-	later := tailRegistrationOf(native.ContextRetirementPair{Seq: 9, Stream: registrationStream}, streamB, r.now)
-	read := oneAt[nativeclient.SendCatchup](t, "the read the admission starts", r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
-		RequestID: check,
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamB, TailSeq: 12, TailAt: r.now, Registration: later},
-	}, RestoredThrough: &through})).Request.RequestID
+	read := oneAt[nativeclient.SendCatchup](t, "the read the admission starts", r.tailRestored(moved, streamB, 12, &through)).Request.RequestID
 	r.readPastTheRebuildToItsMarker(read, registrationSeq)
 }
 

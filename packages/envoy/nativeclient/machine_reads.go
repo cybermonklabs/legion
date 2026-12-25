@@ -32,7 +32,7 @@ func (m *Machine) sendTail(c *contextState, now time.Time, purpose tailPurpose) 
 		c.tail = nil
 		return
 	}
-	c.tail = &tailRequest{id: m.newRequestID(), sentAt: c.arrivals, purpose: purpose, pending: true, recheck: c.recheckOwed, pair: c.pairMarker != nil, registrations: c.registrations, progress: slices.Clone(c.inherited.progress)}
+	c.tail = &tailRequest{id: m.newRequestID(), sentAt: c.arrivals, purpose: purpose, pending: true, recheck: c.recheckOwed, pair: c.pairMarker != nil, moved: c.reg != nil && c.reg.moved, registrations: c.registrations, progress: slices.Clone(c.inherited.progress)}
 	m.emit(SendTail{Context: c.id, Request: listenerwire.CatchupTailRequest{RequestID: c.tail.id, Progress: tailProgress(c.tail.progress)}})
 	m.arm(c, TimerTail, now.Add(m.periods.CatchupAnswer))
 }
@@ -49,7 +49,9 @@ func (m *Machine) heartbeat(c *contextState, now time.Time) {
 // tailAnswer takes a tail request's answer, whose restored_through, for a new mailbox identity,
 // is restored (nil for none). The registration in force it names, where that is the position's
 // pair, gives the activation the identity that registration was captured under: a restart learns
-// it from the tail alone.
+// it from the tail alone. A registration refused registration_moved takes the registration in force
+// a request sent after that refusal names as its answer (inForce), and one sent before it is
+// followed by another check.
 func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.CatchupTailAnswer, restored *uint64) {
 	t := c.tail
 	if t == nil || !t.pending || ans.RequestID != t.id {
@@ -85,6 +87,13 @@ func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.Ca
 	} else if c.recheckOwed {
 		m.sendTail(c, now, tailRecheck)
 	}
+	if g := c.reg; g != nil && g.moved {
+		if t.moved {
+			m.takeRegistration(c, inForce(r.Registration))
+		} else if c.tail == nil {
+			m.sendTail(c, now, tailRecheck)
+		}
+	}
 	if t.pair && c.pairMarker != nil {
 		m.pairAnswered(c, r.Registration)
 	}
@@ -109,12 +118,13 @@ func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.Ca
 }
 
 // tailChallenged takes a tail check's challenge. A request sent before a registration result the
-// context took, as the check that goes with a registration is, can read the context's head before
-// that registration's record lands and be answered after it: in a running session its challenge
-// binds a state that registration replaced, so the check goes again. At the session's end no check
-// goes again, so the challenge is taken as it stands.
+// context took, as the check that goes with a registration is, or before catch-up refused the
+// registration registration_moved, can read the context's head before another registration's
+// record lands and be answered after it: in a running session its challenge binds a state that
+// registration replaced, so the check goes again. At the session's end no check goes again, so the
+// challenge is taken as it stands.
 func (m *Machine) tailChallenged(c *contextState, now time.Time, t *tailRequest, ch native.ContextChallenge) {
-	if t.registrations != c.registrations && !m.ending {
+	if (t.registrations != c.registrations || c.reg != nil && c.reg.moved && !t.moved) && !m.ending {
 		m.sendTail(c, now, t.purpose)
 		return
 	}
@@ -306,7 +316,7 @@ func (m *Machine) register(c *contextState, now time.Time) {
 		}
 	}
 	g := c.reg
-	if g.failed != nil || now.Before(g.retryAt) {
+	if g.failed != nil || g.moved || now.Before(g.retryAt) {
 		return
 	}
 	g.pending = false
@@ -355,8 +365,11 @@ func (m *Machine) changeID(c *contextState, drawn string) (string, bool) {
 // registrationAnswer takes a registration's answer. A result is the registration in force, also
 // one that names the change id of an equal registration in force in place of this one's, which
 // committed nothing; a challenge, which a retry of a committed registration can get too once the
-// context classifies otherwise, is taken as a tail check's is; a refusal that asks again sends
-// the same registration after its interval.
+// context classifies otherwise, is taken as a tail check's is; registration_moved, catch-up's
+// refusal of an acknowledged registration that meets a registered context, ends the registration's
+// attempts and sends the tail check at once, whose registered answer is the registration in force
+// and whose challenge is taken as any is (tailAnswer); any other refusal that asks again sends the
+// same registration after its interval.
 func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans RegistrationAnswer) {
 	g := c.reg
 	if g == nil || !g.pending || ans.RequestID != g.id {
@@ -378,6 +391,14 @@ func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans Registr
 		m.arm(c, TimerRegistration, now.Add(m.refusalWait(c, nil)))
 		return
 	}
+	if ref := ans.Refusal; ref != nil && ref.Refused == native.ContextRefusalRegistrationMoved {
+		m.count(c, CountRefusal, ref.Refused)
+		g.moved = true
+		if c.tail == nil {
+			m.sendTail(c, now, tailRecheck)
+		}
+		return
+	}
 	ref, r := contextRefusal(ans.Refusal), ans.Result
 	if ref != nil || r == nil {
 		// transfer_pending and unavailable ask for the same registration again after their
@@ -386,12 +407,33 @@ func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans Registr
 		m.arm(c, TimerRegistration, g.retryAt)
 		return
 	}
+	m.takeRegistration(c, r)
+}
+
+// takeRegistration takes r, the registration in force, as the answer of the context's
+// registration, which the context admits once it is idle (admit).
+func (m *Machine) takeRegistration(c *contextState, r *listenerwire.CatchupRegisterResult) {
 	c.reg = nil
 	c.registrations++
 	// The commit answer's watermark is the pair the service captured just before the
 	// registration's record: its time is a service time.
 	m.seeServiceTime(c, r.Commit.Watermark.At)
 	c.notices = append(c.notices, notice{kind: noticeRegistered, reg: r})
+}
+
+// inForce is the registration in force that a tail check names, as catch-up answers a
+// registration equal to it: under its change id, with its resolved pair, its captured triple and
+// its first watermark.
+func inForce(reg listenerwire.CatchupTailRegistration) *listenerwire.CatchupRegisterResult {
+	return &listenerwire.CatchupRegisterResult{
+		Commit: native.ContextCommitAnswer{
+			Change: reg.Change, Seq: reg.Seq, RegistrationSeq: reg.Seq, RegistrationStream: reg.Stream,
+			Watermark: reg.Watermark.ContextWatermark,
+		},
+		MailboxStreamID: reg.Watermark.MailboxStreamID,
+		AccountedSeq:    reg.AccountedSeq,
+		AccountedAt:     reg.AccountedAt,
+	}
 }
 
 // admit takes a registration in force, as its commit answer names it: registration_seq and
