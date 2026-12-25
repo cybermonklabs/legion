@@ -21,8 +21,8 @@ const (
 )
 
 // SizingVersions is how many versions document of a sizing fixture of documents documents is
-// written in: the first three fifths in 7 and the rest in 8, which over 300 documents is 180 in 7
-// and 120 in 8, 7.40 a document, as production's 7.40.
+// written in: the first three fifths in 7 and the rest in 8, which over 100 documents is 60 in 7
+// and 40 in 8, 7.40 a document, as production's 7.40.
 func SizingVersions(document, documents int) int {
 	if document < documents*3/5 {
 		return 7

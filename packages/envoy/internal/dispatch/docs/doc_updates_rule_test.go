@@ -158,61 +158,35 @@ func requireRowsAsWritten(t *testing.T, got, want []updateRow) {
 	}
 }
 
-const productionDocUpdatesRowsPerDocument = 63178.0 / 63029
+const (
+	productionDocUpdatesRowsPerDocument = 63178.0 / 63029
+	docUpdatesWrittenEvery              = 25
+)
 
 // The size of doc_updates a row and a document, on a fixture of production's mix: the rule test
 // above keeps four rows a document. 1,000 documents with the markdown of the block-text fixture
-// (blocktexttest.SizingDocument), each written through the service's Yjs path in production's
-// versions a document (blocktexttest.SizingVersions) and compacted to one folded row; then 2 of
-// them, the first and the middle one, get 1 and 2 rows younger than compactTail, as production's
-// 121 documents of 63,029 owed a compaction. The fixture's rows a document must be within 1 % of
-// production's 1.0024, and the table's bytes a row and a document are recorded through
-// storetest.TableSizes. The restore storetest.Restore makes of the database holds the same rows.
+// (blocktexttest.SizingDocument), in production's versions a document
+// (blocktexttest.SizingVersions), each holding one folded row: every 25th document, 40 in all, is
+// written through the service's Yjs path and compacted, and each other one holds a copy of the
+// folded row of the written document before it, which has its count of versions, so every row of
+// the fixture is a row the service wrote (TestACopiedDocUpdatesFixtureMeasuresAsAWrittenOne holds
+// such a fixture to one the service wrote whole). Then 2 written documents, the first and the
+// middle one, get 1 and 2 rows younger than compactTail, as production's 121 documents of 63,029
+// owed a compaction. The fixture's rows a document must be within 1 % of production's 1.0024, and
+// the table's bytes a row and a document are recorded through storetest.TableSizes. The restore
+// storetest.Restore makes of the database holds the same rows.
 func TestTheDocUpdatesFixtureIsShapedLikeProductions(t *testing.T) {
 	t.Parallel()
 	const documents = 1000
 	sizes := storetest.TableSizes(t, storetest.FixtureDocUpdates)
 	database := storetest.Open(t)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
-	versioned := NewPgVersioned(database)
-	actor := model.Actor{Kind: "user", ID: "alice"}
-	link := func(document int) func(slot int) string {
-		return func(slot int) string {
-			other := (document + 1 + slot) % documents
-			return fmt.Sprintf("dispatch://DOC-%d/artifact/sizing-%04d#b-%08x-0000-4000-8000-%012x", 1+other%10, other, other, slot)
-		}
-	}
-	write := func(document int, artifactID string, version int) {
-		if _, err := joinedReplaceText(service, artifactID, blocktexttest.SizingDocument(document, version, link(document)), actor); err != nil {
-			t.Fatalf("write version %d of document %d: %v", version, document, err)
-		}
-	}
 	started := time.Now()
-	ids := make([]string, documents)
-	for document := range documents {
-		artifactID := createIssueDocument(t, database, 1+document%10, blocktexttest.SizingDocument(document, 1, link(document)))
-		ids[document] = artifactID
-		versions := blocktexttest.SizingVersions(document, documents)
-		for version := 2; version <= versions; version++ {
-			write(document, artifactID, version)
-		}
-		evictRoomLoadRoom(t, service, artifactID)
-		ageUpdatesThrough(t, database, artifactID, everyVersion, time.Hour)
-		compactUnderTail(t, versioned, artifactID)
-		if rows := storedUpdateCount(t, database, artifactID); rows != 1 {
-			t.Fatalf("document %d holds %d rows after its compaction, want one folded row", document, rows)
-		}
-	}
+	fixture := newDocUpdatesFixture(t, database, documents, docUpdatesWrittenEvery)
 	for young, document := range []int{0, documents / 2} {
 		for extra := range young + 1 {
-			write(document, ids[document], blocktexttest.SizingVersions(document, documents)+1+extra)
+			fixture.write(document, blocktexttest.SizingVersions(document, documents)+1+extra)
 		}
-		evictRoomLoadRoom(t, service, ids[document])
+		evictRoomLoadRoom(t, fixture.service, fixture.ids[document])
 	}
 	var rows, owing, databaseBytes int64
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -239,4 +213,134 @@ func TestTheDocUpdatesFixtureIsShapedLikeProductions(t *testing.T) {
 		t.Fatalf("the restore holds %d doc_updates rows, want the source's %d", restoredRows, rows)
 	}
 	storetest.LogTableSize(t, storetest.FixtureDocUpdates+"-restored", "doc_updates", storetest.ItemDocument, restoredRows, documents, restoredBytes)
+}
+
+// A doc_updates fixture whose documents hold copies of the folded rows of documents the service
+// wrote (docUpdatesFixture), as TestTheDocUpdatesFixtureIsShapedLikeProductions builds it, measures
+// as one the service wrote whole: of 50 documents, every 5th is written in the copied fixture and
+// each one in the written fixture. Both hold one folded row a document, and the bytes their rows
+// store (pg_column_size) are within 10 % of each other.
+func TestACopiedDocUpdatesFixtureMeasuresAsAWrittenOne(t *testing.T) {
+	t.Parallel()
+	const documents = 50
+	read := func(name string, every int) (rows, stored int64) {
+		database := storetest.Open(t)
+		newDocUpdatesFixture(t, database, documents, every)
+		if err := database.Pool.QueryRow(context.Background(), `
+			select count(*), coalesce(sum(pg_column_size(update)), 0) from doc_updates
+		`).Scan(&rows, &stored); err != nil {
+			t.Fatalf("measure the %s fixture: %v", name, err)
+		}
+		t.Logf("the %s fixture of %d documents holds %d rows, %d stored bytes, %.0f a row", name, documents, rows, stored, float64(stored)/float64(rows))
+		return rows, stored
+	}
+	writtenRows, writtenBytes := read("written", 1)
+	copiedRows, copiedBytes := read("copied", 5)
+	if writtenRows != documents || copiedRows != documents {
+		t.Fatalf("the written fixture holds %d rows and the copied one %d, want one a document, %d", writtenRows, copiedRows, documents)
+	}
+	if ratio := float64(copiedBytes) / float64(writtenBytes); math.Abs(ratio-1) > 0.10 {
+		t.Errorf("the copied fixture's rows store %d bytes and the written fixture's %d, %.3f times as many, want within 10 %%", copiedBytes, writtenBytes, ratio)
+	}
+}
+
+type docUpdatesFixture struct {
+	t         *testing.T
+	service   *Service
+	documents int
+	ids       []string
+}
+
+func newDocUpdatesFixture(t *testing.T, database *store.Store, documents, every int) *docUpdatesFixture {
+	t.Helper()
+	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
+	testcleanup.Add(t, func() {
+		if err := service.Shutdown(context.Background()); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+	f := &docUpdatesFixture{t: t, service: service, documents: documents, ids: make([]string, documents)}
+	versioned := NewPgVersioned(database)
+	for document := 0; document < documents; document += every {
+		artifactID := createIssueDocument(t, database, 1+document%10, blocktexttest.SizingDocument(document, 1, f.link(document)))
+		f.ids[document] = artifactID
+		for version := 2; version <= blocktexttest.SizingVersions(document, documents); version++ {
+			f.write(document, version)
+		}
+		evictRoomLoadRoom(t, service, artifactID)
+		ageUpdatesThrough(t, database, artifactID, everyVersion, time.Hour)
+		compactUnderTail(t, versioned, artifactID)
+		if rows := storedUpdateCount(t, database, artifactID); rows != 1 {
+			t.Fatalf("document %d holds %d rows after its compaction, want one folded row", document, rows)
+		}
+	}
+	var copies []int64
+	var sources []string
+	for document := range documents {
+		source := document - document%every
+		if source == document {
+			continue
+		}
+		if blocktexttest.SizingVersions(source, documents) != blocktexttest.SizingVersions(document, documents) {
+			t.Fatalf("document %d is written in %d versions, and document %d, whose folded row it would copy, in %d",
+				document, blocktexttest.SizingVersions(document, documents), source, blocktexttest.SizingVersions(source, documents))
+		}
+		copies, sources = append(copies, int64(document)), append(sources, f.ids[source])
+	}
+	if len(copies) == 0 {
+		return f
+	}
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the copies of the folded rows: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select distinct 'DOC-' || (1 + document % 10), 'DOC', 1 + document % 10, 'Document', '{"kind":"user","id":"alice"}'::jsonb, 'U'
+		from unnest($1::bigint[]) as c(document)
+		on conflict (key) do nothing
+	`, copies); err != nil {
+		t.Fatalf("create the copies' issues: %v", err)
+	}
+	tag, err := tx.Exec(ctx, `
+		with copies as (
+			select document, source from unnest($1::bigint[], $2::uuid[]) as c(document, source)
+		), made as (
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			select 'DOC-' || (1 + document % 10), 'DOC', 'sizing-copy-' || document, 'document.md', 'doc', false, '{"kind":"user","id":"alice"}'::jsonb
+			from copies
+			returning id, slug
+		)
+		insert into doc_updates (artifact_id, version, update, created_at, content_changed)
+		select made.id, u.version, u.update, u.created_at, u.content_changed
+		from copies
+		join made on made.slug = 'sizing-copy-' || copies.document
+		join doc_updates u on u.artifact_id = copies.source
+	`, copies, sources)
+	if err != nil {
+		t.Fatalf("copy the folded rows: %v", err)
+	}
+	if tag.RowsAffected() != int64(len(copies)) {
+		t.Fatalf("the copy wrote %d folded rows, want one for each of %d documents", tag.RowsAffected(), len(copies))
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the copies of the folded rows: %v", err)
+	}
+	return f
+}
+
+func (f *docUpdatesFixture) link(document int) func(slot int) string {
+	return func(slot int) string {
+		other := (document + 1 + slot) % f.documents
+		return fmt.Sprintf("dispatch://DOC-%d/artifact/sizing-%04d#b-%08x-0000-4000-8000-%012x", 1+other%10, other, other, slot)
+	}
+}
+
+func (f *docUpdatesFixture) write(document, version int) {
+	f.t.Helper()
+	if _, err := joinedReplaceText(f.service, f.ids[document], blocktexttest.SizingDocument(document, version, f.link(document)), model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		f.t.Fatalf("write version %d of document %d: %v", version, document, err)
+	}
 }

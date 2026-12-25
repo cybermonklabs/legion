@@ -34,7 +34,7 @@ import (
 )
 
 var blockTextsLoseHistory = flag.Bool("block-texts-lose-history", false,
-	"delete from the subject, after the contract migrations, the spans row of one past version of one block, which TestEachBlockTextReadAnswersAsBeforeTheRule must then fail naming")
+	"delete from the subject, after the contract migrations, the spans row of one past version of one block, which each TestEachBlockTextReadAnswersAsBeforeTheRule… test must then fail naming")
 
 var historyReader = model.Actor{Kind: "user", ID: "alice"}
 
@@ -45,19 +45,20 @@ var historyViewer = refs.Viewer{Human: true, Projects: model.Viewer{All: true}, 
 const historyCopyTicks = 100
 
 // The block-text history's readers in refs answer after the block-text rule as main's statements
-// answer the same history before it. Two databases are built by the
-// same steps, each its own storetest.Open database, neither cloned from the other: the block-text
-// fixture (blocktexttest.History) and two hand-made documents, the prefixed one, whose block ids
-// are short ids, and the respelled one, whose first version another renderer spelled; the history
-// in main's shape (refstest.AsMainLeavesThem); a later version this build writes; and the part_of
-// of every block in the store, where the block index places it (placeBlocks). The oracle stops
-// there and is read only through main's statements, frozen at e4cb76f8
-// (refstest.MainE4cb76f8*), and at 410f5341 for RecordedBlockTextAt, which main added later
-// (refstest.Main410f5341RecordedBlockTextAt), over document_block_texts. The subject runs the copy to its end, the
-// copy arm alone (docs.Service.CopyBlockTextsToTheEndForTest), and takes the contract migrations,
-// C1 and C2 (refstest.ApplyContract), so the spans alone serve its reads, through this build's
-// readers. Every row reads every block of every document at every version, and the version past
-// the last, and compares each whole answer, every field, with the oracle's:
+// answer the same history before it. The oracle is a clone of one template of the test binary
+// (builtHistory), which these steps wrote once: the block-text fixture (blocktexttest.History) and
+// two hand-made documents, the prefixed one, whose block ids are short ids, and the respelled one,
+// whose first version another renderer spelled; the history in main's shape
+// (refstest.AsMainLeavesThem); a later version this build writes; and the part_of of every block in
+// the store, where the block index places it (placeBlocks). The oracle stops there and is read only
+// through main's statements, frozen at e4cb76f8 (refstest.MainE4cb76f8*), and at 410f5341 for
+// RecordedBlockTextAt, which main added later (refstest.Main410f5341RecordedBlockTextAt), over
+// document_block_texts. The subject is a clone of a second template, which copies the first
+// (contractedHistory), runs the copy to its end, the copy arm alone
+// (docs.Service.CopyBlockTextsToTheEndForTest), and takes the contract migrations, C1 and C2
+// (refstest.ApplyContract), so the spans alone serve its reads, through this build's readers. Every
+// row reads every block of every document at every version, and the version past the last, and
+// compares each whole answer, every field, with the oracle's:
 //
 //   - BlockTextAt: Exists, Indexed, Earliest, Text and RemovedVersion;
 //   - CurrentBlockText;
@@ -71,73 +72,90 @@ const historyCopyTicks = 100
 //     second version deletes a block that its fourth restores;
 //   - BlockTexts, OutermostContainers, and OutermostContainerAt at each version.
 //
-// The phases are: after the contract migrations on the subject; a restore of the subject
-// (storetest.Restore, pg_dump into pg_restore); and a later edit of a fixture document written to
-// both, which the subject writes to the spans alone, after C2.
+// Each of three databases is held to the oracle by a test of its own: this one, the subject after
+// the contract migrations; TestEachBlockTextReadAnswersAsBeforeTheRuleFromARestore, a restore of
+// the subject (storetest.Restore, pg_dump into pg_restore); and
+// TestEachBlockTextReadAnswersAsBeforeTheRuleAfterALaterEdit, the subject after a later edit of a
+// fixture document written to both, which the subject writes to the spans alone, after C2.
 //
 // KeepRespelled's kept candidates are compared with this build's KeepRespelled on the oracle,
 // since main's is Go and not a statement: the statement it reads the block history by is
 // RecordedBlockTexts' row, held to main's.
 //
 // Negative control: -block-texts-lose-history deletes one past text from the subject after C2,
-// and the BlockTextAt row fails in the first phase, naming the block and the version.
+// and the BlockTextAt row of each test fails, naming the block and the version.
 func TestEachBlockTextReadAnswersAsBeforeTheRule(t *testing.T) {
 	t.Parallel()
+	h := contractedHistory(t)
+	requireReadsAsTheOracle(t, "after the contract migrations", h.oracle, h.subject)
+}
+
+func TestEachBlockTextReadAnswersAsBeforeTheRuleFromARestore(t *testing.T) {
+	t.Parallel()
+	h := contractedHistory(t)
+	requireReadsAsTheOracle(t, "from a restore of the subject", h.oracle, storetest.Restore(t, h.subject))
+}
+
+func TestEachBlockTextReadAnswersAsBeforeTheRuleAfterALaterEdit(t *testing.T) {
+	t.Parallel()
+	h := contractedHistory(t)
+	writeLaterEdit(t, h.oracle, h.oracleFixture)
+	writeLaterEdit(t, h.subject, h.subjectFixture)
+	requireReadsAsTheOracle(t, "after a later edit, written to the spans alone", h.oracle, h.subject)
+}
+
+type historyPair struct {
+	oracle, subject               *store.Store
+	oracleFixture, subjectFixture *blocktexttest.Fixture
+}
+
+const contractedHistoryTemplate = "the built history, its block texts copied and the contract migrations applied"
+
+func contractedHistory(t *testing.T) historyPair {
+	t.Helper()
+	var h historyPair
+	h.oracle, h.oracleFixture = builtHistory(t)
+	built := builtHistoryFilled(t)
+	h.subject = storetest.OpenFilled(t, storetest.Filled{Key: contractedHistoryTemplate, From: &built, Fill: func(ctx context.Context, database *store.Store) error {
+		service := docs.New(docs.Deps{Store: database, Origins: historyOrigins})
+		copied := service.CopyBlockTextsToTheEndForTest(ctx, historyCopyTicks)
+		if err := errors.Join(copied, service.Shutdown(ctx)); err != nil {
+			return fmt.Errorf("copy the block texts: %w", err)
+		}
+		refstest.ApplyContract(t, database.Pool)
+		if *blockTextsLoseHistory {
+			loseAPastText(t, database)
+		}
+		return nil
+	}})
+	h.subjectFixture = historyBuilt.On(h.subject)
+	return h
+}
+
+func requireReadsAsTheOracle(t *testing.T, phase string, oracle, database *store.Store) {
+	t.Helper()
 	ctx := context.Background()
-	oracle, subject := storetest.Open(t), storetest.Open(t)
-	oracleFixture, subjectFixture := buildHistory(t, oracle), buildHistory(t, subject)
-
-	service := docs.New(docs.Deps{Store: subject, Origins: historyOrigins})
-	defer func() {
-		if err := service.Shutdown(ctx); err != nil {
-			t.Errorf("shut the subject's document service down: %v", err)
-		}
-	}()
-	if err := service.CopyBlockTextsToTheEndForTest(ctx, historyCopyTicks); err != nil {
-		t.Fatalf("copy the subject's block texts: %v", err)
-	}
-	refstest.ApplyContract(t, subject.Pool)
-	if *blockTextsLoseHistory {
-		loseAPastText(t, subject)
-	}
-
-	rows := blockHistoryRows()
-	for _, phase := range []struct {
-		name     string
-		database func() *store.Store
-	}{
-		{"after the contract migrations", func() *store.Store { return subject }},
-		{"from a restore of the subject", func() *store.Store { return storetest.Restore(t, subject) }},
-		{"after a later edit, written to the spans alone", func() *store.Store {
-			writeLaterEdit(t, oracle, oracleFixture)
-			writeLaterEdit(t, subject, subjectFixture)
-			return subject
-		}},
-	} {
-		database := phase.database()
-		cases := rowCases()
-		differ := map[string]int{}
-		for _, d := range readDocuments(t, oracle) {
-			for _, row := range rows {
-				want, err := row.oracle(ctx, oracle, []readDocument{d})
-				if err != nil {
-					t.Fatalf("%s: %s of %s through main's statement on the oracle: %v", phase.name, row.name, d.slug, err)
-				}
-				cases.see(row.name, want)
-				got, err := row.subject(ctx, database, []readDocument{d})
-				if err != nil {
-					t.Fatalf("%s: %s of %s on the subject: %v", phase.name, row.name, d.slug, err)
-				}
-				differ[row.name] += requireSameAnswers(t, phase.name, row.name, got, want, differ[row.name])
-			}
-		}
+	rows, cases, differ := blockHistoryRows(), rowCases(), map[string]int{}
+	for _, d := range readDocuments(t, oracle) {
 		for _, row := range rows {
-			if differ[row.name] > shownDifferences {
-				t.Errorf("%s: %s answers otherwise than main at %d keys in all", phase.name, row.name, differ[row.name])
+			want, err := row.oracle(ctx, oracle, []readDocument{d})
+			if err != nil {
+				t.Fatalf("%s: %s of %s through main's statement on the oracle: %v", phase, row.name, d.slug, err)
 			}
+			cases.see(row.name, want)
+			got, err := row.subject(ctx, database, []readDocument{d})
+			if err != nil {
+				t.Fatalf("%s: %s of %s on the subject: %v", phase, row.name, d.slug, err)
+			}
+			differ[row.name] += requireSameAnswers(t, phase, row.name, got, want, differ[row.name])
 		}
-		cases.require(t, phase.name)
 	}
+	for _, row := range rows {
+		if differ[row.name] > shownDifferences {
+			t.Errorf("%s: %s answers otherwise than main at %d keys in all", phase, row.name, differ[row.name])
+		}
+	}
+	cases.require(t, phase)
 }
 
 type historyRow struct {
@@ -1183,17 +1201,29 @@ func keptRespelled(ctx context.Context, database *store.Store, documents []readD
 	return answers, rows.Err()
 }
 
-func buildHistory(t *testing.T, database *store.Store) *blocktexttest.Fixture {
+const builtHistoryTemplate = "the block-text fixture with the hand documents, in main's shape, its blocks placed"
+
+var historyBuilt *blocktexttest.Fixture
+
+func builtHistory(t *testing.T) (*store.Store, *blocktexttest.Fixture) {
 	t.Helper()
-	fixture := blocktexttest.History(t, database)
-	writeHandDocuments(t, database)
-	refstest.AsMainLeavesThem(t, database.Pool)
-	design := fixture.Documents[0]
-	design.Write(t, design.Versions[len(design.Versions)-1].Markdown+"\nOne more paragraph, written by this build after the history took main's shape.\n")
-	for _, d := range fixture.Documents {
-		placeBlocks(t, database, d, 1)
-	}
-	return fixture
+	database := storetest.OpenFilled(t, builtHistoryFilled(t))
+	return database, historyBuilt.On(database)
+}
+
+func builtHistoryFilled(t *testing.T) storetest.Filled {
+	return storetest.Filled{Key: builtHistoryTemplate, Fill: func(_ context.Context, database *store.Store) error {
+		fixture := blocktexttest.History(t, database)
+		writeHandDocuments(t, database)
+		refstest.AsMainLeavesThem(t, database.Pool)
+		design := fixture.Documents[0]
+		design.Write(t, design.Versions[len(design.Versions)-1].Markdown+"\nOne more paragraph, written by this build after the history took main's shape.\n")
+		for _, d := range fixture.Documents {
+			placeBlocks(t, database, d, 1)
+		}
+		historyBuilt = fixture
+		return nil
+	}}
 }
 
 func placeBlocks(t *testing.T, database *store.Store, d *blocktexttest.Document, from int) {

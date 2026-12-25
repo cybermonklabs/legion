@@ -186,9 +186,9 @@ type blockTextsAsMainKey struct{}
 // WriteBlockTextsAsMain is ctx under which a block index plans its texts as main's build writes
 // them (PlanBlocks): each into document_block_texts by main's own statement, at the version it is
 // recorded at (textVersions), no row of document_block_spans and no read of a version's other rows.
-// Only a test sets it, to time the writer against main's (docs'
-// TestTheInRequestBlockIndexKeepsItsBudget): no code of Dispatch does, so every index a deployment
-// writes stores its texts by the rule.
+// Only a test sets it, to time the writer against main's (docs' three
+// TestTheInRequestBlockIndex…KeepsItsBudget tests): no code of Dispatch does, so every index a
+// deployment writes stores its texts by the rule.
 func WriteBlockTextsAsMain(ctx context.Context) context.Context {
 	return context.WithValue(ctx, blockTextsAsMainKey{}, true)
 }

@@ -40,12 +40,20 @@ func copyToTheEnd(t *testing.T, s *store.Store) {
 
 const windowMargin = 5 * time.Minute
 
-func sizedHistory(t *testing.T, database *store.Store, shift *time.Duration) *blocktexttest.Fixture {
+const sizedHistoryTemplate = "the block-text fixture with the moving document, in main's shape"
+
+var sizedHistoryBuilt *blocktexttest.Fixture
+
+func sizedHistory(t *testing.T, shift *time.Duration) (*store.Store, *blocktexttest.Fixture) {
 	t.Helper()
 	ctx := context.Background()
-	fixture := blocktexttest.History(t, database)
-	writeMoving(t, database)
-	refstest.AsMainLeavesThem(t, database.Pool)
+	database := storetest.OpenFilled(t, storetest.Filled{Key: sizedHistoryTemplate, Fill: func(_ context.Context, database *store.Store) error {
+		sizedHistoryBuilt = blocktexttest.History(t, database)
+		writeMoving(t, database)
+		refstest.AsMainLeavesThem(t, database.Pool)
+		return nil
+	}})
+	fixture := sizedHistoryBuilt.On(database)
 	design := fixture.Documents[0]
 	third := design.Versions[2].At
 	design.Write(t, design.Versions[len(design.Versions)-1].Markdown+"\nOne more paragraph, written by this build after the history took main's shape.\n")
@@ -57,7 +65,7 @@ func sizedHistory(t *testing.T, database *store.Store, shift *time.Duration) *bl
 		*shift = now.Add(-sizingWindowDays * 24 * time.Hour).Add(-windowMargin).Sub(third)
 	}
 	shiftVersions(t, database, *shift, "", 0)
-	return fixture
+	return database, fixture
 }
 
 var movingCreated = time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
@@ -302,55 +310,76 @@ func requireSameSizing(t *testing.T, phase string, got, want sizedAnswers) {
 // The sizing of the census's window reads the block history after the block-text rule as main's
 // statements read the same history before it, refs'
 // TestEachBlockTextReadAnswersAsBeforeTheRule for this package's reads. Two databases are built by
-// the same steps, each its own storetest.Open database (sizedHistory), the window opening between
-// the design document's third and fourth versions. The oracle stops there and is read through
-// main's sized_texts arm and replayVersionsQuery, folded as main folds it; the subject runs the
-// copy to its end and takes the contract migrations, C1 and C2, and is read through the census
-// (StoreCensus): the four counts of sized_texts, which tell a block's first text from a text
-// after a deletion, and replayParents' moved, read and unreadable counts, and beside them each row
-// of this build's replay statement against main's. The phases are: after the contract migrations;
-// a restore of the subject (storetest.Restore); and a later edit of the typed-blocks document
-// written to both, after C2 on the subject. A further row reads the window on a copy of the
-// oracle's history on a database migrated through the migration before 20261225063000 alone
-// (openBeforeTheBlockSpans), where document_block_texts alone holds the history.
+// the same steps, each a clone of one template of the fixture in main's shape (sizedHistory), the
+// window opening between the design document's third and fourth versions. The oracle stops there
+// and is read through main's sized_texts arm and replayVersionsQuery, folded as main folds it; the
+// subject runs the copy to its end and takes the contract migrations, C1 and C2, and is read
+// through the census (StoreCensus): the four counts of sized_texts, which tell a block's first
+// text from a text after a deletion, and replayParents' moved, read and unreadable counts, and
+// beside them each row of this build's replay statement against main's. This test holds the
+// subject to the oracle after the contract migrations, and three more tests, named as this one with
+// an ending, hold one database each: FromARestore, a restore of the subject (storetest.Restore);
+// AfterALaterEdit, the subject after a later edit of the typed-blocks document written to both,
+// after C2 on the subject; and BeforeTheBlockSpans, a copy of the oracle's history on a database
+// migrated through the migration before 20261225063000 alone (openBeforeTheBlockSpans), where
+// document_block_texts alone holds the history.
 //
-// Not parallel: a census with its sizing installs the store's block schema in the process
-// (installStoreBlockSchema), so this test must not run beside another test, and a test that does
-// not call t.Parallel ends before Go starts the package's parallel tests.
+//nolint:paralleltest // its census installs the store's block schema in the process (installStoreBlockSchema).
 func TestTheSizingOfAWindowReadsTheSameBlockTexts(t *testing.T) {
+	p := contractedSizing(t)
+	requireSameSizing(t, "after the contract migrations", censusSizing(t, p.subject, nil), windowOfTheOracle(t, p.oracle, p.oracleFixture))
+}
+
+//nolint:paralleltest // its census installs the store's block schema in the process (installStoreBlockSchema).
+func TestTheSizingOfAWindowReadsTheSameBlockTextsFromARestore(t *testing.T) {
+	p := contractedSizing(t)
+	restored := storetest.Restore(t, p.subject)
+	requireSameSizing(t, "from a restore of the subject", censusSizing(t, restored, nil), windowOfTheOracle(t, p.oracle, p.oracleFixture))
+}
+
+//nolint:paralleltest // its census installs the store's block schema in the process (installStoreBlockSchema).
+func TestTheSizingOfAWindowReadsTheSameBlockTextsAfterALaterEdit(t *testing.T) {
+	p := contractedSizing(t)
+	for _, side := range []struct {
+		database *store.Store
+		fixture  *blocktexttest.Fixture
+	}{{p.oracle, p.oracleFixture}, {p.subject, p.subjectFixture}} {
+		typed := writeTypedBlocksEdit(t, side.fixture)
+		shiftVersions(t, side.database, p.shift, typed.ID, len(typed.Versions))
+	}
+	requireSameSizing(t, "after a later edit, written to the spans alone", censusSizing(t, p.subject, nil), windowOfTheOracle(t, p.oracle, p.oracleFixture))
+}
+
+//nolint:paralleltest // its census installs the store's block schema in the process (installStoreBlockSchema).
+func TestTheSizingOfAWindowReadsTheSameBlockTextsBeforeTheBlockSpans(t *testing.T) {
 	var shift time.Duration
-	oracle := storetest.Open(t)
-	oracleFixture := sizedHistory(t, oracle, &shift)
-	subject := storetest.Open(t)
-	subjectFixture := sizedHistory(t, subject, &shift)
-	copyToTheEnd(t, subject)
-	refstest.ApplyContract(t, subject.Pool)
+	oracle, fixture := sizedHistory(t, &shift)
 	before := openBeforeTheBlockSpans(t)
 	copyTheHistory(t, oracle, before)
+	requireSameSizing(t, "on a database before the block spans migration", censusSizing(t, before, nil), windowOfTheOracle(t, oracle, fixture))
+}
 
+type sizedPair struct {
+	oracle, subject               *store.Store
+	oracleFixture, subjectFixture *blocktexttest.Fixture
+	shift                         time.Duration
+}
+
+func contractedSizing(t *testing.T) *sizedPair {
+	t.Helper()
+	p := &sizedPair{}
+	p.oracle, p.oracleFixture = sizedHistory(t, &p.shift)
+	p.subject, p.subjectFixture = sizedHistory(t, &p.shift)
+	copyToTheEnd(t, p.subject)
+	refstest.ApplyContract(t, p.subject.Pool)
+	return p
+}
+
+func windowOfTheOracle(t *testing.T, oracle *store.Store, fixture *blocktexttest.Fixture) sizedAnswers {
+	t.Helper()
 	want := mainSizing(t, oracle)
-	requireTheWindowReadsItsCases(t, want, oracleFixture.Documents[0].ID)
-	requireSameSizing(t, "on a database before the block spans migration", censusSizing(t, before, nil), want)
-	for _, phase := range []struct {
-		name     string
-		database func() *store.Store
-	}{
-		{"after the contract migrations", func() *store.Store { return subject }},
-		{"from a restore of the subject", func() *store.Store { return storetest.Restore(t, subject) }},
-		{"after a later edit, written to the spans alone", func() *store.Store {
-			for _, side := range []struct {
-				database *store.Store
-				fixture  *blocktexttest.Fixture
-			}{{oracle, oracleFixture}, {subject, subjectFixture}} {
-				typed := writeTypedBlocksEdit(t, side.fixture)
-				shiftVersions(t, side.database, shift, typed.ID, len(typed.Versions))
-			}
-			want = mainSizing(t, oracle)
-			return subject
-		}},
-	} {
-		requireSameSizing(t, phase.name, censusSizing(t, phase.database(), nil), want)
-	}
+	requireTheWindowReadsItsCases(t, want, fixture.Documents[0].ID)
+	return want
 }
 
 func writeTypedBlocksEdit(t *testing.T, fixture *blocktexttest.Fixture) *blocktexttest.Document {
@@ -415,115 +444,110 @@ func writeLateText(t *testing.T, database *store.Store, fixture *blocktexttest.F
 // its lock of the block history (openCensusSnapshot) holds C2 off while the census runs, and a
 // census that starts while C2 runs waits for its commit. The history is sizedHistory's, the
 // subject's copy run to its end, and then a text an earlier build writes (writeLateText), the one
-// span the subject's copy lacks; the oracle holds the same text. Each row has a subject of its own:
+// span the subject's copy lacks; the oracle holds the same text. Each order is a test of its own:
 //
-//   - the census first: at the census's hook after its first select (afterCensusSnapshot), the
-//     copy's last batch commits that span from another connection, C1 commits, and C2 starts on a
-//     connection of its own. C2 waits while the census's transaction is open, the census's
-//     counts equal the oracle's, and C2 commits once the census ends;
-//   - C2 first: after the last batch and C1, C2's statements run in a transaction the test holds
-//     open; a census then starts, its lock waits for C2's commit, and its counts, read after C2,
-//     equal the oracle's.
+//   - this one, the census first: at the census's hook after its first select
+//     (afterCensusSnapshot), the copy's last batch commits that span from another connection, C1
+//     commits, and C2 starts on a connection of its own. C2 waits while the census's transaction is
+//     open, the census's counts equal the oracle's, and C2 commits once the census ends;
+//   - TestACensusThatStartsDuringTheDropReadsTheSameBlockTexts, C2 first: after the last batch and
+//     C1, C2's statements run in a transaction the test holds open; a census then starts, its lock
+//     waits for C2's commit, and its counts, read after C2, equal the oracle's.
 //
 // TestTheCensusLocksTheBlockHistoryBeforeItsSnapshot holds the lock itself, the relation each
 // census holds, and that a drop's lock waits for it, on a database before and after the block
-// spans migration; these rows hold what the census reads across the drop.
+// spans migration; these tests hold what the census reads across the drop.
 //
-// Negative control: -census-lock-off takes each census without its lock, and the row the census
-// first fails: C2 commits during the pause, and the census reads the view over document_block_spans
-// at its snapshot, which lacks the late span, so its counts miss that block.
+// Negative control: -census-lock-off takes each census without its lock, and this test fails: C2
+// commits during the pause, and the census reads the view over document_block_spans at its
+// snapshot, which lacks the late span, so its counts miss that block.
 //
-// Not parallel: a census with its sizing installs the store's block schema in the process
-// (installStoreBlockSchema), so this test must not run beside another test, and a test that does
-// not call t.Parallel ends before Go starts the package's parallel tests.
+//nolint:paralleltest // its census installs the store's block schema in the process (installStoreBlockSchema).
 func TestACensusSnapshotAcrossTheDropReadsTheSameBlockTexts(t *testing.T) {
+	ctx := context.Background()
+	subject, want := subjectWithALateText(t)
+	var dropped <-chan error
+	var during dropDuringTheCensus
+	report, err := storeCensus(ctx, subject.Pool.Config().ConnString(), true, nil, censusHooks{
+		lockOff: *censusLockOff,
+		afterCensusSnapshot: func(ctx context.Context) error {
+			copyToTheEnd(t, subject)
+			if err := refstest.ApplyContractFile(t, subject.Pool, contractDrained); err != nil {
+				t.Fatalf("apply %s: %v", contractDrained, err)
+			}
+			var pid uint32
+			dropped, pid = startTheDrop(t, subject)
+			during = awaitTheDrop(t, subject, pid, dropped)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("take the census across the drop: %v", err)
+	}
+	if dropped == nil {
+		t.Fatal("the census never ran its hook after its snapshot")
+	}
+	ended := during.err
+	if during.ended {
+		t.Error("C2 committed while the census's transaction was open, want it to wait for the census's lock")
+	} else {
+		ended = testwait.Receive(t, "C2 to commit once the census ended", dropped)
+	}
+	if ended != nil {
+		t.Errorf("C2 across the census: %v", ended)
+	}
+	requireSameSizing(t, "the census first", censusSizing(t, subject, report), want)
+}
+
+//nolint:paralleltest // its census installs the store's block schema in the process (installStoreBlockSchema).
+func TestACensusThatStartsDuringTheDropReadsTheSameBlockTexts(t *testing.T) {
+	ctx := context.Background()
+	subject, want := subjectWithALateText(t)
+	copyToTheEnd(t, subject)
+	if err := refstest.ApplyContractFile(t, subject.Pool, contractDrained); err != nil {
+		t.Fatalf("apply %s: %v", contractDrained, err)
+	}
+	drop, err := subject.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin C2: %v", err)
+	}
+	defer func() { _ = drop.Rollback(ctx) }()
+	if _, err := drop.Exec(ctx, refstest.ContractFile(t, contractDrop)); err != nil {
+		t.Fatalf("run C2's statements: %v", err)
+	}
+	census := make(chan takenCensus, 1)
+	go func() {
+		report, err := storeCensus(ctx, subject.Pool.Config().ConnString(), true, nil, censusHooks{lockOff: *censusLockOff})
+		census <- takenCensus{report, err}
+	}()
+	awaitTheCensusBehind(t, subject, drop, census)
+	if err := drop.Commit(ctx); err != nil {
+		t.Fatalf("commit C2: %v", err)
+	}
+	took := testwait.Receive(t, "the census to end once C2 committed", census)
+	if took.err != nil {
+		t.Fatalf("take the census after C2: %v", took.err)
+	}
+	requireSameSizing(t, "C2 first", censusSizing(t, subject, took.report), want)
+}
+
+func subjectWithALateText(t *testing.T) (*store.Store, sizedAnswers) {
+	t.Helper()
 	var shift time.Duration
-	oracle := storetest.Open(t)
-	oracleFixture := sizedHistory(t, oracle, &shift)
+	oracle, oracleFixture := sizedHistory(t, &shift)
 	writeLateText(t, oracle, oracleFixture)
 	want := mainSizing(t, oracle)
 	if want["block"] == "0" {
 		t.Fatal("main's sizing of the oracle counts no first text in the window")
 	}
-	subjectWithALateText := func(t *testing.T) *store.Store {
-		t.Helper()
-		subject := storetest.Open(t)
-		fixture := sizedHistory(t, subject, &shift)
-		copyToTheEnd(t, subject)
-		writeLateText(t, subject, fixture)
-		var owed int
-		if err := subject.Pool.QueryRow(context.Background(), `select count(*) from document_block_spans_owed`).Scan(&owed); err != nil || owed != 1 {
-			t.Fatalf("the late text left %d documents owed a copy (%v), want its one", owed, err)
-		}
-		return subject
+	subject, fixture := sizedHistory(t, &shift)
+	copyToTheEnd(t, subject)
+	writeLateText(t, subject, fixture)
+	var owed int
+	if err := subject.Pool.QueryRow(context.Background(), `select count(*) from document_block_spans_owed`).Scan(&owed); err != nil || owed != 1 {
+		t.Fatalf("the late text left %d documents owed a copy (%v), want its one", owed, err)
 	}
-
-	t.Run("the census first", func(t *testing.T) {
-		ctx := context.Background()
-		subject := subjectWithALateText(t)
-		var dropped <-chan error
-		var during dropDuringTheCensus
-		report, err := storeCensus(ctx, subject.Pool.Config().ConnString(), true, nil, censusHooks{
-			lockOff: *censusLockOff,
-			afterCensusSnapshot: func(ctx context.Context) error {
-				copyToTheEnd(t, subject)
-				if err := refstest.ApplyContractFile(t, subject.Pool, contractDrained); err != nil {
-					t.Fatalf("apply %s: %v", contractDrained, err)
-				}
-				var pid uint32
-				dropped, pid = startTheDrop(t, subject)
-				during = awaitTheDrop(t, subject, pid, dropped)
-				return nil
-			},
-		})
-		if err != nil {
-			t.Fatalf("take the census across the drop: %v", err)
-		}
-		if dropped == nil {
-			t.Fatal("the census never ran its hook after its snapshot")
-		}
-		ended := during.err
-		if during.ended {
-			t.Error("C2 committed while the census's transaction was open, want it to wait for the census's lock")
-		} else {
-			ended = testwait.Receive(t, "C2 to commit once the census ended", dropped)
-		}
-		if ended != nil {
-			t.Errorf("C2 across the census: %v", ended)
-		}
-		requireSameSizing(t, "the census first", censusSizing(t, subject, report), want)
-	})
-
-	t.Run("C2 first", func(t *testing.T) {
-		ctx := context.Background()
-		subject := subjectWithALateText(t)
-		copyToTheEnd(t, subject)
-		if err := refstest.ApplyContractFile(t, subject.Pool, contractDrained); err != nil {
-			t.Fatalf("apply %s: %v", contractDrained, err)
-		}
-		drop, err := subject.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin C2: %v", err)
-		}
-		defer func() { _ = drop.Rollback(ctx) }()
-		if _, err := drop.Exec(ctx, refstest.ContractFile(t, contractDrop)); err != nil {
-			t.Fatalf("run C2's statements: %v", err)
-		}
-		census := make(chan takenCensus, 1)
-		go func() {
-			report, err := storeCensus(ctx, subject.Pool.Config().ConnString(), true, nil, censusHooks{lockOff: *censusLockOff})
-			census <- takenCensus{report, err}
-		}()
-		awaitTheCensusBehind(t, subject, drop, census)
-		if err := drop.Commit(ctx); err != nil {
-			t.Fatalf("commit C2: %v", err)
-		}
-		took := testwait.Receive(t, "the census to end once C2 committed", census)
-		if took.err != nil {
-			t.Fatalf("take the census after C2: %v", took.err)
-		}
-		requireSameSizing(t, "C2 first", censusSizing(t, subject, took.report), want)
-	})
+	return subject, want
 }
 
 func startTheDrop(t *testing.T, subject *store.Store) (<-chan error, uint32) {

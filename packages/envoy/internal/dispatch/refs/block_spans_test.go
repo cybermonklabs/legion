@@ -179,7 +179,7 @@ func TestHoldTextsStoresEachByteOfAVersionOnce(t *testing.T) {
 		held: 1,
 	}} {
 		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
+			// Not parallel: the case cap counts this test's time while its subtests run, so a parallel subtest would add its wait for a slot behind the package's other tests.
 			ids := make([]string, len(c.rows))
 			texts := make([]*string, len(c.rows))
 			byID := make(map[string]*string, len(c.rows))

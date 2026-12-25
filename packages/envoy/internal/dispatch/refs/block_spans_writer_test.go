@@ -30,8 +30,10 @@ func requireTheTablesAgree(t *testing.T, database *store.Store, allKeys bool) {
 	refstest.RequireSpansConsistent(t, database.Pool, blocktexttest.Hold)
 }
 
-// After each write of the fixture, every key this build wrote is in both tables, and the spans
-// read each as document_block_texts holds it, byte for byte; each version has its stored form, and
+// After each write of a fixture version from its markdown, and once more after the fixture's last
+// write, which follows the versions its shaped documents replay (blocktexttest.HistoryWatched),
+// every key this build wrote is in both tables, and the spans read each as document_block_texts
+// holds it, byte for byte; each version has its stored form, and
 // no write owes the copy a document, since each went through write_legacy_block_texts. After the
 // contract file, which drops document_block_texts, the history read through
 // document_block_history is that table's as it stood, key for key and byte for byte, and a later
@@ -47,6 +49,7 @@ func TestTheWriterWritesEachTextToBothTables(t *testing.T) {
 	if writes < 10 {
 		t.Fatalf("the fixture wrote %d versions, want its many", writes)
 	}
+	requireTheTablesAgree(t, database, true)
 	if owed := countOf(t, database, `select count(*) from document_block_spans_owed`); owed != 0 {
 		t.Errorf("the writes of this build left %d documents owed the copy, want none", owed)
 	}
@@ -177,7 +180,7 @@ func TestAReindexOfAVersionKeepsEveryTextItsHolderHeld(t *testing.T) {
 		},
 	}} {
 		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
+			// Not parallel: the case cap counts this test's time while its subtests run, so a parallel subtest would add its wait for a slot behind the package's other tests.
 			database := storetest.Open(t)
 			document := blocktexttest.NewDocument(t, database, "reindexed", time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC))
 			writeVersionRow(t, database, document.ID, 1, c.first.markdown)

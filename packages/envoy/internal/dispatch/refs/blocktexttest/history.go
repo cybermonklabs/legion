@@ -51,6 +51,20 @@ type Fixture struct {
 	Documents []*Document
 }
 
+// On is f with each document bound to database, a clone of the database f was written to
+// (storetest.OpenFilled), so the next versions a test writes go there. Each document is a copy of
+// its own, with a copy of its versions, so tests that share f do not share its documents.
+func (f *Fixture) On(database *store.Store) *Fixture {
+	on := &Fixture{Documents: make([]*Document, len(f.Documents))}
+	for index, d := range f.Documents {
+		copied := *d
+		copied.database = database
+		copied.Versions = slices.Clone(d.Versions)
+		on.Documents[index] = &copied
+	}
+	return on
+}
+
 // Document is one fixture document: its artifact id, slug and ref_key, and each version written
 // so far, in order. Write and WriteUnindexed write its next version.
 type Document struct {
@@ -71,6 +85,8 @@ type Version struct {
 	Markdown string
 	Blocks   []model.ArtifactBlock
 	Indexed  bool
+	tree     *pmdoc.Node
+	minted   int
 }
 
 // BlockIDs is every block id any version of d holds, sorted.
@@ -115,14 +131,19 @@ func Hold(ids []string, texts []*string) ([]string, []int, []int) {
 //     empty text;
 //   - documents of production's shape (shaped.go), which bring the whole fixture's text rows a
 //     version, indexed versions a document, raw bytes of a text at its 50th, 90th and 99th
-//     percentiles and held share near production's (Production*).
+//     percentiles and held share near production's (Production*). Eight of them are written from
+//     their own markdown; each other one replays, through the same insert and index, the versions
+//     of the one of the eight with its parity and its count of versions (shapedSource), so it
+//     holds the same texts at its own artifact and times without a parse of its own.
 func History(t testing.TB, database *store.Store) *Fixture {
 	t.Helper()
 	return HistoryWatched(t, database, nil)
 }
 
-// HistoryWatched is History calling after, where it is not nil, right after each version's write
-// has committed, with the document and the version it wrote.
+// HistoryWatched is History calling after, where it is not nil, right after the write of each
+// version written from its own markdown has committed, with the document and the version it wrote.
+// A version a shaped document replays (shapedSource) is not passed to after: the next version
+// written from markdown, or the caller once HistoryWatched returns, sees its rows.
 func HistoryWatched(t testing.TB, database *store.Store, after func(*Document, Version)) *Fixture {
 	t.Helper()
 	fixture := &Fixture{}
@@ -178,14 +199,22 @@ func HistoryWatched(t testing.TB, database *store.Store, after func(*Document, V
 	write(long, longList(t, 2100, ""))
 	write(long, longList(t, 700, "Item 350 — this item was edited."))
 
+	shaped := map[int]*Document{}
 	for number := range shapedDocuments {
 		d := newDocument(fmt.Sprintf("shaped-%02d", number))
-		shaped := newShapedDocument(number)
+		if source, ok := shaped[shapedSource(number)]; ok {
+			for _, version := range source.Versions {
+				d.store(t, version)
+			}
+			continue
+		}
+		shaped[number] = d
+		written := newShapedDocument(number)
 		for version := 1; version <= shapedVersions(number); version++ {
 			if version > 1 {
-				shaped.edit(version)
+				written.edit(version)
 			}
-			write(d, shaped.markdown())
+			write(d, written.markdown())
 		}
 	}
 	return fixture
@@ -323,7 +352,6 @@ func (d *Document) WriteUnindexed(t testing.TB, markdown string) Version {
 
 func (d *Document) write(t testing.TB, markdown string, indexed bool) Version {
 	t.Helper()
-	ctx := context.Background()
 	tree, err := pmdoc.ParseForWrite(markdown, d.tree)
 	if err != nil {
 		t.Fatalf("parse version %d of %s: %v", len(d.Versions)+1, d.Slug, err)
@@ -333,12 +361,19 @@ func (d *Document) write(t testing.TB, markdown string, indexed bool) Version {
 	if err != nil {
 		t.Fatalf("render version %d of %s: %v", len(d.Versions)+1, d.Slug, err)
 	}
-	version := Version{Number: len(d.Versions) + 1, Markdown: rendered, Indexed: indexed}
-	version.At = d.created.Add(time.Duration(version.Number) * time.Hour)
+	version := Version{Markdown: rendered, Indexed: indexed, tree: tree, minted: d.minted}
 	version.Blocks = make([]model.ArtifactBlock, len(offsets))
 	for index, offset := range offsets {
 		version.Blocks[index] = model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To, Attributes: offset.Attributes}
 	}
+	return d.store(t, version)
+}
+
+func (d *Document) store(t testing.TB, version Version) Version {
+	t.Helper()
+	ctx := context.Background()
+	version.Number = len(d.Versions) + 1
+	version.At = d.created.Add(time.Duration(version.Number) * time.Hour)
 	authors, err := json.Marshal([]model.Actor{writer})
 	if err != nil {
 		t.Fatalf("encode the authors of version %d of %s: %v", version.Number, d.Slug, err)
@@ -352,8 +387,8 @@ func (d *Document) write(t testing.TB, markdown string, indexed bool) Version {
 		Columns:       `id, artifact_id, number, authors, created_at`,
 		Values:        `$1, $2, $3, $4, $5`,
 		Args:          []any{fixtureUUID(fmt.Sprintf("version/%s/%d", d.Slug, version.Number)), d.ID, version.Number, authors, version.At},
-		Markdown:      rendered,
-		SchemaVersion: pmdoc.DocumentSince(tree),
+		Markdown:      version.Markdown,
+		SchemaVersion: pmdoc.DocumentSince(version.tree),
 	})
 	if err != nil {
 		t.Fatalf("write the insert of version %d of %s: %v", version.Number, d.Slug, err)
@@ -361,8 +396,8 @@ func (d *Document) write(t testing.TB, markdown string, indexed bool) Version {
 	if _, err := tx.Exec(ctx, statement, args...); err != nil {
 		t.Fatalf("write version %d of %s: %v", version.Number, d.Slug, err)
 	}
-	if indexed {
-		_, won, _, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, d.ID, version.Number, version.At, rendered, version.Blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+	if version.Indexed {
+		_, won, _, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, d.ID, version.Number, version.At, version.Markdown, version.Blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 		if err != nil {
 			t.Fatalf("index version %d of %s: %v", version.Number, d.Slug, err)
 		}
@@ -373,7 +408,7 @@ func (d *Document) write(t testing.TB, markdown string, indexed bool) Version {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit version %d of %s: %v", version.Number, d.Slug, err)
 	}
-	d.tree = tree
+	d.tree, d.minted = version.tree, version.minted
 	d.Versions = append(d.Versions, version)
 	return version
 }

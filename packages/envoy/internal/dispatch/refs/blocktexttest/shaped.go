@@ -57,6 +57,16 @@ func shapedVersions(document int) int {
 	return 8
 }
 
+func shapedSource(document int) int {
+	first := 0
+	for _, start := range []int{16, 25, 48} {
+		if document >= start {
+			first = start
+		}
+	}
+	return first + (document-first)%2
+}
+
 func newShapedDocument(number int) *shapedDocument {
 	d := &shapedDocument{number: number, title: fmt.Sprintf("Shaped document %02d", number)}
 	for section := range shapedSections {

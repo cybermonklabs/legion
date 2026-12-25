@@ -36,13 +36,13 @@ var blockHistoryReader = model.Actor{Kind: "user", ID: "alice"}
 
 // The document at a cut, the covered block of a meaning hit and a keyword hit answer after the
 // block-text rule as main's statements answer the same history before it, refs'
-// TestEachBlockTextReadAnswersAsBeforeTheRule for this package's reads. Two databases are built
-// by the same steps, each its own storetest.Open database: the
-// block-text fixture (blocktexttest.History) in main's shape (refstest.AsMainLeavesThem), a later
-// version this build writes, and one embeddings window over two blocks of a document. The oracle
-// stops there; the subject runs the copy to its end (docs.Service.CopyBlockTextsToTheEndForTest)
-// and takes the contract migrations, C1 and C2 (refstest.ApplyContract), so the spans alone serve
-// its reads. The rows are:
+// TestEachBlockTextReadAnswersAsBeforeTheRule for this package's reads. The oracle is a clone of
+// one template (blocksAtACutHistory): the block-text fixture (blocktexttest.History) in main's
+// shape (refstest.AsMainLeavesThem) and a later version this build writes. The subject is a clone
+// of a second template, which copies the first, runs the copy to its end
+// (docs.Service.CopyBlockTextsToTheEndForTest) and takes the contract migrations, C1 and C2
+// (refstest.ApplyContract), so the spans alone serve its reads. Each holds one embeddings window
+// over two blocks of a document. The rows are:
 //
 //   - versionAtTheCut with blocks, this build's on the subject against main's
 //     blockIndexAtTheCutStatement on the oracle under the same cut, at a cut before each
@@ -60,66 +60,100 @@ var blockHistoryReader = model.Actor{Kind: "user", ID: "alice"}
 //   - a keyword hit on the design document, whole: kind, id, rank, snippet, and no covered block,
 //     as main's lateral answers for a hit with no window.
 //
-// The phases are: after the contract migrations on the subject; a restore of the subject
-// (storetest.Restore); and a later edit of the typed-blocks document written to both, which the
-// subject writes to the spans alone, after C2.
+// This test holds the subject after the contract migrations, and two more, named as this one with
+// an ending, hold one database each: FromARestore, a restore of the subject (storetest.Restore),
+// whose hits are held to a restore of the oracle, since a restore builds the search indexes again
+// and a hit's rank follows their statistics; and AfterALaterEdit, the subject after a later edit of
+// the typed-blocks document written to both, which the subject writes to the spans alone, after C2.
 //
 // A hit's kind, rank and snippet are read from no block text: only its covered block is, so the
 // hits are held whole to this build's search on the oracle, and their covered block to main's
 // lateral, the one statement of them that reads the block history.
 func TestTheDocumentAtACutAndAMeaningHitReadTheSameBlockTexts(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	oracle, subject := storetest.Open(t), storetest.Open(t)
-	oracleFixture, subjectFixture := blocksAtACutHistory(t, oracle), blocksAtACutHistory(t, subject)
-
-	service := docs.New(docs.Deps{Store: subject, Origins: testOrigins})
-	defer func() {
-		if err := service.Shutdown(ctx); err != nil {
-			t.Errorf("shut the subject's copy service down: %v", err)
-		}
-	}()
-	if err := service.CopyBlockTextsToTheEndForTest(ctx, 100); err != nil {
-		t.Fatalf("copy the subject's block texts: %v", err)
-	}
-	window := chooseHeldWindow(t, subject)
-	for _, database := range []*store.Store{oracle, subject} {
-		window.write(t, database)
-	}
-	refstest.ApplyContract(t, subject.Pool)
-
-	embedder := &fakeEmbedder{vectors: map[string][]float32{window.word: queryVector()}}
-	served := func(database *store.Store) *server {
-		_, _, _, s := newRegisteredTestServer(t, testServerOptions{store: database, embedder: embedder})
-		return s
-	}
-	oracleServed, subjectServed := served(oracle), served(subject)
-	for _, phase := range []struct {
-		name   string
-		server func() *server
-	}{
-		{"after the contract migrations", func() *server { return subjectServed }},
-		{"from a restore of the subject", func() *server { return served(storetest.Restore(t, subject)) }},
-		{"after a later edit, written to the spans alone", func() *server {
-			writeTypedBlocksEdit(t, oracleFixture)
-			writeTypedBlocksEdit(t, subjectFixture)
-			return subjectServed
-		}},
-	} {
-		read := phase.server()
-		requireSameBlocksAtTheCuts(t, phase.name, read, oracle)
-		requireTheHeldBlockWins(t, phase.name, window, read, oracleServed, oracle)
-		requireTheSameKeywordHit(t, phase.name, oracleFixture.Documents[0].ID, read, oracleServed, oracle)
-	}
+	p := contractedCutPair(t)
+	p.requireSameReads(t, "after the contract migrations", p.served(t, p.subject), p.served(t, p.oracle))
 }
 
-func blocksAtACutHistory(t *testing.T, database *store.Store) *blocktexttest.Fixture {
+func TestTheDocumentAtACutAndAMeaningHitReadTheSameBlockTextsFromARestore(t *testing.T) {
+	t.Parallel()
+	p := contractedCutPair(t)
+	p.requireSameReads(t, "from a restore of the subject",
+		p.served(t, storetest.Restore(t, p.subject)), p.served(t, storetest.Restore(t, p.oracle)))
+}
+
+func TestTheDocumentAtACutAndAMeaningHitReadTheSameBlockTextsAfterALaterEdit(t *testing.T) {
+	t.Parallel()
+	p := contractedCutPair(t)
+	read, oracleRead := p.served(t, p.subject), p.served(t, p.oracle)
+	writeTypedBlocksEdit(t, p.oracleFixture)
+	writeTypedBlocksEdit(t, p.subjectFixture)
+	p.requireSameReads(t, "after a later edit, written to the spans alone", read, oracleRead)
+}
+
+type cutPair struct {
+	oracle, subject               *store.Store
+	oracleFixture, subjectFixture *blocktexttest.Fixture
+	window                        heldWindow
+}
+
+const contractedCutTemplate = "the history read at a cut, its block texts copied and the contract migrations applied"
+
+func contractedCutPair(t *testing.T) cutPair {
 	t.Helper()
-	fixture := blocktexttest.History(t, database)
-	refstest.AsMainLeavesThem(t, database.Pool)
-	design := fixture.Documents[0]
-	design.Write(t, design.Versions[len(design.Versions)-1].Markdown+"\nOne more paragraph, written by this build after the history took main's shape.\n")
-	return fixture
+	var p cutPair
+	p.oracle, p.oracleFixture = blocksAtACutHistory(t)
+	built := blocksAtACutFilled(t)
+	p.subject = storetest.OpenFilled(t, storetest.Filled{Key: contractedCutTemplate, From: &built, Fill: func(ctx context.Context, database *store.Store) error {
+		service := docs.New(docs.Deps{Store: database, Origins: testOrigins})
+		copied := service.CopyBlockTextsToTheEndForTest(ctx, 100)
+		if err := errors.Join(copied, service.Shutdown(ctx)); err != nil {
+			return fmt.Errorf("copy the block texts: %w", err)
+		}
+		refstest.ApplyContract(t, database.Pool)
+		return nil
+	}})
+	p.subjectFixture = blocksAtACutBuilt.On(p.subject)
+	p.window = chooseHeldWindow(t, p.subject)
+	for _, database := range []*store.Store{p.oracle, p.subject} {
+		p.window.write(t, database)
+	}
+	return p
+}
+
+func (p cutPair) served(t *testing.T, database *store.Store) *server {
+	t.Helper()
+	embedder := &fakeEmbedder{vectors: map[string][]float32{p.window.word: queryVector()}}
+	_, _, _, s := newRegisteredTestServer(t, testServerOptions{store: database, embedder: embedder})
+	return s
+}
+
+func (p cutPair) requireSameReads(t *testing.T, phase string, read, oracleRead *server) {
+	t.Helper()
+	requireSameBlocksAtTheCuts(t, phase, read, p.oracle)
+	requireTheHeldBlockWins(t, phase, p.window, read, oracleRead, p.oracle)
+	requireTheSameKeywordHit(t, phase, p.oracleFixture.Documents[0].ID, read, oracleRead, p.oracle)
+}
+
+const blocksAtACutTemplate = "the block-text fixture in main's shape, with a later version of this build"
+
+var blocksAtACutBuilt *blocktexttest.Fixture
+
+func blocksAtACutHistory(t *testing.T) (*store.Store, *blocktexttest.Fixture) {
+	t.Helper()
+	database := storetest.OpenFilled(t, blocksAtACutFilled(t))
+	return database, blocksAtACutBuilt.On(database)
+}
+
+func blocksAtACutFilled(t *testing.T) storetest.Filled {
+	return storetest.Filled{Key: blocksAtACutTemplate, Fill: func(_ context.Context, database *store.Store) error {
+		fixture := blocktexttest.History(t, database)
+		refstest.AsMainLeavesThem(t, database.Pool)
+		design := fixture.Documents[0]
+		design.Write(t, design.Versions[len(design.Versions)-1].Markdown+"\nOne more paragraph, written by this build after the history took main's shape.\n")
+		blocksAtACutBuilt = fixture
+		return nil
+	}}
 }
 
 func writeTypedBlocksEdit(t *testing.T, fixture *blocktexttest.Fixture) {

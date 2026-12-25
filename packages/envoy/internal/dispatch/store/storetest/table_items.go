@@ -14,7 +14,7 @@ import (
 
 // The fixtures of production's shape that measure the tables: the block-text fixture
 // (refs/blocktexttest, measured by docs' TestTheBlockTextRuleHoldsTheStatedBytesPerItem), the
-// 300 documents of api's TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape, and the 1,000
+// 100 documents of api's TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape, and the 1,000
 // documents of docs' TestTheDocUpdatesFixtureIsShapedLikeProductions.
 const (
 	FixtureBlockTexts        = "block-texts"

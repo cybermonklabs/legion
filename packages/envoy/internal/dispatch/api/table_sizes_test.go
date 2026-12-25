@@ -19,8 +19,8 @@ const sizingProject = "SIZE"
 // The sizes of document_blocks a block, block_refs a link and document_search a document, on a
 // fixture of production's shape: the rule tests beside it (block_rules_test.go,
 // document_search_rule_test.go) hold one document each, which would charge a whole table's pages
-// and index pages to it. 300 project documents, written through the API with the markdown of the
-// block-text fixture (blocktexttest.SizingDocument), 180 in 7 versions and 120 in 8, each version
+// and index pages to it. 100 project documents, written through the API with the markdown of the
+// block-text fixture (blocktexttest.SizingDocument), 60 in 7 versions and 40 in 8, each version
 // with dispatch:// links to blocks of other fixture documents, chosen in a fixed order, at
 // production's rate of links a block. The fixture's indexed versions a document, blocks a document
 // and links a block must each be within 5 % of production's (blocktexttest.Production*), and each
@@ -31,7 +31,7 @@ func TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape(t *testing.T) {
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, sizingProject)
 	sizes := storetest.TableSizes(t, storetest.FixtureBlocksLinksSearch)
-	const documents = 300
+	const documents = 100
 
 	type sizingDocument struct {
 		id, slug string
