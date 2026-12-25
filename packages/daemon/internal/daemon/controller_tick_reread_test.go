@@ -49,8 +49,8 @@ func TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn(t *testing.T) {
 	if asked, want := client.asked(), []string{"EXT-1", "EXT-2"}; !slices.Equal(asked, want) {
 		t.Fatalf("the turn asked Dispatch for %v, want exactly %v", asked, want)
 	}
-	if listings := client.listings(); listings != 0 {
-		t.Fatalf("the turn listed the project %d times, want none: two blockers are far under the bound", listings)
+	if listings := client.listings(); listings != 1 {
+		t.Fatalf("the turn listed the project %d times, want the one listing the admitted root asks for: with no design gate every admitted root in the workflow is a children-first candidate", listings)
 	}
 	if processed := tickProcessed(t, pool); processed != 1 {
 		t.Fatalf("processed ticks = %d, want the one tick applied: a read Dispatch answers not-found never costs the turn", processed)
@@ -69,8 +69,8 @@ func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T)
 
 	w.applyControllerTick(context.Background(), time.Now())
 
-	if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 0 {
-		t.Fatalf("the turn asked Dispatch for %v and listed the project %d times, want neither", asked, listings)
+	if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 1 {
+		t.Fatalf("the turn asked Dispatch for %v and listed the project %d times, want no read of an issue and the one listing the admitted root asks for", asked, listings)
 	}
 	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-FREE"}) {
 		t.Fatalf("slots = %v, want the unblocked root admitted as ever", slotted)
@@ -155,8 +155,8 @@ func TestThePeriodicTurnListsTheProjectOnceAboveTheSingleReadBound(t *testing.T)
 
 		w.applyControllerTick(context.Background(), time.Now())
 
-		if asked, listings := client.asked(), client.listings(); len(asked) != blockers.ReadFanout || listings != 0 {
-			t.Fatalf("the turn made %d single reads and %d listings, want %d and none", len(asked), listings, blockers.ReadFanout)
+		if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 1 {
+			t.Fatalf("the turn made %d single reads and %d listings, want none and one: the blocked roots are children-first candidates, so the turn lists the project whatever the single-read bound", len(asked), listings)
 		}
 	})
 	t.Run("above the bound, one listing", func(t *testing.T) {
