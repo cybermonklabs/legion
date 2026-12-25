@@ -154,8 +154,9 @@ func TestAGivenUpStretchIsToldToTheRolesLiveHolder(t *testing.T) {
 // TestAGivenUpStretchOfAReplacedStreamIsStillToldToTheHolder stores one given-up notice of the
 // stream that holds the role's kept lanes and one of a stream identity that no longer holds them,
 // as a notice written before the stream was replaced. The role's live holder must be told of both:
-// the replaced stream's line must say the copies went with the stream when it was replaced, and the
-// live stream's line must read as it always does. A build that passes a notice of another stream
+// the replaced stream's line must say the copies went with the stream when it was replaced and name
+// that stream, so the sequences it gives can be tied to the stream they belong to, and the live
+// stream's line must read as it always does. A build that passes a notice of another stream
 // identity over tells the holder of one stretch alone and fails.
 func TestAGivenUpStretchOfAReplacedStreamIsStillToldToTheHolder(t *testing.T) {
 	ctx := context.Background()
@@ -187,6 +188,9 @@ func TestAGivenUpStretchOfAReplacedStreamIsStillToldToTheHolder(t *testing.T) {
 	}
 	if want := "too far back"; !strings.Contains(body, want) {
 		t.Errorf("the message to %s does not say %q of the stretch of the live stream", target, want)
+	}
+	if want := replaced.notice.Stream; !strings.Contains(body, want) {
+		t.Errorf("the message to %s does not name %q, the stream the given-up sequences belong to", target, want)
 	}
 	if want := live.from.UTC().Format(time.RFC3339); !strings.Contains(body, want) {
 		t.Errorf("the message to %s does not say %q, the store time of the live stretch's first message", target, want)
