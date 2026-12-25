@@ -23,19 +23,7 @@ func (s *Service) evictDeletedRoom(ctx context.Context, room string, live *crdt.
 		}
 		state := s.invalidateForEviction(room)
 		err := s.srv.closeHeld(room, func() error {
-			if s.srv.GetDoc(room) != live {
-				return websocket.ErrRoomNotFound
-			}
-			closeErr := websocket.ErrRoomNotFound
-			err := s.srv.Apply(withOwnerVerified(WithoutRecoveryWait(ctx)), room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
-				if held == live {
-					closeErr = s.srv.Server.CloseRoomWithinContext(ctx, room, live, true)
-				}
-			})
-			if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
-				return err
-			}
-			return closeErr
+			return s.srv.Server.CloseRoomContext(ctx, room, true)
 		})
 		if errors.Is(err, websocket.ErrRoomInUse) {
 			return err
