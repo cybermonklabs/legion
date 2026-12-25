@@ -294,13 +294,11 @@ function recordsCall(pids: string): string {
 function recordingPs(
   name: string,
   answered: number,
-  answerAfterS?: number,
 ): { readonly ps: string; readonly pids: string } {
   const pids = join(root, `${name}.pids`)
-  const wait = answerAfterS === undefined ? "" : `sleep ${answerAfterS}; `
   const ps = standInPs(
     name,
-    `case "$4" in\n${answered}) ${wait}${ANSWERS} ;;\n*) ${recordsCall(pids)} ;;\nesac`,
+    `case "$4" in\n${answered}) ${ANSWERS} ;;\n*) ${recordsCall(pids)} ;;\nesac`,
   )
   return { ps, pids }
 }
@@ -329,12 +327,13 @@ function startEnvoyChannel(
   args: readonly string[],
   ps: string,
   data: string,
+  preloaded = "",
 ): Bun.Subprocess<"pipe", "pipe", "pipe"> {
   return Bun.spawn(
     [
       process.execPath,
       "--preload",
-      noProcPreload(ps),
+      noProcPreload(ps, preloaded),
       join(packageRoot, "bin", "envoy-channel.ts"),
       ...args,
     ],
@@ -943,7 +942,24 @@ describe("with no /proc and a ps that never answers, a SIGTERM to a standby the 
     const started = "ps:Sat Nov 21 22:00:00 2026"
     const servers = codexServersDirectory(data, process.pid)
     const owner = Bun.spawn(["sleep", "300"])
-    const { ps, pids } = recordingPs("ps-standby-early", process.pid, 0.8)
+    const pids = join(root, "ps-standby-early.pids")
+    const ownerAsked = join(root, "standby-early-owner-asked")
+    const signalled = join(root, "standby-early-signalled")
+    const ps = standInPs(
+      "ps-standby-early",
+      `if [ "$4" = ${owner.pid} ]; then ${recordsCall(pids)}; fi\n` +
+        `while [ -e ${shellWord(ownerAsked)} ] && [ ! -e ${shellWord(signalled)} ]; do sleep 0.01; done\n` +
+        ANSWERS,
+    )
+    const standbyReads =
+      'import { writeFileSync } from "node:fs"\n' +
+      "const { spawn, spawnSync } = psReads\n" +
+      "psReads.spawn = (argv) => {\n" +
+      `  writeFileSync(${JSON.stringify(ownerAsked)}, "")\n` +
+      "  return spawn(argv)\n" +
+      "}\n" +
+      "psReads.spawnSync = (file, args, options) =>\n" +
+      "  spawnSync(file, args, { ...options, timeout: undefined })\n"
     let standby: Bun.Subprocess<"pipe", "pipe", "pipe"> | undefined
     try {
       await markCodexServerStopping(servers, await registerServer(servers, owner.pid, started))
@@ -951,16 +967,20 @@ describe("with no /proc and a ps that never answers, a SIGTERM to a standby the 
         ["--codex-standby", String(process.pid), started, "--from-hook"],
         ps,
         data,
+        standbyReads,
       )
       await until("the standby's ps read of the owner's start", () =>
         unanswered(pids).some((call) => call.asked === owner.pid),
       )
-      const tookMs = await exitAfter(standby, "SIGTERM")
+      const exit = exitAfter(standby, "SIGTERM")
+      writeFileSync(signalled, "")
+      const tookMs = await exit
       expect(unanswered(pids).filter((call) => processRunning(call.ps))).toEqual([])
       expect(tookMs).toBeLessThan(STOP_EXIT_MS)
       expect(standby.exitCode).toBe(0)
     } finally {
       standby?.kill("SIGKILL")
+      writeFileSync(signalled, "")
       owner.kill("SIGKILL")
       killUnanswered(pids)
     }
