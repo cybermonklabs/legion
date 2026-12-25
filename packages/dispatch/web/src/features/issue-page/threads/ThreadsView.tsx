@@ -132,6 +132,7 @@ export function ThreadsView({
       {record !== undefined ? (
         opened !== undefined ? (
           <OpenedRecord
+            defaultPage={defaultPage}
             focus={focusedEntry(state)}
             issue={issue}
             key={opened.id}

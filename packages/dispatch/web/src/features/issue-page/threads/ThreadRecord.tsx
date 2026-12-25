@@ -24,6 +24,7 @@ import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { type MessageAddress, MessageBox } from "./MessageBox";
+import { CommentRecordDelivery, MessageRecordDelivery } from "./RecordDelivery";
 import { depthStyle, ENTRY_CONTROL, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
 import { useRowNames } from "./ThreadList";
 import { KindWords } from "./ThreadRow";
@@ -84,12 +85,14 @@ type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
 
 export function OpenedRecord({
   addressActs,
+  defaultPage = false,
   focus,
   issue,
   record,
   thread,
 }: {
   readonly addressActs?: RefObject<AbortController | undefined>;
+  readonly defaultPage?: boolean;
   readonly focus?: string;
   readonly issue: IssueDetails;
   readonly record: ThreadRecord;
@@ -205,9 +208,33 @@ export function OpenedRecord({
       postDeletion(post) === null &&
       isViewer(post.author, viewer);
     const editing = open?.kind === "edit" && open.id === post.id;
+    let delivery: ReactNode;
+    if (defaultPage && (post.deliveries ?? []).length > 0) {
+      if ("in_reply_to" in post) {
+        const answeredBy =
+          record.kind === "message"
+            ? record.replies.find(
+                (reply) => reply.in_reply_to === post.id && reply.author.kind === "session"
+              )?.author
+            : undefined;
+        delivery = (
+          <MessageRecordDelivery
+            answeredBy={answeredBy}
+            issueKey={issue.key}
+            post={post}
+            target={messageTarget?.target ?? null}
+          />
+        );
+      } else {
+        delivery = (
+          <CommentRecordDelivery issueKey={issue.key} post={post} threadId={record.thread} />
+        );
+      }
+    }
     const drawn = (
       <RecordEntry
         author={nameOf(post.author, names)}
+        delivery={delivery}
         depth={depth}
         {...(editing
           ? {

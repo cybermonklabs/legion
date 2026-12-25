@@ -11,20 +11,14 @@ import {
   setLiveSessions,
 } from "./agents";
 import { createComment, createIssue, createMessage, createProject } from "./api";
-import { expect, type Locator, type Page, test } from "./test";
+import { recordEntry, threadsPath } from "./issue-page-threads";
+import { expect, test } from "./test";
 import { asUser } from "./users";
 
 const KEPT = (role: string) =>
   `Kept for ${role}: the role's next session gets it if one takes the role within one hour`;
 
 const LEGION_PROJECT = "e2elegion";
-
-function turn(page: Page, text: string): Locator {
-  return page
-    .getByRole("list", { name: "Conversation turns" })
-    .locator(":scope > li")
-    .filter({ has: page.getByText(text, { exact: true }) });
-}
 
 async function plannerRoleOf(
   title: string,
@@ -50,11 +44,12 @@ test("a person's message to a role with no entry, of a project that answers, is 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${issue}/conversation`);
-    await expect(turn(page, body)).toContainText(KEPT(role));
-    await expect(turn(page, body)).not.toContainText("no holder");
-    await expect(turn(page, body)).not.toContainText("is stopped");
-    await expect(turn(page, body).getByRole("button", { name: "Retry" })).toHaveCount(0);
+    await page.goto(threadsPath(issue, message.id));
+    const entry = recordEntry(page, message.id);
+    await expect(entry).toContainText(KEPT(role));
+    await expect(entry).not.toContainText("no holder");
+    await expect(entry).not.toContainText("is stopped");
+    await expect(entry.getByRole("button", { name: "Retry" })).toHaveCount(0);
     const published = await getPublishedMessages();
     expect(published).toHaveLength(1);
     expect(published[0]).toMatchObject({
@@ -86,7 +81,7 @@ test("a mention of a role with no entry, of a project that answers, is kept for 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${issue}/conversation`);
+    await page.goto(threadsPath(issue, comment.id));
     const deliveries = page.getByRole("list", { name: "Mention deliveries" });
     await expect(deliveries).toContainText(KEPT(role));
     await expect(deliveries).not.toContainText("no holder");
@@ -110,14 +105,15 @@ test("a message to a role of a project that does not answer fails with no holder
     answering: false,
   });
   const body = "Is anyone planning this?";
-  await createMessage(issue, { body, delivery: "steer", target: `role:${token}` });
+  const message = await createMessage(issue, { body, delivery: "steer", target: `role:${token}` });
 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${issue}/conversation`);
-    await expect(turn(page, body)).toContainText(`Failed: no holder for role ${token}`);
-    await expect(turn(page, body)).not.toContainText("Kept for");
+    await page.goto(threadsPath(issue, message.id));
+    const entry = recordEntry(page, message.id);
+    await expect(entry).toContainText(`Failed: no holder for role ${token}`);
+    await expect(entry).not.toContainText("Kept for");
     expect(await getPublishedMessages()).toEqual([]);
     expect(await getSentMessages()).toEqual([]);
   } finally {
