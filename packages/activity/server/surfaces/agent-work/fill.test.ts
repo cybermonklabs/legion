@@ -391,6 +391,100 @@ test("foreground rereads only the dirty session and leaves its later hour availa
   }
 });
 
+test("foreground does not queue revisions confined to the newest or open quarter", async () => {
+  const nextSession = "newest-quarter-session";
+  const edge = to + 900_000;
+  let changedAt: number | null = null;
+  let now = Date.now();
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  const cutsWithNewSession: Sources = {
+    ...sources,
+    async *memberships(readCut, readSignal) {
+      yield* sources.memberships(readCut, readSignal);
+      if (changedAt === null) return;
+      yield {
+        issueKey: "DEMO-1",
+        host,
+        sessionId: nextSession,
+        title: null,
+        role: null,
+        startedAt: to,
+        endedAt: edge + 10,
+        evidence: ["title"],
+      };
+    },
+    async *transcriptSpans(readCut, readSignal) {
+      yield* sources.transcriptSpans?.(readCut, readSignal) ?? [];
+      if (changedAt !== null) yield { host, sessionId: nextSession, from: to, to: edge + 10 };
+    },
+  };
+  const fixture = commandStore({
+    commands: () =>
+      changedAt === null ? commandCounts : [...commandCounts, [to, 11, nextSession]],
+  });
+  const captures: number[] = [];
+  const previouslyPublishedEnds: number[] = [];
+  const store: StoreReader = async function* (sql, params, decode, readSignal, seconds) {
+    if (changedAt !== null) {
+      if (sql.includes("FROM events.session_batches AS b")) {
+        yield decode({ host, sessionId: nextSession });
+        return;
+      }
+      if (sql.includes("minOrNull(changedAt)") && sql.includes("AS partAt")) {
+        previouslyPublishedEnds.push(Number(params.to));
+        const at = changedAt < Number(params.to) ? changedAt : null;
+        yield decode({
+          host,
+          sessionId: nextSession,
+          partAt: at === null ? null : Math.floor(at / 900_000) * 900_000,
+          earliestAt: at,
+          wholeSession: 1,
+          launchTouched: 0,
+          replayTouched: 0,
+          launchEvidenceTouched: 0,
+        });
+        return;
+      }
+      if (sql.includes("GROUP BY host, sessionId, partAt")) {
+        if (Number(params.from) <= to && to < Number(params.to))
+          yield decode({ host, sessionId: nextSession, partAt: to });
+        return;
+      }
+      if (sql.includes("sumOrNull(f.durationMs)")) {
+        const from = Number(params.bucketFrom);
+        captures.push(from);
+        if (from < to) now += 53_000;
+      }
+    }
+    yield* fixture(sql, params, decode, readSignal, seconds);
+  };
+  const model = registerSurfaces([agentWork, timeline], store).openWriter(
+    join(directories(), "activity.sqlite")
+  );
+  try {
+    await model.refresh(cutsWithNewSession, cut, signal);
+    await model.fillHistory(Date.now() + 60_000, signal);
+    expect((await summary(model, older, to)).totals.commands).toBe(15);
+
+    changedAt = to + 1;
+    await model.refresh(cutsWithNewSession, { ...cut, to: edge, observedAt: edge }, signal);
+    const closed = await summary(model, older, edge);
+    expect(closed.pendingRepairSessions).toBeUndefined();
+    expect(closed.totals.commands).toBe(26);
+    expect(captures).toEqual([to]);
+
+    changedAt = edge + 1;
+    const open = { ...cut, to: edge + 10, observedAt: edge + 10 };
+    await model.refresh(cutsWithNewSession, open, signal);
+    expect((await summary(model, older, edge)).pendingRepairSessions).toBeUndefined();
+    expect(captures).toEqual([to]);
+    expect(previouslyPublishedEnds).toEqual([to, edge]);
+  } finally {
+    model.close();
+    clock.mockRestore();
+  }
+});
+
 test("deferred native repairs keep old cells across foreground refreshes and replace them in idle", async () => {
   let now = Date.now();
   const clock = spyOn(Date, "now").mockImplementation(() => now);

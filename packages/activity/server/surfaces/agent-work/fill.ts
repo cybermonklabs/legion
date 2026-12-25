@@ -26,6 +26,7 @@ import {
   readAgentWorkChangedLaunches,
   readAgentWorkChangeParts,
   readAgentWorkExpiredReplays,
+  readAgentWorkNativeParts,
   readAgentWorkResets,
 } from "./warm-source";
 
@@ -206,16 +207,41 @@ async function observeRevisions(
   added: AgentWorkSession[],
   removed: AgentWorkSession[],
   sourceParts: readonly Part[],
+  covered: ReadonlyMap<number, Part>,
   signal: AbortSignal
 ) {
   const revisionCut = { ...cut, previous: previous.observedAt, previousTo: cut.to };
-  const changed = indexKeys([...added, ...removed]);
+  const retainedCut = { ...revisionCut, to: Math.min(previous.to, cut.to) };
+  const changed = indexKeys(removed);
   const children = new Map<string, AgentWorkSession>();
   const mark = (host: string, sessionId: string) => {
     const key = sessionKey(host, sessionId);
     const pair = sessions.get(key) ?? oldSessions.get(key);
     if (pair) changed.set(key, pair);
   };
+  function wasCovered(at: number) {
+    const part = covered.get(floorPart(at));
+    return part !== undefined && part.from <= at && at < part.to;
+  }
+  const parentLaunches = db.query<{ at: number }, [string, string, number, number]>(`
+    SELECT started_at AS at FROM agent_work_launches
+    WHERE host = ?1 AND session_id = ?2 AND started_at >= ?3 AND started_at < ?4
+  `);
+  const laterReplays = db.query<{ at: number }, [string, string, number, number]>(`
+    SELECT bucket_at AS at FROM agent_work_deliveries
+    WHERE host = ?1 AND session_id = ?2 AND bucket_at >= ?3 AND bucket_at < ?4
+    UNION SELECT bucket_at AS at FROM agent_work_activity
+    WHERE host = ?1 AND session_id = ?2 AND bucket_at >= ?3 AND bucket_at < ?4 AND kind = 'compaction'
+  `);
+
+  for await (const { host, sessionId, partAt } of readAgentWorkNativeParts(
+    store,
+    retainedCut,
+    added,
+    signal
+  )) {
+    if (wasCovered(partAt)) mark(host, sessionId);
+  }
 
   if (previous.observedAt < cut.observedAt) {
     const changesSince = createSources({}, store).changedSessions;
@@ -240,25 +266,41 @@ async function observeRevisions(
       host,
       sessionId,
       earliestAt,
-      wholeSession,
+      replayTouched,
       launchEvidenceTouched,
-    } of readAgentWorkChangeParts(store, revisionCut, [...native.values()], signal)) {
-      if (earliestAt !== null || wholeSession || launchEvidenceTouched) mark(host, sessionId);
+    } of readAgentWorkChangeParts(store, retainedCut, [...native.values()], signal)) {
+      if (
+        earliestAt !== null &&
+        (wasCovered(earliestAt) ||
+          (replayTouched &&
+            laterReplays
+              .all(host, sessionId, earliestAt, retainedCut.to)
+              .some(({ at }) => wasCovered(at))))
+      )
+        mark(host, sessionId);
+      if (
+        launchEvidenceTouched &&
+        parentLaunches
+          .all(host, sessionId, retainedCut.from, retainedCut.to)
+          .some(({ at }) => wasCovered(at))
+      )
+        mark(host, sessionId);
     }
   }
 
-  const existingParents = db.query<{ parent: string }, [string, string]>(
-    "SELECT DISTINCT session_id AS parent FROM agent_work_launches WHERE host = ? AND child_session = ?"
+  const existingParents = db.query<{ parent: string; at: number }, [string, string]>(
+    "SELECT session_id AS parent, started_at AS at FROM agent_work_launches WHERE host = ? AND child_session = ?"
   );
   for (const [host, child] of children.values())
-    for (const { parent } of existingParents.all(host, child)) mark(host, parent);
-  for await (const { host, sessionId } of readAgentWorkChangedLaunches(
+    for (const { parent, at } of existingParents.all(host, child))
+      if (wasCovered(at)) mark(host, parent);
+  for await (const { host, sessionId, at } of readAgentWorkChangedLaunches(
     store,
-    revisionCut,
+    retainedCut,
     [...children.values()],
     signal
   ))
-    if (sessions.has(sessionKey(host, sessionId))) mark(host, sessionId);
+    if (wasCovered(at) && sessions.has(sessionKey(host, sessionId))) mark(host, sessionId);
 
   if (previous.from < cut.from) {
     const retired = db
@@ -458,6 +500,9 @@ function publishPreparedParts({
       const changed = indexKeys(attributed);
       for (const [key] of foreground?.pending ?? [])
         if (!repair?.sessions.has(key)) changed.delete(key);
+      const peerChanges = new Set(repaired.map(([, session]) => session));
+      for (const pair of foreground?.added ?? [])
+        if (!foreground?.pending.has(sessionKey(...pair))) peerChanges.add(pair[1]);
       publishAgentWorkParts(
         writer,
         id,
@@ -469,7 +514,7 @@ function publishPreparedParts({
           facts: ranges,
           launches: ranges,
           children: [],
-          peerChanges: new Set(repaired.map(([, session]) => session)),
+          peerChanges,
         },
         [...prepared.flatMap(({ chunks }) => chunks), ...(repair?.chunks ?? [])],
         hosts
@@ -588,6 +633,7 @@ export async function prepareAgentWorkFill(
       added,
       removed,
       sourceParts,
+      covered,
       discoverySignal
     );
     discoverySignal.throwIfAborted();
@@ -634,7 +680,7 @@ export async function prepareAgentWorkFill(
       added,
       removed,
       previousCore: inputs.previousGeneration,
-      attribution: indexKeys(inputs.changedSessions),
+      attribution: indexKeys([...inputs.changedSessions, ...added]),
       pending,
     },
   });

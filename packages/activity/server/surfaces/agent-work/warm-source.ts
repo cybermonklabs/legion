@@ -6,7 +6,7 @@ import {
   type AgentWorkLaunch,
   type AgentWorkSession,
   agentWorkMessagePositions,
-  agentWorkPartMs,
+  agentWorkQuarterMs,
   agentWorkSpawnResultPattern,
   agentWorkSql,
   readAgentWorkBatch,
@@ -85,16 +85,16 @@ const positions = `${changePositions}
   SELECT host, sessionId, minOrNull(changedAt) AS earliestAt, max(whole) AS wholeSession, max(launch) AS launchTouched
   FROM change_positions GROUP BY host, sessionId HAVING earliestAt IS NOT NULL OR wholeSession = 1 OR launchTouched = 1`;
 
-const part = (at: string) => `intDiv(${at}, ${agentWorkPartMs}) * ${agentWorkPartMs}`;
+const quarter = (at: string) => `intDiv(${at}, ${agentWorkQuarterMs}) * ${agentWorkQuarterMs}`;
 const changeParts = `${changePositions}
-  SELECT host, sessionId, ${part("changedAt")} AS partAt, minOrNull(changedAt) AS earliestAt,
+  SELECT host, sessionId, ${quarter("changedAt")} AS partAt, minOrNull(changedAt) AS earliestAt,
     max(whole) AS wholeSession, max(launch) AS launchTouched, max(replay) AS replayTouched,
     max(launchEvidence) AS launchEvidenceTouched
   FROM change_positions GROUP BY host, sessionId, partAt
   HAVING partAt IS NOT NULL OR wholeSession = 1 OR launchTouched = 1 OR launchEvidenceTouched = 1`;
 
 const nativeParts = `WITH committed AS (${committed})
-  SELECT host, sessionId, ${part("at")} AS partAt FROM (
+  SELECT host, sessionId, ${quarter("at")} AS partAt FROM (
     SELECT host, session_id AS sessionId, ${millis("started_at")} AS at FROM transcripts.tool_calls
     PREWHERE ${selectedCall} AND ${within("started_at")} WHERE ${visible}
     UNION ALL
@@ -198,7 +198,7 @@ export async function* readAgentWorkChanges(
     );
 }
 
-/** Finds the UTC hours touched by newly observed facts and their previous versions. */
+/** Finds the UTC quarters touched by newly observed facts and their previous versions. */
 export async function* readAgentWorkChangeParts(
   store: StoreReader,
   cut: ReadCut,
@@ -219,7 +219,7 @@ export async function* readAgentWorkChangeParts(
     );
 }
 
-/** Locates possible native facts when old rows cannot identify all affected parts. */
+/** Locates possible native facts by UTC quarter for newly admitted sessions. */
 export async function* readAgentWorkNativeParts(
   store: StoreReader,
   cut: ReadCut,
