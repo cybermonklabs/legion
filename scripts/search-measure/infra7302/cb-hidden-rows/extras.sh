@@ -31,11 +31,9 @@ echo >>"$out/command.txt"
 
 (cd "$tree" && "${command[@]}") >"$out/v-positive.log" 2>&1
 positive=$?
-git -C "$tree" apply "$patch" || { echo "${patch##*/} does not apply"; exit 2; }
-(cd "$tree" && "${command[@]}") >"$out/v-control.log" 2>&1
+bash "$here/../cb-totals/local-mutation.sh" "$tree" "$head" "$patch" "$out/v-control" -- "${command[@]}" >"$out/v-control.log" 2>&1
 control=$?
-git -C "$tree" apply -R "$patch"
-restored=$?
+restored=$(cat "$out/v-control/restore.exit" 2>/dev/null || echo 2)
 (cd "$tree" && bazel --output_user_root="$work/bazel-root" shutdown) >/dev/null 2>&1
 ((restored == 0)) || { echo "${patch##*/} did not come off"; exit 2; }
 

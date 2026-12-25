@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build.go
+@@ -435,6 +435,7 @@
+ 		return graphLaunch{stop: stop}, errors.Join(err, p.s.endGraphBuildSession(ctx, pooled, nil))
+ 	}
+ 	settings := graph.settings(p.workers)
++	settings.MaintenanceWorkMem = ""
+ 	build.Settings = &settings
+ 	if graph.overCap() {
+ 		slog.Warn(meaningGraphOverBudgetLine, "index", build.Index, "need", graph.need, "budget", graph.memory)

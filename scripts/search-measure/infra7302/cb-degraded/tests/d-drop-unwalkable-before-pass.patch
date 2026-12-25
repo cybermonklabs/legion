@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
+@@ -781,3 +781,3 @@
+ 	for _, slice := range read {
+-		if filtered && meaningFilteredArm(slice.arm) && slice.reach.State != store.MeaningReachExact {
++		if filtered && meaningFilteredArm(slice.arm) && slice.reach.State == store.MeaningReachWalked {
+ 			pass := passes[slice.arm]

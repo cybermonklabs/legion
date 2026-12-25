@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build_test.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build_test.go
+@@ -201,6 +201,7 @@
+ 		f.graphs[g.name] = g
+ 		builds = append(builds, g.asBuild())
+ 	}
++	budget.MemoryBytes *= 3
+ 	synctest.Test(t, func(t *testing.T) {
+ 		// A goroutine of the bubble that waits on a channel made outside it is not durably
+ 		// blocked, so the bubble's clock would never move past it.

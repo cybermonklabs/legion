@@ -133,10 +133,19 @@ printf "bazel test %s --test_arg='-test.run=%s' %s\n" "${flags[*]}" "$pattern" "
 # build event file names under the package's test logs is copied to <name>/<target>/. The head's
 # .bazelrc sets --symlink_prefix=/, so the workspace holds no bazel-testlogs link to read them by.
 run() {
-  local run_name=$1 rc log dir target
+  local run_name=$1 rc log dir target mutation_patch=""
   shift
+  if [[ ${1:-} == --mutation ]]; then
+    mutation_patch=$2
+    shift 2
+  fi
   mkdir -p "$out/$run_name"
-  bz test "${flags[@]}" --build_event_json_file="$out/$run_name/bep.json" --nobuild_event_json_file_path_conversion "$@"
+  if [[ -n $mutation_patch ]]; then
+    (cd "$tree" && bash "$here/local-mutation.sh" "$tree" "$head" "$mutation_patch" "$out/$run_name" -- \
+      bazel --output_user_root="$work/bazel-root" test "${flags[@]}" --build_event_json_file="$out/$run_name/bep.json" --nobuild_event_json_file_path_conversion "$@")
+  else
+    bz test "${flags[@]}" --build_event_json_file="$out/$run_name/bep.json" --nobuild_event_json_file_path_conversion "$@"
+  fi
   rc=$?
   while IFS= read -r log; do
     dir=${log%/test.log}
@@ -155,9 +164,9 @@ step positive run positive "--test_arg=-test.run=$pattern" "${labels[@]}"
 for patch in "${patches[@]}"; do
   stem=${patch##*/}
   stem=control-${stem%.patch}
-  git -C "$tree" apply "$patch" || { echo "${patch##*/} does not apply"; exit 1; }
-  step "$stem" run "$stem" "--test_arg=-test.run=$pattern" "${labels[@]}"
-  git -C "$tree" apply -R "$patch" || { echo "${patch##*/} did not come off; no later control runs"; break; }
+  step "$stem" run "$stem" --mutation "$patch" "--test_arg=-test.run=$pattern" "${labels[@]}"
+  [[ $(cat "$out/$stem/restore.exit" 2>/dev/null) == 0 ]] ||
+    { echo "${patch##*/} did not restore; no later control runs"; exit 2; }
 done
 
 bash "$here/summarize.sh" "$out" "$head" "$names_file" ${controls_file:+"$controls_file"}

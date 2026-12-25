@@ -1,0 +1,29 @@
+a	behavior	a-settle-drops-cause.patch	TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter	all eleven answered rows with nonempty causes
+b	behavior	b-causes-reversed.patch	TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter	cold document and held comment: graph_cold precedence
+c	behavior	c-count-against-zero.patch	TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss	at-or-below-T forced exact/walk difference for both kinds, four filters, two scopes
+d	behavior	d-drop-unwalkable-before-pass.patch	TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss	dropped/cold graphs at or below T for both kinds and scopes
+e	behavior	e-held-marked-on-code-path.patch	TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss	held graph code paths at or below T
+f	behavior	f-every-short-walk-marked.patch	TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss	complete FNEAR short walk, every filter and both kinds
+g	behavior	g-deleted-rows-count-toward-r.patch	TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss	deleted rows beyond low live R keep exact unmarked answer
+h	behavior	h-pass-without-ready-indexes.patch	TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss	missing pass index keeps every slice marked
+i	behavior	i-builder-omits-pass-indexes.patch	TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss	missing index readiness false, then builder recovery
+j	behavior	j-compare-counts-not-rows.patch	TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss	missed counted row plus found uncounted row, written filters
+k	behavior	k-rows-alone-prove-completeness.patch	TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss;TestFilteredPassAndExactReadTimeoutsRecover;TestFilteredFallbackCannotRefreshItsAllowance	missing-index, R and timeout fallback marks
+l	measurement	../s2/controls/pass-drops-project.patch	../s2/launch.sh	S2 traced pass/exact statements and project-bound EXPLAIN plans; no unit-test replacement
+m	measurement	../request-line/controls/m-line-drops-cause.patch	../request-line/launch.sh	request-line cause beside own record and canceled route 499; no unit-test replacement
+n	behavior	n-cancel-counted.patch	TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter	embedding canceled: no answer, canceled record and no counter rise
+o	behavior	o-no-remaining-deadline-share.patch	TestFilteredSliceUsesRemainingDeadlineShare	post-share omission and zero-start exhausted-share rows
+p	behavior	p-pass-timebox-removed.patch	TestFilteredPassAndExactReadTimeoutsRecover	pass timeout on conn 0 and other helper, both kinds/scopes
+p	behavior	p-code-timebox-removed.patch	TestFilteredPassAndExactReadTimeoutsRecover	exact timeout omission on conn 0 and other helper, both kinds/scopes
+q	behavior	q-fresh-statement-grants.patch	TestFilteredFallbackCannotRefreshItsAllowance	fresh pass/retry grants, late code retry and fallback sentinel omission
+q	behavior	q-fresh-fallback-allowance.patch	TestFilteredFallbackCannotRefreshItsAllowance	fallback past original A_f minus P deadline but before renewed A_f returns forbidden sentinel
+q	behavior	q-fallback-skipped.patch	TestFilteredFallbackCannotRefreshItsAllowance	fallback starts once before original deadline
+r	behavior	r-place-per-kind.patch	TestFilteredSearchAdmissionCoversBothKindsAndReleases	competitor sees no pass while both kinds active
+r	behavior	r-release-before-work-ceases.patch	TestFilteredSearchAdmissionCoversBothKindsAndReleases	cancel/error cleanup barrier retains place
+r	behavior	r-release-on-error-before-work-ceases.patch	TestFilteredSearchAdmissionCoversBothKindsAndReleases	error cleanup barrier retains place after cancellation phase succeeds
+s	behavior	s-place-kept-after-failure.patch	TestFilteredSearchAdmissionCoversBothKindsAndReleases	post-cancellation subsequent exact search; normal completion still releases
+t	behavior	t-preparation-charged-per-slice.patch	TestFilteredSlicesShareOnePreparationPass	full P charged per slice omits fitting first service
+t	behavior	t-preparation-subtracted-again.patch	TestFilteredSlicesShareOnePreparationPass	P subtracted from already advanced deadline omits fitting queued service
+u	behavior	u-admission-walk-unmarked.patch	TestFilteredSearchAdmissionCoversBothKindsAndReleases	admission refusal keeps response mark, record cause and counter rise
+u	behavior	u-full-fallback-unmarked.patch	TestFilteredFallbackCannotRefreshItsAllowance	full-L timeout fallback keeps response mark, record cause and counter rise
+u	behavior	u-count-complete-fallback-unmarked.patch	TestFilteredPassAndExactReadTimeoutsRecover	short fallback cannot use incomplete pass's empty counted set to remove its mark

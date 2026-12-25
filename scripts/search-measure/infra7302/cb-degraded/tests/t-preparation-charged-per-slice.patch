@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
+@@ -292,3 +292,3 @@
+ 			if slice.pass != nil {
+-				allowance = min(slice.pass.budget.allowance-slice.pass.preparation, share)
++				allowance = min(slice.pass.budget.allowance-slice.pass.preparation*time.Duration(len(slice.pass.slices)), share)
+ 			}

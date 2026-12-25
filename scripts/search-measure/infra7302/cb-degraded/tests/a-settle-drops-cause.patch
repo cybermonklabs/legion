@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/api/search_record.go
++++ b/packages/envoy/internal/dispatch/api/search_record.go
+@@ -469,3 +469,3 @@
+ 		if response.Degraded != "" {
+-			t.degraded, t.degradedCause = response.Degraded, t.degradedCauseOf(response.Degraded)
++			t.degraded, t.degradedCause = response.Degraded, ""
+ 			if t.ownLine {

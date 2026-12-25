@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
+@@ -324,3 +324,4 @@
+ 		pass.preparation = q.clock.Now().Sub(pass.started)
++		q.deadline = q.deadline.Add(-pass.preparation)
+ 	}
+ 	if hook := q.s.meaningFilteredSeen; hook != nil {

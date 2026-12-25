@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
+@@ -275,3 +275,3 @@
+ 	now := q.clock.Now()
+-	share := q.shareLocked(now)
++	share := q.deadline.Sub(now)
+ 	var deadline *time.Time

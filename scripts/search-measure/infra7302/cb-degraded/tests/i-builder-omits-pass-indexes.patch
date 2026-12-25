@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/store/search_indexes.go
++++ b/packages/envoy/internal/dispatch/store/search_indexes.go
+@@ -295,3 +295,3 @@
+ func (s *Store) BuildSearchIndexes(ctx context.Context) ([]SearchIndexBuildResult, error) {
+-	return s.buildSearchIndexes(ctx, searchIndexes)
++	return s.buildSearchIndexes(ctx, searchIndexesOfThePresent)
+ }
+@@ -868,3 +868,3 @@
+ func (s *Store) SearchIndexesReady(ctx context.Context) (bool, error) {
+-	for _, index := range searchIndexes {
++	for _, index := range searchIndexesOfThePresent {
+ 		catalog, err := searchIndexCatalogOn(ctx, s.Pool, index)

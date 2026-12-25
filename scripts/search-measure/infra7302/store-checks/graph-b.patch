@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build_test.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build_test.go
+@@ -201,6 +201,9 @@
+ 		f.graphs[g.name] = g
+ 		builds = append(builds, g.asBuild())
+ 	}
++	if budget.CPUs == 2 {
++		budget.CPUs = 4
++	}
+ 	synctest.Test(t, func(t *testing.T) {
+ 		// A goroutine of the bubble that waits on a channel made outside it is not durably
+ 		// blocked, so the bubble's clock would never move past it.

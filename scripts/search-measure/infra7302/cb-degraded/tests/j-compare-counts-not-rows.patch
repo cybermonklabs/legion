@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
+@@ -189,3 +189,6 @@
+ 		return true
+ 	}
++	if slice.counted != nil {
++		return int64(len(read)) != slice.count
++	}
+ 	walked := make(map[string]bool, len(read))

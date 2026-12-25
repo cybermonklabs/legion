@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
+@@ -528,3 +528,3 @@
+-	if held {
++	if held && q.fatal == errMeaningQueueStopped && !q.ending {
+ 		q.s.meaningSearchSlots().releaseFilteredPlace()
+ 	}
