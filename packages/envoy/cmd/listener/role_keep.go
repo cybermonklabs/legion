@@ -362,7 +362,7 @@ type keptMove struct {
 func (c *roleKeepLaneCursor) givenUp(move keptMove) (bus.KeptLaneGivenUp, bool) {
 	kept, claim := c.stored.Kept, c.stored
 	through := move.to
-	if move.ended == move.to {
+	if move.ended != 0 && move.ended == move.to {
 		through--
 	}
 	if through <= kept {
