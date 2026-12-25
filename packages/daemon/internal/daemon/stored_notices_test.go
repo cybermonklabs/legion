@@ -874,10 +874,10 @@ func TestAStoredLostNoticeReadsItsArchitectInsideItsFact(t *testing.T) {
 			copies: []storedCopy{{issue: "INFRA-14", notice: record.Notice{Kind: "design-approved", Version: 3, Resends: 1, ResendOf: 62}, of: 62, due: noticeReholdDelays[0]}},
 			line:   "outbox notice re-held: the listener could not forward it to its architect's session"},
 		{name: "lost to the project-released architect of a lingering tree's root", id: "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000063:8e2a4c6f0b1d3957",
-			issue: root, kind: "tree-stalled", payload: `{"kind":"tree-stalled"}`, key: "legion-outbox:63",
+			issue: root, kind: "pull-request-missing", payload: `{"kind":"pull-request-missing","role":"architect","reason":"no pull request"}`, key: "legion-outbox:63",
 			seed: func(t *testing.T, r *storedNoticeRig) { t.Helper(); lingers(t, r, root) }, line: stopped},
 		{name: "lost to the project-released architect of a lingering tree's member", id: "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000064:3d7b1f5a9c0e2468",
-			issue: member, kind: "tree-stalled", payload: `{"kind":"tree-stalled"}`, key: "legion-outbox:64",
+			issue: member, kind: "pull-request-missing", payload: `{"kind":"pull-request-missing","role":"architect","reason":"no pull request"}`, key: "legion-outbox:64",
 			seed: func(t *testing.T, r *storedNoticeRig) { t.Helper(); lingers(t, r, member) }, line: stopped},
 	} {
 		t.Run(row.name, func(t *testing.T) {
