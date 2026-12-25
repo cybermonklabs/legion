@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -179,10 +180,25 @@ func readCheckedBody(r *http.Request, limit int) ([]byte, string) {
 	return nil, "the body is larger than " + strconv.Itoa(limit) + " bytes, the most the check reads"
 }
 
+const (
+	// writeCheckGrace is how long legion has, once the bound asks it to stop, to stop what it
+	// started before its process group is killed: Legion runs the shared check in a process group
+	// of its own, which a kill of legion's group does not reach, and stops it on SIGTERM.
+	writeCheckGrace = 3 * time.Second
+	// manifestVariable pins the shared check legion runs. Without it a Legion that finds no shared
+	// check answers exit 0 having scanned nothing, so an exit 0 is no evidence of a scan.
+	manifestVariable = "LEGION_LEAK_CHECKER_MANIFEST_SHA256"
+)
+
 // run gives body to legion leak-check text and answers what legion made of it: writeRefused for
-// exit 3, writeClean for exit 0, and writeUnchecked, with why, for every other end, the bound's
-// among them. Legion and everything it started are killed at the bound.
+// exit 3, writeClean for exit 0 under a pinned shared check, and writeUnchecked, with why, for
+// every other end: a legion path that is not absolute, which is not run, an exit 0 with no pin,
+// and the bound's. At the bound legion's process group is sent SIGTERM, on which Legion stops the
+// shared check it started, and is killed writeCheckGrace later.
 func (c *writeCheck) run(ctx context.Context, body []byte) (result, why string) {
+	if !filepath.IsAbs(c.legion) {
+		return writeUnchecked, "BROKER_GITHUB_WRITE_CHECK_LEGION names no absolute path"
+	}
 	ctx, cancel := context.WithTimeout(ctx, c.bound)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.legion, "leak-check", "text", writeCheckKind)
@@ -191,9 +207,12 @@ func (c *writeCheck) run(ctx context.Context, body []byte) (result, why string) 
 	output := &cappedBuffer{limit: maxLegionOutput}
 	cmd.Stdout, cmd.Stderr = io.Discard, output
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = time.Second
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	cmd.WaitDelay = writeCheckGrace
 	err := cmd.Run()
+	if ctx.Err() != nil && cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	var exit *exec.ExitError
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -201,6 +220,9 @@ func (c *writeCheck) run(ctx context.Context, body []byte) (result, why string) 
 	case err == nil:
 		if why, said := legionUnfinished(output.String()); said {
 			return writeUnchecked, why
+		}
+		if os.Getenv(manifestVariable) == "" {
+			return writeUnchecked, manifestVariable + " is unset, so legion's exit 0 does not show the shared check ran"
 		}
 		return writeClean, ""
 	case errors.As(err, &exit) && exit.ExitCode() == 3:
@@ -230,7 +252,8 @@ func legionUnfinished(printed string) (string, bool) {
 // writeCheckEnv is the environment legion runs the check in: the broker's PATH, HOME, TMPDIR and
 // XDG_STATE_HOME, and its settings of the shared check (PUBLIC_LEAK_CHECK*, LEGION_LEAK_CHECK*),
 // and no other variable of the broker's, its credentials and the retired private-name rule file
-// among them; and the check's bound in seconds, which Legion's own guard stops at.
+// among them; and LEGION_LEAK_CHECK_DEADLINE, the check's bound in seconds, for a Legion whose
+// guard reads it. The bound holds whether or not Legion reads it.
 func writeCheckEnv(environ []string, bound time.Duration) []string {
 	var env []string
 	for _, variable := range environ {
@@ -247,13 +270,15 @@ func writeCheckEnv(environ []string, bound time.Duration) []string {
 // cappedBuffer keeps the first limit bytes written to it and drops the rest, and never fails a
 // write, so a process that prints more than the check keeps is not stopped by it.
 type cappedBuffer struct {
-	bytes.Buffer
+	kept  bytes.Buffer
 	limit int
 }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
-	if room := b.limit - b.Len(); room > 0 {
-		b.Buffer.Write(p[:min(len(p), room)])
+	if room := b.limit - b.kept.Len(); room > 0 {
+		b.kept.Write(p[:min(len(p), room)])
 	}
 	return len(p), nil
 }
+
+func (b *cappedBuffer) String() string { return b.kept.String() }

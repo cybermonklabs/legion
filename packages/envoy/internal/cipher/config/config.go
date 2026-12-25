@@ -16,7 +16,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -357,8 +356,8 @@ type Config struct {
 	// text` the airlock's proxy gives the body of each write to the GitHub API host before it
 	// leaves: a POST, PATCH or PUT, but a GraphQL request of queries alone. Legion's exit 3
 	// refuses the write 403; every other answer sends it, with one line that it went out
-	// unchecked and a count. Unset, no write is checked. A value that is no absolute path refuses
-	// the start.
+	// unchecked and a count. Unset, no write is checked. A value that is no absolute path is not
+	// run: each write goes out unchecked with that line and count, and the broker says so at start.
 	GitHubWriteCheckLegion string
 	// BROKER_AIRLOCK_CLUSTER_RANGES: the broker cluster's own Service range, and each of its
 	// pod and node ranges that RFC 1918 does not already make private, as a comma-separated list
@@ -2877,9 +2876,6 @@ func Load(getenv func(string) string) (Config, error) {
 	cfg.AirlockTestAnthropicTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"))
 	cfg.AirlockTestIAMCredentialsURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL"))
 	cfg.GitHubWriteCheckLegion = strings.TrimSpace(getenv("BROKER_GITHUB_WRITE_CHECK_LEGION"))
-	if cfg.GitHubWriteCheckLegion != "" && !filepath.IsAbs(cfg.GitHubWriteCheckLegion) {
-		return Config{}, errors.New("BROKER_GITHUB_WRITE_CHECK_LEGION must be an absolute path")
-	}
 	var testSwitchErr error
 	if cfg.AirlockTestKubernetesAddress, testSwitchErr = parseAirlockTestKubernetesAddress(getenv("BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS")); testSwitchErr != nil {
 		return Config{}, testSwitchErr

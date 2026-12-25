@@ -113,10 +113,11 @@ The operate page's "GitHub calls and repeats" has the rules.
 
 With `BROKER_GITHUB_WRITE_CHECK_LEGION` set to a legion binary's absolute path, the proxy gives the body of each `POST`, `PATCH` and `PUT` it carries to the GitHub API host, but a GraphQL request of queries alone, to `legion leak-check text "github write"` before it leaves.
 Only a finding refuses: legion's exit 3 answers the command `403 LEAK_CHECK_REFUSED`, and GitHub is sent nothing.
-Every other answer sends the write byte for byte, with one WARN line, `airlock proxy: LEAK CHECK DID NOT FINISH, so a GitHub write went out unchecked`, that says why: no legion, any other exit, legion's own `LEAK CHECK DID NOT FINISH` line, the 10-second bound, a body over 4 MiB, or a compressed body.
-Legion runs with the broker's `PATH`, `HOME`, `TMPDIR`, `XDG_STATE_HOME`, `PUBLIC_LEAK_CHECK*` and `LEGION_LEAK_CHECK*` alone, with `LEGION_LEAK_CHECK_DEADLINE` at the bound.
+Every other answer sends the write byte for byte, with one WARN line, `airlock proxy: LEAK CHECK DID NOT FINISH, so a GitHub write went out unchecked`, that says why: no legion, a legion path that is not absolute (not run), any other exit, legion's own `LEAK CHECK DID NOT FINISH` line, an exit 0 with `LEGION_LEAK_CHECKER_MANIFEST_SHA256` unset (no evidence the shared check ran), the 10-second bound, a body over 4 MiB, or a compressed body.
+At the bound legion's process group is sent SIGTERM, on which Legion stops the shared check it runs in a group of its own, and is killed 3 seconds later.
+Legion runs with the broker's `PATH`, `HOME`, `TMPDIR`, `XDG_STATE_HOME`, `PUBLIC_LEAK_CHECK*` and `LEGION_LEAK_CHECK*` alone, and `LEGION_LEAK_CHECK_DEADLINE` set to the bound for a Legion that reads it.
 `broker_airlock_github_write_checks_total` counts each check by `answer` (`clean`, `refused`, `unchecked`) and `profile`, and `broker_airlock_github_write_check_seconds` how long each held its write.
-Unset, no write is checked, and the broker says so once at start.
+Unset or not absolute, no write is checked, and the broker says so once at start.
 
 `envoy-broker` with no argument serves.
 It takes nine subcommands in place of serving; one of them, `envoy-broker versions`, is in the

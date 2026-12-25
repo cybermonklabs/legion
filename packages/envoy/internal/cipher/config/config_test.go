@@ -3882,25 +3882,24 @@ func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 	}
 }
 
-// TestLoadReadsTheGitHubWriteCheckLegion: BROKER_GITHUB_WRITE_CHECK_LEGION is read as given,
-// unset is no check, and a path that is not absolute refuses the start, naming the setting.
+// TestLoadReadsTheGitHubWriteCheckLegion: BROKER_GITHUB_WRITE_CHECK_LEGION is read as given, and
+// unset is no check. A path that is not absolute does not refuse the start: a check that cannot
+// run lets writes go, and the proxy counts each such write unchecked.
 func TestLoadReadsTheGitHubWriteCheckLegion(t *testing.T) {
-	for _, c := range []struct{ value, want, refusal string }{
+	for _, c := range []struct{ value, want string }{
 		{value: "", want: ""},
 		{value: "/opt/legion/bin/legion", want: "/opt/legion/bin/legion"},
 		{value: " /opt/legion/bin/legion ", want: "/opt/legion/bin/legion"},
-		{value: "legion", refusal: "BROKER_GITHUB_WRITE_CHECK_LEGION must be an absolute path"},
-		{value: "bin/legion", refusal: "BROKER_GITHUB_WRITE_CHECK_LEGION must be an absolute path"},
+		{value: "legion", want: "legion"},
+		{value: "bin/legion", want: "bin/legion"},
 	} {
 		e := validEnv()
 		e["BROKER_GITHUB_WRITE_CHECK_LEGION"] = c.value
 		cfg, err := Load(env(e))
 		switch {
-		case c.refusal != "" && (err == nil || !strings.Contains(err.Error(), c.refusal)):
-			t.Errorf("%q: err = %v; want %q", c.value, err, c.refusal)
-		case c.refusal == "" && err != nil:
+		case err != nil:
 			t.Errorf("%q: err = %v; want the start to go on", c.value, err)
-		case c.refusal == "" && cfg.GitHubWriteCheckLegion != c.want:
+		case cfg.GitHubWriteCheckLegion != c.want:
 			t.Errorf("%q: GitHubWriteCheckLegion = %q; want %q", c.value, cfg.GitHubWriteCheckLegion, c.want)
 		}
 	}

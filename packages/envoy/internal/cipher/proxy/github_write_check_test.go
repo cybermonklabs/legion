@@ -5,8 +5,11 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -49,6 +52,7 @@ const refusingLegion = `case "$(cat "$SEEN/stdin")" in *ghp_*) echo 'LEAK CHECK 
 // on the registry it answers.
 func newWriteCheckRig(t *testing.T, legion string, bound time.Duration) (*rig, *metrics.Registry) {
 	t.Helper()
+	t.Setenv("LEGION_LEAK_CHECKER_MANIFEST_SHA256", strings.Repeat("a", 64))
 	registry := metrics.New()
 	r := newRuledRig(t, callLineRules(), Options{
 		GitHubAPIHost:     boundHost,
@@ -176,7 +180,8 @@ func TestAGitHubWriteWhoseCheckCannotFinishIsSentWithOneWarning(t *testing.T) {
 	large := `{"body":"` + strings.Repeat("x", 2*testWriteMaxBody) + `"}`
 	for _, row := range []struct {
 		name, script, body string
-		missing            bool
+		missing, relative  bool
+		unpinned           bool
 		headers            []string
 		why                string
 		ran                bool
@@ -187,17 +192,25 @@ func TestAGitHubWriteWhoseCheckCannotFinishIsSentWithOneWarning(t *testing.T) {
 		{name: "past the bound", script: "sleep 60", body: `{"body":"x"}`, why: "the check ran out of its bound", ran: true},
 		{name: "a body larger than the check reads", script: "exit 0", body: large, why: "the body is larger than"},
 		{name: "a compressed body", script: "exit 0", body: `{"body":"x"}`, headers: []string{"Content-Encoding", "gzip"}, why: "the body carries a Content-Encoding"},
+		{name: "a legion path that is not absolute", relative: true, body: `{"body":"x"}`, why: "BROKER_GITHUB_WRITE_CHECK_LEGION names no absolute path"},
+		{name: "no manifest pin", unpinned: true, script: "exit 0", body: `{"body":"x"}`, why: "LEGION_LEAK_CHECKER_MANIFEST_SHA256 is unset", ran: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			legion, seen := standInLegion(t, row.script)
 			if row.missing {
 				legion = filepath.Join(t.TempDir(), "no-legion")
 			}
+			if row.relative {
+				legion = "legion"
+			}
 			bound := 30 * time.Second
 			if row.script == "sleep 60" {
 				bound = 500 * time.Millisecond
 			}
 			r, registry := newWriteCheckRig(t, legion, bound)
+			if row.unpinned {
+				t.Setenv("LEGION_LEAK_CHECKER_MANIFEST_SHA256", "")
+			}
 			headers := append([]string{"Authorization", "Bearer " + workerPlaceholder}, row.headers...)
 			started := time.Now()
 			answer, text := r.do(r.client(workerPlaceholder), http.MethodPost, "https://"+boundHost+writePath, row.body, headers...)
@@ -227,6 +240,63 @@ func TestAGitHubWriteWhoseCheckCannotFinishIsSentWithOneWarning(t *testing.T) {
 				t.Errorf("legion ran: %v; want %v", ran, row.ran)
 			}
 		})
+	}
+}
+
+// TestWhatLegionPrintsIsKeptToItsCap: the check keeps the first maxLegionOutput bytes of what
+// legion prints and no more, also when exec copies a child's output into it, as cmd.Stderr does.
+func TestWhatLegionPrintsIsKeptToItsCap(t *testing.T) {
+	const limit = 64
+	cmd := exec.Command("/bin/sh", "-c", "head -c 4096 /dev/zero | tr '\\000' x >&2")
+	kept := &cappedBuffer{limit: limit}
+	cmd.Stderr = kept
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("the child that prints 4096 bytes: %v", err)
+	}
+	if got := len(kept.String()); got != limit {
+		t.Errorf("the buffer kept %d bytes of 4096; want its cap, %d", got, limit)
+	}
+}
+
+// checkerInAGroupOfItsOwn is a stand-in legion's script that starts a checker as Legion starts the
+// shared check, in a process group of its own, records the checker's process id in SEEN/checker,
+// and on SIGTERM stops that checker and exits, as Legion stops its children when its context
+// ends.
+const checkerInAGroupOfItsOwn = `setsid sh -c 'echo $$ > "$0/checker"; exec sleep 300' "$SEEN" &
+trap 'kill -KILL "$(cat "$SEEN/checker")" 2>/dev/null; exit 143' TERM
+wait`
+
+// running reports whether process pid runs: it exists and is no zombie.
+func running(pid int) bool {
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return false
+	}
+	after := string(stat[bytes.LastIndexByte(stat, ')')+1:])
+	return !strings.HasPrefix(strings.TrimSpace(after), "Z")
+}
+
+// TestACheckPastItsBoundLeavesNothingLegionStartedRunning: Legion runs the shared check in a
+// process group of its own, which a kill of legion's group does not reach. At the bound the proxy
+// sends legion's group SIGTERM, on which Legion stops what it started, and kills the group only
+// after a grace, so a checker the stand-in legion starts in a group of its own does not outlive
+// the check, and the write still goes out unchecked.
+func TestACheckPastItsBoundLeavesNothingLegionStartedRunning(t *testing.T) {
+	legion, seen := standInLegion(t, checkerInAGroupOfItsOwn)
+	r, registry := newWriteCheckRig(t, legion, 3*time.Second)
+	answer, text := r.do(r.client(workerPlaceholder), http.MethodPost, "https://"+boundHost+writePath, `{"body":"x"}`, "Authorization", "Bearer "+workerPlaceholder)
+	if answer.StatusCode != http.StatusCreated {
+		t.Fatalf("the write answered %d %q; want GitHub's 201 once the bound ended the check", answer.StatusCode, text)
+	}
+	recorded, started := readSeen(t, seen, "checker")
+	pid, err := strconv.Atoi(strings.TrimSpace(recorded))
+	if !started || err != nil {
+		t.Fatalf("the stand-in legion recorded checker %q (%v); want the process id of the checker it started before the bound", recorded, err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	testwait.Eventually(t, "the checker legion started stops with its check", func() bool { return !running(pid) })
+	if got := writeChecks(registry); len(got) != 1 || !strings.Contains(got[0], `answer="unchecked"`) {
+		t.Errorf("broker_airlock_github_write_checks_total = %q; want one unchecked check", got)
 	}
 }
 

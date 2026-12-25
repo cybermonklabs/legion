@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -565,8 +566,11 @@ func main() {
 			WriteChecks:       proxy.NewGitHubWriteChecks(registry),
 			WriteCheckSeconds: proxy.NewGitHubWriteCheckSeconds(registry),
 		})
-		if cfg.GitHubWriteCheckLegion == "" {
+		switch {
+		case cfg.GitHubWriteCheckLegion == "":
 			slog.Warn("airlock: no write to the GitHub API host is leak-checked: BROKER_GITHUB_WRITE_CHECK_LEGION is unset")
+		case !filepath.IsAbs(cfg.GitHubWriteCheckLegion):
+			slog.Warn("airlock: no write to the GitHub API host is leak-checked: BROKER_GITHUB_WRITE_CHECK_LEGION names no absolute path")
 		}
 		airlockProxy.Store(proxyServer)
 		reqMachine.AirlockPod = proxyServer
