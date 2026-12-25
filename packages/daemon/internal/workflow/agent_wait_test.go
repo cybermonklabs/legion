@@ -31,6 +31,12 @@ type keyedTask struct {
 
 func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...keyedTask) {
 	t.Helper()
+	seedKeyedRows(t, pool, key, generation, tasks...)
+	standAsRows(t, pool, key)
+}
+
+func seedKeyedRows(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...keyedTask) {
+	t.Helper()
 	var steps []record.PlanStep
 	var held []record.KeyName
 	for _, task := range tasks {
@@ -52,8 +58,7 @@ func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 			}
 		}
 	}
-	seedTasks(t, pool, key, generation, seeded...)
-	standAsRows(t, pool, key)
+	seedTaskRows(t, pool, key, generation, seeded...)
 }
 
 func assertSupportedPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
@@ -988,9 +993,12 @@ func TestAReviewAppReviewOfTheRoundBeforeDecidesNoLaterRoundWhileALaterStepWaits
 				keyedTask{id: "b", steps: []string{"implementer", "reviewer:r", "tester:k"}, state: record.TaskRunning, place: stepPlace(2)},
 				keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 			seedTaskPRs(t, pool, root.Key, "b")
+			pull := storedPullRequest(t, pool, root.Repo, 44)
+			pull.HeadSHA = headOne
+			seedPR(t, pool, *pull)
 			reviewer := agentClaim(t, root.Key, "r")
-			review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 44, ID: 1, State: "approved", CommitID: "head-b",
-				Author: testReviewApp, Body: "ship it", Submitted: submittedAt(reviewer, "head-b", tc.entry), SubmittedAt: raised.Add(time.Minute)}
+			review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 44, ID: 1, State: "approved", CommitID: headOne,
+				Author: testReviewApp, Body: "ship it", Submitted: submittedAt(reviewer, headOne, tc.entry), SubmittedAt: raised.Add(time.Minute)}
 			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "b", StepPlace: 2,
 				HandoffRecord: "review-b", HandoffVersion: 1, Summary: "reviewed"})
 			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2}, reviewer,
@@ -1007,12 +1015,10 @@ func TestAReviewAppReviewOfTheRoundBeforeDecidesNoLaterRoundWhileALaterStepWaits
 						when, *row.Decision)
 				}
 			}
-			assertSeen := func(when string) {
+			assertRecorded := func(when string) {
 				t.Helper()
-				got := pullRequestsOf(t, pool, root.Key)[44].ReviewSeen
-				if got.ID != review.ID || !got.SubmittedAt.Equal(review.SubmittedAt) {
-					t.Fatalf("b's pull request %s has seen %+v, want the review %d of %s: a review of the round before is recorded as the newest deciding review, so that no round after the wait takes it",
-						when, got, review.ID, review.SubmittedAt)
+				if got := mustStoreReview(t, pool, review); got.Dismissed || got.AppEntry != tc.entry {
+					t.Fatalf("b's review %s = %+v, want the undismissed App submission at entry %d", when, got, tc.entry)
 				}
 			}
 
@@ -1022,7 +1028,7 @@ func TestAReviewAppReviewOfTheRoundBeforeDecidesNoLaterRoundWhileALaterStepWaits
 			mustTake(t, tc.name, applyFacts(t, pool, engine)("review-in-the-wait", review))
 			assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(3), record.StepWaitAgent)
 			assertRow("during the wait", 1)
-			assertSeen("during the wait")
+			assertRecorded("during the wait")
 
 			taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 			tasks := tasksOf(t, pool, engine, root.Key)
@@ -1032,6 +1038,7 @@ func TestAReviewAppReviewOfTheRoundBeforeDecidesNoLaterRoundWhileALaterStepWaits
 			taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 			assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.StepWaitNone)
 			assertRow("in round 2", 2)
+			assertRecorded("in round 2")
 		})
 	}
 }

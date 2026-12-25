@@ -59,7 +59,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 			return err
 		}
 	}
-	if err := e.clearHandoff(ctx, tx, issue, w, move.role); err != nil {
+	if err := e.clearHandoff(ctx, tx, issue, w, move.role, readPull(pr)); err != nil {
 		return err
 	}
 	taken, err := e.followsSignOff(ctx, tx, s, move.into)

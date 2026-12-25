@@ -70,6 +70,8 @@ func (r rejoinedReviewer) review(id int64, head, state, body string) intake.Pull
 		State: state, CommitID: head, HeadSHA: head, Author: "maintainer", AuthorCanWrite: true, Body: body}
 }
 
+var rejoinedFixtureStart = stepClock.Add(2 * time.Minute)
+
 func rejoinedAtItsReviewer(t *testing.T, again, head string) rejoinedReviewer {
 	t.Helper()
 	f := newAttestationFixture(t,
@@ -92,7 +94,11 @@ func rejoinedAtItsReviewer(t *testing.T, again, head string) rejoinedReviewer {
 		})
 	}
 	r := rejoinedReviewer{f: f, apply: applyFactsRaw(t, f.pool, f.engine)}
-	mustTake(t, "the first request for changes", r.apply("review-1", r.review(1, head, "changes_requested", "A fails.")))
+	first := r.review(1, head, "changes_requested", "A fails.")
+	// Receipt precedes the new round. With a fixed clock at stepClock, the request
+	// would instead appear to have been submitted a minute after the rejoin.
+	f.engine.cfg.Clock = func() time.Time { return first.SubmittedAt }
+	mustTake(t, "the first request for changes", r.apply("review-1", first))
 	if tasks := tasksOf(t, f.pool, f.engine, f.issue.Key); tasks["a"].State != record.TaskRunning || tasks["c"].StepWait != record.StepWaitAttestation {
 		t.Fatalf("setup: after the first request for changes A = %+v, C = %+v; want A back at its implementation and C waiting for its attestation", tasks["a"], tasks["c"])
 	}
@@ -109,6 +115,7 @@ func rejoinedAtItsReviewer(t *testing.T, again, head string) rejoinedReviewer {
 	done := completedBy(t, f.issue.Key, claim.RoleImplementer, "impl-a", "a", "")
 	done.Commit, done.HandoffRecord = again, "a-again"
 	done.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "a", claim.RoleImplementer).Entry.Entry
+	f.engine.cfg.Clock = func() time.Time { return rejoinedFixtureStart }
 	mustTake(t, "A's implementation again at "+again, r.apply("a-again", done))
 	tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
 	r.before = tasks["c"]

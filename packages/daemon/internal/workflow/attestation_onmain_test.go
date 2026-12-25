@@ -38,12 +38,12 @@ func TestARejectionOfAnAttesterWhoseOwnWorkIsOnMainReturnsNothing(t *testing.T) 
 				t.Fatalf("premise: C's reviewer's row = completed %v, verdict %q; want completed at %v, verdict pass", row.CompletedAt, row.Verdict, stepClock)
 			}
 			before := tasksOf(t, f.pool, f.engine, f.issue.Key)
-			rejection := func(body string) intake.PullRequestReview {
-				return intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
+			rejection := func(id int64, body string) intake.PullRequestReview {
+				return intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: id, State: "changes_requested",
 					CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: body}
 			}
 			apply := applyFactsRaw(t, f.pool, f.engine)
-			mustTake(t, "the rejection of A", apply("rejection", rejection("A fails.")))
+			mustTake(t, "the rejection of A", apply("rejection", rejection(1, "A fails.")))
 			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
 			a, c := tasks["a"], tasks["c"]
 			told := ownOnMainTells(t, f)
@@ -85,7 +85,7 @@ func TestARejectionOfAnAttesterWhoseOwnWorkIsOnMainReturnsNothing(t *testing.T) 
 				!strings.HasSuffix(keys[0], ":task c's pull request:head-c") || strings.Count(keys[0], ":") != 6 {
 				t.Fatalf("the told records = %q, want one, the core's: %s<entry>:<join attempt>:task c's pull request:head-c", keys, prefix)
 			}
-			apply("rejection-2", rejection("A still fails."))
+			apply("rejection-2", rejection(2, "A still fails."))
 			if again := ownOnMainTells(t, f); len(again) != 1 {
 				t.Fatalf("after a second request for changes C's reviewer was told %q, want once", again)
 			}
@@ -119,7 +119,7 @@ func TestALinkedRejectionReturnsNoImplementingTaskWhoseOwnWorkIsOnMain(t *testin
 			})
 			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleReviewer)
 			before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
-			rejectLinked := intake.PullRequestReview{Repo: deployLink.Repo, Number: deployLink.Number, State: "changes_requested",
+			rejectLinked := intake.PullRequestReview{Repo: deployLink.Repo, Number: deployLink.Number, ID: 1, State: "changes_requested",
 				CommitID: "head-6990", HeadSHA: "head-6990", Author: "maintainer", AuthorCanWrite: true, Body: "The deploy fails."}
 			mustTake(t, "the request for changes on "+linkedPR, apply("linked-rejection", rejectLinked))
 			c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
@@ -229,7 +229,7 @@ func TestARequestForChangesOnMergedWorkWhoseRunNamesNoPullRequestReturnsNothing(
 				string(task.Place.Kind), task.Place.Position, repo, number); err != nil {
 				t.Fatal(err)
 			}
-			applyFacts(t, pool, engine)("rejection", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested",
+			applyFacts(t, pool, engine)("rejection", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested",
 				CommitID: headOne, HeadSHA: headOne, Author: "maintainer", AuthorCanWrite: true, Body: "The widget fails."})
 			var told []string
 			for _, message := range attestationMessages(t, pool, "LEGION-208") {

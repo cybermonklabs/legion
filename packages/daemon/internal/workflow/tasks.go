@@ -133,7 +133,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 		written, stored = moved, s.plan
 		role := s.walk.endingRole(steps[0])
-		if err := e.clearHandoff(ctx, tx, s.issue, s.walk, role); err != nil {
+		if err := e.clearHandoff(ctx, tx, s.issue, s.walk, role, taskPull{}); err != nil {
 			return err
 		}
 		if opening {

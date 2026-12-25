@@ -28,6 +28,12 @@ type planTask struct {
 
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
+	seedTaskRows(t, pool, key, generation, tasks...)
+	standAsRows(t, pool, key)
+}
+
+func seedTaskRows(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
+	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
 	roles := plan.BuiltinRoles()
@@ -64,7 +70,6 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 		}
 		return nil
 	})
-	standAsRows(t, pool, key)
 }
 
 func stepWord(word string) (role, key string, together bool) {

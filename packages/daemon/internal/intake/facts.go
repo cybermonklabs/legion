@@ -719,6 +719,9 @@ type PullRequestReview struct {
 	Body          string
 
 	Submitted *record.SubmittedReview
+
+	// KeptAt is set only when intake replays a fact it kept before the pull request was recorded.
+	KeptAt time.Time `json:"-"`
 }
 
 func (PullRequestReview) namedIssue() (string, bool) { return "", false }
@@ -726,10 +729,6 @@ func (PullRequestReview) namedIssue() (string, bool) { return "", false }
 func (r PullRequestReview) Decides() bool {
 	state := strings.ToLower(r.State)
 	return state == "approved" || state == "changes_requested"
-}
-
-func (r PullRequestReview) Order() record.ReviewOrder {
-	return record.ReviewOrder{SubmittedAt: r.SubmittedAt, ID: r.ID}
 }
 
 type CheckRun = record.AttemptRun

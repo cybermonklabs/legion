@@ -165,7 +165,15 @@ type Store interface {
 	ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues []string) (map[string]ProjectedPullRequests, error)
 
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
-
+	// SetLinkedReviewDecision writes only the displayed decision of a linked pull request.
+	SetLinkedReviewDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *ReviewDecision) error
+	// UpsertReviewFact records a submission or dismissal and reports whether the fact changed.
+	UpsertReviewFact(ctx context.Context, tx pgx.Tx, fact ReviewFact) (bool, error)
+	// ReviewFacts reads the facts of the named pull requests, with the App submission, if known.
+	ReviewFacts(ctx context.Context, tx pgx.Tx, prs []StepPullRequest) ([]ReviewFact, error)
+	// AdoptLegacyReviewFacts converts the old display and dismissals once, before writing the
+	// first fact or replacing the old display. Start is the effective start of the old round.
+	AdoptLegacyReviewFacts(ctx context.Context, tx pgx.Tx, pr StepPullRequest, decision *ReviewDecision, start time.Time) error
 	SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at, recordedAt time.Time) (changed bool, err error)
 	SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string, at time.Time) error
 
@@ -472,6 +480,8 @@ type Store interface {
 	ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) error
 
 	SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error
+	// SetReviewRoundStart sets the start and held approval of a new round, not its wait's clock.
+	SetReviewRoundStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time, held HeldReviewApproval) error
 	AdvanceJoinAttempt(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (int, error)
 	ParkLegacyJoin(ctx context.Context, tx pgx.Tx, task TaskID) error
 	KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error

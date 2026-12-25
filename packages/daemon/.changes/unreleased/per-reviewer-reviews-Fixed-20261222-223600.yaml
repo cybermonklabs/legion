@@ -1,0 +1,5 @@
+kind: Fixed
+body: Legion records GitHub reviews and dismissals and counts each reviewer's latest eligible review. Delivering a dismissal before its review no longer restores an older vote.
+time: 2026-12-22T22:36:00Z
+custom:
+    Issue: per-reviewer-reviews

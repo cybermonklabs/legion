@@ -717,8 +717,10 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 		row = linkedRow(t, pool, legacy, 7001)
 		return row != nil && row.State == record.PullRequestMerged
 	})
-	if row.ReviewSeen.ID != 51 {
-		t.Errorf("the row of %s#7001 has seen the deciding review %+v, want review 51 of acme/deploy#7001", legacy, row.ReviewSeen)
+	if facts := storedReviewFacts(t, pool, legacy, 7001); len(facts) != 1 || facts[0].ReviewID != 51 ||
+		facts[0].State != "approved" || facts[0].Author != "a-person" || facts[0].Head != "renamed-head" ||
+		!facts[0].CanWrite || facts[0].Dismissed {
+		t.Errorf("the stored reviews of %s#7001 = %+v, want approval 51 of acme/deploy#7001", legacy, facts)
 	}
 	if !slices.ContainsFunc(row.CheckRuns, func(run record.AttemptRun) bool { return run.Name == "deploy-ci" && run.ID == 7 }) {
 		t.Errorf("the row of %s#7001 holds the check runs %+v, want deploy-ci 7 of the settlement of acme/deploy#7001", legacy, row.CheckRuns)
@@ -730,8 +732,10 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	if own == nil {
 		t.Fatalf("the record holds no row of CAPTURE-2's own pull request %s#7002", linkedDeploy)
 	}
-	if own.ReviewSeen.ID != 52 {
-		t.Errorf("CAPTURE-2's own pull request %s#7002 has seen the deciding review %+v, want review 52: a task's own pull request on legion/<KEY> keeps its reviews whatever name a link gives it", linkedDeploy, own.ReviewSeen)
+	if facts := storedReviewFacts(t, pool, own.Repo, own.Number); len(facts) != 1 || facts[0].ReviewID != 52 ||
+		facts[0].State != "approved" || facts[0].Author != "a-person" || facts[0].Head != "own-head" ||
+		!facts[0].CanWrite || facts[0].Dismissed {
+		t.Errorf("the stored reviews of CAPTURE-2's own pull request %s#7002 = %+v, want approval 52: a task's own pull request keeps its reviews whatever name a link gives it", linkedDeploy, facts)
 	}
 }
 

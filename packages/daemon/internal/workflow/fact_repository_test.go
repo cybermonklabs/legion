@@ -41,9 +41,9 @@ func TestAGitHubFactFromAnotherRepositoryChangesNothing(t *testing.T) {
 					Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "V", LastDispatchSeq: 1}, phase.Reviewing)
 				seedPR(t, pool, record.PullRequest{Issue: "LEGION-209", Repo: recorded, Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head",
 					HeadUpdatedAt: updated.Add(-time.Hour), Failing: []string{}, Generation: 1, State: record.PullRequestOpen})
-				before := snapshot(t, pool)
+				before := snapshot(t, pool, recorded)
 				applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("other-repository-"+string(rune('a'+i)), fact)
-				if after := snapshot(t, pool); !reflect.DeepEqual(after, before) {
+				if after := snapshot(t, pool, recorded); !reflect.DeepEqual(after, before) {
 					t.Fatalf("%T from acme/other changed the record:\nbefore %#v\nafter  %#v", fact, before, after)
 				}
 			})
@@ -143,12 +143,12 @@ func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldN
 			prRepo: func(repo string) string { return repo },
 			fact: func(repo string) intake.Fact {
 				return intake.PullRequestReview{Repo: repo, Number: 42, ID: 7, State: "approved", CommitID: headOne, HeadSHA: headOne,
-					Author: testReviewApp, SubmittedAt: renamedUpdated, Body: "ship it", Submitted: submittedAt(renamedReviewer, headOne, 0)}
+					Author: testReviewApp, SubmittedAt: renamedUpdated, Body: "ship it", Submitted: submittedAt(renamedReviewer, headOne, currentFixtureReviewEntry)}
 			},
-			want: func(t *testing.T, _ string, after recordSnapshot) {
+			want: func(t *testing.T, repo string, after recordSnapshot) {
 				t.Helper()
-				if pr := after.PR; pr == nil || pr.ReviewSeen.ID != 7 {
-					t.Fatalf("LEGION-209's pull request = %+v, want the review it has seen recorded as 7", pr)
+				if len(after.Reviews) != 1 || after.Reviews[0].ReviewID != 7 || after.Reviews[0].Repo != repo {
+					t.Fatalf("LEGION-209's pull request reviews = %+v, want recorded review 7 on %s", after.Reviews, repo)
 				}
 				reviewer := snapshotPhaseRow(t, after.Phases, claim.RoleReviewer)
 				if reviewer.Decision == nil || reviewer.Decision.State != "approved" || reviewer.Decision.Head != headOne {
@@ -173,22 +173,25 @@ func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldN
 		t.Run(tc.name, func(t *testing.T) {
 			t.Run("the pair configured, the fact naming the repository it moved to", func(t *testing.T) {
 				pool := migratedPool(t)
-				seedRenamedTree(t, pool, tc.prRepo("cybermonklabs/legion"))
+				prRepo := tc.prRepo("cybermonklabs/legion")
+				seedRenamedTree(t, pool, prRepo)
 				applyFacts(t, pool, renamedEngine(renamedLegion))("renamed", tc.fact("cybermonklabs/legion"))
-				tc.want(t, "cybermonklabs/legion", snapshot(t, pool))
+				tc.want(t, "cybermonklabs/legion", snapshot(t, pool, prRepo))
 			})
 			t.Run("no pair configured, the fact naming the repository the records name", func(t *testing.T) {
 				pool := migratedPool(t)
-				seedRenamedTree(t, pool, tc.prRepo("sjawhar/legion"))
+				prRepo := tc.prRepo("sjawhar/legion")
+				seedRenamedTree(t, pool, prRepo)
 				applyFacts(t, pool, renamedEngine(ghrepo.Renames{}))("matching", tc.fact("sjawhar/legion"))
-				tc.want(t, "sjawhar/legion", snapshot(t, pool))
+				tc.want(t, "sjawhar/legion", snapshot(t, pool, prRepo))
 			})
 			t.Run("no pair configured, the fact naming the repository it moved to", func(t *testing.T) {
 				pool := migratedPool(t)
-				seedRenamedTree(t, pool, tc.prRepo("cybermonklabs/legion"))
-				before := snapshot(t, pool)
+				prRepo := tc.prRepo("cybermonklabs/legion")
+				seedRenamedTree(t, pool, prRepo)
+				before := snapshot(t, pool, prRepo)
 				applyFacts(t, pool, renamedEngine(ghrepo.Renames{}))("unconfigured", tc.fact("cybermonklabs/legion"))
-				if after := snapshot(t, pool); !reflect.DeepEqual(after, before) {
+				if after := snapshot(t, pool, prRepo); !reflect.DeepEqual(after, before) {
 					t.Fatalf("%s from cybermonklabs/legion with no rename configured changed the record:\nbefore %#v\nafter  %#v", tc.name, before, after)
 				}
 			})
@@ -249,12 +252,12 @@ func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(
 			name: "a review",
 			fact: func(repo string) intake.Fact {
 				return intake.PullRequestReview{Repo: repo, Number: 42, ID: 7, State: "approved", CommitID: headOne, HeadSHA: headOne,
-					Author: testReviewApp, SubmittedAt: renamedUpdated, Body: "ship it", Submitted: submittedAt(renamedReviewer, headOne, 0)}
+					Author: testReviewApp, SubmittedAt: renamedUpdated, Body: "ship it", Submitted: submittedAt(renamedReviewer, headOne, currentFixtureReviewEntry)}
 			},
 			want: func(t *testing.T, after recordSnapshot) {
 				t.Helper()
-				if pr := after.PR; pr == nil || pr.ReviewSeen.ID != 7 {
-					t.Fatalf("LEGION-209's pull request = %+v, want the review it has seen recorded as 7", pr)
+				if len(after.Reviews) != 1 || after.Reviews[0].ReviewID != 7 || after.Reviews[0].Repo != "sjawhar/legion" {
+					t.Fatalf("LEGION-209's pull request reviews = %+v, want recorded review 7 on sjawhar/legion", after.Reviews)
 				}
 				reviewer := snapshotPhaseRow(t, after.Phases, claim.RoleReviewer)
 				if reviewer.Decision == nil || reviewer.Decision.State != "approved" || reviewer.Decision.Head != headOne {
@@ -280,20 +283,20 @@ func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(
 				pool := migratedPool(t)
 				seedRenamedTree(t, pool, "sjawhar/legion")
 				applyFacts(t, pool, renamedEngine(renamedLegion))("renamed", tc.fact("cybermonklabs/legion"))
-				tc.want(t, snapshot(t, pool))
+				tc.want(t, snapshot(t, pool, "sjawhar/legion"))
 			})
 			t.Run("no pair configured, the fact naming the repository the row keeps", func(t *testing.T) {
 				pool := migratedPool(t)
 				seedRenamedTree(t, pool, "sjawhar/legion")
 				applyFacts(t, pool, renamedEngine(ghrepo.Renames{}))("matching", tc.fact("sjawhar/legion"))
-				tc.want(t, snapshot(t, pool))
+				tc.want(t, snapshot(t, pool, "sjawhar/legion"))
 			})
 			t.Run("no pair configured, the fact naming the repository it moved to", func(t *testing.T) {
 				pool := migratedPool(t)
 				seedRenamedTree(t, pool, "sjawhar/legion")
-				before := snapshot(t, pool)
+				before := snapshot(t, pool, "sjawhar/legion")
 				applyFacts(t, pool, renamedEngine(ghrepo.Renames{}))("unconfigured", tc.fact("cybermonklabs/legion"))
-				if after := snapshot(t, pool); !reflect.DeepEqual(after, before) {
+				if after := snapshot(t, pool, "sjawhar/legion"); !reflect.DeepEqual(after, before) {
 					t.Fatalf("%s from cybermonklabs/legion with no rename configured changed the record:\nbefore %#v\nafter  %#v", tc.name, before, after)
 				}
 			})
@@ -313,13 +316,14 @@ func snapshotPhaseRow(t *testing.T, rows []record.PhaseRow, role claim.Role) rec
 }
 
 type recordSnapshot struct {
-	Issue  *record.Issue
-	PR     *record.PullRequest
-	Phases []record.PhaseRow
-	Outbox int
+	Issue   *record.Issue
+	PR      *record.PullRequest
+	Reviews []record.ReviewFact
+	Phases  []record.PhaseRow
+	Outbox  int
 }
 
-func snapshot(t *testing.T, pool *pgxpool.Pool) recordSnapshot {
+func snapshot(t *testing.T, pool *pgxpool.Pool, prRepo string) recordSnapshot {
 	t.Helper()
 	var got recordSnapshot
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -330,6 +334,14 @@ func snapshot(t *testing.T, pool *pgxpool.Pool) recordSnapshot {
 		}
 		if got.PR, err = records.PullRequestOnBranch(context.Background(), tx, "LEGION-209", claim.IssueBranch("LEGION-209")); err != nil {
 			return err
+		}
+		// The branch reader uses the issue's stored repository name, not the engine's configured
+		// renames. Read reviews under the fixture's pull request key even if that reader finds no row.
+		if prRepo != "" {
+			got.Reviews, err = records.ReviewFacts(t.Context(), tx, []record.StepPullRequest{{Repo: prRepo, Number: 42}})
+			if err != nil {
+				return err
+			}
 		}
 		if got.Phases, err = records.Phases(context.Background(), tx, "LEGION-209"); err != nil {
 			return err

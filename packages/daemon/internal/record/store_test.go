@@ -502,11 +502,13 @@ func TestAForwardReadRoundTripsWithoutReadingOrWritingTheLegacyAsk(t *testing.T)
 	}
 }
 
-func TestANewGenerationClearsThePullRequestsDirectReview(t *testing.T) {
+// A new generation clears the displayed decision of an open pull request but keeps all of its
+// review facts, including facts on other heads and dismissals that prevent older votes returning.
+func TestANewGenerationClearsTheDecisionButKeepsReviewFacts(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	records := NewStore()
-	applied := ReviewOrder{ID: 300, SubmittedAt: time.Date(2026, 12, 7, 1, 8, 17, 0, time.UTC)}
+	at := time.Date(2026, 12, 7, 1, 8, 17, 0, time.UTC)
 	for _, tc := range []struct {
 		name  string
 		clear func(pgx.Tx, Issue) error
@@ -526,12 +528,24 @@ func TestANewGenerationClearsThePullRequestsDirectReview(t *testing.T) {
 			issue := issueFixture("LEGION-208")
 			decision := &ReviewDecision{State: "approved", Head: "two", Person: true, ReviewID: 200}
 			pr := PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 42, Branch: claim.IssueBranch(issue.Key),
-				Base: "main", HeadSHA: "one", State: PullRequestOpen, Failing: []string{}, ReviewDecision: decision,
-				ReviewApplied: applied, ReviewAppliedHead: "one",
-				DirectReview: &DirectReview{Order: ReviewOrder{ID: 200, SubmittedAt: applied.SubmittedAt.Add(-time.Minute)}, Head: "two", Decision: decision}}
+				Base: "main", HeadSHA: "one", State: PullRequestOpen, Failing: []string{}, ReviewDecision: decision}
+			name := StepPullRequest{Repo: pr.Repo, Number: pr.Number}
+			facts := []ReviewFact{
+				{Repo: pr.Repo, Number: pr.Number, ReviewID: 200, Author: "first-maintainer", State: "approved",
+					Head: "two", CanWrite: true, SubmittedAt: at.Add(-time.Minute), RecordedAt: at, Dismissed: true},
+				{Repo: pr.Repo, Number: pr.Number, ReviewID: 400, Author: "second-maintainer", State: "changes_requested",
+					Head: "one", CanWrite: true, SubmittedAt: at, RecordedAt: at},
+			}
 			inTx(t, st, func(tx pgx.Tx) {
 				must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 				must(t, records.PutPullRequest(ctx, tx, pr))
+				for _, fact := range facts {
+					changed, err := records.UpsertReviewFact(ctx, tx, fact)
+					must(t, err)
+					if !changed {
+						t.Fatalf("insert review %d: the fact was not written", fact.ReviewID)
+					}
+				}
 			})
 			inTx(t, st, func(tx pgx.Tx) {
 				must(t, tc.clear(tx, issue))
@@ -539,11 +553,29 @@ func TestANewGenerationClearsThePullRequestsDirectReview(t *testing.T) {
 			inTx(t, st, func(tx pgx.Tx) {
 				got, err := records.PullRequestByNumber(ctx, tx, pr.Repo, pr.Number)
 				must(t, err)
-				if got == nil || got.DirectReview != nil || got.ReviewDecision != nil || got.ReviewApplied.ID != applied.ID || got.ReviewAppliedHead != "one" {
-					t.Fatalf("after %s the pull request = %+v; want no direct review or decision, and review %d applied at one", tc.name, got, applied.ID)
+				if got == nil || got.ReviewDecision != nil {
+					t.Fatalf("after %s the pull request = %+v; want an open row with no decision", tc.name, got)
 				}
+				gotFacts, err := records.ReviewFacts(ctx, tx, []StepPullRequest{name})
+				must(t, err)
+				assertReviewFacts(t, gotFacts, facts...)
 			})
 		})
+	}
+}
+
+func TestReviewSourceDoesNotReplaceAnotherReviewersVote(t *testing.T) {
+	t.Parallel()
+	prior := &ReviewDecision{State: "changes_requested", Head: "one", Person: true, ReviewID: 100, Author: "first-maintainer"}
+	next := &ReviewDecision{State: "changes_requested", Head: "one", Person: true, ReviewID: 200, Author: "second-maintainer"}
+	next.CarryReviewSource(prior)
+	if next.ReviewID != 200 || next.Author != "second-maintainer" {
+		t.Errorf("review source = %s/%d, want second-maintainer/200", next.Author, next.ReviewID)
+	}
+	notice := &ReviewDecision{State: "changes_requested", Head: "one", Person: true}
+	notice.CarryReviewSource(prior)
+	if notice.ReviewID != 100 || notice.Author != "first-maintainer" {
+		t.Errorf("notice source = %s/%d, want first-maintainer/100", notice.Author, notice.ReviewID)
 	}
 }
 
@@ -587,7 +619,6 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 			{Before: "a0b1c2", SHA: "b1c2d3", Pushed: true, Repeats: []ClassifiedPush{{SHA: "b1c2d3", Before: "a0b1c2", ByReviewApp: true}, {SHA: "b1c2d3", Before: "a0b1c2", Sender: "legion-implement[bot]"}}}},
 		State: PullRequestMerged, MergeSHA: "d4e5f6", MergedAt: updatedAt.Add(time.Minute), MergedAsOwn: true,
 		Base: "main", BaseMoved: "f0e1d2",
-		ReviewSeen:         ReviewOrder{ID: 4411, SubmittedAt: updatedAt.Add(-2 * time.Hour)},
 		Mergeability:       MergeabilityMergeable,
 		MergeState:         MergeStateClean,
 		ReviewsRequested:   new(2),
@@ -605,12 +636,6 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 			Owner: "legion-legion-208-reviewer", Delivered: true, SentLaunch: 4},
 		ReviewDecision: &ReviewDecision{State: "approved", Body: "ship it", Head: "b1c2d3", ToldStuckHead: "b1c2d3",
 			ToldStuck: []StuckTold{{State: MergeStateBlocked}}, ReviewID: 4411},
-		DismissedReviewIDs: []int64{4409, 4410},
-		ReviewApplied:      ReviewOrder{ID: 4412, SubmittedAt: updatedAt.Add(-time.Hour)},
-		ReviewAppliedHead:  "a0b1c2",
-		ReviewFences:       map[string]ReviewOrder{"f0e1d2": {ID: 4413, SubmittedAt: updatedAt.Add(-30 * time.Minute)}},
-		DirectReview: &DirectReview{Order: ReviewOrder{ID: 4411, SubmittedAt: updatedAt.Add(-2 * time.Hour)}, Head: "b1c2d3",
-			Decision: &ReviewDecision{State: "approved", Body: "ship it", Head: "b1c2d3", Person: true, ReviewID: 4411}},
 		StateReadAt: updatedAt.Add(3 * time.Minute),
 		SettledHeads: []Settlement{
 			{Head: "a0b1c2", CheckRuns: []AttemptRun{{Name: "unit", ID: 90, Head: "a0b1c2", Conclusion: RunFailed}}, Failing: []string{"unit"},
@@ -1112,7 +1137,6 @@ func samePullRequest(got, want PullRequest) bool {
 		reflect.DeepEqual(got.Pushes, want.Pushes) && reflect.DeepEqual(got.Moves, want.Moves) &&
 		reflect.DeepEqual(got.Run, want.Run) && got.MergeSHA == want.MergeSHA &&
 		got.MergedAt.Equal(want.MergedAt) && got.MergedAsOwn == want.MergedAsOwn &&
-		got.ReviewSeen.ID == want.ReviewSeen.ID && got.ReviewSeen.SubmittedAt.Equal(want.ReviewSeen.SubmittedAt) &&
 		got.State == want.State &&
 		got.Mergeability == want.Mergeability && got.MergeState == want.MergeState &&
 		reflect.DeepEqual(got.ReviewsRequested, want.ReviewsRequested) && got.HeadChecks == want.HeadChecks &&
@@ -1124,10 +1148,6 @@ func samePullRequest(got, want PullRequest) bool {
 		reflect.DeepEqual(got.ForwardRead, want.ForwardRead) &&
 		reflect.DeepEqual(got.ConflictNotice, want.ConflictNotice) &&
 		reflect.DeepEqual(got.ReviewDecision, want.ReviewDecision) &&
-		reflect.DeepEqual(got.DismissedReviewIDs, want.DismissedReviewIDs) &&
-		got.ReviewApplied.ID == want.ReviewApplied.ID && got.ReviewApplied.SubmittedAt.Equal(want.ReviewApplied.SubmittedAt) &&
-		got.ReviewAppliedHead == want.ReviewAppliedHead && reflect.DeepEqual(got.DirectReview, want.DirectReview) &&
-		sameFences(got.ReviewFences, want.ReviewFences) &&
 		reflect.DeepEqual(got.SettledHeads, want.SettledHeads)
 }
 
@@ -2901,8 +2921,15 @@ func TestReviewOrderMigrationCarriesTheReviewersMarkToThePullRequest(t *testing.
 	inTx(t, st, func(tx pgx.Tx) {
 		pr, err := records.PullRequestOnBranch(ctx, tx, "LEGION-208", claim.IssueBranch("LEGION-208"))
 		must(t, err)
-		if pr == nil || pr.ReviewSeen.ID != 12 || !pr.ReviewSeen.SubmittedAt.IsZero() {
-			t.Fatalf("pull request after 0019 = %+v, want the reviewer's mark 12 with no submission time", pr)
+		if pr == nil {
+			t.Fatal("pull request after 0019 is missing")
+		}
+		var seen int64
+		var seenAt time.Time
+		must(t, tx.QueryRow(ctx, `select review_seen, review_seen_at from pull_requests
+			where repo = $1 and number = $2`, pr.Repo, pr.Number).Scan(&seen, &seenAt))
+		if seen != 12 || !seenAt.IsZero() {
+			t.Fatalf("review mark after 0019 = %d at %s, want 12 with no submission time", seen, seenAt)
 		}
 		phases, err := records.Phases(ctx, tx, "LEGION-208")
 		must(t, err)
@@ -4249,16 +4276,4 @@ func TestIssueReadsPendingMergeReadBesideRunningSteps(t *testing.T) {
 			t.Fatalf("after cancelling, issue = %+v, want no wait and unchanged running steps", cleared)
 		}
 	})
-}
-
-func sameFences(got, want map[string]ReviewOrder) bool {
-	if len(got) != len(want) {
-		return false
-	}
-	for head, order := range want {
-		if g, ok := got[head]; !ok || g.ID != order.ID || !g.SubmittedAt.Equal(order.SubmittedAt) {
-			return false
-		}
-	}
-	return true
 }

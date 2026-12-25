@@ -3208,8 +3208,29 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			conn := fake.NewConn()
 			sup.deps.Conns.(*fake.Conns).Register(implementer, conn)
 
-			apply("review:round-2", intake.PullRequestReview{Repo: "acme/widgets", Number: 118, State: "CHANGES_REQUESTED", CommitID: head, HeadSHA: head, Author: reviewApp,
-				Body: "scripted changes requested, round 2", Submitted: submittedFor(reviewerClaim, head, 0)})
+			applyReview := func(eventID string, id int64, review intake.PullRequestReview) {
+				t.Helper()
+				var entry int64
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					runs, err := records.EntryRuns(ctx, tx, []string{issue.Key})
+					if err != nil {
+						return err
+					}
+					run := record.EntryRunAt(runs, issue.Key, issue.Generation, claim.RoleReviewer, record.StepPlace{}, false)
+					entry = run.Entry.Entry
+					if entry == 0 {
+						return fmt.Errorf("no raised reviewer entry for review %d of %s", id, issue.Key)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				review.Repo, review.Number, review.ID = "acme/widgets", 118, id
+				review.CommitID, review.HeadSHA, review.Author = head, head, reviewApp
+				apply(eventID, seedAppReview(t, pool, issue.Key, reviewerClaim, entry, time.Now(), review))
+			}
+
+			applyReview("review:round-2", 1, intake.PullRequestReview{State: "CHANGES_REQUESTED", Body: "scripted changes requested, round 2"})
 			completes("handoff:reviewer:reviewing:1", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleReviewer,
 				Claim: reviewerClaim, HandoffRecord: "review-round-1", HandoffVersion: 1})
 			due("the round-2 start")
@@ -3254,10 +3275,7 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 
 			completes("handoff:tester:testing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleTester, Claim: tester, HandoffRecord: "test-round-2", HandoffVersion: 1, Verdict: "pass"})
 			due("the move to reviewing")
-			review := tc.review
-			review.Repo, review.Number, review.CommitID, review.HeadSHA, review.Author = "acme/widgets", 118, head, head, reviewApp
-			review.Submitted = submittedFor(reviewerClaim, head, 0)
-			apply("review:after-round-2", review)
+			applyReview("review:after-round-2", 2, tc.review)
 			completes("handoff:reviewer:reviewing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleReviewer,
 				Claim: reviewerClaim, HandoffRecord: "review-round-2", HandoffVersion: 2})
 			if tc.accept {

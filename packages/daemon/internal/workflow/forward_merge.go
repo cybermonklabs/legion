@@ -139,9 +139,6 @@ func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intak
 	read.Answer = &fact.Answer
 	read.Clean = fact.Answer.From == read.From && fact.Answer.To == read.Head && fact.Answer.Clean()
 	pr.ForwardRead = &read
-	if !fact.Read.Carry {
-		takeBackPushedDecision(pr)
-	}
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil || fact.Read.Carry {
 		return intake.Result{}, err
 	}
@@ -151,7 +148,7 @@ func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intak
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, scope.issue.Tree); err != nil || lingers {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.reaskRound(ctx, tx, scope, pr, prior, "the read of the new head")
+	return intake.Result{}, e.reaskRound(ctx, tx, scope, pr, prior, byForwardRead)
 }
 
 func ForwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, row record.ForwardMergeRead) (*record.PullRequest, error) {

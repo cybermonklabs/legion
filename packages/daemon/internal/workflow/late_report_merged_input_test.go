@@ -25,7 +25,7 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 			pr := f.pulls["c"]
-			mustTake(t, "the rejection", applyFactsRaw(t, f.pool, f.engine)("rejection", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number,
+			mustTake(t, "the rejection", applyFactsRaw(t, f.pool, f.engine)("rejection", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: 1,
 				State: "changes_requested", CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}))
 			if tasks := tasksOf(t, f.pool, f.engine, f.issue.Key); tasks["a"].Counts.Pass != 1 || tasks["c"].StepWait != record.StepWaitAttestation {
 				t.Fatalf("the rejection did not return A once and hold C's wait: %+v", tasks)
@@ -48,7 +48,7 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 		pr := f.pulls["c"]
 		apply := applyFactsRaw(t, f.pool, f.engine)
 		mustTake(t, "the rejection returns A", apply("rejection", intake.PullRequestReview{
-			Repo: pr.Repo, Number: pr.Number, State: "changes_requested", CommitID: mergedFailureHead,
+			Repo: pr.Repo, Number: pr.Number, ID: 1, State: "changes_requested", CommitID: mergedFailureHead,
 			HeadSHA: mergedFailureHead, Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}))
 		f.completionHead = ""
 		mustTake(t, "A passes at its original head", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-fixed"))
@@ -98,7 +98,7 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 		a.State = record.PullRequestMerged
 		seedPR(t, f.pool, a)
 		pr := f.pulls["c"]
-		mustTake(t, "the rejection", applyFactsRaw(t, f.pool, f.engine)("rejection", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number,
+		mustTake(t, "the rejection", applyFactsRaw(t, f.pool, f.engine)("rejection", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: 1,
 			State: "changes_requested", CommitID: mergedFailureHead, HeadSHA: mergedFailureHead, Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}))
 		fact := completedBy(t, f.issue.Key, claim.RoleReviewer, "rev-c", "c", "")
 		fact.Commit, fact.HandoffRecord, fact.Summary = mergedFailureHead, "review-report", "done "

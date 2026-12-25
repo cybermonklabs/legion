@@ -12,11 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planpkg "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -95,6 +98,17 @@ func captureOpened() intake.PullRequestOpened {
 		URL: "https://github.com/acme/widgets/pull/86", UpdatedAt: captureHeadUpdated.Add(time.Minute)}
 }
 
+// seedKeptRoundStart puts the fixture's historical GitHub submissions in CAPTURE-1's round.
+// seedCapture otherwise opens the reviewer's run relative to the test process's clock.
+func seedKeptRoundStart(t *testing.T, pool *store.Pool, start time.Time) {
+	t.Helper()
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().SetReviewRoundStart(ctx, tx, "CAPTURE-1", 1, planpkg.DefaultTask, start, record.HeldReviewApproval{})
+	}); err != nil {
+		t.Fatalf("set CAPTURE-1's review round start: %v", err)
+	}
+}
+
 func TestAKeptDecidingReviewOfAPersonDecidesOnceItsPullRequestIsRecorded(t *testing.T) {
 	t.Parallel()
 	const submitted = "2026-10-08T22:17:00Z"
@@ -110,10 +124,12 @@ func TestAKeptDecidingReviewOfAPersonDecidesOnceItsPullRequestIsRecorded(t *test
 	w := keptFactsRuntime(pool, api)
 	stream := time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC)
 	at, _ := time.Parse(time.RFC3339, submitted)
+	seedKeptRoundStart(t, pool, at.Add(-time.Minute))
 
 	review := intake.PullRequestReview{Repo: "acme/widgets", Number: 86, ID: 5463503611, SubmittedAt: at, State: "approved", CommitID: captureHead,
 		HeadSHA: captureHead, Author: "a-writer", Body: "approved"}
-	keep := intake.WithStreamPositionForTests(context.Background(), "CAPTURE", intake.StreamPoint{Created: stream, Seq: 10}, time.Now())
+	received := time.Now().UTC().Truncate(time.Microsecond)
+	keep := intake.WithStreamPositionForTests(context.Background(), "CAPTURE", intake.StreamPoint{Created: stream, Seq: 10}, received)
 	if _, err := intake.ApplyFact(keep, w.pool, "github", "review-5463503611", review, w.handlers...); err != nil {
 		t.Fatalf("apply the review of the unrecorded pull request: %v", err)
 	}
@@ -129,17 +145,58 @@ func TestAKeptDecidingReviewOfAPersonDecidesOnceItsPullRequestIsRecorded(t *test
 		t.Fatalf("apply the opened of #86: %v", err)
 	}
 	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "CAPTURE-1's round decided approved by the kept review", func() bool {
-		decision := reviewerDecision(t, pool)
-		return decision == "approved"
+		state, id := reviewerDecisionOf(t, pool, "CAPTURE-1")
+		return state == "approved" && id == review.ID
 	})
 	if got := keptFactRows(t, pool); len(got) != 0 {
 		t.Fatalf("kept facts of #86 after its recording = %v, want none", got)
+	}
+	facts := storedReviewFacts(t, pool, review.Repo, review.Number)
+	if len(facts) != 1 || facts[0].ReviewID != review.ID || facts[0].Author != "a-writer" || facts[0].State != "approved" ||
+		facts[0].Head != captureHead || !facts[0].CanWrite || facts[0].Dismissed ||
+		!facts[0].SubmittedAt.Equal(at) || !facts[0].RecordedAt.Equal(received) {
+		t.Fatalf("stored reviews of #86 = %+v, want the writer's approval %d submitted at %s and kept at %s", facts, review.ID, at, received)
 	}
 	if got := writerReads.Load(); got != 1 {
 		t.Fatalf("a-writer's permission was read %d times, want once, as the kept review applied", got)
 	}
 	if got := reads.Load(); got != 0 {
 		t.Fatalf("the pull request's reviews were listed %d times, want none: the kept review applies by its own content", got)
+	}
+}
+
+// A replay can record an approval from an ended round without making it a current vote.
+// The submission is inside the clock-skew allowance; only the original receipt excludes it.
+func TestAKeptReviewReceivedBeforeTheRoundDoesNotDecideOnReplay(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
+	captureHeadAt(t, pool, captureHead)
+	seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
+	forgetCapturePullRequest(t, pool)
+	var reads, writerReads atomic.Int64
+	w := keptFactsRuntime(pool, keptReviewStandIn(t, func() string { return "[]" }, &reads, &writerReads))
+	start := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	received := start.Add(-time.Second)
+	review := keptReviewOf(901, "approved", 0)
+	review.SubmittedAt = received
+	ctx := intake.WithStreamPositionForTests(t.Context(), "CAPTURE", intake.StreamPoint{Created: keptStream, Seq: 10}, received)
+	if _, err := intake.ApplyFact(ctx, w.pool, "github", "review-901", review, w.handlers...); err != nil {
+		t.Fatalf("keep review %d: %v", review.ID, err)
+	}
+	seedKeptRoundStart(t, pool, start)
+	opened := intake.WithStreamPositionForTests(t.Context(), "CAPTURE", intake.StreamPoint{Created: keptStream, Seq: 11}, time.Now())
+	if _, err := intake.ApplyFact(opened, w.pool, "github", "pr-86-opened", captureOpened(), w.handlers...); err != nil {
+		t.Fatalf("record #86 and replay its review: %v", err)
+	}
+	facts := storedReviewFacts(t, pool, review.Repo, review.Number)
+	if len(facts) != 1 || facts[0].ReviewID != review.ID || facts[0].State != "approved" ||
+		!facts[0].CanWrite || facts[0].Dismissed || !facts[0].SubmittedAt.Equal(received) ||
+		!facts[0].RecordedAt.Equal(received) {
+		t.Fatalf("stored reviews of #86 = %+v, want approval %d with its original receipt %s", facts, review.ID, received)
+	}
+	if state, id := reviewerDecisionOf(t, pool, "CAPTURE-1"); state != "" || id != 0 {
+		t.Fatalf("CAPTURE-1's round decision = %s/%d, want none: the review was kept at %s, before the round began at %s", state, id, received, start)
 	}
 }
 
@@ -160,15 +217,17 @@ var keptStream = time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC)
 //nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
 func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		every bool
+		name   string
+		every  bool
+		winner int64
 	}{
-		{name: "late-once"},
-		{name: "late-every-time", every: true},
+		{name: "late-once", winner: 102},
+		{name: "late-every-time", every: true, winner: 103},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
+			seedKeptRoundStart(t, pool, captureHeadUpdated)
 			captureHeadAt(t, pool, captureHead)
 			seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
 			forgetCapturePullRequest(t, pool)
@@ -182,6 +241,7 @@ func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
 			var attempts []int
 			var plantErrs []error
 			next := int64(102)
+			submissionMinutes := []int{2, 4, 3}
 			restore := intake.UseTestHooks(intake.TestHooks{AfterKeptReviewsResolved: func(_ context.Context, _, _ string, fact intake.Fact, attempt int) {
 				if _, opened := fact.(intake.PullRequestOpened); !opened {
 					return
@@ -190,7 +250,11 @@ func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
 				if !planting.Load() || (!tc.every && attempt > 1) {
 					return
 				}
-				plantErrs = append(plantErrs, keepAt(w, uint64(next-80), keptReviewOf(next, "approved", int(next-100))))
+				if next-102 >= int64(len(submissionMinutes)) {
+					t.Errorf("unexpected recorder attempt %d while planting review %d", attempt, next)
+					return
+				}
+				plantErrs = append(plantErrs, keepAt(w, uint64(next-80), keptReviewOf(next, "approved", submissionMinutes[next-102])))
 				next++
 			}})
 			defer restore()
@@ -222,6 +286,9 @@ func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
 				if got := keptFactRows(t, pool); len(got) != 4 {
 					t.Fatalf("kept facts of #86 after the failed attempts = %v, want the four reviews still kept", got)
 				}
+				if got := storedReviewFacts(t, pool, "acme/widgets", 86); len(got) != 0 {
+					t.Fatalf("stored reviews of #86 after failed attempts = %+v, want none", got)
+				}
 				if decision := reviewerDecision(t, pool); decision != "" {
 					t.Fatalf("the round's decision after the failed attempts = %q, want none", decision)
 				}
@@ -233,12 +300,21 @@ func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
 			if got := keptFactRows(t, pool); len(got) != 0 {
 				t.Fatalf("kept facts of #86 after its recording = %v, want none: every kept review applied", got)
 			}
-			last := next - 1
-			if _, pr := capturePhase(t, pool); pr == nil || pr.ReviewSeen.ID != last {
-				t.Fatalf("#86's newest deciding review = %+v, want review %d, the last kept in a window", pr, last)
+			facts := storedReviewFacts(t, pool, "acme/widgets", 86)
+			if len(facts) != int(next-102) {
+				t.Fatalf("stored reviews of #86 = %+v, want all %d approvals and no comment", facts, next-102)
 			}
-			if decision := reviewerDecision(t, pool); decision != "approved" {
-				t.Fatalf("CAPTURE-1's round decision = %q, want approved", decision)
+			for id := int64(102); id < next; id++ {
+				if !slices.ContainsFunc(facts, func(f record.ReviewFact) bool {
+					return f.ReviewID == id && f.State == "approved" && f.Author == "a-writer" &&
+						f.Head == captureHead && f.CanWrite && !f.Dismissed &&
+						f.SubmittedAt.Equal(keptReviewOf(id, "approved", submissionMinutes[id-102]).SubmittedAt)
+				}) {
+					t.Errorf("stored reviews of #86 = %+v, want approval %d from the writer at %s", facts, id, captureHead)
+				}
+			}
+			if state, id := reviewerDecisionOf(t, pool, "CAPTURE-1"); state != "approved" || id != tc.winner {
+				t.Fatalf("CAPTURE-1's round decision = %s/%d, want approved/%d", state, id, tc.winner)
 			}
 		})
 	}

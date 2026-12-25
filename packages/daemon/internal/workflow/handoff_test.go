@@ -34,6 +34,7 @@ func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
 
 	apply := func(eventID string, fact intake.Fact) {
 		t.Helper()
+		fact = withReviewSubmission(t, pool, engine, fact)
 		result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "fact", eventID, fact, completion(pool, engine, eventID), engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", eventID, err)
@@ -227,7 +228,9 @@ func TestAnApprovalBeforeTheChecksSettleAdvancesWithoutThem(t *testing.T) {
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1", HandoffVersion: 1})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "approved", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}, engine, admissionStub{}); err != nil {
+	fact := withReviewSubmission(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1,
+		State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "approved", fact, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact approval: %v", err)
 	}
 	assertPhase(t, pool, phase.Accepting)

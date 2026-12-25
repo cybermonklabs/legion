@@ -185,8 +185,21 @@ func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 			if !r.recorded86() || keptOf(t, pool, 86) != 0 {
 				t.Fatalf("after the queued read #86 recorded %v with %d kept facts, want it recorded with none", r.recorded86(), keptOf(t, pool, 86))
 			}
-			if _, pr := capturePhase(t, pool); pr == nil || pr.ReviewSeen.ID != next-1 {
-				t.Fatalf("#86 after the queued read = %+v, want its newest applied review %d", pr, next-1)
+			// The boot already ended this round. All the queued reviews must still be stored.
+			facts := storedReviewFacts(t, pool, "acme/widgets", 86)
+			if len(facts) != int(next-601) {
+				t.Fatalf("stored reviews of #86 after the queued read = %+v, want %d approvals", facts, next-601)
+			}
+			for id := int64(601); id < next; id++ {
+				if !slices.ContainsFunc(facts, func(f record.ReviewFact) bool {
+					return f.ReviewID == id && f.Author == "a-writer" && f.State == "approved" &&
+						f.Head == captureHead && f.CanWrite && !f.Dismissed
+				}) {
+					t.Errorf("stored reviews of #86 after the queued read = %+v, want approval %d", facts, id)
+				}
+			}
+			if state, id := reviewerDecisionOf(t, pool, "CAPTURE-1"); state != "" || id != 0 {
+				t.Fatalf("CAPTURE-1's ended round has decision %s/%d after the queued read, want none", state, id)
 			}
 			if tc.everyRead {
 				if _, err := intake.ApplyFact(context.Background(), r.w.pool, "outbox", "link-read:CAPTURE-1:87:queued", bootLinkRead(87, "contrib/widgets-87"), r.w.handlers...); err != nil {
@@ -197,6 +210,11 @@ func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 				}
 				if !recorded87 || keptOf(t, pool, 87) != 0 {
 					t.Fatalf("after the queued read #87 recorded %v with %d kept facts, want it recorded with none", recorded87, keptOf(t, pool, 87))
+				}
+				if facts := storedReviewFacts(t, pool, "acme/widgets", 87); len(facts) != 1 || facts[0].ReviewID != 701 ||
+					facts[0].Author != "a-writer" || facts[0].State != "approved" || facts[0].Head != captureHead ||
+					!facts[0].CanWrite || facts[0].Dismissed {
+					t.Errorf("stored reviews of #87 = %+v, want approval 701 from the queued read", facts)
 				}
 			}
 		})
@@ -305,6 +323,7 @@ func TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptReview(t *testing.T) {
 	pool := tracedStore.Pool()
 	pool.UseProject(testpg.Project)
 	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
+	seedKeptRoundStart(t, pool, captureHeadUpdated)
 	seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
 	forgetCapturePullRequest(t, pool)
 	var reads, writerReads atomic.Int64
@@ -378,7 +397,11 @@ func TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptReview(t *testing.T) {
 	if _, pr := capturePhase(t, pool); pr == nil || pr.HeadSHA != replayMovedHead {
 		t.Fatalf("#86 = %+v, want it at the followed head %s", pr, replayMovedHead)
 	}
-	if decision := reviewerDecision(t, pool); decision != "approved" {
-		t.Fatalf("the round's decision = %q, want approved", decision)
+	if facts := storedReviewFacts(t, pool, "acme/widgets", 86); len(facts) != 1 || facts[0].ReviewID != 801 ||
+		facts[0].Head != captureHead || facts[0].State != "approved" || facts[0].Dismissed {
+		t.Fatalf("stored reviews of #86 after followHead = %+v, want approval 801 of the original head", facts)
+	}
+	if state, id := reviewerDecisionOf(t, pool, "CAPTURE-1"); state != "approved" || id != 801 {
+		t.Fatalf("the round's decision = %s/%d, want approved/801", state, id)
 	}
 }

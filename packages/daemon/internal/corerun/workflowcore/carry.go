@@ -209,6 +209,13 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 	if err != nil {
 		return err
 	}
+	// EnterStep starts the round as part of its move. An entry at the current place
+	// has no move, but an agent-wait release or a resend keeps the current round.
+	if o.Role == workflow.Reviewer && !s.enters && !s.waited && !o.Resent {
+		if err := c.flow.StartReviewRound(ctx, tx, on.issue, o.Task, false); err != nil {
+			return err
+		}
+	}
 	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
 		q.queued = append(q.queued, queued{subject: subject, start: &s})
 		return nil

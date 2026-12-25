@@ -153,29 +153,31 @@ type ReturnCounts struct {
 }
 
 type PlanTask struct {
-	ID                TaskID
-	Issue             string
-	Generation        uint64
-	Task              string
-	BlockID           string
-	PlanVersion       int
-	BlockText         string
-	Needs             []string
-	Merges            bool
-	StepsByDefault    bool
-	State             TaskState
-	StoppedReason     string
-	Place             TaskPlace
-	Counts            ReturnCounts
-	Branch            string
-	JoinConflicts     []string
-	JoinUnmerged      bool
-	JoinAttempt       int
-	HoldReason        HoldReason
-	HoldOriginUnknown bool
-	StepWait          StepWait
-	StepWaitSince     *time.Time
-	AgentWaitEffect   int64
+	ID                   TaskID
+	Issue                string
+	Generation           uint64
+	Task                 string
+	BlockID              string
+	PlanVersion          int
+	BlockText            string
+	Needs                []string
+	Merges               bool
+	StepsByDefault       bool
+	State                TaskState
+	StoppedReason        string
+	Place                TaskPlace
+	Counts               ReturnCounts
+	Branch               string
+	JoinConflicts        []string
+	JoinUnmerged         bool
+	JoinAttempt          int
+	HoldReason           HoldReason
+	HoldOriginUnknown    bool
+	StepWait             StepWait
+	StepWaitSince        *time.Time
+	ReviewRoundStartedAt *time.Time
+	ReviewRoundHeld      HeldReviewApproval
+	AgentWaitEffect      int64
 	WaitedStart
 	PassedHead   string
 	JoinedHead   string
@@ -979,7 +981,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
 	plan_tasks.pass, plan_tasks.backward_moves,
 	plan_tasks.branch, plan_tasks.join_conflicts, plan_tasks.hold_reason, plan_tasks.hold_origin_unknown,
-	plan_tasks.step_wait, plan_tasks.step_wait_since, plan_tasks.start_reason,
+	plan_tasks.step_wait, plan_tasks.step_wait_since, plan_tasks.review_round_started_at, plan_tasks.review_round_held, plan_tasks.start_reason,
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
@@ -1010,6 +1012,7 @@ type planTaskScan struct {
 	read             PlanTask
 	generation       int64
 	moves            []byte
+	reviewRoundHeld  []byte
 	startReadmission []byte
 	inputs           []byte
 }
@@ -1020,7 +1023,7 @@ func (s *planTaskScan) targets() []any {
 		&task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
 		&task.Counts.Pass, &s.moves,
 		&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HoldOriginUnknown,
-		&task.StepWait, &task.StepWaitSince, &task.StartReason,
+		&task.StepWait, &task.StepWaitSince, &task.ReviewRoundStartedAt, &s.reviewRoundHeld, &task.StartReason,
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
@@ -1031,6 +1034,14 @@ func (s *planTaskScan) task() (PlanTask, error) {
 	task := s.read
 	task.Generation = uint64(s.generation)
 	task.ID = TaskID{issue: task.Issue, generation: task.Generation, id: task.Task}
+	if task.ReviewRoundStartedAt != nil {
+		*task.ReviewRoundStartedAt = task.ReviewRoundStartedAt.UTC()
+	}
+	if s.reviewRoundHeld != nil {
+		if err := json.Unmarshal(s.reviewRoundHeld, &task.ReviewRoundHeld); err != nil {
+			return PlanTask{}, fmt.Errorf("read the held review approval of task %s of %s: %w", task.Task, task.Issue, err)
+		}
+	}
 	if len(task.Needs) == 0 {
 		task.Needs = nil
 	}
@@ -1178,14 +1189,16 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
 			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
-			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
+			step_wait, step_wait_since, review_round_started_at, review_round_held,
+			start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
 			join_reported, join_return_to, block_id)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
-			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
+			step_wait, step_wait_since, review_round_started_at, review_round_held,
+			start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
 			join_reported, join_return_to, block_id

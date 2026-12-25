@@ -448,7 +448,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	}
 	e.logOnCommit(ctx, parentReturnsLine, "issue", issue.Key,
 		"tree", issue.Tree, "task", c.back.walk.Task, "held", c.held.Start, "to", c.back.workPhase(), "merged", c.prMerged())
-	if err := e.clearHandoff(ctx, tx, c.back.issue, c.back.walk, c.role); err != nil {
+	if err := e.clearHandoff(ctx, tx, c.back.issue, c.back.walk, c.role, readPull(c.pr)); err != nil {
 		return err
 	}
 	begun := record.WaitedStart{StartTask: c.work, StartPull: c.pull.snapshot(),

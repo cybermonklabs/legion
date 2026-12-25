@@ -41,6 +41,7 @@ func tablesText(t *testing.T, pool *pgxpool.Pool, tables ...string) string {
 func githubFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) {
 	return func(id string, fact intake.Fact) {
 		t.Helper()
+		fact = withReviewSubmission(t, pool, engine, fact)
 		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", id, fact, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply %s (%T): %v", id, fact, err)
 		}
@@ -188,28 +189,45 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 	}
 }
 
-func TestAReviewDeliveredAfterALaterOneKeepsTheLaterState(t *testing.T) {
+func TestALateReviewOlderThanTheNewestKeepsTheDecision(t *testing.T) {
 	t.Parallel()
 	submitted := lateApplied
 	for _, tc := range []struct {
-		name    string
-		olderID int64
-		olderAt time.Time
+		name     string
+		olderID  int64
+		olderAt  time.Time
+		fromRead bool
 	}{
-		{"earlier timestamp wins over a larger ID", 13, submitted.Add(-time.Hour)},
-		{"lower ID breaks a timestamp tie", 11, submitted},
+		{"after the newest review's webhook", 11, submitted.Add(-time.Hour), false},
+		{"after the daemon's read of the newest review", 11, submitted.Add(-time.Hour), true},
+		{"earlier timestamp wins over a larger ID", 13, submitted.Add(-time.Hour), false},
+		{"lower ID breaks a timestamp tie", 11, submitted, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
 			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			apply("newest-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: submitted, State: "approved",
-				CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
+			approval := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: submitted, State: "approved",
+				CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
+			if tc.fromRead {
+				approval.HeadSHA = ""
+			}
+			apply("newest-review", approval)
 			if got := pullRequestAt(t, pool); got.decision != "approved" {
 				t.Fatalf("after the newest review the round's decision is %q, want approved", got.decision)
 			}
-			lateChangesNothing(t, pool, apply, "late-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: tc.olderID, SubmittedAt: tc.olderAt,
-				State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)})
+			older := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, SubmittedAt: submitted.Add(-time.Hour),
+				State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)}
+			older.ID, older.SubmittedAt = tc.olderID, tc.olderAt
+			apply("late-review", older)
+			seen := mustStoreReview(t, pool, older)
+			if got := decisionWords(reviewerDecision(t, pool)); got != "approved/12@"+headOne {
+				t.Fatalf("the older review changed the decision to %s, want approval 12", got)
+			}
+			lateChangesNothing(t, pool, apply, "late-review-duplicate", older)
+			if got := mustStoreReview(t, pool, older); got != seen {
+				t.Errorf("redelivery changed the stored fact: before %+v, after %+v", seen, got)
+			}
 		})
 	}
 }
@@ -237,9 +255,11 @@ func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 		{name: "a review-App changes request of the earlier entry whose record names another head",
 			review: app("changes_requested", "rename the widget", submittedAt(reviewClaim, headTwo, 1), before)},
 		{name: "a review-App approval of the earlier entry submitted after the raise",
-			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), after), decides: "approved"},
+			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), after)},
 		{name: "a review-App approval whose record names no entry",
-			review: app("approved", "ship it", reviewerSubmitted(headOne), before), decides: "approved"},
+			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 0), before)},
+		{name: "a review-App approval of the current entry despite its older GitHub timestamp",
+			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 2), before), decides: "approved"},
 		{name: "a person's changes request with no submission time", review: person(time.Time{}), decides: "changes_requested"},
 		{name: "a person's changes request submitted after the raise", review: person(after), decides: "changes_requested"},
 	} {
@@ -250,14 +270,14 @@ func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 			seedEntry(t, pool, "LEGION-208", claim.RoleReviewer,
 				record.RunEntry{Entry: 2, Task: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: sjawhar/legion#42."}, raised)
 			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			apply("review", tc.review)
+			mustStoreReview(t, pool, tc.review)
 			if tc.decides == "" {
-				lateChangesNothing(t, pool, apply, "late-review", tc.review)
 				if row := reviewerRow(t, pool); row.Decision != nil {
 					t.Fatalf("round 2's decision after the review of round 1 = %+v, want none", *row.Decision)
 				}
 				return
 			}
-			apply("review", tc.review)
 			if row := reviewerRow(t, pool); row.Decision == nil || row.Decision.State != tc.decides {
 				t.Fatalf("round 2's decision = %+v, want the review's %s", row.Decision, tc.decides)
 			}

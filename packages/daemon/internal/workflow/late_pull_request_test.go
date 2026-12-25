@@ -37,7 +37,7 @@ func appliedEvents(t *testing.T, state record.PullRequestState, facts ...intake.
 		HeadSHA: "head-c", HeadUpdatedAt: lateApplied, CheckedHead: "head-c",
 		Failing: []string{}, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer,
-		Decision: &record.ReviewDecision{State: "approved", Head: "head-c"}})
+		Decision: &record.ReviewDecision{State: "approved", Head: "head-c", Person: true}})
 	for i, fact := range facts {
 		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", fmt.Sprintf("step-%d", i), fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("step %d: %v", i, err)

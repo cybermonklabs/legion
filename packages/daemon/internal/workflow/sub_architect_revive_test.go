@@ -114,7 +114,7 @@ var reviewerApproves = reviveMove{
 			t.Fatalf("the reviewer token of %s: %v", key, err)
 		}
 		applyFacts(t, pool, engine)("approved-"+key, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 43, State: "approved",
-			CommitID: headOne, Author: testReviewApp, Body: "ship it", Submitted: submittedAt(reviewer, headOne, 0)})
+			CommitID: headOne, Author: testReviewApp, Body: "ship it", Submitted: submittedAt(reviewer, headOne, currentFixtureReviewEntry)})
 	},
 }
 

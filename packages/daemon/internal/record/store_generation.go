@@ -220,9 +220,10 @@ func runClearStatements(ctx context.Context, tx pgx.Tx, statements []string, key
 
 func runStatements(where, phases string) []string {
 	return []string{
+		// Clear the display, not the stored reviews. The new round counts them from its own start.
 		"update pull_requests set " +
 			"head_run = null, planned_red = false, checked_head = '', failing = '[]'::jsonb, cancelled = '[]'::jsonb, " +
-			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, forward_read = null, review_decision = null, direct_review = null where " + where,
+			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, forward_read = null, review_decision = null where " + where,
 		"update pull_request_links set told_at = null, cleared_read = false where (told_at is not null or cleared_read) and " + where,
 		"delete from phases where " + phases + " and (issue, role, step_task, step_place) not in " +
 			"(select distinct on (issue, role) issue, role, step_task, step_place from phases where " + phases +

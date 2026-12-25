@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -115,6 +116,17 @@ func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) erro
 	return nil
 }
 
+func (s *Postgres) SetReviewRoundStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time, held HeldReviewApproval) error {
+	tag, err := tx.Exec(ctx, `update plan_tasks set review_round_started_at = $4,
+		review_round_held = case when $6::text <> '' then jsonb_build_object('author', $5::text, 'head', $6::text) end
+		where issue = $1 and generation = $2 and task = $3`, issue, int64(generation), task, at.UTC(), strings.ToLower(held.Author), held.Head)
+	if err != nil {
+		return fmt.Errorf("record the start of the review round for task %s of %s: %w", task, issue, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
 // AdvanceJoinAttempt starts a new attestation attempt without changing the step's wait or saved start.
 func (s *Postgres) AdvanceJoinAttempt(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (int, error) {
 	describe := fmt.Sprintf("advance the attestation attempt of task %s of %s at generation %d", task, issue, generation)
@@ -159,6 +171,9 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 		return fmt.Errorf("%s: a wait names the moment it began, and no wait names one", describe)
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5,
+		review_round_started_at = coalesce(review_round_started_at,
+			case when step_wait in ('join', 'agent') then step_wait_since end,
+			case when $4 = 'agent' then $5::timestamptz end),
 		agent_wait_effect = case when $6 then 0 else agent_wait_effect end
 		where issue = $1 and generation = $2 and task = $3
 		and (state = 'running' or state = 'passed' and $4 in ('', $7)

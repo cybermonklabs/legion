@@ -182,8 +182,8 @@ func TestATesterFirstJoinEndClearsADismissedRequest(t *testing.T) {
 					state: record.TaskWaiting})
 			key, gen, pr := f.issue.Key, f.issue.Generation, f.pulls["c"]
 			if dismissed {
-				pr.DismissedReviewIDs = []int64{42}
-				seedPR(t, f.pool, pr)
+				execSQL(t, f.pool, `update pull_requests set dismissed_review_ids = array[42]::bigint[]
+					where lower(repo) = lower($1) and number = $2`, pr.Repo, pr.Number)
 			}
 			seedRecord(t, f.pool, func(tx pgx.Tx) error {
 				ctx, records := t.Context(), f.engine.store

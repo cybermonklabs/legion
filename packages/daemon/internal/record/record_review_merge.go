@@ -17,13 +17,15 @@ type ReviewDecision struct {
 	ToldStuck      []StuckTold      `json:"toldStuck,omitempty"`
 	Person         bool             `json:"person,omitempty"`
 	ReviewID       int64            `json:"reviewId,omitempty"`
+	Author         string           `json:"author,omitempty"`
 	PullRequest    *StepPullRequest `json:"pullRequest,omitempty"`
 }
 
 func (d *ReviewDecision) CarryReviewSource(prior *ReviewDecision) {
 	if d != nil && prior != nil && d.State == prior.State && d.Head == prior.Head &&
-		d.Body == prior.Body && d.Person == prior.Person {
-		d.ReviewID, d.PullRequest = prior.ReviewID, prior.PullRequest
+		d.Body == prior.Body && d.Person == prior.Person &&
+		(d.ReviewID == 0 || d.ReviewID == prior.ReviewID) && (d.Author == "" || d.Author == prior.Author) {
+		d.ReviewID, d.Author, d.PullRequest = prior.ReviewID, prior.Author, prior.PullRequest
 	}
 }
 
@@ -45,24 +47,6 @@ const (
 	StuckHoldMergeableNull   StuckHold = "mergeable-null"
 	StuckHoldReviewRequested StuckHold = "review-requested"
 )
-
-type ReviewOrder struct {
-	SubmittedAt time.Time
-	ID          int64
-}
-
-func (o ReviewOrder) After(other ReviewOrder) bool {
-	if !o.SubmittedAt.IsZero() && !other.SubmittedAt.IsZero() && !o.SubmittedAt.Equal(other.SubmittedAt) {
-		return o.SubmittedAt.After(other.SubmittedAt)
-	}
-	return o.ID > other.ID
-}
-
-type DirectReview struct {
-	Order    ReviewOrder     `json:"order"`
-	Head     string          `json:"head"`
-	Decision *ReviewDecision `json:"decision,omitempty"`
-}
 
 type ConflictRead struct {
 	Head string    `json:"head"`

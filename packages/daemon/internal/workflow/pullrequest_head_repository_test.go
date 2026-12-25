@@ -52,21 +52,21 @@ func TestAPullRequestHeadRepositoryControlsIssueAttribution(t *testing.T) {
 				}
 				if tc.accepted {
 					publish("opened", event("opened", "incoming-head", "2026-11-29T00:00:00Z"))
-					if after := snapshot(t, pool); after.PR == nil || after.PR.Number != 43 || after.PR.HeadSHA != "incoming-head" {
+					if after := snapshot(t, pool, tc.repo); after.PR == nil || after.PR.Number != 43 || after.PR.HeadSHA != "incoming-head" {
 						t.Fatalf("opened: recorded pull request %s, want #43 at incoming-head", pullRequestText(after))
 					}
 					moved := event("synchronize", "moved-head", "2026-11-29T00:01:00Z")
 					moved["before"] = "incoming-head"
 					publish("synchronize", moved)
-					if after := snapshot(t, pool); after.PR == nil || after.PR.Number != 43 || after.PR.HeadSHA != "moved-head" {
+					if after := snapshot(t, pool, tc.repo); after.PR == nil || after.PR.Number != 43 || after.PR.HeadSHA != "moved-head" {
 						t.Fatalf("synchronize: recorded pull request %s, want #43 at moved-head", pullRequestText(after))
 					}
 					return
 				}
 				for _, action := range []string{"synchronize", "opened", "reopened"} {
-					before := snapshot(t, pool)
+					before := snapshot(t, pool, "sjawhar/legion")
 					publish(action, event(action, "incoming-head", "2026-11-29T00:00:00Z"))
-					if after := snapshot(t, pool); !reflect.DeepEqual(after, before) {
+					if after := snapshot(t, pool, "sjawhar/legion"); !reflect.DeepEqual(after, before) {
 						t.Errorf("%s of a head in %s changed the record: pull request %s before, %s after; %d outbox rows before, %d after", action, tc.headRepo,
 							pullRequestText(before), pullRequestText(after), before.Outbox, after.Outbox)
 					}

@@ -97,7 +97,7 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 		told := reviewStuckNotices(t, pool)
 		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded; commit statuses: "ci" failure, "deploy" success`
 		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
-			t.Fatalf("review-stuck notices %+v, want one ending %q", told, want)
+			t.Fatalf("review-stuck notices %+v, want one reading %q", told, want)
 		}
 	})
 	t.Run("a new head whose settlement names none", func(t *testing.T) {
@@ -117,8 +117,8 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft})
 		told := reviewStuckNotices(t, pool)
 		want := "GitHub reported on head " + headTwo + `: "unit tests" succeeded`
-		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
-			t.Fatalf("review-stuck notices %+v, want one ending %q and naming no status of %s", told, want, headOne)
+		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) || strings.Contains(told[0].Reason, `"ci" failure`) {
+			t.Fatalf("review-stuck notices %+v, want one reading %q and naming no status of %s", told, want, headOne)
 		}
 	})
 	t.Run("a list an earlier release left beside its checked head", func(t *testing.T) {
@@ -134,8 +134,8 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 			HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 		told := reviewStuckNotices(t, pool)
 		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded`
-		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
-			t.Fatalf("review-stuck notices %+v, want one ending %q and naming no status of %s", told, want, earlier)
+		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) || strings.Contains(told[0].Reason, `"ci" failure`) {
+			t.Fatalf("review-stuck notices %+v, want one reading %q and naming no status of %s", told, want, earlier)
 		}
 	})
 }

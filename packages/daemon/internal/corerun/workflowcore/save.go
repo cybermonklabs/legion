@@ -73,6 +73,30 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 			return err
 		}
 	}
+	// A rejoin advances both numbers and starts the task's step directly. Until its new entry
+	// starts, the task's recounts use the join's scope, as a rejoin's join wait did.
+	rejoined := make(map[string]bool)
+	for _, task := range next.Tasks {
+		if before, found := taskIn(was.Tasks, task.ID); found && task.Pass > before.Pass && task.JoinAttempt > before.JoinAttempt {
+			rejoined[task.ID] = true
+		}
+	}
+	// A release from verifying can rejoin in the same core step. Recount the old round
+	// after saving the new wait, but before the rejoin takes its held approval from the row.
+	for _, old := range was.Tasks {
+		if now, ok := taskIn(next.Tasks, old.ID); ok && old.Wait == workflow.WaitVerifying && now.Wait != workflow.WaitVerifying {
+			if err := c.flow.RecountAfterAttestation(ctx, tx, *issue, old.ID, false, rejoined[old.ID]); err != nil {
+				return err
+			}
+		}
+	}
+	for _, task := range next.Tasks {
+		if rejoined[task.ID] && task.At > 0 && task.At <= int64(len(task.Line)) && task.Line[task.At-1].Role == workflow.Reviewer {
+			if err := c.flow.StartReviewRound(ctx, tx, *issue, task.ID, true); err != nil {
+				return err
+			}
+		}
+	}
 	for _, old := range was.Tasks {
 		now, ok := taskIn(next.Tasks, old.ID)
 		if !ok {
@@ -81,7 +105,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 		recoveredJoin := old.Wait == workflow.WaitJoin && now.Wait == "" &&
 			now.State == workflow.TaskRunning && now.At > 0 && now.At == old.At
 		if recoveredJoin || (old.Wait == workflow.WaitAttestation && now.Wait != workflow.WaitAttestation) {
-			if err := c.flow.DropDismissedDecisions(ctx, tx, *issue, old.ID, recoveredJoin); err != nil {
+			if err := c.flow.RecountAfterAttestation(ctx, tx, *issue, old.ID, recoveredJoin, rejoined[old.ID]); err != nil {
 				return err
 			}
 		}

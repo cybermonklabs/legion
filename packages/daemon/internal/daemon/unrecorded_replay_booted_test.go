@@ -801,8 +801,9 @@ type replayRecord struct {
 	CheckedHead     string
 	Failing         []string
 	Runs            []string
-	ReviewSeen      int64
+	Reviews         []record.ReviewFact
 	Decision        string
+	DecisionID      int64
 	MergeQueueReads int
 	Kept            []string
 	row             string
@@ -829,23 +830,33 @@ func (r *replayRow) record() replayRecord {
 	var pr *record.PullRequest
 	if err := store.Transact(context.Background(), r.b.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		pr, err = record.NewStore().PullRequestRowByNumber(ctx, tx, r.repo, r.number)
+		records := record.NewStore()
+		pr, err = records.PullRequestRowByNumber(ctx, tx, r.repo, r.number)
+		if err != nil {
+			return err
+		}
+		repo := r.repo
+		if pr != nil {
+			repo = pr.Repo
+		}
+		rec.Reviews, err = records.ReviewFacts(ctx, tx, []record.StepPullRequest{{Repo: repo, Number: r.number}})
 		return err
 	}); err != nil {
 		t.Fatalf("read #%d of %s: %v", r.number, r.repo, err)
 	}
 	if pr != nil {
 		rec.Recorded, rec.Head, rec.Base, rec.State, rec.BaseMoved = true, r.named(pr.HeadSHA), pr.Base, string(pr.State), r.named(pr.BaseMoved)
-		rec.MergeState, rec.CheckedHead, rec.Failing, rec.ReviewSeen = string(pr.MergeState), r.named(pr.CheckedHead), slices.Clone(pr.Failing), pr.ReviewSeen.ID
+		rec.MergeState, rec.CheckedHead, rec.Failing = string(pr.MergeState), r.named(pr.CheckedHead), slices.Clone(pr.Failing)
 		for _, run := range pr.CheckRuns {
 			rec.Runs = append(rec.Runs, run.Name)
 		}
 		slices.Sort(rec.Failing)
 	}
-	if err := r.b.pool.QueryRow(context.Background(), `select coalesce((select decision->>'state' from phases where issue = $1 and role = 'reviewer'), '')`,
-		r.key).Scan(&rec.Decision); err != nil {
-		t.Fatalf("read %s's decision: %v", r.key, err)
+	for i := range rec.Reviews {
+		rec.Reviews[i].Head = r.named(rec.Reviews[i].Head)
+		rec.Reviews[i].AppHead = r.named(rec.Reviews[i].AppHead)
 	}
+	rec.Decision, rec.DecisionID = reviewerDecisionOf(t, r.b.pool, r.key)
 	rec.MergeQueueReads = outboxWrites(t, r.b.pool, r.key, record.OutboxKindMergeQueueRead)
 	rec.Kept = r.kept()
 	if pr != nil {

@@ -36,6 +36,9 @@ const GatewayClass = 20261204093820
 
 const PhaseCompletedAtBackfill = 20261221145941
 
+// PullRequestReviews is the migration that stores review facts and the review round boundary.
+const PullRequestReviews = 20261222223202
+
 var ErrNoWayBack = errors.New("the migration carries no way back")
 
 const noWayBack = "carries no way back"

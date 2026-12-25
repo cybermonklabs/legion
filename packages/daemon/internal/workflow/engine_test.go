@@ -119,10 +119,15 @@ func TestAReopenedPullRequestTakesItsNewHeadAndKeepsItsReview(t *testing.T) {
 	seedPR(t, pool, record.PullRequest{
 		Issue: "LEGION-208", Repo: "acme/widgets", Number: 7, Branch: "legion/LEGION-208", HeadSHA: "old",
 		HeadUpdatedAt: time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC), Failing: []string{},
-		ReviewSeen: record.ReviewOrder{ID: 91, SubmittedAt: time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)},
-		State:      record.PullRequestOpen,
+		State: record.PullRequestOpen,
 	})
 	engine := testEngine(config.DesignGateRootIssues, nil)
+	apply := githubFacts(t, pool, engine)
+	review := intake.PullRequestReview{Repo: "acme/widgets", Number: 7, ID: 91, Author: "maintainer",
+		State: "approved", CommitID: "old", AuthorCanWrite: true,
+		SubmittedAt: time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)}
+	apply("review-before-reopen", review)
+	before := mustStoreReview(t, pool, review)
 
 	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "reopened", intake.PullRequestOpened{
 		Repo: "acme/widgets", Number: 7, Branch: "legion/LEGION-208", HeadSHA: "new",
@@ -131,16 +136,11 @@ func TestAReopenedPullRequestTakesItsNewHeadAndKeepsItsReview(t *testing.T) {
 		t.Fatalf("ApplyFact reopened: %v", err)
 	}
 
-	var head string
-	var review int64
-	if err := pool.QueryRow(ctx, "select head_sha, review_seen from pull_requests where issue = $1", "LEGION-208").Scan(&head, &review); err != nil {
-		t.Fatalf("read the reopened pull request: %v", err)
+	if pr := storedPullRequest(t, pool, review.Repo, review.Number); pr == nil || pr.HeadSHA != "new" {
+		t.Fatalf("reopened pull request = %+v, want the head the reopen named", pr)
 	}
-	if head != "new" {
-		t.Fatalf("reopened pull request head = %q, want the head the reopen named", head)
-	}
-	if review != 91 {
-		t.Fatalf("reopened pull request review seen = %d, want the 91 it carried", review)
+	if after := mustStoreReview(t, pool, review); after != before {
+		t.Fatalf("the reopen changed review 91: before %+v, after %+v", before, after)
 	}
 }
 
@@ -262,7 +262,21 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 	js := testJetStream(t)
 	stop := startConsume(t, js, pool, testEngine(config.DesignGateRootIssues, nil), writers)
 	defer stop()
-	publishCaptured(t, js, "notifications.github.sjawhar.legion.pr.42.review", "../intake/testdata/github/review.json")
+	// The shared capture predates review IDs. Add the listener's decimal ID to this delivery
+	// without changing the historical payload used by the intake tests.
+	captured, err := os.ReadFile("../intake/testdata/github/review.json")
+	if err != nil {
+		t.Fatalf("read captured review: %v", err)
+	}
+	const submitted = `\"action\":\"submitted\",`
+	before, after, found := strings.Cut(string(captured), submitted)
+	if !found {
+		t.Fatal("captured review carries no submitted action")
+	}
+	delivery := before + submitted + `\"review_id\":\"5325101010\",` + after
+	if _, err := js.Publish(t.Context(), "notifications.github.sjawhar.legion.pr.42.review", []byte(delivery)); err != nil {
+		t.Fatalf("publish captured review: %v", err)
+	}
 	testwait.Eventually(t, "captured approval reaches accepting", func() bool {
 		var gotPhase, status string
 		if err := pool.QueryRow(ctx, "select phase, status from issues where key = $1", "LEGION-208").Scan(&gotPhase, &status); err != nil {
@@ -504,7 +518,8 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 				tc.setup(t, pool)
 			}
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "fact", tc.name, tc.fact(t, pool), completion(pool, engine, tc.name), engine, admissionStub{}); err != nil {
+			fact := withReviewSubmission(t, pool, engine, tc.fact(t, pool))
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "fact", tc.name, fact, completion(pool, engine, tc.name), engine, admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact: %v", err)
 			}
 			var gotPhase, gotStatus string

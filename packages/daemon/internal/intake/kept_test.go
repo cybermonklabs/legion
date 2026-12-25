@@ -181,6 +181,14 @@ func TestEachKeptKindsFactRoundTripsThroughItsKeptRow(t *testing.T) {
 			if err != nil {
 				t.Fatalf("decode the kept %s fact: %v", kind, err)
 			}
+			if review, ok := fact.(PullRequestReview); ok {
+				// KeptAt was filled along with the payload fields; confirm it did not leak into JSON.
+				if got, ok := decoded.(PullRequestReview); ok && !got.KeptAt.IsZero() {
+					t.Fatalf("the decoded review payload has KeptAt %s, want it set only from the row during replay", got.KeptAt)
+				}
+				review.KeptAt = time.Time{}
+				fact = review
+			}
 			if !reflect.DeepEqual(decoded, fact) {
 				t.Fatalf("the kept %s fact came back as %+v, want %+v", kind, decoded, fact)
 			}

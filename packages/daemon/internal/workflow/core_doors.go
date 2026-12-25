@@ -210,6 +210,11 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		return false, fmt.Errorf("enter task %s of %s at %v: the engine's move left it at %v", id, issue.Key, place, s.walk.Place)
 	}
 	if why, lost, refused := s.walk.lostWork(place, e.cfg.Deployment); refused {
+		if s.walk.endingRole(to) == claim.RoleReviewer {
+			if err := e.startReviewRound(ctx, tx, issue, id, readPull(pr), false); err != nil {
+				return false, err
+			}
+		}
 		return false, e.refuseLostStart(ctx, tx, issue, id, why, lost, owed, obligationGeneration)
 	}
 	m := owedStartMarks(owed, obligationGeneration)
@@ -341,16 +346,16 @@ func (e *Engine) LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record
 }
 
 func (e *Engine) PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error {
-	pr, err := e.pullRequest(ctx, tx, repo, number)
+	pr, err := e.pullRequestRow(ctx, tx, repo, number)
 	if err != nil || pr == nil {
 		return err
 	}
 	decision.CarryReviewSource(pr.ReviewDecision)
-	pr.ReviewDecision = decision
-	return e.putPullRequest(ctx, tx, *pr)
+	return e.store.SetLinkedReviewDecision(ctx, tx, pr.Repo, pr.Number, decision)
 }
 
-func (e *Engine) DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, recoveredJoin bool) error {
+// RecountAfterAttestation updates the task's review decisions when a wait stops suppressing votes.
+func (e *Engine) RecountAfterAttestation(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, recoveredJoin, rejoined bool) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
@@ -358,7 +363,13 @@ func (e *Engine) DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue re
 	if recoveredJoin && !s.reviewRoundStands() {
 		return nil
 	}
-	return e.dropDismissedDecisions(ctx, tx, s)
+	if recoveredJoin || rejoined {
+		// The new entry has not started. Recount on the join's scope so an App review of
+		// the previous entry cannot return between clearing the wait and raising the entry.
+		s.walk.Wait = record.StepWaitJoin
+		return e.recountAfterAttestation(ctx, tx, s)
+	}
+	return e.recountScopedReviews(ctx, tx, s, s.walk.Wait == record.StepWaitAttestation)
 }
 
 func (e *Engine) HeadChecks(pr record.PullRequest) string { return headChecks(pr) }

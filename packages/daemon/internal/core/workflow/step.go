@@ -405,6 +405,9 @@ func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason s
 		if row, stands := enteredRow(st.s, t, step); stands {
 			st.s.Rows = putRow(st.s.Rows, row)
 		}
+		if step.Role == Reviewer {
+			st.s.Linked = withoutLinkedDecisions(st.s.Linked)
+		}
 		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
 		st.waitAgent(t, step, Owe{Claim: claim, MovedBack: movedBack, Report: carried, Reason: reason, Fresh: fresh}, st.at)
 		st.tellEnded(ended)
@@ -434,7 +437,7 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 	}
 	entry := max(highestEntry(st.s.Runs, step.Role), roleEntry(st.s.Entries, step.Role)) + 1
 	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim, Entry: entry, MovedBack: movedBack, Given: true})
-	if step.Role == Reviewer {
+	if step.Role == Reviewer && !fromAgent {
 		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
 	}
 	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,

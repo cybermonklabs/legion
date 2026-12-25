@@ -60,8 +60,15 @@
 --
 -- The way back drops both functions. CASCADE drops both kinds of trigger on every fenced table.
 -- A release before this one sets no fence, so it writes the same with the triggers in place or gone.
+-- This rollback is database-wide. Before removing the shared review schema, run the review-fact
+-- way back for each project (20261222223202). Roll forward to recreate the fence functions first,
+-- then the review table and its triggers.
 --
 -- begin;
+-- drop table if exists pull_request_reviews;
+-- alter table pull_requests drop column if exists review_facts_adopted;
+-- alter table plan_tasks drop column if exists review_round_started_at, drop column if exists review_round_held;
+-- delete from schema_version where version = 20261222223202;
 -- drop function if exists legion_tree_fence() cascade;
 -- drop function if exists legion_fence_cascades(oid, text, text[], oid[]);
 -- delete from schema_version where version = 20261222035058;

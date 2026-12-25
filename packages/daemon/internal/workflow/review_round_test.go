@@ -512,11 +512,15 @@ func TestAWokenReviewersReviewOfTheEntryItServesMovesTheCommit(t *testing.T) {
 			deliveredTask(t, pool, "the wake on a CI settlement")
 			review := reviewAt(t, pool, 2, "changes_requested", headTwo, reviewTestedAt.Add(2*time.Hour))
 			if !tc.servesEntry {
-				review.Submitted = reviewerSubmitted(headTwo)
+				review.Submitted = submittedAt(reviewClaim, headTwo, 0)
 			}
 			apply("request-changes-2", review)
-			if got := issuePhase(t, pool); got != phase.Implementing {
-				t.Fatalf("after the woken reviewer's request for changes the issue is in %s, want implementing: the review decides the round", got)
+			wantPhase := phase.Reviewing
+			if tc.servesEntry {
+				wantPhase = phase.Implementing
+			}
+			if got := issuePhase(t, pool); got != wantPhase {
+				t.Fatalf("after the woken reviewer's request for changes the issue is in %s, want %s", got, wantPhase)
 			}
 			if got := reviewerRow(t, pool).ReviewedHead; got != tc.want {
 				t.Fatalf("after the woken reviewer's review the reviewer's row reads the reviewed commit %q, want %q", got, tc.want)

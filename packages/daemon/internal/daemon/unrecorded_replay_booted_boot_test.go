@@ -87,6 +87,9 @@ func TestABootLeavesOutAPullRequestWhoseKeptReviewCannotBeRead(t *testing.T) {
 	if reviews != 1 {
 		t.Fatalf("the kept review applied %d times, want once: the facts applied %q", reviews, failing.applies())
 	}
+	if got := failing.record(); len(got.Reviews) != 1 || !hasReplayPersonApproval(got) {
+		t.Fatalf("#%d's stored reviews after the queued read = %+v, want the writer's approval once", failing.number, got.Reviews)
+	}
 
 	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, "the finish of the link read of #"+failing.key, func() bool {
 		var left int

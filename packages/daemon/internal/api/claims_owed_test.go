@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -485,10 +486,17 @@ func movesBack(t *testing.T, h *harness, c liveClaim, to phase.Phase) {
 
 func reviewersOwnReview(t *testing.T, h *harness, engine *workflow.Engine, reviewer liveClaim, submitted time.Time) {
 	t.Helper()
-	applyEntryFact(t, h, engine, "review-changes-requested", intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 1, SubmittedAt: submitted,
-		State: "changes_requested", CommitID: headSHA, HeadSHA: headSHA, Author: owedReviewApp, Body: "The empty list is not covered.",
-		Submitted: &record.SubmittedReview{Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, Head: headSHA, Event: record.ReviewRequestChanges,
-			Claim: reviewer.token, Session: reviewer.session, Entry: roleEntry(t, h, "LEGION-208", claim.RoleReviewer), ReviewID: 1, SubmittedAt: submitted}})
+	recordedAt := time.Now().UTC()
+	review := record.SubmittedReview{Request: strings.Repeat("1", 64), Issue: "LEGION-208",
+		Repo: "acme/widgets", Number: 42, Head: headSHA, Event: record.ReviewRequestChanges,
+		Claim: reviewer.token, Session: reviewer.session, Entry: roleEntry(t, h, "LEGION-208", claim.RoleReviewer),
+		ReviewID: 1, SubmittedAt: submitted, RecordedAt: recordedAt}
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		return records.PutSubmittedReview(ctx, tx, review)
+	})
+	applyEntryFact(t, h, engine, "review-changes-requested", intake.PullRequestReview{Repo: review.Repo, Number: review.Number,
+		ID: review.ReviewID, SubmittedAt: review.SubmittedAt, State: "changes_requested", CommitID: review.Head,
+		HeadSHA: review.Head, Author: owedReviewApp, Body: "The empty list is not covered.", Submitted: &review})
 }
 
 func TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks(t *testing.T) {

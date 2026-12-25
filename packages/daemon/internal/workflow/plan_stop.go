@@ -54,7 +54,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 		}
 	}
 	if waited == record.StepWaitAttestation {
-		if err := e.dropDismissedDecisions(ctx, tx, s); err != nil {
+		if err := e.recountAfterAttestation(ctx, tx, s); err != nil {
 			return nil, err
 		}
 	}
@@ -343,7 +343,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	e.logOnCommit(ctx, "workflow: a stopped task starts again at its first step", "issue", issue.Key, "tree", issue.Tree, "task", s.walk.Task,
 		"act", "task_restarted", "from", from, "to", first, "reason", reason)
 	role := s.walk.endingRole(first)
-	if err := e.clearHandoff(ctx, tx, s.issue, s.walk, role); err != nil {
+	if err := e.clearHandoff(ctx, tx, s.issue, s.walk, role, pull); err != nil {
 		return err
 	}
 	if err := e.start(ctx, tx, s, role, begun, pull); err != nil {

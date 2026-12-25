@@ -51,13 +51,15 @@ func TestAReviewFromBeforeAReadmissionAppliedBeforeThePromotionMovesNoCommit(t *
 	pool, engine, apply := reviewedChild(t)
 	mergeStateUnknown(t, apply)
 	entered := engine.now()
+	approval := reviewAt(t, pool, 2, "approved", headOne, entered.Add(time.Hour))
 	readmitsTheTree(t, pool, engine, entered.Add(2*time.Hour))
-	apply("late-approval", reviewAt(t, pool, 2, "approved", headOne, entered.Add(time.Hour)))
+	apply("late-approval", approval)
+	mustStoreReview(t, pool, approval)
 	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the late approval the issue is in %s, want reviewing: the approval waits on GitHub's merge state", got)
+		t.Fatalf("after the late approval the issue is in %s, want reviewing", got)
 	}
-	if row := reviewerRow(t, pool); row.Decision == nil || row.Decision.State != "approved" || row.Decision.Head != headOne {
-		t.Fatalf("after the late approval the reviewer's row holds the decision %+v, want the approval at %s: the review reached the write", row.Decision, headOne)
+	if got := decisionWords(reviewerDecision(t, pool)); got != "approved/2@"+headOne {
+		t.Fatalf("after the late approval the reviewer holds %s, want the approval at %s", got, headOne)
 	}
 	if got := reviewerRow(t, pool).ReviewedHead; got != "" {
 		t.Fatalf("after the late approval the reviewer's row reads the reviewed commit %q, want none: the approval was submitted before the re-admission cleared the generation", got)
@@ -99,7 +101,14 @@ func TestAReviewFromBeforeAReadmissionAppliedAfterThePromotionMovesNoCommit(t *t
 			approval.Submitted = submittedAt(reviewClaim, headOne, entry)
 			apply("approval", approval)
 			if got := issuePhase(t, pool); got != phase.Reviewing {
-				t.Fatalf("after the approval the issue is in %s, want reviewing: the approval waits on GitHub's merge state", got)
+				t.Fatalf("after the approval the issue is in %s, want reviewing", got)
+			}
+			wantDecision := "none"
+			if tc.promoted {
+				wantDecision = "approved/2@" + headOne
+			}
+			if got := decisionWords(reviewerRow(t, pool).Decision); got != wantDecision {
+				t.Fatalf("approval of entry %d left %s, want %s", entry, got, wantDecision)
 			}
 			if got := reviewerRow(t, pool).ReviewedHead; got != tc.want {
 				t.Fatalf("after the approval of entry %d the reviewer's row on entry %d reads the reviewed commit %q, want %q", entry, promoted.Entry.Entry, got, tc.want)
@@ -164,8 +173,15 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 			review := reviewAt(t, pool, 2, "changes_requested", headTwo, entered.Add(tc.submitted))
 			review.Submitted = submittedAt(reviewClaim, headTwo, entry)
 			apply("request-changes-2", review)
-			if got := issuePhase(t, pool); got != phase.Implementing {
-				t.Fatalf("after the carried reviewer's request for changes the issue is in %s, want implementing: the review decides the round", got)
+			wantPhase, wantDecision := phase.Reviewing, "none"
+			if tc.names == "promoted" {
+				wantPhase, wantDecision = phase.Implementing, "changes_requested/2@"+headTwo
+			}
+			if got := issuePhase(t, pool); got != wantPhase {
+				t.Fatalf("after the carried reviewer's request for changes the issue is in %s, want %s", got, wantPhase)
+			}
+			if got := decisionWords(reviewerRow(t, pool).Decision); got != wantDecision {
+				t.Fatalf("after the request of entry %d the reviewer holds %s, want %s", entry, got, wantDecision)
 			}
 			if got := reviewerRow(t, pool).ReviewedHead; got != tc.want {
 				t.Fatalf("after the review of entry %d the reviewer's row reads the reviewed commit %q, want %q", entry, got, tc.want)
@@ -177,6 +193,7 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 	t.Parallel()
 	const why = "workflow: the reviewer's own review moves no reviewed commit: "
+	const earlier = "workflow: a review of a round that is over decides nothing: "
 	for _, tc := range []struct {
 		name     string
 		state    string
@@ -189,11 +206,13 @@ func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 	}{
 		{name: "an approval of the entry that stands", state: "approved", entry: "standing", decides: true, want: headTwo},
 		{name: "a request for changes of the entry that stands", state: "changes_requested", entry: "standing", decides: true, want: headTwo},
-		{name: "a record that names no entry", state: "changes_requested", entry: "none", decides: true, want: headOne,
-			logged: func(int64, int64) string { return why + "its claim served no entry when it submitted it" }},
-		{name: "an older entry of the same generation", state: "changes_requested", entry: "first", decides: true, want: headOne,
+		{name: "a record that names no entry", state: "changes_requested", entry: "none", want: headOne,
+			logged: func(_, standing int64) string {
+				return fmt.Sprintf(earlier+"it was submitted at entry 0, not entry %d", standing)
+			}},
+		{name: "an older entry of the same generation", state: "changes_requested", entry: "first", want: headOne,
 			logged: func(first, standing int64) string {
-				return fmt.Sprintf(why+"it was submitted at entry %d and the reviewer's run stands at entry %d", first, standing)
+				return fmt.Sprintf(earlier+"it was submitted at entry %d, not entry %d", first, standing)
 			}},
 		{name: "a row that holds no entry's task", state: "changes_requested", entry: "standing", taskless: true, decides: true, want: headOne,
 			logged: func(int64, int64) string { return why + "the reviewer's run holds no entry's task" }},
@@ -243,14 +262,14 @@ func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 			row := reviewerRow(t, pool)
 			switch {
 			case tc.decides && (row.Decision == nil || row.Decision.State != tc.state || row.Decision.Head != headTwo):
-				t.Fatalf("round 2's decision = %+v, want the review's %s at %s: the entry it names does not change who decides the round", row.Decision, tc.state, headTwo)
+				t.Fatalf("round 2's decision = %+v, want the review's %s at %s", row.Decision, tc.state, headTwo)
 			case !tc.decides && (row.Decision != nil || issuePhase(t, pool) != phase.Reviewing):
-				t.Fatalf("round 2's decision = %+v in %s, want none in reviewing: a review-App review another claim submitted decides nothing", row.Decision, issuePhase(t, pool))
+				t.Fatalf("round 2's decision = %+v in %s, want none in reviewing", row.Decision, issuePhase(t, pool))
 			}
 			if got := reviewerRow(t, pool).ReviewedHead; got != tc.want {
 				t.Fatalf("the reviewer's row reads the reviewed commit %q, want %q", got, tc.want)
 			}
-			lines := strings.Count(logs.String(), why)
+			lines := strings.Count(logs.String(), why) + strings.Count(logs.String(), earlier)
 			if tc.logged == nil {
 				if lines != 0 {
 					t.Fatalf("logs = %s, want no line that the review moves no reviewed commit", logs.String())

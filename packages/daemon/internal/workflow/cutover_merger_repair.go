@@ -75,7 +75,7 @@ func (e *Engine) cutoverStoppedMerger(ctx context.Context, tx pgx.Tx, owner susp
 
 func (e *Engine) oweCutoverMerger(ctx context.Context, tx pgx.Tx, owner suspendedOwner) error {
 	issue, w := owner.scope.issue, owner.scope.walk
-	if err := e.clearHandoff(ctx, tx, issue, w, claim.RoleMerger); err != nil {
+	if err := e.clearHandoff(ctx, tx, issue, w, claim.RoleMerger, taskPull{}); err != nil {
 		return err
 	}
 	entry, err := e.entryRunOn(ctx, tx, issue, w, claim.RoleMerger)

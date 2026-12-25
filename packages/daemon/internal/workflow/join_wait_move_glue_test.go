@@ -25,5 +25,6 @@ func joinWaitReviewersOwn(t *testing.T, pool *pgxpool.Pool, engine *Engine, key,
 		t.Fatalf("setup: task %s of %s records no reviewer's claim", task, key)
 	}
 	return intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: id, SubmittedAt: stepClock.Add(time.Duration(id) * time.Minute),
-		State: state, CommitID: head, HeadSHA: head, Author: testReviewApp, Body: "review " + state, Submitted: submittedAt(reviewer, head, 0)}
+		State: state, CommitID: head, HeadSHA: head, Author: testReviewApp, Body: "review " + state,
+		Submitted: submittedAt(reviewer, head, currentFixtureReviewEntry)}
 }

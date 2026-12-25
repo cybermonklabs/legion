@@ -11,12 +11,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func (e *Engine) clearHandoff(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role) error {
+func (e *Engine) clearHandoff(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role, pull taskPull) error {
 	if role == "" || role == claim.RoleArchitect {
 		return nil
 	}
 	if role == claim.RoleReviewer {
-		if err := e.clearLinkedDecisions(ctx, tx, issue.Key); err != nil {
+		s, err := e.scopeOf(ctx, tx, issue, w.Task)
+		if err != nil {
+			return err
+		}
+		s.walk = w
+		if err := e.startReviewRoundOn(ctx, tx, s, pull, false); err != nil {
 			return err
 		}
 	}
@@ -34,38 +39,88 @@ func (e *Engine) clearHandoff(ctx context.Context, tx pgx.Tx, issue record.Issue
 		}
 		row.Reviews = prepared.Reviews
 	}
-	return e.store.PutPhase(ctx, tx, phaseHandoff{}.onto(row))
+	cleared := phaseHandoff{}.onto(row)
+	if role == claim.RoleReviewer {
+		cleared.Decision = row.Decision // startReviewRoundOn has already projected the new round.
+	}
+	return e.store.PutPhase(ctx, tx, cleared)
 }
 
-func (e *Engine) clearLinkedDecisions(ctx context.Context, tx pgx.Tx, issue string) error {
-	links, err := e.store.PullRequestLinksOf(ctx, tx, issue)
+// StartReviewRound gives the next round its own start and, for a rejoin, the person's
+// approval that the core kept for the reviewer's report.
+func (e *Engine) StartReviewRound(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, rejoin bool) error {
+	return e.startReviewRound(ctx, tx, issue, task, taskPull{}, rejoin)
+}
+
+func (e *Engine) startReviewRound(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, pull taskPull, rejoin bool) error {
+	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
 	}
-	for _, link := range links {
-		if link.Refused != "" {
-			continue
-		}
-		row, err := e.pullRequestRow(ctx, tx, link.Repo, link.Number)
+	return e.startReviewRoundOn(ctx, tx, s, pull, rejoin)
+}
+
+func (e *Engine) startReviewRoundOn(ctx context.Context, tx pgx.Tx, s TaskScope, pull taskPull, rejoin bool) error {
+	if !pull.read {
+		own, err := e.scopePullRequestRow(ctx, tx, s)
 		if err != nil {
 			return err
 		}
-		if row == nil || row.Issue != issue || row.ReviewDecision == nil {
-			continue
-		}
-		pr, err := e.pullRequest(ctx, tx, link.Repo, link.Number)
-		if err != nil {
-			return err
-		}
-		if pr == nil {
-			continue
-		}
-		pr.ReviewDecision = nil
-		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+		pull = readPull(own)
+	}
+	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return err
+	}
+	entry, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return err
+	}
+	pulls, err := e.roundPullsOn(ctx, tx, s, pull.row)
+	if err != nil {
+		return err
+	}
+	at := e.now()
+	prior := reviewRoundStart(s, entry)
+	if !prior.Before(at) {
+		// The decision being migrated belongs to the old round even when both
+		// boundaries have the same clock reading.
+		prior = at.Add(-time.Microsecond)
+	}
+	if err := e.adoptReviewRound(ctx, tx, reviewer, pulls, prior); err != nil {
+		return err
+	}
+	var held record.HeldReviewApproval
+	if d := reviewer.Decision; rejoin && d != nil && d.Person && d.State == "approved" {
+		held = record.HeldReviewApproval{Author: d.Author, Head: d.Head}
+	}
+	if s.plan != nil {
+		if err := e.store.SetReviewRoundStart(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, at, held); err != nil {
 			return err
 		}
 	}
-	return nil
+	// Notice metadata is for the old round even if the new round selects the same review.
+	if reviewer.Decision != nil {
+		reviewer.Decision = nil
+		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
+			return err
+		}
+	}
+	for i := range pulls.others {
+		row := &pulls.others[i]
+		if row.ReviewDecision == nil {
+			continue
+		}
+		row.ReviewDecision = nil
+		if err := e.store.SetLinkedReviewDecision(ctx, tx, row.Repo, row.Number, nil); err != nil {
+			return err
+		}
+	}
+	_, err = e.writeReviewProjection(ctx, tx, s, &reviewer, &pulls, reviewCountScope{
+		start: at, held: held, appLogin: e.cfg.ReviewAppLogin,
+		commentReviews: e.cfg.CommentReviews, waitingToStart: true,
+	})
+	return err
 }
 
 type phaseHandoff struct {

@@ -528,6 +528,10 @@ func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []H
 				}
 				fact = resolved
 			}
+			if review, ok := fact.(PullRequestReview); ok {
+				review.KeptAt = row.KeptAt
+				fact = review
+			}
 			settleCtx, settle := OpenSettlers(ctx, handlers...)
 			if _, err := ApplyHandlers(settleCtx, tx, fact, handlers); err != nil {
 				return fmt.Errorf("apply the kept %s fact %s/%s of %s#%d: %w", row.Kind, row.Source, row.EventID, row.Repo, row.Number, err)

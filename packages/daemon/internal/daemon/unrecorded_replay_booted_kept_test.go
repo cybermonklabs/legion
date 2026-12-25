@@ -48,7 +48,9 @@ func replayChanged(rec replayRecord, kind string) string {
 		return "the merge"
 	case kind == "dequeue" && rec.MergeQueueReads != 1:
 		return "the dequeue's merge-queue read"
-	case kind == "review" && rec.Decision != "approved":
+	case kind == "review" && !hasReplayPersonApproval(rec):
+		return "the stored writer's approval"
+	case kind == "review" && (rec.Decision != "approved" || rec.DecisionID != replayReviewID):
 		return "the review's decision"
 	case kind == "settlement" && (rec.CheckedHead != "head" || !slices.Contains(rec.Failing, "pr-checks-result")):
 		return "the settlement's checks"
@@ -136,8 +138,15 @@ func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 		if body, permission := r.pull.reads(); body != 0 || permission != 1 {
 			t.Fatalf("the reviews read a body %d times and an author's permission %d times once they applied, want the person's permission once and no body", body, permission)
 		}
-		if got := r.record(); got.Decision != "approved" || len(got.Kept) != 0 {
-			t.Fatalf("%s = %+v, want the person's approval and nothing kept", r.key, got)
+		got := r.record()
+		if missing := replayChanged(got, "review"); missing != "" || len(got.Kept) != 0 {
+			t.Fatalf("%s = %+v (missing %s), want the person's approval and nothing kept", r.key, got, missing)
+		}
+		if len(got.Reviews) != 2 || !slices.ContainsFunc(got.Reviews, func(f record.ReviewFact) bool {
+			return f.ReviewID == replayReviewID+1 && f.Author == replayReviewApp && f.State == "approved" &&
+				f.BodyTruncated && f.AppClaim == "" && !f.Dismissed
+		}) {
+			t.Fatalf("%s's stored reviews = %+v, want the writer's approval and the truncated App review without submission provenance", r.key, got.Reviews)
 		}
 	})
 	for _, kind := range replayKinds {

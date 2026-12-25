@@ -33,12 +33,6 @@ type PullRequest struct {
 	Pushes             []ClassifiedPush
 	Moves              []Move
 	Run                *HeadRun
-	ReviewSeen         ReviewOrder
-	DismissedReviewIDs []int64
-	ReviewApplied      ReviewOrder
-	ReviewAppliedHead  string
-	ReviewFences       map[string]ReviewOrder
-	DirectReview       *DirectReview
 	ReviewDecision     *ReviewDecision
 	State              PullRequestState
 	Mergeability       Mergeability

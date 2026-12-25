@@ -204,7 +204,7 @@ func (r *rangeRig) decides(task, state, head string) {
 		run.Ref.Issue(), int64(run.Ref.Generation()), run.Ref.Task().String(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts(), body); err != nil {
 		r.t.Fatal(err)
 	}
-	reviewer.Decision = &record.ReviewDecision{State: state, Body: review.Body, Head: r.engine.reviewHead(review)}
+	reviewer.Decision = &record.ReviewDecision{State: state, Body: review.Body, Head: review.Submitted.Head}
 	if err := recordReview(r.t.Context(), r.records.tx, r.records, s.issue, &reviewer, run, reviewer.Decision.Head); err != nil {
 		r.t.Fatal(err)
 	}

@@ -65,12 +65,13 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 
 func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testing.T) {
 	t.Parallel()
+	const reviewID = 1
 	reviewer := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim}
 	approved := reviewer
-	approved.Decision = &record.ReviewDecision{State: "approved", Head: headOne}
+	approved.Decision = &record.ReviewDecision{State: "approved", Head: headOne, ReviewID: reviewID, Author: testReviewApp, Body: "ship it"}
 	approvedAndCompleted := approved
 	approvedAndCompleted.HandoffRecord, approvedAndCompleted.HandoffVersion, approvedAndCompleted.Summary = "review-1", 1, "reviewed"
-	approval := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
+	approval := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: reviewID, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 	merge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge", HeadSHA: headOne}
 	mergeOfAnotherHead := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge", HeadSHA: headTwo}
@@ -158,7 +159,12 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 			seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			if tc.reviewer.Decision != nil {
+				// The seeded approval predates the facts this case delivers.
+				withReviewSubmission(t, pool, engine, approval)
+			}
+			apply := applyFacts(t, pool, engine)
 			for i, fact := range tc.facts {
 				if result := apply(fmt.Sprintf("fact-%d", i), fact); result.Refusal != nil {
 					t.Fatalf("fact %d (%T) was refused: %+v", i, fact, result.Refusal)
@@ -214,7 +220,7 @@ func TestAMergedPullRequestsApprovalAndItsRefusedMovesBackAgree(t *testing.T) {
 	}
 
 	back("reviewer-back", claim.RoleReviewer, phase.Reviewing)
-	approval := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
+	approval := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 	if result := apply("approval", approval); result.Refusal != nil {
 		t.Fatalf("the approval was refused: %+v", result.Refusal)
@@ -354,23 +360,27 @@ func TestANonMergingTasksMergeIntoItsJoinBranchSettlesItsReviewRound(t *testing.
 	seedTaskBranch(t, pool, root.Key, "b", branch)
 	seedTaskBranch(t, pool, root.Key, "z", claim.IssueBranch(root.Key))
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: 45, Branch: branch, Base: join,
-		HeadSHA: "head-b", Failing: []string{}, Cancelled: []string{}, CheckRuns: []record.AttemptRun{},
+		HeadSHA: headOne, Failing: []string{}, Cancelled: []string{}, CheckRuns: []record.AttemptRun{},
 		Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked})
 	reviewer := agentClaim(t, root.Key, "reviewer-2")
+	const reviewID = 1
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "b", StepPlace: 2,
-		Decision: &record.ReviewDecision{State: "approved", Head: "head-b"}, HandoffRecord: "review-b", HandoffVersion: 1, Summary: "reviewed"})
-	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2}, reviewer,
+		Decision:      &record.ReviewDecision{State: "approved", Head: headOne, ReviewID: reviewID, Author: testReviewApp},
+		HandoffRecord: "review-b", HandoffVersion: 1, Summary: "reviewed"})
+	run := seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2}, reviewer,
 		record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Task: b. Phase: reviewing. Pull request: #45."}, stepClock, true)
 	seedClaimSession(t, pool, reviewer, "ses-reviewer-2")
+	withReviewSubmission(t, pool, engine, intake.PullRequestReview{Repo: repo, Number: 45, ID: reviewID,
+		State: "approved", CommitID: headOne, Author: testReviewApp, Submitted: submittedAt(reviewer, headOne, run.Entry.Entry)})
 	if got := tasksOf(t, pool, engine, root.Key)["b"]; got.State != record.TaskRunning || got.Place != stepPlace(2) {
 		t.Fatalf("premise: task b is %s at %+v, want running at its review", got.State, got.Place)
 	}
 
 	mustTake(t, "the merge of #45 into "+join, applyFacts(t, pool, engine)("merged-45",
-		intake.PullRequestMerged{Repo: repo, Number: 45, HeadSHA: "head-b", MergeSHA: "merge-b", Base: join}))
+		intake.PullRequestMerged{Repo: repo, Number: 45, HeadSHA: headOne, MergeSHA: "merge-b", Base: join}))
 
 	if got := tasksOf(t, pool, engine, root.Key)["b"]; got.State != record.TaskRunning || got.Place.Kind != record.PlaceStep || got.Place.Position <= 2 {
-		t.Errorf("after #45 merged into %s task b is %s at %+v, want it running past its review: the approval of head-b settles the round", join, got.State, got.Place)
+		t.Errorf("after #45 merged into %s task b is %s at %+v, want it running past its review: the approval of %s settles the round", join, got.State, got.Place, headOne)
 	}
 	if pr := storedPullRequest(t, pool, repo, 45); pr == nil || pr.State != record.PullRequestMerged || pr.Base != join || !pr.MergedAsOwn {
 		t.Errorf("#45 after its merge into %s = %+v, want it merged there as task b's own merge", join, pr)

@@ -169,7 +169,6 @@ func pullRequestNews(before, after record.PullRequest) bool {
 		!slices.Equal(before.Pushes, after.Pushes) ||
 		before.State != after.State ||
 		before.Base != after.Base ||
-		before.ReviewSeen != after.ReviewSeen ||
 		before.Mergeability != after.Mergeability ||
 		before.MergeState != after.MergeState ||
 		!classify.SameCount(before.ReviewsRequested, after.ReviewsRequested) ||
@@ -228,15 +227,16 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		}
 	}
 	reopened := false
+	var prior record.PullRequest
 	if recorded != nil {
 		if !fact.Reopened || recorded.State == record.PullRequestMerged ||
 			(recorded.State == record.PullRequestOpen && !fact.UpdatedAt.After(recorded.HeadUpdatedAt)) {
 			return intake.Result{}, nil
 		}
 		carried := classify.Reopen(*recorded, fact.HeadSHA)
-		pr.Repo, pr.HeadSHA, pr.ReviewSeen = recorded.Repo, carried.HeadSHA, recorded.ReviewSeen
-		pr.DismissedReviewIDs = carried.DismissedReviewIDs
-		pr.ReviewApplied, pr.ReviewAppliedHead, pr.ReviewFences, pr.DirectReview = carried.ReviewApplied, carried.ReviewAppliedHead, carried.ReviewFences, carried.DirectReview
+		pr.Repo, pr.HeadSHA = recorded.Repo, carried.HeadSHA
+		pr.ReviewDecision = carried.ReviewDecision
+		pr.Draft, pr.DraftAt = recorded.Draft, recorded.DraftAt
 		pr.Pushes, pr.Moves, pr.Run, pr.SettledHeads = carried.Pushes, carried.Moves, carried.Run, carried.SettledHeads
 		if notice := recorded.ConflictNotice; notice != nil && notice.Delivered && notice.Head == pr.HeadSHA {
 			pr.ConflictNotice = notice
@@ -248,6 +248,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		pr.HeadUpdatedAt = classify.LatestClock(recorded.HeadUpdatedAt, fact.UpdatedAt)
 		pr.ForwardRead = recorded.ForwardRead
 		reopened = true
+		prior = *recorded
 	}
 	if s.plan != nil {
 		pr.Task, _ = s.plan.TaskOfBranch(*issue, pr.Repo, pr.Branch)
@@ -265,8 +266,8 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 			renewedRead = true
 		}
 	}
-	if recorded != nil {
-		e.holdPrior(ctx, *recorded)
+	if reopened {
+		e.holdPrior(ctx, prior)
 	}
 	if err := e.logOpenedBeside(ctx, tx, pr); err != nil {
 		return intake.Result{}, err
@@ -275,11 +276,13 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		return intake.Result{}, err
 	}
 	if fact.Draft != nil {
-		var member *record.PullRequest
-		if recorded != nil && recorded.State == record.PullRequestOpen {
-			member = recorded
+		var observed *record.PullRequest
+		if reopened {
+			// The reopen re-asks once with both the new head and the draft observation.
+			observed, _, _, err = e.writeDraft(ctx, tx, pr.Repo, pr.Number, *fact.Draft, fact.UpdatedAt)
+		} else {
+			observed, err = e.recordDraft(ctx, tx, pr.Repo, pr.Number, *fact.Draft, fact.UpdatedAt, nil)
 		}
-		observed, err := e.recordDraft(ctx, tx, pr.Repo, pr.Number, *fact.Draft, fact.UpdatedAt, member)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -300,10 +303,8 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 				return intake.Result{}, err
 			}
 		}
-		if keptReviewAt(pr) {
-			if err := e.reaskRound(ctx, tx, s, &pr, *recorded, byReopen); err != nil {
-				return intake.Result{}, err
-			}
+		if err := e.reaskRound(ctx, tx, s, &pr, prior, byReopen); err != nil {
+			return intake.Result{}, err
 		}
 	}
 	kind := "opened"
@@ -416,11 +417,6 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		if err := e.readForwardMerge(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
 		}
-		if takeBackPushedDecision(pr) {
-			if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-				return intake.Result{}, err
-			}
-		}
 	}
 	switch {
 	case moved:
@@ -494,7 +490,6 @@ func (e *Engine) pushedTo(ctx context.Context, tx pgx.Tx, fact intake.Push, pr *
 	var dropped classify.Dropped
 	*pr, dropped = classify.ApplyPushDropping(*pr, record.ClassifiedPush{SHA: fact.After, Before: fact.Before,
 		ByReviewApp: e.byReviewApp(fact.Pusher), Sender: fact.Sender})
-	takeBackPushedDecision(pr)
 	e.holdPrior(ctx, prior)
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return err
@@ -578,29 +573,49 @@ func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number 
 	return pr, s, true, nil
 }
 
+const (
+	byLinkedClose = "the linked pull request's close"
+	byForwardRead = "the read of the new head"
+)
+
+// For a batch of observations, compare with the round before the whole batch.
+// A push, reopen, draft change, merge, linked close or base-merge read can change which reviews count.
+// Recount after reading the baseline and before settling, once for the whole batch.
+// A close, or a hold that keeps the round from being re-asked, only recounts.
 func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {
-	if !s.reviewRoundOpen() {
-		if by == byPush || by == byReopen {
-			_, err := e.applyDirectReview(ctx, tx, s, pr)
-			return err
-		}
+	settle := s.reviewRoundOpen() && by != byLinkedClose
+	recount := s.reviewRoundStands() && s.walk.Wait != record.StepWaitVerifying &&
+		(by == byPush || by == byReopen || by == byDraft || by == byMerge || by == byLinkedClose || by == byForwardRead)
+	if !settle && !recount {
 		return nil
 	}
 	batch, _ := ctx.Value(heldRoundsKey{}).(*heldBatch)
-	pending := batch != nil && slices.ContainsFunc(batch.rounds, func(pending heldRound) bool {
-		return pending.scope.issue.Key == s.issue.Key && pending.scope.walk.Task == s.walk.Task
-	})
-	var reviewer record.PhaseRow
-	var pulls roundPulls
+	var pending *heldRound
+	if batch != nil {
+		at := slices.IndexFunc(batch.rounds, func(pending heldRound) bool {
+			return pending.scope.issue.Key == s.issue.Key && pending.scope.walk.Task == s.walk.Task
+		})
+		if at == -1 {
+			at = len(batch.rounds)
+			batch.rounds = append(batch.rounds, heldRound{scope: s})
+		}
+		pending = &batch.rounds[at]
+		if !settle || pending.by != "" {
+			pending.recount = pending.recount || recount
+			return nil
+		}
+	}
+	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return err
+	}
+	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
+	if err != nil {
+		return err
+	}
+	recount = recount && (pulls.own == pr || pr.Linked && worksLinks(s))
 	var before round
-	if !pending {
-		var err error
-		if reviewer, err = e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer); err != nil {
-			return err
-		}
-		if pulls, err = e.roundPullsAt(ctx, tx, s, pr); err != nil {
-			return err
-		}
+	if settle {
 		found := e.withPull(pulls, prior)
 		if batch != nil {
 			for _, held := range batch.priors {
@@ -608,30 +623,21 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 			}
 		}
 		before = e.reviewRound(s.roundAt(), reviewer, found)
+		if pending != nil {
+			pending.before, pending.by = before, by
+			pending.recount = pending.recount || recount
+			return nil
+		}
 	}
-	applied := false
-	if by == byPush || by == byReopen {
-		var err error
-		if applied, err = e.applyDirectReview(ctx, tx, s, pr); err != nil {
+	if recount {
+		if err := e.recountReviewRound(ctx, tx, s, &reviewer, &pulls, s.walk.Wait == record.StepWaitAttestation); err != nil {
 			return err
 		}
 	}
-	switch {
-	case pending:
+	if !settle {
 		return nil
-	case batch != nil:
-		batch.rounds = append(batch.rounds, heldRound{scope: s, before: before, by: by})
-		return nil
-	case applied:
-		var err error
-		if reviewer, err = e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer); err != nil {
-			return err
-		}
-		if pulls, err = e.roundPullsAt(ctx, tx, s, pr); err != nil {
-			return err
-		}
 	}
-	_, err := e.settleRound(ctx, tx, s, reviewer, pulls, before, by)
+	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, before, by)
 	return err
 }
 
@@ -651,9 +657,10 @@ func (e *Engine) holdPrior(ctx context.Context, prior record.PullRequest) {
 }
 
 type heldRound struct {
-	scope  TaskScope
-	before round
-	by     string
+	scope   TaskScope
+	before  round
+	by      string
+	recount bool
 }
 
 type heldBatch struct {
@@ -676,7 +683,9 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 		if err != nil {
 			return err
 		}
-		if !s.reviewRoundOpen() {
+		settle := pending.by != "" && s.reviewRoundOpen()
+		recount := pending.recount && s.reviewRoundStands() && s.walk.Wait != record.StepWaitVerifying
+		if !settle && !recount {
 			continue
 		}
 		reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
@@ -691,8 +700,15 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 		if err != nil {
 			return err
 		}
-		if _, err := e.settleRound(ctx, tx, s, reviewer, pulls, pending.before, pending.by); err != nil {
-			return err
+		if recount {
+			if err := e.recountReviewRound(ctx, tx, s, &reviewer, &pulls, s.walk.Wait == record.StepWaitAttestation); err != nil {
+				return err
+			}
+		}
+		if settle {
+			if _, err := e.settleRound(ctx, tx, s, reviewer, pulls, pending.before, pending.by); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -922,6 +938,11 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 			return intake.Result{}, err
 		}
 	}
+	prior := *pr
+	linkedLeftRound := prior.Linked && prior.State == record.PullRequestOpen
+	if linkedLeftRound {
+		e.holdPrior(ctx, prior)
+	}
 	repeated := classify.RepeatedClose(*pr, cmp.Or(fact.ClosedAt, fact.UpdatedAt))
 	if fact.HeadSHA != "" && fact.HeadSHA != pr.HeadSHA {
 		*pr = classify.AdvancePullRequestHead(*pr, classify.Arrival{}, fact.HeadSHA)
@@ -934,6 +955,11 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
 	if err != nil || !ok {
 		return intake.Result{}, err
+	}
+	if linkedLeftRound {
+		if err := e.reaskRound(ctx, tx, s, pr, prior, byLinkedClose); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	issue := s.issue
 	if err := e.raisePullRequest(ctx, tx, s, "closed", *pr, false, cmp.Or(fact.ClosedAt, fact.UpdatedAt)); err != nil {

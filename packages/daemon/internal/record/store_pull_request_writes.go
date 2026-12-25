@@ -50,7 +50,9 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 			return fmt.Errorf("%s: encode the head run: %w", describe, err)
 		}
 	}
-	var conflictRead, forwardRead, conflictNotice, reviewDecision, directReview, reviewFences []byte
+	// No first conflicting read, forward read, conflict notice or review decision are null,
+	// as no head run is.
+	var conflictRead, forwardRead, conflictNotice, reviewDecision []byte
 	if pr.ConflictRead != nil {
 		if conflictRead, err = json.Marshal(pr.ConflictRead); err != nil {
 			return fmt.Errorf("%s: encode the first conflicting read: %w", describe, err)
@@ -71,16 +73,6 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 			return fmt.Errorf("%s: encode the review decision: %w", describe, err)
 		}
 	}
-	if pr.DirectReview != nil {
-		if directReview, err = json.Marshal(pr.DirectReview); err != nil {
-			return fmt.Errorf("%s: encode the direct review: %w", describe, err)
-		}
-	}
-	if len(pr.ReviewFences) > 0 {
-		if reviewFences, err = json.Marshal(pr.ReviewFences); err != nil {
-			return fmt.Errorf("%s: encode the review fences: %w", describe, err)
-		}
-	}
 	var mergedAt *time.Time
 	if !pr.MergedAt.IsZero() {
 		mergedAt = &pr.MergedAt
@@ -88,20 +80,19 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	var issue string
 	err = tx.QueryRow(ctx, `insert into pull_requests (issue, repo, number, branch, base, base_moved, head_sha, head_updated_at,
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,
-		head_run, review_seen, review_seen_at, state, checked_head, mergeability, merge_state, reviews_requested, head_checks,
+		head_run, state, checked_head, mergeability, merge_state, reviews_requested, head_checks,
 		null_mergeable_reads, null_mergeable_since, evidence_read_at, state_read_at, conflicting_head, merge_sha, conflict_read,
 		forward_read, conflict_notice, merged_at, merged_as_own,
-		review_decision, dismissed_review_ids, review_applied, review_applied_at, review_applied_head, direct_review, review_fences, fix_attempts, blocked_attempts, head_counted)
+		review_decision, fix_attempts, blocked_attempts, head_counted)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, coalesce($38::bigint[], '{}'), $39, $40, $41, $42, $43, 0, 0, '')
+		$27, $28, $29, $30, $31, $32, $33, $34, $35, 0, 0, '')
 		on conflict ((lower(repo)), number) do update set repo = excluded.repo, branch = excluded.branch,
 		base = excluded.base, base_moved = excluded.base_moved,
 		head_sha = excluded.head_sha, head_updated_at = excluded.head_updated_at,
 		failing = excluded.failing, cancelled = excluded.cancelled, check_runs = excluded.check_runs,
 		generation = excluded.generation, snapshot = excluded.snapshot, statuses = excluded.statuses,
 		pushes = excluded.pushes, head_moves = excluded.head_moves, head_run = excluded.head_run,
-		review_seen = excluded.review_seen,
-		review_seen_at = excluded.review_seen_at, state = excluded.state, checked_head = excluded.checked_head,
+		state = excluded.state, checked_head = excluded.checked_head,
 		mergeability = excluded.mergeability, merge_state = excluded.merge_state, reviews_requested = excluded.reviews_requested,
 		head_checks = excluded.head_checks, null_mergeable_reads = excluded.null_mergeable_reads,
 		null_mergeable_since = excluded.null_mergeable_since, evidence_read_at = excluded.evidence_read_at,
@@ -111,20 +102,16 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		conflict_notice = excluded.conflict_notice,
 		merged_at = excluded.merged_at,
 		merged_as_own = excluded.merged_as_own,
-		review_decision = excluded.review_decision,
-		dismissed_review_ids = excluded.dismissed_review_ids,
-		review_applied = excluded.review_applied, review_applied_at = excluded.review_applied_at,
-		review_applied_head = excluded.review_applied_head, direct_review = excluded.direct_review, review_fences = excluded.review_fences
+		review_decision = excluded.review_decision
 		where pull_requests.state <> 'merged' or excluded.state = 'merged'
 		returning issue`,
 		pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.BaseMoved, pr.HeadSHA, pr.HeadUpdatedAt,
 		failing, cancelled, checkRuns,
 		pr.Generation, pr.Snapshot, statuses, pushes, moves, run,
-		pr.ReviewSeen.ID, pr.ReviewSeen.SubmittedAt, pr.State, pr.CheckedHead,
+		pr.State, pr.CheckedHead,
 		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt,
 		pr.StateReadAt,
 		pr.ConflictingHead, pr.MergeSHA, conflictRead, forwardRead, conflictNotice, mergedAt, pr.MergedAsOwn, reviewDecision,
-		pr.DismissedReviewIDs, pr.ReviewApplied.ID, pr.ReviewApplied.SubmittedAt, pr.ReviewAppliedHead, directReview, reviewFences,
 	).Scan(&issue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -150,6 +137,21 @@ func nameRunsPullRequest(ctx context.Context, tx pgx.Tx, issue, branch, describe
 		return fmt.Errorf("%s: name %s#%d on the open runs of %s: %w", describe, own.Repo, own.Number, branch, err)
 	}
 	return nil
+}
+
+func (s *Postgres) SetLinkedReviewDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *ReviewDecision) error {
+	describe := fmt.Sprintf("set the review decision of %s#%d", repo, number)
+	var encoded []byte
+	if decision != nil {
+		var err error
+		encoded, err = json.Marshal(decision)
+		if err != nil {
+			return fmt.Errorf("%s: %w", describe, err)
+		}
+	}
+	return writePullRequestOf(ctx, tx, describe, `update pull_requests set review_decision = $3
+		where lower(repo) = lower($1) and number = $2 and review_decision is distinct from $3::jsonb
+		returning issue`, repo, number, encoded)
 }
 
 func (s *Postgres) SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at, recordedAt time.Time) (bool, error) {
@@ -206,11 +208,14 @@ func (s *Postgres) MarkProjectPullRequestMergeStatesUnread(ctx context.Context, 
 	return nil
 }
 
+// Review facts follow the pull request's new key through its foreign key.
 func (s *Postgres) MovePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int, to string) error {
 	return writePullRequestOf(ctx, tx, fmt.Sprintf("move pull request %s#%d to %s", repo, number, to),
 		`with moved as (update pull_requests set repo = $3 where lower(repo) = lower($1) and number = $2 returning issue),
 		named as (update step_starts s set pr_repo = $3 from moved
-			where s.issue = moved.issue and lower(s.pr_repo) = lower($1) and s.pr_number = $2)
+			where s.issue = moved.issue and lower(s.pr_repo) = lower($1) and s.pr_number = $2),
+		submitted as (update submitted_reviews s set repo = $3 from moved
+			where s.issue = moved.issue and lower(s.repo) = lower($1) and s.number = $2 and lower(s.repo) <> lower($3))
 		select issue from moved`, repo, number, to)
 }
 

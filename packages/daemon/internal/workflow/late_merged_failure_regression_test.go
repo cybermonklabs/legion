@@ -17,7 +17,7 @@ func TestLateMergedFailureRejoinsThroughEngine(t *testing.T) {
 	pr := f.pulls["c"]
 	apply := applyFactsRaw(t, f.pool, f.engine)
 	mustTake(t, "the rejection", apply("rejection", intake.PullRequestReview{
-		Repo: pr.Repo, Number: pr.Number, State: "changes_requested", CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA,
+		Repo: pr.Repo, Number: pr.Number, ID: 1, State: "changes_requested", CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA,
 		Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}))
 	before := tasksOf(t, f.pool, f.engine, f.issue.Key)
 	if before["a"].Counts.Pass != 1 || before["c"].StepWait != record.StepWaitAttestation {

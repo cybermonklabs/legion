@@ -142,3 +142,21 @@ func TestTheWaysBackAboveAVersionRunNewestFirst(t *testing.T) {
 			below.Version, missing.Name, chain, err)
 	}
 }
+
+func TestTheReviewFactMigrationIsInTheRollbackChain(t *testing.T) {
+	t.Parallel()
+	chain, err := WaysBackAbove(PullRequestReviews - 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range chain {
+		if step.Version != PullRequestReviews {
+			continue
+		}
+		if step.Name != "20261222223202_pull_request_reviews.up.sql" {
+			t.Fatalf("review fact migration file = %s, want the replacement migration", step.Name)
+		}
+		return
+	}
+	t.Fatalf("rollback chain omits the review fact migration at version %d", PullRequestReviews)
+}
