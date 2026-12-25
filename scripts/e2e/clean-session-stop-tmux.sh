@@ -600,10 +600,6 @@ runtime:
       XDG_DATA_HOME: "$state_dir/home/.local/share"
       XDG_STATE_HOME: "$state_dir/home/.local/state"
 EOF
-cat >"$work/role-prompt.md" <<'EOF'
-You are a role in a Legion proof of the daemon's clean session stop. You have no work to do. Reply
-to every message with the single word `ready`, run no tools, and wait.
-EOF
 claude_claim_dir=$state_dir/claude/legion-$ptoken-css-2-implementer
 (
   umask 077

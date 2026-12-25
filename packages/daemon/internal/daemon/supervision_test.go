@@ -1620,11 +1620,20 @@ func TestAnOldClientsSpawnWithAPromptLaunchesOnTheComposedPrompt(t *testing.T) {
 	if note := header.Get(api.PromptNotReadHeader); !strings.Contains(note, "composes") {
 		t.Errorf("the answer's %s = %q, want it to say the daemon composes the role prompt", api.PromptNotReadHeader, note)
 	}
+	before := []string{"budgets", "compacting", "failure", "forgottenSession", "forgottenSessionFile", "generation",
+		"issue", "lastDeathAt", "lastDeathCause", "lastReady", "lastStartFailure", "lastStartFailureAt", "lastTurnEnd",
+		"lastTurnStart", "launchProfile", "leakCheckCause", "locator", "pending", "phaseNotRestarted", "pluginContract",
+		"processGone", "role", "session", "sessionFile", "state", "step", "suspendedBy", "suspensionHeld",
+		"suspensionHeldBy", "token", "tree", "uncertainStreak", "updateHead", "updateRound"}
 	var spawned api.OperatorClaim
-	strict := json.NewDecoder(bytes.NewReader(answer))
-	strict.DisallowUnknownFields()
-	if err := strict.Decode(&spawned); err != nil {
-		t.Fatalf("a strict reader of the operator's claim answer refuses the answer to the old client's spawn %s: %v", answer, err)
+	if err := json.Unmarshal(answer, &spawned); err != nil {
+		t.Fatalf("decode the answer to the old client's spawn %s: %v", answer, err)
+	}
+	for _, key := range keys(answer) {
+		if !slices.Contains(before, key) {
+			t.Errorf("the old client's spawn answered the key %q, which its own reader does not know: a key it does not know fails it after its claim launched; it knows %q",
+				key, before)
+		}
 	}
 	plainHeader, plain := spawn("LEGION-2", nil)
 	if note := plainHeader.Get(api.PromptNotReadHeader); note != "" {

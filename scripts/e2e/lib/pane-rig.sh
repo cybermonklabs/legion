@@ -261,9 +261,6 @@ pane_rig_daemon() {
   daemon_pgpassword=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
   errands_token=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
   (umask 077 && printf 'pane-rig-operator-%s\n' "$project" >"$work/operator-token")
-  printf 'You are a role in a Legion proof of what a pane holds. You have no work to do.\n' \
-    >"$work/role-prompt.md"
-
   pane_rig_write_stub
   if [ -n "$pane_user" ]; then
     gate_home=$(pane_rig_home_of "$pane_user") ||

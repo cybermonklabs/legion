@@ -529,7 +529,7 @@ func TestClaimsSpawnPostsTheClaimWithTheOperatorBearer(t *testing.T) {
 	var sent api.SpawnRequest
 	decodeStrict(t, seen.Body, &sent)
 	want := api.SpawnRequest{
-		Tree: "LEGION-208", Issue: "LEGION-208", Role: legionclaim.RoleArchitect, OldPrompt: "Reply ready and wait.\n", Task: "Say hello.",
+		Tree: "LEGION-208", Issue: "LEGION-208", Role: legionclaim.RoleArchitect, Task: "Say hello.",
 	}
 	if sent != want {
 		t.Fatalf("spawn sent %+v, want %+v", sent, want)
