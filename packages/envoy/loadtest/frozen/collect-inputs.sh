@@ -7,8 +7,9 @@
 # path, the legion-remote-test.sh it runs, is made the copy beside it in inputs/, for
 # fill-jobs/cloudlog.sh, whose copy fails on a page that Cloud Logging refuses, for
 # step1-m9/csame.re, whose copy leaves out a test that main deleted, for
+# step1-m9/kept-nv/combined-job.sh, whose copy selects the 123 c-kept cases and rejects missing passes, for
 # step2-m9/page/cpagefz.sh, whose copy runs the awaited-save inventory and takes JUDGES and an idle
-# time in seconds, as its source does not, so collecting either again drops those, and for
+# time in seconds, as its source does not, so collecting any again drops those, and for
 # freeze/shaped/jobs/corpus.sh,
 # step2-m9/write-lag/clag/clag-body.sh and step2-m9/write-lag/v13/count-jobs/run-cwrite*.sh, whose
 # copies' waits count only the block index the block-index loop can drain, so collecting them again

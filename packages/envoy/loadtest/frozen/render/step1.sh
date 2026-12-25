@@ -1,11 +1,5 @@
 #!/usr/bin/env bash
-# render/step1.sh <name>: one of step 1's 15 Jobs (c-same, its gate, c-kept, c-db-calls, its base
-# column, and the ten controls) at HEAD against BASE, as step1-m9/render.sh renders them, written
-# to $OUT; legion-remote-test.sh --dry-run renders it and has the manager dry-run it, and nothing is
-# created. Each control runs at its commit on HEAD, named in STEP1_CONTROLS ("<n> <name> <commit>"
-# lines, the last line of a name winning); the check's own scripts are STEP1_DIR's. The gate and
-# csame-4b run the api target that gate-record.py names over the ref's tree: the shard that deals the
-# gate test moves as tests are added.
+# The gate and csame-4b discover their api target because new tests can move the gate between shards.
 set -euo pipefail
 name=${1:?usage: step1.sh <name>}
 : "${OUT:?OUT names the Job file}" "${HEAD:?}" "${BASE:?}"
@@ -21,7 +15,7 @@ ctl() {
   echo "$id"
 }
 csame() { printf 'set -- %q; %s' "$1" "$(cat "$T/csame-job.sh")"; }
-gate_target() { # gate_target <commit>: the api target gate-record.py names at <commit>
+gate_target() {
   local tree target
   tree=$(mktemp -d)
   /usr/bin/git --git-dir="${REPO_GIT:-/legion/repos/github.com/cybermonklabs/legion/.git}" archive "$1" .github/scripts/ci-targets packages/envoy/internal/dispatch/api | tar -x -C "$tree"
@@ -33,7 +27,12 @@ gate_target() { # gate_target <commit>: the api target gate-record.py names at <
 case $name in
   csame) ref=$HEAD; args=(--second-ref "$BASE" --mem 8Gi --deadline 5400 --sh "$(csame "$(cat "$T/csame.re")")") ;;
   gate) ref=$HEAD; args=(--class build-nosandbox --mem 16Gi --work-disk 40Gi --deadline 10800 --bazel "$(gate_target "$ref")") ;;
-  kept-nv) ref=$HEAD; args=(--second-ref "$BASE" --mem 8Gi --deadline 7200 --one-shot --artifacts /work/out/kept-nv --sh "$(cat "$T/kept-nv/combined-job.sh")") ;;
+  kept-nv)
+    ref=$HEAD
+    job=$(cat "$T/kept-nv/combined-job.sh")
+    python3 -B "$frozen/render/kept-preflight.py" "${REPO_GIT:-/legion/repos/github.com/cybermonklabs/legion/.git}" "$ref" <<< "$job"
+    args=(--second-ref "$BASE" --mem 8Gi --deadline 7200 --one-shot --artifacts /work/out/kept-nv --sh "$job")
+    ;;
   cdb) ref=$HEAD; args=(--go packages/envoy ./internal/dispatch/api/ --run "$COST" --count 1 -v) ;;
   cdb-base) ref=$BASE; args=(--go packages/envoy ./internal/dispatch/api/ --run "$COST" --count 1 -v) ;;
   csame-1) ref=$(ctl csame-1); args=(--second-ref "$BASE" --mem 8Gi --deadline 5400 --sh "$(csame '^(TestEveryReadAnswersAsTheBaseServerButItsCount|TestTheLandingIssuePartsAnswerAsTheReadWithNoForm)$')") ;;
