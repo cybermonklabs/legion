@@ -3,8 +3,12 @@ import { type ReactNode, useContext, useState, useSyncExternalStore } from "reac
 import { Link, useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { prioritySummaryQuery, projectsQuery, userAgentStateQuery } from "../../api/queries";
-import type { AuthenticatedUser } from "../../api/types";
+import {
+  prioritySummaryQuery,
+  projectsQuery,
+  type SignedInUser,
+  userAgentStateQuery,
+} from "../../api/queries";
 import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { PinButton } from "../../components/PinButton";
@@ -177,7 +181,7 @@ export function Sidebar({
   onHide?: () => void;
   onNavigate?: () => void;
   onOpenInboxDrawer?: () => void;
-  user: AuthenticatedUser;
+  user: SignedInUser;
 }): ReactNode {
   const location = useLocation();
   const pinned = useQuery({
