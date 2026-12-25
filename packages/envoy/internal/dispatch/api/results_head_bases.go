@@ -32,6 +32,17 @@ func (g *gateOpenHeads) heads(ctx context.Context, s *server, issue string, broa
 	if err != nil {
 		return nil, err
 	}
+	// A claimed row the issue's own heads also hold is the same pull request at the same head: it keeps
+	// that row's proof (#11645), which the claim read does not carry, so the gate chooses a commit's
+	// CI head (delivery.CIHeadFor) as the results read does.
+	for index := range claimed {
+		if slices.ContainsFunc(broad, func(h delivery.AttributedHead) bool {
+			return h.Open && h.Proven && h.Number == claimed[index].Number && strings.EqualFold(h.Repo, claimed[index].Repo) &&
+				h.HeadSHA == claimed[index].HeadSHA
+		}) {
+			claimed[index].Proven = true
+		}
+	}
 	broad = slices.DeleteFunc(broad, func(h delivery.AttributedHead) bool {
 		return h.Open && strings.EqualFold(h.Repo, g.repo)
 	})

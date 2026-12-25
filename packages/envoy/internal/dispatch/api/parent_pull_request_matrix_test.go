@@ -188,6 +188,12 @@ func (r *parentMatrixRig) readAll(t *testing.T) map[string]matrixAnswers {
 
 // matrixWant is a case's want, one function of the case (planB.md, "Test matrix").
 func matrixWant(shape matrixShape, holder matrixHolder, result matrixResult, scope matrixScope) matrixAnswers {
+	gateOf := func(state stateAt) string {
+		if !scope.applies || state.state == "yes" {
+			return "not failing"
+		}
+		return "failing"
+	}
 	if holder.issueRepo == matrixParent {
 		// No reader holds a head of the issue: the parent's pull request is a link in the issue's own
 		// repository, which counts for nothing (linkedPullRequestTerms). The results route names no
@@ -195,50 +201,44 @@ func matrixWant(shape matrixShape, holder matrixHolder, result matrixResult, sco
 		// no with no reason (passStandsOf, unchanged by PR B; planB.md's "no_pull_request" is no
 		// reason the route gives). The settler publishes nothing. The gate is asked about #70 itself,
 		// which merge_bot_claimed_heads (#11645) holds as the requested unattributed open row, so it
-		// answers, failing none of these checks, where planB.md's want says it errors.
+		// judges #70's head as a held head (where planB.md's want says it errors).
 		route := "none no/"
 		if strings.HasPrefix(scope.id, "b") {
 			route += "no_pull_request_on_branches"
 		}
-		return matrixAnswers{route: route, settler: "none", gate: "not failing"}
+		return matrixAnswers{route: route, settler: "none", gate: gateOf(matrixHeldState(shape, holder, result, scope))}
 	}
 	if !scope.applies {
 		return matrixAnswers{route: "none no/no_pull_request_on_branches", settler: "none", gate: "not failing"}
 	}
-	var state stateAt
-	switch {
-	case result.ci:
-		record := "success"
+	state := matrixHeldState(shape, holder, result, scope)
+	return matrixAnswers{route: "subject " + stateLine(state), settler: "state " + stateLine(state), gate: gateOf(state)}
+}
+
+// matrixHeldState is the state of a check at a held head of the parent's pull request. A CI check
+// reads one record: the scope's own where ci_repo names one, else the parent's where it holds a
+// fact, else the fork's. Uninstalled, the parent has no record: Dispatch does not know whether CI
+// ran there, so a check scoped to the parent reads unknown for read_failed (as for any head with no
+// CI record; planB.md's want says no for no_result). A recorded pass stands where its repository
+// (commit_repo, else the issue's) is the fork or the parent.
+func matrixHeldState(shape matrixShape, holder matrixHolder, result matrixResult, scope matrixScope) stateAt {
+	if result.ci {
 		switch {
 		case shape.installed() && scope.ciRepo == matrixFork:
-			record = "failure"
+			return stateAt{state: "no", reason: "fail", ciCase: ciCaseFailure}
 		case !shape.installed() && scope.ciRepo == matrixParent:
-			record = ""
+			return stateAt{state: "unknown", reason: "read_failed", ciCase: string(ciCaseReadFailed)}
 		}
-		switch record {
-		case "success":
-			state = stateAt{state: "yes", ciCase: "success", roles: []string{ciResultRole}}
-		case "failure":
-			state = stateAt{state: "no", reason: "fail", ciCase: ciCaseFailure}
-		default:
-			state = stateAt{state: "no", reason: "no_result", ciCase: ciCaseAbsent}
-		}
-	default:
-		resultRepo := result.commitRepo
-		if resultRepo == "" {
-			resultRepo = holder.issueRepo
-		}
-		if resultRepo == matrixFork || resultRepo == matrixParent {
-			state = routeYes
-		} else {
-			state = routeNoResult
-		}
+		return stateAt{state: "yes", ciCase: "success", roles: []string{ciResultRole}}
 	}
-	gate := "failing"
-	if state.state == "yes" {
-		gate = "not failing"
+	resultRepo := result.commitRepo
+	if resultRepo == "" {
+		resultRepo = holder.issueRepo
 	}
-	return matrixAnswers{route: "subject " + stateLine(state), settler: "state " + stateLine(state), gate: gate}
+	if resultRepo == matrixFork || resultRepo == matrixParent {
+		return routeYes
+	}
+	return routeNoResult
 }
 
 // seedParentHead stores the parent's pull request #70 at H1, head ref fix, in shape, held by holder.

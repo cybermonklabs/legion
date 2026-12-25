@@ -321,7 +321,26 @@ func (c *comparisonReader) rowRepository(ctx context.Context, issueKey string, c
 	if strings.EqualFold(linked, *own) {
 		return ""
 	}
+	if heads, err := c.attributedHeads(ctx, issueKey); err == nil && parentOfOwnHead(heads, *own, linked) {
+		return ""
+	}
 	return linked
+}
+
+// parentOfOwnHead is whether repo is the repository of a parent's pull request the issue holds whose
+// head is the issue's own repository's commit (the release before recorded such a pull request's
+// pass under the parent): a result naming it is the issue's own, and no link of the issue names repo.
+func parentOfOwnHead(heads []delivery.AttributedHead, own, repo string) bool {
+	held := false
+	for _, head := range heads {
+		switch {
+		case head.LinkedRepo != "" && strings.EqualFold(head.LinkedRepo, repo):
+			return false
+		case head.LinkedRepo == "" && strings.EqualFold(head.Repo, repo) && strings.EqualFold(head.HeadRepo, own):
+			held = true
+		}
+	}
+	return held
 }
 
 func (c *comparisonReader) spelledOnce(repo string) string {
