@@ -88,6 +88,7 @@ go_test(
         "nonce_fence_live_test.go",
         "oldest_owed_live_test.go",
         "pass_hold_live_test.go",
+        "pass_names_live_test.go",
         "predecessor_live_test.go",
         "predecessor_stale_live_test.go",
         "predecessor_time_live_test.go",
