@@ -186,20 +186,20 @@ func writesTheRevision(statement string) bool {
 }
 
 func setWritesTheRevision(s string) bool {
-	for _, assignment := range sqlList(s, "from", "where", "returning") {
+	assignments, _ := sqltext.SplitOutside(s, sqltext.SetListEnd)
+	for _, assignment := range assignments {
 		target, value, found := strings.Cut(assignment, "=")
 		if !found {
 			return true
 		}
-		target = strings.TrimSpace(target)
-		if !strings.HasPrefix(target, "(") {
-			if isVersionColumn(target) && strings.TrimSpace(value) != "null" {
+		columns := sqltext.AssignedColumns(target)
+		if !strings.HasPrefix(strings.TrimSpace(target), "(") {
+			if len(columns) == 1 && columns[0] == "version" && strings.TrimSpace(value) != "null" {
 				return true
 			}
 			continue
 		}
-		names, listed := sqlParenthesized(target)
-		if !listed || slices.ContainsFunc(sqlList(names), isVersionColumn) {
+		if columns == nil || slices.Contains(columns, "version") {
 			return true
 		}
 	}

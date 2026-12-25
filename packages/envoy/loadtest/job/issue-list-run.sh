@@ -299,15 +299,16 @@
 #                 settings of CI's Postgres services, .github/scripts/postgres-service-settings.sh
 #                 --command) with DISPATCH_ISSUE_LIST_SCALE_TESTS=1, without which the five scale
 #                 tests skip: the nine stream tests in one run, the heap test in a run of its own,
-#                 and the four priority-list harness tests in a third. Then the block B at 250, 500
-#                 and 1,000 on the 7,558-issue listing: for each B but the tree's own default
-#                 (defaultIssueStreamBlockSize), the same binary runs the first-row test and the heap
-#                 test again, each in a run of its own, with DISPATCH_ISSUE_STREAM_TEST_BLOCK=B, which
-#                 those two tests serve their streams with (setIssueStreamBlockSize); the heap run's
-#                 streamed 7,558-issue listing gives the first byte (first_byte_ms) and the summed
-#                 db_ms of its request line and the heap it adds (the test's "streamed heap delta"),
-#                 and the report names the B that the plan's rule takes (the smallest whose db_ms is
-#                 within 5% of the largest B's). With
+#                 and the four priority-list harness tests in a third. Then the block on the
+#                 7,558-issue listing: for each fixed B of 250, 500 and 1,000, the same binary runs
+#                 the first-row test and the heap test again, each in a run of its own, with
+#                 DISPATCH_ISSUE_STREAM_TEST_BLOCK=B, which those two tests serve their streams with
+#                 (setIssueStreamBlockSize), and the tree's default, defaultIssueStreamBlockSize rows
+#                 first and twice as many each next fetch up to defaultIssueStreamBlockCap, is read
+#                 from the head's own runs; each heap run's streamed 7,558-issue listing gives the
+#                 first byte (first_byte_ms) and the summed db_ms of its request line and the heap it
+#                 adds (the test's "streamed heap delta"), and the report names the fixed B that the
+#                 plan's rule takes (the smallest whose db_ms is within 5% of the largest B's). With
 #                 ISSUE_LIST_BASE_COMMIT set it also runs the same three runs in a base tree (git
 #                 archive of the base's packages/envoy) into which each named test's file that the
 #                 base lacks is copied, with issuelistseed/ and, for the stream tests' seams, a shim
@@ -1100,8 +1101,8 @@ field() { awk -v k="$2" '{ for (i = 1; i <= NF; i++) if (index($i, k "=") == 1) 
 measure_block() {
   local bin=$1 b first heap heap_log lines line small large h_small h_large
   printf 'B\tfirst-row test\theap test\tfirst_byte_ms\tdb_ms\telapsed_ms\tbytes\tstream_fetches\theap 7558\theap 75580\n' >"$out/block.tsv"
-  for b in "${blocks[@]}"; do
-    if [ "$b" = "$block_default" ]; then
+  for b in "${blocks[@]}" default; do
+    if [ "$b" = default ]; then
       first=$(verdict_of head-stream "$first_row_test")
       heap=$(verdict_of head-heap "$heap_test")
       heap_log=$out/head-heap.test.log
@@ -1131,11 +1132,11 @@ measure_block() {
 
 
 block_rule() {
-  awk -F '\t' 'NR > 1 { b[NR] = $1; d[NR] = $5; if ($5 !~ /^[0-9]+$/) missing = 1; if ($1 + 0 > maxb) { maxb = $1 + 0; maxd = $5 } ; n = NR }
+  awk -F '\t' 'NR > 1 && $1 ~ /^[0-9]+$/ { n++; b[n] = $1; d[n] = $5; if ($5 !~ /^[0-9]+$/) missing = 1; if ($1 + 0 > maxb) { maxb = $1 + 0; maxd = $5 } }
     END {
-      if (missing || n < 2) { print "none"; exit }
+      if (missing || n < 1) { print "none"; exit }
       best = ""
-      for (i = 2; i <= n; i++) if (d[i] <= 1.05 * maxd && (best == "" || b[i] + 0 < best + 0)) best = b[i]
+      for (i = 1; i <= n; i++) if (d[i] <= 1.05 * maxd && (best == "" || b[i] + 0 < best + 0)) best = b[i]
       print best
     }' "$out/block.tsv"
 }
@@ -1173,7 +1174,7 @@ base_tree_for_tests() {
 }
 
 run_check_stream() {
-  local t name got want at_base rule block_default rows=() failed=() skipped=() mismatched=()
+  local t name got want at_base rule block_default block_cap rows=() failed=() skipped=() mismatched=()
   verdicts=$out/verdicts.tsv
   : >"$verdicts"
   locate_test_files
@@ -1182,6 +1183,8 @@ run_check_stream() {
   mkdir -p -- "$work/bin"
   block_default=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockSize[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issue_list_stream.go")
   [[ $block_default =~ ^[0-9]+$ ]] || fail "$api_rel/issue_list_stream.go names no single defaultIssueStreamBlockSize at $head_commit"
+  block_cap=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockCap[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issue_list_stream.go")
+  [[ $block_cap =~ ^[0-9]+$ ]] || fail "$api_rel/issue_list_stream.go names no single defaultIssueStreamBlockCap at $head_commit"
   build_api_test "$src" "$work/bin/api-head.test" head-api || fail "the D/api test binary did not build at $head_commit (head-api.build.log)"
   run_tests "$work/bin/api-head.test" "$src/$api_rel" head-stream "${stream_tests[@]}"
   run_tests "$work/bin/api-head.test" "$src/$api_rel" head-heap "$heap_test"
@@ -1224,10 +1227,10 @@ run_check_stream() {
     printf '| Test | Head | Base (its doc'"'"'s verdict there) | Base |\n| --- | --- | --- | --- |\n'
     printf '%s\n' "${rows[@]}"
     printf '\n## The block B on the 7,558-issue listing\n\n'
-    printf 'The tree'"'"'s default is B = %s. Each other B is the head'"'"'s test binary run with DISPATCH_ISSUE_STREAM_TEST_BLOCK=B, which the first-row and heap tests serve their streams with; each reading is one listing of the heap test, streamed: its request line'"'"'s first_byte_ms, db_ms (summed over the stream'"'"'s statements), elapsed_ms, bytes and stream_fetches, and the heap delta the test logs.\n\n' "$block_default"
+    printf 'The tree'"'"'s default fetches B = %s rows first and twice as many each next fetch, up to %s; its row, default, is the head'"'"'s own stream and heap runs. Each numbered B is the head'"'"'s test binary run with DISPATCH_ISSUE_STREAM_TEST_BLOCK=B, a fixed block, which the first-row and heap tests serve their streams with; each reading is one listing of the heap test, streamed: its request line'"'"'s first_byte_ms, db_ms (summed over the stream'"'"'s statements), elapsed_ms, bytes and stream_fetches, and the heap delta the test logs.\n\n' "$block_default" "$block_cap"
     awk -F '\t' 'NR == 1 { h = "|"; s = "|"; for (i = 1; i <= NF; i++) { h = h " " $i " |"; s = s " --- |" } print h; print s; next }
       { r = "|"; for (i = 1; i <= NF; i++) r = r " " $i " |"; print r }' "$out/block.tsv"
-    printf '\nThe plan'"'"'s rule (the smallest B whose db_ms is within 5%% of the largest B'"'"'s) takes B = %s.\n' "$rule"
+    printf '\nThe plan'"'"'s rule (the smallest fixed B whose db_ms is within 5%% of the largest B'"'"'s) takes B = %s.\n' "$rule"
   } >"$out/check-stream.md"
   upload "$out/check-stream.md"
   printf '\n========== check-stream ==========\n' >&2

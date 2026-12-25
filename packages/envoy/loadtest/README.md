@@ -4396,8 +4396,8 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
 - `offered` is what the generator sent on the route in the window, from `-summary`'s
   `requests.routes.<route name>.count`, summed over every mix line the route serves; `-` without a
   summary. `completed` is the route's lines. `p50 ms`, `p95 ms` and `p99 ms` are of each line's
-  judged time, by nearest rank: its `first_byte_ms` where it carries one, a stream that wrote an
-  issue before it read the list's last row, and its `elapsed_ms` otherwise. `≥ 1 s` counts the
+  judged time, by nearest rank: its `first_byte_ms` where it carries one, a stream whose client had
+  bytes before it read the list's last row, and its `elapsed_ms` otherwise. `≥ 1 s` counts the
   judged times of 1,000 ms or more, `5xx` the lines of status 500 or more and the lines with
   `aborted=true`, an answer that ended before its last byte whatever status it had sent, `4xx` the
   refusals other than 499, and `499` the requests whose client left.
@@ -4451,7 +4451,7 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
   The request-line fields these rows read are Dispatch's access-log fields (`internal/dispatch/accesslog/accesslog.go`).
   `query_keys` names a request's distinct query keys, sorted, and no value.
   `advances_form` is `one`, `keyword` or `several` on an issue-list line whose `advances` filter names something.
-  A streamed answer's line names `stream_fetches`, the blocks it fetched; `stream_hold_start_ms` and `stream_hold_ms`, when it took a pooled connection and how long it held it; and `first_byte_ms`, where a fetch after its first written issue returned a row.
+  A streamed answer's line names `stream_fetches`, the blocks it fetched; `stream_hold_start_ms` and `stream_hold_ms`, when it took a pooled connection and how long it held it; and `first_byte_ms`, its first flush that carried a byte, where a fetch after that flush returned a row.
   An early end names `aborted=true` and, on a streamed answer, `stream_end`: `database`, `timeout` or `write`.
   On every route, a final write that fails after a flush also names `aborted=true`, and the judge counts it as a 5xx.
 
@@ -4931,12 +4931,14 @@ mode, which the script's header describes in full:
   and the database's `datcollate`, `datctype` and `datlocprovider`)
   with `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`, without which the four scale stream
   tests skip and which CI never sets: the eight stream tests in one run, the heap test in a run of
-  its own, and the four priority-list harness tests in a third. Then the stream's block of 250,
-  500 and 1,000 rows on the 7,558-issue listing: for each block but the tree's default
-  (`defaultIssueStreamBlockSize`), the same binary runs the first-row test and the heap test again,
-  each in a run of its own, with `DISPATCH_ISSUE_STREAM_TEST_BLOCK` at that block, which those two
-  tests give their server through `setIssueStreamBlockSize`; its report names the block the plan's
-  rule takes, the smallest whose `db_ms` is within 5% of the largest block's. With
+  its own, and the four priority-list harness tests in a third. Then the stream's block on the
+  7,558-issue listing: for each fixed block of 250, 500 and 1,000 rows, the same binary runs the
+  first-row test and the heap test again, each in a run of its own, with
+  `DISPATCH_ISSUE_STREAM_TEST_BLOCK` at that block, which those two tests give their server through
+  `setIssueStreamBlockSize`; beside them, the tree's default (`defaultIssueStreamBlockSize` rows
+  first and twice as many each next fetch, up to `defaultIssueStreamBlockCap`) is read from the
+  head's own runs. Its report names the fixed block the plan's rule takes, the smallest whose
+  `db_ms` is within 5% of the largest block's. With
   `ISSUE_LIST_BASE_COMMIT` set, it runs the same three runs in a tree of the base into which each
   named test's file that the base lacks is copied, and records each verdict beside the one the
   test's doc comment names (`Base verdict:`).

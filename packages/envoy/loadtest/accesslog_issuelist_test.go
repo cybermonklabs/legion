@@ -246,7 +246,7 @@ func holdsLinesOfItsForms(t *testing.T, lines []accessLine, mix *routeMix) {
 
 // TestTheAccessLogJudgeJudgesAStreamedFormToItsFirstByte holds the time each line is judged to: a
 // line that carries first_byte_ms to it, which the stream writes only where a fetch after its first
-// issue's write returned a row (B+1 rows or more), and every other line to elapsed_ms: an empty
+// flush returned a row (B+1 rows or more), and every other line to elapsed_ms: an empty
 // result, B-1 rows, exactly B rows (whose second fetch returns none), a route_status=unknown
 // listing of several blocks of which none matches or only the last row does, and a form that does
 // not stream. The rows are the new-shapes fixture's streamed line, its fields set to each shape.

@@ -57,7 +57,7 @@
 // names the form of its advances filter and never the priority it names (NoteAdvancesForm). A
 // streamed answer's line names what the stream reported of itself (StartStream): when it took its
 // pooled connection and how long it held it, how many blocks it fetched, how long its first byte
-// took where it wrote an issue before it read the list's last row, and the cause of an early end.
+// took where it read a row after that byte, and the cause of an early end.
 // A dashboard page's line carries the build the page names (web_build): its request header, or the
 // one query parameter its live socket names it in, since a browser sets no header on a websocket.
 // A replies read's inbox_state and inbox_page are words the route chose from its parsed query,
@@ -204,6 +204,7 @@ type recorder struct {
 	readShape                                        string
 	observer                                         *Observer
 	method                                           string
+	head                                             bool
 	streaming                                        bool
 	lastWrite                                        time.Time
 	observed                                         bool
@@ -218,16 +219,16 @@ type recorder struct {
 }
 
 type streamFacts struct {
-	streamed            bool
-	holdStart, holdEnd  time.Time
-	fetches             int64
-	firstByte           time.Time
-	rowsAfterFirstWrite bool
-	end                 string
-	deadline            time.Time
-	cancelled           chan time.Time
-	cancelledAt         time.Time
-	stopWatch           func() bool
+	streamed           bool
+	holdStart, holdEnd time.Time
+	fetches            int64
+	firstByte          time.Time
+	rowsAfterFirstByte bool
+	end                string
+	deadline           time.Time
+	cancelled          chan time.Time
+	cancelledAt        time.Time
+	stopWatch          func() bool
 }
 
 type callerFacts struct {
@@ -445,7 +446,8 @@ type writerOnly struct{ io.Writer }
 // writes after it is still the answer's. It notes that the answer has been flushed, which
 // serveLogged's last flush reads. On a streamed answer (StartStream) the first flush that
 // succeeds after a body byte was written is the answer's first byte, read on the request's clock:
-// the client has the byte from then on, and not from the write that buffered it.
+// the client has the byte from then on, and not from the write that buffered it. A HEAD answer,
+// whose body net/http drops, has no first byte.
 func (rec *recorder) FlushError() error {
 	if !flushes(rec.ResponseWriter) {
 		return http.ErrNotSupported
@@ -456,7 +458,7 @@ func (rec *recorder) FlushError() error {
 	rec.flushed = true
 	rec.sending()
 	err := http.NewResponseController(rec.ResponseWriter).Flush()
-	if err == nil && rec.written > 0 && rec.stream.streamed && rec.stream.firstByte.IsZero() {
+	if err == nil && rec.written > 0 && rec.stream.streamed && !rec.head && rec.stream.firstByte.IsZero() {
 		rec.stream.firstByte = rec.clock.Now()
 	}
 	rec.sent()
@@ -608,6 +610,7 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		route:          route,
 		caller:         callerFacts{kind: KindAnonymous},
 		request:        r.Context(),
+		head:           r.Method == http.MethodHead,
 		browserTiming:  wantsBrowserTiming(r, route),
 		clock:          clk,
 		start:          start,
@@ -955,8 +958,8 @@ func NoteAdvancesForm(ctx context.Context, priorities int, keyword bool) {
 // which a gzip trailer written after the release moves. stream_fetches counts the blocks it
 // fetched (Fetched). first_byte_ms is the first flush that carried a body byte to the client, a
 // moment the recorder reads itself (FlushError), named only where the stream reported that a fetch
-// after its first issue's write returned a row (RowsAfterFirstWrite): an answer whose every row was
-// read before its first byte, or whose bytes no flush carried before it ended, is judged to its
+// after that flush returned a row (RowsAfterFirstByte): an answer whose every row was read before
+// its first byte, or whose bytes no flush carried before it ended, is judged to its
 // last. stream_end is the cause of an early end (End). The zero
 // Stream, which a context that carries no line gets, records nothing. Call its methods on the
 // handler's goroutine, where the recorder's writes are made: the line reads what they recorded
@@ -1000,13 +1003,13 @@ func (s Stream) Fetched() {
 	}
 }
 
-// RowsAfterFirstWrite records that a fetch after the stream's first issue's write returned a row:
-// the stream wrote an issue before it read the list's last row, so its line names first_byte_ms
-// wherever a flush carried a byte. A stream whose fetch after its first write returned no
-// row, or that read every row before it wrote one, does not call it.
-func (s Stream) RowsAfterFirstWrite() {
-	if s.rec != nil {
-		s.rec.stream.rowsAfterFirstWrite = true
+// RowsAfterFirstByte records that a fetch which returned a row ended after the answer's first
+// byte: the client had bytes before the stream read the list's last row, so its line names
+// first_byte_ms. The stream calls it after each fetch that returns a row; a call before the first
+// flush that carried a byte records nothing.
+func (s Stream) RowsAfterFirstByte() {
+	if s.rec != nil && !s.rec.stream.firstByte.IsZero() {
+		s.rec.stream.rowsAfterFirstByte = true
 	}
 }
 
@@ -1622,7 +1625,7 @@ func (rec *recorder) streamAttrs(attrs []any, end time.Time, aborted bool) []any
 			fieldStreamHoldMS, released.Sub(stream.holdStart).Milliseconds())
 	}
 	attrs = append(attrs, fieldStreamFetches, stream.fetches)
-	if stream.rowsAfterFirstWrite && !stream.firstByte.IsZero() {
+	if stream.rowsAfterFirstByte {
 		attrs = append(attrs, fieldFirstByteMS, stream.firstByte.Sub(rec.start).Milliseconds())
 	}
 	cause := stream.end

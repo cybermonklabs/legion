@@ -52,13 +52,20 @@ func moved(exec func(string, ...any), key, project, title, target string) {
 	exec("insert into issues (key, project_key, title) values ($1, $2, $3) on conflict (key) do update set project_key = excluded.project_key", key, project, title) // want `^issuecolumns: .* changes an existing issue's key or project_key`
 	exec("update issues set title = (select d.title from drafts d where d.key = $1), project_key = $2 where key = $1", key, project)                                 // want `^issuecolumns: .* changes an existing issue's key or project_key`
 	exec("update issues set (title, project_key) = ($2, $3) where key = $1", key, title, project)                                                                    // want `^issuecolumns: .* changes an existing issue's key or project_key`
+	exec("update issues set /* move */ project_key = $2 where key = $1", key, project)                                                                               // want `^issuecolumns: .* changes an existing issue's key or project_key`
+	exec("update issues set -- move it\n\tproject_key = $2 where key = $1", key, project)                                                                            // want `^issuecolumns: .* changes an existing issue's key or project_key`
+	exec("update \"issues\" set key = $2 where key = $1", key, target)                                                                                               // want `^issuecolumns: .* changes an existing issue's key or project_key`
+	exec("UPDATE ISSUES SET PROJECT_KEY = $2 WHERE KEY = $1", key, project)                                                                                          // want `^issuecolumns: .* changes an existing issue's key or project_key`
 	set := func(column string, value any) {}
 	set("project_key", project)                                                                                                                          // want `^issuecolumns: .* changes an existing issue's key or project_key \(set\("project_key", \.\.\.\)\)`
 	set("key", target)                                                                                                                                   // want `^issuecolumns: .* changes an existing issue's key or project_key \(set\("key", \.\.\.\)\)`
+	set("PROJECT_KEY", project)                                                                                                                          // want `^issuecolumns: .* changes an existing issue's key or project_key \(set\("PROJECT_KEY", \.\.\.\)\)`
 	set("title", title)                                                                                                                                  // allowed: another column
 	exec("update issues set title = $2 where key = $1", key, title)                                                                                      // allowed: the key only picks the row
 	exec("update issues set title = (select d.title from drafts d where d.key = $1) where key = $1", key)                                                // allowed: a subquery's key
 	exec("update issue_links set issue_key = $2 where issue_key = $1", key, target)                                                                      // allowed: another table's key
 	exec("insert into issues (key, project_key, title) values ($1, $2, $3) on conflict (key) do update set title = excluded.title", key, project, title) // allowed: a new issue's key and project
 	exec("update issues set (title, rank) = ($2, $3) where key = $1", key, title, target)                                                                // allowed: a row form of other columns
+	exec("update issues set title = $2 /* , key = $3 */ where key = $1", key, title, target)                                                             // allowed: a comment's look-alike
+	exec("update issues set title = '-- , key = 1' where key = $1", key)                                                                                 // allowed: a string's look-alike
 }

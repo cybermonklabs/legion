@@ -78,12 +78,15 @@ func run(pass *analysis.Pass) (any, error) {
 		if !names {
 			continue
 		}
-		for _, call := range routeSetCalls(file.Syntax) {
+		for _, set := range SetCalls(file.Syntax) {
+			if !strings.EqualFold(set.Column, "route") {
+				continue
+			}
 			if isWriter {
 				calls++
 				continue
 			}
-			report.Reportf(pass, call.Pos(), "%s names the route column in a set(\"route\", ...) call; only %s may write it. %s", site.Path, Writer, appendTheEvent)
+			report.Reportf(pass, set.Call.Pos(), "%s names the route column in a set(\"route\", ...) call; only %s may write it. %s", site.Path, Writer, appendTheEvent)
 		}
 	}
 	within, ok := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/")
@@ -120,8 +123,17 @@ func writesRoute(statement string) bool {
 	return false
 }
 
-func routeSetCalls(file *ast.File) []*ast.CallExpr {
-	var calls []*ast.CallExpr
+// SetCall is a call of the PATCH's column builder, set("<column>", ...), with its column as written.
+type SetCall struct {
+	Call   *ast.CallExpr
+	Column string
+}
+
+// SetCalls finds each call of the PATCH's column builder in file: a call of a function named set
+// whose first argument is a string literal. PostgreSQL folds the column the builder writes
+// unquoted, so a reader compares Column without regard to case.
+func SetCalls(file *ast.File) []SetCall {
+	var calls []SetCall
 	ast.Inspect(file, func(node ast.Node) bool {
 		call, ok := node.(*ast.CallExpr)
 		if !ok || len(call.Args) == 0 {
@@ -132,8 +144,8 @@ func routeSetCalls(file *ast.File) []*ast.CallExpr {
 			return true
 		}
 		if literal, ok := call.Args[0].(*ast.BasicLit); ok && literal.Kind == token.STRING {
-			if value, err := strconv.Unquote(literal.Value); err == nil && value == "route" {
-				calls = append(calls, call)
+			if column, err := strconv.Unquote(literal.Value); err == nil {
+				calls = append(calls, SetCall{Call: call, Column: column})
 			}
 		}
 		return true

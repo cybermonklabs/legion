@@ -1578,6 +1578,70 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("a sparse stream whose first flush follows its last fetch with rows, identity and gzip", func(t *testing.T) {
+		roster := &fakeRoster{}
+		roster.down.Store(true)
+		handler, database, served := cachedRouteStatusServer(t, roster)
+		served.rosters.ttl = pastTheRun
+		setIssueStreamBlockSize(served, 2)
+		sparse := seedSmallStreamIssues(t, database, "SPARSE", 4)
+		for _, key := range []string{sparse[0], sparse[2]} {
+			if _, err := database.Pool.Exec(t.Context(), `update issues set route = 'role:sre', title = key where key = $1`, key); err != nil {
+				t.Fatalf("route %s: %v", key, err)
+			}
+		}
+		seedSmallStreamIssues(t, database, "DENSE", 3)
+
+		logged := captureLog(t)
+		for _, tc := range []struct {
+			name, target, encoding string
+			wantCount              int
+			wantFetches            string
+			wantFirstByte          bool
+		}{
+			{"sparse, identity", "/api/v1/issues?project=SPARSE&route_status=unknown", "", 2, "3", false},
+			{"sparse, gzip", "/api/v1/issues?project=SPARSE&route_status=unknown", "gzip", 2, "3", false},
+			{"B+1 rows, gzip", "/api/v1/issues?project=DENSE", "gzip", 3, "2", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+				req.Header.Set("X-Dispatch-User", "alice")
+				if tc.encoding != "" {
+					req.Header.Set("Accept-Encoding", tc.encoding)
+				}
+				line, panicked := serveWith(t, handler, logged, rec, req)
+				if panicked != nil {
+					t.Fatalf("unexpected panic: %v", panicked)
+				}
+				if rec.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s, want 200", rec.Code, rec.Body.String())
+				}
+				body := rec.Body.Bytes()
+				if tc.encoding == "gzip" {
+					if got := rec.Header().Get("Content-Encoding"); got != "gzip" {
+						t.Fatalf("Content-Encoding %q, want gzip", got)
+					}
+					body = gunzip(t, body)
+				}
+				var got []displaymodel.IssueSummary
+				if err := json.Unmarshal(body, &got); err != nil || len(got) != tc.wantCount {
+					t.Fatalf("body %q: %d issues (%v), want %d", body, len(got), err, tc.wantCount)
+				}
+				if tc.wantCount == 2 && (len(body) < compressibleMinimum || len(body) >= 2*compressibleMinimum) {
+					t.Fatalf("the sparse listing's body is %d bytes: its two issues must cross the stream's first flush at %d bytes together and not alone", len(body), compressibleMinimum)
+				}
+				if fetches, ok := horizontest.Field(line, "stream_fetches"); !ok || fetches != tc.wantFetches {
+					t.Errorf("line %q: stream_fetches=%q (%v), want %s", line, fetches, ok, tc.wantFetches)
+				}
+				if _, hasFirstByte := horizontest.Field(line, "first_byte_ms"); hasFirstByte != tc.wantFirstByte {
+					t.Errorf("line %q: has first_byte_ms=%v, want %v", line, hasFirstByte, tc.wantFirstByte)
+				}
+				requireStreamPoolClean(t, database, 0)
+			})
+		}
+	})
 }
 
 // TestAStreamAnswersTheSnapshotItStarted verifies that a streamed listing reads one consistent
@@ -1647,6 +1711,61 @@ func TestAStreamAnswersTheSnapshotItStarted(t *testing.T) {
 			pw.Body.String(), before.Body.String())
 	}
 	requireStreamPoolClean(t, database, 0)
+}
+
+// TestAStreamsBlockGrowsToItsCap holds the stream's block sequence: its first fetch asks for the
+// first block, each fetch after a full one asks for twice as many rows up to the cap, and the
+// stream ends at the first fetch that returns fewer rows than it asked for. With a first block of
+// 2 and a cap of 8 the fetches ask 2, 4, 8, 8 and so on, as 500 and 4,000 do in the server.
+//
+// Base verdict: fails at the base commit (base sends no cursor FETCH).
+func TestAStreamsBlockGrowsToItsCap(t *testing.T) {
+	t.Parallel()
+	rawDB := storetest.Open(t)
+	sent := &storetest.SentStatements{}
+	sentDB := storetest.SentStore(t, rawDB, sent)
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: sentDB, identity: headerIdentity(sentDB)})
+	setIssueStreamBlocks(served, 2, 8)
+	for _, tc := range []struct {
+		issues int
+		asked  []int
+	}{
+		{0, []int{2}},
+		{1, []int{2}},
+		{6, []int{2, 4, 8}},
+		{13, []int{2, 4, 8}},
+		{14, []int{2, 4, 8, 8}},
+		{23, []int{2, 4, 8, 8, 8}},
+	} {
+		project := fmt.Sprintf("GROW%d", tc.issues)
+		seedSmallStreamIssues(t, rawDB, project, tc.issues)
+		before := len(sent.Statements())
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project="+project, nil)
+		req.Header.Set("X-Dispatch-User", "alice")
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s, want 200", project, rec.Code, rec.Body.String())
+		}
+		if got := decodeBody[[]displaymodel.IssueSummary](t, rec); len(got) != tc.issues {
+			t.Fatalf("%s: got %d issues, want %d", project, len(got), tc.issues)
+		}
+		var asked []int
+		for _, statement := range sent.Statements()[before:] {
+			if !isCursorFetch(statement.SQL) {
+				continue
+			}
+			rows, err := strconv.Atoi(strings.Fields(statement.SQL)[2])
+			if err != nil {
+				t.Fatalf("%s: fetch %q names no row count", project, statement.SQL)
+			}
+			asked = append(asked, rows)
+		}
+		if !slices.Equal(asked, tc.asked) {
+			t.Errorf("%s: the fetches asked for %v rows, want %v", project, asked, tc.asked)
+		}
+	}
+	requireStreamPoolClean(t, sentDB, 0)
 }
 
 // TestAStreamResolvesAStaleRosterBeforeItHoldsAConnection verifies that a streamed listing on a

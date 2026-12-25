@@ -21,6 +21,7 @@ import (
 // The stream's limits and names.
 const (
 	defaultIssueStreamBlockSize        = 500
+	defaultIssueStreamBlockCap         = 4000
 	defaultIssueStreamStatementTimeout = 30 * time.Second
 	// DefaultIssueStreamBound is the bound of one streamed listing (Deps.IssueStreamBound): twice
 	// the longest unpaged listing of the 7 days before 2026-12-03 (60,158 ms), rounded up to a whole
@@ -40,7 +41,7 @@ type issueStream struct {
 	routeStatus            string
 	roster                 routeRoster
 	now                    time.Time
-	blockSize              int
+	blockSize, blockCap    int
 	issues                 []displaymodel.IssueSummary
 	row                    issueSummaryRow
 	targets                []any
@@ -67,6 +68,7 @@ func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, listing st
 		roster:    s.routeRosterOrUnknown(r.Context()),
 		now:       s.clock().Now(),
 		blockSize: cmp.Or(s.issueStreamBlockSize, defaultIssueStreamBlockSize),
+		blockCap:  cmp.Or(s.issueStreamBlockCap, defaultIssueStreamBlockCap),
 	}
 	stream.issues = make([]displaymodel.IssueSummary, 0, stream.blockSize)
 	stream.targets = stream.row.targets()
@@ -111,13 +113,14 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 		return accesslog.StreamEndDatabase, err
 	}
 
-	fetch := fmt.Sprintf("fetch forward %d from %s", stream.blockSize, issueStreamCursor)
+	fetch := issueStreamFetch(stream.blockSize)
 	for fetches := 1; ; fetches++ {
 		if hook := stream.s.issueStreamBeforeFetch; hook != nil {
 			if err := hook(ctx, fetches, tx); err != nil {
 				return accesslog.StreamEndDatabase, err
 			}
 		}
+		block := stream.blockSize
 		issues, fetched, err := stream.fetch(ctx, tx, fetch)
 		stream.line.Fetched()
 		if err != nil {
@@ -126,10 +129,13 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 		if err := projectIssueSummaries(ctx, tx, issues); err != nil {
 			return accesslog.StreamEndDatabase, err
 		}
-		if stream.began && fetched > 0 {
-			stream.line.RowsAfterFirstWrite()
+		if fetched > 0 {
+			stream.line.RowsAfterFirstByte()
 		}
-		last := fetched < stream.blockSize
+		last := fetched < block
+		if next := min(2*block, stream.blockCap); !last && next > block {
+			stream.blockSize, fetch = next, issueStreamFetch(next)
+		}
 		if last {
 			open = false
 			if err := tx.Commit(ctx); err != nil {
@@ -145,6 +151,10 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 			return "", nil
 		}
 	}
+}
+
+func issueStreamFetch(rows int) string {
+	return fmt.Sprintf("fetch forward %d from %s", rows, issueStreamCursor)
 }
 
 func (stream *issueStream) fetch(ctx context.Context, tx pgx.Tx, fetch string) ([]displaymodel.IssueSummary, int, error) {

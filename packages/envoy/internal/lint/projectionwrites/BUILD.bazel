@@ -11,6 +11,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/graphcensus/censustest",
         "//packages/envoy/internal/lint/internal/program",
+        "//packages/envoy/internal/lint/internal/sqltext",
         "@org_golang_x_tools//go/analysis",
     ],
 )

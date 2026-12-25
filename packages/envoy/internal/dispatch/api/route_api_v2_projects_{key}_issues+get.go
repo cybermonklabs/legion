@@ -13,7 +13,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "issues", Kind: kindCollection, Key: "{key}",
 		TimeFields:  v2IssueTimes,
 		Query:       projectIssuesV2Query{},
-		Shape:       routeShape{Status: http.StatusOK, Response: issueListPageV2{}, Also: []routeAnswer{{Status: http.StatusForbidden}}},
+		Shape:       routeShape{Status: http.StatusOK, Response: issueListPageV2{}},
 		List:        v2IssueList,
 		Authorities: []authorityRule{issuePinnedAuthority, issueUnreadAuthority},
 		Refusals:    issueListRefusals(projectMissingRefusal),

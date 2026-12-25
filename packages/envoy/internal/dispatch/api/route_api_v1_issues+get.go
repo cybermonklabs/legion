@@ -24,8 +24,9 @@ var _ = declareRoute(routeDecl{
 		"other order returns 400 INVALID_QUERY. If a match or its order changes between offset pages, a reader can "+
 		"see a row twice or miss it. Read the unpaged array to get every match in one response. The unpaged "+
 		"array of the present, with no route_status or with route_status=unknown, streams from one repeatable "+
-		"read, read only snapshot, 500 rows at a time, with the bytes the whole read writes, within the "+
-		"server's DISPATCH_ISSUE_STREAM_BOUND (%d seconds unless set), except the listing of one priority's "+
+		"read, read only snapshot, %d rows in its first fetch and twice as many in each next one up to %d, "+
+		"with the bytes the whole read writes, within the server's DISPATCH_ISSUE_STREAM_BOUND (%d seconds "+
+		"unless set), except the listing of one priority's "+
 		"issues (advances=<one priority id>, open beside it alone) once the server reads that list's stored "+
 		"order, which answers whole, as a page of it does. A failure before its first write "+
 		"answers as the whole read does. A failure after it, the bound, or a client close ends the body "+
@@ -69,7 +70,8 @@ var _ = declareRoute(routeDecl{
 		"resolved_priority to show, filter, sort, and count by priority. These include issue filtering, Inbox "+
 		"rows and Mark all read, open ask sorting, the Legion board, the architecture tree, and delivery "+
 		"views.",
-		contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit, wholeDurationUnits(DefaultIssueStreamBound, time.Second),
+		contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit, defaultIssueStreamBlockSize, defaultIssueStreamBlockCap,
+		wholeDurationUnits(DefaultIssueStreamBound, time.Second),
 		wholeDurationUnits(routeRosterTTL, time.Second), wholeDurationUnits(routeRosterTimeout, time.Second),
 		wholeDurationUnits(routeRosterSilenceTTL, time.Second), refs.IssueDepthCap,
 	),

@@ -294,3 +294,132 @@ func LiteralsWithin(expression ast.Expr) string {
 	})
 	return strings.Join(parts, " ")
 }
+
+// SetListEnd ends an UPDATE's SET list at the list's own depth: the FROM, WHERE or RETURNING after it.
+var SetListEnd = regexp.MustCompile(`(?i)\b(?:from|where|returning)\b`)
+
+var assignedColumn = regexp.MustCompile(`^[a-z_][a-z0-9_$]*$`)
+
+// SplitOutside splits text at each comma outside quotes, comments and parentheses, as PostgreSQL
+// reads a list, and stops at the list's end at its own depth: a match of stop, a closing
+// parenthesis or a semicolon. It answers the items and the index it stopped at.
+func SplitOutside(text string, stop *regexp.Regexp) ([]string, int) {
+	ends := map[int]bool{}
+	if stop != nil {
+		for _, at := range stop.FindAllStringIndex(text, -1) {
+			ends[at[0]] = true
+		}
+	}
+	var parts []string
+	depth, start := 0, 0
+	for index := 0; index < len(text); index++ {
+		if end, comment := commentEnd(text, index); comment {
+			index = end - 1
+			continue
+		}
+		switch char := text[index]; {
+		case char == '\'' || char == '"':
+			index = closingQuote(text, index)
+		case char == '(':
+			depth++
+		case char == ')' && depth > 0:
+			depth--
+		case depth > 0:
+		case char == ')' || char == ';' || ends[index]:
+			return append(parts, text[start:index]), index
+		case char == ',':
+			parts = append(parts, text[start:index])
+			start = index + 1
+		}
+	}
+	return append(parts, text[start:]), len(text)
+}
+
+// AssignedColumns names the columns an assignment's target sets, in lower case and unquoted: one
+// column, or each column of a parenthesized row. It answers nil for a target it cannot read.
+func AssignedColumns(target string) []string {
+	target = strings.TrimSpace(target)
+	if strings.HasPrefix(target, "(") && strings.HasSuffix(target, ")") {
+		target = target[1 : len(target)-1]
+	}
+	var columns []string
+	for _, name := range strings.Split(target, ",") {
+		name = strings.TrimSpace(name)
+		if cut := strings.IndexAny(name, "[."); cut >= 0 {
+			name = name[:cut]
+		}
+		name = strings.ToLower(strings.Trim(name, `"`))
+		if !assignedColumn.MatchString(name) {
+			return nil
+		}
+		columns = append(columns, name)
+	}
+	return columns
+}
+
+// WithoutComments answers text with each comment outside a quoted string, -- to its line's end and
+// /* to its matching */, nested as PostgreSQL nests them, replaced by one space.
+func WithoutComments(text string) string {
+	var kept strings.Builder
+	start := 0
+	for index := 0; index < len(text); index++ {
+		if text[index] == '\'' || text[index] == '"' {
+			index = closingQuote(text, index)
+			continue
+		}
+		end, comment := commentEnd(text, index)
+		if !comment {
+			continue
+		}
+		kept.WriteString(text[start:index])
+		kept.WriteByte(' ')
+		start = end
+		index = end - 1
+	}
+	if start == 0 {
+		return text
+	}
+	kept.WriteString(text[start:])
+	return kept.String()
+}
+
+func commentEnd(text string, at int) (int, bool) {
+	switch {
+	case strings.HasPrefix(text[at:], "--"):
+		if newline := strings.IndexByte(text[at:], '\n'); newline >= 0 {
+			return at + newline, true
+		}
+		return len(text), true
+	case strings.HasPrefix(text[at:], "/*"):
+		depth := 0
+		for index := at; index < len(text)-1; index++ {
+			switch text[index : index+2] {
+			case "/*":
+				depth++
+				index++
+			case "*/":
+				depth--
+				index++
+				if depth == 0 {
+					return index + 1, true
+				}
+			}
+		}
+		return len(text), true
+	}
+	return 0, false
+}
+
+func closingQuote(text string, open int) int {
+	for index := open + 1; index < len(text); index++ {
+		if text[index] != text[open] {
+			continue
+		}
+		if index+1 < len(text) && text[index+1] == text[open] {
+			index++
+			continue
+		}
+		return index
+	}
+	return len(text)
+}

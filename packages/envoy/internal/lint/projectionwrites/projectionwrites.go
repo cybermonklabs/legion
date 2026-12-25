@@ -40,6 +40,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
+	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
 // Analyzer reports, in each root pass, each held write of a projected table no store write
@@ -171,10 +172,8 @@ var projectedColumns = censustest.ProjectedColumns
 var anchorKeysOutsideTheTuple = []string{"block_id", "orphaned", "quote"}
 
 var (
-	setListEnd     = regexp.MustCompile(`(?i)\b(?:from|where|returning)\b`)
-	assignedColumn = regexp.MustCompile(`^[a-z_][a-z0-9_$]*$`)
-	anchorColumn   = regexp.MustCompile(`(?i)^(?:\w+\.)?anchor$`)
-	anchorKeyPath  = regexp.MustCompile(`(?i)^'\{\s*"?([a-z_][a-z0-9_]*)"?\s*\}'(?:\s*::\s*text\s*\[\s*\])?$`)
+	anchorColumn  = regexp.MustCompile(`(?i)^(?:\w+\.)?anchor$`)
+	anchorKeyPath = regexp.MustCompile(`(?i)^'\{\s*"?([a-z_][a-z0-9_]*)"?\s*\}'(?:\s*::\s*text\s*\[\s*\])?$`)
 )
 
 type write struct {
@@ -450,12 +449,12 @@ func updateSets(table, rest string) ([]string, bool) {
 	if set == nil {
 		return nil, true
 	}
-	assignments, _ := splitOutside(rest[set[1]:], setListEnd)
+	assignments, _ := sqltext.SplitOutside(rest[set[1]:], sqltext.SetListEnd)
 	named := []string{}
 	held := false
 	for _, assignment := range assignments {
 		target, value, ok := strings.Cut(assignment, "=")
-		columns := assignedColumns(target)
+		columns := sqltext.AssignedColumns(target)
 		if !ok || columns == nil {
 			named = append(named, strconv.Quote(strings.Join(strings.Fields(assignment), " "))+", which the rule cannot read")
 			held = true
@@ -477,26 +476,6 @@ func updateSets(table, rest string) ([]string, bool) {
 		}
 	}
 	return named, held
-}
-
-func assignedColumns(target string) []string {
-	target = strings.TrimSpace(target)
-	if strings.HasPrefix(target, "(") && strings.HasSuffix(target, ")") {
-		target = target[1 : len(target)-1]
-	}
-	var columns []string
-	for _, name := range strings.Split(target, ",") {
-		name = strings.TrimSpace(name)
-		if cut := strings.IndexAny(name, "[."); cut >= 0 {
-			name = name[:cut]
-		}
-		name = strings.ToLower(strings.Trim(name, `"`))
-		if !assignedColumn.MatchString(name) {
-			return nil
-		}
-		columns = append(columns, name)
-	}
-	return columns
 }
 
 func anchorWrite(value string) (string, bool) {
@@ -528,7 +507,7 @@ func anchorKeys(value string) ([]string, bool) {
 		return nil, false
 	}
 	inside := value[open+1:]
-	arguments, end := splitOutside(inside, nil)
+	arguments, end := sqltext.SplitOutside(inside, nil)
 	if end == len(inside) || inside[end] != ')' || strings.TrimSpace(inside[end+1:]) != "" {
 		return nil, false
 	}
@@ -544,52 +523,4 @@ func anchorKeys(value string) ([]string, bool) {
 		return nil, false
 	}
 	return append(keys, strings.ToLower(path[1])), true
-}
-
-func splitOutside(text string, stop *regexp.Regexp) ([]string, int) {
-	ends := map[int]bool{}
-	if stop != nil {
-		for _, at := range stop.FindAllStringIndex(text, -1) {
-			ends[at[0]] = true
-		}
-	}
-	var parts []string
-	depth, start := 0, 0
-	for index := 0; index < len(text); index++ {
-		switch char := text[index]; {
-		case char == '\'' || char == '"':
-			index = closingQuote(text, index)
-		case strings.HasPrefix(text[index:], "--"):
-			if newline := strings.IndexByte(text[index:], '\n'); newline >= 0 {
-				index += newline
-			} else {
-				index = len(text)
-			}
-		case char == '(':
-			depth++
-		case char == ')' && depth > 0:
-			depth--
-		case depth > 0:
-		case char == ')' || char == ';' || ends[index]:
-			return append(parts, text[start:index]), index
-		case char == ',':
-			parts = append(parts, text[start:index])
-			start = index + 1
-		}
-	}
-	return append(parts, text[start:]), len(text)
-}
-
-func closingQuote(text string, open int) int {
-	for index := open + 1; index < len(text); index++ {
-		if text[index] != text[open] {
-			continue
-		}
-		if index+1 < len(text) && text[index+1] == text[open] {
-			index++
-			continue
-		}
-		return index
-	}
-	return len(text)
 }
