@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -65,12 +64,14 @@ const (
 )
 
 var (
-	mixLiveDocument   = liveDocumentSQL("a") + ` and a.session_id is null`
+	mixLiveDocument         = liveDocumentSQL("a") + ` and a.session_id is null`
+	mixVerificationDocument = `coalesce(a.role = '` + model.ArtifactRoleVerification + `' or (a.role is null and a.slug = '` +
+		model.RoleDocumentSlugs[model.ArtifactRoleVerification] + `'), false)`
 	mixRecordedChecks = `select r.issue_key, '', '', jsonb_agg(jsonb_build_object('check', r.check_block_id, 'commit', r.commit_sha,
 			'negative_control', r.negative_control, 'verdict', r.verdict, 'failed', r.failed, 'skipped', r.skipped,
 			'excluded', r.excluded) order by r.created_at, r.id)::text
 		from public.check_results r join public.artifacts a on a.id = r.check_artifact_id
-		where r.session <> '' and ` + inboxsql.AliasedVerificationRole + ` and ` + mixLiveDocument + `
+		where r.session <> '' and ` + mixVerificationDocument + ` and ` + mixLiveDocument + `
 			and exists (select 1 from public.document_blocks d where d.artifact_id = a.id and d.block_id = r.check_block_id and d.type = 'check')
 			and not exists (select 1 from public.issues i where i.key in (r.issue_key, r.check_issue_key) and i.closed_at is not null)
 		group by r.issue_key`
