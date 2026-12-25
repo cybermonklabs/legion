@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
 import { getEventListeners } from "node:events";
 import { settled } from "@legion/test-fixtures/wait";
@@ -683,14 +684,40 @@ test("the operator's cause names the error's class and its code, and no query or
     "StoreResponseError (ClickHouse 159)"
   );
   expect(operatorCause(new UnreadSessionsError([{ host: "a", sessionId: "b" }], 241))).toBe(
-    "UnreadSessionsError (ClickHouse 241, 1 sessions)"
+    "UnreadSessionsError (ClickHouse 241, 1 session)"
   );
+  expect(
+    operatorCause(
+      new UnreadSessionsError(
+        [
+          { host: "a", sessionId: "b" },
+          { host: "a", sessionId: "c" },
+        ],
+        159
+      )
+    )
+  ).toBe("UnreadSessionsError (ClickHouse 159, 2 sessions)");
   expect(operatorCause(new StoreUnavailableError(new StoreIncompleteError(2, 1)))).toBe(
     "StoreUnavailableError (answer ended early)"
   );
+  // A real SQLite error: its class is in `name`, not in the constructor Bun builds it from.
+  let sqlite: unknown = null;
+  try {
+    new Database(":memory:").run("SELECT nothing FROM nowhere");
+  } catch (error) {
+    sqlite = error;
+  }
+  expect((sqlite as Error).name).toBe("SQLiteError");
+  expect(operatorCause(sqlite)).toBe("SQLiteError (SQLITE_ERROR)");
   expect(operatorCause(Object.assign(new Error("SQLite failed"), { code: "SQLITE_FULL" }))).toBe(
     "Error (SQLITE_FULL)"
   );
+  // A class with no plain name, and a value that is no error, say only what they are.
+  class $Odd extends Error {}
+  const odd = new $Odd("odd");
+  odd.name = "";
+  expect(operatorCause(odd)).toBe("Error");
+  expect(operatorCause(null)).toBe("object");
   // A code that is not a plain name, and a value that is no error at all, say only the class.
   expect(operatorCause(Object.assign(new Error("odd"), { code: "SELECT 1 FROM t" }))).toBe("Error");
   expect(operatorCause("a string")).toBe("string");

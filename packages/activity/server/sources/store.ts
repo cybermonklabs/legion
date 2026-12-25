@@ -144,8 +144,10 @@ export function isRecoveryReadFailure(error: unknown) {
  * HTTP or SQLite code. Never the query text, an answer, or a connection's address.
  */
 export function operatorCause(error: unknown): string {
-  if (error instanceof UnreadSessionsError)
-    return `UnreadSessionsError (ClickHouse ${error.clickHouseCode}, ${error.sessions.length} sessions)`;
+  if (error instanceof UnreadSessionsError) {
+    const sessions = error.sessions.length;
+    return `UnreadSessionsError (ClickHouse ${error.clickHouseCode}, ${sessions} session${sessions === 1 ? "" : "s"})`;
+  }
   if (error instanceof StoreIncompleteError)
     return `StoreIncompleteError (${error.received} of ${error.expected} rows)`;
   if (error instanceof StoreResponseError)
@@ -155,10 +157,17 @@ export function operatorCause(error: unknown): string {
   if (error instanceof StoreUnavailableError)
     return `StoreUnavailableError (${recoveryFailureSummary(error)})`;
   const code = (error as { code?: unknown } | null)?.code;
-  const name = error instanceof Error ? error.constructor.name : typeof error;
-  return typeof code === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(code)
-    ? `${name} (${code})`
-    : name;
+  // `name` holds the class a runtime error reports, which `constructor.name` does not: Bun's
+  // SQLiteError is built from Error, and its constructor says so. A name of another shape, or
+  // none, says only the value's type.
+  const plainName = /^[A-Za-z_][A-Za-z0-9_]*$/;
+  const reported = error instanceof Error ? error.name : "";
+  const name = plainName.test(reported)
+    ? reported
+    : error instanceof Error
+      ? "Error"
+      : typeof error;
+  return typeof code === "string" && plainName.test(code) ? `${name} (${code})` : name;
 }
 
 /** Identifies a store failure without exposing a response body or connection details. */
