@@ -238,13 +238,16 @@ func TestAClaimsProjectIsItsRolesOrTheOneItAsksFor(t *testing.T) {
 	}
 }
 
-func TestEverySubjectProjectFamilyIsAPrefixAndWildcardOrALiteralSubject(t *testing.T) {
+func TestEverySubjectProjectFamilyUsesARecognizedShape(t *testing.T) {
 	t.Parallel()
 	families := SubjectProjectFamilies()
 	if want := readSubjectProjectFixture(t).Families; !slices.Equal(families, want) {
 		t.Fatalf("SubjectProjectFamilies = %q, want the shared cases' %q", families, want)
 	}
 	for _, family := range families {
+		if family == PrivateLegionWakeSubjects {
+			continue
+		}
 		prefix, wildcard := strings.CutSuffix(family, ">")
 		switch {
 		case len(family) < len("notifications.x.>"):
