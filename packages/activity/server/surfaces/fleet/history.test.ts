@@ -313,7 +313,8 @@ function generate(seed: number, offset = 0) {
   let response = 0;
   const cost = () => Math.ceil(next() * 64) / 8;
   const times: number[] = [];
-  for (let step = 0; step < 10; step++) {
+  // Six cuts: each case must finish inside Bun's 5 s cap for a case in the Bazel lane.
+  for (let step = 0; step < 6; step++) {
     const at = base + 3 * day + 2 * hour + step * 4 * hour + offset;
     times.push(at);
     for (let load = 0; load < 2; load++) {
