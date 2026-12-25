@@ -323,6 +323,56 @@ func TestAProcessThatLapsesAfterAPassReadTheFleetIsFoundAtTheNextLapse(t *testin
 	requireEnvelopes(t, database, publisher, c1, c2)
 }
 
+func TestFleetCensusBecomesUnknownWhenPublishOutlastsALapse(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	lapsing := registerStopped(t, database, c1)
+	survivor := registerStopped(t, database, c2)
+	stampHeartbeat(t, database, survivor.ID, time.Hour)
+	if _, err := database.Pool.Exec(t.Context(), `insert into server_build_announcements (commit, tuple_kinds, emits, emits_fields) values ($1, $2)`,
+		c1, buildKinds[c1]); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	publisher := &recordingPublisher{held: make(chan struct{}), entered: entered}
+	deps := serving(database.Pool, publisher, c2)
+	deps.PodReports = &PodReportConfig{}
+	announcer := New(deps)
+	fake := fakeLoopClock()
+	announcer.clock = fake
+	lapse := stampHeartbeat(t, database, lapsing.ID, -processes.LiveWindow+4*time.Second).Add(processes.LiveWindow)
+	before := databaseNow(t, database)
+	ctx, cancel := context.WithCancel(t.Context())
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		announcer.pass(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+	testwait.Receive(t, "the fleet pass to block on publication", entered)
+
+	want := []FleetPod{{Pod: lapsing.ID, Commit: c1}, {Pod: survivor.ID, Commit: c2}}
+	slices.SortFunc(want, func(a, b FleetPod) int { return strings.Compare(a.Pod, b.Pod) })
+	if got := announcer.FleetPods(); !slices.Equal(got, want) {
+		t.Fatalf("the held publish began with fleet pods %+v, want %+v", got, want)
+	}
+	stampHeartbeat(t, database, lapsing.ID, -processes.LiveWindow)
+	live, err := processes.Live(t.Context(), database.Pool)
+	if err != nil || len(live) != 1 || live[0].ID != survivor.ID {
+		t.Fatalf("the registry while publishing holds live processes %+v (%v), want only %s", live, err, survivor.ID)
+	}
+	fake.Set(fake.Now().Add(lapse.Sub(before) + statementTimeout))
+	if publisher.inFlight() != 1 {
+		t.Fatal("the publish must still be blocked after the fleet read deadline")
+	}
+	if got := announcer.FleetPods(); got != nil {
+		t.Fatalf("a blocked publish outlasted the fleet read deadline: fleet pods = %+v, want unknown", got)
+	}
+}
+
 // A process whose heartbeat lapsed and then recovers rejoins the registry with no insert (renew),
 // and the rejoin's notification of the registry's members (processes.MembershipChannel) wakes the
 // announcer, which announces the build the process serves. A C2 process whose heartbeat ticks on a
