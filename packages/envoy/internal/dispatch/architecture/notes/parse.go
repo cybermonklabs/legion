@@ -131,6 +131,7 @@ func Parse(files map[string][]byte) (Model, error) {
 	var problems []error
 	components := map[string]Component{}
 	firstFile := map[string]string{}
+	named := map[string]bool{}
 
 	names := make([]string, 0, len(files))
 	for name := range files {
@@ -144,6 +145,7 @@ func Parse(files map[string][]byte) (Model, error) {
 			problems = append(problems, fmt.Errorf("%s: file name must be <slug>.md (slug: %s)", name, text.ComponentIDPattern))
 			continue
 		}
+		named[id] = true
 		content := files[name]
 		if !text.StorableBytes(content) {
 			problems = append(problems, fmt.Errorf("%s: file must be valid UTF-8 text without NUL bytes", name))
@@ -195,7 +197,7 @@ func Parse(files map[string][]byte) (Model, error) {
 		component := components[id]
 		name := firstFile[id]
 		if component.Parent != "" {
-			if _, ok := components[component.Parent]; !ok {
+			if !named[component.Parent] {
 				problems = append(problems, fmt.Errorf("%s: unknown parent %q", name, component.Parent))
 			}
 		}
@@ -204,7 +206,7 @@ func Parse(files map[string][]byte) (Model, error) {
 				problems = append(problems, fmt.Errorf("%s: component depends on itself", name))
 				continue
 			}
-			if _, ok := components[dependency.ID]; !ok {
+			if !named[dependency.ID] {
 				problems = append(problems, fmt.Errorf("%s: unknown depends_on %q", name, dependency.ID))
 			}
 		}

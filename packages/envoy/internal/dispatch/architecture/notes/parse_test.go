@@ -198,6 +198,26 @@ func TestParseRejectsTheSetWholeNamingEveryProblem(t *testing.T) {
 	}
 }
 
+// A note refused for its own content still names its component, so a note whose parent or edge
+// names it gets no unknown parent or unknown depends_on beside that note's own problem.
+func TestParseNamesNoUnknownTargetForARefusedNote(t *testing.T) {
+	t.Parallel()
+	for name, refused := range map[string][]byte{
+		"invalid utf-8":         []byte("---\ntitle: caf\xe9\n---\n"),
+		"bad front matter yaml": []byte("---\ntitle: [unclosed\n---\n"),
+		"unstorable field":      note(`title: "bad\0"`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Parse(map[string][]byte{"x.md": refused, "y.md": note("parent: x\ndepends_on: {x: build}")})
+			problems := parseProblems(err)
+			if len(problems) != 1 || !strings.HasPrefix(problems[0].Error(), "x.md: ") {
+				t.Fatalf("problems %q, want only x.md's own", problems)
+			}
+		})
+	}
+}
+
 func note(matter string) []byte { return []byte("---\n" + matter + "\n---\nA note.\n") }
 
 // depends_on maps each target's id to the kind of the edge, build or runtime, in a flow mapping on

@@ -10,7 +10,8 @@ body: |-
   over more than one line, when the outer mapping was still open at the end of the depends_on line.
   A note refused for a depends_on that spreads over more than one line now also names each bad edge
   of it, and a depends_on with several keys or entries that are lists gets the form problem once,
-  not once for each.
+  not once for each. A note whose parent or depends_on names a note refused for its own content no
+  longer gets an unknown parent or unknown depends_on problem beside that note's own.
 time: 2026-12-24T10:14:05.447560159Z
 custom:
     Issue: pr13362
