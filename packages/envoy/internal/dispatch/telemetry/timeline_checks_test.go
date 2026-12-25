@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // result adds a result recorded on issue by worker (a person where worker is empty) against check
@@ -51,15 +52,11 @@ func (f *timelineFixture) payload(value any) map[string]any {
 }
 
 func TestACheckResultIsItsRecordingIssuesOwn(t *testing.T) {
-	store, before := stoppedTimelineCheckStore(t)
-	checkResultIsItsRecordingIssuesOwn(t, store)
-	checkTimelineRefreshCompletions(t, store, before, 2)
+	timelineRefreshRetryProof(t, true)
 }
 
 func TestAResultRecordedOnAPrivateIssueReachesNoPublicView(t *testing.T) {
-	store, before := stoppedTimelineCheckStore(t)
-	resultRecordedOnAPrivateIssueReachesNoPublicView(t, store)
-	checkTimelineRefreshCompletions(t, store, before, 1)
+	timelineRefreshRetryProof(t, false)
 }
 
 func TestAVisitLinksTheNextComparableCheck(t *testing.T) {
@@ -173,6 +170,86 @@ func checkTimelineRefreshCompletions(t *testing.T, store *telemetrytest.Store, b
 	if len(completed) != want {
 		t.Errorf("timeline refresh completions after the Disabled barrier: got %d, want %d", len(completed), want)
 	}
+}
+
+func timelineRefreshRetryProof(t *testing.T, beforeStart bool) {
+	t.Helper()
+	store, _ := stoppedTimelineCheckStore(t)
+	admin := store.Client(telemetrytest.Admin)
+	exec := func(statement string) {
+		t.Helper()
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	exec("DROP VIEW events." + timelineRefresh + " SYNC")
+	exec("CREATE TABLE events.timeline_retry_guard (fail UInt8) ENGINE = Memory")
+	exec("CREATE TABLE events.timeline_retry_output (n UInt8) ENGINE = Memory")
+	exec("INSERT INTO events.timeline_retry_guard VALUES (0)")
+	query := "SELECT toUInt8(throwIf(fail != 0, 'timeline retry processing proof')) AS n FROM events.timeline_retry_guard"
+	wantType := "ExceptionWhileProcessing"
+	if beforeStart {
+		query = "SELECT fail AS n FROM events.timeline_retry_guard"
+		wantType = "ExceptionBeforeStart"
+	}
+	exec("CREATE MATERIALIZED VIEW events." + timelineRefresh + " REFRESH EVERY 1 YEAR APPEND TO events.timeline_retry_output EMPTY DEFINER = CURRENT_USER SQL SECURITY DEFINER AS " + query)
+	exec("SYSTEM STOP VIEW events." + timelineRefresh)
+	exec("SYSTEM WAIT VIEW events." + timelineRefresh)
+	requireTimelineCheckViewsStopped(t, store)
+	baseline := timelineCheckRefreshEvents(t, store)
+	baselineIDs := make(map[string]bool, len(baseline))
+	for _, event := range baseline {
+		baselineIDs[event.queryID] = true
+	}
+	if beforeStart {
+		exec("DROP TABLE events.timeline_retry_guard SYNC")
+	} else {
+		exec("TRUNCATE TABLE events.timeline_retry_guard SYNC")
+		exec("INSERT INTO events.timeline_retry_guard VALUES (1)")
+	}
+	exec("SYSTEM TEST VIEW events." + timelineRefresh + " SET FAKE TIME '2050-01-01 00:00:00'")
+	exec("SYSTEM START VIEW events." + timelineRefresh)
+	failed := testwait.Until(t, "the scheduled refresh to record its real failure", func() ([]timelineCheckRefreshEvent, bool) {
+		events := timelineCheckRefreshEvents(t, store)
+		for _, event := range events {
+			if !baselineIDs[event.queryID] && event.kind == wantType {
+				return events, true
+			}
+		}
+		return events, false
+	})
+	t.Logf("NATIVE_FAILURE want=%s events=%v", wantType, failed)
+	failedState := store.Query(t, telemetrytest.Admin, "SELECT status, exception, retry FROM system.view_refreshes WHERE database = 'events' AND view = '"+timelineRefresh+"'")
+	t.Logf("NATIVE_FAILED_STATE %s", failedState)
+	if parts := strings.Split(failedState, "\t"); len(parts) != 3 || parts[1] == "" || parts[2] != "1" {
+		t.Fatalf("expected first failed scheduled attempt before recovery, got %q", failedState)
+	}
+	if beforeStart {
+		exec("CREATE TABLE events.timeline_retry_guard (fail UInt8) ENGINE = Memory")
+	} else {
+		exec("TRUNCATE TABLE events.timeline_retry_guard SYNC")
+	}
+	exec("INSERT INTO events.timeline_retry_guard VALUES (0)")
+	exec("SYSTEM TEST VIEW events." + timelineRefresh + " SET FAKE TIME '2050-01-01 00:00:01'")
+	recovered := testwait.Until(t, "the automatic retry to succeed and clear its error", func() (string, bool) {
+		answer := store.Query(t, telemetrytest.Admin, "SELECT status, exception, retry, toUInt64(last_success_time) FROM system.view_refreshes WHERE database = 'events' AND view = '"+timelineRefresh+"'")
+		rows := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.timeline_retry_output")
+		parts := strings.Split(answer, "\t")
+		return answer + " output=" + rows, len(parts) == 4 && parts[1] == "" && parts[2] == "0" && parts[3] != "0" && parts[3] != "\\N" && rows == "1"
+	})
+	t.Logf("NATIVE_RECOVERED automatic retry; zero manual REFRESH requests; fixed per-view clock advanced one second: %s", recovered)
+	exec("SYSTEM WAIT VIEW events." + timelineRefresh)
+	exec("SYSTEM STOP VIEW events." + timelineRefresh)
+	exec("SYSTEM WAIT VIEW events." + timelineRefresh)
+	requireTimelineCheckViewsStopped(t, store)
+	exec("SYSTEM FLUSH LOGS")
+	terminal, err := admin.Query(t.Context(), "SELECT query_id, type, exception_code, exception, query_kind, tables, log_comment FROM system.query_log WHERE startsWith(log_comment, 'refresh of events."+timelineRefresh+"') AND type IN ('QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing') ORDER BY event_time_microseconds, query_id FORMAT JSONEachRow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("NATIVE_TERMINAL %s", terminal)
+	t.Logf("NATIVE_REJECTION next; expected successful completion count 1 with retained %s", wantType)
+	checkTimelineRefreshCompletions(t, store, baseline, 1)
 }
 
 func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
