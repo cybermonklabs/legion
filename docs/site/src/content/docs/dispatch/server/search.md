@@ -352,6 +352,7 @@ A search at a past time weighs each leg's own score onto one scale instead — t
 The fused score gives no kind priority over another.
 With `DISPATCH_RERANKER=azure`, a full search of the present whose offset is below 50 lets the provider reorder the first 50 hits before taking the page.
 The winning statement supplies each candidate's kind, owner, optional document name, and the first 600 characters of its indexed search text.
+For comments, the provider receives text after the same visibility projection that supplies the HTTP snippet.
 Reranking preserves each published `rank` score and applies issue placement again before pagination.
 If the provider fails or times out, search keeps the fused order and sets `rerank_fallback` independently of `degraded`.
 Search keeps the existing order when `DISPATCH_RERANKER` is empty or unset, for keyword-only and past-time searches, and for pages starting after the first 50 hits.
