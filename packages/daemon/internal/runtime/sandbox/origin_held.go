@@ -11,21 +11,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHeads []string, work runtime.WorkspaceWork, read func(heads []string) (runtime.WorkspaceWork, error)) runtime.WorkspaceWork {
+type workspaceReread func(heads []string) (runtime.WorkspaceWork, error)
+
+func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHeads []string, work runtime.WorkspaceWork, read workspaceReread) runtime.WorkspaceWork {
 	if r.originTips == nil || (len(work.Commits) == 0 && !work.Changed) {
 		return work
 	}
-	repo, named := r.podRepository(issue, work.PodUID)
-	if !named {
-		r.log.Warn("sandbox runtime: the workspace read's work stands unweighed against origin: the runtime cannot name the repository of the pod it read",
-			"issue", issue, "pod", work.PodUID, "commits", work.Commits, "commitCount", work.Count)
-		return work
-	}
-	tips, err := r.readOrigin(ctx, repo)
-	if err != nil {
-		r.log.Warn("sandbox runtime: the read of origin failed; using only verified refs",
-			"issue", issue, "pod", work.PodUID, "repo", repo.String(), "commits", work.Commits, "commitCount", work.Count, "err", err)
-	}
+	repo, tips := r.workspaceOrigin(ctx, issue, work)
 	if len(tips) == 0 {
 		return work
 	}
@@ -45,8 +37,8 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 		if len(found) == 0 {
 			break
 		}
-		heads = append(heads, found...)
-		again, err := read(slices.Clone(heads))
+		next := append(heads, found...)
+		again, err := read(slices.Clone(next))
 		if err == nil && again.PodUID != work.PodUID {
 			err = fmt.Errorf("the read again read pod %s, not pod %s: a pod that took its place holds another disk", again.PodUID, work.PodUID)
 		}
@@ -55,12 +47,20 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 				"issue", issue, "pod", work.PodUID, "repo", repo.String(), "originHeld", found, "err", err)
 			break
 		}
+		heads = next
 		held = append(held, found...)
 		work = again
 	}
 	held = slices.DeleteFunc(held, func(commit string) bool {
 		return slices.Contains(work.Commits, commit) || (work.Changed && work.Head == commit)
 	})
+	unchecked := func(id string) bool { return tips[id] && !slices.Contains(heads, id) }
+	if len(heads) == shimwire.MaxWorkspaceWorkMergedHeads &&
+		(slices.ContainsFunc(work.Commits, unchecked) || (work.Changed && unchecked(work.Head))) {
+		work.OriginComparisonLimit = len(heads)
+		r.log.Warn("sandbox runtime: the legacy workspace read reached its merged-head limit with origin-held work still counted",
+			"issue", issue, "pod", work.PodUID, "repo", repo.String(), "mergedHeadLimit", work.OriginComparisonLimit)
+	}
 	if len(held) == 0 {
 		return work
 	}
@@ -68,6 +68,51 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 	r.log.Info("sandbox runtime: the workspace read left out work that origin holds",
 		"issue", issue, "pod", work.PodUID, "repo", repo.String(), "originHeld", held, "commits", work.Commits, "commitCount", work.Count)
 	return work
+}
+
+func (r *Runtime) compareLauncherOrigin(ctx context.Context, issue string, session *launcherSession, allHeads bool, mergedHeads []string, work runtime.WorkspaceWork) runtime.WorkspaceWork {
+	if r.originTips == nil || !work.HoldsWork() {
+		return work
+	}
+	repo, tips := r.workspaceOrigin(ctx, issue, work)
+	verified := make([]string, 0, len(tips))
+	for tip, held := range tips {
+		if held {
+			verified = append(verified, tip)
+		}
+	}
+	if len(verified) == 0 {
+		return work
+	}
+	slices.Sort(verified)
+	pod := work.PodUID
+	compared, err := r.launcherRead(ctx, issue, pod, session, allHeads, mergedHeads, verified)
+	if err == nil {
+		if current, ok := r.podRepository(issue, pod); !ok || current != repo {
+			err = fmt.Errorf("the pod or its repository changed during the origin comparison")
+		}
+	}
+	if err != nil {
+		r.log.Warn("sandbox runtime: the workspace read's work stands as the last read that succeeded: the launcher's origin comparison failed",
+			"issue", issue, "pod", pod, "repo", repo.String(), "err", err)
+		return work
+	}
+	return compared
+}
+
+func (r *Runtime) workspaceOrigin(ctx context.Context, issue string, work runtime.WorkspaceWork) (ghrepo.Repository, map[string]bool) {
+	repo, named := r.podRepository(issue, work.PodUID)
+	if !named {
+		r.log.Warn("sandbox runtime: the workspace read's work stands unweighed against origin: the runtime cannot name the repository of the pod it read",
+			"issue", issue, "pod", work.PodUID, "commits", work.Commits, "commitCount", work.Count)
+		return ghrepo.Repository{}, nil
+	}
+	tips, err := r.readOrigin(ctx, repo)
+	if err != nil {
+		r.log.Warn("sandbox runtime: the read of origin failed; using only verified refs",
+			"issue", issue, "pod", work.PodUID, "repo", repo.String(), "commits", work.Commits, "commitCount", work.Count, "err", err)
+	}
+	return repo, tips
 }
 
 func (r *Runtime) readOrigin(ctx context.Context, repo ghrepo.Repository) (map[string]bool, error) {

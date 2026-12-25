@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  A pod update can replace a paused pod whose workspace commits are already published across many branches or tags on origin, even if the pod has not fetched those refs. The round still keeps a paused pod with unpublished work.
+time: 2026-12-25T09:11:59Z
+custom:
+  Issue: INFRA-3570

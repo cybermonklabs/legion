@@ -996,16 +996,12 @@ func (r *Runtime) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, t
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
 func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	work, err := r.claimWorkspaceWork(ctx, issue, token, mergedHeads)
-	if err != nil {
-		return work, err
-	}
-	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
-		return r.claimWorkspaceWork(ctx, issue, token, heads)
-	}), nil
+	return r.claimWorkspaceWork(ctx, issue, token, mergedHeads, func(heads []string) (runtime.WorkspaceWork, error) {
+		return r.claimWorkspaceWork(ctx, issue, token, heads, nil)
+	})
 }
 
-func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string, reread workspaceReread) (runtime.WorkspaceWork, error) {
 	conn, held, err := r.runningClaimConn(ctx, issue, token)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
@@ -1014,28 +1010,48 @@ func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token cl
 	work, err := conn.WorkspaceWork(ctx, issue, runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout), mergedHeads)
 	switch {
 	case errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead):
-		work, fallbackErr := r.launcherWorkspaceRead(ctx, issue, pod, true, mergedHeads)
+		work, fallbackErr := r.launcherWorkspaceRead(ctx, issue, pod, true, mergedHeads, reread)
 		if errors.Is(fallbackErr, runtime.ErrNoWorkspaceReader) {
 			return work, fmt.Errorf("read %s's workspace in pod %s: the shim did not count side heads and the launcher cannot read them: %w", issue, pod, runtime.ErrWorkspaceSideHeadsNotRead)
 		}
 		return work, fallbackErr
 	case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
-		return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, []string{shimCannotRead(token, err)})
+		return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, []string{shimCannotRead(token, err)}, reread)
 	case err != nil:
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
 	}
 	work.PodUID = pod
-	if held.Role != claim.RoleReviewer || work.HoldsWork() || (r.contracts.Daemon > 0 && held.PluginContract == r.contracts.Daemon) {
+	if held.Role == claim.RoleReviewer && (r.contracts.Daemon <= 0 || held.PluginContract != r.contracts.Daemon) {
+		if !work.HoldsWork() {
+			return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, nil, reread)
+		}
+		if reread != nil {
+			work = r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, reread)
+		}
 		return work, nil
 	}
-	return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, nil)
+	return r.roleWorkspaceWork(ctx, issue, mergedHeads, work, reread), nil
 }
 
-func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked claim.Token, mergedHeads, shims []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) roleWorkspaceWork(ctx context.Context, issue string, mergedHeads []string, work runtime.WorkspaceWork, reread workspaceReread) runtime.WorkspaceWork {
+	if reread == nil || r.originTips == nil || !work.HoldsWork() {
+		return work
+	}
+	if session, _ := r.launchers.podLaunchers(issue, work.PodUID); session != nil && session.comparesOrigin {
+		compared := r.compareLauncherOrigin(ctx, issue, session, false, mergedHeads, work)
+		if compared.Head == work.Head {
+			return compared
+		}
+		return work
+	}
+	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, reread)
+}
+
+func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked claim.Token, mergedHeads, shims []string, reread workspaceReread) (runtime.WorkspaceWork, error) {
 	none := runtime.WorkspaceWork{PodUID: pod}
 	session, silent := r.launchers.podLaunchers(issue, pod)
 	if session != nil {
-		return r.launcherRead(ctx, issue, pod, session, false, mergedHeads)
+		return r.readLauncherWorkspace(ctx, issue, pod, session, false, mergedHeads, reread)
 	}
 	var unasked []claim.Token
 	if len(shims) == 0 {
@@ -1055,7 +1071,7 @@ func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked
 				return none, fmt.Errorf("read %s's workspace over %s in pod %s: %w", issue, other.token, pod, err)
 			}
 			work.PodUID = pod
-			return work, nil
+			return r.roleWorkspaceWork(ctx, issue, mergedHeads, work, reread), nil
 		}
 	}
 	return none, noLauncherRead(issue, pod, silent, shims, unasked)

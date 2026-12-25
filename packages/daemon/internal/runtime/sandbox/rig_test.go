@@ -646,6 +646,7 @@ type rig struct {
 	deafLauncher          bool
 	resumesBySession      bool
 	readsWorkspace        bool
+	comparesOrigin        bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
 	cacheDial             func(ctx context.Context, network, address string) (net.Conn, error)
@@ -718,6 +719,10 @@ func withWorkspaceReadOf(answer func(shimwire.WorkspaceWork) shimwire.WorkspaceW
 
 func withWorkspaceReading(read func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult) rigOption {
 	return func(g *rig, _ *Options) { g.readsWorkspace, g.workspaceAnswer = true, read }
+}
+
+func withOriginComparison() rigOption {
+	return func(g *rig, _ *Options) { g.comparesOrigin = true }
 }
 
 func withHeldStops(release <-chan struct{}) rigOption {
@@ -1756,6 +1761,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
 		ReadsWorkspace: g.readsWorkspace,
+		ComparesOrigin: g.comparesOrigin,
 		CredentialWait: !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
@@ -1773,13 +1779,9 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		}
 		checks := map[string]map[int]bool{}
 		installed := g.leakCheckInstalled
-		reader := bufio.NewReader(client)
+		reader := shimwire.NewReader(client)
 		for {
-			line, err := reader.ReadBytes('\n')
-			if err != nil {
-				return
-			}
-			frame, err := shimwire.Decode(line)
+			frame, err := reader.ReadLauncherCommand()
 			if err != nil {
 				return
 			}

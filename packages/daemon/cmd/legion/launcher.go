@@ -187,7 +187,7 @@ func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 	allHeads := cmd.Flags().Bool("all-heads", false, "read every head of the disk, as a pod a project's pause holds unused needs, in place of the read a role's shim makes")
 	mergedHeads := cmd.Flags().StringArray(launcher.MergedHeadFlag, nil, "the final head of one of the issue's merged pull requests, a commit id, which the read leaves out with its ancestors; repeated for each")
 	cmd.RunE = clicmd.Runs(func(context.Context, []string) int {
-		if err := launcher.WorkspaceRead(cover(), *microVM, *dir, *issue, time.Duration(*budget)*time.Millisecond, *allHeads, *mergedHeads, stdout); err != nil {
+		if err := launcher.WorkspaceRead(cover(), *microVM, *dir, *issue, time.Duration(*budget)*time.Millisecond, *allHeads, *mergedHeads, cmd.InOrStdin(), stdout); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}

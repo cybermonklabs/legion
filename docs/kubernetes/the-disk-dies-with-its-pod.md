@@ -289,14 +289,13 @@ That weighing comes before the daemon's read of `origin` below, whose tips name 
 The pod ordinarily fetches only the default branch and the issue's branches; its configuration does not fetch origin tags.
 A tag a role fetches into the clone with Git can count as local work even while origin holds it, since jj sees the tag but does not record origin as its source.
 A tag a role pushes directly to origin (`git push origin <commit>:refs/tags/preserve/<issue>/<name>`, which writes no ref in the clone), or a branch outside the clone's refspecs, is also absent from the clone's view of origin.
-So where a read lists work, the daemon reads `origin`'s branches and tags of the pod's repository as they stand (`workspace.NewOriginTips`: one git protocol v2 `ls-refs` request, limited to `refs/heads/` and `refs/tags/`, with the implement App's read lease of the repository, under `git_base_url` and `git_ca_file` where set), and reads the workspace again leaving out, with its ancestors, each listed commit one of them names (`leaveOutOriginHeld`, `internal/runtime/sandbox/origin_held.go`).
-It does so again for each commit the next read lists that `origin` names, while the read has room for more heads.
-The merged heads and the origin tips the daemon excludes share the request's limit of 100 heads.
-If a bulk tag fetch keeps a pod past that limit, verify that origin still holds each affected commit before deleting its local tag with `git tag -d <name>`.
-If jj still lists the fetched commit as a side head, use `jj abandon 'commit_id(<commit-id>)'` only after checking that no unpushed work descends from it, then let the next workspace read decide.
-It weighs only the commits each read lists, the first 20, so a commit held only through a ref that names a commit no read lists, such as a descendant past the list or a commit the clone does not hold, stays work.
-A read of `origin` that fails, or a read again that fails, leaves the read as the last read that succeeded made it.
-The daemon reads `origin` once for each workspace read that lists work, which is once for each read a round or a launch makes before a replacement, and once for each idle release, left-pod close or pause check that finds work; a read that lists none reads nothing of `origin`.
+When a workspace read finds work, the daemon reads the current refs of the pod's repository from `origin` using the configured Git transport.
+A launcher that supports the origin comparison uses that result to check the full workspace before it counts and samples unpublished work.
+This can exclude work held across many origin tags, including tags the pod has never fetched.
+An older reader can compare only the first 20 commits of each response.
+The daemon asks it to read again with newly verified commits added to the exclusions until the exclusions reach the 100-head limit or no remaining match can be found.
+The limit also includes the issue's merged pull request heads.
+If the origin comparison cannot be completed, the daemon keeps the last successful workspace result.
 The round's workspace read has at least 30 minutes, or `slow_command_timeout_seconds` when that is longer, and one sweep interval more for the request and answer.
 A read that runs out of its bound has failed; the daemon never treats it as a clean read.
 The sweep makes its reads one after another after its walk, so each read holds the sweep's later passes for as long as it runs, and a launch into the round's pod makes its read under the pod's launch turn.
@@ -311,8 +310,11 @@ So a claim that answered while its machine was deciding is named on neither the 
 A read that finds nothing lets the replacement go on.
 A read that finds work, or that fails, keeps the pod where the round does not break it (`roundKeeps`): the round ends with no replacement, each claim that answered gets the task the round held, and the pod and its roles keep working on the old image and settings.
 The sweep opens a round over a drift that breaks the pod, over a start or claim that waits on the pod, and over a slot the issue's plan names that the pod lacks, so the rounds that keep a pod are the one the controller's `replace_pod` opens (`requestPodUpdate`) and each `roles` round, and each one's own read before its replacement keeps the pod again where it still finds work or fails; over drift that breaks the pod, only an unused disk that a pause holds is kept (below).
-The keep is recorded as an idle release's decline (`idle_release_declines`: the pod, the work, the moment), and the open phase's worker, where it runs in the pod and the read could be made, or else the issue's architect (`workspace-kept`) is told once.
-The keep's line, `supervise: the read of this update round's pod found work that no branch or tag on origin holds, or could not be made`, names the work commits the read found, the first 20 (`workspaceCommits`) and how many there are in all (`workspaceCommitCount`), the merged heads the read was sent (`workspaceMergedHeads`), and the commits the daemon left out because `origin`'s branches or tags hold them (`workspaceOriginHeld`), so a reader can tell which commits kept the pod and against which heads.
+The daemon records the keep as an idle release decline (`idle_release_declines`), with the pod, the work and the time of the read.
+For an ordinary workspace read, it tells the open phase's worker if that worker is running in the pod and the read succeeded, or sends the issue's architect a `workspace-kept` notice.
+When the launcher finds work on a disk held after a pause, the daemon records the keep and sends an `update-stalled` notice to the controller only if a launch waits for the round.
+The log includes the reported work count (`workspaceCommitCount`), up to 20 of those commits (`workspaceCommits`), the supplied merged heads (`workspaceMergedHeads`), and the reported commits excluded because origin holds them (`workspaceOriginHeld`).
+If an older reader reaches the merged-head limit with origin-held commits still counted, the log includes `workspaceOriginComparisonLimit` and any keep notice names that limit.
 The sweep makes no read of a kept pod of its own: the idle release reads the same row as its own decline, and reads the workspace again before it takes the pod ([Idle release](idle-release.md#idle-release)).
 For a read that finds no reader, including the round's notices, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
 A round is over a drift that breaks the pod where its recorded reasons open on `[breaks the pod] ` (`runtime.Breaks`): the round sets that mark on the reason of each kind that breaks (`DriftReasons.String`), whatever the reason's text, and records its marked reasons first.

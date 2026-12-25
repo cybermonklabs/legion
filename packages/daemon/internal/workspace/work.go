@@ -281,6 +281,67 @@ func ReadAllWork(run func(args ...string) (string, error), jj, dir, tempDir stri
 	return head, changed, work, nil
 }
 
+func ExcludeOriginHeld(run func(input []byte, args ...string) (string, error), dir, head string, changed bool, work, originTips []string) (bool, []string, []string, error) {
+	if len(originTips) == 0 || (len(work) == 0 && !changed) {
+		return changed, work, nil, nil
+	}
+	located, err := layoutWorkspace(dir)
+	if err != nil {
+		return false, nil, nil, err
+	}
+	git := slices.Concat([]string{"git"}, gitReadOptions(located.Clone))
+	resolved, err := run([]byte(strings.Join(originTips, "\n")+"\n"), slices.Concat(git, []string{"rev-list", "--no-walk=unsorted", "--ignore-missing", "--stdin"})...)
+	if err != nil {
+		return false, nil, nil, fmt.Errorf("resolve verified origin tips in the workspace clone: %w", err)
+	}
+	if resolved == "" {
+		return changed, work, nil, nil
+	}
+	candidates := work
+	if changed && !slices.Contains(work, head) {
+		candidates = append(slices.Clone(work), head)
+	}
+	var input strings.Builder
+	for id := range strings.FieldsSeq(resolved) {
+		input.WriteByte('^')
+		input.WriteString(id)
+		input.WriteByte('\n')
+	}
+	remaining := make(map[string]bool, len(candidates))
+	for _, id := range candidates {
+		if !commitID.MatchString(id) {
+			return false, nil, nil, fmt.Errorf("workspace work %q is not a commit id", id)
+		}
+		remaining[id] = false
+		input.WriteString(id)
+		input.WriteByte('\n')
+	}
+	out, err := run([]byte(input.String()), append(git, "rev-list", "--stdin")...)
+	if err != nil {
+		return false, nil, nil, fmt.Errorf("read which of the workspace's commits the verified origin tips hold: %w", err)
+	}
+	for id := range strings.FieldsSeq(out) {
+		if _, counted := remaining[id]; counted {
+			remaining[id] = true
+		}
+	}
+	var held []string
+	work = slices.DeleteFunc(work, func(id string) bool {
+		if remaining[id] {
+			return false
+		}
+		held = append(held, id)
+		return true
+	})
+	if changed && !remaining[head] {
+		changed = false
+		if !slices.Contains(held, head) {
+			held = append(held, head)
+		}
+	}
+	return changed, work, held, nil
+}
+
 func gitReadOptions(clone string) []string {
 	return []string{"--no-pager", "--no-lazy-fetch", "--no-replace-objects", "--shallow-file", "",
 		"--git-dir=" + filepath.Join(clone, ".git"),

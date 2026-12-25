@@ -750,8 +750,12 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, checkRow int6
 const checkDecidingWait = "the release's workspace check decides nothing while the machine of a claim of its issue is in a decision, which may be a pause's stop that it has not published yet"
 
 func declineReason(work runtime.WorkspaceWork) string {
-	return fmt.Sprintf("%d commit(s) not on origin, working-copy change %t, head %s, commits %s, merged heads sent %s",
+	reason := fmt.Sprintf("%d commit(s) not on origin, working-copy change %t, head %s, commits %s, merged heads sent %s",
 		work.Count, work.Changed, work.Head, commitList(work.Commits), commitList(work.MergedHeads))
+	if work.OriginComparisonLimit > 0 {
+		reason += ". " + legacyOriginLimitReason(work.OriginComparisonLimit)
+	}
+	return reason
 }
 
 func commitList(ids []string) string {
@@ -791,7 +795,14 @@ func workSentences(work runtime.WorkspaceWork, holds, unheld string) []string {
 	case work.Count > 1:
 		found = append(found, fmt.Sprintf("The workspace %s %d commits %s: %s.", holds, work.Count, unheld, commits))
 	}
+	if work.OriginComparisonLimit > 0 {
+		found = append(found, legacyOriginLimitReason(work.OriginComparisonLimit))
+	}
 	return found
+}
+
+func legacyOriginLimitReason(limit int) string {
+	return fmt.Sprintf("The legacy workspace read reached its limit of %d merged heads and still counted work held by origin.", limit)
 }
 
 func keptMessage(issue, pod string, claims store.ClaimStates, work runtime.WorkspaceWork, failed error) string {
