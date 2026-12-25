@@ -338,31 +338,40 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 // migration, so the runner grants dispatch_reader its named columns after a run's migrations, and
 // no table privilege.
 //
-// Control: clear the cloned database's column grants before asking the runner to restore them.
+// Apply the migration files individually so the fixture exposes any grant they make themselves.
 func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
 	t.Parallel()
-	st := openMigratedTestStore(t, readerGrantVersion)
-	if _, err := st.Pool.Exec(t.Context(), `
-		revoke select (version, applied_at, name, checksum, applied_checksum)
-		  on schema_migrations from dispatch_reader`); err != nil {
-		t.Fatalf("clear the cloned version table's reader grants: %v", err)
-	}
-	const read = "select max(version), max(applied_at), max(name), max(checksum), max(applied_checksum) from schema_migrations"
+	st := openEmptyTestStore(t)
+	migrateAbove(t, st, 0, readerGrantVersion)
+	columns := []string{"version", "applied_at", "name", "checksum", "applied_checksum"}
 	tx := readerTx(t, st)
 	role := readerProbeRole(t, tx)
-	if err := readAs(t, tx, role, read); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-		t.Fatalf("control: before the runner's migrate, %s as a member of dispatch_reader: %v, want permission denied", read, err)
+	for _, column := range columns {
+		query := "select " + column + " from schema_migrations limit 0"
+		if err := readAs(t, tx, role, query); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			t.Fatalf("after applying the migration files alone, %s as a member of dispatch_reader: %v, want permission denied", query, err)
+		}
+	}
+	if err := readAs(t, tx, role, "select kind from component_depends limit 0"); err != nil {
+		t.Fatalf("after applying the migration files alone, read component_depends.kind as a member of dispatch_reader: %v", err)
 	}
 	if err := tx.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := st.Pool.Exec(t.Context(), "alter table schema_migrations add column future_column text"); err != nil {
+		t.Fatalf("add a column outside the runner's grant list: %v", err)
 	}
 	if err := st.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	tx = readerTx(t, st)
 	role = readerProbeRole(t, tx)
-	if err := readAs(t, tx, role, read); err != nil {
-		t.Errorf("after the runner's migrate, %s as a member of dispatch_reader: %v", read, err)
+	query := "select " + strings.Join(columns, ", ") + " from schema_migrations limit 0"
+	if err := readAs(t, tx, role, query); err != nil {
+		t.Errorf("after the runner's migrate, %s as a member of dispatch_reader: %v", query, err)
+	}
+	if err := readAs(t, tx, role, "select future_column from schema_migrations limit 0"); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+		t.Errorf("after the runner's migrate, read future_column as a member of dispatch_reader: %v, want permission denied", err)
 	}
 	if wide := readText(t, st, readerWideGrants); wide != "" {
 		t.Errorf("after the runner's grant, dispatch_reader holds %s", wide)

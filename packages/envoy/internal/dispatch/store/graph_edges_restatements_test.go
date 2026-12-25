@@ -57,19 +57,29 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 	ctx := context.Background()
 	upgraded := openMigratedTestStore(t, migrationBefore(t, 20261126050002))
 	migrateGraphBeforeReaderGrant(t, upgraded, storeClassRestatement, storeClassLastRestatement, probeRestatement, kindsRestatement)
+	// The fresh store's cutover creates the cluster-wide role for the older database's probe.
+	fresh := openTestStore(t)
 	const readKind = "select kind from component_depends limit 0"
-	if _, err := upgraded.Pool.Exec(ctx, readKind); !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
-		t.Fatalf("before the graph upgrade, %s: %v, want undefined column", readKind, err)
+	reader := readerTx(t, upgraded)
+	role := readerProbeRole(t, reader)
+	if err := readAs(t, reader, role, readKind); !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
+		t.Fatalf("before the graph upgrade, %s as a member of dispatch_reader: %v, want undefined column", readKind, err)
+	}
+	if err := reader.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	if err := upgraded.Migrate(ctx); err != nil {
 		t.Fatalf("apply the outstanding graph restatements: %v", err)
 	}
-	reader := readerTx(t, upgraded)
-	role := readerProbeRole(t, reader)
+	reader = readerTx(t, upgraded)
+	role = readerProbeRole(t, reader)
 	for _, query := range []string{readKind, "select dependency_kind from graph_edges limit 0"} {
 		if err := readAs(t, reader, role, query); err != nil {
 			t.Errorf("after the graph upgrade, %s as a member of dispatch_reader: %v", query, err)
 		}
+	}
+	if err := reader.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 
 	answers := func(database *Store) []graphEdgeAnswer {
@@ -84,13 +94,13 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 		requireGraphEdgeRelationships(t, edges)
 		return edges
 	}
-	fresh, afterUpgrade := answers(openTestStore(t)), answers(upgraded)
-	if len(fresh) != len(afterUpgrade) {
-		t.Fatalf("graph_edges returned %d rows on a fresh store and %d after upgrade", len(fresh), len(afterUpgrade))
+	freshEdges, afterUpgrade := answers(fresh), answers(upgraded)
+	if len(freshEdges) != len(afterUpgrade) {
+		t.Fatalf("graph_edges returned %d rows on a fresh store and %d after upgrade", len(freshEdges), len(afterUpgrade))
 	}
 	for i, got := range afterUpgrade {
-		if got != fresh[i] {
-			t.Fatalf("edge %d after upgrade = %v; want %v from a fresh store", i, got, fresh[i])
+		if got != freshEdges[i] {
+			t.Fatalf("edge %d after upgrade = %v; want %v from a fresh store", i, got, freshEdges[i])
 		}
 	}
 }
