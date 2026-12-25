@@ -41,8 +41,8 @@ service of the NATS auth service (`aws/verify.go`). `boot/typed_claims_test.go`'
 `TestEveryIdentityProviderHasATypedClaimsFixture` holds every consumed shape to its reader: the
 four captures in `boot/testdata/verified-claims.json`, with neutral values and the captured JSON
 types, the GitHub corpus read in place, and one shape no capture exists for, `aws-sts (derived)`,
-derived from AWS's published claims with their published JSON types, since no AWS account was
-there to capture one; the first live AWS boot replaces it with a capture. A new consumed shape
+derived from AWS's published claims with their published JSON types, since no AWS account is
+available to this project's tests to capture one; a capture from an AWS account replaces it. A new consumed shape
 needs a captured row there, and a derived control is named as derived.
 
 ## Adding a provider
